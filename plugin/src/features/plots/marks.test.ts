@@ -66,3 +66,51 @@ describe('plotMarks', () => {
 		expect(plotMarks([(x) => x], [], [-1, 1])).toEqual([])
 	})
 })
+
+describe('stretches where a curve is 0', () => {
+	test('a curve that is 0 throughout has no zero marks', () => {
+		expect(findZeros(() => 0, [-5, 5])).toEqual([])
+		expect(plotMarks([() => 0], ['zeros', 'extremes'], [-5, 5])).toEqual([])
+	})
+
+	test('FLOOR is 0 on [0, 1): no marks there', () => {
+		expect(findZeros(Math.floor, [-2.5, 2.5])).toEqual([])
+	})
+
+	test('two curves that coincide have no crossings', () => {
+		const f = (x: number) => Math.sin(x)
+		expect(plotMarks([f, (x) => Math.sin(x)], ['intersections'], [-5, 5])).toEqual([])
+	})
+
+	test('a lone zero sample still counts', () => {
+		expect(findZeros((x) => x * x * x, [-1, 1])).toEqual([0])
+	})
+})
+
+describe('the numeric guards', () => {
+	test("a pole's peak is not a maximum (off the scan's grid)", () => {
+		expect(findExtremes((x) => 1 / (x - 0.123) ** 2, [-5, 5])).toEqual([])
+		// TAN^2: only the real minima at multiples of π, none at its poles.
+		const extremes = findExtremes((x) => Math.tan(x) ** 2, [-5, 5])
+		expect(extremes.map((e) => e.kind)).toEqual(['minimum', 'minimum', 'minimum'])
+		for (const e of extremes) expect(Math.abs(e.y)).toBeLessThan(1e-9)
+	})
+
+	test('a touching zero (no sign change, off the grid) is marked', () => {
+		const zeros = plotMarks([(x) => (x - 0.123) ** 2], ['zeros'], [-5, 5])
+		expect(zeros).toHaveLength(1)
+		expect(zeros[0].x).toBeCloseTo(0.123, 6)
+	})
+})
+
+describe('bounded work', () => {
+	test('zeros on the first 8 curves, crossings among the first 6', () => {
+		// Lines of different slopes: every pair crosses (at x = -(j + k)), each line crosses 0 once.
+		const curves = Array.from({ length: 12 }, (_, k) => (x: number) => (k + 1) * x + (k + 1) ** 2)
+		const marks = plotMarks(curves, ['zeros', 'intersections'], [-40, 40])
+		expect(new Set(marks.filter((m) => m.kind === 'zero').map((m) => m.curve))).toEqual(new Set([0, 1, 2, 3, 4, 5, 6, 7]))
+		const crossings = marks.filter((m) => m.kind === 'intersection')
+		expect(crossings).toHaveLength(15)
+		expect(Math.max(...crossings.map((m) => m.other!))).toBe(5)
+	})
+})

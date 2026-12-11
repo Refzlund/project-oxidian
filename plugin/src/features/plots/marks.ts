@@ -79,8 +79,8 @@ function bisect(f: RealFunction, lo: number, hi: number, ylo: number): number | 
 }
 
 /**
- * Where `f` is zero on `[a, b]`: sign changes found by the scan and bisected, and samples that are exactly
- * zero. Touching zeros (`$x^2` at 0) are found when a sample lands on them or as a minimum of 0 (`findExtremes`).
+ * Where `f` is zero on `[a, b]`: sign changes found by the scan and bisected, and lone samples that are
+ * exactly zero (a stretch where `f` is 0 throughout is no point, and gets none). Touching zeros (`$x^2` at 0) are found when a sample lands on them or as a minimum of 0 (`findExtremes`).
  * @param range - low to high
  * @returns the zeros, low to high
  */
@@ -90,7 +90,12 @@ export function findZeros(f: RealFunction, range: readonly [number, number]): nu
 	for (let i = 0; i < xs.length; i++) {
 		const y = ys[i]
 		if (y === 0) {
-			found.push(xs[i])
+			// A run of samples that are all exactly 0 is a stretch where the curve IS 0 (`0 * $x`, `FLOOR` on
+			// [0, 1), two curves that coincide), not a point: it gets no mark, rather than one per sample.
+			let end = i
+			while (ys[end + 1] === 0) end++
+			if (end === i) found.push(xs[i])
+			i = end
 			continue
 		}
 		const next = ys[i + 1]
@@ -180,8 +185,14 @@ export function findIntersections(f: RealFunction, g: RealFunction, range: reado
 	})
 }
 
+/** Zeros and extremes are looked for on this many `y = …` curves at most (the first ones). */
+export const maxMarkedCurves = 8
+/** Intersections are looked for among this many `y = …` curves at most (the first ones): 15 pairs. */
+export const maxCrossingCurves = 6
+
 /**
- * Every mark a plot asks for, on its `y = …` curves.
+ * Every mark a plot asks for, on its `y = …` curves (the first `maxMarkedCurves`, and crossings among the
+ * first `maxCrossingCurves`, so a block of many curves costs a bounded amount).
  * @param curves - the plot's curves in order; `null` for curves that aren't `y = …` (parametric, polar)
  * @param kinds - which marks were asked for
  * @param range - the x range the curves are drawn over
@@ -189,8 +200,10 @@ export function findIntersections(f: RealFunction, g: RealFunction, range: reado
 export function plotMarks(curves: (RealFunction | null)[], kinds: readonly MarkKind[], range: readonly [number, number]): Mark[] {
 	const marks: Mark[] = []
 	const want = new Set<MarkKind>(kinds)
+	// (Bounded work: each scan is ~2,000 evaluations, and pairs grow with the square of the curves.)
+	let marked = 0
 	curves.forEach((f, curve) => {
-		if (!f) return
+		if (!f || marked++ >= maxMarkedCurves) return
 		const extremes = want.has('zeros') || want.has('extremes') ? findExtremes(f, range) : []
 		if (want.has('zeros')) {
 			const zeros = findZeros(f, range)
@@ -206,12 +219,12 @@ export function plotMarks(curves: (RealFunction | null)[], kinds: readonly MarkK
 		}
 	})
 	if (want.has('intersections')) {
-		curves.forEach((f, i) => {
-			curves.forEach((g, j) => {
-				if (!f || !g || j <= i) return
-				for (const p of findIntersections(f, g, range)) marks.push({ kind: 'intersection', x: p.x, y: p.y, curve: i, other: j })
-			})
-		})
+		const crossing = curves.flatMap((f, i) => (f ? [{ f, i }] : [])).slice(0, maxCrossingCurves)
+		for (const [k, a] of crossing.entries()) {
+			for (const b of crossing.slice(k + 1)) {
+				for (const p of findIntersections(a.f, b.f, range)) marks.push({ kind: 'intersection', x: p.x, y: p.y, curve: a.i, other: b.i })
+			}
+		}
 	}
 	return marks
 }
