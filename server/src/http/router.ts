@@ -197,7 +197,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (!p) return fail('unauthorized');
 
 	if (method === 'POST' && rest === 'ticket') {
-		await call('listPeople', p);
+		// Any device that is still paired, a phone's widget key included: its socket only listens (VaultCore.fullConns).
+		await call('device', p);
 		return json({ ticket: await issueToken(secret, p, 't', LIMITS.ticketMs) });
 	}
 	if (method === 'POST' && rest === 'invites') {

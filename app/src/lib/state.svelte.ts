@@ -22,6 +22,7 @@ import { keysByFile, toNoteCommand, type NoteKeys } from './calendar/note-keys'
 import { localeClock, type ClockStyle } from './calendar/format'
 import { dayOfDate, viewerZone } from './calendar/now'
 import { call, listen, sendCommand } from './native'
+import { browserSocket, LiveUpdates } from './live-updates'
 import type { Command, CommandResult, Launch, Prefs, Snapshot, Status } from './native/contract'
 import { CALENDARS_NOTE } from '@oxidian/calendar'
 
@@ -98,6 +99,31 @@ class AppState {
 			document.removeEventListener('visibilitychange', onVisible)
 			for (const stop of stops) stop()
 			this.#started = false
+		}
+	}
+
+	/**
+	 * @description Listens for changes on a live connection while the app is visible (`LiveUpdates`), so a change
+	 * on the computer shows in about a second. Call while paired; stops when the app hides, starts again when it
+	 * shows.
+	 * @returns a function that stops listening
+	 */
+	listenLive(): () => void {
+		const live = new LiveUpdates({
+			url: async () => (await call('liveSocket', {})).url,
+			refresh: () => this.refresh(),
+			open: browserSocket,
+			after: (ms, fn) => {
+				const timer = setTimeout(fn, ms)
+				return () => clearTimeout(timer)
+			}
+		})
+		const follow = () => (document.visibilityState === 'visible' ? live.start() : live.stop())
+		follow()
+		document.addEventListener('visibilitychange', follow)
+		return () => {
+			document.removeEventListener('visibilitychange', follow)
+			live.stop()
 		}
 	}
 

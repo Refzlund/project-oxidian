@@ -26,7 +26,7 @@
 	  keeps Live Preview from selecting the block on a drag sits on the OUTER element, so it runs after them.
 */
 
-import { debounce, MarkdownRenderChild, MarkdownView, Notice, type MarkdownPostProcessorContext } from 'obsidian'
+import { debounce, MarkdownRenderChild, MarkdownView, Notice, type App, type MarkdownPostProcessorContext } from 'obsidian'
 import { flushSync, mount, unmount } from 'svelte'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
@@ -44,6 +44,30 @@ import { onValuesArrived } from '../../shared/values-arrived'
 const chartGestures = '.oxidian-chart-surface.can-zoom, .oxidian-chart-legend-item, .oxidian-chart-reset'
 /** Every interactive part of a chart: a press there mustn't select the block in Live Preview. */
 const chartParts = '.oxidian-chart-surface, .oxidian-chart-legend-item, .oxidian-chart-reset'
+
+/**
+ * A note's open editor in Live Preview or source mode, if any: where its unsaved text is, and where
+ * a block writes back so cursor and undo survive.
+ * @param path - the note's path in the vault
+ */
+export function sourceEditorView(app: App, path: string): MarkdownView | null {
+	for (const leaf of app.workspace.getLeavesOfType('markdown')) {
+		const view = leaf.view
+		if (view instanceof MarkdownView && view.file?.path === path && view.getMode() === 'source') return view
+	}
+	return null
+}
+
+/**
+ * A note's current text: its open editor's when there is one (it may not be saved yet), else the file's.
+ * @returns the text, or null when the note isn't in the vault
+ */
+export async function currentNoteText(app: App, path: string): Promise<string | null> {
+	const editor = sourceEditorView(app, path)
+	if (editor) return editor.editor.getValue()
+	const file = app.vault.getFileByPath(path)
+	return file ? app.vault.cachedRead(file) : null
+}
 
 /** One `oxidian-chart` block of a note; see the section note. */
 export class ChartBlock extends MarkdownRenderChild {
@@ -195,20 +219,13 @@ export class ChartBlock extends MarkdownRenderChild {
 	}
 
 	/** The note's current text: from its open editor if there is one (it may not be saved yet). */
-	async #noteText(): Promise<string | null> {
-		const editor = this.#editorView()
-		if (editor) return editor.editor.getValue()
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		return file ? this.plugin.app.vault.cachedRead(file) : null
+	#noteText(): Promise<string | null> {
+		return currentNoteText(this.plugin.app, this.ctx.sourcePath)
 	}
 
 	/** The note's open editor in Live Preview or source mode, if any. */
 	#editorView(): MarkdownView | null {
-		for (const leaf of this.plugin.app.workspace.getLeavesOfType('markdown')) {
-			const view = leaf.view
-			if (view instanceof MarkdownView && view.file?.path === this.ctx.sourcePath && view.getMode() === 'source') return view
-		}
-		return null
+		return sourceEditorView(this.plugin.app, this.ctx.sourcePath)
 	}
 
 	/** Where Obsidian says this block's section starts, as an offset into `text`. */

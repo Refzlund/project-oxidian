@@ -17,6 +17,7 @@
 	import { textWidth, wrapText } from './scales'
 	import { chartName, dataTable, describeChart, resolveChart } from './series'
 	import { draggedValue, grabValue, type ValueGrab } from './value-drag'
+	import { svgPoint } from './svg-point'
 
 	interface Props {
 		/** The chart as written down. */
@@ -85,13 +86,7 @@
 	const resetBox = $derived(layout ? { x: layout.plot.x + layout.plot.width - 52, y: layout.plot.y + 4, width: 48, height: legendRow + 2 } : null)
 
 	/** A pointer event's position in the chart's own pixels, wherever the chart sits (scaled in a drawing too). */
-	function local(e: MouseEvent): { x: number; y: number } {
-		const svg = (e.currentTarget as SVGElement).ownerSVGElement
-		const matrix = svg?.getScreenCTM()
-		if (!svg || !matrix) return { x: e.offsetX, y: e.offsetY }
-		const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse())
-		return { x: p.x, y: p.y }
-	}
+	const local = svgPoint
 
 	/** A value being dragged (`onValueDrag`): the pointer, the mark and the cell behind it. */
 	let dragging: { pointerId: number; grab: ValueGrab; info: PointInfo } | null = $state.raw(null)
@@ -417,46 +412,9 @@
 </svg>
 
 <style>
-	.oxidian-chart {
-		display: block;
-		overflow: visible;
-		font-family: var(--font-interface);
-		user-select: none;
-		-webkit-user-select: none;
-	}
-	.oxidian-chart text {
-		font-size: 12px;
-		fill: var(--text-muted);
-	}
-	.oxidian-chart .oxidian-chart-title {
-		font-size: 14px;
-		font-weight: var(--font-semibold);
-		fill: var(--text-normal);
-	}
-	.oxidian-chart-grid {
-		stroke: var(--background-modifier-border);
-		stroke-width: 1;
-		shape-rendering: crispEdges;
-	}
-	.oxidian-chart-axis {
-		stroke: var(--text-faint);
-		stroke-width: 1;
-		shape-rendering: crispEdges;
-	}
-	.oxidian-chart .oxidian-chart-axis-title,
-	.oxidian-chart .oxidian-chart-legend-text,
-	.oxidian-chart .oxidian-chart-message {
-		fill: var(--text-muted);
-	}
 	.oxidian-chart .oxidian-chart-data-label {
 		fill: var(--text-normal);
 		font-size: 11px;
-	}
-	.oxidian-chart-line {
-		fill: none;
-		stroke-width: 2;
-		stroke-linejoin: round;
-		stroke-linecap: round;
 	}
 	.oxidian-chart-point {
 		stroke: var(--background-primary);
@@ -480,26 +438,12 @@
 		stroke: var(--text-normal);
 		stroke-width: 2;
 	}
-	.oxidian-chart-legend-line {
-		stroke-width: 2;
-	}
 	.oxidian-chart-legend-item.is-hidden .oxidian-chart-legend-text {
 		fill: var(--text-faint);
 		text-decoration: line-through;
 	}
-	.oxidian-chart-error-box {
-		fill: none;
-		stroke: var(--text-error);
-		stroke-dasharray: 4 3;
-	}
-	.oxidian-chart .oxidian-chart-error {
-		fill: var(--text-error);
-	}
 
 	/* Interactive parts. */
-	.oxidian-chart-hit {
-		fill: transparent;
-	}
 	.oxidian-chart-surface {
 		outline: none;
 		touch-action: pan-y;
@@ -525,19 +469,6 @@
 	}
 	.oxidian-chart-surface:focus-visible .oxidian-chart-focus-ring {
 		stroke: var(--background-modifier-border-focus, var(--interactive-accent));
-		stroke-width: 2;
-	}
-	.oxidian-chart-overlay {
-		pointer-events: none;
-	}
-	.oxidian-chart-crosshair {
-		stroke: var(--text-faint);
-		stroke-width: 1;
-		stroke-dasharray: 3 3;
-	}
-	.oxidian-chart-active {
-		fill: none;
-		stroke: var(--text-normal);
 		stroke-width: 2;
 	}
 	.oxidian-chart-brush {
@@ -568,23 +499,6 @@
 	}
 	.oxidian-chart .oxidian-chart-reset text {
 		fill: var(--text-normal);
-	}
-	.oxidian-chart-tooltip {
-		pointer-events: none;
-	}
-	.oxidian-chart-tooltip rect:first-child {
-		fill: var(--background-primary);
-		stroke: var(--background-modifier-border);
-		filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.15));
-	}
-	.oxidian-chart .oxidian-chart-tooltip-title,
-	.oxidian-chart .oxidian-chart-tooltip-row.is-active {
-		fill: var(--text-normal);
-		font-weight: var(--font-semibold);
-	}
-	.oxidian-chart .oxidian-chart-sr-only {
-		opacity: 0;
-		pointer-events: none;
 	}
 	.is-brushing {
 		cursor: col-resize;

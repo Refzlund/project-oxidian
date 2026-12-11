@@ -362,6 +362,8 @@ export class VaultCore {
 	/**
 	 * Sends what changed in subscriptions, after the request's transaction: over the socket to devices connected,
 	 * and a wake through the push relay to the others that have a push token (once per device).
+	 * → A phone (a widget key) is sent the change over its socket AND woken: its app holds the socket only while
+	 *   open on screen, and a socket a phone lost without closing it would otherwise leave its widgets stale.
 	 */
 	private deliverSubs(): void {
 		const woken = new Set<string>();
@@ -371,7 +373,7 @@ export class VaultCore {
 			for (const c of this.options.conns()) {
 				if (c.principal.device !== device) continue;
 				c.send(msg);
-				sent = true;
+				if (!this.people.limited(device)) sent = true;
 			}
 			if (sent || woken.has(device) || !this.options.push) continue;
 			woken.add(device);
@@ -426,7 +428,7 @@ export class VaultCore {
 		const notice = this.people.lastNotice(joined.personId);
 		if (notice && notice.deviceId === joined.deviceId) {
 			const msg = JSON.stringify({ t: 'notice', notice } satisfies ServerMessage);
-			for (const c of this.options.conns()) if (c.principal.person === joined.personId && c.principal.device !== joined.deviceId) c.send(msg);
+			for (const c of this.fullConns()) if (c.principal.person === joined.personId && c.principal.device !== joined.deviceId) c.send(msg);
 		}
 		return joined;
 	}
@@ -1048,7 +1050,7 @@ export class VaultCore {
 		const row = getFile(this.sql, fileId);
 		if (!row) return;
 		const msg = JSON.stringify({ t: 'layout', file: fileId, layout: layout.layout, keys: layout.keys } satisfies ServerMessage);
-		for (const c of this.options.conns()) if (c.open.has(fileId) && this.levelOf(c, row) !== 'hidden') c.send(msg);
+		for (const c of this.fullConns()) if (c.open.has(fileId) && this.levelOf(c, row) !== 'hidden') c.send(msg);
 	}
 
 	/** After a note's facts were read again: stored, access worked out, embeds updated. */
@@ -1066,12 +1068,21 @@ export class VaultCore {
 
 	connected(conn: Conn): void {
 		try {
+			// A widget app's limited key may listen: it is sent its own subscriptions' changes and nothing else
+			// (`fullConns`), and a message from it closes the socket (`message`).
 			this.people.authorize(conn.principal);
-			// A widget app's limited key has no socket: it fetches its subscriptions when woken.
-			if (this.people.limited(conn.principal.device)) conn.close(4003, 'forbidden');
 		} catch {
 			conn.close(4001, 'unauthorized');
 		}
+	}
+
+	/**
+	 * The connections of full devices: everything but phones, whose widget keys see only their folders. Every
+	 * broadcast goes to these; a phone's socket is sent only its own subscriptions' changes (`deliverSubs`), and is
+	 * closed with the rest when its device is removed (`kick`).
+	 */
+	private fullConns(): Conn[] {
+		return [...this.options.conns()].filter((c) => !this.people.limited(c.principal.device));
 	}
 
 	message(conn: Conn, data: string | ArrayBuffer | Uint8Array): void {
@@ -1190,7 +1201,7 @@ export class VaultCore {
 		this.readable(reader, fileId);
 		const row = getFile(this.sql, fileId)!;
 		const out = encodeFrame(frame);
-		for (const other of this.options.conns()) {
+		for (const other of this.fullConns()) {
 			if (other === conn || !other.open.has(fileId)) continue;
 			if (this.levelOf(other, row) !== 'hidden') other.send(out);
 		}
@@ -1276,7 +1287,7 @@ export class VaultCore {
 		const updated = getFile(this.sql, fileId)!;
 		// Passed on one segment at a time: every device reads those, and each part is whole on its own.
 		const outs = changed.map(([key, update]) => encodeFrame({ type: FRAME.update, file: key, payload: update }));
-		for (const other of this.options.conns()) {
+		for (const other of this.fullConns()) {
 			if (!other.open.has(fileId) || other === from) continue;
 			if (this.levelOf(other, updated) === 'hidden') {
 				other.open.delete(fileId);
@@ -1354,7 +1365,7 @@ export class VaultCore {
 	}
 
 	private closeEverywhere(fileId: string, reason: 'deleted' | 'hidden'): void {
-		for (const c of this.options.conns()) {
+		for (const c of this.fullConns()) {
 			if (!c.open.delete(fileId)) continue;
 			c.save();
 			c.send(JSON.stringify({ t: 'closed', file: fileId, reason } satisfies ServerMessage));
@@ -1364,7 +1375,7 @@ export class VaultCore {
 
 	/** Closes every open note a connection may no longer read (after a rule change or a wait ended). */
 	private enforceOpen(): void {
-		for (const c of this.options.conns()) {
+		for (const c of this.fullConns()) {
 			for (const fileId of [...c.open]) {
 				const row = getFile(this.sql, fileId);
 				if (row && !row.deleted && this.levelOf(c, row) !== 'hidden') continue;
@@ -1378,7 +1389,7 @@ export class VaultCore {
 	private announceHead(): void {
 		this.deliverSubs();
 		const msg = JSON.stringify({ t: 'head', head: this.files.head() } satisfies ServerMessage);
-		for (const c of this.options.conns()) c.send(msg);
+		for (const c of this.fullConns()) c.send(msg);
 	}
 
 	private kick(match: (c: Conn) => boolean): void {

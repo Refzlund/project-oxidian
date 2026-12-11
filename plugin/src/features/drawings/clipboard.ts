@@ -1,9 +1,10 @@
 import { chartBlock } from '../charts/block-source'
+import { plotBlock } from '../plots/plot-source'
 import { fromClipboard, insideFrame, toClipboard } from './edit'
 import { boundsOf, contains } from './geometry'
 import { isEmoji } from './icon-search'
 import { mindOf, mindTrees, type MindTree } from './mindmap'
-import { isChart, isPath, isStroke, type BoxElement, type DrawingElement } from './model'
+import { isChart, isPath, isPlot, isStroke, type BoxElement, type DrawingElement } from './model'
 
 /*
 	──────────────────────────────
@@ -11,7 +12,7 @@ import { isChart, isPath, isStroke, type BoxElement, type DrawingElement } from 
 	──────────────────────────────
 	What a copy from a drawing pastes into a note: each element as a note would hold it. Images and
 	frames as embeds, texts, labels and tables as their Markdown, emoji icons as the emoji, charts as
-	chart blocks, and a mind map as a nested list. Shapes and ink with no text have no Markdown, so
+	chart blocks, plots as plot blocks, and a mind map as a nested list. Shapes and ink with no text have no Markdown, so
 	they're left out.
 
 	→ The clipboard's text is this Markdown, so a note gets what it can show. The elements themselves
@@ -87,6 +88,7 @@ export function elementsAsMarkdown(elements: readonly DrawingElement[], links: M
 function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
 	if (isStroke(el)) return ''
 	if (isChart(el)) return chartBlock(el.chart)
+	if (isPlot(el)) return typeof el.plot === 'string' ? plotBlock(el.plot) : ''
 	if (el.type === 'image') return typeof el.src === 'string' && el.src ? links.embed(el.src) : ''
 	if (el.type === 'icon') return typeof el.icon === 'string' && isEmoji(el.icon) ? el.icon : ''
 	// A frame here wasn't embedded (no name, or no note to embed it from): its contents are written instead.

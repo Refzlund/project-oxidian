@@ -5,8 +5,9 @@ import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceT
 import { hasEmphasis, stringEnd } from './emphasis'
 import { inlineSpans, lineCodeSpans } from './inline'
 import { pageLayout } from './page'
-import { parseStrict, variablesOf } from './expression'
-import { findFormulas, findQuery, linePrefixSource, type FormulaMatch } from './query'
+import { hasComparison, parseStrict, variablesOf } from './expression'
+import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
+import { isFormulaValue } from './spreadsheet-functions'
 import { variableNameSource } from './reference'
 
 /**
@@ -71,6 +72,20 @@ export interface Query {
 	withEquals?: boolean
 	/** A formula whose answer is already written after it (`=SUM(1, 2) = 3`): evaluated, but nothing is shown. */
 	written?: boolean
+	/**
+	 * In a line of a plain code block: Reading view shows the code as written, so the answer goes into the
+	 * rendered code, at this line of the block, and an answer written into the note there needs no `\`
+	 * before a `$`.
+	 */
+	inCode?: CodeLine
+}
+
+/** A line of a plain code block. */
+export interface CodeLine {
+	/** Where the block's first line (after its opening fence) starts in the note: the same for all its lines. */
+	block: number
+	/** The line's number in the block, 0 for the first: the rendered code shows its lines in the same order. */
+	line: number
 }
 
 export interface Scan {
@@ -116,8 +131,9 @@ export interface DrawingScan {
 	texts: { id: string; scan: Scan }[]
 }
 
-// `\$` is accepted too, for when a plain `$` would be read as the start of inline maths.
-const assignmentLine = new RegExp(`^\\s*\\\\?\\$(${variableNameSource})\\s*=\\s*(.*?)\\s*$`, 'u')
+// `\$` is accepted too, for when a plain `$` would be read as the start of inline maths. The expression
+// keeps the spaces after `=`: they tell `$x = =10%` (a formula value) from `$x ==10%` (see `formulaValue`).
+const assignmentLine = new RegExp(`^\\s*\\\\?\\$(${variableNameSource})\\s*=(.*?)\\s*$`, 'u')
 // Spacing is `[ \t]`, never `\s`: an assignment must stay on one line (a `\s` here once matched from one
 // line's closing `**` across `$x =` on the next line to a later `**`). And like Markdown, an opening
 // marker is directly followed by the text (`**$x`), so a closing `**` followed by a space
@@ -126,10 +142,11 @@ const assignmentLine = new RegExp(`^\\s*\\\\?\\$(${variableNameSource})\\s*=\\s*
 const boldAssignmentHead = new RegExp(`(\\*\\*|__)\\\\?\\$(${variableNameSource})[ \\t]*=[ \\t]*`, 'gu')
 // A plain assignment starts its line (after list, quote, task and heading markers, as calculations do)
 // and runs to the line's end, so a `$` mid-sentence (`Price: $x = 3`) stays prose. Groups: the markers,
-// the assignment, its name, its expression. `$a => b` points; it doesn't assign. (`$a == $b` doesn't
-// either: its expression starts with `=`, which `assignedExpression` reads as empty.)
+// the assignment, its name, its expression (with the spaces after `=`, as `assignmentLine`'s). `$a => b`
+// points; it doesn't assign. (`$a == $b` doesn't either: its expression starts with `=`, which
+// `assignedExpression` reads as empty.)
 const plainAssignment = new RegExp(
-	`^(${linePrefixSource})(\\\\?\\$(${variableNameSource})[ \\t]*=(?!>)[ \\t]*(.*?))[ \\t]*$`,
+	`^(${linePrefixSource})(\\\\?\\$(${variableNameSource})[ \\t]*=(?!>)(.*?))[ \\t]*$`,
 	'u'
 )
 const boldSpan = /(\*\*|__)(?=[^\s*_])((?:(?!\1)[^\n])+?)\1/g
@@ -145,8 +162,13 @@ const inlineSkipPatterns = [/%%[\s\S]*?%%/g, /<!--[\s\S]*?-->/g, /\$\$[\s\S]*?\$
  * maths counts: in `**$r = $a + 5 = **` or, once the answer is inserted, `**$r = $a + 5 = 8**`, that is
  * `$a + 5`, and what follows the second `=` is just the answer. Anything else is kept whole, so text
  * like `https://youtube.com/watch?v=abc` or `E = mc^2` stays intact. Empty means no assignment.
+ *
+ * A value that is a formula with its own `=` (`**$tax = =10%**`) keeps that `=`, and follows the formula
+ * rules (see `formulaValue`).
  */
 export function assignedExpression(expression: string): string {
+	const formula = formulaValue(expression)
+	if (formula !== null) return formula
 	let quote: string | null = null
 	let braces = 0
 	for (let i = 0; i < expression.length; i++) {
@@ -163,6 +185,8 @@ export function assignedExpression(expression: string): string {
 			braces--
 			i++
 		} else if (c === '=' && braces === 0) {
+			// The `=` of `<=` and `>=` compares: `**$ok = $a >= 3 = **` asks for TRUE or FALSE.
+			if (expression[i - 1] === '<' || expression[i - 1] === '>') continue
 			const before = expression.slice(0, i).trim()
 			const isAnswer = expression[i + 1] !== '=' && expression[i - 1] !== '='
 			if (isAnswer && (before === '' || parseStrict(before) !== null)) return before
@@ -172,7 +196,32 @@ export function assignedExpression(expression: string): string {
 	return expression.trim()
 }
 
-/** `$x + 2 = 3`: exactly one `=`, maths on both sides, at least one variable, and not an assignment. */
+/**
+ * An assignment's value written as a formula with its own `=`: `=10%`, `=SUM(1, 2) =` asking for its answer,
+ * or `=SUM(1, 2) = 3` with the answer written after its last ` = `. Returns the formula with its `=` and
+ * without what follows it, or null when the value isn't a formula. As in note text, a space comes before the
+ * formula's `=` and the formula follows straight after it: `$a ==3` and `$a == $b` compare, they don't assign.
+ * @param expression - the assignment's text after its `=`, with the spaces there
+ */
+export function formulaValue(expression: string): string | null {
+	if (!/^\s+=[^\s=]/.test(expression)) return null
+	const text = expression.trim()
+	if (/\s=$/.test(text)) {
+		const asking = text.slice(0, -1).trimEnd()
+		return isFormulaValue(asking) ? asking : null
+	}
+	const split = lastAnswerSplit(text)
+	if (split !== -1 && text.slice(split + 1).trim() !== '') {
+		const formula = text.slice(0, split).trimEnd()
+		if (isFormulaValue(formula)) return formula
+	}
+	return isFormulaValue(text) ? text : null
+}
+
+/**
+ * `$x + 2 = 3`: exactly one `=`, maths on both sides, at least one variable, and not an assignment. A side
+ * that compares (`$a < $b = 3`) is TRUE or FALSE, so the line is no equation.
+ */
 export function parseEquation(text: string): { left: string; right: string } | null {
 	const content = text.trim()
 	if (assignmentLine.test(content)) return null
@@ -182,7 +231,7 @@ export function parseEquation(text: string): { left: string; right: string } | n
 	if (!left || !right || /[!<>]$/.test(left)) return null
 	const l = parseStrict(left)
 	const r = parseStrict(right)
-	if (!l || !r) return null
+	if (!l || !r || hasComparison(l) || hasComparison(r)) return null
 	const all = () => true
 	const used = variablesOf(r, all, variablesOf(l, all))
 	return used.size > 0 ? { left, right } : null
@@ -314,6 +363,10 @@ export function scan(text: string): Scan {
 	const inStatement = anyIn(spanMask(text.length, statements.map((s) => ({ from: s.start, to: s.end }))))
 	const insideCalculation = anyIn(spanMask(text.length, calculations.map((c) => ({ from: c.start + 1, to: c.end }))))
 	const isStatement = (from: number, to: number) => inStatement(from, to) || insideCalculation(from, from + 1)
+	// But an assignment's value written as a formula (`**$tax = =10% =**`) is one: asking for its answer
+	// shows it, as after any formula. Its answer isn't shown without the asking `=`, as for any assignment.
+	const formulaValues = new Set(assignments.filter((a) => a.source !== 'brace').map(formulaValueStart(text)))
+	const isShownFormula = (formula: Query) => !formula.withEquals && formulaValues.has(formula.start)
 
 	// Calculations ending a line with `=`, and `=` formulas, outside code.
 	let offset = 0
@@ -324,33 +377,47 @@ export function scan(text: string): Scan {
 		const content = line.replace(/\r$/, '')
 		const formulas = findFormulas(content)
 			.map((match) => toFormulaQuery(match, lineStart))
-			.filter((f) => !isSkipped(f.start, f.end) && !isStatement(f.start, f.end))
+			.filter((f) => !isSkipped(f.start, f.end) && (!isStatement(f.start, f.end) || isShownFormula(f)))
 		queries.push(...formulas)
 		const query = findQuery(content)
 		if (!query || isSkipped(lineStart + query.expressionStart, lineStart + query.equals + 1)) continue
 		queries.push(toQuery(query, lineStart))
 	}
 
-	// Plain code blocks: one assignment, equation or calculation per line.
+	// Plain code blocks: one assignment, equation or calculation per line. Each block's lines come one note
+	// line after another (blank ones too), so a gap starts the next block.
+	let codeLine: CodeLine = { block: -1, line: 0 }
+	let previousNoteLine = -1
 	for (const { start: lineStart, content } of blocks.plainLines) {
+		const noteLine = text.lastIndexOf('\n', lineStart - 1) + 1
+		const follows = previousNoteLine !== -1 && text.indexOf('\n', previousNoteLine) + 1 === noteLine
+		codeLine = follows ? { block: codeLine.block, line: codeLine.line + 1 } : { block: lineStart, line: 0 }
+		previousNoteLine = noteLine
 		const indent = content.search(/\S/)
 		const start = lineStart + Math.max(0, indent)
 		const end = lineStart + content.trimEnd().length
 		const assignment = assignmentLine.exec(content)
 		const expression = assignment ? assignedExpression(assignment[2]) : ''
 		let isStatementLine = false
+		// Where a value written as a formula starts (`$tax = =10% =`): its formula still asks for its answer.
+		let formulaValueAt = -1
 		if (assignment && expression) {
-			assignments.push({ name: assignment[1], expression, start, end, source: 'block' })
+			const statement: Assignment = { name: assignment[1], expression, start, end, source: 'block' }
+			assignments.push(statement)
 			isStatementLine = true
+			formulaValueAt = formulaValueStart(text)(statement)
 		} else {
 			const equation = parseEquation(content)
 			if (equation) equations.push({ ...equation, start, end, source: 'block' })
 			isStatementLine = !!equation
 		}
-		const formulas = isStatementLine ? [] : findFormulas(content).map((match) => toFormulaQuery(match, lineStart))
-		queries.push(...formulas)
+		const formulas = findFormulas(content)
+			.map((match) => toFormulaQuery(match, lineStart))
+			.filter((f) => !isStatementLine || (f.start === formulaValueAt && !f.withEquals))
+		// Reading view shows these answers inside the rendered code (see `Query.inCode`).
+		queries.push(...formulas.map((f): Query => ({ ...f, inCode: codeLine })))
 		const query = findQuery(content)
-		if (query) queries.push(toQuery(query, lineStart))
+		if (query) queries.push({ ...toQuery(query, lineStart), inCode: codeLine })
 	}
 
 	const drawings = text.includes(drawingLanguage) ? drawingScans(text) : []
@@ -379,7 +446,8 @@ export function scan(text: string): Scan {
  * Bold assignments (`**$x = 3**`, `__\$x = 3__`), each from its marker to the same marker closing it on its
  * line, with something between. A closed string literal is one token, so `**$x = "**"&A1&"**"**` closes at its
  * last `**`, as a spreadsheet cell reads it (see `hasEmphasis`); an unclosed quote is a plain character.
- * @returns each one's range, name, and its text after `=` (without the spaces before the closing marker)
+ * @returns each one's range, name, and its text after `=` (with the spaces after `=`, without those before
+ *   the closing marker)
  */
 function boldAssignments(text: string): { from: number; to: number; name: string; assigned: string }[] {
 	const found: { from: number; to: number; name: string; assigned: string }[] = []
@@ -401,7 +469,9 @@ function boldAssignments(text: string): { from: number; to: number; name: string
 			boldAssignmentHead.lastIndex = m.index + 1
 			continue
 		}
-		found.push({ from: m.index, to: close + marker.length, name: m[2], assigned: text.slice(start, close).trimEnd() })
+		// From just after the `=`, with the spaces there (see `assignmentLine`).
+		const equalsEnd = m.index + m[0].trimEnd().length
+		found.push({ from: m.index, to: close + marker.length, name: m[2], assigned: text.slice(equalsEnd, close).trimEnd() })
 		boldAssignmentHead.lastIndex = close + marker.length
 	}
 	return found
@@ -558,6 +628,18 @@ export function drawingScans(text: string): DrawingScan[] {
 		})
 		return { from: block.from, to: block.to, texts }
 	})
+}
+
+/**
+ * Where in `text` the value of an assignment written as a formula starts (its `=`), for a formula query
+ * found there; -1 for any other assignment.
+ */
+function formulaValueStart(text: string): (assignment: Assignment) => number {
+	return ({ expression, start, end }) => {
+		if (!expression.startsWith('=')) return -1
+		const at = text.indexOf(expression, start)
+		return at !== -1 && at < end ? at : -1
+	}
 }
 
 /** A calculation found in a line, placed in the note. */

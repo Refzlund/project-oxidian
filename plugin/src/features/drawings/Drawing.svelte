@@ -74,11 +74,13 @@
 		isImage,
 		isIcon,
 		isPath,
+		isPlot,
 		isStroke,
 		newId,
 		type BindableKey,
 		type BoxElement,
 		type ChartElement,
+		type PlotElement,
 		type DrawingElement,
 		type HeadType,
 		type LabelStyle,
@@ -160,6 +162,10 @@
 	import SyncNotice from '../../shared/SyncNotice.svelte'
 	import { defaultChart, isChartDefinition, type ChartDefinition } from '../charts/definition'
 	import { chartData, chartEditorChoices, defaultChartSize, newChartElement, parseChartEmbed, type ChartEmbed, type PlacedSheetChart } from './chart-element'
+	import DrawingPlot from './DrawingPlot.svelte'
+	import PlotPanel from './PlotPanel.svelte'
+	import { drawingPlot } from './plot-element'
+	import { defaultPlotSource } from '../plots/plot-source'
 
 	interface Props {
 		session: DrawingSession
@@ -173,7 +179,7 @@
 
 	let { session, mode, frame, height }: Props = $props()
 
-	type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame'
+	type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame'
 
 	const tools: { tool: Tool; icon: string; label: string; key: string }[] = [
 		{ tool: 'select', icon: 'lucide-mouse-pointer-2', label: 'Select', key: 'v' },
@@ -182,6 +188,7 @@
 		{ tool: 'ellipse', icon: 'lucide-circle', label: 'Ellipse', key: 'o' },
 		{ tool: 'diamond', icon: 'lucide-diamond', label: 'Diamond', key: 'd' },
 		{ tool: 'chart', icon: 'lucide-chart-column', label: 'Chart', key: 'c' },
+		{ tool: 'plot', icon: 'lucide-chart-spline', label: 'Function plot', key: 'y' },
 		{ tool: 'arrow', icon: 'lucide-move-up-right', label: 'Arrow', key: 'a' },
 		{ tool: 'line', icon: 'lucide-minus', label: 'Line', key: 'l' },
 		{ tool: 'mindmap', icon: 'lucide-network', label: 'Mind map', key: 'n' },
@@ -205,7 +212,7 @@
 	type ToolSlot = { group: string; label: string; tools: Tool[] } | { tool: Tool }
 	const toolbar: ToolSlot[] = [
 		{ group: 'pointer', label: 'Select and move', tools: ['select', 'hand'] },
-		{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart'] },
+		{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
 		{ tool: 'arrow' },
 		{ tool: 'mindmap' },
 		{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
@@ -882,6 +889,14 @@
 				elements = [...elements, el]
 				return
 			}
+			case 'plot': {
+				const start = snapPoint(world, e)
+				// (A click, without a drag, gets a chart's default size on release.)
+				const el: PlotElement = { id: newId(), type: 'plot', x: start.x, y: start.y, w: 0, h: 0, plot: defaultPlotSource }
+				gesture = { kind: 'create', before: elements, id: el.id, start }
+				elements = [...elements, el]
+				return
+			}
 			case 'line':
 			case 'arrow': {
 				const target = attachableAt(shown, world, '', tolerance)
@@ -939,7 +954,7 @@
 			}
 			case 'text': {
 				const hit = pickAt(world, tolerance)
-				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isChart(hit)))) {
+				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit)))) {
 					startEditing(hit.id, false, e)
 					return
 				}
@@ -1228,13 +1243,15 @@
 				const el = elements.find((x) => x.id === g.id)!
 				let next = el
 				// A click without dragging makes a shape of a default size.
-				if (el.w < 4 && el.h < 4) next = isChart(el) ? { ...el, ...defaultChartSize } : { ...el, w: el.type === 'frame' ? 400 : 140, h: el.type === 'frame' ? 300 : 80 }
+				if (el.w < 4 && el.h < 4) next = isGraph(el) ? { ...el, ...defaultChartSize } : { ...el, w: el.type === 'frame' ? 400 : 140, h: el.type === 'frame' ? 300 : 80 }
 				elements = elements.map((x) => (x.id === g.id ? next : x))
 				commit(elements, g.before)
 				selected = new Set([g.id])
 				tool = 'select'
 				// A new chart: its data and look are picked next, in the chart editor.
 				if (isChart(next)) openChartEditor(next.id)
+				// A new plot: its lines are written next, in the plot panel.
+				if (isPlot(next)) openPlotEditor(next.id)
 				return
 			}
 			case 'path': {
@@ -1406,6 +1423,12 @@
 			// A chart: entered, so its legend and zoom answer (see `chart-element.ts`), with its editor open on the right.
 			if (isChart(hit)) {
 				openChartEditor(hit.id)
+				enterChart(hit)
+				return
+			}
+			// A plot likewise: entered (taps show values), with its panel open on the right.
+			if (isPlot(hit)) {
+				openPlotEditor(hit.id)
 				enterChart(hit)
 				return
 			}
@@ -1790,6 +1813,20 @@
 				return
 			}
 		}
+	}
+
+	/**
+	 * In the plain field, a typed `$` or `;` is written as the note's editor writes it (`\$`, `,`), so a text
+	 * means the same whichever field it was typed in (`plainFieldTyping` in variables).
+	 */
+	function onFieldBeforeInput(e: InputEvent) {
+		if (e.inputType !== 'insertText' || e.isComposing || (e.data !== '$' && e.data !== ';')) return
+		const area = e.currentTarget as HTMLTextAreaElement
+		const written = session.host.plainFieldTyping?.(area.value.slice(0, area.selectionStart), e.data)
+		if (!written) return
+		e.preventDefault()
+		area.setRangeText(written, area.selectionStart, area.selectionEnd, 'end')
+		editText = area.value
 	}
 
 	function onEditorKey(e: KeyboardEvent) {
@@ -2430,8 +2467,8 @@
 		const recolour = (next: DrawingElement[]) => ('stroke' in change ? followColours(elements, next, selected) : next)
 		commit(
 			recolour(update(elements, selected, (el) => {
-				// (Images and charts have no line, fill or text to style; icons only a line colour and width.)
-				if (isImage(el) || isChart(el)) return el
+				// (Images, charts and plots have no line, fill or text to style; icons only a line colour and width.)
+				if (isImage(el) || isGraph(el)) return el
 				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', change) }
 				const next: Record<string, unknown> = { ...el, ...change }
 				if (isStroke(el) && 'strokeWidth' in change) {
@@ -2690,6 +2727,11 @@
 			// Shift+Enter enters the chart (the keyboard's double-click), so its points can be read with the arrows.
 			if (e.shiftKey) enterChart(single)
 			else openChartEditor(single.id)
+		} else if (e.key === 'Enter' && single && isPlot(single)) {
+			e.preventDefault()
+			// Shift+Enter enters the plot; Enter opens its panel.
+			if (e.shiftKey) enterChart(single)
+			else openPlotEditor(single.id)
 		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single)) {
 			e.preventDefault()
 			if (single.type === 'frame') renameFrame(single.id)
@@ -2766,6 +2808,11 @@
 			const chartId = single.id
 			menu.addSeparator()
 			menu.addItem((i) => i.setTitle('Edit chart…').setIcon('lucide-chart-column').onClick(() => openChartEditor(chartId)))
+		}
+		if (single && isPlot(single)) {
+			const plotId = single.id
+			menu.addSeparator()
+			menu.addItem((i) => i.setTitle('Edit plot…').setIcon('lucide-chart-spline').onClick(() => openPlotEditor(plotId)))
 		}
 		if (singleIdea) {
 			const idea = singleIdea
@@ -3023,8 +3070,8 @@
 		return !!enteredChart && !!(target as Element | null)?.closest?.('[data-chart-entered]')
 	}
 
-	/** Makes a chart interactive (selecting it), and puts the keyboard on its plot for arrow-key reading. */
-	function enterChart(el: ChartElement) {
+	/** Makes a chart (or a function plot) interactive, selecting it, and puts the keyboard on its plot for arrow-key reading. */
+	function enterChart(el: ChartElement | PlotElement) {
 		if (!selected.has(el.id)) selected = selectionFor(elements, el)
 		enteredChart = el.id
 		void tick().then(() => svg?.querySelector<SVGElement>('[data-chart-entered] .oxidian-chart-surface')?.focus({ preventScroll: true }))
@@ -3069,6 +3116,7 @@
 			return
 		}
 		if (editing) finishEditing()
+		plotEditing = null
 		chartEditing = id
 		chartEditRemembered = false
 		// (One panel at a time at the top right.)
@@ -3098,6 +3146,85 @@
 		if (e.key === 'Escape' && !e.defaultPrevented) {
 			e.preventDefault()
 			closeChartEditor()
+		}
+	}
+
+	// ── Function plots ─────────────────────────────────────────────────────────
+	//
+	// A plot element (`plot-element.ts`) is entered as a chart is (`enteredChart` holds either), and its
+	// `oxidian-plot` text and sliders are edited in a panel over the canvas, in the chart editor's place.
+	// The sliders' values are the open drawing's, never saved.
+
+	/** A chart or a plot: drawn by its own component, with no line, fill or text of its own to style. */
+	function isGraph(el: DrawingElement): el is ChartElement | PlotElement {
+		return isChart(el) || isPlot(el)
+	}
+
+	/** The plot whose panel is open, by id. */
+	let plotEditing: string | null = $state(null)
+	/** The panel's text changes are already one undo step. */
+	let plotEditRemembered = false
+	/** Moved sliders, by plot id, then by variable name. */
+	let plotOverrides: Record<string, Record<string, number>> = $state({})
+
+	/** The plot in the panel, as saved; undefined when the panel is closed (or its plot is gone). */
+	const plotTarget = $derived.by(() => {
+		const el = plotEditing ? savedById.get(plotEditing) : undefined
+		return el && isPlot(el) && typeof el.plot === 'string' ? el : undefined
+	})
+	/** The panel's plot, worked out: its sliders and the lines that failed. */
+	const plotParts = $derived.by(() => {
+		void session.valuesVersion
+		return plotTarget ? drawingPlot(plotTarget.plot, session.chartContext, plotOverrides[plotTarget.id]) : null
+	})
+
+	// The panel closes when its plot goes (deleted, undone, or changed elsewhere).
+	$effect(() => {
+		if (plotEditing && !plotTarget) plotEditing = null
+	})
+
+	/** Opens the plot panel for a plot, over the canvas (one panel at a time at the top right). */
+	function openPlotEditor(id: string) {
+		const el = elements.find((x) => x.id === id)
+		if (!el || !isPlot(el)) return
+		if (editing) finishEditing()
+		chartEditing = null
+		propertiesOpen = false
+		plotEditing = id
+		plotEditRemembered = false
+	}
+
+	function closePlotEditor() {
+		plotEditing = null
+		root?.focus({ preventScroll: true })
+	}
+
+	/** The panel's text changed: drawn and saved at once, one undo step for the whole panel session. */
+	function changePlot(text: string) {
+		const id = plotEditing
+		if (!id) return
+		if (!plotEditRemembered) {
+			remember()
+			plotEditRemembered = true
+		}
+		elements = update(elements, new Set([id]), (el) => ({ ...el, plot: text }))
+		save()
+	}
+
+	/** A slider of the panel's plot moved (or, with `null`, went back to the note's value). */
+	function slidePlot(name: string, value: number | null) {
+		const id = plotEditing
+		if (!id) return
+		const { [name]: _, ...rest } = plotOverrides[id] ?? {}
+		plotOverrides = { ...plotOverrides, [id]: value === null ? rest : { ...rest, [name]: value } }
+	}
+
+	/** Keys in the panel are its fields'; Escape closes it. */
+	function onPlotPanelKey(e: KeyboardEvent) {
+		e.stopPropagation()
+		if (e.key === 'Escape' && !e.defaultPrevented) {
+			e.preventDefault()
+			closePlotEditor()
 		}
 	}
 
@@ -4120,8 +4247,8 @@
 	const imagesOnly = $derived(selected.size > 0 && selectedElements.every((el) => isImage(el) || (isIcon(el) && isEmoji(el.icon ?? ''))))
 	/** Only icons selected: a line colour and width (their strokes'), but no fill or line style. */
 	const iconsOnly = $derived(selected.size > 0 && selectedElements.every(isIcon))
-	/** Only charts selected: the style bar holds "Edit chart…" alone (one chart), or isn't there (several). */
-	const chartsOnly = $derived(selected.size > 0 && selectedElements.every(isChart))
+	/** Only charts and plots selected: the style bar holds "Edit chart…" / "Edit plot…" alone (one), or isn't there (several). */
+	const chartsOnly = $derived(selected.size > 0 && selectedElements.every(isGraph))
 	const styleContext = $derived((selected.size > 0 && !imagesOnly && !(chartsOnly && !single)) || ['rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'table', 'pen', 'highlighter'].includes(tool))
 	const penMode = $derived(tool === 'pen' || tool === 'highlighter')
 	// (Pen strokes can be filled once drawn; new ones aren't, so the pen tool has no fill.)
@@ -4492,6 +4619,8 @@
 			</foreignObject>
 		{:else if isChart(el)}
 			<DrawingChart element={el} context={session.chartContext} version={session.valuesVersion} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
+		{:else if isPlot(el)}
+			<DrawingPlot element={el} context={session.chartContext} version={session.valuesVersion} overrides={plotOverrides[el.id] ?? {}} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
 		{:else if el.type === 'text'}
 			{@const background = textBackground(el)}
 			{#if background}
@@ -4844,6 +4973,7 @@
 						style:color={textCss(el)}
 						placeholder={isLabel ? 'Label' : 'Text, links and **$x = 1**'}
 						bind:value={editText}
+						onbeforeinput={onFieldBeforeInput}
 						onkeydown={onEditorKey}
 						onblur={onFieldBlur}
 						{@attach fitToText}
@@ -4943,6 +5073,19 @@
 						sources={{ range: true, tables: chartChoices.tables, rows: true }}
 					/>
 				</div>
+			{/if}
+			{#if plotTarget && plotParts}
+				<!-- The plot panel, live: each change to the text is drawn and saved at once (one undo step per opening). -->
+				<PlotPanel
+					labelId={`${uid}-plot`}
+					source={plotTarget.plot}
+					parts={plotParts}
+					onSource={changePlot}
+					onSlider={(name, value) => slidePlot(name, value)}
+					onReset={(name) => slidePlot(name, null)}
+					onDone={closePlotEditor}
+					onKey={onPlotPanelKey}
+				/>
 			{/if}
 		</div>
 
@@ -5106,7 +5249,11 @@
 		{#if styleContext}
 		<div class={['oxidian-format-bar', 'oxidian-drawing-style-bar', { 'is-open': styleOpen, 'has-active': !styleOpen && session.options.showActiveStyle && anyChanged, 'is-above': styleAbove }]} bind:this={styleBarEl}>
 				<div class="oxidian-format-items" role="toolbar" bind:this={styleItemsEl} aria-labelledby={`${uid}-style`}>
-					{#if chartsOnly && single}
+					{#if chartsOnly && single && isPlot(single)}
+						{@const plotId = single.id}
+						<!-- A plot, likewise: its look is its text's, in the plot panel. -->
+						<button type="button" class="oxidian-format-item clickable-icon" aria-label="Edit plot…" {@attach styleButton({ run: () => openPlotEditor(plotId) })} {@attach icon('lucide-chart-spline')}></button>
+					{:else if chartsOnly && single}
 						{@const chartId = single.id}
 						<!-- A chart has no line, fill or text of its own: its look is the chart editor's. -->
 						<button type="button" class="oxidian-format-item clickable-icon" aria-label="Edit chart…" {@attach styleButton({ run: () => openChartEditor(chartId) })} {@attach icon('lucide-chart-column')}></button>
