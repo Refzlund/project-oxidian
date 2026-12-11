@@ -276,6 +276,10 @@ describe("an assignment's value written as a formula with its own =", () => {
 		expect(values('\\$a == \\$b')).toEqual({})
 		expect(values('**\\$a = =yes**')).toEqual({})
 	})
+
+	test('a value starting with = that is no formula stays text, as before', () => {
+		expect(values('**\\$x = ==3**')).toEqual({ x: '==3' })
+	})
 })
 
 describe('comparisons in calculations and assignments', () => {
@@ -298,12 +302,16 @@ describe('comparisons in calculations and assignments', () => {
 })
 
 describe('calculations in plain code blocks', () => {
-	test('are marked, so Reading view shows their answers in the code', () => {
-		const queries = scan('```\n2 + 2 =\n=SUM(1, 2)\n```\n3 + 3 =').queries
-		expect(queries.map((q) => [q.expression, q.inCode ?? false])).toEqual([
-			['2 + 2', true],
-			['=SUM(1, 2)', true],
-			['3 + 3', false]
+	test('are marked with their block and line number, so Reading view shows each answer at its line', () => {
+		const note = '```\n2 + 2 =\n\n=SUM(1, 2)\n```\n3 + 3 =\n> ```\n> 1 + 1 =\n> ```'
+		const queries = scan(note).queries
+		const first = note.indexOf('2 + 2')
+		const quoted = note.indexOf('1 + 1')
+		expect(queries.map((q) => [q.expression, q.inCode ?? null])).toEqual([
+			['2 + 2', { block: first, line: 0 }],
+			['=SUM(1, 2)', { block: first, line: 2 }],
+			['3 + 3', null],
+			['1 + 1', { block: quoted, line: 0 }]
 		])
 	})
 })

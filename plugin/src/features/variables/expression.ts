@@ -110,6 +110,15 @@ function tokenize(text: string): Token[] | null {
 }
 
 /**
+ * Whether text is made only of note maths' pieces (numbers, variables, references, quoted text, TRUE and
+ * FALSE, function names with their `(`, operators and brackets), in any order: maths being typed, such as
+ * `$a +` or `SUM(`, passes; LaTeX (`f(x)`, `\mathbb{R}`) and words don't.
+ */
+export function readsAsNoteMaths(text: string): boolean {
+	return tokenize(text) !== null
+}
+
+/**
  * Parses an assignment's right-hand side. Anything that isn't a valid expression
  * (e.g. `Arthur`, `Hello world`) is plain text.
  */
@@ -379,9 +388,13 @@ export function toNumber(value: unknown): number | null {
 	return null
 }
 
-/** How a value is shown in a note. Rounds away floating-point noise (0.1 + 0.2 → 0.3). */
+/**
+ * How a value is shown in a note. Rounds away floating-point noise (0.1 + 0.2 → 0.3), and writes TRUE and
+ * FALSE as Sheets does, so `{{$done}}` and the answer to `$done =` read the same.
+ */
 export function formatValue(value: unknown): string {
 	if (value === null || value === undefined) return ''
+	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
 	if (typeof value === 'number') {
 		if (!Number.isFinite(value)) return String(value)
 		return String(Number(value.toPrecision(12)))

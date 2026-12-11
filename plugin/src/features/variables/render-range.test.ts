@@ -182,6 +182,18 @@ describe('Reading view', () => {
 		)
 	})
 
+	test('a code-block answer goes at its own line, also when an earlier line reads the same and has none', () => {
+		const note = '```\n\\$k * 2 =\n$k = 3\n\\$k * 2 =\n```'
+		expect(render(note, 0, '<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =\n</code></pre>', 4)).toBe(
+			'<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =<span class="oxidian-answer"> 6</span>\n</code></pre>'
+		)
+		// A block without answers, or with a language, before it is passed by.
+		const two = '```js\nx = 2 + 2 =\n```\n```\nx = 2 + 2 =\n```'
+		expect(render(two, 0, '<pre><code class="language-js">x = 2 + 2 =\n</code></pre><pre><code>x = 2 + 2 =\n</code></pre>', 5)).toBe(
+			'<pre><code class="language-js">x = 2 + 2 =\n</code></pre><pre><code>x = 2 + 2 =<span class="oxidian-answer"> 4</span>\n</code></pre>'
+		)
+	})
+
 	test('code with a language is no calculation, and inline code stays as written', () => {
 		const note = '```js\nx = 2 + 2 =\n```'
 		expect(render(note, 0, '<pre><code class="language-js">x = 2 + 2 =\n</code></pre>', 2)).toBe(

@@ -73,10 +73,19 @@ export interface Query {
 	/** A formula whose answer is already written after it (`=SUM(1, 2) = 3`): evaluated, but nothing is shown. */
 	written?: boolean
 	/**
-	 * A line of a plain code block: Reading view shows the code as written, so the answer goes into the
-	 * rendered code, and an answer written into the note there needs no `\` before a `$`.
+	 * In a line of a plain code block: Reading view shows the code as written, so the answer goes into the
+	 * rendered code, at this line of the block, and an answer written into the note there needs no `\`
+	 * before a `$`.
 	 */
-	inCode?: boolean
+	inCode?: CodeLine
+}
+
+/** A line of a plain code block. */
+export interface CodeLine {
+	/** Where the block's first line (after its opening fence) starts in the note: the same for all its lines. */
+	block: number
+	/** The line's number in the block, 0 for the first: the rendered code shows its lines in the same order. */
+	line: number
 }
 
 export interface Scan {
@@ -375,8 +384,15 @@ export function scan(text: string): Scan {
 		queries.push(toQuery(query, lineStart))
 	}
 
-	// Plain code blocks: one assignment, equation or calculation per line.
+	// Plain code blocks: one assignment, equation or calculation per line. Each block's lines come one note
+	// line after another (blank ones too), so a gap starts the next block.
+	let codeLine: CodeLine = { block: -1, line: 0 }
+	let previousNoteLine = -1
 	for (const { start: lineStart, content } of blocks.plainLines) {
+		const noteLine = text.lastIndexOf('\n', lineStart - 1) + 1
+		const follows = previousNoteLine !== -1 && text.indexOf('\n', previousNoteLine) + 1 === noteLine
+		codeLine = follows ? { block: codeLine.block, line: codeLine.line + 1 } : { block: lineStart, line: 0 }
+		previousNoteLine = noteLine
 		const indent = content.search(/\S/)
 		const start = lineStart + Math.max(0, indent)
 		const end = lineStart + content.trimEnd().length
@@ -399,9 +415,9 @@ export function scan(text: string): Scan {
 			.map((match) => toFormulaQuery(match, lineStart))
 			.filter((f) => !isStatementLine || (f.start === formulaValueAt && !f.withEquals))
 		// Reading view shows these answers inside the rendered code (see `Query.inCode`).
-		queries.push(...formulas.map((f): Query => ({ ...f, inCode: true })))
+		queries.push(...formulas.map((f): Query => ({ ...f, inCode: codeLine })))
 		const query = findQuery(content)
-		if (query) queries.push({ ...toQuery(query, lineStart), inCode: true })
+		if (query) queries.push({ ...toQuery(query, lineStart), inCode: codeLine })
 	}
 
 	const drawings = text.includes(drawingLanguage) ? drawingScans(text) : []

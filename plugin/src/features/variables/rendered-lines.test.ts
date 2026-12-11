@@ -58,19 +58,26 @@ describe('applyEdits', () => {
 
 describe('codeAnswerPlace', () => {
 	const note = 'Text\n```\n2 + 2 =\n3 * 3 = \n```\n> ```\n> 1 + 1 =\n> ```'
+	const at = (text: string) => note.indexOf(text) + text.length
 
-	test("finds the answer's line in the code by its text, and its place there", () => {
-		const at = (text: string) => note.indexOf(text) + text.length
-		expect(codeAnswerPlace(['2 + 2 =', '3 * 3 = '], 0, note, at('2 + 2 ='))).toEqual({ line: 0, at: 7 })
-		expect(codeAnswerPlace(['2 + 2 =', '3 * 3 = '], 0, note, at('3 * 3 = '))).toEqual({ line: 1, at: 8 })
+	test("the answer's place in the rendered line that is its line", () => {
+		expect(codeAnswerPlace('2 + 2 =', note, at('2 + 2 ='))).toBe(7)
+		expect(codeAnswerPlace('3 * 3 = ', note, at('3 * 3 = '))).toBe(8)
 		// A quote's markers are in the note but not in the code.
-		expect(codeAnswerPlace(['1 + 1 ='], 0, note, at('> 1 + 1 ='))).toEqual({ line: 0, at: 7 })
+		expect(codeAnswerPlace('1 + 1 =', note, at('> 1 + 1 ='))).toBe(7)
 	})
 
-	test('from the line after the last one found, and not in a line that only ends the same', () => {
-		const repeated = '```\n1 =\n1 =\n```'
-		const second = repeated.lastIndexOf('1 =') + 3
-		expect(codeAnswerPlace(['1 =', '1 ='], 1, repeated, second)).toEqual({ line: 1, at: 3 })
-		expect(codeAnswerPlace(['1 + 1 ='], 0, '```\n2 + 2 =\n```', 11)).toBeNull()
+	test('null for a rendered line that is another one, or past the block’s end', () => {
+		expect(codeAnswerPlace('3 * 3 = ', note, at('2 + 2 ='))).toBeNull()
+		expect(codeAnswerPlace(undefined, note, at('2 + 2 ='))).toBeNull()
+		expect(codeAnswerPlace('', note, at('2 + 2 ='))).toBeNull()
+	})
+})
+
+describe('renderedLines keeping blank lines', () => {
+	test('a code block’s lines keep their numbers', () => {
+		const root = page('<code>a =\n\nb =\n</code>')
+		expect(renderedLines(root, null, true).map((line) => line.text)).toEqual(['a =', '', 'b =', ''])
+		expect(renderedLines(root, null).map((line) => line.text)).toEqual(['a =', 'b ='])
 	})
 })

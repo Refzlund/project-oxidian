@@ -118,6 +118,8 @@ const nameBeforeBracket = /(?<![$\\\p{L}\p{N}_.])([\p{L}_][\p{L}\p{N}_]*(?:\.[\p
  * bracket still open is a known function's `(`, in maths or prose alike (`ROUND(2.5;`, `{{=SUM(1;`). Inside an
  * array literal (`=SUM({1, 2;`), where `;` starts a row, in text in double quotes, or in inline code, it stays.
  * Code blocks are the editor's to rule out (see argument-separator.ts).
+ * → NOTE: a cell's formula gets the same rule when it is saved, from its tokens (`normaliseFormula` in
+ *   sheets/engine/refs.ts); a note is rewritten as it is typed instead, so it reads the line so far.
  */
 export function separatesArguments(before: string): boolean {
 	const text = withoutInlineCode(before)

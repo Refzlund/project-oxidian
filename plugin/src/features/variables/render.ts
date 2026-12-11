@@ -32,15 +32,9 @@ export function answerText(answer: Answer): string | null {
 	return `${withEquals ? ' = ' : needsSpace ? ' ' : ''}${value}`
 }
 
-/**
- * An answer's value as shown, without spacing; TRUE and FALSE (a comparison's, say) are written as in
- * Sheets. Null for errors.
- */
+/** An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, see `formatValue`). Null for errors. */
 export function answerValueText(answer: Answer): string | null {
-	if (!('value' in answer.result)) return null
-	const { value } = answer.result
-	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-	return formatValue(value)
+	return 'value' in answer.result ? formatValue(answer.result.value) : null
 }
 
 /**

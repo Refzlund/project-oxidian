@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { isUndoableEscape, shouldEscapeDollar } from './escape'
+import { isUndoableEscape, paragraphAbove, shouldEscapeDollar } from './escape'
+import { scan } from './scan'
 
 describe('isUndoableEscape', () => {
 	test('only right after \\$', () => {
@@ -89,6 +90,51 @@ describe('shouldEscapeDollar', () => {
 		// A `$` in inline code opens nothing.
 		expect(shouldEscapeDollar('`$a` + ')).toBe(false)
 		expect(shouldEscapeDollar('`$a`+')).toBe(false)
+	})
+
+	test('not where LaTeX typed between two $ ends in an operator: it stays maths', () => {
+		expect(shouldEscapeDollar('the optimum $x^*')).toBe(false)
+		expect(shouldEscapeDollar('$V^*')).toBe(false)
+		expect(shouldEscapeDollar('$\\mathbb{R}^+')).toBe(false)
+		expect(shouldEscapeDollar('$\\mathbb{Z}_+')).toBe(false)
+		expect(shouldEscapeDollar('$f(x)=')).toBe(false)
+		// A superscript is LaTeX, but an operator after a variable is a calculation.
+		expect(shouldEscapeDollar('$x^')).toBe(false)
+		expect(shouldEscapeDollar('$x*')).toBe(true)
+	})
+
+	test('where the $ would close maths opened on an earlier line of the paragraph', () => {
+		// `$a = 1`, `\$b = 2`, `SUM($a, $b) =` as one paragraph: the first `$` of the third line closes the first line's.
+		expect(shouldEscapeDollar('SUM(', '$a = 1\n\\$b = 2')).toBe(true)
+		expect(shouldEscapeDollar('SUM(\\$a, ', '$a = 1\n\\$b = 2')).toBe(false)
+		// The maths above closed itself, or no line above is in the paragraph: nothing to close.
+		expect(shouldEscapeDollar('SUM(', '$E = mc^2$')).toBe(false)
+		expect(shouldEscapeDollar('SUM(', '')).toBe(false)
+	})
+})
+
+describe('paragraphAbove', () => {
+	test('the lines above in the same paragraph, the nearest last', () => {
+		expect(paragraphAbove(['Intro', '', '$a = 1', '\\$b = 2'], 'SUM(')).toBe('$a = 1\n\\$b = 2')
+		expect(paragraphAbove(['> $a = 1'], '> SUM(')).toBe('> $a = 1')
+		expect(paragraphAbove(['- $a = 1'], '  SUM(')).toBe('- $a = 1')
+	})
+
+	test('not across a blank line, a heading, a code fence, or into a new list item or heading', () => {
+		expect(paragraphAbove(['$a = 1', ''], 'SUM(')).toBe('')
+		expect(paragraphAbove(['$a = 1', '>'], '> SUM(')).toBe('')
+		expect(paragraphAbove(['# $a = 1'], 'SUM(')).toBe('')
+		expect(paragraphAbove(['```'], 'SUM(')).toBe('')
+		expect(paragraphAbove(['$a = 1'], '- SUM(')).toBe('')
+		expect(paragraphAbove(['$a = 1', '- $b = 2'], '  SUM(')).toBe('- $b = 2')
+	})
+})
+
+describe('the example paragraph, as the scanner reads it once typed', () => {
+	test('with the third line’s first $ escaped, both assignments count', () => {
+		const typed = '$a = 1\n\\$b = 2\nSUM(\\$a, $b) ='
+		expect(scan(typed).assignments.map((a) => a.name)).toEqual(['a', 'b'])
+		expect(scan('$a = 1\n\\$b = 2\nSUM($a, $b) =').assignments).toEqual([])
 	})
 
 	test('not after a closing bold marker, in plain text, or when already escaped', () => {

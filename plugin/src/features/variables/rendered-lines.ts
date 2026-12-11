@@ -36,12 +36,13 @@ const lineBreaking = new Set([
  * The lines of rendered text under `root`, in order. A line ends at a block element, a `<br>`, a newline
  * in the text, and at an element matching `skip`, whose text isn't read (code, maths, values already shown).
  * @param skip - a selector for elements to leave out, or null to read everything (the text of a code block)
+ * @param keepBlank - keep lines with no text, so the lines of a code block keep their numbers
  */
-export function renderedLines(root: Element, skip: string | null): RenderedLine[] {
+export function renderedLines(root: Element, skip: string | null, keepBlank = false): RenderedLine[] {
 	const lines: RenderedLine[] = []
 	let current: RenderedLine = { text: '', parts: [] }
 	const endLine = () => {
-		if (current.parts.length) lines.push(current)
+		if (current.parts.length || keepBlank) lines.push(current)
 		current = { text: '', parts: [] }
 	}
 
@@ -79,25 +80,21 @@ export function renderedLines(root: Element, skip: string | null): RenderedLine[
 }
 
 /**
- * Where an answer goes in rendered code, which shows its lines as written but without the quote and list
- * markers in front (`> 2 + 2 =` renders as `2 + 2 =`): the first of `codeLines`, from `from` on, that the
- * answer's line in the note ends with, and the place in it matching `answerAt`'s. Null when there is none.
- * @param codeLines - the rendered code's lines, in order (blank ones may be left out)
+ * Where an answer goes in a line of rendered code, which shows the line as written but without the quote
+ * and list markers in front (`> 2 + 2 =` renders as `2 + 2 =`): the place matching `answerAt`'s in the
+ * answer's line in the note. Null when the rendered line isn't that line (the note's line doesn't end
+ * with it, or it has no such place), so the rendered block is not the answer's.
+ * @param codeLine - the rendered line with the answer's line number in its block; undefined past the block's end
  * @param answerAt - where the answer goes in `noteText`
  */
-export function codeAnswerPlace(codeLines: string[], from: number, noteText: string, answerAt: number): { line: number; at: number } | null {
+export function codeAnswerPlace(codeLine: string | undefined, noteText: string, answerAt: number): number | null {
+	if (codeLine === undefined) return null
 	const lineStart = noteText.lastIndexOf('\n', answerAt - 1) + 1
 	const lineEnd = noteText.indexOf('\n', answerAt)
 	const source = noteText.slice(lineStart, lineEnd === -1 ? noteText.length : lineEnd).replace(/\r$/, '')
-	const column = answerAt - lineStart
-
-	for (let i = from; i < codeLines.length; i++) {
-		const code = codeLines[i]
-		if (!code.trim() || !source.endsWith(code)) continue
-		const at = column - (source.length - code.length)
-		if (at > 0 && at <= code.length) return { line: i, at }
-	}
-	return null
+	if (!source.endsWith(codeLine)) return null
+	const at = answerAt - lineStart - (source.length - codeLine.length)
+	return at > 0 && at <= codeLine.length ? at : null
 }
 
 /**

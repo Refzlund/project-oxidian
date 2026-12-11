@@ -4,10 +4,12 @@ import { EditorView, keymap } from '@codemirror/view'
 import { editorLivePreviewField } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { pendingFormat } from '../formatting/live-preview'
-import { isUndoableEscape, shouldEscapeDollar } from './escape'
+import { isUndoableEscape, paragraphAbove, shouldEscapeDollar } from './escape'
 
 // Inline maths isn't parsed in code, so `$` there needs no escaping.
 const codeNodePattern = /code|math|frontmatter|comment/i
+// How many lines above the cursor's are read for the paragraph it is in: maths opened further up is rare.
+const paragraphLookBack = 50
 
 /** Where each editor last auto-escaped, so Backspace right after it can undo just the backslash. */
 const lastEscape = new WeakMap<EditorView, { doc: Text; cursor: number }>()
@@ -29,8 +31,10 @@ export function autoEscapeDollar(plugin: OxidianPlugin): Extension {
 		// Bold turned on with nothing selected writes its `**` only with the first character typed.
 		const pending = view.state.field(pendingFormat, false)
 		const opening = pending && pending.pos === from ? pending.pairs.map((p) => p.open).join('') : ''
-		const previousLine = line.number > 1 ? view.state.doc.line(line.number - 1).text : ''
-		if (!shouldEscapeDollar(line.text.slice(0, from - line.from) + opening, previousLine)) return false
+		const linesAbove: string[] = []
+		for (let n = Math.max(1, line.number - paragraphLookBack); n < line.number; n++) linesAbove.push(view.state.doc.line(n).text)
+		const above = paragraphAbove(linesAbove, line.text)
+		if (!shouldEscapeDollar(line.text.slice(0, from - line.from) + opening, above)) return false
 		for (let node: { name: string; parent: unknown } | null = syntaxTree(view.state).resolveInner(from, -1); node; ) {
 			if (codeNodePattern.test(node.name)) return false
 			node = node.parent as typeof node

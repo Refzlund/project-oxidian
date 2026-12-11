@@ -169,7 +169,7 @@ function insertAnswer(view: EditorView, answer: Answer) {
 	if (shown === null) return
 	const { answerAt } = answer.query
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
-	const insert = writtenAnswer(shown, answer.query.inCode || isInsideSkippedNode(view.state, answerAt))
+	const insert = writtenAnswer(shown, !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt))
 	view.dispatch({
 		changes: { from: answerAt, insert },
 		selection: { anchor: answerAt + insert.length },

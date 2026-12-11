@@ -50,6 +50,12 @@ describe('TRUE and FALSE', () => {
 		expect(isCalculation(parseStrict('NOT(TRUE)')!)).toBe(true)
 	})
 
+	test('are shown as TRUE and FALSE everywhere, as in Sheets: a `{{$done}}` as the answer to `$done =`', () => {
+		expect(formatValue(true)).toBe('TRUE')
+		expect(formatValue(false)).toBe('FALSE')
+		expect(formatValue([true, 1])).toBe('TRUE, 1')
+	})
+
 	test('count as 1 and 0 in arithmetic, as in Sheets', () => {
 		expect(value('TRUE + 1')).toBe(2)
 		expect(value('FALSE * 5')).toBe(0)

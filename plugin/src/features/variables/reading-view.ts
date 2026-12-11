@@ -27,6 +27,7 @@ import {
 	referenceClass,
 	renderReference
 } from './render'
+import { plainBlockLanguages } from './blocks'
 import { applyEdits, codeAnswerPlace, renderedLines, type LineEdit, type RenderedLine } from './rendered-lines'
 import { lineRange, type Query, type Reference, type Scan } from './scan'
 import type { VariablesService } from './service'
@@ -206,32 +207,50 @@ function formulaAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
 
 /**
  * Answers to calculations and formulas in plain code blocks, which Reading view shows as written: each
- * one goes into the rendered code at the place it has in its line, spaced as Live Preview shows it. A
- * line is found by its text, in order, so a block inside a quote or list (whose markers the code leaves
- * out) is found too.
+ * one goes into the rendered code, at its line's number in its block and its place in that line, spaced
+ * as Live Preview shows it. The section's code blocks are taken in order; a block's answers go into the
+ * first rendered block from there whose lines are those answers' lines (a block in a quote or list shows
+ * them without the markers), so a code block with a language, or a block without answers, is passed by.
  * @param answers - the section's answers in code blocks, in order
  * @param noteText - the note's text, which the answers' places are in
  */
 function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
 	if (!answers.length) return
-	const lines = [...el.querySelectorAll('pre > code')]
+	const blocks = [...el.querySelectorAll('pre > code')]
 		.filter((code) => {
 			// An embed's own code blocks are its sections', not this one's.
 			const embed = code.closest('.internal-embed, .markdown-embed')
-			return !embed || !el.contains(embed)
+			// A block in another language holds no calculations, however its lines read.
+			const language = /(?:^|\s)language-(\S+)/.exec(code.className)?.[1].toLowerCase() ?? ''
+			return (!embed || !el.contains(embed)) && plainBlockLanguages.has(language)
 		})
-		.flatMap((code) => renderedLines(code, null))
-	const edits: LineEdit[] = []
-	let next = 0
+		.map((code) => renderedLines(code, null, true))
+
+	const byBlock = new Map<number, Answer[]>()
 	for (const answer of answers) {
-		const text = answerText(answer)
-		if (text === null) continue
-		const place = codeAnswerPlace(lines.map((line) => line.text), next, noteText, answer.query.answerAt)
-		if (!place) continue
-		next = place.line + 1
-		edits.push({ line: lines[place.line], at: place.at, insert: createSpan({ cls: answerClass, text }) })
+		const { block } = answer.query.inCode!
+		byBlock.set(block, [...(byBlock.get(block) ?? []), answer])
 	}
-	applyEdits(lines, edits)
+	/** Where an answer goes in a rendered block: its line there, and the place in that line; null when not in it. */
+	const placeIn = (lines: RenderedLine[], { query }: Answer) => {
+		const line = lines[query.inCode!.line]
+		const at = codeAnswerPlace(line?.text, noteText, query.answerAt)
+		return at === null ? null : { line, at }
+	}
+
+	let next = 0
+	for (const blockAnswers of byBlock.values()) {
+		const index = blocks.findIndex((lines, i) => i >= next && blockAnswers.every((answer) => placeIn(lines, answer)))
+		if (index === -1) continue
+		next = index + 1
+		const edits: LineEdit[] = []
+		for (const answer of blockAnswers) {
+			const text = answerText(answer)
+			const place = placeIn(blocks[index], answer)
+			if (text !== null && place) edits.push({ ...place, insert: createSpan({ cls: answerClass, text }) })
+		}
+		applyEdits(blocks[index], edits)
+	}
 }
 
 /**
