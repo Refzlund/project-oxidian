@@ -27,6 +27,7 @@ import {
 	referenceClass,
 	renderReference
 } from './render'
+import { applyEdits, codeAnswerPlace, renderedLines, type LineEdit, type RenderedLine } from './rendered-lines'
 import { lineRange, type Query, type Reference, type Scan } from './scan'
 import type { VariablesService } from './service'
 
@@ -66,9 +67,15 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 			markPlainCellNameAssignments(el, new Set(plain.map((a) => a.name).filter(isCellShaped)))
 		}
 		if (showAnswers) {
-			// Formulas without a closing `=` are found by their text; everything else ends in `=`.
-			addAnswers(el, sectionAnswers.filter(({ query }) => !query.written && !query.withEquals))
-			addFormulaAnswers(el, sectionAnswers.filter(({ query }) => query.formula))
+			// Formulas without a closing `=` are found by their text; everything else ends in `=`. Both are found
+			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
+			const lines = renderedLines(el, skipSelector)
+			const inText = sectionAnswers.filter(({ query }) => !query.inCode)
+			applyEdits(lines, [
+				...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals)),
+				...formulaAnswers(lines, inText.filter(({ query }) => query.formula))
+			])
+			addCodeAnswers(el, sectionAnswers.filter(({ query }) => query.inCode && !query.written), info.text)
 		}
 		if (showValues) {
 			const places = bracePlaces(noteScan)
@@ -129,30 +136,35 @@ async function noteText(plugin: OxidianPlugin, path: string): Promise<string | n
 const endsWithEquals = /=\s*(?:\*\*|__)?\s*$/
 
 /**
- * Puts each answer right after its calculation's `=`, in order. Rendering trims spaces (table cells
- * always), so a space is always put between the `=` and the answer.
+ * Where each answer goes: right after its calculation's `=`, matched in order with the lines ending in
+ * one. A calculation Markdown formats (`2*3*4 =`, italics in the middle) is still found, as the line is
+ * read across its elements. Rendering trims spaces (table cells always), so a space is always put between
+ * the `=` and the answer.
  */
-function addAnswers(el: HTMLElement, answers: Answer[]) {
+function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
+	const edits: LineEdit[] = []
 	let next = 0
-	for (const node of textNodes(el, (text) => endsWithEquals.test(text))) {
-		const index = answers.findIndex((a, i) => i >= next && renderedEndsWith(node.data, a.query.expression))
+	for (const line of lines) {
+		if (!endsWithEquals.test(line.text)) continue
+		const index = answers.findIndex((a, i) => i >= next && renderedEndsWith(line.text, a.query.expression))
 		if (index === -1) continue
 		next = index + 1
 		const answer = answers[index]
 		const value = answerValueText(answer)
 		if (answerText(answer) === null || value === null) continue
-		node.splitText(node.data.lastIndexOf('=') + 1)
-		node.after(createSpan({ cls: answerClass, text: ` ${value}` }))
+		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: createSpan({ cls: answerClass, text: ` ${value}` }) })
 	}
+	return edits
 }
 
 /**
  * `=` formulas, found by their text in order: the answer goes after a formula without a closing `=`
- * (` = 147`), and a formula whose answer is an error is marked, with the reason on hover. Must run
- * before references are replaced, while the formula's `{{…}}` is still text.
+ * (` = 147`), and a formula whose answer is an error is marked, with the reason on hover. A formula
+ * Markdown formats (`=2*3*4`, rendered `=2<em>3</em>4`) is found across its elements. Must run before
+ * references are replaced, while the formula's `{{…}}` is still text.
  */
-function addFormulaAnswers(el: HTMLElement, answers: Answer[]) {
-	const nodes = textNodes(el, (text) => text.includes('='))
+function formulaAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
+	const edits: LineEdit[] = []
 	// Where the previous formula ended: formulas are found in order, each one moving the search on,
 	// whether it gets an answer here or not.
 	let index = 0
@@ -160,8 +172,8 @@ function addFormulaAnswers(el: HTMLElement, answers: Answer[]) {
 
 	/** Where the next whole formula is (see `isWholeFormula`); null when it isn't on the page. */
 	const findNext = (query: Query): { at: number; found: [number, number] } | null => {
-		for (let at = index, offset = from; at < nodes.length; at++, offset = 0) {
-			const data = nodes[at].data
+		for (let at = index, offset = from; at < lines.length; at++, offset = 0) {
+			const data = lines[at].text
 			for (let found = findRendered(data, query.expression, offset); found; found = findRendered(data, query.expression, found[0] + 1)) {
 				if (isWholeFormula(data, found, query)) return { at, found }
 			}
@@ -171,29 +183,55 @@ function addFormulaAnswers(el: HTMLElement, answers: Answer[]) {
 
 	for (const answer of answers) {
 		const { query, result } = answer
-		// Rendered Markdown can split a formula over several text nodes (`=2*3*4` gets italics); those are skipped.
 		const match = findNext(query)
 		if (!match) continue
 		const [start, end] = match.found
 		index = match.at
 		from = end
-		const showsAnswer = query.withEquals && 'value' in result
-		if (!showsAnswer && !('error' in result)) continue
-
-		const node = nodes[match.at]
-		const rest = node.splitText(end)
+		const line = lines[match.at]
 		if ('error' in result) {
-			const formula = node.splitText(start)
-			const marked = createSpan({ cls: formulaErrorClass, text: formula.data })
-			marked.setAttr('aria-label', result.error)
-			formula.replaceWith(marked)
-		} else {
-			const text = answerText(answer)
-			if (text !== null) node.after(createSpan({ cls: answerClass, text }))
+			const wrap = () => {
+				const marked = createSpan({ cls: formulaErrorClass })
+				marked.setAttr('aria-label', result.error)
+				return marked
+			}
+			edits.push({ line, from: start, to: end, wrap })
+			continue
 		}
-		nodes[match.at] = rest
-		from = 0
+		const text = query.withEquals ? answerText(answer) : null
+		if (text !== null) edits.push({ line, at: end, insert: createSpan({ cls: answerClass, text }) })
 	}
+	return edits
+}
+
+/**
+ * Answers to calculations and formulas in plain code blocks, which Reading view shows as written: each
+ * one goes into the rendered code at the place it has in its line, spaced as Live Preview shows it. A
+ * line is found by its text, in order, so a block inside a quote or list (whose markers the code leaves
+ * out) is found too.
+ * @param answers - the section's answers in code blocks, in order
+ * @param noteText - the note's text, which the answers' places are in
+ */
+function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
+	if (!answers.length) return
+	const lines = [...el.querySelectorAll('pre > code')]
+		.filter((code) => {
+			// An embed's own code blocks are its sections', not this one's.
+			const embed = code.closest('.internal-embed, .markdown-embed')
+			return !embed || !el.contains(embed)
+		})
+		.flatMap((code) => renderedLines(code, null))
+	const edits: LineEdit[] = []
+	let next = 0
+	for (const answer of answers) {
+		const text = answerText(answer)
+		if (text === null) continue
+		const place = codeAnswerPlace(lines.map((line) => line.text), next, noteText, answer.query.answerAt)
+		if (!place) continue
+		next = place.line + 1
+		edits.push({ line: lines[place.line], at: place.at, insert: createSpan({ cls: answerClass, text }) })
+	}
+	applyEdits(lines, edits)
 }
 
 /**

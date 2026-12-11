@@ -1,3 +1,5 @@
+import { binary as engineBinary } from '../sheets/engine/evaluate'
+import type { Scalar } from '../sheets/engine/values'
 import { isCellError } from '../sheets/model'
 import { braceTarget, findBraces, isInlineCalculation, type BraceMatch, type BraceTarget, type InlineCalculation } from './brace'
 import { variableNameSource, type ReferenceTarget } from './reference'
@@ -24,9 +26,12 @@ export interface Resolver {
 export type Node =
 	| { type: 'number'; value: number }
 	| { type: 'string'; value: string }
+	/** `TRUE` or `FALSE`, in any case, as in Sheets. */
+	| { type: 'boolean'; value: boolean }
 	| { type: 'variable'; name: string }
 	| { type: 'reference'; target: BraceTarget; raw: string }
 	| { type: 'unary'; op: '-' | '+'; operand: Node }
+	/** Arithmetic (`+ - * / % ^`), or a comparison (`< <= > >= <>`), whose value is TRUE or FALSE. */
 	| { type: 'binary'; op: string; left: Node; right: Node }
 	/** A spreadsheet function: `ROUND($total, 2)`. `name` is upper case. */
 	| { type: 'call'; name: string; args: Node[] }
@@ -37,22 +42,30 @@ const looksLikeText = [/^\d{4}-\d{1,2}-\d{1,2}$/, /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2
 type Token =
 	| { type: 'number'; value: number }
 	| { type: 'string'; value: string }
+	| { type: 'boolean'; value: boolean }
 	| { type: 'variable'; name: string }
 	| { type: 'reference'; raw: string }
 	/** A function name with its opening `(`. */
 	| { type: 'function'; name: string }
 	| { type: 'op'; value: string }
 
+/** The comparison operators, as in Sheets (`=` is not one here: in a note it asks for the answer). */
+const comparisons = new Set(['<', '<=', '>', '>=', '<>'])
+
 const tokenPattern = new RegExp(
 	[
 		'\\s*(?:',
-		'(\\d+(?:\\.\\d+)?|\\.\\d+)', // 1 number
+		// E notation too (`1.26765060023e+30`), as cells read it: answers are written that way.
+		'((?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[eE][-+]?\\d+)?)', // 1 number
 		`|\\\\?\\$(${variableNameSource})`, // 2 variable
 		// `{{…}}` is found before this pattern runs (see `tokenize`), as it can hold nested `{{…}}`.
 		`|"((?:[^"\\\\]|\\\\.)*)"|'((?:[^'\\\\]|\\\\.)*)'`, // 3, 4 string
-		// A word directly followed by `(` is a function; `;` separates arguments like `,`.
-		'|([\\p{L}_][\\p{L}\\p{N}_]*)\\(', // 5 function
-		'|([-+*/%^(),;])', // 6 operator
+		// A word directly followed by `(` is a function, dotted names included (`NORM.DIST`); `;` separates
+		// arguments like `,`.
+		'|([\\p{L}_][\\p{L}\\p{N}_]*(?:\\.[\\p{L}\\p{N}_]+)*)\\(', // 5 function
+		// TRUE and FALSE in any case, as Sheets reads them; not part of a longer word (`Trueman`).
+		'|([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])(?![\\p{L}\\p{N}_.])', // 6 boolean
+		'|(<=|>=|<>|[-+*/%^(),;<>])', // 7 operator
 		')'
 	].join(''),
 	'uy'
@@ -88,7 +101,8 @@ function tokenize(text: string): Token[] | null {
 		else if (m[3] !== undefined) tokens.push({ type: 'string', value: m[3].replace(/\\(.)/g, '$1') })
 		else if (m[4] !== undefined) tokens.push({ type: 'string', value: m[4].replace(/\\(.)/g, '$1') })
 		else if (m[5] !== undefined) tokens.push({ type: 'function', name: m[5].toUpperCase() })
-		else if (m[6] !== undefined) tokens.push({ type: 'op', value: m[6] === ';' ? ',' : m[6] })
+		else if (m[6] !== undefined) tokens.push({ type: 'boolean', value: m[6].toUpperCase() === 'TRUE' })
+		else if (m[7] !== undefined) tokens.push({ type: 'op', value: m[7] === ';' ? ',' : m[7] })
 		else if (text.slice(start).trim() === '') break
 		else return null
 	}
@@ -117,6 +131,17 @@ export function parseStrict(text: string): Node | null {
 	const peek = () => tokens[i]
 	const isOp = (value: string) => peek()?.type === 'op' && (peek() as { value: string }).value === value
 
+	// Comparisons bind loosest, as in Sheets: `$a < $b + 1` compares $a with $b + 1.
+	function comparison(): Node | null {
+		let left = additive()
+		while (left && peek()?.type === 'op' && comparisons.has((peek() as { value: string }).value)) {
+			const op = (tokens[i++] as { value: string }).value
+			const right = additive()
+			if (!right) return null
+			left = { type: 'binary', op, left, right }
+		}
+		return left
+	}
 	function additive(): Node | null {
 		let left = multiplicative()
 		while (left && (isOp('+') || isOp('-'))) {
@@ -163,6 +188,8 @@ export function parseStrict(text: string): Node | null {
 				return { type: 'number', value: token.value }
 			case 'string':
 				return { type: 'string', value: token.value }
+			case 'boolean':
+				return { type: 'boolean', value: token.value }
 			case 'variable':
 				return { type: 'variable', name: token.name }
 			case 'reference': {
@@ -173,7 +200,7 @@ export function parseStrict(text: string): Node | null {
 				return call(token.name)
 			case 'op':
 				if (token.value !== '(') return null
-				const inner = additive()
+				const inner = comparison()
 				if (!inner || !isOp(')')) return null
 				i++
 				return inner
@@ -187,7 +214,7 @@ export function parseStrict(text: string): Node | null {
 			return { type: 'call', name, args }
 		}
 		for (;;) {
-			const arg = additive()
+			const arg = comparison()
 			if (!arg) return null
 			args.push(arg)
 			if (isOp(')')) {
@@ -199,13 +226,28 @@ export function parseStrict(text: string): Node | null {
 		}
 	}
 
-	const node = additive()
+	const node = comparison()
 	return node && i === tokens.length ? node : null
 }
 
-/** Whether a node is a calculation (an operator, variable or reference), not just a lone number or text. */
+/** Whether a node is a calculation (an operator, variable or reference), not just a lone number, TRUE/FALSE or text. */
 export function isCalculation(node: Node): boolean {
-	return node.type !== 'number' && node.type !== 'string'
+	return node.type !== 'number' && node.type !== 'string' && node.type !== 'boolean'
+}
+
+/**
+ * Whether an expression compares anywhere outside a function's arguments (`$a < 3`, `($a <> $b) + 1`).
+ * Such an expression is TRUE or FALSE, never one side of an equation to solve.
+ */
+export function hasComparison(node: Node): boolean {
+	switch (node.type) {
+		case 'binary':
+			return comparisons.has(node.op) || hasComparison(node.left) || hasComparison(node.right)
+		case 'unary':
+			return hasComparison(node.operand)
+		default:
+			return false
+	}
 }
 
 /** Whether an expression calls a function that doesn't exist (`Smith(2020)`): in a sentence, that is prose. */
@@ -250,6 +292,7 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 	switch (node.type) {
 		case 'number':
 		case 'string':
+		case 'boolean':
 			return { value: node.value }
 		case 'variable':
 			return resolver.variable(node.name)
@@ -263,7 +306,7 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 		case 'unary': {
 			const operand = evaluate(node.operand, resolver)
 			if ('error' in operand) return operand
-			const n = toNumber(operand.value)
+			const n = arithmeticNumber(operand.value)
 			if (n === null) return { error: `Not a number: ${formatValue(operand.value)}` }
 			return { value: node.op === '-' ? -n : n }
 		}
@@ -272,9 +315,10 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 			if ('error' in left) return left
 			const right = evaluate(node.right, resolver)
 			if ('error' in right) return right
+			if (comparisons.has(node.op)) return compareValues(node.op, left.value, right.value)
 
-			const a = toNumber(left.value)
-			const b = toNumber(right.value)
+			const a = arithmeticNumber(left.value)
+			const b = arithmeticNumber(right.value)
 			if (node.op === '+' && (a === null || b === null)) {
 				return { value: formatValue(left.value) + formatValue(right.value) }
 			}
@@ -286,6 +330,28 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 			return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
 		}
 	}
+}
+
+/** A value as arithmetic reads it: a number (see `toNumber`), or TRUE and FALSE as 1 and 0, as in Sheets. */
+function arithmeticNumber(value: unknown): number | null {
+	return typeof value === 'boolean' ? Number(value) : toNumber(value)
+}
+
+/**
+ * A comparison's answer, TRUE or FALSE, by Sheets' rules (`compareValues` in the spreadsheet engine): text
+ * compares without regard to case, and numbers come before text, and text before TRUE and FALSE. As
+ * everywhere in note maths, text that is exactly a number counts as that number (a property `"5"`).
+ * A list or a range has no order: comparing one is an error.
+ */
+function compareValues(op: string, left: unknown, right: unknown): Result {
+	const list = [left, right].find((value) => typeof value === 'object' && value !== null)
+	if (list !== undefined) return { error: `Can't compare ${formatValue(list)}` }
+	const scalar = (value: unknown): Scalar => {
+		if (typeof value === 'string') return toNumber(value) ?? value
+		return typeof value === 'number' || typeof value === 'boolean' ? value : null
+	}
+	const value = engineBinary(op, scalar(left), scalar(right))
+	return typeof value === 'boolean' ? { value } : { error: `Unknown operator ${op}` }
 }
 
 function arithmetic(op: string, a: number, b: number): number | null {
@@ -309,7 +375,7 @@ function arithmetic(op: string, a: number, b: number): number | null {
 /** Numbers, and text that is exactly a number, count as numbers. */
 export function toNumber(value: unknown): number | null {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null
-	if (typeof value === 'string' && /^\s*[-+]?(\d+(\.\d+)?|\.\d+)\s*$/.test(value)) return Number(value)
+	if (typeof value === 'string' && /^\s*[-+]?(\d+(\.\d+)?|\.\d+)([eE][-+]?\d+)?\s*$/.test(value)) return Number(value)
 	return null
 }
 

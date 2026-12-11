@@ -66,12 +66,29 @@ describe('shouldEscapeDollar', () => {
 		expect(shouldEscapeDollar('text ', '$a = 1')).toBe(false)
 	})
 
-	test('not where maths typed at the start of a line closes, nor outside a plain assignment', () => {
+	test('not where maths typed at the start of a line closes, nor where no $ before it opened maths', () => {
 		expect(shouldEscapeDollar('$E = mc^2')).toBe(false)
 		expect(shouldEscapeDollar('$f = g(x)')).toBe(false)
-		expect(shouldEscapeDollar('$a == (')).toBe(false)
-		expect(shouldEscapeDollar('Price: $x = (')).toBe(false)
 		expect(shouldEscapeDollar('f(')).toBe(false)
+		expect(shouldEscapeDollar('SIN(')).toBe(false)
+		expect(shouldEscapeDollar('Total: 3 + ')).toBe(false)
+	})
+
+	test('in any calculation line, after a bracket, separator or operator, where the $ would close maths', () => {
+		// The `$` before it opened inline maths, which this one would close: `$a+$` would show as maths.
+		expect(shouldEscapeDollar('$a+')).toBe(true)
+		expect(shouldEscapeDollar('SIN($x) + COS(')).toBe(true)
+		expect(shouldEscapeDollar('{$x,')).toBe(true)
+		expect(shouldEscapeDollar('Price: $x = (')).toBe(true)
+		expect(shouldEscapeDollar('$a == (')).toBe(true)
+		expect(shouldEscapeDollar('- total: $a*')).toBe(true)
+		// After a space it can't close maths; an escaped `\$` opens none; bold ends maths opened inside it.
+		expect(shouldEscapeDollar('{$x, ')).toBe(false)
+		expect(shouldEscapeDollar('\\$a+')).toBe(false)
+		expect(shouldEscapeDollar('**$a**+')).toBe(false)
+		// A `$` in inline code opens nothing.
+		expect(shouldEscapeDollar('`$a` + ')).toBe(false)
+		expect(shouldEscapeDollar('`$a`+')).toBe(false)
 	})
 
 	test('not after a closing bold marker, in plain text, or when already escaped', () => {

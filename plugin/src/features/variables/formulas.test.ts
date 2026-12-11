@@ -240,3 +240,83 @@ describe("other notes' cells, through the service", () => {
 		expect(shown('=SUM(My Budget:A1:A2)', context)).toEqual([])
 	})
 })
+
+describe("an assignment's value written as a formula with its own =", () => {
+	/** Each variable's value at the end of the note, or its error. */
+	const values = (text: string) =>
+		Object.fromEntries(
+			[...evaluateNote(scan(text), noOutside).finalValues].map(([name, r]) => [name, 'value' in r ? r.value : { error: r.error }])
+		)
+
+	test("follows the formula rules: % is percent, & joins text, comparisons work", () => {
+		expect(values('**\\$tax = =10%**')).toEqual({ tax: 0.1 })
+		expect(values('\\$greeting = ="Hi " & "there"')).toEqual({ greeting: 'Hi there' })
+		expect(values('`$ok = =2>1`')).toEqual({ ok: true })
+		expect(values('```\n$n = =SUM(1;2)\n```')).toEqual({ n: 3 })
+		expect(values('**\\$a = 4**\n**\\$b = =\\$a * 50%**')).toEqual({ a: 4, b: 2 })
+	})
+
+	test('a lone value is one too; the note-maths value next to it keeps % as the remainder', () => {
+		expect(values('**\\$x = =4**')).toEqual({ x: 4 })
+		expect(values('**\\$r = 10 % 3**')).toEqual({ r: 1 })
+	})
+
+	test('asking with ` =` shows its answer, and an answer written after ` = ` is just the answer', () => {
+		expect(shown('**\\$tax = =10% =**')).toEqual(['formula =10% → " 0.1"'])
+		expect(values('**\\$tax = =10% =**')).toEqual({ tax: 0.1 })
+		expect(shown('**\\$tax = =10% = 0.1**')).toEqual(['formula =10% → null'])
+		expect(values('**\\$tax = =10% = 0.1**')).toEqual({ tax: 0.1 })
+		expect(shown('```\n$tax = =10% =\n```')).toEqual(['formula =10% → " 0.1"'])
+		// Without the asking `=` nothing is shown, as for any assignment.
+		expect(shown('**\\$tax = =10%**')).toEqual([])
+	})
+
+	test('needs a space before its =: `$a ==3` and `$a == $b` compare, they assign nothing', () => {
+		expect(values('**\\$a ==3**')).toEqual({})
+		expect(values('\\$a == \\$b')).toEqual({})
+		expect(values('**\\$a = =yes**')).toEqual({})
+	})
+})
+
+describe('comparisons in calculations and assignments', () => {
+	test('a calculation answers TRUE or FALSE, written as in Sheets', () => {
+		expect(shown('**\\$a = 2**\n**\\$b = 5**\n\\$a < \\$b + 1 =')).toEqual(['maths \\$a < \\$b + 1 → " TRUE"'])
+		expect(shown('**\\$a = 2**\n\\$a >= 3 =')).toEqual(['maths \\$a >= 3 → " FALSE"'])
+	})
+
+	test('an assignment of a comparison asks with ` =` like any other', () => {
+		const text = '**\\$a = 2**\n**\\$ok = \\$a >= 2 =**'
+		expect(shown(text)).toEqual(['maths \\$a >= 2 → " TRUE"'])
+		expect(evaluateNote(scan(text), noOutside).finalValues.get('ok')).toEqual({ value: true })
+	})
+
+	test('a line comparing is no equation to solve', () => {
+		expect(scan('**$a < $b = 3**').equations).toEqual([])
+		expect(scan('```\n$a + 1 > 2 = $b\n```').equations).toEqual([])
+		expect(scan('**$x + 2 = 3**').equations).toHaveLength(1)
+	})
+})
+
+describe('calculations in plain code blocks', () => {
+	test('are marked, so Reading view shows their answers in the code', () => {
+		const queries = scan('```\n2 + 2 =\n=SUM(1, 2)\n```\n3 + 3 =').queries
+		expect(queries.map((q) => [q.expression, q.inCode ?? false])).toEqual([
+			['2 + 2', true],
+			['=SUM(1, 2)', true],
+			['3 + 3', false]
+		])
+	})
+})
+
+describe("a drawing's texts read what calculations now read", () => {
+	const box = (text: string): BoxElement => ({ id: 'a', type: 'text', x: 0, y: 0, w: 100, h: 20, text })
+
+	test('comparisons, E notation, TRUE and an assignment written as a formula', () => {
+		const texts = ['**$tax = =10%**', '1e3 * $tax =', '$tax < 1 =', 'IF(TRUE, 1, 2) =']
+		const s = scan(drawingBlock({ version: 1, elements: texts.map((text, i) => ({ ...box(text), id: `t${i}`, y: i * 30 })) }))
+		const evaluation = evaluateNote(s, noOutside)
+		const answers = s.drawings![0].texts.flatMap((t) => t.scan.queries).map((q) => evaluation.answer(q))
+		expect(answers).toEqual([{ value: 100 }, { value: true }, { value: 1 }])
+		expect(evaluation.finalValues.get('tax')).toEqual({ value: 0.1 })
+	})
+})

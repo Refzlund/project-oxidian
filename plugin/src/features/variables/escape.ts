@@ -1,6 +1,6 @@
 import { linePrefixSource } from './query'
 import { variableNameSource } from './reference'
-import { opensInlineMaths } from './inline'
+import { inlineSpans, opensInlineMaths } from './inline'
 
 /**
  * Whether a `$` typed after `before` (the line's text up to the cursor) starts a variable that should be
@@ -16,6 +16,9 @@ import { opensInlineMaths } from './inline'
  *   `$total = $a+|`. There Obsidian would read the `$` as closing inline maths opened by the line's first
  *   `$`, which shows the line as maths and makes it no assignment (see `opensInlineMaths` in inline.ts).
  *   Never after a letter, digit or closing bracket, so maths typed at a line's start (`$E = mc^2$`) stays maths.
+ * - anywhere else on the line in the same places, when the `$` would close inline maths a `$` before it on
+ *   the line opened: a calculation's `$a+|`, `SIN($x) + COS(|`, `{$x,|`. Answering it would show part of the
+ *   line as maths. A first `$` (`SIN(|`) is left as typed: it opens nothing that a later escaped `$` closes.
  * - at the start of a line going on with a paragraph whose line above starts with a variable (`$a = 1`,
  *   then `|`): Reading view, unlike Live Preview, closes that line's open `$` with this one and shows both
  *   lines as maths. A line above that closes its own maths (`$E = mc^2$`) leaves the `$` alone.
@@ -27,9 +30,22 @@ export function shouldEscapeDollar(before: string, previousLine = ''): boolean {
 	const outsideCode = withoutInlineCode(before)
 	if (outsideCode === null) return false
 	if (isInOpenBraces(outsideCode)) return true
-	if (plainAssignmentStart.test(outsideCode) && /[([{,;+\-*/^%&<>=]$/.test(outsideCode)) return true
+	if (afterOperator.test(outsideCode) && (plainAssignmentStart.test(outsideCode) || closesInlineMaths(outsideCode))) return true
 	if (quoteMarkersOnly.test(outsideCode) && leavesDollarOpen(previousLine)) return true
 	return /(^|[\s([>|,;:"'“‘])(\*{2,3}|_{2,3})$/.test(outsideCode)
+}
+
+// A bracket, separator or operator: a `$` typed after one can close maths, as it follows no space.
+const afterOperator = /[([{,;+\-*/^%&<>=]$/
+
+/**
+ * Whether a `$` typed after `before` (a line's text, its code spans blanked) would close inline maths that
+ * a `$` before it opened, as Obsidian reads the line (see `inlineSpans`). The variable's name comes after
+ * it, so a letter stands in for what follows.
+ */
+function closesInlineMaths(before: string): boolean {
+	const typed = before.length
+	return inlineSpans(`${before}$x`).some((span) => span.to === typed + 1 && before[span.from] === '$')
 }
 
 // A line starting with a plain assignment, as the scanner reads one (`- $total =`).
@@ -66,7 +82,7 @@ function isInOpenBraces(text: string): boolean {
 }
 
 /** The text with complete inline code spans removed, or null if it ends inside an open code span. */
-function withoutInlineCode(text: string): string | null {
+export function withoutInlineCode(text: string): string | null {
 	let result = ''
 	let i = 0
 	while (i < text.length) {

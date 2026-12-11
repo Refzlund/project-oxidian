@@ -128,9 +128,16 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		if (statement.kind === 'assignment') {
 			const assignment = statement.item
 			const resolver = definingResolver(assignment.start)
-			// `{{$x = …}}` follows the formula rules, as `{{=…}}` and spreadsheet cells do; the others note maths.
-			const value = assignment.source === 'brace' ? calculatedValue : assignedValue
-			evaluated.push({ ...assignment, result: value(assignment.expression, resolver) })
+			// `{{$x = …}}` follows the formula rules, as `{{=…}}` and spreadsheet cells do, and so does a value
+			// written as a formula with its own `=` (`**$tax = =10%**`); the others note maths.
+			const { expression } = assignment
+			const result =
+				assignment.source === 'brace'
+					? calculatedValue(expression, resolver)
+					: expression.startsWith('=')
+						? calculatedValue(expression.slice(1), resolver)
+						: assignedValue(expression, resolver)
+			evaluated.push({ ...assignment, result })
 			continue
 		}
 

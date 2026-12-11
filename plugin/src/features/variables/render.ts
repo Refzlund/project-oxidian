@@ -32,12 +32,24 @@ export function answerText(answer: Answer): string | null {
 	return `${withEquals ? ' = ' : needsSpace ? ' ' : ''}${value}`
 }
 
-/** An answer's value as shown, without spacing; a formula's TRUE and FALSE are written as in Sheets. Null for errors. */
+/**
+ * An answer's value as shown, without spacing; TRUE and FALSE (a comparison's, say) are written as in
+ * Sheets. Null for errors.
+ */
 export function answerValueText(answer: Answer): string | null {
 	if (!('value' in answer.result)) return null
 	const { value } = answer.result
-	if (answer.query.formula && typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
 	return formatValue(value)
+}
+
+/**
+ * An answer as it is written into a note: each `$` in it as `\$`, so it never opens or closes Obsidian's
+ * inline maths with another `$` on the line (an answer that is text like `$5 or $6`). In a plain code
+ * block nothing is maths, and the `\` would show, so it is written as shown.
+ */
+export function writtenAnswer(text: string, inCode = false): string {
+	return inCode ? text : text.replace(/(?<!\\)\$/g, () => '\\$')
 }
 
 /** The hover text for an assignment of a variable named like a cell (`$Q1`). */
