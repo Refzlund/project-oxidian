@@ -36,6 +36,16 @@ function shape(node: Node): string {
 			return `(${shape(node.left)} : ${shape(node.right)})`
 		case 'empty':
 			return '_'
+		case 'equation':
+			return `(${shape(node.left)} == ${shape(node.right)})`
+		case 'value':
+			return `value(${String(node.value)})`
+		case 'unit':
+		case 'convert':
+			return `${node.type}(${shape(node.operand)} ${node.unit})`
+		case 'prefix':
+		case 'postfix':
+			return `${node.type}(${node.op} ${shape(node.operand)})`
 	}
 }
 
@@ -83,6 +93,19 @@ describe('values and calls', () => {
 
 	test('array literals: `,` between columns, `;` between rows', () => {
 		expect(parsed('={1,2;3,-4}')).toBe('{1 2 ; 3 (-4)}')
+	})
+
+	test('`==` directly in an argument is an equation, looser than every operator', () => {
+		expect(parsed('=SOLVE($x^2 + 1 == 0, $x)')).toBe('SOLVE(((($x ^ 2) + 1) == 0) $x)')
+		expect(parsed('=F(A1 = 1 == TRUE)')).toContain('F(((ref(')
+		expect(parsed('=F(A1 = 1 == TRUE)')).toContain(' = 1) == true))')
+		expect(parsed('=F(1 == 2; 3)')).toBe('F((1 == 2) 3)')
+	})
+
+	test('`==` anywhere else stays a parse error, as it always was', () => {
+		for (const formula of ['=1 == 1', '=(1 == 1)', '=F((1 == 1))', '=F(1 == 2 == 3)', '={1 == 1}', '=F(1 = = 1)', '=F(1 === 1)', '=F(1 ==)']) {
+			expect(parseFormula(formula)).toMatchObject({ ok: false })
+		}
 	})
 
 	test('parse errors carry a position', () => {

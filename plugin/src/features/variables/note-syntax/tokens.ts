@@ -1,0 +1,101 @@
+/*
+	──────────────────────────────
+	      Note maths tokens
+	──────────────────────────────
+	Splits note maths into tokens with a list of readers, each knowing one kind of token. At each position
+	(after spaces) the readers are tried in their `order`, and the first that reads a token wins, so a
+	notation that must win over another (`3i` over the number `3`) takes a lower order.
+
+	→ KEY: tokenizing is cheap and runs many times per line: `findQuery` (`query.ts`) tries every place a
+	  calculation could start. A reader is one sticky regex or a character test, never a search.
+	→ NOTE: a stretch no reader reads makes the whole text not note maths (null), as `readsAsNoteMaths`
+	  needs: prose and LaTeX are told from maths this way.
+*/
+
+import { findBraces, type BraceMatch } from '../brace'
+
+/** What a stretch of note maths is, and where it is in the text (`start` inclusive, `end` exclusive). */
+export type Token = { start: number; end: number } & (
+	| { kind: 'number'; value: number }
+	| { kind: 'string'; value: string }
+	/** `TRUE` or `FALSE`, in any case. */
+	| { kind: 'boolean'; value: boolean }
+	/** `$name` or `\$name`, without the `$`. */
+	| { kind: 'variable'; name: string }
+	/** `{{…}}`; `raw` is the text between the braces. */
+	| { kind: 'reference'; raw: string }
+	/** A function's name with the `(` straight after it, upper case. */
+	| { kind: 'function'; name: string }
+	/** An operator as written: `+`, `<=`, `==`… */
+	| { kind: 'operator'; op: string }
+	/** A bracket or separator: `( ) { } , ;`. */
+	| { kind: 'punctuation'; char: string }
+)
+
+/** The text being read, with what its readers share about it. */
+export interface Source {
+	readonly text: string
+	/** The `{{…}}` that starts exactly at `at`, if one does. */
+	braceAt(at: number): BraceMatch | undefined
+}
+
+/** Reads one kind of token. */
+export interface TokenReader {
+	/**
+	 * Its place among the readers: lower runs first, and the first to read a token wins. Today's readers are
+	 * 100 apart (`core.ts`), so a notation can slot in between them.
+	 */
+	readonly order: number
+	/**
+	 * The token starting exactly at `at` (never at a space), or null when it isn't one of this reader's.
+	 * @param before - the tokens read so far, for a token that only exists in context (an array's `}`)
+	 */
+	read(source: Source, at: number, before: readonly Token[]): Token | null
+}
+
+const spaces = /\s*/y
+
+/**
+ * The tokens of `text`, or null when some stretch of it is no token any reader reads.
+ * @param readers - sorted by `order`
+ */
+export function tokenize(text: string, readers: readonly TokenReader[]): Token[] | null {
+	const tokens: Token[] = []
+	const source = sourceOf(text)
+	let at = 0
+	while (at < text.length) {
+		spaces.lastIndex = at
+		spaces.exec(text)
+		const start = spaces.lastIndex
+		if (start === text.length) break
+		const token = readAt(source, start, readers, tokens)
+		if (!token) return null
+		tokens.push(token)
+		at = token.end
+	}
+	return tokens
+}
+
+/** The first token a reader reads at `at`, in reader order. */
+function readAt(source: Source, at: number, readers: readonly TokenReader[], before: readonly Token[]): Token | null {
+	for (const reader of readers) {
+		const token = reader.read(source, at, before)
+		if (token) return token
+	}
+	return null
+}
+
+/**
+ * A text's source. Its `{{…}}` are found once, the first time a reader asks: looking for each one's end
+ * from where it starts made a line full of them quadratic.
+ */
+function sourceOf(text: string): Source {
+	let braces: Map<number, BraceMatch> | null = null
+	return {
+		text,
+		braceAt(at) {
+			braces ??= new Map(findBraces(text).map((match) => [match.from, match]))
+			return braces.get(at)
+		}
+	}
+}

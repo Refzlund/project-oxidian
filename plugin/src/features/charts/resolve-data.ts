@@ -16,7 +16,8 @@
 
 import { chartNumber } from '../math/coerce'
 import { isRich, type Rich } from '../math/value'
-import { evaluate, formatValue, parseStrict, type Node, type Resolver, type Result } from '../variables/expression'
+import type { Node } from '../sheets/engine/parse'
+import { evaluate, formatValue, parseStrict, type Resolver, type Result } from '../variables/expression'
 import { parseReference, type ReferenceTarget } from '../variables/reference'
 import { formatCell, parseSheetRangeReference, quoteSheetName, type SheetRangeReference } from '../sheets/address'
 import type { ChartCell, ChartDataSource, ChartTable } from './definition'
@@ -158,7 +159,7 @@ function sheetCell(value: unknown): ChartCell {
 function usesValues(node: Node): boolean {
 	switch (node.type) {
 		case 'variable':
-		case 'reference':
+		case 'external':
 			return true
 		case 'unary':
 			return usesValues(node.operand)
