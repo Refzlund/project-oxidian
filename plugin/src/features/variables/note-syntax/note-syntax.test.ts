@@ -136,6 +136,9 @@ describe('array literals', () => {
 		expect(readsAsNoteMaths('{{')).toBe(false)
 		expect(readsAsNoteMaths('107}}')).toBe(false)
 		expect(readsAsNoteMaths('2 }')).toBe(false)
+		// A `}` after the array it closed is stray too.
+		expect(readsAsNoteMaths('{1} }')).toBe(false)
+		expect(readsAsNoteMaths('SUM({1, {2}}) + 3}}')).toBe(false)
 		expect(readsAsNoteMaths('SUM({1,')).toBe(true)
 		expect(parseStrict('{}')).toBeNull()
 		expect(parseStrict('{1, 2')).toBeNull()
