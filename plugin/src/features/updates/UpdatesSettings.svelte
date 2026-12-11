@@ -9,7 +9,7 @@
 	import { formatAgo } from '../sync/status-text'
 	import type { Updates } from './index'
 	import { PLUGIN_REPO } from './updater'
-	import { isRepo, SERVER_README, workflowPage } from './server-updater'
+	import { isOwnRepo, isRepo, SERVER_README, workflowPage } from './server-updater'
 
 	interface Props {
 		updates: Updates
@@ -50,8 +50,8 @@
 		server = health ? { version: health.version, autoUpdate: health.autoUpdate, latest, ...(health.repo ? { repo: health.repo } : {}) } : null
 	}
 
-	/** The server's repository: as set here, else as the server reports it. */
-	const repo = $derived(isRepo(settings.data.updates.serverRepo) ? settings.data.updates.serverRepo : (server?.repo ?? null))
+	/** The server's repository: as set here, else as the server reports it; never the public release repository. */
+	const repo = $derived(isOwnRepo(settings.data.updates.serverRepo) ? settings.data.updates.serverRepo : isOwnRepo(server?.repo) ? server!.repo! : null)
 
 	async function checkServer() {
 		serverBusy = true
@@ -117,7 +117,7 @@
 		const how = server.autoUpdate
 			? ' Your copy of the server repository updates it every 6 hours; to update now, run its workflow "Update Oxidian server".'
 			: ' Automatic updates are off; run the workflow "Update Oxidian server" in your copy of the server repository to update.'
-		return state + how + ' This switch only takes effect once your server repository has the variable OXIDIAN_SERVER_URL; without it, scheduled runs always update. Servers deployed before 0.1.9 need their update.yml replaced once to get the 6-hour schedule.'
+		return `${state}${how} This switch only takes effect once your server repository has the variable OXIDIAN_SERVER_URL; without it, scheduled runs always update. Servers deployed before 0.1.9 need their update.yml replaced once to get the 6-hour schedule. If your server repository has no such workflow (Cloudflare's Deploy button can leave it out), "Check for server updates" adds it when an update is out, given a token that may.`
 	})
 </script>
 
@@ -147,7 +147,7 @@
 	</SettingItem>
 	<SettingItem
 		name="GitHub token"
-		description="Lets the button above run your server repository's update workflow. Make a fine-grained token on GitHub (Settings → Developer settings → Fine-grained tokens) with access to only that repository and the permission &quot;Actions: Read and write&quot;, and keep it in Obsidian's keychain. It stays on this device."
+		description="Lets the button above run your server repository's update workflow. Make a fine-grained token on GitHub (Settings → Developer settings → Fine-grained tokens) with access to only that repository and the permissions &quot;Actions&quot;, &quot;Contents&quot; and &quot;Workflows&quot; set to &quot;Read and write&quot; (the last two let it add the update workflow when the repository has none), and keep it in Obsidian's keychain. It stays on this device."
 	>
 		<div use:tokenPicker></div>
 	</SettingItem>
@@ -164,6 +164,10 @@
 			onchange={(v) => {
 				const s = v.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '')
 				if (s !== '' && !isRepo(s)) return
+				if (s !== '' && !isOwnRepo(s)) {
+					new Notice('That is the public Oxidian server release. Enter your own copy, the repository the Deploy button made.')
+					return
+				}
 				settings.data.updates.serverRepo = s
 				settings.changed()
 			}}

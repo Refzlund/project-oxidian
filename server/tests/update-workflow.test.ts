@@ -85,3 +85,11 @@ test('updating a deployed copy keeps its names and takes the new server', async 
 		await rm(dir, { recursive: true, force: true });
 	}
 }, 60_000);
+
+/** The public release repository carries the workflow for copies to start from; it must not run there. */
+test('the update job is skipped in the public release repository and runs in a copy', async () => {
+	const { UPDATE_WORKFLOW } = await import('../scripts/update-files');
+	const { SERVER_REPO } = await import('@oxidian/protocol');
+	const job = (Bun.YAML.parse(UPDATE_WORKFLOW) as { jobs: { update: { if?: string } } }).jobs.update;
+	expect(job.if).toBe(`github.repository != '${SERVER_REPO}'`);
+});

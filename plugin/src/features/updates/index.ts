@@ -1,7 +1,7 @@
 import { apiVersion, Notice, requestUrl } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { checkDue, checkPlugin, latestServer, type CheckResult, type UpdatePorts } from './updater'
-import { updateServer, type ServerUpdateResult } from './server-updater'
+import { updateServer, WORKFLOW_SOURCE, type ServerUpdateResult } from './server-updater'
 
 const LAST_CHECK = 'oxidian-last-update-check'
 /** How often to look whether a check is due (a computer that slept through the 6 hours checks soon after waking). */
@@ -71,6 +71,7 @@ export class Updates {
 		const result = await updateServer({
 			health: async () => (await this.plugin.sync?.serverHealth()) ?? null,
 			latest: () => this.latestServer(),
+			workflowSource: async () => (await requestUrl({ url: WORKFLOW_SOURCE })).text,
 			token: () => {
 				const name = settings.data.updates.githubTokenSecret.trim()
 				if (!name) return null

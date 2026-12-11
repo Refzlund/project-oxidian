@@ -1,6 +1,7 @@
 import { pictureStyles, type PictureStyle } from '../features/image-properties/parse'
 import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
 import { colorNames, opacityLevels } from '../shared/colors'
+import { isOwnRepo } from '../features/updates/server-updater'
 
 export interface ImagePropertiesSettings {
 	enabled: boolean
@@ -336,7 +337,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			clock: oneOf(clockModes)
 		}),
 		updates: section(data.updates, defaultSettings.updates, {
-			serverRepo: (v) => typeof v === 'string' && (v === '' || /^[\w.-]+\/[\w.-]+$/.test(v))
+			// The public release repository is never the user's own server; an earlier search could have saved it.
+			serverRepo: (v) => typeof v === 'string' && (v === '' || isOwnRepo(v))
 		}),
 		sync: section(data.sync, defaultSettings.sync, {
 			color: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)

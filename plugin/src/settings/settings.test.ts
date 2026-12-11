@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { SERVER_REPO } from '@oxidian/protocol'
 import { defaultSettings, withDefaults } from './settings'
 
 describe('Danish addresses', () => {
@@ -25,6 +26,11 @@ describe('withDefaults', () => {
 		expect(settings.imageProperties.defaultStyle).toBe('circle')
 		expect(settings.imageProperties.livePreview).toBe(false)
 		expect(settings.imageProperties.pictureProperty).toBe('Picture')
+	})
+
+	test('a saved server repository is kept, unless it is the public release repository', () => {
+		expect(withDefaults({ updates: { serverRepo: 'me/oxidian-sync' } }).updates.serverRepo).toBe('me/oxidian-sync')
+		expect(withDefaults({ updates: { serverRepo: SERVER_REPO } }).updates.serverRepo).toBe('')
 	})
 
 	test('replaces invalid saved values with defaults', () => {

@@ -20,6 +20,8 @@ permissions:
   contents: write
 jobs:
   update:
+    # The public release repository carries this file too, for the copies to start from; it has nothing to update.
+    if: github.repository != '${SERVER_REPO}'
     runs-on: ubuntu-latest
     steps:
       - name: Is automatic updating on?

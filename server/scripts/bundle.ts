@@ -76,11 +76,17 @@ bucket names, and pushes; Cloudflare then redeploys by itself. To update straigh
 server → Run workflow**. If GitHub asks, enable Actions for the repository first. (GitHub pauses scheduled workflows
 in repositories with no activity for 60 days; running it once by hand starts it again.)
 
+**No "Update Oxidian server" under Actions?** Cloudflare's Deploy button can leave the workflow out of your copy.
+Add it once: in your copy, create the file \`.github/workflows/update.yml\` with the contents of
+[the public repository's](https://github.com/${SERVER_REPO}/blob/next/.github/workflows/update.yml), or let Oxidian's
+button below add it.
+
 **Updating from Obsidian:** **Settings → Oxidian → Updates → Check for server updates** runs that workflow for you
-when a newer server is out, then waits until your server reports the new version. It needs a fine-grained GitHub
-token (GitHub → Settings → Developer settings → Fine-grained tokens) with access to only this repository and the
-permission **Actions: Read and write**, kept in Obsidian's keychain under **GitHub token**. Without a token the
-button opens this workflow's page.
+when a newer server is out, then waits until your server reports the new version; if your copy has no workflow, it
+adds it first. It needs a fine-grained GitHub token (GitHub → Settings → Developer settings → Fine-grained tokens)
+with access to only your copy and the permissions **Actions**, **Contents** and **Workflows** set to **Read and
+write** (Actions alone is enough once the workflow is there), kept in Obsidian's keychain under **GitHub token**.
+Without a token the button opens this workflow's page (if your copy has none yet, add it as above).
 
 **Turning automatic updates off:** switch off "Update the server automatically" in Oxidian's settings, and add a
 repository variable \`OXIDIAN_SERVER_URL\` with your server's address (Settings → Secrets and variables → Actions →
