@@ -9,9 +9,11 @@
 
 	→ KEY: work is bounded by the grid: at most `maxGridCells` cells for all a plot's implicit curves and
 	  regions together (`gridSize`), one evaluation per grid corner and one per crossing found.
-	→ KEY: a sign change is believed only where the difference is (nearly) 0 at the interpolated point. At a
-	  pole (`TAN($x) = $y`) the sign flips across the asymptote but the value there is huge, so no false
-	  segment is drawn along it.
+	→ KEY: a sign change is believed only where the difference really is (nearly) 0 on the edge (`edgeRoot`:
+	  the straight-line guess, else halving the edge). At a pole (`TAN($x) = $y`) the sign flips across the
+	  asymptote but the value there is huge, so no false segment is drawn along it.
+	→ KEY: regions compare the TRUE values (`MAX($x, 0) <= 0` holds where it is exactly 0); only the contour
+	  counts a corner of exactly 0 as just above it. A saddle cell is joined the same way in both (`saddleJoins`).
 	→ NOTE: a cell whose four corners don't all have a value is left out (the curve isn't defined there), and
 	  a saddle cell (two opposite corners on each side) is split by its centre's sign.
 */
@@ -65,9 +67,7 @@ export function sampleGrid(g: PlaneFunction, x: readonly [number, number], y: re
 		const py = y[0] + ((y[1] - y[0]) * j) / rows
 		for (let i = 0; i <= cols; i++) {
 			const v = g(x[0] + ((x[1] - x[0]) * i) / cols, py)
-			// (A corner exactly on the curve counts as just above it: else the cells around it each cut it off
-			// with a segment of no length, and the curve falls apart into loops there.)
-			values[j * (cols + 1) + i] = v === 0 ? Number.MIN_VALUE : v !== null && Number.isFinite(v) ? v : Number.NaN
+			values[j * (cols + 1) + i] = v !== null && Number.isFinite(v) ? v : Number.NaN
 		}
 	}
 	return { x, y, cols, rows, values }
@@ -83,20 +83,58 @@ function cellCorners(grid: Grid, i: number, j: number): { p: PlanePoint; v: numb
 	return [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]
 }
 
-/** Where `g` is 0 along the edge from `a` to `b` (opposite signs), by straight-line interpolation. */
-function crossing(a: { p: PlanePoint; v: number }, b: { p: PlanePoint; v: number }): PlanePoint {
-	const t = a.v / (a.v - b.v)
-	return { x: a.p.x + (b.p.x - a.p.x) * t, y: a.p.y + (b.p.y - a.p.y) * t }
-}
+/** A grid corner: its place and the value there. */
+type Corner = { p: PlanePoint; v: number }
 
 /**
- * Whether a crossing is real: `g` must be near 0 there, not merely change sign (a pole changes sign too).
- * @param scale - the smaller of the two corner values' sizes: at a real crossing `g` is nearer 0 than
- *   either corner; beside a pole, the interpolated point lands on the small side but `g` there isn't smaller
+ * An edge's two ends in one fixed order (left to right, then bottom to top), so the two cells sharing an
+ * edge work its crossing out the same way and get the same point, which `joinSegments` relies on.
  */
-function isRealCrossing(g: PlaneFunction, p: PlanePoint, scale: number): boolean {
-	const v = g(p.x, p.y)
-	return v !== null && Number.isFinite(v) && Math.abs(v) <= scale * 0.5
+const ordered = (a: Corner, b: Corner): [Corner, Corner] => (b.p.x < a.p.x || (b.p.x === a.p.x && b.p.y < a.p.y) ? [b, a] : [a, b])
+
+/** The point a fraction `t` of the way from `a` to `b`. */
+const along = (a: Corner, b: Corner, t: number): PlanePoint => ({ x: a.p.x + (b.p.x - a.p.x) * t, y: a.p.y + (b.p.y - a.p.y) * t })
+
+/** Where `g` is 0 along an edge whose ends have opposite signs, by straight-line interpolation. */
+function crossing(first: Corner, second: Corner): PlanePoint {
+	const [a, b] = ordered(first, second)
+	return along(a, b, a.v / (a.v - b.v))
+}
+
+/** Halvings of an edge, at most, to tell a crossing the straight line misplaces from a pole. */
+const edgeHalvings = 40
+
+/**
+ * Where `g` really is 0 along an edge whose ends have opposite signs, or null when it isn't anywhere (a pole:
+ * `TAN($x) = $y` changes sign across its asymptote without being 0). The straight-line crossing is kept when
+ * `g` is nearer 0 there than at either end; otherwise the edge is halved towards the sign change until `g`
+ * is close to 0 (a real crossing the straight line misplaced, where the curve bends inside the cell) or the
+ * edge is used up with `g` still large (a pole).
+ */
+function edgeRoot(g: PlaneFunction, first: Corner, second: Corner): PlanePoint | null {
+	const [a, b] = ordered(first, second)
+	const guess = crossing(a, b)
+	const small = Math.min(Math.abs(a.v), Math.abs(b.v))
+	const atGuess = g(guess.x, guess.y)
+	if (atGuess !== null && Number.isFinite(atGuess) && Math.abs(atGuess) <= small * 0.5) return guess
+	const scale = Math.max(Math.abs(a.v), Math.abs(b.v))
+	let lo = 0
+	let hi = 1
+	let low = a.v
+	for (let k = 0; k < edgeHalvings; k++) {
+		const t = (lo + hi) / 2
+		const at = along(a, b, t)
+		const v = g(at.x, at.y)
+		if (v === null || !Number.isFinite(v)) return null
+		if (Math.abs(v) <= scale * 1e-9) return at
+		if (v > 0 === low > 0) {
+			lo = t
+			low = v
+		} else hi = t
+	}
+	const at = along(a, b, (lo + hi) / 2)
+	const v = g(at.x, at.y)
+	return v !== null && Math.abs(v) <= scale * 1e-6 ? at : null
 }
 
 /**
@@ -106,9 +144,12 @@ function isRealCrossing(g: PlaneFunction, p: PlanePoint, scale: number): boolean
  */
 export function contourSegments(g: PlaneFunction, grid: Grid): [PlanePoint, PlanePoint][] {
 	const segments: [PlanePoint, PlanePoint][] = []
+	const tiny = Math.hypot((grid.x[1] - grid.x[0]) / grid.cols, (grid.y[1] - grid.y[0]) / grid.rows) * 1e-9
 	for (let j = 0; j < grid.rows; j++) {
 		for (let i = 0; i < grid.cols; i++) {
-			const corners = cellCorners(grid, i, j)
+			// (A corner exactly on the curve counts as just above it, HERE only: else the cells around it each cut it
+			// off with a segment of no length, and the curve falls apart into loops there. Regions use true values.)
+			const corners = cellCorners(grid, i, j).map((c) => (c.v === 0 ? { p: c.p, v: Number.MIN_VALUE } : c))
 			if (corners.some((c) => Number.isNaN(c.v))) continue
 			// The edges (0-1, 1-2, 2-3, 3-0) where the sign changes, each with its crossing.
 			const cuts: PlanePoint[] = []
@@ -116,19 +157,39 @@ export function contourSegments(g: PlaneFunction, grid: Grid): [PlanePoint, Plan
 				const a = corners[e]
 				const b = corners[(e + 1) % 4]
 				if (a.v > 0 === b.v > 0) continue
-				const p = crossing(a, b)
-				if (isRealCrossing(g, p, Math.min(Math.abs(a.v), Math.abs(b.v)))) cuts.push(p)
+				const p = edgeRoot(g, a, b)
+				if (p) cuts.push(p)
 			}
-			if (cuts.length === 2) segments.push([cuts[0], cuts[1]])
+			// (Shorter than a billionth of a cell is no segment: two cuts at the same corner, apart only by rounding.)
+			const add = (a: PlanePoint, b: PlanePoint) => {
+				if (Math.hypot(a.x - b.x, a.y - b.y) > tiny) segments.push([a, b])
+			}
+			if (cuts.length === 2) add(cuts[0], cuts[1])
 			else if (cuts.length === 4) {
-				// A saddle: the centre's side decides which corners the two segments cut off.
-				const centre = corners.reduce((sum, c) => sum + c.v, 0) / 4
-				const insideFirst = corners[0].v > 0 === centre > 0
-				segments.push(insideFirst ? [cuts[0], cuts[1]] : [cuts[0], cuts[3]], insideFirst ? [cuts[2], cuts[3]] : [cuts[1], cuts[2]])
+				// A saddle: the corners on the centre's side are joined through it (`saddleJoins`, as regions do).
+				const joined = saddleJoins(corners.map((c) => c.v > 0), corners.reduce((sum, c) => sum + c.v, 0) / 4 > 0)
+				if (joined[0]) {
+					add(cuts[0], cuts[1])
+					add(cuts[2], cuts[3])
+				} else {
+					add(cuts[0], cuts[3])
+					add(cuts[1], cuts[2])
+				}
 			}
 		}
 	}
 	return segments
+}
+
+/**
+ * At a saddle cell (opposite corners alike: `side` is each corner's side, alternating), which corners are
+ * joined through the middle: those on the centre's side. Contours and regions both ask this, so a region's
+ * shading and its edge agree.
+ * @param centreSide - the side the cell's centre (its corners' average) is on
+ * @returns for each corner, whether it is joined to the opposite corner through the middle
+ */
+function saddleJoins(side: boolean[], centreSide: boolean): boolean[] {
+	return side.map((s) => s === centreSide)
 }
 
 /** Whether a value satisfies a comparison of `g` with 0. */
@@ -170,6 +231,17 @@ export function regionShapes(grid: Grid, relation: Exclude<Relation, '='>): Regi
 			}
 			endRun(i)
 			if (!inside.some(Boolean)) continue
+			const saddle = inside[0] === inside[2] && inside[1] === inside[3] && inside[0] !== inside[1]
+			const centre = corners.reduce((sum, c) => sum + c.v, 0) / 4
+			if (saddle && !saddleJoins(inside, holds(centre, relation))[inside.indexOf(true)]) {
+				// The two inside corners aren't joined through the middle: a triangle at each.
+				for (const k of [0, 1, 2, 3].filter((k) => inside[k])) {
+					const before = corners[(k + 3) % 4]
+					const after = corners[(k + 1) % 4]
+					region.polygons.push([crossing(before, corners[k]), corners[k].p, crossing(corners[k], after)])
+				}
+				continue
+			}
 			// Walk the cell's outline, keeping the corners inside and the crossings between them.
 			const polygon: PlanePoint[] = []
 			for (let e = 0; e < 4; e++) {
@@ -201,6 +273,17 @@ export function regionArea(region: Region): number {
 }
 
 /**
+ * The largest coordinate, by size, of any segment's end (at least 1e-300).
+ * → GOTCHA: a loop, never `Math.max(...points)`: spreading that many arguments throws a RangeError (in V8
+ *   from about 130,000, in JavaScriptCore about 500,000), and a fine grid has that many.
+ */
+export function segmentsExtent(segments: readonly (readonly [PlanePoint, PlanePoint])[]): number {
+	let extent = 1e-300
+	for (const segment of segments) for (const p of segment) extent = Math.max(extent, Math.abs(p.x), Math.abs(p.y))
+	return extent
+}
+
+/**
  * Joins segments that meet end to end into longer lines, so a dashed edge dashes along the whole curve
  * (a dash pattern starts again at every separate segment) and the path is shorter.
  * @param segments - from `contourSegments`; two cells' segments meet at the crossing on their shared edge
@@ -209,7 +292,7 @@ export function regionArea(region: Region): number {
 export function joinSegments(segments: readonly (readonly [PlanePoint, PlanePoint])[]): PlanePoint[][] {
 	// (A crossing is worked out once from each side of its edge: equal up to rounding, so ends are matched
 	// to a billionth of the lines' extent. Not to significant digits: near 0 those tell noise apart.)
-	const extent = Math.max(1e-300, ...segments.flat().map((p) => Math.max(Math.abs(p.x), Math.abs(p.y))))
+	const extent = segmentsExtent(segments)
 	const unit = extent * 1e-9
 	const key = (p: PlanePoint) => `${Math.round(p.x / unit)},${Math.round(p.y / unit)}`
 	const ends = new Map<string, number[]>()

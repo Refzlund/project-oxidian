@@ -145,7 +145,7 @@ const isRecord = (value: unknown): value is Json => typeof value === 'object' &&
  * written back unchanged.
  *
  * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`).
- * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
+ * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
  *   `name` + `range`, a named range.
  * - Duplicates keep the first: sheets by id, cells by sheet + address, named ranges by name
  *   (case-insensitively, as formulas read them), charts by id.
@@ -195,9 +195,12 @@ export function parseSheet(source: string): Spreadsheet {
 			continue
 		}
 		if (kind === 'plot') {
-			// A function plot is held as a chart with a plot definition, so it moves and merges as one.
-			const { plot, source, ...rest } = value
-			if (firstOf(seen, `chart:${plot}`)) charts.push({ line, chart: { ...rest, chart: plot as string, definition: plotDefinition(source as string) } as SheetChartData })
+			// A function plot is held as a chart with a plot definition, so it moves and merges as one. Its
+			// sheet is written `on` (see `plotLine`). A line also carrying a key the chart it becomes would
+			// overwrite (from a newer version) is kept whole in `broken` rather than losing that key.
+			const { plot, source, on, ...rest } = value
+			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
+			if (!clashes && firstOf(seen, `chart:${plot}`)) charts.push({ line, chart: { ...rest, chart: plot as string, sheet: on as string, definition: plotDefinition(source as string) } as SheetChartData })
 			else broken.push(line)
 			continue
 		}
@@ -265,15 +268,19 @@ const headerKeys = ['type', 'version']
 const sheetKeys = ['sheet', 'name', 'order', 'color', 'cols', 'rows', 'frozenRows', 'frozenCols', 'hiddenRows', 'hiddenCols', 'merges', 'filter']
 const nameKeys = ['name', 'range']
 const chartKeys = ['chart', 'name', 'sheet', 'anchor', 'definition']
-const plotKeys = ['plot', 'name', 'sheet', 'anchor', 'source']
+const plotKeys = ['plot', 'name', 'on', 'anchor', 'source']
 
 /**
- * A function plot's line: its own kind, `{"plot": id, …, "source": lines}`, so a version without plots keeps
- * it in `broken` and writes it back as it was, rather than reading it as a chart it can't draw.
+ * A function plot's line: its own kind, `{"plot": id, "name", "on": sheet, "anchor", "source": lines}`, so a
+ * version without plots keeps it in `broken` and writes it back as it was.
+ * → GOTCHA: its sheet is `on`, never `sheet`. A version before plots reads ANY line with string `sheet` and
+ *   `name` as a tab: a plot line written with `sheet` became a ghost tab there (`sheet-plots.test.ts` runs
+ *   a frozen copy of that `lineKind` over a real plot line). Never give it `range` either (`name` +
+ *   `range` is a named range), `chart`, or `sheet` + `cell`.
  */
 function plotLine(chart: SheetChartData & { definition: SheetPlotDefinition }): string {
-	const { chart: id, definition, ...rest } = chart
-	return line({ plot: id, ...rest, source: definition.plot }, plotKeys)
+	const { chart: id, sheet, definition, ...rest } = chart
+	return line({ plot: id, on: sheet, ...rest, source: definition.plot }, plotKeys)
 }
 const cellKeys = ['sheet', 'cell', 'input', 'format', 'style']
 
@@ -301,7 +308,7 @@ function lineKind(value: unknown): LineKind | null {
 	if (!isRecord(value)) return null
 	if (value.type === 'oxidian-sheet') return 'header'
 	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
-	if (typeof value.plot === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && typeof value.source === 'string' ? 'plot' : null
+	if (typeof value.plot === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.source === 'string' ? 'plot' : null
 	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
 	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
 	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'

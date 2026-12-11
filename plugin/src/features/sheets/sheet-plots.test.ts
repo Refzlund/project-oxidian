@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { parseCell } from './address'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { parseSheet, serializeSheet } from './format'
@@ -29,7 +30,7 @@ describe('the plot line', () => {
 		const spreadsheet = withPlot({ A1: '1' }, 'y = {{B2}}\n$x in A2')
 		const text = serializeSheet(spreadsheet)
 		const line = text.split('\n').find((l) => l.includes('"plot"'))!
-		expect(JSON.parse(line)).toEqual({ plot: 'p1', name: 'Plot', sheet: 's1', anchor, source: 'y = {{B2}}\n$x in A2' })
+		expect(JSON.parse(line)).toEqual({ plot: 'p1', name: 'Plot', on: 's1', anchor, source: 'y = {{B2}}\n$x in A2' })
 		expect(text).not.toContain('"chart":"p1"')
 		const read = parseSheet(text)
 		expect(read.charts).toEqual(spreadsheet.charts)
@@ -43,10 +44,22 @@ describe('the plot line', () => {
 		expect(parseSheet(twice).broken).toHaveLength(1)
 	})
 
-	test("a line that isn't one (no source) is kept as broken, as an older version keeps a plot line", () => {
-		const read = parseSheet('{"type":"oxidian-sheet","version":1}\n{"plot":"p1","sheet":"s1","anchor":{}}')
+	test("a line that isn't one (no source) is kept as broken", () => {
+		const read = parseSheet('{"type":"oxidian-sheet","version":1}\n{"plot":"p1","name":"Plot","on":"s1","anchor":{}}')
 		expect(read.charts).toEqual([])
-		expect(read.broken).toEqual(['{"plot":"p1","sheet":"s1","anchor":{}}'])
+		expect(read.broken).toEqual(['{"plot":"p1","name":"Plot","on":"s1","anchor":{}}'])
+	})
+
+	test('a version before plots reads a real plot line as nothing at all (kept in broken)', () => {
+		const line = serializeSheet(withPlot({}, 'y = {{B2}}', ['Sheet 2'])).split('\n').find((l) => l.includes('"plot"'))!
+		expect(lineKindBeforePlots(JSON.parse(line))).toBeNull()
+	})
+
+	test('a plot line carrying a key its chart would overwrite (a newer version) is kept whole', () => {
+		const text = serializeSheet(withPlot({}, 'y = $x')).replace('"source"', '"definition":{"type":"x"},"source"')
+		const read = parseSheet(text)
+		expect(read.charts).toEqual([])
+		expect(read.broken.some((l) => l.includes('"definition":{"type":"x"}'))).toBe(true)
 	})
 
 	test('merges as a chart does', () => {
@@ -111,3 +124,18 @@ describe('plotting a formula over a cell', () => {
 		expect(sheetPlotParts(source(other), plotOf(other)).problems[0].message).toMatch(/Only a curve's own variable/)
 	})
 })
+
+/**
+ * FROZEN copy of `format.ts`'s `lineKind` as it was before plots (8929342), for checking what a version
+ * without plots makes of a plot line. Never update it: it stands for code already on people's devices.
+ */
+function lineKindBeforePlots(value: unknown): string | null {
+	const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+	if (!isRecord(value)) return null
+	if (value.type === 'oxidian-sheet') return 'header'
+	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
+	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
+	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
+	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
+	return null
+}
