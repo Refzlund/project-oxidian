@@ -16,6 +16,8 @@
 	  the other kinds; only TEXT, whose result is data, always writes English (`formatWithCode`).
 */
 
+import { isRich } from '../math/value'
+import { cellDisplay } from '../math/value-text'
 import { applyFormatCode, formatCodeShows, parseFormatCode, type FormatMarks } from './format-code'
 import { isCellError, type CellError, type CellValue, type ColorName, type NumberFormat } from './model'
 
@@ -69,6 +71,7 @@ export interface CellDisplay {
  * @example formatCellDisplay(-5, { kind: 'custom', code: '0.0;[Red]-0.0' }, 'en-US') // { text: '-5.0', color: 'red' }
  */
 export function formatCellDisplay(value: CellValue, format: NumberFormat | undefined, locale: string = deviceLocale()): CellDisplay {
+	if (isRich(value)) return cellDisplay(value, format, locale)
 	if (value === null) return { text: '' }
 	if (isCellError(value)) return { text: value.error }
 	if (typeof value === 'boolean') return { text: value ? 'TRUE' : 'FALSE' }
