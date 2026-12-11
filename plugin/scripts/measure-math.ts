@@ -7,6 +7,7 @@
 	- a build's size, raw and gzipped;
 	- how long main.js takes to parse, and to evaluate its top level (each in a fresh process, as
 	  Obsidian loads it once per start);
+	- what parsing the worker code as a string literal costs, against parsing it as code;
 	- the engine: start-up, round trips and the heavy examples, through the same `measureMathEngine`
 	  as the "Measure maths engine" command, in a Blob-URL worker and on the main-thread fallback.
 
@@ -107,6 +108,31 @@ async function bundleReport(file: string): Promise<string> {
 	].join('\n')
 }
 
+/**
+ * @description What shipping the worker as a string saves main.js: parsing the source as a string literal
+ * (what main.js does) against parsing it as code (what inlining the libraries would do). Each run adds a
+ * different comment so no parse is reused.
+ * @param source - the worker's code
+ * @returns two report lines, medians of `runs` parses in this process
+ */
+function sourceParseReport(source: string): string {
+	const time = (text: (i: number) => string, params: string[]) => {
+		const times: number[] = []
+		for (let i = 0; i < runs; i++) {
+			const body = text(i)
+			const start = performance.now()
+			new Function(...params, body)
+			times.push(performance.now() - start)
+		}
+		return median(times).toFixed(1)
+	}
+	const literal = JSON.stringify(source)
+	return [
+		`Worker code parsed as a string literal: ${time((i) => `return ${literal} // ${i}`, [])} ms`,
+		`Worker code parsed as code:             ${time((i) => `${source}\n// ${i}`, ['self'])} ms`
+	].join('\n')
+}
+
 /** Measures the engine through a fresh host; `workers: false` takes Bun's Worker away to measure the fallback. */
 async function engineReport(source: string, workers: boolean): Promise<string> {
 	const platform = browserPlatform(0)
@@ -130,7 +156,8 @@ for (const file of process.argv.slice(2)) console.log(`\n${await bundleReport(fi
 
 const buildStart = performance.now()
 const source = await buildMathWorker()
-console.log(`\nWorker build (Bun.build): ${(performance.now() - buildStart).toFixed(0)} ms\n`)
+console.log(`\nWorker build (Bun.build): ${(performance.now() - buildStart).toFixed(0)} ms`)
+console.log(`${sourceParseReport(source)}\n`)
 console.log(`In a Blob-URL worker:\n${await engineReport(source, true)}\n`)
 console.log(`On the main thread (fallback):\n${await engineReport(source, false)}\n`)
 process.exit(0)
