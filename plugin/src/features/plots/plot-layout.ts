@@ -1,0 +1,304 @@
+/*
+	──────────────────────────────
+	          Plot layout
+	──────────────────────────────
+	Works out where everything of a function plot goes, as plain numbers and path strings, with the
+	charts' own pieces: their title and legend, their linear axes (`linearXAxis`, `linearYAxis`), sizes,
+	number formatting and tooltips. `Plot.svelte` only draws what this returns.
+
+	→ KEY: the part of the plane shown is the block's `x from` / `y from` where given. Otherwise x is the
+	  `y = …` curves' range, and y (or both, for parametric and polar curves) fits the curves, ignoring the
+	  few values that run off near a pole (`robustSpan`), so `TAN($x)` shows its shape, not a spike.
+	→ KEY: parametric and polar plots that fix neither x nor y keep both axes at one scale, so a circle
+	  is round.
+	→ NOTE: curves are sampled HERE, after the plot's size is known, since how finely is a question of
+	  pixels (`sampling.ts`).
+*/
+
+import { scaleLinear } from 'd3-scale'
+import { fontSize, layoutLegend, linearXAxis, linearYAxis, pad, tickRoom, titleSize, type LegendLayout, type Rect, type Segment, type TextMark } from '../charts/layout'
+import { formatNumber, stepDigits, textWidth, tickCount, truncateText, valueScale, type ValueScale } from '../charts/scales'
+import { linePath } from '../charts/shapes'
+import type { TooltipContent } from '../charts/interaction'
+import type { Mark } from './marks'
+import type { PlotFigure } from './plot-model'
+import { evenSamples, robustSpan, sampleCurve, type PlanePoint } from './sampling'
+
+/** A curve's sampled point, on screen and in the plane. */
+export interface PlotPointMark {
+	/** On screen, px (kept within a few plot heights of the plot, so path data stays small). */
+	x: number
+	y: number
+	/** In the plane. */
+	dataX: number
+	dataY: number
+}
+
+/** One curve, placed. */
+export interface CurveMark {
+	/** Its index in the figure's curves. */
+	index: number
+	label: string
+	color: string
+	/** The line, broken at gaps and jumps. */
+	d: string
+	/** Its drawn points, for the tooltip. */
+	points: PlotPointMark[]
+}
+
+/** A zero, extreme or crossing, placed. */
+export interface PlacedMark extends Mark {
+	/** On screen, px. */
+	px: number
+	py: number
+	color: string
+	/** Its coordinates as text beside it; null when there are too many marks to label. */
+	text: TextMark | null
+}
+
+/** Everything a plot draws, placed. */
+export interface PlotLayout {
+	width: number
+	height: number
+	title: TextMark | null
+	legend: LegendLayout
+	plot: Rect
+	grid: Segment[]
+	/** The x and y axes (the lines through 0), where they are in view. */
+	axisLines: Segment[]
+	xTicks: TextMark[]
+	yTicks: TextMark[]
+	curves: CurveMark[]
+	marks: PlacedMark[]
+	/** The part of the plane shown. */
+	view: { x: [number, number]; y: [number, number] }
+	/** Drawn in the plot instead of curves when there is nothing to draw. */
+	message: string | null
+}
+
+/** How a plot is laid out. */
+export interface PlotLayoutOptions {
+	width: number
+	height: number
+	/** The marks to place (from `plotMarks`); absent: none. */
+	marks?: Mark[]
+	/** A BCP 47 tag for number formatting; absent: the system's. */
+	locale?: string
+}
+
+/** Above this many marks, they're drawn without their coordinates beside them. */
+const maxLabelledMarks = 12
+
+/**
+ * The part of the plane a plot shows before rounding: see the section note.
+ * @returns x and y, each low to high and never empty, and whether both must keep one scale
+ */
+export function plotView(figure: PlotFigure): { x: [number, number]; y: [number, number]; equal: boolean } {
+	const explicit = figure.curves.filter((c) => c.kind === 'explicit')
+	let x = figure.view.x
+	if (!x && explicit.length) x = [Math.min(...explicit.map((c) => c.range[0])), Math.max(...explicit.map((c) => c.range[1]))]
+	const samples = figure.curves.flatMap((c) => evenSamples(c.point, c.kind === 'explicit' && x ? clip(c.range, x) ?? c.range : c.range))
+	if (!x) x = padded(robustSpan(samples.map((p) => p.x)))
+	const inX = samples.filter((p) => p.x >= x![0] && p.x <= x![1])
+	const y = figure.view.y ?? padded(robustSpan(inX.map((p) => p.y)))
+	const equal = explicit.length === 0 && figure.curves.length > 0 && !figure.view.x && !figure.view.y
+	return { x, y, equal }
+}
+
+/** A span widened by 5 % at each end, so a curve's highest point isn't on the plot's edge. */
+function padded([low, high]: [number, number]): [number, number] {
+	const room = (high - low) * 0.05
+	return [low - room, high + room]
+}
+
+/** The overlap of two ranges, or null when they don't meet. */
+function clip(range: readonly [number, number], within: readonly [number, number]): [number, number] | null {
+	const low = Math.max(range[0], within[0])
+	const high = Math.min(range[1], within[1])
+	return high > low ? [low, high] : null
+}
+
+/** A linear axis over an exact domain (not rounded outward), with its ticks. */
+function exactScale(domain: [number, number], range: [number, number], count: number): ValueScale {
+	const scale = scaleLinear().domain(domain).range(range)
+	const ticks = scale.ticks(Math.max(2, count))
+	return { scale, ticks, digits: ticks.length > 1 ? stepDigits(ticks[1] - ticks[0]) : 0 }
+}
+
+/**
+ * Lays out a whole plot in a box. Pure: the same figure, box and marks always give the same layout.
+ * @param figure - from `plotFigure`
+ */
+export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): PlotLayout {
+	const { width, height, locale } = options
+	const number = (digits: number) => (v: number) => formatNumber(v, digits, locale)
+	let area: Rect = { x: pad, y: pad, width: Math.max(0, width - 2 * pad), height: Math.max(0, height - 2 * pad) }
+	const layout: PlotLayout = {
+		width,
+		height,
+		title: null,
+		legend: { items: [], more: null, position: 'none', rect: { x: 0, y: 0, width: 0, height: 0 } },
+		plot: area,
+		grid: [],
+		axisLines: [],
+		xTicks: [],
+		yTicks: [],
+		curves: [],
+		marks: [],
+		view: { x: [-1, 1], y: [-1, 1] },
+		message: null
+	}
+
+	if (figure.title && area.height > titleSize * 3) {
+		layout.title = { text: truncateText(figure.title, area.width, titleSize), x: width / 2, y: area.y + titleSize / 2, anchor: 'middle' }
+		area = { ...area, y: area.y + titleSize + pad, height: area.height - titleSize - pad }
+	}
+	const entries = figure.curves.map((c, i) => ({ key: i, label: c.label, color: c.color, marker: null, hidden: false }))
+	layout.legend = layoutLegend(entries, area, 'bottom')
+	if (layout.legend.position === 'bottom') area = { ...area, height: area.height - layout.legend.rect.height - pad / 2 }
+
+	const view = plotView(figure)
+	const top = area.y + fontSize / 2
+	const bottom = area.y + area.height - tickRoom
+	// A y axis the block didn't fix is rounded outward to nice ticks, as a chart's value axis is.
+	let yAxis = figure.view.y || view.equal ? exactScale(view.y, [bottom, top], tickCount(bottom - top, 36)) : valueScale(view.y, [bottom, top], tickCount(bottom - top, 36))
+	const widest = Math.max(0, ...yAxis.ticks.map((t) => textWidth(number(yAxis.digits)(t), fontSize)))
+	const plotLeft = area.x + widest + pad / 2
+	const overhang = Math.min(40, textWidth(number(2)(view.x[1]), fontSize) / 2)
+	const plot: Rect = { x: plotLeft, y: top, width: area.x + area.width - Math.max(pad / 2, overhang) - plotLeft, height: bottom - top }
+	layout.plot = plot
+	if (plot.width < 24 || plot.height < 24) {
+		layout.message = 'Too small to draw.'
+		return layout
+	}
+
+	let xDomain: [number, number] = view.x
+	let yDomain = yAxis.scale.domain() as [number, number]
+	if (view.equal) {
+		// One scale for both: the axis with fewer units per pixel widens about its middle.
+		const unit = Math.max((xDomain[1] - xDomain[0]) / plot.width, (yDomain[1] - yDomain[0]) / plot.height)
+		const widen = ([low, high]: [number, number], px: number): [number, number] => [(low + high) / 2 - (unit * px) / 2, (low + high) / 2 + (unit * px) / 2]
+		xDomain = widen(xDomain, plot.width)
+		yDomain = widen(yDomain, plot.height)
+		yAxis = exactScale(yDomain, [bottom, top], tickCount(bottom - top, 36))
+	}
+	layout.view = { x: xDomain, y: yDomain }
+	const xScale = scaleLinear().domain(xDomain).range([plot.x, plot.x + plot.width])
+	const yScale = yAxis.scale
+
+	linearXAxis(layout, xScale, plot, number)
+	linearYAxis(layout, yAxis, plot, number(yAxis.digits))
+	if (yDomain[0] <= 0 && yDomain[1] >= 0) layout.axisLines.push({ x1: plot.x, y1: yScale(0), x2: plot.x + plot.width, y2: yScale(0) })
+	if (xDomain[0] <= 0 && xDomain[1] >= 0) layout.axisLines.push({ x1: xScale(0), y1: plot.y, x2: xScale(0), y2: plot.y + plot.height })
+
+	if (figure.curves.length === 0) {
+		layout.message = 'Nothing to plot yet: add a line such as y = $x^2.'
+		return layout
+	}
+
+	// (Points far outside are pulled in to a few plot sizes away: the clip hides them either way.)
+	const clampX = (v: number) => Math.max(plot.x - 4 * plot.width, Math.min(plot.x + 5 * plot.width, v))
+	const clampY = (v: number) => Math.max(plot.y - 4 * plot.height, Math.min(plot.y + 5 * plot.height, v))
+	const sampleView = { x: xDomain, y: yDomain, width: plot.width, height: plot.height }
+	figure.curves.forEach((curve, index) => {
+		const range = curve.kind === 'explicit' ? clip(curve.range, xDomain) : curve.range
+		const sampled = range ? sampleCurve(curve.point, range, sampleView) : []
+		const onScreen = sampled.map((p) => (p ? { x: clampX(xScale(p.x)), y: clampY(yScale(p.y)), dataX: p.x, dataY: p.y } : null))
+		layout.curves.push({
+			index,
+			label: curve.label,
+			color: curve.color,
+			d: linePath(onScreen),
+			points: onScreen.filter((p): p is PlotPointMark => p !== null)
+		})
+	})
+
+	const inView = (p: PlanePoint) => p.x >= xDomain[0] && p.x <= xDomain[1] && p.y >= yDomain[0] && p.y <= yDomain[1]
+	const marks = (options.marks ?? []).filter(inView)
+	for (const mark of marks) {
+		const px = xScale(mark.x)
+		const py = yScale(mark.y)
+		let text: TextMark | null = null
+		if (marks.length <= maxLabelledMarks) {
+			const words = `(${formatNumber(mark.x, 3, locale)}, ${formatNumber(mark.y, 3, locale)})`
+			const right = px + 6 + textWidth(words, fontSize) <= plot.x + plot.width
+			text = { text: words, x: right ? px + 6 : px - 6, y: Math.max(plot.y + fontSize / 2, py - fontSize), anchor: right ? 'start' : 'end' }
+		}
+		layout.marks.push({ ...mark, px, py, color: figure.curves[mark.curve]?.color ?? 'accent', text })
+	}
+	return layout
+}
+
+/** What the pointer is over: a mark, or the nearest drawn point of a curve. */
+export interface PlotHit {
+	/** Where to put the highlight, px. */
+	x: number
+	y: number
+	curve: number
+	dataX: number
+	dataY: number
+	mark: PlacedMark | null
+}
+
+/**
+ * The mark or curve point nearest a pointer, within reach.
+ * @param x - the pointer, in the plot's own px
+ * @param reach - how far away a curve point may be, px (marks are taken first, within 10 px)
+ */
+export function nearestPlotHit(layout: PlotLayout, x: number, y: number, reach = 24): PlotHit | null {
+	const { plot } = layout
+	if (x < plot.x - 4 || x > plot.x + plot.width + 4 || y < plot.y - 4 || y > plot.y + plot.height + 4) return null
+	let best: PlotHit | null = null
+	let bestDistance = 10
+	for (const mark of layout.marks) {
+		const d = Math.hypot(mark.px - x, mark.py - y)
+		if (d <= bestDistance) {
+			best = { x: mark.px, y: mark.py, curve: mark.curve, dataX: mark.x, dataY: mark.y, mark }
+			bestDistance = d
+		}
+	}
+	if (best) return best
+	bestDistance = reach
+	for (const curve of layout.curves) {
+		for (const p of curve.points) {
+			const d = Math.hypot(p.x - x, p.y - y)
+			if (d <= bestDistance && p.y >= plot.y && p.y <= plot.y + plot.height) {
+				best = { x: p.x, y: p.y, curve: curve.index, dataX: p.dataX, dataY: p.dataY, mark: null }
+				bestDistance = d
+			}
+		}
+	}
+	return best
+}
+
+/** The words for each kind of mark. */
+const markNames: Record<Mark['kind'], string> = { zero: 'Zero', maximum: 'Maximum', minimum: 'Minimum', intersection: 'Intersection' }
+
+/**
+ * What the tooltip says about a hit: the curve (or the mark), and the point's x and y. It names the
+ * curve in words, so it never relies on colour.
+ */
+export function plotTooltip(layout: PlotLayout, hit: PlotHit, locale?: string): TooltipContent {
+	const curve = layout.curves.find((c) => c.index === hit.curve)
+	const color = curve?.color ?? 'accent'
+	const other = hit.mark?.other !== undefined ? layout.curves.find((c) => c.index === hit.mark!.other) : undefined
+	const title = hit.mark ? `${markNames[hit.mark.kind]}: ${curve?.label ?? ''}${other ? ` and ${other.label}` : ''}` : (curve?.label ?? '')
+	const value = (v: number) => formatNumber(v, 6, locale)
+	return {
+		title,
+		rows: [
+			{ series: hit.curve, name: 'x', value: value(hit.dataX), color, marker: null, active: false },
+			{ series: hit.curve, name: 'y', value: value(hit.dataY), color, marker: null, active: true }
+		]
+	}
+}
+
+/** The plot in words, for screen readers: its curves, and its marks with their coordinates. */
+export function describePlot(layout: PlotLayout, locale?: string): string {
+	if (layout.curves.length === 0) return 'An empty function plot.'
+	const value = (v: number) => formatNumber(v, 4, locale)
+	const range = `x from ${value(layout.view.x[0])} to ${value(layout.view.x[1])}, y from ${value(layout.view.y[0])} to ${value(layout.view.y[1])}`
+	const curves = layout.curves.map((c) => c.label).join('; ')
+	const marks = layout.marks.map((m) => `${markNames[m.kind].toLowerCase()} at (${value(m.x)}, ${value(m.y)})`)
+	return `Function plot of ${curves}, showing ${range}.${marks.length ? ` Marked: ${marks.join(', ')}.` : ''}`
+}
