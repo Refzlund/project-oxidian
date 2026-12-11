@@ -12,7 +12,7 @@
 import type { EditorView } from '@codemirror/view'
 import { Notice, type App, type TFile, type MarkdownPostProcessorContext, type Menu } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { confirmChoice } from '../../shared/confirm-choice'
+import { confirmChoice } from '../sheets/confirm-modal'
 import type { TextStyle } from './extended'
 import { convertToMarks, findSection, stringLines, type Conversion } from './marks'
 import { allowMarkTags, renderedMarks, styleRenderedMarks, type Purifier } from './reading-view'
