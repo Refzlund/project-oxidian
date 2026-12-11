@@ -12,10 +12,12 @@ import {
 	parseArgs,
 	parseBadging,
 	publishedTags,
+	RELEASE_CERT_SHA256,
 	type ReleaseIO,
 	release,
 	releaseProblem,
 	repoProblem,
+	signerDigests,
 	sumsLine,
 	updateRepoOf,
 	versionProblem
@@ -88,6 +90,18 @@ describe('releasing the free APK', () => {
 		const twoSigners = `${releaseCert}Signer #2 certificate DN: CN=Someone\nSigner #2 certificate SHA-256 digest: ${'c'.repeat(64)}\n`
 		expect(releaseProblem(apk, '0.2.0', twoSigners)).toContain("not Uidini's release key")
 		expect(releaseProblem(apk, '0.2.0', 'Signer #1 certificate DN: CN=Uidini, O=Uidini\n')).toContain('no certificate')
+	})
+
+	test('a refused signature shows what apksigner printed, so a CI log says why', () => {
+		const apk = parseBadging(badging(PACKAGE, '0.2.0'))
+		expect(releaseProblem(apk, '0.2.0', 'Verified using v2 scheme: true\n')).toContain('apksigner printed:\nVerified using v2 scheme: true')
+		expect(releaseProblem(apk, '0.2.0', '')).toContain('apksigner printed:\n(nothing)')
+	})
+
+	test('a signer printed per SDK range, as some apksigner versions do, is read too', () => {
+		const ranged = `Signer (minSdkVersion=24, maxSdkVersion=2147483647) certificate DN: CN=Uidini, O=Uidini\nSigner (minSdkVersion=24, maxSdkVersion=2147483647) certificate SHA-256 digest: ${RELEASE_CERT_SHA256}\n`
+		expect(signerDigests(ranged)).toEqual([RELEASE_CERT_SHA256])
+		expect(releaseProblem(parseBadging(badging(PACKAGE, '0.2.0')), '0.2.0', ranged)).toBeNull()
 	})
 
 	test("the repository the APK's updater checks is read from its manifest, and must be the one published to", () => {

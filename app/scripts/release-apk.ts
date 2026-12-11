@@ -27,7 +27,7 @@
 	  (aapt2, apksigner) under ANDROID_HOME.
 */
 
-import { mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -90,10 +90,11 @@ export function parseBadging(text: string): Badging | null {
 
 /**
  * @description The SHA-256 digest of each signer's certificate in `apksigner verify --print-certs`' output,
- * lower-case, in signer order; empty when it names none.
+ * lower-case, in signer order; empty when it names none. A signer is `Signer #1`, or, in apksigner versions that
+ * print a signer per SDK range, `Signer (minSdkVersion=…, maxSdkVersion=…)`.
  */
 export function signerDigests(certificates: string): string[] {
-	return [...certificates.matchAll(/^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)\s*$/gim)].map((match) => match[1].toLowerCase())
+	return [...certificates.matchAll(/^\s*Signer (?:#\d+|\([^)\n]*\)) certificate SHA-256 digest: ([0-9a-f]+)\s*$/gim)].map((match) => match[1].toLowerCase())
 }
 
 /**
@@ -111,7 +112,7 @@ export function releaseProblem(badging: Badging | null, version: string, certifi
 	const signers = signerDigests(certificates)
 	if (signers.length !== 1 || signers[0] !== RELEASE_CERT_SHA256) {
 		const found = signers.length ? signers.join(' and ') : 'no certificate apksigner named'
-		return `It is signed with ${found}, not Uidini's release key (${RELEASE_CERT_SHA256}). Phones that have the app would refuse it, and new phones that install it could never take a correctly signed update. Sign it with the release keystore.`
+		return `It is signed with ${found}, not Uidini's release key (${RELEASE_CERT_SHA256}). Phones that have the app would refuse it, and new phones that install it could never take a correctly signed update. Sign it with the release keystore. apksigner printed:\n${certificates.trim() || '(nothing)'}`
 	}
 	return null
 }
@@ -396,10 +397,17 @@ function refuse(io: ReleaseIO, reason: string): number {
 	──────────────────────────────
 */
 
-/** Android's build-tools folder (the newest version), or a failure that says what's missing. */
+/**
+ * Android's build-tools folder, or a failure that says what's missing: the version named by `BUILD_TOOLS` when it is
+ * installed (the release workflow sets it, and signs with that version), else the newest.
+ * → GOTCHA: GitHub's runners come with several build-tools preinstalled; taking the newest there checked the APK
+ *   with a different apksigner than the one that signed it (run 48845342117).
+ */
 function buildTools(): string {
 	const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT
 	if (!sdk) fail('Set ANDROID_HOME to the Android SDK (aapt2 and apksigner are needed).')
+	const named = process.env.BUILD_TOOLS
+	if (named && existsSync(join(sdk, 'build-tools', named))) return join(sdk, 'build-tools', named)
 	const versions = readdirSync(join(sdk, 'build-tools')).sort(compareVersions)
 	if (!versions.length) fail(`No build-tools in ${sdk}.`)
 	return join(sdk, 'build-tools', versions[versions.length - 1])
