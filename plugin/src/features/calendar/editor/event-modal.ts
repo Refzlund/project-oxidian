@@ -61,7 +61,8 @@ import {
 } from './event-form'
 import { openDayWriter } from '../ink/writer'
 import { confirmChoice } from '../../sheets/confirm-modal'
-import { eventDraft, SAVED_LINGER_MS } from './draft.svelte'
+import { eventDraft } from './draft.svelte'
+import { lingerSaved } from './draft-linger'
 import { describeDefaults } from './reminder-choices'
 import { askScope } from './scope-modal'
 
@@ -176,13 +177,18 @@ export class EventModal extends Modal {
 	onClose() {
 		// A new event just saved keeps its draft drawn until the views have read the note (see
 		// `EventDraft.savedAs`); anything else (cancel, an edit) clears it now.
-		const current = eventDraft.current
-		if (this.#savedAs && current) {
-			const lingering = { ...current, savedAs: this.#savedAs }
-			eventDraft.current = lingering
-			window.setTimeout(() => {
-				if (eventDraft.current === lingering) eventDraft.current = null
-			}, SAVED_LINGER_MS)
+		if (this.#savedAs) {
+			const { vault } = this.ctx.app
+			lingerSaved(eventDraft, this.#savedAs, {
+				setTimeout: (run, ms) => window.setTimeout(run, ms),
+				clearTimeout: (id) => window.clearTimeout(id),
+				onDelete: (path, run) => {
+					const ref = vault.on('delete', (file) => {
+						if (file.path === path) run()
+					})
+					return () => vault.offref(ref)
+				}
+			})
 		} else eventDraft.current = null
 		if (this.#component) void unmount(this.#component)
 		this.#component = null

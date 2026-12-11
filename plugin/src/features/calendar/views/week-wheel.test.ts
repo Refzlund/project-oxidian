@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { AUTO_SCROLL_OVERLAY, isNotch, SETTLE_MS, settleTarget, weekWheel } from './week-wheel'
+import { AUTO_SCROLL_OVERLAY, isNotch, lineTolerance, SETTLE_MS, settleTarget, weekWheel } from './week-wheel'
 
 /** The row height every case uses: the wide month's smallest row. */
 const ROW = 92
@@ -14,7 +14,10 @@ interface Rig {
 	/** A scroll the browser does itself (a scrollbar drag, a fling, an uncancelable wheel). */
 	native(px: number): void
 	wheel(init: { deltaY: number; deltaMode?: number; wheelDeltaY?: number }): void
-	key(key: string): void
+	/** A key pressed in the scroller; `init` adds modifiers, or the element it was pressed in as `target`. */
+	key(key: string, init?: Record<string, unknown>): void
+	/** The view setting `scrollTop` itself (a toolbar month jump), and the scroll event that follows. */
+	jump(to: number): void
 	/** The month view re-anchoring its range: scrollTop moves back `px`, the wheel is told, and the
 	 * scroll event follows at the next frame, as in a browser. */
 	reanchor(px: number): void
@@ -24,13 +27,16 @@ interface Rig {
 }
 
 /**
- * @description A scroller and window faked just enough for `weekWheel`: `scrollTop` snaps to a device
- * pixel grid the way Chromium's does (`grid` CSS px, rounded DOWN), scroll events fire once per frame
- * after a change, and time only moves when the case says so.
+ * @description A scroller and window faked just enough for `weekWheel`: `scrollTop` snaps to the NEAREST
+ * device pixel, as measured in Chromium (at scale 0.9 a write of 125 reads back 125.556; at 1.25 a write
+ * of 2 reads back 2.4), `devicePixelRatio` is `1 / grid` as the browser reports it, scroll events fire
+ * once per frame after a change, and time only moves when the case says so.
  * @param grid - CSS pixels per device pixel (0.8 at 125% scaling, 2 zoomed out to 50%)
  * @param start - the scroll position to begin at
+ * @param row - the row height. A row that is a whole number of device pixels puts every line on the
+ *   grid, which hides the rounding (the first rig's 92 px was one at both 0.8 and 2).
  */
-function rig(grid: number, start = 0): Rig {
+function rig(grid: number, start = 0, row = ROW): Rig {
 	let now = 0
 	let nextId = 1
 	let frameQueue: { id: number; cb: (t: number) => void }[] = []
@@ -40,6 +46,7 @@ function rig(grid: number, start = 0): Rig {
 	const off = (map: Map<string, ((e: unknown) => void)[]>) => (type: string, fn: (e: unknown) => void) => map.set(type, (map.get(type) ?? []).filter((f) => f !== fn))
 	let overlay = false
 	const win = {
+		devicePixelRatio: 1 / grid,
 		performance: { now: () => now },
 		requestAnimationFrame: (cb: (t: number) => void) => {
 			const id = nextId++
@@ -57,17 +64,18 @@ function rig(grid: number, start = 0): Rig {
 		removeEventListener: off(listeners.win)
 	}
 	const doc = { defaultView: win, querySelector: (sel: string) => (overlay && sel === `.${AUTO_SCROLL_OVERLAY}` ? {} : null) }
-	let top = Math.floor(start / grid) * grid
+	const snap = (v: number) => Math.max(0, Math.round(v / grid) * grid)
+	let top = snap(start)
 	let announced = top
 	const scroller = {
 		ownerDocument: doc,
-		clientHeight: 5 * ROW,
-		scrollHeight: 100 * ROW,
+		clientHeight: 5 * row,
+		scrollHeight: 100 * row,
 		get scrollTop() {
 			return top
 		},
 		set scrollTop(v: number) {
-			top = Math.max(0, Math.floor(v / grid + 1e-9) * grid)
+			top = snap(v)
 		},
 		addEventListener: on(listeners.scroller),
 		removeEventListener: off(listeners.scroller)
@@ -80,7 +88,7 @@ function rig(grid: number, start = 0): Rig {
 		announced = top
 		dispatch(listeners.scroller, 'scroll', {})
 	}
-	const wheelApi = weekWheel(scroller as unknown as HTMLElement, () => ROW)
+	const wheelApi = weekWheel(scroller as unknown as HTMLElement, () => row)
 	return {
 		get top() {
 			return top
@@ -113,8 +121,12 @@ function rig(grid: number, start = 0): Rig {
 			scroller.scrollTop = top - px
 			wheelApi.shift(px)
 		},
-		key(key) {
-			dispatch(listeners.scroller, 'keydown', { key, target: null, defaultPrevented: false, preventDefault() {} })
+		key(key, init = {}) {
+			dispatch(listeners.scroller, 'keydown', { key, target: null, defaultPrevented: false, preventDefault() {}, ...init })
+		},
+		jump(to) {
+			scroller.scrollTop = to
+			flushScroll()
 		},
 		send(type, init = {}, onWindow = false) {
 			dispatch(onWindow ? listeners.win : listeners.scroller, type, init)
@@ -264,4 +276,91 @@ describe('weekWheel on a scroller', () => {
 		r.run(1000)
 		expect(r.top).toBe(ROW)
 	})
+
+	test('a macOS trackpad slice that happens to look like a notch is summed with its gesture', () => {
+		// macOS gives wheelDeltaY = -3 × deltaY, so a 40px slice passes the 120 test on its own.
+		expect(isNotch({ deltaMode: 0, deltaY: 40, wheelDeltaY: -120 }, true)).toBe(false)
+		// Line mode is a mouse whatever came before.
+		expect(isNotch({ deltaMode: 1, deltaY: 1 }, true)).toBe(true)
+		const r = rig(1)
+		r.wheel({ deltaY: 7, wheelDeltaY: -21 })
+		r.run(16)
+		r.wheel({ deltaY: 40, wheelDeltaY: -120 })
+		r.run(1000)
+		// 47px of one gesture: short of a week, so the view stays.
+		expect(r.top).toBe(0)
+	})
+
+	test('keys with a modifier, or typed into a text field, are left alone', () => {
+		const r = rig(1)
+		for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) r.key('ArrowDown', { [modifier]: true })
+		r.key('PageDown', { defaultPrevented: true })
+		// A field in the scroller: its arrows move the caret.
+		const field = { closest: (selector: string) => (selector.includes('input') ? field : null) }
+		r.key('ArrowDown', { target: field })
+		r.run(1000)
+		expect(r.top).toBe(0)
+		// The control: a plain press in the scroller does move.
+		r.key('ArrowDown', { target: { closest: () => null } })
+		r.run(1000)
+		expect(r.top).toBe(ROW)
+	})
+})
+
+describe('zoomed out, where scrollTop reads back up to half a device pixel off a line', () => {
+	test('one device pixel counts as on a line', () => {
+		expect(lineTolerance(0.5)).toBe(2)
+		expect(lineTolerance(0.9)).toBeCloseTo(1.111, 3)
+		expect(lineTolerance(2)).toBe(0.5)
+		expect(lineTolerance(0)).toBe(1)
+		// 125.556 is where a write of 125 lands at scale 0.9: on the line, not "just past it, going down".
+		expect(settleTarget(125.556, 125, 1, 10_000, lineTolerance(0.9))).toBe(125)
+		expect(settleTarget(118, 117, 1, 10_000, lineTolerance(0.5))).toBe(117)
+	})
+
+	// Rows are the real `Math.floor(viewport / 5)` heights, none a whole number of device pixels.
+	for (const [scale, row] of [
+		[0.9, 125],
+		[0.5, 117],
+		[0.67, 117],
+		[0.67, 139]
+	] as const) {
+		const grid = 1 / scale
+		/** Which week line `top` is on, failing when it is further than one device pixel from any. */
+		const lineOf = (top: number) => {
+			const line = Math.round(top / row)
+			expect(Math.abs(top - line * row)).toBeLessThanOrEqual(grid)
+			return line
+		}
+
+		test(`at scale ${scale} with ${row} px rows, each notch and each arrow key moves exactly one week`, () => {
+			const r = rig(grid, 40 * row, row)
+			const moves: number[] = []
+			for (const [send, sign] of [
+				[() => r.wheel({ deltaY: 100, wheelDeltaY: -120 }), 1],
+				[() => r.wheel({ deltaY: -100, wheelDeltaY: 120 }), -1],
+				[() => r.key('ArrowDown'), 1],
+				[() => r.key('ArrowUp'), -1]
+			] as const) {
+				for (let i = 0; i < 8; i++) {
+					const before = lineOf(r.top)
+					send()
+					r.run(3000)
+					moves.push((lineOf(r.top) - before) * sign)
+				}
+			}
+			expect(moves).toEqual(Array(32).fill(1))
+		})
+
+		test(`at scale ${scale} with ${row} px rows, a month jump stays on the week it jumped to`, () => {
+			const r = rig(grid, 0, row)
+			const off: number[] = []
+			for (let week = 20; week < 60; week++) {
+				r.jump(week * row)
+				r.run(3000)
+				if (lineOf(r.top) !== week) off.push(week)
+			}
+			expect(off).toEqual([])
+		})
+	}
 })

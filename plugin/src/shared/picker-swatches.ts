@@ -64,12 +64,12 @@ export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice
  * @description A swatch's colour made safe to write into a `style` attribute. The colour can come from a
  * note (an event's `Color`), so `x; filter: url(https://…)` would add declarations of its own and fetch
  * a URL when the pop-up opens. Only the characters a colour needs are let through (`#hex`, names,
- * `rgb(…)`, `var(--…)`, `color-mix(in srgb, …, 40%)`): no `;`, `:`, quotes, slashes or `url`.
- * Anything else draws an empty swatch.
+ * `rgb(…)`, `var(--…)`, `color-mix(in srgb, …, 40%)`, and the `/` of `rgb(0 0 0 / 50%)`): no `;`,
+ * `:`, quotes, backslashes (escapes), `*` (so no comments) or `url`. Anything else draws an empty swatch.
  * @param css - the swatch's colour as given
  */
 export function swatchFill(css: string): string {
-	return /^[\w\s#(),.%-]+$/.test(css) && !/url\s*\(/i.test(css) ? css : 'none'
+	return /^[\w\s#(),./%-]+$/.test(css) && !/url\s*\(/i.test(css) ? css : 'none'
 }
 
 /**
