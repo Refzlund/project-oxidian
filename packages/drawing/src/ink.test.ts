@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { inkPath } from './ink';
+import { centerPath, inkPath, inkReach } from './ink';
 
 /** The width and height of SVG path data (every number pair in it). */
 function size(d: string): { w: number; h: number } {
@@ -26,4 +26,91 @@ describe('a stroke outline is as thick as its pen, at any length and any unit', 
 			}
 		}
 	}
+});
+
+/** The outline's points (every number pair in SVG path data). */
+function pointsOf(d: string): [number, number][] {
+	const numbers = (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+	return Array.from({ length: numbers.length / 2 }, (_, i) => [numbers[2 * i], numbers[2 * i + 1]]);
+}
+
+/** How tall the outline is over a stretch of x (the ink's thickness there, on a horizontal stroke). */
+function thicknessBetween(d: string, from: number, to: number): number {
+	const ys = pointsOf(d)
+		.filter(([x]) => x >= from && x <= to)
+		.map(([, y]) => y);
+	return Math.max(...ys) - Math.min(...ys);
+}
+
+describe('uneven pressure: the ink is thicker where the pen pressed harder', () => {
+	// From 0.2 at the left end to 1 at the right; perfect-freehand's half-width is size × (0.5 − 0.6 × (0.5 − p)).
+	const ramp = (length: number) => Array.from({ length: 11 }, (_, i) => [50 + (length * i) / 10, 30, 0.2 + 0.08 * i]);
+	// A thin pen (outlined scaled up, see ink.ts) and one past the scaling (outlined as it is).
+	for (const pen of [0.6, 20]) {
+		test(`pen ${pen}`, () => {
+			const length = pen * 40;
+			const d = inkPath(ramp(length), { size: pen, widthBy: ['pressure'], brush: 'clean', seed: 's' });
+			const light = thicknessBetween(d, 50 + length * 0.15, 50 + length * 0.25);
+			const heavy = thicknessBetween(d, 50 + length * 0.75, 50 + length * 0.85);
+			// Pressure about 0.4 vs 0.88: 0.88 vs 1.46 pens thick (an even pen would be 1 and 1).
+			expect(heavy / light).toBeGreaterThan(1.4);
+			expect(heavy / pen).toBeGreaterThan(1.3);
+			expect(light / pen).toBeLessThan(0.95);
+		});
+	}
+});
+
+describe('a thin pen is followed closely along a curve', () => {
+	test('a pen thinner than 1.5 sets the line\'s points half a pen apart, not 0.75', () => {
+		// A quarter circle of radius 10 (in a day's units), drawn with the one-day writer's 0.6 pen.
+		const arc = Array.from({ length: 9 }, (_, i) => {
+			const a = (Math.PI / 2) * (i / 8);
+			return [10 * Math.cos(a), 10 * Math.sin(a), 0.5];
+		});
+		const line = pointsOf(centerPath(arc, 0.6));
+		const gaps = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
+		// (Rounded to 1/100 in the path.)
+		expect(Math.max(...gaps)).toBeLessThanOrEqual(0.3 + 0.02);
+		// An ordinary pen keeps the old spacing, up to 0.75.
+		const four = pointsOf(centerPath(arc, 4));
+		const fourGaps = four.slice(1).map((p, i) => Math.hypot(p[0] - four[i][0], p[1] - four[i][1]));
+		expect(Math.max(...fourGaps)).toBeGreaterThan(0.6);
+	});
+});
+
+test('a pen with no width draws nothing (not NaN)', () => {
+	expect(inkPath(line(10), { size: 0, widthBy: ['pressure'], brush: 'clean', seed: 's' })).toBe('');
+});
+
+describe('how far a stroke\'s ink reaches from its line (what the eraser measures)', () => {
+	const even = [
+		[0, 0, 0.5],
+		[10, 0, 0.5]
+	];
+	const pressed = [
+		[0, 0, 0.2],
+		[10, 0, 1]
+	];
+	test('an even stroke reaches half its pen; a pressed one, its widest point', () => {
+		expect(inkReach(even, { size: 2, widthBy: [], brush: 'clean' })).toBeCloseTo(1, 9);
+		expect(inkReach(pressed, { size: 2, widthBy: ['pressure'], brush: 'clean' })).toBeCloseTo(1.6, 9);
+		// Recorded widths left unused (no width source): even.
+		expect(inkReach(pressed, { size: 2, widthBy: [], brush: 'clean' })).toBeCloseTo(1, 9);
+	});
+
+	test('a pencil is narrower, a varied pen swells, a rough brush wobbles', () => {
+		expect(inkReach(even, { size: 2, widthBy: [], brush: 'pencil' })).toBeCloseTo(0.8, 9);
+		expect(inkReach(even, { size: 2, widthBy: ['varied'], brush: 'clean' })).toBeCloseTo(2 * (0.5 - 0.6 * (0.5 - 0.95)), 9);
+		// Its second pass: half the pen, wobbling 1.4 × (0.8 + 0.3 × 2).
+		expect(inkReach(even, { size: 2, widthBy: [], brush: 'rough' })).toBeCloseTo(0.5 + 1.4 * 1.4, 9);
+	});
+
+	test('it covers the drawn outline', () => {
+		for (const brush of ['clean', 'pencil', 'rough'] as const) {
+			const options = { size: 2, widthBy: ['pressure' as const], brush, seed: 'reach' };
+			const ink = pointsOf(inkPath(pressed.map(([x, y, p]) => [x * 3, y, p]), options));
+			const farthest = Math.max(...ink.map(([, y]) => Math.abs(y)));
+			expect(farthest).toBeLessThanOrEqual(inkReach(pressed, options) + 0.02);
+		}
+	});
 });

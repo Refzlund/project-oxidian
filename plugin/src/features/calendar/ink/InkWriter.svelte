@@ -117,7 +117,13 @@
 		if (role === 'ignore') return
 		e.preventDefault()
 		palette = false
-		stage!.setPointerCapture(e.pointerId)
+		try {
+			stage!.setPointerCapture(e.pointerId)
+		} catch {
+			// RECOVER: the pointer is already gone (or the event was made up by a script); nothing to capture,
+			// and the gesture still runs on the stage's own events. Unguarded, a throw here left `pointers`
+			// and `mode` unset for a press that had begun.
+		}
 		const [x, y] = local(e)
 		pointers.set(e.pointerId, { x, y, type: e.pointerType })
 

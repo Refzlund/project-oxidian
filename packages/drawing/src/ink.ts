@@ -67,7 +67,8 @@ const stepFor = (size: number) => Math.min(2, Math.max(Math.min(0.75, size / 2),
 
 /** The outline of a stroke, as SVG path data. */
 export function inkPath(points: readonly (readonly number[])[], options: InkOptions): string {
-	if (!points.length) return '';
+	// (A pen with no width has no ink: outlining it would scale by 16 / 0 and print NaN. The Kotlin port guards the same.)
+	if (!points.length || !(options.size > 0)) return '';
 	const step = stepFor(options.size);
 	let line = smoothLine(points, step);
 	if (!recorded(options.widthBy)) line = line.map(([x, y]) => [x, y, 0.5]);
@@ -81,6 +82,32 @@ export function inkPath(points: readonly (readonly number[])[], options: InkOpti
 		return `${first} ${second}`.trim();
 	}
 	return outline(line, options.brush === 'pencil' ? options.size * 0.8 : options.size, options);
+}
+
+/** How much thinner perfect-freehand draws a low width than a high one, when a stroke's width varies (`outline`). */
+const thinning = 0.6;
+
+/**
+ * @description How far a stroke's drawn ink can reach from the line through its points, in drawing units: half
+ * its widest width (a heavy pen point is up to 0.8 of the pen wide, not 0.5), plus the rough brush's
+ * sideways wobble. What the eraser measures from that line, so a circle sitting on the ink erases it.
+ * → It is the WIDEST reach, used along the whole stroke: a thin stretch of a pressure stroke is cut a
+ *   little further back than the circle touches, rather than visible ink being missed.
+ * @param points - the stroke's points (their third value is the width 0–1)
+ * @param options - its pen size, width sources and brush
+ */
+export function inkReach(points: readonly (readonly number[])[], options: Pick<InkOptions, 'size' | 'widthBy' | 'brush'>): number {
+	const thin = options.widthBy.length ? thinning : 0;
+	let widest = recorded(options.widthBy) ? Math.max(0.5, ...points.map((p) => p[2] ?? 0.5)) : 0.5;
+	// `varied` swells a width up to 1.9 times (`varied`), never past 1.
+	if (options.widthBy.includes('varied')) widest = Math.min(1, widest * 1.9);
+	// perfect-freehand's radius at a width: size × (0.5 − thinning × (0.5 − width)).
+	const radius = (size: number) => size * (0.5 - thin * (0.5 - Math.min(1, widest)));
+	if (options.brush === 'rough') {
+		const wobble = 0.8 + options.size * 0.3;
+		return Math.max(radius(options.size * 0.85) + wobble, radius(options.size * 0.5) + wobble * 1.4);
+	}
+	return radius(options.brush === 'pencil' ? options.size * 0.8 : options.size);
 }
 
 /** The line along the middle of a stroke, as SVG path data: what dashes are cut along, and what a fill fills. */
@@ -101,7 +128,7 @@ function outline(line: number[][], size: number, options: InkOptions): string {
 	const scaled = scale === 1 ? line : line.map(([x, y, ...rest]) => [x * scale, y * scale, ...rest]);
 	const shape = getStroke(scaled, {
 		size: size * scale,
-		thinning: options.widthBy.length ? 0.6 : 0,
+		thinning: options.widthBy.length ? thinning : 0,
 		smoothing: 0.6,
 		// (See the note above: the points are where the line is, so nothing lags.)
 		streamline: 0,

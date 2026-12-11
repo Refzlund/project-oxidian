@@ -10,7 +10,12 @@
 	  lasso to another day leaves its old note and joins the new one.
 	→ KEY: a stroke the writer didn't touch is written back exactly as it was read (`PageStroke.from`),
 	  never converted there and back, so opening and saving can't drift or rescale another device's
-	  writing, and the merge sees no change where there was none.
+	  writing, and the merge sees no change where there was none. (The one-day writer's crop is the
+	  exception: it moves and scales the whole day, but only when something on it changed.)
+	→ KEY: the one-day writer crops a day to its writing and records the crop's zoom in the note
+	  (`pageZoom`). Reopening shows the day at 1 / that zoom, so earlier writing comes back at the size it
+	  was written and the next crop is measured against the page again, never against the last crop.
+	  Without it, every save zoomed the day's earlier writing again (a dot grew 1.8 → 5.4 → 12.7).
 	→ GOTCHA: the note may have changed since the writer read it (sync from the phone). `resolveChange`
 	  then merges ours into what's there now, shape by shape, against what was read.
 */
@@ -20,7 +25,7 @@ import { drawingBlock, parseDrawing } from '@oxidian/drawing/format'
 import { mergeDrawings } from '@oxidian/drawing/merge'
 import { emptyDrawing, type StrokeElement } from '@oxidian/drawing/model'
 import type { Day } from '@oxidian/calendar'
-import { boundsOfStrokes, cellOfStroke, containFit, type GridCell, inverseFit, type MonthGrid, placedFit, transformStroke, type Fit } from './geometry'
+import { boundsOfStrokes, cellOfStroke, containFit, type GridCell, inverseFit, type MonthGrid, placedFit, type Size, transformStroke, type Fit } from './geometry'
 
 /** A day's Ink note as the writer read it. */
 export interface LoadedDay {
@@ -77,6 +82,52 @@ export function dayToWorld(frame: readonly [number, number], cell: GridCell): Fi
 }
 
 /**
+ * The note header field holding the one-day writer's crop zoom: one unit of the page the day was written
+ * on is this many day units. Kept in the block's header, which `ink-day.ts` carries through every rewrite (the
+ * plugin's writers, and the server's `ink` command the app writes through); the widgets only read the block.
+ */
+export const pageZoomField = 'pageZoom'
+
+/**
+ * The crop zoom a day records (`pageZoomField`), or null when it records none (a day the month writer or
+ * the phone made, or one cropped before the zoom was recorded).
+ * @param ink - the day as read
+ */
+export function pageZoomOf(ink: InkDay): number | null {
+	const zoom = ink.drawing[pageZoomField]
+	return typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : null
+}
+
+/**
+ * How a day's recorded strokes are drawn in its cell on the page (world units). Every day is fitted into
+ * its cell (`dayToWorld`), except a day the one-day writer cropped, reopened there: it is shown at the
+ * size it was written (1 / its zoom), its writing centred, and made smaller only when the writing would
+ * not fit this screen.
+ * → GOTCHA: fitting the cropped frame into the big cell instead shows the writing up to 3x bigger, and
+ *   the next crop then zooms it again, compounding. The zoom must be inverted here.
+ * @param grid - the writer's page
+ * @param loaded - the day's note, when it has one
+ * @param cell - the day's cell
+ */
+export function dayFit(grid: MonthGrid, loaded: LoadedDay | undefined, cell: GridCell): Fit {
+	const frame = frameOf(grid, loaded)
+	const zoom = grid.oneDay && loaded ? pageZoomOf(loaded.ink) : null
+	if (zoom === null) return dayToWorld(frame, cell)
+
+	// The writing's box, reaching half the thickest pen past its points (an empty day: its frame).
+	const strokes = loaded!.ink.strokes
+	const reach = strokes.length ? Math.max(...strokes.map((s) => s.size)) / 2 : 0
+	const bounds = boundsOfStrokes(strokes) ?? { x: 0, y: 0, w: frame[0], h: frame[1] }
+	const box = { x: bounds.x - reach, y: bounds.y - reach, w: bounds.w + 2 * reach, h: bounds.h + 2 * reach }
+	const scale = Math.min(1 / zoom, containFit(box, cell).scale)
+	return {
+		scale,
+		dx: cell.x + cell.w / 2 - (box.x + box.w / 2) * scale,
+		dy: cell.y + cell.h / 2 - (box.y + box.h / 2) * scale
+	}
+}
+
+/**
  * The page's strokes for the days a note was read for: each converted into its cell, remembering
  * where it came from.
  * @param grid - the writer's month
@@ -87,7 +138,7 @@ export function pageFrom(grid: MonthGrid, loaded: ReadonlyMap<Day, LoadedDay>): 
 	for (const cell of grid.cells) {
 		const day = loaded.get(cell.date)
 		if (!day) continue
-		const fit = dayToWorld(day.ink.day, cell)
+		const fit = dayFit(grid, day, cell)
 		for (const saved of day.ink.strokes) {
 			const drawn = transformStroke(saved, fit)
 			page.push({ stroke: drawn, from: { date: day.date, saved, drawn } })
@@ -111,12 +162,25 @@ export function strokesByDay(grid: MonthGrid, loaded: ReadonlyMap<Day, LoadedDay
 	for (const item of page) {
 		const cell = cellOfStroke(grid.cells, item.stroke)
 		const untouched = item.from && item.from.drawn === item.stroke && item.from.date === cell.date
-		const saved = untouched ? item.from!.saved : transformStroke(item.stroke, inverseFit(dayToWorld(frameOf(grid, loaded.get(cell.date)), cell)))
+		const saved = untouched ? item.from!.saved : transformStroke(item.stroke, inverseFit(dayFit(grid, loaded.get(cell.date), cell)))
 		const list = byDay.get(cell.date) ?? []
 		list.push(saved)
 		byDay.set(cell.date, list)
 	}
 	return byDay
+}
+
+/**
+ * A day as it would be saved with these strokes: its note's day with them in place (a new day: the
+ * cell's shape), cropped to its writing on the one-day writer's page.
+ * @param grid - the writer's page
+ * @param cell - the day's cell
+ * @param day - the day's note, when it has one
+ * @param strokes - its strokes, in its units (`strokesByDay`)
+ */
+function savedInk(grid: MonthGrid, cell: GridCell, day: LoadedDay | undefined, strokes: StrokeElement[]): InkDay {
+	const ink: InkDay = day ? { ...day.ink, strokes } : { day: frameOf(grid, undefined), strokes, drawing: emptyDrawing() }
+	return grid.oneDay ? cropToWriting(ink, { fit: dayFit(grid, day, cell), cell }) : ink
 }
 
 /**
@@ -136,14 +200,15 @@ export function planSave(grid: MonthGrid, loaded: ReadonlyMap<Day, LoadedDay>, p
 		const day = loaded.get(date)
 		if (!day) {
 			if (!strokes.length) continue
-			const ink: InkDay = { day: frameOf(grid, undefined), strokes, drawing: emptyDrawing() }
+			const ink = savedInk(grid, cell, undefined, strokes)
 			const text = newInkNote(date, ink)
 			if (fitsInkLimit(text)) changes.push({ kind: 'create', date, ink, text })
 			else full.push(date)
 			continue
 		}
+		// Compared before any crop: a day nobody changed is not re-cropped.
 		if (sameStrokes(strokes, day.ink.strokes)) continue
-		const ink: InkDay = { ...day.ink, strokes }
+		const ink = savedInk(grid, cell, day, strokes)
 		if (isInkNoteDisposable(day.text, ink)) changes.push({ kind: 'delete', date, loaded: day })
 		else if (fitsInkLimit(writeInkDay(day.text, ink))) changes.push({ kind: 'write', date, loaded: day, ink })
 		else full.push(date)
@@ -162,9 +227,11 @@ export function planSave(grid: MonthGrid, loaded: ReadonlyMap<Day, LoadedDay>, p
 export function fullDays(grid: MonthGrid, loaded: ReadonlyMap<Day, LoadedDay>, page: readonly PageStroke[], dates: Iterable<Day>): Day[] {
 	const byDay = strokesByDay(grid, loaded, page)
 	return [...new Set(dates)].filter((date) => {
-		const strokes = byDay.get(date) ?? []
+		const cell = grid.cells.find((c) => c.date === date)
+		if (!cell) return false
 		const day = loaded.get(date)
-		const text = day ? writeInkDay(day.text, { ...day.ink, strokes }) : newInkNote(date, { day: frameOf(grid, undefined), strokes, drawing: emptyDrawing() })
+		const ink = savedInk(grid, cell, day, byDay.get(date) ?? [])
+		const text = day ? writeInkDay(day.text, ink) : newInkNote(date, ink)
 		return !fitsInkLimit(text)
 	})
 }
@@ -174,17 +241,32 @@ const cropMargin = 0.06
 /** Cropping never zooms writing in more than this, against the whole page it was written on. */
 const cropMaxZoom = 3
 
+/** The page a day was shown on, for measuring its crop against. */
+export interface CropPage {
+	/** How the day was drawn on the page (`dayFit`): its scale is page units per day unit. */
+	fit: Fit
+	/** The page's size, in page units. */
+	cell: Size
+}
+
 /**
  * @description A day cropped to its writing, for the one-day writer: the recorded day becomes the box around
  * the strokes (with a margin), so a view fitting the day onto its date fits the WRITING onto it, however
- * small it was written on the big page. Strokes move and scale with the box; the day stays 100 wide.
- * @param ink - the day as written on the big page (its frame is the page)
+ * small it was written on the big page. Strokes move and scale with the box; the day stays 100 wide. The
+ * zoom from the page to the new day is recorded (`pageZoomField`), so reopening can undo it (`dayFit`).
+ * → KEY: the 3x cap is measured against the PAGE (through `page.fit`), never against the day's current
+ *   frame: a day cropped before has a frame that is already the last crop, so capping against it let each
+ *   save zoom another 3x.
+ * @param ink - the day, in its own units
+ * @param page - the page it was shown on; without one, its own frame is the page at scale 1 (a new day)
  * @returns the cropped day; the same day when it holds no strokes
  */
-export function cropToWriting(ink: InkDay): InkDay {
+export function cropToWriting(ink: InkDay, page?: CropPage): InkDay {
 	const bounds = boundsOfStrokes(ink.strokes)
 	if (!bounds) return ink
-	const [pageW, pageH] = ink.day
+	// Page units per day unit, and the page measured in day units.
+	const shown = page?.fit.scale ?? 1
+	const [pageW, pageH] = page ? [page.cell.w / shown, page.cell.h / shown] : ink.day
 	// A stroke's box is its points'; half the thickest pen reaches past it.
 	const reach = Math.max(...ink.strokes.map((s) => s.size)) / 2
 	const margin = Math.max(bounds.w, bounds.h) * cropMargin + reach
@@ -195,17 +277,9 @@ export function cropToWriting(ink: InkDay): InkDay {
 	const y = bounds.y + bounds.h / 2 - h / 2
 	const scale = inkDayWidth / w
 	const fit: Fit = { scale, dx: -x * scale, dy: -y * scale }
-	return { ...ink, day: [inkDayWidth, Math.round(h * scale * 1000) / 1000], strokes: ink.strokes.map((s) => transformStroke(s, fit)) }
-}
-
-/**
- * @description A save plan's change with its day cropped to its writing (`cropToWriting`), for the one-day
- * writer. A create's text is made again from the cropped day; a delete is left alone.
- */
-export function croppedChange(change: DayChange): DayChange {
-	if (change.kind === 'delete') return change
-	const ink = cropToWriting(change.ink)
-	return change.kind === 'create' ? { ...change, ink, text: newInkNote(change.date, ink) } : { ...change, ink }
+	// One page unit was 1 / shown day units, and each of those is now `scale` of them.
+	const drawing = { ...ink.drawing, [pageZoomField]: Math.round((scale / shown) * 1e6) / 1e6 }
+	return { ...ink, day: [inkDayWidth, Math.round(h * scale * 1000) / 1000], strokes: ink.strokes.map((s) => transformStroke(s, fit)), drawing }
 }
 
 /** What to do with an existing note, decided against its text as it is now. */

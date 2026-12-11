@@ -109,6 +109,52 @@ describe('erasing', () => {
 		expect(pieces.every((p) => p.groups?.[0] === 'g' && p.opacity === 0.5)).toBe(true)
 	})
 
+	test('pieces keep every other field of the stroke: dashes, fill, flow, look, and fields from newer versions', () => {
+		const styled = { ...stroke, strokeStyle: 'dashed' as const, fill: 'blue', flow: 2, strokeWidth: 3, highlighter: true, opacity: 0.35, futureField: { kept: true } }
+		const pieces = eraseFromStroke(styled, { x: 50, y: 0 }, 3)!
+		expect(pieces).toHaveLength(2)
+		for (const piece of pieces) {
+			expect(piece).toMatchObject({ strokeStyle: 'dashed', fill: 'blue', flow: 2, strokeWidth: 3, highlighter: true, opacity: 0.35, futureField: { kept: true }, size: 2, stroke: 'default' })
+		}
+		// Only the id, box and points are the piece's own.
+		expect(pieces[1].id).not.toBe(stroke.id)
+		expect(pieces[1].x).toBeCloseTo(54, 6)
+	})
+
+	test('the width where a stroke is cut is the width between its two points there', () => {
+		// Pressure from 0.2 at the left end to 1 at the right: cut 4.6 either side of 50 (radius 3, and the
+		// heavy end's ink reaches 0.8 of the 2-wide pen).
+		const ramp = strokeFrom([[0, 0, 0.2], [100, 0, 1]], { size: 2, stroke: 'default', pressure: true, widthBy: ['pressure'] })
+		const [left, right] = eraseFromStroke(ramp, { x: 50, y: 0 }, 3)!
+		const leftEnd = left.points[left.points.length - 1]
+		expect(left.x + leftEnd[0]).toBeCloseTo(45.4, 6)
+		expect(leftEnd[2]).toBeCloseTo(0.2 + 0.8 * 0.454, 3)
+		expect(right.x + right.points[0][0]).toBeCloseTo(54.6, 6)
+		expect(right.points[0][2]).toBeCloseTo(0.2 + 0.8 * 0.546, 3)
+	})
+
+	test('the eraser reaches ink wider than the pen: a heavy pressure stroke, and a rough brush', () => {
+		const heavy = strokeFrom(line(51).map(([x, y]) => [x, y, 1] as [number, number, number]), { size: 2, stroke: 'default', pressure: true, widthBy: ['pressure'] })
+		// The ink is 0.8 × 2 = 1.6 either side of its line, so a radius-3 circle 4.5 away sits on it.
+		expect(eraseFromStroke(heavy, { x: 50, y: 4.5 }, 3)).not.toBeNull()
+		expect(eraseFromStroke(heavy, { x: 50, y: 4.7 }, 3)).toBeNull()
+		// The same line at an even width (0.5 of the pen) is clear at 4.5, as before.
+		expect(eraseFromStroke(stroke, { x: 50, y: 4.5 }, 3)).toBeNull()
+		// A rough stroke wobbles 0.8 + 0.3 × pen sideways (1.4 for the second pass): its ink reaches past 4.5.
+		const rough = { ...stroke, brush: 'rough' as const }
+		expect(eraseFromStroke(rough, { x: 50, y: 5 }, 3)).not.toBeNull()
+	})
+
+	test('a turned stroke is erased where it is drawn, even when handed over turned', () => {
+		const s = strokeFrom(Array.from({ length: 21 }, (_, i) => [i * 5, 0, 0.5] as [number, number, number]), { size: 4, stroke: 'default', pressure: false })
+		const pieces = eraseFromStroke({ ...s, angle: 90 }, { x: 50, y: 0 }, 6)!
+		expect(pieces).toHaveLength(2)
+		for (const p of pieces) {
+			expect(Math.round(p.x)).toBe(50)
+			expect(p.angle).toBeUndefined()
+		}
+	})
+
 	test('erasing through dense points splits around the eraser', () => {
 		const wavy = strokeFrom(
 			Array.from({ length: 40 }, (_, i) => [i * 5, Math.sin(i) * 20, 0.5] as [number, number, number]),

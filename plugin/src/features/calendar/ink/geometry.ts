@@ -105,6 +105,11 @@ export interface MonthGrid {
 	gap: number
 	/** The whole grid's size. */
 	size: Size
+	/**
+	 * The one-day writer's page (`dayGrid`): its writing is cropped onto the date on save, and a day it
+	 * cropped before is shown at the size it was written (`dayFit` in `plan.ts`).
+	 */
+	oneDay: boolean
 }
 
 /**
@@ -127,7 +132,7 @@ export function monthGrid(anyDay: Day, cellHeight: number, gap: number): MonthGr
 		cells.push({ date, inMonth: parts(date).m === m, row, col, x: col * (inkDayWidth + gap), y: row * (cellHeight + gap), w: inkDayWidth, h: cellHeight })
 	}
 	const rows = cells.length / 7
-	return { month, cells, rows, cellHeight, gap, size: { w: 7 * inkDayWidth + 6 * gap, h: rows * cellHeight + (rows - 1) * gap } }
+	return { month, cells, rows, cellHeight, gap, size: { w: 7 * inkDayWidth + 6 * gap, h: rows * cellHeight + (rows - 1) * gap }, oneDay: false }
 }
 
 /**
@@ -138,7 +143,7 @@ export function monthGrid(anyDay: Day, cellHeight: number, gap: number): MonthGr
 export function dayGrid(day: Day, cellHeight: number): MonthGrid {
 	const { y, m } = parts(day)
 	const cell: GridCell = { date: day, inMonth: true, row: 0, col: 0, x: 0, y: 0, w: inkDayWidth, h: cellHeight }
-	return { month: dayOf(y, m, 1), cells: [cell], rows: 1, cellHeight, gap: 0, size: { w: inkDayWidth, h: cellHeight } }
+	return { month: dayOf(y, m, 1), cells: [cell], rows: 1, cellHeight, gap: 0, size: { w: inkDayWidth, h: cellHeight }, oneDay: true }
 }
 
 /**
