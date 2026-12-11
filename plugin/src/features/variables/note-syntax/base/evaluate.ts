@@ -1,8 +1,9 @@
-// Verbatim from cd86c3cee2d859f14627ee4b77cdb39a6898f0e2:plugin/src/features/variables/evaluate.ts except import paths (scripts/note-syntax-base.ts).
+// Verbatim from daf41e4de5e1ed338d46559200d741081d585a93:plugin/src/features/variables/evaluate.ts except import paths (scripts/note-syntax-base.ts).
 import { callsUnknownFunction, evaluate, parseExpression, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from './expression'
 import { calculationOptionsError, hasOptionBar, type BraceTarget } from '../../brace'
 import type { ReferenceTarget } from '../../reference'
 import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
+import { isSavedVariablesProperty } from '../../saved-values'
 import { solve } from '../../solve'
 import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
 
@@ -74,7 +75,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 
 	const isOwnVariablesProperty = (target: BraceTarget) =>
 		target.kind === 'property' &&
-		target.name.trim().toLowerCase() === 'variables' &&
+		isSavedVariablesProperty(target.name) &&
 		(!target.note || context.isThisNote(target.note))
 
 	// This note's `variables` property is only what saving writes for other notes. The note itself never reads it:

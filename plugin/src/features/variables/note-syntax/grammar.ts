@@ -29,8 +29,14 @@ export interface Parser {
 	 * tokens there aren't one. `expression(0)` is a whole expression.
 	 */
 	expression(power: number): Node | null
-	/** A function's argument: a whole expression, where an operator marked `argumentOnly` (`==`) may stand. */
-	argument(): Node | null
+	/**
+	 * A function's argument: a whole expression.
+	 * @param readsTrees - the function reads its arguments as trees (`readsTrees`), so an operator marked
+	 *   `argumentOnly` (`==`) may stand here
+	 */
+	argument(readsTrees: boolean): Node | null
+	/** Whether the function of this name reads its arguments as trees (`call: 'nodes'`), as the caller said. */
+	readsTrees(name: string): boolean
 	/** The next token, not read yet. */
 	peek(): Token | undefined
 	/** Reads the next token when its symbol (see `symbolOf`) is `symbol`; null (and nothing read) otherwise. */
@@ -52,8 +58,9 @@ export interface InfixRule {
 	/** How tightly it binds to its left operand: 10 comparisons, 20 `+ -`, 30 `* / %`, 40 `^` (`core.ts`). */
 	readonly power: number
 	/**
-	 * It may stand only directly in a function's argument (`SOLVE($x^2 == 4, $x)`), not inside brackets or
-	 * another operator's operand there, and nowhere outside a call.
+	 * It may stand only directly in an argument of a function that reads trees (`SOLVE($x^2 == 4, $x)`), not
+	 * inside brackets or another operator's operand there, and nowhere else: anywhere else the text is no
+	 * maths, as before it existed.
 	 */
 	readonly argumentOnly?: boolean
 	/** The node the operator makes with `left`, the token already read; null when what follows doesn't fit. */
@@ -134,9 +141,13 @@ export function grammar(notations: readonly Notation[]): Grammar {
 	return { readers, prefix, infix, evaluators }
 }
 
-/** A whole expression from tokens, or null when they aren't exactly one. */
-export function parseTokens(tokens: readonly Token[], tables: Grammar): Node | null {
-	const parser = new PrattParser(tokens, tables)
+/**
+ * A whole expression from tokens, or null when they aren't exactly one.
+ * @param readsTrees - whether a function of this name reads its arguments as trees (the registry knows;
+ *   this module doesn't import it). Without it none does, so `==` is never an equation.
+ */
+export function parseTokens(tokens: readonly Token[], tables: Grammar, readsTrees: (name: string) => boolean = () => false): Node | null {
+	const parser = new PrattParser(tokens, tables, readsTrees)
 	const node = parser.expression(0)
 	return node && parser.done() ? node : null
 }
@@ -147,7 +158,8 @@ class PrattParser implements Parser {
 
 	constructor(
 		private readonly tokens: readonly Token[],
-		private readonly tables: Grammar
+		private readonly tables: Grammar,
+		readonly readsTrees: (name: string) => boolean
 	) {}
 
 	/** Whether every token has been read. */
@@ -159,8 +171,8 @@ class PrattParser implements Parser {
 		return this.climb(power, false)
 	}
 
-	argument(): Node | null {
-		return this.climb(0, true)
+	argument(readsTrees: boolean): Node | null {
+		return this.climb(0, readsTrees)
 	}
 
 	peek(): Token | undefined {
@@ -176,7 +188,8 @@ class PrattParser implements Parser {
 
 	/**
 	 * An operand, then each operator binding tighter than `power` with what follows it.
-	 * @param inArgument - directly in a function's argument, where `argumentOnly` operators may stand
+	 * @param inArgument - directly in an argument of a function that reads trees, where `argumentOnly`
+	 *   operators may stand
 	 */
 	private climb(power: number, inArgument: boolean): Node | null {
 		const first = this.tokens[this.i++]

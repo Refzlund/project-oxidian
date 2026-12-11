@@ -11,7 +11,11 @@
 	→ KEY: the copies are the commit's files byte for byte except their import paths, so the "before" side
 	  is version control's, never re-derived from the files under test.
 	→ NOTE: imports among the copied files stay inside the copy; every other import points back at the
-	  live module (the spreadsheet engine, `brace.ts`…), which both sides share.
+	  live module (the spreadsheet engine, `brace.ts`, `math/`…), which both sides share.
+	→ GOTCHA: so whatever both sides call in a live module is the SAME code on both sides, and the
+	  differential can't see a change there. Above all the engine's call path: the old placeholder trick
+	  and the new binder both end in today's `callDefinition`, so how it hands arguments over (values,
+	  thunks, trees) is graded by its own tests (`math/symbolic/symbolic.test.ts`), not by the differential.
 */
 
 import { dirname, join, posix, relative } from 'node:path'

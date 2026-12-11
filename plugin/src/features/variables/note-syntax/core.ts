@@ -98,9 +98,10 @@ export function binaryOperator(symbol: string, power: number, op: BinaryOperator
 /** The arguments after `NAME(`, up to and including the closing `)`, separated by `,` or `;`. */
 function call(token: Extract<Token, { kind: 'function' }>, parser: Parser): Node | null {
 	const args: Node[] = []
+	const readsTrees = parser.readsTrees(token.name)
 	let close = parser.take(')')
 	while (!close) {
-		const arg = parser.argument()
+		const arg = parser.argument(readsTrees)
 		if (!arg) return null
 		args.push(arg)
 		close = parser.take(')')

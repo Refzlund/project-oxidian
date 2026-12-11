@@ -21,9 +21,16 @@ import type { SymBinaryOperator, SymNode } from './node'
  * @example readExpression('$x^2 + 1') // the expression $x^2 + 1
  */
 export function readExpression(text: string): Expression | null {
-	const node = parseNoteMaths(text)
-	const tree = node && readNode(node, text)
-	return tree ? expression(tree) : null
+	try {
+		const node = parseNoteMaths(text)
+		const tree = node && readNode(node, text)
+		return tree ? expression(tree) : null
+	} catch (error) {
+		// Saved text nested deeper than the stack (a garbled sync, a hand edit) is unreadable like any other
+		// text this reader can't take: the plain `variables` value wins.
+		if (error instanceof RangeError) return null
+		throw error
+	}
 }
 
 /** A parse tree as an expression tree, or null for anything an expression's saved form never holds. */

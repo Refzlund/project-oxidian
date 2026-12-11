@@ -1,4 +1,4 @@
-// Verbatim from cd86c3cee2d859f14627ee4b77cdb39a6898f0e2:plugin/src/features/variables/query.ts except import paths (scripts/note-syntax-base.ts).
+// Verbatim from daf41e4de5e1ed338d46559200d741081d585a93:plugin/src/features/variables/query.ts except import paths (scripts/note-syntax-base.ts).
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
 import { isFormula } from './spreadsheet-functions'
 

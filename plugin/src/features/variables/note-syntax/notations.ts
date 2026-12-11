@@ -27,10 +27,14 @@ export function noteTokens(text: string): Token[] | null {
 	return tokenize(text, noteGrammar.readers)
 }
 
-/** `text` as one note maths expression, or null when it isn't exactly one (or holds nothing). */
-export function parseNoteMaths(text: string): Node | null {
+/**
+ * `text` as one note maths expression, or null when it isn't exactly one (or holds nothing).
+ * @param readsTrees - whether a function of this name reads its arguments as trees, so `==` may make an
+ *   equation in its arguments; without it, `==` is never maths (saved expressions are read so)
+ */
+export function parseNoteMaths(text: string, readsTrees?: (name: string) => boolean): Node | null {
 	const tokens = noteTokens(text)
-	return tokens && tokens.length > 0 ? parseTokens(tokens, noteGrammar) : null
+	return tokens && tokens.length > 0 ? parseTokens(tokens, noteGrammar, readsTrees) : null
 }
 
 /** The evaluator of a note-only node, from the notation that makes it; undefined when none does. */

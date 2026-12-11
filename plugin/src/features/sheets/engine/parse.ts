@@ -16,8 +16,10 @@
 
 	→ NOTE: a formula that doesn't parse gives `#ERROR!` "Formula parse error.", as in Sheets.
 	  Unknown functions and names are not parse errors; they are `#NAME?` when evaluated.
-	→ NOTE: `==` directly inside a function's argument makes an `equation` (`SOLVE($x^2 == 4, $x)`, Math
-	  question 9). Sheets has no `==`, and two `=` were always a parse error, so no formula changes meaning.
+	→ NOTE: `==` directly in an argument of a function that reads its arguments as trees (`call:
+	  'nodes'`, looked up by name as the formula is parsed) makes an `equation`: `SOLVE($x^2 == 4, $x)`
+	  (Math Q9). Anywhere else it stays the parse error it is in Sheets, so `=IFERROR(IF(A1==5,1,2),0)`
+	  is still `#ERROR!` and no formula changes meaning (decision 2).
 	→ KEY: note maths (`variables/note-syntax/`) builds this same tree, so both dialects share one
 	  evaluator for functions. The node types only note maths writes (`unit`, `prefix`, `postfix`,
 	  `convert`, and op `mod`, the note `%`) are never produced here.
@@ -25,6 +27,7 @@
 
 import type { BraceTarget } from '../../variables/brace'
 import type { CellError } from '../model'
+import { functionDefinitions } from './functions/registry'
 import type { ReferenceText } from './reference-text'
 import { tokenize, type Operator, type Token } from './tokens'
 import { err, type Scalar } from './values'
@@ -167,10 +170,13 @@ class Parser {
 		return this.tokens[this.i]?.start ?? this.length
 	}
 
-	/** A whole expression: the loosest level, comparisons. It stops before an `==` (see `argument`). */
-	expression(): Node {
+	/**
+	 * A whole expression: the loosest level, comparisons.
+	 * @param beforeEquation - stop before an `==`, which joins two of them into an equation (see `treeArgument`)
+	 */
+	expression(beforeEquation = false): Node {
 		let left = this.join()
-		for (let op = this.comparison(); op; op = this.comparison()) {
+		for (let op = this.comparison(beforeEquation); op; op = this.comparison(beforeEquation)) {
 			const right = this.join()
 			left = { type: 'binary', op: op as BinaryOperator, left, right, start: left.start, end: right.end }
 		}
@@ -291,12 +297,13 @@ class Parser {
 		this.expect('(')
 		const args: Node[] = []
 		if (this.peekPunctuation(')')) return { type: 'call', name, args, start, end: this.expect(')').end }
+		const readsTrees = functionDefinitions.get(name)?.call === 'nodes'
 		for (;;) {
 			const token = this.peek()
 			if (token?.kind === 'punctuation' && (token.char === ',' || token.char === ';' || token.char === ')')) {
 				args.push({ type: 'empty', start: token.start, end: token.start })
 			} else {
-				args.push(this.argument())
+				args.push(readsTrees ? this.treeArgument() : this.expression())
 			}
 			const separator = this.tokens[this.i++]
 			if (separator?.kind === 'punctuation' && separator.char === ')') return { type: 'call', name, args, start, end: separator.end }
@@ -306,25 +313,29 @@ class Parser {
 		}
 	}
 
-	/** One argument of a call: an expression, or two joined by `==` into an equation. */
-	private argument(): Node {
-		const left = this.expression()
+	/** One argument of a function that reads trees: an expression, or two joined by `==` into an equation. */
+	private treeArgument(): Node {
+		const left = this.expression(true)
 		if (!this.atEquationMark()) return left
 		this.i += 2
-		const right = this.expression()
+		const right = this.expression(true)
 		return { type: 'equation', left, right, start: left.start, end: right.end }
 	}
 
-	/** Whether the next two tokens are `=` written together (`==`), which only an argument may hold. */
+	/** Whether the next two tokens are `=` written together (`==`). */
 	private atEquationMark(): boolean {
 		const first = this.peek()
 		const second = this.tokens[this.i + 1]
 		return first?.kind === 'operator' && first.op === '=' && second?.kind === 'operator' && second.op === '=' && second.start === first.end
 	}
 
-	/** Reads and returns a comparison operator, unless it is the first `=` of an `==`. */
-	private comparison(): Operator | null {
-		return this.atEquationMark() ? null : this.operatorIn(comparisonOps)
+	/**
+	 * Reads and returns a comparison operator.
+	 * @param beforeEquation - not the first `=` of an `==`: in a tree argument that `==` makes an equation;
+	 *   anywhere else it is read as `=` and the second `=` fails, as in Sheets
+	 */
+	private comparison(beforeEquation: boolean): Operator | null {
+		return beforeEquation && this.atEquationMark() ? null : this.operatorIn(comparisonOps)
 	}
 
 	/** An array literal after its `{`: `,` separates columns, `;` rows. */

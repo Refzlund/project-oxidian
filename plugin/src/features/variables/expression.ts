@@ -10,7 +10,7 @@ import { braceTarget, isInlineCalculation, type BraceTarget, type InlineCalculat
 import type { NotationNode } from './note-syntax/grammar'
 import { noteEvaluator, noteTokens, parseNoteMaths } from './note-syntax/notations'
 import type { ReferenceTarget } from './reference'
-import { callFunction, isFunction, noteArray } from './spreadsheet-functions'
+import { callFunction, elementwise, isFunction, noteArray, readsTrees } from './spreadsheet-functions'
 
 /**
  * A value, or why there isn't one. `from` is the note a value was read from, and
@@ -65,7 +65,7 @@ export function parseExpression(text: string): Node {
  */
 export function parseStrict(text: string): Node | null {
 	if (looksLikeText.some((pattern) => pattern.test(text.trim()))) return null
-	return parseNoteMaths(text)
+	return parseNoteMaths(text, readsTrees)
 }
 
 /**
@@ -159,34 +159,49 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 		case 'unary': {
 			const operand = evaluate(node.operand, resolver)
 			if ('error' in operand) return operand
-			if (isRich(operand.value)) return node.op === '-' ? richResult(operate('*', -1, operand.value)) : operand
-			const n = arithmeticNumber(operand.value)
-			if (n === null) return { error: `Not a number: ${formatValue(operand.value)}` }
-			return { value: node.op === '-' ? -n : n }
+			if (Array.isArray(operand.value)) return elementwise([operand.value], ([value]) => unaryValue(node.op, value))
+			return unaryValue(node.op, operand.value)
 		}
 		case 'binary': {
 			const left = evaluate(node.left, resolver)
 			if ('error' in left) return left
 			const right = evaluate(node.right, resolver)
 			if ('error' in right) return right
-			if (comparisons.has(node.op)) return compareValues(node.op, left.value, right.value)
-			// The value core and the messages call the remainder by its symbol.
-			const op = node.op === 'mod' ? '%' : node.op
-			if (eitherRich(left.value, right.value)) return richBinary(op, left.value, right.value)
-
-			const a = arithmeticNumber(left.value)
-			const b = arithmeticNumber(right.value)
-			if (op === '+' && (a === null || b === null)) {
-				return { value: formatValue(left.value) + formatValue(right.value) }
+			// Arithmetic on a list or array works element by element, as in Sheets (`{1, 2} + 1` is `{2, 3}`;
+			// Math Q8), never on the text of the whole list: `{1, 2} + 1` once joined into `1, 21`. A comparison
+			// keeps note maths' own rule: a list has no order, so comparing one is an error (`compareValues`).
+			if (!comparisons.has(node.op) && (Array.isArray(left.value) || Array.isArray(right.value))) {
+				return elementwise([left.value, right.value], ([a, b]) => binaryValue(node.op, a, b))
 			}
-			if (a === null) return { error: `Not a number: ${formatValue(left.value)}` }
-			if (b === null) return { error: `Not a number: ${formatValue(right.value)}` }
-			if ((op === '/' || op === '%') && b === 0) return { error: 'Division by zero' }
-			const value = arithmetic(op, a, b)
-			if (value === null) return { error: `Unknown operator ${op}` }
-			return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
+			return binaryValue(node.op, left.value, right.value)
 		}
 	}
+}
+
+/** `-value` or `+value` by note rules, for one value (`elementwise` hands over a list's elements one by one). */
+function unaryValue(op: '-' | '+', value: unknown): Result {
+	if (isRich(value)) return op === '-' ? richResult(operate('*', -1, value)) : { value }
+	const n = arithmeticNumber(value)
+	if (n === null) return { error: `Not a number: ${formatValue(value)}` }
+	return { value: op === '-' ? -n : n }
+}
+
+/** A binary operator by note rules (`%` the remainder, `+` joining text), for one value on each side. */
+function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
+	if (comparisons.has(nodeOp)) return compareValues(nodeOp, left, right)
+	// The value core and the messages call the remainder by its symbol.
+	const op = nodeOp === 'mod' ? '%' : nodeOp
+	if (eitherRich(left, right)) return richBinary(op, left, right)
+
+	const a = arithmeticNumber(left)
+	const b = arithmeticNumber(right)
+	if (op === '+' && (a === null || b === null)) return { value: formatValue(left) + formatValue(right) }
+	if (a === null) return { error: `Not a number: ${formatValue(left)}` }
+	if (b === null) return { error: `Not a number: ${formatValue(right)}` }
+	if ((op === '/' || op === '%') && b === 0) return { error: 'Division by zero' }
+	const value = arithmetic(op, a, b)
+	if (value === null) return { error: `Unknown operator ${op}` }
+	return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
 }
 
 /** A note-only node's notation, for the message when no notation works it out: `the postfix !`, `units`. */

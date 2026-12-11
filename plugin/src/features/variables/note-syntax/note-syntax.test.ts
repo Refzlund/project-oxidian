@@ -5,10 +5,11 @@ import { evaluate, isCalculation, parseStrict, readsAsNoteMaths, type Resolver, 
 import { separatesArguments } from '../function-context'
 import { findQuery } from '../query'
 import { assignedExpression, scan } from '../scan'
-import { evaluateFormula } from '../spreadsheet-functions'
+import { evaluateFormula, isFormula } from '../spreadsheet-functions'
 import { grammar, parseTokens, type Notation } from './grammar'
 import { notations } from './notations'
 import { tokenize } from './tokens'
+import { useTreeFunctions } from '../../math/symbolic/tree-functions-fixture'
 
 const missing = (name: string): Result => ({ error: `$${name} is not assigned above this line` })
 
@@ -104,6 +105,21 @@ describe('array literals', () => {
 		expect(calc('{1, 2; 3}')).toEqual({ error: 'Function ARRAY_COL parameter 2 has mismatched column size. Expected: 2. Actual: 1.' })
 	})
 
+	test('arithmetic works element by element, as in Sheets, never on the text of the whole list', () => {
+		expect(calc('{1, 2} + 1')).toEqual({ value: [[2, 3]] })
+		expect(calc('{1, 2} + {3, 4}')).toEqual({ value: [[4, 6]] })
+		expect(calc('{1, 2} * 2')).toEqual({ value: [[2, 4]] })
+		expect(calc('-{1, 2}')).toEqual({ value: [[-1, -2]] })
+		// Comparisons keep note maths' rule: a list has no order.
+		expect(calc('{1, 2} < 2')).toEqual({ error: "Can't compare 1, 2" })
+		// The smaller is stretched over the larger; a list from a property works alike.
+		expect(calc('{1, 2} + {10; 20}')).toEqual({ value: [[11, 12], [21, 22]] })
+		expect(calc('$list * 2', { list: [1, 2, 3] })).toEqual({ value: [[2, 4, 6]] })
+		// An element's error stays in its place, as in the array.
+		expect(calc('{1, 0} / 0')).toMatchObject({ value: [[{ error: '#DIV/0!', message: 'Division by zero' }, { error: '#DIV/0!' }]] })
+		expect(calc('{1, 2, 3} + {1, 2}')).toMatchObject({ value: [[2, 4, { error: '#N/A' }]] })
+	})
+
 	test('a calculation only when an element is one', () => {
 		expect(isCalculation(parseStrict('{1, 2}')!)).toBe(false)
 		expect(isCalculation(parseStrict('{1, $a}')!)).toBe(true)
@@ -136,29 +152,38 @@ describe('array literals', () => {
 })
 
 describe('equations', () => {
-	test('`==` directly in an argument makes an equation, the loosest operator there', () => {
-		expect(shapeOf('SOLVE($x^2 + 1 == 0, $x)')).toBe('SOLVE(((($x ^ 2) + 1) == 0) $x)')
-		expect(shapeOf('F($a < 1 == TRUE)')).toBe('F((($a < 1) == boolean))')
+	useTreeFunctions()
+
+	test('`==` directly in an argument of a function that reads trees makes an equation, the loosest operator there', () => {
+		expect(shapeOf('QUOTE($x^2 + 1 == 0)')).toBe('QUOTE(((($x ^ 2) + 1) == 0))')
+		expect(shapeOf('QUOTE($a < 1 == TRUE)')).toBe('QUOTE((($a < 1) == boolean))')
 	})
 
-	test('nowhere else, and not twice', () => {
-		for (const text of ['$a == 1', '($x == 1)', 'F(($x == 1))', 'F(1 == 2 == 3)', '{1 == 2}', 'F(1 = = 2)', 'F(1 === 2)', 'F(1 ==)']) {
+	test('nowhere else, and not twice: in any other function, or outside one, `==` is no maths, as before', () => {
+		const texts = ['$a == 1', '($x == 1)', 'QUOTE(($x == 1))', 'QUOTE(1 == 2 == 3)', '{1 == 2}', 'QUOTE(1 = = 2)', 'QUOTE(1 === 2)', 'QUOTE(1 ==)']
+		for (const text of [...texts, 'IF($a == 1, 1, 2)', 'ABS(1 == 1)', 'SOLVE($x == 1, $x)', 'QUOTE(ABS($x == 1))']) {
 			expect([text, parseStrict(text)]).toEqual([text, null])
 		}
 	})
 
-	test("has no value outside a function that reads it, so it isn't mistaken for TRUE or FALSE", () => {
-		expect(calc('ABS(1 == 1)')).toEqual({ error: 'An equation (==) can only be given to a function that solves it, such as SOLVE' })
-		expect(evaluateFormula('=ABS(1 == 1)', { variable: missing, reference: () => ({ error: 'none' }) })).toEqual({
-			error: 'An equation (==) can only be given to a function that solves it.'
-		})
+	test('in `=` formulas too: only a function that reads trees takes one, so IFERROR still meets the parse error', () => {
+		const resolver = { variable: missing, reference: () => ({ error: 'none' }) }
+		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: 'Formula parse error.' })
+		expect(evaluateFormula('=QUOTE($x == 1)', { ...resolver, isAssigned: () => false })).toMatchObject({ value: { kind: 'expression' } })
+		// A resolver that can't say what is assigned counts every name as assigned: `$x` is its own error.
+		expect(evaluateFormula('=QUOTE($x == 1)', resolver)).toEqual({ error: '$x is not assigned above this line' })
+		// A bare word on either side of the equation is prose, as anywhere in a formula in a note.
+		expect(isFormula('=QUOTE(total == 3)')).toBe(false)
+		expect(isFormula('=QUOTE(3 == B2)')).toBe(false)
+		expect(isFormula('=QUOTE($x == 3)')).toBe(true)
 	})
 
-	test("an assignment asking for its answer keeps its `=`: the equation's `==` and bracketed `=` don't end the maths", () => {
-		expect(assignedExpression(' SOLVE($x^2 == 4, $x) =')).toBe('SOLVE($x^2 == 4, $x)')
-		expect(assignedExpression(' SOLVE($x^2 == 4, $x) = 2')).toBe('SOLVE($x^2 == 4, $x)')
-		expect(assignedExpression(' F({1, 2} == {3, 4}) =')).toBe('F({1, 2} == {3, 4})')
+	test("an assignment asking for its answer keeps its `=`: a bracketed `=`, an equation's `==` included, doesn't end the maths", () => {
+		expect(assignedExpression(' QUOTE($x^2 == 4) =')).toBe('QUOTE($x^2 == 4)')
+		expect(assignedExpression(' QUOTE($x^2 == 4) = 2')).toBe('QUOTE($x^2 == 4)')
+		expect(assignedExpression(' QUOTE({1, 2} == {3, 4}) =')).toBe('QUOTE({1, 2} == {3, 4})')
 		// As before: what isn't maths before its `=` stays whole.
+		expect(assignedExpression(' IF($a == 1, 2, 3) =')).toBe('IF($a == 1, 2, 3) =')
 		expect(assignedExpression(' $a == $b =')).toBe('$a == $b =')
 		expect(assignedExpression(' IF($a = 1, 2, 3) =')).toBe('IF($a = 1, 2, 3) =')
 		expect(assignedExpression(' 1 === 2 =')).toBe('1 === 2 =')
@@ -166,9 +191,9 @@ describe('equations', () => {
 	})
 
 	test('a bold assignment asking for an equation-taking answer is an assignment plus a calculation', () => {
-		const found = scan('**$r = ROUND($x == 1, 2) =**')
-		expect(found.assignments).toMatchObject([{ name: 'r', expression: 'ROUND($x == 1, 2)', source: 'bold' }])
-		expect(found.queries).toMatchObject([{ expression: 'ROUND($x == 1, 2)' }])
+		const found = scan('**$r = QUOTE($x == 1) =**')
+		expect(found.assignments).toMatchObject([{ name: 'r', expression: 'QUOTE($x == 1)', source: 'bold' }])
+		expect(found.queries).toMatchObject([{ expression: 'QUOTE($x == 1)' }])
 		// Bold equations keep their single `=`: `==` makes none.
 		expect(scan('**$x + 1 == 3**').equations).toEqual([])
 	})

@@ -11,10 +11,14 @@
 	start in it, as `findQuery` tries them), plus expressions generated from a seeded random source.
 
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
-	  holds an array literal (`{1, 2}`) or an equation (`==` in an argument). Each one is checked to be
-	  exactly that; anything else is a regression and fails with the inputs listed.
+	  holds an array literal (`{1, 2}`) or an equation (`==` in an argument of a function that reads
+	  trees); and a value, the text read alike, where an operator meets a list (`$list * 2`), which now
+	  works element by element. In a note, a value may also change because a variable it reads did.
+	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
+	→ GOTCHA: both sides share every live module the copies import (`scripts/note-syntax-base.ts`), so a
+	  change there, the engine's `callDefinition` above all, is invisible here and graded by its own tests.
 */
 
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
@@ -307,13 +311,38 @@ function hasNewCharacters(text: string): boolean {
 }
 
 /** A difference the new notation explains: the old parser refused text that now holds an array or equation. */
-function explained(text: string, before: Reading, parse: (text: string) => Node | null = parseStrict): boolean {
-	if (before.parsed) return false
+function explained(text: string, before: Reading, after: Reading, parse: (text: string) => Node | null = parseStrict): boolean {
 	const node = parse(text)
+	if (before.parsed) {
+		// The same text, read alike: only its value may differ, and only where an operator meets a list or
+		// array, which now works element by element (`$list * 2`) instead of failing or joining text.
+		const sameReading = before.maths === after.maths && Bun.deepEquals(before.tree, after.tree, true) && Bun.deepEquals(before.facts, after.facts, true)
+		return sameReading && node !== null && operatesOnList(node, resolver)
+	}
 	if (node) return holdsNewNotation(node)
 	// Not maths either way, but its pieces now read: only the new pieces (`{`, `}`, `==`) can make that so.
 	return !before.maths && hasNewCharacters(text)
 }
+
+/** Whether a tree applies a sign or a binary operator to a value that is a list or an array. */
+function operatesOnList(node: Node, values: Resolver): boolean {
+	const isList = (part: Node) => {
+		const result = evaluate(part, values)
+		return 'value' in result && Array.isArray(result.value)
+	}
+	if (node.type === 'unary' && isList(node.operand)) return true
+	if (node.type === 'binary' && (isList(node.left) || isList(node.right))) return true
+	return childNodes(node).some((child) => operatesOnList(child, values))
+}
+
+/** Whether text parses as note maths holding the new notation. */
+function holdsNewText(text: string | undefined): boolean {
+	const node = text === undefined ? null : parseStrict(text)
+	return node !== null && holdsNewNotation(node)
+}
+
+/** How many inputs differed in a way the new notation explains, for the summary. */
+let explainedCount = 0
 
 /** The inputs whose readings differ in a way the new notation doesn't explain. */
 function unexplainedDifferences(inputs: readonly string[], parse?: (text: string) => Node | null): { text: string; before: Reading; after: Reading }[] {
@@ -321,11 +350,94 @@ function unexplainedDifferences(inputs: readonly string[], parse?: (text: string
 	for (const text of inputs) {
 		const before = readOld(text)
 		const after = readNew(text, parse)
-		if (Bun.deepEquals(before, after, true) || explained(text, before, parse)) continue
+		if (Bun.deepEquals(before, after, true)) continue
+		if (explained(text, before, after, parse)) {
+			explainedCount++
+			continue
+		}
 		found.push({ text, before, after })
 		if (found.length >= 20) break
 	}
 	return found
+}
+
+/*
+	──────────────────────────────
+	      Comparing whole notes
+	──────────────────────────────
+	Each statement, calculation and reference is compared with the one at the same place. One that is
+	new or changed must hold the new notation; a value that changed must hold it too, or apply an operator
+	to a list (now element by element), or read a variable whose value changed at that place.
+*/
+
+/** What a note reads from outside: a property is 5, any other note's value missing. */
+const noteContext = {
+	external: (target: ReferenceTarget): Result => (target.kind === 'property' ? { value: 5, from: target.note } : { error: 'No such note' }),
+	isThisNote: (note: string) => note === 'This'
+}
+
+/** One side's scan and evaluation of a note. */
+interface NoteRun {
+	scan: ReturnType<typeof scan>
+	evaluation: ReturnType<typeof evaluateNote>
+}
+
+/** A statement, calculation or reference of a scan, as far as these checks read it. */
+type Item = { start: number } & Partial<Record<'expression' | 'left' | 'right' | 'raw', string>>
+
+/** The text a statement or calculation is written as, for the new-notation check. */
+function itemText(item: Item): string[] {
+	return [item.expression, item.left, item.right, item.raw].filter((text): text is string => text !== undefined)
+}
+
+/** Every difference between two runs of one note that the new notation doesn't explain, described. */
+function noteDifferences(before: NoteRun, after: NoteRun): string[] {
+	const problems: string[] = []
+	const kinds = ['assignments', 'equations', 'queries', 'references'] as const
+	for (const kind of kinds) {
+		const byPlace = (items: readonly Item[]) => new Map(items.map((item) => [`${item.start}`, item]))
+		const old = byPlace(before.scan[kind])
+		const now = byPlace(after.scan[kind])
+		for (const place of new Set([...old.keys(), ...now.keys()])) {
+			const was = old.get(place)
+			const is = now.get(place)
+			if (Bun.deepEquals(was, is, true)) continue
+			if (is && itemText(is).some(holdsNewText)) continue
+			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
+		}
+	}
+	const valued = [
+		...after.scan.assignments.map((item) => ({ item, key: `assignment ${item.name} ${item.start}`, value: (run: NoteRun) => run.evaluation.assignments.find((a) => a.name === item.name && a.start === item.start)?.result })),
+		...after.scan.equations.map((item) => ({ item, key: `equation ${item.start}`, value: (run: NoteRun) => run.evaluation.assignments.find((a) => a.equation && a.start === item.start)?.result })),
+		...after.scan.queries.map((item) => ({ item, key: `answer ${item.start}`, value: (run: NoteRun) => run.evaluation.answers.find((a) => a.query.start === item.start)?.result })),
+		...after.scan.references.map((item) => ({ item, key: `reference ${item.start}`, value: (run: NoteRun) => run.evaluation.resolve(item.target, item.start) }))
+	]
+	for (const { item, key, value } of valued) {
+		const was = value(before)
+		const is = value(after)
+		if (!was || !is || resultKey(was) === resultKey(is)) continue
+		if (valueChangeExplained(item, before, after)) continue
+		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
+	}
+	return problems
+}
+
+/** Whether an item's changed value comes from the new notation, from list arithmetic, or from a variable that changed. */
+function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun): boolean {
+	const texts = itemText(item)
+	if (texts.some(holdsNewText)) return true
+	const at = item.start
+	const values: Resolver = {
+		variable: (name) => after.evaluation.valueAt(name, at),
+		reference: (target) => after.evaluation.resolve(target, at),
+		calculation: (target) => after.evaluation.resolve(target, at)
+	}
+	if (texts.some((text) => {
+		const node = parseStrict(text)
+		return node !== null && operatesOnList(node, values)
+	})) return true
+	const names = texts.flatMap((text) => [...text.matchAll(/\\?\$([\p{L}_][\p{L}\p{N}_]*)/gu)].map((m) => m[1]))
+	return names.some((name) => resultKey(before.evaluation.valueAt(name, at)) !== resultKey(after.evaluation.valueAt(name, at)))
 }
 
 /*
@@ -369,7 +481,9 @@ describe('the old note parser against the new one', () => {
 	})
 
 	test('every input reads, parses and evaluates as it did, but for the new notation', () => {
+		explainedCount = 0
 		expect(unexplainedDifferences(inputs)).toEqual([])
+		if (Bun.env.NOTE_SYNTAX_SUMMARY) console.log(`differential: ${explainedCount} inputs differ only where the new notation explains it`)
 	}, 120_000)
 
 	test('the new notation is all that new text reads as', () => {
@@ -392,43 +506,64 @@ describe('the old note parser against the new one', () => {
 		const lines = inputs.filter((text) => !text.includes('\n'))
 		const differ: unknown[] = []
 		for (const line of lines) {
-			const before = [oldFindQuery(line), oldAssignedExpression(line), oldParseEquation(line)]
-			const after = [findQuery(line), assignedExpression(line), parseEquation(line)]
+			const before = [oldFindQuery(line), oldAssignedExpression(line), oldParseEquation(line)] as const
+			const query = findQuery(line)
+			const assigned = assignedExpression(line)
+			const equation = parseEquation(line)
+			const after = [query, assigned, equation] as const
 			if (Bun.deepEquals(before, after, true)) continue
-			// An equation in an argument, or an array, may now be the calculation or the assigned value.
-			if (hasNewCharacters(line)) continue
+			// Each part that differs must now hold the new notation: the calculation found, the assigned
+			// expression, or a side of the equation.
+			const explainedParts = [
+				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression),
+				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned),
+				Bun.deepEquals(before[2], equation, true) || holdsNewText(equation?.left) || holdsNewText(equation?.right)
+			]
+			if (explainedParts.every(Boolean)) continue
 			differ.push({ line, before, after })
 			if (differ.length >= 20) break
 		}
 		expect(differ).toEqual([])
 	}, 120_000)
 
-	test('whole notes scan and evaluate as they did', () => {
-		const context = {
-			external: (target: ReferenceTarget): Result => (target.kind === 'property' ? { value: 5, from: target.note } : { error: 'No such note' }),
-			isThisNote: (note: string) => note === 'This'
+	test('the note comparison notices a change, and lets only the new notation explain one', () => {
+		const oldRun = (note: string): NoteRun => {
+			const found = oldScan(note)
+			return { scan: found, evaluation: oldEvaluateNote(found, noteContext) }
 		}
-		/** A note's scan and every value in it, as comparable data. */
-		const summary = (s: ReturnType<typeof scan>, e: ReturnType<typeof evaluateNote>) => ({
-			scan: s,
-			assignments: e.assignments.map((a) => [a.name, a.start, resultKey(a.result)]),
-			answers: e.answers.map((a) => [a.query.start, resultKey(a.result)]),
-			references: s.references.map((r) => resultKey(e.resolve(r.target, r.start)))
-		})
+		const newRun = (note: string): NoteRun => {
+			const found = scan(note)
+			return { scan: found, evaluation: evaluateNote(found, noteContext) }
+		}
+		// An array assigned, a function of it, and arithmetic on it: all three answers change, all explained.
+		const arrays = '**$m = {1, 2}**\nTotal SUM($m) =\nTwice $m * 2 ='
+		expect(Bun.deepEquals(oldRun(arrays).evaluation.answers.map((a) => a.result), newRun(arrays).evaluation.answers.map((a) => a.result))).toBe(false)
+		expect(noteDifferences(oldRun(arrays), newRun(arrays))).toEqual([])
+		// A different calculation at the same place, and a changed value, without the new notation: both caught.
+		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 2**\nThen $a + 2 ='))).toHaveLength(2)
+		// A changed assignment is caught (its text and its value); the answer reading it is put down to it.
+		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 3**\nThen $a + 1 ='))).toHaveLength(2)
+	})
+
+	test('whole notes scan and evaluate as they did, but where the new notation explains a difference', () => {
+		const context = noteContext
 		const differ: unknown[] = []
+		let explainedNotes = 0
 		for (const note of notes) {
-			const before = sameRandom(() => {
-				const s = oldScan(note)
-				return summary(s, oldEvaluateNote(s, context))
+			const [oldFound, oldValues] = sameRandom(() => {
+				const found = oldScan(note)
+				return [found, oldEvaluateNote(found, context)] as const
 			})
-			const after = sameRandom(() => {
-				const s = scan(note)
-				return summary(s, evaluateNote(s, context))
+			const [found, values] = sameRandom(() => {
+				const found = scan(note)
+				return [found, evaluateNote(found, context)] as const
 			})
-			if (Bun.deepEquals(before, after, true) || hasNewCharacters(note)) continue
-			differ.push({ note, before, after })
+			const problems = noteDifferences({ scan: oldFound, evaluation: oldValues }, { scan: found, evaluation: values })
+			if (problems.length) differ.push({ note: note.slice(0, 300), problems: problems.slice(0, 3) })
+			else if (!Bun.deepEquals(oldFound, found, true)) explainedNotes++
 			if (differ.length >= 5) break
 		}
+		if (Bun.env.NOTE_SYNTAX_SUMMARY) console.log(`differential: ${explainedNotes} notes differ only where the new notation explains it`)
 		expect(differ).toEqual([])
 	}, 120_000)
 })

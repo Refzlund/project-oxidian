@@ -1,4 +1,4 @@
-// Verbatim from cd86c3cee2d859f14627ee4b77cdb39a6898f0e2:plugin/src/features/variables/scan.ts except import paths (scripts/note-syntax-base.ts).
+// Verbatim from daf41e4de5e1ed338d46559200d741081d585a93:plugin/src/features/variables/scan.ts except import paths (scripts/note-syntax-base.ts).
 import { drawingLanguage, findDrawingBlocks, orderedTexts, parseDrawing, textSectionPattern } from '../../../drawings/format'
 import { findSheetBlocks, sheetLanguage, valuesSectionPattern } from '../../../sheets/format'
 import { readBlocks, type Span } from '../../blocks'

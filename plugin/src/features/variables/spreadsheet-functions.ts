@@ -21,9 +21,9 @@ import { cellErrorFromText, isCellError, type CellError, type CellValue } from '
 import { callDefinition, evaluate as evaluateFormulaNode, stackArray, type EvalContext } from '../sheets/engine/evaluate'
 import type { Binder } from '../sheets/engine/functions/definition'
 import { functionDefinitions } from '../sheets/engine/functions/registry'
-import { parseFormula, type Node as FormulaNode } from '../sheets/engine/parse'
+import { childNodes, parseFormula, type Node as FormulaNode } from '../sheets/engine/parse'
 import { tokenize } from '../sheets/engine/tokens'
-import { err, isRange, simplify, toMatrix, type Value } from '../sheets/engine/values'
+import { err, isRange, mapScalars, simplify, toMatrix, type Scalar, type Value } from '../sheets/engine/values'
 import { evaluate as evaluateNoteNode, resolveBrace, type Resolver, type Result } from './expression'
 import { braceTarget } from './brace'
 import { variableNameSource } from './reference'
@@ -61,6 +61,25 @@ function noteBinder(resolver: Resolver): Binder {
 		variable: (name) => (resolver.isAssigned?.(name) === false ? undefined : toEngineValue(resolver.variable(name), '#NAME?')),
 		value: (node) => toEngineValue(evaluateNoteNode(node, resolver))
 	}
+}
+
+/**
+ * An operator over lists or arrays by note rules, element by element as Sheets works them, the smaller
+ * stretched over the larger (`{1, 2} * 2` is `{2, 4}`, `{1, 2} + {3; 4}` a 2×2). An element's error stays
+ * in its place, as in an array literal.
+ * @param operands - the operator's values, at least one a list or array
+ * @param operate - the operator on one element of each, by note rules
+ */
+export function elementwise(operands: unknown[], operate: (elements: Scalar[]) => Result): Result {
+	const values = operands.map((value) => toEngineValue({ value }))
+	return fromEngineValue(
+		mapScalars(values, (elements) => {
+			const error = elements.find(isCellError)
+			if (error) return error
+			const result = operate(elements)
+			return 'error' in result ? (toEngineValue(result) as CellError) : toScalar(result.value)
+		})
+	)
 }
 
 /**
@@ -121,26 +140,17 @@ export function isFormulaValue(formula: string): boolean {
 /** Whether a function of this name exists, in any case. */
 export const isFunction = (name: string) => functionDefinitions.has(name.toUpperCase())
 
-/** Whether a formula's tree holds a bare word (a named range) or a cell written without `$` (`B2`, `10:30`). */
+/** Whether the function of this upper-case name reads its arguments as trees (`call: 'nodes'`), so `==` may stand in them. */
+export const readsTrees = (name: string) => functionDefinitions.get(name)?.call === 'nodes'
+
+/**
+ * Whether a formula's tree holds a bare word (a named range) or a cell written without `$` (`B2`, `10:30`),
+ * anywhere in it: an equation's sides (`=QUOTE(total == 3)`) included.
+ */
 function readsProse(node: FormulaNode): boolean {
-	switch (node.type) {
-		case 'name':
-			return true
-		case 'reference':
-			return !node.ref.start.absCol
-		case 'call':
-			return node.args.some(readsProse)
-		case 'array':
-			return node.rows.some((row) => row.some(readsProse))
-		case 'unary':
-		case 'percent':
-			return readsProse(node.operand)
-		case 'range':
-		case 'binary':
-			return readsProse(node.left) || readsProse(node.right)
-		default:
-			return false
-	}
+	if (node.type === 'name') return true
+	if (node.type === 'reference') return !node.ref.start.absCol
+	return childNodes(node).some(readsProse)
 }
 
 /**

@@ -1,21 +1,20 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { callDefinition, type EvalContext } from '../../sheets/engine/evaluate'
 import { define, defineLazy, defineNodes, type Binder, type FunctionDefinition } from '../../sheets/engine/functions/definition'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { parseFormula, type Node } from '../../sheets/engine/parse'
 import { err } from '../../sheets/engine/values'
 import { valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
-import { isCellError } from '../../sheets/model'
 import { evaluateNote, type NoteContext } from '../../variables/evaluate'
 import { evaluate as evaluateNoteMaths, formatValue, parseStrict } from '../../variables/expression'
 import { scan } from '../../variables/scan'
 import { sameValue } from '../compare'
-import { complex, exact, expression, type Expression, type Scalar } from '../value'
+import { complex, exact, expression, quantity, type Expression, type Scalar } from '../value'
 import { exactText, insertText, noteText, readExact } from '../value-text'
-import { symbolic } from './from-tree'
 import type { SymBinaryOperator, SymNode } from './node'
 import { latexSyntax, markdownSyntax, noteSyntax } from './print'
 import { readExpression } from './read'
+import { quote, useTreeFunctions } from './tree-functions-fixture'
 
 const x: SymNode = { type: 'symbol', name: 'x' }
 const num = (value: Scalar): SymNode => ({ type: 'value', value })
@@ -25,30 +24,7 @@ const neg = (operand: SymNode): SymNode => ({ type: 'unary', op: '-', operand })
 /** A style that writes unknowns as `$name` and numbers plainly, for the printers on their own. */
 const plain = { number: String, scalar: (value: Scalar) => (typeof value === 'number' || typeof value === 'string' ? String(value) : noteText(value as never)), symbol: (name: string) => `$${name}`, spaced: true }
 
-/*
-	──────────────────────────────
-	     The test-only function
-	──────────────────────────────
-	QUOTE returns its argument as an expression, `==` as left minus right: it proves the `nodes` path from
-	note maths and from `=` formulas, and is registered only while these tests run.
-*/
-
-const quote: FunctionDefinition = defineNodes('Math', 'QUOTE(expression)', 'Test only: its argument, as an expression.', ([arg], bind) => {
-	const tree = arg.type === 'equation' ? bothSides(arg, bind) : symbolic(arg, bind)
-	return isCellError(tree) ? tree : expression(tree)
-})
-
-/** An equation's sides as one expression, left minus right. */
-function bothSides(equation: Extract<Node, { type: 'equation' }>, bind: Binder): SymNode | ReturnType<typeof err> {
-	const left = symbolic(equation.left, bind)
-	if (isCellError(left)) return left
-	const right = symbolic(equation.right, bind)
-	return isCellError(right) ? right : bin('-', left, right)
-}
-
-const registry = functionDefinitions as Map<string, FunctionDefinition>
-beforeAll(() => registry.set('QUOTE', quote))
-afterAll(() => registry.delete('QUOTE'))
+useTreeFunctions()
 
 const context: NoteContext = {
 	external: (target) => (target.kind === 'property' ? { value: 10 } : { error: 'No such note' }),
@@ -77,6 +53,17 @@ describe('a function that reads trees (`call: nodes`)', () => {
 
 	test('a variable holding an expression is spliced in, so the next function works on its tree', () => {
 		expect(answers('**$e = QUOTE($x + 1) =**\nQUOTE($e * 2) =')).toEqual(['$x + 1', '($x + 1) * 2'])
+	})
+
+	test('a resolver that can say nothing of what is assigned counts every name as assigned', () => {
+		const bare = { variable: (name: string) => ({ error: `$${name} is not assigned above this line` }), reference: () => ({ error: 'none' }) }
+		expect(evaluateNoteMaths(parseStrict('UNKNOWNS($x)')!, bare)).toEqual({ error: '$x is not assigned above this line' })
+		expect(evaluateNoteMaths(parseStrict('UNKNOWNS($x)')!, { ...bare, isAssigned: () => false })).toEqual({ value: 1 })
+	})
+
+	test('solving for an unknown, the sought variable counts as assigned to each guess', () => {
+		// UNKNOWNS($y) is 0 while $y has its guess, so `0 + $y = 3`; were $y an unknown there, it would be 2.
+		expect(evaluateNote(scan('**UNKNOWNS($y) + $y = 3**'), context).finalValues.get('y')).toEqual({ value: 3 })
 	})
 
 	test('an equation in its argument reaches it as one (`==`)', () => {
@@ -183,10 +170,11 @@ describe('the calling conventions', () => {
 	})
 
 	test('the functions that took thunks still do, and every other one takes values', () => {
-		const byCall = (call: string) => [...functionDefinitions.values()].filter((d) => d.call === call && d.name !== 'QUOTE').map((d) => d.name).sort()
+		const shipped = [...functionDefinitions.values()].filter((d) => d.name !== 'QUOTE' && d.name !== 'UNKNOWNS')
+		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
 		expect(byCall('nodes')).toEqual([])
-		expect(byCall('values').length).toBe(functionDefinitions.size - 7)
+		expect(byCall('values').length).toBe(shipped.length - 6)
 	})
 })
 
@@ -225,6 +213,11 @@ describe('printing', () => {
 		expect(latex(num(exact(-1n, 3n)))).toBe('-\\frac{1}{3}')
 		expect(latex(bin('*', num(1.5e30), x))).toBe('1.5 \\times 10^{30} \\cdot x')
 		expect(latex(bin('+', num(complex(1, 2)), x))).toBe('\\text{1 + 2i} + x')
+		// In text, `^`, `~` and `\` are written by name: `\^` and `\~` are accents, `\\` a line break.
+		expect(latex(bin('*', num(quantity(9.81, 'm/s^2')), x))).toBe('\\text{9.81 m/s\\textasciicircum{}2} \\cdot x')
+		expect(latex(num('a~b\\c {d} 5% & $e'))).toBe('\\text{a\\textasciitilde{}b\\textbackslash{}c \\{d\\} 5\\% \\& \\$e}')
+		// A name that isn't one letter is upright, its `_` escaped: `$_` is no subscript.
+		expect(latex(bin('+', { type: 'symbol', name: '_' }, { type: 'symbol', name: 'θ' }))).toBe('\\mathrm{\\_} + θ')
 	})
 })
 
@@ -263,5 +256,9 @@ describe('reading an expression back', () => {
 		expect(readExpression('\\$x + 1')?.node).toEqual(bin('+', x, num(1)))
 		expect(parseStrict('$x + {{$a}}')).not.toBeNull()
 		expect(readExpression('$x + {{$a}}')).toBeNull()
+	})
+
+	test('text nested deeper than the stack is unreadable, not a crash: the plain value wins', () => {
+		expect(readExact(`$x + ${'('.repeat(20_000)}1${')'.repeat(20_000)}`)).toBeUndefined()
 	})
 })

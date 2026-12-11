@@ -174,7 +174,7 @@ function latexOf(node: SymNode, style: TextStyle): Latex {
 		case 'value':
 			return latexValue(node.value, style)
 		case 'symbol':
-			return { text: Array.from(node.name).length === 1 ? node.name : `\\mathrm{${node.name.replace(/_/g, '\\_')}}`, binds: atomPrecedence }
+			return { text: latexName(node.name), binds: atomPrecedence }
 		case 'unary':
 			return { text: `-${latexPlaced(node.operand, style, unaryPrecedence)}`, binds: unaryPrecedence }
 		case 'call':
@@ -221,8 +221,24 @@ function latexValue(value: unknown, style: TextStyle): Latex {
 		return negative ? { text: `-${text}`, binds: unaryPrecedence } : { text, binds: atomPrecedence }
 	}
 	const text = style.scalar(value as Parameters<TextStyle['scalar']>[0])
-	return { text: `\\text{${text.replace(/[\\{}$&#%_^~]/g, (char) => `\\${char}`)}}`, binds: atomPrecedence }
+	return { text: `\\text{${latexText(text)}}`, binds: atomPrecedence }
 }
+
+/** An unknown's name: a single letter as itself (`x`, `θ`), anything else upright (`\mathrm{rate}`, `\mathrm{\_}`). */
+function latexName(name: string): string {
+	return /^\p{L}$/u.test(name) ? name : `\\mathrm{${latexText(name)}}`
+}
+
+/**
+ * Text that LaTeX shows as written inside `\text{…}` or `\mathrm{…}`. There `\^` and `\~` are accents and
+ * `\\` a line break, so those three characters have their own commands; the rest take a backslash.
+ */
+function latexText(text: string): string {
+	return text.replace(/[\\{}$&#%_^~]/g, (char) => latexCharacters[char] ?? `\\${char}`)
+}
+
+/** The characters `latexText` can't escape with a backslash alone. */
+const latexCharacters: Record<string, string> = { '\\': '\\textbackslash{}', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' }
 
 /** Whether a constant is an exact fraction, read by its fields so this file needs no value module. */
 function isExactShape(value: unknown): value is { num: bigint; den: bigint } {
