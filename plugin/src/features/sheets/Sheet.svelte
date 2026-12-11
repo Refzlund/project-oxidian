@@ -40,7 +40,7 @@
 		}
 		session.renameFocusedTab = () => tabs?.renameFocused() ?? false
 		session.handleShortcut = (key, shift, alt) => input.handleShortcut(key, shift, alt)
-		session.gridActions = { insertChart: () => view.charts.insert(), openFilter: () => input.openFilterAtActive() }
+		session.gridActions = { insertChart: () => view.charts.insert(), insertPlot: () => view.charts.insertPlot(), openFilter: () => input.openFilterAtActive() }
 	})
 	onDestroy(() => {
 		session.handleShortcut = null

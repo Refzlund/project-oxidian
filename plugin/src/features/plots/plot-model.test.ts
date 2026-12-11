@@ -181,3 +181,11 @@ describe('implicit curves and regions', () => {
 		expect(compiled('$x < 1 < 2').curves).toHaveLength(0)
 	})
 })
+
+describe('$x in a cell', () => {
+	test('is read, and is a problem where there are no cells (a note)', () => {
+		const plot = compiled('y = $x\n$x in A2')
+		expect(plot.spec.inputs).toEqual({ x: { cell: 'A2', line: 1 } })
+		expect(plot.problems.map((p) => p.message)).toEqual(['$x in A2 works in a plot on a spreadsheet, whose cells it reads.'])
+	})
+})

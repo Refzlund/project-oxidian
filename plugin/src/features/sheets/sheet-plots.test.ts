@@ -1,0 +1,113 @@
+import { describe, expect, test } from 'bun:test'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import { Workbook } from './engine/workbook'
+import { parseSheet, serializeSheet } from './format'
+import { mergeSheets } from './merge'
+import { isSheetPlot, plotDefinition, type SheetChartData, type Spreadsheet } from './model'
+import { formulaPlot, rewritePlotCells, sheetPlotParts } from './sheet-plots'
+import { insertLines } from './structure'
+import { renameSheetTo } from './tabs'
+import { plotMarks } from '../plots/marks'
+import { plotView } from '../plots/plot-layout'
+
+const anchor = { cell: 'D2', dx: 0, dy: 0, width: 480, height: 300 }
+/** A spreadsheet with these cells and one plot of these lines. */
+const withPlot = (cells: Record<string, string>, lines: string, sheets: string[] = []): Spreadsheet => {
+	const spreadsheet = spreadsheetWith(cells, sheets)
+	const plot: SheetChartData = { chart: 'p1', name: 'Plot', sheet: 's1', anchor, definition: plotDefinition(lines) }
+	return { ...spreadsheet, charts: [plot] }
+}
+/** What `sheetPlotParts` reads, over a spreadsheet: its live workbook and copies of it. */
+const source = (spreadsheet: Spreadsheet) => {
+	const workbook = new Workbook(spreadsheet)
+	return { spreadsheet, workbook, copyWorkbook: () => new Workbook(spreadsheet) }
+}
+const plotOf = (s: Spreadsheet) => s.charts.find(isSheetPlot)!
+
+describe('the plot line', () => {
+	test('is its own kind of line, and reads back as a plot held among the charts', () => {
+		const spreadsheet = withPlot({ A1: '1' }, 'y = {{B2}}\n$x in A2')
+		const text = serializeSheet(spreadsheet)
+		const line = text.split('\n').find((l) => l.includes('"plot"'))!
+		expect(JSON.parse(line)).toEqual({ plot: 'p1', name: 'Plot', sheet: 's1', anchor, source: 'y = {{B2}}\n$x in A2' })
+		expect(text).not.toContain('"chart":"p1"')
+		const read = parseSheet(text)
+		expect(read.charts).toEqual(spreadsheet.charts)
+		expect(serializeSheet(read)).toBe(text)
+	})
+
+	test('keeps fields it does not know, and a repeated id is broken', () => {
+		const text = serializeSheet(withPlot({}, 'y = $x')).replace('"source"', '"future":1,"source"')
+		expect(serializeSheet(parseSheet(text))).toContain('"future":1')
+		const twice = `${text}\n{"chart":"p1","sheet":"s1","anchor":{"cell":"A1","dx":0,"dy":0,"width":1,"height":1},"definition":{}}`
+		expect(parseSheet(twice).broken).toHaveLength(1)
+	})
+
+	test("a line that isn't one (no source) is kept as broken, as an older version keeps a plot line", () => {
+		const read = parseSheet('{"type":"oxidian-sheet","version":1}\n{"plot":"p1","sheet":"s1","anchor":{}}')
+		expect(read.charts).toEqual([])
+		expect(read.broken).toEqual(['{"plot":"p1","sheet":"s1","anchor":{}}'])
+	})
+
+	test('merges as a chart does', () => {
+		const base = withPlot({}, 'y = $x')
+		const theirs = { ...base, charts: [{ ...base.charts[0], definition: plotDefinition('y = 2*$x') }] }
+		const ours = { ...base, charts: [{ ...base.charts[0], anchor: { ...anchor, cell: 'E5' } }] }
+		const merged = mergeSheets(base, ours, theirs).spreadsheet.charts[0]
+		expect(merged.anchor.cell).toBe('E5')
+		expect((merged.definition as { plot: string }).plot).toBe('y = 2*$x')
+	})
+})
+
+describe('the cells a plot names follow the sheet', () => {
+	test('inserting a row above moves {{B2}}, the $x in cell and the anchor', () => {
+		const next = insertLines(withPlot({}, 'y = {{B2}} + {{Budget:B2}}\n$x in A2\nmark zeros'), 's1', 'row', 0, 1)
+		expect(plotOf(next).definition.plot).toBe('y = {{B3}} + {{Budget:B2}}\n$x in A3\nmark zeros')
+		expect(next.charts[0].anchor.cell).toBe('D3')
+	})
+
+	test('renaming a tab renames it in the plot', () => {
+		const next = renameSheetTo(withPlot({}, "y = {{'Sheet 2'!B2}}", ['Sheet 2']), 's2', 'Data')
+		expect(plotOf(next).definition.plot).toBe('y = {{Data!B2}}')
+	})
+
+	test('rewritePlotCells leaves everything but this spreadsheet\'s cells alone', () => {
+		expect(rewritePlotCells('y = {{$a}} * {{B2}}\n$a from 0 to 1', () => 'Z9')).toBe('y = {{$a}} * {{Z9}}\n$a from 0 to 1')
+	})
+})
+
+describe('plotting a formula over a cell', () => {
+	test('"Plot this formula" puts $x in the first cell the formula reads', () => {
+		expect(formulaPlot('B2', '=A2^2 - 2')).toBe('title: B2 =A2^2 - 2\ny = {{B2}}\n$x in A2\n$x from -10 to 10')
+		expect(formulaPlot('B2', "=SUM('Data 2'!C4) * 2")).toContain("$x in 'Data 2'!C4")
+		expect(formulaPlot('B2', '=PI()')).toBeNull()
+	})
+
+	test("B2's formula is worked out with A2 = $x, in a copy: the sheet's own workbook never changes", () => {
+		const spreadsheet = withPlot({ A2: '1', B2: '=A2^2 - 2', C2: '=B2 * 10' }, 'y = {{C2}}\n$x in A2\n$x from -5 to 5\nmark zeros')
+		const live = source(spreadsheet)
+		const parts = sheetPlotParts(live, plotOf(spreadsheet))
+		const curve = parts.figure.curves[0]
+		expect(parts.problems).toEqual([])
+		expect(curve.y!(3)).toBe(70)
+		const zeros = plotMarks([curve.y], ['zeros'], plotView(parts.figure).x).map((m) => m.x)
+		expect(zeros[0]).toBeCloseTo(-Math.SQRT2, 8)
+		expect(zeros[1]).toBeCloseTo(Math.SQRT2, 8)
+		expect(live.workbook.value('s1', 1, 0)).toBe(1)
+		expect(live.workbook.value('s1', 1, 2)).toBe(-10)
+		expect(spreadsheet.cells.find((c) => c.cell === 'A2')?.input).toBe('1')
+	})
+
+	test('without $x in, a plot reads the live values, and named cells as variables', () => {
+		const spreadsheet = withPlot({ B2: '3', B3: '=B2 + 1' }, 'y = {{B3}} * $x')
+		const parts = sheetPlotParts(source(spreadsheet), plotOf(spreadsheet))
+		expect(parts.figure.curves[0].y!(2)).toBe(8)
+	})
+
+	test("a stand-in that isn't one cell, or a variable that isn't a curve's, is a problem", () => {
+		const range = withPlot({}, 'y = {{B2}}\n$x in A2:A4')
+		expect(sheetPlotParts(source(range), plotOf(range)).problems.map((p) => p.message)).toEqual(["A2:A4 isn't one cell, such as A2."])
+		const other = withPlot({}, 'y = {{B2}}\n$a in A2')
+		expect(sheetPlotParts(source(other), plotOf(other)).problems[0].message).toMatch(/Only a curve's own variable/)
+	})
+})

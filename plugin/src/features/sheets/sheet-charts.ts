@@ -17,7 +17,7 @@ import { formatCell, parseSheetRangeReference, type CellPosition, type CellRange
 import { withContent } from './emphasis'
 import { unwrapEmphasis } from './engine/input'
 import type { ChartCell, ChartTable } from '../charts/definition'
-import { isCellError, type CellValue, type NumberFormat, type SheetChartData, type Spreadsheet } from './model'
+import { chartDefinitionOf, isCellError, type CellValue, type NumberFormat, type SheetChartData, type Spreadsheet } from './model'
 import { formatCellValue } from './number-format'
 import { sortedSheets } from './tabs'
 
@@ -95,7 +95,9 @@ export interface ChartArea {
  * @returns the area, or a sentence saying why there is none (no range, a range that can't be read, a sheet that doesn't exist)
  */
 export function chartArea(spreadsheet: Spreadsheet, chart: SheetChartData): ChartArea | { error: string } {
-	const data = chart.definition.data as { range?: unknown }
+	const definition = chartDefinitionOf(chart)
+	if (!definition) return { error: 'A function plot reads no range.' }
+	const data = definition.data as { range?: unknown }
 	if (typeof data?.range !== 'string' || !data.range.trim()) return { error: 'Type the range to chart, such as A1:C12.' }
 	const text = data.range.trim().replace(/^\{\{\s*|\s*\}\}$/g, '')
 	const reference = parseSheetRangeReference(text)

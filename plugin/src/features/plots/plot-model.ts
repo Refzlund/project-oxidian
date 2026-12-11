@@ -20,7 +20,7 @@
 */
 
 import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from '../variables/expression'
-import { angleNames, curveParameter, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
+import { angleNames, curveParameter, parsePlotSource, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
 import type { CurveFunction } from './sampling'
 import type { RealFunction } from './marks'
 import { palette } from '../charts/series'
@@ -71,7 +71,20 @@ export interface CompiledPlot {
 	/** The block's unreadable lines and expressions. */
 	problems: PlotProblem[]
 	/** The note's values as seen at the block (references, and variables with no slider). */
-	resolver: Resolver | null
+	resolver: PlotResolver | null
+}
+
+/**
+ * What a plot reads its outside values from: the note's (or a spreadsheet's) values at the plot's place,
+ * and, on a spreadsheet, a way to put a value into a cell for the curves (`$x in A2`).
+ */
+export interface PlotResolver extends Resolver {
+	/**
+	 * Puts `value` into the cell `cell` names (`A2`, `'Sheet 2'!A2`) of a COPY of the spreadsheet the plot
+	 * reads, so its `{{…}}` read cells calculated with it. Never writes the spreadsheet itself.
+	 * @returns null, or why the cell can't take it (not one cell of this spreadsheet)
+	 */
+	standIn?(cell: string, value: number): string | null
 }
 
 /** A resolver for a block that has no note around it (a pasted plot, a note with Variables off). */
@@ -84,7 +97,7 @@ const noNote: Resolver = {
  * Parses a plot's expressions and finds the note variables it uses.
  * @param resolver - the note's values as seen at the block's place; null where there are none
  */
-export function compilePlot(spec: PlotSpec, resolver: Resolver | null): CompiledPlot {
+export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null): CompiledPlot {
 	const problems: PlotProblem[] = [...spec.problems]
 	const curves: CompiledCurve[] = []
 	const used = new Set<string>()
@@ -147,6 +160,16 @@ export function compilePlot(spec: PlotSpec, resolver: Resolver | null): Compiled
 	}
 	// (`$x`, `$t` and `$θ` are curves' own wherever a curve of that kind exists.)
 	for (const name of parameters) used.delete(name)
+
+	// `$x in A2`: only a curve's own variable can stand in a cell, and only where there are cells.
+	for (const [name, input] of Object.entries(spec.inputs)) {
+		if (!parameters.has(name)) problems.push({ line: input.line, message: `Only a curve's own variable ($x, $t, $θ; $x and $y in an implicit curve or region) can be put in a cell, not $${name}.` })
+		else if (!resolver?.standIn) problems.push({ line: input.line, message: `$${name} in ${input.cell} works in a plot on a spreadsheet, whose cells it reads.` })
+		else {
+			const problem = resolver.standIn(input.cell, 0)
+			if (problem) problems.push({ line: input.line, message: problem })
+		}
+	}
 
 	const variables = [...used].map((name) => ({ name, noteValue: noteNumber(resolver, name), range: spec.ranges[name] ?? null }))
 	return { spec, curves, variables, problems, resolver }
@@ -292,13 +315,22 @@ export function variableValues(plot: CompiledPlot, overrides: Readonly<Record<st
  */
 export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string, number>> = {}): PlotFigure {
 	const values = variableValues(plot, overrides)
-	const base = plot.resolver ?? noNote
+	const base: PlotResolver = plot.resolver ?? noNote
 	const problems: PlotProblem[] = []
 
 	// `{{…}}` are read once for the whole figure, not once per sample: a reference reads another note or a
 	// sheet, and its value can't change between two samples of one drawing.
+	// Unless a curve's variable is put in a cell (`$x in A2`): then a cell's value changes from sample to sample.
+	const standIns = base.standIn ? Object.entries(plot.spec.inputs) : []
 	const braces: Record<string, Result> = {}
-	const once = (target: BraceTarget, read: () => Result): Result => (braces[JSON.stringify(target)] ??= read())
+	const once = (target: BraceTarget, read: () => Result): Result => (standIns.length ? read() : (braces[JSON.stringify(target)] ??= read()))
+	/** Puts each of the curve's own variables that has a `$x in A2` line into its cell. */
+	const standIn = (own: (name: string) => number | undefined) => {
+		for (const [name, input] of standIns) {
+			const value = own(name)
+			if (value !== undefined) base.standIn!(input.cell, value)
+		}
+	}
 
 	/** A resolver with the plot's values; `own` answers the curve's own variables (undefined for the rest). */
 	const resolverWith = (own: (name: string) => number | undefined): Resolver => ({
@@ -311,7 +343,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	})
 	const fixed = resolverWith(() => undefined)
 	// (Read up front, so `references` — part of the figure's key — is complete before any sampling.)
-	for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluate(brace, fixed)
+	if (!standIns.length) for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluate(brace, fixed)
 
 	/** A range line's ends as numbers, or `fallback` (with a problem) when they can't be worked out. */
 	const rangeOf = (range: RangeSpec | null, fallback: readonly [number, number] | null): [number, number] | null => {
@@ -336,19 +368,23 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		const current = { value: 0 }
 		const kind = curve.spec.kind
 		const names = parameterNames[kind]
-		const resolver = resolverWith((name) => (names.includes(name) ? current.value : undefined))
+		const own = (name: string) => (names.includes(name) ? current.value : undefined)
+		const resolver = resolverWith(own)
 		const valueOf = (node: Node, t: number) => {
 			current.value = t
+			standIn(own)
 			return numberOf(evaluate(node, resolver))
 		}
 		const base = { kind, label: curve.spec.label, color: curve.color, field: null, relation: null }
 		if (curve.relation) {
 			const [left, right] = curve.nodes
 			const at = { x: 0, y: 0 }
-			const planeResolver = resolverWith((name) => (name === 'x' ? at.x : name === 'y' ? at.y : undefined))
+			const ownXY = (name: string) => (name === 'x' ? at.x : name === 'y' ? at.y : undefined)
+			const planeResolver = resolverWith(ownXY)
 			const field: PlaneFunction = (x, y) => {
 				at.x = x
 				at.y = y
+				standIn(ownXY)
 				const a = numberOf(evaluate(left, planeResolver))
 				const b = a === null ? null : numberOf(evaluate(right, planeResolver))
 				return a === null || b === null ? null : a - b
@@ -396,4 +432,24 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 /** A result as a finite number, or null. */
 function numberOf(result: Result): number | null {
 	return 'error' in result ? null : toNumber(result.value)
+}
+
+/** A plot worked out in one go: what to draw, its sliders and the lines of its text that failed. */
+export interface PlotParts {
+	figure: PlotFigure
+	sliders: PlotSlider[]
+	problems: PlotProblem[]
+}
+
+/**
+ * Reads a plot's text and works it out, for a place that holds the text alone (a drawing's plot, a
+ * sheet's): compiled, with the sliders' values, every problem in line order.
+ * @param source - the plot's lines (anything else, from a newer version, plots nothing)
+ * @param resolver - the values it reads; null where there are none
+ * @param overrides - the sliders that have moved, by variable name
+ */
+export function plotParts(source: unknown, resolver: PlotResolver | null, overrides: Readonly<Record<string, number>> = {}): PlotParts {
+	const compiled = compilePlot(parsePlotSource(typeof source === 'string' ? source : ''), resolver)
+	const figure = plotFigure(compiled, overrides)
+	return { figure, sliders: plotSliders(compiled, overrides), problems: [...compiled.problems, ...figure.problems].sort((a, b) => a.line - b.line) }
 }

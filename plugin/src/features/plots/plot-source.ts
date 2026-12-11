@@ -12,6 +12,7 @@
 	| `r = 1 + COS($θ)`                 | a polar curve over `$θ` (`$theta` also works)                |
 	| `$x^2 + $y^2 = 4`                 | an implicit curve: where the two sides are equal             |
 	| `y < SIN($x)` · `$x^2 + $y^2 <= 4` | a shaded region: where the comparison holds (`< <= > >=`)   |
+	| `$x in A2`                        | on a spreadsheet: `$x` is put in A2 while the curves are worked out |
 	| `$x from -5 to 5`                 | the range of `$x`, `$t` or `$θ`; for any other `$name`, its slider's range |
 	| `x from …` / `y from … to …`      | the part of the plane shown                                  |
 	| `mark zeros, extremes, intersections` (or `mark all`) | marks on the `y =` curves        |
@@ -80,11 +81,17 @@ export interface PlotSpec {
 	ranges: Record<string, RangeSpec>
 	/** The part of the plane shown, where the block fixes it (`x from …`, `y from …`). */
 	view: { x: RangeSpec | null; y: RangeSpec | null }
+	/**
+	 * `$x in A2` lines, by the variable's name without `$`: on a spreadsheet, the cell its value is put in
+	 * while the curve is worked out, so `{{B2}}` reads B2's formula calculated with A2 = `$x`.
+	 */
+	inputs: Record<string, { cell: string; line: number }>
 	marks: MarkKind[]
 	problems: PlotProblem[]
 }
 
 const curveLine = /^([xyr])\s*=\s*(.+)$/i
+const inputLine = new RegExp(`^\\\\?\\$(${variableNameSource})\\s+in\\s+(.+)$`, 'iu')
 const rangeLine = new RegExp(`^(\\\\?\\$)?(${variableNameSource})\\s+from\\s+(.+?)\\s+to\\s+(.+)$`, 'iu')
 const markLine = /^marks?\s*:?\s+(.+)$/i
 const titleLine = /^title\s*:\s*(.*)$/i
@@ -110,7 +117,7 @@ const markWords: Record<string, MarkKind[]> = {
  * @example parsePlotSource('y = $x^2\n$x from -2 to 2').curves[0] // { kind: 'explicit', y: '$x^2', line: 0, label: 'y = $x^2' }
  */
 export function parsePlotSource(source: string): PlotSpec {
-	const spec: PlotSpec = { title: null, height: null, curves: [], ranges: {}, view: { x: null, y: null }, marks: [], problems: [] }
+	const spec: PlotSpec = { title: null, height: null, curves: [], ranges: {}, view: { x: null, y: null }, inputs: {}, marks: [], problems: [] }
 	const marks = new Set<MarkKind>()
 	// An `x = …` waiting for the `y = …` that makes it a parametric curve.
 	let pendingX: { x: string; line: number; text: string } | null = null
@@ -142,6 +149,12 @@ export function parsePlotSource(source: string): PlotSpec {
 			return
 		}
 		dropPendingX()
+
+		const input = inputLine.exec(text)
+		if (input) {
+			spec.inputs[angleNames.includes(input[1] as never) ? 'θ' : input[1]] = { cell: input[2].trim(), line: index }
+			return
+		}
 
 		const range = rangeLine.exec(text)
 		if (range) {

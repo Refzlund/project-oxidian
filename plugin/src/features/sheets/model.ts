@@ -141,10 +141,36 @@ export interface SheetChartData {
 	sheet: string
 	/** Where it sits: the top-left cell it's anchored to, an offset inside that cell, and its size, all in pixels. */
 	anchor: { cell: string; dx: number; dy: number; width: number; height: number }
-	/** What to draw. Its `data` is a range of this spreadsheet (`A1:C12` or `'Sheet 2'!A1:C12`). */
-	definition: ChartDefinition
+	/**
+	 * What to draw: a chart, whose `data` is a range of this spreadsheet (`A1:C12` or `'Sheet 2'!A1:C12`),
+	 * or a function plot (`isSheetPlot`).
+	 */
+	definition: ChartDefinition | SheetPlotDefinition
 	[key: string]: unknown
 }
+
+/**
+ * A function plot floating on a sheet: the text of an `oxidian-plot` block, whose `{{B2}}` read this
+ * spreadsheet's cells. It moves, sizes and merges as a chart does (it is one of `Spreadsheet.charts`), but
+ * is written as its own kind of line, `{"plot": id, …, "source": …}` (`format.ts`).
+ */
+export interface SheetPlotDefinition {
+	type: 'plot'
+	/** The plot's lines. */
+	plot: string
+	/** Never set: a plot's title is its `title:` line. (Here so code reading a chart's title reads both.) */
+	title?: undefined
+}
+
+/** A plot's definition with these lines. */
+export const plotDefinition = (plot: string): SheetPlotDefinition => ({ type: 'plot', plot })
+
+/** A sheet chart's chart definition, or null when it is a function plot. */
+export const chartDefinitionOf = (chart: Pick<SheetChartData, 'definition'>): ChartDefinition | null => (chart.definition.type === 'plot' ? null : chart.definition)
+
+/** Whether a sheet chart is a function plot. */
+export const isSheetPlot = (chart: Pick<SheetChartData, 'definition'>): chart is SheetChartData & { definition: SheetPlotDefinition } =>
+	(chart.definition as { type?: unknown }).type === 'plot'
 
 /** A whole spreadsheet, as read from a block. */
 export interface Spreadsheet {

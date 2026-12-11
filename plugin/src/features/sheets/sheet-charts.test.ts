@@ -4,7 +4,7 @@ import { guessChart } from './chart-guess'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { valuesSection } from './format'
-import type { CellValue, SheetChartData, Spreadsheet } from './model'
+import { chartDefinitionOf, type CellValue, type SheetChartData, type Spreadsheet } from './model'
 import {
 	addChart,
 	anchorAt,
@@ -33,7 +33,7 @@ const chart = (id: string, data: string, cell = 'E2', sheet = 's1', name?: strin
 	definition: { type: 'column', title: 'Spending', data: { range: data } }
 })
 
-const dataOf = (s: Spreadsheet, id = 'c1') => (s.charts.find((c) => c.chart === id)!.definition.data as { range: string }).range
+const dataOf = (s: Spreadsheet, id = 'c1') => (chartDefinitionOf(s.charts.find((c) => c.chart === id)!)!.data as { range: string }).range
 const anchorOf = (s: Spreadsheet, id = 'c1') => s.charts.find((c) => c.chart === id)!.anchor.cell
 
 describe('guessing a chart from the selection', () => {

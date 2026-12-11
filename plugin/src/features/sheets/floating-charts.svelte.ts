@@ -10,6 +10,9 @@
 	→ KEY: a chart's data is read from the live workbook (`chartData`): the range's values with each
 	  column's number format, rows the filter hides left out (as Sheets' charts leave hidden rows out),
 	  and a value being dragged shown in place of its cell's.
+	→ KEY: a function plot is one of these charts (`isSheetPlot`): it is placed, moved, edited and deleted
+	  the same way; only what it draws (`plot`, `sheet-plots.ts`) and its editor differ. Its sliders' values
+	  (`plotOverrides`) belong to the grid shown and are never saved.
 	→ KEY: a chart sits at its anchor cell plus an offset, so it moves with inserted rows and columns
 	  (`structure.ts` moves the anchor) and scrolls with the cells; frozen panes stay over it.
 */
@@ -23,7 +26,10 @@ import { effectiveFormat } from './display'
 import { setInput } from './edit'
 import { dataRegion } from './filter'
 import { headerHeight, rowHeaderWidth } from './layout'
-import type { SheetChartData } from './model'
+import { isSheetPlot, plotDefinition, type SheetChartData, type SheetPlotDefinition } from './model'
+import type { Workbook } from './engine/workbook'
+import { defaultSheetPlot, formulaPlot, needsOwnWorkbook, sheetPlotParts } from './sheet-plots'
+import type { PlotParts } from '../plots/plot-model'
 import { showsDateOrTime } from './number-format'
 import type { SheetSession } from './session.svelte'
 import {
@@ -103,7 +109,11 @@ export class FloatingCharts {
 	/** The chart picked by a click: its frame shows handles, and Delete removes it. */
 	selected: string | null = $state(null)
 	/** The chart being set up in the editor panel: its definition and name as changed so far. */
-	editing: { chart: string; draft: ChartDefinition; name: string } | null = $state.raw(null)
+	editing: { chart: string; draft: SheetChartData['definition']; name: string } | null = $state.raw(null)
+	/** Sliders moved on plots, by plot id, then by variable name. */
+	plotOverrides: Record<string, Record<string, number>> = $state.raw({})
+	/** Each plot's own copy of the workbook (for `$x in A2`), made again when the spreadsheet changes. */
+	#copies = new Map<string, { version: number; workbook: Workbook }>()
 	/** A chart being moved or resized. */
 	placing: Placing | null = $state.raw(null)
 	/** A value being dragged on a chart. */
@@ -147,11 +157,47 @@ export class FloatingCharts {
 		return chartData(this.session, chart, this.preview)
 	}
 
+	/** A plot, worked out with the spreadsheet's cells and its sliders (see `sheet-plots.ts`). */
+	plot(chart: SheetChartData & { definition: SheetPlotDefinition }): PlotParts {
+		const session = this.session
+		const version = session.version
+		const copy = () => {
+			let held = this.#copies.get(chart.chart)
+			if (!held || held.version !== version) {
+				held = { version, workbook: session.copyWorkbook() }
+				this.#copies.set(chart.chart, held)
+			}
+			return held.workbook
+		}
+		if (!needsOwnWorkbook(chart.definition.plot)) this.#copies.delete(chart.chart)
+		return sheetPlotParts(session, chart, this.plotOverrides[chart.chart], copy)
+	}
+
+	/** A plot's slider moved (or, with null, went back to where it started). */
+	slide(chartId: string, name: string, value: number | null) {
+		const { [name]: _, ...rest } = this.plotOverrides[chartId] ?? {}
+		this.plotOverrides = { ...this.plotOverrides, [chartId]: value === null ? rest : { ...rest, [name]: value } }
+	}
+
 	/*
 		──────────────────────────────
 		      Making and changing
 		──────────────────────────────
 	*/
+
+	/**
+	 * "Insert plot": a function plot next to the selection, opened in the editor. On a formula cell it plots
+	 * that formula over the first cell it reads ("Plot this formula", `formulaPlot`); anywhere else, a sine.
+	 */
+	insertPlot() {
+		const session = this.session
+		const { sheetId } = session
+		session.commitEdit(null)
+		const at = session.targetRanges().at(-1)!.start
+		const input = session.cellAt(at.row, at.col)?.input
+		const lines = (input?.startsWith('=') ? formulaPlot(formatCell(at), input) : null) ?? defaultSheetPlot
+		this.#place({ start: at, end: at }, sheetId, plotDefinition(lines), 'Plot')
+	}
 
 	/**
 	 * "Insert chart": a chart of the selection (with one cell selected, of the block of data around it),
@@ -183,12 +229,12 @@ export class FloatingCharts {
 	}
 
 	/** A new chart of `range` placed right of it, opened in the editor (the end of "Insert chart"). */
-	#place(range: CellRange, sheetId: string, definition: ChartDefinition) {
+	#place(range: CellRange, sheetId: string, definition: SheetChartData['definition'], name = definition.title) {
 		const session = this.session
 		const id = newChartId(session.spreadsheet)
 		const chart: SheetChartData = {
 			chart: id,
-			name: freeChartName(session.spreadsheet, definition.title),
+			name: freeChartName(session.spreadsheet, name),
 			sheet: sheetId,
 			anchor: { cell: formatCell({ row: range.start.row, col: range.end.col + 2 }), dx: 0, dy: 0, ...newChartSize },
 			definition
@@ -207,8 +253,8 @@ export class FloatingCharts {
 		this.editing = { chart: chartId, draft: chart.definition, name: chart.name ?? chart.definition.title ?? '' }
 	}
 
-	/** The editor changed the chart: shown at once, kept on Done. */
-	change(draft: ChartDefinition) {
+	/** The editor changed the chart (or a plot's lines): shown at once, kept on Done. */
+	change(draft: SheetChartData['definition']) {
 		if (this.editing) this.editing = { ...this.editing, draft }
 	}
 
@@ -246,6 +292,7 @@ export class FloatingCharts {
 
 	/** Deletes a chart. */
 	remove(chartId: string) {
+		this.#copies.delete(chartId)
 		if (this.editing?.chart === chartId) this.editing = null
 		if (this.selected === chartId) this.selected = null
 		this.session.apply((s) => removeChart(s, chartId))

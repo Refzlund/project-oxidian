@@ -41,6 +41,7 @@ import {
 } from './commands'
 import { dataRegion, filterRange } from './filter'
 import type { FloatingCharts } from './floating-charts.svelte'
+import { isSheetPlot } from './model'
 import type { PasteMode } from './copy'
 import type { SheetSession } from './session.svelte'
 import { sortedSheets } from './tabs'
@@ -179,6 +180,11 @@ export function cellMenu(session: SheetSession, clipboard: ClipboardAccess): Men
 	if (hasFilter(session)) item('Remove filter', 'lucide-filter-x', () => removeFilterOnSheet(session), 'filter')
 	else item('Create a filter', 'lucide-filter', () => createFilterOnSelection(session), 'filter')
 	if (session.gridActions) item('Insert chart', 'lucide-chart-column', () => session.gridActions?.insertChart(), 'filter')
+	if (session.gridActions) {
+		// On a formula cell, the plot is of that formula over the first cell it reads (`formulaPlot`).
+		const formula = session.cellAt(row, col)?.input?.startsWith('=')
+		item(formula ? 'Plot this formula' : 'Insert plot', 'lucide-chart-spline', () => session.gridActions?.insertPlot(), 'filter')
+	}
 
 	const frozenRows = session.sheet.frozenRows ?? 0
 	const frozenCols = session.sheet.frozenCols ?? 0
@@ -227,7 +233,9 @@ async function sortRangeAsked(session: SheetSession) {
 /** A chart's menu (right-click on it, or the menu key while it's picked). */
 export function chartMenu(charts: FloatingCharts, chartId: string): Menu {
 	const menu = new Menu()
-	menu.addItem((i) => i.setTitle('Edit chart').setIcon('lucide-pencil').setSection('chart').onClick(() => charts.edit(chartId)))
+	const chart = charts.session.spreadsheet.charts.find((c) => c.chart === chartId)
+	const kind = chart && isSheetPlot(chart) ? 'plot' : 'chart'
+	menu.addItem((i) => i.setTitle(`Edit ${kind}`).setIcon('lucide-pencil').setSection('chart').onClick(() => charts.edit(chartId)))
 	const link = charts.embedLink(chartId)
 	if (link) {
 		menu.addItem((i) =>
@@ -243,7 +251,7 @@ export function chartMenu(charts: FloatingCharts, chartId: string): Menu {
 				})
 		)
 	}
-	menu.addItem((i) => i.setTitle('Delete chart').setIcon('lucide-trash-2').setSection('danger').setWarning(true).onClick(() => charts.remove(chartId)))
+	menu.addItem((i) => i.setTitle(`Delete ${kind}`).setIcon('lucide-trash-2').setSection('danger').setWarning(true).onClick(() => charts.remove(chartId)))
 	return menu
 }
 
