@@ -11,7 +11,8 @@
 
 import { isCellError, type CellError } from '../../model'
 import { criterionTest } from '../criteria'
-import { err, isMulti, mapScalars, toMatrix, toScalar, type Matrix, type Scalar, type Value } from '../values'
+import { err, isMulti, mapScalars, rangeNumber, toMatrix, toScalar, unitConflict, type Matrix, type Scalar, type Value } from '../values'
+import { noteUnit } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
 /** Which cells of a range meet all criteria, as a row-major list of flags; or an error. */
@@ -56,13 +57,16 @@ function valueAt(matrix: Matrix, index: number, cols: number): Scalar {
  */
 function selectedNumbers(target: Matrix, flags: boolean[], cols: number): number[] | CellError {
 	const numbers: number[] = []
+	const units = new Set<string>()
 	for (let i = 0; i < flags.length; i++) {
 		if (!flags[i]) continue
 		const value = valueAt(target, i, cols)
-		if (typeof value === 'number') numbers.push(value)
+		const number = rangeNumber(value)
+		if (number !== null) numbers.push(number)
 		else if (isCellError(value)) return value
+		noteUnit(units, value)
 	}
-	return numbers
+	return unitConflict(units) ?? numbers
 }
 
 /** What to do with the selected numbers. */

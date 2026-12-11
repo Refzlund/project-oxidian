@@ -9,6 +9,7 @@
 	  as Sheets does inside ARRAYFORMULA.
 */
 
+import { totalRank } from '../../../math/compare'
 import { isCellError } from '../../model'
 import { hasWildcards, wildcardRegex } from '../criteria'
 import {
@@ -31,8 +32,11 @@ import {
 import { booleanArg, failed, numberArg } from './arguments'
 import { define, defineLazy, type FunctionDefinition, type Thunk } from './definition'
 
-/** Whether two values have the same type, so a lookup may compare them. */
-const sameKind = (a: Scalar, b: Scalar) => (a === null ? b === null : b !== null && typeof a === typeof b && !isCellError(a) && !isCellError(b))
+/**
+ * Whether two values have the same type, so a lookup may compare them. Types are the total order's ranks
+ * (`totalRank`), so an exact 1/2 and 0.5 are both numbers, as `=` says.
+ */
+const sameKind = (a: Scalar, b: Scalar) => (a === null ? b === null : b !== null && !isCellError(a) && !isCellError(b) && totalRank(a) === totalRank(b))
 
 /** The key as text, for "Did not find value …" messages. */
 const keyText = (key: Scalar) => {

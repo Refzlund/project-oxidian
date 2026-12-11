@@ -20,6 +20,7 @@
 
 import { formatRange, type CellRange } from './address'
 import type { ChartDefinition, ChartType } from '../charts/definition'
+import { chartNumber } from '../math/coerce'
 import type { CellValue } from './model'
 
 /** What `guessChart` makes of a selection. */
@@ -29,8 +30,8 @@ export interface GuessedChart {
 	headers: boolean
 }
 
-/** Whether a value counts as a number for charting. */
-const isNumber = (value: CellValue): value is number => typeof value === 'number' && Number.isFinite(value)
+/** Whether a value counts as a number for charting: a finite number, or a rich value a chart plots (`chartNumber`). */
+const isNumber = (value: CellValue): boolean => chartNumber(value) !== null
 /** Whether a value is blank. */
 const isBlank = (value: CellValue) => value === null || value === ''
 /** Whether a value is text (not blank). */
@@ -63,7 +64,7 @@ function dataShape(values: readonly (readonly CellValue[])[], isDate: (column: n
 	})()
 	const labels = numericFirst ? (isDate(0) ? 'date' : 'number') : 'text'
 	const series = Array.from({ length: width }, (_, col) => col).filter((col) => col > 0 && column(col).some(isNumber))
-	const numbers = series.flatMap((col) => column(col).filter(isNumber))
+	const numbers = series.flatMap((col) => column(col).map(chartNumber).filter((n): n is number => n !== null))
 	return { headers, width, bodyRows: body.length, labels, series, parts: numbers.length > 0 && numbers.every((n) => n >= 0) && numbers.some((n) => n > 0) }
 }
 

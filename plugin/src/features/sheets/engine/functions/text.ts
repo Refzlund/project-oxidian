@@ -6,6 +6,8 @@
 	(`LEN(1/4)` is 4, from "0.25"). Positions are 1-based, as in Sheets.
 */
 
+import { richToNumber } from '../../../math/coerce'
+import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
 import { hasWildcards, wildcardRegex } from '../criteria'
 import { formatWithCode } from '../../number-format'
@@ -124,7 +126,12 @@ const text = lifted(([value, pattern]) => {
 	if (typeof value === 'number') number = value
 	else if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
 	else if (value === null) number = 0
-	else number = textToNumber(value)
+	else if (isRich(value)) {
+		// The number a rich value stands for (an exact fraction's float, a date's serial), else its #VALUE!.
+		const read = richToNumber(value, 'TEXT', 1)
+		if (isCellError(read)) return read
+		number = read
+	} else number = textToNumber(value)
 	return formatWithCode(number ?? String(value), format)
 })
 
@@ -224,6 +231,7 @@ export const textFunctions: FunctionDefinition[] = [
 	define('Text', 'VALUE(text)', 'Converts text that reads as a number, percent, date or time to a number.', lifted(([value]) => {
 		if (isCellError(value) || typeof value === 'number') return value
 		if (value === null) return 0
+		if (isRich(value)) return toNumber(value, 'VALUE', 1)
 		const number = typeof value === 'string' ? textToNumber(value) : null
 		return number === null ? err('#VALUE!', `VALUE parameter '${toText(value)}' cannot be parsed to number.`) : number
 	})),

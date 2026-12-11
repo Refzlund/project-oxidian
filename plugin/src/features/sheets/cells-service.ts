@@ -23,6 +23,7 @@
 
 import { MarkdownView, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
+import { isRich } from '../math/value'
 import { cellErrorFromText, isCellError, type CellValue, type Spreadsheet } from './model'
 import { hasSheetFlag, parseSheet, readSheetNote } from './format'
 import { splitInput } from './engine/input'
@@ -56,12 +57,14 @@ function toResult(value: CellValue, from: string): Result {
 	return { value, from }
 }
 
-/** A value from Variables as a cell reads it: numbers, text, TRUE/FALSE and error values as they are, anything else as text. */
+/** A value from Variables as a cell reads it: numbers, text, TRUE/FALSE, error and rich values as they are, anything else as text. */
 function toCellValue(value: unknown): CellValue {
 	if (value === null || value === undefined) return null
 	if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value
 	// Another sheet's error cell in a range (`{{Budget:A1:A3}}`): an error here too, so SUM gives the error.
 	if (isCellError(value)) return value
+	// A note's exact fraction or complex number (`=$z`) stays one in the cell.
+	if (isRich(value)) return value
 	return formatValue(value)
 }
 

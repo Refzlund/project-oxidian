@@ -6,6 +6,7 @@
 	average and count of the numbers selected. Pure.
 */
 
+import { rangeNumber, unitOf } from './engine/values'
 import { formatCellValue } from './number-format'
 import type { CellValue, NumberFormat } from './model'
 
@@ -18,16 +19,40 @@ export interface SelectionStats {
 	count: number
 }
 
-/** The sum, average and count of the numbers among some values (text, booleans, errors and blanks don't count). */
+/** A finite number SUM reads from a value, and the unit it came in (null for none). */
+interface ReadNumber {
+	number: number
+	unit: string | null
+}
+
+/** The number SUM reads from a value (`rangeNumber`: a quantity by its amount), when it is finite; else null. */
+function readNumber(value: CellValue): ReadNumber | null {
+	const number = rangeNumber(value)
+	return number !== null && Number.isFinite(number) ? { number, unit: unitOf(value) } : null
+}
+
+/**
+ * The numbers that can be added up: all of them, unless quantities in more than one unit are among them; then
+ * those are left out, as their amounts don't add up (SUM says `#VALUE!` there; `engine/values.ts` `unitConflict`).
+ */
+function addable(read: readonly ReadNumber[]): number[] {
+	const units = new Set(read.flatMap((entry) => (entry.unit === null ? [] : [entry.unit])))
+	return (units.size > 1 ? read.filter((entry) => entry.unit === null) : read).map((entry) => entry.number)
+}
+
+/**
+ * The sum, average and count of the numbers among some values, counted as SUM counts them: text, booleans, errors
+ * and blanks don't; a rich value counts as the number it stands for (a quantity by its amount, see `addable`).
+ */
 export function selectionStats(values: Iterable<CellValue>): SelectionStats {
-	let sum = 0
-	let count = 0
+	const read: ReadNumber[] = []
 	for (const value of values) {
-		if (typeof value !== 'number' || !Number.isFinite(value)) continue
-		sum += value
-		count++
+		const entry = readNumber(value)
+		if (entry) read.push(entry)
 	}
-	return { sum, average: count ? sum / count : 0, count }
+	const numbers = addable(read)
+	const sum = numbers.reduce((total, number) => total + number, 0)
+	return { sum, average: numbers.length ? sum / numbers.length : 0, count: numbers.length }
 }
 
 /**
@@ -97,6 +122,7 @@ export function columnStats(cells: Iterable<ColumnCell>, topCount = 5): ColumnSt
 	let max = Number.NEGATIVE_INFINITY
 	// (A Map keeps first-seen order, which breaks ties among the most common.)
 	const tally = new Map<string, number>()
+	const read: ReadNumber[] = []
 	for (const { value, shown } of cells) {
 		if (value === null || value === '') {
 			blanks++
@@ -104,11 +130,14 @@ export function columnStats(cells: Iterable<ColumnCell>, topCount = 5): ColumnSt
 		}
 		count++
 		tally.set(shown, (tally.get(shown) ?? 0) + 1)
-		if (typeof value !== 'number' || !Number.isFinite(value)) continue
+		const entry = readNumber(value)
+		if (entry) read.push(entry)
+	}
+	for (const number of addable(read)) {
 		numbers++
-		sum += value
-		if (value < min) min = value
-		if (value > max) max = value
+		sum += number
+		if (number < min) min = number
+		if (number > max) max = number
 	}
 	// Kept sorted and at most `topCount` long, so a column of 100,000 different values isn't sorted whole.
 	const top: CommonValue[] = []

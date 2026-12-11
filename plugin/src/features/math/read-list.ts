@@ -1,0 +1,31 @@
+/**
+ * Splits the inside of a list or a call (`-7, 5+1i, INTERVAL(0, 1)`) at its top-level commas, so a
+ * comma inside brackets, braces or quotes stays with its item. Items come back trimmed.
+ * @returns the items, or null when the brackets or quotes don't balance
+ * @example splitTopLevel('1, INTERVAL(0, 1), "a,b"') // ['1', 'INTERVAL(0, 1)', '"a,b"']
+ */
+export function splitTopLevel(text: string): string[] | null {
+	const items: string[] = []
+	let depth = 0
+	let quote: string | null = null
+	let start = 0
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i]
+		if (quote) {
+			if (char === '\\') i++
+			else if (char === quote) quote = null
+			continue
+		}
+		if (char === '"' || char === "'") quote = char
+		else if (char === '(' || char === '{' || char === '[') depth++
+		else if (char === ')' || char === '}' || char === ']') {
+			if (--depth < 0) return null
+		} else if (char === ',' && depth === 0) {
+			items.push(text.slice(start, i).trim())
+			start = i + 1
+		}
+	}
+	if (depth !== 0 || quote) return null
+	items.push(text.slice(start).trim())
+	return items
+}

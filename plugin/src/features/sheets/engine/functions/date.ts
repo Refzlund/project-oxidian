@@ -8,7 +8,7 @@
 
 import { isCellError } from '../../model'
 import { dateParts, dateSerial, daysInMonth, parseDateTime, serialFromLocal, timeParts, weekdayIndex } from '../dates'
-import { err, toMatrix, toNumber, toText, type Scalar, type Value } from '../values'
+import { err, rangeNumber, toMatrix, toNumber, toText, type Scalar, type Value } from '../values'
 import { failed, lifted, numberArg, numeric } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
@@ -108,7 +108,8 @@ function networkDays(args: Value[]): Value {
 		for (const row of toMatrix(args[2])) {
 			for (const value of row) {
 				if (isCellError(value)) return value
-				if (typeof value === 'number') holidays.add(Math.floor(value))
+				const day = rangeNumber(value)
+				if (day !== null) holidays.add(Math.floor(day))
 				else if (typeof value === 'string') {
 					const parsed = parseDateTime(value)
 					if (parsed) holidays.add(Math.floor(parsed.serial))
