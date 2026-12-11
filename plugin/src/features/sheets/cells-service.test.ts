@@ -286,7 +286,7 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 			Note: { text: '' }
 		})
 		await ready()
-		const job = { key: 'mathjs.evaluate["2+2"]', state: 'working', quiet: true }
+		const job = { key: 'mathjs.evaluate["2+2"]', state: 'working' as const, quiet: true }
 		expect(read('Note', 'Budget:A1')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
 		// Never a value holding `#BUSY!`: saving would write it into `variables` as text.
 		expect(read('Note', 'Budget:A1:A2')).toEqual({ error: expect.stringContaining('#BUSY!'), job })

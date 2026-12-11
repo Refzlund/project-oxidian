@@ -67,10 +67,15 @@ function setup(notes: Record<string, Note>) {
 	}))
 	const changed: ((file: TFile) => void)[] = []
 	const writes: string[] = []
+	/** Each note read as saved: what saving to `variables` reads. */
+	const reads: string[] = []
 	const app = {
 		vault: {
 			getFileByPath: (path: string) => files.get(path) ?? null,
-			cachedRead: async (file: TFile) => notes[file.path].text
+			cachedRead: async (file: TFile) => {
+				reads.push(file.path)
+				return notes[file.path].text
+			}
 		},
 		metadataCache: {
 			getFirstLinkpathDest: () => null,
@@ -113,7 +118,7 @@ function setup(notes: Record<string, Note>) {
 			await Bun.sleep(0)
 		}
 	}
-	return { service, render, read: (path: string) => render(path).innerHTML, log, writes, startSync }
+	return { service, render, read: (path: string) => render(path).innerHTML, log, writes, reads, startSync }
 }
 
 /** Lets a settled job's answer, and the saving that follows a refresh, finish. */
@@ -224,7 +229,7 @@ describe('refreshing when an answer arrives', () => {
 describe('saving to `variables` meanwhile', () => {
 	test('a value still being worked out leaves `variables` as it was, and is saved once it arrives', async () => {
 		const notes: Record<string, Note> = { 'Here.md': { text: '**$a = MATHJS.EVALUATE("2+2")** and **$b = 5**', frontmatter: { variables: { $a: 3, $b: 1 } } } }
-		const { startSync, writes } = setup(notes)
+		const { startSync, writes, reads } = setup(notes)
 		const saved = startSync()
 
 		await saved('Here.md')
@@ -238,12 +243,14 @@ describe('saving to `variables` meanwhile', () => {
 		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $a: '4', $b: 5 } })
 		expect(writes).toEqual(['Here.md', 'Here.md'])
 
-		// Not waiting any more: a later refresh saves nothing.
+		// Not waiting any more: a later refresh doesn't even read it.
+		const readsBefore = reads.length
 		engine.jobs.result('mathjs.evaluate', ['other'])
 		await engine.answer('x')
 		clock.flush()
 		await settled()
 		expect(writes).toHaveLength(2)
+		expect(reads).toHaveLength(readsBefore)
 	})
 
 	test('a note with nothing pending is not saved again on a refresh', async () => {

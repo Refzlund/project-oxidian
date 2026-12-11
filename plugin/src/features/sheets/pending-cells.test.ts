@@ -34,9 +34,11 @@ describe('a cell waiting for a job', () => {
 		engine = mathJobsFixture()
 		const book = workbookWith({ A1: '=MATHJS.EVALUATE("1")' })
 		await engine.answer('1')
-		book.refreshExternal()
-		book.setInput('s1', 'A1', '7')
+		expect(book.refreshExternal()).toEqual(new Set(['s1!A1']))
+		// With the engine gone, a recalculation would turn "1" into #N/A: none happens.
+		engine.dispose()
 		expect(book.refreshExternal()).toEqual(new Set())
+		expect(valueOf(book, 'A1')).toBe('1')
 	})
 
 	test('showing "working…" after the quiet period is a change the sheet view redraws for', () => {
