@@ -572,15 +572,6 @@
 	font-variant-numeric: tabular-nums;
 }
 
-/* MathLive: its CSS hides Obsidian's drawing of formulas in the editor, expecting its own box on top.
-   Formulas whose wrong MathLive box Oxidian removed have no box, so show Obsidian's drawing again. */
-.cm-editor span.math.oxidian-show-mathjax .MathJax {
-	display: inline !important;
-}
-
-.cm-editor div.math.oxidian-show-mathjax .MathJax {
-	display: block !important;
-}
 /* Text colour and underline: ~={red,underline}text=~ */
 .oxidian-color-red { color: var(--color-red); }
 .oxidian-color-orange { color: var(--color-orange); }

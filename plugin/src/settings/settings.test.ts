@@ -40,10 +40,9 @@ describe('withDefaults', () => {
 		expect(settings.imageProperties).toEqual(defaultSettings.imageProperties)
 	})
 
-	test('older saves get the new integrations switched on', () => {
-		expect(withDefaults({ integrations: { notebookNavigator: false } }).integrations).toEqual({
-			notebookNavigator: false,
-			mathlive: true
+	test('a saved MathLive switch from before its removal is dropped, and the rest is kept', () => {
+		expect(withDefaults({ integrations: { notebookNavigator: false, mathlive: true } }).integrations).toEqual({
+			notebookNavigator: false
 		})
 	})
 

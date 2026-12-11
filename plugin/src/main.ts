@@ -7,7 +7,6 @@ import { registerFormatting } from './features/formatting'
 import { registerImageBar } from './features/image-bar'
 import { registerImageProperties } from './features/image-properties'
 import { registerLocations } from './features/locations'
-import { registerMathLiveCompat } from './features/mathlive'
 import { registerNotebookNavigator } from './features/notebook-navigator'
 import { registerSheets } from './features/sheets'
 import { registerSync, type SyncController } from './features/sync'
@@ -35,7 +34,6 @@ export default class OxidianPlugin extends Plugin {
 		const images = registerImageProperties(this, variables)
 		const locations = registerLocations(this, variables)
 		registerNotebookNavigator(this, variables, images.referencedImage)
-		registerMathLiveCompat(this)
 		registerFormatting(this)
 		registerImageBar(this)
 		registerDrawings(this, variables)

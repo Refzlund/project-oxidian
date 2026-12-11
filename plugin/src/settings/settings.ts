@@ -135,8 +135,6 @@ export interface AutoScrollSettings {
 export interface IntegrationsSettings {
 	/** Notebook Navigator: `{{…|}}` images as note thumbnails, and `{{…}}` values in its preview text. */
 	notebookNavigator: boolean
-	/** MathLive: only show its formula editors where Obsidian itself shows a formula. */
-	mathlive: boolean
 }
 
 /** Per person (data.json syncs with the person's settings). What's per device lives in local storage. */
@@ -287,8 +285,7 @@ export const defaultSettings: OxidianSettings = {
 	},
 	autoScroll: { enabled: true },
 	integrations: {
-		notebookNavigator: true,
-		mathlive: true
+		notebookNavigator: true
 	},
 	// Both the phone and the computer ring by default (Arthur: the app notifies "as well").
 	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' }

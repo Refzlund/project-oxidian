@@ -531,20 +531,6 @@
 	/>
 </SettingItem>
 
-<SettingItem
-	name="MathLive"
-	description={"MathLive pairs every $ in a note with the next one, even across paragraphs, so a lone $ (like a variable) can turn a stretch of the note into one formula editor. This keeps MathLive's editors only where Obsidian itself shows a formula. It hooks into MathLive's internals, so a MathLive update may stop it working."}
->
-	<Toggle
-		label="MathLive"
-		checked={integrations.mathlive}
-		onchange={(v) => {
-			settings.data.integrations.mathlive = v
-			settings.changed()
-		}}
-	/>
-</SettingItem>
-
 {#if sync}
 	<SyncSettings {sync} {settings} {yaosEnabled} />
 {#if updates}
