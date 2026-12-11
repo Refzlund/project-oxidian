@@ -11,6 +11,7 @@ import {
 	PACKAGE,
 	parseArgs,
 	parseBadging,
+	publishedTags,
 	type ReleaseIO,
 	release,
 	releaseProblem,
@@ -102,6 +103,15 @@ describe('releasing the free APK', () => {
 		expect(compareVersions('v0.1.1', '0.2.0')).toBeLessThan(0)
 		// The app ignores a suffix, so these are the same version to a phone.
 		expect(compareVersions('0.2.0-beta', '0.2.0')).toBe(0)
+		// ...and only the suffix: what comes before it still counts.
+		expect(compareVersions('0.2.1-beta', '0.2.0')).toBeGreaterThan(0)
+		expect(compareVersions('0.2.1+7', '0.2.0')).toBeGreaterThan(0)
+		// The `v` of a tag is dropped, so its first number counts.
+		expect(compareVersions('v1.0.0', '0.9.0')).toBeGreaterThan(0)
+		// A missing part counts as 0, on either side.
+		expect(compareVersions('1.0', '1.0.1')).toBeLessThan(0)
+		expect(compareVersions('1.0.1', '1.0')).toBeGreaterThan(0)
+		expect(compareVersions('1.0', '1.0.0')).toBe(0)
 		// Android's build-tools folders, which are sorted with it: as text, 9 would come after 36.
 		expect(['36.0.0', '9.0.0', '35.0.1'].sort(compareVersions)).toEqual(['9.0.0', '35.0.1', '36.0.0'])
 	})
@@ -112,6 +122,8 @@ describe('releasing the free APK', () => {
 		expect(versionProblem('0.1.1', ['v0.1.0', 'v0.1.1'])).toContain('v0.1.1 is already published')
 		// An older version would become the README's download, while the phones ignore it.
 		expect(versionProblem('0.1.5', ['v0.1.0', 'v0.2.0'])).toContain('v0.2.0 is already published')
+		// Published tags carry a `v`, which must not hide their first number.
+		expect(versionProblem('0.9.0', ['v1.0.0'])).toContain('v1.0.0 is already published')
 		expect(versionProblem('0.3.0-beta', ['v0.2.0'])).toContain("isn't plain numbers")
 	})
 
@@ -273,5 +285,50 @@ describe('the command: `release`', () => {
 		const published = await world('again', { published: async () => ['v0.2.0'] })
 		expect(await release([apk, '--yes'], published.io)).toBe(1)
 		expect(published.ran).toEqual([])
+	})
+
+	// The command reads the APK's manifest and badging itself: a refusal `decide` would make must reach it.
+	test('what aapt2 reads from the APK decides too: another updater repository, or a test build, is refused', async () => {
+		const otherRepo = await world('other-repo', { manifest: async () => xmltree('someone/else') })
+		expect(await release([apk, '--yes'], otherRepo.io)).toBe(1)
+		expect(otherRepo.ran).toEqual([])
+		expect(otherRepo.errors.join('')).toContain('Its updater checks someone/else')
+
+		const testBuild = await world('test-build', { badging: async () => badging(`${PACKAGE}.debug`, '0.2.0') })
+		expect(await release([apk, '--yes'], testBuild.io)).toBe(1)
+		expect(testBuild.ran).toEqual([])
+		expect(testBuild.errors.join('')).toContain('a test build')
+	})
+})
+
+describe('the published releases: `publishedTags`', () => {
+	/** A stand-in for GitHub's API: answers page N with `pages[N - 1]`, recording the pages asked for. */
+	const github = (pages: { tag_name: string; draft: boolean }[][]) => {
+		const asked: string[] = []
+		const get = async (url: string) => {
+			asked.push(url)
+			const page = Number(new URL(url).searchParams.get('page'))
+			return new Response(JSON.stringify(pages[page - 1] ?? []))
+		}
+		return { get, asked }
+	}
+
+	test('a draft is not published: the phones never see it, so it does not count', async () => {
+		const { get } = github([
+			[
+				{ tag_name: 'v0.1.0', draft: false },
+				{ tag_name: 'v0.3.0', draft: true }
+			]
+		])
+		expect(await publishedTags(repo, get)).toEqual(['v0.1.0'])
+	})
+
+	test('every page is read, until one is not full', async () => {
+		const full = Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.0.${i}`, draft: false }))
+		const { get, asked } = github([full, [{ tag_name: 'v0.1.0', draft: false }]])
+		const tags = await publishedTags(repo, get)
+		expect(tags).toHaveLength(101)
+		expect(tags.at(-1)).toBe('v0.1.0')
+		expect(asked).toEqual([1, 2].map((page) => `https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`))
 	})
 })
