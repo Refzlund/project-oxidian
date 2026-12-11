@@ -10,6 +10,10 @@
 
 	→ KEY: `math-worker:jobs` is generated here from the files in `engines/jobs/`, so a new job is one
 	  new file there; nothing else needs editing.
+	→ KEY: the plugin also fails the build when main.js's own code takes in a library, a job file or
+	  the worker's code (a value import of a job file from plugin code, say), since that code would
+	  then be evaluated on the main thread. It reads the modules Rolldown actually bundled, so no
+	  spelling of the import can slip past it.
 	→ GOTCHA: Bun APIs are used only inside the functions: svelte-check loads `vite.config.ts`, and
 	  with it this file, under Node.
 */
@@ -25,6 +29,18 @@ const jobsDir = join(mathDir, 'engines', 'jobs')
 /** The plugin's import name for the worker's text. */
 export const mathWorkerId = 'virtual:math-worker'
 const resolvedId = `\0${mathWorkerId}`
+
+/** A module that belongs inside the worker only: either library (Bun's store or a plain node_modules), a job file, the worker's code. */
+const workerOnly = /[\\/]node_modules[\\/](?:\.bun[\\/][^\\/]+[\\/]node_modules[\\/])?(?:mathjs|nerdamer)[\\/]|[\\/]features[\\/]math[\\/](?:engines[\\/]jobs|worker)[\\/]/
+
+/**
+ * @description Picks the modules of a main.js chunk that must only ever run in the worker.
+ * @param moduleIds - the chunk's bundled module ids (Rolldown's `chunk.moduleIds`)
+ * @returns the offending ids, in the chunk's order; empty for a sound build
+ */
+export function workerOnlyModules(moduleIds: readonly string[]): string[] {
+	return moduleIds.filter((id) => workerOnly.test(id))
+}
 
 /**
  * @description The job files the worker build collects: every `.ts` in `engines/jobs/` except tests, sorted.
@@ -74,6 +90,7 @@ export async function buildMathWorker(): Promise<string> {
 /**
  * @description Vite plugin providing `virtual:math-worker`: the worker's text as the module's default export.
  * Side effect: in watch mode, a change to any file under `src/features/math/` rebuilds it.
+ * Fails the build when a main.js chunk bundles worker-only code (`workerOnlyModules`).
  */
 export function mathWorker(): Plugin {
 	return {
@@ -85,6 +102,17 @@ export function mathWorker(): Plugin {
 			if (id !== resolvedId) return null
 			for (const file of new Bun.Glob('**/*.ts').scanSync(mathDir)) this.addWatchFile(join(mathDir, file))
 			return `export default ${JSON.stringify(await buildMathWorker())}`
+		},
+		generateBundle(_, bundle) {
+			for (const output of Object.values(bundle)) {
+				if (output.type !== 'chunk') continue
+				const offenders = workerOnlyModules(output.moduleIds)
+				if (!offenders.length) continue
+				const more = offenders.length > 10 ? `\n  …and ${offenders.length - 10} more` : ''
+				this.error(
+					`${output.fileName} would run worker-only code on the main thread (import it only through engines/jobs/):\n  ${offenders.slice(0, 10).join('\n  ')}${more}`
+				)
+			}
 		}
 	}
 }
