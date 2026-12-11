@@ -9,6 +9,9 @@
 
 	→ KEY: sliders never write the note. Their values arrive here as `overrides`, live only in the view
 	  showing the plot, and are dropped when it closes.
+	→ KEY: an implicit curve or a region (`$x^2 + $y^2 = 4`, `y < SIN($x)`) is a FIELD: the difference of its two
+	  sides at a point of the plane, with `$x` and `$y` its own; `implicit.ts` draws where it is 0 or shades
+	  where the comparison holds.
 	→ KEY: a curve's own variable shadows a note variable of the same name: a note's `$x = 3` above the
 	  block doesn't stop `y = $x^2` plotting over every `$x`.
 	→ NOTE: a variable the note doesn't give a number (unassigned, or text) still gets a slider, starting
@@ -16,19 +19,25 @@
 	  anything; the slider says the note has no value for it.
 */
 
-import { callsUnknownFunction, evaluate, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from '../variables/expression'
+import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from '../variables/expression'
 import { angleNames, curveParameter, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
 import type { CurveFunction } from './sampling'
 import type { RealFunction } from './marks'
 import { palette } from '../charts/series'
 import type { BraceTarget } from '../variables/brace'
+import type { PlaneFunction, Relation } from './implicit'
 
 /** The names a curve's own variable can have, by kind of curve. */
 const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
 	explicit: [curveParameter.explicit],
 	parametric: [curveParameter.parametric],
-	polar: angleNames
+	polar: angleNames,
+	implicit: ['x', 'y'],
+	region: ['x', 'y']
 }
+
+/** The comparisons a region can be shaded by (`<>` would shade all but a curve: nothing to see). */
+const regionRelations = new Set<string>(['<', '<=', '>', '>='])
 
 /** The range a curve's variable runs over when the block gives none. */
 export const defaultRanges = { x: [-10, 10], t: [0, 2 * Math.PI], θ: [0, 2 * Math.PI] } as const satisfies Record<string, readonly [number, number]>
@@ -38,8 +47,10 @@ export interface CompiledCurve {
 	spec: CurveSpec
 	/** Its colour: a theme colour name, from the charts' palette in order. */
 	color: string
-	/** Its expressions, parsed: `[y]`, `[x, y]` or `[r]`. */
+	/** Its expressions, parsed: `[y]`, `[x, y]` or `[r]`; an implicit curve's or region's two sides. */
 	nodes: Node[]
+	/** For an implicit curve (`=`) or a region (a comparison): how its two sides are compared. */
+	relation: Relation | null
 }
 
 /** A note variable the plot uses, with what its slider needs. */
@@ -94,13 +105,30 @@ export function compilePlot(spec: PlotSpec, resolver: Resolver | null): Compiled
 	}
 
 	for (const spec_ of spec.curves) {
-		const texts = spec_.kind === 'explicit' ? [spec_.y] : spec_.kind === 'parametric' ? [spec_.x, spec_.y] : [spec_.r]
-		const nodes = texts.map((text) => parse(text, spec_.line))
+		let relation: Relation | null = null
+		let nodes: (Node | null)[]
+		if (spec_.kind === 'region') {
+			// One comparison of two sides, at the top: `$y < SIN($x)`, not `IF($x < 0, 1, 2) + $y`.
+			const whole = parse(spec_.expression, spec_.line)
+			if (!whole) continue
+			if (whole.type !== 'binary' || !regionRelations.has(whole.op) || hasComparison(whole.left) || hasComparison(whole.right)) {
+				problems.push({ line: spec_.line, message: 'A region compares two sides with <, <=, > or >=, such as y < SIN($x).' })
+				continue
+			}
+			relation = whole.op as Relation
+			nodes = [whole.left, whole.right]
+		} else if (spec_.kind === 'implicit') {
+			relation = '='
+			nodes = [parse(spec_.left, spec_.line), parse(spec_.right, spec_.line)]
+		} else {
+			const texts = spec_.kind === 'explicit' ? [spec_.y] : spec_.kind === 'parametric' ? [spec_.x, spec_.y] : [spec_.r]
+			nodes = texts.map((text) => parse(text, spec_.line))
+		}
 		if (nodes.some((n) => n === null)) continue
 		const own = parameterNames[spec_.kind]
 		for (const name of own) parameters.add(name)
 		for (const node of nodes as Node[]) for (const name of variablesOf(node, () => false)) if (!own.includes(name)) used.add(name)
-		curves.push({ spec: spec_, color: palette[curves.length % palette.length], nodes: nodes as Node[] })
+		curves.push({ spec: spec_, color: palette[curves.length % palette.length], nodes: nodes as Node[], relation })
 	}
 
 	// The ranges' ends may use note variables too (`$x from -$a to $a`).
@@ -159,8 +187,14 @@ export interface PlotCurve {
 	point: CurveFunction
 	/** For a `y = …` curve, `y` as a function of `x` (for marks); null for the others. */
 	y: RealFunction | null
-	/** The range its variable runs over. */
+	/** The range its variable runs over (`[0, 0]` for implicit curves and regions, which have none). */
 	range: [number, number]
+	/**
+	 * For an implicit curve or a region: the difference of its two sides at a point of the plane, which
+	 * `implicit.ts` draws where it is 0 or shades where `relation` holds; null for the others.
+	 */
+	field: PlaneFunction | null
+	relation: Relation | null
 }
 
 /** A plot with every value known: what layout draws. */
@@ -266,13 +300,16 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	const braces: Record<string, Result> = {}
 	const once = (target: BraceTarget, read: () => Result): Result => (braces[JSON.stringify(target)] ??= read())
 
-	/** A resolver with the plot's values; `own` names the curve's variable, read from `current.value`. */
-	const resolverWith = (own: readonly string[], current: { value: number }): Resolver => ({
-		variable: (name) => (own.includes(name) ? { value: current.value } : values.has(name) ? { value: values.get(name) } : base.variable(name)),
+	/** A resolver with the plot's values; `own` answers the curve's own variables (undefined for the rest). */
+	const resolverWith = (own: (name: string) => number | undefined): Resolver => ({
+		variable: (name) => {
+			const mine = own(name)
+			return mine !== undefined ? { value: mine } : values.has(name) ? { value: values.get(name) } : base.variable(name)
+		},
 		reference: (target) => once(target, () => base.reference(target)),
 		calculation: base.calculation ? (target) => once(target, () => base.calculation!(target)) : undefined
 	})
-	const fixed = resolverWith([], { value: 0 })
+	const fixed = resolverWith(() => undefined)
 	// (Read up front, so `references` — part of the figure's key — is complete before any sampling.)
 	for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluate(brace, fixed)
 
@@ -298,12 +335,26 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	const curves = plot.curves.map((curve): PlotCurve => {
 		const current = { value: 0 }
 		const kind = curve.spec.kind
-		const resolver = resolverWith(parameterNames[kind], current)
+		const names = parameterNames[kind]
+		const resolver = resolverWith((name) => (names.includes(name) ? current.value : undefined))
 		const valueOf = (node: Node, t: number) => {
 			current.value = t
 			return numberOf(evaluate(node, resolver))
 		}
-		const base = { kind, label: curve.spec.label, color: curve.color }
+		const base = { kind, label: curve.spec.label, color: curve.color, field: null, relation: null }
+		if (curve.relation) {
+			const [left, right] = curve.nodes
+			const at = { x: 0, y: 0 }
+			const planeResolver = resolverWith((name) => (name === 'x' ? at.x : name === 'y' ? at.y : undefined))
+			const field: PlaneFunction = (x, y) => {
+				at.x = x
+				at.y = y
+				const a = numberOf(evaluate(left, planeResolver))
+				const b = a === null ? null : numberOf(evaluate(right, planeResolver))
+				return a === null || b === null ? null : a - b
+			}
+			return { ...base, y: null, range: [0, 0], point: () => null, field, relation: curve.relation }
+		}
 		if (kind === 'explicit') {
 			const [node] = curve.nodes
 			const y: RealFunction = (x) => valueOf(node, x)

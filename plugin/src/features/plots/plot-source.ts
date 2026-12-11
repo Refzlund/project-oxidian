@@ -10,6 +10,8 @@
 	| `y = SIN($x) * $a`                | a curve over `$x`                                            |
 	| `x = COS($t)` then `y = SIN($t)`  | a parametric curve over `$t` (the two lines belong together) |
 	| `r = 1 + COS($θ)`                 | a polar curve over `$θ` (`$theta` also works)                |
+	| `$x^2 + $y^2 = 4`                 | an implicit curve: where the two sides are equal             |
+	| `y < SIN($x)` · `$x^2 + $y^2 <= 4` | a shaded region: where the comparison holds (`< <= > >=`)   |
 	| `$x from -5 to 5`                 | the range of `$x`, `$t` or `$θ`; for any other `$name`, its slider's range |
 	| `x from …` / `y from … to …`      | the part of the plane shown                                  |
 	| `mark zeros, extremes, intersections` (or `mark all`) | marks on the `y =` curves        |
@@ -42,6 +44,10 @@ export type CurveSpec =
 	| { kind: 'parametric'; x: string; y: string; line: number; label: string }
 	/** `r = f($θ)`. */
 	| { kind: 'polar'; r: string; line: number; label: string }
+	/** `f($x, $y) = g($x, $y)`: the points where the two sides are equal. */
+	| { kind: 'implicit'; left: string; right: string; line: number; label: string }
+	/** A comparison of `$x` and `$y` (`y < SIN($x)`): the points where it holds, shaded. Parsed whole later. */
+	| { kind: 'region'; expression: string; line: number; label: string }
 
 /** A `… from A to B` line: both ends are expressions, worked out later. */
 export interface RangeSpec {
@@ -173,12 +179,39 @@ export function parsePlotSource(source: string): PlotSpec {
 			return
 		}
 
+		const relation = relationCurve(text, index)
+		if (relation) {
+			spec.curves.push(relation)
+			return
+		}
+
 		spec.problems.push({ line: index, message: `Can't read "${text}". A plot line is y = …, x = … with y = …, r = …, a range ($x from -5 to 5) or mark ….` })
 	})
 	dropPendingX()
 
 	spec.marks = markKinds.filter((kind) => marks.has(kind))
 	return spec
+}
+
+/** A leading bare `x` or `y` before a comparison or `=`: `y < SIN($x)` means `$y < SIN($x)`. */
+const bareStart = /^([xy])(\s*(?:<=|>=|<|>|=))/i
+
+/**
+ * An implicit curve or a region, from a line that isn't a `y =`, `x =` or `r =` curve: one `=` (not part
+ * of `<=` or `>=`) makes an implicit curve; a comparison makes a region. Whether its two sides are maths
+ * is `plot-model.ts`'s question.
+ * @returns the curve, or null when the line has neither
+ */
+function relationCurve(text: string, line: number): CurveSpec | null {
+	// (A function replacement: a replacement string would read `$1` as a group.)
+	const written = text.replace(bareStart, (_, name: string, rest: string) => '$' + name.toLowerCase() + rest)
+	const equals = [...written.matchAll(/=/g)].map((m) => m.index!).filter((at) => written[at - 1] !== '<' && written[at - 1] !== '>')
+	if (equals.length === 1) {
+		const at = equals[0]
+		return { kind: 'implicit', left: written.slice(0, at).trim(), right: written.slice(at + 1).trim(), line, label: text }
+	}
+	if (equals.length === 0 && /[<>]/.test(written)) return { kind: 'region', expression: written, line, label: text }
+	return null
 }
 
 /**
