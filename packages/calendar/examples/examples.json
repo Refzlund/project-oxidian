@@ -574,15 +574,24 @@
 			]
 		},
 		{
-			"name": "a Calendars note from before: its first calendar's reminders are the default, whatever Calendar the note names",
+			"name": "a Calendars note from before: the reminders every calendar had are the default, whatever Calendar the note names",
 			"zone": "Europe/Copenhagen",
 			"now": "2026-12-15T07:00",
 			"frontmatter": "Start: 2026-12-15T08:00\nCalendar: Work",
-			"settings": "Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, 15 minutes before, 1 hour before",
+			"settings": "Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, 10 minutes before, 1 hour before",
 			"horizonDays": 1,
 			"rings": [
 				"2026-12-15T07:50"
 			]
+		},
+		{
+			"name": "a Calendars note from before: a calendar that rang for nothing keeps every event silent, never gaining another calendar's reminder",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nCalendar: Work",
+			"settings": "Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, None",
+			"horizonDays": 1,
+			"rings": []
 		},
 		{
 			"name": "handwriting never reminds",

@@ -43,6 +43,7 @@ mock.module('obsidian', () => ({
 	Modal: Inert,
 	normalizePath: (path: string) => path,
 	Notice: Inert,
+	requestUrl: async () => ({ status: 404, json: null, text: '' }),
 	Scope: Inert,
 	Setting: Inert,
 	setIcon: () => {},

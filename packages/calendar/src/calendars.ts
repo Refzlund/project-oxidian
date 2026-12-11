@@ -21,9 +21,12 @@
 	→ KEY: there are no named calendars. An event is a note with properties in a folder; which events a view
 	  shows is its base's filter, and colour comes from the note's `Color` or a property (`colorOf`). A
 	  `Calendar` property is ordinary metadata, to filter or colour by like any other.
-	→ GOTCHA: a vault set up before that has a `Calendars:` list and none of the defaults above. Its FIRST
-	  calendar's colour and reminders are read as the defaults, so nothing changes until the settings are
-	  saved again (which writes the new properties and leaves the old list alone).
+	→ GOTCHA: a vault set up before that has a `Calendars:` list and none of the defaults above. Until the
+	  settings are saved again (which writes the new properties and leaves the old list alone), its FIRST
+	  calendar's colour is the default colour, so the other calendars' events change colour. Its default
+	  reminders are only those EVERY calendar had (`legacyReminders`): a "Work, None" calendar must not
+	  start ringing because "Main" rang, so where the calendars differed, events can lose a reminder but
+	  never gain one.
 	→ GOTCHA: colours are written WITHOUT "#". In YAML an unquoted " #" starts a comment. Both forms are read.
 */
 
@@ -84,7 +87,7 @@ export const SETTINGS_PROP = {
 	defaultColor: 'Default Color',
 	colorBy: 'Color By',
 	propertyNames: 'Property Names',
-	/** Read only: the named calendars of a vault set up before they were dropped (see the GOTCHA above). */
+	/** Read only: the named calendars of a vault set up before they were dropped (see the GOTCHAs above). */
 	legacyCalendars: 'Calendars'
 } as const;
 
@@ -132,27 +135,48 @@ function remindersList(properties: Record<string, unknown>, key: string): Remind
 	return items.length ? (out.length ? out : null) : [];
 }
 
+/** One calendar of an old `Calendars:` list: its colour (null when it names none) and reminders (null: the built-in ones). */
+interface LegacyCalendar {
+	color: string | null;
+	reminders: Reminder[] | null;
+}
+
 /**
- * The first calendar of an old `Calendars:` list (`Main, 4f6bed, 10 minutes before`): its colour and
- * reminders, read as the defaults when the note has none of its own.
+ * @description The calendars of an old `Calendars:` list (`Main, 4f6bed, 10 minutes before`), in order;
+ * empty when the note has no such list.
  */
-function legacyFirstCalendar(properties: Record<string, unknown>): { color: string | null; reminders: Reminder[] | null } | null {
-	const first = listOf(prop(properties, SETTINGS_PROP.legacyCalendars))[0];
-	if (!first) return null;
-	let color: string | null = null;
-	const reminders: Reminder[] = [];
-	let none = false;
-	for (const item of first.split(',').slice(1).map((s) => s.trim()).filter(Boolean)) {
-		const hex = hexColor(item);
-		if (hex) {
-			color = hex;
-			continue;
+function legacyCalendars(properties: Record<string, unknown>): LegacyCalendar[] {
+	return listOf(prop(properties, SETTINGS_PROP.legacyCalendars)).map((line) => {
+		let color: string | null = null;
+		const reminders: Reminder[] = [];
+		let none = false;
+		for (const item of line.split(',').slice(1).map((s) => s.trim()).filter(Boolean)) {
+			const hex = hexColor(item);
+			if (hex) {
+				color = hex;
+				continue;
+			}
+			const r = parseReminder(item);
+			if (r === 'none') none = true;
+			else if (r) reminders.push(r);
 		}
-		const r = parseReminder(item);
-		if (r === 'none') none = true;
-		else if (r) reminders.push(r);
-	}
-	return { color, reminders: none ? [] : reminders.length ? reminders : null };
+		return { color, reminders: none ? [] : reminders.length ? reminders : null };
+	});
+}
+
+/**
+ * @description The default reminders of one kind that stand for an old `Calendars:` list: the reminders
+ * every calendar had (a calendar naming none had the built-in ones). Each event belonged to one calendar
+ * and the defaults now apply to all of them, so this is the only list that never adds a reminder an
+ * event did not have. A single calendar, or calendars that agree, keep their list as it was.
+ * @param calendars - the old list, at least one
+ * @param allDay - which kind: an old calendar's one list applied to timed and all-day events alike
+ */
+function legacyReminders(calendars: readonly LegacyCalendar[], allDay: boolean): Reminder[] | null {
+	if (calendars.every((c) => c.reminders === null)) return null;
+	const builtIn = allDay ? BUILT_IN_DEFAULTS.allDay : BUILT_IN_DEFAULTS.timed;
+	const lists = calendars.map((c) => (c.reminders ?? builtIn).map((r) => JSON.stringify(r)));
+	return (calendars[0].reminders ?? builtIn).filter((_, i) => lists.every((list) => list.includes(lists[0][i])));
 }
 
 /** Reads the Calendars note's properties; anything missing takes the default. */
@@ -162,7 +186,7 @@ export function readCalendarSettings(properties: Record<string, unknown> | null 
 		const v = prop(properties, key);
 		return typeof v === 'string' && v.trim() ? v.trim().replace(/^\[\[|\]\]$/g, '') : null;
 	};
-	const legacy = legacyFirstCalendar(properties);
+	const legacy = legacyCalendars(properties);
 	const timed = remindersList(properties, SETTINGS_PROP.defaultReminders);
 	const allDay = remindersList(properties, SETTINGS_PROP.defaultAllDayReminders);
 	const hasOwnDefaults = prop(properties, SETTINGS_PROP.defaultReminders) !== undefined || prop(properties, SETTINGS_PROP.defaultAllDayReminders) !== undefined;
@@ -174,9 +198,8 @@ export function readCalendarSettings(properties: Record<string, unknown> | null 
 		folders: folders.length ? folders : DEFAULT_SETTINGS.folders,
 		newEventsFolder: str(SETTINGS_PROP.newEventsFolder) ?? DEFAULT_SETTINGS.newEventsFolder,
 		inkFolder: str(SETTINGS_PROP.inkFolder) ?? DEFAULT_SETTINGS.inkFolder,
-		// An old calendar's one list applied to timed and all-day events alike, so it stands for both.
-		defaultReminders: hasOwnDefaults || !legacy ? { timed, allDay } : { timed: legacy.reminders, allDay: legacy.reminders },
-		defaultColor: (color && hexColor(color)) ?? legacy?.color ?? DEFAULT_COLOR,
+		defaultReminders: hasOwnDefaults || !legacy.length ? { timed, allDay } : { timed: legacyReminders(legacy, false), allDay: legacyReminders(legacy, true) },
+		defaultColor: (color && hexColor(color)) ?? legacy[0]?.color ?? DEFAULT_COLOR,
 		colorBy: str(SETTINGS_PROP.colorBy),
 		propertyNames: parseNamesEntries(namesEntriesOf(prop(properties, SETTINGS_PROP.propertyNames)))
 	};

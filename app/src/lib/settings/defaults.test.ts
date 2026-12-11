@@ -26,9 +26,11 @@ describe('writing the Calendars note’s defaults', () => {
 		const cmd = defaultsCommand('cal', defaultsOf(readCalendarSettings(current)), current)
 		expect(Object.keys(cmd.set ?? {})).not.toContain('Calendars')
 		expect(cmd.remove).toBeUndefined()
-		// Saving once turns the first calendar's reminders into the note's own defaults, for both kinds.
+		// Saving once turns the reminders every old calendar had into the note's own defaults: both rang
+		// 10 minutes before a timed event, but "Work" (the built-in ones) rang at 09:00 on an all-day
+		// event's day where "Main" rang 10 minutes before, so all-day events share none.
 		expect(cmd.set?.['Default Reminders']).toEqual(['10 minutes before'])
-		expect(cmd.set?.['Default All-Day Reminders']).toEqual(['10 minutes before'])
+		expect(cmd.set?.['Default All-Day Reminders']).toEqual(['None'])
 		// The guard holds what this phone saw, found ignoring capitals as the server finds it.
 		expect(cmd.expect).toEqual({ 'Default Reminders': null, 'Default All-Day Reminders': null, 'Default Color': 'e8710a', 'Color By': null })
 	})
