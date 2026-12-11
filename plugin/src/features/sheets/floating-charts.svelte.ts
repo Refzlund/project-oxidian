@@ -27,7 +27,7 @@ import { setInput } from './edit'
 import { dataRegion } from './filter'
 import { headerHeight, rowHeaderWidth } from './layout'
 import { isSheetPlot, plotDefinition, type SheetChartData, type SheetPlotDefinition } from './model'
-import { defaultSheetPlot, formulaPlot, needsOwnWorkbook, sheetPlotParts, standInCopy, type StandInCopy } from './sheet-plots'
+import { insertedPlot, needsOwnWorkbook, sheetPlotParts, standInCopy, type StandInCopy } from './sheet-plots'
 import type { PlotParts } from '../plots/plot-model'
 import { showsDateOrTime } from './number-format'
 import type { SheetSession } from './session.svelte'
@@ -190,16 +190,17 @@ export class FloatingCharts {
 
 	/**
 	 * "Insert plot": a function plot next to the selection, opened in the editor. On a formula cell it plots
-	 * that formula over the first cell it reads ("Plot this formula", `formulaPlot`); anywhere else, a sine.
+	 * that formula over the first cell it reads ("Plot this formula", `insertedPlot`), or says why it can't;
+	 * anywhere else, a sine.
 	 */
 	insertPlot() {
 		const session = this.session
 		const { sheetId } = session
 		session.commitEdit(null)
 		const at = session.targetRanges().at(-1)!.start
-		const input = session.cellAt(at.row, at.col)?.input
-		const lines = (input?.startsWith('=') ? formulaPlot(formatCell(at), input) : null) ?? defaultSheetPlot
-		this.#place({ start: at, end: at }, sheetId, plotDefinition(lines), 'Plot')
+		const plot = insertedPlot(formatCell(at), session.cellAt(at.row, at.col)?.input)
+		if ('problem' in plot) session.host.notify(plot.problem)
+		else this.#place({ start: at, end: at }, sheetId, plotDefinition(plot.lines), 'Plot')
 	}
 
 	/**

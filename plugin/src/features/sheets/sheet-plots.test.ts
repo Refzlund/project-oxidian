@@ -5,7 +5,7 @@ import { Workbook } from './engine/workbook'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import { isSheetPlot, plotDefinition, type SheetChartData, type Spreadsheet } from './model'
-import { formulaPlot, plotPrecedents, rewritePlotCells, sheetPlotParts, StandInCopy } from './sheet-plots'
+import { defaultSheetPlot, formulaPlot, insertedPlot, plotPrecedents, rewritePlotCells, sheetPlotParts, StandInCopy } from './sheet-plots'
 import { deleteLines, insertLines } from './structure'
 import { moveCells } from './move'
 import { parseRange } from './address'
@@ -124,6 +124,25 @@ describe('plotting a formula over a cell', () => {
 		expect(sheetPlotParts(source(range), plotOf(range)).problems.map((p) => p.message)).toEqual(["A2:A4 isn't one cell, such as A2."])
 		const other = withPlot({}, 'y = {{B2}}\n$a in A2')
 		expect(sheetPlotParts(source(other), plotOf(other)).problems[0].message).toMatch(/Only a curve's own variable/)
+	})
+
+	test('a {{…}} that can never be one number is a problem on its line, not an empty curve', () => {
+		const lines = 'y = {{B2}} * $x\ny = {{B2:B3}} * $x\ny = {{Nowhere!B2}}\ny = {{Plan:goal}}\n$x in A2'
+		const spreadsheet = withPlot({ B2: '1', B3: '2' }, lines)
+		const parts = sheetPlotParts(source(spreadsheet), plotOf(spreadsheet))
+		expect(parts.problems).toEqual([
+			{ line: 1, message: '{{B2:B3}} is several cells; a curve reads one.' },
+			{ line: 2, message: '{{Nowhere!B2}}: There\'s no sheet "Nowhere".' },
+			{ line: 3, message: 'A plot on a spreadsheet reads its own cells, such as {{B2}}.' }
+		])
+		expect(parts.figure.curves).toHaveLength(1)
+	})
+
+	test('"Insert plot" on a formula that reads no single cell says so, instead of plotting a sine', () => {
+		expect(insertedPlot('B2', '=PI() * 2')).toEqual({ problem: "B2's formula reads no single cell to plot it over, such as A2." })
+		expect(insertedPlot('B2', '=A2^2')).toEqual({ lines: 'y = {{B2}}\n$x in A2\n$x from -10 to 10' })
+		expect(insertedPlot('B2', '12')).toEqual({ lines: defaultSheetPlot })
+		expect(insertedPlot('B2', undefined)).toEqual({ lines: defaultSheetPlot })
 	})
 })
 

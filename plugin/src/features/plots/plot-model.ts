@@ -91,6 +91,11 @@ export interface PlotResolver extends Resolver {
 	standIn?(values: readonly (readonly [string, number])[]): void
 	/** Why a cell can't take a value (null when it can: one cell of this spreadsheet). Writes nothing. */
 	checkStandIn?(cell: string): string | null
+	/**
+	 * Why a `{{…}}` can never give a curve a number, whatever the values (several cells, no such sheet), so
+	 * the block shows a problem rather than an empty curve; null when it can. Absent: every `{{…}}` can.
+	 */
+	checkReference?(target: BraceTarget): string | null
 }
 
 /** A resolver for a block that has no note around it (a pasted plot, a note with Variables off). */
@@ -146,6 +151,12 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null): Comp
 		if (nodes.some((n) => n === null)) continue
 		const own = parameterNames[spec_.kind]
 		for (const name of own) parameters.add(name)
+		// (After its variables are known: `$x in A2` for this curve is still checked as its own.)
+		const wrong = (nodes as Node[]).flatMap((n) => bracesOf(n)).map((brace) => (brace.type === 'reference' ? resolver?.checkReference?.(brace.target) : null)).find((p) => p)
+		if (wrong) {
+			problems.push({ line: spec_.line, message: wrong })
+			continue
+		}
 		for (const node of nodes as Node[]) for (const name of variablesOf(node, () => false)) if (!own.includes(name)) used.add(name)
 		curves.push({ spec: spec_, color: palette[curves.length % palette.length], nodes: nodes as Node[], relation })
 	}

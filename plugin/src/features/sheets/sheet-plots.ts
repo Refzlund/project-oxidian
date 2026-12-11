@@ -21,6 +21,7 @@ import { referenceRange } from './engine/reference-text'
 import { isCellError, type CellData, type CellValue, type SheetChartData, type SheetPlotDefinition, type Spreadsheet } from './model'
 import { plotParts, type PlotParts, type PlotResolver } from '../plots/plot-model'
 import type { Result } from '../variables/expression'
+import type { BraceTarget } from '../variables/brace'
 
 /** A new plot's lines when nothing is picked: a sine, ready to change. */
 export const defaultSheetPlot = 'y = SIN($x)\n$x from -2*PI() to 2*PI()'
@@ -63,9 +64,9 @@ function cellAt(text: string, spreadsheet: Spreadsheet, sheetId: string): { shee
 }
 
 /**
- * A plot's own copy of the workbook, and the cells it has put values into (\`$x in A2\`). The stand-ins live
+ * A plot's own copy of the workbook, and the cells it has put values into (`$x in A2`). The stand-ins live
  * HERE, with the copy, not with one figure's resolver: the copy outlives figures (it is kept per plot and
- * spreadsheet version), so every \`put\` must also undo what an earlier figure, curve or line left in it.
+ * spreadsheet version), so every `put` must also undo what an earlier figure, curve or line left in it.
  */
 export class StandInCopy {
 	/** Cells holding a stand-in value now, by sheet and address: their own input, to go back to. */
@@ -124,18 +125,32 @@ export class StandInCopy {
  */
 export function sheetPlotResolver(live: Workbook, spreadsheet: Spreadsheet, sheetId: string, copy?: StandInCopy): PlotResolver {
 	const cells = copy?.workbook ?? live
+	/**
+	 * The text a `{{…}}` holds, as cells read it: `B2`, or `B2:B3` (which the brace grammar reads as note B2's
+	 * property B3); null for a calculation.
+	 */
+	const textOf = (target: BraceTarget) => (target.kind !== 'property' ? null : 'note' in target && target.note ? `${target.note}:${target.name}` : target.name)
 	return {
 		variable: (name) => {
 			const value = live.namedCells().find((cell) => cell.name.toLowerCase() === name.toLowerCase())?.value
 			return value === undefined ? { error: `$${name} isn't a named cell of this spreadsheet` } : cellResult(value)
 		},
 		reference: (target) => {
-			const text = target.kind === 'property' && !('note' in target && target.note) ? target.name : null
+			const text = textOf(target)
 			if (!text || !parseSheetRangeReference(text)) return { error: 'A plot on a spreadsheet reads its own cells, such as {{B2}}.' }
 			const values = cells.rangeByText(text, sheetId)
 			if (isCellError(values)) return cellResult(values)
 			if (values.length !== 1 || values[0].length !== 1) return { error: `{{${text}}} is several cells; a curve reads one.` }
 			return cellResult(values[0][0])
+		},
+		checkReference: (target) => {
+			const text = textOf(target)
+			const reference = text ? parseSheetRangeReference(text) : null
+			if (!text || !reference) return 'A plot on a spreadsheet reads its own cells, such as {{B2}}.'
+			const { start, end } = reference.range
+			if (start.row !== end.row || start.col !== end.col) return `{{${text}}} is several cells; a curve reads one.`
+			const at = cellAt(text, spreadsheet, sheetId)
+			return typeof at === 'string' ? `{{${text}}}: ${at}` : null
 		},
 		standIn: copy ? (values) => copy.put(values) : undefined,
 		checkStandIn: copy ? (cell) => copy.check(cell) : undefined
@@ -222,6 +237,18 @@ export function formulaPlot(cell: string, formula: string): string | null {
 	const quoted = sheet === undefined ? '' : /^[\p{L}_][\p{L}\p{N}_]*$/u.test(sheet) ? `${sheet}!` : `'${sheet.replace(/'/g, "''")}'!`
 	// (No title naming the cells: the legend's `y = {{B2}}` does, and follows inserted rows as a title wouldn't.)
 	return `y = {{${cell}}}\n$x in ${quoted}${formatCell(input.range.start)}\n$x from -10 to 10`
+}
+
+/**
+ * What "Insert plot" puts on the sheet for the active cell: on a formula cell, that formula plotted
+ * ("Plot this formula"), or why it can't be (it reads no single cell to vary); on any other cell, a sine.
+ * @param cell - the active cell (`B2`)
+ * @param input - what was typed in it
+ */
+export function insertedPlot(cell: string, input: string | undefined): { lines: string } | { problem: string } {
+	if (!input?.startsWith('=')) return { lines: defaultSheetPlot }
+	const lines = formulaPlot(cell, input)
+	return lines ? { lines } : { problem: `${cell}'s formula reads no single cell to plot it over, such as A2.` }
 }
 
 /** What working a plot on a sheet out needs from its spreadsheet's session. */
