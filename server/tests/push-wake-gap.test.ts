@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { textOf, Y } from '@oxidian/notes';
 import { toBase64, type CommitOp, type Principal } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
-import { VaultCore, WAKE_GAP_MS } from '../src/core/vault';
+import { VaultCore, WAKE_GAP_MS, type Conn } from '../src/core/vault';
 import { bunSql } from '../src/local/bun-sql';
 
 /**
@@ -60,6 +60,29 @@ test('a change right after another waits only for the gap, and a burst is one wa
 	expect(t.wakes).toHaveLength(1);
 	t.at(WAKE_GAP_MS);
 	expect(t.wakes).toEqual([1_000_000, 1_000_000 + WAKE_GAP_MS]);
+});
+
+test('a phone with an open socket hears the change on it and is still woken (a lost socket must not leave widgets stale)', () => {
+	const wakes: string[] = [];
+	const heard: string[] = [];
+	const conns: Conn[] = [];
+	const core = new VaultCore(bunSql(), { conns: () => conns, now: () => 1_000_000, noteLogMs: 0, push: (device) => void wakes.push(device) });
+	const laptop = callCore(core, 'setup', ['Arthur', 'Laptop', 'AAAA', 'home']) as { ok: true; value: { personId: string; deviceId: string } };
+	const p: Principal = { vault: 'home', person: laptop.value.personId, device: laptop.value.deviceId };
+	const code = callCore(core, 'invite', [p, 'widget', false, ['Calendar']]) as { ok: true; value: string };
+	const joined = core.claim(code.value, undefined, 'Phone', 'BBBB', 'home');
+	const phone: Principal = { vault: 'home', person: joined.personId, device: joined.deviceId };
+	core.setPushToken(phone, 'token');
+	core.subscribe(phone, CAL);
+	conns.push({ principal: phone, open: new Set(), send: (d) => void heard.push(String(d)), close: () => {}, save: () => {} });
+	core.connected(conns[0]);
+
+	const doc = new Y.Doc();
+	textOf(doc).insert(0, '---\nStart: 2026-12-12\n---\n');
+	const op: CommitOp = { op: 'note', path: 'Calendar/e.md', update: toBase64(Y.encodeStateAsUpdate(doc)), mtime: 1 };
+	expect(core.commit(p, [op]).filter((r) => !r.ok)).toEqual([]);
+	expect(heard.map((m) => JSON.parse(m).t)).toEqual(['sub']);
+	expect(wakes).toEqual([joined.deviceId]);
 });
 
 test('the gap is short enough to feel live, and leaves room under the relay’s per-device limit', async () => {

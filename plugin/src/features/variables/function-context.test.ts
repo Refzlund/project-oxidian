@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { forcedFunctionName, functionCallAt, signatureParts, typedFunctionName } from './function-context'
+import { forcedFunctionName, functionCallAt, separatesArguments, signatureParts, typedFunctionName } from './function-context'
 
 describe('typing a function name', () => {
 	test('after a formula’s or assignment’s =, and after operators, ( and , in maths', () => {
@@ -123,5 +123,38 @@ describe('Ctrl+Space for the function list', () => {
 		expect(at('**$v = 5')).toBeNull()
 		expect(at('if x ==')).toBeNull()
 		expect(at('x <=')).toBeNull()
+	})
+})
+
+describe('a typed ; between a function’s arguments, written as ,', () => {
+	test("inside a known function's brackets, in formulas, assignments, calculations and {{…}}", () => {
+		expect(separatesArguments('=SUM(1')).toBe(true)
+		expect(separatesArguments('ROUND(2.345')).toBe(true)
+		expect(separatesArguments('**$v = round($a')).toBe(true)
+		expect(separatesArguments('{{=SUM(1')).toBe(true)
+		expect(separatesArguments('=NORM.DIST(1.96')).toBe(false)
+		expect(separatesArguments('=PERCENTILE.INC({{scores}}')).toBe(true)
+		// Back in the function after an inner group or call has closed.
+		expect(separatesArguments('=IF(($a + 1) * 2')).toBe(true)
+		expect(separatesArguments('=SUM(ROUND(1, 2)')).toBe(true)
+		expect(separatesArguments('=SUM({{Budget:A4:A6}}')).toBe(true)
+	})
+
+	test('not in an array literal, where ; starts a row, nor in text in quotes', () => {
+		expect(separatesArguments('=SUM({1, 2')).toBe(false)
+		expect(separatesArguments('={1, 2')).toBe(false)
+		expect(separatesArguments('=SUM({1, 2; 3, 4}')).toBe(true)
+		expect(separatesArguments('=CONCAT("a')).toBe(false)
+		expect(separatesArguments('=CONCAT("a;b"')).toBe(true)
+	})
+
+	test('not outside a function: plain brackets, prose, a $variable, a word no function has, inline code', () => {
+		expect(separatesArguments('(1 + 2')).toBe(false)
+		expect(separatesArguments('I went (and came back')).toBe(false)
+		expect(separatesArguments('See Smith(2020')).toBe(false)
+		expect(separatesArguments('$SUM(1')).toBe(false)
+		expect(separatesArguments('`SUM(1')).toBe(false)
+		expect(separatesArguments('=SUM(1, 2)')).toBe(false)
+		expect(separatesArguments('')).toBe(false)
 	})
 })

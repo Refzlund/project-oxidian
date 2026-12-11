@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { findQuery, renderedEndsWith } from './query'
+import { findQuery, findRendered, renderedEndsWith } from './query'
 
 describe('renderedEndsWith', () => {
 	test('matches rendered text, ignoring spacing and escapes', () => {
@@ -64,5 +64,48 @@ describe('findQuery', () => {
 
 	test('a negative number after text', () => {
 		expect(expr('Total: -3 + 5 =')).toBe('-3 + 5')
+	})
+})
+
+describe('what calculations read since formulas do', () => {
+	test('comparisons answer the whole comparison, reading further back than before', () => {
+		expect(expr('$a < $b + 1 =')).toBe('$a < $b + 1')
+		expect(expr('Is it: $a <> $b =')).toBe('$a <> $b')
+		expect(expr('$a<=3 =')).toBe('$a<=3')
+		expect(expr('> 3 > 2 =')).toBe('3 > 2')
+		// A `<=` or `>=` ending the line is no asking `=`.
+		expect(expr('$a <=')).toBeNull()
+		expect(expr('$a >=')).toBeNull()
+	})
+
+	test('dotted names, TRUE and FALSE, and E notation, without a leading =', () => {
+		expect(expr('RANK.EQ(2, {{scores}}, TRUE) =')).toBe('RANK.EQ(2, {{scores}}, TRUE)')
+		expect(expr('1.26765060023e+30 * 2 =')).toBe('1.26765060023e+30 * 2')
+		// A function no one has is still the sentence's, not maths: `NORM.DIST` isn't one yet.
+		expect(expr('NORM.DIST(1.96, 0, 1, TRUE) =')).toBeNull()
+		// TRUE alone is no calculation.
+		expect(expr('TRUE =')).toBeNull()
+	})
+
+	test('a date, a remainder and a negative number read as before', () => {
+		expect(expr('2026-12-08 =')).toBeNull()
+		expect(expr('Due 2026-12-08 =')).toBeNull()
+		expect(expr('10 % 3 =')).toBe('10 % 3')
+		expect(expr('3+-2 =')).toBe('3+-2')
+	})
+})
+
+describe('reading rendered text that Markdown formatted', () => {
+	test('`*` and `_` that became italics or bold are ignored', () => {
+		expect(renderedEndsWith('234 =', '2*3*4')).toBe(true)
+		expect(renderedEndsWith('2*3*4 =', '2*3*4')).toBe(true)
+		expect(renderedEndsWith('$ab + 1 =', '$a_b + 1')).toBe(true)
+		expect(renderedEndsWith('235 =', '2*3*4')).toBe(false)
+	})
+
+	test('findRendered gives the formula’s place in the rendered text, with what was dropped inside it', () => {
+		expect(findRendered('Total =234 then', '=2*3*4')).toEqual([6, 10])
+		expect(findRendered('=2 * 3', '=2*3')).toEqual([0, 6])
+		expect(findRendered('=235', '=2*3*4')).toBeNull()
 	})
 })

@@ -123,6 +123,10 @@ test("a widget key sees and changes only the folders it was paired with", async 
 
 test('its socket only listens: it hears its own subscriptions change, nothing else, and is closed if it talks', async () => {
 	await widget.subscribe({ id: 'listen', filter: 'file.inFolder("Lists")', text: true });
+	// Another device's subscriptions, on the same notes and on notes outside the phone's folders: they change
+	// during the test, and the phone must hear neither.
+	await laptop.engine.api.subscribe({ id: 'laptop-lists', filter: 'file.inFolder("Lists")', text: true });
+	await laptop.engine.api.subscribe({ id: 'laptop-private', filter: 'file.inFolder("Private")', text: true });
 	const ws = new WebSocket(widget.socketUrl(await widget.ticket()));
 	const heard: { t: string; id?: string; added?: { path: string }[]; changed?: { path: string }[] }[] = [];
 	let closed = null as number | null;
@@ -143,10 +147,26 @@ test('its socket only listens: it hears its own subscriptions change, nothing el
 	const paths = heard.flatMap((m) => [...(m.added ?? []), ...(m.changed ?? [])].map((i) => i.path));
 	expect(paths).toContain('Lists/shopping.md');
 	expect(paths.filter((p) => !p.startsWith('Lists/') && !p.startsWith('Calendar/'))).toEqual([]);
+	// The laptop's subscriptions did change while the phone listened, so its silence about them means something.
+	expect((await laptop.engine.api.subscription('laptop-private')).items.map((i) => i.path)).toEqual(['Private/secret.md']);
+	expect((await laptop.engine.api.subscription('laptop-lists')).items[0].text).toContain('bread');
 
 	// It may not send anything: the vault closes the socket.
 	ws.send(JSON.stringify({ t: 'open', file: 'x' }));
 	await until(() => closed !== null, 5000);
 	expect(closed).toBe(4003);
 	await widget.unsubscribe('listen');
+	await laptop.engine.api.unsubscribe('laptop-lists');
+	await laptop.engine.api.unsubscribe('laptop-private');
+});
+
+test('removing the phone closes its socket, and it gets no new ticket', async () => {
+	const ws = new WebSocket(widget.socketUrl(await widget.ticket()));
+	let closed = null as number | null;
+	ws.onclose = (e) => (closed = e.code);
+	await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+	await laptop.engine.api.revokeDevice(widgetInfo.deviceId);
+	await until(() => closed !== null, 5000);
+	expect(closed).toBe(4003);
+	expect((await widget.ticket().catch((x) => x)).code).toMatch(/revoked|unauthorized/);
 });

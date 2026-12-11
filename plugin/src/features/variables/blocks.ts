@@ -43,8 +43,8 @@ export interface NoteBlocks {
 	paragraphs: Span[][]
 }
 
-/** Code blocks scanned for assignments: no language, or plain text / Markdown. */
-const plainBlockLanguages = new Set(['', 'md', 'markdown', 'txt', 'text', 'plain', 'plaintext'])
+/** Code blocks scanned for assignments: no language, or plain text / Markdown (lower case). */
+export const plainBlockLanguages: ReadonlySet<string> = new Set(['', 'md', 'markdown', 'txt', 'text', 'plain', 'plaintext'])
 
 // Each pattern below reads a line's text from its first non-space character, after its containers; the
 // indentation before it (at most three columns for any of them to apply) is checked apart.

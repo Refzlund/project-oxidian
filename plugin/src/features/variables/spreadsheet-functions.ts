@@ -85,6 +85,16 @@ export function isFormula(formula: string): boolean {
 	return parsed.ok && parsed.node.type !== 'number' && parsed.node.type !== 'string' && !readsProse(parsed.node)
 }
 
+/**
+ * Whether an assignment's value starting with `=` is a formula (`**$tax = =10%**`): it parses by Sheets'
+ * rules and reads nothing a note can't have, as `isFormula` asks. Unlike formulas in text, a lone number
+ * or text is one: the assignment gives it to the variable.
+ */
+export function isFormulaValue(formula: string): boolean {
+	const parsed = parseFormula(formula)
+	return parsed.ok && !readsProse(parsed.node)
+}
+
 /** Whether a function of this name exists, in any case. */
 export const isFunction = (name: string) => functionDefinitions.has(name.toUpperCase())
 
