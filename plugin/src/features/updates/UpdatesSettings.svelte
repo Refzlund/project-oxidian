@@ -121,7 +121,6 @@
 	})
 </script>
 
-<SettingItem name="Updates" heading />
 <SettingItem name="Update Oxidian automatically" description={`Checks every 6 hours for a new release of ${PLUGIN_REPO} and installs it. On a vault that syncs, admins' devices install it and sync brings it to everyone.`}>
 	<Toggle
 		label="Update Oxidian automatically"

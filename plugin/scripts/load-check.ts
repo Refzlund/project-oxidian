@@ -118,6 +118,7 @@ const obsidian: Record<string, unknown> = {
 	Modal: Base,
 	Notice: Base,
 	PluginSettingTab: Base,
+	SettingPage: Base,
 	Setting: Base,
 	AbstractInputSuggest: Base,
 	PopoverSuggest: Base,

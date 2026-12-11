@@ -42,8 +42,7 @@
 </script>
 
 <SettingItem
-	name="Calendar"
-	heading
+	name="How it works"
 	description="Events are notes with a Start property. The Month, Week and Schedule views show them in a base; New event and Quick add event make them."
 />
 

@@ -169,8 +169,6 @@
 	}
 </script>
 
-<SettingItem name="Sync" heading description="Every file in the vault, on your own Cloudflare server." />
-
 {#if yaos?.installed}
 	<SettingItem
 		name="Switch from YAOS"
