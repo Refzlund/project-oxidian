@@ -29,7 +29,7 @@ import { addDays, colorOf, colorValue, dayOf, expand, fromInstant, MONTHS, parts
 import { fitsInkLimit, inkNotePath, newInkNote, parseInkDay } from '@oxidian/drawing/ink-day'
 import { emptyDrawing } from '@oxidian/drawing/model'
 import { strokeCss } from '../../../shared/colors'
-import { noteStateAt, restoreNotes, type NoteState } from '../editor/apply'
+import { ensureFolder, noteTextAt, restoreNotes, type NoteWrite } from '../editor/apply'
 import { undoNotice } from '../editor/history'
 import type { CalendarHost } from '../host'
 import { monthGrid } from './geometry'
@@ -199,14 +199,14 @@ class InkWriterModal extends Modal {
 		}
 		const full: Day[] = []
 		const folder = this.#host.settings().inkFolder
-		/** Each day's note as it was before this save, for undo. */
-		const before: NoteState[] = []
+		/** Each day's note before and after this save, for undo. */
+		const saved: NoteWrite[] = []
 		try {
 			for (const planned of plan.changes) {
 				// The one-day writer's page is the whole screen: crop it to the writing, to fit onto the date.
 				const change = this.#single ? croppedChange(planned) : planned
-				const was = await noteStateAt(this.app, normalizePath(inkNotePath(folder, change.date)))
-				if (await applyChange(this.app, folder, change)) before.push(was)
+				const write = await saveDay(this.app, folder, change)
+				if (write) saved.push(write)
 				else full.push(change.date)
 			}
 		} catch (error) {
@@ -215,7 +215,7 @@ class InkWriterModal extends Modal {
 			return false
 		} finally {
 			// Recorded even when a later day failed: the days already written can be taken back.
-			if (before.length) undoNotice(`Saved writing on ${before.length === 1 ? dayName(dayOfPath(before[0].path)) : `${before.length} days`}.`, restoreNotes(this.app, before))
+			recordSave(this.app, saved)
 		}
 		if (full.length) {
 			new Notice(`${full.map(dayName).join(', ')} became full with writing from another device; those days weren't saved.`)
@@ -295,6 +295,31 @@ function eventsOf(host: InkHost, month: Day): Map<Day, DayEvent[]> {
 }
 
 /**
+ * @description Applies one day's change, noting the day's note before and after it for undo.
+ * @param inkFolder - the Calendars note's Ink Folder
+ * @returns the note's text before and after (null for no note), or null when the day turned out full and
+ *   nothing was written
+ */
+export async function saveDay(app: App, inkFolder: string, change: DayChange): Promise<NoteWrite | null> {
+	const path = normalizePath(inkNotePath(inkFolder, change.date))
+	const before = await noteTextAt(app, path)
+	if (!(await applyChange(app, inkFolder, change))) return null
+	// Read back rather than taken from the change: a merge with another device's writing decided the text.
+	return { path, before, after: await noteTextAt(app, path) }
+}
+
+/**
+ * @description Records a save in the calendar's history, so Ctrl+Z (or the notice's Undo) takes every day of it
+ * back (or, when a day changed since, none: `restoreNotes`), and Ctrl+Y does it again. Nothing is recorded
+ * when no day was written.
+ * @param saved - the days written, in order (`saveDay`)
+ */
+export function recordSave(app: App, saved: readonly NoteWrite[]): void {
+	if (!saved.length) return
+	undoNotice(`Saved writing on ${saved.length === 1 ? dayName(dayOfPath(saved[0].path)) : `${saved.length} days`}.`, restoreNotes(app, saved))
+}
+
+/**
  * Applies one day's change to the vault.
  * @param inkFolder - the Calendars note's Ink Folder
  * @returns false when the day turned out full (another device filled it meanwhile)
@@ -332,15 +357,6 @@ async function applyChange(app: App, inkFolder: string, change: DayChange): Prom
 	})
 	if (outcome.kind === 'delete') await app.fileManager.trashFile(file)
 	return outcome.kind !== 'full'
-}
-
-/** Makes a folder and any missing parents. */
-async function ensureFolder(app: App, folder: string): Promise<void> {
-	let path = ''
-	for (const part of folder.split('/').filter(Boolean)) {
-		path = path ? `${path}/${part}` : part
-		if (!app.vault.getFolderByPath(path)) await app.vault.createFolder(path)
-	}
 }
 
 /** One button of a question. */

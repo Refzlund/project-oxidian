@@ -6,16 +6,19 @@
 	button takes back that write; Ctrl+Z and Ctrl+Y / Ctrl+Shift+Z (Cmd on a Mac) step back and forth through
 	them while a calendar view is the active tab.
 
-	→ KEY: an undo hands back its own reversal (apply.ts `Undo`), so redo needs no record of its own. A write
-	  that cannot be redone (one-way, or something else took its place since) just leaves the redo list empty.
+	→ KEY: an undo hands back its own reversal (apply.ts `Undo`), so redo needs no record of its own. An undo
+	  that finds its note changed since REFUSES (apply.ts header), and the refusal is shown, from the keys and
+	  from the button alike. A refusal the person can clear (a note now stands where one is to come back) keeps
+	  the step, so the next Ctrl+Z tries it again; one no retry can mend drops it.
 	→ The keys act only when focus is not in a text field, so typing in the event editor or a view's search
 	  keeps its own undo. A modal on top (the event editor) also keeps them.
-	→ Runs are queued: a second Ctrl+Z pressed while the first is writing waits for it, so the steps never
-	  interleave.
+	→ Undo and redo are queued: a second Ctrl+Z pressed while the first is writing waits for it. A new write
+	  is not queued (it is the person's own action), so one recorded while an undo runs clears the redo list
+	  first, and that undo then leaves no redo behind it, as it would above the newer write.
 */
 
-import { Notice } from 'obsidian'
-import type { Undo } from './apply'
+import { Notice, type Plugin, type Workspace } from 'obsidian'
+import type { Outcome, Undo } from './apply'
 
 /** One recorded write. */
 interface Step {
@@ -23,7 +26,7 @@ interface Step {
 	message: string
 	/** Takes it back (or, on the redo list, does it again). */
 	run: Undo
-	/** The notice offering its Undo, hidden once the step runs from anywhere. */
+	/** The notice offering its Undo, hidden once the step has left the list. */
 	notice: Notice | null
 }
 
@@ -35,6 +38,8 @@ export class CalendarHistory {
 	#undo: Step[] = []
 	#redo: Step[] = []
 	#queue: Promise<void> = Promise.resolve()
+	/** Counts recorded writes, so an undo that was running while one was recorded can tell. */
+	#writes = 0
 
 	/**
 	 * @description Records a write that was just made, and offers its Undo in a notice. Clears what could be redone.
@@ -48,11 +53,12 @@ export class CalendarHistory {
 		step.notice = new Notice(fragment, 10_000)
 		button.addEventListener('click', (event) => {
 			event.stopPropagation()
-			this.#enqueue(() => this.#runUndo(step, false))
+			void this.#enqueue(() => this.#run('undo', step, false))
 		})
 		this.#undo.push(step)
 		if (this.#undo.length > LIMIT) this.#undo.shift()
 		this.#redo = []
+		this.#writes++
 	}
 
 	/** True when there is a write to take back. */
@@ -65,48 +71,65 @@ export class CalendarHistory {
 		return this.#redo.length > 0
 	}
 
-	/** @description Takes back the latest write. Resolves once it is written. */
+	/** @description Takes back the latest write. Resolves once it is written (or refused). */
 	undo(): Promise<void> {
 		return this.#enqueue(async () => {
 			const step = this.#undo.at(-1)
-			if (step) await this.#runUndo(step, true)
+			if (step) await this.#run('undo', step, true)
 		})
 	}
 
-	/** @description Does the latest undone write again. Resolves once it is written. */
+	/** @description Does the latest undone write again. Resolves once it is written (or refused). */
 	redo(): Promise<void> {
 		return this.#enqueue(async () => {
-			const step = this.#redo.pop()
-			if (!step) return
-			const undo = await this.#attempt('redo', step.message, step.run)
-			if (undo) this.#undo.push({ message: step.message, run: undo, notice: null })
-			new Notice(undo ? `Redone: ${plain(step.message)}` : `Could not redo ${plain(step.message)}`)
+			const step = this.#redo.at(-1)
+			if (step) await this.#run('redo', step, true)
 		})
 	}
 
-	/** Takes back one step, from the keys (`announce`) or from its notice's button. */
-	async #runUndo(step: Step, announce: boolean): Promise<void> {
-		const at = this.#undo.indexOf(step)
-		// Already taken back from the other place.
-		if (at < 0) return
-		this.#undo.splice(at, 1)
-		step.notice?.hide()
-		const redo = await this.#attempt('undo', step.message, step.run)
-		if (redo) this.#redo.push({ message: step.message, run: redo, notice: null })
-		if (announce && redo !== null) new Notice(`Undone: ${plain(step.message)}`)
+	/**
+	 * Runs one step and moves it to the other list. A refusal the person can clear, or a failure, leaves it
+	 * where it is, as the vault is then as it was (`undoAll` puts back any part that ran).
+	 * @param announce - say "Undone" when done: false for the notice's own button, which was the feedback
+	 */
+	async #run(what: 'undo' | 'redo', step: Step, announce: boolean): Promise<void> {
+		const from = what === 'undo' ? this.#undo : this.#redo
+		// Already run from the other place (the key, or the notice's button).
+		if (!from.includes(step)) return
+		const writes = this.#writes
+		const outcome = await this.#attempt(what, step)
+		if (!outcome) return
+
+		const leaves = outcome.kind === 'done' || !outcome.refusal.retry
+		if (leaves) {
+			// Looked up again: a write recorded meanwhile can have replaced the redo list.
+			const list = what === 'undo' ? this.#undo : this.#redo
+			if (list.includes(step)) list.splice(list.indexOf(step), 1)
+			step.notice?.hide()
+		}
+
+		if (outcome.kind === 'refused') {
+			new Notice(`Could not ${what} ${plain(step.message)}: ${outcome.refusal.reason}`)
+			return
+		}
+		const reversal: Step = { message: step.message, run: outcome.redo, notice: null }
+		if (what === 'redo') this.#undo.push(reversal)
+		// A write recorded while this undo ran cleared the redo list; this redo would sit above it.
+		else if (writes === this.#writes) this.#redo.push(reversal)
+		if (announce) new Notice(`${what === 'undo' ? 'Undone' : 'Redone'}: ${plain(step.message)}`)
 	}
 
 	/**
 	 * Runs an undo or redo, reporting a failure.
-	 * @returns its reversal; undefined when it cannot be reversed; null when it failed
+	 * @returns what it did, or null when it failed (shown here, once)
 	 */
-	async #attempt(what: 'undo' | 'redo', message: string, run: Undo): Promise<Undo | undefined | null> {
+	async #attempt(what: 'undo' | 'redo', step: Step): Promise<Outcome | null> {
 		try {
-			return (await run()) ?? undefined
+			return await step.run.run()
 		} catch (error) {
 			// REPORT: the undo is the person's way back, so its failure must be visible.
-			console.error(`[Oxidian calendar] Could not ${what} "${message}"`, error)
-			new Notice(`Could not ${what}: ${error instanceof Error ? error.message : String(error)}`)
+			console.error(`[Oxidian calendar] Could not ${what} "${step.message}"`, error)
+			new Notice(`Could not ${what} ${plain(step.message)}: ${error instanceof Error ? error.message : String(error)}`)
 			return null
 		}
 	}
@@ -133,7 +156,12 @@ export function undoNotice(message: string, undo: Undo): void {
 	calendarHistory.record(message, undo)
 }
 
-/** Which history key a keydown is: undo, redo, or neither. */
+/**
+ * Which history key a keydown is: undo, redo, or neither. Mod (Cmd on a Mac, Ctrl elsewhere) and no other
+ * modifier: Cmd+Ctrl+Z is not Cmd+Z.
+ * → NOTE: Obsidian's `Keymap.isModifier(evt, 'Mod')` says only that Mod is held, not that nothing else is,
+ *   so it would need the same second test spelled per platform; the two flags read plainer.
+ */
 export function historyKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>, mac: boolean): 'undo' | 'redo' | null {
 	const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 	if (!mod || event.altKey) return null
@@ -147,7 +175,18 @@ export function historyKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaK
 function inTextField(target: EventTarget | null): boolean {
 	const el = target as HTMLElement | null
 	if (!el || typeof el.closest !== 'function') return false
-	return !!el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
+	// `isContentEditable` covers every editable state ("", "true", "plaintext-only", inherited) and not a
+	// `contenteditable="false"` island, which an attribute selector would each have to list.
+	return el.isContentEditable || !!el.closest('input, textarea, select')
+}
+
+/**
+ * @description Whether the active tab in a window IS a calendar: a Bases tab showing one of the calendar views.
+ * A note with a base embedded in it is not, though it holds a calendar: Ctrl+Z there belongs to the note (and
+ * to a Canvas, a card move).
+ */
+export function calendarActive(doc: Document): boolean {
+	return !!doc.querySelector('.workspace-leaf.mod-active .workspace-leaf-content[data-type="bases"] .oxc-root')
 }
 
 /**
@@ -155,8 +194,10 @@ function inTextField(target: EventTarget | null): boolean {
  * the active tab, nothing in a text field has focus and no modal is open.
  * @param calendarActive - whether the active tab in a window shows a calendar view
  * @param mac - Cmd rather than Ctrl (Platform.isMacOS)
+ * @returns the handler, which hands back the undo or redo it started (resolving once written), for a caller
+ *   that waits on it; a DOM listener's return value is ignored
  */
-export function historyKeys(history: CalendarHistory, calendarActive: (doc: Document) => boolean, mac: boolean): (event: KeyboardEvent) => void {
+export function historyKeys(history: CalendarHistory, calendarActive: (doc: Document) => boolean, mac: boolean): (event: KeyboardEvent) => Promise<void> | undefined {
 	return (event) => {
 		const which = historyKey(event, mac)
 		if (!which || event.defaultPrevented || inTextField(event.target)) return
@@ -164,6 +205,32 @@ export function historyKeys(history: CalendarHistory, calendarActive: (doc: Docu
 		if (doc.querySelector('.modal-container') || !calendarActive(doc)) return
 		event.preventDefault()
 		event.stopPropagation()
-		void (which === 'undo' ? history.undo() : history.redo())
+		// Held down, the key repeats: each press is one step, so the repeats are taken and dropped, rather than
+		// unwinding the history at key-repeat speed.
+		if (event.repeat) return
+		return which === 'undo' ? history.undo() : history.redo()
 	}
+}
+
+/** What `registerHistoryKeys` needs of the plugin: listeners it removes on unload, and the workspace. */
+export type KeysHost = Pick<Plugin, 'registerDomEvent' | 'registerEvent'> & { app: { workspace: Pick<Workspace, 'onLayoutReady' | 'iterateAllLeaves' | 'on'> } }
+
+/**
+ * @description Listens for the history keys in every window, once each (a second listener in a window would take
+ * two steps per press): the main one, those open already (pop-outs open when the plugin is turned on send no
+ * `window-open`), and each one opened later. On each window's document, in the capture phase.
+ * @param main - the main window's document
+ * @param onKey - the handler (`historyKeys`)
+ */
+export function registerHistoryKeys(host: KeysHost, main: Document, onKey: (event: KeyboardEvent) => unknown): void {
+	const listening = new WeakSet<Document>()
+	const listen = (doc: Document) => {
+		if (listening.has(doc)) return
+		listening.add(doc)
+		host.registerDomEvent(doc, 'keydown', onKey, { capture: true })
+	}
+	listen(main)
+	const { workspace } = host.app
+	workspace.onLayoutReady(() => workspace.iterateAllLeaves((leaf) => listen(leaf.getContainer().doc)))
+	host.registerEvent(workspace.on('window-open', (_, win) => listen(win.document)))
 }

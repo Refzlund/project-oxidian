@@ -16,7 +16,7 @@
 import { Modal, normalizePath, Notice, parseYaml, stringifyYaml, TFile, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { propertyNames } from '@oxidian/calendar'
-import { reportFailure } from '../editor/apply'
+import { editFrontmatter, reportFailure, restoreNote, undoAll, type Undo } from '../editor/apply'
 import { undoNotice } from '../editor/history'
 import { readCalendarsNote } from '../editor/calendars-io'
 import { CONVERT_FOLDER, planNote, renameKeys, setUpBase, type NoteConversion } from './plan'
@@ -73,7 +73,7 @@ class ConvertModal extends Modal {
 		convert.disabled = !convertible.length
 		convert.addEventListener('click', () => {
 			this.close()
-			void convertNotes(this.plugin, convertible)
+			void convertNotes(this.plugin.app, convertible)
 		})
 	}
 
@@ -82,41 +82,37 @@ class ConvertModal extends Modal {
 	}
 }
 
-/** Renames the properties note by note, then offers one Undo for the run. */
-async function convertNotes(plugin: OxidianPlugin, items: { file: TFile; plan: NoteConversion }[]) {
-	const { app } = plugin
-	const done: { file: TFile; renames: { from: string; to: string }[] }[] = []
+/**
+ * @description Renames the properties note by note, then offers one Undo for the run: every note's renamed
+ * properties back, or none when any of them changed since (`undoAll`).
+ * @param items - the notes to convert, with what to rename in each
+ */
+export async function convertNotes(app: App, items: { file: TFile; plan: NoteConversion }[]) {
+	const undos: Undo[] = []
 	await reportFailure('convert the calendar properties', async () => {
 		for (const { file, plan } of items) {
-			let renamed: { from: string; to: string }[] = []
-			await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-				renamed = renameKeys(frontmatter, plan.renames)
+			let renamed = 0
+			const undo = await editFrontmatter(app, file, (frontmatter) => {
+				renamed = renameKeys(frontmatter, plan.renames).length
 			})
-			if (renamed.length) done.push({ file, renames: renamed })
+			if (renamed) undos.push(undo)
 		}
 	})
 	// → NOTE: no Obsidian type is given to Start and End. Whether a Date & time property can hold a date alone
 	//   (an all-day `2026-12-24`) without being marked invalid or rewritten to `T00:00` is an open spike; until it
 	//   answers, the type is left to the person, since a wrong guess would turn all-day events into midnight ones.
-	if (!done.length) {
+	if (!undos.length) {
 		new Notice('Nothing was converted.')
 		return
 	}
-	undoNotice(`Converted ${done.length} ${done.length === 1 ? 'note' : 'notes'}.`, async () => {
-		for (const { file, renames } of done) {
-			if (!app.vault.getFileByPath(file.path)) continue
-			await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-				renameKeys(
-					frontmatter,
-					renames.map(({ from, to }) => ({ from: to, to: from }))
-				)
-			})
-		}
-	})
+	undoNotice(`Converted ${undos.length} ${undos.length === 1 ? 'note' : 'notes'}.`, undoAll(undos))
 }
 
-/** Writes the base with the filter and the three views; Undo writes back what was there. */
-async function setUpCalendarBase(app: App) {
+/**
+ * @description Writes the base with the filter and the three views. Undo writes back what was there, while the
+ * base is still as this left it: an option changed since in the Bases toolbar makes it refuse rather than be lost.
+ */
+export async function setUpCalendarBase(app: App) {
 	const path = normalizePath(BASE_PATH)
 	const existing = app.vault.getFileByPath(path)
 	const before = existing ? await app.vault.read(existing) : null
@@ -144,12 +140,7 @@ async function setUpCalendarBase(app: App) {
 		return true
 	})
 	if (!written) return
-	undoNotice(`Set up ${path}: ${changes.join('; ')}.`, async () => {
-		const file = app.vault.getFileByPath(path)
-		if (!file) return
-		if (before === null) await app.fileManager.trashFile(file)
-		else await app.vault.modify(file, before)
-	})
+	undoNotice(`Set up ${path}: ${changes.join('; ')}.`, restoreNote(app, path, text, before))
 }
 
 /** Registers the two commands. */

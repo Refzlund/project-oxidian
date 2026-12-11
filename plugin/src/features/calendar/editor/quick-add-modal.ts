@@ -94,7 +94,7 @@ export class QuickAddModal extends Modal {
 			new Notice(`A note called ${made.file.basename} is already there; nothing was changed.`)
 			return true
 		}
-		undoNotice(`Added ${describeQuick(q)}.`, undoCreate(app, made.file))
+		undoNotice(`Added ${describeQuick(q)}.`, await undoCreate(app, made.file))
 		return true
 	}
 

@@ -18,7 +18,7 @@ import { createCalendarHost, deviceZone } from './editor/calendar-host'
 import type { EditorContext } from './editor/event-modal'
 import { nextOccurrence } from './editor/occurrence'
 import { registerCalendarPropertyTypes } from './editor/property-widgets'
-import { calendarHistory, historyKeys } from './editor/history'
+import { calendarActive, calendarHistory, historyKeys, registerHistoryKeys } from './editor/history'
 import { CalendarSettingsSource } from './editor/settings-source'
 import { readEntry } from './entry'
 import { setCalendarHost, type CalendarHost } from './host'
@@ -45,19 +45,9 @@ export function registerCalendar(plugin: OxidianPlugin, locations: LocationServi
 	new Reminders(plugin, settings).start()
 	registerCalendarMigration(plugin)
 	registerCommands(plugin, host)
-	registerHistoryKeys(plugin)
+	// Ctrl+Z and Ctrl+Y / Ctrl+Shift+Z for calendar writes, in every window, while the active tab is a calendar.
+	registerHistoryKeys(plugin, document, historyKeys(calendarHistory, calendarActive, Platform.isMacOS))
 	return host
-}
-
-/**
- * Ctrl+Z and Ctrl+Y / Ctrl+Shift+Z for calendar writes, in every window, while the active tab shows a calendar
- * view. Capture phase, so Obsidian's own handling never sees a key the calendar takes.
- */
-function registerHistoryKeys(plugin: OxidianPlugin) {
-	const onKey = historyKeys(calendarHistory, (doc) => !!doc.querySelector('.workspace-leaf.mod-active .oxc-root'), Platform.isMacOS)
-	const attach = (doc: Document) => plugin.registerDomEvent(doc, 'keydown', onKey, { capture: true })
-	attach(document)
-	plugin.registerEvent(plugin.app.workspace.on('window-open', (_, win) => attach(win.document)))
 }
 
 /** The device's today and minutes after midnight. */

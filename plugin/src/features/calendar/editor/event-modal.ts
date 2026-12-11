@@ -191,7 +191,7 @@ export class EventModal extends Modal {
 			new Notice(`A note called ${named.name} is already there; nothing was changed.`)
 			return true
 		}
-		undoNotice(`Added ${form.title.trim() || '(No title)'}.`, undoCreate(app, made.file))
+		undoNotice(`Added ${form.title.trim() || '(No title)'}.`, await undoCreate(app, made.file))
 		return true
 	}
 
