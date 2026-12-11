@@ -37,7 +37,7 @@
 		{#each items as shown (shown.key)}
 			{@const ink = shown.entry.event.ink}
 			<li>
-				<button class="oxc-daylist-row" class:oxc-draft={shown.draft} onclick={(e) => open(shown, e)} onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), open(shown, e))}>
+				<button class="oxc-daylist-row" class:oxc-draft={shown.draft} tabindex={shown.draft ? -1 : undefined} aria-hidden={shown.draft ? 'true' : undefined} onclick={(e) => open(shown, e)} onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), open(shown, e))}>
 					<span class="oxc-daylist-time">{timeText(shown.occurrence, model.options.hour12, day)}</span>
 					<span class="oxc-daylist-bar" style:background={shown.color}></span>
 					<span class="oxc-daylist-text">

@@ -85,12 +85,22 @@ export class CalendarModel {
 	/** True when the view is too narrow for the full layout (phones held upright, thin panes). */
 	readonly narrow = $derived(this.width > 0 && this.width < 500)
 	/**
+	 * The open editor's draft, while this view should draw it: a saved new event's draft only until this
+	 * view lists its note (`EventDraft.savedAs`), so it is never drawn twice nor missing for a moment.
+	 */
+	readonly draft = $derived.by(() => {
+		const draft = eventDraft.current
+		if (draft?.savedAs && this.entries.some((e) => e.file.path === draft.savedAs)) return null
+		return draft
+	})
+
+	/**
 	 * The open editor's draft as occurrences, in an index of its own so typing in the editor never
 	 * throws the real events' cache away. An edited event keeps its "Colour by" colour: this view's
 	 * value for the note it stands in for (each view may colour by a different property).
 	 */
 	readonly draftIndex = $derived.by(() => {
-		const draft = eventDraft.current
+		const draft = this.draft
 		if (!draft) return null
 		const replaced = draft.replaces ? this.entries.find((e) => e.file.path === draft.replaces) : undefined
 		const entry: CalendarEntry = {
@@ -110,7 +120,7 @@ export class CalendarModel {
 	 */
 	between(from: Day, to: Day): Shown[] {
 		const real = this.index.between(from, to)
-		const draft = eventDraft.current
+		const draft = this.draft
 		if (!draft) return real
 		return withDraft(real, this.draftIndex?.between(from, to) ?? [], draft.replaces)
 	}
@@ -140,6 +150,9 @@ export class CalendarModel {
 	 * @param origin - the view's root element, to place the preview relative to it
 	 */
 	activate(shown: Shown, e: MouseEvent, origin: Element): void {
+		// The editor's draft is a picture of what is being made, not a note: there is nothing to open
+		// (its file is a stand-in). Its rows are out of the tab order too; this catches any other way in.
+		if (shown.draft) return
 		if (Keymap.isModEvent(e)) {
 			this.openNote(shown.entry.file, e)
 			return

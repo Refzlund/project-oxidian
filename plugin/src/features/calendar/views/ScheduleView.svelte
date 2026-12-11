@@ -153,7 +153,8 @@
 							class="oxc-schedule-row"
 							class:oxc-draft={shown.draft}
 							role="button"
-							tabindex="0"
+							tabindex={shown.draft ? -1 : 0}
+							aria-hidden={shown.draft ? 'true' : undefined}
 							onclick={(e) => open(shown, e)}
 							onkeydown={(e) => keyOpen(e, shown)}
 						>

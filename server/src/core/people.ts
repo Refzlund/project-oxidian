@@ -27,7 +27,7 @@ export interface Joined {
 	personName?: string;
 }
 
-/** The folder of the Calendars note: every widget key sees it, so the phone always reads its calendars. */
+/** The folder of the Calendars note: every widget key sees it, so the phone always reads the calendar's settings. */
 export const CALENDAR_FOLDER = 'Calendar';
 
 /** People, devices and invites. Signatures and tokens are checked in the Worker; this keeps the records. */

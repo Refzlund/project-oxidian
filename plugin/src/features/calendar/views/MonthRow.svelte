@@ -173,7 +173,8 @@
 					style:background={bar.shown.color}
 					style:color={textOn(bar.shown.color)}
 					role="button"
-					tabindex="0"
+					tabindex={bar.shown.draft ? -1 : 0}
+					aria-hidden={bar.shown.draft ? 'true' : undefined}
 					onpointerdown={(e) => pressEvent(e, bar.shown)}
 					onkeydown={(e) => keyOpen(e, bar.shown)}
 				>
@@ -195,7 +196,8 @@
 					style:top="{laneTop(item.lane)}px"
 					style:--oxc-color={item.shown.color}
 					role="button"
-					tabindex="0"
+					tabindex={item.shown.draft ? -1 : 0}
+					aria-hidden={item.shown.draft ? 'true' : undefined}
 					onpointerdown={(e) => pressEvent(e, item.shown)}
 					onkeydown={(e) => keyOpen(e, item.shown)}
 				>
@@ -303,8 +305,10 @@
 	.oxc-day.is-other-month::before {
 		opacity: 1;
 	}
+	/* Muted rather than faint: on the shaded cell faint text falls below 4.5:1, and the shading already
+	   tells the other month apart. */
 	.oxc-day.is-other-month .oxc-daynum {
-		color: var(--text-faint);
+		color: var(--text-muted);
 		font-weight: var(--font-normal);
 	}
 	/* A drag over another month's day still shows where it lands. */
