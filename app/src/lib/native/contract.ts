@@ -173,6 +173,11 @@ export interface NativeMethods {
 	snapshot: { args: Record<string, never>; result: Snapshot }
 	/** Fetches now; resolves with the new snapshot. */
 	refresh: { args: Record<string, never>; result: Snapshot }
+	/**
+	 * A live connection's address (`wss://…?ticket=…`, good for a minute), for `LiveUpdates` while the app is open.
+	 * Rejects when unpaired, offline, or the server refuses (one before 0.1.26 refuses a phone).
+	 */
+	liveSocket: { args: Record<string, never>; result: { url: string } }
 	/** Sends (or queues) one edit, then updates the local copy. */
 	command: { args: { cmd: Command }; result: CommandResult }
 	/** Note names within the app's folders, for the Note widget picker. */

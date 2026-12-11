@@ -2611,6 +2611,155 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	padding: var(--size-4-6) 0;
 }
 
+/* ─────────────────────────────────────────────
+   The SVG of charts (features/charts/Chart.svelte) and function plots (features/plots/Plot.svelte):
+   both draw with these classes, so they look alike. Global rather than in Chart.svelte's scoped style,
+   since a plot may be on screen with no chart.
+   ───────────────────────────────────────────── */
+.oxidian-chart {
+	display: block;
+	overflow: visible;
+	font-family: var(--font-interface);
+	user-select: none;
+	-webkit-user-select: none;
+}
+.oxidian-chart text {
+	font-size: 12px;
+	fill: var(--text-muted);
+}
+.oxidian-chart .oxidian-chart-title {
+	font-size: 14px;
+	font-weight: var(--font-semibold);
+	fill: var(--text-normal);
+}
+.oxidian-chart-grid {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+	shape-rendering: crispEdges;
+}
+.oxidian-chart-axis {
+	stroke: var(--text-faint);
+	stroke-width: 1;
+	shape-rendering: crispEdges;
+}
+.oxidian-chart .oxidian-chart-axis-title,
+.oxidian-chart .oxidian-chart-legend-text,
+.oxidian-chart .oxidian-chart-message {
+	fill: var(--text-muted);
+}
+.oxidian-chart-line {
+	fill: none;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+.oxidian-chart-legend-line {
+	stroke-width: 2;
+}
+.oxidian-chart-error-box {
+	fill: none;
+	stroke: var(--text-error);
+	stroke-dasharray: 4 3;
+}
+.oxidian-chart .oxidian-chart-error {
+	fill: var(--text-error);
+}
+.oxidian-chart-hit {
+	fill: transparent;
+}
+.oxidian-chart-overlay {
+	pointer-events: none;
+}
+.oxidian-chart-crosshair {
+	stroke: var(--text-faint);
+	stroke-width: 1;
+	stroke-dasharray: 3 3;
+}
+.oxidian-chart-active {
+	fill: none;
+	stroke: var(--text-normal);
+	stroke-width: 2;
+}
+.oxidian-chart-tooltip {
+	pointer-events: none;
+}
+.oxidian-chart-tooltip rect:first-child {
+	fill: var(--background-primary);
+	stroke: var(--background-modifier-border);
+	filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.15));
+}
+.oxidian-chart .oxidian-chart-tooltip-title,
+.oxidian-chart .oxidian-chart-tooltip-row.is-active {
+	fill: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+.oxidian-chart .oxidian-chart-sr-only {
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* ─────────────────────────────────────────────
+   Function plots (features/plots/): their marks, and the sliders and problems under a plot block
+   (or in a drawing's plot panel). The plot itself draws with the chart classes above.
+   ───────────────────────────────────────────── */
+.oxidian-plot-mark {
+	fill: var(--background-primary);
+	stroke-width: 2;
+	pointer-events: none;
+}
+.oxidian-chart .oxidian-plot-mark-label {
+	fill: var(--text-normal);
+	font-size: 11px;
+	paint-order: stroke;
+	stroke: var(--background-primary);
+	stroke-width: 3px;
+	stroke-linejoin: round;
+}
+.oxidian-plot-surface {
+	cursor: crosshair;
+}
+.oxidian-plot-sliders {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-1) var(--size-4-4);
+	margin-top: var(--size-4-1);
+	font-size: var(--font-ui-small);
+}
+.oxidian-plot-slider {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	min-width: 220px;
+	flex: 1 1 220px;
+}
+.oxidian-plot-slider > label {
+	font-family: var(--font-monospace);
+	color: var(--text-muted);
+}
+.oxidian-plot-slider > input[type='range'] {
+	flex: 1;
+	min-width: 80px;
+}
+.oxidian-plot-slider > output {
+	min-width: 4em;
+	font-variant-numeric: tabular-nums;
+}
+.oxidian-plot-slider-hint {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+.oxidian-plot-problems {
+	padding-inline-start: var(--size-4-4);
+}
+/* The plot panel of a drawing (features/drawings/PlotPanel.svelte), in the chart editor's place. */
+.oxidian-drawing-plot-source {
+	width: 100%;
+	min-height: 7em;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+	resize: vertical;
+}
+
 /* ── Charts ─────────────────────────────────────────────────────────────────────────────────────────
    `oxidian-chart` blocks in notes (features/charts/chart-block.ts) and the chart editor
    (ChartEditor.svelte), which sheets and drawings mount too. The chart itself styles itself

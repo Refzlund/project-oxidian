@@ -183,12 +183,12 @@ export const fullChartWidth = 600
 export const minChartHeight = 140
 
 /**
- * The size of a chart drawn in a note.
+ * The size of a chart (or a function plot) drawn in a note.
  * @param definition - its `height` (px, 80–2000) is the height at full width; absent or unusable: 300
  * @param width - the width the note gives it, in px
  * @returns the box to draw in: `width` wide; narrower than `fullChartWidth`, proportionally shorter
  */
-export function chartBlockSize(definition: ChartDefinition, width: number): { width: number; height: number } {
+export function chartBlockSize(definition: ChartDefinition | { height?: number }, width: number): { width: number; height: number } {
 	const written = definition.height
 	const height = typeof written === 'number' && Number.isFinite(written) && written >= 80 && written <= 2000 ? written : defaultChartHeight
 	const scaled = width < fullChartWidth ? Math.max(minChartHeight, Math.round((height * width) / fullChartWidth)) : height

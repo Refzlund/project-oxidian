@@ -174,12 +174,12 @@ describe('the variables a `{{` reads where it is typed', () => {
 })
 
 describe('a note’s properties as a `{{` reads them', () => {
-	test('each with its value as text; lists joined', () => {
+	test('each with its value as text, as `{{…}}` shows it; lists joined, TRUE and FALSE as in Sheets', () => {
 		expect(propertySources({ Location: 'Copenhagen', count: 3, tags: ['a', 'b'], done: true })).toEqual([
 			{ name: 'Location', value: 'Copenhagen' },
 			{ name: 'count', value: '3' },
 			{ name: 'tags', value: 'a, b' },
-			{ name: 'done', value: 'true' }
+			{ name: 'done', value: 'TRUE' }
 		])
 	})
 

@@ -26,6 +26,11 @@
 		void announceUpdate(() => void goto('/settings#updates'))
 	})
 
+	// While paired, changes arrive over a live connection when the app is on screen (pushes otherwise).
+	$effect(() => {
+		if (app.ready && app.paired) return app.listenLive()
+	})
+
 	// Until paired there's nothing to show but pairing.
 	$effect(() => {
 		if (app.ready && app.status && !app.paired && page.url.pathname !== '/pair') void goto('/pair', { replace: true })

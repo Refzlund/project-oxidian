@@ -4,7 +4,7 @@ import type { App, MarkdownPostProcessorContext, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { SheetRangeReference } from '../sheets/address'
 import { variablesReadingView } from './reading-view'
-import { renderRangeTable, renderReference } from './render'
+import { answerText, answerValueText, renderRangeTable, renderReference, writtenAnswer } from './render'
 import { VariablesService } from './service'
 
 /*
@@ -76,6 +76,23 @@ describe('a range as a table', () => {
 	})
 })
 
+describe('answers as shown and as written into a note', () => {
+	const query = { expression: '$a < 3', start: 0, end: 8, answerAt: 8, needsSpace: true }
+
+	test('TRUE and FALSE as in Sheets, from a calculation as from a formula', () => {
+		expect(answerValueText({ query, result: { value: true } })).toBe('TRUE')
+		expect(answerValueText({ query: { ...query, formula: true }, result: { value: false } })).toBe('FALSE')
+		expect(answerText({ query, result: { value: 1.5 } })).toBe(' 1.5')
+	})
+
+	test('each $ is written as \\$, so the answer opens or closes no inline maths; in code it is written as shown', () => {
+		expect(writtenAnswer(' $5 or $6')).toBe(' \\$5 or \\$6')
+		expect(writtenAnswer(' \\$5')).toBe(' \\$5')
+		expect(writtenAnswer(' 147')).toBe(' 147')
+		expect(writtenAnswer(' $5', true)).toBe(' $5')
+	})
+})
+
 describe('Reading view', () => {
 	type FakeFile = { path: string; extension: string; basename: string }
 	const budget: FakeFile = { path: 'Budget.md', extension: 'md', basename: 'Budget' }
@@ -118,6 +135,71 @@ describe('Reading view', () => {
 		expect(render('Total: =SUM(1, 2) =', 0, '<p>Total: =SUM(1, 2) =</p>')).toBe(
 			'<p>Total: =SUM(1, 2) =<span class="oxidian-answer"> 3</span></p>'
 		)
+	})
+
+	test('a formula Markdown formats (`=2*3*4` gets italics) still gets its answer, after its last part', () => {
+		expect(render('=2*3*4', 0, '<p>=2<em>3</em>4</p>')).toBe('<p>=2<em>3</em>4<span class="oxidian-answer"> = 24</span></p>')
+		expect(render('Total: =2*3*4 =', 0, '<p>Total: =2<em>3</em>4 =</p>')).toBe(
+			'<p>Total: =2<em>3</em>4 =<span class="oxidian-answer"> 24</span></p>'
+		)
+		// An error marks each part of the formula, the formatting kept.
+		expect(render('=$Q1*2*3', 0, '<p>=$Q1<em>2</em>3</p>')).toBe(
+			'<p><span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">=$Q1</span>' +
+				'<em><span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">2</span></em>' +
+				'<span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">3</span></p>'
+		)
+	})
+
+	test('a calculation Markdown formats gets its answer after its `=`', () => {
+		expect(render('2*3*4 =', 0, '<p>2<em>3</em>4 =</p>')).toBe('<p>2<em>3</em>4 =<span class="oxidian-answer"> 24</span></p>')
+		expect(render('**2 + 2 =**', 0, '<p><strong>2 + 2 =</strong></p>')).toBe(
+			'<p><strong>2 + 2 =<span class="oxidian-answer"> 4</span></strong></p>'
+		)
+		// Each line of a paragraph (a `<br>` between) is read on its own, as each table cell is.
+		expect(render('1 + 1 =\n2 + 2 =', 0, '<p>1 + 1 =<br>2 + 2 =</p>', 1)).toBe(
+			'<p>1 + 1 =<span class="oxidian-answer"> 2</span><br>2 + 2 =<span class="oxidian-answer"> 4</span></p>'
+		)
+		expect(render('| 1 + 1 = | 2 + 2 = |', 0, '<table><tr><td>1 + 1 =</td><td>2 + 2 =</td></tr></table>')).toBe(
+			'<table><tbody><tr><td>1 + 1 =</td><td>2 + 2 =<span class="oxidian-answer"> 4</span></td></tr></tbody></table>'
+		)
+	})
+
+	test('a comparison answers TRUE or FALSE', () => {
+		const note = '**\\$a = 2**\n\n\\$a < 3 ='
+		expect(render(note, 2, '<p>$a &lt; 3 =</p>')).toBe('<p>$a &lt; 3 =<span class="oxidian-answer"> TRUE</span></p>')
+	})
+
+	test('calculations in a plain code block get their answers inside the code, spaced as written', () => {
+		const note = '```\n2 + 2 =\n3 * 3 = \n=SUM(1, 2)\n```'
+		expect(render(note, 0, '<pre><code>2 + 2 =\n3 * 3 = \n=SUM(1, 2)\n</code></pre>', 4)).toBe(
+			'<pre><code>2 + 2 =<span class="oxidian-answer"> 4</span>\n3 * 3 = <span class="oxidian-answer">9</span>\n' +
+				'=SUM(1, 2)<span class="oxidian-answer"> = 3</span>\n</code></pre>'
+		)
+		// In a quote, whose markers the code leaves out; a written answer gets no other.
+		const quoted = '> ```\n> 1 + 1 =\n> =SUM(1, 2) = 3\n> ```'
+		expect(render(quoted, 0, '<blockquote><pre><code>1 + 1 =\n=SUM(1, 2) = 3\n</code></pre></blockquote>', 3)).toBe(
+			'<blockquote><pre><code>1 + 1 =<span class="oxidian-answer"> 2</span>\n=SUM(1, 2) = 3\n</code></pre></blockquote>'
+		)
+	})
+
+	test('a code-block answer goes at its own line, also when an earlier line reads the same and has none', () => {
+		const note = '```\n\\$k * 2 =\n$k = 3\n\\$k * 2 =\n```'
+		expect(render(note, 0, '<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =\n</code></pre>', 4)).toBe(
+			'<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =<span class="oxidian-answer"> 6</span>\n</code></pre>'
+		)
+		// A block without answers, or with a language, before it is passed by.
+		const two = '```js\nx = 2 + 2 =\n```\n```\nx = 2 + 2 =\n```'
+		expect(render(two, 0, '<pre><code class="language-js">x = 2 + 2 =\n</code></pre><pre><code>x = 2 + 2 =\n</code></pre>', 5)).toBe(
+			'<pre><code class="language-js">x = 2 + 2 =\n</code></pre><pre><code>x = 2 + 2 =<span class="oxidian-answer"> 4</span>\n</code></pre>'
+		)
+	})
+
+	test('code with a language is no calculation, and inline code stays as written', () => {
+		const note = '```js\nx = 2 + 2 =\n```'
+		expect(render(note, 0, '<pre><code class="language-js">x = 2 + 2 =\n</code></pre>', 2)).toBe(
+			'<pre><code class="language-js">x = 2 + 2 =\n</code></pre>'
+		)
+		expect(render('`2 + 2 =`', 0, '<p><code>2 + 2 =</code></p>')).toBe('<p><code>2 + 2 =</code></p>')
 	})
 
 	test('a written answer gets no other', () => {

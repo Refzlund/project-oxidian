@@ -3,7 +3,7 @@ import { calculationOptionsError, hasOptionBar, type BraceTarget } from './brace
 import type { ReferenceTarget } from './reference'
 import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
 import { solve } from './solve'
-import { evaluateFormula } from './spreadsheet-functions'
+import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
 
 export interface EvaluatedAssignment extends Assignment {
 	result: Result
@@ -128,9 +128,17 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		if (statement.kind === 'assignment') {
 			const assignment = statement.item
 			const resolver = definingResolver(assignment.start)
-			// `{{$x = …}}` follows the formula rules, as `{{=…}}` and spreadsheet cells do; the others note maths.
-			const value = assignment.source === 'brace' ? calculatedValue : assignedValue
-			evaluated.push({ ...assignment, result: value(assignment.expression, resolver) })
+			// `{{$x = …}}` follows the formula rules, as `{{=…}}` and spreadsheet cells do, and so does a value
+			// written as a formula with its own `=` (`**$tax = =10%**`, see `formulaValue`); the others note
+			// maths. Other text starting with `=` (`$x = ==3`) is no formula: it stays text.
+			const { expression } = assignment
+			const result =
+				assignment.source === 'brace'
+					? calculatedValue(expression, resolver)
+					: expression.startsWith('=') && isFormulaValue(expression)
+						? calculatedValue(expression.slice(1), resolver)
+						: assignedValue(expression, resolver)
+			evaluated.push({ ...assignment, result })
 			continue
 		}
 
