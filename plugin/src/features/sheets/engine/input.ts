@@ -358,6 +358,10 @@ export function expressionTokens(input: string): Token[] | null {
  * (`Total: {{=SU|`, its `}}` not typed yet). Null elsewhere.
  */
 export function expressionAt(text: string, caret: number): { start: number; end: number } | null {
+	// `$total =` with nothing after it yet is an assignment being typed (saved as is, it asks for `$total`):
+	// what follows the `=` is its expression, so cells can be pointed at and functions listed there.
+	const typing = namedCellPattern.exec(text)
+	if (typing && !isCellShaped(typing[1]) && text.slice(typing[0].length).trim() === '' && caret >= typing[0].length) return { start: typing[0].length, end: text.length }
 	for (const span of expressionSpans(text)) if (caret >= span.start && caret <= span.end) return span
 	const shape = splitInput(text)
 	if (shape.kind === 'formula') return null
