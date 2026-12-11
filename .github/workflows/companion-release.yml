@@ -1,0 +1,125 @@
+# ──────────────────────────────
+#   Companion app: build, sign and release
+# ──────────────────────────────
+# Builds the free APK (the `direct` build, with the updater), signs it with Uidini's release key, checks it
+# with app/scripts/release-apk.ts, and publishes it on the public releases repository the app updates from.
+#
+# → KEY: started by hand only (Actions → "Companion app release" → Run workflow). With "publish" off it
+#   builds, signs and checks, and keeps the APK as a run artifact; nothing is released.
+# → KEY: the release key lives only in this repository's secrets, which no one can read back. Keep the
+#   backup you made when creating it: every future version must be signed with the same key.
+# → Secrets: OXIDIAN_KEYSTORE_BASE64 (the .jks file, base64), OXIDIAN_KEYSTORE_PASSWORD, OXIDIAN_KEY_ALIAS,
+#   OXIDIAN_KEY_PASSWORD, and OXIDIAN_RELEASE_TOKEN (a fine-grained token that may write Contents on
+#   Refzlund/oxidian-companion only). Without the key the APK is signed with a throwaway debug key and
+#   can't be published.
+
+name: Companion app release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release (off = build, sign and check only)
+        type: boolean
+        default: false
+      notes:
+        description: Release notes (Markdown, optional)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companion-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: 30.0.16248370
+      OXIDIAN_FLAVOR: direct
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android SDK and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Rust Android targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Install packages
+        run: bun install --frozen-lockfile
+
+      - name: App tests
+        working-directory: app
+        run: bun test
+
+      - name: Release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OXIDIAN_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No OXIDIAN_KEYSTORE_BASE64 secret: the APK is signed with a debug key and can't be published."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "OXIDIAN_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        working-directory: app
+        env:
+          OXIDIAN_KEYSTORE_PASSWORD: ${{ secrets.OXIDIAN_KEYSTORE_PASSWORD }}
+          OXIDIAN_KEY_ALIAS: ${{ secrets.OXIDIAN_KEY_ALIAS }}
+          OXIDIAN_KEY_PASSWORD: ${{ secrets.OXIDIAN_KEY_PASSWORD }}
+        run: bunx tauri android build --apk --target aarch64 --target armv7
+
+      - name: Forget the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: oxidian-companion-apk
+          path: app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          retention-days: 14
+
+      - name: Check, and publish
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.OXIDIAN_RELEASE_TOKEN }}
+          PUBLISH: ${{ inputs.publish }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if [ -z "$OXIDIAN_KEYSTORE" ]; then
+            if [ "$PUBLISH" = "true" ]; then echo "::error::No release key in the secrets: can't publish."; exit 1; fi
+            echo "No release key: built and kept the APK, skipped the release checks."
+            exit 0
+          fi
+          apk=$(ls src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk | head -1)
+          args=("$apk")
+          if [ -n "$NOTES" ]; then printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"; args+=(--notes "$RUNNER_TEMP/notes.md"); fi
+          if [ "$PUBLISH" = "true" ]; then
+            if [ -z "$GH_TOKEN" ]; then echo "::error::No OXIDIAN_RELEASE_TOKEN secret: can't publish."; exit 1; fi
+            args+=(--yes)
+          fi
+          bun scripts/release-apk.ts "${args[@]}"
