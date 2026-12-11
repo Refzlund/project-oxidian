@@ -109,6 +109,8 @@ describe('array literals', () => {
 		expect(isCalculation(parseStrict('{1, $a}')!)).toBe(true)
 		expect(findQuery('The pair {1, 2} =')).toBeNull()
 		expect(findQuery('Both {$a, $b} =')?.expression).toBe('{$a, $b}')
+		// An unknown function inside one is prose, as anywhere else.
+		expect(findQuery('See {Smith(2020), $a} =')).toBeNull()
 	})
 
 	test('`{{` is always a reference, and a stray `}` or `}}` is no maths', () => {
