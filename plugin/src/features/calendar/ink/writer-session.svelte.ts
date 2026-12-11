@@ -12,6 +12,10 @@
 	  arrays, and "unsaved" is `page !== initial`, so undoing back to the start is not unsaved.
 	→ Pen settings are in screen pixels and turned into world units by the current zoom, as the
 	  drawings' pen does: smoothing, corners and the eraser feel the same at every zoom.
+	→ KEY: the one-day writer shows a day it cropped before at exactly the size it was written (`dayFit`),
+	  even where that reaches past the page; the camera then starts zoomed out to show all of it, and
+	  may zoom out that far again. Shrinking the writing onto the page instead was saved by the next
+	  crop, so it came back thinner than the pen beside it.
 */
 
 import type { Day } from '@oxidian/calendar'
@@ -62,6 +66,23 @@ interface LiveStroke {
 /** A lasso being drawn, or the selection being dragged. */
 type LassoGesture = { kind: 'draw'; points: [number, number][] } | { kind: 'move'; from: [number, number]; before: PageStroke[] }
 
+/**
+ * The box the camera keeps in reach: the grid, grown to take in every stroke on the page with half its
+ * pen past its points (writing the one-day writer reopened past its page).
+ * @param grid - the writer's page
+ * @param page - the strokes on it
+ */
+function reachOf(grid: MonthGrid, page: readonly PageStroke[]): Box {
+	const strokes = page.map((p) => p.stroke)
+	const bounds = boundsOfStrokes(strokes)
+	if (!bounds) return { x: 0, y: 0, ...grid.size }
+	const pen = Math.max(...strokes.map((s) => s.size)) / 2
+	const x = Math.min(0, bounds.x - pen)
+	const y = Math.min(0, bounds.y - pen)
+	return { x, y, w: Math.max(grid.size.w, bounds.x + bounds.w + pen) - x, h: Math.max(grid.size.h, bounds.y + bounds.h + pen) - y }
+}
+
+/** Everything the writing screen knows (see the file's note). */
 export class InkSession {
 	/** The month's first day. */
 	readonly month: Day
@@ -96,6 +117,11 @@ export class InkSession {
 	#redo: PageStroke[][] = []
 	/** Counts edits, so `canUndo` and `canRedo` follow the (plain) stacks. */
 	#version = $state(0)
+	/**
+	 * What the camera keeps in reach, in world units: the grid, and (on the one-day writer) the writing
+	 * reopened past its page. Set on the first `layout`.
+	 */
+	#extent: Box = { x: 0, y: 0, w: 0, h: 0 }
 	/** The page before the eraser gesture under way, or null. */
 	#erasing: PageStroke[] | null = null
 	/** Where the eraser was at the gesture's last point (world units), so it sweeps between points. */
@@ -138,7 +164,8 @@ export class InkSession {
 
 	/**
 	 * Sets the screen's size. The first time, lays the month out to fill it: the days' height in day
-	 * units follows the screen's shape, and that's the shape new writing records.
+	 * units follows the screen's shape, and that's the shape new writing records. The one-day writer
+	 * then starts zoomed out as far as it takes to show all its writing (never further than the page).
 	 * @param w - the drawing area's width, in CSS pixels
 	 * @param h - its height
 	 */
@@ -148,13 +175,18 @@ export class InkSession {
 		if (!this.grid && this.single) {
 			this.grid = dayGrid(this.single, (h / w) * inkDayWidth)
 			this.page = this.#initial = pageFrom(this.grid, this.loaded)
+			this.#extent = reachOf(this.grid, this.page)
+			this.zoom = this.#minZoom()
 		} else if (!this.grid) {
 			const rows = monthGrid(this.month, minCellHeight, gap).rows
 			const unitsPerPixel = (7 * inkDayWidth + 6 * gap) / w
 			const cellHeight = Math.max(minCellHeight, (h * unitsPerPixel - (rows - 1) * gap) / rows)
 			this.grid = monthGrid(this.month, cellHeight, gap)
 			this.page = this.#initial = pageFrom(this.grid, this.loaded)
+			this.#extent = { x: 0, y: 0, ...this.grid.size }
 		}
+		// A new screen shape can need more zoom than before for the reach to fill it.
+		this.zoom = Math.max(this.zoom, this.#minZoom())
 		this.pan = this.#clamped(this.pan.x, this.pan.y)
 	}
 
@@ -175,7 +207,7 @@ export class InkSession {
 	 */
 	zoomAt(zoom: number, x: number, y: number): void {
 		const [wx, wy] = this.toWorld(x, y)
-		this.zoom = Math.min(maxZoom, Math.max(1, zoom))
+		this.zoom = Math.min(maxZoom, Math.max(this.#minZoom(), zoom))
 		this.pan = this.#clamped(x - wx * this.scale, y - wy * this.scale)
 	}
 
@@ -188,13 +220,36 @@ export class InkSession {
 		this.pan = this.#clamped(this.pan.x + dx, this.pan.y + dy)
 	}
 
-	/** Keeps the month on screen: no empty space past its edges, unless it's smaller than the screen. */
+	/**
+	 * The farthest the camera zooms out: the month fitting the width (1), or on the one-day writer, all of
+	 * its reach (`#extent`) on screen when that is more than the page.
+	 */
+	#minZoom(): number {
+		if (!this.grid || !this.single || !this.viewport.w) return 1
+		// At zoom 1 the screen shows the grid's width, and the screen's height at that scale. (Worked out
+		// in `dayGrid`'s order, so a page that just fits gives exactly 1, not 0.9999999999999999.)
+		const shownHeight = (this.viewport.h / this.viewport.w) * this.grid.size.w
+		return Math.min(1, this.grid.size.w / this.#extent.w, shownHeight / this.#extent.h)
+	}
+
+	/** Keeps the reach (`#extent`) on screen: no empty space past its edges, centred when it's smaller than the screen. */
 	#clamped(x: number, y: number): { x: number; y: number } {
 		if (!this.grid) return { x: 0, y: 0 }
-		const w = this.grid.size.w * this.scale
-		const h = this.grid.size.h * this.scale
-		const clamp = (value: number, size: number, room: number) => (size <= room ? 0 : Math.min(0, Math.max(room - size, value)))
-		return { x: clamp(x, w, this.viewport.w), y: clamp(y, h, this.viewport.h) }
+		const scale = this.scale
+		const extent = this.#extent
+		/**
+		 * One axis of the pan.
+		 * @param value - the pan asked for, CSS pixels
+		 * @param start - the reach's near edge, world units
+		 * @param length - its length, world units
+		 * @param room - the screen's length, CSS pixels
+		 */
+		const clamp = (value: number, start: number, length: number, room: number) => {
+			const size = length * scale
+			if (size <= room) return (room - size) / 2 - start * scale
+			return Math.min(-start * scale, Math.max(room - size - start * scale, value))
+		}
+		return { x: clamp(x, extent.x, extent.w, this.viewport.w), y: clamp(y, extent.y, extent.h, this.viewport.h) }
 	}
 
 	/*

@@ -164,6 +164,62 @@ describe('erasing', () => {
 		const pieces = eraseFromStroke(wavy, mid, 4)!
 		expect(pieces.length).toBe(2)
 	})
+
+	/** The farthest any point of a stroke's drawn outline is from its line (the line at the stroke's own y = 0). */
+	const drawnReach = (s: Parameters<typeof strokePath>[0]) => Math.max(...(strokePath(s).match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1).map(Math.abs))
+
+	test('a brush pen\'s ink swells past an even pen\'s, and a circle touching the swell erases it', () => {
+		// Speed widths of 0.5, swelled by `varied` (up to 1.9 times): this id's ink reaches 7.35 from its line,
+		// where an even 10-wide pen reaches 5.
+		const brush = strokeFrom(line(51), { id: 'id-42', size: 10, stroke: 'default', pressure: false, widthBy: ['speed', 'varied'] })
+		const at = { x: 50, y: 8.2 }
+		expect(drawnReach(brush) + 1).toBeGreaterThan(at.y)
+		expect(eraseFromStroke(brush, at, 1)).not.toBeNull()
+	})
+
+	test('a rough brush\'s second, wider-wobbling pass is erased where only it reaches', () => {
+		// The first pass reaches 0.85 + 1.4 = 2.25 from the line, the second 0.5 + 1.96 = 2.46; this id's
+		// second pass is drawn out to 2.34.
+		const rough = { ...strokeFrom(line(51), { id: 'c', size: 2, stroke: 'default', pressure: false }), brush: 'rough' as const }
+		const at = { x: 50, y: 5.3 }
+		expect(drawnReach(rough) + 3).toBeGreaterThan(at.y)
+		expect(3 + 2.25).toBeLessThan(at.y)
+		expect(eraseFromStroke(rough, at, 3)).not.toBeNull()
+	})
+
+	/**
+	 * A stroke whose points count every read, to tell whether the eraser looked at them.
+	 * @param angle - its turn, in degrees (0 for none)
+	 */
+	function watched(angle = 0) {
+		const plain = strokeFrom(line(51), { size: 2, stroke: 'default', pressure: true, widthBy: ['pressure'] })
+		const reads = { count: 0 }
+		const points = new Proxy(plain.points, {
+			get(target, key, receiver) {
+				reads.count++
+				return Reflect.get(target, key, receiver)
+			}
+		})
+		return { stroke: angle ? { ...plain, points, angle } : { ...plain, points }, reads }
+	}
+
+	test('a stroke nowhere near the eraser is passed over on its box, without reading its points', () => {
+		for (const angle of [0, 30]) {
+			const far = watched(angle)
+			expect(eraseFromStroke(far.stroke, { x: 500, y: 500 }, 3, { x: 400, y: 420 })).toBeNull()
+			expect(far.reads.count).toBe(0)
+			// (The same stroke under the eraser is read, and cut: the count sees reads.)
+			const near = watched(angle)
+			expect(eraseFromStroke(near.stroke, { x: 50, y: 0 }, 3)).not.toBeNull()
+			expect(near.reads.count).toBeGreaterThan(0)
+		}
+	})
+
+	test('a value-driven stroke the eraser touches goes whole; one it misses stays', () => {
+		const bound = { ...stroke, bind: { h: '$a * 10' } }
+		expect(eraseFromStroke(bound, { x: 50, y: 0 }, 3)).toEqual([])
+		expect(eraseFromStroke(bound, { x: 50, y: 40 }, 3)).toBeNull()
+	})
 })
 
 describe('palm rejection', () => {

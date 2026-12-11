@@ -1,5 +1,5 @@
 import { distanceToSegment, type Point } from './geometry'
-import { type Brush, inkPath, inkPoint, type InkPoint, inkReach, type WidthSource, widthSourcesOf } from './ink'
+import { type Brush, inkPath, inkPoint, type InkPoint, inkReach, inkReachLimit, type WidthSource, widthSourcesOf } from './ink'
 import { newId, type StrokeElement } from './model'
 
 /**
@@ -119,6 +119,9 @@ export function straightened(stroke: StrokeElement): StrokeElement {
 	→ KEY: a piece is the whole stroke with only its id, box and points replaced, so its look (dashes,
 	  fill, flow, brush, opacity) and any field from a newer version stay. Rebuilding it from a list of
 	  fields lost every field the list forgot.
+	→ KEY: a value-driven stroke (`bind`) is erased whole, never cut: its expressions set its place, so
+	  every piece would be put back in the same spot. No piece ever carries a `bind`. (The drawings
+	  canvas hit-tests such a stroke where its values put it, and never hands it here.)
 	→ KEY: the circle sweeps from where the pointer was to where it is (`from`), so a quick stroke of
 	  the eraser takes everything it passed over, not only the spots the pointer events landed on.
 	→ The pieces keep their points as cut: they are not simplified again, which would move a thin
@@ -132,16 +135,19 @@ export function straightened(stroke: StrokeElement): StrokeElement {
  * @param from - where the circle was at the last pointer event of the same gesture; none for a single spot
  * @returns the pieces left (none when all of it goes), or null when the eraser didn't touch it. Each piece is
  *   a stroke of its own, with every other field of the stroke; the first keeps the stroke's id. A turned
- *   stroke's pieces have their turn put into their points (no `angle`).
+ *   stroke's pieces have their turn put into their points (no `angle`). A value-driven stroke (`bind`) it
+ *   touches gives no pieces: it is erased whole.
  */
 export function eraseFromStroke(turned: StrokeElement, at: Point, radius: number, from?: Point): StrokeElement[] | null {
-	const stroke = straightened(turned)
-	const reach = radius + inkReach(stroke.points, { size: stroke.size, widthBy: widthSourcesOf(stroke), brush: stroke.brush ?? 'clean' })
+	const ink = { size: turned.size, widthBy: widthSourcesOf(turned), brush: turned.brush ?? 'clean' } as const
 	const centres = sweep(from ?? at, at, radius)
-	// Most strokes are nowhere near: skip them on their box.
-	const near = centres.some((c) => c.x >= stroke.x - reach && c.x <= stroke.x + stroke.w + reach && c.y >= stroke.y - reach && c.y <= stroke.y + stroke.h + reach)
-	if (!near) return null
+	// Most strokes are nowhere near: skip them on a box that reads none of their points (it runs for every
+	// stroke on every eraser event, and the exact reach below scans every point of the stroke).
+	const far = boxAround(turned, radius + inkReachLimit(ink))
+	if (!centres.some((c) => c.x >= far.left && c.x <= far.right && c.y >= far.top && c.y <= far.bottom)) return null
 
+	const stroke = straightened(turned)
+	const reach = radius + inkReach(stroke.points, ink)
 	let runs: InkPoint[][] = [stroke.points.map((p) => inkPoint(stroke.x + p[0], stroke.y + p[1], p[2], p[3]))]
 	let touched = false
 	for (const centre of centres) {
@@ -154,6 +160,8 @@ export function eraseFromStroke(turned: StrokeElement, at: Point, radius: number
 		runs = next
 	}
 	if (!touched) return null
+	// A value-driven stroke's expressions would put every piece in the same place: it goes whole.
+	if (stroke.bind) return []
 	return runs.map((run, n) => {
 		// (`strokeFrom` only works out the piece's box and relative points.)
 		const { id, x, y, w, h, points } = strokeFrom(run, { size: stroke.size, stroke: stroke.stroke ?? 'default', pressure: !!stroke.pressure, id: n === 0 ? stroke.id : undefined, tolerance: 0 })
@@ -161,6 +169,20 @@ export function eraseFromStroke(turned: StrokeElement, at: Point, radius: number
 		if (stroke.groups) piece.groups = [...stroke.groups]
 		return piece
 	})
+}
+
+/**
+ * The box a stroke's ink stays inside, grown by `margin`, worked out from its box alone: a turned stroke's
+ * from the circle its box turns within.
+ * @param stroke - the stroke, maybe turned
+ * @param margin - how far past its line the ink and the eraser reach, in its units
+ */
+function boxAround(stroke: StrokeElement, margin: number): { left: number; top: number; right: number; bottom: number } {
+	const cx = stroke.x + stroke.w / 2
+	const cy = stroke.y + stroke.h / 2
+	const halfW = (stroke.angle ? Math.hypot(stroke.w, stroke.h) / 2 : stroke.w / 2) + margin
+	const halfH = (stroke.angle ? Math.hypot(stroke.w, stroke.h) / 2 : stroke.h / 2) + margin
+	return { left: cx - halfW, top: cy - halfH, right: cx + halfW, bottom: cy + halfH }
 }
 
 /**
