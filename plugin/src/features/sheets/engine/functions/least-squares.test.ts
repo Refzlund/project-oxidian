@@ -26,6 +26,13 @@ const exactLine = columns([1, 9, 5, 7], [0, 4, 2, 3])
 /** Two x variables: y in A1:A6, x₁ in B1:B6, x₂ in C1:C6. */
 const twoVariables = columns([3.1, 4.9, 7.2, 8.8, 11.1, 13.2], [1, 2, 3, 4, 5, 6], [2, 1, 4, 3, 6, 5])
 
+/** y in A1:A8, GDP (around 2e13) in B1:B8 and an interest rate (0.01–0.05) in C1:C8. */
+const mixedScale = columns(
+	[3.1, 4.6, 4.2, 6.3, 5.4, 6.9, 5.2, 7.1],
+	[1.2e13, 1.35e13, 1.41e13, 1.55e13, 1.62e13, 1.78e13, 1.85e13, 1.97e13],
+	[0.01, 0.035, 0.02, 0.05, 0.03, 0.045, 0.015, 0.04]
+)
+
 /** Excel's LOGEST and GROWTH example: months 11…16 in A1:A6, units in B1:B6. */
 const growth = columns([11, 12, 13, 14, 15, 16], [33100, 47300, 69000, 102000, 150000, 220000])
 
@@ -68,7 +75,12 @@ table('LINEST', [
 	['=LINEST(A1:A5, B1:B5^{1,2})', [[near(0.8571428571428572, 1e-12), near(0.7571428571428579, 1e-11), near(-0.7000000000000006, 1e-10)]], columns([1, 4, 9.5, 16, 24.5], [1, 2, 3, 4, 5])], // the same, from cells
 	['=LINEST(A1:A4, B1:B3)', error('#REF!'), exactLine],
 	['=LINEST(A1:A4, B1:B4)', error('#VALUE!'), { ...exactLine, B2: 'x' }],
-	['=LINEST({1,2}, {1,2}^{1;2;3})', error('#NUM!')] // more coefficients than points
+	['=LINEST({1,2}, {1,2}^{1;2;3})', error('#NUM!')], // more coefficients than points
+	// GDP in the trillions beside rates of 0.01–0.05: a cut-off from the largest value in all of x
+	// called the rate column dependent (#NUM!). numpy, on GDP scaled to 1E13: 3.19546755, 55.50531296, −1.43463795.
+	['=LINEST(A1:A8, B1:C8)', [[near(55.50531296444205, 1e-9), near(3.195467550981207e-13, 1e-9), near(-1.4346379500348831, 1e-9)]], mixedScale],
+	// Two points, an exact line: no residual degrees of freedom, so the error statistics are #NUM!.
+	['=LINEST({1,3}, {1,2}, TRUE, TRUE)', [[near(2, 1e-12), near(-1, 1e-12)], [error('#NUM!'), error('#NUM!')], [near(1, 1e-12), error('#NUM!')], [error('#NUM!'), 0], [near(2, 1e-12), 0]]]
 ])
 
 table('LOGEST', [

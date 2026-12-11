@@ -8,7 +8,11 @@
 
 import { describe, expect, test } from 'bun:test'
 import { functionDefinitions } from './registry'
+import { calc } from '../workbook-fixture'
 import { error, near, table } from './answers-table'
+
+/** Whether a result is a number within 1e-11 relative of the expected one. */
+const mismatchFree = (actual: unknown, expected: number) => typeof actual === 'number' && Math.abs(actual - expected) <= 1e-11 * Math.abs(expected)
 
 table('normal', [
 	['=NORM.DIST(1.96, 0, 1, TRUE)', near(0.9750021048517795, 1e-14)], // task: 0.9750021
@@ -63,6 +67,12 @@ table("Student's t", [
 	['=TINV(0.05, 10)', near(2.2281388519862747, 1e-12)], // mpmath; formula.js: 2.2281388425
 	['=T.INV.2T(0, 10)', error('#NUM!')],
 	['=T.INV(0.75, 2.9)', near(0.8164965809277259, 1e-13)], // degrees of freedom truncated to 2: 1/√1.5
+	['=T.DIST(-40, 30, TRUE)', near(6.863022597203181e-28, 1e-12)], // scipy; as 1 − the right tail it was 0
+	['=T.DIST(-1.98, 2, TRUE)', near(0.09312625192178947, 1e-13)], // Sheets, through the same branch
+	['=T.DIST(5, 1E8, FALSE)', near(1.4867216481779682e-6, 1e-12)], // mpmath; log-gammas lose 1e-16 × df
+	['=T.DIST.RT(1E200, 1)', near(3.1830988618379067e-201, 1e-12)], // 1/(π·1E200); t² overflows
+	['=T.INV(1E-300, 1)', near(-3.1830988618379067e299, 1e-12)], // −cot(π·1E-300)
+	['=T.INV.2T(1E-300, 1)', near(6.3661977236758134e299, 1e-12)],
 	['=T.DIST.RT(1.96, 1E9)', near(0.024997895286864796, 1e-11)], // asymptotic series in 1/df; the continued fraction alone gave 0.0249978957
 	['=T.DIST.RT(1.96, 1E7)', near(0.024997909012662538, 1e-11)] // asymptotic series in 1/df
 
@@ -85,7 +95,8 @@ table('chi-squared', [
 	['=CHISQ.INV(0.5, 0)', error('#NUM!')],
 	['=CHISQ.DIST(3E7, 3E7, TRUE)', near(0.500034335484637, 1e-12)], // scipy; with log-gammas and a 10000-term cap: 0.49512
 	['=CHISQ.DIST(1E8, 1E8, TRUE)', near(0.5000188063194537, 1e-12)], // scipy; before: 0.42136
-	['=CHISQ.DIST.RT(1E10+1E5, 1E10)', near(0.2397493287722199, 1e-11)] // scipy
+	['=CHISQ.DIST.RT(1E10+1E5, 1E10)', near(0.2397493287722199, 1e-11)], // scipy
+	['=CHISQ.DIST(1E10, 1E10, FALSE)', near(2.8209479176917656e-6, 1e-12)] // mpmath; log-gammas gave 4.8e-6 relative off
 ])
 
 table('F', [
@@ -116,6 +127,8 @@ table('gamma, beta, exponential, Weibull, uniform', [
 	['=GAMMA.INV(0.3, 5, 1)', 3.633609083], // Sheets
 	['=GAMMAINV(0.65, 4, 2)', near(8.909358869077844, 1e-12)], // Sheets sample; scipy
 	['=GAMMA.INV(1.5, 4, 2)', error('#NUM!')],
+	['=GAMMA.DIST(1E10, 1E10, 1, TRUE)', near(0.5000013298076014, 1e-11)], // scipy; formula.js: 3.99e-6
+	['=GAMMA.INV(0.5000013298076014, 1E10, 1)', near(1e10, 1e-12)],
 	['=BETA.DIST(0.3, 5, 1, -1, 1)', 0.1160290625], // Sheets (always cumulative)
 	['=BETADIST(0.42, 3, 8)', near(0.862839316956736, 1e-11)], // Sheets sample; scipy
 	['=BETA.DIST(0.65, 1.234, 7, 0.5, 3)', 0.2555978311449443], // Sheets sample; mpmath
@@ -161,6 +174,9 @@ table('discrete', [
 	['=POISSON(2, 5, FALSE)', near(0.08422433748856832, 1e-13)], // Excel: 0.084224
 	['=POISSON.DIST(2.4, 1, FALSE)', near(0.18393972058572117, 1e-13)], // Sheets sample: x truncated to 2
 	['=POISSON.DIST(-1, 5, TRUE)', error('#NUM!')],
+	['=POISSON.DIST(150, 150, FALSE)', near(0.032555409456836551, 1e-12)], // mpmath; formula.js: #NUM! (λᵏ/k! overflows)
+	['=POISSON.DIST(1000, 1000, TRUE)', near(0.508409367168506, 1e-12)], // scipy; formula.js: #NUM!
+	['=POISSON.DIST(0, 0, FALSE)', 1],
 	['=HYPGEOM.DIST(1, 4, 8, 20, TRUE)', near(0.4654282765737874, 1e-12)], // Excel: 0.4654
 	['=HYPGEOMDIST(1, 4, 8, 20, FALSE)', near(0.36326109391124867, 1e-12)], // Excel: 0.3633
 	['=HYPGEOMDIST(4, 12, 20, 40, TRUE)', near(0.15042239124552806, 1e-12)], // Sheets sample; scipy
@@ -173,8 +189,22 @@ table('discrete', [
 	['=NEGBINOM.DIST(10, 5, 0.25, TRUE)', near(0.3135140584781766, 1e-13)], // Excel: 0.313514
 	['=NEGBINOMDIST(10, 5, 0.25)', near(0.05504866037517787, 1e-13)], // Excel: 0.055049
 	['=NEGBINOMDIST(4, 2, 0.1, TRUE)', near(0.114265, 1e-12)], // Sheets sample; scipy
-	['=NEGBINOM.DIST(10, 0, 0.25, TRUE)', error('#NUM!')]
+	['=NEGBINOM.DIST(10, 0, 0.25, TRUE)', error('#NUM!')],
+	['=NEGBINOM.DIST(1000, 1000, 0.5, FALSE)', near(0.0089195055729271604, 1e-12)], // mpmath; formula.js: #NUM!
+	['=NEGBINOM.DIST(1E9, 1E9, 0.5, TRUE)', near(0.50000892062057965, 1e-11)], // mpmath (½ + the middle term)
+	['=NEGBINOM.DIST(0, 3, 1, FALSE)', 1]
 ])
+
+describe('huge counts', () => {
+	// → formula.js summed one term per count: POISSON.DIST(1E9, 1E9, TRUE) ran for over 20 s on the
+	//   main thread. The bound is loose (a slow machine), the old cost far beyond it.
+	test('cumulative Poisson and negative binomial at a billion return at once', () => {
+		const started = performance.now()
+		expect(mismatchFree(calc('=POISSON.DIST(1E9, 1E9, TRUE)'), 0.500008410441739)).toBe(true) // scipy
+		expect(mismatchFree(calc('=NEGBINOM.DIST(1E9, 1E9, 0.5, TRUE)'), 0.50000892062057965)).toBe(true)
+		expect(performance.now() - started).toBeLessThan(1000)
+	})
+})
 
 describe('registered names', () => {
 	test('every distribution asked for, with the older names, is registered', () => {

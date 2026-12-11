@@ -120,6 +120,7 @@ table('number bases', [
 	['=DECIMAL("zap", 36)', 45745],
 	['=DECIMAL("12", 2)', error('#NUM!')],
 	['=DECIMAL("1", 40)', error('#NUM!')],
+	['=DECIMAL(REPT("Z", 255), 36)', error('#NUM!')], // beyond a double: not Infinity
 	['=BIN2DEC(101)', 5], // Sheets: a number reads as its digits
 	['=BIN2DEC("100")', 4], // Sheets
 	['=BIN2DEC("1111111111")', -1], // two's complement
@@ -164,7 +165,11 @@ table('CONVERT', [
 	['=CONVERT(5.1, "g", "kg")', 0.0051], // Sheets sample
 	['=CONVERT(32, "C", "F")', 89.6], // Sheets sample; formula.js: #N/A (reads "C" as coulomb)
 	['=CONVERT(35.7, "in^2", "m^2")', 0.023032212], // Sheets sample (35.7 × 0.00064516)
-	['=CONVERT(68, "F", "C")', 20], // Excel; through kelvin it was 20.0000000000001
+	['=CONVERT(68, "F", "C")', 20], // Excel
+	['=CONVERT(-47.2, "F", "C")', -44], // through kelvin it came out -43.9999999999999
+	['=CONVERT(1, "mK", "K")', 0.001], // through Celsius it came out 0.000999999999976353
+	['=CONVERT(491.67, "Rank", "K")', 273.15],
+	['=CONVERT(1E308, "km", "mm")', error('#NUM!')], // not Infinity
 	['=CONVERT(100, "F", "C")', near(37.7777777777778, 1e-13)],
 	['=CONVERT(0, "C", "K")', 273.15],
 	['=CONVERT(10, "Reau", "C")', 12.5],

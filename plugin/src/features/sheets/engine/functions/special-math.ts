@@ -18,13 +18,14 @@
 	  decimals (BINOM.DIST(3, 100, 0.3, TRUE) gives 0 against 4.43e-12). Re-check before
 	  switching back after an upgrade: the rows marked "formula.js:" in the tests fail on its
 	  answers.
-	→ Accuracy: about 1e-13 relative or better, measured against mpmath and scipy in the tests,
-	  including χ², F and binomial at 10^8 to 10^10 degrees of freedom or trials.
-	→ GOTCHA: Student's t far into its tail at a million or more degrees of freedom is the one
-	  known weak spot: T.DIST.RT(5, 1E6) is off by 5e-9 relative and T.DIST.RT(5, 1E10) by 8e-8,
-	  because the incomplete beta's continued fraction cancels at those sizes. Up to about 10^5
-	  degrees of freedom, or for tails above 1e-3, it is accurate. Temme's uniform expansion
-	  (TOMS 708's BGRAT) would close it.
+	→ Accuracy: about 1e-12 relative or better against mpmath, densities and cumulative
+	  probabilities alike, including χ², F, gamma, Poisson, binomial and negative binomial at
+	  10^9 to 10^10 degrees of freedom or counts (measured 2026-12-11; the tests pin samples).
+	→ GOTCHA: Student's t far into its tail at 10^8 or more degrees of freedom is the one known
+	  weak spot, because the incomplete beta's continued fraction cancels at those sizes:
+	  T.DIST.RT(5, 1E6) is within 7.5e-12, but T.DIST.RT(5, 1E8) is off by 3.4e-9 relative and
+	  T.DIST.RT(5, 1E10) by 8.3e-8. Tails above 1e-3 are accurate at any size. Temme's uniform
+	  expansion (TOMS 708's BGRAT) would close it.
 */
 
 /*
@@ -384,7 +385,16 @@ export const chiSquaredRightTail = (x: number, k: number) => upperGamma(k / 2, x
 /** The χ² density with k degrees of freedom (Infinity at 0 for k < 2). */
 export function chiSquaredPdf(x: number, k: number): number {
 	if (x === 0) return k < 2 ? Number.POSITIVE_INFINITY : k === 2 ? 0.5 : 0
-	return Math.exp((k / 2 - 1) * Math.log(x) - x / 2 - (k / 2) * Math.LN2 - lnGamma(k / 2))
+	return gammaPdf(x, k / 2, 2)
+}
+
+/**
+ * The gamma density with shape α and scale β, through the saddle-point Poisson term:
+ * yᵅ⁻¹e⁻ʸ/Γ(α) = (α/y) × yᵅe⁻ʸ/Γ(α+1), with y = x/β > 0.
+ */
+export function gammaPdf(x: number, alpha: number, beta: number): number {
+	const y = x / beta
+	return (alpha / y) * poissonTerm(alpha, y) / beta
 }
 
 /** The F cumulative distribution with d1 and d2 degrees of freedom. */
@@ -396,9 +406,11 @@ export const fRightTail = (x: number, d1: number, d2: number) => (x <= 0 ? 1 : i
 /** The F density with d1 and d2 degrees of freedom (Infinity at 0 for d1 < 2). */
 export function fPdf(x: number, d1: number, d2: number): number {
 	if (x === 0) return d1 < 2 ? Number.POSITIVE_INFINITY : d1 === 2 ? 1 : 0
-	const logDensity =
-		(d1 / 2) * Math.log(d1 * x) + (d2 / 2) * Math.log(d2) - ((d1 + d2) / 2) * Math.log(d1 * x + d2) - (lnGamma(d1 / 2) + lnGamma(d2 / 2) - lnGamma((d1 + d2) / 2))
-	return Math.exp(logDensity) / x
+	// zᵃ(1−z)ᵇ/B(a, b) / x with z = d1·x/(d1·x + d2), through the saddle-point binomial term.
+	const a = d1 / 2
+	const b = d2 / 2
+	const z = (d1 * x) / (d1 * x + d2)
+	return (((a * b) / (a + b)) * binomialTerm(a, a + b, z, d2 / (d1 * x + d2))) / x
 }
 
 /** The x in [0, 1] where the regularized incomplete beta I_x(a, b) reaches p. */
@@ -421,6 +433,29 @@ export function binomialPmf(k: number, n: number, p: number): number {
 	if (k === 0) return Math.exp(n * Math.log1p(-p))
 	if (k === n) return p ** n
 	return binomialTerm(k, n, p)
+}
+
+/** The Poisson probability of exactly k events (whole k ≥ 0) at mean λ ≥ 0. */
+export function poissonPmf(k: number, lambda: number): number {
+	if (lambda === 0) return k === 0 ? 1 : 0
+	if (k === 0) return Math.exp(-lambda)
+	return poissonTerm(k, lambda)
+}
+
+/** The Poisson probability of at most k events: Q(k + 1, λ). */
+export const poissonCdf = (k: number, lambda: number) => (lambda === 0 ? 1 : upperGamma(k + 1, lambda))
+
+/**
+ * The negative binomial probability of exactly f failures before the s-th success:
+ * C(f+s−1, f)pˢ(1−p)ᶠ = s/(f+s) × the binomial probability of s successes in f + s trials.
+ */
+export const negativeBinomialPmf = (f: number, s: number, p: number) => (s / (f + s)) * binomialPmf(s, f + s, p)
+
+/** The negative binomial probability of at most f failures before the s-th success: I_p(s, f + 1). */
+export function negativeBinomialCdf(f: number, s: number, p: number): number {
+	if (p === 0) return 0
+	if (p === 1) return 1
+	return incompleteBeta(p, s, f + 1, 1 - p)
 }
 
 /** The binomial probability of at most k successes in n trials: I_(1−p)(n − k, k + 1). */
@@ -452,18 +487,48 @@ export function normalPdf(z: number): number {
  * @param df - degrees of freedom, any positive real (Welch's test uses fractional ones)
  */
 export function tRightTail(t: number, df: number): number {
-	// df/(df + t²) and its complement t²/(df + t²), with t² kept from overflowing beyond |t| = 1e154.
+	if (t < 0) return 1 - tRightTail(-t, df)
 	const squared = t * t
-	const x = Number.isFinite(squared) ? df / (df + squared) : df / t / t
-	const complement = Number.isFinite(squared) ? squared / (df + squared) : 1
-	const tail = 0.5 * incompleteBeta(x, df / 2, 0.5, complement)
-	return t > 0 ? tail : 1 - tail
+	if (!Number.isFinite(squared)) return tFarTail(t, df)
+	return 0.5 * incompleteBeta(df / (df + squared), df / 2, 0.5, squared / (df + squared))
+}
+
+/** The left tail P(T < t), computed directly for negative t so a tiny tail isn't 1 − (nearly 1). */
+export const tLeftTail = (t: number, df: number) => (t < 0 ? tRightTail(-t, df) : 1 - tRightTail(t, df))
+
+/**
+ * P(T > t) beyond |t| = 1e154, where t² overflows: the tail's leading term
+ * Γ((ν+1)/2)/(√(νπ)Γ(ν/2)) · ν^((ν−1)/2) · t^(−ν), in logs. The next term is smaller by t⁻², far
+ * below double precision.
+ */
+function tFarTail(t: number, df: number): number {
+	const logTail = lnGamma((df + 1) / 2) - lnGamma(df / 2) - 0.5 * Math.log(df * Math.PI) + ((df - 1) / 2) * Math.log(df) - df * Math.log(t)
+	return Math.exp(logTail)
 }
 
 /** Student's t density at t with `df` degrees of freedom. */
 export function tPdf(t: number, df: number): number {
-	const logScale = lnGamma((df + 1) / 2) - lnGamma(df / 2) - 0.5 * Math.log(df * Math.PI)
-	return Math.exp(logScale - ((df + 1) / 2) * Math.log1p((t * t) / df))
+	// As R's dt: Γ((n+1)/2)/Γ(n/2) through Stirling errors and the deviance, so nothing cancels at
+	// huge n (log-gammas lost 1e-16 × n).
+	const scaleTerm = -deviance(df / 2, (df + 1) / 2) + stirlingError((df + 1) / 2) - stirlingError(df / 2)
+	const x2n = (t * t) / df
+	let halfLog: number
+	let power: number
+	let root: number
+	if (x2n > 1 / Number.EPSILON) {
+		halfLog = Math.log(Math.abs(t)) - Math.log(df) / 2
+		power = df * halfLog
+		root = Math.sqrt(df) / Math.abs(t)
+	} else if (x2n > 0.2) {
+		halfLog = Math.log1p(x2n) / 2
+		power = df * halfLog
+		root = Math.exp(-halfLog)
+	} else {
+		halfLog = Math.log1p(x2n) / 2
+		power = -deviance(df / 2, (df + t * t) / 2) + (t * t) / 2
+		root = Math.exp(-halfLog)
+	}
+	return (Math.exp(scaleTerm - power) * root) / Math.sqrt(2 * Math.PI)
 }
 
 /**
@@ -478,7 +543,7 @@ export function tInverseRightTail(q: number, df: number): number {
 	while (tRightTail(high, df) > q) {
 		low = high
 		high *= 2
-		if (high > 1e300) return Number.POSITIVE_INFINITY
+		if (!Number.isFinite(high)) return Number.POSITIVE_INFINITY
 	}
 	let t = (low + high) / 2
 	for (let i = 0; i < 300; i++) {

@@ -35,12 +35,15 @@ import {
 	fCdf,
 	fPdf,
 	fRightTail,
+	gammaPdf,
 	incompleteBeta,
 	inverseIncompleteBeta,
+	lowerGamma,
 	normalCdf,
 	normalPdf,
 	solveMonotone,
 	tInverseRightTail,
+	tLeftTail,
 	tPdf,
 	tRightTail
 } from './special-math'
@@ -156,7 +159,7 @@ const logNormalInv = (name: string) =>
 const tDist = numeric('T.DIST', (x, df, cumulative) => {
 	const degrees = degreesOfFreedom('T.DIST', 2, df)
 	if (failed(degrees)) return degrees
-	return cumulative ? 1 - tRightTail(x, degrees) : tPdf(x, degrees)
+	return cumulative ? tLeftTail(x, degrees) : tPdf(x, degrees)
 })
 
 /** T.DIST.RT: P(T > x). */
@@ -247,7 +250,8 @@ const gammaDist = (name: string) =>
 		const scale = positive(name, 3, beta)
 		if (failed(scale)) return scale
 		if (!cumulative && x === 0 && shape <= 1) return outOfRange(name, 1, x, 'greater than 0 when alpha is 1 or less')
-		return fromFormulajs(formulajs.GAMMA.DIST(x, shape, scale, cumulative !== 0), name)
+		if (cumulative) return lowerGamma(shape, x / scale)
+		return x === 0 ? (shape === 1 ? 1 / scale : 0) : gammaPdf(x, shape, scale)
 	})
 
 /** GAMMA.INV / GAMMAINV. */
@@ -259,7 +263,7 @@ const gammaInv = (name: string) =>
 		const scale = positive(name, 3, beta)
 		if (failed(scale)) return scale
 		if (p === 0) return 0
-		return fromFormulajs(formulajs.GAMMA.INV(p, shape, scale), name)
+		return scale * solveMonotone((y) => lowerGamma(shape, y), p, true)
 	})
 
 /** BETA.DIST / BETADIST: the cumulative beta distribution over [lower_bound, upper_bound]. */

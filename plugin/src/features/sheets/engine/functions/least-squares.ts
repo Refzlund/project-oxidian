@@ -115,13 +115,15 @@ function solve(design: number[][], ys: number[]): { coefficients: number[]; inve
 	const cols = design[0].length
 	const a = design.map((row) => [...row])
 	const b = [...ys]
-	const scale = Math.max(...a.flat().map(Math.abs), Number.MIN_VALUE)
+	// Each column is judged against its own size, so GDP in the trillions beside rates of 0.01
+	// isn't called dependent (a cut-off from the largest value in all of x did that).
+	const columnNorms = a[0].map((_, col) => Math.sqrt(a.reduce((total, row) => total + row[col] ** 2, 0)))
 
 	for (let col = 0; col < cols; col++) {
 		let norm = 0
 		for (let row = col; row < rows; row++) norm += a[row][col] ** 2
 		norm = Math.sqrt(norm)
-		if (norm <= scale * 1e-12) return null
+		if (norm <= columnNorms[col] * 1e-12) return null
 		const alpha = a[col][col] > 0 ? -norm : norm
 		const v = a.slice(col).map((row) => row[col])
 		v[0] -= alpha
@@ -172,7 +174,8 @@ function fit(data: Data, withIntercept: boolean, name: string): Fit | CellError 
 	const ssResidual = data.ys.reduce((total, y, i) => total + (y - fitted[i]) ** 2, 0)
 	const ssRegression = fitted.reduce((total, y) => total + (y - meanY) ** 2, 0)
 	const degrees = count - parameters
-	const variance = ssResidual / degrees
+	// No residual degrees of freedom: the error statistics are undefined (#NUM!), not 0 or ∞.
+	const variance = degrees === 0 ? Number.NaN : ssResidual / degrees
 	const errors = inverseDiagonal.map((d) => Math.sqrt(variance * d))
 	return {
 		slopes: coefficients.slice(0, variables),

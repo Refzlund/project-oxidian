@@ -13,7 +13,7 @@
 
 import { isCellError } from '../../model'
 import { err, toNumber, toText, type Scalar } from '../values'
-import { lifted } from './arguments'
+import { finite, lifted } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
 /** The digits of the signed bases, which all use 10 of them. */
@@ -119,7 +119,7 @@ const decimal = lifted(([valueArg, baseArg]) => {
 	if (!isDigitsOf(digits, wholeRadix)) return invalid('DECIMAL', `parameter 1 ('${text}') is not a number in base ${wholeRadix}.`)
 	let total = 0
 	for (const char of digits) total = total * wholeRadix + parseInt(char, 36)
-	return total
+	return finite(total, 'DECIMAL')
 })
 
 /** BIN2DEC, BIN2HEX… with their signatures: to-decimal conversions take no `significant_digits`. */

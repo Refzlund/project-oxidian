@@ -16,7 +16,7 @@
 
 import { isCellError } from '../../model'
 import { err, toNumber, toText, type Scalar } from '../values'
-import { lifted } from './arguments'
+import { finite, lifted } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
 /** What a unit measures; only units of the same quantity convert. */
@@ -185,31 +185,31 @@ function unitOf(code: string): Unit | null {
 }
 
 /**
- * A temperature scale: how a reading becomes degrees Celsius and back.
- * → Celsius, not kelvin, is the pivot: going through kelvin adds and removes 273.15, which leaves
- *   `CONVERT(68, "F", "C")` at 20.0000000000001 where Excel's example gives 20.
+ * A temperature scale: degrees Celsius times `perDegree`, plus `zero` (the reading at 0 °C).
+ * → Between two absolute scales (kelvin, prefixed kelvin, Rankine) a reading is only rescaled;
+ *   between any others it goes through Celsius. Through kelvin, CONVERT(-47.2, "F", "C") came out
+ *   -43.9999999999999 instead of -44; through Celsius, CONVERT(1, "mK", "K") came out
+ *   0.000999999999976 instead of 0.001.
  */
 interface TemperatureScale {
-	toCelsius: (value: number) => number
-	fromCelsius: (celsius: number) => number
+	/** Degrees of this scale per degree Celsius. */
+	perDegree: number
+	/** The reading at 0 °C. */
+	zero: number
+	/** Zero means absolute zero (kelvin, Rankine), so two such scales differ only in size. */
+	absolute: boolean
 }
-
-/** A scale that is degrees Celsius offset by `zero` (the scale's reading at 0 °C) and multiplied by `perDegree`. */
-const linearScale = (perDegree: number, zero: number): TemperatureScale => ({
-	toCelsius: (value) => (value - zero) / perDegree,
-	fromCelsius: (celsius) => celsius * perDegree + zero
-})
 
 /** Temperature codes by name. */
 const temperatures: Record<string, TemperatureScale> = {
-	C: linearScale(1, 0),
-	cel: linearScale(1, 0),
-	F: linearScale(9 / 5, 32),
-	fah: linearScale(9 / 5, 32),
-	K: linearScale(1, 273.15),
-	kel: linearScale(1, 273.15),
-	Rank: linearScale(9 / 5, 491.67),
-	Reau: linearScale(4 / 5, 0)
+	C: { perDegree: 1, zero: 0, absolute: false },
+	cel: { perDegree: 1, zero: 0, absolute: false },
+	F: { perDegree: 9 / 5, zero: 32, absolute: false },
+	fah: { perDegree: 9 / 5, zero: 32, absolute: false },
+	K: { perDegree: 1, zero: 273.15, absolute: true },
+	kel: { perDegree: 1, zero: 273.15, absolute: true },
+	Rank: { perDegree: 9 / 5, zero: 491.67, absolute: true },
+	Reau: { perDegree: 4 / 5, zero: 0, absolute: false }
 }
 
 /** A temperature code (`C`, `F`, `K`, or kelvin with a metric prefix like `mK`) as its scale, or null. */
@@ -217,8 +217,13 @@ function temperatureOf(code: string): TemperatureScale | null {
 	if (Object.hasOwn(temperatures, code)) return temperatures[code]
 	const prefix = metricPrefixes.find(([symbol]) => `${symbol}K` === code)
 	if (!prefix) return null
-	const scale = prefix[1]
-	return { toCelsius: (value) => value * scale - 273.15, fromCelsius: (celsius) => (celsius + 273.15) / scale }
+	return { perDegree: 1 / prefix[1], zero: 273.15 / prefix[1], absolute: true }
+}
+
+/** A reading converted from one temperature scale to another. */
+function convertTemperature(value: number, from: TemperatureScale, to: TemperatureScale): number {
+	if (from.absolute && to.absolute) return (value * to.perDegree) / from.perDegree
+	return ((value - from.zero) / from.perDegree) * to.perDegree + to.zero
 }
 
 /** `#N/A` for a unit code CONVERT doesn't know, or two units that measure different things. */
@@ -237,13 +242,13 @@ const convert = lifted(([valueArg, fromArg, toArg]): Scalar => {
 	const toTemperature = temperatureOf(to)
 	if (fromTemperature || toTemperature) {
 		if (!fromTemperature || !toTemperature) return invalidUnits(from, to)
-		return Number(toTemperature.fromCelsius(fromTemperature.toCelsius(value)).toPrecision(15))
+		return finite(Number(convertTemperature(value, fromTemperature, toTemperature).toPrecision(15)), 'CONVERT')
 	}
 
 	const fromUnit = unitOf(from)
 	const toUnit = unitOf(to)
 	if (!fromUnit || !toUnit || fromUnit.quantity !== toUnit.quantity) return invalidUnits(from, to)
-	return Number(((value * fromUnit.factor) / toUnit.factor).toPrecision(15))
+	return finite(Number(((value * fromUnit.factor) / toUnit.factor).toPrecision(15)), 'CONVERT')
 })
 
 /** CONVERT. */

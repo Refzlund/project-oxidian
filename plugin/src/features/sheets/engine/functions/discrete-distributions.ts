@@ -5,22 +5,22 @@
 	Google Sheets' binomial, Poisson, hypergeometric and negative binomial distributions, with
 	their older names. Counts are truncated to whole numbers, as in Sheets.
 
-	→ NOTE: Poisson and negative binomial come from formula.js (measured against mpmath to
-	  1e-15). The binomial and hypergeometric are written here: formula.js rounds the cumulative
-	  binomial to 10 decimals (BINOM.DIST(3, 100, 0.3, TRUE) gave 0 against 4.425e-12), and its
-	  hypergeometric returns nothing once the population is large (HYPGEOM.DIST(40, 500, 100,
-	  1000, FALSE) gave undefined against 0.009154617493) because its binomial coefficients
-	  overflow.
+	→ NOTE: none of these use formula.js, which measured wrong for every one: it rounds the
+	  cumulative binomial to 10 decimals (BINOM.DIST(3, 100, 0.3, TRUE) gave 0 against
+	  4.425e-12); its hypergeometric returns nothing once the population is large
+	  (HYPGEOM.DIST(40, 500, 100, 1000, FALSE) gave undefined against 0.009154617493); its
+	  Poisson and negative binomial overflow λᵏ/k! (POISSON.DIST(150, 150, FALSE) was #NUM!
+	  against 0.0325554) and sum one term per count for the cumulative (POISSON.DIST(1E9, 1E9,
+	  TRUE) ran for over 20 seconds). Here every probability is a saddle-point term or an
+	  incomplete beta or gamma function from `special-math.ts`.
 	→ GOTCHA: Sheets documents a default of FALSE (the probability of exactly that count) for an
 	  omitted `cumulative` (BINOMDIST, F.DIST); the same default is used for every function here
 	  whose `cumulative` Sheets lets you omit.
 */
 
-import * as formulajs from '@formulajs/formulajs'
 import { failed, numeric, outOfRange } from './arguments'
 import { define, type FunctionDefinition } from './definition'
-import { fromFormulajs } from './formulajs'
-import { binomialCdf, binomialPmf } from './special-math'
+import { binomialCdf, binomialPmf, negativeBinomialCdf, negativeBinomialPmf, poissonCdf, poissonPmf } from './special-math'
 
 /** Counts above this can't be told apart as whole numbers in a double. */
 const largestCount = Number.MAX_SAFE_INTEGER
@@ -105,7 +105,7 @@ const poissonDist = (name: string) =>
 		const events = Math.trunc(x)
 		if (events < 0) return outOfRange(name, 1, x, 'greater than or equal to 0')
 		if (mean < 0) return outOfRange(name, 2, mean, 'greater than or equal to 0')
-		return fromFormulajs(formulajs.POISSON.DIST(events, mean, cumulative !== 0), name)
+		return cumulative ? poissonCdf(events, mean) : poissonPmf(events, mean)
 	})
 
 /** HYPGEOM.DIST / HYPGEOMDIST: successes in draws without replacement. */
@@ -134,7 +134,7 @@ const negativeBinomialDist = (name: string) =>
 		if (s < 1) return outOfRange(name, 2, successes, 'greater than or equal to 1')
 		const checked = chance(name, 3, p)
 		if (failed(checked)) return checked
-		return fromFormulajs(formulajs.NEGBINOM.DIST(f, s, checked, cumulative !== 0), name)
+		return cumulative ? negativeBinomialCdf(f, s, checked) : negativeBinomialPmf(f, s, checked)
 	})
 
 /** The discrete distributions. */
