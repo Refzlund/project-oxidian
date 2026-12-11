@@ -199,9 +199,24 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(com.uidini.oxidian.companion.widgets.WidgetSettings.write(activity, widgetIdOf(invoke), args.long("opacity")?.toInt(), args.long("days")?.toInt()))
     }
 
+    /** @description Draws a placed widget again as it is now (its settings screen closing). */
+    @Command
+    fun refreshWidget(invoke: Invoke) = run(invoke) {
+        com.uidini.oxidian.companion.widgets.WidgetSettings.refresh(activity, widgetIdOf(invoke))
+        invoke.ok(org.json.JSONObject())
+    }
+
     /** @description A command's `widgetId`, or a bad-request failure naming what's missing. */
     private fun widgetIdOf(invoke: Invoke): Int =
         invoke.getArgs().long("widgetId")?.toInt()?.takeIf { it > 0 } ?: throw CompanionException("bad-request", "A widget command needs `widgetId`.")
+
+    /** @description A Note widget shows today's daily note by `pattern`, or nothing (`pattern` null). */
+    @Command
+    fun setNoteWidgetSource(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        val pattern = if (args.isNull("pattern")) null else args.str("pattern")
+        invoke.ok(Core.setNoteWidgetSource(widgetIdOf(invoke), pattern))
+    }
 
     /** @description The per-phone preferences. */
     @Command

@@ -154,6 +154,8 @@ export interface WidgetOptions {
 	opacity: number
 	/** How many days ahead the list widget shows, today included (1–60); the others ignore it. */
 	days: number
+	/** A Note widget's note: one picked, today's daily note by a pattern (`path` is today's), or none; null for the others. */
+	note: { kind: 'note'; fileId: string; path: string } | { kind: 'daily'; pattern: string; path: string } | null
 }
 
 export interface NativeMethods {
@@ -175,6 +177,10 @@ export interface NativeMethods {
 	widgetOptions: { args: { widgetId: number }; result: WidgetOptions }
 	/** Changes a placed widget's options and redraws it; an absent option is kept. */
 	setWidgetOptions: { args: { widgetId: number; opacity?: number; days?: number }; result: WidgetOptions }
+	/** A Note widget shows today's daily note by `pattern` (folder and date format), or nothing when null. */
+	setNoteWidgetSource: { args: { widgetId: number; pattern: string | null }; result: Snapshot }
+	/** Draws a placed widget again as it is now, so the home screen shows its settings once its screen closes. */
+	refreshWidget: { args: { widgetId: number }; result: Record<string, never> }
 	getPrefs: { args: Record<string, never>; result: Prefs }
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
 	/** Opens Android's screen for one permission. */

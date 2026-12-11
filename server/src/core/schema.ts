@@ -192,6 +192,19 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 			owner TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, target_key TEXT NOT NULL, level TEXT NOT NULL,
 			scope TEXT NOT NULL DEFAULT '', moving INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner, kind, target_key, scope)
 		)`);
+	},
+	// 18 (server 0.1.24): answers with only what changed. Each subscription item keeps the version that last added
+	// or changed it (`ver`), each removal is kept (`sub_removed`), and `floor` is the oldest version a device may ask
+	// for changes since: nothing from before this migration was recorded, so every existing subscription starts
+	// at its current version.
+	(sql) => {
+		addColumn(sql, 'sub_items', 'ver', 'INTEGER NOT NULL DEFAULT 0');
+		addColumn(sql, 'subscriptions', 'floor', 'INTEGER NOT NULL DEFAULT 0');
+		sql.run('UPDATE subscriptions SET floor = version');
+		sql.run(`CREATE TABLE IF NOT EXISTS sub_removed (
+			device_id TEXT NOT NULL, sub_id TEXT NOT NULL, file_id TEXT NOT NULL, ver INTEGER NOT NULL,
+			PRIMARY KEY (device_id, sub_id, file_id)
+		)`);
 	}
 ];
 

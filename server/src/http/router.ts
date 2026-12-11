@@ -293,7 +293,12 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json(await call('subscribe', p, req.sub));
 	}
 	const sub = /^subscriptions\/([A-Za-z0-9_-]{1,64})$/.exec(rest);
-	if (sub && method === 'GET') return json(await call('subscription', p, sub[1], url.searchParams.get('cursor') ?? ''));
+	if (sub && method === 'GET') {
+		// `since`: the version the app has; only what changed since comes back, when the server can tell.
+		const since = url.searchParams.get('since');
+		const sinceVersion = since !== null && /^\d{1,12}$/.test(since) ? Number(since) : undefined;
+		return json(await call('subscription', p, sub[1], url.searchParams.get('cursor') ?? '', sinceVersion));
+	}
 	if (sub && method === 'DELETE') {
 		await call('unsubscribe', p, sub[1]);
 		return json({ ok: true });

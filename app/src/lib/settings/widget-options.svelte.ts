@@ -33,6 +33,35 @@ export class WidgetSettings {
 		}
 	}
 
+	/**
+	 * @description A Note widget shows today's daily note by `pattern`, or nothing (null); the screen then
+	 * shows what's saved.
+	 */
+	async setNoteSource(pattern: string | null): Promise<void> {
+		try {
+			await call('setNoteWidgetSource', { widgetId: this.widgetId, pattern })
+			this.options = await call('widgetOptions', { widgetId: this.widgetId })
+		} catch (e) {
+			// REPORT: the widget keeps what it showed.
+			console.error('[oxidian-companion] setNoteWidgetSource failed', e)
+			notices.show('The widget’s note couldn’t be changed. Try again.', { tone: 'error' })
+		}
+	}
+
+	/**
+	 * @description Draws the widget again as saved, for when the screen closes or the app goes to the background:
+	 * the home screen then shows the new settings without waiting for the next update.
+	 */
+	async refresh(): Promise<void> {
+		if (!this.options) return
+		try {
+			await call('refreshWidget', { widgetId: this.widgetId })
+		} catch (e) {
+			// REPORT: the settings are saved; the widget shows them at its next update.
+			console.error('[oxidian-companion] refreshWidget failed', e)
+		}
+	}
+
 	/** @description Saves options and redraws the widget; on failure the screen goes back to what's saved. */
 	async save(change: { opacity?: number; days?: number }): Promise<void> {
 		try {

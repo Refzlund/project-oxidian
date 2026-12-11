@@ -169,7 +169,9 @@ export class Api {
 
 	subscribe = (sub: SubscriptionSpec) =>
 		this.authed<SubscriptionAnswerBody>('subscriptions', { method: 'POST', body: JSON.stringify({ sub }) });
-	subscription = (id: string) => this.authed<SubscriptionAnswerBody>(`subscriptions/${encodeURIComponent(id)}`);
+	/** A subscription's answer; with `since` (a version held), only what changed since, when the server can tell. */
+	subscription = (id: string, since?: number) =>
+		this.authed<SubscriptionAnswerBody>(`subscriptions/${encodeURIComponent(id)}${since === undefined ? '' : `?since=${since}`}`);
 	unsubscribe = (id: string) => this.authed(`subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 	setPushToken = (token: string | null) => this.authed('push-token', { method: 'POST', body: JSON.stringify({ token }) });
 
@@ -257,6 +259,10 @@ export interface SubscriptionAnswerBody {
 	id: string;
 	version: number;
 	items: SubscriptionItem[];
+	cursor?: string;
+	/** Present when only what changed since this version came back: `items` added or changed, `removed` ids gone. */
+	since?: number;
+	removed?: string[];
 }
 
 export interface HeldFile {

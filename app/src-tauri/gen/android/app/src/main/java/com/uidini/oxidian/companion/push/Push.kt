@@ -18,6 +18,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 
@@ -134,10 +136,20 @@ class PushService : FirebaseMessagingService() {
         }
     }
 
-    /** @description A wake-up: fetch now (expedited), and note whether Google delayed it. */
+    /**
+     * @description A wake-up: fetch right here, and note whether Google delayed it. Android gives this call
+     * about 10 seconds (20 for an urgent push) and keeps the app awake meanwhile, so fetching here skips
+     * WorkManager's scheduling; a fetch that fails or runs long is handed to it instead, to retry when it can.
+     */
     override fun onMessageReceived(message: RemoteMessage) {
         Core.init(applicationContext)
         Push.recordDelivery(message.originalPriority, message.priority)
-        Background.refreshSoon(applicationContext, expedited = true)
+        val fetched = runBlocking { withTimeoutOrNull(FETCH_HERE_MS) { Core.refreshNow() } }
+        if (fetched != true) Background.refreshSoon(applicationContext, expedited = true)
+    }
+
+    private companion object {
+        /** How long to fetch within the push's own time, well inside Android's 10 seconds. */
+        const val FETCH_HERE_MS = 8_000L
     }
 }

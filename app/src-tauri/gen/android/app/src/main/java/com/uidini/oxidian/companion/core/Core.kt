@@ -11,6 +11,7 @@ import com.uidini.oxidian.calendar.readCalendarSettings
 import com.uidini.oxidian.companion.BuildConfig
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
+import com.uidini.oxidian.companion.widgets.DailyNote
 import com.uidini.oxidian.companion.widgets.Widgets
 import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.Dispatchers
@@ -149,6 +150,41 @@ object Core {
             id to fileId
         }.toMap()
     }
+
+    /** @description The Note widgets showing today's daily note: widget id → its pattern (`DailyNote`). */
+    fun dailyNoteWidgets(): Map<Int, String> {
+        val notes = store.readJson(Store.WIDGETS)?.optJSONObject("notes") ?: return emptyMap()
+        return notes.keys().asSequence().mapNotNull { key ->
+            val id = key.toIntOrNull() ?: return@mapNotNull null
+            val pattern = notes.optJSONObject(key)?.str("daily") ?: return@mapNotNull null
+            id to pattern
+        }.toMap()
+    }
+
+    /**
+     * @description Today's daily note for a pattern: its path, and its stored item (null when there's no such
+     * note yet, or it hasn't been fetched).
+     */
+    fun dailyNote(pattern: String): Pair<String, JSONObject?> {
+        val path = DailyNote.pathFor(pattern, java.time.LocalDate.now())
+        return path to items(noteSubId(dailyKey(path))).firstOrNull()
+    }
+
+    /**
+     * @description What a Note widget shows, for its settings screen: `{kind: 'note', fileId, path}`, `{kind:
+     * 'daily', pattern, path}` (today's path), or null when nothing is picked.
+     */
+    fun noteWidgetChoice(widgetId: Int): JSONObject? {
+        val o = store.readJson(Store.WIDGETS)?.optJSONObject("notes")?.optJSONObject(widgetId.toString()) ?: return null
+        o.str("daily")?.let { pattern ->
+            return JSONObject().put("kind", "daily").put("pattern", pattern).put("path", DailyNote.pathFor(pattern, java.time.LocalDate.now()))
+        }
+        val fileId = o.str("fileId") ?: return null
+        return JSONObject().put("kind", "note").put("fileId", fileId).put("path", o.optString("path"))
+    }
+
+    /** @description The key a daily note's subscription is named by (its path: the note may not exist yet). */
+    private fun dailyKey(path: String): String = "daily:$path"
 
     /** @description The stored item of a Note widget's note, or null when it isn't (or is no longer) available. */
     fun noteItem(fileId: String): JSONObject? = items(noteSubId(fileId)).firstOrNull { it.str("fileId") == fileId }
@@ -405,6 +441,12 @@ object Core {
             val record = fetch(noteSpec(fileId, path, zone))
             if (record.optJSONArray("items")?.length() == 0) relocate(fileId, zone)
         }
+        // Today's daily notes, by path: a new day asks for a new note (the midnight alarm fetches).
+        for (pattern in dailyNoteWidgets().values.toSet()) {
+            val path = DailyNote.pathFor(pattern, java.time.LocalDate.now())
+            keep.add(noteSubId(dailyKey(path)))
+            fetch(noteSpec(dailyKey(path), path, zone))
+        }
         // Subscriptions for notes no widget shows any more.
         for (name in store.names(Store.SUB_PREFIX)) {
             val id = name.removePrefix(Store.SUB_PREFIX)
@@ -457,8 +499,9 @@ object Core {
     }
 
     /**
-     * @description Fetches one subscription's whole answer (every page) and stores it. A spec that changed
-     * (or was never registered, or the server lost) is registered again first.
+     * @description Fetches one subscription and stores it: only what changed since the stored version when the
+     * server can tell (merged in, `SubscriptionChanges`), otherwise the whole answer (every page). A spec that
+     * changed (or was never registered, or the server lost) is registered again first.
      * @returns the stored record
      */
     private fun fetch(spec: JSONObject): JSONObject {
@@ -468,8 +511,10 @@ object Core {
         var attempts = 0
         while (true) {
             attempts++
+            // Changes only on the first try: a retry (the answer moved, or a registration) takes it whole.
+            val since = if (attempts == 1 && registered) SubscriptionChanges.base(stored, queueEmpty()) else null
             val first = try {
-                if (registered) authed { api, token -> api.call("GET", "subscriptions/$id", null, token) }
+                if (registered) authed { api, token -> api.call("GET", "subscriptions/$id" + (since?.let { "?since=$it" } ?: ""), null, token) }
                 else authed { api, token -> api.call("POST", "subscriptions", JSONObject().put("sub", spec), token) }
             } catch (e: ApiError) {
                 if (registered && e.code == "not-found") {
@@ -477,6 +522,15 @@ object Core {
                     continue
                 }
                 throw e
+            }
+            if (since != null && first.has("since")) {
+                val record = JSONObject()
+                    .put("spec", spec)
+                    .put("version", first.opt("version") ?: JSONObject.NULL)
+                    .put("items", SubscriptionChanges.merge(stored!!.optJSONArray("items") ?: JSONArray(), first))
+                    .put("fetched", System.currentTimeMillis())
+                store.writeJson(Store.SUB_PREFIX + id, record)
+                return record
             }
             val items = JSONArray()
             val page = first.optJSONArray("items") ?: JSONArray()
@@ -507,12 +561,16 @@ object Core {
                 .put("version", first.opt("version") ?: JSONObject.NULL)
                 .put("items", withQueuedEdits(items))
                 .put("fetched", System.currentTimeMillis())
+                .put("overlay", !queueEmpty())
             store.writeJson(Store.SUB_PREFIX + id, record)
             return record
         }
     }
 
     /** @description Items with every still-queued edit shown on them, so a fetch doesn't undo an offline edit on screen. */
+    /** @description Whether no edit waits to be sent. */
+    private fun queueEmpty(): Boolean = CommandQueue.fromJson(store.readJson(Store.QUEUE)).items.isEmpty()
+
     private fun withQueuedEdits(items: JSONArray): JSONArray {
         val queued = CommandQueue.fromJson(store.readJson(Store.QUEUE)).items
         if (queued.isEmpty()) return items
@@ -642,6 +700,9 @@ object Core {
                     if (item.str("fileId") != fileId) next.put(item) else appliedTo(item, cmd)?.let(next::put)
                 }
                 record.put("items", next)
+                // Shown before the server has it: the next fetch must take the whole answer, not changes merged
+                // into this (an edit the server refuses would otherwise stay on the phone).
+                record.put("overlay", true)
             }
         }
     }
@@ -717,6 +778,26 @@ object Core {
         store.update(Store.WIDGETS) { json ->
             val notes = json.optJSONObject("notes") ?: JSONObject().also { json.put("notes", it) }
             notes.put(widgetId.toString(), JSONObject().put("fileId", fileId).put("path", path))
+        }
+        Widgets.updateAll(appContext)
+        refreshNow()
+        snapshot()
+    }
+
+    /**
+     * @description Makes a Note widget show today's daily note, by a pattern (`DailyNote`), or nothing (null),
+     * then redraws and fetches.
+     * @param widgetId - the app widget id
+     * @param pattern - folder and date format, e.g. `Calendar/Notes/DD. MMM YYYY`; null clears the widget's note
+     * @returns the snapshot afterwards
+     * @throws CompanionException (`bad-request`) for a pattern that's blank or too long
+     */
+    suspend fun setNoteWidgetSource(widgetId: Int, pattern: String?): JSONObject = withContext(Dispatchers.IO) {
+        val clean = pattern?.trim()
+        if (clean != null && (clean.isEmpty() || clean.length > 200)) throw CompanionException("bad-request", "A daily note pattern needs a date format, such as YYYY-MM-DD.")
+        store.update(Store.WIDGETS) { json ->
+            val notes = json.optJSONObject("notes") ?: JSONObject().also { json.put("notes", it) }
+            if (clean == null) notes.remove(widgetId.toString()) else notes.put(widgetId.toString(), JSONObject().put("daily", clean))
         }
         Widgets.updateAll(appContext)
         refreshNow()

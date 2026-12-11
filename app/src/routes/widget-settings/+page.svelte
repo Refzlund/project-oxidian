@@ -6,11 +6,15 @@
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import { page } from '$app/state'
+	import Button from '#lib/components/Button.svelte'
 	import Row from '#lib/components/Row.svelte'
 	import Segmented from '#lib/components/Segmented.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
 	import { DAY_CHOICES, daysText, nearestDayChoice, widgetTitle } from '#lib/settings/widget-options.ts'
 	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
+	import { DEFAULT_DAILY_PATTERN, dailyNotePath } from '#lib/settings/daily-note.ts'
+	import { dayOfDate } from '#lib/calendar/now.ts'
+	import { noteNameOf } from '#lib/calendar/entries.ts'
 
 	// Per widget id, not made once: with the app already open, a second widget's Settings arrives as a new
 	// `?widget=` on this same page, which SvelteKit keeps; it must show and change THAT widget.
@@ -18,6 +22,30 @@
 	$effect(() => {
 		void settings.load()
 	})
+
+	// Leaving (back, or the app going to the background): draw the widget once more as saved.
+	$effect(() => {
+		const current = settings
+		const hidden = () => {
+			if (document.visibilityState === 'hidden') void current.refresh()
+		}
+		document.addEventListener('visibilitychange', hidden)
+		return () => {
+			document.removeEventListener('visibilitychange', hidden)
+			void current.refresh()
+		}
+	})
+
+	/** The daily-note pattern being typed; saved when the field is left. */
+	let pattern = $state('')
+	$effect(() => {
+		const note = settings.options?.note
+		pattern = note?.kind === 'daily' ? note.pattern : DEFAULT_DAILY_PATTERN
+	})
+	const SOURCES = [
+		{ value: 'note' as const, label: 'A note' },
+		{ value: 'daily' as const, label: 'Daily note' }
+	]
 
 	const back = () => (history.length > 1 ? history.back() : void goto('/'))
 </script>
@@ -64,9 +92,42 @@
 		{/if}
 
 		{#if options.kind === 'note'}
+			{@const note = options.note}
+			{@const pick = () => void goto(`/pick-note?widget=${settings.widgetId}`)}
 			<section aria-labelledby="h-note">
-				<h2 id="h-note">Note</h2>
-				<Row icon="notes" label="Change the note" onclick={() => void goto(`/pick-note?widget=${settings.widgetId}`)} />
+				<h2 id="h-note">Shows</h2>
+				<div class="choice">
+					<Segmented
+						label="What the widget shows"
+						options={SOURCES}
+						value={note?.kind === 'daily' ? 'daily' : 'note'}
+						onchange={(source) => {
+							// Only a real switch: tapping the choice already shown must not clear the picked note.
+							if (source === (note?.kind === 'daily' ? 'daily' : 'note')) return
+							void settings.setNoteSource(source === 'daily' ? pattern || DEFAULT_DAILY_PATTERN : null)
+						}}
+					/>
+				</div>
+				{#if note?.kind === 'daily'}
+					<label class="pattern">
+						<span class="name">Pattern</span>
+						<input
+							type="text"
+							autocapitalize="off"
+							spellcheck="false"
+							bind:value={pattern}
+							onchange={() => void settings.setNoteSource(pattern.trim() || DEFAULT_DAILY_PATTERN)}
+						/>
+					</label>
+					<p class="note">Today: <strong>{dailyNotePath(pattern || DEFAULT_DAILY_PATTERN, dayOfDate(new Date()))}</strong></p>
+					<p class="note">The folder, then the date format from Obsidian’s Daily notes settings, for example <code>Calendar/Notes/DD. MMM YYYY</code>. Text in [brackets] is kept as written.</p>
+				{:else if note?.kind === 'note'}
+					<Row icon="notes" label={noteNameOf(note.path)} detail="Tap to pick another note" onclick={pick} />
+					<Row icon="close" label="Clear" detail="The widget shows a Pick a note button" onclick={() => void settings.setNoteSource(null)} />
+				{:else}
+					<div class="pick"><Button icon="notes" onclick={pick}>Pick a note</Button></div>
+					<p class="note">Nothing is picked: the widget shows a Pick a note button.</p>
+				{/if}
 			</section>
 		{/if}
 	{/if}
@@ -132,6 +193,24 @@
 		vertical-align: middle;
 	}
 	.choice {
+		padding: 8px 16px;
+	}
+	.pattern {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 16px;
+	}
+	.pattern input {
+		min-height: 44px;
+		padding: 0 12px;
+		border: 1px solid var(--outline, currentColor);
+		border-radius: 10px;
+		background: transparent;
+		color: inherit;
+		font-size: 16px;
+	}
+	.pick {
 		padding: 8px 16px;
 	}
 	.note {

@@ -1,6 +1,6 @@
 [package]
 name = "oxidian-companion"
-version = "0.1.1"
+version = "0.1.2"
 description = "Project Oxidian Companion App"
 authors = ["Uidini"]
 license = ""

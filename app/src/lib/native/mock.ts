@@ -88,7 +88,7 @@ const mockWidgets = new Map<number, WidgetOptions>()
 
 /** A mock widget's options, the defaults until changed. */
 function mockWidget(widgetId: number): WidgetOptions {
-	return { ...(mockWidgets.get(widgetId) ?? { kind: 'list', opacity: 85, days: 60 }) }
+	return { ...(mockWidgets.get(widgetId) ?? { kind: 'list', opacity: 85, days: 60, note: null }) }
 }
 const save = () => {
 	state.updated = Date.now()
@@ -352,6 +352,12 @@ const handlers: Handlers = {
 	addWidget: () => ({ asked: false }),
 	// Every mock widget is a list widget; its options last until the page reloads.
 	widgetOptions: ({ widgetId }) => mockWidget(widgetId),
+	refreshWidget: () => ({}),
+	setNoteWidgetSource: ({ widgetId, pattern }) => {
+		const current = mockWidget(widgetId)
+		mockWidgets.set(widgetId, { ...current, note: pattern === null ? null : { kind: 'daily', pattern, path: `${pattern}.md` } })
+		return snapshot()
+	},
 	setWidgetOptions: ({ widgetId, opacity, days }) => {
 		const current = mockWidget(widgetId)
 		const next = { ...current, opacity: opacity ?? current.opacity, days: days ?? current.days }

@@ -33,7 +33,10 @@ export const SubscriptionAnswerSchema = v.object({
 	id: v.string(),
 	version: v.number(),
 	items: v.array(SubscriptionItemSchema),
-	cursor: v.optional(v.string())
+	cursor: v.optional(v.string()),
+	/** Present for `?since=<version>`: `items` are only those added or changed since, and `removed` the ids that left. */
+	since: v.optional(v.number()),
+	removed: v.optional(v.array(v.string()))
 });
 
 /** What a widget command answers: `{ fileId }` (toggle-task, add-task, set-properties, delete-note). */

@@ -59,10 +59,10 @@ import org.json.JSONObject
 	text. `- [ ]` to-dos tick (`toggle-task`); plain bullets don't. + adds a to-do through a small native
 	input screen (`AddTaskActivity`), which is quicker than opening the whole app for one line.
 
-	→ KEY: choosing the note. The widget's configuration screen (`WidgetConfigActivity`) places the
-	  widget at once and opens the app's note picker (Launch `pick-note`); the picker calls
-	  `setNoteWidget`. Until then the widget says "Choose a note". Finishing the configuration right away,
-	  rather than waiting for the picker, means a picker closed halfway never leaves the launcher hanging.
+	→ KEY: what it shows. It's placed with nothing picked and shows a "Pick a note" button (the app's note
+	  picker, Launch `pick-note`, which calls `setNoteWidget`). Its Settings (long-press) can pick another
+	  note, clear it, or show today's daily note by a pattern (`DailyNote`, `setNoteWidgetSource`). A daily
+	  note that doesn't exist yet offers to make it in Obsidian.
 	→ A note that's deleted, made private or moved out of the app's folders shows "This note isn't
 	  available" instead of old content.
 */
@@ -130,19 +130,26 @@ private fun NoteContent(preview: Boolean) {
     val state = widgetState()
     state[VERSION]
     val widgetId = if (preview) 0 else GlanceAppWidgetManager(context).getAppWidgetId(LocalGlanceId.current)
-    val fileId = if (preview) "preview" else Core.noteWidgets()[widgetId]
+    // What it shows: a picked note, today's daily note (by its pattern), or nothing yet.
+    val daily = if (preview) null else Core.dailyNoteWidgets()[widgetId]?.let(Core::dailyNote)
+    val fileId = when {
+        preview -> "preview"
+        daily != null -> daily.second?.str("fileId")
+        else -> Core.noteWidgets()[widgetId]
+    }
     val item = when {
         preview -> JSONObject().put("fileId", "preview").put("path", "Lists/Groceries.md").put("text", SAMPLE_NOTE)
+        daily != null -> daily.second
         fileId == null -> null
         else -> Core.noteItem(fileId)
     }
-    val title = item?.str("path")?.let(CalendarModel::noteName) ?: "Note"
+    val title = (item?.str("path") ?: daily?.first)?.let(CalendarModel::noteName) ?: "Note"
 
     Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             val titleModifier = GlanceModifier.defaultWeight()
             Text(
-                text = if (fileId == null) "Note" else title,
+                text = if (fileId == null && daily == null) "Note" else title,
                 modifier = if (item != null && !preview) titleModifier.clickable(actionStartActivity(obsidianIntent(item.str("path").orEmpty()))) else titleModifier,
                 style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 16.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
@@ -153,7 +160,8 @@ private fun NoteContent(preview: Boolean) {
         }
         when {
             !preview && Core.pairing() == null -> NotPaired(context)
-            fileId == null -> Message("Choose a note", openApp(context, Launches.pickNote(widgetId)))
+            daily != null && item == null -> Message("No daily note for today yet. Tap to make it in Obsidian.", actionStartActivity(obsidianDailyIntent()))
+            fileId == null -> PickButton(openApp(context, Launches.pickNote(widgetId)))
             item == null -> Message("This note isn’t available", openApp(context, Launches.pickNote(widgetId)))
             else -> NoteBody(item, fileId)
         }
@@ -167,6 +175,26 @@ private fun obsidianIntent(path: String): Intent {
     if (vault != null) url.append("vault=").append(Uri.encode(vault)).append('&')
     url.append("file=").append(Uri.encode(path))
     return Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+}
+
+/** @description `obsidian://daily`: Obsidian opens today's daily note in the paired vault, making it if needed. */
+private fun obsidianDailyIntent(): Intent {
+    val vault = Core.pairing()?.vaultName
+    val url = "obsidian://daily" + (vault?.let { "?vault=" + Uri.encode(it) } ?: "")
+    return Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+}
+
+/** @description The empty widget's one clear action: a button that opens the note picker. */
+@Composable
+private fun PickButton(onClick: androidx.glance.action.Action) {
+    Box(modifier = GlanceModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = GlanceModifier.background(androidx.compose.ui.graphics.Color(0xFF4F6BED)).cornerRadius(20.dp).padding(horizontal = 20.dp, vertical = 10.dp).clickable(onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Pick a note", style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 15.sp, fontWeight = FontWeight.Bold))
+        }
+    }
 }
 
 /** @description A centred message that opens something when tapped. */

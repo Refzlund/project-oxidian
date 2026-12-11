@@ -1,7 +1,9 @@
 package com.uidini.oxidian.companion.widgets
 
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import com.uidini.oxidian.companion.core.CompanionException
 import androidx.compose.ui.graphics.Color
@@ -97,6 +99,7 @@ object WidgetSettings {
             .put("kind", kind)
             .put("opacity", WidgetOptions.opacity(state))
             .put("days", WidgetOptions.days(state))
+            .put("note", if (kind == "note") com.uidini.oxidian.companion.core.Core.noteWidgetChoice(widgetId) ?: JSONObject.NULL else JSONObject.NULL)
     }
 
     /**
@@ -115,14 +118,44 @@ object WidgetSettings {
             if (days != null) prefs[DAYS] = days.coerceIn(1, WidgetOptions.MAX_DAYS)
             prefs[VERSION] = System.currentTimeMillis()
         }
+        redraw(context, widgetId, kind)
+        return read(context, widgetId)
+    }
+
+    /**
+     * @description Makes sure the home screen shows a widget as it is now: when its settings screen closes, and
+     * after each change. Two ways, because one alone was seen not to reach every home screen while the app was in
+     * front: Glance's own redraw, and Android's `APPWIDGET_UPDATE` for this one widget, which any home screen
+     * acts on (it's how a widget is first drawn), and which makes Glance draw it again from its saved state.
+     * @throws CompanionException (`no-widget`) when the id isn't one of this app's placed widgets
+     */
+    suspend fun refresh(context: Context, widgetId: Int) {
+        val kind = kindOf(context, widgetId) ?: throw CompanionException("no-widget", "That widget is no longer on the home screen.")
+        val id = GlanceAppWidgetManager(context).getGlanceIdBy(widgetId)
+        updateAppWidgetState(context, id) { prefs -> prefs[VERSION] = System.currentTimeMillis() }
+        redraw(context, widgetId, kind)
+    }
+
+    /** @description Glance's redraw of one widget, then Android's update broadcast to its receiver. */
+    private suspend fun redraw(context: Context, widgetId: Int, kind: String) {
         try {
-            widgetFor(kind).update(context, id)
+            widgetFor(kind).update(context, GlanceAppWidgetManager(context).getGlanceIdBy(widgetId))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            // REPORT: saved, but this redraw failed; the next update draws it with the new options.
-            Log.e(TAG, "[oxidian-companion] redrawing widget $widgetId after its options changed failed", e)
+            // REPORT: the options are saved; the broadcast below, or the next update, draws them.
+            Log.e(TAG, "[oxidian-companion] redrawing widget $widgetId failed", e)
         }
-        return read(context, widgetId)
+        val receiver = when (kind) {
+            "month" -> MonthWidgetReceiver::class.java
+            "day" -> DayWidgetReceiver::class.java
+            "list" -> AgendaWidgetReceiver::class.java
+            else -> NoteWidgetReceiver::class.java
+        }
+        context.sendBroadcast(
+            Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                .setComponent(ComponentName(context, receiver))
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(widgetId))
+        )
     }
 }

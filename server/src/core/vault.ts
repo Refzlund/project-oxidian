@@ -335,9 +335,12 @@ export class VaultCore {
 		return this.subs.register(this.people.authorize(p), p.device, spec);
 	}
 
-	/** A subscription's current answer (the widget app fetches it when woken), one page from `cursor`. */
-	subscription(p: Principal, subId: string, cursor?: string): SubscriptionAnswer {
-		return this.subs.answer(this.people.authorize(p), p.device, subId, cursor || undefined);
+	/**
+	 * A subscription's current answer (the widget app fetches it when woken), one page from `cursor`; or, given
+	 * `since` (the version the app has), only what changed since, when that can be told.
+	 */
+	subscription(p: Principal, subId: string, cursor?: string, since?: number): SubscriptionAnswer {
+		return this.subs.answer(this.people.authorize(p), p.device, subId, cursor || undefined, since);
 	}
 
 	unsubscribe(p: Principal, subId: string): void {
