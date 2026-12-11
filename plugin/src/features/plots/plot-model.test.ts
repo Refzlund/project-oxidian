@@ -159,3 +159,33 @@ describe('read once per figure', () => {
 		expect(figure.curves[0].range).toEqual([-10, 10])
 	})
 })
+
+describe('implicit curves and regions', () => {
+	test('a field is the difference of the two sides; $y is the plane, not a slider', () => {
+		const figure = plotFigure(compiled('$x^2 + $y^2 = $r^2', { r: 2, y: 100 }))
+		const curve = figure.curves[0]
+		expect(curve.relation).toBe('=')
+		expect(curve.field!(2, 0)).toBe(0)
+		expect(curve.field!(1, 1)).toBe(-2)
+		expect(Object.keys(figure.values)).toEqual(['r'])
+	})
+
+	test('a region keeps its comparison', () => {
+		const curve = plotFigure(compiled('y < SIN($x)')).curves[0]
+		expect(curve.relation).toBe('<')
+		expect(curve.field!(0, -1)).toBe(-1)
+	})
+
+	test('a region that is not one comparison is a problem', () => {
+		expect(compiled('$x <> 1').problems.map((p) => p.message)).toEqual([expect.stringContaining('compares two sides')])
+		expect(compiled('$x < 1 < 2').curves).toHaveLength(0)
+	})
+})
+
+describe('$x in a cell', () => {
+	test('is read, and is a problem where there are no cells (a note)', () => {
+		const plot = compiled('y = $x\n$x in A2')
+		expect(plot.spec.inputs).toEqual({ x: { cell: 'A2', line: 1 } })
+		expect(plot.problems.map((p) => p.message)).toEqual(['$x in A2 works in a plot on a spreadsheet, whose cells it reads.'])
+	})
+})

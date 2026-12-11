@@ -75,3 +75,28 @@ describe('hover', () => {
 		expect(nearestPlotHit(layout, 0, 0)).toBeNull()
 	})
 })
+
+describe('implicit curves and regions', () => {
+	test('a circle alone shows -10 to 10 at one scale, drawn as one line', () => {
+		const layout = layoutPlot(figure('$x^2 + $y^2 = 4'), { width: 600, height: 300 })
+		expect(layout.curves[0].d.match(/M/g)).toHaveLength(1)
+		expect(layout.curves[0].fill).toBeNull()
+		const unitsPerPx = (d: [number, number], px: number) => (d[1] - d[0]) / px
+		expect(unitsPerPx(layout.view.x, layout.plot.width)).toBeCloseTo(unitsPerPx(layout.view.y, layout.plot.height), 10)
+		expect(layout.view.y[0]).toBeCloseTo(-10, 6)
+	})
+
+	test('a region is shaded; a strict one has a dashed edge', () => {
+		const strict = layoutPlot(figure('y < SIN($x)\nx from -5 to 5\ny from -2 to 2'), { width: 600, height: 300 })
+		expect(strict.curves[0].fill).toMatch(/^M/)
+		expect(strict.curves[0].dashed).toBe(true)
+		expect(layoutPlot(figure('$x^2 + $y^2 <= 4'), { width: 600, height: 300 }).curves[0].dashed).toBe(false)
+	})
+
+	test('hovering the edge reads the point', () => {
+		const layout = layoutPlot(figure('$x^2 + $y^2 = 4\nx from -3 to 3\ny from -3 to 3'), { width: 400, height: 400 })
+		const p = layout.curves[0].points[0]
+		const hit = nearestPlotHit(layout, p.x, p.y)!
+		expect(Math.hypot(hit.dataX, hit.dataY)).toBeCloseTo(2, 2)
+	})
+})

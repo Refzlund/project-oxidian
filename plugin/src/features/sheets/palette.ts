@@ -56,6 +56,7 @@ const commands: SheetCommand[] = [
 	{ id: 'remove-filter', name: 'Remove filter', icon: 'lucide-filter-x', run: removeFilterOnSheet },
 	{ id: 'filter-column', name: 'Filter the active column', icon: 'lucide-filter', run: (s) => s.gridActions?.openFilter() },
 	{ id: 'insert-chart', name: 'Insert chart', icon: 'lucide-chart-column', run: (s) => s.gridActions?.insertChart() },
+	{ id: 'insert-plot', name: 'Insert plot (on a formula cell: plot this formula)', icon: 'lucide-chart-spline', run: (s) => s.gridActions?.insertPlot() },
 	{ id: 'fill-down', name: 'Fill down', icon: 'lucide-arrow-down-to-line', run: (s) => fillSelection(s, 'down') },
 	{ id: 'fill-right', name: 'Fill right', icon: 'lucide-arrow-right-to-line', run: (s) => fillSelection(s, 'right') },
 	{ id: 'fill-series', name: 'Fill series…', icon: 'lucide-list-ordered', run: (s) => void fillSeriesAsked(s) },
