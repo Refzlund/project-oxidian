@@ -58,10 +58,11 @@ const GC_RETRY_MS = 60_000;
 
 /**
  * The least time between two wakes of one device through the push relay: what a change made right after another
- * waits before the phone hears of it (15 s made moving an event back and forth feel stuck). No shorter than the
- * relay allows: 10 wakes a minute per device (`DEVICE_LIMIT` in relay/wrangler.jsonc).
+ * waits before the phone hears of it (15 s made moving an event back and forth feel stuck). At most 8 wakes a
+ * minute, under the relay's 10 per device (`DEVICE_LIMIT` in relay/wrangler.jsonc) with room for its limiter's
+ * approximation: a wake the relay refuses is dropped, and a burst's last wake must not be the one.
  */
-export const WAKE_GAP_MS = 6_000;
+export const WAKE_GAP_MS = 7_500;
 
 /** How long a widget command's id is remembered, so a retry of it returns its first result. */
 export const COMMAND_KEEP_MS = 7 * 86_400_000;

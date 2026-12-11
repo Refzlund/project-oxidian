@@ -43,8 +43,9 @@ class CompanionException(val code: String, message: String, cause: Throwable? = 
 	the reminders, the widgets and the webview after every change. The plugin, the refresh worker, the
 	push service and the widgets all go through here, so they always agree.
 
-	→ KEY: every network call runs on Dispatchers.IO, inside `sync` (one at a time): an edit never
-	  races a fetch, and two fetches never interleave their writes.
+	→ KEY: every network call runs on Dispatchers.IO, inside `sync` (one refresh or edit at a time): an
+	  edit never races a fetch. Inside one refresh, `fetchAll` asks for its subscriptions side by side,
+	  one request per subscription, so no two requests write the same stored file.
 	→ KEY: after every change to the local copy, `afterChange` plans reminders again, reports the
 	  reminders to the server, redraws the widgets and tells the webview — in that order, so the
 	  reminder report describes the plan just made.
@@ -414,6 +415,9 @@ object Core {
                 fetchAll()
                 store.update(Store.STATE) { it.put("lastSync", System.currentTimeMillis()).remove("syncError") }
                 true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Not a failure: the caller stopped waiting (a newer refresh replaced this one).
+                throw e
             } catch (e: ApiError) {
                 Log.w(TAG, "[oxidian-companion] fetch failed: ${e.code}", e)
                 store.update(Store.STATE) { it.put("syncError", e.code) }
@@ -453,7 +457,9 @@ object Core {
             async { fetch(calendarsSpec(zone)) },
             async { fetch(calendarAsked) },
         )
-        for ((fileId, path) in noteWidgetsStored().values.toSet()) {
+        // One request per subscription: two widgets on one note (even under two stored paths, after a rename
+        // this phone hasn't seen) share its subscription, and two requests for it would race on its record.
+        for ((fileId, path) in noteWidgetsStored().values.distinctBy { it.first }) {
             keep.add(noteSubId(fileId))
             requests += async {
                 val record = fetch(noteSpec(fileId, path, zone))
@@ -461,8 +467,8 @@ object Core {
             }
         }
         // Today's daily notes, by path: a new day asks for a new note (the midnight alarm fetches).
-        for ((folder, format) in dailyNoteWidgets().values.toSet()) {
-            val path = DailyNote.pathFor(folder, format, java.time.LocalDate.now())
+        val today = java.time.LocalDate.now()
+        for (path in dailyNoteWidgets().values.map { (folder, format) -> DailyNote.pathFor(folder, format, today) }.distinct()) {
             keep.add(noteSubId(dailyKey(path)))
             requests += async { fetch(noteSpec(dailyKey(path), path, zone)) }
         }

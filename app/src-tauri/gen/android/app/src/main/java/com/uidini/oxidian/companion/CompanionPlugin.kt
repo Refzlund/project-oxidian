@@ -299,13 +299,8 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun addWidget(invoke: Invoke) = run(invoke) {
-        val receiver = when (invoke.text("kind")) {
-            "month" -> com.uidini.oxidian.companion.widgets.MonthWidgetReceiver::class.java
-            "day" -> com.uidini.oxidian.companion.widgets.DayWidgetReceiver::class.java
-            "list" -> com.uidini.oxidian.companion.widgets.AgendaWidgetReceiver::class.java
-            "note" -> com.uidini.oxidian.companion.widgets.NoteWidgetReceiver::class.java
-            else -> throw CompanionException("bad-request", "`addWidget` needs a kind: month, day, list or note.")
-        }
+        val receiver = invoke.text("kind")?.let(com.uidini.oxidian.companion.widgets.WidgetKinds::named)?.receiver
+            ?: throw CompanionException("bad-request", "`addWidget` needs a kind: month, day, list or note.")
         val manager = android.appwidget.AppWidgetManager.getInstance(activity)
         val asked = manager.isRequestPinAppWidgetSupported &&
             manager.requestPinAppWidget(android.content.ComponentName(activity, receiver), null, null)

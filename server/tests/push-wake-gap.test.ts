@@ -8,8 +8,8 @@ import { bunSql } from '../src/local/bun-sql';
 /**
  * How often a phone is woken through the push relay while its subscriptions change: at once for the first change,
  * and a burst after that is one more wake when the gap ends. The gap is what a change made right after another
- * waits, so it is kept short; the relay allows 10 wakes a minute per device (`DEVICE_LIMIT` in
- * relay/wrangler.jsonc), and the gap must not let more through.
+ * waits, so it is kept short, but clearly under the relay's per-device limit (`DEVICE_LIMIT` in
+ * relay/wrangler.jsonc), whose limiter is approximate.
  */
 
 const CAL = { id: 'cal', filter: 'file.inFolder("Calendar") && note.Start', props: ['Start'] };
@@ -62,9 +62,14 @@ test('a change right after another waits only for the gap, and a burst is one wa
 	expect(t.wakes).toEqual([1_000_000, 1_000_000 + WAKE_GAP_MS]);
 });
 
-test('the gap is short enough to feel live, and never lets more than the relay allows through', () => {
+test('the gap is short enough to feel live, and leaves room under the relay’s per-device limit', async () => {
 	// Moving an event back and forth waits at most this long for the second wake.
-	expect(WAKE_GAP_MS).toBeLessThanOrEqual(6_000);
-	// The relay refuses an 11th wake of a device within a minute.
-	expect(Math.ceil(60_000 / WAKE_GAP_MS)).toBeLessThanOrEqual(10);
+	expect(WAKE_GAP_MS).toBeLessThanOrEqual(8_000);
+	// The relay's limit, as deployed. Its limiter is approximate and a refused wake is dropped, so a steady burst
+	// must stay clearly under it, not at it.
+	const config = await Bun.file(new URL('../../relay/wrangler.jsonc', import.meta.url)).text();
+	const limit = config.match(/"name":\s*"DEVICE_LIMIT".*?"limit":\s*(\d+),\s*"period":\s*(\d+)/);
+	expect(limit).not.toBeNull();
+	const perMinute = (Number(limit![1]) * 60) / Number(limit![2]);
+	expect(Math.ceil(60_000 / WAKE_GAP_MS)).toBeLessThanOrEqual(perMinute * 0.8);
 });
