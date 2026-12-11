@@ -14,7 +14,7 @@ import type { EvalContext } from '../evaluate'
 import type { Value } from '../values'
 
 /** The groups functions are listed under in autocomplete. */
-export type FunctionCategory = 'Math' | 'Statistical' | 'Logical' | 'Info' | 'Text' | 'Date' | 'Lookup' | 'Array' | 'Financial'
+export type FunctionCategory = 'Math' | 'Statistical' | 'Logical' | 'Info' | 'Text' | 'Date' | 'Lookup' | 'Array' | 'Financial' | 'Engineering'
 
 /** An argument that is evaluated only when the function asks for it (IF's untaken branch never runs). */
 export type Thunk = () => Value

@@ -98,5 +98,14 @@ export function textArg(args: readonly Value[], index: number): string | CellErr
 	return toText(toScalar(args[index]))
 }
 
+/**
+ * `#NUM!` for a numeric argument outside its domain, worded as Sheets words it.
+ * @param position - the 1-based parameter
+ * @param should - what it should be: "greater than 0", "between 0 and 1 exclusive"
+ */
+export function outOfRange(name: string, position: number, value: number, should: string): CellError {
+	return err('#NUM!', `Function ${name} parameter ${position} value is ${value}. It should be ${should}.`)
+}
+
 /** Whether a value read from an argument is an error, narrowing the success type. */
 export const failed = (value: unknown): value is CellError => isCellError(value)

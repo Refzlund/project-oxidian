@@ -1,0 +1,252 @@
+/*
+	──────────────────────────────
+	          CONVERT
+	──────────────────────────────
+	Google Sheets' CONVERT with its unit codes (case-sensitive, as in Sheets): the units its help
+	page lists by category, Excel's alternative spellings of them (`s`, `mn`, `L`, `cel`…), metric
+	prefixes (`kg`, `cm`, `kPa`) and binary prefixes for bits and bytes (`Kibyte`), and any length
+	squared or cubed (`cm^2`, `ft3`).
+
+	→ NOTE: not formula.js: its table reads "C" as coulomb (so `CONVERT(32, "C", "F")` is #N/A
+	  where Sheets gives 89.6), its electronvolt is 1.602 J instead of 1.602e-19 J, its
+	  astronomical unit 1.5e-11 m, its pica and Pica swapped, and "h" both hour and horsepower.
+	→ Results are rounded to 15 significant digits, as Sheets shows them, so
+	  `CONVERT(1, "in", "cm")` is exactly 2.54.
+*/
+
+import { isCellError } from '../../model'
+import { err, toNumber, toText, type Scalar } from '../values'
+import { lifted } from './arguments'
+import { define, type FunctionDefinition } from './definition'
+
+/** What a unit measures; only units of the same quantity convert. */
+type Quantity =
+	| 'mass'
+	| 'length'
+	| 'time'
+	| 'pressure'
+	| 'force'
+	| 'energy'
+	| 'power'
+	| 'magnetism'
+	| 'temperature'
+	| 'volume'
+	| 'area'
+	| 'information'
+	| 'speed'
+
+/** One unit: its quantity, its size in that quantity's base unit, and whether it takes prefixes. */
+interface Unit {
+	quantity: Quantity
+	/** The unit in base units (kg, m, s, Pa, N, J, W, T, kelvin, m³, m², bit, m/s). */
+	factor: number
+	/** Takes a metric prefix (`k`, `m`…), or binary ones for `bit` and `byte`. */
+	prefixable: boolean
+}
+
+/** Inches in metres, for the derived lengths. */
+const inch = 0.0254
+
+/** Units by code; each row lists the codes that name the unit. */
+const unitRows: [codes: string[], quantity: Quantity, factor: number, prefixable?: boolean][] = [
+	[['g'], 'mass', 0.001, true],
+	[['u'], 'mass', 1.66053886282828e-27, true],
+	[['grain'], 'mass', 6.479891e-5],
+	[['ozm'], 'mass', 0.028349523125],
+	[['lbm'], 'mass', 0.45359237],
+	[['stone'], 'mass', 6.35029318],
+	[['sg'], 'mass', (0.45359237 * 9.80665) / 0.3048],
+	[['cwt', 'shweight'], 'mass', 45.359237],
+	[['uk_cwt', 'lcwt', 'hweight'], 'mass', 50.80234544],
+	[['ton'], 'mass', 907.18474],
+	[['uk_ton', 'LTON', 'brton'], 'mass', 1016.0469088],
+
+	[['m'], 'length', 1, true],
+	[['ang'], 'length', 1e-10, true],
+	[['Picapt', 'Pica'], 'length', inch / 72],
+	[['pica'], 'length', inch / 6],
+	[['in'], 'length', inch],
+	[['ft'], 'length', 12 * inch],
+	[['yd'], 'length', 36 * inch],
+	[['ell'], 'length', 1.143],
+	[['mi'], 'length', 1609.344],
+	[['survey_mi'], 'length', 6336000 / 3937],
+	[['Nmi'], 'length', 1852],
+	[['ly'], 'length', 9460730472580800, true],
+	[['parsec', 'pc'], 'length', 30856775814671900, true],
+
+	[['sec', 's'], 'time', 1, true],
+	[['min', 'mn'], 'time', 60],
+	[['hr'], 'time', 3600],
+	[['day', 'd'], 'time', 86400],
+	[['yr'], 'time', 31557600],
+
+	[['Pa', 'p'], 'pressure', 1, true],
+	[['mmHg'], 'pressure', 133.322, true],
+	[['Torr'], 'pressure', 101325 / 760],
+	[['psi'], 'pressure', 6894.757293168361],
+	[['atm', 'at'], 'pressure', 101325, true],
+
+	[['dyn', 'dy'], 'force', 1e-5, true],
+	[['pond'], 'force', 0.00980665, true],
+	[['N'], 'force', 1, true],
+	[['lbf'], 'force', 4.4482216152605],
+
+	[['eV', 'ev'], 'energy', 1.602176634e-19, true],
+	[['e'], 'energy', 1e-7, true],
+	[['J'], 'energy', 1, true],
+	[['flb'], 'energy', 0.3048 * 4.4482216152605],
+	[['c'], 'energy', 4.184, true],
+	[['cal'], 'energy', 4.1868, true],
+	[['BTU', 'btu'], 'energy', 1055.05585262],
+	[['Wh', 'wh'], 'energy', 3600, true],
+	[['HPh', 'hh'], 'energy', 745.69987158227022 * 3600],
+
+	[['W', 'w'], 'power', 1, true],
+	[['PS'], 'power', 735.49875],
+	[['HP', 'h'], 'power', 745.69987158227022],
+
+	[['ga'], 'magnetism', 1e-4, true],
+	[['T'], 'magnetism', 1, true],
+
+	[['tsp'], 'volume', 4.92892159375e-6],
+	[['tspm'], 'volume', 5e-6],
+	[['tbs'], 'volume', 3 * 4.92892159375e-6],
+	[['oz'], 'volume', 6 * 4.92892159375e-6],
+	[['cup'], 'volume', 48 * 4.92892159375e-6],
+	[['pt', 'us_pt'], 'volume', 96 * 4.92892159375e-6],
+	[['uk_pt'], 'volume', 5.6826125e-4],
+	[['qt'], 'volume', 192 * 4.92892159375e-6],
+	[['uk_qt'], 'volume', 2 * 5.6826125e-4],
+	[['gal'], 'volume', 3.785411784e-3],
+	[['uk_gal'], 'volume', 4.54609e-3],
+	[['l', 'L', 'lt'], 'volume', 1e-3, true],
+	[['bushel'], 'volume', 0.03523907016688],
+	[['barrel'], 'volume', 42 * 3.785411784e-3],
+	[['MTON'], 'volume', 40 * (12 * inch) ** 3],
+	[['GRT', 'regton'], 'volume', 100 * (12 * inch) ** 3],
+
+	[['ar'], 'area', 100],
+	[['Morgen'], 'area', 2500],
+	[['uk_acre'], 'area', 4046.8564224],
+	[['us_acre'], 'area', 43560 * (1200 / 3937) ** 2],
+	[['ha'], 'area', 10000],
+
+	[['bit'], 'information', 1, true],
+	[['byte'], 'information', 8, true],
+
+	[['m/hr', 'm/h'], 'speed', 1 / 3600, true],
+	[['mph'], 'speed', 0.44704],
+	[['kn'], 'speed', 1852 / 3600],
+	[['admkn'], 'speed', 1853.184 / 3600],
+	[['m/s', 'm/sec'], 'speed', 1, true]
+]
+
+/** Every unit by each of its codes. */
+const units = new Map<string, Unit>(
+	unitRows.flatMap(([codes, quantity, factor, prefixable = false]) => codes.map((code) => [code, { quantity, factor, prefixable }] as const))
+)
+
+/** Metric prefixes, longest first so `da` wins over `d`. */
+const metricPrefixes: [string, number][] = [
+	['da', 1e1], ['Y', 1e24], ['Z', 1e21], ['E', 1e18], ['P', 1e15], ['T', 1e12], ['G', 1e9], ['M', 1e6], ['k', 1e3], ['h', 1e2],
+	['d', 1e-1], ['c', 1e-2], ['m', 1e-3], ['u', 1e-6], ['µ', 1e-6], ['n', 1e-9], ['p', 1e-12], ['f', 1e-15], ['a', 1e-18], ['z', 1e-21], ['y', 1e-24]
+]
+
+/** Binary prefixes, for `bit` and `byte` only. */
+const binaryPrefixes: [string, number][] = [
+	['Yi', 2 ** 80], ['Zi', 2 ** 70], ['Ei', 2 ** 60], ['Pi', 2 ** 50], ['Ti', 2 ** 40], ['Gi', 2 ** 30], ['Mi', 2 ** 20], ['ki', 2 ** 10], ['Ki', 2 ** 10]
+]
+
+/** A code as a unit: exact codes first, then prefixed ones, then lengths squared or cubed. */
+function unitOf(code: string): Unit | null {
+	const exact = units.get(code)
+	if (exact) return exact
+
+	for (const [prefix, scale] of [...binaryPrefixes, ...metricPrefixes]) {
+		if (!code.startsWith(prefix)) continue
+		const rest = code.slice(prefix.length)
+		const unit = units.get(rest)
+		const binary = binaryPrefixes.some(([p]) => p === prefix)
+		if (!unit?.prefixable) continue
+		if (binary && unit.quantity !== 'information') continue
+		return { ...unit, factor: unit.factor * scale }
+	}
+
+	const power = /^(.+?)\^?([23])$/.exec(code)
+	if (power) {
+		const length = unitOf(power[1])
+		if (length?.quantity === 'length') {
+			const exponent = Number(power[2])
+			return { quantity: exponent === 2 ? 'area' : 'volume', factor: length.factor ** exponent, prefixable: false }
+		}
+	}
+	return null
+}
+
+/**
+ * A temperature scale: how a reading becomes degrees Celsius and back.
+ * → Celsius, not kelvin, is the pivot: going through kelvin adds and removes 273.15, which leaves
+ *   `CONVERT(68, "F", "C")` at 20.0000000000001 where Excel's example gives 20.
+ */
+interface TemperatureScale {
+	toCelsius: (value: number) => number
+	fromCelsius: (celsius: number) => number
+}
+
+/** A scale that is degrees Celsius offset by `zero` (the scale's reading at 0 °C) and multiplied by `perDegree`. */
+const linearScale = (perDegree: number, zero: number): TemperatureScale => ({
+	toCelsius: (value) => (value - zero) / perDegree,
+	fromCelsius: (celsius) => celsius * perDegree + zero
+})
+
+/** Temperature codes by name. */
+const temperatures: Record<string, TemperatureScale> = {
+	C: linearScale(1, 0),
+	cel: linearScale(1, 0),
+	F: linearScale(9 / 5, 32),
+	fah: linearScale(9 / 5, 32),
+	K: linearScale(1, 273.15),
+	kel: linearScale(1, 273.15),
+	Rank: linearScale(9 / 5, 491.67),
+	Reau: linearScale(4 / 5, 0)
+}
+
+/** A temperature code (`C`, `F`, `K`, or kelvin with a metric prefix like `mK`) as its scale, or null. */
+function temperatureOf(code: string): TemperatureScale | null {
+	if (Object.hasOwn(temperatures, code)) return temperatures[code]
+	const prefix = metricPrefixes.find(([symbol]) => `${symbol}K` === code)
+	if (!prefix) return null
+	const scale = prefix[1]
+	return { toCelsius: (value) => value * scale - 273.15, fromCelsius: (celsius) => (celsius + 273.15) / scale }
+}
+
+/** `#N/A` for a unit code CONVERT doesn't know, or two units that measure different things. */
+const invalidUnits = (from: string, to: string) => err('#N/A', `Function CONVERT parameter 2 and 3 ('${from}', '${to}') are not compatible units.`)
+
+/** CONVERT for one value: a number between two units of the same quantity. */
+const convert = lifted(([valueArg, fromArg, toArg]): Scalar => {
+	const value = toNumber(valueArg, 'CONVERT', 1)
+	const from = toText(fromArg)
+	const to = toText(toArg)
+	if (isCellError(value)) return value
+	if (isCellError(from)) return from
+	if (isCellError(to)) return to
+
+	const fromTemperature = temperatureOf(from)
+	const toTemperature = temperatureOf(to)
+	if (fromTemperature || toTemperature) {
+		if (!fromTemperature || !toTemperature) return invalidUnits(from, to)
+		return Number(toTemperature.fromCelsius(fromTemperature.toCelsius(value)).toPrecision(15))
+	}
+
+	const fromUnit = unitOf(from)
+	const toUnit = unitOf(to)
+	if (!fromUnit || !toUnit || fromUnit.quantity !== toUnit.quantity) return invalidUnits(from, to)
+	return Number(((value * fromUnit.factor) / toUnit.factor).toPrecision(15))
+})
+
+/** CONVERT. */
+export const convertFunctions: FunctionDefinition[] = [
+	define('Engineering', 'CONVERT(value, start_unit, end_unit)', 'Converts a number from one unit of measure to another, such as "in" to "cm" or "C" to "F".', convert)
+]

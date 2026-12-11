@@ -6,24 +6,32 @@
 	shows while typing. One library serves cells, note formulas and drawings ("Formulas in
 	spreadsheets": this task owns the library).
 
-	→ NOTE: some implementations (PMT, FV, PV, IRR, RATE) come from formula.js
-	  (https://github.com/formulajs/formulajs), MIT licensed, © Formulajs. Each one used is
-	  checked against Google Sheets' answers in the tests.
+	→ NOTE: some implementations (PMT, FV, PV, IRR, RATE, several distributions, Bessel) come
+	  from formula.js (https://github.com/formulajs/formulajs), MIT licensed, © Formulajs. Each one
+	  used is checked against Google Sheets' answers in the tests; see `formulajs.ts`.
 */
 
 import { arrayFunctions } from './array'
 import { conditionalFunctions } from './conditional'
+import { convertFunctions } from './convert'
 import { dateFunctions } from './date'
 import type { FunctionDefinition } from './definition'
+import { discreteDistributionFunctions } from './discrete-distributions'
+import { distributionFunctions } from './distributions'
 import { financialFunctions } from './financial'
+import { hypothesisTestFunctions } from './hypothesis-tests'
 import { infoFunctions } from './info'
+import { leastSquaresFunctions } from './least-squares'
 import { logicalFunctions } from './logical'
 import { lookupFunctions } from './lookup'
 import { mathFunctions } from './math'
+import { matrixFunctions } from './matrix'
+import { radixFunctions } from './radix'
 import { rankingFunctions } from './ranking'
 import { referenceFunctions } from './references'
 import { regexFunctions } from './regex'
 import { regressionFunctions } from './regression'
+import { specialFunctions } from './special'
 import { statisticsFunctions } from './statistics'
 import { textFunctions } from './text'
 import { trigonometryFunctions } from './trigonometry'
@@ -45,7 +53,15 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 		...lookupFunctions,
 		...referenceFunctions,
 		...arrayFunctions,
-		...financialFunctions
+		...financialFunctions,
+		...specialFunctions,
+		...radixFunctions,
+		...convertFunctions,
+		...distributionFunctions,
+		...discreteDistributionFunctions,
+		...hypothesisTestFunctions,
+		...leastSquaresFunctions,
+		...matrixFunctions
 	]
 )
 
