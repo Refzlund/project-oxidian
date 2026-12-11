@@ -70,6 +70,8 @@ describe('complex arithmetic', () => {
 		expect(operate('/', complex(1e200, 1e200), complex(1e200, 1e200))).toEqual(complex(1, 0))
 		expect(operate('/', complex(1, 0), complex(1e-170, 1e-170))).toEqual(complex(5e169, -5e169))
 		expect(operate('/', complex(1, 0), complex(1e-170, 2e-170))).toEqual(complex(2e169, -4e169))
+		expect(operate('/', complex(4, 2), 2)).toEqual(complex(2, 1))
+		expect(operate('/', complex(1, 1), complex(1e200, 1e-200))).toEqual(complex(1e-200, 1e-200))
 	})
 
 	test('dividing by 0 + 0i and the remainder are errors', () => {
