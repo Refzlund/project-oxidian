@@ -43,8 +43,6 @@ test("the limited key can't read the vault, open a socket, or change anything el
 		const e = await call().catch((x) => x);
 		expect(e.code).toBe('forbidden');
 	}
-	// No socket: it isn't given a ticket for one (and the vault would close it anyway).
-	expect((await widget.ticket().catch((x) => x)).code).toBe('forbidden');
 });
 
 test('it can subscribe and tick a to-do; the open editor on the laptop sees it live, and the disk follows', async () => {
@@ -121,4 +119,34 @@ test("a widget key sees and changes only the folders it was paired with", async 
 	expect((await laptop.engine.api.invite('widget').catch((x) => x)).code).toBe('bad-request');
 	expect((await laptop.engine.api.invite('widget', false, ['.obsidian']).catch((x) => x)).code).toBe('bad-request');
 	expect(laptop.fs.text('Diary/secret.md')).toBe('my diary: zanzibar\n- [ ] private task\n');
+});
+
+test('its socket only listens: it hears its own subscriptions change, nothing else, and is closed if it talks', async () => {
+	await widget.subscribe({ id: 'listen', filter: 'file.inFolder("Lists")', text: true });
+	const ws = new WebSocket(widget.socketUrl(await widget.ticket()));
+	const heard: { t: string; id?: string; added?: { path: string }[]; changed?: { path: string }[] }[] = [];
+	let closed = null as number | null;
+	ws.onmessage = (e) => heard.push(JSON.parse(String(e.data)));
+	ws.onclose = (e) => (closed = e.code);
+	await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+
+	// Inside its folders: the change arrives at once, over the socket.
+	laptop.fs.put('Lists/shopping.md', laptop.fs.text('Lists/shopping.md') + '- [ ] bread\n');
+	await world.settle();
+	await until(() => heard.some((m) => m.t === 'sub' && m.id === 'listen'), 5000);
+	// Outside them, and everything the laptops are told (the log moving, people, notes): never.
+	laptop.fs.put('Private/secret.md', 'not for the phone\n');
+	await world.settle();
+	expect(heard.filter((m) => m.t !== 'sub')).toEqual([]);
+	// Only its own subscriptions, and only notes inside its folders (`everything` matches any note).
+	expect([...new Set(heard.map((m) => m.id))].sort()).toEqual(['everything', 'listen', 'shop']);
+	const paths = heard.flatMap((m) => [...(m.added ?? []), ...(m.changed ?? [])].map((i) => i.path));
+	expect(paths).toContain('Lists/shopping.md');
+	expect(paths.filter((p) => !p.startsWith('Lists/') && !p.startsWith('Calendar/'))).toEqual([]);
+
+	// It may not send anything: the vault closes the socket.
+	ws.send(JSON.stringify({ t: 'open', file: 'x' }));
+	await until(() => closed !== null, 5000);
+	expect(closed).toBe(4003);
+	await widget.unsubscribe('listen');
 });

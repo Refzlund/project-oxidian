@@ -149,6 +149,10 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(status)
     }
 
+    /** @description A live connection's address for the open app (contract `liveSocket`). */
+    @Command
+    fun liveSocket(invoke: Invoke) = run(invoke) { invoke.ok(JSONObject().put("url", Core.liveSocketUrl())) }
+
     /** @description Forgets the pairing (asking the server to revoke this phone first when online). */
     @Command
     fun unpair(invoke: Invoke) = run(invoke) {

@@ -846,6 +846,20 @@ object Core {
     // ── Push ──
 
     /**
+     * @description The address of a live connection to the server for the open app (`LiveUpdates` in the webview):
+     * a fresh one-minute ticket, signed in as this phone. The server sends this phone's subscription changes over it
+     * the moment they happen; the socket only listens.
+     * @returns the `wss://` (or `ws://`) address, ticket included
+     * @throws ApiError when not paired, offline, or the server refuses (a server before 0.1.26 refuses a phone)
+     */
+    suspend fun liveSocketUrl(): String = withContext(Dispatchers.IO) {
+        val pairing = pairing() ?: throw ApiError("not-paired", 0)
+        val ticket = authed { api, token -> api.call("POST", "ticket", JSONObject(), token) }.str("ticket")
+            ?: throw ApiError("server-error", 200)
+        "${pairing.server.trimEnd('/')}/api/vaults/${pairing.vaultId}/socket?ticket=${Api.query(ticket)}".replaceFirst(Regex("^http"), "ws")
+    }
+
+    /**
      * @description Sends the push token to the server (null stops pushes); remembers whether it worked.
      * @param token - FCM's registration token
      */

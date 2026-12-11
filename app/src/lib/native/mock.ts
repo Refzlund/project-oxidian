@@ -316,6 +316,10 @@ const handlers: Handlers = {
 		save()
 		return snapshot()
 	},
+	// The browser preview has no server to listen to.
+	liveSocket: () => {
+		throw new Error('no server in the preview')
+	},
 	command: ({ cmd }) => command(cmd),
 	findNotes: ({ q }) => {
 		const words = q.toLowerCase().split(/\s+/).filter(Boolean)
