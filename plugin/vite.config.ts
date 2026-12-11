@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import manifest from './manifest.json' with { type: 'json' }
+import { mathWorker } from './scripts/math-worker'
+import { strayScripts } from './scripts/single-file'
 
 /** The vault this project lives in: .code/plugin → .code → Oxidian → Projects → vault. */
 // node:url rather than Bun.fileURLToPath: svelte-check loads this config under Node.
@@ -16,6 +18,11 @@ function installIntoVault(): Plugin {
 		name: 'oxidian:install-into-vault',
 		apply: 'build',
 		async closeBundle() {
+			// Obsidian installs main.js alone: any other script would be missing at runtime.
+			const strays = strayScripts(join(import.meta.dirname, 'dist'))
+			if (strays.length) {
+				this.error(`Not installed: the build must be main.js alone, but it also wrote ${strays.join(', ')}.`)
+			}
 			// A plugin that throws while loading isn't installed (Obsidian would only say "Failed to load").
 			const check = Bun.spawnSync([process.execPath, 'scripts/load-check.ts', 'dist/main.js'], {
 				cwd: import.meta.dirname,
@@ -42,7 +49,7 @@ function installIntoVault(): Plugin {
 export default defineConfig(({ mode }) => {
 	const dev = mode === 'development'
 	return {
-		plugins: [svelte({ compilerOptions: { css: 'injected' } }), installIntoVault()],
+		plugins: [svelte({ compilerOptions: { css: 'injected' } }), mathWorker(), installIntoVault()],
 		define: { 'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production') },
 		build: {
 			lib: { entry: 'src/main.ts', formats: ['cjs'], fileName: () => 'main.js' },
@@ -54,7 +61,8 @@ export default defineConfig(({ mode }) => {
 			rollupOptions: {
 				// Provided by Obsidian at runtime.
 				external: ['obsidian', 'electron', /^@codemirror\//, /^@lezer\//, ...builtinModules],
-				output: { exports: 'default' }
+				// A dynamic import() is inlined, never written as a second file Obsidian wouldn't install.
+				output: { exports: 'default', codeSplitting: false }
 			}
 		}
 	}
