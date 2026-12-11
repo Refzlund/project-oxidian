@@ -38,8 +38,10 @@ class MainActivity : TauriActivity() {
     //   (a second on an emulator, far longer on a phone saving battery). So a widget's new settings, or a fetch the
     //   app had just started, showed late after leaving with Back (0.1.3: the process died within a second).
     // → GOTCHA: a callback, not an onBackPressed override: with predictive back (targeting Android 16) the system
-    //   never calls onBackPressed. WryActivity's own callback, added later, still takes Back first while the
-    //   webview has a page to go back to, and hands it on to this one when it hasn't.
+    //   never calls onBackPressed. Tauri's own back callback (its AppPlugin, registered after onCreate, so it wins)
+    //   takes Back while the webview has a page to go back to or the page listens for Back (onBackButtonPress, as
+    //   the QR scan does), and is switched off otherwise, which lets Back reach this one.
+    // → NOTE: as this one is always on, Back from the first page doesn't show Android's back-to-home preview.
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         moveTaskToBack(true)

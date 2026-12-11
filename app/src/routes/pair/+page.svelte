@@ -67,12 +67,24 @@
 				error = 'The app needs the camera to scan the code. Allow it in Android’s settings, or paste the link instead.'
 				return
 			}
-			const result = await scanner.scan({ formats: [scanner.Format.QRCode] })
+			// → GOTCHA: the camera covers the app with no cancel button, and Back with no page to go back to only
+			//   sends the app to the background (MainActivity), so reopening it showed the camera again. While
+			//   scanning, Back cancels the scan instead (the "cancelled" error below is harmless).
+			const { onBackButtonPress } = await import('@tauri-apps/api/app')
+			const back = await onBackButtonPress(() => void scanner.cancel())
+			let result: Awaited<ReturnType<typeof scanner.scan>>
+			try {
+				result = await scanner.scan({ formats: [scanner.Format.QRCode] })
+			} finally {
+				await back.unregister()
+			}
 			await pair(result.content)
 		} catch (e) {
 			// REPORT: a cancelled or failed scan is said plainly; pasting still works.
 			console.error('[oxidian-companion] scanning failed', e)
-			error = /cancel/i.test(String(e)) ? null : 'The code couldn’t be read. Try again, or paste the link instead.'
+			// The plugin rejects with `{message: 'cancelled'}`, an object, not a string or an Error.
+			const message = e instanceof Error ? e.message : typeof e === 'object' && e !== null && 'message' in e ? String(e.message) : String(e)
+			error = /cancel/i.test(message) ? null : 'The code couldn’t be read. Try again, or paste the link instead.'
 		}
 	}
 </script>
