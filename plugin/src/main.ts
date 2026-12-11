@@ -7,6 +7,8 @@ import { registerFormatting } from './features/formatting'
 import { registerImageBar } from './features/image-bar'
 import { registerImageProperties } from './features/image-properties'
 import { registerLocations } from './features/locations'
+import { registerMath } from './features/math'
+import type { MathHost } from './features/math/engines/host'
 import { registerNotebookNavigator } from './features/notebook-navigator'
 import { registerPlots } from './features/plots'
 import { registerSheets } from './features/sheets'
@@ -23,9 +25,12 @@ export default class OxidianPlugin extends Plugin {
 	settings = new SettingsStore(this)
 	sync!: SyncController
 	updates!: Updates
+	/** Runs mathjs and nerdamer jobs off the main thread (`features/math`). */
+	maths!: MathHost
 
 	async onload() {
 		await this.settings.load()
+		this.maths = registerMath(this)
 
 		this.applyCssVariables()
 		this.settings.onChange(() => this.applyCssVariables())
