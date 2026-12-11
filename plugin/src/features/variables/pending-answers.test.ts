@@ -95,7 +95,7 @@ function setup(notes: Record<string, Note>) {
 	} as unknown as App
 	const service = new VariablesService(app, clock.timers)
 	// As `registerVariables` does: an answer that changed refreshes the notes waiting for one.
-	engine.jobs.onChange(() => service.refresh.pending())
+	engine.jobs.onChange((keys) => service.refresh.pending(keys))
 
 	const on = { enabled: true, readingView: true, livePreview: true, saveToFrontmatter: true }
 	const plugin = { app, settings: { data: { variables: on, math: on } }, registerEvent: () => {}, register: () => {} } as unknown as OxidianPlugin
@@ -174,7 +174,7 @@ describe('a calculation whose answer arrives later', () => {
 		clock.flush()
 		const shown = render('Here.md')
 		expect(shown.innerHTML).toBe(
-			'<p>MATHJS.EVALUATE("slow") =<span class="oxidian-answer oxidian-answer--pending" aria-label="Gave up after 10 s."> gave up <button class="oxidian-try-again">Try again</button></span></p>'
+			'<p>MATHJS.EVALUATE("slow") =<span class="oxidian-answer oxidian-answer--pending" aria-label="Gave up after 10 s."> gave up <button class="oxidian-try-again" type="button">Try again</button></span></p>'
 		)
 		// Drawn again with nothing changed, it stays given up: no new job.
 		read('Here.md')
@@ -219,10 +219,80 @@ describe('refreshing when an answer arrives', () => {
 		expect(log).toEqual(['oxidian:values-arrived', 'redraw Waiting.md'])
 	})
 
-	test('a `{{=…}}` worked out only when drawn counts as waiting too', () => {
+	test('a `{{=…}}` worked out only when drawn counts as waiting too, and a later evaluation can’t drop it', () => {
 		const { read, service } = setup({ 'Here.md': { text: 'Answer: {{=MATHJS.EVALUATE("3")}}', frontmatter: {} } })
 		read('Here.md')
 		expect(service.pendingPaths).toEqual(new Set(['Here.md']))
+		// The note worked out again without drawing the `{{=…}}`: it is still waiting for it.
+		service.evaluate(service.scan('Answer: {{=MATHJS.EVALUATE("3")}} ', 'Here.md'), 'Here.md')
+		expect(service.pendingPaths).toEqual(new Set(['Here.md']))
+	})
+
+	test('only the waiting notes’ evaluations are dropped; another note keeps its own', async () => {
+		const { read, service } = setup({
+			'Waiting.md': { text: 'MATHJS.EVALUATE("2+2") =', frontmatter: {} },
+			'Plain.md': { text: '1 + 1 =', frontmatter: {} }
+		})
+		read('Waiting.md')
+		const plainScan = service.scan('1 + 1 =', 'Plain.md')
+		const before = service.evaluate(plainScan, 'Plain.md')
+		await engine.answer('4')
+		clock.flush()
+		expect(service.evaluate(plainScan, 'Plain.md')).toBe(before)
+	})
+
+	test('a note whose answer gave up is not redrawn when other answers arrive, only when it is tried again', async () => {
+		const { read, render, log } = setup({
+			'Gave up.md': { text: 'MATHJS.EVALUATE("slow") =', frontmatter: {} },
+			'Other.md': { text: 'MATHJS.EVALUATE("other") =', frontmatter: {} }
+		})
+		read('Gave up.md')
+		engine.start()
+		engine.advance(10_000)
+		await settled()
+		clock.flush()
+		const shown = render('Gave up.md')
+		read('Other.md')
+		log.length = 0
+		await engine.answer('fine')
+		clock.flush()
+		expect(log.filter((entry) => entry.startsWith('redraw'))).toEqual(['redraw Other.md'])
+
+		log.length = 0
+		shown.querySelector('button')!.click()
+		clock.flush()
+		expect(log.filter((entry) => entry.startsWith('redraw'))).toEqual(['redraw Gave up.md'])
+	})
+
+	test('a `{{=…}}` still being worked out shows "working…" in its place, not an error', () => {
+		const { read } = setup({ 'Here.md': { text: 'Answer: {{=MATHJS.EVALUATE("3")}}', frontmatter: {} } })
+		expect(read('Here.md')).toBe('<p>Answer: <span class="oxidian-ref oxidian-answer--pending"></span></p>')
+		engine.advance(150)
+		clock.flush()
+		expect(read('Here.md')).toBe(
+			'<p>Answer: <span class="oxidian-answer oxidian-answer--pending oxidian-ref" aria-label="Working on the answer…">working…</span></p>'
+		)
+	})
+})
+
+describe('random numbers while waiting', () => {
+	test('an answer arriving keeps RAND as it was in the note, so its job is not asked again', async () => {
+		const { read } = setup({ 'Here.md': { text: 'MATHJS.EVALUATE(RAND()) =', frontmatter: {} } })
+		read('Here.md')
+		await engine.answer('done')
+		clock.flush()
+		expect(read('Here.md')).toBe('<p>MATHJS.EVALUATE(RAND()) =<span class="oxidian-answer"> done</span></p>')
+		expect(engine.sent()).toHaveLength(1)
+	})
+
+	test('a change elsewhere draws new ones', async () => {
+		const { read, service } = setup({ 'Here.md': { text: 'MATHJS.EVALUATE(RAND()) =', frontmatter: {} } })
+		read('Here.md')
+		await engine.answer('done')
+		service.invalidate()
+		read('Here.md')
+		engine.start()
+		expect(engine.sent()).toHaveLength(2)
 	})
 })
 
@@ -251,6 +321,20 @@ describe('saving to `variables` meanwhile', () => {
 		await settled()
 		expect(writes).toHaveLength(2)
 		expect(reads).toHaveLength(readsBefore)
+	})
+
+	test('a variable whose formula met a pending answer is pending, even where COUNT dropped it', async () => {
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$n = COUNT(MATHJS.EVALUATE("2+2"), 5)**', frontmatter: { variables: { $n: 7 } } } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+		await saved('Here.md')
+		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $n: 7 } })
+		expect(writes).toEqual([])
+
+		await engine.answer(4)
+		clock.flush()
+		await settled()
+		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $n: 2 } })
 	})
 
 	test('a note with nothing pending is not saved again on a refresh', async () => {

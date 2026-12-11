@@ -48,7 +48,9 @@ export function answerValueText(answer: Answer): string | null {
 	──────────────────────────────
 	An answer a maths job is still working out (`math/jobs.ts`) shows nothing for its first moments,
 	then a muted "working…"; past the time limit, "gave up" with a "Try again" button that runs the job
-	again with double the time. Neither is an answer: Tab and a click never write it into the note.
+	again with double the time (the command "Try again maths that gave up" does it for all). Neither is
+	an answer: Tab and a click never write it into the note. A `{{=…}}` still being worked out shows the
+	same in its place.
 */
 
 /** The pending answer's element, on top of `answerClass` (which gives it the place of the answer it stands for). */
@@ -86,19 +88,33 @@ export function renderPendingAnswer(job: JobRef, spacing: string, reason: string
 	const working = job.state === 'working'
 	const el = createSpan({ cls: [answerClass, pendingAnswerClass], text: `${spacing}${working ? 'working…' : 'gave up '}` })
 	el.setAttr('aria-label', reason)
-	if (working) return el
-	const button = el.createEl('button', { cls: tryAgainClass, text: 'Try again' })
-	// The editor would otherwise take the press as a click into the text (or a drag).
-	button.addEventListener('mousedown', (event) => {
-		event.preventDefault()
-		event.stopPropagation()
-	})
+	if (!working) el.append(tryAgainButton(job))
+	return el
+}
+
+/**
+ * @description The "Try again" button of an answer that gave up, in a note, a drawing's text or a
+ * spreadsheet cell (`Pane.svelte`). Side effects: a click (or Enter or Space on it) runs the job again
+ * with double the time (`MathJobs.retry`).
+ */
+export function tryAgainButton(job: JobRef): HTMLButtonElement {
+	const button = createEl('button', { cls: tryAgainClass, text: 'Try again' })
+	button.setAttr('type', 'button')
+	// What is around it would take a press as its own: the editor as a click into the text, a drawing
+	// being edited by capturing the pointer (so the click never reaches the button), a grid as a selection
+	// or, pressed twice, as editing the cell.
+	for (const kind of ['pointerdown', 'mousedown', 'dblclick'] as const) {
+		button.addEventListener(kind, (event) => {
+			if (kind === 'mousedown') event.preventDefault()
+			event.stopPropagation()
+		})
+	}
 	button.addEventListener('click', (event) => {
 		event.preventDefault()
 		event.stopPropagation()
 		mathJobs()?.retry(job.key)
 	})
-	return el
+	return button
 }
 
 /**
@@ -149,6 +165,13 @@ export function renderReference(
 	onResize?: RenderInfo['onResize'],
 	inCalculation = false
 ): HTMLElement {
+	// A `{{=…}}` (or a value read from a sheet) still being worked out: as a pending answer, not an error.
+	if ('error' in result && result.job) {
+		if (result.job.quiet) return createSpan({ cls: [referenceClass, pendingAnswerClass] })
+		const el = renderPendingAnswer(result.job, '', result.error)
+		el.addClass(referenceClass)
+		return el
+	}
 	if ('error' in result) {
 		const el = createSpan({ cls: [referenceClass, `${referenceClass}--error`], text: `{{${raw}}}` })
 		el.setAttr('aria-label', result.error)

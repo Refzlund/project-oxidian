@@ -71,14 +71,33 @@ export function resolveData(source: ChartDataSource, context: DataContext): Data
 function resolveRows(rows: unknown[], context: DataContext): DataResult {
 	const problems: CellProblem[] = []
 	const resolver = context.resolverAt?.(context.position)
+	const read = cellReader()
 	const table = rows.map((row, r) =>
 		(Array.isArray(row) ? row : [row]).map((cell, c) => {
-			const read = readCell(cell, resolver)
-			if (read.problem) problems.push({ row: r, column: c, message: read.problem })
-			return read.value
+			const { value, problem } = read(cell, resolver)
+			if (problem) problems.push({ row: r, column: c, message: problem })
+			return value
 		})
 	)
 	return { table: { rows: table }, problems }
+}
+
+/**
+ * `readCell` for one chart's cells, which stops working cells out at the first answer still being worked
+ * out (a maths job's): every later expression waits as it does, so a chart of many such cells asks for one
+ * new answer per drawing, not one per cell at once; it is drawn again when the answer arrives.
+ */
+function cellReader(): (cell: unknown, resolver: Resolver | undefined) => { value: ChartCell; problem?: string } {
+	let waiting: string | null = null
+	return (cell, resolver) => {
+		if (waiting !== null && typeof cell === 'string' && cell.trim() && resolver) {
+			const node = parseStrict(cell.trim())
+			if ((node && usesValues(node)) || cell.includes('{{')) return { value: null, problem: waiting }
+		}
+		const read = readCell(cell, resolver)
+		if (read.pending) waiting = read.problem ?? waiting
+		return read
+	}
 }
 
 /** A Markdown table of the note, by its block id. */
@@ -89,12 +108,13 @@ function resolveTable(id: string, context: DataContext): DataResult {
 	const table = findTables(context.noteText).find((t) => t.id === wanted)
 	if (!table) return { error: `There's no table with the block id ^${wanted} in this note.` }
 	const problems: CellProblem[] = []
+	const read = cellReader()
 	const rows = table.rows.map((row, r) => {
 		const resolver = context.resolverAt?.(table.rowOffsets[r])
 		return row.map((text, c) => {
-			const read = readCell(text, resolver)
-			if (read.problem) problems.push({ row: r, column: c, message: read.problem })
-			return read.value
+			const { value, problem } = read(text, resolver)
+			if (problem) problems.push({ row: r, column: c, message: problem })
+			return value
 		})
 	})
 	return { table: { rows }, problems }
@@ -176,9 +196,10 @@ const referenceInText = /\{\{([^{}\n]+)\}\}/g
  * One cell, as written in typed rows or a table.
  * @param cell - a number, text or `null` as written
  * @param resolver - values at the cell's place; absent: expressions stay as written
- * @returns the cell's value, and a problem when it couldn't be worked out (the value is then `null`)
+ * @returns the cell's value, and a problem when it couldn't be worked out (the value is then `null`);
+ *   `pending` when that is because an answer is still being worked out
  */
-export function readCell(cell: unknown, resolver: Resolver | undefined): { value: ChartCell; problem?: string } {
+export function readCell(cell: unknown, resolver: Resolver | undefined): { value: ChartCell; problem?: string; pending?: true } {
 	if (cell === null || cell === undefined) return { value: null }
 	if (typeof cell === 'number') return { value: Number.isFinite(cell) ? cell : null }
 	if (typeof cell === 'boolean') return { value: cell }
@@ -190,22 +211,25 @@ export function readCell(cell: unknown, resolver: Resolver | undefined): { value
 		const node = parseStrict(text)
 		if (node && usesValues(node)) {
 			const result = evaluate(node, resolver)
-			return 'error' in result ? { value: null, problem: result.error } : valueCell(result.value)
+			if ('error' in result) return result.job ? { value: null, problem: result.error, pending: true } : { value: null, problem: result.error }
+			return valueCell(result.value)
 		}
 		if (text.includes('{{')) {
 			// Text with references in it: each reference becomes its value, as a note shows it.
 			let failed: string | undefined
+			let pending: true | false = false
 			const shown = text.replace(referenceInText, (whole, raw: string) => {
 				const target = parseReference(raw)
 				if (!target) return whole
 				const result = resolver.reference(target)
 				if ('error' in result) {
 					failed ??= result.error
+					pending ||= !!result.job
 					return whole
 				}
 				return formatValue(result.value)
 			})
-			if (failed) return { value: null, problem: failed }
+			if (failed) return pending ? { value: null, problem: failed, pending } : { value: null, problem: failed }
 			return { value: readLooseNumber(shown) ?? shown }
 		}
 	}

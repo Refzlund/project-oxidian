@@ -22,7 +22,7 @@ import { editCaret, keepingEmphasis } from './emphasis'
 import { Workbook, type ExternalResolver } from './engine/workbook'
 import { History } from '../drawings/edit'
 import { gridExtent } from './layout'
-import { emptySpreadsheet, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
+import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
@@ -306,6 +306,16 @@ export class SheetSession {
 	refreshExternal() {
 		const changed = this.workbook.refreshExternal()
 		if (changed.size) this.version++
+	}
+
+	/**
+	 * Maths answers arrived: the cells waiting for them are calculated again, RAND and NOW kept
+	 * (`Workbook.refreshPending`). A sheet with plots is drawn again regardless: a plot's own samples may be
+	 * what was waiting.
+	 */
+	refreshPending() {
+		const changed = this.workbook.refreshPending()
+		if (changed.size || this.spreadsheet.charts.some(isSheetPlot)) this.version++
 	}
 
 	#travel(step: (current: Snapshot) => Snapshot | null) {

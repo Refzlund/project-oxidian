@@ -1,4 +1,4 @@
-import { Modal, Platform, type App } from 'obsidian'
+import { Modal, Notice, Platform, type App } from 'obsidian'
 import source from 'virtual:math-worker'
 import type OxidianPlugin from '../../main'
 import { browserPlatform } from './engines/browser-platform'
@@ -27,8 +27,8 @@ function limits(): HostLimits {
 
 /**
  * @description Sets up the maths engine and installs its job cache (`mathJobs()`). Side effects: both stop
- * when the plugin unloads; development builds gain the command "Measure maths engine" and the formula
- * function `MATHJS.EVALUATE`.
+ * when the plugin unloads; adds the command "Try again maths that gave up"; development builds gain the
+ * command "Measure maths engine" and the formula function `MATHJS.EVALUATE`.
  * @returns the host every maths job goes through
  */
 export function registerMath(plugin: OxidianPlugin): MathHost {
@@ -41,6 +41,16 @@ export function registerMath(plugin: OxidianPlugin): MathHost {
 		uninstall()
 		jobs.dispose()
 		host.dispose()
+	})
+	// Try again for every answer that gave up, for whoever can't reach (or click) the buttons.
+	plugin.addCommand({
+		id: 'retry-maths-that-gave-up',
+		name: 'Try again maths that gave up',
+		icon: 'lucide-rotate-ccw',
+		callback: () => {
+			const count = jobs.retryAll()
+			new Notice(count ? `Trying ${count === 1 ? 'one calculation' : `${count} calculations`} again, with twice the time.` : 'No calculation has given up.')
+		}
 	})
 
 	if (process.env.NODE_ENV === 'development') {

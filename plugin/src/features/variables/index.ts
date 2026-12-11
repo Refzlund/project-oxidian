@@ -21,7 +21,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.register(() => service.refresh.dispose())
 	// A maths job's answer arrived (or started showing "working…"): the notes waiting for it are refreshed.
 	const jobs = mathJobs()
-	if (jobs) plugin.register(jobs.onChange(() => service.refresh.pending()))
+	if (jobs) plugin.register(jobs.onChange((keys) => service.refresh.pending(keys)))
 
 	plugin.registerMarkdownPostProcessor(variablesReadingView(plugin, service))
 	const functionSuggest = new FunctionSuggest(plugin)

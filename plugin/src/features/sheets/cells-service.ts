@@ -17,8 +17,8 @@
 	  is refreshed (`variables/refresh.ts`): Markdown panes redraw, and other views (the sheet view,
 	  embeds, blocks, drawings, charts) hear `onValuesArrived` and ask again.
 	→ NOTE: a cell whose answer is still being worked out (`#BUSY!`) reads in a note as a pending result
-	  with its job, so the note is refreshed when the answer arrives; every refresh builds the
-	  workbooks again too.
+	  with its job, so the note is refreshed when the answer arrives; the workbooks waiting for it
+	  calculate those cells again then (`refreshPending`).
 	→ GOTCHA: two notes can read each other's cells (see `note-loops.ts`).
 	→ NOTE: a range's error cells stay error values (`{error, message}`), so `SUM({{Budget:A1:A3}})` is
 	  the error, a chart shows a gap, and a note's table shows the reason on hover.
@@ -41,6 +41,7 @@ import { parseReference } from '../variables/reference'
 import { isSavedVariablesProperty } from '../variables/saved-values'
 import type { VariablesService } from '../variables/service'
 import type { Evaluation } from '../variables/evaluate'
+import { noteNow, noteRandom } from '../variables/volatile'
 
 /** A spreadsheet note's text and its workbook (built when first asked for). */
 interface Entry {
@@ -163,8 +164,14 @@ export class SheetCells {
 			})
 		)
 		this.plugin.registerEvent(app.vault.on('delete', (file) => void this.#entries.delete(file.path)))
-		// A refresh may be for an answer that arrived, which a workbook's `#BUSY!` cell is waiting for.
-		this.plugin.register(this.service.refresh.onRefresh(() => this.invalidateWorkbooks()))
+		// Maths answers arrived: the workbooks waiting for them recalculate those cells (RAND and NOW kept);
+		// for anything else every workbook is built again.
+		this.plugin.register(
+			this.service.refresh.onRefresh((scope) => {
+				if (scope.all) return this.invalidateWorkbooks()
+				for (const entry of this.#entries.values()) if (entry.workbook?.waitsOn(scope.keys)) entry.workbook.refreshPending()
+			})
+		)
 	}
 
 	#store(file: TFile, text: string) {
@@ -270,14 +277,19 @@ export class SheetCells {
 		const memo: BlockMemo = { workbook: null, resolver }
 		const spreadsheet = parseSheet(source)
 		if (!namesCells(spreadsheet)) return memo
-		memo.workbook = new Workbook(spreadsheet, {
-			variable: (name) => variableValue(memo.resolver.variable(name)),
-			reference: (raw) => {
-				const target = parseReference(raw)
-				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
-				return referenceValue(memo.resolver.reference(target))
-			}
-		})
+		memo.workbook = new Workbook(
+			spreadsheet,
+			{
+				variable: (name) => variableValue(memo.resolver.variable(name)),
+				reference: (raw) => {
+					const target = parseReference(raw)
+					if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
+					return referenceValue(memo.resolver.reference(target))
+				}
+			},
+			// RAND and NOW as the note's own formulas read them: the same until the note is worked out afresh.
+			{ random: noteRandom, now: noteNow }
+		)
 		return memo
 	}
 

@@ -13,8 +13,14 @@
 	→ KEY: an answer still being worked out crosses both ways with its job: a note's pending result
 	  is the engine's `#BUSY!`, and a `#BUSY!` anywhere in the engine's value (a matrix element, a
 	  solution, an interval's end) makes the note's result pending: a note value never holds one.
+	→ KEY: and a formula that met a pending answer at all (asked a job, or read a pending value) is
+	  pending, whatever its functions did with it: `COUNT(MATHJS.EVALUATE("x"), 5)` skips the error and
+	  would say 1, then 2 once the answer arrived (`math/jobs.ts`, `watching`).
+	→ NOTE: RAND and NOW read the note's seeded source (`volatile.ts`), so evaluating the note again
+	  for an answer that arrived asks for the same jobs.
 */
 
+import { jobWatch, notePending, watching, type JobWatch } from '../math/jobs'
 import { isRich } from '../math/value'
 import { isCellShaped } from '../sheets/address'
 import { busyError, busyIn, cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
@@ -26,6 +32,7 @@ import { err, isRange, simplify, toMatrix, type Value } from '../sheets/engine/v
 import { resolveBrace, type Resolver, type Result } from './expression'
 import { braceTarget } from './brace'
 import { variableNameSource } from './reference'
+import { noteNow, noteRandom } from './volatile'
 
 const variableName = new RegExp(`^${variableNameSource}$`, 'u')
 
@@ -49,7 +56,8 @@ export function callFunction(name: string, args: (() => Result)[]): Result {
 		variable: () => err('#NAME?', 'A function argument has no variables of its own.'),
 		reference: (raw) => toEngineValue(args[Number(raw)]())
 	})
-	return fromEngineValue(evaluateFormulaNode(call, context))
+	const watch = jobWatch()
+	return pendingIfWaiting(fromEngineValue(watching(watch, () => evaluateFormulaNode(call, context))), watch)
 }
 
 /**
@@ -74,7 +82,14 @@ export function evaluateFormula(formula: string, resolver: Resolver): Result {
 			return toEngineValue(resolveBrace(target, resolver))
 		}
 	})
-	return fromEngineValue(evaluateFormulaNode(parsed.node, context))
+	const watch = jobWatch()
+	return pendingIfWaiting(fromEngineValue(watching(watch, () => evaluateFormulaNode(parsed.node, context))), watch)
+}
+
+/** A formula's result, or pending with the first job it met when it met one (see the section above). */
+function pendingIfWaiting(result: Result, watch: JobWatch): Result {
+	if (!watch.first || ('error' in result && result.job)) return result
+	return { error: watch.first.message, job: watch.first.job }
 }
 
 /**
@@ -150,8 +165,8 @@ function noteContext(values: Pick<EvalContext, 'variable' | 'reference'>): EvalC
 		namedRange: () => undefined,
 		variable: values.variable,
 		reference: values.reference,
-		now: () => new Date(),
-		random: Math.random
+		now: noteNow,
+		random: noteRandom
 	}
 }
 
@@ -162,7 +177,10 @@ function noteContext(values: Pick<EvalContext, 'variable' | 'reference'>): EvalC
  */
 function toEngineValue(result: Result, code: CellError['error'] = '#VALUE!'): Value {
 	if ('error' in result) {
-		if (result.job) return busyError(result.job, result.error)
+		if (result.job) {
+			notePending(result.job, result.error)
+			return busyError(result.job, result.error)
+		}
 		// A spreadsheet's error cell (`{{Lookup:A1}}` holding `#N/A`) keeps its own code.
 		const cellError = cellErrorFromText(result.error)
 		if (cellError) return err(cellError.error, cellError.message)

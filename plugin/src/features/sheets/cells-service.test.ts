@@ -311,7 +311,7 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 			Report: { cells: { A1: '={{Budget:A1}}&"!"' } },
 			Note: { text: '' }
 		})
-		engine.jobs.onChange(() => service.refresh.pending())
+		engine.jobs.onChange((keys) => service.refresh.pending(keys))
 		await ready()
 		expect(cell('Report', 'A1')).toMatchObject({ job: { state: 'working' } })
 		await engine.answer('4')

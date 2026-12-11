@@ -13,8 +13,9 @@ import { variablesProperty, type VariablesService } from './service'
  * only source. Notes without assignments or saved variables are never touched.
  *
  * → KEY: a value still being worked out (a maths job's, `math/jobs.ts`) is an error, so its stored
- *   entries stay as they were (`nextVariables`). The note is remembered and saved again after each
- *   refresh (`refresh.ts`, which runs when a job's answer arrives) until none of its values is pending.
+ *   entries stay as they were (`nextVariables`). The note is remembered and saved again when the
+ *   answers it waits for arrive (`refresh.ts`), until none of its values is pending. One that gave up
+ *   is saved again only when it is tried again.
  */
 const quietPeriodMs = 3000
 
@@ -78,10 +79,11 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 		})
 	)
 
-	// Values were refreshed, maybe because answers arrived: save the notes that were waiting for them.
+	// Answers arrived: save the notes that were waiting for them (every waiting note after a full refresh).
 	plugin.register(
-		service.refresh.onRefreshed(() => {
+		service.refresh.onRefreshed((_scope, paths) => {
 			for (const path of [...awaiting]) {
+				if (paths && !paths.has(path)) continue
 				const file = plugin.app.vault.getFileByPath(path)
 				if (file) void syncSaved(file)
 				else awaiting.delete(path)

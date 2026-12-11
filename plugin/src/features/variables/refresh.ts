@@ -1,6 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { MarkdownView, type App } from 'obsidian'
-import { triggerValuesArrived } from '../../shared/values-arrived'
+import { triggerValuesArrived, type AnswersArrived } from '../../shared/values-arrived'
 import { refreshVariables } from './live-preview'
 
 /*
@@ -11,25 +11,29 @@ import { refreshVariables } from './live-preview'
 	"working…") and the note is evaluated again when it arrives. Two things arrive later:
 	- a spreadsheet note's text, read in the background the first time something reads its cells
 	  (`sheets/cells-service.ts`): anything may have read it, so every note is refreshed (`all`);
-	- a maths job's answer (`math/jobs.ts`): only notes whose last evaluation had an answer still being
-	  worked out are refreshed (`pending`, from `VariablesService.pendingPaths`).
+	- a maths job's answer (`math/jobs.ts`): only the notes waiting for that job are refreshed
+	  (`pending(keys)`, `VariablesService.takeWaiting`), and only their evaluations are dropped. One that
+	  gave up waits for its job too, so it is refreshed only when that job is tried again.
 
-	A refresh drops the evaluations (`invalidate`), tells other views (the sheet view, embeds and blocks,
-	drawings, charts) through `values-arrived`, and redraws Markdown panes: Live Preview through the
+	A refresh drops evaluations, tells other views (the sheet view, embeds and blocks, drawings, charts,
+	plots) through `values-arrived`, and redraws Markdown panes: Live Preview through the
 	`refreshVariables` effect, Reading view by rendering again.
 
 	→ KEY: requests are gathered for 50 ms from the first one, then run once, so a burst of arrivals
 	  is one refresh; a steady stream still refreshes every 50 ms rather than never.
-	→ NOTE: other views are always told (they can't be told apart): a sheet view recalculates its
-	  `#BUSY!` cells then (`Workbook.refreshExternal`).
+	→ KEY: a refresh for answers keeps RAND and NOW as they were (`invalidatePaths`, `volatile.ts`), or
+	  a job asked with a random number would ask a new one on every refresh its answer caused.
+	→ NOTE: other views are told with the keys and paths (`AnswersArrived`): a sheet view recalculates
+	  only its cells waiting for answers; drawings, charts and plots draw again (one of their own
+	  samples may be the one waiting).
 */
 
 /** What a refresh reaches: Obsidian's workspace in the plugin (`workspaceTargets`), stand-ins in tests. */
 export interface RefreshTargets {
-	/** Drops the evaluations, so values are worked out again when next asked for. */
-	invalidate(): void
-	/** Tells views other than Markdown panes to ask for their values again. */
-	valuesArrived(): void
+	/** Drops the evaluations of these notes, or of every note for null, so they are worked out again. */
+	invalidate(paths: ReadonlySet<string> | null): void
+	/** Tells views other than Markdown panes to ask for their values again: answers that arrived, or anything (undefined). */
+	valuesArrived(answers: AnswersArrived | undefined): void
 	/** Redraws the Markdown panes showing one of `paths`, or every one for null. */
 	redraw(paths: ReadonlySet<string> | null): void
 }
@@ -40,8 +44,8 @@ export interface RefreshTimers {
 	clearTimer(handle: unknown): void
 }
 
-/** Which notes a refresh reaches: every one, or those whose last evaluation had answers still being worked out. */
-export type RefreshScope = 'all' | 'pending'
+/** What a refresh was for: every note, or the answers to these jobs. */
+export type RefreshScope = { all: true } | { all: false; keys: ReadonlySet<string> }
 
 const windowTimers: RefreshTimers = {
 	setTimer: (callback, ms) => window.setTimeout(callback, ms),
@@ -51,40 +55,43 @@ const windowTimers: RefreshTimers = {
 /** Gathers requests to refresh values, and runs them; see the section above. */
 export class ValuesRefresh {
 	readonly #targets: RefreshTargets
-	readonly #pendingPaths: () => ReadonlySet<string>
+	readonly #takeWaiting: (keys: ReadonlySet<string>) => ReadonlySet<string>
 	readonly #timers: RefreshTimers
 	readonly #delayMs: number
 	readonly #before = new Set<(scope: RefreshScope) => void>()
-	readonly #after = new Set<(scope: RefreshScope) => void>()
-	#scope: RefreshScope | null = null
+	readonly #after = new Set<(scope: RefreshScope, paths: ReadonlySet<string> | null) => void>()
+	#all = false
+	#keys = new Set<string>()
 	#timer: unknown = null
 
 	/**
 	 * @param targets - what a refresh reaches
-	 * @param pendingPaths - the notes whose last evaluation had answers still being worked out, read when the refresh runs
+	 * @param takeWaiting - the notes waiting for any of these jobs, read (and let go) when the refresh runs
 	 * @param timers - for the gathering period
 	 * @param delayMs - how long requests are gathered
 	 */
-	constructor(targets: RefreshTargets, pendingPaths: () => ReadonlySet<string>, timers: RefreshTimers = windowTimers, delayMs = 50) {
+	constructor(targets: RefreshTargets, takeWaiting: (keys: ReadonlySet<string>) => ReadonlySet<string>, timers: RefreshTimers = windowTimers, delayMs = 50) {
 		this.#targets = targets
-		this.#pendingPaths = pendingPaths
+		this.#takeWaiting = takeWaiting
 		this.#timers = timers
 		this.#delayMs = delayMs
 	}
 
 	/** A value any note may read arrived (a spreadsheet's text): refresh every note, within 50 ms. */
 	all() {
-		this.#request('all')
+		this.#all = true
+		this.#schedule()
 	}
 
-	/** Answers still being worked out may have changed (a job settled): refresh the notes showing them, within 50 ms. */
-	pending() {
-		this.#request('pending')
+	/** These jobs' answers changed (`MathJobs.onChange`): refresh what waits for them, within 50 ms. */
+	pending(keys: ReadonlySet<string>) {
+		for (const key of keys) this.#keys.add(key)
+		this.#schedule()
 	}
 
 	/**
 	 * @description Calls `hook` at the start of each refresh, before evaluations are dropped (a cache of
-	 * values the notes read, such as spreadsheets' workbooks, drops its own there).
+	 * values the notes read, such as spreadsheets' workbooks, brings its own up to date there).
 	 * @returns a function that stops the calls
 	 */
 	onRefresh(hook: (scope: RefreshScope) => void): () => void {
@@ -93,10 +100,11 @@ export class ValuesRefresh {
 	}
 
 	/**
-	 * @description Calls `listener` after each refresh, once evaluations were dropped and panes redrawn.
+	 * @description Calls `listener` after each refresh, once evaluations were dropped and panes redrawn,
+	 * with the notes it reached (null: every note).
 	 * @returns a function that stops the calls
 	 */
-	onRefreshed(listener: (scope: RefreshScope) => void): () => void {
+	onRefreshed(listener: (scope: RefreshScope, paths: ReadonlySet<string> | null) => void): () => void {
 		this.#after.add(listener)
 		return () => void this.#after.delete(listener)
 	}
@@ -105,38 +113,38 @@ export class ValuesRefresh {
 	dispose() {
 		if (this.#timer !== null) this.#timers.clearTimer(this.#timer)
 		this.#timer = null
-		this.#scope = null
+		this.#all = false
+		this.#keys = new Set()
 	}
 
-	/** Widens the waiting refresh to `scope` (`all` covers `pending`), and starts the 50 ms when none waits. */
-	#request(scope: RefreshScope) {
-		if (this.#scope !== 'all') this.#scope = scope
+	/** Starts the 50 ms when no refresh waits; a request within them joins the waiting one. */
+	#schedule() {
 		this.#timer ??= this.#timers.setTimer(() => this.#run(), this.#delayMs)
 	}
 
 	#run() {
-		const scope = this.#scope ?? 'all'
-		this.#scope = null
+		const scope: RefreshScope = this.#all ? { all: true } : { all: false, keys: this.#keys }
+		this.#all = false
+		this.#keys = new Set()
 		this.#timer = null
 		for (const hook of [...this.#before]) hook(scope)
-		// Read before the evaluations are dropped: they are what says which notes were waiting.
-		const paths = scope === 'all' ? null : new Set(this.#pendingPaths())
-		this.#targets.invalidate()
-		this.#targets.valuesArrived()
+		const paths = scope.all ? null : this.#takeWaiting(scope.keys)
+		this.#targets.invalidate(paths)
+		this.#targets.valuesArrived(scope.all ? undefined : { keys: scope.keys, paths: paths as ReadonlySet<string> })
 		this.#targets.redraw(paths)
-		for (const listener of [...this.#after]) listener(scope)
+		for (const listener of [...this.#after]) listener(scope, paths)
 	}
 }
 
 /**
  * @description What a refresh reaches in Obsidian: the service's evaluations, the `values-arrived` event,
  * and the Markdown panes of the workspace (matched by their note's path).
- * @param invalidate - drops the evaluations (`VariablesService.invalidate`)
+ * @param invalidate - drops evaluations (`VariablesService.invalidate` or `invalidatePaths`)
  */
-export function workspaceTargets(app: App, invalidate: () => void): RefreshTargets {
+export function workspaceTargets(app: App, invalidate: (paths: ReadonlySet<string> | null) => void): RefreshTargets {
 	return {
 		invalidate,
-		valuesArrived: () => triggerValuesArrived(app),
+		valuesArrived: (answers) => triggerValuesArrived(app, answers),
 		redraw(paths) {
 			for (const leaf of app.workspace.getLeavesOfType('markdown')) {
 				if (!(leaf.view instanceof MarkdownView)) continue

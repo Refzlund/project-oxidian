@@ -1,5 +1,4 @@
 import { revive } from './value'
-import { valueKey } from './value-key'
 
 /*
 	──────────────────────────────
@@ -11,17 +10,26 @@ import { valueKey } from './value-key'
 	everything it read.
 
 	- A cached answer returns at once. A new key posts the job and returns a pending answer; when the
-	  job settles, `onChange` listeners hear of it, and the evaluation that asked runs again and finds
-	  the answer here (`variables/refresh.ts`).
-	- States: `working` (posted), `done`, `gave-up` (the host's time limit passed, or the engine didn't
-	  start), `failed` (the job threw: its error is the answer).
+	  job settles, `onChange` listeners hear its key, and the evaluations waiting for it run again and
+	  find the answer here (`variables/refresh.ts`).
+	- States: `working` (posted), `done`, `gave-up` (the time limit passed, the engine didn't start or
+	  crashed while running it), `failed` (the job threw: its error is the answer).
+	- An evaluation runs inside a `JobWatch` (`watching`): every pending answer it asks for, and every
+	  pending value it reads (`notePending`), is recorded there, so the evaluation is pending whatever its
+	  functions did with the value (COUNT skips an error, MATCH looks past one).
 
 	→ KEY: every settled answer stays until evicted, `gave-up` included: an answer that gave up stays
 	  given up until its inputs change (a new key) or the user asks to try again (`retry`, with
 	  double the time).
-	→ KEY: the cache is a least-recently-used list of about 512 answers within a size budget. An
-	  entry still working is never evicted, and an answer that just arrived counts as just used: it
-	  must be here when the evaluation that asked for it runs again.
+	→ KEY: the cache is a least-recently-used list of 512 answers within a size budget. An entry still
+	  working is never evicted, and an answer that just arrived counts as just used, so it is here when
+	  the evaluation waiting for it runs again; the rest can go. So an evaluation can only ever finish
+	  if it needs no more answers at once than the cache keeps: one asking for more than half of them
+	  (`watchCapacity`) is answered "too many" for the rest, rather than evicting its own answers for
+	  ever. Within that it finishes, however the asking is spread over its runs.
+	→ KEY: a watch posts at most `budget` new jobs, and at most `maxWorking` jobs run or wait at once;
+	  a miss past either is held back (pending, not posted) and its evaluation is asked again when a
+	  job settles. So a view sampling hundreds of points never floods the engine.
 	→ GOTCHA: an answer too large to keep can't simply be dropped: the evaluation that asked would
 	  miss again and post the job again, for ever. It is kept as a small `failed` answer instead.
 	→ NOTE: for its first `quietMs` a pending answer is `quiet` (shows nothing), so a job that
@@ -35,7 +43,7 @@ export type JobState = 'working' | 'done' | 'gave-up' | 'failed'
 export interface JobRef {
 	/** The job's cache key (`jobKey`); `MathJobs.retry` takes it. */
 	key: string
-	/** Still running, or given up at the time limit. */
+	/** Still running (or waiting its turn), or given up. */
 	state: 'working' | 'gave-up'
 	/** Running for less than the quiet period: nothing is shown for it yet. */
 	quiet?: boolean
@@ -73,6 +81,8 @@ export interface JobCacheOptions {
 	maxTotalBytes?: number
 	/** How long a pending answer shows nothing before it shows "working…". */
 	quietMs?: number
+	/** How many jobs may run or wait in the engine at once. */
+	maxWorking?: number
 }
 
 /** One key's job and answer. */
@@ -97,20 +107,36 @@ interface Entry {
 }
 
 /** The failure reasons `MathHost` gives (`MathJobError.reason`); duck-typed so this module needs no host import. */
-type FailureReason = 'failed' | 'timeout' | 'unavailable' | 'stopped'
+type FailureReason = 'failed' | 'crashed' | 'timeout' | 'unavailable' | 'stopped'
 
 /** How long a pending answer stays quiet. */
 export const quietPeriodMs = 150
 
+/** What a pending answer says on hover while its job runs or waits. */
+export const workingMessage = 'Working on the answer…'
+
+/*
+	──────────────────────────────
+	          Keys
+	──────────────────────────────
+*/
+
 /**
- * @description A job's cache key: its name and the canonical text of its arguments (`valueKey`, which
- * writes an exact value's bigints).
+ * @description A job's cache key: its name and the canonical text of its arguments. Unlike plain JSON,
+ * it tells apart what JSON merges: NaN, ±Infinity and null, -0 and 0, a bigint and text of its digits.
  * @param fn - the job's registered name, such as `mathjs.evaluate`
  * @param args - its evaluated arguments, plain data or rich values
  * @example jobKey('mathjs.evaluate', ['2+2']) // 'mathjs.evaluate["2+2"]'
  */
 export function jobKey(fn: string, args: readonly unknown[]): string {
-	return `${fn}${valueKey(args)}`
+	return `${fn}${JSON.stringify(args, canonicalPart)}`
+}
+
+/** `JSON.stringify`'s replacer for `jobKey`: tags the numbers JSON can't write, and bigints. */
+function canonicalPart(_key: string, part: unknown): unknown {
+	if (typeof part === 'bigint') return { $bigint: part.toString() }
+	if (typeof part === 'number' && (!Number.isFinite(part) || Object.is(part, -0))) return { $number: Object.is(part, -0) ? '-0' : String(part) }
+	return part
 }
 
 /**
@@ -137,7 +163,77 @@ export function estimatedBytes(value: unknown, limit = Infinity): number {
 	return total
 }
 
-/** The cache of maths jobs' answers; see the section above. */
+/*
+	──────────────────────────────
+	        Watching an evaluation
+	──────────────────────────────
+	What one evaluation (a note's, a cell's, a plot's figure) waits for, and what it may still ask.
+	Watches nest: a pending answer is recorded in every watch running, so a note's watch sees what a
+	formula inside it waited for.
+*/
+
+/** What an evaluation waited for, and what it asked of the cache. */
+export interface JobWatch {
+	/** Keys of the jobs it is waiting for: answers it asked that are pending, and pending values it read. */
+	readonly waiting: Set<string>
+	/** The first pending job it met, with its words, for showing in its place. */
+	first: { job: JobRef; message: string } | null
+	/** Every key it asked the cache for, answered or not (`watchCapacity`). */
+	readonly asked: Set<string>
+	/** How many new jobs it posted. */
+	posted: number
+	/** How many new jobs it may post; a miss past that waits for the next run. */
+	readonly budget: number
+}
+
+/** How many new jobs one evaluation posts at most, by default. */
+export const defaultJobBudget = 16
+
+/**
+ * @description A new, empty watch.
+ * @param budget - how many new jobs the evaluation may post
+ */
+export function jobWatch(budget = defaultJobBudget): JobWatch {
+	return { waiting: new Set(), first: null, asked: new Set(), posted: 0, budget }
+}
+
+/** The watches running, outermost first. */
+const running: JobWatch[] = []
+
+/**
+ * @description Runs `evaluate` with `watch` recording what it asks and reads (nested inside any watch
+ * already running). The same watch may be used for several runs: a plot's figure is one watch over all
+ * its samples.
+ * @returns what `evaluate` returns
+ */
+export function watching<T>(watch: JobWatch, evaluate: () => T): T {
+	running.push(watch)
+	try {
+		return evaluate()
+	} finally {
+		running.pop()
+	}
+}
+
+/**
+ * @description Records, in every watch running, that the evaluation met a pending job: asked for its
+ * answer, or read a value still being worked out (a `#BUSY!` cell, a pending note result).
+ * @param message - the pending value's own words
+ */
+export function notePending(job: JobRef, message: string) {
+	for (const watch of running) {
+		watch.waiting.add(job.key)
+		watch.first ??= { job, message }
+	}
+}
+
+/*
+	──────────────────────────────
+	          The cache
+	──────────────────────────────
+*/
+
+/** The cache of maths jobs' answers; see the sections above. */
 export class MathJobs {
 	readonly #runner: JobRunner
 	readonly #timers: JobTimers
@@ -146,9 +242,16 @@ export class MathJobs {
 	readonly #maxResultBytes: number
 	readonly #maxTotalBytes: number
 	readonly #quietMs: number
+	readonly #maxWorking: number
 	/** In order of use, least recent first. */
 	readonly #entries = new Map<string, Entry>()
-	readonly #listeners = new Set<() => void>()
+	readonly #listeners = new Set<(keys: ReadonlySet<string>) => void>()
+	/** Misses held back (budget, or too many jobs at once) since listeners last heard: asked again then. */
+	readonly #heldBack = new Set<string>()
+	/** Given-up answers evicted, with the time limit they had, so Try again on one still shown works. */
+	readonly #evictedLimits = new Map<string, number>()
+	/** Time limits Try again asked for, for keys no longer kept: the next ask posts with it. */
+	readonly #retryLimits = new Map<string, number>()
 	#totalBytes = 0
 	#disposed = false
 
@@ -165,6 +268,7 @@ export class MathJobs {
 		this.#maxResultBytes = options.maxResultBytes ?? 1_000_000
 		this.#maxTotalBytes = options.maxTotalBytes ?? 16_000_000
 		this.#quietMs = options.quietMs ?? quietPeriodMs
+		this.#maxWorking = options.maxWorking ?? 64
 	}
 
 	/** How many answers are kept, working ones included. */
@@ -172,54 +276,92 @@ export class MathJobs {
 		return this.#entries.size
 	}
 
+	/** How many distinct answers one watch may ask for: half the cache, so two such evaluations can't evict each other's. */
+	get watchCapacity(): number {
+		return Math.floor(this.#maxEntries / 2)
+	}
+
 	/**
-	 * @description A job's answer: from the cache at once, or pending after posting the job. Side
-	 * effects: a new key posts the job to the runner and may evict the least recently used answers.
+	 * @description A job's answer: from the cache at once, or pending. Side effects: records a pending
+	 * answer in the running watches (`notePending`); a new key posts the job to the runner, unless the
+	 * watch's budget or the engine's queue is full (then it is held back), and may evict the least
+	 * recently used answers.
 	 * @param fn - the job's registered name
 	 * @param args - its evaluated arguments; plain data or rich values (they are structured-cloned)
-	 * @returns the answer, or a pending one carrying the job's key and state
+	 * @returns the answer, a pending one carrying the job's key and state, or `failed` when the watch asked
+	 *   for more answers than it can be kept
 	 */
 	result(fn: string, args: unknown[]): JobAnswer {
 		if (this.#disposed) return { state: 'failed', error: 'The maths engine has stopped.' }
 		const key = jobKey(fn, args)
+		for (const watch of running) watch.asked.add(key)
+
 		const cached = this.#entries.get(key)
 		if (cached) {
 			// Used now, so kept longest.
 			this.#entries.delete(key)
 			this.#entries.set(key, cached)
-			return answerOf(key, cached)
+			return this.#answered(answerOf(key, cached))
 		}
 
-		const entry: Entry = { fn, args, state: 'working', limitMs: this.#timeLimitMs, quiet: true, revealTimer: null, bytes: 0, run: 0 }
+		if (running.some((watch) => watch.asked.size > this.watchCapacity)) {
+			return { state: 'failed', error: `This needs more answers at once than can be kept (over ${this.watchCapacity}).` }
+		}
+		if (running.some((watch) => watch.posted >= watch.budget) || this.#workingCount() >= this.#maxWorking) {
+			this.#heldBack.add(key)
+			return this.#answered({ state: 'working', job: { key, state: 'working' }, message: workingMessage })
+		}
+
+		const retryLimit = this.#retryLimits.get(key)
+		this.#retryLimits.delete(key)
+		this.#evictedLimits.delete(key)
+		const entry: Entry = { fn, args, state: 'working', limitMs: retryLimit ?? this.#timeLimitMs, quiet: true, revealTimer: null, bytes: 0, run: 0 }
 		this.#entries.set(key, entry)
-		this.#post(key, entry)
+		for (const watch of running) watch.posted++
+		// (Asked for by Try again: "working…" shows at once.)
+		this.#post(key, entry, retryLimit === undefined)
 		this.#evict()
-		return answerOf(key, entry)
+		return this.#answered(answerOf(key, entry))
 	}
 
 	/**
 	 * @description "Try again" for an answer that gave up: runs its job again with double the time it
-	 * had. Side effects: posts the job and tells listeners (the answer now shows "working…").
+	 * had. Side effects: posts the job, or, when the answer is no longer kept, has the next ask post it;
+	 * tells listeners (the answer now shows "working…").
 	 * @param key - the job's key, from a pending value's `JobRef`
 	 * @returns whether there was a given-up answer to try again
 	 */
 	retry(key: string): boolean {
+		if (this.#disposed) return false
 		const entry = this.#entries.get(key)
-		if (!entry || entry.state !== 'gave-up' || this.#disposed) return false
-		entry.limitMs *= 2
-		entry.reason = undefined
-		// Asked for by a click: "working…" shows at once, with no quiet period.
-		this.#post(key, entry, false)
-		this.#notify()
+		if (entry?.state === 'gave-up') {
+			entry.limitMs *= 2
+			entry.reason = undefined
+			this.#post(key, entry, false)
+		} else if (!entry && this.#evictedLimits.has(key)) {
+			this.#retryLimits.set(key, (this.#evictedLimits.get(key) as number) * 2)
+			this.#evictedLimits.delete(key)
+		} else return false
+		this.#notify(new Set([key]))
 		return true
 	}
 
 	/**
-	 * @description Calls `listener` whenever an answer changes: a job settled (done, failed or gave up),
-	 * or a pending answer stopped being quiet.
+	 * @description "Try again" for every answer that gave up (the command of that name).
+	 * @returns how many were tried again
+	 */
+	retryAll(): number {
+		let count = 0
+		for (const [key, entry] of [...this.#entries]) if (entry.state === 'gave-up' && this.retry(key)) count++
+		return count
+	}
+
+	/**
+	 * @description Calls `listener` with the keys whose answers changed: a job settled (done, failed or
+	 * gave up), stopped being quiet, or was tried again, plus every miss held back since (asked again now).
 	 * @returns a function that stops the calls
 	 */
-	onChange(listener: () => void): () => void {
+	onChange(listener: (keys: ReadonlySet<string>) => void): () => void {
 		this.#listeners.add(listener)
 		return () => void this.#listeners.delete(listener)
 	}
@@ -233,6 +375,12 @@ export class MathJobs {
 		this.#totalBytes = 0
 	}
 
+	/** An answer about to be returned: a pending one is recorded in the running watches. */
+	#answered(answer: JobAnswer): JobAnswer {
+		if ('job' in answer) notePending(answer.job, answer.message)
+		return answer
+	}
+
 	/** Sends an entry's job to the runner, and settles the entry with its answer. */
 	#post(key: string, entry: Entry, quiet = true) {
 		entry.state = 'working'
@@ -243,7 +391,7 @@ export class MathJobs {
 				entry.revealTimer = null
 				if (entry.state !== 'working' || !entry.quiet) return
 				entry.quiet = false
-				this.#notify()
+				this.#notify(new Set([key]))
 			}, this.#quietMs)
 		}
 		this.#runner.run(entry.fn, entry.args, entry.limitMs).then(
@@ -274,7 +422,7 @@ export class MathJobs {
 		this.#entries.delete(key)
 		this.#entries.set(key, entry)
 		this.#evict(entry)
-		this.#notify()
+		this.#notify(new Set([key]))
 	}
 
 	/** Puts a settled answer into an entry, keeping the size total right. */
@@ -296,7 +444,20 @@ export class MathJobs {
 			if (entry.state === 'working' || entry === spare) continue
 			this.#entries.delete(key)
 			this.#totalBytes -= entry.bytes
+			if (entry.state === 'gave-up') this.#rememberGaveUp(key, entry.limitMs)
 		}
+	}
+
+	/** Keeps a given-up answer's limit after it is evicted (for Try again), the oldest forgotten past the cache's size. */
+	#rememberGaveUp(key: string, limitMs: number) {
+		this.#evictedLimits.set(key, limitMs)
+		if (this.#evictedLimits.size > this.#maxEntries) this.#evictedLimits.delete(this.#evictedLimits.keys().next().value as string)
+	}
+
+	#workingCount(): number {
+		let count = 0
+		for (const entry of this.#entries.values()) if (entry.state === 'working') count++
+		return count
 	}
 
 	#endQuiet(entry: Entry) {
@@ -304,8 +465,11 @@ export class MathJobs {
 		entry.revealTimer = null
 	}
 
-	#notify() {
-		for (const listener of [...this.#listeners]) listener()
+	/** Tells listeners `keys` changed, with every miss held back since they last heard (asked again now). */
+	#notify(keys: Set<string>) {
+		for (const key of this.#heldBack) keys.add(key)
+		this.#heldBack.clear()
+		for (const listener of [...this.#listeners]) listener(keys)
 	}
 }
 
@@ -313,15 +477,15 @@ export class MathJobs {
 type Outcome = { state: 'done'; value: unknown } | { state: 'failed' | 'gave-up'; reason: string } | { state: 'stopped' }
 
 /**
- * A rejected run as an outcome: past the time limit, or an engine that didn't start, gives up (and
- * may be tried again); a job that threw has failed; a stopped host ends the entry.
+ * A rejected run as an outcome: past the time limit, an engine that didn't start or crashed gives up
+ * (and may be tried again); a job that threw has failed; a stopped host ends the entry.
  */
 function failure(error: unknown, limitMs: number): Outcome {
 	const reason = (error as { reason?: FailureReason } | null)?.reason
 	const message = error instanceof Error ? error.message : String(error)
 	if (reason === 'stopped') return { state: 'stopped' }
 	if (reason === 'timeout') return { state: 'gave-up', reason: `Gave up after ${limitMs / 1000} s.` }
-	if (reason === 'unavailable') return { state: 'gave-up', reason: message }
+	if (reason === 'unavailable' || reason === 'crashed') return { state: 'gave-up', reason: message }
 	return { state: 'failed', reason: message }
 }
 
@@ -335,7 +499,7 @@ function answerOf(key: string, entry: Entry): JobAnswer {
 		case 'gave-up':
 			return { state: 'gave-up', job: { key, state: 'gave-up' }, message: entry.reason ?? 'Gave up.' }
 		case 'working':
-			return { state: 'working', job: entry.quiet ? { key, state: 'working', quiet: true } : { key, state: 'working' }, message: 'Working on the answer…' }
+			return { state: 'working', job: entry.quiet ? { key, state: 'working', quiet: true } : { key, state: 'working' }, message: workingMessage }
 	}
 }
 

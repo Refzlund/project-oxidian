@@ -377,7 +377,7 @@ function answerDecorations(view: EditorView, answers: Answer[]): Range<Decoratio
 }
 
 /** Answers still being worked out, where their answers would go (see `shownPending`). */
-function pendingAnswerDecorations(view: EditorView, answers: Answer[]): Range<Decoration>[] {
+export function pendingAnswerDecorations(view: EditorView, answers: Answer[]): Range<Decoration>[] {
 	const ranges: Range<Decoration>[] = []
 	for (const answer of answers) {
 		const job = shownPending(answer)

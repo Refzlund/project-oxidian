@@ -65,7 +65,8 @@ export class PlotBlockState {
 	readonly figure: PlotFigure = $derived.by(() => {
 		const next = plotFigure(this.compiled, this.overrides)
 		const key = figureKey(next)
-		if (this.#last?.key === key) return this.#last.figure
+		// (Not one whose samples met an answer still being worked out: it may have arrived.)
+		if (this.#last?.key === key && !this.#last.figure.jobs.first) return this.#last.figure
 		this.#last = { key, figure: next }
 		return next
 	})

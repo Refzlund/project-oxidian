@@ -17,6 +17,10 @@
 	→ NOTE: a variable the note doesn't give a number (unassigned, or text) still gets a slider, starting
 	  at 1 (or the middle of its `$a from … to …` range), so a plot can be explored before the note says
 	  anything; the slider says the note has no value for it.
+	→ KEY: a figure's samples run in one job watch (`math/jobs.ts`), and stop at the first answer still
+	  being worked out, as solving an equation does: every later sample is a gap. So a plot of a maths
+	  job asks for one new answer per drawing, not hundreds at once, and is drawn again when it arrives
+	  (`values-arrived`); one needing more answers than the cache keeps gets gaps past that, and ends.
 */
 
 import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from '../variables/expression'
@@ -26,6 +30,7 @@ import type { RealFunction } from './marks'
 import { palette } from '../charts/series'
 import type { BraceTarget } from '../variables/brace'
 import type { PlaneFunction, Relation } from './implicit'
+import { jobWatch, watching, type JobWatch } from '../math/jobs'
 
 /** The names a curve's own variable can have, by kind of curve. */
 const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
@@ -250,6 +255,11 @@ export interface PlotFigure {
 	values: Record<string, number>
 	/** Each `{{…}}` the curves use, by its target as JSON: its value (or error), read once for the whole figure. */
 	references: Record<string, Result>
+	/**
+	 * What its samples asked of the maths jobs (see the header). One that met an answer still being worked
+	 * out (`jobs.first`) is never kept for drawing again: the answer may have arrived since.
+	 */
+	jobs: JobWatch
 }
 
 /**
@@ -336,6 +346,12 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	const values = variableValues(plot, overrides)
 	const base: PlotResolver = plot.resolver ?? noNote
 	const problems: PlotProblem[] = []
+	const jobs = jobWatch()
+	/** An expression's value, or the first pending answer once the figure met one (see the header). */
+	const evaluated = (node: Node, resolver: Resolver): Result => {
+		if (jobs.first) return { error: jobs.first.message, job: jobs.first.job }
+		return watching(jobs, () => evaluate(node, resolver))
+	}
 
 	// `{{…}}` are read once for the whole figure, not once per sample: a reference reads another note or a
 	// sheet, and its value can't change between two samples of one drawing.
@@ -365,7 +381,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	})
 	const fixed = resolverWith(() => undefined)
 	// (Read up front, so `references` — part of the figure's key — is complete before any sampling.)
-	if (!standIns.length) for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluate(brace, fixed)
+	if (!standIns.length) for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluated(brace, fixed)
 
 	/** A range line's ends as numbers, or `fallback` (with a problem) when they can't be worked out. */
 	const rangeOf = (range: RangeSpec | null, fallback: readonly [number, number] | null): [number, number] | null => {
@@ -373,7 +389,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		standIn(() => undefined)
 		const ends = [range.from, range.to].map((text) => {
 			const node = parseStrict(text)
-			return node ? numberOf(evaluate(node, fixed)) : null
+			return node ? numberOf(evaluated(node, fixed)) : null
 		})
 		const [from, to] = ends
 		if (from === null || to === null || from === to || !Number.isFinite(to - from)) {
@@ -396,7 +412,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		const valueOf = (node: Node, t: number) => {
 			current.value = t
 			standIn(own)
-			return numberOf(evaluate(node, resolver))
+			return numberOf(evaluated(node, resolver))
 		}
 		const base = { kind, label: curve.spec.label, color: curve.color, field: null, relation: null }
 		if (curve.relation) {
@@ -408,8 +424,8 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 				at.x = x
 				at.y = y
 				standIn(ownXY)
-				const a = numberOf(evaluate(left, planeResolver))
-				const b = a === null ? null : numberOf(evaluate(right, planeResolver))
+				const a = numberOf(evaluated(left, planeResolver))
+				const b = a === null ? null : numberOf(evaluated(right, planeResolver))
 				return a === null || b === null ? null : a - b
 			}
 			return { ...base, y: null, range: [0, 0], point: () => null, field, relation: curve.relation }
@@ -449,7 +465,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		seen.add(key)
 		return true
 	})
-	return { title: plot.spec.title, curves, view: { x: viewX, y: viewY }, marks: plot.spec.marks, problems: unique, values: Object.fromEntries(values), references: braces }
+	return { title: plot.spec.title, curves, view: { x: viewX, y: viewY }, marks: plot.spec.marks, problems: unique, values: Object.fromEntries(values), references: braces, jobs }
 }
 
 /** A result as a finite number, or null. */

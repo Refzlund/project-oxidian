@@ -25,7 +25,7 @@ import { parseLiteral } from './engine/literal'
 import { withDecimalPoint } from './decimal-comma'
 import { Workbook } from './engine/workbook'
 import { newSheetNote, valuesSection, writeSheetNote } from './format'
-import { emptySpreadsheet, type CellData, type CellValue, type Spreadsheet } from './model'
+import { emptySpreadsheet, isBusy, type CellData, type CellError, type CellValue, type Spreadsheet } from './model'
 import { csvRaw } from '../math/export-form'
 import { isRich } from '../math/value'
 import { shownInCell } from '../math/value-text'
@@ -155,6 +155,9 @@ export interface CsvOptions {
 	locale?: string
 }
 
+/** What a CSV export writes for an answer still being worked out (as the xlsx export does). */
+const notAvailable: CellError = { error: '#N/A' }
+
 /**
  * One sheet as CSV: its used area from A1, one record per row, after a UTF-8 byte-order mark. Shown
  * values that start with `= + - @`, a tab or a carriage return get a leading `'`, so a spreadsheet app
@@ -171,7 +174,8 @@ export function sheetToCsv(spreadsheet: Spreadsheet, sheetId: string, values: Ca
 	const cells = new Map(spreadsheet.cells.filter((cell) => cell.sheet === sheetId).map((cell) => [cell.cell, cell]))
 	const cellOf = (row: number, col: number): CellData | undefined => cells.get(formatCell({ row, col }))
 	const shown = (row: number, col: number) => {
-		const value = values.value(sheetId, row, col)
+		// An answer still being worked out has no value yet: `#N/A`, as the xlsx export writes it.
+		const value = isBusy(values.value(sheetId, row, col)) ? notAvailable : values.value(sheetId, row, col)
 		if (options.raw) return isRich(value) ? csvRaw(value) : formatCellValue(value, undefined, 'en-US')
 		const text = shownInCell(value, effectiveFormat(cellOf(row, col), cellOf), locale).text
 		// Text a spreadsheet app would run as a formula on opening gets a leading ' (OWASP's advice on CSV injection).

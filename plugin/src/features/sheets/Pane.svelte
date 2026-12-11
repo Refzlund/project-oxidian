@@ -12,7 +12,8 @@
 	import type { Snippet } from 'svelte'
 	import { fillUiFor } from './fill-ui.svelte'
 	import { openFillMenu } from './fill-menu'
-	import { mathJobs, type JobRef } from '../math/jobs'
+	import type { JobRef } from '../math/jobs'
+	import { tryAgainButton } from '../variables/render'
 
 	let { view, pane }: { view: GridView; pane: PaneName } = $props()
 
@@ -50,19 +51,9 @@
 	than cell CSS: themes style `strong`/`em`/`mark` (Things colours bold and italic pink), and cells
 	should look like the note's text.
 -->
-<!-- An answer that gave up: runs its job again with double the time (`MathJobs.retry`); the cell isn't selected by it. -->
+<!-- An answer that gave up: the note's own Try again button (`tryAgainButton`), which the grid never takes a press on. -->
 {#snippet tryAgain(job: JobRef)}
-	{#if job.state === 'gave-up'}{' '}<button
-			type="button"
-			class="oxidian-try-again"
-			tabindex="-1"
-			onpointerdown={(e) => e.stopPropagation()}
-			onmousedown={(e) => e.preventDefault()}
-			onclick={(e) => {
-				e.stopPropagation()
-				mathJobs()?.retry(job.key)
-			}}>Try again</button
-		>{/if}
+	{#if job.state === 'gave-up'}{' '}<span {@attach (slot) => slot.replaceChildren(tryAgainButton(job))}></span>{/if}
 {/snippet}
 
 {#snippet emphasized(marks: readonly EmphasisMark[], at: number, content: Snippet)}

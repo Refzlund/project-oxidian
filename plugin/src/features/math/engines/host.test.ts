@@ -277,7 +277,7 @@ describe('MathHost', () => {
 		expect(threads).toHaveLength(1)
 	})
 
-	test('a crash while running fails that job and restarts the engine for the next', async () => {
+	test('a crash while running fails that job (as crashed: it may work again) and restarts the engine for the next', async () => {
 		const { platform, threads } = fakePlatform()
 		const host = new MathHost('source', platform, limits)
 		const crashed = track(host.run('a'))
@@ -285,7 +285,7 @@ describe('MathHost', () => {
 		threads[0].ready()
 		threads[0].crash('out of memory')
 		await flush()
-		expect(crashed.error?.reason).toBe('failed')
+		expect(crashed.error?.reason).toBe('crashed')
 		expect(crashed.error?.message).toBe('The maths engine stopped while running a: out of memory')
 		expect(threads[0].terminated).toBe(true)
 

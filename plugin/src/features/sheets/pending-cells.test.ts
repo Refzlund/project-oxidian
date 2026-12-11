@@ -5,11 +5,12 @@ import { busyText, errorReason, shownJob, shownText } from './display'
 import { valueOf, workbookWith } from './engine/workbook-fixture'
 import { busyError, emptySpreadsheet, isBusy } from './model'
 import { writeXlsx } from './xlsx-write'
+import { sheetToCsv } from './import-export-files'
 
 /*
 	A cell whose formula runs a maths job (`MATHJS.EVALUATE`): `#BUSY!` until the answer arrives, then
-	the answer, once the workbook calculates it again (`refreshExternal`, which a sheet view runs on
-	`values-arrived`).
+	the answer, once the workbook calculates it again (`refreshPending`, which a sheet view runs when
+	answers arrive; `refreshExternal` for anything else).
 */
 
 let engine: ReturnType<typeof mathJobsFixture>
@@ -50,6 +51,59 @@ describe('a cell waiting for a job', () => {
 	})
 })
 
+describe('a cell that met a pending answer, whatever its functions did with it', () => {
+	test('COUNT, which skips errors, is pending, and counts once the answer is in', async () => {
+		engine = mathJobsFixture()
+		const book = workbookWith({ A1: '=COUNT(MATHJS.EVALUATE("2+2"), 5)' })
+		expect(isBusy(valueOf(book, 'A1'))).toBe(true)
+		await engine.answer(4)
+		book.refreshPending()
+		expect(valueOf(book, 'A1')).toBe(2)
+	})
+
+	test('COUNTIF over a range holding a waiting cell is pending, and so is a cell reading that', async () => {
+		engine = mathJobsFixture()
+		const book = workbookWith({ A1: '=MATHJS.EVALUATE("x")', A2: 'x', B1: '=COUNTIF(A1:A2, "x")', C1: '=B1+1' })
+		expect([valueOf(book, 'B1'), valueOf(book, 'C1')].map(isBusy)).toEqual([true, true])
+		await engine.answer('x')
+		book.refreshPending()
+		expect([valueOf(book, 'B1'), valueOf(book, 'C1')]).toEqual([2, 3])
+	})
+
+	test('MATCH, which looks past an error in its range, is pending', async () => {
+		engine = mathJobsFixture()
+		const book = workbookWith({ A1: '=MATHJS.EVALUATE("5")', A2: '5', B1: '=MATCH("5", A1:A2, 0)' })
+		expect(isBusy(valueOf(book, 'B1'))).toBe(true)
+		await engine.answer('5')
+		book.refreshPending()
+		expect(valueOf(book, 'B1')).toBe(1)
+	})
+})
+
+describe('random numbers and the clock while waiting', () => {
+	test('an answer arriving keeps RAND as it was, so the job asked with it is not asked again', async () => {
+		engine = mathJobsFixture()
+		const book = workbookWith({ A1: '=MATHJS.EVALUATE(RAND())', B1: '=RAND()' })
+		const rand = valueOf(book, 'B1')
+		await engine.answer('done')
+		expect(book.refreshPending()).toEqual(new Set(['s1!A1']))
+		expect(valueOf(book, 'A1')).toBe('done')
+		expect(valueOf(book, 'B1')).toBe(rand)
+		expect(engine.sent()).toHaveLength(1)
+	})
+
+	test('a recalculation for anything else draws new ones, and so asks a new job', async () => {
+		engine = mathJobsFixture()
+		const book = workbookWith({ A1: '=MATHJS.EVALUATE(TEXT(NOW(), "0.000000000") & RAND())' })
+		await engine.answer('done')
+		book.refreshPending()
+		expect(valueOf(book, 'A1')).toBe('done')
+		book.refreshExternal()
+		expect(isBusy(valueOf(book, 'A1'))).toBe(true)
+		expect(engine.sent()).toHaveLength(2)
+	})
+})
+
 describe('how a waiting cell shows', () => {
 	const working = busyError({ key: 'k', state: 'working' }, 'Working on the answer…')
 	const quiet = busyError({ key: 'k', state: 'working', quiet: true }, 'Working on the answer…')
@@ -82,5 +136,19 @@ describe('an xlsx export while a cell is waiting', () => {
 		expect(sheet).toContain('<c r="A1" t="e"><f>SQRT(4)</f><v>#N/A</v></c>')
 		expect(sheet).toContain('<c r="A2" t="e"><f>SQRT(9)</f><v>#REF!</v></c>')
 		expect(sheet).not.toContain('#BUSY!')
+	})
+})
+
+describe('a CSV export while a cell is waiting', () => {
+	test('writes #N/A, as the xlsx export does, raw or as shown', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [{ sheet: 's1', cell: 'A1', input: '=SQRT(4)' }]
+		const values = {
+			value: () => busyError({ key: 'k', state: 'working' }, 'Working on the answer…'),
+			spillSource: () => null,
+			usedRange: () => ({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } })
+		}
+		expect(sheetToCsv(spreadsheet, 's1', values, { locale: 'en-US' })).toBe('\uFEFF#N/A')
+		expect(sheetToCsv(spreadsheet, 's1', values, { raw: true })).toBe('\uFEFF#N/A')
 	})
 })

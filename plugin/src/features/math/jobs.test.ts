@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { MathJobError } from './engines/host'
-import { estimatedBytes, jobKey, MathJobs, type JobAnswer, type JobRunner } from './jobs'
+import { estimatedBytes, jobKey, jobWatch, MathJobs, notePending, watching, type JobAnswer, type JobRunner } from './jobs'
 import { isRich } from './value'
 
 /*
@@ -17,7 +17,7 @@ interface Run {
 }
 
 /** A runner recording each run, plus timers the test fires with `advance`. */
-function setup(options: { maxEntries?: number; maxResultBytes?: number; maxTotalBytes?: number } = {}) {
+function setup(options: { maxEntries?: number; maxResultBytes?: number; maxTotalBytes?: number; maxWorking?: number } = {}) {
 	const runs: Run[] = []
 	const runner: JobRunner = {
 		run: (fn, args, timeLimitMs) => new Promise((resolve, reject) => runs.push({ fn, args, timeLimitMs, resolve, reject }))
@@ -38,7 +38,12 @@ function setup(options: { maxEntries?: number; maxResultBytes?: number; maxTotal
 		{ timeLimitMs: 10_000, ...options }
 	)
 	let changes = 0
-	jobs.onChange(() => changes++)
+	/** The keys each change named, in order. */
+	const changed: string[][] = []
+	jobs.onChange((keys) => {
+		changes++
+		changed.push([...keys].sort())
+	})
 	/** Moves the clock on, firing due timers. */
 	const advance = (ms: number) => {
 		time += ms
@@ -50,7 +55,7 @@ function setup(options: { maxEntries?: number; maxResultBytes?: number; maxTotal
 	}
 	/** Lets a settled run's promise reach the cache. */
 	const settled = () => Bun.sleep(0)
-	return { jobs, runs, advance, settled, changes: () => changes }
+	return { jobs, runs, advance, settled, changes: () => changes, changed }
 }
 
 const pendingKey = (answer: JobAnswer) => ('job' in answer ? answer.job.key : null)
@@ -60,6 +65,11 @@ describe('a job key', () => {
 		expect(jobKey('mathjs.evaluate', ['2+2'])).toBe('mathjs.evaluate["2+2"]')
 		expect(jobKey('f', [1n, 'a'])).not.toBe(jobKey('f', [1, 'a']))
 		expect(jobKey('f', [1, 2])).not.toBe(jobKey('g', [1, 2]))
+	})
+
+	test('tells apart what JSON merges: NaN, ±Infinity and null; -0 and 0; a bigint and the text of its digits', () => {
+		const keys = [NaN, Infinity, -Infinity, null, -0, 0, 3n, '3n', '3', 3].map((value) => jobKey('f', [value]))
+		expect(new Set(keys).size).toBe(keys.length)
 	})
 })
 
@@ -250,5 +260,148 @@ describe('failing and giving up', () => {
 		expect(changes()).toBe(0)
 		expect(jobs.result('a', [])).toEqual({ state: 'failed', error: expect.any(String) })
 		expect(runs).toHaveLength(1)
+	})
+})
+
+describe('settling counts as use', () => {
+	test('an answer that arrived after a long run is kept over one used since it was asked for', async () => {
+		const { jobs, runs, settled } = setup({ maxEntries: 2 })
+		jobs.result('slow', [])
+		jobs.result('quick', [])
+		runs[1].resolve('q')
+		await settled()
+		jobs.result('quick', [])
+		runs[0].resolve('s')
+		await settled()
+		// A third answer evicts one: the one used least recently, which is "quick", not "slow" (just arrived).
+		jobs.result('third', [])
+		expect(jobs.result('slow', [])).toEqual({ state: 'done', value: 's' })
+		expect(runs).toHaveLength(3)
+	})
+})
+
+describe('what changed', () => {
+	test('listeners hear the key that settled, stopped being quiet or was tried again', async () => {
+		const { jobs, runs, settled, advance, changed } = setup()
+		const key = pendingKey(jobs.result('a', [1]))!
+		advance(150)
+		runs[0].reject(new MathJobError('timeout', 'x'))
+		await settled()
+		jobs.retry(key)
+		expect(changed).toEqual([[key], [key], [key]])
+	})
+})
+
+describe('a crash and Try again', () => {
+	test('an engine that crashed while running the job gives up (it may work again), not a cached failure', async () => {
+		const { jobs, runs, settled } = setup()
+		const key = pendingKey(jobs.result('a', []))!
+		runs[0].reject(new MathJobError('crashed', 'The maths engine stopped while running a: out of memory'))
+		await settled()
+		expect(jobs.result('a', [])).toMatchObject({ state: 'gave-up', message: expect.stringContaining('out of memory') })
+		expect(jobs.retry(key)).toBe(true)
+		expect(runs).toHaveLength(2)
+	})
+
+	test('Try again on an answer that gave up and was evicted since posts it at the next ask, with double its time', async () => {
+		const { jobs, runs, settled } = setup({ maxEntries: 1 })
+		const key = pendingKey(jobs.result('a', []))!
+		runs[0].reject(new MathJobError('timeout', 'x'))
+		await settled()
+		jobs.result('b', [])
+		runs[1].resolve(1)
+		await settled()
+		expect(jobs.size).toBe(1)
+		expect(jobs.retry(key)).toBe(true)
+		expect(jobs.result('a', [])).toMatchObject({ state: 'working', job: { state: 'working' } })
+		expect(jobs.result('a', [])).not.toMatchObject({ job: { quiet: true } })
+		expect(runs[2].timeLimitMs).toBe(20_000)
+	})
+
+	test('"Try again maths that gave up" tries every one again', async () => {
+		const { jobs, runs, settled } = setup()
+		jobs.result('a', [])
+		jobs.result('b', [])
+		jobs.result('c', [])
+		runs[0].reject(new MathJobError('timeout', 'x'))
+		runs[1].reject(new MathJobError('timeout', 'x'))
+		runs[2].resolve(3)
+		await settled()
+		expect(jobs.retryAll()).toBe(2)
+		expect(runs.slice(3).map((run) => run.fn)).toEqual(['a', 'b'])
+	})
+})
+
+describe('watching an evaluation', () => {
+	test('records the pending answers it asked for, and pending values it read, in every watch running', async () => {
+		const { jobs, runs, settled } = setup()
+		const outer = jobWatch()
+		const inner = jobWatch()
+		watching(outer, () => {
+			jobs.result('a', [])
+			watching(inner, () => notePending({ key: 'read', state: 'working' }, 'Working on the answer…'))
+		})
+		expect([...outer.waiting].sort()).toEqual(['a[]', 'read'])
+		expect([...inner.waiting]).toEqual(['read'])
+		expect(outer.first?.job.key).toBe('a[]')
+
+		runs[0].resolve(1)
+		await settled()
+		const after = jobWatch()
+		watching(after, () => jobs.result('a', []))
+		expect(after.waiting.size).toBe(0)
+	})
+
+	test('posts at most its budget of new jobs; the rest wait, and listeners hear them when a job settles', async () => {
+		const { jobs, runs, settled, changed } = setup()
+		const watch = jobWatch(2)
+		const answers = watching(watch, () => ['a', 'b', 'c'].map((fn) => jobs.result(fn, [])))
+		expect(runs.map((run) => run.fn)).toEqual(['a', 'b'])
+		expect(answers[2]).toMatchObject({ state: 'working', job: { key: 'c[]' } })
+		expect([...watch.waiting].sort()).toEqual(['a[]', 'b[]', 'c[]'])
+		runs[0].resolve(1)
+		await settled()
+		expect(changed.at(-1)).toEqual(['a[]', 'c[]'])
+		// Asked again (a new run of the evaluation), it is posted now.
+		watching(jobWatch(2), () => jobs.result('c', []))
+		expect(runs.map((run) => run.fn)).toEqual(['a', 'b', 'c'])
+	})
+
+	test('no more than `maxWorking` jobs run or wait in the engine at once', async () => {
+		const { jobs, runs, settled } = setup({ maxWorking: 2 })
+		for (const fn of ['a', 'b', 'c']) jobs.result(fn, [])
+		expect(runs).toHaveLength(2)
+		runs[0].resolve(1)
+		await settled()
+		jobs.result('c', [])
+		expect(runs).toHaveLength(3)
+	})
+
+	test('an evaluation needing more answers at once than the cache can keep still finishes', async () => {
+		// The probe: 12 answers, asked one per run (it stops at the first pending, as a plot does), from a cache
+		// keeping 8, so 4 per evaluation. Without the limit it would evict its own answers for ever.
+		const { jobs, runs, settled } = setup({ maxEntries: 8 })
+		let rounds = 0
+		let outcome: JobAnswer[] = []
+		for (; rounds < 100; rounds++) {
+			const watch = jobWatch()
+			outcome = watching(watch, () => {
+				const answers: JobAnswer[] = []
+				for (let i = 0; i < 12; i++) {
+					if (watch.first) break
+					answers.push(jobs.result('point', [i]))
+				}
+				return answers
+			})
+			if (!watch.first) break
+			// Each run posts one job: answer it.
+			const latest = runs[rounds]
+			latest.resolve(Number(latest.args[0]) * 10)
+			await settled()
+		}
+		expect(rounds).toBeLessThan(10)
+		expect(outcome.slice(0, 4)).toEqual([0, 10, 20, 30].map((value) => ({ state: 'done', value })))
+		expect(outcome.slice(4).every((answer) => answer.state === 'failed')).toBe(true)
+		expect(runs).toHaveLength(4)
 	})
 })

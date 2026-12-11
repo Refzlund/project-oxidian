@@ -1,11 +1,13 @@
 import type { App, TFile } from 'obsidian'
 import { getProperty, hasProperty, isPlainObject } from '../../shared/frontmatter'
 import { evaluateNote, type Evaluation, type NoteContext } from './evaluate'
-import { formatValue, pendingJob, type Resolver, type Result } from './expression'
+import { jobWatch, notePending, watching } from '../math/jobs'
+import { formatValue, type Resolver, type Result } from './expression'
 import { variableKey, type ReferenceSize, type ReferenceTarget } from './reference'
 import { ValuesRefresh, workspaceTargets, type RefreshTimers } from './refresh'
 import { exactVariablesProperty, savedVariable, variablesProperty } from './saved-values'
 import { scan, type Scan } from './scan'
+import { seededSource, seedOf, withVolatile } from './volatile'
 import type { SheetRangeReference } from '../sheets/address'
 
 export { variablesProperty }
@@ -29,7 +31,7 @@ export class VariablesService {
 	#app: App
 	#renderers: ValueRenderer[] = []
 	#last: { path: string; text: string; scan: Scan } | null = null
-	#evaluations = new WeakMap<Scan, { generation: number; path: string; evaluation: Evaluation }>()
+	#evaluations = new WeakMap<Scan, { generation: number; pathGeneration: number; path: string; evaluation: Evaluation }>()
 	#generation = 0
 
 	/**
@@ -64,8 +66,14 @@ export class VariablesService {
 
 	#providers: ((file: TFile, text: string) => ReadonlyMap<string, Result>)[] = []
 
-	/** Notes whose last evaluation had an answer still being worked out (see `evaluate`). */
-	#pending = new Set<string>()
+	/** The jobs each note's evaluations are waiting for, by note path (see `evaluate`). */
+	#waiting = new Map<string, Set<string>>()
+
+	/** Bumped for one note by `invalidatePaths`: that note's evaluations are worked out again. */
+	#pathGenerations = new Map<string, number>()
+
+	/** What RAND and NOW read in notes until the next `invalidate` (`volatile.ts`). */
+	#volatile = { seed: freshSeed(), now: new Date() }
 
 	/**
 	 * Refreshes notes when values arrive later: a spreadsheet's text, a maths job's answer (`refresh.ts`).
@@ -76,12 +84,30 @@ export class VariablesService {
 	/** @param timers - the refresh's timers; the window's by default (tests pass their own) */
 	constructor(app: App, timers?: RefreshTimers) {
 		this.#app = app
-		this.refresh = new ValuesRefresh(workspaceTargets(app, () => this.invalidate()), () => this.#pending, timers)
+		const invalidate = (paths: ReadonlySet<string> | null) => (paths ? this.invalidatePaths(paths) : this.invalidate())
+		this.refresh = new ValuesRefresh(workspaceTargets(app, invalidate), (keys) => this.takeWaiting(keys), timers)
 	}
 
-	/** The notes whose last evaluation had an answer still being worked out: those a job's answer refreshes. */
+	/** The notes whose evaluations are waiting for a job's answer (one that gave up included, until tried again). */
 	get pendingPaths(): ReadonlySet<string> {
-		return this.#pending
+		return new Set([...this.#waiting].filter(([, keys]) => keys.size > 0).map(([path]) => path))
+	}
+
+	/**
+	 * @description The notes waiting for any of `keys`, which stop waiting for them: the refresh those
+	 * answers cause evaluates them again, which records what they still wait for.
+	 * @param keys - the jobs whose answers changed (`MathJobs.onChange`)
+	 */
+	takeWaiting(keys: ReadonlySet<string>): Set<string> {
+		const paths = new Set<string>()
+		for (const [path, waiting] of this.#waiting) {
+			for (const key of keys) {
+				if (!waiting.delete(key)) continue
+				paths.add(path)
+			}
+			if (waiting.size === 0) this.#waiting.delete(path)
+		}
+		return paths
 	}
 
 	/** Lets other features render values, e.g. Image Properties renders images. */
@@ -101,41 +127,67 @@ export class VariablesService {
 	}
 
 	/**
-	 * Evaluates a scanned note. Results are kept per scan until `invalidate()` (any metadata change),
-	 * because Reading view asks once per section of the same note and equations are costly to solve.
-	 * Side effects: records whether the note has answers still being worked out (`pendingPaths`), from
-	 * its statements and answers, and from each value read from the evaluation later (a `{{=…}}` is
-	 * worked out only when drawn).
+	 * Evaluates a scanned note. Results are kept per scan until `invalidate()` (any metadata change) or
+	 * `invalidatePaths` (for this note), because Reading view asks once per section of the same note and
+	 * equations are costly to solve. Side effects: records the jobs the note waits for (`pendingPaths`,
+	 * `takeWaiting`), from its statements and from each value read from the evaluation later.
 	 */
 	evaluate(noteScan: Scan, sourcePath: string): Evaluation {
 		const cached = this.#evaluations.get(noteScan)
-		if (cached && cached.generation === this.#generation && cached.path === sourcePath) return cached.evaluation
-		const evaluation = this.#notingPending(sourcePath, evaluateNote(noteScan, this.contextFor(sourcePath)))
-		this.#evaluations.set(noteScan, { generation: this.#generation, path: sourcePath, evaluation })
+		const pathGeneration = this.#pathGenerations.get(sourcePath) ?? 0
+		const current = cached && cached.generation === this.#generation && cached.pathGeneration === pathGeneration && cached.path === sourcePath
+		if (current) return cached.evaluation
+		const evaluation = this.#watched(sourcePath, this.#evaluating(sourcePath, 'note', () => evaluateNote(noteScan, this.contextFor(sourcePath))))
+		this.#evaluations.set(noteScan, { generation: this.#generation, pathGeneration, path: sourcePath, evaluation })
 		return evaluation
 	}
 
-	/** `evaluation`, with each result it gives noted in `pendingPaths` when it is still being worked out. */
-	#notingPending(path: string, evaluation: Evaluation): Evaluation {
-		const results = [...evaluation.assignments, ...evaluation.answers].map(({ result }) => result)
-		if (results.some(pendingJob)) this.#pending.add(path)
-		else this.#pending.delete(path)
-
-		const noted = (result: Result) => {
-			if (pendingJob(result)) this.#pending.add(path)
-			return result
-		}
+	/**
+	 * `evaluation`, with each value read from it later worked out the same way as the note (`#evaluating`):
+	 * a `{{=…}}` is worked out only when drawn.
+	 */
+	#watched(path: string, evaluation: Evaluation): Evaluation {
 		return {
 			...evaluation,
-			valueAt: (name, position) => noted(evaluation.valueAt(name, position)),
-			resolve: (target, position) => noted(evaluation.resolve(target, position)),
-			answer: (query) => noted(evaluation.answer(query))
+			valueAt: (name, position) => this.#evaluating(path, position, () => evaluation.valueAt(name, position)),
+			resolve: (target, position) => this.#evaluating(path, position, () => evaluation.resolve(target, position)),
+			answer: (query) => this.#evaluating(path, query.start, () => evaluation.answer(query))
 		}
 	}
 
-	/** Values elsewhere may have changed (frontmatter, other notes, settings): evaluate again next time. */
+	/**
+	 * Runs part of a note's evaluation: RAND and NOW read the note's seeded source for `place` (so the same
+	 * place gets the same values until `invalidate`), and every job it waits for is added to what the note
+	 * waits for (never replacing it: an earlier evaluation's `{{=…}}` may still be waiting).
+	 * @param place - `'note'` for the whole note, else the position a value is read at
+	 */
+	#evaluating<T>(path: string, place: number | 'note', evaluate: () => T): T {
+		const watch = jobWatch()
+		const source = seededSource(seedOf(this.#volatile.seed, path, place), this.#volatile.now)
+		const value = withVolatile(source, () => watching(watch, evaluate))
+		if (watch.waiting.size) {
+			const waiting = this.#waiting.get(path) ?? new Set<string>()
+			for (const key of watch.waiting) waiting.add(key)
+			this.#waiting.set(path, waiting)
+		}
+		return value
+	}
+
+	/**
+	 * Values elsewhere may have changed (frontmatter, other notes, settings): evaluate again next time,
+	 * with RAND and NOW drawn afresh.
+	 */
 	invalidate() {
 		this.#generation++
+		this.#volatile = { seed: freshSeed(), now: new Date() }
+	}
+
+	/**
+	 * @description Values only these notes read may have changed (answers they were waiting for arrived):
+	 * evaluate them again next time, keeping RAND and NOW as they were.
+	 */
+	invalidatePaths(paths: Iterable<string>) {
+		for (const path of paths) this.#pathGenerations.set(path, (this.#pathGenerations.get(path) ?? 0) + 1)
 	}
 
 	/** Changes with every `invalidate()`; rendered values from an older generation may look different now (e.g. an image's shape). */
@@ -147,7 +199,8 @@ export class VariablesService {
 		const own = this.#app.vault.getFileByPath(sourcePath)
 		const reader = this.sheetBlockReader
 		return {
-			external: (target) => this.external(target, own, sourcePath),
+			// A value another note or a sheet is still working out: this note waits for that job too.
+			external: (target) => notingPending(this.external(target, own, sourcePath)),
 			isThisNote: (note) => this.#app.metadataCache.getFirstLinkpathDest(note, sourcePath)?.path === sourcePath,
 			...(reader && own ? { sheetBlock: (source: string, resolver: Resolver) => reader(own, source, resolver) } : {})
 		}
@@ -199,6 +252,15 @@ export class VariablesService {
 		return { value: getProperty(frontmatter, target.name), from: file.path, property: target.name }
 	}
 }
+
+/** A result read into a note's evaluation: a pending one is recorded in the running watches (`notePending`). */
+function notingPending(result: Result): Result {
+	if ('error' in result && result.job) notePending(result.job, result.error)
+	return result
+}
+
+/** A new seed for RAND in notes. */
+const freshSeed = () => Math.floor(Math.random() * 2 ** 32)
 
 const unknownVariable = (name: string, note?: string): Result => ({
 	error: `No variable $${name}${note ? ` in "${note}"` : ''}`
