@@ -411,8 +411,11 @@ object Core {
             syncing = true
             statusChanged()
             try {
+                val started = System.currentTimeMillis()
                 flushQueue()
+                val flushed = System.currentTimeMillis()
                 fetchAll()
+                Log.i(TAG, "[oxidian-companion] timing: flush ${flushed - started} ms, fetch ${System.currentTimeMillis() - flushed} ms")
                 store.update(Store.STATE) { it.put("lastSync", System.currentTimeMillis()).remove("syncError") }
                 true
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -878,10 +881,14 @@ object Core {
     // ── After every change ──
 
     /**
-     * @description Plans reminders from the new local copy, reports them to the server (when `report`, i.e.
-     * the phone is online), redraws the widgets and tells the webview.
+     * @description Tells the webview, then plans reminders from the new local copy, reports them to the server
+     * (when `report`, i.e. the phone is online) and redraws the widgets.
      */
     private suspend fun afterChange(report: Boolean) {
+        // The screen first: it reads only the local copy, which is ready. Planning reminders (~0.3 s for 1,500
+        // events on an emulator, more on a phone) and reporting them (a round trip) used to come before it.
+        emit("changed", JSONObject().put("updated", store.readJson(Store.STATE)?.long("lastSync") ?: System.currentTimeMillis()))
+        val t0 = System.currentTimeMillis()
         val plan = try {
             ReminderPlanner.replan(appContext)
         } catch (e: Exception) {
@@ -889,13 +896,17 @@ object Core {
             Log.e(TAG, "[oxidian-companion] planning reminders failed", e)
             null
         }
+        val t1 = System.currentTimeMillis()
         if (report && plan != null) reportReminders(plan.on, plan.plannedUntil)
+        val t2 = System.currentTimeMillis()
         val state = store.readJson(Store.STATE)
         if (report && state != null && state.str("pushToken") != null && !state.optBoolean("pushRegistered")) {
             sendPushToken(state.str("pushToken"))
         }
+        val t3 = System.currentTimeMillis()
         Widgets.updateAll(appContext)
-        emit("changed", JSONObject().put("updated", store.readJson(Store.STATE)?.long("lastSync") ?: System.currentTimeMillis()))
+        val t4 = System.currentTimeMillis()
+        Log.i(TAG, "[oxidian-companion] timing: reminders ${t1 - t0} ms, report ${t2 - t1} ms, push token ${t3 - t2} ms, widgets ${t4 - t3} ms")
         statusChanged()
     }
 

@@ -31,6 +31,12 @@ import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.LAUNCH_EXTRA
 import com.uidini.oxidian.companion.core.Prefs
 import com.uidini.oxidian.companion.core.Store
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -138,6 +144,37 @@ object Widgets {
     private suspend fun bump(context: Context, widget: GlanceAppWidget, id: GlanceId, now: Long) {
         updateAppWidgetState(context, id) { prefs -> prefs[VERSION] = now }
         widget.update(context, id)
+    }
+
+    /**
+     * How long after the app leaves the screen its widgets are drawn again, each wait counted from the one before:
+     * once the home screen is surely back, and once more in case it was slow to come back (the recent-apps
+     * screen first, say). Both well inside the ~10 s before Android freezes an app in the background.
+     */
+    private val LEAVING_REDRAWS_MS = listOf(800L, 2_200L)
+
+    private val leavingScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** The redraws after the app last left the screen, replaced when it leaves again. */
+    private var leaving: Job? = null
+
+    /**
+     * @description Draws every widget again soon after the app left the screen (`MainActivity.onStop`).
+     * → KEY: Samsung's home screen (One UI) doesn't show a widget redrawn while an app was in front of it: a new
+     *   opacity from the widget's settings, or a change fetched while the app was open, showed only at the next
+     *   redraw made while the home screen was showing (the next calendar change, or a background fetch 30–60 s
+     *   later). So the widgets are drawn again once the home screen is back, as such a redraw does.
+     */
+    fun redrawAfterLeaving(context: Context) {
+        val app = context.applicationContext
+        leaving?.cancel()
+        leaving = leavingScope.launch {
+            for (wait in LEAVING_REDRAWS_MS) {
+                delay(wait)
+                updateAll(app)
+                Log.i(TAG, "[oxidian-companion] widgets drawn again after the app left the screen")
+            }
+        }
     }
 
     /**
