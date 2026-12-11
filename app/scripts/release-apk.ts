@@ -413,14 +413,15 @@ function fail(message: string): never {
 
 /**
  * @description The tags of a repository's published (not draft) releases, from GitHub's API as the phones read
- * it; with GH_TOKEN when it is set, so CI isn't held to the anonymous rate limit.
+ * it, every page of it; with GH_TOKEN when it is set, so CI isn't held to the anonymous rate limit.
+ * @param get - how a page is fetched: `fetch`, or a stand-in in the tests
  */
-async function publishedTags(repo: string): Promise<string[]> {
+export async function publishedTags(repo: string, get: (url: string, init: RequestInit) => Promise<Response> = fetch): Promise<string[]> {
 	const headers: Record<string, string> = { accept: 'application/vnd.github+json' }
 	if (process.env.GH_TOKEN) headers.authorization = `Bearer ${process.env.GH_TOKEN}`
 	const tags: string[] = []
 	for (let page = 1; ; page++) {
-		const response = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, { headers })
+		const response = await get(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, { headers })
 		if (!response.ok) fail(`GitHub would not list ${repo}'s releases (HTTP ${response.status}), so it can't tell whether this version is newer.`)
 		const releases = (await response.json()) as { tag_name: string; draft: boolean }[]
 		tags.push(...releases.filter((found) => !found.draft).map((found) => found.tag_name))
@@ -442,7 +443,7 @@ function systemIO(version: string): ReleaseIO {
 			return { verified: verified.exitCode === 0, output: (verified.exitCode === 0 ? verified.stdout : verified.stderr).toString() }
 		},
 		manifest: async (apk) => (await Bun.$`${tool('aapt2')} dump xmltree ${apk} --file AndroidManifest.xml`.quiet().nothrow()).stdout.toString(),
-		published: publishedTags,
+		published: (repo) => publishedTags(repo),
 		gh: async (args) => {
 			await Bun.$`gh ${args}`
 		},

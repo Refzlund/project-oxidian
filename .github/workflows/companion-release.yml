@@ -6,12 +6,18 @@
 #
 # → KEY: started by hand only (Actions → "Companion app release" → Run workflow). With "publish" off it
 #   builds, signs and checks, and keeps the signed APK as a run artifact; nothing is released.
-# → KEY: two jobs, so the release key and token never share a job with installed packages. `build` holds
-#   no secrets: it installs packages, runs every npm, cargo and Gradle build script, tests, and hands over
-#   the UNSIGNED APK. `release` runs in the `release` environment, the only place its secrets are kept,
-#   installs no packages (only bun, Java and Android's build-tools), and signs, checks and publishes.
-# → GOTCHA: that keeps the key and token from being read, not the APK from being changed: whatever `build`
-#   produced is what gets signed. Every action is pinned to a commit (the tag in the comment beside it).
+# → KEY: two jobs, so the release key and token never share a job with installed packages, nor with
+#   anything `build` ran. `build` holds no secrets: it installs packages, runs every npm, cargo and Gradle
+#   build script, tests, and hands over the UNSIGNED APK. `release` installs no packages and restores no
+#   cache (its bun, Java and build-tools come from the runner image or their publishers, never from
+#   `build`); it only aligns, signs and reads the APK, then checks and publishes it.
+# → GOTCHA: keep `no-cache: true` on BOTH setup-bun steps, and add no cache to `release`. setup-bun's cache
+#   key is the same in both jobs, and it RUNS the binary it restores (`bun --revision`), so a cache would
+#   hand `release` whatever a build script left at ~/.bun/bin/bun, to run before the key is decoded.
+# → GOTCHA: the split keeps the key and token from being read, not the APK from being changed: whatever
+#   `build` produced is what gets signed. Every action is pinned to a commit (the tag in the comment beside it).
+# → NOTE: the secrets are the `release` environment's only once the owner has created it and moved them
+#   there (the setup doc's step 1). Until then they are repository secrets, which any job may name.
 # → KEY: keep the keystore's backup. Every future version must be signed with the same key: Android and
 #   the app refuse an update signed with another, and release-apk.ts refuses to publish one.
 # → Secrets, in the `release` environment: OXIDIAN_KEYSTORE_BASE64 (the .jks file, base64),
@@ -48,7 +54,9 @@ jobs:
       NDK_VERSION: 30.0.16248370
       OXIDIAN_FLAVOR: direct
     steps:
-      # Before 20 minutes of building: the `release` environment's branch rule refuses other branches too.
+      # Before 20 minutes of building. Once the owner gives the `release` environment its branch rule (next
+      # only: the setup doc's step 1), GitHub refuses other branches there too, dry runs included. Until
+      # then this step is the only check, and a branch can delete it from its own copy of this file.
       - name: Publishing is from next only
         env:
           PUBLISH: ${{ inputs.publish }}
@@ -65,6 +73,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -141,6 +150,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
