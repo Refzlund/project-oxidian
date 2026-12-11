@@ -53,7 +53,8 @@ export interface TokenReader {
 	read(source: Source, at: number, before: readonly Token[]): Token | null
 }
 
-const spaces = /\s*/y
+const spaces = /\s/
+const spacesAfter = /\s*/y
 
 /**
  * The tokens of `text`, or null when some stretch of it is no token any reader reads.
@@ -64,9 +65,14 @@ export function tokenize(text: string, readers: readonly TokenReader[]): Token[]
 	const source = sourceOf(text)
 	let at = 0
 	while (at < text.length) {
-		spaces.lastIndex = at
-		spaces.exec(text)
-		const start = spaces.lastIndex
+		// Plain spaces by hand, as most gaps are one; any other whitespace through the regex.
+		let start = at
+		while (text.charCodeAt(start) === 32) start++
+		if (start < text.length && spaces.test(text[start])) {
+			spacesAfter.lastIndex = start
+			spacesAfter.exec(text)
+			start = spacesAfter.lastIndex
+		}
 		if (start === text.length) break
 		const token = readAt(source, start, readers, tokens)
 		if (!token) return null
