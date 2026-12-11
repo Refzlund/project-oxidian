@@ -89,7 +89,7 @@
 		type TextAlign,
 		type VerticalAlign
 	} from './model'
-	import { eraseFromStroke, PalmRejection, pressureOf, straightened, strokeFrom, strokePath } from './pen'
+	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { DrawingSession } from './session.svelte'
@@ -1362,10 +1362,10 @@
 		let changed = false
 		const next: DrawingElement[] = []
 		for (const el of elements) {
-			// Value-driven strokes are erased whole: their pieces couldn't keep the same place. Turned ones are
-			// straightened first (the same ink, with the turn in its points).
+			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
+			// `eraseFromStroke` can't see.
 			if (isStroke(el) && !el.bind) {
-				const pieces = eraseFromStroke(el.angle ? straightened(el) : el, world, radius, from)
+				const pieces = eraseFromStroke(el, world, radius, from)
 				if (pieces) {
 					changed = true
 					next.push(...pieces)

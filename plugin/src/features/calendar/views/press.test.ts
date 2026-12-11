@@ -41,6 +41,8 @@ describe('right-click on a day', () => {
 		expect(touch.prevented()).toBe(true)
 		// A WebView whose event has no pointerType still says it came from touch.
 		expect(dayMenu(rightClick([], false, { sourceCapabilities: { firesTouchEvents: true } }).event)).toBe(false)
+		// Nor one whose WebView calls the finger a mouse: the touch flag is believed first.
+		expect(dayMenu(rightClick([], false, { pointerType: 'mouse', sourceCapabilities: { firesTouchEvents: true } }).event)).toBe(false)
 	})
 
 	test("a mouse's or a pen's right-click opens it; so does one that doesn't say its pointer", () => {

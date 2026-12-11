@@ -144,16 +144,19 @@ export function followPress(down: PointerEvent, handlers: PressHandlers): () => 
 }
 
 /**
- * @description What kind of pointer a `contextmenu` came from: its own `pointerType` (Chromium, so Obsidian on
- * the desktop and on Android, sends it as a PointerEvent), else Chromium's `sourceCapabilities`, else null.
+ * @description What kind of pointer a `contextmenu` came from: `touch` whenever Chromium's `sourceCapabilities`
+ * says it came from touch, else its own `pointerType` (Chromium, so Obsidian on the desktop and on Android,
+ * sends it as a PointerEvent), else null.
+ * → Touch is asked first: a WebView that reported a finger's long press as `pointerType: 'mouse'` would
+ *   otherwise open the writer under the finger. Trusting the touch flag costs nothing either way.
  * @param e - the `contextmenu` event
  * @returns `mouse`, `pen` or `touch`, or null when the event doesn't say
  */
 export function pointerKindOf(e: MouseEvent): string | null {
-	const kind = (e as Partial<PointerEvent>).pointerType
-	if (typeof kind === 'string' && kind) return kind
 	const source = (e as { sourceCapabilities?: { firesTouchEvents?: boolean } | null }).sourceCapabilities
-	return source?.firesTouchEvents ? 'touch' : null
+	if (source?.firesTouchEvents) return 'touch'
+	const kind = (e as Partial<PointerEvent>).pointerType
+	return typeof kind === 'string' && kind ? kind : null
 }
 
 /**
@@ -164,8 +167,9 @@ export function pointerKindOf(e: MouseEvent): string | null {
  *   long-press timeout, 400–500 ms, can beat `followPress`'s 550 ms), Windows on release. Waiting for
  *   `followPress` to mark it handled let it through, so holding a day to make an event opened the writer.
  *   A touch `contextmenu` is now never a right-click, whenever it arrives.
- * → NOTE: an event that doesn't say its pointer (`pointerKindOf` null) counts as a mouse: iOS sends no
- *   `contextmenu` for a long press, so there it is a trackpad's or mouse's right-click.
+ * → NOTE: an event that doesn't say its pointer (`pointerKindOf` null) counts as a mouse. That rests on a
+ *   belief nothing here has checked: that iOS (whose WebKit sends no `pointerType` on `contextmenu` and has
+ *   no `sourceCapabilities`) sends no `contextmenu` for a long press. Unconfirmed on a device.
  * @param e - the `contextmenu` event
  * @returns true when the caller should act on the day
  */

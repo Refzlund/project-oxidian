@@ -60,8 +60,11 @@
 		onopen: (() => void) | null
 		/** Called with the form on every change (and once at first), for the views to draw it; null for none. */
 		onform?: ((form: EventForm) => void) | null
-		/** Writes by hand on a day instead of making an event (the one-day writer); null to not offer it. */
-		onwrite?: ((day: string) => void) | null
+		/**
+		 * Writes by hand on a day instead of making an event (the one-day writer), given the form as it is so
+		 * the modal can ask before dropping what was typed; null to not offer it.
+		 */
+		onwrite?: ((day: string, form: EventForm) => void) | null
 	}
 
 	let { initial, isNew, atOccurrence, automaticColor, defaultsFor, noteName, preview, zones, location, mobile, onsave, oncancel, onsplit, onopen, onform = null, onwrite = null }: Props = $props()
@@ -370,7 +373,7 @@
 
 	<div class="modal-button-container oxc-buttons">
 		{#if isNew && onwrite}
-			<button type="button" class="oxc-write" onclick={() => onwrite(form.startDay)}><span class="oxc-write-icon" {@attach icon('lucide-pen-line')}></span>Write on this day</button>
+			<button type="button" class="oxc-write" onclick={() => onwrite(form.startDay, $state.snapshot(form) as EventForm)}><span class="oxc-write-icon" {@attach icon('lucide-pen-line')}></span>Write on this day</button>
 		{/if}
 		{#if atOccurrence && onsplit}
 			<button type="button" class="oxc-split" onclick={() => onsplit($state.snapshot(form) as EventForm)}>Make this one its own note</button>

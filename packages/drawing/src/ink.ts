@@ -97,10 +97,29 @@ const thinning = 0.6;
  * @param options - its pen size, width sources and brush
  */
 export function inkReach(points: readonly (readonly number[])[], options: Pick<InkOptions, 'size' | 'widthBy' | 'brush'>): number {
-	const thin = options.widthBy.length ? thinning : 0;
 	let widest = recorded(options.widthBy) ? Math.max(0.5, ...points.map((p) => p[2] ?? 0.5)) : 0.5;
 	// `varied` swells a width up to 1.9 times (`varied`), never past 1.
 	if (options.widthBy.includes('varied')) widest = Math.min(1, widest * 1.9);
+	return reachAtWidth(widest, options);
+}
+
+/**
+ * @description The most any stroke with these options can reach from its line, whatever its points: `inkReach`
+ * at the widest width there is (1). Needs no points, so the eraser can pass over a far stroke on its box
+ * without reading them.
+ * @param options - the stroke's pen size, width sources and brush
+ */
+export function inkReachLimit(options: Pick<InkOptions, 'size' | 'widthBy' | 'brush'>): number {
+	return reachAtWidth(1, options);
+}
+
+/**
+ * How far ink drawn at a width reaches from its line (`inkReach`).
+ * @param widest - the widest width along the stroke, 0–1 (more counts as 1)
+ * @param options - its pen size, width sources and brush
+ */
+function reachAtWidth(widest: number, options: Pick<InkOptions, 'size' | 'widthBy' | 'brush'>): number {
+	const thin = options.widthBy.length ? thinning : 0;
 	// perfect-freehand's radius at a width: size × (0.5 − thinning × (0.5 − width)).
 	const radius = (size: number) => size * (0.5 - thin * (0.5 - Math.min(1, widest)));
 	if (options.brush === 'rough') {

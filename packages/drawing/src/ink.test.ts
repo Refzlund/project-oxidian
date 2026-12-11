@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { centerPath, inkPath, inkReach } from './ink';
+import { centerPath, inkPath, inkReach, inkReachLimit } from './ink';
 
 /** The width and height of SVG path data (every number pair in it). */
 function size(d: string): { w: number; h: number } {
@@ -111,6 +111,16 @@ describe('how far a stroke\'s ink reaches from its line (what the eraser measure
 			const ink = pointsOf(inkPath(pressed.map(([x, y, p]) => [x * 3, y, p]), options));
 			const farthest = Math.max(...ink.map(([, y]) => Math.abs(y)));
 			expect(farthest).toBeLessThanOrEqual(inkReach(pressed, options) + 0.02);
+		}
+	});
+
+	test('the limit needs no points and is never less than any stroke\'s reach with the same options', () => {
+		const widest = [[0, 0, 1], [10, 0, 1]];
+		for (const widthBy of [[], ['pressure'], ['speed'], ['varied'], ['speed', 'varied']] as const) {
+			for (const brush of ['clean', 'pencil', 'rough'] as const) {
+				const options = { size: 3, widthBy: [...widthBy], brush };
+				for (const points of [even, pressed, widest]) expect(inkReachLimit(options)).toBeGreaterThanOrEqual(inkReach(points, options));
+			}
 		}
 	});
 });

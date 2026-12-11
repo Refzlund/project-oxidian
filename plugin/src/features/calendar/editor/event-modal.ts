@@ -60,7 +60,7 @@ import {
 	type EventForm
 } from './event-form'
 import { openDayWriter } from '../ink/writer'
-import { confirmChoice } from '../../sheets/confirm-modal'
+import { confirmChoice } from '../../../shared/confirm-choice'
 import { eventDraft } from './draft.svelte'
 import { lingerSaved } from './draft-linger'
 import { describeDefaults } from './reminder-choices'
@@ -144,12 +144,13 @@ export class EventModal extends Modal {
 				onsave: (form: EventForm) => this.#save(form),
 				oncancel: () => this.close(),
 				// Writing instead of making an event: this window closes, and the day opens as big as the screen.
-				// The writer takes only the day, so a title typed here would be lost: that is asked first. (The
-				// draft's title is the typed one, else 'New event', as `onform` names it.)
+				// The writer takes only the day, so anything typed here (a title, a time, a place, notes, a repeat)
+				// would be lost: that is asked first, whenever the form isn't as it opened. (Comparing the title
+				// alone let a typed time or notes go without a word.)
 				onwrite: isNew
-					? async (day: string) => {
-							const typed = eventDraft.current && eventDraft.current.event.title !== (this.#initial.title.trim() || 'New event')
-							if (typed && !(await confirmChoice(app, { title: 'Write on this day?', message: 'The new event is closed without saving; its title is lost.', confirm: 'Write' }))) return
+					? async (day: string, form: EventForm) => {
+							const typed = JSON.stringify(form) !== JSON.stringify(this.#initial)
+							if (typed && !(await confirmChoice(app, { title: 'Write on this day?', message: 'The new event is closed without saving; what you typed in it is lost.', confirm: 'Write' }))) return
 							this.close()
 							openDayWriter(this.ctx, day)
 						}

@@ -12,7 +12,7 @@ import org.junit.Test
  *   cd packages/drawing && bun -e 'import { inkPath } from "./src/ink"; …' > …/ink-vectors.json   (2026-12-11; remade the same day when thin pens were scaled up for perfect-freehand)
  *
  * Remade again on 2026-12-11 by reading this file and writing every `path` from `inkPath(points, o)`: the
- * first nine came out byte-identical, and four were added — a pen of 20 (outlined unscaled, the
+ * first nine came out byte-identical, and three were added — a pen of 20 (outlined unscaled, the
  * `scale == 1` branch), a stroke being drawn (`complete: false`, read below), and a pen of 0 (no ink).
  * → With streamline 0, `complete` only decides whether the last point is taken exactly or by a lerp
  *   to it, so the being-drawn path matches the finished one to two decimals; its vector grades that

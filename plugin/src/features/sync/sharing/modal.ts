@@ -1,7 +1,7 @@
 import { Modal, Notice, TFile, type App } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import { olderVersion } from '@oxidian/protocol'
-import { confirmChoice } from '../../sheets/confirm-modal'
+import { confirmChoice } from '../../../shared/confirm-choice'
 import type { SyncController } from '../index'
 import { SharingModel, type SharingPorts } from './model.svelte'
 import SharingView from './SharingView.svelte'

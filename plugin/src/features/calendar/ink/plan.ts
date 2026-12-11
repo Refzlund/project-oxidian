@@ -13,9 +13,14 @@
 	  writing, and the merge sees no change where there was none. (The one-day writer's crop is the
 	  exception: it moves and scales the whole day, but only when something on it changed.)
 	→ KEY: the one-day writer crops a day to its writing and records the crop's zoom in the note
-	  (`pageZoom`). Reopening shows the day at 1 / that zoom, so earlier writing comes back at the size it
-	  was written and the next crop is measured against the page again, never against the last crop.
-	  Without it, every save zoomed the day's earlier writing again (a dot grew 1.8 → 5.4 → 12.7).
+	  (`pageZoom`). Reopening puts the day on the page at exactly 1 / that zoom, on every screen, so
+	  earlier writing comes back at the size it was written and the next crop is measured against the
+	  page again, never against the last crop. Without it, every save zoomed the day's earlier writing
+	  again (a dot grew 1.8 → 5.4 → 12.7).
+	→ GOTCHA: writing that doesn't fit this screen (written in a taller window, or past the page's edge)
+	  is NOT shrunk onto the page: the writer's camera zooms out to show it (`InkSession.layout`).
+	  Shrinking it here was saved by the next crop, so earlier writing came back thinner than new
+	  writing after every screen change (1.7x after one round trip, 2.4x after two).
 	→ GOTCHA: the note may have changed since the writer read it (sync from the phone). `resolveChange`
 	  then merges ours into what's there now, shape by shape, against what was read.
 */
@@ -100,11 +105,14 @@ export function pageZoomOf(ink: InkDay): number | null {
 
 /**
  * How a day's recorded strokes are drawn in its cell on the page (world units). Every day is fitted into
- * its cell (`dayToWorld`), except a day the one-day writer cropped, reopened there: it is shown at the
- * size it was written (1 / its zoom), its writing centred, and made smaller only when the writing would
- * not fit this screen.
+ * its cell (`dayToWorld`), except a day the one-day writer cropped, reopened there: it is shown at
+ * exactly the size it was written (1 / its zoom), its writing centred on the page, even where that
+ * reaches past the page (the writer's camera zooms out to show it all).
  * → GOTCHA: fitting the cropped frame into the big cell instead shows the writing up to 3x bigger, and
  *   the next crop then zooms it again, compounding. The zoom must be inverted here.
+ * → GOTCHA: never smaller than 1 / its zoom to fit a short screen: the next crop measures the page
+ *   through this scale and records it, so the shrink was saved and earlier writing ended up thinner
+ *   than the pen writing beside it.
  * @param grid - the writer's page
  * @param loaded - the day's note, when it has one
  * @param cell - the day's cell
@@ -119,7 +127,7 @@ export function dayFit(grid: MonthGrid, loaded: LoadedDay | undefined, cell: Gri
 	const reach = strokes.length ? Math.max(...strokes.map((s) => s.size)) / 2 : 0
 	const bounds = boundsOfStrokes(strokes) ?? { x: 0, y: 0, w: frame[0], h: frame[1] }
 	const box = { x: bounds.x - reach, y: bounds.y - reach, w: bounds.w + 2 * reach, h: bounds.h + 2 * reach }
-	const scale = Math.min(1 / zoom, containFit(box, cell).scale)
+	const scale = 1 / zoom
 	return {
 		scale,
 		dx: cell.x + cell.w / 2 - (box.x + box.w / 2) * scale,
