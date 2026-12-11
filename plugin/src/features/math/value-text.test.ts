@@ -140,8 +140,11 @@ describe('a bigint survives every place a value is serialised', () => {
 	test('saving it to `variables` writes a plain number and never throws', () => {
 		expect(() => storedValue(big)).not.toThrow()
 		expect(storedValue(big)).toBe(4.22550200076e29)
-		expect(() => nextVariables({ big: 1 }, new Map([['big', { value: big }]]))).not.toThrow()
-		expect(nextVariables({}, new Map([['big', { value: solutions([big]) }]]))).toEqual({ $big: [4.22550200076e29] })
+		expect(() => nextVariables({ variables: { big: 1 }, exact: undefined }, new Map([['big', { value: big }]]))).not.toThrow()
+		expect(nextVariables({ variables: {}, exact: undefined }, new Map([['big', { value: solutions([big]) }]]))).toEqual({
+			variables: { $big: [4.22550200076e29] },
+			exact: { $big: '{1267650600228229401496703205377/3}' }
+		})
 	})
 
 	test('keys for caches and distinct values tell two bigints apart and never throw', () => {

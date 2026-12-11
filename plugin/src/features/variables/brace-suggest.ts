@@ -16,6 +16,7 @@
 
 import { openBracesAt, type BraceEdit } from './brace-pairing'
 import { formatValue, type Result } from './expression'
+import { exactVariablesProperty } from './saved-values'
 import { variablesProperty } from './service'
 import { drawingProperty } from '../drawings/format'
 import { sheetProperty } from '../sheets/format'
@@ -188,14 +189,15 @@ const addressable = /^[^{}:$|\\\n]+$/
 
 /**
  * A note's properties as a `{{…}}` reads them, from its frontmatter: each with its value as text (a list
- * as `a, b`). Left out: a spreadsheet's or drawing's own flag, the saved `variables` (only other notes read those,
+ * as `a, b`). Left out: a spreadsheet's or drawing's own flag, the saved `variables` and `variables exact` (only other notes read those,
  * `sheets/cells-service.ts`), empty values, and names a `{{…}}` can't hold on their own.
  */
 export function propertySources(frontmatter: Record<string, unknown> | null | undefined): BraceSource[] {
 	if (!frontmatter) return []
 	const out: BraceSource[] = []
 	for (const [name, value] of Object.entries(frontmatter)) {
-		if (name === sheetProperty || name === drawingProperty || name.trim().toLowerCase() === variablesProperty) continue
+		const lower = name.trim().toLowerCase()
+		if (name === sheetProperty || name === drawingProperty || lower === variablesProperty || lower === exactVariablesProperty) continue
 		if (!addressable.test(name) || name.trim() !== name) continue
 		if (value === null || value === undefined || value === '') continue
 		out.push({ name, value: formatValue(value) })

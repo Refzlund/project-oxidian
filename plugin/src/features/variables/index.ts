@@ -9,8 +9,11 @@ import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './fun
 import { refreshVariables, variablesLivePreview } from './live-preview'
 import { variablesWidget } from './property-widget'
 import { variablesReadingView } from './reading-view'
+import { registerSaveAgain } from './save-again'
+import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
+import { registerHiddenRows } from '../image-properties/hidden-style-rows'
 
 export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const service = new VariablesService(plugin.app)
@@ -28,7 +31,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	// Both follow the Inline maths setting themselves; the `{{` list follows the Variables setting.
 	plugin.registerEditorSuggest(functionSuggest)
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
-	registerFrontmatterSync(plugin, service)
+	registerSaveAgain(plugin, registerFrontmatterSync(plugin, service))
 
 	const removeWidget = registerPropertyWidget(plugin.app, variablesWidget)
 	if (removeWidget) {
@@ -37,6 +40,8 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 			redrawPropertiesOfType(plugin.app, variablesWidget.type)
 		})
 		assignPropertyType(plugin, variablesProperty, variablesWidget.type, plugin.settings.typesSetOnce)
+		// `variables exact` is only for Oxidian to read back; `variables` already lists every variable.
+		registerHiddenRows(plugin, 'oxidian-hidden-exact-variables', variablesWidget.type, () => [[variablesProperty, exactVariablesProperty]])
 	}
 
 	// Values can come from other notes, so open editors re-check them when any note's metadata changes.
