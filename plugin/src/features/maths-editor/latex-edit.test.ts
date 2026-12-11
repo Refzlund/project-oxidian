@@ -1,0 +1,100 @@
+import { describe, expect, test } from 'bun:test'
+import { formulaAt, formulasIn, latexRange, type TokenNode } from './formulas'
+import { emptyInline, fieldLatex, minimalChange, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
+
+/** Token nodes as Obsidian's parser names them (classes joined by `_`). */
+const node = (name: string, from: number, to: number): TokenNode => ({ name, from, to })
+const begin = 'formatting_formatting-math_formatting-math-begin_math'
+const beginBlock = 'formatting_formatting-math_formatting-math-begin_math_math-block'
+const end = 'formatting_formatting-math_formatting-math-end_math'
+
+describe('formulas from Obsidian’s tokens', () => {
+	test('a begin pairs with the next end; `$$` is display maths', () => {
+		// `a $x$ b` and `$$y$$`
+		const formulas = formulasIn([
+			node(begin, 2, 3),
+			node('math', 3, 4),
+			node(end, 4, 5),
+			node(beginBlock, 8, 10),
+			node('math', 10, 11),
+			node(end, 11, 13)
+		])
+		expect(formulas).toEqual([
+			{ from: 2, to: 5, innerFrom: 3, innerTo: 4, display: false },
+			{ from: 8, to: 13, innerFrom: 10, innerTo: 11, display: true }
+		])
+	})
+
+	test('tokens in code blocks, and a begin with no end yet, make no formula', () => {
+		expect(formulasIn([node(`${begin}_hmd-codeblock`, 0, 1), node(`${end}_hmd-codeblock`, 2, 3)])).toEqual([])
+		expect(formulasIn([node(begin, 0, 1), node('math', 1, 4)])).toEqual([])
+	})
+
+	test('a display formula’s own line breaks are layout, not LaTeX', () => {
+		const formula = { from: 0, to: 12, innerFrom: 2, innerTo: 10, display: true }
+		expect(latexRange(formula, '\nE=mc^2\n')).toEqual({ from: 3, to: 9 })
+		expect(latexRange({ ...formula, display: false }, '\nE=mc^2\n')).toEqual({ from: 2, to: 10 })
+	})
+
+	test('formulaAt finds the formula touching a position, edges included', () => {
+		const formulas = formulasIn([node(begin, 2, 3), node(end, 4, 5), node(begin, 8, 9), node(end, 10, 11)])
+		expect(formulaAt(formulas, 2)?.from).toBe(2)
+		expect(formulaAt(formulas, 5)?.from).toBe(2)
+		expect(formulaAt(formulas, 6)).toBeNull()
+		expect(formulaAt(formulas, 11)?.from).toBe(8)
+	})
+})
+
+describe('what a field writes into the note', () => {
+	test('one small replacement: common start and end are kept', () => {
+		expect(minimalChange('x^2+1', 'x^2+12', 10)).toEqual({ from: 15, to: 15, insert: '2' })
+		expect(minimalChange('\\frac{a}{b}', '\\frac{a}{c}', 0)).toEqual({ from: 9, to: 10, insert: 'c' })
+		expect(minimalChange('aa', 'a', 0)).toEqual({ from: 1, to: 2, insert: '' })
+		expect(minimalChange('same', 'same', 0)).toBeNull()
+	})
+
+	test('placeholders never reach the note; the groups they were in stay', () => {
+		expect(withoutPlaceholders('\\frac{\\placeholder{}}{x}')).toBe('\\frac{}{x}')
+		expect(withoutPlaceholders('{\\placeholder{}}^{14}C')).toBe('{}^{14}C')
+		expect(withoutPlaceholders('\\placeholder[id]{}+1')).toBe('+1')
+		expect(writtenLatex('\\sqrt{\\placeholder{}}', false)).toBe('\\sqrt{}')
+	})
+
+	test('an emptied inline formula holds `{}` (an empty `$$` would open display maths); display maths may be empty', () => {
+		expect(writtenLatex('\\placeholder{}', false)).toBe(emptyInline)
+		expect(writtenLatex('', false)).toBe('{}')
+		expect(writtenLatex('', true)).toBe('')
+		expect(fieldLatex('{}')).toBe('')
+	})
+
+	test('inline maths never starts or ends with a space, which would undo Obsidian’s pairing of its `$`', () => {
+		expect(writtenLatex(' x + 1 ', false)).toBe('x + 1')
+		expect(writtenLatex('x\\ ', false)).toBe('x\\ {}')
+		expect(writtenLatex(' x ', true)).toBe(' x ')
+	})
+
+	test('empty groups and matrix cells come back to the field as boxes', () => {
+		expect(withPlaceholders('\\frac{}{x}')).toBe('\\frac{\\placeholder{}}{x}')
+		expect(withPlaceholders('\\sqrt{} + x^{}')).toBe('\\sqrt{\\placeholder{}} + x^{\\placeholder{}}')
+		expect(withPlaceholders('\\{\\}')).toBe('\\{\\}')
+		expect(withPlaceholders('\\begin{pmatrix} & 1\\\\ 2 & \\end{pmatrix}')).toBe(
+			'\\begin{pmatrix} \\placeholder{}& 1\\\\ 2 & \\placeholder{}\\end{pmatrix}'
+		)
+	})
+
+	test('a round trip through the field changes nothing the note holds', () => {
+		const notes = [
+			'\\frac{}{x}',
+			'\\sqrt{}',
+			'x^{}_{}',
+			'{}^{14}C',
+			'\\int_{}^{}{}\\,\\mathrm{d}{}',
+			'\\begin{pmatrix} & \\\\ & \\end{pmatrix}',
+			'\\begin{cases} x & y \\\\ & \\end{cases}',
+			'\\{\\{Budget\\$total\\}\\}',
+			'\\frac{{a}}{b}',
+			'x^2 + \\frac12'
+		]
+		for (const latex of notes) expect(writtenLatex(fieldLatex(latex), false)).toBe(latex)
+	})
+})

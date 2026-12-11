@@ -31,6 +31,8 @@ export interface MathSettings {
 	enabled: boolean
 	readingView: boolean
 	livePreview: boolean
+	/** The maths editor prototype (`features/maths-editor`): formulas in Live Preview as editable maths. Read at start-up. */
+	editor: boolean
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -208,7 +210,9 @@ export const defaultSettings: OxidianSettings = {
 	math: {
 		enabled: true,
 		readingView: true,
-		livePreview: true
+		livePreview: true,
+		// A prototype: off until Maths editor in notes ships.
+		editor: false
 	},
 	variables: {
 		enabled: true,

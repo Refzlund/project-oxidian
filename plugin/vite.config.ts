@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import manifest from './manifest.json' with { type: 'json' }
 import { mathWorker } from './scripts/math-worker'
+import { mathliveFonts } from './scripts/mathlive-fonts'
 import { installIntoVault } from './scripts/install-into-vault'
 
 /** The vault this project lives in: .code/plugin → .code → Oxidian → Projects → vault. */
@@ -18,6 +19,7 @@ export default defineConfig(({ mode }) => {
 		plugins: [
 			svelte({ compilerOptions: { css: 'injected' } }),
 			mathWorker(),
+			mathliveFonts(root),
 			// After each build: one file, loads without throwing, then copied into the vault's plugin folder.
 			installIntoVault({ root, outDir: join(root, 'dist'), vaultDir, manifest })
 		],

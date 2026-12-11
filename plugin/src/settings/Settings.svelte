@@ -228,6 +228,13 @@
 	</SettingItem>
 {/if}
 
+<SettingItem
+	name="Maths editor (prototype)"
+	description="Formulas in Live Preview become editable typeset maths. A design prototype: turn Oxidian off and on after changing this."
+>
+	<Toggle label="Maths editor (prototype)" checked={math.editor} onchange={(v) => setMath('editor', v)} />
+</SettingItem>
+
 <SettingItem name="Variables" heading>
 	<Toggle label="Enable variables" checked={variables.enabled} onchange={(v) => setVariables('enabled', v)} />
 </SettingItem>

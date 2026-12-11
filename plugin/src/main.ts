@@ -9,6 +9,7 @@ import { registerImageProperties } from './features/image-properties'
 import { registerLocations } from './features/locations'
 import { registerMath } from './features/math'
 import type { MathHost } from './features/math/engines/host'
+import { registerMathsEditor } from './features/maths-editor'
 import { registerNotebookNavigator } from './features/notebook-navigator'
 import { registerPlots } from './features/plots'
 import { registerSheets } from './features/sheets'
@@ -46,6 +47,7 @@ export default class OxidianPlugin extends Plugin {
 		registerCalendar(this, locations)
 		registerCharts(this, variables)
 		registerPlots(this, variables)
+		registerMathsEditor(this)
 		registerSheets(this, variables)
 		registerAutoScroll(this)
 		this.sync = registerSync(this)
