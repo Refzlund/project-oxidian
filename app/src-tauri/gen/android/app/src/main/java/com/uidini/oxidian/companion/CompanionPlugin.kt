@@ -20,6 +20,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.uidini.oxidian.companion.core.ApiError
 import com.uidini.oxidian.companion.core.CompanionException
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.DeviceState
@@ -151,7 +152,16 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
 
     /** @description A live connection's address for the open app (contract `liveSocket`). */
     @Command
-    fun liveSocket(invoke: Invoke) = run(invoke) { invoke.ok(JSONObject().put("url", Core.liveSocketUrl())) }
+    fun liveSocket(invoke: Invoke) = run(invoke) {
+        val url = try {
+            Core.liveSocketUrl()
+        } catch (e: ApiError) {
+            // A value, not a bug: the code (`offline`, `forbidden` from a server before 0.1.26, …) tells LiveUpdates
+            // whether to try again.
+            throw CompanionException(e.code, "live-socket: ${e.code}")
+        }
+        invoke.ok(JSONObject().put("url", url))
+    }
 
     /** @description Forgets the pairing (asking the server to revoke this phone first when online). */
     @Command

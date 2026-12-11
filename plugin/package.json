@@ -44,6 +44,8 @@
 		"d3-shape": "^3.2.1",
 		"emojilib": "^4.0.3",
 		"fflate": "^0.8.4",
+		"mathjs": "^15.3.0",
+		"nerdamer": "^2.1.0",
 		"perfect-freehand": "^1.2.3",
 		"qrcode-generator": "2.0.4",
 		"y-codemirror.next": "^0.3.6",

@@ -81,8 +81,9 @@ describe('what calculations read since formulas do', () => {
 	test('dotted names, TRUE and FALSE, and E notation, without a leading =', () => {
 		expect(expr('RANK.EQ(2, {{scores}}, TRUE) =')).toBe('RANK.EQ(2, {{scores}}, TRUE)')
 		expect(expr('1.26765060023e+30 * 2 =')).toBe('1.26765060023e+30 * 2')
-		// A function no one has is still the sentence's, not maths: `NORM.DIST` isn't one yet.
-		expect(expr('NORM.DIST(1.96, 0, 1, TRUE) =')).toBeNull()
+		expect(expr('NORM.DIST(1.96, 0, 1, TRUE) =')).toBe('NORM.DIST(1.96, 0, 1, TRUE)')
+		// A function no one has is still the sentence's, not maths.
+		expect(expr('WIDGET.COUNT(1.96, 0) =')).toBeNull()
 		// TRUE alone is no calculation.
 		expect(expr('TRUE =')).toBeNull()
 	})

@@ -13,6 +13,7 @@
 */
 
 import type { ChartDefinition } from '../charts/definition'
+import type { Rich } from '../math/value'
 
 /** The first line of a block. */
 export interface SheetHeader {
@@ -185,8 +186,12 @@ export interface Spreadsheet {
 	broken: string[]
 }
 
-/** A calculated value, as the engine returns it and as charts and other notes read it. */
-export type CellValue = number | string | boolean | null | CellError
+/**
+ * A calculated value, as the engine returns it and as charts and other notes read it: Sheets' own kinds,
+ * or a rich value (an exact fraction, a complex number, a quantity…; see `math/value.ts`). Notes hold the
+ * same union, so a value means the same in both.
+ */
+export type CellValue = number | string | boolean | null | CellError | Rich
 
 /** Every error code a cell can hold. */
 export const cellErrorCodes = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!', '#CYCLE!', '#SPILL!'] as const

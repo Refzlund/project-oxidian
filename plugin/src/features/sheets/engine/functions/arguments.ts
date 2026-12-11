@@ -11,7 +11,8 @@
 
 import { isCellError, type CellError } from '../../model'
 import type { EvalContext } from '../evaluate'
-import { err, isMatrix, isRange, mapScalars, toBoolean, toNumber, toScalar, toText, type Scalar, type Value } from '../values'
+import { isRich } from '../../../math/value'
+import { err, isMatrix, isRange, mapScalars, rangeNumber, toBoolean, toNumber, toScalar, toText, unitConflict, unitOf, type Scalar, type Value } from '../values'
 
 /** A per-cell function lifted to take arrays: it runs on every cell, broadcasting smaller arguments. */
 export function lifted(fn: (scalars: Scalar[], ctx: EvalContext) => Scalar): (args: Value[], ctx: EvalContext) => Value {
@@ -45,28 +46,49 @@ export function finite(value: Scalar, name: string): Scalar {
 /**
  * The numbers of aggregate arguments (SUM, AVERAGE, MAX…). Inside references and arrays only
  * numbers count and errors propagate; direct arguments are coerced (`SUM("5", TRUE)` is 6), and
- * text that isn't a number is `#VALUE!`. Omitted arguments (`SUM(1,)`) are skipped.
+ * text that isn't a number is `#VALUE!`. Omitted arguments (`SUM(1,)`) are skipped. A rich value counts
+ * by `rangeNumber` (an exact fraction as its float, a quantity as its amount; a complex number in a
+ * reference is skipped, as text is), and quantities in two units are `#VALUE!` (`unitConflict`).
  */
 export function collectNumbers(args: readonly Value[], name: string): number[] | CellError {
 	const numbers: number[] = []
+	const units = new Set<string>()
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]
 		if (isRange(arg) || isMatrix(arg)) {
 			const rows = isRange(arg) ? arg.values : arg
 			for (const row of rows) {
 				for (const value of row) {
-					if (typeof value === 'number') numbers.push(value)
+					const number = rangeNumber(value)
+					if (number !== null) numbers.push(number)
 					else if (isCellError(value)) return value
+					noteUnit(units, value)
 				}
 			}
 			continue
 		}
 		if (arg === null) continue
-		const number = toNumber(arg, name, i + 1)
+		const number = aggregateArgument(arg, name, i + 1)
 		if (isCellError(number)) return number
 		numbers.push(number)
+		noteUnit(units, arg)
 	}
-	return numbers
+	return unitConflict(units) ?? numbers
+}
+
+/**
+ * A direct aggregate argument as a number: coerced as `toNumber` does (`"5"`, TRUE), except that a rich value
+ * counts by `rangeNumber`, so a quantity is its amount and never radians (`SUM(30°, 60°)` is 90).
+ */
+export function aggregateArgument(arg: Scalar, name: string, position: number): number | CellError {
+	const number = isRich(arg) ? rangeNumber(arg) : null
+	return number ?? toNumber(arg, name, position)
+}
+
+/** Adds a value's unit (a quantity's, if any) to the units an aggregate has read. */
+export function noteUnit(units: Set<string>, value: Scalar): void {
+	const unit = unitOf(value)
+	if (unit !== null) units.add(unit)
 }
 
 /** Every value of the arguments, references and arrays flattened row by row, direct values as they are. */
@@ -96,6 +118,15 @@ export function booleanArg(args: readonly Value[], index: number, fallback: bool
 /** An argument's top-left value as text. */
 export function textArg(args: readonly Value[], index: number): string | CellError {
 	return toText(toScalar(args[index]))
+}
+
+/**
+ * `#NUM!` for a numeric argument outside its domain, worded as Sheets words it.
+ * @param position - the 1-based parameter
+ * @param should - what it should be: "greater than 0", "between 0 and 1 exclusive"
+ */
+export function outOfRange(name: string, position: number, value: number, should: string): CellError {
+	return err('#NUM!', `Function ${name} parameter ${position} value is ${value}. It should be ${should}.`)
 }
 
 /** Whether a value read from an argument is an error, narrowing the success type. */

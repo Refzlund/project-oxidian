@@ -13,6 +13,7 @@
 */
 
 import { formatRange, type CellPosition, type CellRange } from './address'
+import { rangeNumber } from './engine/values'
 import type { CellValue } from './model'
 import type { SheetSession } from './session.svelte'
 import { selectionStats } from './stats'
@@ -23,8 +24,11 @@ export type ValueReader = (row: number, col: number) => CellValue
 /** How far the run of numbers is followed: a long column mustn't stall a key press. */
 const reach = 100_000
 
-/** Whether a value counts for a sum: a finite number (dates and times included, as in Excel). */
-const isNumber = (value: CellValue) => typeof value === 'number' && Number.isFinite(value)
+/** Whether a value counts for a sum: a finite number (dates and times included, as in Excel), or a rich value SUM counts (`rangeNumber`). */
+const isNumber = (value: CellValue) => {
+	const number = rangeNumber(value)
+	return number !== null && Number.isFinite(number)
+}
 
 /** The run of numbers directly above `at`, or null when the cell above holds none. */
 export function numbersAbove(read: ValueReader, at: CellPosition): CellRange | null {

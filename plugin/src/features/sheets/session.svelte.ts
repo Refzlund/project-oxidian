@@ -39,7 +39,7 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
-import { formatCellValue } from './number-format'
+import { shownInCell } from '../math/value-text'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
 /** A rendered cell text, kept for as long as it is cached. */
@@ -368,7 +368,7 @@ export class SheetSession {
 	/** The text a cell shows on a sheet (the tab shown by default): its value in its number format. */
 	shown(row: number, col: number, sheetId = this.sheetId): string {
 		const cell = this.cellAt(row, col, sheetId)
-		return formatCellValue(this.value(row, col, sheetId), effectiveFormat(cell, (r, c) => this.cellAt(r, c, sheetId)))
+		return shownInCell(this.value(row, col, sheetId), effectiveFormat(cell, (r, c) => this.cellAt(r, c, sheetId))).text
 	}
 
 	/**

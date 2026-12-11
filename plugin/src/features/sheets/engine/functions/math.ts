@@ -7,7 +7,7 @@
 */
 
 import { isCellError } from '../../model'
-import { err, toMatrix, type Scalar, type Value } from '../values'
+import { err, rangeNumber, toMatrix, type Scalar, type Value } from '../values'
 import { collectNumbers, failed, numeric } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
@@ -67,7 +67,7 @@ function sumProduct(args: Value[]): Value {
 			for (const matrix of matrices) {
 				const value = matrix[r][c]
 				if (isCellError(value)) return value
-				product *= typeof value === 'number' ? value : typeof value === 'boolean' ? Number(value) : 0
+				product *= rangeNumber(value) ?? (typeof value === 'boolean' ? Number(value) : 0)
 			}
 			total += product
 		}

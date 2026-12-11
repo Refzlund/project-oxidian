@@ -1,22 +1,25 @@
 import { expect, test } from 'bun:test'
-import { LiveUpdates, MAX_BACKOFF_MS, PING_EVERY_MS, PONG_WITHIN_MS, type LiveSocket } from './live-updates'
+import { FETCH_GAP_MS, LiveUpdates, MAX_BACKOFF_MS, PING_EVERY_MS, PONG_WITHIN_MS, type LiveSocket } from './live-updates'
 
-/** A socket the test drives: what was sent, and whether it was closed. */
+/** A socket the test drives: what was sent, and whether it was closed. `dead` swallows its close event. */
 class FakeSocket implements LiveSocket {
 	onopen: (() => void) | null = null
 	onmessage: ((event: { data: unknown }) => void) | null = null
 	onclose: ((event: { code: number }) => void) | null = null
 	sent: string[] = []
 	closed: number | null = null
+	dead = false
 	constructor(readonly url: string) {}
 	send(data: string) {
 		this.sent.push(data)
 	}
 	close(code = 1000) {
 		this.closed = code
-		this.onclose?.({ code })
+		if (!this.dead) this.onclose?.({ code })
 	}
 }
+
+const sub = (id = 'cal') => ({ data: JSON.stringify({ t: 'sub', id, version: 4, added: [], changed: [], removed: [] }) })
 
 /** A LiveUpdates with a manual clock, counting fetches; `refresh` resolves when the test says. */
 function setup(opts: { url?: () => Promise<string> } = {}) {
@@ -53,20 +56,25 @@ function setup(opts: { url?: () => Promise<string> } = {}) {
 			finish = null
 			await flush()
 		},
-		/** Moves the clock, running what's due. */
+		/** Moves the clock, running what's due (in order). */
 		async advance(ms: number) {
-			now += ms
-			for (const t of timers.filter((t) => t.live && t.at <= now)) {
-				t.live = false
-				t.fn()
+			const end = now + ms
+			for (;;) {
+				const next = timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at)[0]
+				if (!next) break
+				now = next.at
+				next.live = false
+				next.fn()
+				await flush()
 			}
+			now = end
 			await flush()
 		},
 		flush
 	}
 }
 
-test('a change heard on the socket fetches at once; changes during a fetch make exactly one more', async () => {
+test('a change heard fetches at once; a burst of changes costs one fetch now and one at its end', async () => {
 	const t = setup()
 	t.live.start()
 	await t.flush()
@@ -75,14 +83,19 @@ test('a change heard on the socket fetches at once; changes during a fetch make 
 	// Opening fetches once: whatever changed while not listening.
 	expect(t.fetches()).toBe(1)
 	await t.done()
+	await t.advance(FETCH_GAP_MS)
 
-	socket.onmessage?.({ data: JSON.stringify({ t: 'sub', id: 'cal', version: 4, added: [], changed: [], removed: [] }) })
+	socket.onmessage?.(sub())
 	expect(t.fetches()).toBe(2)
-	for (let i = 0; i < 3; i++) socket.onmessage?.({ data: JSON.stringify({ t: 'sub', id: 'cal' }) })
-	expect(t.fetches()).toBe(2)
+	// Typing: a change per keystroke, during the fetch and the gap after it.
+	for (let i = 0; i < 25; i++) socket.onmessage?.(sub())
 	await t.done()
+	for (let i = 0; i < 5; i++) socket.onmessage?.(sub())
+	expect(t.fetches()).toBe(2)
+	await t.advance(FETCH_GAP_MS)
 	expect(t.fetches()).toBe(3)
 	await t.done()
+	await t.advance(FETCH_GAP_MS * 5)
 	expect(t.fetches()).toBe(3)
 	// Anything else on the socket is not a change.
 	socket.onmessage?.({ data: JSON.stringify({ t: 'head', head: 9 }) })
@@ -90,7 +103,7 @@ test('a change heard on the socket fetches at once; changes during a fetch make 
 	expect(t.fetches()).toBe(3)
 })
 
-test('it pings, and a socket that stops answering is replaced', async () => {
+test('it pings; a socket that stops answering is dropped at once, even when its close never comes', async () => {
 	const t = setup()
 	t.live.start()
 	await t.flush()
@@ -102,33 +115,70 @@ test('it pings, and a socket that stops answering is replaced', async () => {
 	await t.advance(PONG_WITHIN_MS)
 	expect(t.sockets[0].closed).toBeNull()
 
+	// The network died: no pong, and the close event never arrives.
+	t.sockets[0].dead = true
 	await t.advance(PING_EVERY_MS - PONG_WITHIN_MS)
 	expect(t.sockets[0].sent).toEqual(['ping', 'ping'])
 	await t.advance(PONG_WITHIN_MS)
 	expect(t.sockets[0].closed).toBe(4000)
 	await t.advance(1_000)
 	expect(t.sockets).toHaveLength(2)
+	// The old socket's messages no longer count.
+	t.sockets[1].onopen?.()
+	await t.done()
+	await t.advance(FETCH_GAP_MS)
+	const before = t.fetches()
+	t.sockets[0].onmessage?.(sub())
+	expect(t.fetches()).toBe(before)
 })
 
-test('a dropped socket reconnects with a growing wait; a refusal stops it; stop closes it', async () => {
-	let fail = true
-	const t = setup({ url: async () => (fail ? Promise.reject(new Error('offline')) : 'wss://server/socket') })
+test('a quick hide and show while the ticket comes opens one socket, not two', async () => {
+	let release: ((url: string) => void) | null = null
+	const t = setup({ url: () => new Promise<string>((resolve) => (release = resolve)) })
+	t.live.start()
+	const first = release!
+	t.live.stop()
+	t.live.start()
+	const second = release!
+	first('wss://server/socket?ticket=old')
+	second('wss://server/socket?ticket=new')
+	await t.flush()
+	expect(t.sockets.map((s) => s.url)).toEqual(['wss://server/socket?ticket=new'])
+})
+
+test('offline retries with a growing wait; a refused ticket (a server before 0.1.26) or socket stops it; stop closes', async () => {
+	let answer: 'offline' | 'forbidden' | 'ok' = 'offline'
+	const t = setup({
+		url: async () => {
+			if (answer === 'ok') return 'wss://server/socket'
+			throw new Error(`live-socket: ${answer}`)
+		}
+	})
 	t.live.start()
 	await t.flush()
-	expect(t.sockets).toHaveLength(0)
 	await t.advance(1_000)
 	await t.advance(2_000)
-	fail = false
+	expect(t.live.running).toBe(true)
+	answer = 'ok'
 	await t.advance(4_000)
 	expect(t.sockets).toHaveLength(1)
 	expect(MAX_BACKOFF_MS).toBe(30_000)
 
-	// An older server (or an unpaired phone) refuses: no more tries until started again.
+	// The phone was removed: the server closes the socket for good.
 	t.sockets[0].close(4003)
 	await t.advance(60_000)
 	expect(t.sockets).toHaveLength(1)
 	expect(t.live.running).toBe(false)
 
+	// An older server refuses the ticket: no more tries until started again.
+	answer = 'forbidden'
+	t.live.start()
+	await t.flush()
+	await t.advance(120_000)
+	expect(t.live.running).toBe(false)
+	expect(t.sockets).toHaveLength(1)
+
+	answer = 'ok'
 	t.live.start()
 	await t.flush()
 	expect(t.sockets).toHaveLength(2)
