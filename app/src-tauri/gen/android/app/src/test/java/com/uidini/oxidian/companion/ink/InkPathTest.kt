@@ -11,6 +11,13 @@ import org.junit.Test
  *
  *   cd packages/drawing && bun -e 'import { inkPath } from "./src/ink"; …' > …/ink-vectors.json   (2026-12-11; remade the same day when thin pens were scaled up for perfect-freehand)
  *
+ * Remade again on 2026-12-11 by reading this file and writing every `path` from `inkPath(points, o)`: the
+ * first nine came out byte-identical, and four were added — a pen of 20 (outlined unscaled, the
+ * `scale == 1` branch), a stroke being drawn (`complete: false`, read below), and a pen of 0 (no ink).
+ * → With streamline 0, `complete` only decides whether the last point is taken exactly or by a lerp
+ *   to it, so the being-drawn path matches the finished one to two decimals; its vector grades that
+ *   the `complete = false` path runs and agrees, not that it differs.
+ *
  * Numbers are compared to within 0.011 (they're printed to 2 decimals; the JVM's `hypot` may differ from
  * V8's in the last bit, which can flip a rounding).
  */
@@ -32,7 +39,7 @@ class InkPathTest {
             }
             val o = v.getJSONObject("o")
             val widthBy = o.getJSONArray("widthBy").let { a -> (0 until a.length()).map { a.getString(it) } }
-            val actual = inkPath(points, InkOptions(o.getDouble("size"), widthBy, o.getString("brush"), o.getString("seed")))
+            val actual = inkPath(points, InkOptions(o.getDouble("size"), widthBy, o.getString("brush"), o.getString("seed"), o.optBoolean("complete", true)))
             val expected = v.getString("path")
             assertEquals("$name: shape of the path", commands(expected), commands(actual))
             val e = numbers(expected)

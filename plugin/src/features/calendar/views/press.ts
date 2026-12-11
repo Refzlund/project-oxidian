@@ -144,9 +144,29 @@ export function followPress(down: PointerEvent, handlers: PressHandlers): () => 
 }
 
 /**
- * @description Whether a right-click is on a day's own space (not on an event or a control in it). When it
- * is, the browser's menu is stopped. A touch long press `followPress` already answered (it marks the menu
- * handled) is left alone, so holding a day on a phone still makes an event.
+ * @description What kind of pointer a `contextmenu` came from: its own `pointerType` (Chromium, so Obsidian on
+ * the desktop and on Android, sends it as a PointerEvent), else Chromium's `sourceCapabilities`, else null.
+ * @param e - the `contextmenu` event
+ * @returns `mouse`, `pen` or `touch`, or null when the event doesn't say
+ */
+export function pointerKindOf(e: MouseEvent): string | null {
+	const kind = (e as Partial<PointerEvent>).pointerType
+	if (typeof kind === 'string' && kind) return kind
+	const source = (e as { sourceCapabilities?: { firesTouchEvents?: boolean } | null }).sourceCapabilities
+	return source?.firesTouchEvents ? 'touch' : null
+}
+
+/**
+ * @description Whether a right-click on a day should open its writer: it is on the day's own space (not on an
+ * event or a control in it), and it came from a mouse or a pen, never a finger. On the day's own space the
+ * browser's menu is stopped either way.
+ * → GOTCHA: a finger's long press also sends `contextmenu`: Android while the finger is held (its own
+ *   long-press timeout, 400–500 ms, can beat `followPress`'s 550 ms), Windows on release. Waiting for
+ *   `followPress` to mark it handled let it through, so holding a day to make an event opened the writer.
+ *   A touch `contextmenu` is now never a right-click, whenever it arrives.
+ * → NOTE: an event that doesn't say its pointer (`pointerKindOf` null) counts as a mouse: iOS sends no
+ *   `contextmenu` for a long press, so there it is a trackpad's or mouse's right-click.
+ * @param e - the `contextmenu` event
  * @returns true when the caller should act on the day
  */
 export function dayMenu(e: MouseEvent): boolean {
@@ -154,7 +174,7 @@ export function dayMenu(e: MouseEvent): boolean {
 	const target = e.target as Element | null
 	if (target?.closest?.('.oxc-seg, .oxc-week-bar, .oxc-bar, .oxc-item, button, a, input')) return false
 	e.preventDefault()
-	return true
+	return pointerKindOf(e) !== 'touch'
 }
 
 /**

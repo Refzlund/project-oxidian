@@ -52,7 +52,8 @@ private const val SHARP_TURN = 75.0
  * @param options - the stroke's size, width sources, brush and seed
  */
 fun inkOutlines(points: List<DoubleArray>, options: InkOptions): List<List<DoubleArray>> {
-    if (points.isEmpty()) return emptyList()
+    // (A pen with no width has no ink, as in ink.ts: outlining it would scale by 16 / 0.)
+    if (points.isEmpty() || !(options.size > 0.0)) return emptyList()
     val step = stepFor(options.size)
     var line = smoothLine(points, step)
     if (!recorded(options.widthBy)) line = line.map { doubleArrayOf(it[0], it[1], 0.5) }

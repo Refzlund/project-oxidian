@@ -244,12 +244,17 @@ export class InkSession {
 		if (tool !== 'lasso') this.selection = new Set()
 	}
 
-	/** Drops whatever the pointer was doing (a second finger came down to pinch). */
+	/**
+	 * Drops whatever the pointer was doing, as if it never began: a second finger came down to pinch, the
+	 * system took the pointer, or the tool changed. What an eraser gesture had cut comes back, as on the
+	 * drawings canvas: the first finger of a pinch must not keep what it erased before the second landed.
+	 */
 	cancelGesture(): void {
 		this.live = null
 		if (this.#erasing) {
-			this.#commit(this.page, this.#erasing)
+			this.page = this.#erasing
 			this.#erasing = null
+			this.#eraserWas = null
 		}
 		if (this.lasso?.kind === 'move') this.page = this.lasso.before
 		this.lasso = null

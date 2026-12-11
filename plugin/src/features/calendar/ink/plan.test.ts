@@ -3,7 +3,7 @@ import { addStrokes, inkNoteLimit, newInkNote, parseInkDay, type InkDay } from '
 import { emptyDrawing, type StrokeElement } from '@oxidian/drawing/model'
 import type { Day } from '@oxidian/calendar'
 import { cellAt, cellOfStroke, containFit, dayGrid, monthGrid, transformStroke } from './geometry'
-import { croppedChange, cropToWriting, type LoadedDay, type PageStroke, pageFrom, planSave, resolveChange } from './plan'
+import { cropToWriting, type DayChange, type LoadedDay, type PageStroke, pageFrom, pageZoomOf, planSave, resolveChange } from './plan'
 import { inkPreview, pathBox } from './preview'
 
 /**
@@ -282,15 +282,18 @@ describe('the one-day writer: writing cropped to fit its date', () => {
 	test('an empty day is left as it is; a delete is not cropped', () => {
 		const empty = page([])
 		expect(cropToWriting(empty)).toBe(empty)
+		const grid = dayGrid('2026-12-16', 56)
 		const loaded = loadedDay('2026-12-16', page([stroke('a', [[1, 1], [2, 2]])]))
-		const remove = { kind: 'delete' as const, date: '2026-12-16', loaded }
-		expect(croppedChange(remove)).toBe(remove)
+		const plan = planSave(grid, new Map([[loaded.date, loaded]]), [])
+		expect(plan.changes).toEqual([{ kind: 'delete', date: '2026-12-16', loaded }])
 	})
 
 	test("a new note's text is written from the cropped day", () => {
-		const ink = page([stroke('w', [[60, 40], [90, 48]])])
-		const change = croppedChange({ kind: 'create', date: '2026-12-16', ink, text: newInkNote('2026-12-16', ink) })
-		if (change.kind !== 'create') throw new Error('still a create')
+		const plan = planSave(dayGrid('2026-12-16', 56), new Map(), [{ stroke: stroke('w', [[60, 40], [90, 48]]) }])
+		const change = plan.changes[0]
+		if (change.kind !== 'create') throw new Error('expected a new note')
+		// Cropped: the 30-wide word is zoomed in, not left on the 100-wide page.
+		expect(change.ink.strokes[0].w).toBeGreaterThan(80)
 		expect(parseInkDay(change.text).day).toEqual(change.ink.day)
 		expect(parseInkDay(change.text).strokes[0].x).toBeCloseTo(change.ink.strokes[0].x, 2)
 	})
@@ -301,5 +304,141 @@ describe('the one-day writer: writing cropped to fit its date', () => {
 		expect(grid.cells[0]).toMatchObject({ date: '2026-12-16', x: 0, y: 0, w: 100, h: 56 })
 		const plan = planSave(grid, new Map(), [{ stroke: stroke('w', [[60, 40], [90, 48]]) }])
 		expect(plan.changes.map((c) => [c.kind, c.date])).toEqual([['create', '2026-12-16']])
+	})
+})
+
+describe('the one-day writer: save, reopen, save', () => {
+	const date: Day = '2026-12-16'
+	/** The one-day writer's page on a wide screen: one cell 100 × 60. */
+	const grid = dayGrid(date, 60)
+	/** The one-day writer's pen, in page units. */
+	const pen = 0.6
+
+	/**
+	 * A stroke as the one-day writer makes it: absolute page points, its pen.
+	 * @param id - its id
+	 * @param points - absolute [x, y] page points
+	 */
+	const written = (id: string, points: [number, number][]): StrokeElement => ({ ...stroke(id, points), size: pen })
+
+	/**
+	 * The note's text after a change, as the writer leaves it in the vault (none for a delete).
+	 * @param change - the planned change
+	 */
+	function applied(change: DayChange): string | null {
+		if (change.kind === 'create') return change.text
+		const resolved = resolveChange(change.loaded.text, change)
+		return resolved.kind === 'write' ? resolved.text : null
+	}
+
+	/**
+	 * Saves the page and reads the note back as the next session opens it.
+	 * @param loaded - the notes read when the page was opened
+	 * @param page - the page now
+	 * @returns the notes the next session reads
+	 */
+	function saveAndReopen(loaded: Map<Day, LoadedDay>, page: PageStroke[]): Map<Day, LoadedDay> {
+		const plan = planSave(grid, loaded, page)
+		expect(plan.full).toEqual([])
+		expect(plan.changes).toHaveLength(1)
+		const text = applied(plan.changes[0])!
+		return new Map([[date, { date, path: `Calendar/Ink/${date}.md`, text, ink: parseInkDay(text) }]])
+	}
+
+	/** A page stroke's size and width on the page, by id. */
+	const shownSizes = (page: PageStroke[]) => new Map(page.map((p) => [p.stroke.id, { size: p.stroke.size, w: p.stroke.w }]))
+
+	test('earlier writing comes back at the size and pen it was written with, and a new word saves at the same pen', () => {
+		// Session 1: "milk", 10 wide, in the middle of the page.
+		let loaded = saveAndReopen(new Map(), [{ stroke: written('milk', [[45, 29], [55, 31]]) }])
+		expect(pageZoomOf(loaded.get(date)!.ink)).toBeCloseTo(3, 6)
+
+		// Session 2: reopened, milk is drawn with the pen it was written with, not 3x it.
+		let page = pageFrom(grid, loaded)
+		expect(page[0].stroke.size).toBeCloseTo(pen, 3)
+		expect(page[0].stroke.w).toBeCloseTo(10, 3)
+
+		// "eggs" in the same hand, further down; on save both carry ONE pen size in the day's units.
+		page = [...page, { stroke: written('eggs', [[10, 50], [20, 52]]) }]
+		loaded = saveAndReopen(loaded, page)
+		const [milk, eggs] = loaded.get(date)!.ink.strokes
+		expect(milk.size / eggs.size).toBeCloseTo(1, 2)
+		expect(milk.w / eggs.w).toBeCloseTo(1, 2)
+
+		// Session 3: both come back at the pen and width they were written with.
+		const shown = shownSizes(pageFrom(grid, loaded))
+		for (const id of ['milk', 'eggs']) {
+			expect(shown.get(id)!.size).toBeCloseTo(pen, 2)
+			expect(shown.get(id)!.w).toBeCloseTo(10, 2)
+		}
+	})
+
+	test('a dot touched in five sessions keeps its size: on the page and in the note', () => {
+		let loaded = saveAndReopen(new Map(), [{ stroke: written('dot', [[50, 30], [50.05, 30.05]]) }])
+		const savedSize = loaded.get(date)!.ink.strokes[0].size
+		// Capped at 3x within one save, against the page.
+		expect(savedSize).toBeCloseTo(pen * 3, 3)
+		for (let session = 2; session <= 5; session++) {
+			const [dot] = pageFrom(grid, loaded)
+			expect(dot.stroke.size).toBeCloseTo(pen, 3)
+			// Nudged, so the day changed and is cropped again.
+			loaded = saveAndReopen(loaded, [{ stroke: { ...dot.stroke, x: dot.stroke.x + 0.01 } }])
+			expect(loaded.get(date)!.ink.strokes[0].size).toBeCloseTo(savedSize, 3)
+			expect(pageZoomOf(loaded.get(date)!.ink)).toBeCloseTo(3, 4)
+		}
+	})
+
+	test('a word added in each of five sessions: every word keeps its pen and width', () => {
+		let loaded = new Map<Day, LoadedDay>()
+		let page: PageStroke[] = []
+		for (let session = 0; session < 5; session++) {
+			const y = 8 + session * 10
+			page = [...pageFrom(grid, loaded), { stroke: written(`w${session}`, [[20 + session * 5, y], [32 + session * 5, y + 3]]) }]
+			loaded = saveAndReopen(loaded, page)
+			const shown = shownSizes(pageFrom(grid, loaded))
+			for (let k = 0; k <= session; k++) {
+				expect(shown.get(`w${k}`)!.size).toBeCloseTo(pen, 2)
+				expect(shown.get(`w${k}`)!.w).toBeCloseTo(12, 2)
+			}
+			// In the note, one pen for every word: the date shows them all at one thickness.
+			const sizes = loaded.get(date)!.ink.strokes.map((s) => s.size)
+			expect(Math.max(...sizes) / Math.min(...sizes)).toBeCloseTo(1, 2)
+		}
+	})
+
+	test('reopened on a shorter screen, writing that would not fit at its written size is fitted, never cut off', () => {
+		const loaded = saveAndReopen(new Map(), [{ stroke: written('tall', [[40, 5], [60, 55]]) }])
+		const short = dayGrid(date, 20)
+		const [tall] = pageFrom(short, loaded)
+		const reach = tall.stroke.size / 2
+		expect(tall.stroke.y - reach).toBeGreaterThanOrEqual(-1e-9)
+		expect(tall.stroke.y + tall.stroke.h + reach).toBeLessThanOrEqual(20 + 1e-9)
+		// Centred, and smaller than written only by as much as it had to be.
+		// (Sizes are rounded to 1/1000.)
+		expect(tall.stroke.h + 2 * reach).toBeCloseTo(20, 3)
+	})
+
+	test('a day without a recorded zoom (the month writer or the phone made it) is fitted into the page as before', () => {
+		const phone = loadedDay(date, addStrokes({ day: [100, 240], strokes: [], drawing: emptyDrawing() }, [stroke('old', [[10, 10], [50, 200]])]))
+		expect(pageZoomOf(phone.ink)).toBeNull()
+		const [old] = pageFrom(grid, new Map([[date, phone]]))
+		// Contain: the 240-tall day in the 60-tall page is drawn at a quarter.
+		expect(old.stroke.size).toBeCloseTo(1.5 * 0.25, 3)
+	})
+
+	test('the month writer leaves the zoom alone and still fits a cropped day onto its cell', () => {
+		const loaded = saveAndReopen(new Map(), [{ stroke: written('milk', [[45, 29], [55, 31]]) }])
+		const month = monthGrid(date, 60, 4)
+		const cell = month.cells.find((c) => c.date === date)!
+		const [milk] = pageFrom(month, loaded)
+		// Fitted as the date shows it: the cropped day fills the cell, so milk is the zoomed 30 wide.
+		expect(milk.stroke.w).toBeCloseTo(30, 1)
+		expect(milk.stroke.x).toBeGreaterThan(cell.x)
+		const added = stroke('more', [[cell.x + 5, cell.y + 5], [cell.x + 15, cell.y + 7]])
+		const plan = planSave(month, loaded, [...pageFrom(month, loaded), { stroke: added }])
+		const change = plan.changes[0]
+		if (change.kind !== 'write') throw new Error('expected a rewrite')
+		expect(change.ink.day).toEqual(loaded.get(date)!.ink.day)
+		expect(pageZoomOf(change.ink)).toBeCloseTo(3, 6)
 	})
 })

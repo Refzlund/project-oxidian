@@ -1294,6 +1294,8 @@
 		palm.up(e.pointerId)
 		pointers.delete(e.pointerId)
 		pinch = null
+		// The system took the pointer: nothing hovers where it was.
+		eraserAt = null
 		cancelGesture()
 	}
 
@@ -2947,6 +2949,11 @@
 	*/
 	/** Where the eraser's circle is drawn (CSS pixels in the canvas): the pointer, while it hovers or erases. */
 	let eraserAt = $state<Point | null>(null)
+	// The circle follows only the pointer's moves, so a tool picked by key would leave it (and the hidden
+	// cursor, `is-erasing`) where it was until the mouse moved.
+	$effect(() => {
+		if (tool !== 'eraser') eraserAt = null
+	})
 
 	/** Keeps the eraser's circle under the pointer, while the Eraser is the tool or a pen's eraser end is down. */
 	function trackEraser(e: PointerEvent) {

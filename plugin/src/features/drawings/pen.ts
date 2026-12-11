@@ -1,5 +1,5 @@
 import { distanceToSegment, type Point } from './geometry'
-import { type Brush, inkPath, inkPoint, type InkPoint, type WidthSource, widthSourcesOf } from './ink'
+import { type Brush, inkPath, inkPoint, type InkPoint, inkReach, type WidthSource, widthSourcesOf } from './ink'
 import { newId, type StrokeElement } from './model'
 
 /**
@@ -112,9 +112,13 @@ export function straightened(stroke: StrokeElement): StrokeElement {
 	The eraser is a circle: it takes away exactly the part of a stroke it touches. A line it crosses in
 	the middle is cut in two; a stroke's end it brushes is shaved back to the circle's edge.
 
-	→ KEY: a stroke is cut along its middle line, where it comes within the circle's radius plus half the
-	  pen: the round end left behind then just meets the circle. Cut points are worked out on each
-	  segment (a straight line is two points far apart), never by dropping whole points.
+	→ KEY: a stroke is cut along its middle line, where it comes within the circle's radius plus how far
+	  its ink reaches (`inkReach`: half its widest width, and a rough brush's wobble), so a circle sitting
+	  on the ink erases it. Cut points are worked out on each segment (a straight line is two points far
+	  apart), never by dropping whole points.
+	→ KEY: a piece is the whole stroke with only its id, box and points replaced, so its look (dashes,
+	  fill, flow, brush, opacity) and any field from a newer version stay. Rebuilding it from a list of
+	  fields lost every field the list forgot.
 	→ KEY: the circle sweeps from where the pointer was to where it is (`from`), so a quick stroke of
 	  the eraser takes everything it passed over, not only the spots the pointer events landed on.
 	→ The pieces keep their points as cut: they are not simplified again, which would move a thin
@@ -127,10 +131,12 @@ export function straightened(stroke: StrokeElement): StrokeElement {
  * @param radius - the circle's radius, in the stroke's units
  * @param from - where the circle was at the last pointer event of the same gesture; none for a single spot
  * @returns the pieces left (none when all of it goes), or null when the eraser didn't touch it. Each piece is
- *   a stroke of its own; the first keeps the stroke's id, groups and opacity are kept on all.
+ *   a stroke of its own, with every other field of the stroke; the first keeps the stroke's id. A turned
+ *   stroke's pieces have their turn put into their points (no `angle`).
  */
-export function eraseFromStroke(stroke: StrokeElement, at: Point, radius: number, from?: Point): StrokeElement[] | null {
-	const reach = radius + stroke.size / 2
+export function eraseFromStroke(turned: StrokeElement, at: Point, radius: number, from?: Point): StrokeElement[] | null {
+	const stroke = straightened(turned)
+	const reach = radius + inkReach(stroke.points, { size: stroke.size, widthBy: widthSourcesOf(stroke), brush: stroke.brush ?? 'clean' })
 	const centres = sweep(from ?? at, at, radius)
 	// Most strokes are nowhere near: skip them on their box.
 	const near = centres.some((c) => c.x >= stroke.x - reach && c.x <= stroke.x + stroke.w + reach && c.y >= stroke.y - reach && c.y <= stroke.y + stroke.h + reach)
@@ -149,10 +155,11 @@ export function eraseFromStroke(stroke: StrokeElement, at: Point, radius: number
 	}
 	if (!touched) return null
 	return runs.map((run, n) => {
-		const out = strokeFrom(run, { size: stroke.size, stroke: stroke.stroke ?? 'default', pressure: !!stroke.pressure, highlighter: stroke.highlighter, widthBy: stroke.widthBy, brush: stroke.brush, id: n === 0 ? stroke.id : undefined, tolerance: 0 })
-		if (stroke.groups) out.groups = [...stroke.groups]
-		if (stroke.opacity !== undefined) out.opacity = stroke.opacity
-		return out
+		// (`strokeFrom` only works out the piece's box and relative points.)
+		const { id, x, y, w, h, points } = strokeFrom(run, { size: stroke.size, stroke: stroke.stroke ?? 'default', pressure: !!stroke.pressure, id: n === 0 ? stroke.id : undefined, tolerance: 0 })
+		const piece: StrokeElement = { ...stroke, id, x, y, w, h, points }
+		if (stroke.groups) piece.groups = [...stroke.groups]
+		return piece
 	})
 }
 

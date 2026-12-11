@@ -5,7 +5,7 @@
 	Opens the full-screen writing screen for a month: reads the month's Ink notes and events, shows
 	`InkWriter.svelte`, and on Save applies `planSave`'s changes to the vault, one note per day.
 	`openDayWriter` opens the same screen on ONE day, as big as the screen (right-click on a date, or
-	the New event window's pen button); on Save its writing is cropped (`croppedChange`), so the views
+	the New event window's pen button); on Save its writing is cropped (`cropToWriting`), so the views
 	fit what was written onto the date rather than the whole big page.
 
 	→ KEY: an existing note is changed with `vault.process`, rewriting ONLY its drawing block and
@@ -19,8 +19,9 @@
 	  and the server read them, and a handwriting note never depends on one vault's or view's lists.
 	→ The events drawn behind the writing are read with the vault's lists (the writer belongs to no view).
 	→ GOTCHA: cropping rewrites every stroke of the day (moved and scaled into the new frame). A stroke
-	  another device added to that day meanwhile is merged in its OLD frame's units, so it can land a
-	  little off; the one-day writer is a desktop tool, so the two rarely meet.
+	  another device added to that day meanwhile is merged in its OLD frame's units, so it lands as far
+	  off as the crop moved the frame: scaled by the crop's zoom (up to 3x, or a zoom-out) and shifted by
+	  its offset. The one-day writer is a desktop tool, so the two rarely meet.
 */
 
 import { type App, Modal, normalizePath, Notice } from 'obsidian'
@@ -34,7 +35,7 @@ import { undoNotice } from '../editor/history'
 import type { CalendarHost } from '../host'
 import { monthGrid } from './geometry'
 import InkWriter from './InkWriter.svelte'
-import { croppedChange, type DayChange, type LoadedDay, planSave, type Resolution, resolveChange } from './plan'
+import { type DayChange, type LoadedDay, planSave, type Resolution, resolveChange } from './plan'
 import { type DayEvent, InkSession } from './writer-session.svelte'
 
 /** Shown in front of every log line and failure, so a problem names its source. */
@@ -202,9 +203,8 @@ class InkWriterModal extends Modal {
 		/** Each day's note before and after this save, for undo. */
 		const saved: NoteWrite[] = []
 		try {
-			for (const planned of plan.changes) {
-				// The one-day writer's page is the whole screen: crop it to the writing, to fit onto the date.
-				const change = this.#single ? croppedChange(planned) : planned
+			// (The one-day writer's crop to the writing is already in the plan: `planSave` makes it.)
+			for (const change of plan.changes) {
 				const write = await saveDay(this.app, folder, change)
 				if (write) saved.push(write)
 				else full.push(change.date)
