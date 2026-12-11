@@ -147,6 +147,19 @@ describe('a calculation whose answer arrives later', () => {
 		expect(read('Here.md')).toBe('<p>MATHJS.EVALUATE("1+1") =<span class="oxidian-answer"> 2</span></p>')
 	})
 
+	test('a `=` formula waiting shows " = working…" where its answer goes, and is not marked as an error', async () => {
+		const { read } = setup({ 'Here.md': { text: 'Sum: =MATHJS.EVALUATE("2+2")', frontmatter: {} } })
+		expect(read('Here.md')).toBe('<p>Sum: =MATHJS.EVALUATE("2+2")</p>')
+		engine.advance(150)
+		clock.flush()
+		expect(read('Here.md')).toBe(
+			'<p>Sum: =MATHJS.EVALUATE("2+2")<span class="oxidian-answer oxidian-answer--pending" aria-label="Working on the answer…"> = working…</span></p>'
+		)
+		await engine.answer('4')
+		clock.flush()
+		expect(read('Here.md')).toBe('<p>Sum: =MATHJS.EVALUATE("2+2")<span class="oxidian-answer"> = 4</span></p>')
+	})
+
 	test('past the time limit it gave up, until Try again: "working…" at once, with double the time', async () => {
 		const { read, render } = setup({ 'Here.md': { text: 'MATHJS.EVALUATE("slow") =', frontmatter: {} } })
 		read('Here.md')

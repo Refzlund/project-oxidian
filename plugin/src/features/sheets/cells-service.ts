@@ -27,7 +27,7 @@
 import type { App, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { isRich } from '../math/value'
-import { busyError, cellErrorFromText, isBusy, isCellError, type CellValue, type Spreadsheet } from './model'
+import { busyError, busyIn, cellErrorFromText, isCellError, type CellValue, type Spreadsheet } from './model'
 import { hasSheetFlag, parseSheet, readSheetNote } from './format'
 import { splitInput } from './engine/input'
 import { Workbook, type ExternalResolver } from './engine/workbook'
@@ -51,11 +51,16 @@ interface Entry {
 	first: string
 }
 
-/** A calculated value as Variables reads it: errors as their code and reason, and an answer still being worked out with its job. */
-function toResult(value: CellValue, from: string): Result {
-	if (isCellError(value)) {
-		const error = value.message ? `${value.error} ${value.message}` : value.error
-		return isBusy(value) && value.job ? { error, job: value.job } : { error }
+/**
+ * A calculated value as Variables reads it: errors as their code and reason. A value with an answer still
+ * being worked out anywhere in it (a range's cell, a solution) is pending as a whole, with its job: a note
+ * value never holds `#BUSY!`, which saving would write as text.
+ */
+function toResult(value: CellValue | CellValue[][], from: string): Result {
+	const error = busyIn(value) ?? (isCellError(value) ? value : null)
+	if (error) {
+		const text = error.message ? `${error.error} ${error.message}` : error.error
+		return error.job ? { error: text, job: error.job } : { error: text }
 	}
 	return { value, from }
 }
@@ -211,10 +216,8 @@ export class SheetCells {
 		if (range.start.row === range.end.row && range.start.col === range.end.col) return toResult(workbook.value(sheetId, range.start.row, range.start.col), file.path)
 		// Error cells stay error values (with their reason): calculations over the range give the error, a
 		// chart leaves a gap, and a note's table shows the code with the reason on hover. A cell still being
-		// worked out makes the whole range pending: a note value never holds `#BUSY!` (it would be saved).
-		const values = workbook.range(sheetId, range)
-		const busy = values.flat().find(isBusy)
-		return busy ? toResult(busy, file.path) : { value: values, from: file.path }
+		// worked out makes the whole range pending (`toResult`).
+		return toResult(workbook.range(sheetId, range), file.path)
 	}
 
 	/** A spreadsheet note's named cells as its variables (`total` → its value); empty for other notes. */

@@ -11,12 +11,13 @@
 	→ NOTE: a note value that is a list becomes one row, and a 2D list (a range from
 	  `{{Budget:A1:C4}}`) stays a range, so `SUM({{scores}})` and `SUM({{Budget:A4:A6}})` both add up.
 	→ KEY: an answer still being worked out crosses both ways with its job: a note's pending result
-	  is the engine's `#BUSY!`, and a `#BUSY!` anywhere in the engine's value is a pending result.
+	  is the engine's `#BUSY!`, and a `#BUSY!` anywhere in the engine's value (a matrix element, a
+	  solution, an interval's end) makes the note's result pending: a note value never holds one.
 */
 
 import { isRich } from '../math/value'
 import { isCellShaped } from '../sheets/address'
-import { busyError, cellErrorFromText, isBusy, isCellError, type CellError, type CellValue } from '../sheets/model'
+import { busyError, busyIn, cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
 import { evaluate as evaluateFormulaNode, type EvalContext } from '../sheets/engine/evaluate'
 import { functionDefinitions } from '../sheets/engine/functions/registry'
 import { parseFormula, type Node as FormulaNode } from '../sheets/engine/parse'
@@ -188,13 +189,13 @@ function toScalar(value: unknown): CellValue {
 
 /**
  * An engine value as a note value: a range or array as a 2D array (1×1 as its one value); an error as its
- * reason. An array with an answer still being worked out in it is pending as a whole, so the note hears
- * when that answer arrives.
+ * reason. A value with an answer still being worked out anywhere in it is pending as a whole, so the note
+ * hears when that answer arrives, and saving keeps what is stored meanwhile.
  */
 function fromEngineValue(value: Value): Result {
 	const simple = isRange(value) || Array.isArray(value) ? simplify(toMatrix(value)) : value
-	const busy = Array.isArray(simple) ? simple.flat().find(isBusy) : isBusy(simple) ? simple : undefined
-	if (busy?.job) return { error: busy.message ?? busy.error, job: busy.job }
+	const busy = busyIn(simple)
+	if (busy) return busy.job ? { error: busy.message ?? busy.error, job: busy.job } : { error: busy.message ?? busy.error }
 	if (isCellError(simple)) return { error: simple.message ?? simple.error }
 	return { value: simple }
 }

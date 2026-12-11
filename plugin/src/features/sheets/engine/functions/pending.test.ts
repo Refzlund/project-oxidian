@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { evaluateFormula } from '../../../variables/spreadsheet-functions'
-import { busyError, type CellValue } from '../../model'
+import { interval, solutions } from '../../../math/value'
+import { busyError, busyIn, type CellValue } from '../../model'
 import { valueOf, workbookWith } from '../workbook-fixture'
 
 /*
@@ -43,5 +44,21 @@ describe('a pending answer is not caught', () => {
 		const resolver = { variable: () => ({ error: 'Working on the answer…', job }), reference: () => ({ error: 'none' }) }
 		expect(evaluateFormula('=IFERROR($slow, 0)', resolver)).toEqual({ error: 'Working on the answer…', job })
 		expect(evaluateFormula('=IFERROR(1/0, 0)', resolver)).toEqual({ value: 0 })
+	})
+})
+
+describe('a value holding a pending answer anywhere is pending as a whole', () => {
+	test('found in a matrix, a list of solutions and an interval’s end; not in plain values or other errors', () => {
+		expect(busyIn([[1, 2], [3, slow]])).toBe(slow)
+		expect(busyIn(solutions([1, slow]))).toBe(slow)
+		expect(busyIn(interval(0, slow, false, true))).toBe(slow)
+		expect(busyIn([[1, { error: '#DIV/0!' }]])).toBeNull()
+		expect(busyIn(solutions([1, 2]))).toBeNull()
+	})
+
+	test('a note’s formula whose array holds one answers pending, never a value holding #BUSY! (saving would write it)', () => {
+		const resolver = { variable: () => ({ error: 'Working on the answer…', job }), reference: () => ({ error: 'none' }) }
+		expect(evaluateFormula('={1, $slow}', resolver)).toEqual({ error: 'Working on the answer…', job })
+		expect(evaluateFormula('={1, 1/0}', resolver)).toEqual({ value: [[1, { error: '#DIV/0!', message: expect.any(String) }]] })
 	})
 })

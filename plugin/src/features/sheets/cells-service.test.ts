@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import type { TFile } from 'obsidian'
 
 /*
@@ -24,6 +24,8 @@ const { Workbook } = await import('./engine/workbook')
 const { sheetBlock } = await import('./format')
 const { spreadsheetWith } = await import('./engine/workbook-fixture')
 const { resolveData } = await import('../charts/resolve-data')
+const { mathJobsFixture } = await import('../math/jobs-fixture')
+const { nextVariables } = await import('../variables/frontmatter')
 
 /** `#valuesArrived` waits on `window.setTimeout`; bun has no `window` (put back afterwards for other files). */
 const hadWindow = 'window' in globalThis
@@ -67,16 +69,20 @@ function setup(notes: Record<string, NoteSpec>) {
 					const answer = () => resolve(files.get(file.path)!.text)
 					if (holding) waiting.push(answer)
 					else answer()
-				})
+				}),
+			// (The vault's own events never fire here.)
+			on: () => ({})
 		},
 		metadataCache: {
 			getFileCache: (file: TFile) => ({ frontmatter: files.get(file.path)?.frontmatter }),
-			getFirstLinkpathDest: (name: string) => [...files.values()].find((n) => n.file.basename === name)?.file ?? null
+			getFirstLinkpathDest: (name: string) => [...files.values()].find((n) => n.file.basename === name)?.file ?? null,
+			on: () => ({})
 		},
 		workspace: { getLeavesOfType: () => [], trigger: (name: string) => void triggered.push(name) }
 	}
 	const service = new VariablesService(app as never)
-	const cells = new SheetCells({ app, registerEvent: () => {} } as never, service, () => true)
+	const cells = new SheetCells({ app, registerEvent: () => {}, register: () => {} } as never, service, () => true)
+	cells.register()
 	service.cellReader = (file, ref) => cells.readCells(file, ref)
 	service.sheetBlockReader = (file, source, resolver) => cells.blockCells(file, source, resolver)
 	const file = (name: string) => files.get(`${name}.md`)!.file
@@ -265,5 +271,51 @@ describe('what a block in a note can list for `{{$`', () => {
 		const { cells, ready } = setup({ Budget: { cells: { A1: '1' } } })
 		await ready()
 		expect(cells.resolver('Budget.md').visibleVariables).toBeUndefined()
+	})
+})
+
+describe('a cell whose answer is still being worked out (a maths job)', () => {
+	let engine: ReturnType<typeof mathJobsFixture>
+	afterEach(() => engine.dispose())
+
+	test('reads in a note as pending with its job, a range holding it too, and another sheet sees #BUSY!', async () => {
+		engine = mathJobsFixture()
+		const { read, cell, ready } = setup({
+			Budget: { cells: { A1: '=MATHJS.EVALUATE("2+2")', A2: '1' } },
+			Report: { cells: { A1: '=IFERROR({{Budget:A1}}, "caught")' } },
+			Note: { text: '' }
+		})
+		await ready()
+		const job = { key: 'mathjs.evaluate["2+2"]', state: 'working', quiet: true }
+		expect(read('Note', 'Budget:A1')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
+		// Never a value holding `#BUSY!`: saving would write it into `variables` as text.
+		expect(read('Note', 'Budget:A1:A2')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
+		expect(cell('Report', 'A1')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
+	})
+
+	test('a note variable holding such a range is pending, so saving keeps what `variables` has stored', async () => {
+		engine = mathJobsFixture()
+		const text = '**$r = {{Budget:A1:A3}}** and **$n = 2**'
+		const { service, ready } = setup({ Budget: { cells: { A1: '1', A2: '=MATHJS.EVALUATE("2+2")', A3: '3' } }, Note: { text } })
+		await ready()
+		const { finalValues } = service.evaluate(service.scan(text, 'Note.md'), 'Note.md')
+		expect(finalValues.get('r')).toEqual({ error: expect.stringContaining('#BUSY!'), job: expect.objectContaining({ state: 'working' }) })
+		expect(nextVariables({ $r: [[1], [4], [3]], $n: 1 }, finalValues)).toEqual({ $r: [[1], [4], [3]], $n: 2 })
+	})
+
+	test('once the answer arrives, a refresh builds the workbooks again and every reader has it', async () => {
+		engine = mathJobsFixture()
+		const { read, cell, ready, service } = setup({
+			Budget: { cells: { A1: '=MATHJS.EVALUATE("2+2")' } },
+			Report: { cells: { A1: '={{Budget:A1}}&"!"' } },
+			Note: { text: '' }
+		})
+		engine.jobs.onChange(() => service.refresh.pending())
+		await ready()
+		expect(cell('Report', 'A1')).toMatchObject({ job: { state: 'working' } })
+		await engine.answer('4')
+		await Bun.sleep(80)
+		expect(read('Note', 'Budget:A1')).toEqual({ value: '4', from: 'Budget.md' })
+		expect(cell('Report', 'A1')).toEqual({ value: '4!', from: 'Report.md' })
 	})
 })

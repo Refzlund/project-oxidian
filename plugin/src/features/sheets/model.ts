@@ -14,7 +14,7 @@
 
 import type { ChartDefinition } from '../charts/definition'
 import type { JobRef } from '../math/jobs'
-import type { Rich } from '../math/value'
+import { isRich, type Rich } from '../math/value'
 
 /** The first line of a block. */
 export interface SheetHeader {
@@ -191,6 +191,28 @@ export const busyError = (job: JobRef, message: string): BusyError => ({ error: 
 
 /** Whether a value is an answer still being worked out (`#BUSY!`). */
 export const isBusy = (value: unknown): value is BusyError => isCellError(value) && value.error === '#BUSY!'
+
+/**
+ * @description The first answer still being worked out anywhere in a value: the value itself, an element of
+ * a matrix or list, an item of a list of solutions, or an end of an interval. A note's value must never
+ * hold one (saving would write `#BUSY!` as text): a value holding one is pending as a whole.
+ * @returns the `#BUSY!` value found, or null when there is none
+ */
+export function busyIn(value: unknown): BusyError | null {
+	if (isBusy(value)) return value
+	const parts = Array.isArray(value)
+		? value
+		: isRich(value) && value.kind === 'solutions'
+			? value.items
+			: isRich(value) && value.kind === 'interval'
+				? [value.lo, value.hi]
+				: []
+	for (const part of parts) {
+		const found = busyIn(part)
+		if (found) return found
+	}
+	return null
+}
 
 /**
  * The error value an error cell's text stands for: a cell error read through Variables travels as text
