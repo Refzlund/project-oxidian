@@ -60,7 +60,7 @@ import {
 	type EventForm
 } from './event-form'
 import { openDayWriter } from '../ink/writer'
-import { eventDraft } from './draft.svelte'
+import { eventDraft, SAVED_LINGER_MS } from './draft.svelte'
 import { describeDefaults } from './reminder-choices'
 import { askScope } from './scope-modal'
 
@@ -101,6 +101,8 @@ const hasProperty = (properties: Record<string, unknown>, name: string) => Objec
 export class EventModal extends Modal {
 	#component: ReturnType<typeof mount> | null = null
 	#initial: EventForm
+	/** The new event's note, once saved: its draft lingers after the modal closes (see `onClose`). */
+	#savedAs: string | null = null
 
 	constructor(
 		private readonly ctx: EditorContext,
@@ -167,7 +169,16 @@ export class EventModal extends Modal {
 	}
 
 	onClose() {
-		eventDraft.current = null
+		// A new event just saved keeps its draft drawn until the views have read the note (see
+		// `EventDraft.savedAs`); anything else (cancel, an edit) clears it now.
+		const current = eventDraft.current
+		if (this.#savedAs && current) {
+			const lingering = { ...current, savedAs: this.#savedAs }
+			eventDraft.current = lingering
+			window.setTimeout(() => {
+				if (eventDraft.current === lingering) eventDraft.current = null
+			}, SAVED_LINGER_MS)
+		} else eventDraft.current = null
 		if (this.#component) void unmount(this.#component)
 		this.#component = null
 		this.contentEl.empty()
@@ -186,6 +197,7 @@ export class EventModal extends Modal {
 		const body = form.notes.trim() ? `${form.notes.trim()}\n` : ''
 		const names = draft.names ?? propertyNames(this.ctx.settings().propertyNames)
 		const made = await createEventNote(app, folder, named.name, toNoteProperties(newNoteProperties(form, named.title), names), body)
+		if (!made.existed) this.#savedAs = made.file.path
 		this.close()
 		if (made.existed) {
 			new Notice(`A note called ${named.name} is already there; nothing was changed.`)

@@ -22,7 +22,7 @@
 	import { pickerMenu } from '../../../shared/visual-picker'
 	import Toggle from '../../../ui/Toggle.svelte'
 	import { icon } from '../views/icon'
-	import { chosenColor, colorChoices, CUSTOM_COLOR, storedColor } from './event-colors'
+	import { chosenColor, colorChoices, colorCss, colorLabel, CUSTOM_COLOR, storedColor } from './event-colors'
 	import ChangeAdder from './ChangeAdder.svelte'
 	import { formEvent, lengthText, timesProblem, withStart, type EventForm } from './event-form'
 	import ListField from './ListField.svelte'
@@ -85,7 +85,7 @@
 
 	const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 	const problem = $derived(timesProblem(form))
-	const color = $derived(form.color ? (/^[0-9a-f]{3,6}$/i.test(form.color) ? `#${form.color}` : form.color) : automaticColor)
+	const color = $derived(form.color ? colorCss(form.color) : automaticColor)
 	const repeating = $derived(!!form.repeat.trim())
 	const repeatValid = $derived(!repeating || !!parseRule(form.repeat))
 	const choices = $derived(repeatChoices(form.startDay, form.repeat))
@@ -156,10 +156,12 @@
 	 * drawing editor and spreadsheets use (shared/visual-picker.ts, shared/picker-swatches.ts).
 	 */
 	const colorMenus = new StyleMenus(() => false)
+	/** Whether the colour pop-up is open, for the button's `aria-expanded`. */
+	let colorOpen = $state(false)
 	const colorButton = (button: HTMLElement) =>
 		colorMenus.attach(button, {
-			menu: () =>
-				pickerMenu('Colour', () => {
+			menu: () => {
+				const menu = pickerMenu('Colour', () => {
 					const choices = colorChoices(automaticColor, form.color)
 					return [
 						swatchSection(
@@ -171,7 +173,11 @@
 							}
 						)
 					]
-				}),
+				})
+				colorOpen = true
+				menu.onHide(() => (colorOpen = false))
+				return menu
+			},
 			clear: () => (form.color = null)
 		})
 
@@ -184,7 +190,7 @@
 <div class="oxc-editor" onkeydown={keydown} onfocusin={focusin}>
 	<div class="oxc-row oxc-title-row">
 		<!-- Opens the colour pop-up above it (right-click: back to Automatic). -->
-		<button type="button" class="oxc-dot" style:background={color} aria-label="Colour" aria-haspopup="menu" {@attach colorButton}></button>
+		<button type="button" class="oxc-dot" style:background={color} aria-label={colorLabel(form.color)} aria-haspopup="menu" aria-expanded={colorOpen} {@attach colorButton}></button>
 		<input class="oxc-title" type="text" placeholder="Add title" aria-label="Title" bind:value={form.title} {@attach autofocus} />
 	</div>
 	<!-- The system's colour picker, opened by the pop-up's custom-colour swatch. -->
@@ -235,9 +241,13 @@
 					if (minutes !== null) form.endMinutes = minutes
 				}}
 			/>
-			{#if length}<span class="oxc-hint oxc-length">{length}</span>{/if}
 		</div>
-		{#if problem}<div class="oxc-span oxc-error" role="alert">{problem}</div>{/if}
+		<!-- One line kept under the times for their length, or what is wrong with them: shown in a row of
+		     their own, neither appearing nor changing width moves anything (on a phone the length used to
+		     wrap the End row, and the error to push everything below down). -->
+		<div class="oxc-span oxc-status">
+			{#if problem}<span class="oxc-error" role="alert">{problem}</span>{:else if length}<span class="oxc-hint">{length}</span>{/if}
+		</div>
 
 		<span class="oxc-label oxc-top" class:is-reserved={form.allDay}>Time zone</span>
 		<div class="oxc-control" class:is-reserved={form.allDay}>
@@ -450,8 +460,10 @@
 		color: var(--text-muted);
 		font-size: var(--font-ui-small);
 	}
-	.oxc-length {
-		margin-left: auto;
+	/* The length or error line: one line high even when empty. */
+	.oxc-status {
+		min-height: calc(var(--font-ui-smaller) * var(--line-height-normal, 1.5));
+		margin-top: calc(-1 * var(--size-4-1));
 	}
 	.oxc-sublabel {
 		margin-top: var(--size-4-1);

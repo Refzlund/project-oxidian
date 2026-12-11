@@ -7,8 +7,8 @@
 	The `BasesView` (calendar-view.ts) writes the inputs; the Svelte components only read them and
 	call the actions.
 
-	→ KEY: `index` is derived from the entries, the Calendars note and the hidden calendars only, so
-	  scrolling or ticking the clock never throws the expansion cache away.
+	→ KEY: `index` is derived from the entries, the Calendars note and the zone only, so scrolling or
+	  ticking the clock never throws the expansion cache away.
 	→ Every change to a note goes through the calendar host; nothing here writes a file.
 */
 
@@ -19,7 +19,7 @@ import { DRAFT_PATH, eventDraft } from '../editor/draft.svelte'
 import { calendarHost, type CalendarEntry, type CalendarHost, type InkPreview, type NewEventDraft } from '../host'
 import { inkPreview } from '../ink/preview'
 import { inEventClock, sameTimes } from './moves'
-import { OccurrenceIndex, type Shown } from './occurrences'
+import { OccurrenceIndex, withDraft, type Shown } from './occurrences'
 import type { CalendarKind, ViewOptions } from './options'
 
 /** The popover open over the view: an event's preview, or a day's full list ("+N more"). */
@@ -85,32 +85,44 @@ export class CalendarModel {
 	/** True when the view is too narrow for the full layout (phones held upright, thin panes). */
 	readonly narrow = $derived(this.width > 0 && this.width < 500)
 	/**
+	 * The open editor's draft, while this view should draw it: a saved new event's draft only until this
+	 * view lists its note (`EventDraft.savedAs`), so it is never drawn twice nor missing for a moment.
+	 */
+	readonly draft = $derived.by(() => {
+		const draft = eventDraft.current
+		if (draft?.savedAs && this.entries.some((e) => e.file.path === draft.savedAs)) return null
+		return draft
+	})
+
+	/**
 	 * The open editor's draft as occurrences, in an index of its own so typing in the editor never
-	 * throws the real events' cache away. Shown even in a hidden calendar: it is what is being made.
+	 * throws the real events' cache away. An edited event keeps its "Colour by" colour: this view's
+	 * value for the note it stands in for (each view may colour by a different property).
 	 */
 	readonly draftIndex = $derived.by(() => {
-		const draft = eventDraft.current
+		const draft = this.draft
 		if (!draft) return null
+		const replaced = draft.replaces ? this.entries.find((e) => e.file.path === draft.replaces) : undefined
 		const entry: CalendarEntry = {
 			file: { path: DRAFT_PATH, basename: draft.event.title } as TFile,
 			event: draft.event,
 			properties: {},
 			keys: {},
-			names: this.options.names
+			names: this.options.names,
+			colorValue: replaced?.colorValue ?? null
 		}
 		return new OccurrenceIndex([entry], this.settings, this.zone)
 	})
 
 	/**
-	 * @description What the view draws between two days: the base's occurrences, with the open editor's
-	 * draft first (so it always gets a place) and the note it stands in for left out.
+	 * @description What the view draws between two days: the base's occurrences with the open editor's
+	 * draft sorted in among them, and the note it stands in for left out (see `withDraft`).
 	 */
 	between(from: Day, to: Day): Shown[] {
 		const real = this.index.between(from, to)
-		const draft = eventDraft.current
+		const draft = this.draft
 		if (!draft) return real
-		const drafted = (this.draftIndex?.between(from, to) ?? []).map((s) => ({ ...s, draft: true }))
-		return [...drafted, ...(draft.replaces ? real.filter((s) => s.entry.file.path !== draft.replaces) : real)]
+		return withDraft(real, this.draftIndex?.between(from, to) ?? [], draft.replaces)
 	}
 
 	readonly ink: InkStore
@@ -138,6 +150,9 @@ export class CalendarModel {
 	 * @param origin - the view's root element, to place the preview relative to it
 	 */
 	activate(shown: Shown, e: MouseEvent, origin: Element): void {
+		// The editor's draft is a picture of what is being made, not a note: there is nothing to open
+		// (its file is a stand-in). Its rows are out of the tab order too; this catches any other way in.
+		if (shown.draft) return
 		if (Keymap.isModEvent(e)) {
 			this.openNote(shown.entry.file, e)
 			return

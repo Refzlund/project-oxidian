@@ -46,6 +46,7 @@ mock.module('obsidian', () => ({
 	Notice: Inert,
 	parseYaml: () => ({}),
 	Platform: {},
+	requestUrl: async () => ({ status: 404, json: null, text: '' }),
 	Scope: Inert,
 	Setting: Inert,
 	setIcon: () => {},

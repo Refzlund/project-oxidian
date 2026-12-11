@@ -9,6 +9,8 @@
 	→ A bar keeps ONE lane across the whole row, so it reads as one stripe; where a day hides that lane
 	  behind "+N more", the bar is cut into the segments that stay visible.
 	→ Handwriting (`Ink: true`) never takes a lane: it is drawn behind the day, so it's listed apart.
+	→ The open editor's draft (`Shown.draft`) goes before all of that, timed or not, so it is drawn on
+	  every day it covers however full the day is.
 */
 
 import { daysBetween, type Day } from '@oxidian/calendar'
@@ -87,23 +89,35 @@ export function layoutRow(days: readonly Day[], shown: readonly Shown[], capacit
 		} else if (timed) singles.push(s)
 	}
 
-	// The editor's draft first, so it always gets a lane on screen; then earlier start first, then the
-	// longer bar, so long bars settle in the top lanes as in Google.
+	// The editor's draft is laid out before everything else, bars AND timed one-day events, so it takes
+	// the top lanes of its days and stays on screen however busy they are (a timed draft placed after
+	// the bars landed behind "+N more"). Then earlier start first, then the longer bar, so long bars
+	// settle in the top lanes as in Google; timed events take what is left.
 	bars.sort((a, b) => Number(!!b.shown.draft) - Number(!!a.shown.draft) || a.startCol - b.startCol || b.endCol - b.startCol - (a.endCol - a.startCol))
-	for (const bar of bars) {
+	const items: DayItem[] = []
+	/** Per column: the lowest lane count that shows every draft on it (0 when it has none). */
+	const draftLanes: number[] = Array(cols).fill(0)
+	const placeBar = (bar: (typeof bars)[number]) => {
 		let lane = 0
 		while (rangeTaken(taken, bar.startCol, bar.endCol, lane)) lane++
 		bar.lane = lane
-		for (let c = bar.startCol; c <= bar.endCol; c++) taken[c].add(lane)
+		for (let c = bar.startCol; c <= bar.endCol; c++) {
+			taken[c].add(lane)
+			if (bar.shown.draft) draftLanes[c] = Math.max(draftLanes[c], lane + 1)
+		}
 	}
-	const items: DayItem[] = []
-	for (const s of singles) {
+	const placeSingle = (s: Shown) => {
 		const c = col(s.occurrence.start)
 		let lane = 0
 		while (taken[c].has(lane)) lane++
 		taken[c].add(lane)
+		if (s.draft) draftLanes[c] = Math.max(draftLanes[c], lane + 1)
 		items.push({ shown: s, lane, col: c })
 	}
+	for (const bar of bars) if (bar.shown.draft) placeBar(bar)
+	for (const s of singles) if (s.draft) placeSingle(s)
+	for (const bar of bars) if (!bar.shown.draft) placeBar(bar)
+	for (const s of singles) if (!s.draft) placeSingle(s)
 
 	const visibleLanes: number[] = []
 	const more: number[] = []
@@ -111,7 +125,9 @@ export function layoutRow(days: readonly Day[], shown: readonly Shown[], capacit
 	for (let c = 0; c < cols; c++) {
 		const wanted = taken[c].size ? Math.max(...taken[c]) + 1 : 0
 		lanesWanted = Math.max(lanesWanted, wanted)
-		const visible = wanted <= capacity ? wanted : Math.max(0, capacity - 1)
+		// A full day gives its last lane to "+N more", except to a draft that needs it: while the
+		// editor is open the draft is what matters, and the day's full list is one click away after.
+		const visible = wanted <= capacity ? wanted : Math.max(Math.min(capacity, draftLanes[c]), capacity - 1, 0)
 		visibleLanes.push(visible)
 		let hidden = 0
 		for (const lane of taken[c]) if (lane >= visible) hidden++

@@ -27,13 +27,28 @@ class CalendarsTest {
 
     @Test
     fun aNoteSetUpWithNamedCalendarsKeepsItsFirstCalendarsColourAndRemindersAsTheDefaults() {
-        val s = readCalendarSettings(mapOf("Calendars" to listOf("Main, 4f6bed, 10 minutes before", "Work, 2e7d32, None")))
+        val s = readCalendarSettings(mapOf("Calendars" to listOf("Main, 4f6bed, 10 minutes before")))
         assertEquals(DefaultReminders(listOf(Reminder.Before(10)), listOf(Reminder.Before(10))), s.defaultReminders)
         assertEquals("#4f6bed", s.defaultColor)
+        assertEquals(DefaultReminders(null, null), readCalendarSettings(mapOf("Calendars" to listOf("Main, 4f6bed"))).defaultReminders)
         // Its own defaults, once written, win over the old list.
         val own = readCalendarSettings(mapOf("Calendars" to listOf("Main, 4f6bed, 10 minutes before"), "Default Reminders" to emptyList<String>()))
         assertEquals(DefaultReminders(emptyList(), null), own.defaultReminders)
         assertEquals(DEFAULT_COLOR, readCalendarSettings(emptyMap()).defaultColor)
+    }
+
+    @Test
+    fun namedCalendarsThatDifferedInRemindersLeaveOnlyThoseEveryCalendarHad() {
+        // "Work" rang for nothing: its events must not start ringing 10 minutes before, as "Main" did.
+        val s = readCalendarSettings(mapOf("Calendars" to listOf("Main, 4f6bed, 10 minutes before", "Work, 2e7d32, None")))
+        assertEquals(DefaultReminders(emptyList(), emptyList()), s.defaultReminders)
+        assertEquals("#4f6bed", s.defaultColor)
+        // A calendar naming none had the built-in ones: 10 minutes before (timed), on the day at 09:00 (all-day).
+        val shared = readCalendarSettings(mapOf("Calendars" to listOf("Main, 4f6bed, 10 minutes before, 1 hour before", "Birthdays, e8710a")))
+        assertEquals(DefaultReminders(listOf(Reminder.Before(10)), emptyList()), shared.defaultReminders)
+        // Calendars that agree keep their list.
+        val same = readCalendarSettings(mapOf("Calendars" to listOf("Main, 10 minutes before", "Work, 10 minutes before")))
+        assertEquals(DefaultReminders(listOf(Reminder.Before(10)), listOf(Reminder.Before(10))), same.defaultReminders)
     }
 
     @Test

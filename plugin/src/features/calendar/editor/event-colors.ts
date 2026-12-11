@@ -27,8 +27,11 @@ export const PALETTE: readonly { hex: string; name: string }[] = [
 	{ hex: '#616161', name: 'Graphite' }
 ]
 
-/** A `Color` value as a lower-case `#hex`, or the text as written (a CSS name). */
-const asCss = (value: string) => (/^[0-9a-f]{3,6}$/i.test(value) ? `#${value}` : value).toLowerCase()
+/**
+ * @description A `Color` value as CSS: a lower-case `#hex`, or the text as written (a CSS name). Only 3 and 6
+ * digits are a hex, as the engine's `hexColor` reads them, so the editor and the views draw the same colour.
+ */
+export const colorCss = (value: string) => (/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(value) ? `#${value}` : value).toLowerCase()
 
 /**
  * @description The pop-up's swatches.
@@ -45,7 +48,7 @@ export function colorChoices(automatic: string, own: string | null): SwatchChoic
 		fixed.push({ value: key, label, css: key })
 	}
 	for (const colour of PALETTE) add(colour.hex, colour.name)
-	const custom = own && !seen.has(asCss(own)) ? asCss(own) : ''
+	const custom = own && !seen.has(colorCss(own)) ? colorCss(own) : ''
 	return [{ value: AUTOMATIC_COLOR, label: 'Automatic', css: automatic }, ...fixed, { value: CUSTOM_COLOR, label: 'Custom colour…', css: custom }]
 }
 
@@ -55,8 +58,19 @@ export function colorChoices(automatic: string, own: string | null): SwatchChoic
  */
 export function chosenColor(choices: readonly SwatchChoice[], own: string | null): string {
 	if (!own) return AUTOMATIC_COLOR
-	const css = asCss(own)
+	const css = colorCss(own)
 	return choices.some((c) => c.value === css) ? css : CUSTOM_COLOR
+}
+
+/**
+ * @description The colour button's name for a screen reader, naming the colour it shows: "Colour:
+ * Automatic", "Colour: Tomato", or the custom colour as written.
+ * @param own - the event's `Color` as stored, or null for none
+ */
+export function colorLabel(own: string | null): string {
+	if (!own) return 'Colour: Automatic'
+	const css = colorCss(own)
+	return `Colour: ${PALETTE.find((c) => c.hex === css)?.name ?? `custom, ${css}`}`
 }
 
 /** @description What `Color` stores for a picked swatch: null for Automatic, else the hex without "#". */

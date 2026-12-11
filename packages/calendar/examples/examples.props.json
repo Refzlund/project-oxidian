@@ -256,10 +256,16 @@
 			"On the day at 08:00"
 		]
 	},
-	"Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, 15 minutes before, 1 hour before": {
+	"Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, 10 minutes before, 1 hour before": {
 		"Calendars": [
 			"Main, 4f6bed, 10 minutes before",
-			"Work, 2e7d32, 15 minutes before, 1 hour before"
+			"Work, 2e7d32, 10 minutes before, 1 hour before"
+		]
+	},
+	"Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, None": {
+		"Calendars": [
+			"Main, 4f6bed, 10 minutes before",
+			"Work, 2e7d32, None"
 		]
 	},
 	"Start: 2026-12-10\nInk: true\nReminders:\n  - On the day at 09:00": {

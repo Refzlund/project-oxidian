@@ -24,9 +24,12 @@
       folder; colour comes from the note's `Color` or a property ([colorOf]). A
       `Calendar` property is ordinary metadata, to colour by like any other.
     → GOTCHA: a vault set up before that has a `Calendars:` list and none of the
-      defaults above. Its FIRST calendar's colour and reminders are read as the
-      defaults, so nothing changes until the settings are saved again (which
-      writes the new properties and leaves the old list alone).
+      defaults above. Until the settings are saved again (which writes the new
+      properties and leaves the old list alone), its FIRST calendar's colour is
+      the default colour, so the other calendars' events change colour. Its
+      default reminders are only those EVERY calendar had ([legacyReminders]): a
+      "Work, None" calendar must not start ringing because "Main" rang, so where
+      the calendars differed, events can lose a reminder but never gain one.
     → Colours are written WITHOUT "#" (in YAML an unquoted " #" starts a comment);
       both forms are read, and every colour this file returns carries the "#".
 */
@@ -153,33 +156,49 @@ private fun remindersList(props: Map<String, Any?>, key: String): List<Reminder>
     return if (items.isEmpty()) emptyList() else out.ifEmpty { null }
 }
 
-/** The first calendar of an old `Calendars:` list: its colour (null when it names none) and reminders. */
+/** One calendar of an old `Calendars:` list: its colour (null when it names none) and reminders (null: the built-in ones). */
 private data class LegacyCalendar(val color: String?, val reminders: List<Reminder>?)
 
 /**
- * The first calendar of an old `Calendars:` list (`Main, 4f6bed, 10 minutes before`), read as the
- * defaults when the note has none of its own.
+ * The calendars of an old `Calendars:` list (`Main, 4f6bed, 10 minutes before`), in order.
  *
- * @returns null when the note has no such list
+ * @returns an empty list when the note has no such list
  */
-private fun legacyFirstCalendar(props: Map<String, Any?>): LegacyCalendar? {
-    val first = Props.list(Props.get(props, SETTINGS_PROP.LEGACY_CALENDARS)).firstOrNull() ?: return null
-    var color: String? = null
-    val reminders = mutableListOf<Reminder>()
-    var none = false
-    for (item in first.split(",").drop(1).map(::jsTrim).filter { it.isNotEmpty() }) {
-        val hex = hexColor(item)
-        if (hex != null) {
-            color = hex
-            continue
+private fun legacyCalendars(props: Map<String, Any?>): List<LegacyCalendar> =
+    Props.list(Props.get(props, SETTINGS_PROP.LEGACY_CALENDARS)).map { line ->
+        var color: String? = null
+        val reminders = mutableListOf<Reminder>()
+        var none = false
+        for (item in line.split(",").drop(1).map(::jsTrim).filter { it.isNotEmpty() }) {
+            val hex = hexColor(item)
+            if (hex != null) {
+                color = hex
+                continue
+            }
+            when (val entry = parseReminder(item)) {
+                ReminderEntry.None -> none = true
+                is Reminder -> reminders.add(entry)
+                null -> {}
+            }
         }
-        when (val entry = parseReminder(item)) {
-            ReminderEntry.None -> none = true
-            is Reminder -> reminders.add(entry)
-            null -> {}
-        }
+        LegacyCalendar(color, if (none) emptyList() else reminders.ifEmpty { null })
     }
-    return LegacyCalendar(color, if (none) emptyList() else reminders.ifEmpty { null })
+
+/**
+ * The default reminders of one kind that stand for an old `Calendars:` list, as calendars.ts
+ * `legacyReminders`: the reminders every calendar had (a calendar naming none had the built-in
+ * ones). Each event belonged to one calendar and the defaults now apply to all of them, so this is
+ * the only list that never adds a reminder an event did not have. A single calendar, or calendars
+ * that agree, keep their list as it was.
+ *
+ * @param calendars - the old list, at least one
+ * @param allDay - which kind: an old calendar's one list applied to timed and all-day events alike
+ */
+private fun legacyReminders(calendars: List<LegacyCalendar>, allDay: Boolean): List<Reminder>? {
+    if (calendars.all { it.reminders == null }) return null
+    val builtIn = if (allDay) BuiltInDefaults.allDay else BuiltInDefaults.timed
+    val lists = calendars.map { it.reminders ?: builtIn }
+    return lists.first().filter { reminder -> lists.all { reminder in it } }
 }
 
 /**
@@ -190,7 +209,7 @@ private fun legacyFirstCalendar(props: Map<String, Any?>): LegacyCalendar? {
  */
 fun readCalendarSettings(props: Map<String, Any?>?): CalendarSettings {
     if (props == null) return DEFAULT_SETTINGS
-    val legacy = legacyFirstCalendar(props)
+    val legacy = legacyCalendars(props)
     val timed = remindersList(props, SETTINGS_PROP.DEFAULT_REMINDERS)
     val allDay = remindersList(props, SETTINGS_PROP.DEFAULT_ALL_DAY_REMINDERS)
     // Present counts even when empty: calendars.ts tests `prop(...) !== undefined`.
@@ -200,9 +219,8 @@ fun readCalendarSettings(props: Map<String, Any?>?): CalendarSettings {
         folders = folders.ifEmpty { DEFAULT_SETTINGS.folders },
         newEventsFolder = textSetting(props, SETTINGS_PROP.NEW_EVENTS_FOLDER) ?: DEFAULT_SETTINGS.newEventsFolder,
         inkFolder = textSetting(props, SETTINGS_PROP.INK_FOLDER) ?: DEFAULT_SETTINGS.inkFolder,
-        // An old calendar's one list applied to timed and all-day events alike, so it stands for both.
-        defaultReminders = if (hasOwnDefaults || legacy == null) DefaultReminders(timed, allDay) else DefaultReminders(legacy.reminders, legacy.reminders),
-        defaultColor = colorText(Props.get(props, SETTINGS_PROP.DEFAULT_COLOR))?.let(::hexColor) ?: legacy?.color ?: DEFAULT_COLOR,
+        defaultReminders = if (hasOwnDefaults || legacy.isEmpty()) DefaultReminders(timed, allDay) else DefaultReminders(legacyReminders(legacy, false), legacyReminders(legacy, true)),
+        defaultColor = colorText(Props.get(props, SETTINGS_PROP.DEFAULT_COLOR))?.let(::hexColor) ?: legacy.firstOrNull()?.color ?: DEFAULT_COLOR,
         colorBy = textSetting(props, SETTINGS_PROP.COLOR_BY),
         propertyNames = parseNamesEntries(namesEntriesOf(Props.get(props, SETTINGS_PROP.PROPERTY_NAMES))),
     )

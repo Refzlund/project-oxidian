@@ -194,12 +194,26 @@ describe('the Calendars note without named calendars', () => {
 	})
 
 	test("a note set up with named calendars keeps its first calendar's colour and reminders as the defaults", () => {
-		const s = readCalendarSettings({ Calendars: ['Main, 4f6bed, 10 minutes before', 'Work, 2e7d32, None'] })
+		const s = readCalendarSettings({ Calendars: ['Main, 4f6bed, 10 minutes before'] })
 		expect(s.defaultReminders).toEqual({ timed: [{ kind: 'before', minutes: 10 }], allDay: [{ kind: 'before', minutes: 10 }] })
 		expect(s.defaultColor).toBe('#4f6bed')
+		expect(readCalendarSettings({ Calendars: ['Main, 4f6bed'] }).defaultReminders).toEqual({ timed: null, allDay: null })
 		// Its own defaults, once written, win over the old list.
 		expect(readCalendarSettings({ Calendars: ['Main, 4f6bed, 10 minutes before'], 'Default Reminders': [] }).defaultReminders).toEqual({ timed: [], allDay: null })
 		expect(readCalendarSettings({}).defaultColor).toBe(DEFAULT_COLOR)
+	})
+
+	test('named calendars that differed in reminders leave only those every calendar had: none is ever added', () => {
+		// "Work" rang for nothing: its events must not start ringing 10 minutes before, as "Main" did.
+		const s = readCalendarSettings({ Calendars: ['Main, 4f6bed, 10 minutes before', 'Work, 2e7d32, None'] })
+		expect(s.defaultReminders).toEqual({ timed: [], allDay: [] })
+		expect(s.defaultColor).toBe('#4f6bed')
+		// A calendar naming none had the built-in ones: 10 minutes before (timed), on the day at 09:00 (all-day).
+		const shared = readCalendarSettings({ Calendars: ['Main, 4f6bed, 10 minutes before, 1 hour before', 'Birthdays, e8710a'] })
+		expect(shared.defaultReminders).toEqual({ timed: [{ kind: 'before', minutes: 10 }], allDay: [] })
+		// Calendars that agree keep their list.
+		const same = readCalendarSettings({ Calendars: ['Main, 10 minutes before', 'Work, 10 minutes before'] })
+		expect(same.defaultReminders).toEqual({ timed: [{ kind: 'before', minutes: 10 }], allDay: [{ kind: 'before', minutes: 10 }] })
 	})
 
 	test('a default colour made only of digits, which YAML reads as a number, is still read', () => {

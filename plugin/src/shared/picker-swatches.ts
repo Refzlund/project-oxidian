@@ -57,7 +57,19 @@ export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice
 			const a1 = ((k + 1) / hues.length) * Math.PI * 2
 			svgEl('path', { d: `M${w / 2},${h / 2} L${w / 2 + r * Math.cos(a0)},${h / 2 + r * Math.sin(a0)} A${r},${r} 0 0,1 ${w / 2 + r * Math.cos(a1)},${h / 2 + r * Math.sin(a1)} Z`, style: `fill: ${hue}; stroke: none` }, g)
 		})
-	} else svgEl('circle', { class: 'oxidian-picker-swatch', cx: w / 2, cy: h / 2, r: 8.5, style: `fill: ${c.css}` }, g)
+	} else svgEl('circle', { class: 'oxidian-picker-swatch', cx: w / 2, cy: h / 2, r: 8.5, style: `fill: ${swatchFill(c.css)}` }, g)
+}
+
+/**
+ * @description A swatch's colour made safe to write into a `style` attribute. The colour can come from a
+ * note (an event's `Color`), so `x; filter: url(https://…)` would add declarations of its own and fetch
+ * a URL when the pop-up opens. Only the characters a colour needs are let through (`#hex`, names,
+ * `rgb(…)`, `var(--…)`, `color-mix(in srgb, …, 40%)`): no `;`, `:`, quotes, slashes or `url`.
+ * Anything else draws an empty swatch.
+ * @param css - the swatch's colour as given
+ */
+export function swatchFill(css: string): string {
+	return /^[\w\s#(),.%-]+$/.test(css) && !/url\s*\(/i.test(css) ? css : 'none'
 }
 
 /**

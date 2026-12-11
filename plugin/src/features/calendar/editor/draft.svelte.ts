@@ -15,7 +15,16 @@ export interface EventDraft {
 	event: CalEvent
 	/** The note being edited (its path), hidden while its draft stands in for it; null for a new event. */
 	replaces: string | null
+	/**
+	 * The note a new event was just saved as. The editor has closed, but the views have not read the note
+	 * yet (Obsidian's metadata cache and the base catch up a moment later), so the draft stays drawn until
+	 * a view lists that note, or `SAVED_LINGER_MS` has passed, and the event never blinks out.
+	 */
+	savedAs?: string
 }
+
+/** How long a saved new event's draft may stand in for its note at most (see `EventDraft.savedAs`). */
+export const SAVED_LINGER_MS = 5000
 
 /** See the file note. */
 class DraftStore {

@@ -12,3 +12,11 @@ test('the opacity row offers the steps from opaque to faint, rings the current o
 	alpha = 100
 	expect(s.options.filter((o) => s.isOn(o.value)).map((o) => o.value)).toEqual([100])
 })
+
+test('a swatch colour from a note cannot add declarations or fetch a URL; real colours pass', async () => {
+	const { swatchFill } = await import('./picker-swatches')
+	expect(swatchFill('x; filter: url(https://e.example/b)')).toBe('none')
+	expect(swatchFill('url(b)')).toBe('none')
+	expect(swatchFill('red"; x')).toBe('none')
+	for (const css of ['#4f6bed', 'rebeccapurple', 'rgb(1, 2, 3)', 'var(--color-red)', 'color-mix(in srgb, #f00 40%, transparent)']) expect(swatchFill(css)).toBe(css)
+})

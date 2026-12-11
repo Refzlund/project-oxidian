@@ -161,6 +161,20 @@ export class OccurrenceIndex {
 }
 
 /**
+ * @description The occurrences a view draws while the editor is open: the real ones without the note
+ * the draft stands in for, and the draft's own, all in `compareShown` order like real events, so a
+ * list puts a 15:00 draft after the 08:00 event and the now-line still falls where it belongs. Keeping
+ * the draft on screen on a full day is `layoutRow`'s job, not the order's.
+ * @param real - the base's occurrences, in `compareShown` order
+ * @param drafted - the draft's occurrences
+ * @param replaces - the path of the note being edited, left out; null for a new event
+ */
+export function withDraft(real: readonly Shown[], drafted: readonly Shown[], replaces: string | null): Shown[] {
+	const kept = replaces ? real.filter((s) => s.entry.file.path !== replaces) : real
+	return [...kept, ...drafted.map((s) => ({ ...s, draft: true }))].sort(compareShown)
+}
+
+/**
  * @description Groups occurrences by each day they cover, within `from`–`to`.
  * @returns day → occurrences on it, in `compareShown` order
  */

@@ -204,4 +204,19 @@ describe('the event colour pop-up', () => {
 		expect(storedColor('automatic')).toBeNull()
 		expect(storedColor('#f6bf26')).toBe('f6bf26')
 	})
+
+	test('only 3 or 6 digits are a hex, as the engine reads them: 4 and 5 are left as written', async () => {
+		const { colorCss } = await import('./event-colors')
+		const { colorOf } = await import('@oxidian/calendar')
+		expect(colorCss('F6B')).toBe('#f6b')
+		expect(colorCss('F6BF26')).toBe('#f6bf26')
+		for (const text of ['f6bf', 'f6bf2']) expect(colorCss(text)).toBe(colorOf(text, null, '#000000'))
+	})
+
+	test('the colour button names the colour it shows', async () => {
+		const { colorLabel } = await import('./event-colors')
+		expect(colorLabel(null)).toBe('Colour: Automatic')
+		expect(colorLabel('F6BF26')).toBe('Colour: Banana')
+		expect(colorLabel('123456')).toBe('Colour: custom, #123456')
+	})
 })
