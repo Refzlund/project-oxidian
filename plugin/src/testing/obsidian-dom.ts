@@ -6,7 +6,9 @@
 	Importing this gives a happy-dom page the ones the rendering code uses, as globals, and returns
 	its document.
 
-	→ NOTE: `variables/render-range.test.ts` sets up the same stand-ins for its own page.
+	→ GOTCHA: happy-dom's prototypes are shared by every page in the process. Never define a stand-in
+	  on them non-configurably in a test file: that stops every later file setting it, and their tests
+	  stop running in the full suite. Import this module instead.
 */
 
 import { Window } from 'happy-dom'
@@ -38,7 +40,10 @@ Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>
 		this.classList.add(...classes)
 	}
 })
+// happy-dom's classes are shared by every page in the process, so this runs once whoever imports it;
+// configurable, so a test file defining it its own way can't break every other one.
 Object.defineProperty(window.Node.prototype, 'doc', {
+	configurable: true,
 	get(this: Node) {
 		return this.ownerDocument
 	}
