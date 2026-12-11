@@ -13,7 +13,7 @@
 
 import type { ColorName, SheetChartData, SheetData, Spreadsheet } from './model'
 import { renameSheet as renameInFormula } from './engine/refs'
-import { dropSheetReferences, rewriteRangeText } from './relocate'
+import { dropSheetReferences, rewriteRangeText, withRewrittenRanges } from './relocate'
 import { sheetById } from './edit'
 
 /** Characters a sheet name can't have: they would break `![[Note#Sheet]]` links. */
@@ -81,7 +81,7 @@ export function renameSheetTo(spreadsheet: Spreadsheet, sheetId: string, name: s
 		const range = rewriteRangeText(named.range, rename)
 		return range === null || range === named.range ? named : { ...named, range }
 	})
-	const charts = spreadsheet.charts.map((chart) => withDataRange(chart, rename))
+	const charts = spreadsheet.charts.map((chart) => withRewrittenRanges(chart, rename))
 	const sheets = spreadsheet.sheets.map((s) => (s.sheet === sheetId ? { ...s, name: next } : s))
 	return { ...spreadsheet, sheets, cells, names, charts }
 }
@@ -173,14 +173,6 @@ export function setSheetColor(spreadsheet: Spreadsheet, sheetId: string, color: 
 	}
 }
 
-/** A chart with its data range rewritten (a range the rewrite breaks is kept as it was). */
-function withDataRange(chart: SheetChartData, rewrite: (formula: string) => string): SheetChartData {
-	const data = chart.definition.data as { range?: unknown }
-	if (typeof data?.range !== 'string') return chart
-	const range = rewriteRangeText(data.range, rewrite)
-	if (range === null || range === data.range) return chart
-	return { ...chart, definition: { ...chart.definition, data: { ...data, range } as typeof chart.definition.data } }
-}
 
 /**
  * Where a dragged tab goes: the gap the pointer is in (counting the tabs' middles left of it), as the

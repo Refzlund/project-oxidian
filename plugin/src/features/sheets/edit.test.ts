@@ -5,7 +5,7 @@ import { clearRanges, clipToUsed, linesExtent, mergeCells, pasteBlock, setBorder
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { fillRange } from './fill'
-import type { Spreadsheet } from './model'
+import { chartDefinitionOf, type Spreadsheet } from './model'
 import { moveCells } from './move'
 import { sortRange } from './sort'
 import { deleteLines, insertLines, moveLines } from './structure'
@@ -167,7 +167,7 @@ describe('inserting and deleting rows and columns', () => {
 		}
 		const next = insertLines(s, 's1', 'row', 0, 1)
 		expect(next.charts[0].anchor.cell).toBe('D6')
-		expect((next.charts[0].definition.data as { range: string }).range).toBe('A2:B5')
+		expect((chartDefinitionOf(next.charts[0])!.data as { range: string }).range).toBe('A2:B5')
 	})
 })
 

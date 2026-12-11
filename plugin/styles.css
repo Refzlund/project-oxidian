@@ -2671,6 +2671,9 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 .oxidian-chart .oxidian-chart-message {
 	fill: var(--text-muted);
 }
+.oxidian-chart .oxidian-plot-notice {
+	font-size: var(--font-smallest);
+}
 .oxidian-chart-line {
 	fill: none;
 	stroke-width: 2;
@@ -2741,6 +2744,14 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 }
 .oxidian-plot-surface {
 	cursor: crosshair;
+}
+/* A region's edge that isn't part of it (< and >), and its shading. */
+.oxidian-chart-line.is-dashed {
+	stroke-dasharray: 6 4;
+}
+.oxidian-plot-region {
+	stroke: none;
+	pointer-events: none;
 }
 .oxidian-plot-sliders {
 	display: flex;

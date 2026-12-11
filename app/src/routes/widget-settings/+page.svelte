@@ -26,19 +26,6 @@
 		void settings.load()
 	})
 
-	// Leaving (back, or the app going to the background): draw the widget once more as saved.
-	$effect(() => {
-		const current = settings
-		const hidden = () => {
-			if (document.visibilityState === 'hidden') void current.refresh()
-		}
-		document.addEventListener('visibilitychange', hidden)
-		return () => {
-			document.removeEventListener('visibilitychange', hidden)
-			void current.refresh()
-		}
-	})
-
 	/** The daily note's folder and date format being typed; saved when a field is left. */
 	let folder = $state('')
 	let format = $state('')

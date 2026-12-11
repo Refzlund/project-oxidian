@@ -113,6 +113,8 @@ export interface SheetHost {
 export interface GridActions {
 	/** "Insert chart" from the selection. */
 	insertChart(): void
+	/** "Insert plot" (on a formula cell, "Plot this formula"). */
+	insertPlot(): void
 	/** The filter panel of the active cell's column. */
 	openFilter(): void
 }
@@ -216,7 +218,22 @@ export class SheetSession {
 		public onChange: (spreadsheet: Spreadsheet) => void = () => {}
 	) {
 		this.markdown = new MarkdownCells(host.renderMarkdown ? (text) => host.renderMarkdown!(text) : undefined)
-		this.workbook = new Workbook(this.spreadsheet, { variable: (name) => host.external?.variable(name), reference: (raw) => host.external?.reference(raw) ?? { error: '#REF!', message: `{{${raw}}} can't be read here.` } })
+		this.workbook = new Workbook(this.spreadsheet, this.#external())
+	}
+
+	/** Where this spreadsheet's formulas read `$names` and `{{…}}` it doesn't define: the host's outside values. */
+	#external(): ExternalResolver {
+		const host = this.host
+		return { variable: (name) => host.external?.variable(name), reference: (raw) => host.external?.reference(raw) ?? { error: '#REF!', message: `{{${raw}}} can't be read here.` } }
+	}
+
+	/**
+	 * A separate workbook, reading the same outside values: one a function plot can put values into
+	 * (`$x in A2`, `sheet-plots.ts`) without changing this one or the cells.
+	 * @param spreadsheet - what it holds: this spreadsheet as it is now, or the part of it a plot reads
+	 */
+	copyWorkbook(spreadsheet: Spreadsheet = this.spreadsheet): Workbook {
+		return new Workbook(spreadsheet, this.#external())
 	}
 
 	/*

@@ -10,7 +10,7 @@
 import { formatCell, formatRange, inRange, parseCell, type CellPosition, type CellRange } from './address'
 import { mergesOf, overlaps, sheetById, withMerges } from './edit'
 import type { CellData, Spreadsheet } from './model'
-import { qualifyReferences, relocateReferences, rewriteRangeText, type Relocation } from './relocate'
+import { qualifyReferences, relocateReferences, rewriteRangeText, withRewrittenRanges, type Relocation } from './relocate'
 
 /** Moves the cells of `range` on one sheet so its top-left cell lands at `at` on another (or the same) sheet. */
 export function moveCells(spreadsheet: Spreadsheet, fromSheetId: string, range: CellRange, toSheetId: string, at: CellPosition): Spreadsheet {
@@ -67,12 +67,7 @@ export function moveCells(spreadsheet: Spreadsheet, fromSheetId: string, range: 
 		return next === named.range ? named : { ...named, range: next ?? '#REF!' }
 	})
 	const charts = spreadsheet.charts.map((chart) => {
-		const data = chart.definition.data as { range?: unknown }
-		let next = chart
-		if (typeof data?.range === 'string') {
-			const rangeText = rewriteRangeText(data.range, (formula) => relocateReferences(formula, nameOf.get(chart.sheet) ?? '', move))
-			if (rangeText !== null && rangeText !== data.range) next = { ...next, definition: { ...next.definition, data: { ...data, range: rangeText } as typeof chart.definition.data } }
-		}
+		let next = withRewrittenRanges(chart, (formula) => relocateReferences(formula, nameOf.get(chart.sheet) ?? '', move))
 		const anchor = parseCell(chart.anchor.cell)
 		if (chart.sheet === fromSheetId && anchor && inRange(range, anchor)) {
 			next = { ...next, sheet: toSheetId, anchor: { ...next.anchor, cell: formatCell({ row: anchor.row + dRow, col: anchor.col + dCol }) } }

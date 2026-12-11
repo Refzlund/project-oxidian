@@ -14,15 +14,10 @@
 */
 
 import type { DataContext } from '../charts/resolve-data'
-import { compilePlot, plotFigure, plotSliders, type PlotFigure, type PlotSlider } from '../plots/plot-model'
-import { parsePlotSource, type PlotProblem } from '../plots/plot-source'
+import { plotParts, type PlotParts } from '../plots/plot-model'
 
 /** A plot element, worked out: what to draw, its sliders and the lines of its text that failed. */
-export interface DrawingPlotParts {
-	figure: PlotFigure
-	sliders: PlotSlider[]
-	problems: PlotProblem[]
-}
+export type DrawingPlotParts = PlotParts
 
 /**
  * Works a plot element's text out at the drawing's place.
@@ -32,8 +27,5 @@ export interface DrawingPlotParts {
  * @param overrides - the sliders that have moved, by variable name
  */
 export function drawingPlot(source: unknown, context: DataContext | null, overrides: Readonly<Record<string, number>> = {}): DrawingPlotParts {
-	const resolver = context?.resolverAt?.(context.position) ?? null
-	const compiled = compilePlot(parsePlotSource(typeof source === 'string' ? source : ''), resolver)
-	const figure = plotFigure(compiled, overrides)
-	return { figure, sliders: plotSliders(compiled, overrides), problems: [...compiled.problems, ...figure.problems].sort((a, b) => a.line - b.line) }
+	return plotParts(source, context?.resolverAt?.(context.position) ?? null, overrides)
 }

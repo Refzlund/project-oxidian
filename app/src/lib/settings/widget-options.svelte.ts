@@ -48,20 +48,6 @@ export class WidgetSettings {
 		}
 	}
 
-	/**
-	 * @description Draws the widget again as saved, for when the screen closes or the app goes to the background:
-	 * the home screen then shows the new settings without waiting for the next update.
-	 */
-	async refresh(): Promise<void> {
-		if (!this.options) return
-		try {
-			await call('refreshWidget', { widgetId: this.widgetId })
-		} catch (e) {
-			// REPORT: the settings are saved; the widget shows them at its next update.
-			console.error('[oxidian-companion] refreshWidget failed', e)
-		}
-	}
-
 	/** @description Saves options and redraws the widget; on failure the screen goes back to what's saved. */
 	async save(change: { opacity?: number; days?: number }): Promise<void> {
 		try {

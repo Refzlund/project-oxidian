@@ -253,10 +253,10 @@ describe('evaluateNote', () => {
 			const viaOwnName = evaluateNote(scan(`**$x = ${ownName} + 1**`), context({ x: 1 }))
 			expect('error' in viaOwnName.finalValues.get('x')!).toBe(true)
 		}
-		for (const ownVariables of ['{{variables}}', '{{Variables}}', '{{Budget:variables}}']) {
+		for (const ownVariables of ['{{variables}}', '{{Variables}}', '{{Budget:variables}}', '{{variables exact}}', '{{Budget:Variables Exact}}']) {
 			const ev = evaluateNote(
 				scan(`**$x = ${ownVariables} + 1** **$all = ${ownVariables}**`),
-				context({ x: 1 }, { '|property|variables': { $x: 1 }, '|property|Variables': { $x: 1 } })
+				context({ x: 1 }, { '|property|variables': { $x: 1 }, '|property|Variables': { $x: 1 }, '|property|variables exact': '1', 'Budget|property|Variables Exact': '1' })
 			)
 			expect('error' in ev.finalValues.get('x')!).toBe(true)
 			expect('error' in ev.finalValues.get('all')!).toBe(true)

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
-import { emptySpreadsheet, type CellData, type SheetChartData, type Spreadsheet } from './model'
+import { chartDefinitionOf, emptySpreadsheet, type CellData, type SheetChartData, type Spreadsheet } from './model'
 
 /** A base spreadsheet: one sheet, a few cells, a named range and a chart. */
 function base(): Spreadsheet {
@@ -217,8 +217,8 @@ describe('merging spreadsheets', () => {
 			chartOf(s, 'c1')!.definition.title = 'Revenue'
 		})
 		const theirs = edited(b, (s) => {
-			chartOf(s, 'c1')!.definition.stacked = true
-			chartOf(s, 'c1')!.definition.legend = 'none'
+			chartDefinitionOf(chartOf(s, 'c1')!)!.stacked = true
+			chartDefinitionOf(chartOf(s, 'c1')!)!.legend = 'none'
 		})
 		const { spreadsheet, conflicts } = mergeSheets(b, ours, theirs)
 		const chart = chartOf(spreadsheet, 'c1')!

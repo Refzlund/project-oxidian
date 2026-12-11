@@ -4,10 +4,11 @@ import { evaluateNote, type Evaluation, type NoteContext } from './evaluate'
 import { formatValue, pendingJob, type Resolver, type Result } from './expression'
 import { variableKey, type ReferenceSize, type ReferenceTarget } from './reference'
 import { ValuesRefresh, workspaceTargets, type RefreshTimers } from './refresh'
+import { exactVariablesProperty, savedVariable, variablesProperty } from './saved-values'
 import { scan, type Scan } from './scan'
 import type { SheetRangeReference } from '../sheets/address'
 
-export const variablesProperty = 'variables'
+export { variablesProperty }
 
 export interface RenderInfo {
 	/** The note the value was read from. */
@@ -156,12 +157,17 @@ export class VariablesService {
 		return this.#app.metadataCache.getFileCache(file)?.frontmatter
 	}
 
-	/** Another note's variable, as saved by that note's own text (see `sync.ts`). */
+	/**
+	 * Another note's variable, as saved by that note's own text (see `sync.ts`): its `variables` entry, or the
+	 * full form in `variables exact` while that still matches it (`saved-values.ts`).
+	 */
 	storedVariable(file: TFile, name: string, label?: string): Result {
-		const stored = getProperty(this.frontmatterOf(file), variablesProperty)
+		const frontmatter = this.frontmatterOf(file)
+		const stored = getProperty(frontmatter, variablesProperty)
 		if (isPlainObject(stored)) {
+			const exact = getProperty(frontmatter, exactVariablesProperty)
 			for (const key of [variableKey(name), name]) {
-				if (key in stored) return { value: stored[key], from: file.path }
+				if (key in stored) return { value: savedVariable(stored[key], isPlainObject(exact) ? exact[key] : undefined), from: file.path }
 			}
 		}
 		return unknownVariable(name, label)

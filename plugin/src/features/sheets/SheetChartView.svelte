@@ -7,6 +7,9 @@
 <script lang="ts">
 	import { setIcon } from 'obsidian'
 	import Chart from '../charts/Chart.svelte'
+	import Plot from '../plots/Plot.svelte'
+	import { chartDefinitionOf, isSheetPlot } from './model'
+	import { sheetPlotParts } from './sheet-plots'
 	import { chartNamed } from './embed-target'
 	import { chartData } from './floating-charts.svelte'
 	import { tableCell } from './sheet-charts'
@@ -28,6 +31,12 @@
 
 	const chart = $derived(chartNamed(session.spreadsheet, subpath.replace(/^#/, '')))
 	const data = $derived(chart ? chartData(session, chart) : null)
+	const chartDefinition = $derived(chart ? chartDefinitionOf(chart) : null)
+	/** A function plot's curves, from the sheet's live values (read again when they change). */
+	const plotted = $derived.by(() => {
+		void session.version
+		return chart && isSheetPlot(chart) ? sheetPlotParts(session, chart) : null
+	})
 	let width = $state(0)
 	/** As wide as the note (never wider than the chart is on the sheet's twice), with its shape kept. */
 	const size = $derived.by(() => {
@@ -51,11 +60,16 @@
 >
 	{#if !chart}
 		<div class="oxidian-sheet-missing">This chart can’t be found in the spreadsheet.</div>
+	{:else if plotted && size.width > 0}
+		<Plot figure={plotted.figure} width={size.width} height={size.height} mode="interactive" />
+		<div class="oxidian-sheet-inline-actions">
+			<button type="button" class="clickable-icon" aria-label="Open this plot in its spreadsheet" onclick={(e) => onOpen(e.ctrlKey || e.metaKey)} {@attach icon('lucide-arrow-right')}></button>
+		</div>
 	{:else if data && 'error' in data}
 		<div class="oxidian-sheet-missing" role="alert">{data.error}</div>
-	{:else if data && size.width > 0}
+	{:else if data && chartDefinition && size.width > 0}
 		<Chart
-			definition={chart.definition}
+			definition={chartDefinition}
 			table={data.table}
 			width={size.width}
 			height={size.height}

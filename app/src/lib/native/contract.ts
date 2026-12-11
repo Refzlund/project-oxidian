@@ -192,8 +192,6 @@ export interface NativeMethods {
 	setNoteWidgetSource: { args: { widgetId: number; folder: string; format: string | null }; result: Snapshot }
 	/** This app's widgets on the home screen, so Settings can open each one's settings. */
 	placedWidgets: { args: Record<string, never>; result: { widgets: { widgetId: number; kind: WidgetKind }[] } }
-	/** Draws a placed widget again as it is now, so the home screen shows its settings once its screen closes. */
-	refreshWidget: { args: { widgetId: number }; result: Record<string, never> }
 	getPrefs: { args: Record<string, never>; result: Prefs }
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
 	/** Opens Android's screen for one permission. */

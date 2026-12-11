@@ -1,18 +1,19 @@
 import { debounce, type CachedMetadata, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { getProperty, isPlainObject } from '../../shared/frontmatter'
+import { getProperty, isPlainObject, keyInNote } from '../../shared/frontmatter'
 import { pendingJob } from './expression'
 import { nextVariables } from './frontmatter'
+import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, type VariablesService } from './service'
 
 /**
- * Keeps each note's `variables` frontmatter in step with its text: after a note is saved,
- * the value of every variable at the end of the note is written to the frontmatter, and anything
- * else in it (variables added or changed by hand) is removed. The text is the only source.
- * Notes without assignments or a `variables` property are never touched.
+ * Keeps each note's `variables` frontmatter (and `variables exact`, `saved-values.ts`) in step with its
+ * text: after a note is saved, the value of every variable at the end of the note is written to the
+ * frontmatter, and anything else in it (variables added or changed by hand) is removed. The text is the
+ * only source. Notes without assignments or saved variables are never touched.
  *
  * → KEY: a value still being worked out (a maths job's, `math/jobs.ts`) is an error, so its stored
- *   value stays as it was (`nextVariables`). The note is remembered and saved again after each
+ *   entries stay as they were (`nextVariables`). The note is remembered and saved again after each
  *   refresh (`refresh.ts`, which runs when a job's answer arrives) until none of its values is pending.
  */
 const quietPeriodMs = 3000
@@ -28,21 +29,23 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 		if (!settings.enabled || !settings.saveToFrontmatter) return
 
 		const existing = getProperty(cache?.frontmatter, variablesProperty)
+		const existingExact = getProperty(cache?.frontmatter, exactVariablesProperty)
 		const noteScan = service.scan(data, file.path)
 		// Values the note's text can't express itself, such as a spreadsheet's named cells.
 		const provided = service.providedValues(file, data)
-		if (noteScan.assignments.length === 0 && noteScan.equations.length === 0 && !noteScan.sheets?.length && !provided.size && !isPlainObject(existing)) return
+		const nothingSaved = !isPlainObject(existing) && !isPlainObject(existingExact)
+		if (noteScan.assignments.length === 0 && noteScan.equations.length === 0 && !noteScan.sheets?.length && !provided.size && nothingSaved) return
 
 		const evaluation = service.evaluate(noteScan, file.path)
 		const finalValues = provided.size ? new Map([...evaluation.finalValues, ...provided]) : evaluation.finalValues
 		if ([...finalValues.values()].some(pendingJob)) awaiting.add(file.path)
-		const next = nextVariables(existing, finalValues)
+		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues)
 		if (!next) return
 
+		// One write for both, so no reader ever sees a new `variables` beside an old `variables exact`.
 		await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-			const key = Object.keys(frontmatter).find((k) => k.toLowerCase() === variablesProperty) ?? variablesProperty
-			if (Object.keys(next).length === 0) delete frontmatter[key]
-			else frontmatter[key] = next
+			if (next.variables) writeMap(frontmatter, variablesProperty, next.variables)
+			if (next.exact) writeMap(frontmatter, exactVariablesProperty, next.exact, variablesProperty)
 		})
 	}
 
@@ -85,4 +88,33 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 			}
 		})
 	)
+
+	/** Saves one note's variables now, without waiting for it to go quiet (`save-again.ts`). */
+	return (file: TFile): Promise<void> => plugin.app.vault.cachedRead(file).then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file)))
+}
+
+/**
+ * Writes one of the saved maps into a note's frontmatter, under the note's own spelling of its name; an empty map
+ * removes it.
+ * @param after - a property the map goes right after when it is new (`variables exact` after `variables`), so
+ *   the two stay together in source mode; it goes last when that property is missing
+ */
+function writeMap(frontmatter: Record<string, unknown>, property: string, map: Record<string, unknown>, after?: string) {
+	const key = keyInNote(frontmatter, property)
+	if (Object.keys(map).length === 0) {
+		delete frontmatter[key]
+		return
+	}
+	const anchor = after === undefined ? undefined : keyInNote(frontmatter, after)
+	if (key in frontmatter || anchor === undefined || !(anchor in frontmatter)) {
+		frontmatter[key] = map
+		return
+	}
+	// Obsidian writes the keys in the object's order, so the object is rebuilt in place with the new key slotted in.
+	const entries = Object.entries(frontmatter)
+	for (const existing of Object.keys(frontmatter)) delete frontmatter[existing]
+	for (const [existing, value] of entries) {
+		frontmatter[existing] = value
+		if (existing === anchor) frontmatter[key] = map
+	}
 }

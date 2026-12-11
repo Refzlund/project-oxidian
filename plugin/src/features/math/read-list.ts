@@ -1,10 +1,11 @@
 /**
  * Splits the inside of a list or a call (`-7, 5+1i, INTERVAL(0, 1)`) at its top-level commas, so a
  * comma inside brackets, braces or quotes stays with its item. Items come back trimmed.
+ * @param separator - the character to split at; `;` splits a matrix's text into its rows
  * @returns the items, or null when the brackets or quotes don't balance
  * @example splitTopLevel('1, INTERVAL(0, 1), "a,b"') // ['1', 'INTERVAL(0, 1)', '"a,b"']
  */
-export function splitTopLevel(text: string): string[] | null {
+export function splitTopLevel(text: string, separator = ','): string[] | null {
 	const items: string[] = []
 	let depth = 0
 	let quote: string | null = null
@@ -20,7 +21,7 @@ export function splitTopLevel(text: string): string[] | null {
 		else if (char === '(' || char === '{' || char === '[') depth++
 		else if (char === ')' || char === '}' || char === ']') {
 			if (--depth < 0) return null
-		} else if (char === ',' && depth === 0) {
+		} else if (char === separator && depth === 0) {
 			items.push(text.slice(start, i).trim())
 			start = i + 1
 		}
