@@ -7,6 +7,8 @@
 -->
 <script lang="ts">
 	import Chart from '../charts/Chart.svelte'
+	import Plot from '../plots/Plot.svelte'
+	import { chartDefinitionOf, isSheetPlot } from './model'
 	import { chartMenu } from './menus'
 	import type { FloatingCharts } from './floating-charts.svelte'
 	import type { SheetChartData } from './model'
@@ -22,6 +24,9 @@
 	const labelId = uniqueId('chart')
 	const box = $derived(charts.box(chart))
 	const data = $derived(charts.data(chart))
+	/** A function plot's curves, sliders and problems (a plot reads no range: `data` is unused for it). */
+	const plotted = $derived(isSheetPlot(chart) ? charts.plot(chart) : null)
+	const chartDefinition = $derived(chartDefinitionOf(chart))
 	const selected = $derived(charts.selected === chart.chart)
 	const readonly = $derived(charts.view.readonly)
 	const highlight = $derived(charts.highlight(chart, data))
@@ -128,11 +133,13 @@
 	oncontextmenu={onContextMenu}
 	onkeydown={onKeyDown}
 >
-	{#if 'error' in data}
+	{#if plotted}
+		<Plot figure={plotted.figure} width={Math.max(40, box.width - 2 * pad)} height={Math.max(40, box.height - 2 * pad)} mode="interactive" />
+	{:else if 'error' in data}
 		<div class="oxidian-sheet-chart-error" role="alert">{data.error}</div>
-	{:else}
+	{:else if chartDefinition}
 		<Chart
-			definition={chart.definition}
+			definition={chartDefinition}
 			table={data.table}
 			width={Math.max(40, box.width - 2 * pad)}
 			height={Math.max(40, box.height - 2 * pad)}

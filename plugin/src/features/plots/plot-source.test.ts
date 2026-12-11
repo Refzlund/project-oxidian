@@ -59,3 +59,20 @@ describe('plotBlock', () => {
 		expect(plotBlock('title: a ```` b')).toBe('`````oxidian-plot\ntitle: a ```` b\n`````')
 	})
 })
+
+describe('implicit curves and regions', () => {
+	test('one = between two sides is an implicit curve', () => {
+		expect(parsePlotSource('$x^2 + $y^2 = 4').curves).toEqual([{ kind: 'implicit', left: '$x^2 + $y^2', right: '4', line: 0, label: '$x^2 + $y^2 = 4' }])
+	})
+
+	test('a comparison is a region; a bare y or x at the start means $y or $x', () => {
+		expect(parsePlotSource('y < SIN($x)').curves).toEqual([{ kind: 'region', expression: '$y < SIN($x)', line: 0, label: 'y < SIN($x)' }])
+		expect(parsePlotSource('$x^2 + $y^2 <= 4').curves[0]).toMatchObject({ kind: 'region', expression: '$x^2 + $y^2 <= 4' })
+		expect(parsePlotSource('x >= 1').curves[0]).toMatchObject({ kind: 'region', expression: '$x >= 1' })
+	})
+
+	test('y = … and x = … stay curves; two = signs are a problem', () => {
+		expect(parsePlotSource('y = $x').curves[0].kind).toBe('explicit')
+		expect(parsePlotSource('$x = $y = 1').problems).toHaveLength(1)
+	})
+})

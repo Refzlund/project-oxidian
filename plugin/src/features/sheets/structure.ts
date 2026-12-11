@@ -17,7 +17,7 @@ import { adjustForStructure, type StructureChange } from './engine/refs'
 import { sheetById } from './edit'
 import { moveCells } from './move'
 import type { CellData, SheetChartData, SheetData, Spreadsheet } from './model'
-import { rewriteRangeText } from './relocate'
+import { rewriteRangeText, withRewrittenRanges } from './relocate'
 
 /** Inserts `count` empty rows or columns before index `at` (0-based). */
 export function insertLines(spreadsheet: Spreadsheet, sheetId: string, axis: 'row' | 'col', at: number, count: number): Spreadsheet {
@@ -198,12 +198,7 @@ function overlap(at: number, length: number, from: number, to: number): number {
  * its anchor cell (to the first line after the deleted ones when that cell went).
  */
 function changeChart(chart: SheetChartData, change: StructureChange, chartSheet: string, moveIndex: ((index: number) => number | null) | null, axis: 'row' | 'col', at: number): SheetChartData {
-	let next = chart
-	const data = chart.definition.data as { range?: unknown }
-	if (typeof data?.range === 'string') {
-		const range = rewriteRangeText(data.range, (formula) => adjustForStructure(formula, change, chartSheet))
-		if (range !== null && range !== data.range) next = { ...next, definition: { ...next.definition, data: { ...data, range } as typeof chart.definition.data } }
-	}
+	let next = withRewrittenRanges(chart, (formula) => adjustForStructure(formula, change, chartSheet))
 	const anchor = moveIndex ? parseRange(chart.anchor.cell)?.start : null
 	if (anchor && moveIndex) {
 		const moved = moveIndex(anchor[axis]) ?? at
