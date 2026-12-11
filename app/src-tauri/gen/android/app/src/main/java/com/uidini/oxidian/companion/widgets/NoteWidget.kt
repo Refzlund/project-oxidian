@@ -59,7 +59,7 @@ import org.json.JSONObject
 	text. `- [ ]` to-dos tick (`toggle-task`); plain bullets don't. + adds a to-do through a small native
 	input screen (`AddTaskActivity`), which is quicker than opening the whole app for one line.
 
-	→ KEY: choosing the note. The widget's configuration screen (`NoteWidgetConfigActivity`) places the
+	→ KEY: choosing the note. The widget's configuration screen (`WidgetConfigActivity`) places the
 	  widget at once and opens the app's note picker (Launch `pick-note`); the picker calls
 	  `setNoteWidget`. Until then the widget says "Choose a note". Finishing the configuration right away,
 	  rather than waiting for the picker, means a picker closed halfway never leaves the launcher hanging.
@@ -127,7 +127,8 @@ class ToggleTodo : ActionCallback {
 @Composable
 private fun NoteContent(preview: Boolean) {
     val context = LocalContext.current
-    widgetState()[VERSION]
+    val state = widgetState()
+    state[VERSION]
     val widgetId = if (preview) 0 else GlanceAppWidgetManager(context).getAppWidgetId(LocalGlanceId.current)
     val fileId = if (preview) "preview" else Core.noteWidgets()[widgetId]
     val item = when {
@@ -137,7 +138,7 @@ private fun NoteContent(preview: Boolean) {
     }
     val title = item?.str("path")?.let(CalendarModel::noteName) ?: "Note"
 
-    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetColors.card).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             val titleModifier = GlanceModifier.defaultWeight()
             Text(

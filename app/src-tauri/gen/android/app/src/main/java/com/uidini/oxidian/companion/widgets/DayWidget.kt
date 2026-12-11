@@ -138,7 +138,7 @@ private fun DayContent(preview: Boolean) {
     val clock24 = is24(context, prefs)
     val paired = preview || Core.pairing() != null
 
-    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetColors.card).cornerRadius(20.dp).padding(horizontal = 8.dp, vertical = 4.dp)) {
+    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(R.drawable.ic_chevron_left, "Previous day", actionRunCallback<DayStep>(actionParametersOf(DayStep.STEP to -1L)))
             Text(

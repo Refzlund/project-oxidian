@@ -151,7 +151,7 @@
 
 {#if searching}<SearchPanel onclose={() => (searching = false)} />{/if}
 
-<Sheet open={menuOpen} title="Project Oxidion" onclose={() => (menuOpen = false)}>
+<Sheet open={menuOpen} title="Project Oxidian" onclose={() => (menuOpen = false)}>
 	<Row icon="pen" label="Write on calendar" onclick={() => void goto(`/write?day=${calendarView.selected ?? app.today}`)} />
 	<Row icon="refresh" label="Refresh now" detail={app.status?.lastSync ? `Last synced ${new Date(app.status.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : null} onclick={() => void refresh()} />
 	<Row icon="settings" label="Settings" onclick={() => void goto('/settings')} />

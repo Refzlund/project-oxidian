@@ -12,5 +12,5 @@
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
     android:updatePeriodMillis="1800000"
-    android:configure="com.uidini.oxidian.companion.widgets.NoteWidgetConfigActivity"
+    android:configure="com.uidini.oxidian.companion.widgets.WidgetConfigActivity"
     android:widgetFeatures="reconfigurable" />

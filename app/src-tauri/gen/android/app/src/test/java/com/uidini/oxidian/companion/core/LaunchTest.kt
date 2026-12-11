@@ -18,6 +18,7 @@ class LaunchTest {
         same("""{"to":"new","day":null}""", parseLaunch("""{"to":"new","day":null}"""))
         same("""{"to":"write","day":"2026-12-09"}""", parseLaunch("""{"to":"write","day":"2026-12-09"}"""))
         same("""{"to":"pick-note","widgetId":42}""", parseLaunch("""{"to":"pick-note","widgetId":42}"""))
+        same("""{"to":"widget-settings","widgetId":7}""", parseLaunch("""{"to":"widget-settings","widgetId":7,"extra":1}"""))
         same("""{"to":"note","fileId":"n1"}""", parseLaunch("""{"to":"note","fileId":"n1"}"""))
     }
 
@@ -35,11 +36,12 @@ class LaunchTest {
         assertNull(parseLaunch("""{"to":"event","fileId":"../x"}"""))
         assertNull(parseLaunch("""{"to":"event","fileId":"a","original":"x"}"""))
         assertNull(parseLaunch("""{"to":"pick-note","widgetId":0}"""))
+        assertNull(parseLaunch("""{"to":"widget-settings","widgetId":-1}"""))
     }
 
     @Test
     fun buildersMakeWhatTheParserAccepts() {
-        for (launch in listOf(Launches.day("2026-01-02"), Launches.event("f", null), Launches.new(null), Launches.write("2026-01-02"), Launches.pickNote(3), Launches.note("f"))) {
+        for (launch in listOf(Launches.day("2026-01-02"), Launches.event("f", null), Launches.new(null), Launches.write("2026-01-02"), Launches.pickNote(3), Launches.widgetSettings(3), Launches.note("f"))) {
             same(launch.toString(), parseLaunch(launch.toString()))
         }
     }

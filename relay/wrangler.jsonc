@@ -4,6 +4,10 @@
 	"name": "oxidian-push-relay",
 	"main": "src/worker.ts",
 	"compatibility_date": "2026-12-01",
+	// Uidini runs the one relay every sync server uses, on the Uidini Cloudflare account, at an address of
+	// its own: every server stores it (PUSH_RELAY), so it must never change.
+	"account_id": "3bd84eb8ec80216f838543d83964a1d9",
+	"routes": [{ "pattern": "push.oxidian.app", "custom_domain": true }],
 	"ratelimits": [
 		// Per vault server: 120 wakes a minute. Per device: 10 a minute. Registrations: 5 a minute per address.
 		{ "name": "SERVER_LIMIT", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },

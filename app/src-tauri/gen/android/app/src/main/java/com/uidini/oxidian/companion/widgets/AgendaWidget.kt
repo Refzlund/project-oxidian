@@ -55,9 +55,6 @@ import java.time.ZoneId
 	first day. It scrolls; tapping an event opens it.
 */
 
-/** How far ahead the list goes. */
-private const val AGENDA_DAYS = 60L
-
 /**
  * The most rows the agenda widget sends.
  * → GOTCHA: Glance sends EVERY row of a LazyColumn to the launcher in one parcel. Sixty days of a daily
@@ -155,13 +152,14 @@ private fun AgendaContent(preview: Boolean) {
     val state = widgetState()
     state[VERSION]
     val weeks = state[WEEKS] ?: false
+    val days = WidgetOptions.days(state).toLong()
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val prefs = Core.prefs()
     val clock24 = is24(context, prefs)
     val paired = preview || Core.pairing() != null
 
-    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetColors.card).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = dayHeading(today, today),
@@ -177,14 +175,14 @@ private fun AgendaContent(preview: Boolean) {
             return@Column
         }
         val model = if (preview) sampleModel(today) else CalendarModel.load()
-        val byDay = model.byDay(today, today.plusDays(AGENDA_DAYS - 1), zone)
+        val byDay = model.byDay(today, today.plusDays(days - 1), zone)
         // Today's heading is the widget's own header, so the list starts with today's events.
-        val rows = agendaRows(byDay, today, AGENDA_DAYS, weeks, prefs.weekStart).let { all ->
+        val rows = agendaRows(byDay, today, days, weeks, prefs.weekStart).let { all ->
             if ((all.firstOrNull() as? AgendaRow.Day)?.day == today) all.drop(1) else all
         }
         if (rows.isEmpty()) {
             Box(modifier = GlanceModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No upcoming events", style = TextStyle(color = WidgetColors.of(WidgetColors.muted), fontSize = 13.sp))
+                Text(if (days == 1L) "Nothing more today" else "Nothing in the next $days days", style = TextStyle(color = WidgetColors.of(WidgetColors.muted), fontSize = 13.sp))
             }
             return@Column
         }

@@ -114,7 +114,21 @@ class CalendarModel(
             return CalendarModel(settings, events, ink)
         }
 
-        /** @description The calendar from the local copy. */
-        fun load(): CalendarModel = from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB))
+        /** The last calendar read, and the stamps of the two files it was read from. */
+        @Volatile
+        private var cached: Pair<String, CalendarModel>? = null
+
+        /**
+         * @description The calendar from the local copy. Kept in memory until either file changes: reading
+         * and parsing it is most of a widget's redraw (measured with 1,500 events: 320–380 ms each time, and
+         * every month step redraws twice), while checking the files' stamps costs next to nothing.
+         */
+        fun load(): CalendarModel {
+            val stamp = Core.store.stamp(Store.SUB_PREFIX + CALENDARS_SUB) + "|" + Core.store.stamp(Store.SUB_PREFIX + CALENDAR_SUB)
+            cached?.let { (at, model) -> if (at == stamp) return model }
+            val model = from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB))
+            cached = stamp to model
+            return model
+        }
     }
 }

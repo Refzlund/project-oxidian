@@ -24,6 +24,8 @@ export function launchPath(launch: Launch): string {
 			return `/write${q({ day: launch.day })}`
 		case 'pick-note':
 			return `/pick-note${q({ widget: launch.widgetId })}`
+		case 'widget-settings':
+			return `/widget-settings${q({ widget: launch.widgetId })}`
 		case 'note':
 			return `/note${q({ id: launch.fileId })}`
 	}

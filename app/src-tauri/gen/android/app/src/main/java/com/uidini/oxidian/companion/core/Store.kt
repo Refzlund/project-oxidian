@@ -19,6 +19,9 @@ import java.io.FileNotFoundException
 class Store(root: File) {
     private val dir = File(root, "companion").apply { mkdirs() }
 
+    /** How many times this process wrote or deleted each file (`stamp`). */
+    private val writes = HashMap<String, Long>()
+
     /**
      * @description A file's JSON object, or null when the file doesn't exist. A file that can't be parsed
      * is reported and read as missing (the next fetch rewrites it), so one bad write never bricks the app.
@@ -42,6 +45,7 @@ class Store(root: File) {
      * @param value - the whole new contents
      */
     fun writeJson(name: String, value: JSONObject) = synchronized(lock) {
+        writes[name] = (writes[name] ?: 0L) + 1
         val file = AtomicFile(File(dir, "$name.json"))
         val out = file.startWrite()
         try {
@@ -66,8 +70,18 @@ class Store(root: File) {
         json
     }
 
+    /**
+     * @description A stamp that changes whenever a file is written or deleted, for caches of what was read
+     * from it: this process's own writes are counted, and the file's time and size catch any other.
+     */
+    fun stamp(name: String): String = synchronized(lock) {
+        val file = File(dir, "$name.json")
+        "${writes[name] ?: 0L}:${file.lastModified()}:${file.length()}"
+    }
+
     /** @description Deletes one file (and its atomic-write side files). */
     fun delete(name: String) = synchronized(lock) {
+        writes[name] = (writes[name] ?: 0L) + 1
         AtomicFile(File(dir, "$name.json")).delete()
     }
 

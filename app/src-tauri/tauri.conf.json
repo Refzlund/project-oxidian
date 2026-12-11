@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Project Oxidion Companion App",
-  "version": "0.1.0",
+  "productName": "Project Oxidian Companion App",
+  "version": "0.1.1",
   "identifier": "com.uidini.oxidian.companion",
   "build": {
     "frontendDist": "../build",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Project Oxidion Companion App",
+        "title": "Project Oxidian Companion App",
         "width": 800,
         "height": 600,
         "resizable": true,

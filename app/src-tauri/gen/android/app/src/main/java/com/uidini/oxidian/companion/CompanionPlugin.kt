@@ -186,6 +186,23 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(Core.setNoteWidget(widgetId, invoke.text("fileId")))
     }
 
+    /** @description A placed widget's options: `{kind, opacity, days}`. */
+    @Command
+    fun widgetOptions(invoke: Invoke) = run(invoke) {
+        invoke.ok(com.uidini.oxidian.companion.widgets.WidgetSettings.read(activity, widgetIdOf(invoke)))
+    }
+
+    /** @description Changes a placed widget's opacity (percent) and/or days ahead; redraws it. */
+    @Command
+    fun setWidgetOptions(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        invoke.ok(com.uidini.oxidian.companion.widgets.WidgetSettings.write(activity, widgetIdOf(invoke), args.long("opacity")?.toInt(), args.long("days")?.toInt()))
+    }
+
+    /** @description A command's `widgetId`, or a bad-request failure naming what's missing. */
+    private fun widgetIdOf(invoke: Invoke): Int =
+        invoke.getArgs().long("widgetId")?.toInt()?.takeIf { it > 0 } ?: throw CompanionException("bad-request", "A widget command needs `widgetId`.")
+
     /** @description The per-phone preferences. */
     @Command
     fun getPrefs(invoke: Invoke) = run(invoke) { invoke.ok(Core.prefs().toJson()) }

@@ -41,8 +41,8 @@ import org.json.JSONObject
 	──────────────────────────────
 	Colours, the intents that open the app, the per-widget state keys, and redrawing every widget.
 
-	→ KEY: the widgets use one dark, see-through card (as Samsung's calendar widgets in the pictures), not
-	  the phone's light or dark theme. The month grid is a drawn picture, and a picture can't follow a
+	→ KEY: the widgets use one dark card (as Samsung's calendar widgets in the pictures), as see-through as
+	  each widget's own opacity (WidgetOptions.kt), not the phone's light or dark theme. The month grid is a drawn picture, and a picture can't follow a
 	  theme switch until it's redrawn; one look keeps the four widgets alike and readable on any wallpaper.
 	→ KEY: data is read inside the composition, keyed by `VERSION`, which `updateAll` bumps: Glance keeps a
 	  widget's session alive between updates, so data read before `provideContent` would go stale.
@@ -50,7 +50,6 @@ import org.json.JSONObject
 
 /** The widgets' colours. */
 object WidgetColors {
-    val card = Color(0xD91C1B1F)
     val text = Color(0xFFF2F2F2)
     val muted = Color(0xFFA4A4A8)
     val faint = Color(0xFF6E6E73)

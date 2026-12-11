@@ -3,6 +3,21 @@ import type { Sql } from './sql';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** The push relay Uidini runs for every vault server, used unless PUSH_RELAY says otherwise. */
+export const DEFAULT_RELAY = 'https://push.oxidian.app';
+
+/**
+ * @description The relay a vault server wakes phones through, from its PUSH_RELAY setting.
+ * @param setting - PUSH_RELAY: unset or blank for Uidini's relay, `off` for no push, or another relay's address
+ * @returns the address without a trailing slash, or null for no push (phones then refresh every 15 minutes)
+ */
+export function relayAddress(setting: string | undefined): string | null {
+	const value = setting?.trim() ?? '';
+	if (value === '') return DEFAULT_RELAY;
+	if (value.toLowerCase() === 'off') return null;
+	return value.replace(/\/+$/, '');
+}
+
 /**
  * This vault's side of the push relay: registers once (the relay's id and key are kept in the vault's own
  * database), then signs each "wake device X". A token the relay reports gone (the app was uninstalled) is

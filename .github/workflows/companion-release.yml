@@ -88,6 +88,12 @@ jobs:
         working-directory: app
         env:
           OXIDIAN_KEYSTORE_PASSWORD: ${{ secrets.OXIDIAN_KEYSTORE_PASSWORD }}
+          # Firebase's app settings, for push (repository VARIABLES: they're in every APK, so not secret).
+          # Without them the app has no push and refreshes every 15 minutes.
+          OXIDIAN_FCM_PROJECT_ID: ${{ vars.OXIDIAN_FCM_PROJECT_ID }}
+          OXIDIAN_FCM_APP_ID: ${{ vars.OXIDIAN_FCM_APP_ID }}
+          OXIDIAN_FCM_API_KEY: ${{ vars.OXIDIAN_FCM_API_KEY }}
+          OXIDIAN_FCM_SENDER_ID: ${{ vars.OXIDIAN_FCM_SENDER_ID }}
         run: bunx tauri android build --apk --target aarch64 --target armv7
 
       - name: Forget the key

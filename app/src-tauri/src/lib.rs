@@ -1,4 +1,4 @@
-//! The Project Oxidion Companion App's Rust core. It is deliberately thin: the screens are
+//! The Project Oxidian Companion App's Rust core. It is deliberately thin: the screens are
 //! SvelteKit, and everything that must run while the app is closed (sync, reminders, widgets,
 //! push) is Kotlin in `gen/android/.../companion`. This crate only forwards the webview's calls.
 

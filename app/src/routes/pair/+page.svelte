@@ -80,7 +80,7 @@
 <main class="pair">
 	<header>
 		<div class="logo" aria-hidden="true"></div>
-		<h1>Project Oxidion Companion App</h1>
+		<h1>Project Oxidian Companion App</h1>
 		<p class="lead">Your calendar, reminders and lists from your Obsidian vault, on this phone.</p>
 	</header>
 

@@ -147,6 +147,15 @@ export interface UpdateInfo {
 /** The home-screen widgets. */
 export type WidgetKind = 'month' | 'day' | 'list' | 'note'
 
+/** One placed widget's own options. */
+export interface WidgetOptions {
+	kind: WidgetKind
+	/** How see-through its card is: 0 (only the text) to 100 (solid). */
+	opacity: number
+	/** How many days ahead the list widget shows, today included (1–60); the others ignore it. */
+	days: number
+}
+
 export interface NativeMethods {
 	status: { args: Record<string, never>; result: Status }
 	/** Pairs from a QR payload `oxidian://pair?s=<server>&v=<vaultId>&c=<code>&n=<vault name>` or the same fields typed in. */
@@ -162,6 +171,10 @@ export interface NativeMethods {
 	findNotes: { args: { q: string }; result: { fileId: string; path: string }[] }
 	/** Subscribes a note for a Note widget (and keeps it while any widget shows it). */
 	setNoteWidget: { args: { widgetId: number; fileId: string }; result: Snapshot }
+	/** A placed widget's options (its Settings on the home screen); fails `no-widget` once it's removed. */
+	widgetOptions: { args: { widgetId: number }; result: WidgetOptions }
+	/** Changes a placed widget's options and redraws it; an absent option is kept. */
+	setWidgetOptions: { args: { widgetId: number; opacity?: number; days?: number }; result: WidgetOptions }
 	getPrefs: { args: Record<string, never>; result: Prefs }
 	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
 	/** Opens Android's screen for one permission. */
@@ -192,6 +205,7 @@ export type Launch =
 	| { to: 'new'; day: string | null }
 	| { to: 'write'; day: string | null }
 	| { to: 'pick-note'; widgetId: number }
+	| { to: 'widget-settings'; widgetId: number }
 	| { to: 'note'; fileId: string }
 
 /** Events Kotlin sends to the webview. */

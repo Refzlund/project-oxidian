@@ -119,7 +119,7 @@ private fun MonthContent(preview: Boolean) {
     val paired = preview || Core.pairing() != null
 
     Column(
-        modifier = GlanceModifier.fillMaxSize().background(WidgetColors.card).cornerRadius(20.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+        modifier = GlanceModifier.fillMaxSize().background(WidgetOptions.card(WidgetOptions.opacity(state))).cornerRadius(20.dp).padding(horizontal = 6.dp, vertical = 4.dp),
     ) {
         MonthHeader(context, month, today, isThisMonth = offset == 0L)
         WeekdayLabels(prefs.weekStart)

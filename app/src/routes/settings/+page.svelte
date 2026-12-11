@@ -261,7 +261,7 @@
 
 	<section aria-labelledby="h-about" class="about">
 		<h2 id="h-about">About</h2>
-		<p><strong>Project Oxidion Companion App</strong> {status?.version ?? ''}</p>
+		<p><strong>Project Oxidian Companion App</strong> {status?.version ?? ''}</p>
 		<p>Released by Uidini · for Obsidian</p>
 		<p class="note">Obsidian is a trademark of Dynalist Inc. This app is not made by Obsidian.</p>
 	</section>

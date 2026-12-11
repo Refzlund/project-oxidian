@@ -30,7 +30,7 @@ import {
 import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote, parseInkDay, removeStrokes, writeInkDay, type StrokeElement } from '@oxidian/drawing'
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
-import type { Command, CommandResult, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo } from './contract'
+import type { Command, CommandResult, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, WidgetOptions } from './contract'
 import { mockId, seedCalendars, seedEvents, seedNotes } from './mock-seed'
 
 const STORE = 'oxidian-companion-mock-v1'
@@ -82,6 +82,14 @@ function load(): MockState {
 }
 
 let state = load()
+
+/** The mock's placed widgets' options, by widget id (all list widgets). */
+const mockWidgets = new Map<number, WidgetOptions>()
+
+/** A mock widget's options, the defaults until changed. */
+function mockWidget(widgetId: number): WidgetOptions {
+	return { ...(mockWidgets.get(widgetId) ?? { kind: 'list', opacity: 85, days: 60 }) }
+}
 const save = () => {
 	state.updated = Date.now()
 	if (typeof localStorage !== 'undefined') localStorage.setItem(STORE, JSON.stringify(state))
@@ -342,6 +350,14 @@ const handlers: Handlers = {
 	},
 	// A desktop browser has no home screen.
 	addWidget: () => ({ asked: false }),
+	// Every mock widget is a list widget; its options last until the page reloads.
+	widgetOptions: ({ widgetId }) => mockWidget(widgetId),
+	setWidgetOptions: ({ widgetId, opacity, days }) => {
+		const current = mockWidget(widgetId)
+		const next = { ...current, opacity: opacity ?? current.opacity, days: days ?? current.days }
+		mockWidgets.set(widgetId, next)
+		return { ...next }
+	},
 	openUrl: ({ url }) => {
 		window.open(url, '_blank', 'noopener')
 		return null

@@ -59,9 +59,9 @@
             android:theme="@style/Theme.oxidian_companion.Floating"
             android:windowSoftInputMode="stateVisible" />
 
-        <!-- The Note widget's configuration: accepts the widget and opens the app's note picker. -->
+        <!-- Every widget's configuration (its Settings on the home screen): accepts the widget and opens the app. -->
         <activity
-            android:name=".widgets.NoteWidgetConfigActivity"
+            android:name=".widgets.WidgetConfigActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:taskAffinity=""

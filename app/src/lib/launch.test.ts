@@ -8,5 +8,6 @@ test('every launch opens its screen, with ids escaped', () => {
 	expect(launchPath({ to: 'new', day: null })).toBe('/edit')
 	expect(launchPath({ to: 'write', day: '2026-12-10' })).toBe('/write?day=2026-12-10')
 	expect(launchPath({ to: 'pick-note', widgetId: 42 })).toBe('/pick-note?widget=42')
+	expect(launchPath({ to: 'widget-settings', widgetId: 7 })).toBe('/widget-settings?widget=7')
 	expect(launchPath({ to: 'note', fileId: 'groceries' })).toBe('/note?id=groceries')
 })

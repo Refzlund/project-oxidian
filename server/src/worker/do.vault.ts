@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { PING, PONG, type Principal } from '@oxidian/protocol';
 import { callCore, type RpcReply } from '../core/rpc';
 import type { Sql, SqlValue } from '../core/sql';
-import { RelayClient } from '../core/push';
+import { RelayClient, relayAddress } from '../core/push';
 import { VaultCore, type Conn } from '../core/vault';
 
 interface Attachment {
@@ -12,7 +12,7 @@ interface Attachment {
 
 interface Env {
 	CHUNKS: R2Bucket;
-	/** The push relay's address (optional): without it, widgets refresh when opened and every 30 minutes. */
+	/** The push relay (`relayAddress`): unset for Uidini's, `off` for none, or another relay's address. */
 	PUSH_RELAY?: string;
 }
 
@@ -45,7 +45,8 @@ export class VaultRoom extends DurableObject<Env> {
 				}
 			}
 		};
-		const relay = env.PUSH_RELAY ? new RelayClient(sql, env.PUSH_RELAY.replace(/\/$/, '')) : null;
+		const relayUrl = relayAddress(env.PUSH_RELAY);
+		const relay = relayUrl ? new RelayClient(sql, relayUrl) : null;
 		this.core = new VaultCore(sql, {
 			conns: () => ctx.getWebSockets().map((ws) => this.wrap(ws)),
 			// After the response, so a slow relay never holds up a request.

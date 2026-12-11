@@ -1,0 +1,142 @@
+<!--
+	One home-screen widget's settings (`/widget-settings?widget=ID`), opened from the widget's own
+	Settings (long-press it): how see-through its card is, and for the list widget how many days ahead
+	it shows. A Note widget can also change its note here.
+-->
+<script lang="ts">
+	import { goto } from '$app/navigation'
+	import { page } from '$app/state'
+	import Row from '#lib/components/Row.svelte'
+	import Segmented from '#lib/components/Segmented.svelte'
+	import TopBar from '#lib/components/TopBar.svelte'
+	import { DAY_CHOICES, daysText, nearestDayChoice, widgetTitle } from '#lib/settings/widget-options.ts'
+	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
+
+	const settings = new WidgetSettings(Number(page.url.searchParams.get('widget')))
+	void settings.load()
+
+	const back = () => (history.length > 1 ? history.back() : void goto('/'))
+</script>
+
+<TopBar title={settings.options ? widgetTitle(settings.options.kind) : 'Widget'} onback={back} />
+
+<main class="widget-settings">
+	{#if settings.error}
+		<p class="error" role="alert">{settings.error}</p>
+	{:else if settings.options}
+		{@const options = settings.options}
+		<section aria-labelledby="h-look">
+			<h2 id="h-look">Look</h2>
+			<label class="slider">
+				<span class="name">Background</span>
+				<span class="value">{settings.opacity}%</span>
+				<input
+					type="range"
+					min="0"
+					max="100"
+					step="5"
+					aria-label="Background opacity"
+					bind:value={settings.opacity}
+					onchange={() => void settings.save({ opacity: settings.opacity })}
+				/>
+			</label>
+			<div class="preview" aria-hidden="true">
+				<div class="card" style:background="rgba(28, 27, 31, {settings.opacity / 100})">
+					<strong>Today</strong>
+					<span><i></i>09:00 Standup</span>
+				</div>
+			</div>
+			<p class="note">0% shows only the text over your wallpaper; 100% is a solid card.</p>
+		</section>
+
+		{#if options.kind === 'list'}
+			<section aria-labelledby="h-days">
+				<h2 id="h-days">Days ahead</h2>
+				<div class="choice">
+					<Segmented label="Days ahead" options={DAY_CHOICES} value={nearestDayChoice(options.days)} onchange={(days) => void settings.save({ days })} />
+				</div>
+				<p class="note">{daysText(options.days)}</p>
+			</section>
+		{/if}
+
+		{#if options.kind === 'note'}
+			<section aria-labelledby="h-note">
+				<h2 id="h-note">Note</h2>
+				<Row icon="notes" label="Change the note" onclick={() => void goto(`/pick-note?widget=${settings.widgetId}`)} />
+			</section>
+		{/if}
+	{/if}
+</main>
+
+<style>
+	.widget-settings {
+		max-width: 720px;
+		margin: 0 auto;
+		padding: 0 8px calc(32px + var(--safe-bottom));
+	}
+	section {
+		margin-bottom: 20px;
+	}
+	h2 {
+		margin: 16px 16px 4px;
+		font-size: 14px;
+		font-weight: 700;
+		color: var(--muted);
+	}
+	.slider {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 6px 12px;
+		padding: 8px 16px;
+	}
+	.slider .name {
+		font-size: 16px;
+	}
+	.slider .value {
+		font-variant-numeric: tabular-nums;
+		color: var(--muted);
+	}
+	.slider input {
+		grid-column: 1 / -1;
+		width: 100%;
+		min-height: 40px;
+		accent-color: var(--accent, currentColor);
+	}
+	/* A small widget card over a stand-in wallpaper, at the chosen opacity. */
+	.preview {
+		margin: 4px 16px;
+		padding: 16px;
+		border-radius: 16px;
+		background: linear-gradient(135deg, #3a6186, #89253e);
+	}
+	.card {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 10px 12px;
+		border-radius: 14px;
+		color: #f2f2f2;
+		font-size: 14px;
+	}
+	.card i {
+		display: inline-block;
+		width: 3px;
+		height: 14px;
+		margin-right: 8px;
+		border-radius: 2px;
+		background: #4f6bed;
+		vertical-align: middle;
+	}
+	.choice {
+		padding: 8px 16px;
+	}
+	.note {
+		margin: 4px 16px 8px;
+		font-size: 13px;
+		color: var(--muted);
+	}
+	.error {
+		margin: 16px;
+		color: var(--danger, inherit);
+	}
+</style>

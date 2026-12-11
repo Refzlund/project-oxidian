@@ -38,6 +38,9 @@ object Launches {
     /** @description Open the Note widget picker for a widget. */
     fun pickNote(widgetId: Int): JSONObject = JSONObject().put("to", "pick-note").put("widgetId", widgetId)
 
+    /** @description Open a placed widget's settings (opacity, days ahead). */
+    fun widgetSettings(widgetId: Int): JSONObject = JSONObject().put("to", "widget-settings").put("widgetId", widgetId)
+
     /** @description Open a note in the app's reader. */
     fun note(fileId: String): JSONObject = JSONObject().put("to", "note").put("fileId", fileId)
 }
@@ -66,6 +69,7 @@ fun parseLaunch(text: String?): JSONObject? {
         "new" -> if (dayOrNull == null || DAY.matches(dayOrNull)) Launches.new(dayOrNull) else null
         "write" -> if (dayOrNull == null || DAY.matches(dayOrNull)) Launches.write(dayOrNull) else null
         "pick-note" -> (json.opt("widgetId") as? Number)?.toInt()?.takeIf { it > 0 }?.let(Launches::pickNote)
+        "widget-settings" -> (json.opt("widgetId") as? Number)?.toInt()?.takeIf { it > 0 }?.let(Launches::widgetSettings)
         "note" -> json.str("fileId")?.takeIf(ID::matches)?.let(Launches::note)
         else -> null
     }

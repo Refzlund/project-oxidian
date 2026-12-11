@@ -1,5 +1,5 @@
 <!--
-	Pairs the Project Oxidion Companion App (Android) and manages paired phones.
+	Pairs the Project Oxidian Companion App (Android) and manages paired phones.
 	The phone gets a limited key: only the chosen folders (the server always adds Calendar),
 	its subscriptions and small widget edits — never the whole vault.
 -->
@@ -79,7 +79,7 @@
 	}
 </script>
 
-<SettingItem name="Phone app" heading description="The Project Oxidion Companion App: the calendar, reminders and home-screen widgets on Android." />
+<SettingItem name="Phone app" heading description="The Project Oxidian Companion App: the calendar, reminders and home-screen widgets on Android." />
 <SettingItem name="Folders the phone may see" description="Calendar is always included; the calendar's other folders from the Calendars note start ticked. A Note widget can only show notes in these folders.">
 	<div class="oxidian-pair-folders">
 		{#each folders as name (name)}
