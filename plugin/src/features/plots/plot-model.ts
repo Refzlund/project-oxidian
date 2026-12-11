@@ -80,11 +80,17 @@ export interface CompiledPlot {
  */
 export interface PlotResolver extends Resolver {
 	/**
-	 * Puts `value` into the cell `cell` names (`A2`, `'Sheet 2'!A2`) of a COPY of the spreadsheet the plot
-	 * reads, so its `{{…}}` read cells calculated with it. Never writes the spreadsheet itself.
-	 * @returns null, or why the cell can't take it (not one cell of this spreadsheet)
+	 * Puts each value into the cell named with it (`A2`, `'Sheet 2'!A2`) of a COPY of the spreadsheet the
+	 * plot reads, so its `{{…}}` read cells calculated with them, and puts every cell an earlier call stood
+	 * in and this one doesn't name back to its own input. So whatever came before (another curve, an earlier
+	 * figure, a line that was changed back), the copy is the spreadsheet plus exactly these values. Called
+	 * before every evaluation, with nothing when none of the curve's variables is in a cell. Never writes
+	 * the spreadsheet itself.
+	 * @param values - cell text and value, for the curve's variables that have a `$x in` line
 	 */
-	standIn?(cell: string, value: number): string | null
+	standIn?(values: readonly (readonly [string, number])[]): void
+	/** Why a cell can't take a value (null when it can: one cell of this spreadsheet). Writes nothing. */
+	checkStandIn?(cell: string): string | null
 }
 
 /** A resolver for a block that has no note around it (a pasted plot, a note with Variables off). */
@@ -164,9 +170,9 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null): Comp
 	// `$x in A2`: only a curve's own variable can stand in a cell, and only where there are cells.
 	for (const [name, input] of Object.entries(spec.inputs)) {
 		if (!parameters.has(name)) problems.push({ line: input.line, message: `Only a curve's own variable ($x, $t, $θ; $x and $y in an implicit curve or region) can be put in a cell, not $${name}.` })
-		else if (!resolver?.standIn) problems.push({ line: input.line, message: `$${name} in ${input.cell} works in a plot on a spreadsheet, whose cells it reads.` })
+		else if (!resolver?.standIn || !resolver.checkStandIn) problems.push({ line: input.line, message: `$${name} in ${input.cell} works in a plot on a spreadsheet, whose cells it reads.` })
 		else {
-			const problem = resolver.standIn(input.cell, 0)
+			const problem = resolver.checkStandIn(input.cell)
 			if (problem) problems.push({ line: input.line, message: problem })
 		}
 	}
@@ -277,6 +283,8 @@ export interface PlotSlider extends SliderRange {
  */
 export function plotSliders(plot: CompiledPlot, overrides: Readonly<Record<string, number>> = {}): PlotSlider[] {
 	const noteValues = plot.resolver ?? noNote
+	// (On a spreadsheet: the cells as they are, with no curve's value stood in.)
+	plot.resolver?.standIn?.([])
 	return plot.variables.map((v) => {
 		const ends = v.range
 			? [v.range.from, v.range.to].map((text) => {
@@ -326,10 +334,13 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	const once = (target: BraceTarget, read: () => Result): Result => (standIns.length ? read() : (braces[JSON.stringify(target)] ??= read()))
 	/** Puts each of the curve's own variables that has a `$x in A2` line into its cell. */
 	const standIn = (own: (name: string) => number | undefined) => {
+		if (!base.standIn) return
+		const values: [string, number][] = []
 		for (const [name, input] of standIns) {
 			const value = own(name)
-			if (value !== undefined) base.standIn!(input.cell, value)
+			if (value !== undefined) values.push([input.cell, value])
 		}
+		base.standIn(values)
 	}
 
 	/** A resolver with the plot's values; `own` answers the curve's own variables (undefined for the rest). */
@@ -348,6 +359,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	/** A range line's ends as numbers, or `fallback` (with a problem) when they can't be worked out. */
 	const rangeOf = (range: RangeSpec | null, fallback: readonly [number, number] | null): [number, number] | null => {
 		if (!range) return fallback ? [fallback[0], fallback[1]] : null
+		standIn(() => undefined)
 		const ends = [range.from, range.to].map((text) => {
 			const node = parseStrict(text)
 			return node ? numberOf(evaluate(node, fixed)) : null

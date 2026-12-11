@@ -228,11 +228,12 @@ export class SheetSession {
 	}
 
 	/**
-	 * A separate workbook of the spreadsheet as it is now, reading the same outside values: one a function
-	 * plot can put values into (`$x in A2`, `sheet-plots.ts`) without changing this one or the cells.
+	 * A separate workbook, reading the same outside values: one a function plot can put values into
+	 * (`$x in A2`, `sheet-plots.ts`) without changing this one or the cells.
+	 * @param spreadsheet - what it holds: this spreadsheet as it is now, or the part of it a plot reads
 	 */
-	copyWorkbook(): Workbook {
-		return new Workbook(this.spreadsheet, this.#external())
+	copyWorkbook(spreadsheet: Spreadsheet = this.spreadsheet): Workbook {
+		return new Workbook(spreadsheet, this.#external())
 	}
 
 	/*

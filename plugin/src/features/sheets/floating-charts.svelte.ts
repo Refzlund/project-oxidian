@@ -27,8 +27,7 @@ import { setInput } from './edit'
 import { dataRegion } from './filter'
 import { headerHeight, rowHeaderWidth } from './layout'
 import { isSheetPlot, plotDefinition, type SheetChartData, type SheetPlotDefinition } from './model'
-import type { Workbook } from './engine/workbook'
-import { defaultSheetPlot, formulaPlot, needsOwnWorkbook, sheetPlotParts } from './sheet-plots'
+import { defaultSheetPlot, formulaPlot, needsOwnWorkbook, sheetPlotParts, standInCopy, type StandInCopy } from './sheet-plots'
 import type { PlotParts } from '../plots/plot-model'
 import { showsDateOrTime } from './number-format'
 import type { SheetSession } from './session.svelte'
@@ -112,8 +111,11 @@ export class FloatingCharts {
 	editing: { chart: string; draft: SheetChartData['definition']; name: string } | null = $state.raw(null)
 	/** Sliders moved on plots, by plot id, then by variable name. */
 	plotOverrides: Record<string, Record<string, number>> = $state.raw({})
-	/** Each plot's own copy of the workbook (for `$x in A2`), made again when the spreadsheet changes. */
-	#copies = new Map<string, { version: number; workbook: Workbook }>()
+	/**
+	 * Each plot's own stand-in copy (for `$x in A2`), made again when the spreadsheet or the plot's lines
+	 * change. (A copy undoes every stand-in a call doesn't name, so one kept across figures stays clean.)
+	 */
+	#copies = new Map<string, { version: number; plot: string; copy: StandInCopy }>()
 	/** A chart being moved or resized. */
 	placing: Placing | null = $state.raw(null)
 	/** A value being dragged on a chart. */
@@ -161,13 +163,14 @@ export class FloatingCharts {
 	plot(chart: SheetChartData & { definition: SheetPlotDefinition }): PlotParts {
 		const session = this.session
 		const version = session.version
+		const plot = chart.definition.plot
 		const copy = () => {
 			let held = this.#copies.get(chart.chart)
-			if (!held || held.version !== version) {
-				held = { version, workbook: session.copyWorkbook() }
+			if (!held || held.version !== version || held.plot !== plot) {
+				held = { version, plot, copy: standInCopy(session, chart) }
 				this.#copies.set(chart.chart, held)
 			}
-			return held.workbook
+			return held.copy
 		}
 		if (!needsOwnWorkbook(chart.definition.plot)) this.#copies.delete(chart.chart)
 		return sheetPlotParts(session, chart, this.plotOverrides[chart.chart], copy)

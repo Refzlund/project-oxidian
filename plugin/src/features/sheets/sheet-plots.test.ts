@@ -5,8 +5,10 @@ import { Workbook } from './engine/workbook'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import { isSheetPlot, plotDefinition, type SheetChartData, type Spreadsheet } from './model'
-import { formulaPlot, rewritePlotCells, sheetPlotParts } from './sheet-plots'
-import { insertLines } from './structure'
+import { formulaPlot, plotPrecedents, rewritePlotCells, sheetPlotParts, StandInCopy } from './sheet-plots'
+import { deleteLines, insertLines } from './structure'
+import { moveCells } from './move'
+import { parseRange } from './address'
 import { renameSheetTo } from './tabs'
 import { plotMarks } from '../plots/marks'
 import { plotView } from '../plots/plot-layout'
@@ -21,7 +23,7 @@ const withPlot = (cells: Record<string, string>, lines: string, sheets: string[]
 /** What `sheetPlotParts` reads, over a spreadsheet: its live workbook and copies of it. */
 const source = (spreadsheet: Spreadsheet) => {
 	const workbook = new Workbook(spreadsheet)
-	return { spreadsheet, workbook, copyWorkbook: () => new Workbook(spreadsheet) }
+	return { spreadsheet, workbook, copyWorkbook: (part: Spreadsheet = spreadsheet) => new Workbook(part) }
 }
 const plotOf = (s: Spreadsheet) => s.charts.find(isSheetPlot)!
 
@@ -91,7 +93,7 @@ describe('the cells a plot names follow the sheet', () => {
 
 describe('plotting a formula over a cell', () => {
 	test('"Plot this formula" puts $x in the first cell the formula reads', () => {
-		expect(formulaPlot('B2', '=A2^2 - 2')).toBe('title: B2 =A2^2 - 2\ny = {{B2}}\n$x in A2\n$x from -10 to 10')
+		expect(formulaPlot('B2', '=A2^2 - 2')).toBe('y = {{B2}}\n$x in A2\n$x from -10 to 10')
 		expect(formulaPlot('B2', "=SUM('Data 2'!C4) * 2")).toContain("$x in 'Data 2'!C4")
 		expect(formulaPlot('B2', '=PI()')).toBeNull()
 	})
@@ -139,3 +141,81 @@ function lineKindBeforePlots(value: unknown): string | null {
 	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
 	return null
 }
+
+describe('the stand-in copy stays clean', () => {
+	const cells = { A2: '1', A3: '5', B2: '=A2 + A3' }
+	const value = (copy: StandInCopy, address: 'A2' | 'A3' | 'B2') => copy.workbook.rangeByText(address, 's1') as unknown as number[][]
+
+	test('a cell not named any more goes back to its own input', () => {
+		const spreadsheet = spreadsheetWith(cells)
+		const copy = new StandInCopy(new Workbook(spreadsheet), spreadsheet, 's1')
+		copy.put([['A2', 10]])
+		expect(value(copy, 'B2')[0][0]).toBe(15)
+		copy.put([['A3', 7]])
+		expect(value(copy, 'A2')[0][0]).toBe(1)
+		expect(value(copy, 'B2')[0][0]).toBe(8)
+		copy.put([])
+		expect(value(copy, 'B2')[0][0]).toBe(6)
+	})
+
+	test('checking a cell writes nothing', () => {
+		const spreadsheet = spreadsheetWith(cells)
+		const copy = new StandInCopy(new Workbook(spreadsheet), spreadsheet, 's1')
+		expect(copy.check('A2')).toBeNull()
+		expect(copy.check('A2:A3')).toBe("A2:A3 isn't one cell, such as A2.")
+		expect(value(copy, 'B2')[0][0]).toBe(6)
+	})
+
+	test('one copy kept across figures: changing $x in A2 to A3 and back reads the right cells (Edit plot, Cancel)', () => {
+		const spreadsheet = withPlot({ ...cells, C2: '=A2 * 10' }, 'y = {{C2}}\n$x in A2')
+		const live = source(spreadsheet)
+		const shared = new StandInCopy(new Workbook(spreadsheet), spreadsheet, 's1')
+		const draft = { ...plotOf(spreadsheet), definition: plotDefinition('y = {{C2}}\n$x in A3') }
+		sheetPlotParts(live, draft, {}, () => shared).figure.curves[0].y!(3)
+		expect(sheetPlotParts(live, plotOf(spreadsheet), {}, () => shared).figure.curves[0].y!(0)).toBe(0)
+		// The draft never wrote A2; it reads A2 as it is (1).
+		expect(sheetPlotParts(live, draft, {}, () => shared).figure.curves[0].y!(0)).toBe(10)
+	})
+
+	test('two curves with their own cells each see the other cell as it is', () => {
+		const spreadsheet = withPlot({ ...cells, C3: '=A3 + 100' }, 'y = {{B2}}\n$x in A2\nx = $t\ny = {{C3}}\n$t in A3\n$t from 0 to 1')
+		const parts = sheetPlotParts(source(spreadsheet), plotOf(spreadsheet))
+		const [explicit, parametric] = parts.figure.curves
+		expect(parametric.point(0.5)).toEqual({ x: 0.5, y: 100.5 })
+		// A3 is 5 again for the y = curve, not 0.5 (and never the 0 a check used to write).
+		expect(explicit.y!(2)).toBe(7)
+	})
+})
+
+describe('the copy holds only what the plot depends on', () => {
+	test('cells between the stand-in and the plotted cell, not other readers of the stand-in', () => {
+		const many = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`D${i + 1}`, `=A2 + ${i}`]))
+		const spreadsheet = withPlot({ A2: '1', B2: '=A2^2', C2: '=B2 * 10', ...many }, 'y = {{C2}}\n$x in A2')
+		const part = plotPrecedents(spreadsheet, new Workbook(spreadsheet), 's1', plotOf(spreadsheet).definition.plot)
+		expect(part.cells.map((c) => c.cell).sort()).toEqual(['A2', 'B2', 'C2'])
+	})
+
+	test('a formula whose cells the text cannot tell keeps the whole spreadsheet', () => {
+		const spreadsheet = withPlot({ A2: '1', B2: '=INDIRECT("A2")', D1: '=A2' }, 'y = {{B2}}\n$x in A2')
+		expect(plotPrecedents(spreadsheet, new Workbook(spreadsheet), 's1', plotOf(spreadsheet).definition.plot)).toBe(spreadsheet)
+	})
+
+	test('a spilled cell brings the formula that spilled it', () => {
+		const spreadsheet = withPlot({ A1: '=SEQUENCE(3) * B1', B1: '2' }, 'y = {{A3}} * $x')
+		const part = plotPrecedents(spreadsheet, new Workbook(spreadsheet), 's1', plotOf(spreadsheet).definition.plot)
+		expect(part.cells.map((c) => c.cell).sort()).toEqual(['A1', 'B1'])
+	})
+})
+
+describe('a plot follows moved and deleted cells', () => {
+	test('moving the cells it names moves them in its lines', () => {
+		const next = moveCells(withPlot({ A2: '1', B2: '=A2' }, 'y = {{B2}}\n$x in A2'), 's1', parseRange('A2:B2')!, 's1', { row: 9, col: 0 })
+		expect(plotOf(next).definition.plot).toBe('y = {{B10}}\n$x in A10')
+	})
+
+	test('deleting a row above moves them up; the anchor too', () => {
+		const next = deleteLines(withPlot({}, 'y = {{B4}}\n$x in A4'), 's1', 'row', 0, 1)
+		expect(plotOf(next).definition.plot).toBe('y = {{B3}}\n$x in A3')
+		expect(next.charts[0].anchor.cell).toBe('D1')
+	})
+})
