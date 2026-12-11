@@ -8,8 +8,8 @@
 #   builds, signs and checks, and keeps the APK as a run artifact; nothing is released.
 # → KEY: the release key lives only in this repository's secrets, which no one can read back. Keep the
 #   backup you made when creating it: every future version must be signed with the same key.
-# → Secrets: OXIDIAN_KEYSTORE_BASE64 (the .jks file, base64), OXIDIAN_KEYSTORE_PASSWORD, OXIDIAN_KEY_ALIAS,
-#   OXIDIAN_KEY_PASSWORD, and OXIDIAN_RELEASE_TOKEN (a fine-grained token that may write Contents on
+# → Secrets: OXIDIAN_KEYSTORE_BASE64 (the .jks file, base64), OXIDIAN_KEYSTORE_PASSWORD (also the key's:
+#   keytool's keystores have one password), and OXIDIAN_RELEASE_TOKEN (a fine-grained token that may write Contents on
 #   Refzlund/oxidian-companion only). Without the key the APK is left unsigned and
 #   can't be published.
 
@@ -88,8 +88,6 @@ jobs:
         working-directory: app
         env:
           OXIDIAN_KEYSTORE_PASSWORD: ${{ secrets.OXIDIAN_KEYSTORE_PASSWORD }}
-          OXIDIAN_KEY_ALIAS: ${{ secrets.OXIDIAN_KEY_ALIAS }}
-          OXIDIAN_KEY_PASSWORD: ${{ secrets.OXIDIAN_KEY_PASSWORD }}
         run: bunx tauri android build --apk --target aarch64 --target armv7
 
       - name: Forget the key

@@ -69,8 +69,10 @@ android {
             create("release") {
                 storeFile = file(keystore)
                 storePassword = setting("OXIDIAN_KEYSTORE_PASSWORD")
-                keyAlias = setting("OXIDIAN_KEY_ALIAS")
-                keyPassword = setting("OXIDIAN_KEY_PASSWORD")
+                keyAlias = setting("OXIDIAN_KEY_ALIAS") ?: "oxidian"
+                // A PKCS12 keystore (keytool's default) has one password for the file and the key inside it,
+                // so the key's is only needed for an older JKS keystore that gave the key its own.
+                keyPassword = setting("OXIDIAN_KEY_PASSWORD") ?: setting("OXIDIAN_KEYSTORE_PASSWORD")
             }
         }
     }
