@@ -179,9 +179,9 @@ describe('a spreadsheet note’s own variables are its named cells', () => {
 	const notes = async () => {
 		const vault = setup({
 			Budget: {
-				cells: { A1: '=$x', A2: '={{variables}}', A3: '={{$x}}', A4: '={{Budget$x}}', A5: '=$total', B1: '$total =2+3', A6: '={{Other$y}}', A7: '={{title}}' },
+				cells: { A1: '=$x', A2: '={{variables}}', A3: '={{$x}}', A4: '={{Budget$x}}', A5: '=$total', B1: '$total =2+3', A6: '={{Other$y}}', A7: '={{title}}', A8: '={{variables exact}}' },
 				// What saving wrote for other notes, edited by hand: never read by the note itself.
-				frontmatter: { variables: { $x: 99, $total: 1 }, title: 'Budget 2026' }
+				frontmatter: { variables: { $x: 99, $total: 1 }, 'variables exact': { $x: '99' }, title: 'Budget 2026' }
 			},
 			Other: { frontmatter: { variables: { $y: 7 } } }
 		})
@@ -193,9 +193,10 @@ describe('a spreadsheet note’s own variables are its named cells', () => {
 		expect((await notes()).cell('Budget', 'A1')).toEqual({ error: expect.stringContaining('#NAME?') })
 	})
 
-	test('{{variables}}, {{$x}} and {{Budget$x}} in its formulas are errors with the reason', async () => {
+	test('{{variables}}, {{variables exact}}, {{$x}} and {{Budget$x}} in its formulas are errors with the reason', async () => {
 		const { cell } = await notes()
 		expect(cell('Budget', 'A2')).toEqual({ error: expect.stringContaining('saved variables can only be read from other notes') })
+		expect(cell('Budget', 'A8')).toEqual({ error: expect.stringContaining('saved variables can only be read from other notes') })
 		expect(cell('Budget', 'A3')).toEqual({ error: expect.stringContaining('write $x') })
 		expect(cell('Budget', 'A4')).toEqual({ error: expect.stringContaining('write $x') })
 	})

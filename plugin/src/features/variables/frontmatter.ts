@@ -1,32 +1,67 @@
 import { isPlainObject } from '../../shared/frontmatter'
 import { storedValue, type Result } from './expression'
 import { variableKey } from './reference'
+import { exactEntry } from './saved-values'
+
+/** A note's two saved properties as they are, straight from its frontmatter. */
+export interface StoredVariables {
+	/** The `variables` property. */
+	variables: unknown
+	/** The `variables exact` property (`saved-values.ts`). */
+	exact: unknown
+}
+
+/** What a note's two saved properties should become. An empty map removes the property; null leaves it as it is. */
+export interface SavedVariables {
+	/** The new `variables`: each variable's plain value; null when it hasn't changed. */
+	variables: Record<string, unknown> | null
+	/**
+	 * The new `variables exact`: the full form of each variable `variables` can't hold. Null when it hasn't
+	 * changed, or when the property holds something other than a map, which is the user's.
+	 */
+	exact: Record<string, unknown> | null
+}
 
 /**
- * Works out the new `variables` frontmatter object for a note. It mirrors the note's text and
- * nothing else: variables are assigned in the text, never in the frontmatter.
+ * Works out a note's new `variables` and `variables exact`. They mirror the note's text and nothing else:
+ * variables are assigned in the text, never in the frontmatter.
  *
- * - Every variable assigned in the text gets its value at the end of the note.
- * - A variable whose value is an error keeps whatever is stored.
+ * - Every variable assigned in the text gets its value at the end of the note, plus an exact entry
+ *   where `variables` can't hold it (`exactEntry`).
+ * - A variable whose value is an error, or still pending, keeps whatever is stored in both properties.
  * - Anything else (e.g. variables added or changed by hand) is removed.
  *
- * Returns null when nothing needs to change.
+ * @param stored - both properties as the note has them now
+ * @param finalValues - each variable's result at the end of the note
+ * @returns null when nothing needs to change, or when `variables` holds something other than a map (the
+ *   user's; neither property is touched then)
  */
-export function nextVariables(existing: unknown, finalValues: ReadonlyMap<string, Result>): Record<string, unknown> | null {
-	// A `variables` property holding something else (text, a list) is the user's; never overwrite it.
+export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<string, Result>): SavedVariables | null {
+	const { variables: existing, exact: existingExact } = stored
 	if (existing !== undefined && existing !== null && !isPlainObject(existing)) return null
 	const current = isPlainObject(existing) ? existing : {}
+	const exactIsOurs = existingExact === undefined || existingExact === null || isPlainObject(existingExact)
+	const currentExact = isPlainObject(existingExact) ? existingExact : {}
 	const next: Record<string, unknown> = {}
+	const nextExact: Record<string, unknown> = {}
 
 	for (const [name, result] of finalValues) {
 		const key = variableKey(name)
-		if ('value' in result) next[key] = storedValue(result.value)
-		else if (key in current) next[key] = current[key]
+		if ('value' in result) {
+			next[key] = storedValue(result.value)
+			const entry = exactEntry(result.value)
+			if (entry !== undefined) nextExact[key] = entry
+		} else {
+			// The pair is kept together, so the exact entry still matches the plain one it was saved with.
+			if (key in current) next[key] = current[key]
+			if (key in currentExact) nextExact[key] = currentExact[key]
+		}
 	}
 
-	const unchanged = isPlainObject(existing) && sameRecord(current, next)
-	const nothingToStore = (existing === undefined || existing === null) && Object.keys(next).length === 0
-	return unchanged || nothingToStore ? null : next
+	const variablesUnchanged = isPlainObject(existing) ? sameRecord(current, next) : Object.keys(next).length === 0
+	const exactUnchanged = !exactIsOurs || sameRecord(currentExact, nextExact)
+	if (variablesUnchanged && exactUnchanged) return null
+	return { variables: variablesUnchanged ? null : next, exact: exactUnchanged ? null : nextExact }
 }
 
 function sameRecord(a: Record<string, unknown>, b: Record<string, unknown>) {
