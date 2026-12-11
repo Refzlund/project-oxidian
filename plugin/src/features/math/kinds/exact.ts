@@ -54,6 +54,16 @@ export function exactToNumber(value: Exact): number {
 	return Number(quotient) * 2 ** -half * 2 ** -(up - half)
 }
 
+/**
+ * The float that IS this exact value, or null when none is: `1/2` is 0.5, but `1/3` has no float, nor has a
+ * whole number past 2^53. (A float is a numerator below 2^53 over a power of two.)
+ */
+export function exactAsFloat(value: Exact): number | null {
+	const powerOfTwo = (value.den & (value.den - 1n)) === 0n
+	if (!powerOfTwo || bitLength(value.num) > 53 || bitLength(value.den) > floatSafeBits) return null
+	return Number(value.num) / Number(value.den)
+}
+
 /** Whether an exact value is a whole number (a big integer). */
 export const isWhole = (value: Exact): boolean => value.den === 1n
 
@@ -104,7 +114,7 @@ export function exactOperate(op: ExactOperator, a: Exact, b: Exact): Exact | Cel
 		case '/':
 			return b.num === 0n ? divisionByZero() : exact(a.num * b.den, a.den * b.num)
 		case '%': {
-			if (b.num === 0n) return divisionByZero()
+			if (b.num === 0n) return err('#DIV/0!', 'Function MOD parameter 2 cannot be zero.')
 			// bigint division truncates toward zero, as JavaScript's % does for floats.
 			const quotient = (a.num * b.den) / (a.den * b.num)
 			return exact(a.num * b.den - quotient * b.num * a.den, a.den * b.den)

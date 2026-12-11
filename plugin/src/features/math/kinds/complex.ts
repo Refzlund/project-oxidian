@@ -80,14 +80,27 @@ function rawOperate(op: ComplexOperator, a: Complex, b: Complex): Complex | Cell
 			return complex(a.re - b.re, a.im - b.im)
 		case '*':
 			return complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
-		case '/': {
-			const size = b.re * b.re + b.im * b.im
-			if (size === 0) return err('#DIV/0!', 'Function DIVIDE parameter 2 cannot be zero.')
-			return complex((a.re * b.re + a.im * b.im) / size, (a.im * b.re - a.re * b.im) / size)
-		}
+		case '/':
+			return complexDivide(a, b)
 		case '^':
 			return complexPower(a, b)
 	}
+}
+
+/**
+ * `a / b` by Smith's algorithm: dividing through by the larger part of `b` first, so `re² + im²` is never
+ * formed, which overflows for `1e200 + 1e200i` and underflows to 0 for `1e-170 + 1e-170i`.
+ */
+function complexDivide(a: Complex, b: Complex): Complex | CellError {
+	if (b.re === 0 && b.im === 0) return err('#DIV/0!', 'Function DIVIDE parameter 2 cannot be zero.')
+	if (Math.abs(b.re) >= Math.abs(b.im)) {
+		const ratio = b.im / b.re
+		const scale = b.re + b.im * ratio
+		return complex((a.re + a.im * ratio) / scale, (a.im - a.re * ratio) / scale)
+	}
+	const ratio = b.re / b.im
+	const scale = b.re * ratio + b.im
+	return complex((a.re * ratio + a.im) / scale, (a.im * ratio - a.re) / scale)
 }
 
 /** Whole exponents up to this size are done by repeated multiplication, so `i^2` is exactly -1. */

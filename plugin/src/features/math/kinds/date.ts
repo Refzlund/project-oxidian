@@ -12,41 +12,70 @@
 	  dates in the device's own short form through their number format (`value-text.ts`).
 */
 
-import { dateParts, parseDateTime, timeParts } from '../../sheets/engine/dates'
+import { dateParts, parseDateTime } from '../../sheets/engine/dates'
 import { dateValue, type DateValue } from '../value'
 
 /** Two digits, zero-padded. */
 const pad = (value: number): string => String(value).padStart(2, '0')
 
-/** Milliseconds in a day. */
+/** Milliseconds in a day, an hour and a minute. */
 const msPerDay = 86_400_000
+const msPerHour = 3_600_000
+const msPerMinute = 60_000
 
-/** The date part of a serial as `2026-12-24`. */
-function isoDate(serial: number): string {
-	const { year, month, day } = dateParts(serial)
-	return `${String(year).padStart(4, '0')}-${pad(month)}-${pad(day)}`
+/** A moment split into its day and its time of day. */
+interface Moment {
+	/** The whole-day serial. */
+	day: number
+	hour: number
+	minute: number
+	second: number
+	/** Milliseconds past the second; always 0 when rounded to whole seconds. */
+	ms: number
 }
 
 /**
- * The time part of a serial: `13:30`, with seconds when there are any (`13:30:15`), and with
- * milliseconds only when `precise` (the saved form, so a value from NOW reads back the same).
+ * A serial split into day and time from ONE rounded count of milliseconds, so a time that rounds up past a
+ * second, or past midnight, carries into the second, or the day, instead of being written apart from it.
+ * @param precise - round to the millisecond (the saved form); otherwise to the whole second
  */
-function isoTime(serial: number, precise: boolean): string {
-	const { hour, minute, second } = timeParts(serial)
-	const ms = Math.round((serial - Math.floor(serial)) * msPerDay) % 1000
-	const base = `${pad(hour)}:${pad(minute)}`
-	if (precise && ms !== 0) return `${base}:${pad(second)}.${String(ms).padStart(3, '0')}`
-	return second === 0 ? base : `${base}:${pad(second)}`
+function moment(serial: number, precise: boolean): Moment {
+	const step = precise ? 1 : 1000
+	const total = Math.round((serial * msPerDay) / step) * step
+	const day = Math.floor(total / msPerDay)
+	const time = total - day * msPerDay
+	return {
+		day,
+		hour: Math.floor(time / msPerHour),
+		minute: Math.floor((time % msPerHour) / msPerMinute),
+		second: Math.floor((time % msPerMinute) / 1000),
+		ms: time % 1000
+	}
+}
+
+/** The date part of a whole-day serial as `2026-12-24`. */
+function isoDate(day: number): string {
+	const { year, month, day: date } = dateParts(day)
+	return `${String(year).padStart(4, '0')}-${pad(month)}-${pad(date)}`
+}
+
+/** The time part as `13:30`, with seconds when there are any (`13:30:15`) and milliseconds when there are any (`13:30:15.250`). */
+function isoTime(at: Moment): string {
+	const base = `${pad(at.hour)}:${pad(at.minute)}`
+	if (at.ms !== 0) return `${base}:${pad(at.second)}.${String(at.ms).padStart(3, '0')}`
+	return at.second === 0 ? base : `${base}:${pad(at.second)}`
 }
 
 /**
  * The text of a date value: `2026-12-24`, `13:30` or `2026-12-24 13:30`.
- * @param precise - keep milliseconds (the exact, saved form); shown forms stop at seconds
+ * @param precise - keep milliseconds (the exact, saved form, which reads back to within a millisecond; a
+ *   value from NOW may differ in the float's last bits); shown forms are rounded to the second
  */
 export function dateText(value: DateValue, precise = false): string {
-	if (value.part === 'date') return isoDate(value.serial)
-	if (value.part === 'time') return isoTime(value.serial, precise)
-	return `${isoDate(value.serial)} ${isoTime(value.serial, precise)}`
+	const at = moment(value.serial, precise)
+	if (value.part === 'date') return isoDate(Math.floor(value.serial))
+	if (value.part === 'time') return isoTime(at)
+	return `${isoDate(at.day)} ${isoTime(at)}`
 }
 
 /** The shapes `dateText` writes, and only those, so `10/12/2026` or `Dec 10` never read back as a saved date. */

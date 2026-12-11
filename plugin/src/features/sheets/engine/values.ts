@@ -17,7 +17,8 @@
 */
 
 import { orderValues, sameValue as sameAnyValue } from '../../math/compare'
-import { richToNumber } from '../../math/coerce'
+import { plainNumber, richToNumber } from '../../math/coerce'
+import { pendingConversion } from '../../math/kinds/quantity'
 import { isRich } from '../../math/value'
 import { exactText } from '../../math/value-text'
 import type { CellRange } from '../address'
@@ -127,16 +128,30 @@ export function toNumber(value: Scalar, fn = 'ADD', position = 1): number | Cell
 }
 
 /**
- * The number a value inside a reference or array counts as for the range functions (SUM, COUNT, SUMIF,
- * SUMPRODUCT…): a number as it is, a rich value as the number it stands for where Sheets would have one (an
- * exact fraction's float, a date's serial, a dimensionless or angle quantity). Null for anything else, which
- * they skip as they skip text: a complex number or `5 km` would be text in Sheets.
+ * The number a value counts as for the aggregates and range functions (SUM, AVERAGE, COUNT, SUMIF,
+ * SUMPRODUCT…) and the status bar: a number as it is, a rich value as the number it stands for (an exact
+ * fraction's float, a date's serial, a quantity's amount in its own unit, never radians). Null for the kinds
+ * with no number (a complex number, an expression…), which they skip as they skip text.
+ * → NOTE: only a single function argument (`SIN(30°)`) reads an angle in radians (`toNumber`); `SUM(30°, 60°)`
+ *   is 90. Amounts in two units can't be added: see `unitConflict`.
  */
 export function rangeNumber(value: Scalar): number | null {
 	if (typeof value === 'number') return value
-	if (!isRich(value)) return null
-	const number = richToNumber(value, 'RANGE', 1)
-	return isCellError(number) ? null : number
+	return isRich(value) ? plainNumber(value) : null
+}
+
+/** The unit of a quantity with one, else null: what `unitConflict` collects. */
+export const unitOf = (value: Scalar): string | null => (isRich(value) && value.kind === 'quantity' && value.unit !== '' ? value.unit : null)
+
+/**
+ * The error for an aggregate that read quantities in more than one unit (`SUM` over km and mi), whose amounts
+ * can't be added up; null for one unit or none. A plain number counts as unitless and never conflicts.
+ * → NOTE: the Unit conversions task may convert same-dimension units (km and mi) here instead of refusing.
+ */
+export function unitConflict(units: ReadonlySet<string>): CellError | null {
+	if (units.size < 2) return null
+	const [first, second] = units
+	return pendingConversion(first, second)
 }
 
 /** Text as a number when it reads as one (number, percent, date, time, currency); `""` is 0; null otherwise. */

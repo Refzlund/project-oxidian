@@ -53,6 +53,11 @@ describe('reviving after a worker message', () => {
 		expect(isRich(revive({ kind: 'exact', num: 1n, den: 0n }))).toBe(false)
 	})
 
+	test('an expression node of a type this copy doesn’t know is a bug, and says so', () => {
+		const cloned = { kind: 'expression', node: { type: 'matrix', rows: [] } }
+		expect(() => revive(cloned)).toThrow('matrix')
+	})
+
 	test('the mark is the shared Symbol.for key, so a value from another copy of the module still counts', () => {
 		expect<symbol>(richMark).toBe(Symbol.for('oxidian.value'))
 		expect(isRich({ [Symbol.for('oxidian.value')]: true, kind: 'complex', re: 1, im: 0 })).toBe(true)

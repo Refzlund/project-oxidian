@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { compareValues, equalValues, orderValues, sameValue } from './compare'
+import { compareValues, equalValues, identityOf, orderValues, sameValue } from './compare'
 import { complex, dateValue, exact, expression, interval, quantity, solutions } from './value'
 
 /** An error's code, or the answer itself. */
@@ -38,6 +38,9 @@ describe('`=` and `<`', () => {
 		expect(equalValues(exact(1n, 10n), 0.1)).toBe(true)
 		expect(compareValues(exact(1n, 3n), 0.5)).toBe(-1)
 		expect(equalValues(exact(0n), null)).toBe(true)
+		// The 15th digit decides: 15 threes equal 1/3, 14 don't.
+		expect(equalValues(exact(1n, 3n), 0.333333333333333)).toBe(true)
+		expect(equalValues(exact(1n, 3n), 0.33333333333333)).toBe(false)
 	})
 
 	test('complex numbers only have = and <>', () => {
@@ -86,5 +89,23 @@ describe('the total order (sort functions, MATCH, SWITCH)', () => {
 		expect(orderValues(quantity(5, 'km'), quantity(5, 'm'))).not.toBe(0)
 		expect(orderValues(quantity(5, 'km'), 5)).not.toBe(0)
 		expect(orderValues(exact(1n, 2n), 0.5)).toBe(0)
+	})
+})
+
+describe('identityOf: what UNIQUE and COUNTUNIQUE tell apart', () => {
+	test('a value equal to a float is that float; one that isn’t keeps its exact text', () => {
+		expect(identityOf(exact(1n, 2n))).toEqual(identityOf(0.5))
+		expect(identityOf(dateValue(46380, 'date'))).toEqual(identityOf(46380))
+		expect(identityOf(quantity(5, ''))).toEqual(identityOf(5))
+		expect(identityOf(exact(1n, 3n))).not.toEqual(identityOf(1 / 3))
+		expect(identityOf(exact(2n ** 100n))).not.toEqual(identityOf(exact(2n ** 100n + 1n)))
+		expect(identityOf(quantity(5, 'km'))).not.toEqual(identityOf(5))
+		expect(identityOf(quantity(5, 'km'))).not.toEqual(identityOf(quantity(5, 'm')))
+	})
+
+	test('plain values keep the identity they always had', () => {
+		expect(identityOf(1)).toEqual(['number', 1])
+		expect(identityOf('A')).toEqual(['string', 'A'])
+		expect(identityOf({ error: '#N/A', message: 'x' })).toEqual({ error: '#N/A' })
 	})
 })

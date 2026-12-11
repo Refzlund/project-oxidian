@@ -20,7 +20,7 @@ import { compareText, err } from '../sheets/engine/values'
 import { isCellError, type CellError } from '../sheets/model'
 import { complexEquals } from './kinds/complex'
 import { dateEquals } from './kinds/date'
-import { compareExact, exactEquals, exactToNumber } from './kinds/exact'
+import { compareExact, exactAsFloat, exactEquals, exactToNumber } from './kinds/exact'
 import { compareQuantities, pendingConversion, quantityEquals } from './kinds/quantity'
 import { exactText } from './value-text'
 import { isRich, type Exact, type Rich, type Scalar } from './value'
@@ -189,12 +189,39 @@ export function orderValues(a: Scalar, b: Scalar): number {
 /** A quantity's unit, `''` for any other value. */
 const unitOf = (value: Scalar): string => (isRich(value) && value.kind === 'quantity' ? value.unit : '')
 
-/** The rank of a value in the total order: numbers 0, text 1, booleans 2, errors 3. */
-function totalRank(value: Scalar): number {
+/**
+ * The rank of a value in the total order: numbers 0 (exact values, dates and quantities included; a blank too),
+ * text 1 (complex numbers, expressions, solutions and intervals included), booleans 2, errors 3. Lookups only
+ * compare values of one rank (`lookup.ts` `sameKind`), so MATCH finds an exact 1/2 for 0.5.
+ */
+export function totalRank(value: Scalar): number {
 	if (orderNumber(value) !== null) return 0
 	if (typeof value === 'boolean') return 2
 	if (isCellError(value)) return 3
 	return 1
+}
+
+/**
+ * What UNIQUE and COUNTUNIQUE tell values apart by, as a JSON-able value: plain values by their type and value
+ * (text keeps its case), errors by code. A rich value that is exactly a float, a date and a unitless quantity
+ * count as that number (an exact 1/2 is 0.5, as `=` says); other exact values by their exact text (2^100 and
+ * 2^100 + 1 differ); quantities with a unit by amount and unit; the text-ranked kinds as their exact text.
+ */
+export function identityOf(value: Scalar): unknown {
+	if (isCellError(value)) return { error: value.error }
+	if (!isRich(value)) return [typeof value, value]
+	switch (value.kind) {
+		case 'exact': {
+			const float = exactAsFloat(value)
+			return float === null ? ['exact', exactText(value)] : ['number', float]
+		}
+		case 'date':
+			return ['number', value.serial]
+		case 'quantity':
+			return value.unit === '' ? ['number', value.value] : ['quantity', value.value, value.unit]
+		default:
+			return ['string', exactText(value)]
+	}
 }
 
 /** The number a value orders as in the total order, quantities by their amount; null for the text-ranked kinds. */

@@ -6,6 +6,7 @@
 	and below, as in Sheets (see `workbook.ts`).
 */
 
+import { identityOf } from '../../../math/compare'
 import { valueKey } from '../../../math/value-key'
 import { maxCols, maxRows } from '../../address'
 import { isCellError } from '../../model'
@@ -16,8 +17,8 @@ import { define, type FunctionDefinition } from './definition'
 /** The most cells an array function builds (Google Sheets' limit for a whole spreadsheet). */
 const maxArrayCells = 10_000_000
 
-/** A key that tells rows apart for UNIQUE: values with their type, text keeping its case (as Sheets does). */
-const rowKey = (row: Scalar[]) => valueKey(row.map((value) => (isCellError(value) ? { error: value.error } : [typeof value, value])))
+/** A key that tells rows apart for UNIQUE: values with their type, text keeping its case (as Sheets does; `identityOf`). */
+const rowKey = (row: Scalar[]) => valueKey(row.map(identityOf))
 
 /** UNIQUE: the distinct rows (or columns) in first-seen order; with `exactly_once`, only those that occur once. */
 function unique(args: Value[]): Value {

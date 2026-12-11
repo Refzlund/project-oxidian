@@ -7,8 +7,9 @@
 	(`5 km + 2 mi`, `km * km`, comparing km with mi) waits for the Unit conversions task, and until
 	then is a `#VALUE!` that says so (`pendingConversion`).
 
-	→ NOTE: angles are the one unit Sheets functions read without conversion tables: `SIN(30°)` takes
-	  30° as π/6 radians (`quantityToReal`).
+	→ NOTE: angles are the one unit a single Sheets function argument reads without conversion tables:
+	  `SIN(30°)` takes 30° as π/6 radians (`quantityToReal`). Aggregates read the amount, so
+	  `SUM(30°, 60°)` is 90 (`engine/values.ts` `rangeNumber`).
 */
 
 import type { CellError } from '../../sheets/model'
@@ -16,9 +17,15 @@ import { err } from '../../sheets/engine/values'
 import type { TextStyle } from '../text-style'
 import { quantity, type Quantity } from '../value'
 
-/** The text of a quantity in a style: `5 km`; a dimensionless one is just its number. */
+/** Units written right after the number, with no space: `30°`, as an angle is written by hand. */
+const closeUnits = new Set(['°', '′', '″'])
+
+/** What follows a quantity's number: ` km`, `°`, or nothing for a dimensionless one. */
+export const unitSuffix = (unit: string): string => (unit === '' || closeUnits.has(unit) ? unit : ` ${unit}`)
+
+/** The text of a quantity in a style: `5 km`, `30°`; a dimensionless one is just its number. */
 export function quantityText(value: Quantity, style: TextStyle): string {
-	return value.unit === '' ? style.number(value.value) : `${style.number(value.value)} ${value.unit}`
+	return `${style.number(value.value)}${unitSuffix(value.unit)}`
 }
 
 /** A number then a unit that starts with a letter, `°` or `%`: `5 km`, `30°`, `-2.5 m/s^2` (so `1/0` is no quantity). */

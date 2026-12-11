@@ -49,6 +49,25 @@ describe('how each kind is written', () => {
 		expect(exactText(dateValue(46380 + 0.5 + 0.25 / 86_400, 'datetime'))).toBe('2026-12-24 12:00:00.250')
 	})
 
+	test('a date-time is written from one rounded count, so rounding carries into the second and the day', () => {
+		const lateMs = dateValue(46380 + (12 * 3600 + 0.75) / 86_400, 'datetime')
+		expect(exactText(lateMs)).toBe('2026-12-24 12:00:00.750')
+		expect(noteText(lateMs)).toBe('2026-12-24 12:00:01')
+		const beforeMidnight = dateValue(46380 + 86_399.6 / 86_400, 'datetime')
+		expect(exactText(beforeMidnight)).toBe('2026-12-24 23:59:59.600')
+		expect(noteText(beforeMidnight)).toBe('2026-12-25 00:00')
+		for (const value of [lateMs, beforeMidnight]) {
+			const back = readExact(exactText(value)) as ReturnType<typeof dateValue>
+			expect(Math.abs(back.serial - value.serial) * 86_400_000).toBeLessThan(0.5)
+		}
+	})
+
+	test('an angle is written against its number, as by hand', () => {
+		expect(noteText(quantity(30, '°'))).toBe('30°')
+		expect(cellDisplay(quantity(30, '°'), undefined, 'en-US').text).toBe('30°')
+		expect(readExact('30°')).toEqual(quantity(30, '°'))
+	})
+
 	test('a written answer escapes each `$` the note would read as maths', () => {
 		const answer = expression(bin('*', x, x))
 		expect(insertText(answer, () => false)).toBe('$x * $x')

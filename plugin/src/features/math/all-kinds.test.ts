@@ -57,7 +57,7 @@ const rows: Record<string, Row> = {
 	},
 	complex: { value: complex(3, 4), note: '3 + 4i', cell: '3+4i', align: 'left', number: null, argument: '#VALUE!', saved: '3+4i', joined: '3+4i' },
 	quantity: { value: quantity(5, 'km'), note: '5 km', cell: '5 km', align: 'right', number: 5, argument: '#VALUE!', saved: 5, joined: '5 km' },
-	angle: { value: quantity(30, '°'), note: '30 °', cell: '30 °', align: 'right', number: 30, argument: Math.PI / 6, saved: 30, joined: '30 °' },
+	angle: { value: quantity(30, '°'), note: '30°', cell: '30°', align: 'right', number: 30, argument: Math.PI / 6, saved: 30, joined: '30°' },
 	date: { value: dateValue(46380, 'date'), note: '2026-12-24', cell: '12/24/2026', align: 'right', number: 46380, argument: 46380, saved: '2026-12-24', joined: '2026-12-24' },
 	expression: {
 		value: expression({ type: 'binary', op: '+', left: { type: 'binary', op: '^', left: x, right: { type: 'value', value: 2 } }, right: { type: 'value', value: 1 } }),
@@ -163,12 +163,12 @@ describe('a column holding every kind', () => {
 		const sheet = { sheet: 's1', name: 'Sheet 1', order: 0, filter: { range: `A1:A${column.length}`, columns: {} } }
 		const read: FilterReader = { value: (row) => valueAt(row), shown: (row) => shownInCell(valueAt(row), undefined, 'en-US').text }
 		const listed = columnValues(sheet, 0, read).map((entry) => entry.text)
-		expect(listed.slice(0, 5)).toEqual(['0.5', '5 km', '30 °', '12/24/2026', '1267650600228229401496703205376'])
+		expect(listed.slice(0, 5)).toEqual(['0.5', '5 km', '30°', '12/24/2026', '1267650600228229401496703205376'])
 	})
 
 	test('exports to csv as shown, and raw as the plain number or the exact text', () => {
 		const shown = sheetToCsv(spreadsheet(), 's1', values, { locale: 'en-US' }).replace('﻿', '').split('\r\n')
-		expect(shown.slice(0, all.length)).toEqual(['1/3', '1267650600228229401496703205376', '3+4i', '5 km', '30 °', '12/24/2026', '$x^2 + 1', `"'-7, 7"`, '"INTERVAL(-2, 2)"'])
+		expect(shown.slice(0, all.length)).toEqual(['1/3', '1267650600228229401496703205376', '3+4i', '5 km', '30°', '12/24/2026', '$x^2 + 1', `"'-7, 7"`, '"INTERVAL(-2, 2)"'])
 		const raw = sheetToCsv(spreadsheet(), 's1', values, { raw: true }).replace('﻿', '').split('\r\n')
 		expect(raw.slice(0, all.length)).toEqual(['0.3333333333', '1267650600228229401496703205376', '3+4i', '5', '30', '46380', '$x^2 + 1', '"{-7, 7}"', '"INTERVAL(-2, 2)"'])
 	})
@@ -183,7 +183,8 @@ describe('a column holding every kind', () => {
 		expect(cell('A1')).toBe(`<v>${1 / 3}</v>`)
 		expect(styles).toContain('formatCode="# ?/?"')
 		expect(cell('A4')).toBe('<v>5</v>')
-		expect(styles).toContain('formatCode="0.###&quot; km&quot;"')
+		expect(styles).toContain('formatCode="General&quot; km&quot;"')
+		expect(styles).toContain('formatCode="General&quot;°&quot;"')
 		expect(cell('A6')).toBe('<v>46380</v>')
 		for (const text of ['1267650600228229401496703205376', '3+4i', '$x^2 + 1', '{-7, 7}', 'INTERVAL(-2, 2)']) expect(strings).toContain(`<t>${text}</t>`)
 	})

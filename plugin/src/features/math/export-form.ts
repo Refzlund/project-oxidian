@@ -9,7 +9,7 @@
 	|----------------------------------|-------------------------------------------|--------------------|
 	| exact                            | a number, shown `# ?/?`; text past 15 digits | its number, or text past 15 digits |
 	| complex                          | text, `3+4i` (Excel's IM functions read it) | `3+4i`           |
-	| quantity                         | its amount, shown `0.###" km"`            | its amount         |
+	| quantity                         | its amount, shown `General" km"`          | its amount         |
 	| date                             | its serial, in a date format              | its serial         |
 	| expression, solutions, interval  | text                                      | its exact text     |
 
@@ -20,6 +20,7 @@
 import type { NumberFormat } from '../sheets/model'
 import { formatCellValue } from '../sheets/number-format'
 import { exactToNumber } from './kinds/exact'
+import { unitSuffix } from './kinds/quantity'
 import { exactText } from './value-text'
 import type { Exact, Rich } from './value'
 
@@ -51,7 +52,8 @@ export function xlsxForm(value: Rich, format: NumberFormat | undefined): XlsxFor
 		}
 		case 'quantity': {
 			const shown = value.unit !== '' && isAutomatic(format)
-			return { kind: 'number', number: value.value, format: shown ? { kind: 'custom', code: `0.###" ${value.unit.replace(/"/g, '')}"` } : format }
+			// (`General`, not `0.###`, which shows 5 as "5.".)
+			return { kind: 'number', number: value.value, format: shown ? { kind: 'custom', code: `General"${unitSuffix(value.unit).replace(/"/g, '')}"` } : format }
 		}
 		case 'date':
 			return { kind: 'number', number: value.serial, format: isAutomatic(format) ? { kind: value.part } : format }

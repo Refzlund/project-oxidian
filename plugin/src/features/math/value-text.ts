@@ -29,7 +29,7 @@ import { dateText, readDate } from './kinds/date'
 import { exactText as fractionText, exactToNumber, readExactFraction } from './kinds/exact'
 import { expressionText } from './kinds/expression'
 import { intervalText, readInterval } from './kinds/interval'
-import { quantityText, readQuantity } from './kinds/quantity'
+import { quantityText, readQuantity, unitSuffix } from './kinds/quantity'
 import { readSolutions, solutionsExactText, solutionsText } from './kinds/solutions'
 import type { TextStyle } from './text-style'
 import { isRich, type Rich, type Scalar } from './value'
@@ -140,7 +140,7 @@ export function cellDisplay(value: Rich, format: NumberFormat | undefined, local
 			return isAutomatic(format) ? { text: fractionText(value) } : formatCellDisplay(exactToNumber(value), format, locale)
 		case 'quantity': {
 			const shown = formatCellDisplay(value.value, format, locale)
-			return { ...shown, text: value.unit === '' ? shown.text : `${shown.text} ${value.unit}` }
+			return { ...shown, text: `${shown.text}${unitSuffix(value.unit)}` }
 		}
 		case 'date':
 			return formatCellDisplay(value.serial, isAutomatic(format) ? { kind: value.part } : format, locale)

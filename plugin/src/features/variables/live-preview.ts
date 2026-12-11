@@ -170,6 +170,8 @@ function insertAnswer(view: EditorView, answer: Answer) {
 	if (shown === null) return
 	const { answerAt } = answer.query
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
+	// → NOTE: the symbolic task, whose expression answers are the first to hold `$`, switches this to
+	//   `math/value-text.ts` `insertText` (it escapes only where the note would read maths).
 	const insert = writtenAnswer(shown, !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt))
 	view.dispatch({
 		changes: { from: answerAt, insert },

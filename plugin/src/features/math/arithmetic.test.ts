@@ -46,6 +46,7 @@ describe('exact arithmetic', () => {
 	test('division by zero is #DIV/0!, as in Sheets', () => {
 		expect(outcome(operate('/', exact(1n, 3n), 0))).toBe('#DIV/0!')
 		expect(outcome(operate('%', exact(1n, 3n), exact(0n)))).toBe('#DIV/0!')
+		expect((operate('%', exact(1n, 3n), exact(0n)) as { message: string }).message).toContain('MOD')
 		expect(outcome(operate('^', exact(0n), -1))).toBe('#DIV/0!')
 	})
 })
@@ -63,6 +64,12 @@ describe('complex arithmetic', () => {
 		const root = operate('^', complex(-4, 0), 0.5) as ReturnType<typeof complex>
 		expect(root.re).toBeCloseTo(0, 12)
 		expect(root.im).toBeCloseTo(2, 12)
+	})
+
+	test('division neither overflows nor underflows at the ends of the float range (Smith’s algorithm)', () => {
+		expect(operate('/', complex(1e200, 1e200), complex(1e200, 1e200))).toEqual(complex(1, 0))
+		expect(operate('/', complex(1, 0), complex(1e-170, 1e-170))).toEqual(complex(5e169, -5e169))
+		expect(operate('/', complex(1, 0), complex(1e-170, 2e-170))).toEqual(complex(2e169, -4e169))
 	})
 
 	test('dividing by 0 + 0i and the remainder are errors', () => {

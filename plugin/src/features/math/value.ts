@@ -233,5 +233,8 @@ function reviveNode(node: SymNode): SymNode {
 			return { type: 'binary', op: node.op, left: reviveNode(node.left), right: reviveNode(node.right) }
 		case 'call':
 			return { type: 'call', name: node.name, args: node.args.map(reviveNode) }
+		default:
+			// A node type this copy doesn't know means the worker and the main thread disagree on the tree: a bug.
+			throw new Error(`Can't revive an expression node of type ${String((node as { type?: unknown }).type)}`)
 	}
 }

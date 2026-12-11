@@ -5,14 +5,18 @@
 	What a rich value turns into where only a plain value will do. Each place has its own rule, as the
 	design's coercion table says:
 
-	| kind                 | Sheets argument                 | chart, stats, sort, filter | saved in `variables` |
-	|----------------------|---------------------------------|----------------------------|----------------------|
-	| exact                | float                           | float                      | float                |
-	| complex              | `re` if `im` is 0, else #VALUE! | gap (sorts as text)        | `3+4i`               |
-	| quantity             | dimensionless or an angle       | magnitude                  | magnitude            |
-	| date                 | serial                          | serial                     | `2026-12-24`         |
-	| expression, interval | #VALUE!                         | gap (sorts as text)        | its text             |
-	| solutions            | its one item, else #VALUE!      | gap (sorts as text)        | its list             |
+	| kind                 | single Sheets argument          | aggregates, chart, stats, sort, filter | saved in `variables` |
+	|----------------------|---------------------------------|----------------------------------------|----------------------|
+	| exact                | float                           | float                                  | float                |
+	| complex              | `re` if `im` is 0, else #VALUE! | gap (counts and sorts as text)         | `3+4i`               |
+	| quantity             | dimensionless, or an angle in radians | its amount, in its own unit      | its amount           |
+	| date                 | serial                          | serial                                 | `2026-12-24`         |
+	| expression, interval | #VALUE!                         | gap (counts and sorts as text)         | its text             |
+	| solutions            | its one item, else #VALUE!      | gap (counts and sorts as text)         | its list             |
+
+	→ KEY: only a single argument reads an angle in radians (`SIN(30°)`); the aggregates read every
+	  quantity by its amount (`SUM(30°, 60°)` is 90) and refuse amounts in two units (`engine/values.ts`
+	  `rangeNumber`, `unitConflict`).
 */
 
 import { err } from '../sheets/engine/values'

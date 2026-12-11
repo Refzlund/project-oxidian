@@ -6,10 +6,11 @@
 	TRUE and blanks are skipped); see `collectNumbers` for direct arguments.
 */
 
+import { identityOf } from '../../../math/compare'
 import { valueKey } from '../../../math/value-key'
 import { isCellError, type CellError } from '../../model'
-import { err, isMatrix, isRange, rangeNumber, toNumber, type Scalar, type Value } from '../values'
-import { collectNumbers, collectValues, failed } from './arguments'
+import { err, isMatrix, isRange, rangeNumber, toNumber, unitConflict, type Scalar, type Value } from '../values'
+import { aggregateArgument, collectNumbers, collectValues, failed, noteUnit } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
 /** Adds numbers. */
@@ -46,7 +47,7 @@ function count(args: Value[]): Value {
 	for (const arg of args) {
 		if (isRange(arg) || isMatrix(arg)) {
 			for (const value of collectValues([arg])) if (rangeNumber(value) !== null) total++
-		} else if (arg !== null && !isCellError(arg) && typeof toNumber(arg) === 'number') total++
+		} else if (arg !== null && !isCellError(arg) && typeof aggregateArgument(arg, 'COUNT', 1) === 'number') total++
 	}
 	return total
 }
@@ -57,6 +58,7 @@ function count(args: Value[]): Value {
  */
 function collectNumbersA(args: readonly Value[], name: string): number[] | CellError {
 	const numbers: number[] = []
+	const units = new Set<string>()
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]
 		if (isRange(arg) || isMatrix(arg)) {
@@ -67,15 +69,17 @@ function collectNumbersA(args: readonly Value[], name: string): number[] | CellE
 				else if (typeof value === 'boolean') numbers.push(value ? 1 : 0)
 				// (A rich value with no number, such as a complex number, would be text in Sheets.)
 				else if (value !== null) numbers.push(0)
+				noteUnit(units, value)
 			}
 			continue
 		}
 		if (arg === null) continue
-		const number = toNumber(arg, name, i + 1)
+		const number = aggregateArgument(arg, name, i + 1)
 		if (isCellError(number)) return number
 		numbers.push(number)
+		noteUnit(units, arg)
 	}
-	return numbers
+	return unitConflict(units) ?? numbers
 }
 
 /**
@@ -93,7 +97,7 @@ function positiveMean(name: string, combine: (numbers: number[]) => number) {
 }
 
 /** A key that tells values apart for COUNTUNIQUE: the value with its type, text keeping its case (as UNIQUE). */
-const distinctKey = (value: Scalar) => valueKey(isCellError(value) ? { error: value.error } : [typeof value, value])
+const distinctKey = (value: Scalar) => valueKey(identityOf(value))
 
 /** The statistical functions (the conditional ones live in `conditional.ts`). */
 export const statisticsFunctions: FunctionDefinition[] = [

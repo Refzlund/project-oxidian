@@ -6,6 +6,7 @@
 	out.
 */
 
+import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
 import { err, isMulti, isRange, rangeNumber, toScalar, type Scalar, type Value } from '../values'
 import { lifted } from './arguments'
@@ -26,13 +27,20 @@ const errorNumbers: Partial<Record<CellError['error'], number>> = {
 	'#N/A': 7
 }
 
+/**
+ * Whether a value is text to ISTEXT and TYPE: text, or a rich value with no number (a complex number, an
+ * expression, solutions, an interval), which Sheets would hold as text. Exact values, quantities and dates are
+ * numbers, as ISNUMBER (`rangeNumber`) says.
+ */
+const readsAsText = (value: Scalar): boolean => typeof value === 'string' || (isRich(value) && rangeNumber(value) === null)
+
 /** TYPE: 1 number (or blank), 2 text, 4 boolean, 16 error, 64 an array or a range of several cells. */
 function typeOf(args: Value[]): Value {
 	const value = args[0]
 	if (isMulti(value)) return 64
 	const scalar = toScalar(value)
 	if (isCellError(scalar)) return 16
-	if (typeof scalar === 'string') return 2
+	if (readsAsText(scalar)) return 2
 	if (typeof scalar === 'boolean') return 4
 	return 1
 }
@@ -41,7 +49,7 @@ function typeOf(args: Value[]): Value {
 export const infoFunctions: FunctionDefinition[] = [
 	test('ISBLANK(value)', 'Returns TRUE when a cell is empty.', (value) => value === null),
 	test('ISNUMBER(value)', 'Returns TRUE when a value is a number (dates included).', (value) => rangeNumber(value) !== null),
-	test('ISTEXT(value)', 'Returns TRUE when a value is text.', (value) => typeof value === 'string'),
+	test('ISTEXT(value)', 'Returns TRUE when a value is text.', readsAsText),
 	test('ISLOGICAL(value)', 'Returns TRUE when a value is TRUE or FALSE.', (value) => typeof value === 'boolean'),
 	test('ISERROR(value)', 'Returns TRUE when a value is any error.', isCellError),
 	test('ISERR(value)', 'Returns TRUE when a value is an error other than #N/A.', (value) => isCellError(value) && value.error !== '#N/A'),
