@@ -12,19 +12,24 @@ import type { JobRequest, WorkerMessage } from '../worker/protocol'
 
 	→ KEY: one job at a time. The engine is single-threaded anyway, and sending one at a time means a
 	  job's time limit counts only its own running time, and a restart loses only that one job.
-	→ KEY: a job past its time limit is rejected ("timeout") and the thread is terminated; the next job
-	  starts a fresh one. After `idleMs` with nothing to do the thread is terminated too (phones need
-	  the memory); the next call starts it again.
-	→ GOTCHA: on the main thread nothing can interrupt a running job; the time limit only stops the
-	  host waiting for it. Jobs that may run long need their own input-size guards there.
-	→ NOTE: a worker that fails or hangs while STARTING is taken to mean this platform refuses workers
-	  (a content security policy refusing `blob:` scripts, say): the host switches to the main thread
-	  for the rest of its life and sends the waiting jobs there.
+	→ KEY: a worker job past its time limit is rejected ("timeout") and the worker terminated; the next
+	  job starts a fresh one. After `idleMs` with nothing to do the worker is terminated too (phones
+	  need the memory); the next call starts it again.
+	→ KEY: the main thread takes over only when a worker is REFUSED: the platform has none, its
+	  constructor throws, or it reports an error before it is ready. That lasts for the host's life,
+	  and the reason is logged. A worker that is merely SLOW to start fails the jobs waiting for it
+	  ("unavailable") and the next job tries a worker again, so heavy work isn't moved onto the main
+	  thread for a hiccup.
+	→ GOTCHA: on the main thread nothing interrupts a job. A synchronous job (every library call) hands
+	  its answer back before the time-limit timer can fire, so its answer is accepted however long it
+	  took, and typing froze meanwhile. Jobs that may run long need their own input-size guards there.
+	→ NOTE: on the main thread the engine is kept once started, never stopped when idle: starting it
+	  again would block typing for its whole start-up (about a quarter of a second on a desktop).
 */
 
 /** A started engine: a Web Worker, or the main-thread stand-in with the same interface. */
 export interface EngineThread {
-	/** Sends one job. */
+	/** Sends one job. Throws `DataCloneError` (a DOMException) when the job's arguments can't be cloned. */
 	postMessage(message: JobRequest): void
 	/** Stops the thread for good; it sends nothing afterwards. */
 	terminate(): void
@@ -39,7 +44,10 @@ export type EngineMode = 'worker' | 'main-thread'
 
 /** What the host needs from its surroundings; the browser's is `browser-platform.ts`, tests pass fakes. */
 export interface HostPlatform {
-	/** Starts `source` in a Web Worker, or answers null where this platform has no workers or Blob URLs. */
+	/**
+	 * Starts `source` in a Web Worker, or answers null where this platform has no workers or Blob URLs.
+	 * Throws a DOMException when the platform refuses this worker (a content security policy, say).
+	 */
 	startWorker(source: string): EngineThread | null
 	/** Starts `source` on the main thread (the fallback). */
 	startMainThread(source: string): EngineThread
@@ -49,21 +57,23 @@ export interface HostPlatform {
 	clearTimer(handle: unknown): void
 	/** Milliseconds, for measuring start-up. */
 	now(): number
+	/** Says something a developer looking into slow or missing maths needs to know (the console, in Obsidian). */
+	warn(message: string): void
 }
 
 /** The host's time limits, in milliseconds. */
 export interface HostLimits {
 	/** How long one job may run, and how long the engine may take to start, before the host gives up. */
 	timeLimitMs: number
-	/** How long the engine may sit with no jobs before it is terminated. */
+	/** How long a worker may sit with no jobs before it is terminated. */
 	idleMs: number
 }
 
 /**
  * Why a job has no answer:
- * - `failed`: the job threw, or the engine crashed while running it;
+ * - `failed`: the job threw, its arguments couldn't be sent, or the engine crashed while running it;
  * - `timeout`: it ran past its time limit;
- * - `unavailable`: the engine can't start on this platform at all;
+ * - `unavailable`: the engine didn't start (for now, or, when the main thread can't run it either, for good);
  * - `stopped`: the host was disposed (the plugin unloaded).
  */
 export type MathJobFailure = 'failed' | 'timeout' | 'unavailable' | 'stopped'
@@ -73,8 +83,13 @@ export class MathJobError extends Error {
 	/** Why the job has no answer. */
 	readonly reason: MathJobFailure
 
-	constructor(reason: MathJobFailure, message: string) {
-		super(message)
+	/**
+	 * @param reason - why the job has no answer
+	 * @param message - the reason in words, for whoever shows it
+	 * @param options - the underlying error, when there is one
+	 */
+	constructor(reason: MathJobFailure, message: string, options?: ErrorOptions) {
+		super(message, options)
 		this.name = 'MathJobError'
 		this.reason = reason
 	}
@@ -103,8 +118,10 @@ export class MathHost {
 	#thread: EngineThread | null = null
 	#ready = false
 	#startedAt = 0
-	/** Set once a worker failed to start: from then on the main thread runs the engine. */
+	/** Set once a worker was refused: from then on the main thread runs the engine. */
 	#workerRefused = false
+	/** Set once the main thread couldn't run the engine either: every later job fails at once with this. */
+	#unavailable: string | null = null
 	#queue: Call[] = []
 	#running: Call | null = null
 	/** The running job's time limit, or the start-up limit while the thread starts. */
@@ -116,7 +133,7 @@ export class MathHost {
 
 	/**
 	 * @param source - the engine's whole code as script text (`virtual:math-worker`)
-	 * @param platform - workers, timers and the clock
+	 * @param platform - workers, timers, the clock and the console
 	 * @param limits - the time limits; see `HostLimits`
 	 */
 	constructor(source: string, platform: HostPlatform, limits: HostLimits) {
@@ -145,6 +162,7 @@ export class MathHost {
 	 */
 	run(fn: string, args: unknown[] = [], timeLimitMs = this.#limits.timeLimitMs): Promise<unknown> {
 		if (this.#disposed) return Promise.reject(new MathJobError('stopped', 'The maths engine has stopped.'))
+		if (this.#unavailable !== null) return Promise.reject(this.#unavailableError(this.#unavailable))
 		return new Promise((resolve, reject) => {
 			this.#queue.push({ request: { id: this.#nextId++, fn, args }, timeLimitMs, resolve, reject })
 			this.#cancelIdle()
@@ -171,13 +189,22 @@ export class MathHost {
 		const call = this.#queue.shift() as Call
 		this.#running = call
 		this.#limitTimer = this.#platform.setTimer(() => this.#timedOut(call), call.timeLimitMs)
-		this.#thread.postMessage(call.request)
+		try {
+			this.#thread.postMessage(call.request)
+		} catch (error) {
+			// Arguments structured clone refuses (a function, a class instance). Without this the job would
+			// hold the engine until its time limit, and then a healthy worker would be terminated for it.
+			if (!(error instanceof DOMException && error.name === 'DataCloneError')) throw error
+			this.#clearLimit()
+			this.#running = null
+			call.reject(new MathJobError('failed', `The arguments of ${call.request.fn} can't be sent to the maths engine: ${error.message}`, { cause: error }))
+			this.#next()
+		}
 	}
 
-	/** Starts the engine: a worker unless one was refused before, else the main-thread fallback. */
+	/** Starts the engine: a worker unless one was refused, else the main-thread fallback. */
 	#startThread() {
-		const worker = this.#workerRefused ? null : this.#platform.startWorker(this.#source)
-		if (!worker) this.#workerRefused = true
+		const worker = this.#workerRefused ? null : this.#startWorker()
 		const thread = worker ?? this.#platform.startMainThread(this.#source)
 
 		this.#thread = thread
@@ -187,13 +214,29 @@ export class MathHost {
 		thread.onmessage = ({ data }) => {
 			if (thread === this.#thread) this.#received(data)
 		}
-		thread.onerror = (event) => {
-			if (thread === this.#thread) this.#threadFailed(event.message || 'an error with no message')
+		thread.onerror = (event) => this.#threadFailed(event.message || 'an error with no message')
+		this.#limitTimer = this.#platform.setTimer(() => this.#startTimedOut(), this.#limits.timeLimitMs)
+	}
+
+	/** A worker, or null (and the main thread from now on) when this platform refuses one. */
+	#startWorker(): EngineThread | null {
+		let worker: EngineThread | null
+		try {
+			worker = this.#platform.startWorker(this.#source)
+		} catch (error) {
+			// The documented refusals of `new Worker` (SecurityError, NetworkError, SyntaxError) are DOMExceptions.
+			if (!(error instanceof DOMException)) throw error
+			this.#fallBack(`the Worker constructor refused it (${error.name}: ${error.message})`)
+			return null
 		}
-		this.#limitTimer = this.#platform.setTimer(
-			() => this.#threadFailed(`it did not start within ${this.#limits.timeLimitMs / 1000} s`),
-			this.#limits.timeLimitMs
-		)
+		if (!worker) this.#fallBack('this platform has no Web Workers or Blob URLs')
+		return worker
+	}
+
+	/** Moves the engine to the main thread for the host's life, and says why. */
+	#fallBack(reason: string) {
+		this.#workerRefused = true
+		this.#platform.warn(`Oxidian: maths runs on the main thread from now on, as the worker can't start: ${reason}`)
 	}
 
 	/** Handles one message from the current engine. */
@@ -205,9 +248,8 @@ export class MathHost {
 			return this.#pump()
 		}
 
-		const call = this.#running
-		// Only the running job can be answered; anything else is from a call already given up on.
-		if (!call || call.request.id !== message.id) return
+		// Only the running job has been sent to this thread, so the reply is its.
+		const call = this.#running as Call
 		this.#clearLimit()
 		this.#running = null
 		if (message.ok) call.resolve(message.value)
@@ -215,26 +257,35 @@ export class MathHost {
 		this.#next()
 	}
 
-	/** The engine threw outside a job, or couldn't start: see the section above for what follows. */
+	/** The engine reported an error: a refusal while starting, or a crash while running. See the section above. */
 	#threadFailed(reason: string) {
 		const starting = !this.#ready
-		const wasWorker = !this.#workerRefused
 		const running = this.#running
 		this.#running = null
 		this.#stopThread()
 
-		if (starting && wasWorker) {
-			this.#workerRefused = true
+		if (starting && !this.#workerRefused) {
+			this.#fallBack(reason)
 			return this.#pump()
 		}
 		if (starting) {
-			for (const call of this.#queue.splice(0)) {
-				call.reject(new MathJobError('unavailable', `The maths engine can't start here: ${reason}`))
-			}
+			this.#unavailable = reason
+			this.#platform.warn(`Oxidian: maths is unavailable, as the main thread can't run the engine either: ${reason}`)
+			for (const call of this.#queue.splice(0)) call.reject(this.#unavailableError(reason))
 			return
 		}
 		running?.reject(new MathJobError('failed', `The maths engine stopped while running ${running.request.fn}: ${reason}`))
 		this.#next()
+	}
+
+	/** The engine didn't say it was ready in time: fail the waiting jobs; the next job tries again. */
+	#startTimedOut() {
+		this.#limitTimer = null
+		const where = this.mode === 'worker' ? 'worker' : 'engine on the main thread'
+		const reason = `the maths ${where} did not start within ${this.#limits.timeLimitMs / 1000} s`
+		this.#stopThread()
+		this.#platform.warn(`Oxidian: ${reason}; the next maths job tries again.`)
+		for (const call of this.#queue.splice(0)) call.reject(new MathJobError('unavailable', `The maths engine isn't available: ${reason}.`))
 	}
 
 	/** The running job passed its time limit: give up on it and terminate the engine with it. */
@@ -246,10 +297,17 @@ export class MathHost {
 		this.#next()
 	}
 
-	/** After a job settles: the next one, or the idle countdown when there's none. */
+	/** After a job settles: the next one, or (for a worker) the idle countdown when there's none. */
 	#next() {
 		if (this.#queue.length) return this.#pump()
-		if (this.#thread) this.#idleTimer = this.#platform.setTimer(() => this.#stopThread(), this.#limits.idleMs)
+		if (this.#thread && this.mode === 'worker') {
+			this.#idleTimer = this.#platform.setTimer(() => this.#stopThread(), this.#limits.idleMs)
+		}
+	}
+
+	/** The rejection for a job when the main thread can't run the engine. */
+	#unavailableError(reason: string): MathJobError {
+		return new MathJobError('unavailable', `The maths engine can't start here: ${reason}`)
 	}
 
 	/** Terminates the engine (if any) and cancels its timers. */

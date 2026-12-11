@@ -65,6 +65,16 @@ describe('virtual:math-worker', () => {
 		expect(host.lastStart?.mode).toBe('main-thread')
 	}, 60_000)
 
+	test('arguments that cannot be cloned fail at once, in a worker and on the main thread alike', async () => {
+		for (const host of [realHost(), realHost({ workers: false })]) {
+			expect(await host.run('mathjs.evaluate', ['1+1'])).toBe('2')
+			const started = performance.now()
+			await expect(host.run('mathjs.evaluate', [() => 1])).rejects.toMatchObject({ reason: 'failed' })
+			expect(await host.run('mathjs.evaluate', ['2+2'])).toBe('4')
+			expect(performance.now() - started).toBeLessThan(5_000)
+		}
+	}, 60_000)
+
 	test("a job's error comes back as a failed job, not a crashed engine", async () => {
 		const host = realHost()
 		await expect(host.run('mathjs.evaluate', ['1 +'])).rejects.toMatchObject({ reason: 'failed' })

@@ -11,8 +11,9 @@ class FakeThread implements EngineThread {
 
 	constructor(readonly kind: 'worker' | 'main-thread') {}
 
+	/** Clones what it is sent, as a worker does, so it throws `DataCloneError` for what a worker would. */
 	postMessage(message: JobRequest) {
-		this.posted.push(message)
+		this.posted.push(structuredClone(message))
 	}
 	terminate() {
 		this.terminated = true
@@ -35,15 +36,20 @@ class FakeThread implements EngineThread {
 	}
 }
 
-/** A platform with a hand-advanced clock; `workers: false` is a platform with no Web Workers. */
-function fakePlatform({ workers = true } = {}) {
+/**
+ * A platform with a hand-advanced clock and a recorded console. `workers: false` is a platform with no
+ * Web Workers; `'refused'` one whose Worker constructor throws, as under a content security policy.
+ */
+function fakePlatform({ workers = true as boolean | 'refused' } = {}) {
 	let time = 0
 	let nextHandle = 1
 	const timers = new Map<number, { at: number; callback: () => void }>()
 	const threads: FakeThread[] = []
+	const warnings: string[] = []
 
 	const platform: HostPlatform = {
 		startWorker() {
+			if (workers === 'refused') throw new DOMException("Refused to create a worker from 'blob:'", 'SecurityError')
 			if (!workers) return null
 			const thread = new FakeThread('worker')
 			threads.push(thread)
@@ -62,7 +68,8 @@ function fakePlatform({ workers = true } = {}) {
 		clearTimer(handle) {
 			timers.delete(handle as number)
 		},
-		now: () => time
+		now: () => time,
+		warn: (message) => void warnings.push(message)
 	}
 
 	/** Moves the clock on, firing due timers in order. */
@@ -78,7 +85,7 @@ function fakePlatform({ workers = true } = {}) {
 		time = until
 	}
 
-	return { platform, threads, advance, pendingTimers: () => timers.size }
+	return { platform, threads, warnings, advance, pendingTimers: () => timers.size }
 }
 
 const limits = { timeLimitMs: 10_000, idleMs: 120_000 }
@@ -133,6 +140,39 @@ describe('MathHost', () => {
 		expect(next.value).toBe('2')
 		expect(threads).toHaveLength(1)
 		expect(threads[0].terminated).toBe(false)
+	})
+
+	test('arguments that cannot be cloned fail that job at once; the engine and the queue carry on', async () => {
+		const { platform, threads, advance } = fakePlatform()
+		const host = new MathHost('source', platform, limits)
+		const before = track(host.run('mathjs.evaluate', ['1+1']))
+		const unclonable = track(host.run('mathjs.evaluate', [() => 1]))
+		const after = track(host.run('mathjs.evaluate', ['2+2']))
+		threads[0].ready()
+		threads[0].answer('2')
+		await flush()
+		expect(before.value).toBe('2')
+		expect(unclonable.error?.reason).toBe('failed')
+		expect(unclonable.error?.message).toStartWith("The arguments of mathjs.evaluate can't be sent to the maths engine:")
+		expect((unclonable.error?.cause as DOMException).name).toBe('DataCloneError')
+
+		// The next job was sent straight away, with no wait for a time limit.
+		expect(threads[0].posted.map((job) => job.args)).toEqual([['1+1'], ['2+2']])
+		advance(1)
+		threads[0].answer('4')
+		await flush()
+		expect(after.value).toBe('4')
+		expect(threads).toHaveLength(1)
+		expect(threads[0].terminated).toBe(false)
+	})
+
+	test('an unclonable last job leaves the idle countdown running', () => {
+		const { platform, threads, advance } = fakePlatform()
+		const host = new MathHost('source', platform, limits)
+		track(host.run('a', [() => 1]))
+		threads[0].ready()
+		advance(120_000)
+		expect(threads[0].terminated).toBe(true)
 	})
 
 	test('sends one job at a time, in order', async () => {
@@ -290,13 +330,16 @@ describe('MathHost falls back to the main thread', () => {
 		expect(host.lastStart?.mode).toBe('main-thread')
 	})
 
-	test('when the worker fails before it is ready, and stays there for later starts', async () => {
-		const { platform, threads, advance } = fakePlatform()
+	test('when the worker reports an error before it is ready, says why, and stays there', async () => {
+		const { platform, threads, warnings, advance } = fakePlatform()
 		const host = new MathHost('source', platform, limits)
 		const call = track(host.run('mathjs.evaluate', ['1']))
 		threads[0].crash('Refused to create a worker from blob:')
 		expect(threads[0].terminated).toBe(true)
 		expect(threads[1].kind).toBe('main-thread')
+		expect(warnings).toEqual([
+			"Oxidian: maths runs on the main thread from now on, as the worker can't start: Refused to create a worker from blob:"
+		])
 
 		threads[1].ready()
 		expect(threads[1].posted.map((job) => job.fn)).toEqual(['mathjs.evaluate'])
@@ -304,27 +347,86 @@ describe('MathHost falls back to the main thread', () => {
 		await flush()
 		expect(call.value).toBe('1')
 
-		advance(120_000)
+		// Never stopped when idle: starting it again would block typing for its whole start-up.
+		advance(10 * 60_000)
+		expect(threads[1].terminated).toBe(false)
 		track(host.run('again'))
-		expect(threads[2].kind).toBe('main-thread')
+		expect(threads).toHaveLength(2)
+		expect(threads[1].posted.map((job) => job.fn)).toEqual(['mathjs.evaluate', 'again'])
 	})
 
-	test('when the worker never says it is ready', () => {
-		const { platform, threads, advance } = fakePlatform()
+	test('when the Worker constructor throws, and says why', () => {
+		const { platform, threads, warnings } = fakePlatform({ workers: 'refused' })
 		const host = new MathHost('source', platform, limits)
 		track(host.run('a'))
-		advance(10_000)
-		expect(threads[0].terminated).toBe(true)
-		expect(threads[1].kind).toBe('main-thread')
+		expect(threads.map((thread) => thread.kind)).toEqual(['main-thread'])
+		expect(warnings).toEqual([
+			"Oxidian: maths runs on the main thread from now on, as the worker can't start: the Worker constructor refused it (SecurityError: Refused to create a worker from 'blob:')"
+		])
 	})
 
-	test('and reports the engine unavailable when the main thread cannot start it either', async () => {
-		const { platform, threads } = fakePlatform({ workers: false })
+	test('but not for a bug in starting the worker, which reaches the caller', async () => {
+		const { platform, threads, warnings } = fakePlatform()
+		const buggy: HostPlatform = {
+			...platform,
+			startWorker() {
+				throw new TypeError('source.split is not a function')
+			}
+		}
+		const host = new MathHost('source', buggy, limits)
+		// Tracked rather than awaited: were the bug taken for a refusal, the call would wait for good.
+		const call = track(host.run('a'))
+		await flush()
+		expect(call.error).toBeInstanceOf(TypeError)
+		expect(threads).toHaveLength(0)
+		expect(warnings).toEqual([])
+		expect(host.mode).toBe('worker')
+	})
+
+	test('and says why when the platform has no workers', () => {
+		const { platform, warnings } = fakePlatform({ workers: false })
+		track(new MathHost('source', platform, limits).run('a'))
+		expect(warnings).toEqual(["Oxidian: maths runs on the main thread from now on, as the worker can't start: this platform has no Web Workers or Blob URLs"])
+	})
+
+	test('and reports the engine unavailable when the main thread cannot start it either, from then on', async () => {
+		const { platform, threads, warnings } = fakePlatform({ workers: false })
 		const host = new MathHost('source', platform, limits)
 		const call = track(host.run('a'))
+		const queued = track(host.run('b'))
 		threads[0].crash('EvalError: unsafe-eval is not allowed')
 		await flush()
 		expect(call.error?.reason).toBe('unavailable')
 		expect(call.error?.message).toBe("The maths engine can't start here: EvalError: unsafe-eval is not allowed")
+		expect(queued.error?.reason).toBe('unavailable')
+		expect(warnings.at(-1)).toBe("Oxidian: maths is unavailable, as the main thread can't run the engine either: EvalError: unsafe-eval is not allowed")
+
+		// Remembered: no new attempt (each would evaluate the whole engine on the main thread again).
+		const later = track(host.run('c'))
+		await flush()
+		expect(later.error?.reason).toBe('unavailable')
+		expect(threads).toHaveLength(1)
+	})
+})
+
+describe('MathHost when the engine is slow to start', () => {
+	test('fails the waiting jobs as unavailable, says why, and tries a worker again for the next job', async () => {
+		const { platform, threads, warnings, advance } = fakePlatform()
+		const host = new MathHost('source', platform, limits)
+		const call = track(host.run('a'))
+		advance(10_000)
+		await flush()
+		expect(threads[0].terminated).toBe(true)
+		expect(call.error?.reason).toBe('unavailable')
+		expect(call.error?.message).toBe("The maths engine isn't available: the maths worker did not start within 10 s.")
+		expect(warnings).toEqual(['Oxidian: the maths worker did not start within 10 s; the next maths job tries again.'])
+		expect(host.mode).toBe('worker')
+
+		const next = track(host.run('b'))
+		expect(threads[1].kind).toBe('worker')
+		threads[1].ready()
+		threads[1].answer('b')
+		await flush()
+		expect(next.value).toBe('b')
 	})
 })
