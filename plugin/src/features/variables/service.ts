@@ -3,11 +3,11 @@ import { getProperty, hasProperty, isPlainObject } from '../../shared/frontmatte
 import { evaluateNote, type Evaluation, type NoteContext } from './evaluate'
 import { formatValue, type Resolver, type Result } from './expression'
 import { variableKey, type ReferenceSize, type ReferenceTarget } from './reference'
-import { exactVariablesProperty, savedVariable } from './saved-values'
+import { exactVariablesProperty, savedVariable, variablesProperty } from './saved-values'
 import { scan, type Scan } from './scan'
 import type { SheetRangeReference } from '../sheets/address'
 
-export const variablesProperty = 'variables'
+export { variablesProperty }
 
 export interface RenderInfo {
 	/** The note the value was read from. */

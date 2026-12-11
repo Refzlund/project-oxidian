@@ -16,8 +16,7 @@
 
 import { openBracesAt, type BraceEdit } from './brace-pairing'
 import { formatValue, type Result } from './expression'
-import { exactVariablesProperty } from './saved-values'
-import { variablesProperty } from './service'
+import { isSavedVariablesProperty } from './saved-values'
 import { drawingProperty } from '../drawings/format'
 import { sheetProperty } from '../sheets/format'
 
@@ -196,8 +195,7 @@ export function propertySources(frontmatter: Record<string, unknown> | null | un
 	if (!frontmatter) return []
 	const out: BraceSource[] = []
 	for (const [name, value] of Object.entries(frontmatter)) {
-		const lower = name.trim().toLowerCase()
-		if (name === sheetProperty || name === drawingProperty || lower === variablesProperty || lower === exactVariablesProperty) continue
+		if (name === sheetProperty || name === drawingProperty || isSavedVariablesProperty(name)) continue
 		if (!addressable.test(name) || name.trim() !== name) continue
 		if (value === null || value === undefined || value === '') continue
 		out.push({ name, value: formatValue(value) })

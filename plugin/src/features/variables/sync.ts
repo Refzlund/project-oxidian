@@ -36,7 +36,7 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 		// One write for both, so no reader ever sees a new `variables` beside an old `variables exact`.
 		await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
 			if (next.variables) writeMap(frontmatter, variablesProperty, next.variables)
-			if (next.exact) writeMap(frontmatter, exactVariablesProperty, next.exact)
+			if (next.exact) writeMap(frontmatter, exactVariablesProperty, next.exact, variablesProperty)
 		})
 	}
 
@@ -69,9 +69,28 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 	return (file: TFile): Promise<void> => plugin.app.vault.cachedRead(file).then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file)))
 }
 
-/** Writes one of the saved maps into a note's frontmatter, under the note's own spelling of its name; an empty map removes it. */
-function writeMap(frontmatter: Record<string, unknown>, property: string, map: Record<string, unknown>) {
+/**
+ * Writes one of the saved maps into a note's frontmatter, under the note's own spelling of its name; an empty map
+ * removes it.
+ * @param after - a property the map goes right after when it is new (`variables exact` after `variables`), so
+ *   the two stay together in source mode; it goes last when that property is missing
+ */
+function writeMap(frontmatter: Record<string, unknown>, property: string, map: Record<string, unknown>, after?: string) {
 	const key = keyInNote(frontmatter, property)
-	if (Object.keys(map).length === 0) delete frontmatter[key]
-	else frontmatter[key] = map
+	if (Object.keys(map).length === 0) {
+		delete frontmatter[key]
+		return
+	}
+	const anchor = after === undefined ? undefined : keyInNote(frontmatter, after)
+	if (key in frontmatter || anchor === undefined || !(anchor in frontmatter)) {
+		frontmatter[key] = map
+		return
+	}
+	// Obsidian writes the keys in the object's order, so the object is rebuilt in place with the new key slotted in.
+	const entries = Object.entries(frontmatter)
+	for (const existing of Object.keys(frontmatter)) delete frontmatter[existing]
+	for (const [existing, value] of entries) {
+		frontmatter[existing] = value
+		if (existing === anchor) frontmatter[key] = map
+	}
 }

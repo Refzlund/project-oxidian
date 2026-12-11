@@ -7,13 +7,17 @@
 	`variables exact` holds the full form (`1/3`, `5 km`), but only for a variable whose `variables`
 	entry would read back as a different value, so a note of plain numbers never gets one.
 
-	→ KEY: an exact entry is trusted only while its plain form equals the `variables` entry beside it.
-	  A hand edit of `variables`, or an older plugin version that rewrote `variables` alone, makes
-	  `variables` win, so a stale exact entry can never show.
+	→ KEY: an exact entry is trusted only while its plain form equals the `variables` entry beside it,
+	  so a hand edit of `variables`, or an older plugin version that rewrote `variables` alone, wins
+	  whenever it changed the plain value.
+	→ GOTCHA: a plain value can stand for more than one exact value. An older version saving
+	  `**$d = 5**` over `5 km` leaves `$d: 5` beside the stale `5 km`, which still matches and is read
+	  until a device with a newer version gets the change: it saves a note again a few seconds after
+	  the note changes (`sync.ts`), which replaces the stale entry.
 	→ NOTE: a float is compared after `variables`' 12-digit rounding (`storedValue`): 0.1 + 0.2 saved
 	  as 0.3 needs no entry, as it never did. Inside a value that has an entry, floats keep every digit.
 	→ NOTE: a bare list that is neither a list of solutions nor a matrix has no exact form; it keeps
-	  its plain one. Note maths makes none (ranges are matrices).
+	  its plain one.
 */
 
 import { sameValue } from '../math/compare'
@@ -23,8 +27,20 @@ import { readExact, savedText } from '../math/value-text'
 import { isCellError } from '../sheets/model'
 import { storedValue } from './expression'
 
+/** The property a note's variables are saved to, for other notes and Bases (also exported from `service.ts`). */
+export const variablesProperty = 'variables'
+
 /** The property holding the full form of the variables `variables` can't hold (hidden in the Properties panel). */
 export const exactVariablesProperty = 'variables exact'
+
+/**
+ * Whether a property name is one of the two saving writes, in any case. A note never reads its own: they are
+ * only what saving wrote for other notes, so reading them would feed one save into the next.
+ */
+export function isSavedVariablesProperty(name: string): boolean {
+	const lower = name.trim().toLowerCase()
+	return lower === variablesProperty || lower === exactVariablesProperty
+}
 
 /**
  * A variable's `variables exact` entry.

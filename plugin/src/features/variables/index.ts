@@ -31,7 +31,12 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	// Both follow the Inline maths setting themselves; the `{{` list follows the Variables setting.
 	plugin.registerEditorSuggest(functionSuggest)
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
-	registerSaveAgain(plugin, registerFrontmatterSync(plugin, service))
+	registerSaveAgain(plugin, {
+		app: plugin.app,
+		saveNow: registerFrontmatterSync(plugin, service),
+		// Spreadsheets sets `cellReader` when it loads, and clears it when it unloads.
+		sheetsActive: () => plugin.settings.data.spreadsheets.enabled && service.cellReader !== null
+	})
 
 	const removeWidget = registerPropertyWidget(plugin.app, variablesWidget)
 	if (removeWidget) {
