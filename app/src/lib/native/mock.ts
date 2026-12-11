@@ -356,7 +356,6 @@ const handlers: Handlers = {
 	addWidget: () => ({ asked: false }),
 	// Every mock widget is a list widget; its options last until the page reloads.
 	widgetOptions: ({ widgetId }) => mockWidget(widgetId),
-	refreshWidget: () => ({}),
 	// A desktop browser has no home screen: one made-up list widget, so the screens can be seen.
 	placedWidgets: () => ({ widgets: [{ widgetId: 1, kind: 'list' }] }),
 	setNoteWidgetSource: ({ widgetId, folder, format }) => {

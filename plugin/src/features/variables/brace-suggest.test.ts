@@ -186,6 +186,8 @@ describe('a note’s properties as a `{{` reads them', () => {
 	test('not a spreadsheet’s or drawing’s flag, the saved variables, empty values, or names a `{{…}}` can’t hold', () => {
 		expect(propertySources({ 'oxidian-sheet': true, 'oxidian-drawing': true, variables: { x: 1 }, empty: null, blank: '', 'a:b': 1, 'a$b': 1, 'a|b': 1, ok: 1 })).toEqual([{ name: 'ok', value: '1' }])
 		expect(propertySources(undefined)).toEqual([])
+		// The full form saved beside `variables`, however the note spells it.
+		expect(propertySources({ 'variables exact': { $x: '1/3' }, 'Variables Exact': { $x: '1/3' }, ok: 1 })).toEqual([{ name: 'ok', value: '1' }])
 	})
 })
 

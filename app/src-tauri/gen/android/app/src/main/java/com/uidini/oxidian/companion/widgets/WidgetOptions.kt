@@ -133,20 +133,11 @@ object WidgetSettings {
     }
 
     /**
-     * @description Makes sure the home screen shows a widget as it is now: when its settings screen closes, and
-     * after each change. Two ways, because one alone was seen not to reach every home screen while the app was in
-     * front: Glance's own redraw, and Android's `APPWIDGET_UPDATE` for this one widget, which any home screen
-     * acts on (it's how a widget is first drawn), and which makes Glance draw it again from its saved state.
-     * @throws CompanionException (`no-widget`) when the id isn't one of this app's placed widgets
+     * @description Glance's redraw of one widget, then Android's update broadcast to its receiver: two ways,
+     * because one alone was seen not to reach every home screen while the app was in front.
+     * → NOTE: on the owner's Samsung phone neither showed while the app was in front; the widgets are drawn again
+     *   once the app leaves the screen (`Widgets.redrawAfterLeaving`).
      */
-    suspend fun refresh(context: Context, widgetId: Int) {
-        val kind = kindOf(context, widgetId) ?: throw CompanionException("no-widget", "That widget is no longer on the home screen.")
-        val id = GlanceAppWidgetManager(context).getGlanceIdBy(widgetId)
-        updateAppWidgetState(context, id) { prefs -> prefs[VERSION] = System.currentTimeMillis() }
-        redraw(context, widgetId, kind)
-    }
-
-    /** @description Glance's redraw of one widget, then Android's update broadcast to its receiver. */
     private suspend fun redraw(context: Context, widgetId: Int, kindName: String) {
         // kindOf gave the name, from the same table: never unknown here.
         val kind = WidgetKinds.named(kindName) ?: error("unknown widget kind $kindName")

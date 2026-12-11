@@ -96,7 +96,10 @@ describe('plain assignments', () => {
 	})
 
 	test('saved to the variables property like a bold one', () => {
-		expect(nextVariables(undefined, evaluateNote(scan('$total = 2 * 3'), context).finalValues)).toEqual({ $total: 6 })
+		expect(nextVariables({ variables: undefined, exact: undefined }, evaluateNote(scan('$total = 2 * 3'), context).finalValues)).toEqual({
+			variables: { $total: 6 },
+			exact: null
+		})
 	})
 
 	test('later lines see it; lines above do not', () => {
