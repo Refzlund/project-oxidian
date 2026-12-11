@@ -135,8 +135,8 @@ object WidgetSettings {
     /**
      * @description Glance's redraw of one widget, then Android's update broadcast to its receiver: two ways,
      * because one alone was seen not to reach every home screen while the app was in front.
-     * → NOTE: neither shows on Samsung's home screen while the app is in front; the widgets are drawn again once
-     *   the app leaves the screen (`Widgets.redrawAfterLeaving`).
+     * → NOTE: on the owner's Samsung phone neither showed while the app was in front; the widgets are drawn again
+     *   once the app leaves the screen (`Widgets.redrawAfterLeaving`).
      */
     private suspend fun redraw(context: Context, widgetId: Int, kindName: String) {
         // kindOf gave the name, from the same table: never unknown here.

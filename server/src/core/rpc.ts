@@ -86,14 +86,20 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
 		if (typeof vault === 'string') core.rememberVault(vault);
 		const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
-		const value = fn.apply(core, args) ?? null;
-		core.deliverSubs();
-		return { ok: true, value };
+		return { ok: true, value: fn.apply(core, args) ?? null };
 	} catch (e) {
 		// Only `changed` sends its detail on: other details are for the server's own log, never the device.
 		if (e instanceof SyncError) return e.code === 'changed' ? { ok: false, code: e.code, detail: e.detail } : { ok: false, code: e.code };
 		if (e instanceof Error && isErrorCode(e.message)) return { ok: false, code: e.message };
 		console.error('vault call failed', method, e);
 		return { ok: false, code: 'bad-request' };
+	} finally {
+		// What the call changed for subscriptions goes out now, also when it threw after saving something.
+		try {
+			core.deliverSubs();
+		} catch (e) {
+			// REPORT: a bug; the call's own reply stands, and the next request's tick sends what's still waiting.
+			console.error('delivering subscription changes failed', method, e);
+		}
 	}
 }

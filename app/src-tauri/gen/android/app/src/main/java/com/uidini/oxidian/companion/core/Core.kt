@@ -46,9 +46,9 @@ class CompanionException(val code: String, message: String, cause: Throwable? = 
 	→ KEY: every network call runs on Dispatchers.IO, inside `sync` (one refresh or edit at a time): an
 	  edit never races a fetch. Inside one refresh, `fetchAll` asks for its subscriptions side by side,
 	  one request per subscription, so no two requests write the same stored file.
-	→ KEY: after every change to the local copy, `afterChange` plans reminders again, reports the
-	  reminders to the server, redraws the widgets and tells the webview — in that order, so the
-	  reminder report describes the plan just made.
+	→ KEY: after every change to the local copy, `afterChange` tells the webview, then plans reminders
+	  again and reports them to the server (in that order, so the report describes the plan just made),
+	  then redraws the widgets.
 	→ GOTCHA: the session token lives in memory only; a new process signs in again (one request).
 */
 object Core {
@@ -393,8 +393,8 @@ object Core {
     // ── Fetching ──
 
     /**
-     * @description Fetches everything now (sending queued edits first), then plans reminders, redraws the
-     * widgets and tells the webview. Never throws: a failure is kept as the status's `syncError`.
+     * @description Fetches everything now (sending queued edits first), then tells the webview, plans
+     * reminders and redraws the widgets. Never throws: a failure is kept as the status's `syncError`.
      * @returns the snapshot afterwards
      */
     suspend fun refresh(): JSONObject {
@@ -885,8 +885,8 @@ object Core {
      * (when `report`, i.e. the phone is online) and redraws the widgets.
      */
     private suspend fun afterChange(report: Boolean) {
-        // The screen first: it reads only the local copy, which is ready. Planning reminders (~0.3 s for 1,500
-        // events on an emulator, more on a phone) and reporting them (a round trip) used to come before it.
+        // The screen first: it reads only the local copy, which is ready. Planning reminders (0.3–1.2 s for 1,500
+        // events on an emulator) and reporting them (a round trip) used to come before it.
         emit("changed", JSONObject().put("updated", store.readJson(Store.STATE)?.long("lastSync") ?: System.currentTimeMillis()))
         val t0 = System.currentTimeMillis()
         val plan = try {

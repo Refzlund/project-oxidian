@@ -148,8 +148,8 @@ export function startLocalServer(options: { secret?: string; setupKey?: string; 
 
 	// The Durable Object uses an alarm at `nextDue()`; here a timer does the same, ticking a vault only when it's due.
 	// → GOTCHA: it ticked every vault every 250 ms, which sent on whatever a request had left waiting. The Durable
-	//   Object has no such timer, so there a live note's edit waited for the next request (up to 30 s), and no
-	//   end-to-end test could see it.
+	//   Object has no such timer, so there a live note's edit waited for the next request (up to 30 s). Tests that
+	//   use the real `noteLogMs` and `liveBatchMs` (e2e-live-calendar) see such a wait only with this timer.
 	const ticker = setInterval(() => {
 		for (const v of vaults.values()) {
 			const due = v.nextDue();

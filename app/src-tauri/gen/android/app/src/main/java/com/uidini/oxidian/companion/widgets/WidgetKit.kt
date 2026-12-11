@@ -133,6 +133,9 @@ object Widgets {
             try {
                 val widget = kind.make()
                 for (appWidgetId in WidgetKinds.placedIds(context, kind)) bump(context, widget, manager.getGlanceIdBy(appWidgetId), now)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Not a failure: the caller stopped (`redrawAfterLeaving` replaced by a newer one).
+                throw e
             } catch (e: Exception) {
                 // REPORT: one widget kind failed to redraw (a bug); the rest still update.
                 Log.e(TAG, "[oxidian-companion] redrawing the ${kind.name} widgets failed", e)
@@ -149,7 +152,7 @@ object Widgets {
     /**
      * How long after the app leaves the screen its widgets are drawn again, each wait counted from the one before:
      * once the home screen is surely back, and once more in case it was slow to come back (the recent-apps
-     * screen first, say). Both well inside the ~10 s before Android freezes an app in the background.
+     * screen first, say).
      */
     private val LEAVING_REDRAWS_MS = listOf(800L, 2_200L)
 
@@ -160,10 +163,11 @@ object Widgets {
 
     /**
      * @description Draws every widget again soon after the app left the screen (`MainActivity.onStop`).
-     * → KEY: Samsung's home screen (One UI) doesn't show a widget redrawn while an app was in front of it: a new
-     *   opacity from the widget's settings, or a change fetched while the app was open, showed only at the next
-     *   redraw made while the home screen was showing (the next calendar change, or a background fetch 30–60 s
-     *   later). So the widgets are drawn again once the home screen is back, as such a redraw does.
+     * → KEY: on the owner's Samsung phone (One UI), a new opacity from a widget's settings showed only at the next
+     *   redraw made while the home screen was showing: the next calendar change, or a background fetch 30–60 s
+     *   later. The Pixel home screen shows it at once. Suspected, not seen in One UI's code: its home screen
+     *   doesn't show a widget redrawn while an app is in front of it. So the widgets are drawn again once the home
+     *   screen is back, as such a redraw does, which also covers changes fetched while the app was open.
      */
     fun redrawAfterLeaving(context: Context) {
         val app = context.applicationContext
