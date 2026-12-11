@@ -24,7 +24,13 @@ import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
 import { tokenize } from './engine/tokens'
 import { isCellError, type BorderSide, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
-import { formatCellDisplay } from './number-format'
+import { hasMarkdown } from './markdown-text'
+import { plainNumber } from '../math/coerce'
+import { isRich } from '../math/value'
+import { shownInCell } from '../math/value-text'
+
+/** Re-exported where it always lived, for its importers; it moved so the value core can use it without this module. */
+export { hasMarkdown }
 
 /** Functions whose result is a date, a date and time, or a time of day, as Sheets formats them. */
 const dateFunctions = new Set(['TODAY', 'DATE', 'EDATE', 'EOMONTH', 'DATEVALUE', 'WORKDAY', 'WORKDAY.INTL'])
@@ -99,19 +105,22 @@ export interface ShownText {
 export function shownText(input: string | undefined, value: CellValue, format: NumberFormat | undefined): ShownText {
 	const shape = splitInput(input)
 	if (!input || shape.kind !== 'formula' || (shape.name === undefined && !shape.query) || shape.braced) {
-		const { text, color } = formatCellDisplay(value, format)
+		const { text, color } = shownInCell(value, format)
 		return color ? { text, color, written: false } : { text, written: false }
 	}
 	const { start, end } = unwrapEmphasis(input)
 	// (`\$test =` is escaped against a note's inline maths; the `\` is no more shown than the emphasis.)
 	const text = input.slice(start, end).replace(/^\\(?=\$)/, '')
-	return shape.asks ? { text, answer: formatCellDisplay(value, format).text, written: true } : { text, written: true }
+	return shape.asks ? { text, answer: shownInCell(value, format).text, written: true } : { text, written: true }
 }
 
-/** Which way a cell's content lines up: its own alignment, else numbers right, TRUE/FALSE centred, text and errors left (as in Sheets). */
+/**
+ * Which way a cell's content lines up: its own alignment, else numbers right, TRUE/FALSE centred, text and errors
+ * left (as in Sheets). Rich values that stand for a number (exact fractions, quantities, dates) line up as numbers.
+ */
 export function horizontalAlign(style: CellStyle | undefined, value: CellValue): 'left' | 'center' | 'right' {
 	if (style?.align) return style.align
-	if (typeof value === 'number') return 'right'
+	if (typeof value === 'number' || (isRich(value) && plainNumber(value) !== null)) return 'right'
 	if (typeof value === 'boolean') return 'center'
 	return 'left'
 }
@@ -120,11 +129,6 @@ export function horizontalAlign(style: CellStyle | undefined, value: CellValue):
 export function errorReason(value: CellValue): string | null {
 	if (!isCellError(value)) return null
 	return value.message ? `${value.error}: ${value.message}` : value.error
-}
-
-/** Whether cell text holds Markdown worth rendering (links, emphasis, tags, references); plain text is shown as it is. */
-export function hasMarkdown(text: string): boolean {
-	return /\[\[|\]\(|[*_~=`]{1,2}\S|(^|\s)#[^\s#]|\{\{|https?:\/\/|<[a-z]/i.test(text)
 }
 
 /**

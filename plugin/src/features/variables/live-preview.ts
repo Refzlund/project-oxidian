@@ -12,6 +12,7 @@ import {
 import { editorLivePreviewField } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { notePath } from '../../shared/editor'
+import { valueKey } from '../math/value-key'
 import { isCellShaped } from '../sheets/address'
 import type { Answer, Evaluation } from './evaluate'
 import { hibernate, wake, wakeNone } from './hibernate'
@@ -57,7 +58,7 @@ class ReferenceWidget extends WidgetType {
 		super()
 		// The generation is part of the key: how a value is drawn can change without the value changing
 		// (e.g. `{{Picture|}}` after its Picture Style changes).
-		this.#key = `${service.generation}|${inCalculation}|${JSON.stringify(result)}`
+		this.#key = `${service.generation}|${inCalculation}|${valueKey(result)}`
 	}
 
 	eq(other: ReferenceWidget) {

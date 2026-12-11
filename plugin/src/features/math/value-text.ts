@@ -1,0 +1,228 @@
+/*
+	──────────────────────────────
+	     Rich values as text
+	──────────────────────────────
+	Every place a rich value is written, and the one reader that takes the saved form back:
+
+	| place          | function      | example                               |
+	|----------------|---------------|---------------------------------------|
+	| note answer    | `noteText`    | `1/2`, `5 + 1i`, `3.107 mi`, `-7, 7`  |
+	| written answer | `insertText`  | as `noteText`, `$` escaped as `\$`    |
+	| cell           | `cellDisplay` | number formats apply to the number    |
+	| saved / `&`    | `exactText`   | `1/3`, `3+4i`, `{-7, 7}`, every digit |
+
+	→ KEY: `exactText` is the ONLY way a rich value is serialised. `JSON.stringify` throws on the
+	  bigints of an exact value, so nothing may stringify one directly.
+	→ NOTE: `readExact` reads every kind's exact text except expressions: their text needs the note
+	  parser, which the parser task (F4) turns into one that yields expression trees.
+	→ NOTE: in exact text a whole number without a decimal point (`7`) reads back as an EXACT integer,
+	  so `EXACTLY(6)` saved as `6` stays exact. A plain float inside a list (`{-7, 7}`) therefore
+	  reads back as exact integers; they calculate and show the same.
+*/
+
+import { numberToText } from '../sheets/engine/values'
+import { hasMarkdown } from '../sheets/markdown-text'
+import { isCellError, type CellValue, type NumberFormat } from '../sheets/model'
+import { formatCellDisplay, type CellDisplay } from '../sheets/number-format'
+import { complexText, readComplex } from './kinds/complex'
+import { dateText, readDate } from './kinds/date'
+import { exactText as fractionText, exactToNumber, readExactFraction } from './kinds/exact'
+import { expressionText } from './kinds/expression'
+import { intervalText, readInterval } from './kinds/interval'
+import { quantityText, readQuantity } from './kinds/quantity'
+import { readSolutions, solutionsExactText, solutionsText } from './kinds/solutions'
+import type { TextStyle } from './text-style'
+import { isRich, type Rich, type Scalar } from './value'
+
+/** A float as a note shows it: 12 significant digits, so floating-point noise is gone (0.1 + 0.2 → 0.3). */
+export function noteNumber(value: number): string {
+	if (!Number.isFinite(value)) return String(value)
+	return String(Number(value.toPrecision(12)))
+}
+
+/** A rich value's text in a style; exact fractions are always `1/3`, whatever the style. */
+function richText(value: Rich, style: TextStyle, exact: boolean): string {
+	switch (value.kind) {
+		case 'exact':
+			return fractionText(value)
+		case 'complex':
+			return complexText(value, style)
+		case 'quantity':
+			return quantityText(value, style)
+		case 'date':
+			return dateText(value, exact)
+		case 'expression':
+			return expressionText(value, style)
+		case 'solutions':
+			return exact ? solutionsExactText(value, style) : solutionsText(value, style)
+		case 'interval':
+			return intervalText(value, style)
+	}
+}
+
+/**
+ * A list element or an interval end as a style writes it.
+ * @param quoteText - write text quoted (`"a"`), so the exact form reads it back as text
+ */
+function scalarText(value: Scalar, style: TextStyle, exact: boolean, quoteText: boolean): string {
+	if (value === null) return ''
+	if (typeof value === 'number') return style.number(value)
+	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+	if (typeof value === 'string') return quoteText ? `"${value.replace(/["\\]/g, '\\$&')}"` : value
+	if (isCellError(value)) return value.error
+	return richText(value, style, exact)
+}
+
+/** How a note shows values. */
+const noteStyle: TextStyle = {
+	number: noteNumber,
+	scalar: (value) => scalarText(value, noteStyle, false, false),
+	symbol: (name) => `$${name}`,
+	spaced: true
+}
+
+/** The exact, saved form: every digit (`String(n)` reads back as the same float), Sheets' complex form. */
+const exactStyle: TextStyle = {
+	number: (value) => (Object.is(value, -0) ? '0' : String(value)),
+	scalar: (value) => scalarText(value, exactStyle, true, true),
+	symbol: (name) => `$${name}`,
+	spaced: false
+}
+
+/** A rich value as a note shows it: `1/2`, every digit of a big integer, `5 + 1i`, `3.107 mi`, `2026-12-24`, `-7, 7`, `INTERVAL(-2, 2)`, `$x^3 + 6 * $x^2`. */
+export function noteText(value: Rich): string {
+	return richText(value, noteStyle, false)
+}
+
+/**
+ * A rich value as it is written into a note (an answer taken with Tab or a click): `noteText`, with a `$`
+ * written `\$` wherever the note would otherwise read it as maths (Q4).
+ * @param escapeDollar - whether a `$` placed after this much of the answer must be escaped; the caller
+ *   joins the line's text before the answer and asks `shouldEscapeDollar` (`variables/escape.ts`)
+ */
+export function insertText(value: Rich, escapeDollar: (before: string) => boolean): string {
+	const shown = noteText(value)
+	let written = ''
+	let from = 0
+	for (let at = shown.indexOf('$'); at !== -1; at = shown.indexOf('$', at + 1)) {
+		written += shown.slice(from, at)
+		if (escapeDollar(written)) written += '\\'
+		from = at
+	}
+	return written + shown.slice(from)
+}
+
+/** A rich value's exact text: the form that is saved and that `&` joins (`1/3`, `3+4i`, `{-7, 7}`). Reads back through `readExact`. */
+export function exactText(value: Rich): string {
+	return richText(value, exactStyle, true)
+}
+
+/*
+	──────────────────────────────
+	           Cells
+	──────────────────────────────
+	A number format applies to a value's number: an exact value shows `1/3` in automatic and as a
+	decimal in a number format, a quantity its formatted number plus its unit, a date its serial in
+	the format (or its own part's short form in automatic). Complex numbers keep Sheets' text form.
+*/
+
+/** Whether a format leaves a value as it is: none, automatic, or plain text. */
+const isAutomatic = (format: NumberFormat | undefined): boolean => !format || format.kind === 'automatic' || format.kind === 'text'
+
+/**
+ * What a cell shows for a rich value, and the colour its format's `[Red]`-style section gives it. The
+ * rich half of `formatCellDisplay` (`sheets/number-format.ts`).
+ * @param locale - a BCP 47 tag for separators and date order, as for `formatCellDisplay`
+ */
+export function cellDisplay(value: Rich, format: NumberFormat | undefined, locale?: string): CellDisplay {
+	switch (value.kind) {
+		case 'exact':
+			return isAutomatic(format) ? { text: fractionText(value) } : formatCellDisplay(exactToNumber(value), format, locale)
+		case 'quantity': {
+			const shown = formatCellDisplay(value.value, format, locale)
+			return { ...shown, text: value.unit === '' ? shown.text : `${shown.text} ${value.unit}` }
+		}
+		case 'date':
+			return formatCellDisplay(value.serial, isAutomatic(format) ? { kind: value.part } : format, locale)
+		case 'expression':
+			return { text: markdownSafe(richText(value, cellStyle(format, locale), false)) }
+		default:
+			return { text: richText(value, cellStyle(format, locale), false) }
+	}
+}
+
+/**
+ * What a cell shows for any value: a rich value by `cellDisplay`, a plain one by `formatCellDisplay`, untouched.
+ * The cell's callers use it so rich values show right whether or not `formatCellDisplay` has its own rich
+ * branch (`sheets/number-format.ts` is edited elsewhere, so that branch lands as its own commit).
+ */
+export function shownInCell(value: CellValue, format: NumberFormat | undefined, locale?: string): CellDisplay {
+	return isRich(value) ? cellDisplay(value, format, locale) : formatCellDisplay(value, format, locale)
+}
+
+/**
+ * How a cell writes the parts of a rich value: plain numbers in the cell's format, complex numbers in
+ * Sheets' text form with up to 15 digits (`5+1i`).
+ */
+function cellStyle(format: NumberFormat | undefined, locale: string | undefined): TextStyle {
+	const style: TextStyle = {
+		number: numberToText,
+		scalar: (value) => {
+			if (typeof value === 'number') return formatCellDisplay(value, format, locale).text
+			return isRich(value) && value.kind !== 'complex' ? cellDisplay(value, format, locale).text : scalarText(value, style, false, false)
+		},
+		symbol: (name) => `$${name}`,
+		spaced: false
+	}
+	return style
+}
+
+/**
+ * Cell text that stays itself when the cell renders it as Markdown: a cell with Markdown in it is
+ * rendered, and there `$x … $y` would turn into inline maths, so its `$` are escaped. Text without
+ * Markdown is shown as it is, where a `\` would show.
+ */
+function markdownSafe(text: string): string {
+	return hasMarkdown(text) ? text.replace(/\$/g, '\\$') : text
+}
+
+/*
+	──────────────────────────────
+	         Reading back
+	──────────────────────────────
+	The restricted reader for saved exact text (`variables exact`): literals, a leading minus, integer
+	fractions, `{…}` lists and `INTERVAL(…)` only. No other function and no reference is ever run, so
+	a hand-edited property can't make a note calculate something.
+*/
+
+/** A plain float as `String(n)` writes it, with a decimal point or an exponent (a bare integer is exact). */
+const floatPattern = /^[-+]?(?:\d+\.\d*|\.\d+|\d+(?:\.\d*)?[eE][-+]?\d+)$/
+
+/** A quoted text as `exactText` writes one. */
+const quotedPattern = /^"((?:[^"\\]|\\.)*)"$/
+
+/**
+ * Exact text back as the value it was written from.
+ * @returns the value, or undefined when the text isn't one this reader knows (an expression, until the
+ *   parser task; anything typed by hand that isn't exact text), so the caller keeps the plain `variables` value
+ * @example readExact('1/3') // the exact fraction 1/3
+ * @example readExact('{-7, 7}') // solutions -7 and 7
+ */
+export function readExact(text: string): Scalar | undefined {
+	const trimmed = text.trim()
+	if (trimmed === '') return undefined
+	const quoted = quotedPattern.exec(trimmed)
+	if (quoted) return quoted[1].replace(/\\(.)/g, '$1')
+	const upper = trimmed.toUpperCase()
+	if (upper === 'TRUE' || upper === 'FALSE') return upper === 'TRUE'
+	if (floatPattern.test(trimmed)) return Number(trimmed)
+	return (
+		readInterval(trimmed, readExact) ??
+		readSolutions(trimmed, readExact) ??
+		readDate(trimmed) ??
+		readExactFraction(trimmed) ??
+		readComplex(trimmed) ??
+		readQuantity(trimmed) ??
+		undefined
+	)
+}

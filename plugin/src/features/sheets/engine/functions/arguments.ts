@@ -9,6 +9,8 @@
 	  blanks are skipped; typed directly as an argument, text is coerced (`SUM("5")` is 5).
 */
 
+import { richToNumber } from '../../../math/coerce'
+import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
 import type { EvalContext } from '../evaluate'
 import { err, isMatrix, isRange, mapScalars, toBoolean, toNumber, toScalar, toText, type Scalar, type Value } from '../values'
@@ -45,7 +47,8 @@ export function finite(value: Scalar, name: string): Scalar {
 /**
  * The numbers of aggregate arguments (SUM, AVERAGE, MAX…). Inside references and arrays only
  * numbers count and errors propagate; direct arguments are coerced (`SUM("5", TRUE)` is 6), and
- * text that isn't a number is `#VALUE!`. Omitted arguments (`SUM(1,)`) are skipped.
+ * text that isn't a number is `#VALUE!`. Omitted arguments (`SUM(1,)`) are skipped. A rich value in
+ * a reference counts as a direct one does (an exact fraction as its float; a complex number is `#VALUE!`).
  */
 export function collectNumbers(args: readonly Value[], name: string): number[] | CellError {
 	const numbers: number[] = []
@@ -57,6 +60,11 @@ export function collectNumbers(args: readonly Value[], name: string): number[] |
 				for (const value of row) {
 					if (typeof value === 'number') numbers.push(value)
 					else if (isCellError(value)) return value
+					else if (isRich(value)) {
+						const number = richToNumber(value, name, i + 1)
+						if (isCellError(number)) return number
+						numbers.push(number)
+					}
 				}
 			}
 			continue

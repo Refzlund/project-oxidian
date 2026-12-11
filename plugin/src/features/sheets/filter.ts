@@ -15,6 +15,9 @@
 	  `keepRows`), as in Sheets; rows hidden by hand are copied and filled as before.
 */
 
+import { plainNumber } from '../math/coerce'
+import { isRich } from '../math/value'
+import { exactText } from '../math/value-text'
 import { formatRange, parseCell, parseRange, type CellPosition, type CellRange } from './address'
 import { cellMap, updateSheet } from './edit'
 import { parseLiteral } from './engine/literal'
@@ -71,15 +74,18 @@ export function conditionMatches(condition: FilterCondition, value: CellValue, s
 			return !text.includes(needle)
 	}
 	const target = parseLiteral(wanted.trim()).value
-	const numeric = typeof value === 'number' && typeof target === 'number'
+	// A rich value compares as the number it stands for (an exact fraction, a date…), else as its exact text.
+	const number = typeof value === 'number' ? value : isRich(value) ? plainNumber(value) : null
+	const asText = typeof value === 'string' ? value : isRich(value) && number === null ? exactText(value) : null
+	const numeric = number !== null && typeof target === 'number'
 	if (condition.op === 'equals' || condition.op === 'not-equals') {
-		const equal = numeric ? value === target : text === needle.trim() || (typeof value === 'string' && value.toLowerCase() === needle.trim())
+		const equal = numeric ? number === target : text === needle.trim() || (asText !== null && asText.toLowerCase() === needle.trim())
 		return condition.op === 'equals' ? equal : !equal
 	}
 	if (blank || isCellError(value)) return false
 	let order: number
-	if (numeric) order = (value as number) - (target as number)
-	else if (typeof value === 'string' && typeof target !== 'number') order = compareText(value, wanted.trim())
+	if (numeric) order = (number as number) - (target as number)
+	else if (asText !== null && typeof target !== 'number') order = compareText(asText, wanted.trim())
 	else return false
 	if (condition.op === 'gt') return order > 0
 	if (condition.op === 'gte') return order >= 0
@@ -139,10 +145,10 @@ export function columnValues(sheet: SheetData, col: number, read: FilterReader):
 	return [...seen.entries()]
 		.sort(([a, x], [b, y]) => {
 			if (a === '' || b === '') return a === b ? 0 : a === '' ? 1 : -1
-			const an = typeof x.value === 'number'
-			const bn = typeof y.value === 'number'
-			if (an && bn) return (x.value as number) - (y.value as number)
-			if (an !== bn) return an ? -1 : 1
+			const xn = typeof x.value === 'number' ? x.value : isRich(x.value) ? plainNumber(x.value) : null
+			const yn = typeof y.value === 'number' ? y.value : isRich(y.value) ? plainNumber(y.value) : null
+			if (xn !== null && yn !== null) return xn - yn
+			if ((xn === null) !== (yn === null)) return xn !== null ? -1 : 1
 			return compareText(a, b)
 		})
 		.map(([text, { count }]) => ({ text, count }))

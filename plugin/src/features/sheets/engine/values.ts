@@ -11,8 +11,15 @@
 	  argument: text is coerced), and `ROW(A5)` can read the position.
 	→ GOTCHA: blank is `null`, an empty string is `""`. They differ: `COUNTA` counts `""`, and
 	  `ISBLANK` is only true for `null`.
+	→ NOTE: a rich value (an exact fraction, a complex number… see `math/value.ts`) is coerced and
+	  compared by the value core's own rules (`math/coerce.ts`, `math/compare.ts`); every branch for
+	  plain values is as it was.
 */
 
+import { orderValues, sameValue as sameAnyValue } from '../../math/compare'
+import { richToNumber } from '../../math/coerce'
+import { isRich } from '../../math/value'
+import { exactText } from '../../math/value-text'
 import type { CellRange } from '../address'
 import { isCellError, type CellError, type CellValue } from '../model'
 import { parseLiteral } from './literal'
@@ -84,9 +91,10 @@ export function simplify(matrix: Matrix): Scalar | Matrix {
 /** Whether a value is text. */
 export const isText = (value: Scalar): value is string => typeof value === 'string'
 
-/** Whether two values are the same (errors by code and message), for change detection. */
+/** Whether two values are the same (errors by code and message, rich values by `math/compare.ts`), for change detection. */
 export function sameValue(a: Scalar, b: Scalar): boolean {
 	if (a === b) return true
+	if (isRich(a) || isRich(b)) return sameAnyValue(a, b)
 	if (isCellError(a) && isCellError(b)) return a.error === b.error && a.message === b.message
 	return typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)
 }
@@ -114,6 +122,7 @@ export function toNumber(value: Scalar, fn = 'ADD', position = 1): number | Cell
 		if (number !== null) return number
 		return err('#VALUE!', `Function ${fn} parameter ${position} expects number values. But '${value}' is a text and cannot be coerced to a number.`)
 	}
+	if (isRich(value)) return richToNumber(value, fn, position)
 	return value
 }
 
@@ -124,12 +133,16 @@ export function textToNumber(text: string): number | null {
 	return typeof literal.value === 'number' ? literal.value : null
 }
 
-/** A value as text, as `&` and text functions read it: numbers without formatting, TRUE as "TRUE", blank as "". */
+/**
+ * A value as text, as `&` and text functions read it: numbers without formatting, TRUE as "TRUE", blank as "",
+ * a rich value as its exact text (so `&` joins "1/3").
+ */
 export function toText(value: Scalar): string | CellError {
 	if (typeof value === 'string') return value
 	if (value === null) return ''
 	if (typeof value === 'number') return numberToText(value)
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+	if (isRich(value)) return exactText(value)
 	return value
 }
 
@@ -169,6 +182,11 @@ export function toBoolean(value: Scalar, fn = 'IF', position = 1): boolean | Cel
 		if (upper === 'FALSE' || upper === '') return false
 		return err('#VALUE!', `Function ${fn} parameter ${position} expects boolean values. But '${value}' is a text and cannot be coerced to a boolean.`)
 	}
+	if (isRich(value)) {
+		// As a number is: TRUE unless 0.
+		const number = richToNumber(value, fn, position)
+		return isCellError(number) ? number : number !== 0
+	}
 	return value
 }
 
@@ -191,9 +209,12 @@ const typeRank = (value: Scalar) => (typeof value === 'number' ? 0 : typeof valu
 
 /**
  * Compares two non-error values the way `<`, `=` and `>` do: negative, 0 or positive.
- * Text compares without case (`"a" = "A"`).
+ * Text compares without case (`"a" = "A"`). With a rich value on either side this is the value core's
+ * total order (`orderValues`), which never fails; the `<` and `=` operators ask `math/compare.ts`
+ * directly, as they may refuse (complex numbers have no order).
  */
 export function compareValues(a: Scalar, b: Scalar): number {
+	if (isRich(a) || isRich(b)) return orderValues(a, b)
 	let left = a
 	let right = b
 	if (left === null) left = right === null ? 0 : blankLike(right)
@@ -211,7 +232,7 @@ export function compareValues(a: Scalar, b: Scalar): number {
 }
 
 /** The blank stand-in of the same type as `other`: 0, "" or FALSE. */
-function blankLike(other: Scalar): Scalar {
+function blankLike(other: Scalar): 0 | '' | false {
 	if (typeof other === 'string') return ''
 	if (typeof other === 'boolean') return false
 	return 0

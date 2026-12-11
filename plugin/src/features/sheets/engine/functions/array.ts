@@ -6,6 +6,7 @@
 	and below, as in Sheets (see `workbook.ts`).
 */
 
+import { valueKey } from '../../../math/value-key'
 import { maxCols, maxRows } from '../../address'
 import { isCellError } from '../../model'
 import { compareValues, err, simplify, toBoolean, toMatrix, transposeMatrix, type Matrix, type Scalar, type Value } from '../values'
@@ -16,7 +17,7 @@ import { define, type FunctionDefinition } from './definition'
 const maxArrayCells = 10_000_000
 
 /** A key that tells rows apart for UNIQUE: values with their type, text keeping its case (as Sheets does). */
-const rowKey = (row: Scalar[]) => JSON.stringify(row.map((value) => (isCellError(value) ? { error: value.error } : [typeof value, value])))
+const rowKey = (row: Scalar[]) => valueKey(row.map((value) => (isCellError(value) ? { error: value.error } : [typeof value, value])))
 
 /** UNIQUE: the distinct rows (or columns) in first-seen order; with `exactly_once`, only those that occur once. */
 function unique(args: Value[]): Value {

@@ -6,6 +6,7 @@
 	average and count of the numbers selected. Pure.
 */
 
+import { chartNumber } from '../math/coerce'
 import { formatCellValue } from './number-format'
 import type { CellValue, NumberFormat } from './model'
 
@@ -18,13 +19,17 @@ export interface SelectionStats {
 	count: number
 }
 
-/** The sum, average and count of the numbers among some values (text, booleans, errors and blanks don't count). */
+/**
+ * The sum, average and count of the numbers among some values (text, booleans, errors and blanks don't count;
+ * a rich value counts as the number it stands for, if any: `math/coerce.ts` `chartNumber`).
+ */
 export function selectionStats(values: Iterable<CellValue>): SelectionStats {
 	let sum = 0
 	let count = 0
 	for (const value of values) {
-		if (typeof value !== 'number' || !Number.isFinite(value)) continue
-		sum += value
+		const number = chartNumber(value)
+		if (number === null) continue
+		sum += number
 		count++
 	}
 	return { sum, average: count ? sum / count : 0, count }
@@ -104,11 +109,12 @@ export function columnStats(cells: Iterable<ColumnCell>, topCount = 5): ColumnSt
 		}
 		count++
 		tally.set(shown, (tally.get(shown) ?? 0) + 1)
-		if (typeof value !== 'number' || !Number.isFinite(value)) continue
+		const number = chartNumber(value)
+		if (number === null) continue
 		numbers++
-		sum += value
-		if (value < min) min = value
-		if (value > max) max = value
+		sum += number
+		if (number < min) min = number
+		if (number > max) max = number
 	}
 	// Kept sorted and at most `topCount` long, so a column of 100,000 different values isn't sorted whole.
 	const top: CommonValue[] = []

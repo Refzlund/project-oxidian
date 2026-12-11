@@ -9,6 +9,8 @@
 	  so `">2026-01-01"` and `">"&DATE(2026,1,1)` both compare dates.
 */
 
+import { equalValues } from '../../math/compare'
+import { isRich } from '../../math/value'
 import { isCellError } from '../model'
 import { parseLiteral } from './literal'
 import { compareText, type Scalar } from './values'
@@ -48,6 +50,8 @@ export function criterionTest(criterion: Scalar): (value: Scalar) => boolean {
 	if (isCellError(criterion)) return (value) => isCellError(value) && value.error === criterion.error
 	if (typeof criterion === 'number' || typeof criterion === 'boolean') return (value) => value === criterion
 	if (criterion === null) return (value) => value === null || value === ''
+	// A rich criterion (`COUNTIF(A1:A9, $third)`) matches the values `=` calls equal to it.
+	if (isRich(criterion)) return (value) => !isCellError(value) && equalValues(value, criterion) === true
 
 	const [, written, rest] = criterionPattern.exec(criterion) as RegExpExecArray
 	const op = (written ?? '=') as Comparison

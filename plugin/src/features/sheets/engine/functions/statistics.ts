@@ -6,6 +6,7 @@
 	TRUE and blanks are skipped); see `collectNumbers` for direct arguments.
 */
 
+import { valueKey } from '../../../math/value-key'
 import { isCellError, type CellError } from '../../model'
 import { err, isMatrix, isRange, toNumber, type Scalar, type Value } from '../values'
 import { collectNumbers, collectValues, failed } from './arguments'
@@ -90,7 +91,7 @@ function positiveMean(name: string, combine: (numbers: number[]) => number) {
 }
 
 /** A key that tells values apart for COUNTUNIQUE: the value with its type, text keeping its case (as UNIQUE). */
-const valueKey = (value: Scalar) => JSON.stringify(isCellError(value) ? { error: value.error } : [typeof value, value])
+const distinctKey = (value: Scalar) => valueKey(isCellError(value) ? { error: value.error } : [typeof value, value])
 
 /** The statistical functions (the conditional ones live in `conditional.ts`). */
 export const statisticsFunctions: FunctionDefinition[] = [
@@ -170,7 +171,7 @@ export const statisticsFunctions: FunctionDefinition[] = [
 	}),
 	define('Statistical', 'COUNTUNIQUE(value1, [value2, …])', 'Counts the distinct values (numbers, text, booleans) in a series, ignoring blanks; text keeps its case.', (args) => {
 		const seen = new Set<string>()
-		for (const value of collectValues(args)) if (value !== null) seen.add(valueKey(value))
+		for (const value of collectValues(args)) if (value !== null) seen.add(distinctKey(value))
 		return seen.size
 	}),
 	define('Statistical', 'GEOMEAN(value1, [value2, …])', 'Returns the geometric mean of a series of positive numbers.', positiveMean('GEOMEAN', (numbers) => Math.exp(mean(numbers.map(Math.log))))),

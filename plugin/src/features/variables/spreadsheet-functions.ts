@@ -12,6 +12,7 @@
 	  `{{Budget:A1:C4}}`) stays a range, so `SUM({{scores}})` and `SUM({{Budget:A4:A6}})` both add up.
 */
 
+import { isRich } from '../math/value'
 import { isCellShaped } from '../sheets/address'
 import { cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
 import { evaluate as evaluateFormulaNode, type EvalContext } from '../sheets/engine/evaluate'
@@ -164,11 +165,11 @@ function toEngineValue(result: Result, code: CellError['error'] = '#VALUE!'): Va
 	return toScalar(value)
 }
 
-/** One note value as one engine value. */
+/** One note value as one engine value; a rich value is one already (and has bigints `JSON.stringify` throws on). */
 function toScalar(value: unknown): CellValue {
 	if (value === undefined || value === null) return null
 	if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value
-	if (isCellError(value)) return value
+	if (isCellError(value) || isRich(value)) return value
 	return JSON.stringify(value)
 }
 

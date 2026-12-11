@@ -6,10 +6,17 @@
 	last whichever way, then numbers, text (without regard to case), TRUE/FALSE and errors. Cells move
 	with their styles, and a formula moves with its row, its relative references shifting as when
 	copied (so `=A2*B2` sorted to row 5 reads `=A5*B5`). Cells outside the range stay put.
+
+	→ NOTE: rich values sort among the numbers when they stand for one (an exact fraction, a date, a
+	  quantity by its amount) and among the text by their exact text otherwise (a complex number, an
+	  expression…), as `math/coerce.ts` says. Converting mixed units first waits for unit conversion.
 */
 
 import { formatCell, parseCell, type CellRange } from './address'
 import { shiftFormula } from './engine/refs'
+import { plainNumber } from '../math/coerce'
+import { isRich } from '../math/value'
+import { exactText } from '../math/value-text'
 import { compareText } from './engine/values'
 import { isCellError, type CellData, type CellValue, type Spreadsheet } from './model'
 
@@ -32,7 +39,7 @@ export function sortRange(spreadsheet: Spreadsheet, sheetId: string, range: Cell
 	if (rows.length < 2 || !keys.length) return spreadsheet
 
 	const sorted = rows
-		.map((row) => ({ row, values: keys.map((key) => valueAt(row, key.col)) }))
+		.map((row) => ({ row, values: keys.map((key) => sortable(valueAt(row, key.col))) }))
 		.sort((a, b) => {
 			for (let i = 0; i < keys.length; i++) {
 				const order = compareForSort(a.values[i], b.values[i], keys[i].descending ?? false)
@@ -54,6 +61,12 @@ export function sortRange(spreadsheet: Spreadsheet, sheetId: string, range: Cell
 		return next
 	})
 	return { ...spreadsheet, cells }
+}
+
+/** A value as sort reads it: a rich value as the number it stands for, else as its exact text; others as they are. */
+function sortable(value: CellValue): CellValue {
+	if (!isRich(value)) return value
+	return plainNumber(value) ?? exactText(value)
 }
 
 /** The rank of a value's kind: numbers, text, booleans, errors; blanks are handled apart. */
