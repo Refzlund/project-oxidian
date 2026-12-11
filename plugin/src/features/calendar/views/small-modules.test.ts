@@ -292,3 +292,52 @@ describe('the editor draft in the views', () => {
 		expect(draft?.lane).toBe(0)
 	})
 })
+
+describe('a timed one-day draft on a busy day', () => {
+	const days = daysFrom('2026-12-14', 7)
+	const holiday = one('Holiday', { Start: '2026-12-16' })
+	const meeting = one('Meeting', { Start: '2026-12-16T09:00' })
+	const draft = one('New event', { Start: '2026-12-16T10:00', End: '2026-12-16T11:00' })
+
+	test('is drawn on its day, ahead of the all-day event and the earlier meeting, with "+2 more"', async () => {
+		const { layoutRow } = await import('./month-layout')
+		const { withDraft } = await import('./occurrences')
+		// Capacity 2 is the wide month's at its smallest (92 px) row.
+		const layout = layoutRow(days, withDraft([holiday, meeting], [draft], null), 2)
+		expect(layout.items.map((i) => [i.shown.entry.event.title, i.col, i.lane, !!i.shown.draft])).toEqual([['New event', 2, 0, true]])
+		expect(layout.more[2]).toBe(2)
+	})
+
+	test('still drawn when a day has room for only one lane', async () => {
+		const { layoutRow } = await import('./month-layout')
+		const { withDraft } = await import('./occurrences')
+		const layout = layoutRow(days, withDraft([holiday, meeting], [draft], null), 1)
+		expect(layout.items.map((i) => i.shown.entry.event.title)).toEqual(['New event'])
+		expect(layout.more[2]).toBe(2)
+	})
+})
+
+describe('the draft sorted in among the real events', () => {
+	const breakfast = one('Breakfast', { Start: '2026-12-10T08:00' })
+	const lunch = one('Lunch', { Start: '2026-12-10T12:00' })
+	const draft = one('Coffee', { Start: '2026-12-10T10:00' })
+
+	test('a 10:00 draft is listed between the 08:00 and 12:00 events, and the now-line stays below the past one', async () => {
+		const { withDraft } = await import('./occurrences')
+		const shown = withDraft([breakfast, lunch], [draft], null)
+		expect(shown.map((s) => s.entry.event.title)).toEqual(['Breakfast', 'Coffee', 'Lunch'])
+		expect(shown.map((s) => !!s.draft)).toEqual([false, true, false])
+		// At 09:00 breakfast is over: the line goes below it, not above everything.
+		const [today] = scheduleRows(shown, '2026-12-10', '2026-12-10', '2026-12-10', 9 * 60, false, 1)
+		expect(today.kind === 'day' && today.nowAt).toBe(1)
+	})
+
+	test('the note being edited is left out', async () => {
+		const { withDraft } = await import('./occurrences')
+		const shown = withDraft([breakfast, lunch], [{ ...lunch, key: 'draft' }], lunch.entry.file.path)
+		expect(shown.map((s) => [s.key, !!s.draft])).toEqual([
+			[breakfast.key, false],
+			['draft', true]
+		])
+	})
+})
