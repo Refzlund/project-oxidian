@@ -12,8 +12,12 @@
 	import { DAY_CHOICES, daysText, nearestDayChoice, widgetTitle } from '#lib/settings/widget-options.ts'
 	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
 
-	const settings = new WidgetSettings(Number(page.url.searchParams.get('widget')))
-	void settings.load()
+	// Per widget id, not made once: with the app already open, a second widget's Settings arrives as a new
+	// `?widget=` on this same page, which SvelteKit keeps; it must show and change THAT widget.
+	const settings = $derived(new WidgetSettings(Number(page.url.searchParams.get('widget'))))
+	$effect(() => {
+		void settings.load()
+	})
 
 	const back = () => (history.length > 1 ? history.back() : void goto('/'))
 </script>

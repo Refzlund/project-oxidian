@@ -15,7 +15,9 @@
 	import { app } from '#lib/state.svelte.ts'
 
 	const RECENT_KEY = 'oxidian-companion-recent-notes'
-	const widgetId = Number(page.url.searchParams.get('widget'))
+	// Derived, not read once: when the app is already open, picking for a second widget arrives as a new
+	// `?widget=` on this same page, which SvelteKit keeps, and the note must go to that widget.
+	const widgetId = $derived(Number(page.url.searchParams.get('widget')))
 
 	let query = $state('')
 	let results = $state<{ fileId: string; path: string }[]>([])

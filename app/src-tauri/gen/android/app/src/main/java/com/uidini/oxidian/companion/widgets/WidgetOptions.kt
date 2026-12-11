@@ -117,6 +117,8 @@ object WidgetSettings {
         }
         try {
             widgetFor(kind).update(context, id)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             // REPORT: saved, but this redraw failed; the next update draws it with the new options.
             Log.e(TAG, "[oxidian-companion] redrawing widget $widgetId after its options changed failed", e)
