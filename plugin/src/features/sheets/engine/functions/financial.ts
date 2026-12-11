@@ -7,21 +7,11 @@
 */
 
 import * as formulajs from '@formulajs/formulajs'
-import { isCellError, type CellError } from '../../model'
-import { err, type Scalar, type Value } from '../values'
-import { collectNumbers, failed, finite, numberArg, numeric } from './arguments'
+import { isCellError } from '../../model'
+import { err, type Value } from '../values'
+import { collectNumbers, failed, numberArg, numeric } from './arguments'
 import { define, type FunctionDefinition } from './definition'
-
-const errorCodes = new Set<string>(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A'])
-
-/** A formula.js result as a cell value: its errors become ours (`#NUM!` when unrecognised). */
-function fromFormulajs(result: unknown, name: string): Scalar {
-	if (result instanceof Error) {
-		const code = errorCodes.has(result.message) ? (result.message as CellError['error']) : '#NUM!'
-		return err(code, `${name} could not find a result for these arguments.`)
-	}
-	return typeof result === 'number' ? finite(result, name) : err('#NUM!', `${name} could not find a result for these arguments.`)
-}
+import { fromFormulajs } from './formulajs'
 
 /** NPV: the net present value of cash flows at the end of each period, at a discount rate. */
 function npv(args: Value[]): Value {

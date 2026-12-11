@@ -37,6 +37,8 @@
 
 	/** A theme colour as CSS, for strokes and fills. */
 	const css = (color: string) => strokeCss(color)
+	/** A region's see-through shading, in its curve's colour, as a chart's area is tinted. */
+	const tint = (color: string) => `color-mix(in srgb, ${css(color)} 22%, transparent)`
 	/** The SVG transform that turns a text mark. */
 	const turn = (t: TextMark) => (t.rotate ? `rotate(${t.rotate} ${t.x} ${t.y})` : undefined)
 	/** A pointer over the plot: the point under it gets the tooltip. */
@@ -71,8 +73,12 @@
 		{#each layout.yTicks as t, i (i)}{@render text(t, 'oxidian-chart-tick')}{/each}
 
 		<g clip-path={`url(#${uid}-clip)`}>
+			<!-- Regions first, so every line is drawn over every shading. -->
 			{#each layout.curves as c (c.index)}
-				<path class="oxidian-chart-line" d={c.d} stroke={css(c.color)} />
+				{#if c.fill}<path class="oxidian-plot-region" d={c.fill} fill={tint(c.color)} />{/if}
+			{/each}
+			{#each layout.curves as c (c.index)}
+				<path class={['oxidian-chart-line', { 'is-dashed': c.dashed }]} d={c.d} stroke={css(c.color)} />
 			{/each}
 		</g>
 		{#each layout.marks as m, i (i)}
@@ -82,6 +88,9 @@
 
 		{#if layout.message}
 			<text class="oxidian-chart-message" x={plot.x + plot.width / 2} y={plot.y + plot.height / 2} text-anchor="middle" dominant-baseline="central">{layout.message}</text>
+		{/if}
+		{#if layout.notice}
+			<text class="oxidian-chart-message oxidian-plot-notice" x={plot.x + plot.width - 4} y={plot.y + 4} text-anchor="end" dominant-baseline="hanging">{layout.notice}</text>
 		{/if}
 
 		{#each layout.legend.items as item (item.key)}

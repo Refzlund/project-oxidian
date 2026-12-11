@@ -1,3 +1,7 @@
+import { isArithmeticOperator, operate } from '../math/arithmetic'
+import { chartNumber, plainForm } from '../math/coerce'
+import { eitherRich, isRich } from '../math/value'
+import { noteNumber, noteText } from '../math/value-text'
 import { binary as engineBinary } from '../sheets/engine/evaluate'
 import type { Scalar } from '../sheets/engine/values'
 import { isCellError } from '../sheets/model'
@@ -315,6 +319,7 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 		case 'unary': {
 			const operand = evaluate(node.operand, resolver)
 			if ('error' in operand) return operand
+			if (isRich(operand.value)) return node.op === '-' ? richResult(operate('*', -1, operand.value)) : operand
 			const n = arithmeticNumber(operand.value)
 			if (n === null) return { error: `Not a number: ${formatValue(operand.value)}` }
 			return { value: node.op === '-' ? -n : n }
@@ -325,6 +330,7 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 			const right = evaluate(node.right, resolver)
 			if ('error' in right) return right
 			if (comparisons.has(node.op)) return compareValues(node.op, left.value, right.value)
+			if (eitherRich(left.value, right.value)) return richBinary(node.op, left.value, right.value)
 
 			const a = arithmeticNumber(left.value)
 			const b = arithmeticNumber(right.value)
@@ -350,17 +356,50 @@ function arithmeticNumber(value: unknown): number | null {
  * A comparison's answer, TRUE or FALSE, by Sheets' rules (`compareValues` in the spreadsheet engine): text
  * compares without regard to case, and numbers come before text, and text before TRUE and FALSE. As
  * everywhere in note maths, text that is exactly a number counts as that number (a property `"5"`).
- * A list or a range has no order: comparing one is an error.
+ * A list or a range has no order: comparing one is an error. A rich value goes to the engine as it is, which
+ * may refuse (complex numbers have no order).
  */
 function compareValues(op: string, left: unknown, right: unknown): Result {
-	const list = [left, right].find((value) => typeof value === 'object' && value !== null)
+	const list = [left, right].find((value) => typeof value === 'object' && value !== null && !isRich(value))
 	if (list !== undefined) return { error: `Can't compare ${formatValue(list)}` }
 	const scalar = (value: unknown): Scalar => {
+		if (isRich(value)) return value
 		if (typeof value === 'string') return toNumber(value) ?? value
 		return typeof value === 'number' || typeof value === 'boolean' ? value : null
 	}
 	const value = engineBinary(op, scalar(left), scalar(right))
-	return typeof value === 'boolean' ? { value } : { error: `Unknown operator ${op}` }
+	if (typeof value === 'boolean') return { value }
+	return isCellError(value) ? richResult(value) : { error: `Unknown operator ${op}` }
+}
+
+/*
+	──────────────────────────────
+	        Rich operands
+	──────────────────────────────
+	An operator with a rich value on either side (an exact fraction, a complex number…) is worked out by
+	the value core (`math/arithmetic.ts`). The plain side is read by note rules first, so `+` still
+	joins text: `"Total: " + $third` is `Total: 1/3`.
+*/
+
+/** A binary operator with at least one rich operand, by note rules. */
+function richBinary(op: string, left: unknown, right: unknown): Result {
+	const a = isRich(left) ? left : arithmeticNumber(left)
+	const b = isRich(right) ? right : arithmeticNumber(right)
+	if (op === '+' && (a === null || b === null)) return { value: formatValue(left) + formatValue(right) }
+	if (a === null) return { error: `Not a number: ${formatValue(left)}` }
+	if (b === null) return { error: `Not a number: ${formatValue(right)}` }
+	if (!isArithmeticOperator(op)) return { error: `Unknown operator ${op}` }
+	return richResult(operate(op, a, b))
+}
+
+/**
+ * The value core's answer as a note result: a value, or an error with its reason. Division by zero keeps the
+ * note's own wording, which `spreadsheet-functions.ts` turns back into `#DIV/0!`.
+ */
+function richResult(value: Scalar): Result {
+	if (!isCellError(value)) return { value }
+	if (value.error === '#DIV/0!') return { error: 'Division by zero' }
+	return { error: value.message ?? value.error }
 }
 
 function arithmetic(op: string, a: number, b: number): number | null {
@@ -381,38 +420,43 @@ function arithmetic(op: string, a: number, b: number): number | null {
 	return null
 }
 
-/** Numbers, and text that is exactly a number, count as numbers. */
+/**
+ * Numbers, and text that is exactly a number, count as numbers. A rich value counts as the number it stands
+ * for where one is read plainly (an exact value's float, a quantity's amount, a date's serial; `math/coerce.ts`).
+ */
 export function toNumber(value: unknown): number | null {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null
 	if (typeof value === 'string' && /^\s*[-+]?(\d+(\.\d+)?|\.\d+)([eE][-+]?\d+)?\s*$/.test(value)) return Number(value)
+	if (isRich(value)) return chartNumber(value)
 	return null
 }
 
 /**
- * How a value is shown in a note. Rounds away floating-point noise (0.1 + 0.2 → 0.3), and writes TRUE and
- * FALSE as Sheets does, so `{{$done}}` and the answer to `$done =` read the same.
+ * How a value is shown in a note. Rounds away floating-point noise (0.1 + 0.2 → 0.3), writes TRUE and
+ * FALSE as Sheets does, so `{{$done}}` and the answer to `$done =` read the same, and shows a rich value in its
+ * note form (`1/3`, `5 + 1i`; `math/value-text.ts`).
  */
 export function formatValue(value: unknown): string {
 	if (value === null || value === undefined) return ''
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-	if (typeof value === 'number') {
-		if (!Number.isFinite(value)) return String(value)
-		return String(Number(value.toPrecision(12)))
-	}
+	if (typeof value === 'number') return noteNumber(value)
 	if (Array.isArray(value)) return value.map(formatValue).join(', ')
 	if (isCellError(value)) return value.error
+	if (isRich(value)) return noteText(value)
 	if (typeof value === 'object') return JSON.stringify(value)
 	return String(value)
 }
 
 /**
  * The value stored in frontmatter: numbers as numbers (rounded like `formatValue`), error cells as their
- * error text (`#DIV/0!`, as a property can't hold an error), lists item by item, everything else as is.
+ * error text (`#DIV/0!`, as a property can't hold an error), lists item by item, a rich value as its plain
+ * form (1/3 as 0.333333333333, `5 km` as 5; `math/coerce.ts` `plainForm`), everything else as is.
  */
 export function storedValue(value: unknown): unknown {
 	if (typeof value === 'number' && Number.isFinite(value)) return Number(value.toPrecision(12))
 	if (isCellError(value)) return value.error
 	if (Array.isArray(value)) return value.map(storedValue)
+	if (isRich(value)) return storedValue(plainForm(value))
 	return value
 }
 

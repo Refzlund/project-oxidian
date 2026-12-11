@@ -13,6 +13,8 @@
 	  is round.
 	→ NOTE: curves are sampled HERE, after the plot's size is known, since how finely is a question of
 	  pixels (`sampling.ts`).
+	→ NOTE: implicit curves and regions are drawn here too, on a grid sized from the plot's pixels and
+	  shared by all of them (`implicit.ts`); with nothing else to fit, they show -10 to 10 at one scale.
 */
 
 import { scaleLinear } from 'd3-scale'
@@ -21,8 +23,10 @@ import { formatNumber, stepDigits, textWidth, tickCount, truncateText, valueScal
 import { linePath } from '../charts/shapes'
 import type { TooltipContent } from '../charts/interaction'
 import type { Mark } from './marks'
-import type { PlotFigure } from './plot-model'
+import { defaultRanges, type PlotFigure } from './plot-model'
 import { evenSamples, robustSpan, sampleCurve, type PlanePoint } from './sampling'
+import { affordableGrid, contourSegments, gridSize, joinSegments, regionShapes, sampleGrid } from './implicit'
+import { limitNotice, type WorkLimit } from './work-limit'
 
 /** A curve's sampled point, on screen and in the plane. */
 export interface PlotPointMark {
@@ -40,10 +44,14 @@ export interface CurveMark {
 	index: number
 	label: string
 	color: string
-	/** The line, broken at gaps and jumps. */
+	/** The line, broken at gaps and jumps (for an implicit curve or a region, its segments). */
 	d: string
 	/** Its drawn points, for the tooltip. */
 	points: PlotPointMark[]
+	/** A region's shading; null for a curve. */
+	fill: string | null
+	/** Its line is dashed: the edge of a region that leaves it out (`<`, `>`). */
+	dashed: boolean
 }
 
 /** A zero, extreme or crossing, placed. */
@@ -74,6 +82,8 @@ export interface PlotLayout {
 	view: { x: [number, number]; y: [number, number] }
 	/** Drawn in the plot instead of curves when there is nothing to draw. */
 	message: string | null
+	/** Drawn in a corner of the plot when it was too slow to work out in full (`work-limit.ts`). */
+	notice: string | null
 }
 
 /** How a plot is laid out. */
@@ -84,6 +94,8 @@ export interface PlotLayoutOptions {
 	marks?: Mark[]
 	/** A BCP 47 tag for number formatting; absent: the system's. */
 	locale?: string
+	/** The drawing's time (shared with the marks'); absent: curves are worked out in full. */
+	limit?: WorkLimit
 }
 
 /** Above this many marks, they're drawn without their coordinates beside them. */
@@ -97,13 +109,18 @@ export function plotView(figure: PlotFigure): { x: [number, number]; y: [number,
 	const explicit = figure.curves.filter((c) => c.kind === 'explicit')
 	let x = figure.view.x
 	if (!x && explicit.length) x = [Math.min(...explicit.map((c) => c.range[0])), Math.max(...explicit.map((c) => c.range[1]))]
-	const samples = figure.curves.flatMap((c) => evenSamples(c.point, c.kind === 'explicit' && x ? clip(c.range, x) ?? c.range : c.range))
-	if (!x) x = padded(robustSpan(samples.map((p) => p.x)))
+	// (Implicit curves and regions have no samples to fit: with nothing else, they show -10 to 10.)
+	const traced = figure.curves.filter((c) => !c.field)
+	const samples = traced.flatMap((c) => evenSamples(c.point, c.kind === 'explicit' && x ? clip(c.range, x) ?? c.range : c.range))
+	if (!x) x = samples.length ? padded(robustSpan(samples.map((p) => p.x))) : [...defaultRanges.x]
 	const inX = samples.filter((p) => p.x >= x![0] && p.x <= x![1])
-	const y = figure.view.y ?? padded(robustSpan(inX.map((p) => p.y)))
+	const y = figure.view.y ?? (inX.length ? padded(robustSpan(inX.map((p) => p.y))) : [...defaultRanges.x])
 	const equal = explicit.length === 0 && figure.curves.length > 0 && !figure.view.x && !figure.view.y
 	return { x, y, equal }
 }
+
+/** A px coordinate to two decimals, keeping path data short. */
+const round = (v: number) => Math.round(v * 100) / 100
 
 /** A span widened by 5 % at each end, so a curve's highest point isn't on the plot's edge. */
 function padded([low, high]: [number, number]): [number, number] {
@@ -126,8 +143,10 @@ function exactScale(domain: [number, number], range: [number, number], count: nu
 }
 
 /**
- * Lays out a whole plot in a box. Pure: the same figure, box and marks always give the same layout.
+ * Lays out a whole plot in a box. Pure: the same figure, box and marks always give the same layout, except
+ * that with a `limit` a plot too slow to work out in time is drawn coarser (and says so in `notice`).
  * @param figure - from `plotFigure`
+ * @param options - its box, marks and time; sets `options.limit.coarser` when time runs out
  */
 export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): PlotLayout {
 	const { width, height, locale } = options
@@ -146,7 +165,8 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 		curves: [],
 		marks: [],
 		view: { x: [-1, 1], y: [-1, 1] },
-		message: null
+		message: null,
+		notice: null
 	}
 
 	if (figure.title && area.height > titleSize * 3) {
@@ -200,16 +220,48 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 	const clampX = (v: number) => Math.max(plot.x - 4 * plot.width, Math.min(plot.x + 5 * plot.width, v))
 	const clampY = (v: number) => Math.max(plot.y - 4 * plot.height, Math.min(plot.y + 5 * plot.height, v))
 	const sampleView = { x: xDomain, y: yDomain, width: plot.width, height: plot.height }
+	const toScreen = (p: PlanePoint) => ({ x: clampX(xScale(p.x)), y: clampY(yScale(p.y)), dataX: p.x, dataY: p.y })
+	// Implicit curves and regions share one grid budget (`implicit.ts`).
+	const fields = figure.curves.filter((c) => c.field).length
+	const grid = gridSize(plot.width, plot.height, fields)
+	let fieldsLeft = fields
 	figure.curves.forEach((curve, index) => {
+		if (curve.field && curve.relation) {
+			const size = options.limit ? affordableGrid(curve.field, xDomain, yDomain, grid, options.limit, 1 / fieldsLeft) : grid
+			fieldsLeft--
+			const sampledGrid = sampleGrid(curve.field, xDomain, yDomain, size.cols, size.rows)
+			const lines = joinSegments(contourSegments(curve.field, sampledGrid, options.limit)).map((line) => line.map(toScreen))
+			const { relation } = curve
+			let fill: string | null = null
+			if (relation !== '=') {
+				const region = regionShapes(sampledGrid, relation)
+				const px = (p: PlanePoint) => `${round(xScale(p.x))} ${round(yScale(p.y))}`
+				const rects = region.rects.map((r) => `M${px({ x: r.x, y: r.y })}H${round(xScale(r.x + r.width))}V${round(yScale(r.y + r.height))}H${round(xScale(r.x))}Z`)
+				const polygons = region.polygons.map((poly) => `M${poly.map(px).join('L')}Z`)
+				fill = rects.join('') + polygons.join('')
+			}
+			layout.curves.push({
+				index,
+				label: curve.label,
+				color: curve.color,
+				d: lines.map((line) => `M${line.map((q) => `${round(q.x)} ${round(q.y)}`).join('L')}`).join(''),
+				points: lines.flat(),
+				fill,
+				dashed: relation === '<' || relation === '>'
+			})
+			return
+		}
 		const range = curve.kind === 'explicit' ? clip(curve.range, xDomain) : curve.range
-		const sampled = range ? sampleCurve(curve.point, range, sampleView) : []
+		const sampled = range ? sampleCurve(curve.point, range, sampleView, { limit: options.limit }) : []
 		const onScreen = sampled.map((p) => (p ? { x: clampX(xScale(p.x)), y: clampY(yScale(p.y)), dataX: p.x, dataY: p.y } : null))
 		layout.curves.push({
 			index,
 			label: curve.label,
 			color: curve.color,
 			d: linePath(onScreen),
-			points: onScreen.filter((p): p is PlotPointMark => p !== null)
+			points: onScreen.filter((p): p is PlotPointMark => p !== null),
+			fill: null,
+			dashed: false
 		})
 	})
 
@@ -226,6 +278,7 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 		}
 		layout.marks.push({ ...mark, px, py, color: figure.curves[mark.curve]?.color ?? 'accent', text })
 	}
+	layout.notice = limitNotice(options.limit)
 	return layout
 }
 
@@ -300,5 +353,5 @@ export function describePlot(layout: PlotLayout, locale?: string): string {
 	const range = `x from ${value(layout.view.x[0])} to ${value(layout.view.x[1])}, y from ${value(layout.view.y[0])} to ${value(layout.view.y[1])}`
 	const curves = layout.curves.map((c) => c.label).join('; ')
 	const marks = layout.marks.map((m) => `${markNames[m.kind].toLowerCase()} at (${value(m.x)}, ${value(m.y)})`)
-	return `Function plot of ${curves}, showing ${range}.${marks.length ? ` Marked: ${marks.join(', ')}.` : ''}`
+	return `Function plot of ${curves}, showing ${range}.${marks.length ? ` Marked: ${marks.join(', ')}.` : ''}${layout.notice ? ` ${layout.notice}` : ''}`
 }

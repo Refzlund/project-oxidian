@@ -14,6 +14,8 @@
 	  chart still draws and the block can say which cell is wrong.
 */
 
+import { chartNumber } from '../math/coerce'
+import { isRich, type Rich } from '../math/value'
 import { evaluate, formatValue, parseStrict, type Node, type Resolver, type Result } from '../variables/expression'
 import { parseReference, type ReferenceTarget } from '../variables/reference'
 import { formatCell, parseSheetRangeReference, quoteSheetName, type SheetRangeReference } from '../sheets/address'
@@ -142,11 +144,14 @@ function resolveRange(text: string, context: DataContext): DataResult {
 	return { table: { rows: grid.map((row) => row.map(sheetCell)) }, problems: [] }
 }
 
-/** A sheet's cell value as a chart cell: anything that isn't a number, text or true/false (an error) is a gap. */
+/**
+ * A sheet's cell value as a chart cell: anything that isn't a number, text or true/false (an error) is a gap. A
+ * rich value is its number (an exact value's float, a quantity's amount, a date's serial), else a gap.
+ */
 function sheetCell(value: unknown): ChartCell {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null
 	if (typeof value === 'string' || typeof value === 'boolean') return value
-	return null
+	return isRich(value) ? chartNumber(value) : null
 }
 
 /** Whether a parsed expression reads a variable or a reference (and so is worth working out). */
@@ -213,7 +218,14 @@ function valueCell(value: unknown): { value: ChartCell; problem?: string } {
 	if (typeof value === 'string') return { value: readLooseNumber(value) ?? value }
 	if (typeof value === 'boolean') return { value }
 	if (value === null || value === undefined) return { value: null }
+	if (isRich(value)) return richCell(value)
 	if (Array.isArray(value) && value.length === 1 && !Array.isArray(value[0])) return valueCell(value[0])
 	if (Array.isArray(value) && value.length === 1 && Array.isArray(value[0]) && value[0].length === 1) return valueCell(value[0][0])
 	return { value: null, problem: `Holds a list or object, not one value: ${formatValue(value)}` }
+}
+
+/** A worked-out rich value as a chart cell: its number, or a gap saying why there is none (`3 + 4i` can't be plotted). */
+function richCell(value: Rich): { value: ChartCell; problem?: string } {
+	const number = chartNumber(value)
+	return number === null ? { value: null, problem: `Not a number that can be charted: ${formatValue(value)}` } : { value: number }
 }

@@ -11,8 +11,16 @@
 	  argument: text is coerced), and `ROW(A5)` can read the position.
 	→ GOTCHA: blank is `null`, an empty string is `""`. They differ: `COUNTA` counts `""`, and
 	  `ISBLANK` is only true for `null`.
+	→ NOTE: a rich value (an exact fraction, a complex number… see `math/value.ts`) is coerced and
+	  compared by the value core's own rules (`math/coerce.ts`, `math/compare.ts`); every branch for
+	  plain values is as it was.
 */
 
+import { orderValues, sameValue as sameAnyValue } from '../../math/compare'
+import { plainNumber, richToNumber } from '../../math/coerce'
+import { pendingConversion } from '../../math/kinds/quantity'
+import { isRich } from '../../math/value'
+import { exactText } from '../../math/value-text'
 import type { CellRange } from '../address'
 import { isCellError, type CellError, type CellValue } from '../model'
 import { parseLiteral } from './literal'
@@ -84,9 +92,10 @@ export function simplify(matrix: Matrix): Scalar | Matrix {
 /** Whether a value is text. */
 export const isText = (value: Scalar): value is string => typeof value === 'string'
 
-/** Whether two values are the same (errors by code and message), for change detection. */
+/** Whether two values are the same (errors by code and message, rich values by `math/compare.ts`), for change detection. */
 export function sameValue(a: Scalar, b: Scalar): boolean {
 	if (a === b) return true
+	if (isRich(a) || isRich(b)) return sameAnyValue(a, b)
 	if (isCellError(a) && isCellError(b)) return a.error === b.error && a.message === b.message
 	return typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)
 }
@@ -114,7 +123,35 @@ export function toNumber(value: Scalar, fn = 'ADD', position = 1): number | Cell
 		if (number !== null) return number
 		return err('#VALUE!', `Function ${fn} parameter ${position} expects number values. But '${value}' is a text and cannot be coerced to a number.`)
 	}
+	if (isRich(value)) return richToNumber(value, fn, position)
 	return value
+}
+
+/**
+ * The number a value counts as for the aggregates and range functions (SUM, AVERAGE, COUNT, SUMIF,
+ * SUMPRODUCT…) and the status bar: a number as it is, a rich value as the number it stands for (an exact
+ * fraction's float, a date's serial, a quantity's amount in its own unit, never radians). Null for the kinds
+ * with no number (a complex number, an expression…), which they skip as they skip text.
+ * → NOTE: only a single function argument (`SIN(30°)`) reads an angle in radians (`toNumber`); `SUM(30°, 60°)`
+ *   is 90. Amounts in two units can't be added: see `unitConflict`.
+ */
+export function rangeNumber(value: Scalar): number | null {
+	if (typeof value === 'number') return value
+	return isRich(value) ? plainNumber(value) : null
+}
+
+/** The unit of a quantity with one, else null: what `unitConflict` collects. */
+export const unitOf = (value: Scalar): string | null => (isRich(value) && value.kind === 'quantity' && value.unit !== '' ? value.unit : null)
+
+/**
+ * The error for an aggregate that read quantities in more than one unit (`SUM` over km and mi), whose amounts
+ * can't be added up; null for one unit or none. A plain number counts as unitless and never conflicts.
+ * → NOTE: the Unit conversions task may convert same-dimension units (km and mi) here instead of refusing.
+ */
+export function unitConflict(units: ReadonlySet<string>): CellError | null {
+	if (units.size < 2) return null
+	const [first, second] = units
+	return pendingConversion(first, second)
 }
 
 /** Text as a number when it reads as one (number, percent, date, time, currency); `""` is 0; null otherwise. */
@@ -124,12 +161,16 @@ export function textToNumber(text: string): number | null {
 	return typeof literal.value === 'number' ? literal.value : null
 }
 
-/** A value as text, as `&` and text functions read it: numbers without formatting, TRUE as "TRUE", blank as "". */
+/**
+ * A value as text, as `&` and text functions read it: numbers without formatting, TRUE as "TRUE", blank as "",
+ * a rich value as its exact text (so `&` joins "1/3").
+ */
 export function toText(value: Scalar): string | CellError {
 	if (typeof value === 'string') return value
 	if (value === null) return ''
 	if (typeof value === 'number') return numberToText(value)
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+	if (isRich(value)) return exactText(value)
 	return value
 }
 
@@ -169,6 +210,11 @@ export function toBoolean(value: Scalar, fn = 'IF', position = 1): boolean | Cel
 		if (upper === 'FALSE' || upper === '') return false
 		return err('#VALUE!', `Function ${fn} parameter ${position} expects boolean values. But '${value}' is a text and cannot be coerced to a boolean.`)
 	}
+	if (isRich(value)) {
+		// As a number is: TRUE unless 0.
+		const number = richToNumber(value, fn, position)
+		return isCellError(number) ? number : number !== 0
+	}
 	return value
 }
 
@@ -191,9 +237,12 @@ const typeRank = (value: Scalar) => (typeof value === 'number' ? 0 : typeof valu
 
 /**
  * Compares two non-error values the way `<`, `=` and `>` do: negative, 0 or positive.
- * Text compares without case (`"a" = "A"`).
+ * Text compares without case (`"a" = "A"`). With a rich value on either side this is the value core's
+ * total order (`orderValues`), which never fails; the `<` and `=` operators ask `math/compare.ts`
+ * directly, as they may refuse (complex numbers have no order).
  */
 export function compareValues(a: Scalar, b: Scalar): number {
+	if (isRich(a) || isRich(b)) return orderValues(a, b)
 	let left = a
 	let right = b
 	if (left === null) left = right === null ? 0 : blankLike(right)
@@ -211,7 +260,7 @@ export function compareValues(a: Scalar, b: Scalar): number {
 }
 
 /** The blank stand-in of the same type as `other`: 0, "" or FALSE. */
-function blankLike(other: Scalar): Scalar {
+function blankLike(other: Scalar): 0 | '' | false {
 	if (typeof other === 'string') return ''
 	if (typeof other === 'boolean') return false
 	return 0

@@ -7,7 +7,7 @@
 */
 
 import { isCellError, type CellError } from '../../model'
-import { dimensions, err, flatten, mapScalars, toNumber, type Value } from '../values'
+import { dimensions, err, flatten, mapScalars, rangeNumber, toNumber, type Value } from '../values'
 import { define, type FunctionDefinition } from './definition'
 
 /** The numeric pairs of two same-sized arguments, with their means and sums of squares and products. */
@@ -44,7 +44,9 @@ function fit(dataY: Value, dataX: Value, name: string): Fit | CellError {
 		const x = xs[i]
 		if (isCellError(y)) return y
 		if (isCellError(x)) return x
-		if (typeof y === 'number' && typeof x === 'number') pairs.push([x, y])
+		const yNumber = rangeNumber(y)
+		const xNumber = rangeNumber(x)
+		if (yNumber !== null && xNumber !== null) pairs.push([xNumber, yNumber])
 	}
 	const count = pairs.length
 	const meanX = pairs.reduce((total, [x]) => total + x, 0) / count

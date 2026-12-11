@@ -24,6 +24,8 @@ import { formatReference } from './engine/reference-text'
 import { tokenize, type Token } from './engine/tokens'
 import { functionDefinitions } from './engine/functions/registry'
 import { formatCodeShows } from './format-code'
+import { isRich } from '../math/value'
+import { exactText } from '../math/value-text'
 import { isCellError, type CellValue, type NumberFormat } from './model'
 
 /** What a cell's input and stored format become for an imported value. */
@@ -51,6 +53,8 @@ export function typedInput(value: CellValue, format: NumberFormat | undefined): 
 	if (isCellError(value)) return { input: parseFormula(`=${value.error}`).ok ? `=${value.error}` : textInput(value.error), format }
 	if (typeof value === 'boolean') return { input: value ? 'TRUE' : 'FALSE', format }
 	if (typeof value === 'string') return { input: textInput(value), format }
+	// (No file brings a rich value in, and typing one makes none: it goes in as its exact text.)
+	if (isRich(value)) return { input: textInput(exactText(value)), format }
 
 	const custom = format?.kind === 'custom'
 	const typing = custom ? customTyping(format, value) : format

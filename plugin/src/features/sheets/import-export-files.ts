@@ -26,6 +26,9 @@ import { withDecimalPoint } from './decimal-comma'
 import { Workbook } from './engine/workbook'
 import { newSheetNote, valuesSection, writeSheetNote } from './format'
 import { emptySpreadsheet, type CellData, type CellValue, type Spreadsheet } from './model'
+import { csvRaw } from '../math/export-form'
+import { isRich } from '../math/value'
+import { shownInCell } from '../math/value-text'
 import { deviceLocale, formatCellValue, writesDecimalComma } from './number-format'
 import { nameProblem } from './tabs'
 import { textInput } from './xlsx-input'
@@ -169,8 +172,8 @@ export function sheetToCsv(spreadsheet: Spreadsheet, sheetId: string, values: Ca
 	const cellOf = (row: number, col: number): CellData | undefined => cells.get(formatCell({ row, col }))
 	const shown = (row: number, col: number) => {
 		const value = values.value(sheetId, row, col)
-		if (options.raw) return formatCellValue(value, undefined, 'en-US')
-		const text = formatCellValue(value, effectiveFormat(cellOf(row, col), cellOf), locale)
+		if (options.raw) return isRich(value) ? csvRaw(value) : formatCellValue(value, undefined, 'en-US')
+		const text = shownInCell(value, effectiveFormat(cellOf(row, col), cellOf), locale).text
 		// Text a spreadsheet app would run as a formula on opening gets a leading ' (OWASP's advice on CSV injection).
 		return runsAsFormula(text, value, comma) ? `'${text}` : text
 	}
@@ -214,7 +217,7 @@ export function sheetNoteText(spreadsheet: Spreadsheet): string {
 	const cellOf = (sheetId: string) => (row: number, col: number) => byAddress.get(`${sheetId}!${formatCell({ row, col })}`)
 	const section = valuesSection(
 		spreadsheet,
-		(sheetId, row, col) => formatCellValue(workbook.value(sheetId, row, col), effectiveFormat(cellOf(sheetId)(row, col), cellOf(sheetId))),
+		(sheetId, row, col) => shownInCell(workbook.value(sheetId, row, col), effectiveFormat(cellOf(sheetId)(row, col), cellOf(sheetId))).text,
 		(sheetId) => workbook.usedRange(sheetId)
 	)
 	return writeSheetNote(newSheetNote(), spreadsheet, section)

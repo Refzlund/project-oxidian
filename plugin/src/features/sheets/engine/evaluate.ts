@@ -11,6 +11,9 @@
 	→ NOTE: errors propagate left to right: in `=1/0 + #N/A` the `#DIV/0!` wins.
 */
 
+import { isArithmeticOperator, operate, type ArithmeticOperator } from '../../math/arithmetic'
+import { compareValues as compareRichValues, equalValues } from '../../math/compare'
+import { eitherRich, isRich } from '../../math/value'
 import type { CellRange } from '../address'
 import { isCellError, type CellError } from '../model'
 import { functionDefinitions } from './functions/registry'
@@ -99,6 +102,7 @@ export function evaluate(node: Node, ctx: EvalContext): Value {
 		}
 		case 'percent':
 			return mapScalars([evaluate(node.operand, ctx)], ([value]) => {
+				if (isRich(value)) return operate('/', value, 100)
 				const number = toNumber(value, 'UNARY_PERCENT')
 				return isCellError(number) ? number : number / 100
 			})
@@ -168,8 +172,9 @@ function expectedCount(min: number, max: number): string {
 	return `between ${min} and ${max}`
 }
 
-/** `-value`. */
+/** `-value`; a rich value keeps its kind (`-1/3` stays exact, `-5 km` a quantity). */
 function negate(value: Scalar): Scalar {
+	if (isRich(value)) return operate('*', -1, value)
 	const number = toNumber(value, 'UMINUS')
 	if (isCellError(number)) return number
 	return number === 0 ? 0 : -number
@@ -186,7 +191,10 @@ export function binary(op: string, a: Scalar, b: Scalar): Scalar {
 		if (isCellError(right)) return right
 		return left + right
 	}
-	if (op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>=') return compare(op, compareValues(a, b))
+	if (op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>=') {
+		return eitherRich(a, b) ? compareRich(op, a, b) : compare(op, compareValues(a, b))
+	}
+	if (eitherRich(a, b) && isArithmeticOperator(op)) return operateRich(op, a, b)
 
 	const name = operatorNames[op]
 	const left = toNumber(a, name, 1)
@@ -209,6 +217,35 @@ export function binary(op: string, a: Scalar, b: Scalar): Scalar {
 		}
 	}
 	return err('#ERROR!', `Unknown operator ${op}.`)
+}
+
+/*
+	──────────────────────────────
+	        Rich operands
+	──────────────────────────────
+	When either side is a rich value (an exact fraction, a complex number…), the value core does the
+	work; the plain side is first read as a number by Sheets' rules, so `"5" + $third` works as
+	`"5" + 1` does.
+*/
+
+/** An arithmetic operator with at least one rich operand, through `math/arithmetic.ts`. */
+function operateRich(op: ArithmeticOperator, a: Scalar, b: Scalar): Scalar {
+	const name = operatorNames[op] ?? op
+	const left = isRich(a) ? a : toNumber(a, name, 1)
+	if (isCellError(left)) return left
+	const right = isRich(b) ? b : toNumber(b, name, 2)
+	if (isCellError(right)) return right
+	return operate(op, left, right)
+}
+
+/** A comparison with at least one rich operand: `=` and `<>` by equality, the others by order, which may refuse. */
+function compareRich(op: string, a: Scalar, b: Scalar): Scalar {
+	if (op === '=' || op === '<>') {
+		const equal = equalValues(a, b)
+		return isCellError(equal) ? equal : op === '=' ? equal : !equal
+	}
+	const order = compareRichValues(a, b)
+	return isCellError(order) ? order : compare(op, order)
 }
 
 /** A comparison operator's answer from a comparison result. */

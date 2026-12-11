@@ -9,9 +9,11 @@
 	  so `">2026-01-01"` and `">"&DATE(2026,1,1)` both compare dates.
 */
 
+import { equalValues } from '../../math/compare'
+import { isRich } from '../../math/value'
 import { isCellError } from '../model'
 import { parseLiteral } from './literal'
-import { compareText, type Scalar } from './values'
+import { compareText, rangeNumber, type Scalar } from './values'
 
 /** A wildcard pattern (`*` any text, `?` one character, `~` escapes them) as a whole-text, case-insensitive regex. */
 export function wildcardRegex(pattern: string): RegExp {
@@ -46,8 +48,12 @@ const criterionPattern = /^(<=|>=|<>|<|>|=)?([\s\S]*)$/
  */
 export function criterionTest(criterion: Scalar): (value: Scalar) => boolean {
 	if (isCellError(criterion)) return (value) => isCellError(value) && value.error === criterion.error
-	if (typeof criterion === 'number' || typeof criterion === 'boolean') return (value) => value === criterion
+	// (A rich value in the range counts as its number, so `COUNTIF(A1:A9, 0.5)` finds an exact 1/2.)
+	if (typeof criterion === 'number') return (value) => rangeNumber(value) === criterion
+	if (typeof criterion === 'boolean') return (value) => value === criterion
 	if (criterion === null) return (value) => value === null || value === ''
+	// A rich criterion (`COUNTIF(A1:A9, $third)`) matches the values `=` calls equal to it; never a blank.
+	if (isRich(criterion)) return (value) => value !== null && !isCellError(value) && equalValues(value, criterion) === true
 
 	const [, written, rest] = criterionPattern.exec(criterion) as RegExpExecArray
 	const op = (written ?? '=') as Comparison
@@ -66,10 +72,13 @@ export function criterionTest(criterion: Scalar): (value: Scalar) => boolean {
 		return () => false
 	}
 	if (typeof literal === 'number') {
-		const equal = (value: Scalar) => value === literal || (typeof value === 'string' && compareText(value.trim(), rest.trim()) === 0)
+		const equal = (value: Scalar) => rangeNumber(value) === literal || (typeof value === 'string' && compareText(value.trim(), rest.trim()) === 0)
 		if (op === '=') return equal
 		if (op === '<>') return (value) => !equal(value)
-		return (value) => typeof value === 'number' && compareNumbers(value, literal, op)
+		return (value) => {
+			const number = rangeNumber(value)
+			return number !== null && compareNumbers(number, literal, op)
+		}
 	}
 
 	if (op === '=' || op === '<>') {

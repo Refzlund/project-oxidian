@@ -24,7 +24,7 @@
 
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
 import { escapeTableCell } from './clipboard'
-import { emptySpreadsheet, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { chartDefinitionOf, emptySpreadsheet, isSheetPlot, plotDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
 
 export const sheetLanguage = 'oxidian-sheet'
@@ -134,7 +134,7 @@ export function replaceSheetBlock(text: string, block: Pick<SheetBlock, 'from' |
 type Json = Record<string, unknown>
 
 /** What a block line holds, decided by its keys. */
-type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart'
+type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart' | 'plot'
 
 /** Whether a value is a plain JSON object. */
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -145,7 +145,7 @@ const isRecord = (value: unknown): value is Json => typeof value === 'object' &&
  * written back unchanged.
  *
  * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`).
- * - A line with `chart` is a chart; with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
+ * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
  *   `name` + `range`, a named range.
  * - Duplicates keep the first: sheets by id, cells by sheet + address, named ranges by name
  *   (case-insensitively, as formulas read them), charts by id.
@@ -194,6 +194,16 @@ export function parseSheet(source: string): Spreadsheet {
 			else broken.push(line)
 			continue
 		}
+		if (kind === 'plot') {
+			// A function plot is held as a chart with a plot definition, so it moves and merges as one. Its
+			// sheet is written `on` (see `plotLine`). A line also carrying a key the chart it becomes would
+			// overwrite (from a newer version) is kept whole in `broken` rather than losing that key.
+			const { plot, source, on, ...rest } = value
+			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
+			if (!clashes && firstOf(seen, `chart:${plot}`)) charts.push({ line, chart: { ...rest, chart: plot as string, sheet: on as string, definition: plotDefinition(source as string) } as SheetChartData })
+			else broken.push(line)
+			continue
+		}
 		if (firstOf(seen, `chart:${value.chart}`)) charts.push({ line, chart: value as SheetChartData })
 		else broken.push(line)
 	}
@@ -234,7 +244,7 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 	for (const name of names) lines.push(line(name, nameKeys))
 
 	const charts = [...spreadsheet.charts].sort((a, b) => sheetRank(a.sheet) - sheetRank(b.sheet) || compareText(a.sheet, b.sheet) || compareText(a.chart, b.chart))
-	for (const chart of charts) lines.push(line(chart, chartKeys))
+	for (const chart of charts) lines.push(isSheetPlot(chart) ? plotLine(chart) : line(chart, chartKeys))
 
 	const cells = spreadsheet.cells
 		.filter(hasContent)
@@ -258,6 +268,20 @@ const headerKeys = ['type', 'version']
 const sheetKeys = ['sheet', 'name', 'order', 'color', 'cols', 'rows', 'frozenRows', 'frozenCols', 'hiddenRows', 'hiddenCols', 'merges', 'filter']
 const nameKeys = ['name', 'range']
 const chartKeys = ['chart', 'name', 'sheet', 'anchor', 'definition']
+const plotKeys = ['plot', 'name', 'on', 'anchor', 'source']
+
+/**
+ * A function plot's line: its own kind, `{"plot": id, "name", "on": sheet, "anchor", "source": lines}`, so a
+ * version without plots keeps it in `broken` and writes it back as it was.
+ * → GOTCHA: its sheet is `on`, never `sheet`. A version before plots reads ANY line with string `sheet` and
+ *   `name` as a tab: a plot line written with `sheet` became a ghost tab there (`sheet-plots.test.ts` runs
+ *   a frozen copy of that `lineKind` over a real plot line). Never give it `range` either (`name` +
+ *   `range` is a named range), `chart`, or `sheet` + `cell`.
+ */
+function plotLine(chart: SheetChartData & { definition: SheetPlotDefinition }): string {
+	const { chart: id, sheet, definition, ...rest } = chart
+	return line({ plot: id, on: sheet, ...rest, source: definition.plot }, plotKeys)
+}
 const cellKeys = ['sheet', 'cell', 'input', 'format', 'style']
 
 /** One block line: the object as JSON with its known keys first, in `keys` order. */
@@ -284,6 +308,7 @@ function lineKind(value: unknown): LineKind | null {
 	if (!isRecord(value)) return null
 	if (value.type === 'oxidian-sheet') return 'header'
 	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
+	if (typeof value.plot === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.source === 'string' ? 'plot' : null
 	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
 	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
 	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
@@ -401,11 +426,15 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
  * differs from its title says both, `Chart Spending: Money out (A1:C12)`, so search finds either.
  */
 function chartLine(chart: SheetChartData): string {
+	if (isSheetPlot(chart)) {
+		const name = chart.name?.trim()
+		return `Plot: ${escapeTableCell(name || 'Untitled')}`
+	}
 	const titleText = chart.definition.title?.trim() ?? ''
 	const title = escapeTableCell(titleText || 'Untitled')
 	const name = chart.name?.trim() ?? ''
 	const label = name && name.toLowerCase() !== titleText.toLowerCase() ? `Chart ${escapeTableCell(name)}` : 'Chart'
-	const data = chart.definition.data as { range?: unknown } | undefined
+	const data = chartDefinitionOf(chart)?.data as { range?: unknown } | undefined
 	const range = typeof data?.range === 'string' ? ` (${escapeTableCell(data.range)})` : ''
 	return `${label}: ${title}${range}`
 }

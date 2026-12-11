@@ -11,6 +11,8 @@
 */
 
 import { inRange, type CellRange } from './address'
+import { chartDefinitionOf, isSheetPlot, type SheetChartData } from './model'
+import { rewritePlotCells } from './sheet-plots'
 import { expressionTokens } from './engine/input'
 import { formatReference, referenceRange, type ReferencePart, type ReferenceText } from './engine/reference-text'
 
@@ -97,4 +99,22 @@ export function dropSheetReferences(input: string, sheetName: string): string {
 export function rewriteRangeText(text: string, rewrite: (formula: string) => string): string | null {
 	const next = rewrite(`=${text}`).slice(1)
 	return next.includes('#REF!') ? null : next
+}
+
+/**
+ * A sheet chart with every range it names rewritten by a formula rewrite: a chart's data range, or each
+ * cell a plot's lines name (`rewritePlotCells`). A range the rewrite breaks is kept as it was.
+ * @returns the chart itself when nothing changed
+ */
+export function withRewrittenRanges(chart: SheetChartData, rewrite: (formula: string) => string): SheetChartData {
+	if (isSheetPlot(chart)) {
+		const plot = rewritePlotCells(chart.definition.plot, (text) => rewriteRangeText(text, rewrite))
+		return plot === chart.definition.plot ? chart : { ...chart, definition: { ...chart.definition, plot } }
+	}
+	const definition = chartDefinitionOf(chart)!
+	const data = definition.data as { range?: unknown }
+	if (typeof data?.range !== 'string') return chart
+	const range = rewriteRangeText(data.range, rewrite)
+	if (range === null || range === data.range) return chart
+	return { ...chart, definition: { ...definition, data: { ...data, range } as typeof definition.data } }
 }
