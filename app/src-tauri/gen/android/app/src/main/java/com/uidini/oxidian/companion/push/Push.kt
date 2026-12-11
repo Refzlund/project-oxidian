@@ -17,10 +17,7 @@ import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 
@@ -147,9 +144,11 @@ class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         Core.init(applicationContext)
         Push.recordDelivery(message.originalPriority, message.priority)
-        val fetch = scope.async { Core.refreshNow() }
-        val fetched = runBlocking { withTimeoutOrNull(WAIT_MS) { fetch.await() } }
-        if (fetched != true) Background.refreshSoon(applicationContext, expedited = true)
+        val fetched = FetchWait.within(scope, WAIT_MS, onError = { e ->
+            // REPORT: a fault outside refreshNow's own handling; WorkManager tries again (below).
+            Log.e("OxidianCompanion", "[oxidian-companion] the push fetch failed", e)
+        }) { Core.refreshNow() }
+        if (!fetched) Background.refreshSoon(applicationContext, expedited = true)
     }
 
     private companion object {

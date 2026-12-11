@@ -200,13 +200,19 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	(sql) => {
 		addColumn(sql, 'sub_items', 'ver', 'INTEGER NOT NULL DEFAULT 0');
 		addColumn(sql, 'subscriptions', 'floor', 'INTEGER NOT NULL DEFAULT 0');
-		// The version whose changes were last recorded: an older server (after a rollback) bumps `version` alone.
-		addColumn(sql, 'subscriptions', 'stamped', 'INTEGER NOT NULL DEFAULT 0');
-		sql.run('UPDATE subscriptions SET floor = version, stamped = version');
+		sql.run('UPDATE subscriptions SET floor = version');
 		sql.run(`CREATE TABLE IF NOT EXISTS sub_removed (
 			device_id TEXT NOT NULL, sub_id TEXT NOT NULL, file_id TEXT NOT NULL, ver INTEGER NOT NULL,
 			PRIMARY KEY (device_id, sub_id, file_id)
 		)`);
+	},
+	// 19 (server 0.1.24): `stamped`, the version whose changes were last recorded; an older server (after a
+	// rollback) bumps `version` alone, and a gap between the two refuses a changes-only answer. Its own migration,
+	// not part of 18: a database that already ran 18 would otherwise never get the column. Changes from before it
+	// may be unrecorded, so the floor moves up to now too (one whole answer per subscription).
+	(sql) => {
+		addColumn(sql, 'subscriptions', 'stamped', 'INTEGER NOT NULL DEFAULT 0');
+		sql.run('UPDATE subscriptions SET stamped = version, floor = MAX(floor, version)');
 	}
 ];
 

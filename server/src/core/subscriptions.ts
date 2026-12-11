@@ -339,7 +339,13 @@ export class Subscriptions {
 		const unrecorded = sub.row.stamped !== sub.row.version;
 		sub.row.version++;
 		sub.row.stamped = sub.row.version;
-		if (unrecorded) sub.row.floor = sub.row.version;
+		if (unrecorded) {
+			sub.row.floor = sub.row.version;
+			// The removals kept from before belong to a life of this subscription the older server may have ended
+			// (unregistered and registered again, its versions restarting): kept, they'd outrank the new floor and
+			// name live items as removed.
+			this.sql.run('DELETE FROM sub_removed WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id);
+		}
 		this.sql.run(
 			'UPDATE subscriptions SET version = ?, stamped = ?, floor = ? WHERE device_id = ? AND sub_id = ?',
 			sub.row.version,

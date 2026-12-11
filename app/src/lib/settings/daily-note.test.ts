@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { DEFAULT_DAILY_FORMAT, dailyNotePath } from './daily-note'
+import { DEFAULT_DAILY_FORMAT, dailyNotePath, seesPath } from './daily-note'
 
 // The same cases as DailyNoteTest.kt: the preview must name the note the widget looks for.
 test('the vault’s own settings, a folder and Obsidian’s date format', () => {
@@ -17,4 +17,13 @@ test('every token, bracketed text, and slashes in the format making subfolders',
 	expect(dailyNotePath('Journal', 'YYYY/MM/[Day] DD', '2026-12-11')).toBe('Journal/2026/12/Day 11.md')
 	const days = [1, 2, 3, 4, 11, 12, 13, 21, 22].map((d) => dailyNotePath('', 'Do', `2026-12-${String(d).padStart(2, '0')}`).replace('.md', ''))
 	expect(days.join(' ')).toBe('1st 2nd 3rd 4th 11th 12th 13th 21st 22nd')
+})
+
+test('only notes inside the paired folders are seen; the vault root never is', () => {
+	const folders = ['Calendar', 'Journal/']
+	expect(seesPath('2026-12-11.md', folders)).toBe(false)
+	expect(seesPath('Calendar/Notes/11. Dec 2026.md', folders)).toBe(true)
+	expect(seesPath('journal/2026-12-11.md', folders)).toBe(true)
+	expect(seesPath('Journals/2026-12-11.md', folders)).toBe(false)
+	expect(seesPath('2026-12-11.md', [])).toBe(true)
 })

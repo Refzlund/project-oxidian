@@ -41,4 +41,14 @@ class DailyNoteTest {
             Locale.setDefault(before)
         }
     }
+
+    @Test
+    fun `only notes inside the paired folders are seen, the vault root never is`() {
+        val folders = listOf("Calendar", "Journal/")
+        assertEquals(false, DailyNote.seesPath("2026-12-11.md", folders))
+        assertEquals(true, DailyNote.seesPath("Calendar/Notes/11. Dec 2026.md", folders))
+        assertEquals(true, DailyNote.seesPath("journal/2026-12-11.md", folders))
+        assertEquals(false, DailyNote.seesPath("Journals/2026-12-11.md", folders))
+        assertEquals(true, DailyNote.seesPath("2026-12-11.md", emptyList()))
+    }
 }

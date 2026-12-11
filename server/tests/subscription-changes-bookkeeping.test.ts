@@ -4,6 +4,7 @@ import { toBase64, type CommitOp, type Principal, type SubscriptionItem } from '
 import { callCore } from '../src/core/rpc';
 import { VaultCore } from '../src/core/vault';
 import { bunSql } from '../src/local/bun-sql';
+import type { SqlValue } from '../src/core/sql';
 
 /**
  * The bookkeeping behind changes-since answers, at the server core: what one request writes, and what a phone
@@ -125,6 +126,35 @@ describe('changes-since bookkeeping', () => {
 		expect(core.subscription(p, 'cal', undefined, now).since).toBe(now);
 	});
 
+	test('removals kept from before a rollback that re-registered never name a live item as removed', () => {
+		const { core, p, inside } = vault();
+		const x = new Note('Calendar/x.md');
+		commit(core, p, [x.create(dated('2026-12-01')), new Note('Calendar/y.md').create(dated('2026-12-02'))]);
+		core.subscribe(p, CAL);
+		const y = fileIdOf(inside, 'Calendar/y.md');
+		const yItem = inside.sql.all<Record<string, SqlValue>>('SELECT * FROM sub_items WHERE file_id = ?', y)[0];
+		// This server records y's removal (at a version above what the older server will restart from).
+		x.edit(core, inside, p, dated('2026-12-03'));
+		oneRequest(inside, y, [1]);
+		// Server 0.1.23 unregisters and registers again: versions restart, y is back, and `sub_removed`,
+		// which it doesn't know, is left as it was.
+		inside.sql.run('UPDATE files SET deleted = 0 WHERE file_id = ?', y);
+		const cols = Object.keys(yItem);
+		inside.sql.run(`INSERT INTO sub_items (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...cols.map((c) => (c === 'ver' ? 0 : yItem[c])));
+		inside.sql.run('UPDATE subscriptions SET version = 0');
+		inside.subs.compiled.clear();
+		// As after a restart: the subscriptions are read from the database again.
+		(inside.subs as unknown as { loaded: boolean }).loaded = false;
+		// Back on this server: a change, a whole fetch, another change, then a changes-only fetch.
+		x.edit(core, inside, p, dated('2026-12-04'));
+		const whole = core.subscription(p, 'cal');
+		expect(paths(whole.items)).toEqual(['Calendar/x.md', 'Calendar/y.md']);
+		x.edit(core, inside, p, dated('2026-12-05'));
+		const changes = core.subscription(p, 'cal', undefined, whole.version);
+		expect(changes.since).toBe(whole.version);
+		expect(merged(whole.items, changes)).toEqual(paths(core.subscription(p, 'cal').items));
+	});
+
 	test('versions an older server bumped without recording (a rollback) are never answered with changes', () => {
 		const { core, p, inside } = vault();
 		const x = new Note('Calendar/x.md');
@@ -148,8 +178,20 @@ test('upgrading starts every existing subscription at its current version: nothi
 	const sql = bunSql();
 	migrate(sql);
 	sql.run("INSERT INTO subscriptions (device_id, sub_id, person_id, spec, version, floor, stamped) VALUES ('d', 'cal', 'p', '{}', 5, 0, 0)");
-	// The database as it was before this server: migration 18 not yet run.
-	sql.run('DELETE FROM _migrations WHERE n = 18');
+	// The database as it was before this server: migrations 18 and 19 not yet run.
+	sql.run('DELETE FROM _migrations WHERE n IN (18, 19)');
 	migrate(sql);
 	expect(sql.all<{ floor: number; stamped: number }>("SELECT floor, stamped FROM subscriptions WHERE sub_id = 'cal'")[0]).toEqual({ floor: 5, stamped: 5 });
+});
+
+test('a database that already ran migration 18 still gets `stamped`, and answers whole once', async () => {
+	const { migrate } = await import('../src/core/schema');
+	const sql = bunSql();
+	migrate(sql);
+	// As left by a build whose migration 18 had no `stamped` column.
+	sql.run('ALTER TABLE subscriptions DROP COLUMN stamped');
+	sql.run('DELETE FROM _migrations WHERE n = 19');
+	sql.run("INSERT INTO subscriptions (device_id, sub_id, person_id, spec, version, floor) VALUES ('d', 'cal', 'p', '{}', 7, 3)");
+	migrate(sql);
+	expect(sql.all<{ floor: number; stamped: number }>("SELECT floor, stamped FROM subscriptions WHERE sub_id = 'cal'")[0]).toEqual({ floor: 7, stamped: 7 });
 });

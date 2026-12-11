@@ -63,4 +63,38 @@ object SubscriptionChanges {
         for (item in changed.values) out.put(item)
         return out
     }
+
+    /**
+     * @description The record a whole answer is stored as. `full` (when the whole answer last came) bounds how
+     * long changes are merged (`WHOLE_EVERY_MS`); `overlay` says the items show an edit the server hasn't confirmed.
+     * @param spec - the subscription as registered
+     * @param version - the answer's `version` (null when it had none)
+     * @param items - every page's items, queued edits already shown on them
+     * @param now - the time now, in ms
+     * @param queueEmpty - no edit waits to be sent
+     */
+    fun wholeRecord(spec: JSONObject, version: Any?, items: JSONArray, now: Long, queueEmpty: Boolean): JSONObject = JSONObject()
+        .put("spec", spec)
+        .put("version", version ?: JSONObject.NULL)
+        .put("items", items)
+        .put("fetched", now)
+        .put("overlay", !queueEmpty)
+        .put("full", now)
+
+    /**
+     * @description A stored record with a changes answer merged in (`merge`), changing `record` itself and
+     * returning it. It keeps `full` (a changes answer isn't a whole one) and `overlay` once set: an edit shown on
+     * the record while this fetch ran stays marked, so the next fetch is whole.
+     * @param record - the stored record as it is now (read under the store's lock)
+     * @param spec - the subscription as registered
+     * @param changes - the server's answer with `since`, queued edits already shown on its `items`
+     * @param now - the time now, in ms
+     * @param queueEmpty - no edit waits to be sent
+     */
+    fun applyChanges(record: JSONObject, spec: JSONObject, changes: JSONObject, now: Long, queueEmpty: Boolean): JSONObject = record
+        .put("spec", spec)
+        .put("version", changes.opt("version") ?: JSONObject.NULL)
+        .put("items", merge(record.optJSONArray("items") ?: JSONArray(), changes))
+        .put("fetched", now)
+        .put("overlay", record.optBoolean("overlay", true) || !queueEmpty)
 }

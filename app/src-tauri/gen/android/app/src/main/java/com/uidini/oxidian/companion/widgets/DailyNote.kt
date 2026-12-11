@@ -36,6 +36,16 @@ object DailyNote {
         return (if (dir.isEmpty()) name else "$dir/$name") + ".md"
     }
 
+    /**
+     * @description Whether this phone can see a note at `path`: the server shows a widget key only the notes
+     * inside its folders (`inFolders` in the server's `people.ts`, mirrored here), never the vault's root.
+     * @param path - the note's path, e.g. from `pathFor`
+     * @param folders - the paired folders (`Pairing.folders`); empty means the server named none, so nothing is
+     * hidden on this side
+     */
+    fun seesPath(path: String, folders: List<String>): Boolean =
+        folders.isEmpty() || folders.any { path.lowercase().startsWith(it.trim('/').lowercase() + "/") }
+
     /** @description A date in Obsidian's (moment's) format, for the tokens in `TOKENS`. */
     private fun formatDate(format: String, date: LocalDate): String {
         val out = StringBuilder()

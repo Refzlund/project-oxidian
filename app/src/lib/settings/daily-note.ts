@@ -87,3 +87,14 @@ function formatDate(format: string, date: string): string {
 	}
 	return out
 }
+
+/**
+ * @description Whether this phone can see a note at `path`: the server shows a widget key only the notes inside
+ * its folders, never the vault's root (mirrors `DailyNote.seesPath` and the server's `inFolders`).
+ * @param path - the note's path, e.g. from `dailyNotePath`
+ * @param folders - the paired folders; empty means the server named none, so nothing is hidden on this side
+ */
+export function seesPath(path: string, folders: readonly string[]): boolean {
+	const lower = path.toLowerCase()
+	return folders.length === 0 || folders.some((f) => lower.startsWith(f.replace(/^\/+|\/+$/g, '').toLowerCase() + '/'))
+}

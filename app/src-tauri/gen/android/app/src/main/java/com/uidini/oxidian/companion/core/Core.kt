@@ -532,12 +532,7 @@ object Core {
                 // The changed items are the server's: queued edits are shown on them once.
                 val changes = JSONObject(first.toString()).put("items", withQueuedEdits(first.optJSONArray("items") ?: JSONArray()))
                 return store.update(Store.SUB_PREFIX + id) { record ->
-                    record
-                        .put("spec", spec)
-                        .put("version", first.opt("version") ?: JSONObject.NULL)
-                        .put("items", SubscriptionChanges.merge(record.optJSONArray("items") ?: JSONArray(), changes))
-                        .put("fetched", System.currentTimeMillis())
-                        .put("overlay", record.optBoolean("overlay", true) || !queueEmpty())
+                    SubscriptionChanges.applyChanges(record, spec, changes, System.currentTimeMillis(), queueEmpty())
                 }
             }
             val items = JSONArray()
@@ -564,14 +559,7 @@ object Core {
                 registered = true
                 continue
             }
-            val record = JSONObject()
-                .put("spec", spec)
-                .put("version", first.opt("version") ?: JSONObject.NULL)
-                .put("items", withQueuedEdits(items))
-                .put("fetched", System.currentTimeMillis())
-                .put("overlay", !queueEmpty())
-                // When the whole answer last came: changes are merged for at most a day before it's fetched whole.
-                .put("full", System.currentTimeMillis())
+            val record = SubscriptionChanges.wholeRecord(spec, first.opt("version"), withQueuedEdits(items), System.currentTimeMillis(), queueEmpty())
             store.writeJson(Store.SUB_PREFIX + id, record)
             return record
         }

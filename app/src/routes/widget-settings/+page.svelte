@@ -12,7 +12,8 @@
 	import TopBar from '#lib/components/TopBar.svelte'
 	import { DAY_CHOICES, daysText, nearestDayChoice, widgetIdFrom, widgetTitle } from '#lib/settings/widget-options.ts'
 	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
-	import { DEFAULT_DAILY_FORMAT, dailyNotePath } from '#lib/settings/daily-note.ts'
+	import { DEFAULT_DAILY_FORMAT, dailyNotePath, seesPath } from '#lib/settings/daily-note.ts'
+	import { app } from '#lib/state.svelte.ts'
 	import { dayOfDate } from '#lib/calendar/now.ts'
 	import { noteNameOf } from '#lib/calendar/entries.ts'
 
@@ -122,7 +123,12 @@
 						<span class="name">Date format</span>
 						<input type="text" autocapitalize="off" spellcheck="false" bind:value={format} onchange={save} />
 					</label>
-					<p class="note">Today: <strong>{dailyNotePath(folder, format || DEFAULT_DAILY_FORMAT, dayOfDate(new Date()))}</strong></p>
+					{@const today = dailyNotePath(folder, format || DEFAULT_DAILY_FORMAT, dayOfDate(new Date()))}
+					{@const folders = app.status?.pairing?.folders ?? []}
+					<p class="note">Today: <strong>{today}</strong></p>
+					{#if !seesPath(today, folders)}
+						<p class="error" role="alert">This phone can’t see that folder, so the widget can’t show the note. It sees {folders.join(', ')}; add the folder to this phone in Obsidian, or use one of these.</p>
+					{/if}
 					<p class="note">As in Obsidian’s Daily notes settings, for example the folder <code>Calendar/Notes</code> with the format <code>DD. MMM YYYY</code>. Text in [brackets] is kept as written.</p>
 				{:else if note?.kind === 'note'}
 					<Row icon="notes" label={noteNameOf(note.path)} detail="Tap to pick another note" onclick={pick} />

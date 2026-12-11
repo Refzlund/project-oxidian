@@ -48,4 +48,27 @@ class SubscriptionChangesTest {
         val stored = JSONArray().put(item("a", "A"))
         assertEquals(listOf("A"), titles(SubscriptionChanges.merge(stored, JSONObject().put("since", 7).put("items", JSONArray()).put("removed", JSONArray()))))
     }
+
+    @Test
+    fun `a whole answer stored with nothing waiting is asked for changes next time, and for a day`() {
+        val spec = JSONObject().put("id", "cal")
+        val whole = SubscriptionChanges.wholeRecord(spec, 7, JSONArray().put(item("a", "A")), now, queueEmpty = true)
+        assertEquals(7L, SubscriptionChanges.base(whole, queueEmpty = true, now = now))
+        assertEquals(7L, SubscriptionChanges.base(whole, queueEmpty = true, now = now + SubscriptionChanges.WHOLE_EVERY_MS - 1))
+        assertNull("stored while an edit waited", SubscriptionChanges.base(SubscriptionChanges.wholeRecord(spec, 7, JSONArray(), now, queueEmpty = false), queueEmpty = true, now = now))
+    }
+
+    @Test
+    fun `merged changes keep when the whole answer came, and an edit shown meanwhile stays marked`() {
+        val spec = JSONObject().put("id", "cal")
+        val changes = JSONObject().put("since", 7).put("version", 8).put("items", JSONArray().put(item("a", "A2"))).put("removed", JSONArray())
+        val merged = SubscriptionChanges.applyChanges(SubscriptionChanges.wholeRecord(spec, 7, JSONArray().put(item("a", "A")), now, queueEmpty = true), spec, changes, now + 5, queueEmpty = true)
+        assertEquals(listOf("A2"), titles(merged.getJSONArray("items")))
+        assertEquals(now, merged.getLong("full"))
+        assertEquals(8L, SubscriptionChanges.base(merged, queueEmpty = true, now = now + 5))
+        // A widget edit shown on the record while the fetch ran: the next fetch must be whole.
+        val shown = SubscriptionChanges.wholeRecord(spec, 7, JSONArray().put(item("a", "A")), now, queueEmpty = true).put("overlay", true)
+        assertNull(SubscriptionChanges.base(SubscriptionChanges.applyChanges(shown, spec, changes, now, queueEmpty = true), queueEmpty = true, now = now))
+        assertNull("an edit still waits", SubscriptionChanges.base(SubscriptionChanges.applyChanges(SubscriptionChanges.wholeRecord(spec, 7, JSONArray(), now, queueEmpty = true), spec, changes, now, queueEmpty = false), queueEmpty = true, now = now))
+    }
 }
