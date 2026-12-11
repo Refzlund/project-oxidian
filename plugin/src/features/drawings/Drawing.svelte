@@ -1815,6 +1815,20 @@
 		}
 	}
 
+	/**
+	 * In the plain field, a typed `$` or `;` is written as the note's editor writes it (`\$`, `,`), so a text
+	 * means the same whichever field it was typed in (`plainFieldTyping` in variables).
+	 */
+	function onFieldBeforeInput(e: InputEvent) {
+		if (e.inputType !== 'insertText' || e.isComposing || (e.data !== '$' && e.data !== ';')) return
+		const area = e.currentTarget as HTMLTextAreaElement
+		const written = session.host.plainFieldTyping?.(area.value.slice(0, area.selectionStart), e.data)
+		if (!written) return
+		e.preventDefault()
+		area.setRangeText(written, area.selectionStart, area.selectionEnd, 'end')
+		editText = area.value
+	}
+
 	function onEditorKey(e: KeyboardEvent) {
 		onIdeaEditorKey(e)
 		if (e.defaultPrevented) return
@@ -4959,6 +4973,7 @@
 						style:color={textCss(el)}
 						placeholder={isLabel ? 'Label' : 'Text, links and **$x = 1**'}
 						bind:value={editText}
+						onbeforeinput={onFieldBeforeInput}
 						onkeydown={onEditorKey}
 						onblur={onFieldBlur}
 						{@attach fitToText}

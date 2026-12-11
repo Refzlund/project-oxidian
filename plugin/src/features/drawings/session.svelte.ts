@@ -19,6 +19,11 @@ export interface DrawingHost {
 	 * can't, and a plain field is shown instead.
 	 */
 	createTextEditor?(el: HTMLElement, options: Omit<TextEditorOptions, 'sourcePath'>): TextEditor | null
+	/**
+	 * What a `$` or `;` typed in the plain field is written as (`\$`, `,`), as the editor writes it in a note
+	 * (`plainFieldTyping`); null, or missing, to write it as typed.
+	 */
+	plainFieldTyping?(textBefore: string, typed: string): string | null
 	/** Where an image element's file (a vault path) is shown from; null when it isn't in the vault. */
 	imageUrl?(src: string): string | null
 	/**

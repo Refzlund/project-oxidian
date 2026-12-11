@@ -27,7 +27,8 @@ import {
 	interactiveClass,
 	keepRenderedAttr,
 	renderReference,
-	resizeHandleClass
+	resizeHandleClass,
+	writtenAnswer
 } from './render'
 import { scan, type Scan } from './scan'
 import type { VariablesService } from './service'
@@ -162,10 +163,13 @@ class AnswerWidget extends WidgetType {
 	}
 }
 
+/** Writes an answer into the note after its `=`, with `\$` for each `$` outside code (see `writtenAnswer`). */
 function insertAnswer(view: EditorView, answer: Answer) {
-	const insert = answerText(answer)
-	if (insert === null) return
+	const shown = answerText(answer)
+	if (shown === null) return
 	const { answerAt } = answer.query
+	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
+	const insert = writtenAnswer(shown, !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt))
 	view.dispatch({
 		changes: { from: answerAt, insert },
 		selection: { anchor: answerAt + insert.length },

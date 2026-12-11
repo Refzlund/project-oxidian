@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { debounce, MarkdownView } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { assignPropertyType, redrawPropertiesOfType, registerPropertyWidget } from '../../shared/property-types'
+import { argumentSeparator } from './argument-separator'
 import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
@@ -19,6 +20,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEditorExtension([
 		variablesLivePreview(plugin, service),
 		autoEscapeDollar(plugin),
+		argumentSeparator(plugin),
 		functionArgumentHint(plugin),
 		functionSuggestKey(plugin, functionSuggest),
 		braceAutoClose(() => braceHelpOn(plugin))

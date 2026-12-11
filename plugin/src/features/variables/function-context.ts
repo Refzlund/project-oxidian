@@ -15,6 +15,7 @@
 import { functionDefinitions } from '../sheets/engine/functions/registry'
 import { functionAt, type FunctionContext } from '../sheets/engine/refs'
 import { openBracesAt } from './brace-pairing'
+import { withoutInlineCode } from './escape'
 import { linePrefixSource } from './query'
 import { variableNameSource } from './reference'
 
@@ -106,6 +107,46 @@ export function functionCallAt(before: string): FunctionContext | null {
 	const formula = `=${before.slice(begin)}`
 	const call = functionAt(formula, formula.length)
 	return call && functionDefinitions.has(call.name) ? call : null
+}
+
+// A function's name right before its `(`, dotted names included (`NORM.DIST(`); not a `$variable`'s.
+const nameBeforeBracket = /(?<![$\\\p{L}\p{N}_.])([\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}\p{N}_]+)*)$/u
+
+/**
+ * Whether a `;` typed after `before` (the line up to the cursor) separates a function's arguments, so it is
+ * written as `,` ("One formula language", point 7: a file always holds `,`). That is when the innermost
+ * bracket still open is a known function's `(`, in maths or prose alike (`ROUND(2.5;`, `{{=SUM(1;`). Inside an
+ * array literal (`=SUM({1, 2;`), where `;` starts a row, in text in double quotes, or in inline code, it stays.
+ * Code blocks are the editor's to rule out (see argument-separator.ts).
+ * → NOTE: a cell's formula gets the same rule when it is saved, from its tokens (`normaliseFormula` in
+ *   sheets/engine/refs.ts); a note is rewritten as it is typed instead, so it reads the line so far.
+ */
+export function separatesArguments(before: string): boolean {
+	const text = withoutInlineCode(before)
+	if (text === null) return false
+	const frames: ('call' | 'group' | 'array' | 'brace')[] = []
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i]
+		if (c === '"') {
+			const close = text.indexOf('"', i + 1)
+			if (close === -1) return false
+			i = close
+		} else if (c === '{' && text[i + 1] === '{') {
+			frames.push('brace')
+			i++
+		} else if (c === '}' && text[i + 1] === '}' && frames[frames.length - 1] === 'brace') {
+			frames.pop()
+			i++
+		} else if (c === '(') {
+			const name = nameBeforeBracket.exec(text.slice(0, i))?.[1]
+			frames.push(name && functionDefinitions.has(name.toUpperCase()) ? 'call' : 'group')
+		} else if (c === '{') {
+			frames.push('array')
+		} else if (c === ')' || c === '}') {
+			frames.pop()
+		}
+	}
+	return frames[frames.length - 1] === 'call'
 }
 
 /** A signature cut into its parts, with the argument the cursor is in marked: for the argument hint. */

@@ -173,7 +173,8 @@ export function formulaRanges(input: string): FormulaRange[] {
 /**
  * A formula written the way it is saved: function names, references, TRUE/FALSE and error codes
  * in upper case, and `;` between arguments as `,` ("One formula language", point 7). `;` between
- * rows of an array literal stays.
+ * rows of an array literal stays. A note turns `;` into `,` as it is typed (`separatesArguments` in
+ * variables/function-context.ts).
  */
 export function normaliseFormula(input: string): string {
 	const tokens = formulaTokens(input)

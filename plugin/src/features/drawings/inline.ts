@@ -13,6 +13,7 @@ import { renderProperties } from '../../shared/properties'
 import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } from './session.svelte'
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
+import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
 import { draggedImages, imageUrl, pickImage, saveImage } from './media'
 import { pickIcon } from './icon-picker'
 import { drawingViewType } from './view'
@@ -95,6 +96,7 @@ export class InlineDrawing {
 		const host: DrawingHost = {
 			renderText: (el, text, id) => renderDrawingText(plugin.app, plugin, service, el, text, id, source.path, this.#session.values),
 			createTextEditor: (el, options) => createTextEditor(plugin.app, el, { ...options, sourcePath: source.path }),
+			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(plugin.settings.data)),
 			imageUrl: (src) => imageUrl(plugin.app, src, source.path),
 			saveImage: (data, name) => saveImage(plugin.app, data, name, source.path),
 			pickImage: () => pickImage(plugin.app),

@@ -14,6 +14,7 @@ import { renderProperties } from '../../shared/properties'
 import { DrawingSession, drawingOptions, registerShortcuts } from './session.svelte'
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
+import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
 import { draggedImages, imageUrl, pickImage, saveImage } from './media'
 import { pickIcon } from './icon-picker'
 import { chartContextFor, findSheetChart } from './chart-host'
@@ -44,6 +45,7 @@ export class DrawingView extends TextFileView {
 			{
 				renderText: (el, text, id) => renderDrawingText(this.app, plugin, service, el, text, id, this.file?.path ?? '', this.#session.values),
 				createTextEditor: (el, options) => createTextEditor(this.app, el, { ...options, sourcePath: this.file?.path ?? '' }),
+				plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(plugin.settings.data)),
 				imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? ''),
 				saveImage: (data, name) => saveImage(this.app, data, name, this.file?.path ?? ''),
 				pickImage: () => pickImage(this.app),

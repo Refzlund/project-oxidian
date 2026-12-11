@@ -30,30 +30,32 @@ const assignmentEquals = /\\?\$[\p{L}_][\p{L}\p{N}_]*\s*$/u
 /** What follows a formula's `=`: a number, a sign, a bracket, a quote, `$`, `{{`, or a function call; not a bare word (`=yes`). */
 const formulaShaped = /^\s*(?:[\d.(+\-"{$]|\\\$|[\p{L}_][\p{L}\p{N}_.]*\s*\()/u
 
+// What rendering may drop or add around maths: spacing, and the `*` and `_` that Markdown turns into italics
+// or bold (`=2*3*4` renders as `=2<em>3</em>4`). Comparing without them finds a calculation either way.
+const unrendered = /[\s*_]/
+
 /**
- * Whether rendered text (Reading view) ends with `expression =`. Rendering drops `\` before `$`
- * and may change spacing, so both are ignored.
+ * Whether rendered text (Reading view) ends with `expression =`. Rendering drops `\` before `$`,
+ * may change spacing, and turns `*` and `_` into formatting, so all of those are ignored.
  */
 export function renderedEndsWith(rendered: string, expression: string): boolean {
-	const normalize = (s: string) => s.replace(/\\\$/g, '$').replace(/\s+/g, '')
-	return normalize(rendered)
-		.replace(/(\*\*|__)$/, '')
-		.endsWith(`${normalize(expression)}=`)
+	const normalize = (s: string) => s.replace(/\\\$/g, '$').replace(/[\s*_]+/g, '')
+	return normalize(rendered).endsWith(`${normalize(expression)}=`)
 }
 
 /**
  * Where `expression` appears in rendered text (Reading view), from offset `from` on, as [start, end)
- * offsets into `rendered`. Like `renderedEndsWith`, spacing and the `\` before `$` are ignored.
+ * offsets into `rendered`. Like `renderedEndsWith`, spacing, `*`, `_` and the `\` before `$` are ignored.
  * Null when it isn't there.
  */
 export function findRendered(rendered: string, expression: string, from = 0): [number, number] | null {
-	const wanted = expression.replace(/\\\$/g, '$').replace(/\s+/g, '')
+	const wanted = expression.replace(/\\\$/g, '$').replace(/[\s*_]+/g, '')
 	if (!wanted) return null
-	// The rendered text without spaces, and where each of its characters came from.
+	// The rendered text without what rendering changes, and where each of its characters came from.
 	const offsets: number[] = []
 	let squeezed = ''
 	for (let i = from; i < rendered.length; i++) {
-		if (/\s/.test(rendered[i])) continue
+		if (unrendered.test(rendered[i])) continue
 		offsets.push(i)
 		squeezed += rendered[i]
 	}
@@ -236,7 +238,7 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 }
 
 /** The offset of the last ` = ` (spaces around it) outside quotes, `{{…}}` and brackets; -1 when there is none. */
-function lastAnswerSplit(text: string): number {
+export function lastAnswerSplit(text: string): number {
 	let found = -1
 	let depth = 0
 	let quoted = false
