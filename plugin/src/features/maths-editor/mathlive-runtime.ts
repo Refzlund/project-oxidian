@@ -2,20 +2,27 @@
 	──────────────────────────────
 	   MathLive, set up for Obsidian
 	──────────────────────────────
-	Loads the MathLive library once and makes maths fields configured the way every place in
-	Oxidian uses them: fonts from the plugin itself (no fonts folder exists next to main.js), no
-	sounds, no compute engine, and no undo of their own (the host editor's history is the only one).
+	Loads the MathLive library once and makes maths fields and static maths configured the way every
+	place in Oxidian uses them: fonts and stylesheets from the plugin itself (no folder exists next to
+	main.js), no sounds, no compute engine, and no undo keys of their own (the host editor's history is
+	the only one).
 
 	→ KEY: MathLive is imported dynamically. The build inlines it into main.js (one file), but its
 	  code is evaluated only on the first call of `loadMathRuntime`, not when Oxidian starts.
 	→ GOTCHA: MathLive registers `<math-field>` on the main window's registry only if no `math-field`
 	  is registered yet, and a custom element can never be unregistered. After Oxidian is reloaded
 	  (turned off and on, or updated) the registered class is the PREVIOUS load's, and constructing
-	  this load's `MathfieldElement` throws "Illegal constructor". So fields are made from whatever
-	  class the registry holds, as long as it is a MathLive of the same version (`registeredField`).
+	  this load's `MathfieldElement` throws "Illegal constructor". So fields are made from the registered
+	  class when an earlier Oxidian load of the same MathLive version registered it (`registeredField`),
+	  and not at all when another plugin did.
+	→ NOTE: what stays after Oxidian is turned off, because a page can't take it back: the `math-field`
+	  registration, `globalThis.MathfieldElement`, `window.mathVirtualKeyboard`, MathLive's record
+	  `window[Symbol.for('io.cortexjs.mathlive')]` and the stylesheets MathLive adopted into the main
+	  document. `dispose` removes what Oxidian added: its `<style>`s and the scratch field.
 */
 
 import type { MathfieldElement } from 'mathlive'
+import { fieldLatex, isRefused, lostTokens, withoutPlaceholders } from './latex-edit'
 
 /** MathLive's module, as the plugin uses it. */
 export type MathLiveModule = typeof import('mathlive')
@@ -26,11 +33,19 @@ type FieldClass = new () => MathfieldElement
 /** Where MathLive records its version on the window it registered with (mathlive.mjs, module end). */
 const mathliveGlobal = Symbol.for('io.cortexjs.mathlive')
 
-/** The class of the `<style>` holding the fonts, one per document. */
+/** Marks a `<math-field>` class Oxidian set up, so a later load can tell it from another plugin's. */
+export const oxidianFieldMark = Symbol.for('project-oxidian.maths-field')
+
+/** The classes of the `<style>`s the runtime puts into a document. */
 export const fontStyleClass = 'oxidian-mathlive-fonts'
+export const staticStyleClass = 'oxidian-mathlive-static'
+export const editorStyleClass = 'oxidian-maths-editor-style'
 
 /** The undo and redo commands, which only the host editor's history may run. */
 const historyCommands = new Set(['undo', 'redo'])
+
+/** How many formulas' `carries` answers are kept before the cache starts again. */
+const carriesCacheSize = 500
 
 /** How one field is made. */
 export interface FieldOptions {
@@ -38,59 +53,79 @@ export interface FieldOptions {
 	display: boolean
 	/** On a phone: MathLive's maths keyboard shows when the field is focused. */
 	phone: boolean
+	/** The note can't be edited: the field shows and selects, but takes no input. */
+	readOnly?: boolean
+}
+
+/** The stylesheets the runtime puts into each document that shows maths. */
+export interface RuntimeStyles {
+	/** The fonts' `@font-face` rules (`virtual:mathlive-css`'s `fontCss`). */
+	fontCss: string
+	/** MathLive's static renderer's rules (`staticCss`). */
+	staticCss: string
+	/** The editor's own look (`maths-css.ts`). */
+	editorCss: string
 }
 
 /** MathLive, loaded and configured. */
 export interface MathRuntime {
-	/** MathLive's module, for its static renderer (`convertLatexToMarkup`) and types. */
+	/** MathLive's module, for its types and version. */
 	readonly mathlive: MathLiveModule
-	/**
-	 * Makes a field for `doc`, with its fonts there. Side effect: the first field in a document adds
-	 * the fonts' `<style>` to it.
-	 */
+	/** Makes a field for `doc`. Side effect: the first maths in a document adds the stylesheets to it. */
 	createField(doc: Document, options: FieldOptions): MathfieldElement
+	/**
+	 * Draws a formula as static markup (MathLive's own, so a field shows it the same way). Side effect: as
+	 * `createField`, the stylesheets.
+	 */
+	renderStatic(doc: Document, latex: string, display: boolean): HTMLElement
+	/** Whether a field may take over the formula: nothing in it would be lost on the field's first edit. */
+	carries(latex: string): boolean
+	/** Removes what the runtime added to documents (its `<style>`s, the scratch field). */
+	dispose(): void
 }
 
 /**
  * @description The `<math-field>` class to construct fields with: this load's own, or one an earlier
- * load of the same MathLive version registered (see the file note).
+ * Oxidian load of the same MathLive version registered (see the file note).
  * @param mathlive - this load's module
  * @param win - the window whose registry and MathLive record to read
- * @returns the class, or null when another MathLive version owns `<math-field>` (fields can't be made
- *   until Obsidian restarts)
+ * @returns the class, or null when another plugin or another MathLive version owns `<math-field>` (fields
+ *   can't be made until Obsidian restarts without it)
  */
 export function registeredField(mathlive: MathLiveModule, win: Window & typeof globalThis): FieldClass | null {
-	const registered = win.customElements?.get('math-field') as FieldClass | undefined
+	const registered = win.customElements?.get('math-field') as (FieldClass & { [oxidianFieldMark]?: boolean }) | undefined
 	if (!registered) return null
 	if (registered === (mathlive.MathfieldElement as unknown as FieldClass)) return registered
 	const record = (win as unknown as Record<symbol, { version?: string } | undefined>)[mathliveGlobal]
-	return record?.version === mathlive.version.mathlive ? registered : null
+	return registered[oxidianFieldMark] && record?.version === mathlive.version.mathlive ? registered : null
 }
 
 /**
- * @description Puts the fonts' `@font-face` rules into a document, once.
+ * @description Puts a stylesheet into a document, once.
  * @param doc - the document of the window showing maths
- * @param fontCss - the rules (`virtual:mathlive-fonts`)
- * @returns whether they were added now (false when the document had them)
+ * @param className - the `<style>`'s class, which marks it as already there
+ * @param css - the rules
+ * @returns the `<style>` when it was added now, else null
  */
-export function ensureFonts(doc: Document, fontCss: string): boolean {
-	if (doc.head.querySelector(`style.${fontStyleClass}`)) return false
+export function ensureStyle(doc: Document, className: string, css: string): HTMLStyleElement | null {
+	if (doc.head.querySelector(`style.${className}`)) return null
 	const style = doc.createElement('style')
-	style.className = fontStyleClass
-	style.textContent = fontCss
+	style.className = className
+	style.textContent = css
 	doc.head.appendChild(style)
-	return true
+	return style
 }
 
 /**
- * @description Loads MathLive and sets its global options: no font folder (the fonts come from `fontCss`),
- * no sounds, no compute engine (Oxidian calculates through its own engine).
+ * @description Loads MathLive and sets its global options: no font folder (the fonts come with `styles`),
+ * no sounds, no compute engine (Oxidian calculates through its own engine), and no undo or redo on the
+ * phone keyboard's toolbar.
  * @param importMathLive - how to import MathLive (the browser build; tests pass its file)
- * @param fontCss - the fonts' `@font-face` rules
+ * @param styles - the stylesheets for each document
  * @returns the runtime
- * @throws Error when `<math-field>` belongs to another MathLive version (see `registeredField`)
+ * @throws Error when `<math-field>` belongs to another plugin or MathLive version (see `registeredField`)
  */
-export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModule>, fontCss: string): Promise<MathRuntime> {
+export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModule>, styles: RuntimeStyles): Promise<MathRuntime> {
 	const mathlive = await importMathLive()
 	const { MathfieldElement: Field } = mathlive
 	Field.fontsDirectory = null
@@ -101,20 +136,52 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 	// MathLive's `playSound` makes an AudioContext before it checks that sounds are off (mathlive.mjs,
 	// `playSound`), on every "plonk" (an arrow key with nowhere to go). Nothing plays, so nothing is made.
 	Field.playSound = async () => {}
+	;(Field as unknown as Record<symbol, boolean>)[oxidianFieldMark] = true
+	// The keyboard's toolbar has undo and redo buttons that would run the field's own history.
+	if (window.mathVirtualKeyboard) window.mathVirtualKeyboard.editToolbar = 'none'
 
 	const fieldClass = registeredField(mathlive, window)
 	if (!fieldClass) {
 		throw new Error(
-			`<math-field> is registered by another copy of MathLive than ${mathlive.version.mathlive}; maths fields need Obsidian to restart.`
+			`<math-field> is registered by another plugin or MathLive version than ${mathlive.version.mathlive}; maths fields need Obsidian to restart without it.`
 		)
 	}
+
+	const added: HTMLStyleElement[] = []
+	const ensureStyles = (doc: Document) => {
+		for (const [className, css] of [
+			[fontStyleClass, styles.fontCss],
+			[staticStyleClass, styles.staticCss],
+			[editorStyleClass, styles.editorCss]
+		] as const) {
+			const style = ensureStyle(doc, className, css)
+			if (style) added.push(style)
+		}
+	}
+
+	let scratch: MathfieldElement | null = null
+	const carriesCache = new Map<string, boolean>()
+	/** Whether MathLive's model of `latex` writes back every token of it (see `latex-edit.ts`, `lostTokens`). */
+	const rewritesWhole = (latex: string) => {
+		if (!scratch) {
+			scratch = new fieldClass()
+			scratch.style.display = 'none'
+			document.body.appendChild(scratch)
+		}
+		const shown = fieldLatex(latex)
+		if (!shown) return true
+		scratch.setValue(shown, { silenceNotifications: true, mode: 'math' })
+		return lostTokens(withoutPlaceholders(shown), withoutPlaceholders(scratch.getValue('latex-unstyled'))).length === 0
+	}
+
 	return {
 		mathlive,
 		createField(doc, options) {
-			ensureFonts(doc, fontCss)
+			ensureStyles(doc)
 			const field = new fieldClass()
 			field.defaultMode = options.display ? 'math' : 'inline-math'
 			field.mathVirtualKeyboardPolicy = options.phone ? 'auto' : 'manual'
+			field.readOnly = !!options.readOnly
 			// Key bindings can only be read and set while mounted, and a field taken out of the page and put
 			// back (CodeMirror redrawing a line) is mounted afresh with MathLive's defaults (mathlive.mjs,
 			// `connectedCallback`, `disconnectedCallback`), so they're set on every mount.
@@ -122,6 +189,27 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 				field.keybindings = field.keybindings.filter((binding) => !historyCommands.has(String(binding.command)))
 			})
 			return field
+		},
+		renderStatic(doc, latex, display) {
+			ensureStyles(doc)
+			const span = doc.createElement('span')
+			span.innerHTML = mathlive.convertLatexToMarkup(fieldLatex(latex), { defaultMode: display ? 'math' : 'inline-math' })
+			return span
+		},
+		carries(latex) {
+			if (isRefused(latex)) return false
+			let known = carriesCache.get(latex)
+			if (known === undefined) {
+				if (carriesCache.size >= carriesCacheSize) carriesCache.clear()
+				known = rewritesWhole(latex)
+				carriesCache.set(latex, known)
+			}
+			return known
+		},
+		dispose() {
+			for (const style of added.splice(0)) style.remove()
+			scratch?.remove()
+			scratch = null
 		}
 	}
 }

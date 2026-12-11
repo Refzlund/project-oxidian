@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { mathliveFontCss, mathlivePackageDir } from './mathlive-fonts'
+import { mathliveFontCss, mathlivePackageDir, mathliveStaticCss } from './mathlive-css'
 
 const packageDir = mathlivePackageDir(join(import.meta.dirname, '..'))
 
@@ -45,5 +45,12 @@ describe('MathLive fonts as data URLs', () => {
 		expect(main).not.toBeNull()
 		const file = await Bun.file(join(packageDir, 'fonts', 'KaTeX_Main-Regular.woff2')).bytes()
 		expect(Buffer.from(main![1], 'base64').equals(Buffer.from(file))).toBe(true)
+	})
+
+	test('the static renderer’s stylesheet keeps its rules and loses its font folder', async () => {
+		const css = await mathliveStaticCss(packageDir)
+		expect(css).toContain('.ML__')
+		expect(css).not.toContain('@font-face')
+		expect(css).not.toContain('url(fonts/')
 	})
 })

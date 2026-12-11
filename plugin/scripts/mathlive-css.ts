@@ -1,14 +1,17 @@
 /*
 	──────────────────────────────
-	   MathLive's fonts, embedded
+	   MathLive's stylesheets, embedded
 	──────────────────────────────
 	MathLive draws maths with the KaTeX fonts it ships in `mathlive/fonts/` and loads them from a folder
-	next to its script. Obsidian installs only `main.js`, `manifest.json` and `styles.css`, so there is no
-	folder: this offers the fonts to the plugin as `import css from 'virtual:mathlive-fonts'`, one
-	`@font-face` rule per font with the file as a `data:` URL. The maths editor puts that text in a
-	`<style>` of each window that shows maths, on first use, so nothing is decoded until then.
+	next to its script; its static renderer (`convertLatexToMarkup`) needs `mathlive-static.css`.
+	Obsidian installs only `main.js`, `manifest.json` and `styles.css`, so there is no folder: this offers
+	both to the plugin as `import { fontCss, staticCss } from 'virtual:mathlive-css'`:
+	- `fontCss`: one `@font-face` rule per font, with the file as a `data:` URL;
+	- `staticCss`: the static renderer's rules, without their `@font-face` rules (`fontCss` has them).
+	The maths editor puts each in a `<style>` of each window that shows maths, on first use, so nothing is
+	decoded until then.
 
-	→ KEY: the rules are read from MathLive's own `mathlive-fonts.css`, so the families, styles and
+	→ KEY: the fonts' rules are read from MathLive's own `mathlive-fonts.css`, so the families, styles and
 	  weights are exactly the ones its renderer asks for, and a MathLive update that adds a font is
 	  followed without editing this file.
 	→ GOTCHA: Bun APIs are used only inside the functions: svelte-check loads `vite.config.ts`, and
@@ -19,12 +22,15 @@ import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { Plugin } from 'vite'
 
-/** The plugin's import name for the fonts' CSS. */
-export const mathliveFontsId = 'virtual:mathlive-fonts'
-const resolvedId = `\0${mathliveFontsId}`
+/** The plugin's import name for MathLive's stylesheets. */
+export const mathliveCssId = 'virtual:mathlive-css'
+const resolvedId = `\0${mathliveCssId}`
+
+/** A whole `@font-face` rule, as MathLive's minified stylesheets write them. */
+const fontFaceRule = /@font-face\{[^}]*\}/g
 
 /**
- * @description Where the installed `mathlive` package is (its folder holds `fonts/` and `mathlive-fonts.css`).
+ * @description Where the installed `mathlive` package is (its folder holds `fonts/` and the stylesheets).
  * @param from - the folder whose `node_modules` to search from
  * @returns the package's folder
  * @throws Error when `mathlive` isn't installed
@@ -44,7 +50,7 @@ export function mathlivePackageDir(from: string): string {
  */
 export async function mathliveFontCss(packageDir: string): Promise<string> {
 	const css = await Bun.file(join(packageDir, 'mathlive-fonts.css')).text()
-	const rules = css.match(/@font-face\{[^}]*\}/g) ?? []
+	const rules = css.match(fontFaceRule) ?? []
 	if (!rules.length) throw new Error(`No @font-face rules in ${join(packageDir, 'mathlive-fonts.css')}`)
 	const embedded: string[] = []
 	for (const rule of rules) {
@@ -59,19 +65,35 @@ export async function mathliveFontCss(packageDir: string): Promise<string> {
 }
 
 /**
- * @description Vite plugin providing `virtual:mathlive-fonts`: the CSS text of `mathliveFontCss` as the
- * module's default export.
+ * @description MathLive's stylesheet for static maths (`convertLatexToMarkup`'s markup), without the
+ * `@font-face` rules that point at a fonts folder (`mathliveFontCss` provides the fonts).
+ * @param packageDir - the installed `mathlive` package's folder
+ * @returns the CSS text
+ * @throws Error when the stylesheet is missing or holds no `.ML__` rules
+ */
+export async function mathliveStaticCss(packageDir: string): Promise<string> {
+	const css = (await Bun.file(join(packageDir, 'mathlive-static.css')).text()).replace(fontFaceRule, '')
+	if (!css.includes('.ML__')) throw new Error(`No MathLive rules in ${join(packageDir, 'mathlive-static.css')}`)
+	return css
+}
+
+/**
+ * @description Vite plugin providing `virtual:mathlive-css`, whose named exports `fontCss` and `staticCss`
+ * are the texts of `mathliveFontCss` and `mathliveStaticCss`.
  * @param root - the plugin's folder, where `mathlive` is resolved from
  */
-export function mathliveFonts(root: string): Plugin {
+export function mathliveCss(root: string): Plugin {
 	return {
-		name: 'oxidian:mathlive-fonts',
+		name: 'oxidian:mathlive-css',
 		resolveId(source) {
-			return source === mathliveFontsId ? resolvedId : null
+			return source === mathliveCssId ? resolvedId : null
 		},
 		async load(id) {
 			if (id !== resolvedId) return null
-			return `export default ${JSON.stringify(await mathliveFontCss(mathlivePackageDir(root)))}`
+			const packageDir = mathlivePackageDir(root)
+			const fontCss = await mathliveFontCss(packageDir)
+			const staticCss = await mathliveStaticCss(packageDir)
+			return `export const fontCss = ${JSON.stringify(fontCss)}\nexport const staticCss = ${JSON.stringify(staticCss)}`
 		}
 	}
 }

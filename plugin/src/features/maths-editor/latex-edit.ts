@@ -11,13 +11,71 @@
 	  `\sqrt{}`, `x^{}` and empty matrix cells show no box). So the note's empty groups and cells are
 	  given back to the field as `\placeholder{}` (`withPlaceholders`), and the field's placeholders
 	  are taken out again on the way back (`withoutPlaceholders`): a round trip changes nothing.
-	→ GOTCHA: MathLive's own `latex-without-placeholders` format is NOT used. It re-spells the whole
-	  formula on every edit (`x^2 + \frac12` → `x^2+\frac12`) and drops a group a placeholder was alone
-	  in (`{\placeholder{}}^{14}C` → `^{14}C`). Its `latex` format keeps what wasn't edited as written.
+	→ GOTCHA: MathLive's own `latex-without-placeholders` format is NOT used: it drops a group a
+	  placeholder was alone in (`{\placeholder{}}^{14}C` → `^{14}C`). Its `latex` format is used, and
+	  `\placeholder{}` taken out here. Neither keeps a formula as written: the first edit rewrites the
+	  whole formula from MathLive's model (spaces go; comments, definitions and colours are lost), hence
+	  `isRefused` and `lostTokens` below.
 	→ GOTCHA: an inline formula can't be empty: `$$` opens display maths. While its field is empty the
 	  note holds `${}$` (an empty group, which every renderer reads as nothing), and leaving the field
 	  removes the formula.
 */
+
+/*
+	──────────────────────────────
+	   What a field can carry
+	──────────────────────────────
+	MathLive rewrites a formula from its own model on the first edit, so whatever its model doesn't
+	hold is lost from the note: `%` comments, `\newcommand{\R}{…}` (becomes `\newcommand{…}`), `\def`,
+	colours (`\color{red}{x}` → `{x}`), `\href`'s address. Such a formula gets no field (Obsidian's own
+	drawing and its LaTeX stay). Measured on MathLive 0.111.4 (`maths-editor.test.ts`).
+*/
+
+/** Commands that define or comment, which MathLive can't keep through an edit (and `%`, unescaped). */
+const refused = /(?<!\\)%|\\(?:newcommand|renewcommand|providecommand|def|gdef|edef|xdef|let|DeclareMathOperator)(?![a-zA-Z])/
+
+/**
+ * @description Whether a formula holds something no maths field may ever take over: a comment or a definition.
+ * @param latex - the formula's LaTeX
+ */
+export const isRefused = (latex: string): boolean => refused.test(latex)
+
+/**
+ * @description The tokens of a piece of LaTeX that must survive a rewrite, counted: each command (`\frac`,
+ * `\{`), each empty group (an empty box), and each other character except spaces and braces (MathLive
+ * may add or drop grouping braces and spaces without changing the maths).
+ * @param latex - the LaTeX
+ * @returns each token with how often it occurs
+ */
+export function latexTokens(latex: string): Map<string, number> {
+	const counts = new Map<string, number>()
+	const add = (token: string) => counts.set(token, (counts.get(token) ?? 0) + 1)
+	for (let i = 0; i < latex.length; i++) {
+		const c = latex[i]
+		if (c === '\\') {
+			const command = /^\\(?:[a-zA-Z]+|[\s\S])?/.exec(latex.slice(i))![0]
+			add(command)
+			i += command.length - 1
+		} else if (c === '{' && latex[i + 1] === '}') {
+			add('{}')
+			i++
+		} else if (c !== '{' && c !== '}' && !/\s/.test(c)) {
+			add(c)
+		}
+	}
+	return counts
+}
+
+/**
+ * @description The tokens of `source` that a rewrite lost (fewer of them in `rewritten`).
+ * @param source - the LaTeX the note holds
+ * @param rewritten - the same maths as MathLive writes it from its model
+ * @returns the lost tokens, in the order they first occur in `source`; empty when nothing is lost
+ */
+export function lostTokens(source: string, rewritten: string): string[] {
+	const kept = latexTokens(rewritten)
+	return [...latexTokens(source)].filter(([token, count]) => (kept.get(token) ?? 0) < count).map(([token]) => token)
+}
 
 /** `\placeholder{}` as MathLive writes it, optionally with an id (`\placeholder[id]{}`). */
 const placeholder = /\\placeholder(?:\[[^\]]*\])?\{\}/g

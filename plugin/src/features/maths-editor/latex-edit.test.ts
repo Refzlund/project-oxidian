@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { formulaAt, formulasIn, latexRange, type TokenNode } from './formulas'
-import { emptyInline, fieldLatex, minimalChange, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
+import { blockRanges, formulaAt, formulasIn, latexRange, type TokenNode } from './formulas'
+import { emptyInline, fieldLatex, isRefused, lostTokens, minimalChange, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
 
 /** Token nodes as Obsidian's parser names them (classes joined by `_`). */
 const node = (name: string, from: number, to: number): TokenNode => ({ name, from, to })
@@ -42,6 +42,38 @@ describe('formulas from Obsidian’s tokens', () => {
 		expect(formulaAt(formulas, 5)?.from).toBe(2)
 		expect(formulaAt(formulas, 6)).toBeNull()
 		expect(formulaAt(formulas, 11)?.from).toBe(8)
+	})
+})
+
+describe('tables and callouts, which Obsidian draws as widgets of their own', () => {
+	test('a table is a line with a `|`, a delimiter row, and the non-blank lines after', () => {
+		const lines = ['Intro', '| a | b |', '| --- | :-: |', '| $x$ | 2 |', '', 'After | here']
+		const text = lines.join('\n')
+		expect(blockRanges(lines)).toEqual([{ from: text.indexOf('| a'), to: text.indexOf('\n\nAfter'), kind: 'table' }])
+	})
+
+	test('a callout is a quote starting `[!`, with the lines after it up to a blank line; a plain quote is neither', () => {
+		const lines = ['> [!note] Title', '> $x$', 'lazy line', '', '> just a quote', '> - | not a table |']
+		const text = lines.join('\n')
+		expect(blockRanges(lines)).toEqual([{ from: 0, to: text.indexOf('\n\n'), kind: 'callout' }])
+	})
+})
+
+describe('what a field can carry', () => {
+	test('comments and definitions are refused outright; an escaped `\\%` is a percent sign', () => {
+		for (const latex of ['x % note', '\\newcommand{\\R}{x}', '\\renewcommand{\\x}{y}', '\\def\\a{b}', '\\DeclareMathOperator{\\tr}{tr}', '\\let\\a\\b']) {
+			expect(isRefused(latex)).toBe(true)
+		}
+		for (const latex of ['50\\%', '\\definite', '\\left( x \\right)', '\\delta']) expect(isRefused(latex)).toBe(false)
+	})
+
+	test('lost tokens: commands, empty groups and characters a rewrite dropped; spaces and braces don’t count', () => {
+		expect(lostTokens('x^2 % c', 'x^2')).toEqual(['%', 'c'])
+		expect(lostTokens('\\newcommand{\\R}{\\mathbb{R}} \\R', '\\newcommand{\\mathbb{R}}\\R')).toEqual(['\\R'])
+		expect(lostTokens('\\color{red}{x}', '{x}')).toEqual(['\\color', 'r', 'e', 'd'])
+		expect(lostTokens('a{}b', 'ab')).toEqual(['{}'])
+		expect(lostTokens('x^2 + \\frac12', 'x^{2}+\\frac{1}{2}')).toEqual([])
+		expect(lostTokens('\\operatorname{tr}A', '\\operatorname{\\mathrm{tr}}A')).toEqual([])
 	})
 })
 

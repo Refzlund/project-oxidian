@@ -24,6 +24,8 @@ export function useTestDom() {
 			value: { ready: Promise.resolve(), status: 'loaded', add() {}, check: () => true, load: async () => [], [Symbol.iterator]: [][Symbol.iterator] }
 		})
 	}
+	// happy-dom's window never has the system's focus; the editor treats that as the user switching apps.
+	doc.hasFocus = () => true
 	Object.assign(globalThis, {
 		window,
 		document: doc,

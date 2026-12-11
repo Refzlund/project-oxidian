@@ -1,5 +1,7 @@
-/** MathLive's fonts as `@font-face` rules with `data:` URLs; built by `scripts/mathlive-fonts.ts`. */
-declare module 'virtual:mathlive-fonts' {
-	const css: string
-	export default css
+/** MathLive's stylesheets, built by `scripts/mathlive-css.ts`. */
+declare module 'virtual:mathlive-css' {
+	/** The KaTeX fonts as `@font-face` rules with `data:` URLs. */
+	export const fontCss: string
+	/** The static renderer's rules (`convertLatexToMarkup`), without `@font-face`. */
+	export const staticCss: string
 }

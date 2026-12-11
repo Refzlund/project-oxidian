@@ -1,0 +1,57 @@
+/*
+	──────────────────────────────
+	   The maths editor's own look
+	──────────────────────────────
+	A formula in Live Preview, drawn statically or as a MathLive field (`features/maths-editor`). Inline
+	maths sits on the text's baseline at the text's size and makes only its own line taller; display
+	maths is centred. Put into each window's document with the fonts, on first use (`ensureStyle`), so
+	`styles.css` doesn't carry it and nothing is parsed while no maths is shown.
+
+	→ GOTCHA: a field draws inside its shadow root; only its custom properties and `::part`s reach in.
+	  Rules on the `math-field` element itself win over MathLive's `:host` rules (a bordered, white field).
+	→ NOTE: the size and baseline match with Obsidian's text is an open question checked in Obsidian
+	  (`Docs/Maths editor (design).md`); happy-dom has no layout.
+*/
+
+/** The editor's rules. */
+export const mathsEditorCss = `
+.oxidian-maths {
+	--primary-color: var(--interactive-accent);
+	--caret-color: var(--text-normal);
+	--selection-background-color: var(--text-selection);
+	--selection-color: var(--text-normal);
+	--contains-highlight-background-color: transparent;
+	--placeholder-color: var(--text-faint);
+	--placeholder-opacity: 1;
+	cursor: text;
+}
+.oxidian-maths math-field {
+	display: inline-block;
+	vertical-align: baseline;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font-size: inherit;
+	min-width: 0.5em;
+	outline: none;
+}
+.oxidian-maths.is-display {
+	display: block;
+	text-align: center;
+}
+.oxidian-maths.is-display math-field {
+	display: block;
+}
+.oxidian-maths math-field::part(virtual-keyboard-toggle),
+.oxidian-maths math-field::part(menu-toggle) {
+	display: none;
+}
+.oxidian-maths math-field:focus-within {
+	background-color: var(--background-modifier-hover);
+	border-radius: var(--radius-s);
+}
+.oxidian-maths.is-selected {
+	background-color: var(--text-selection);
+}
+`
