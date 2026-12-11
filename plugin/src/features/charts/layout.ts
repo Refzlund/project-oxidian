@@ -14,8 +14,8 @@
 	  `dominant-baseline: central`); the component must draw at those sizes for the estimates to hold.
 */
 
-import { scaleBand, scaleLinear } from 'd3-scale'
-import { formatNumber, stepDigits, textWidth, thinLabels, tickCount, truncateText, valueDomain, valueScale } from './scales'
+import { scaleBand, scaleLinear, type ScaleLinear } from 'd3-scale'
+import { formatNumber, stepDigits, textWidth, thinLabels, tickCount, truncateText, valueDomain, valueScale, type ValueScale } from './scales'
 import { formatValue, pieSlices, stackValues, type ResolvedChart, type StackSpan } from './series'
 import { arcCentroid, arcPath, areaPath, linePath, markerPath, pieAngles, type AreaPoint, type PlotPoint } from './shapes'
 
@@ -433,6 +433,44 @@ function padDomain([low, high]: [number, number], share = 0.05): [number, number
 	return [low - room, high + room]
 }
 
+/** The room an axis title takes beside the plot, in px. */
+export const titleRoom = fontSize + pad / 2
+/**
+ * The room the bottom tick labels take below the plot, in px. They start a full `pad` below it, clear of
+ * the lowest left tick label, whose text reaches half a line below the plot's bottom edge.
+ */
+export const tickRoom = fontSize + pad + pad / 2
+/** Where a bottom tick label's centre sits, for a plot ending at `plotBottom`. */
+export const tickY = (plotBottom: number) => plotBottom + pad + fontSize / 2
+
+/**
+ * Adds the ticks, their labels (thinned so none overlap) and the grid lines of a linear x axis along the
+ * plot's bottom edge: a scatter chart's x, a function plot's x.
+ * @param scale - x values to px, already set to the plot's width
+ * @param text - a value's label at a number of decimals (the ticks' step decides how many)
+ */
+export function linearXAxis(layout: Pick<ChartLayout, 'xTicks' | 'grid'>, scale: ScaleLinear<number, number>, plot: Rect, text: (digits: number) => (v: number) => string) {
+	const ticks = scale.ticks(tickCount(plot.width, 64))
+	const digits = ticks.length > 1 ? stepDigits(ticks[1] - ticks[0]) : 0
+	const texts = ticks.map(text(digits))
+	const centres = ticks.map((t) => scale(t))
+	const kept = thinLabels(centres, texts.map((t) => textWidth(t, fontSize)), 8)
+	for (const i of kept) layout.xTicks.push({ text: texts[i], x: centres[i], y: tickY(plot.y + plot.height), anchor: 'middle' })
+	for (const t of ticks) layout.grid.push({ x1: scale(t), y1: plot.y, x2: scale(t), y2: plot.y + plot.height })
+}
+
+/**
+ * Adds the tick labels and grid lines of a linear value axis up the plot's left edge.
+ * @param axis - the axis' scale and ticks, from `valueScale`
+ * @param label - a tick's label
+ */
+export function linearYAxis(layout: Pick<ChartLayout, 'yTicks' | 'grid'>, axis: ValueScale, plot: Rect, label: (v: number) => string) {
+	for (const t of axis.ticks) {
+		layout.yTicks.push({ text: label(t), x: plot.x - pad / 2, y: axis.scale(t), anchor: 'end' })
+		layout.grid.push({ x1: plot.x, y1: axis.scale(t), x2: plot.x + plot.width, y2: axis.scale(t) })
+	}
+}
+
 /** Fills in a chart with axes: column, bar, line, area, scatter and combo. */
 function layoutAxes(chart: ResolvedChart, layout: ChartLayout, area: Rect, hidden: ReadonlySet<number>, zoom: readonly [number, number] | null, locale: string | undefined) {
 	const shown = chart.series.map((_, i) => i).filter((i) => !hidden.has(i))
@@ -487,11 +525,6 @@ function layoutAxes(chart: ResolvedChart, layout: ChartLayout, area: Rect, hidde
 	const small = area.height < 140 || area.width < 180
 	const xTitle = chart.axes.x && !small ? chart.axes.x : null
 	const yTitle = chart.axes.y && !small ? chart.axes.y : null
-	const titleRoom = fontSize + pad / 2
-	// Bottom tick labels start a full `pad` below the plot, clear of the lowest left tick label, whose
-	// text reaches half a line below the plot's bottom edge.
-	const tickRoom = fontSize + pad + pad / 2
-	const tickY = (plotBottom: number) => plotBottom + pad + fontSize / 2
 	const valueColumn = chart.series[shown[0]].column
 	const valueText = (digits: number) => (v: number) => formatValue(chart, v, valueColumn, locale, digits)
 	const xText = (digits: number) => (v: number) => formatValue(chart, v, chart.xColumn, locale, digits)
@@ -547,10 +580,7 @@ function layoutAxes(chart: ResolvedChart, layout: ChartLayout, area: Rect, hidde
 		for (const t of valueAxis.ticks) layout.grid.push({ x1: value(t), y1: plot.y, x2: value(t), y2: plot.y + plot.height })
 		layout.axisLines.push({ x1: value(zero), y1: plot.y, x2: value(zero), y2: plot.y + plot.height })
 	} else {
-		for (const t of valueAxis.ticks) {
-			layout.yTicks.push({ text: labelOf(t), x: plot.x - pad / 2, y: value(t), anchor: 'end' })
-			layout.grid.push({ x1: plot.x, y1: value(t), x2: plot.x + plot.width, y2: value(t) })
-		}
+		linearYAxis(layout, valueAxis, plot, labelOf)
 		layout.axisLines.push({ x1: plot.x, y1: value(zero), x2: plot.x + plot.width, y2: value(zero) })
 	}
 
@@ -564,13 +594,7 @@ function layoutAxes(chart: ResolvedChart, layout: ChartLayout, area: Rect, hidde
 	const xScale = scaleLinear().domain(domainX).range([plot.x, plot.x + plot.width])
 	if (scatter) {
 		layout.zoom = { domain: domainX, full, range: [plot.x, plot.x + plot.width] }
-		const ticks = xScale.ticks(tickCount(plot.width, 64))
-		const digits = ticks.length > 1 ? stepDigits(ticks[1] - ticks[0]) : 0
-		const texts = ticks.map(xText(digits))
-		const centres = ticks.map((t) => xScale(t))
-		const kept = thinLabels(centres, texts.map((t) => textWidth(t, fontSize)), 8)
-		for (const i of kept) layout.xTicks.push({ text: texts[i], x: centres[i], y: tickY(plot.y + plot.height), anchor: 'middle' })
-		for (const t of ticks) layout.grid.push({ x1: xScale(t), y1: plot.y, x2: xScale(t), y2: plot.y + plot.height })
+		linearXAxis(layout, xScale, plot, xText)
 	} else {
 		layout.categoryAxis = horizontal ? 'y' : 'x'
 		if (continuous) layout.zoom = { domain: domainX, full, range: [plot.x, plot.x + plot.width] }

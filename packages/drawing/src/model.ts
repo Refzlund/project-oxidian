@@ -6,7 +6,7 @@ import type { MindLink } from './mind';
 
 export const drawingVersion = 1;
 
-export type BoxType = 'rectangle' | 'ellipse' | 'diamond' | 'frame' | 'text' | 'image' | 'icon' | 'chart';
+export type BoxType = 'rectangle' | 'ellipse' | 'diamond' | 'frame' | 'text' | 'image' | 'icon' | 'chart' | 'plot';
 export type PathType = 'line' | 'arrow';
 export type ElementType = BoxType | PathType | 'stroke';
 
@@ -85,8 +85,16 @@ export interface BoxElement extends Base {
 	icon?: string;
 	/** A chart element's chart, written as everywhere else (`charts/definition.ts`). */
 	chart?: ChartDefinition;
+	/** A plot element's function plot: the text of an `oxidian-plot` block, as written in notes (`plots/plot-source.ts`). */
+	plot?: string;
 	/** Its place in a mind map, when it's one of its ideas (`mindmap.ts`); a root's holds the map's look. */
 	mind?: MindLink;
+}
+
+/** A function plot on the canvas: a box drawing the curves its `plot` text describes. */
+export interface PlotElement extends BoxElement {
+	type: 'plot';
+	plot: string;
 }
 
 /** A chart on the canvas: a box like a rectangle's, drawing the chart its `chart` field describes. */
@@ -157,6 +165,8 @@ export const isImage = (el: DrawingElement): el is BoxElement & { type: 'image' 
 export const isIcon = (el: DrawingElement): el is BoxElement & { type: 'icon' } => el.type === 'icon';
 /** A chart on the canvas (`chart-element.ts`). */
 export const isChart = (el: DrawingElement): el is ChartElement => el.type === 'chart';
+/** A function plot on the canvas (`plot-element.ts`). */
+export const isPlot = (el: DrawingElement): el is PlotElement => el.type === 'plot';
 /** Shapes that arrows attach to (images, icons and charts too). */
 export const isAttachable = (el: DrawingElement) => isBox(el) && el.type !== 'frame';
 
@@ -172,10 +182,11 @@ export function newId(random: () => number = Math.random): string {
 export function isElement(value: unknown): value is DrawingElement {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
 	const el = value as Record<string, unknown>;
-	const known = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'line', 'arrow', 'stroke'];
+	const known = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'line', 'arrow', 'stroke'];
 	if (typeof el.id !== 'string' || !el.id || !known.includes(el.type as string)) return false;
 	for (const key of ['x', 'y', 'w', 'h']) if (typeof el[key] !== 'number' || !Number.isFinite(el[key])) return false;
 	// (A chart's definition is checked where it's drawn, so a newer kind of data still loads and moves.)
+	if (el.type === 'plot' && typeof el.plot !== 'string') return false;
 	if (el.type === 'chart' && (typeof el.chart !== 'object' || el.chart === null || Array.isArray(el.chart))) return false;
 	if (el.type === 'line' || el.type === 'arrow' || el.type === 'stroke') {
 		if (!Array.isArray(el.points) || el.points.some((p) => !Array.isArray(p) || p.some((n) => typeof n !== 'number'))) return false;

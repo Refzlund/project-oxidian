@@ -1,0 +1,313 @@
+/*
+	──────────────────────────────
+	    From a plot block to curves
+	──────────────────────────────
+	Works a read plot block (`plot-source.ts`) out into curves that can be sampled: each expression parsed
+	once by the note maths parser, and evaluated by the note maths evaluator for every sample, with the
+	curve's own variable (`$x`, `$t`, `$θ`) set to the sample's value. Every other `$name` is a NOTE
+	variable: its value is the one the note gives it above the block, unless its slider has moved.
+
+	→ KEY: sliders never write the note. Their values arrive here as `overrides`, live only in the view
+	  showing the plot, and are dropped when it closes.
+	→ KEY: a curve's own variable shadows a note variable of the same name: a note's `$x = 3` above the
+	  block doesn't stop `y = $x^2` plotting over every `$x`.
+	→ NOTE: a variable the note doesn't give a number (unassigned, or text) still gets a slider, starting
+	  at 1 (or the middle of its `$a from … to …` range), so a plot can be explored before the note says
+	  anything; the slider says the note has no value for it.
+*/
+
+import { callsUnknownFunction, evaluate, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from '../variables/expression'
+import { angleNames, curveParameter, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
+import type { CurveFunction } from './sampling'
+import type { RealFunction } from './marks'
+import { palette } from '../charts/series'
+
+/** The names a curve's own variable can have, by kind of curve. */
+const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
+	explicit: [curveParameter.explicit],
+	parametric: [curveParameter.parametric],
+	polar: angleNames
+}
+
+/** The range a curve's variable runs over when the block gives none. */
+export const defaultRanges = { x: [-10, 10], t: [0, 2 * Math.PI], θ: [0, 2 * Math.PI] } as const satisfies Record<string, readonly [number, number]>
+
+/** One curve, parsed and ready to evaluate. */
+export interface CompiledCurve {
+	spec: CurveSpec
+	/** Its colour: a theme colour name, from the charts' palette in order. */
+	color: string
+	/** Its expressions, parsed: `[y]`, `[x, y]` or `[r]`. */
+	nodes: Node[]
+}
+
+/** A note variable the plot uses, with what its slider needs. */
+export interface PlotVariable {
+	name: string
+	/** The value the note gives it above the block; null when it gives no number. */
+	noteValue: number | null
+	/** The block's `$name from … to …` line, if any. */
+	range: RangeSpec | null
+}
+
+/** A plot block, worked out as far as it can be without the sliders' values. */
+export interface CompiledPlot {
+	spec: PlotSpec
+	curves: CompiledCurve[]
+	/** The note variables the curves and ranges use, in the order first used. */
+	variables: PlotVariable[]
+	/** The block's unreadable lines and expressions. */
+	problems: PlotProblem[]
+	/** The note's values as seen at the block (references, and variables with no slider). */
+	resolver: Resolver | null
+}
+
+/** A resolver for a block that has no note around it (a pasted plot, a note with Variables off). */
+const noNote: Resolver = {
+	variable: (name) => ({ error: `$${name} has no value here` }),
+	reference: () => ({ error: 'References can only be read in a note' })
+}
+
+/**
+ * Parses a plot's expressions and finds the note variables it uses.
+ * @param resolver - the note's values as seen at the block's place; null where there are none
+ */
+export function compilePlot(spec: PlotSpec, resolver: Resolver | null): CompiledPlot {
+	const problems: PlotProblem[] = [...spec.problems]
+	const curves: CompiledCurve[] = []
+	const used = new Set<string>()
+	const parameters = new Set<string>()
+
+	/** Parses one expression of the block, noting a problem (and returning null) when it isn't maths. */
+	const parse = (text: string, line: number): Node | null => {
+		const node = parseStrict(text)
+		if (!node) {
+			problems.push({ line, message: `"${text}" isn't maths Oxidian can read.` })
+			return null
+		}
+		if (callsUnknownFunction(node)) {
+			problems.push({ line, message: `"${text}" uses a function Oxidian doesn't know.` })
+			return null
+		}
+		return node
+	}
+
+	for (const spec_ of spec.curves) {
+		const texts = spec_.kind === 'explicit' ? [spec_.y] : spec_.kind === 'parametric' ? [spec_.x, spec_.y] : [spec_.r]
+		const nodes = texts.map((text) => parse(text, spec_.line))
+		if (nodes.some((n) => n === null)) continue
+		const own = parameterNames[spec_.kind]
+		for (const name of own) parameters.add(name)
+		for (const node of nodes as Node[]) for (const name of variablesOf(node, () => false)) if (!own.includes(name)) used.add(name)
+		curves.push({ spec: spec_, color: palette[curves.length % palette.length], nodes: nodes as Node[] })
+	}
+
+	// The ranges' ends may use note variables too (`$x from -$a to $a`).
+	for (const [name, range] of Object.entries(spec.ranges)) {
+		for (const text of [range.from, range.to]) {
+			const node = parse(text, range.line)
+			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
+		}
+		if (!parameters.has(name) && !Object.keys(defaultRanges).includes(name)) used.add(name)
+	}
+	for (const range of [spec.view.x, spec.view.y]) {
+		for (const text of range ? [range.from, range.to] : []) {
+			const node = parse(text, range!.line)
+			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
+		}
+	}
+	// (`$x`, `$t` and `$θ` are curves' own wherever a curve of that kind exists.)
+	for (const name of parameters) used.delete(name)
+
+	const variables = [...used].map((name) => ({ name, noteValue: noteNumber(resolver, name), range: spec.ranges[name] ?? null }))
+	return { spec, curves, variables, problems, resolver }
+}
+
+/** A variable's value in the note as a number, or null. */
+function noteNumber(resolver: Resolver | null, name: string): number | null {
+	if (!resolver) return null
+	const result = resolver.variable(name)
+	return 'error' in result ? null : toNumber(result.value)
+}
+
+/** A slider's range and step. */
+export interface SliderRange {
+	min: number
+	max: number
+	step: number
+}
+
+/**
+ * The range a slider offers when the block gives none: symmetric about 0, reaching past twice the value,
+ * rounded to 1, 2 or 5 times a power of ten (1 → ±2, 3 → ±10, -50 → ±100, 0 → ±1).
+ * @param value - the value it starts at
+ */
+export function defaultSliderRange(value: number): SliderRange {
+	const reach = Math.max(1, Math.abs(value) * 2)
+	const power = 10 ** Math.floor(Math.log10(reach))
+	const nice = [1, 2, 5, 10].map((m) => m * power).find((v) => v >= reach * (1 - 1e-12)) ?? 10 * power
+	return { min: -nice, max: nice, step: nice / 100 }
+}
+
+/** A curve ready to sample: its function, the range its variable runs over, and what to call it. */
+export interface PlotCurve {
+	kind: CurveSpec['kind']
+	label: string
+	color: string
+	/** Its point at a value of its variable. */
+	point: CurveFunction
+	/** For a `y = …` curve, `y` as a function of `x` (for marks); null for the others. */
+	y: RealFunction | null
+	/** The range its variable runs over. */
+	range: [number, number]
+}
+
+/** A plot with every value known: what layout draws. */
+export interface PlotFigure {
+	title: string | null
+	curves: PlotCurve[]
+	/** The x and y range the block fixes; null for auto. */
+	view: { x: [number, number] | null; y: [number, number] | null }
+	marks: MarkKind[]
+	/** Ranges that couldn't be worked out, as problems (the default is used instead). */
+	problems: PlotProblem[]
+}
+
+/** One slider beside a plot. */
+export interface PlotSlider extends SliderRange {
+	name: string
+	/** Its value now. */
+	value: number
+	/** Where it starts, and goes back to: the note's value, else the middle of its range (or 1). */
+	start: number
+	/** Whether the note gives the variable a number (else the slider is all there is). */
+	fromNote: boolean
+	/** Whether it has been moved away from `start`. */
+	moved: boolean
+}
+
+/**
+ * The sliders for a plot's note variables: a block's `$a from … to …` gives a slider's range (its ends
+ * worked out with the note's values); otherwise `defaultSliderRange` about its start. A range that can't
+ * be worked out falls back to the default. The range always takes in the value.
+ * @param overrides - slider values by variable name
+ */
+export function plotSliders(plot: CompiledPlot, overrides: Readonly<Record<string, number>> = {}): PlotSlider[] {
+	const noteValues = plot.resolver ?? noNote
+	return plot.variables.map((v) => {
+		const ends = v.range
+			? [v.range.from, v.range.to].map((text) => {
+					const node = parseStrict(text)
+					return node ? numberOf(evaluate(node, noteValues)) : null
+				})
+			: null
+		const given = ends && ends[0] !== null && ends[1] !== null && ends[0] !== ends[1] ? [Math.min(ends[0], ends[1]), Math.max(ends[0], ends[1])] : null
+		const start = v.noteValue ?? (given ? (given[0] + given[1]) / 2 : 1)
+		const range = given ? { min: given[0], max: given[1], step: (given[1] - given[0]) / 100 } : defaultSliderRange(start)
+		const value = overrides[v.name] ?? start
+		return {
+			name: v.name,
+			value,
+			start,
+			fromNote: v.noteValue !== null,
+			moved: overrides[v.name] !== undefined && overrides[v.name] !== start,
+			min: Math.min(range.min, value),
+			max: Math.max(range.max, value),
+			step: range.step
+		}
+	})
+}
+
+/**
+ * The values a plot's note variables have now: each slider's (`plotSliders`).
+ * @param overrides - slider values by variable name
+ */
+export function variableValues(plot: CompiledPlot, overrides: Readonly<Record<string, number>>): Map<string, number> {
+	return new Map(plotSliders(plot, overrides).map((s) => [s.name, s.value]))
+}
+
+/**
+ * Works a compiled plot out with its variables' values: each curve as a function, each range as numbers.
+ * @param overrides - slider values by variable name; the rest come from the note
+ */
+export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string, number>> = {}): PlotFigure {
+	const values = variableValues(plot, overrides)
+	const base = plot.resolver ?? noNote
+	const problems: PlotProblem[] = []
+
+	/** A resolver with the plot's values; `own` names the curve's variable, read from `current.value`. */
+	const resolverWith = (own: readonly string[], current: { value: number }): Resolver => ({
+		variable: (name) => (own.includes(name) ? { value: current.value } : values.has(name) ? { value: values.get(name) } : base.variable(name)),
+		reference: (target) => base.reference(target),
+		calculation: base.calculation ? (target) => base.calculation!(target) : undefined
+	})
+	const fixed = resolverWith([], { value: 0 })
+
+	/** A range line's ends as numbers, or `fallback` (with a problem) when they can't be worked out. */
+	const rangeOf = (range: RangeSpec | null, fallback: readonly [number, number] | null): [number, number] | null => {
+		if (!range) return fallback ? [fallback[0], fallback[1]] : null
+		const ends = [range.from, range.to].map((text) => {
+			const node = parseStrict(text)
+			return node ? numberOf(evaluate(node, fixed)) : null
+		})
+		const [from, to] = ends
+		if (from === null || to === null || from === to) {
+			problems.push({ line: range.line, message: from === to && from !== null ? 'A range needs two different ends.' : `The range "${range.from} to ${range.to}" can't be worked out.` })
+			return fallback ? [fallback[0], fallback[1]] : null
+		}
+		return from < to ? [from, to] : [to, from]
+	}
+
+	const viewX = rangeOf(plot.spec.view.x, null)
+	const viewY = rangeOf(plot.spec.view.y, null)
+	const curves = plot.curves.map((curve): PlotCurve => {
+		const current = { value: 0 }
+		const kind = curve.spec.kind
+		const resolver = resolverWith(parameterNames[kind], current)
+		const valueOf = (node: Node, t: number) => {
+			current.value = t
+			return numberOf(evaluate(node, resolver))
+		}
+		const base = { kind, label: curve.spec.label, color: curve.color }
+		if (kind === 'explicit') {
+			const [node] = curve.nodes
+			const y: RealFunction = (x) => valueOf(node, x)
+			// (`x from …` without `$x from …` sets the curves' range too.)
+			const range = rangeOf(plot.spec.ranges.x ?? null, viewX ?? defaultRanges.x)!
+			return { ...base, y, range, point: (x) => {
+				const value = y(x)
+				return value === null ? null : { x, y: value }
+			} }
+		}
+		if (kind === 'parametric') {
+			const [xNode, yNode] = curve.nodes
+			const range = rangeOf(plot.spec.ranges.t ?? null, defaultRanges.t)!
+			return { ...base, y: null, range, point: (t) => {
+				const x = valueOf(xNode, t)
+				const y = x === null ? null : valueOf(yNode, t)
+				return x === null || y === null ? null : { x, y }
+			} }
+		}
+		const [rNode] = curve.nodes
+		const range = rangeOf(plot.spec.ranges.θ ?? null, defaultRanges.θ)!
+		return { ...base, y: null, range, point: (θ) => {
+			const r = valueOf(rNode, θ)
+			return r === null ? null : { x: r * Math.cos(θ), y: r * Math.sin(θ) }
+		} }
+	})
+
+	// (Each range is worked out once per curve above; its problem is reported once.)
+	const seen = new Set<string>()
+	const unique = problems.filter((p) => {
+		const key = `${p.line}:${p.message}`
+		if (seen.has(key)) return false
+		seen.add(key)
+		return true
+	})
+	return { title: plot.spec.title, curves, view: { x: viewX, y: viewY }, marks: plot.spec.marks, problems: unique }
+}
+
+/** A result as a finite number, or null. */
+function numberOf(result: Result): number | null {
+	return 'error' in result ? null : toNumber(result.value)
+}
