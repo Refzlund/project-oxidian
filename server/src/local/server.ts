@@ -146,9 +146,15 @@ export function startLocalServer(options: { secret?: string; setupKey?: string; 
 		}
 	});
 
-	// The Durable Object uses an alarm; here a timer does the same.
+	// The Durable Object uses an alarm at `nextDue()`; here a timer does the same, ticking a vault only when it's due.
+	// → GOTCHA: it ticked every vault every 250 ms, which sent on whatever a request had left waiting. The Durable
+	//   Object has no such timer, so there a live note's edit waited for the next request (up to 30 s), and no
+	//   end-to-end test could see it.
 	const ticker = setInterval(() => {
-		for (const v of vaults.values()) v.tick();
+		for (const v of vaults.values()) {
+			const due = v.nextDue();
+			if (due !== null && due <= now()) v.tick();
+		}
 	}, 250);
 
 	return {

@@ -86,7 +86,9 @@ export function callCore(core: VaultCore, method: string, args: unknown[]): RpcR
 		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
 		if (typeof vault === 'string') core.rememberVault(vault);
 		const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
-		return { ok: true, value: fn.apply(core, args) ?? null };
+		const value = fn.apply(core, args) ?? null;
+		core.deliverSubs();
+		return { ok: true, value };
 	} catch (e) {
 		// Only `changed` sends its detail on: other details are for the server's own log, never the device.
 		if (e instanceof SyncError) return e.code === 'changed' ? { ok: false, code: e.code, detail: e.detail } : { ok: false, code: e.code };
