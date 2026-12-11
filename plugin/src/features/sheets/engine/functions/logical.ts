@@ -14,6 +14,7 @@ import {
 	isMulti,
 	isRange,
 	mapScalars,
+	rangeNumber,
 	toBoolean,
 	toScalar,
 	type Scalar,
@@ -35,8 +36,9 @@ function truthValues(args: Value[], name: string): boolean[] | Scalar {
 			for (const row of rows) {
 				for (const value of row) {
 					if (isCellError(value)) return value
+					const number = rangeNumber(value)
 					if (typeof value === 'boolean') values.push(value)
-					else if (typeof value === 'number') values.push(value !== 0)
+					else if (number !== null) values.push(number !== 0)
 				}
 			}
 			continue

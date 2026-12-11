@@ -126,6 +126,19 @@ export function toNumber(value: Scalar, fn = 'ADD', position = 1): number | Cell
 	return value
 }
 
+/**
+ * The number a value inside a reference or array counts as for the range functions (SUM, COUNT, SUMIF,
+ * SUMPRODUCT…): a number as it is, a rich value as the number it stands for where Sheets would have one (an
+ * exact fraction's float, a date's serial, a dimensionless or angle quantity). Null for anything else, which
+ * they skip as they skip text: a complex number or `5 km` would be text in Sheets.
+ */
+export function rangeNumber(value: Scalar): number | null {
+	if (typeof value === 'number') return value
+	if (!isRich(value)) return null
+	const number = richToNumber(value, 'RANGE', 1)
+	return isCellError(number) ? null : number
+}
+
 /** Text as a number when it reads as one (number, percent, date, time, currency); `""` is 0; null otherwise. */
 export function textToNumber(text: string): number | null {
 	if (text.trim() === '') return 0

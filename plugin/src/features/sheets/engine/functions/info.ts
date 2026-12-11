@@ -7,7 +7,7 @@
 */
 
 import { isCellError, type CellError } from '../../model'
-import { err, isMulti, isRange, toScalar, type Scalar, type Value } from '../values'
+import { err, isMulti, isRange, rangeNumber, toScalar, type Scalar, type Value } from '../values'
 import { lifted } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
@@ -40,7 +40,7 @@ function typeOf(args: Value[]): Value {
 /** The information functions. */
 export const infoFunctions: FunctionDefinition[] = [
 	test('ISBLANK(value)', 'Returns TRUE when a cell is empty.', (value) => value === null),
-	test('ISNUMBER(value)', 'Returns TRUE when a value is a number (dates included).', (value) => typeof value === 'number'),
+	test('ISNUMBER(value)', 'Returns TRUE when a value is a number (dates included).', (value) => rangeNumber(value) !== null),
 	test('ISTEXT(value)', 'Returns TRUE when a value is text.', (value) => typeof value === 'string'),
 	test('ISLOGICAL(value)', 'Returns TRUE when a value is TRUE or FALSE.', (value) => typeof value === 'boolean'),
 	test('ISERROR(value)', 'Returns TRUE when a value is any error.', isCellError),
@@ -60,6 +60,6 @@ export const infoFunctions: FunctionDefinition[] = [
 	)),
 	define('Info', 'N(value)', 'Returns a value as a number: numbers as they are, TRUE as 1, anything else 0.', lifted(([value]) => {
 		if (typeof value === 'number' || isCellError(value)) return value
-		return value === true ? 1 : 0
+		return value === true ? 1 : (rangeNumber(value) ?? 0)
 	}))
 ]

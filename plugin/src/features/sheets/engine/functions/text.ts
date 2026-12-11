@@ -231,6 +231,7 @@ export const textFunctions: FunctionDefinition[] = [
 	define('Text', 'VALUE(text)', 'Converts text that reads as a number, percent, date or time to a number.', lifted(([value]) => {
 		if (isCellError(value) || typeof value === 'number') return value
 		if (value === null) return 0
+		if (isRich(value)) return toNumber(value, 'VALUE', 1)
 		const number = typeof value === 'string' ? textToNumber(value) : null
 		return number === null ? err('#VALUE!', `VALUE parameter '${toText(value)}' cannot be parsed to number.`) : number
 	})),

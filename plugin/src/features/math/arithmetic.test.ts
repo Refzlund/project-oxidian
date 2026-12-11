@@ -3,7 +3,7 @@ import { binary } from '../sheets/engine/evaluate'
 import { evaluate, parseExpression, type Result } from '../variables/expression'
 import { evaluateFormula } from '../variables/spreadsheet-functions'
 import { operate } from './arithmetic'
-import { maxExactBits } from './kinds/exact'
+import { exactToNumber, maxExactBits } from './kinds/exact'
 import { complex, dateValue, exact, expression, interval, quantity, solutions, type Scalar } from './value'
 
 /** An error's code, or the value itself, so a table of answers reads at a glance. */
@@ -28,6 +28,14 @@ describe('exact arithmetic', () => {
 		expect(operate('+', exact(1n, 3n), 0.5)).toBeCloseTo(5 / 6, 15)
 		expect(typeof operate('^', exact(2n), 0.5)).toBe('number')
 		expect(operate('*', exact(1n, 2n), 2 ** 60)).toBe(2 ** 59)
+	})
+
+	test('a fraction with a part too large for a float still converts to the nearest float', () => {
+		expect(exactToNumber(exact(10n ** 305n, 7n))).toBe(1e305 / 7)
+		expect(exactToNumber(exact(2n ** 1010n, 12345n))).toBe(2 ** 1010 / 12345)
+		expect(exactToNumber(exact(10n ** 400n, 10n ** 399n))).toBe(10)
+		expect(exactToNumber(exact(1n, 2n ** 1060n))).toBe(2 ** -1060)
+		expect(exactToNumber(exact(-(2n ** 1030n)))).toBe(Number.NEGATIVE_INFINITY)
 	})
 
 	test('a power too large to hold exactly is worked out as a float, so it cannot freeze the thread', () => {
@@ -79,6 +87,12 @@ describe('quantities', () => {
 		expect(outcome(operate('*', quantity(5, 'm'), quantity(2, 'm')))).toBe('#VALUE!')
 		expect(outcome(operate('+', quantity(5, 'km'), 1))).toBe('#VALUE!')
 	})
+
+	test('a dimensionless amount takes a power and a remainder like a number', () => {
+		expect(operate('^', quantity(3, ''), 2)).toEqual(quantity(9, ''))
+		expect(operate('%', quantity(7, ''), 4)).toEqual(quantity(3, ''))
+		expect(outcome(operate('^', quantity(3, 'm'), 2))).toBe('#VALUE!')
+	})
 })
 
 describe('dates', () => {
@@ -87,6 +101,11 @@ describe('dates', () => {
 		expect(operate('+', 7, dateValue(46380, 'date'))).toEqual(dateValue(46387, 'date'))
 		expect(operate('+', dateValue(46380, 'date'), 0.5)).toEqual(dateValue(46380.5, 'datetime'))
 		expect(operate('-', dateValue(46380, 'date'), dateValue(46370, 'date'))).toBe(10)
+	})
+
+	test('a time moved past its own day becomes a date-time, so the days are not lost', () => {
+		expect(operate('+', dateValue(0.5, 'time'), 0.25)).toEqual(dateValue(0.75, 'time'))
+		expect(operate('+', dateValue(0.5, 'time'), 1)).toEqual(dateValue(1.5, 'datetime'))
 	})
 
 	test('other arithmetic reads the serials, as Sheets does', () => {

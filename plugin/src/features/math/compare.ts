@@ -69,13 +69,17 @@ function sameRich(a: Rich, b: Rich): boolean {
 /** A value that orders as a number: a float, or an exact value kept exact for comparing with another one. */
 type Numeric = number | Exact
 
-/** The number a value orders as, for numbers, exact values and dates; null for every other kind. A blank is 0. */
+/**
+ * The number a value orders as, for numbers, exact values, dates and dimensionless quantities; null for every
+ * other kind (a quantity with a unit included: it only compares with its own unit). A blank is 0.
+ */
 function numeric(value: Scalar): Numeric | null {
 	if (typeof value === 'number') return value
 	if (value === null) return 0
 	if (!isRich(value)) return null
 	if (value.kind === 'exact') return value
 	if (value.kind === 'date') return value.serial
+	if (value.kind === 'quantity' && value.unit === '') return value.value
 	return null
 }
 
@@ -148,11 +152,9 @@ export function compareValues(a: Scalar, b: Scalar): number | CellError {
 	const quantityA = isRich(a) && a.kind === 'quantity' ? a : null
 	const quantityB = isRich(b) && b.kind === 'quantity' ? b : null
 	if (quantityA && quantityB) return compareQuantities(quantityA, quantityB)
+	// A quantity with a unit against a plain number: which is larger depends on the number's unit.
 	const lone = quantityA ?? quantityB
-	if (lone && (left !== null || right !== null)) {
-		if (lone.unit !== '') return pendingConversion(lone.unit, '')
-		return quantityA ? compareNumeric(quantityA.value, right as Numeric) : compareNumeric(left as Numeric, (quantityB as typeof lone).value)
-	}
+	if (lone && (left !== null || right !== null)) return pendingConversion(lone.unit, '')
 	return typeRank(a) - typeRank(b)
 }
 
@@ -178,10 +180,14 @@ export function orderValues(a: Scalar, b: Scalar): number {
 	if (rankDiff !== 0) return rankDiff
 	const left = orderNumber(a)
 	const right = orderNumber(b)
-	if (left !== null && right !== null) return compareNumeric(left, right)
+	// Equal amounts in different units are different values (MATCH must not find `5 m` for `5 km`).
+	if (left !== null && right !== null) return compareNumeric(left, right) || compareText(unitOf(a), unitOf(b))
 	if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
 	return compareText(textOf(a), textOf(b))
 }
+
+/** A quantity's unit, `''` for any other value. */
+const unitOf = (value: Scalar): string => (isRich(value) && value.kind === 'quantity' ? value.unit : '')
 
 /** The rank of a value in the total order: numbers 0, text 1, booleans 2, errors 3. */
 function totalRank(value: Scalar): number {

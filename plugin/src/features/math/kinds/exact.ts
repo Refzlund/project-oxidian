@@ -18,8 +18,11 @@ import { exact, type Exact } from '../value'
 /** The largest result, in bits, an exact power may have (about 60,000 digits); beyond it the power is a float. */
 export const maxExactBits = 200_000
 
-/** Bits beyond which `exactToNumber` shifts both parts down, so neither converts to Infinity on its own. */
+/** Parts up to this many bits convert to floats on their own (well inside a float's 1024-bit range). */
 const floatSafeBits = 1000
+
+/** Bits of quotient `exactToNumber` keeps when it divides as integers: more than a float's 53, so rounding happens once. */
+const quotientBits = 64
 
 /** The number of bits in a bigint's magnitude (0 for 0n). */
 export function bitLength(value: bigint): number {
@@ -35,14 +38,20 @@ export function exactFromInteger(value: number): Exact | null {
 }
 
 /**
- * An exact value as the nearest float. Parts too large for a float are scaled down together first,
- * so `10^400 / 10^399` is 10, not `Infinity / Infinity`.
+ * An exact value as the nearest float. When a part is too large to be a float on its own, the quotient is
+ * found by one integer division to `quotientBits` bits and then scaled, so `10^305 / 7` is 1.43e304 and
+ * `10^400 / 10^399` is 10, not `Infinity / Infinity`.
  */
 export function exactToNumber(value: Exact): number {
-	const shift = Math.max(bitLength(value.num), bitLength(value.den)) - floatSafeBits
-	if (shift <= 0) return Number(value.num) / Number(value.den)
-	const by = BigInt(shift)
-	return Number(value.num >> by) / Number(value.den >> by)
+	const numBits = bitLength(value.num)
+	const denBits = bitLength(value.den)
+	if (numBits <= floatSafeBits && denBits <= floatSafeBits) return Number(value.num) / Number(value.den)
+	// Shift so the integer quotient has about `quotientBits` bits: value ≈ quotient · 2^-up.
+	const up = quotientBits - (numBits - denBits)
+	const quotient = up >= 0 ? (value.num << BigInt(up)) / value.den : value.num / (value.den << BigInt(-up))
+	// (Scaled in two halves, so a scale past a float's range can't overflow or underflow before the product.)
+	const half = Math.trunc(up / 2)
+	return Number(quotient) * 2 ** -half * 2 ** -(up - half)
 }
 
 /** Whether an exact value is a whole number (a big integer). */

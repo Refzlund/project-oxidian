@@ -53,6 +53,13 @@ describe('`=` and `<`', () => {
 		expect(outcome(equalValues(quantity(5, 'km'), quantity(2, 'mi')))).toBe('#VALUE!')
 	})
 
+	test('a dimensionless quantity is a number to = and < alike', () => {
+		expect(equalValues(quantity(5, ''), 5)).toBe(true)
+		expect(compareValues(quantity(5, ''), 5)).toBe(0)
+		expect(equalValues(quantity(5, 'km'), 5)).toBe(false)
+		expect(outcome(compareValues(quantity(5, 'km'), 5))).toBe('#VALUE!')
+	})
+
 	test('dates compare as their serials; expressions, solutions and intervals have no order', () => {
 		expect(compareValues(dateValue(46380, 'date'), dateValue(46381, 'date'))).toBe(-1)
 		expect(equalValues(dateValue(46380, 'date'), 46380)).toBe(true)
@@ -73,5 +80,11 @@ describe('the total order (sort functions, MATCH, SWITCH)', () => {
 		const values = [complex(1, 1), 'b', quantity(2, 'km'), exact(1n, 3n), true, dateValue(5, 'date'), 0.5]
 		const sorted = [...values].sort(orderValues)
 		expect(sorted).toEqual([exact(1n, 3n), 0.5, quantity(2, 'km'), dateValue(5, 'date'), complex(1, 1), 'b', true])
+	})
+
+	test('equal amounts in different units are not the same place in the order', () => {
+		expect(orderValues(quantity(5, 'km'), quantity(5, 'm'))).not.toBe(0)
+		expect(orderValues(quantity(5, 'km'), 5)).not.toBe(0)
+		expect(orderValues(exact(1n, 2n), 0.5)).toBe(0)
 	})
 })

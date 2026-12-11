@@ -11,7 +11,7 @@
 
 import { isCellError, type CellError } from '../../model'
 import { criterionTest } from '../criteria'
-import { err, isMulti, mapScalars, toMatrix, toScalar, type Matrix, type Scalar, type Value } from '../values'
+import { err, isMulti, mapScalars, rangeNumber, toMatrix, toScalar, type Matrix, type Scalar, type Value } from '../values'
 import { define, type FunctionDefinition } from './definition'
 
 /** Which cells of a range meet all criteria, as a row-major list of flags; or an error. */
@@ -59,7 +59,8 @@ function selectedNumbers(target: Matrix, flags: boolean[], cols: number): number
 	for (let i = 0; i < flags.length; i++) {
 		if (!flags[i]) continue
 		const value = valueAt(target, i, cols)
-		if (typeof value === 'number') numbers.push(value)
+		const number = rangeNumber(value)
+		if (number !== null) numbers.push(number)
 		else if (isCellError(value)) return value
 	}
 	return numbers

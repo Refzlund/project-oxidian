@@ -8,7 +8,7 @@
 
 import { valueKey } from '../../../math/value-key'
 import { isCellError, type CellError } from '../../model'
-import { err, isMatrix, isRange, toNumber, type Scalar, type Value } from '../values'
+import { err, isMatrix, isRange, rangeNumber, toNumber, type Scalar, type Value } from '../values'
 import { collectNumbers, collectValues, failed } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
@@ -45,7 +45,7 @@ function count(args: Value[]): Value {
 	let total = 0
 	for (const arg of args) {
 		if (isRange(arg) || isMatrix(arg)) {
-			for (const value of collectValues([arg])) if (typeof value === 'number') total++
+			for (const value of collectValues([arg])) if (rangeNumber(value) !== null) total++
 		} else if (arg !== null && !isCellError(arg) && typeof toNumber(arg) === 'number') total++
 	}
 	return total
@@ -62,9 +62,11 @@ function collectNumbersA(args: readonly Value[], name: string): number[] | CellE
 		if (isRange(arg) || isMatrix(arg)) {
 			for (const value of collectValues([arg])) {
 				if (isCellError(value)) return value
-				if (typeof value === 'number') numbers.push(value)
+				const number = rangeNumber(value)
+				if (number !== null) numbers.push(number)
 				else if (typeof value === 'boolean') numbers.push(value ? 1 : 0)
-				else if (typeof value === 'string') numbers.push(0)
+				// (A rich value with no number, such as a complex number, would be text in Sheets.)
+				else if (value !== null) numbers.push(0)
 			}
 			continue
 		}

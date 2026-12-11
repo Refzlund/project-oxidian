@@ -92,6 +92,12 @@ export function quantityOperate(op: QuantityOperator, a: Quantity | number, b: Q
 			if (rightUnit === '') return quantity(left / right, leftUnit)
 			if (leftUnit === rightUnit) return left / right
 			break
+		case '^':
+		case '%':
+			// Only a dimensionless amount has a power or a remainder without unit algebra.
+			if (leftUnit !== '' || rightUnit !== '') break
+			if (op === '%' && right === 0) return err('#DIV/0!', 'Function MOD parameter 2 cannot be zero.')
+			return quantity(op === '^' ? left ** right : left % right, '')
 	}
 	return pendingConversion(leftUnit, rightUnit)
 }

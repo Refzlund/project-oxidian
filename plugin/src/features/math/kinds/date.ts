@@ -84,9 +84,13 @@ export function dateOperate(op: DateOperator, a: DateValue | number, b: DateValu
 	return null
 }
 
-/** A date moved by some days; a whole date moved by part of a day becomes a date-time. */
+/**
+ * A date moved by some days. A whole date moved by part of a day becomes a date-time, and a time moved past
+ * its own day becomes one too, so the days it gained are shown and saved rather than lost.
+ */
 function shifted(date: DateValue, days: number): DateValue {
 	const serial = date.serial + days
-	const part = date.part === 'date' && !Number.isInteger(serial) ? 'datetime' : date.part
+	const leavesDay = date.part === 'time' && (serial < 0 || serial >= 1)
+	const part = (date.part === 'date' && !Number.isInteger(serial)) || leavesDay ? 'datetime' : date.part
 	return dateValue(serial, part)
 }
