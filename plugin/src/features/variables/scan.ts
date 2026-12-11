@@ -166,9 +166,9 @@ const inlineSkipPatterns = [/%%[\s\S]*?%%/g, /<!--[\s\S]*?-->/g, /\$\$[\s\S]*?\$
  * A value that is a formula with its own `=` (`**$tax = =10%**`) keeps that `=`, and follows the formula
  * rules (see `formulaValue`).
  *
- * An `=` inside brackets, and an `==`, never ends the maths: `**$r = SOLVE($x^2 == 4, $x) =**` asks for
- * the answer of `SOLVE($x^2 == 4, $x)` (Math Q9). Before `==` existed, the maths before such an `=` never
- * parsed (its brackets were open, or `==` wasn't maths), so skipping them changes no older assignment.
+ * An `=` inside brackets never ends the maths, an equation's `==` included: `**$r = SOLVE($x^2 == 4, $x) =**`
+ * asks for the answer of `SOLVE($x^2 == 4, $x)` (Math Q9). The maths before such an `=` never parsed (its
+ * brackets were open), so skipping it changes no older assignment.
  */
 export function assignedExpression(expression: string): string {
 	const formula = formulaValue(expression)
@@ -196,9 +196,6 @@ export function assignedExpression(expression: string): string {
 			depth++
 		} else if (c === ')' || c === '}') {
 			depth--
-		} else if (c === '=' && expression[i + 1] === '=' && expression[i - 1] !== '=') {
-			// An equation's `==` (`SOLVE($x^2 == 4, $x)`): both of its `=` are skipped.
-			i++
 		} else if (c === '=' && depth === 0) {
 			// The `=` of `<=` and `>=` compares: `**$ok = $a >= 3 = **` asks for TRUE or FALSE.
 			if (expression[i - 1] === '<' || expression[i - 1] === '>') continue

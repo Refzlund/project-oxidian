@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { callDefinition, type EvalContext } from '../../sheets/engine/evaluate'
-import { defineNodes, type Binder, type FunctionDefinition } from '../../sheets/engine/functions/definition'
+import { define, defineLazy, defineNodes, type Binder, type FunctionDefinition } from '../../sheets/engine/functions/definition'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { parseFormula, type Node } from '../../sheets/engine/parse'
 import { err } from '../../sheets/engine/values'
+import { valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
 import { isCellError } from '../../sheets/model'
 import { evaluateNote, type NoteContext } from '../../variables/evaluate'
-import { formatValue, parseStrict } from '../../variables/expression'
+import { evaluate as evaluateNoteMaths, formatValue, parseStrict } from '../../variables/expression'
 import { scan } from '../../variables/scan'
 import { sameValue } from '../compare'
 import { complex, exact, expression, type Expression, type Scalar } from '../value'
@@ -150,6 +151,31 @@ describe('the calling conventions', () => {
 		// A workbook has no `isUnknown` yet: there `$x` reads as its own error.
 		callDefinition(spy, args, binderOf(formulaContext()), formulaContext())
 		expect(got!.x).toEqual(err('#NAME?', 'Unknown variable $x'))
+	})
+
+	test('values are worked out left to right before the call; thunks only when asked, in the order asked', () => {
+		const asked: unknown[] = []
+		const spy: Binder = { variable: () => undefined, value: (node) => (asked.push(node.type === 'number' ? node.value : node.type), 0) }
+		const lazy = defineLazy('Logical', 'F(a, b, c)', '', ([a, , c]) => (c(), a()))
+		callDefinition(lazy, argsOf('1, 2, 3'), spy, formulaContext())
+		expect(asked).toEqual([3, 1])
+		asked.length = 0
+		callDefinition(define('Math', 'F(a, b, c)', '', () => 0), argsOf('1, 2, 3'), spy, formulaContext())
+		expect(asked).toEqual([1, 2, 3])
+	})
+
+	test('IF in note maths works out only the branch it takes', () => {
+		const read: string[] = []
+		const resolver = { variable: (name: string) => (read.push(name), { value: 1 }), reference: () => ({ error: 'none' }) }
+		expect(evaluateNoteMaths(parseStrict('IF(TRUE, $a, $b) + IFERROR($c, $d)')!, resolver)).toEqual({ value: 2 })
+		expect(read).toEqual(['a', 'c'])
+	})
+
+	test('a cell whose formula holds an equation reads the cells in it: it recalculates when they change', () => {
+		const book = workbookWith({ A1: '5', B1: '=QUOTE(A1 == 2)' })
+		expect(noteText(valueOf(book, 'B1') as Expression)).toBe('5 - 2')
+		expect([...book.setInput('s1', 'A1', '7')].sort()).toEqual(['s1!A1', 's1!B1'])
+		expect(noteText(valueOf(book, 'B1') as Expression)).toBe('7 - 2')
 	})
 
 	test('the argument count is checked for every convention', () => {
