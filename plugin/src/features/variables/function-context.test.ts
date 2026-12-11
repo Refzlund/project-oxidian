@@ -132,7 +132,8 @@ describe('a typed ; between a function’s arguments, written as ,', () => {
 		expect(separatesArguments('ROUND(2.345')).toBe(true)
 		expect(separatesArguments('**$v = round($a')).toBe(true)
 		expect(separatesArguments('{{=SUM(1')).toBe(true)
-		expect(separatesArguments('=NORM.DIST(1.96')).toBe(false)
+		expect(separatesArguments('=WIDGET.COUNT(1.96')).toBe(false)
+		expect(separatesArguments('=NORM.DIST(1.96')).toBe(true)
 		expect(separatesArguments('=PERCENTILE.INC({{scores}}')).toBe(true)
 		// Back in the function after an inner group or call has closed.
 		expect(separatesArguments('=IF(($a + 1) * 2')).toBe(true)
