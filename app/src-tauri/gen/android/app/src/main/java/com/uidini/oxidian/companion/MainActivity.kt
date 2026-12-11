@@ -3,6 +3,7 @@ package com.uidini.oxidian.companion
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,6 +32,19 @@ class MainActivity : TauriActivity() {
     }
     // Not again after a rotation or a process restore: that intent's Launch was already handled.
     if (savedInstanceState == null) LaunchInbox.offer(intent)
+    // Back with no page to go back to sends the app to the background instead of closing it.
+    // → GOTCHA: closing the activity ends the whole process (Tauri's runtime exits with it), and with it any widget
+    //   redraw still running: Glance draws in background work, which Android runs again only when it chooses
+    //   (a second on an emulator, far longer on a phone saving battery). So a widget's new settings, or a fetch the
+    //   app had just started, showed late after leaving with Back (0.1.3: the process died within a second).
+    // → GOTCHA: a callback, not an onBackPressed override: with predictive back (targeting Android 16) the system
+    //   never calls onBackPressed. WryActivity's own callback, added later, still takes Back first while the
+    //   webview has a page to go back to, and hands it on to this one when it hasn't.
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        moveTaskToBack(true)
+      }
+    })
   }
 
   /** @description Makes `getIntent()` the latest tap's intent, then lets the plugins see it. */
