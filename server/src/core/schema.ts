@@ -200,7 +200,9 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 	(sql) => {
 		addColumn(sql, 'sub_items', 'ver', 'INTEGER NOT NULL DEFAULT 0');
 		addColumn(sql, 'subscriptions', 'floor', 'INTEGER NOT NULL DEFAULT 0');
-		sql.run('UPDATE subscriptions SET floor = version');
+		// The version whose changes were last recorded: an older server (after a rollback) bumps `version` alone.
+		addColumn(sql, 'subscriptions', 'stamped', 'INTEGER NOT NULL DEFAULT 0');
+		sql.run('UPDATE subscriptions SET floor = version, stamped = version');
 		sql.run(`CREATE TABLE IF NOT EXISTS sub_removed (
 			device_id TEXT NOT NULL, sub_id TEXT NOT NULL, file_id TEXT NOT NULL, ver INTEGER NOT NULL,
 			PRIMARY KEY (device_id, sub_id, file_id)

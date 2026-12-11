@@ -1,0 +1,155 @@
+import { describe, expect, test } from 'bun:test';
+import { textOf, Y } from '@oxidian/notes';
+import { toBase64, type CommitOp, type Principal, type SubscriptionItem } from '@oxidian/protocol';
+import { callCore } from '../src/core/rpc';
+import { VaultCore } from '../src/core/vault';
+import { bunSql } from '../src/local/bun-sql';
+
+/**
+ * The bookkeeping behind changes-since answers, at the server core: what one request writes, and what a phone
+ * that merges the changes ends up with. A merged copy that differs from the whole answer is not healed until the
+ * phone's next whole fetch, so every case compares the two.
+ */
+
+const CAL = { id: 'cal', filter: 'file.inFolder("Calendar") && note.Start', props: ['Start'] };
+const dated = (d: string) => `---\nStart: ${d}\n---\n`;
+const undated = '---\ntitle: x\n---\n';
+
+type Sql = ReturnType<typeof bunSql>;
+/** The core's insides these tests reach: its database and its subscriptions. */
+type Inside = { sql: Sql; subs: { touched(id: string): void; drain(): unknown; removedKeep: number; compiled: Map<string, unknown> } };
+
+function vault(): { core: VaultCore; p: Principal; inside: Inside } {
+	const core = new VaultCore(bunSql(), { conns: () => [], now: () => 1_000_000, noteLogMs: 0 });
+	const joined = callCore(core, 'setup', ['Arthur', 'Laptop', 'AAAA', 'home']) as { ok: true; value: { personId: string; deviceId: string } };
+	return { core, inside: core as unknown as Inside, p: { vault: 'home', person: joined.value.personId, device: joined.value.deviceId } };
+}
+
+/** A note: `create` makes it (a commit op); `edit` changes its text afterwards, as its own request. */
+class Note {
+	private doc = new Y.Doc();
+	constructor(readonly path: string) {}
+	/** @description The update that sets the whole text to `text`. */
+	private update(text: string): string {
+		const before = Y.encodeStateVector(this.doc);
+		const t = textOf(this.doc);
+		t.delete(0, t.length);
+		t.insert(0, text);
+		return toBase64(Y.encodeStateAsUpdate(this.doc, before));
+	}
+	/** @description The op that makes the note with `text`. */
+	create(text: string): CommitOp {
+		return { op: 'note', path: this.path, update: this.update(text), mtime: 1 };
+	}
+	/** @description Edits the note to `text`, as one request. */
+	edit(core: VaultCore, inside: Inside, p: Principal, text: string): void {
+		core.noteUpdate(p, fileIdOf(inside, this.path), this.update(text));
+	}
+}
+
+const fileIdOf = (inside: Inside, path: string) => inside.sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE path = ?', path)[0].file_id;
+
+function commit(core: VaultCore, p: Principal, ops: CommitOp[]): void {
+	expect(core.commit(p, ops).filter((r) => !r.ok)).toEqual([]);
+}
+
+/**
+ * One request that sees a file several times (as a commit batch with renames does): each step is what the
+ * request leaves in the files table, then the subscriptions look at the file; the changes go out once, at the end.
+ */
+function oneRequest(inside: Inside, fileId: string, deletedSteps: number[]): void {
+	for (const deleted of deletedSteps) {
+		inside.sql.run('UPDATE files SET deleted = ? WHERE file_id = ?', deleted, fileId);
+		inside.subs.touched(fileId);
+	}
+	inside.subs.drain();
+}
+
+/** The phone's merge (SubscriptionChanges.kt): drop the removed, then put each changed item in place. */
+function merged(had: SubscriptionItem[], changes: { items: SubscriptionItem[]; removed?: string[] }): string[] {
+	const byId = new Map(had.map((i) => [i.fileId, i]));
+	for (const id of changes.removed ?? []) byId.delete(id);
+	for (const i of changes.items) byId.set(i.fileId, i);
+	return [...byId.values()].map((i) => i.path).sort();
+}
+const paths = (items: SubscriptionItem[]) => items.map((i) => i.path).sort();
+
+describe('changes-since bookkeeping', () => {
+	test('a note leaving, coming back and leaving again in one request ends up removed on the phone', () => {
+		const { core, p, inside } = vault();
+		commit(core, p, [new Note('Calendar/x.md').create(dated('2026-12-01')), new Note('Calendar/y.md').create(dated('2026-12-02'))]);
+		const had = core.subscribe(p, CAL);
+		expect(paths(had.items)).toEqual(['Calendar/x.md', 'Calendar/y.md']);
+
+		oneRequest(inside, fileIdOf(inside, 'Calendar/x.md'), [1, 0, 1]);
+		const changes = core.subscription(p, 'cal', undefined, had.version);
+		expect(changes.since).toBe(had.version);
+		expect(merged(had.items, changes)).toEqual(paths(core.subscription(p, 'cal').items));
+		expect(merged(had.items, changes)).toEqual(['Calendar/y.md']);
+	});
+
+	test('a removal from an earlier request survives a later request that adds and removes it again', () => {
+		const { core, p, inside } = vault();
+		const x = new Note('Calendar/x.md');
+		commit(core, p, [x.create(dated('2026-12-01')), new Note('Calendar/y.md').create(dated('2026-12-02'))]);
+		const had = core.subscribe(p, CAL);
+		x.edit(core, inside, p, undated);
+		oneRequest(inside, fileIdOf(inside, 'Calendar/x.md'), [0, 1]);
+		const changes = core.subscription(p, 'cal', undefined, had.version);
+		expect(merged(had.items, changes)).toEqual(paths(core.subscription(p, 'cal').items));
+		expect(merged(had.items, changes)).toEqual(['Calendar/y.md']);
+	});
+
+	test('one request changing N notes stamps N items, not N²', () => {
+		const { core, p, inside } = vault();
+		core.subscribe(p, CAL);
+		let stamps = 0;
+		const run = inside.sql.run.bind(inside.sql);
+		inside.sql.run = ((q: string, ...args: unknown[]) => {
+			if (/UPDATE sub_items SET ver/.test(q)) stamps++;
+			return (run as (q: string, ...a: unknown[]) => unknown)(q, ...args);
+		}) as Sql['run'];
+		commit(core, p, Array.from({ length: 200 }, (_, i) => new Note(`Calendar/e${i}.md`).create(dated('2026-12-01'))));
+		expect(stamps).toBe(200);
+	});
+
+	test('pruned removals raise the floor: a phone older than that gets the whole answer', () => {
+		const { core, p, inside } = vault();
+		inside.subs.removedKeep = 2;
+		const notes = Array.from({ length: 4 }, (_, i) => new Note(`Calendar/r${i}.md`));
+		commit(core, p, notes.map((n) => n.create(dated('2026-12-01'))));
+		const had = core.subscribe(p, CAL);
+		for (const n of notes) n.edit(core, inside, p, undated);
+		expect(core.subscription(p, 'cal', undefined, had.version).since).toBeUndefined();
+		const now = core.subscription(p, 'cal').version;
+		expect(core.subscription(p, 'cal', undefined, now).since).toBe(now);
+	});
+
+	test('versions an older server bumped without recording (a rollback) are never answered with changes', () => {
+		const { core, p, inside } = vault();
+		const x = new Note('Calendar/x.md');
+		commit(core, p, [x.create(dated('2026-12-01'))]);
+		const had = core.subscribe(p, CAL);
+		// What server 0.1.23 does on a change: the version moves, and nothing is recorded.
+		inside.sql.run('UPDATE subscriptions SET version = version + 1');
+		inside.subs.compiled.clear();
+		const rolledBack = core.subscription(p, 'cal').version;
+		expect(core.subscription(p, 'cal', undefined, had.version).since).toBeUndefined();
+		// The next change on this server again: still no changes since a version from the rollback window.
+		x.edit(core, inside, p, dated('2026-12-02'));
+		expect(core.subscription(p, 'cal', undefined, rolledBack).since).toBeUndefined();
+		const now = core.subscription(p, 'cal').version;
+		expect(core.subscription(p, 'cal', undefined, now).since).toBe(now);
+	});
+});
+
+test('upgrading starts every existing subscription at its current version: nothing older can be answered with changes', async () => {
+	const { migrate } = await import('../src/core/schema');
+	const sql = bunSql();
+	migrate(sql);
+	sql.run("INSERT INTO subscriptions (device_id, sub_id, person_id, spec, version, floor, stamped) VALUES ('d', 'cal', 'p', '{}', 5, 0, 0)");
+	// The database as it was before this server: migration 18 not yet run.
+	sql.run('DELETE FROM _migrations WHERE n = 18');
+	migrate(sql);
+	expect(sql.all<{ floor: number; stamped: number }>("SELECT floor, stamped FROM subscriptions WHERE sub_id = 'cal'")[0]).toEqual({ floor: 5, stamped: 5 });
+});

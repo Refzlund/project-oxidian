@@ -17,6 +17,7 @@ import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -137,19 +138,22 @@ class PushService : FirebaseMessagingService() {
     }
 
     /**
-     * @description A wake-up: fetch right here, and note whether Google delayed it. Android gives this call
-     * about 10 seconds (20 for an urgent push) and keeps the app awake meanwhile, so fetching here skips
-     * WorkManager's scheduling; a fetch that fails or runs long is handed to it instead, to retry when it can.
+     * @description A wake-up: fetch at once, and note whether Google delayed it. Android keeps the app awake while
+     * this call runs (about 10 seconds; 20 for an urgent push), so fetching now skips WorkManager's scheduling.
+     * The fetch runs on its own and this waits for it at most `WAIT_MS`: its network calls block, so a timeout
+     * can't stop them, only stop waiting. A fetch that fails, or isn't done by then, is also handed to WorkManager
+     * (which waits for the running one, and retries if Android stops the app first).
      */
     override fun onMessageReceived(message: RemoteMessage) {
         Core.init(applicationContext)
         Push.recordDelivery(message.originalPriority, message.priority)
-        val fetched = runBlocking { withTimeoutOrNull(FETCH_HERE_MS) { Core.refreshNow() } }
+        val fetch = scope.async { Core.refreshNow() }
+        val fetched = runBlocking { withTimeoutOrNull(WAIT_MS) { fetch.await() } }
         if (fetched != true) Background.refreshSoon(applicationContext, expedited = true)
     }
 
     private companion object {
-        /** How long to fetch within the push's own time, well inside Android's 10 seconds. */
-        const val FETCH_HERE_MS = 8_000L
+        /** How long the push waits for its fetch, inside the ~10 seconds Android gives it. */
+        const val WAIT_MS = 8_000L
     }
 }

@@ -131,7 +131,7 @@ private fun NoteContent(preview: Boolean) {
     state[VERSION]
     val widgetId = if (preview) 0 else GlanceAppWidgetManager(context).getAppWidgetId(LocalGlanceId.current)
     // What it shows: a picked note, today's daily note (by its pattern), or nothing yet.
-    val daily = if (preview) null else Core.dailyNoteWidgets()[widgetId]?.let(Core::dailyNote)
+    val daily = if (preview) null else Core.dailyNoteWidgets()[widgetId]?.let { (folder, format) -> Core.dailyNote(folder, format) }
     val fileId = when {
         preview -> "preview"
         daily != null -> daily.second?.str("fileId")

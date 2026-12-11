@@ -15,13 +15,20 @@ import org.json.JSONObject
 	  hasn't confirmed (`overlay`) is fetched whole, or a refused edit would stay on the phone for good.
 */
 object SubscriptionChanges {
+    /** How long changes are merged before the whole answer is fetched again: a safety net, so a copy that drifted
+     * (a change the server didn't record) is put right within a day. */
+    const val WHOLE_EVERY_MS = 24 * 3_600_000L
+
     /**
      * @description The version to ask for changes since, or null to fetch the whole answer.
-     * @param stored - the stored record (`spec`, `version`, `items`, `overlay`), or null when there is none
+     * @param stored - the stored record (`spec`, `version`, `items`, `overlay`, `full`), or null when there is none
      * @param queueEmpty - no edit waits to be sent (one waiting is shown on the stored items)
+     * @param now - the time now, in ms
      */
-    fun base(stored: JSONObject?, queueEmpty: Boolean): Long? {
-        if (stored == null || !queueEmpty || stored.optBoolean("overlay")) return null
+    fun base(stored: JSONObject?, queueEmpty: Boolean, now: Long): Long? {
+        // A record without `overlay` was written by app 0.1.1, which showed edits without saying so: whole.
+        if (stored == null || !queueEmpty || stored.optBoolean("overlay", true)) return null
+        if (now - stored.optLong("full", 0L) > WHOLE_EVERY_MS) return null
         if (stored.optJSONArray("items") == null) return null
         val version = stored.opt("version") as? Number ?: return null
         return version.toLong()

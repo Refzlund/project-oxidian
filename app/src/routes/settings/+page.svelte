@@ -24,6 +24,7 @@
 	import DefaultsSheet from '#lib/settings/DefaultsSheet.svelte'
 	import { progressText, updateLine } from '#lib/settings/updates.ts'
 	import { updates } from '#lib/settings/updates.svelte.ts'
+	import { widgetTitle } from '#lib/settings/widget-options.ts'
 	import { app } from '#lib/state.svelte.ts'
 
 	type Permission = NativeMethods['requestPermission']['args']['kind']
@@ -75,6 +76,26 @@
 		{ kind: 'list', label: 'List' },
 		{ kind: 'note', label: 'Note' }
 	]
+
+	/** The widgets on the home screen now, each a way to its settings (needed where a widget has no Settings). */
+	let placed = $state<{ widgetId: number; kind: WidgetKind }[]>([])
+	async function loadPlaced() {
+		try {
+			placed = (await call('placedWidgets', {})).widgets
+		} catch (e) {
+			// REPORT: the list stays as it was; the widgets themselves are unaffected.
+			console.error('[oxidian-companion] placedWidgets failed', e)
+		}
+	}
+	// On opening, and on coming back (a widget may have been placed or removed meanwhile).
+	$effect(() => {
+		void loadPlaced()
+		const shown = () => {
+			if (document.visibilityState === 'visible') void loadPlaced()
+		}
+		document.addEventListener('visibilitychange', shown)
+		return () => document.removeEventListener('visibilitychange', shown)
+	})
 
 	/** Asks the home screen to place a widget; says so when this home screen can't. */
 	async function addWidget(kind: WidgetKind) {
@@ -216,6 +237,18 @@
 			<Segmented label="Clock" options={[{ value: 'auto' as const, label: 'Phone' }, { value: '24h' as const, label: '24-hour' }, { value: '12h' as const, label: '12-hour' }]} value={app.prefs.clock} onchange={(clock) => void setPrefs({ clock })} />
 		</div>
 	</section>
+
+	{#if placed.length}
+		<section aria-labelledby="h-placed">
+			<h2 id="h-placed">Your widgets</h2>
+			<p class="note">Each one’s look, and what it shows. On Android 12 and later you can also long-press a widget and choose Settings.</p>
+			{#each placed as widget (widget.widgetId)}
+				{@const same = placed.filter((w) => w.kind === widget.kind)}
+				{@const nth = same.length > 1 ? ` ${same.indexOf(widget) + 1}` : ''}
+				<Row icon="settings" label={widgetTitle(widget.kind) + nth} onclick={() => void goto(`/widget-settings?widget=${widget.widgetId}`)} />
+			{/each}
+		</section>
+	{/if}
 
 	<section aria-labelledby="h-widgets">
 		<h2 id="h-widgets">Add a widget</h2>

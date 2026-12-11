@@ -8,31 +8,39 @@ import java.util.Locale
 	──────────────────────────────
 	    A daily note's path
 	──────────────────────────────
-	A Note widget can show "today's daily note": a pattern such as `Calendar/Notes/DD. MMM YYYY`, the
-	folder and Obsidian's date format together, gives today's path. The same rules are in
+	A Note widget can show "today's daily note": a folder (kept as written) and Obsidian's date format, as in
+	Obsidian's Daily notes settings, give today's path: `Calendar/Notes` + `DD. MMM YYYY`. The same rules are in
 	`app/src/lib/settings/daily-note.ts` (the settings screen's preview); the two share their test cases.
 
 	→ NOTE: month and weekday names are English, as Obsidian writes them in English. A vault using another
 	  language for its note names needs the numbers (`MM`, `DD`) instead.
 */
 object DailyNote {
-    /** The pattern a new daily-note widget starts with (Obsidian's own default format, in the vault's root). */
-    const val DEFAULT_PATTERN = "YYYY-MM-DD"
+    /** The date format a new daily-note widget starts with (Obsidian's own default). */
+    const val DEFAULT_FORMAT = "YYYY-MM-DD"
 
     /** Obsidian's date tokens this understands, longest first so `MMMM` isn't read as `MM` twice. */
     private val TOKENS = listOf("YYYY", "MMMM", "dddd", "MMM", "ddd", "YY", "MM", "DD", "Do", "M", "D")
 
     /**
-     * @description Today's (or `date`'s) daily note path for a pattern: each date token replaced, `[text]`
-     * kept as written (without the brackets), a leading `/` dropped and `.md` added.
-     * @param pattern - folder and date format, e.g. `Calendar/Notes/DD. MMM YYYY`
+     * @description A day's daily note path: the folder as written, then the date in the format (each date token
+     * replaced, `[text]` kept without its brackets; a `/` in the format makes subfolders, as in Obsidian), and `.md`.
+     * @param folder - e.g. `Calendar/Notes`; blank for the vault's root
+     * @param format - Obsidian's date format, e.g. `DD. MMM YYYY`
      * @param date - the day
      * @returns the note's path, e.g. `Calendar/Notes/11. Dec 2026.md`
      */
-    fun pathFor(pattern: String, date: LocalDate): String {
+    fun pathFor(folder: String, format: String, date: LocalDate): String {
+        val dir = folder.trim().trim('/')
+        val name = formatDate(format, date).trimStart('/')
+        return (if (dir.isEmpty()) name else "$dir/$name") + ".md"
+    }
+
+    /** @description A date in Obsidian's (moment's) format, for the tokens in `TOKENS`. */
+    private fun formatDate(format: String, date: LocalDate): String {
         val out = StringBuilder()
         var i = 0
-        val text = pattern.trim()
+        val text = format.trim()
         while (i < text.length) {
             if (text[i] == '[') {
                 val end = text.indexOf(']', i + 1)
@@ -51,18 +59,18 @@ object DailyNote {
             out.append(valueOf(token, date))
             i += token.length
         }
-        return out.toString().trimStart('/') + ".md"
+        return out.toString()
     }
 
     /** @description One token's text for a day. */
     private fun valueOf(token: String, date: LocalDate): String = when (token) {
-        "YYYY" -> "%04d".format(date.year)
-        "YY" -> "%02d".format(date.year % 100)
+        "YYYY" -> "%04d".format(Locale.ROOT, date.year)
+        "YY" -> "%02d".format(Locale.ROOT, date.year % 100)
         "MMMM" -> date.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
         "MMM" -> date.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-        "MM" -> "%02d".format(date.monthValue)
+        "MM" -> "%02d".format(Locale.ROOT, date.monthValue)
         "M" -> date.monthValue.toString()
-        "DD" -> "%02d".format(date.dayOfMonth)
+        "DD" -> "%02d".format(Locale.ROOT, date.dayOfMonth)
         "D" -> date.dayOfMonth.toString()
         "Do" -> date.dayOfMonth.toString() + ordinal(date.dayOfMonth)
         "dddd" -> date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)

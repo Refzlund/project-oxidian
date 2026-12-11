@@ -6,7 +6,8 @@
 import type { WidgetKind } from '#lib/native/contract.ts'
 
 /**
- * The list widget's "days ahead" choices; 14 was the example asked for. Bare numbers under the "Days
+ * The list widget's "days ahead" choices; 14 was the example asked for. The largest must stay the widget's
+ * own limit, `WidgetOptions.MAX_DAYS` (60) in WidgetOptions.kt, which clamps anything larger. Bare numbers under the "Days
  * ahead" heading: six worded choices ("2 weeks") don't fit across a phone, and the last was cut off.
  */
 export const DAY_CHOICES = [
@@ -17,6 +18,17 @@ export const DAY_CHOICES = [
 	{ value: 30, label: '30' },
 	{ value: 60, label: '60' }
 ] as const
+
+/**
+ * @description The widget a screen is for, from its address (`?widget=ID`); NaN when it names none.
+ * → KEY: pages must DERIVE it from the current address, never read it once: with the app already open, a
+ *   second widget's Settings (or note picker) arrives as a new `?widget=` on the same page, which SvelteKit
+ *   keeps; a page that read it once went on changing the first widget.
+ */
+export function widgetIdFrom(url: { readonly searchParams: { get(name: string): string | null } }): number {
+	const raw = url.searchParams.get('widget')
+	return raw !== null && /^\d{1,10}$/.test(raw) ? Number(raw) : Number.NaN
+}
 
 /** @description The screen's title for a kind of widget. */
 export function widgetTitle(kind: WidgetKind): string {

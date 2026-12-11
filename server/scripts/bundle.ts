@@ -86,6 +86,13 @@ button opens this workflow's page.
 repository variable \`OXIDIAN_SERVER_URL\` with your server's address (Settings → Secrets and variables → Actions →
 Variables), so the scheduled run can read that setting. Without the variable, scheduled runs always update.
 
+**Live updates on the phone app:** when a note changes, the server asks Uidini's push relay
+(\`https://push.oxidian.app\`) to wake each paired phone, which then fetches the change from this server. The relay
+gets only a device id, that phone's push token and a signature; never a note. To turn it off, add the Worker
+variable \`PUSH_RELAY\` = \`off\` (Cloudflare → your Worker → Settings → Variables and Secrets); phones then fetch
+every 15 minutes and whenever the app is opened. A failed wake is logged in the Worker's logs, at most once every
+10 minutes.
+
 This repository is generated from the Project Oxidian sources; changes here are overwritten by the next release.
 Server ${SERVER_VERSION}.
 `

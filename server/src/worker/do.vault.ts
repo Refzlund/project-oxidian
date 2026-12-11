@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { PING, PONG, type Principal } from '@oxidian/protocol';
 import { callCore, type RpcReply } from '../core/rpc';
 import type { Sql, SqlValue } from '../core/sql';
-import { RelayClient, relayAddress } from '../core/push';
+import { RelayClient, relayAddress, relaySettingProblem } from '../core/push';
 import { VaultCore, type Conn } from '../core/vault';
 
 interface Attachment {
@@ -45,6 +45,9 @@ export class VaultRoom extends DurableObject<Env> {
 				}
 			}
 		};
+		const relayProblem = relaySettingProblem(env.PUSH_RELAY);
+		// REPORT: a mistyped setting turns push off; saying so once per start is how the operator finds out.
+		if (relayProblem) console.error(`[oxidian-server] ${relayProblem}`);
 		const relayUrl = relayAddress(env.PUSH_RELAY);
 		const relay = relayUrl ? new RelayClient(sql, relayUrl) : null;
 		this.core = new VaultCore(sql, {

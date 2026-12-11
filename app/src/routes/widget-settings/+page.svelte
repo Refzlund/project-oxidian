@@ -10,15 +10,17 @@
 	import Row from '#lib/components/Row.svelte'
 	import Segmented from '#lib/components/Segmented.svelte'
 	import TopBar from '#lib/components/TopBar.svelte'
-	import { DAY_CHOICES, daysText, nearestDayChoice, widgetTitle } from '#lib/settings/widget-options.ts'
+	import { DAY_CHOICES, daysText, nearestDayChoice, widgetIdFrom, widgetTitle } from '#lib/settings/widget-options.ts'
 	import { WidgetSettings } from '#lib/settings/widget-options.svelte.ts'
-	import { DEFAULT_DAILY_PATTERN, dailyNotePath } from '#lib/settings/daily-note.ts'
+	import { DEFAULT_DAILY_FORMAT, dailyNotePath } from '#lib/settings/daily-note.ts'
 	import { dayOfDate } from '#lib/calendar/now.ts'
 	import { noteNameOf } from '#lib/calendar/entries.ts'
 
 	// Per widget id, not made once: with the app already open, a second widget's Settings arrives as a new
 	// `?widget=` on this same page, which SvelteKit keeps; it must show and change THAT widget.
-	const settings = $derived(new WidgetSettings(Number(page.url.searchParams.get('widget'))))
+	const widgetId = $derived(widgetIdFrom(page.url))
+	// A new instance only when the id changes (a number compares by value), not on every address change.
+	const settings = $derived(new WidgetSettings(widgetId))
 	$effect(() => {
 		void settings.load()
 	})
@@ -36,11 +38,13 @@
 		}
 	})
 
-	/** The daily-note pattern being typed; saved when the field is left. */
-	let pattern = $state('')
+	/** The daily note's folder and date format being typed; saved when a field is left. */
+	let folder = $state('')
+	let format = $state('')
 	$effect(() => {
 		const note = settings.options?.note
-		pattern = note?.kind === 'daily' ? note.pattern : DEFAULT_DAILY_PATTERN
+		folder = note?.kind === 'daily' ? note.folder : ''
+		format = note?.kind === 'daily' ? note.format : DEFAULT_DAILY_FORMAT
 	})
 	const SOURCES = [
 		{ value: 'note' as const, label: 'A note' },
@@ -104,26 +108,25 @@
 						onchange={(source) => {
 							// Only a real switch: tapping the choice already shown must not clear the picked note.
 							if (source === (note?.kind === 'daily' ? 'daily' : 'note')) return
-							void settings.setNoteSource(source === 'daily' ? pattern || DEFAULT_DAILY_PATTERN : null)
+							void settings.setNoteSource(folder, source === 'daily' ? format.trim() || DEFAULT_DAILY_FORMAT : null)
 						}}
 					/>
 				</div>
 				{#if note?.kind === 'daily'}
+					{@const save = () => void settings.setNoteSource(folder, format.trim() || DEFAULT_DAILY_FORMAT)}
 					<label class="pattern">
-						<span class="name">Pattern</span>
-						<input
-							type="text"
-							autocapitalize="off"
-							spellcheck="false"
-							bind:value={pattern}
-							onchange={() => void settings.setNoteSource(pattern.trim() || DEFAULT_DAILY_PATTERN)}
-						/>
+						<span class="name">Folder</span>
+						<input type="text" autocapitalize="off" spellcheck="false" placeholder="The vault’s top folder" bind:value={folder} onchange={save} />
 					</label>
-					<p class="note">Today: <strong>{dailyNotePath(pattern || DEFAULT_DAILY_PATTERN, dayOfDate(new Date()))}</strong></p>
-					<p class="note">The folder, then the date format from Obsidian’s Daily notes settings, for example <code>Calendar/Notes/DD. MMM YYYY</code>. Text in [brackets] is kept as written.</p>
+					<label class="pattern">
+						<span class="name">Date format</span>
+						<input type="text" autocapitalize="off" spellcheck="false" bind:value={format} onchange={save} />
+					</label>
+					<p class="note">Today: <strong>{dailyNotePath(folder, format || DEFAULT_DAILY_FORMAT, dayOfDate(new Date()))}</strong></p>
+					<p class="note">As in Obsidian’s Daily notes settings, for example the folder <code>Calendar/Notes</code> with the format <code>DD. MMM YYYY</code>. Text in [brackets] is kept as written.</p>
 				{:else if note?.kind === 'note'}
 					<Row icon="notes" label={noteNameOf(note.path)} detail="Tap to pick another note" onclick={pick} />
-					<Row icon="close" label="Clear" detail="The widget shows a Pick a note button" onclick={() => void settings.setNoteSource(null)} />
+					<Row icon="close" label="Clear" detail="The widget shows a Pick a note button" onclick={() => void settings.setNoteSource('', null)} />
 				{:else}
 					<div class="pick"><Button icon="notes" onclick={pick}>Pick a note</Button></div>
 					<p class="note">Nothing is picked: the widget shows a Pick a note button.</p>

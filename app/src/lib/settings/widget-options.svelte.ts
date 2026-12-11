@@ -34,12 +34,12 @@ export class WidgetSettings {
 	}
 
 	/**
-	 * @description A Note widget shows today's daily note by `pattern`, or nothing (null); the screen then
-	 * shows what's saved.
+	 * @description A Note widget shows today's daily note (`folder`, `format`), or nothing (`format` null); the
+	 * screen then shows what's saved.
 	 */
-	async setNoteSource(pattern: string | null): Promise<void> {
+	async setNoteSource(folder: string, format: string | null): Promise<void> {
 		try {
-			await call('setNoteWidgetSource', { widgetId: this.widgetId, pattern })
+			await call('setNoteWidgetSource', { widgetId: this.widgetId, folder, format })
 			this.options = await call('widgetOptions', { widgetId: this.widgetId })
 		} catch (e) {
 			// REPORT: the widget keeps what it showed.

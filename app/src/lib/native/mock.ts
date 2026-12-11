@@ -353,9 +353,11 @@ const handlers: Handlers = {
 	// Every mock widget is a list widget; its options last until the page reloads.
 	widgetOptions: ({ widgetId }) => mockWidget(widgetId),
 	refreshWidget: () => ({}),
-	setNoteWidgetSource: ({ widgetId, pattern }) => {
+	// A desktop browser has no home screen: one made-up list widget, so the screens can be seen.
+	placedWidgets: () => ({ widgets: [{ widgetId: 1, kind: 'list' }] }),
+	setNoteWidgetSource: ({ widgetId, folder, format }) => {
 		const current = mockWidget(widgetId)
-		mockWidgets.set(widgetId, { ...current, note: pattern === null ? null : { kind: 'daily', pattern, path: `${pattern}.md` } })
+		mockWidgets.set(widgetId, { ...current, note: format === null ? null : { kind: 'daily', folder, format, path: `${folder}/${format}.md` } })
 		return snapshot()
 	},
 	setWidgetOptions: ({ widgetId, opacity, days }) => {

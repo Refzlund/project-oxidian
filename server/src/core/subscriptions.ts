@@ -28,6 +28,8 @@ interface SubRow {
 	version: number;
 	/** The oldest version a device may ask for changes since (`answer`'s `since`). */
 	floor: number;
+	/** The version whose changes were last recorded; apart from `version` after an older server bumped it. */
+	stamped: number;
 }
 
 interface Compiled {
@@ -84,6 +86,8 @@ export interface SubscriptionPorts {
 export class Subscriptions {
 	private compiled = new Map<string, Compiled>();
 	private loaded = false;
+	/** Removals kept per subscription (`REMOVED_KEEP`); a test may lower it to reach the pruning. */
+	removedKeep = REMOVED_KEEP;
 	/** Changes waiting to be delivered once the current request's transaction is done. */
 	private readonly pending = new Map<string, SubscriptionChange>();
 
@@ -105,9 +109,9 @@ export class Subscriptions {
 			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, spec.id);
 			this.sql.run('DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ?', device, spec.id);
 			this.sql.run(
-				`INSERT INTO subscriptions (device_id, sub_id, person_id, spec, recheck_at, version, floor) VALUES (?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO subscriptions (device_id, sub_id, person_id, spec, recheck_at, version, floor, stamped) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT (device_id, sub_id) DO UPDATE SET person_id = excluded.person_id, spec = excluded.spec,
-				 recheck_at = excluded.recheck_at, version = excluded.version, floor = excluded.floor`,
+				 recheck_at = excluded.recheck_at, version = excluded.version, floor = excluded.floor, stamped = excluded.stamped`,
 				device,
 				spec.id,
 				reader.person,
@@ -115,6 +119,7 @@ export class Subscriptions {
 				recheck,
 				(old?.version ?? 0) + 1,
 				// Worked out afresh: changes since an older version can't be told apart from the new answer.
+				(old?.version ?? 0) + 1,
 				(old?.version ?? 0) + 1
 			);
 			this.sql.run('DELETE FROM sub_removed WHERE device_id = ? AND sub_id = ?', device, spec.id);
@@ -188,6 +193,8 @@ export class Subscriptions {
 	private changesSince(sub: Compiled, since: number): SubscriptionAnswer | null {
 		const { row, spec } = sub;
 		if (!Number.isInteger(since) || since < row.floor || since > row.version || spec.sort || spec.limit) return null;
+		// An older server bumped it without recording what changed (a rollback, then this one again).
+		if (row.stamped !== row.version) return null;
 		const answer: SubscriptionAnswer = { id: row.sub_id, version: row.version, since, items: [], removed: [] };
 		if (since === row.version) return answer;
 		let bytes = 0;
@@ -313,6 +320,7 @@ export class Subscriptions {
 		else if (item) change.changed.push(item);
 		else change.removed.push(fileId);
 		this.bump(sub);
+		this.stampFile(sub, fileId, found !== null);
 	}
 
 	private change(sub: Compiled): SubscriptionChange {
@@ -326,8 +334,20 @@ export class Subscriptions {
 	}
 
 	private bump(sub: Compiled): void {
+		// `stamped` moves with `version` in this server. Apart, an older server bumped it without recording what
+		// changed (a rollback, then this one again): no version before now can be answered with changes.
+		const unrecorded = sub.row.stamped !== sub.row.version;
 		sub.row.version++;
-		this.sql.run('UPDATE subscriptions SET version = ? WHERE device_id = ? AND sub_id = ?', sub.row.version, sub.row.device_id, sub.row.sub_id);
+		sub.row.stamped = sub.row.version;
+		if (unrecorded) sub.row.floor = sub.row.version;
+		this.sql.run(
+			'UPDATE subscriptions SET version = ?, stamped = ?, floor = ? WHERE device_id = ? AND sub_id = ?',
+			sub.row.version,
+			sub.row.version,
+			sub.row.floor,
+			sub.row.device_id,
+			sub.row.sub_id
+		);
 		const c = this.change(sub);
 		c.version = sub.row.version;
 		// One file changing twice in a request is one entry: its latest state.
@@ -336,43 +356,41 @@ export class Subscriptions {
 		c.changed = [...last.values()].filter((i) => !c.added.some((a) => a.fileId === i.fileId));
 		c.added = [...new Map(c.added.map((i) => [i.fileId, i])).values()];
 		c.removed = [...new Set(c.removed)].filter((id) => !c.added.some((a) => a.fileId === id));
-		this.stamp(sub, c);
 	}
 
 	/**
-	 * Records the version each item of a change was added, changed or removed at, for changes-since answers.
-	 * A change gathers a whole request, so an item may be stamped again with a later version: a device then gets
-	 * it once more, which is harmless; never too early, which would lose it.
+	 * Records, for changes-since answers, that one file's item was added, changed or removed at the current
+	 * version, from where it ended up (an item stored, or none): once per check, so a request touching N files
+	 * writes N stamps, and a file removed, added and removed again in one request ends up removed.
 	 */
-	private stamp(sub: Compiled, c: SubscriptionChange): void {
+	private stampFile(sub: Compiled, fileId: string, present: boolean): void {
 		const { device_id: device, sub_id: subId, version } = sub.row;
-		for (const item of [...c.added, ...c.changed]) {
-			this.sql.run('UPDATE sub_items SET ver = ? WHERE device_id = ? AND sub_id = ? AND file_id = ?', version, device, subId, item.fileId);
-			this.sql.run('DELETE FROM sub_removed WHERE device_id = ? AND sub_id = ? AND file_id = ?', device, subId, item.fileId);
+		if (present) {
+			this.sql.run('UPDATE sub_items SET ver = ? WHERE device_id = ? AND sub_id = ? AND file_id = ?', version, device, subId, fileId);
+			this.sql.run('DELETE FROM sub_removed WHERE device_id = ? AND sub_id = ? AND file_id = ?', device, subId, fileId);
+			return;
 		}
-		for (const fileId of c.removed) {
-			this.sql.run(
-				'INSERT INTO sub_removed (device_id, sub_id, file_id, ver) VALUES (?, ?, ?, ?) ON CONFLICT (device_id, sub_id, file_id) DO UPDATE SET ver = excluded.ver',
-				device,
-				subId,
-				fileId,
-				version
-			);
-		}
-		if (!c.removed.length) return;
+		this.sql.run(
+			'INSERT INTO sub_removed (device_id, sub_id, file_id, ver) VALUES (?, ?, ?, ?) ON CONFLICT (device_id, sub_id, file_id) DO UPDATE SET ver = excluded.ver',
+			device,
+			subId,
+			fileId,
+			version
+		);
 		const kept = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM sub_removed WHERE device_id = ? AND sub_id = ?', device, subId)[0].n;
-		if (kept <= REMOVED_KEEP) return;
+		if (kept <= this.removedKeep) return;
 		// The oldest removals go; a device whose version is older than the newest of them gets the whole answer.
 		const cut = this.sql.all<{ ver: number }>(
 			'SELECT ver FROM sub_removed WHERE device_id = ? AND sub_id = ? ORDER BY ver DESC LIMIT 1 OFFSET ?',
 			device,
 			subId,
-			REMOVED_KEEP
+			this.removedKeep
 		)[0].ver;
 		this.sql.run('DELETE FROM sub_removed WHERE device_id = ? AND sub_id = ? AND ver <= ?', device, subId, cut);
 		sub.row.floor = Math.max(sub.row.floor, cut);
 		this.sql.run('UPDATE subscriptions SET floor = ? WHERE device_id = ? AND sub_id = ?', sub.row.floor, device, subId);
 	}
+
 
 	/**
 	 * The item a file contributes to a subscription, and the notes its linked location passed through; null when

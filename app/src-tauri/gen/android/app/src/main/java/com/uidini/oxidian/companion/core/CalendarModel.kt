@@ -114,21 +114,25 @@ class CalendarModel(
             return CalendarModel(settings, events, ink)
         }
 
-        /** The last calendar read, and the stamps of the two files it was read from. */
-        @Volatile
-        private var cached: Pair<String, CalendarModel>? = null
+        /** The calendar as last read, kept until either of its files changes (`StampedCache`). */
+        private val cache = StampedCache(
+            stamp = { calendarStamp(Core.store::stamp) },
+            read = { from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB)) },
+        )
 
         /**
-         * @description The calendar from the local copy. Kept in memory until either file changes: reading
-         * and parsing it is most of a widget's redraw (measured with 1,500 events: 320–380 ms each time, and
-         * every month step redraws twice), while checking the files' stamps costs next to nothing.
+         * @description The calendar from the local copy, for the widgets and the reminders. Kept in memory until
+         * either of its files changes: reading and parsing it was most of a widget's redraw, and a month step
+         * redraws twice, while checking the files' stamps costs next to nothing.
          */
-        fun load(): CalendarModel {
-            val stamp = Core.store.stamp(Store.SUB_PREFIX + CALENDARS_SUB) + "|" + Core.store.stamp(Store.SUB_PREFIX + CALENDAR_SUB)
-            cached?.let { (at, model) -> if (at == stamp) return model }
-            val model = from(Core.calendarsItem()?.optJSONObject("props"), Core.items(CALENDAR_SUB))
-            cached = stamp to model
-            return model
-        }
+        fun load(): CalendarModel = cache.get()
+
+        /**
+         * @description The stamp the calendar is cached by: both files it's read from (the Calendars note's and
+         * the calendar's subscriptions), so a change to either reads it again.
+         * @param stampOf - a stored file's stamp (`Store.stamp`)
+         */
+        fun calendarStamp(stampOf: (String) -> String): String =
+            stampOf(Store.SUB_PREFIX + CALENDARS_SUB) + "|" + stampOf(Store.SUB_PREFIX + CALENDAR_SUB)
     }
 }

@@ -38,7 +38,7 @@ open class SystemEventsReceiver : BroadcastReceiver() {
                 Widgets.updateAll(context)
                 if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) Background.ensurePeriodic(context)
                 // A new day is a new daily note to fetch.
-                if (action == ACTION_MIDNIGHT && Core.dailyNoteWidgets().isNotEmpty()) Background.refreshSoon(context, expedited = false)
+                if (action == ACTION_MIDNIGHT && Core.dailyNoteWidgets().isNotEmpty()) Background.refreshSoon(context, expedited = true)
             } catch (e: Exception) {
                 // REPORT: this broadcast is the boundary; the next one (or opening the app) tries again.
                 Log.e("OxidianCompanion", "[oxidian-companion] re-planning after $action failed", e)

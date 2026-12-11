@@ -199,6 +199,12 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(com.uidini.oxidian.companion.widgets.WidgetSettings.write(activity, widgetIdOf(invoke), args.long("opacity")?.toInt(), args.long("days")?.toInt()))
     }
 
+    /** @description This app's widgets on the home screen: `{widgets: [{widgetId, kind}]}`. */
+    @Command
+    fun placedWidgets(invoke: Invoke) = run(invoke) {
+        invoke.ok(org.json.JSONObject().put("widgets", com.uidini.oxidian.companion.widgets.WidgetSettings.placed(activity)))
+    }
+
     /** @description Draws a placed widget again as it is now (its settings screen closing). */
     @Command
     fun refreshWidget(invoke: Invoke) = run(invoke) {
@@ -210,12 +216,18 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     private fun widgetIdOf(invoke: Invoke): Int =
         invoke.getArgs().long("widgetId")?.toInt()?.takeIf { it > 0 } ?: throw CompanionException("bad-request", "A widget command needs `widgetId`.")
 
-    /** @description A Note widget shows today's daily note by `pattern`, or nothing (`pattern` null). */
+    /**
+     * @description A Note widget shows today's daily note (`folder`, `format`), or nothing (`format` null). `format`
+     * must be given, null included, so a call that forgot it can't clear a widget.
+     */
     @Command
     fun setNoteWidgetSource(invoke: Invoke) = run(invoke) {
         val args = invoke.getArgs()
-        val pattern = if (args.isNull("pattern")) null else args.str("pattern")
-        invoke.ok(Core.setNoteWidgetSource(widgetIdOf(invoke), pattern))
+        val widgetId = widgetIdOf(invoke)
+        if (!args.has("format")) throw CompanionException("bad-request", "`setNoteWidgetSource` needs `format` (null to clear).")
+        if (com.uidini.oxidian.companion.widgets.WidgetSettings.kindOf(activity, widgetId) != "note") throw CompanionException("no-widget", "That isn’t a Note widget on the home screen.")
+        val format = if (args.isNull("format")) null else args.str("format")
+        invoke.ok(Core.setNoteWidgetSource(widgetId, args.str("folder").orEmpty(), format))
     }
 
     /** @description The per-phone preferences. */

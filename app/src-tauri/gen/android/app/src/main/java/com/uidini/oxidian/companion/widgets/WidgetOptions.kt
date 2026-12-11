@@ -14,6 +14,8 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 
 /*
@@ -40,7 +42,10 @@ object WidgetOptions {
     /** The list widget's days ahead before anyone changes it. */
     const val DEFAULT_DAYS = 60
 
-    /** The most days ahead the list widget may show (its rows are capped anyway, `AGENDA_MAX_ROWS`). */
+    /**
+     * The most days ahead the list widget may show (its rows are capped anyway, `AGENDA_MAX_ROWS`).
+     * → KEY: the settings screen offers up to the same: `DAY_CHOICES` in app/src/lib/settings/widget-options.ts.
+     */
     const val MAX_DAYS = 60
 
     /** The card's colour, without its alpha. */
@@ -64,6 +69,12 @@ object WidgetSettings {
     private const val TAG = "OxidianCompanion"
 
     /**
+     * One change at a time, in the order they came: two quick slider releases otherwise run side by side and
+     * the earlier one can land last, losing the setting chosen last.
+     */
+    private val writing = kotlinx.coroutines.sync.Mutex()
+
+    /**
      * @description Which widget an app widget id is: `month`, `day`, `list` or `note` (contract.ts `WidgetKind`).
      * @returns null when the id isn't one of this app's placed widgets
      */
@@ -77,6 +88,20 @@ object WidgetSettings {
             NoteWidgetReceiver::class.java.name -> "note"
             else -> null
         }
+    }
+
+    /**
+     * @description This app's widgets on the home screen, in the order they were placed: `[{widgetId, kind}]`. The
+     * app's Settings lists them, the way to a widget's settings where the home screen has none (Android 8–11, or
+     * a launcher without "Settings" on a widget).
+     */
+    fun placed(context: Context): JSONArray {
+        val manager = AppWidgetManager.getInstance(context)
+        val out = JSONArray()
+        for ((kind, receiver) in listOf("month" to MonthWidgetReceiver::class.java, "day" to DayWidgetReceiver::class.java, "list" to AgendaWidgetReceiver::class.java, "note" to NoteWidgetReceiver::class.java)) {
+            for (id in manager.getAppWidgetIds(ComponentName(context, receiver))) out.put(JSONObject().put("widgetId", id).put("kind", kind))
+        }
+        return out
     }
 
     /** @description The Glance widget that draws a kind. */
@@ -110,7 +135,7 @@ object WidgetSettings {
      * @returns the options as now saved, as `read` gives them
      * @throws CompanionException (`no-widget`) when the id isn't one of this app's placed widgets
      */
-    suspend fun write(context: Context, widgetId: Int, opacity: Int?, days: Int?): JSONObject {
+    suspend fun write(context: Context, widgetId: Int, opacity: Int?, days: Int?): JSONObject = writing.withLock {
         val kind = kindOf(context, widgetId) ?: throw CompanionException("no-widget", "That widget is no longer on the home screen.")
         val id = GlanceAppWidgetManager(context).getGlanceIdBy(widgetId)
         updateAppWidgetState(context, id) { prefs ->
@@ -119,7 +144,7 @@ object WidgetSettings {
             prefs[VERSION] = System.currentTimeMillis()
         }
         redraw(context, widgetId, kind)
-        return read(context, widgetId)
+        read(context, widgetId)
     }
 
     /**

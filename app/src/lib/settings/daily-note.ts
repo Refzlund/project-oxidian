@@ -1,11 +1,11 @@
 /*
-	A daily note's path from a pattern (folder and Obsidian's date format, e.g. `Calendar/Notes/DD. MMM YYYY`),
-	for the Note widget's settings preview. The widget works it out itself in `DailyNote.kt`; both follow the
+	A daily note's path from a folder (kept as written) and Obsidian's date format, e.g. `Calendar/Notes` +
+	`DD. MMM YYYY`, for the Note widget's settings preview. The widget works it out itself in `DailyNote.kt`; both follow the
 	same rules and share their test cases, so the preview names the note the widget will look for.
 */
 
-/** The pattern a daily-note widget starts with: Obsidian's own default format, in the vault's root. */
-export const DEFAULT_DAILY_PATTERN = 'YYYY-MM-DD'
+/** The date format a daily-note widget starts with: Obsidian's own default. */
+export const DEFAULT_DAILY_FORMAT = 'YYYY-MM-DD'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -49,15 +49,23 @@ function valueOf(token: (typeof TOKENS)[number], year: number, month: number, da
 }
 
 /**
- * @description A day's daily note path for a pattern: date tokens replaced, `[text]` kept as written, a leading
- * `/` dropped and `.md` added.
- * @param pattern - folder and date format, e.g. `Calendar/Notes/DD. MMM YYYY`
+ * @description A day's daily note path: the folder as written, then the date in the format (tokens replaced,
+ * `[text]` kept without its brackets, a `/` making subfolders), and `.md`.
+ * @param folder - e.g. `Calendar/Notes`; blank for the vault's root
+ * @param format - Obsidian's date format, e.g. `DD. MMM YYYY`
  * @param date - `YYYY-MM-DD`
  */
-export function dailyNotePath(pattern: string, date: string): string {
+export function dailyNotePath(folder: string, format: string, date: string): string {
+	const dir = folder.trim().replace(/^\/+|\/+$/g, '')
+	const name = formatDate(format, date).replace(/^\/+/, '')
+	return `${dir ? `${dir}/` : ''}${name}.md`
+}
+
+/** @description A date (`YYYY-MM-DD`) in Obsidian's (moment's) format, for the tokens in `TOKENS`. */
+function formatDate(format: string, date: string): string {
 	const [year, month, day] = date.split('-').map(Number)
 	const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay()
-	const text = pattern.trim()
+	const text = format.trim()
 	let out = ''
 	for (let i = 0; i < text.length; ) {
 		if (text[i] === '[') {
@@ -77,5 +85,5 @@ export function dailyNotePath(pattern: string, date: string): string {
 		out += valueOf(token, year, month, day, weekday)
 		i += token.length
 	}
-	return `${out.replace(/^\/+/, '')}.md`
+	return out
 }
