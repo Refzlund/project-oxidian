@@ -304,7 +304,19 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 		expect(nextVariables({ variables: { $r: [[1], [4], [3]], $n: 1 }, exact: { $r: '{1; 4; 3}' } }, finalValues)).toEqual({ variables: { $r: [[1], [4], [3]], $n: 2 }, exact: null })
 	})
 
-	test('once the answer arrives, a refresh builds the workbooks again and every reader has it', async () => {
+	test('an answer arriving leaves a workbook that wasn’t waiting for it as it was (RAND included)', async () => {
+		engine = mathJobsFixture()
+		const { read, ready, service } = setup({ Budget: { cells: { A1: '=RAND()' } }, Note: { text: '' } })
+		engine.jobs.onChange((keys) => service.refresh.pending(keys))
+		await ready()
+		const before = read('Note', 'Budget:A1')
+		engine.jobs.result('mathjs.evaluate', ['elsewhere'])
+		await engine.answer('x')
+		await Bun.sleep(80)
+		expect(read('Note', 'Budget:A1')).toEqual(before)
+	})
+
+	test('once the answer arrives, the workbooks waiting for it calculate those cells again and every reader has it', async () => {
 		engine = mathJobsFixture()
 		const { read, cell, ready, service } = setup({
 			Budget: { cells: { A1: '=MATHJS.EVALUATE("2+2")' } },

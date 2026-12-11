@@ -228,6 +228,15 @@ describe('refreshing when an answer arrives', () => {
 		expect(service.pendingPaths).toEqual(new Set(['Here.md']))
 	})
 
+	test('what a later evaluation waits for is added to what the note waits for, never replacing it', () => {
+		const text = '{{=MATHJS.EVALUATE("b")}} and MATHJS.EVALUATE("a") ='
+		const { read, service } = setup({ 'Here.md': { text, frontmatter: {} } })
+		read('Here.md')
+		// Worked out again (waiting for "a"), without drawing the `{{=…}}` that waits for "b".
+		service.evaluate(service.scan(`${text} `, 'Here.md'), 'Here.md')
+		expect(service.takeWaiting(new Set(['mathjs.evaluate["b"]']))).toEqual(new Set(['Here.md']))
+	})
+
 	test('only the waiting notes’ evaluations are dropped; another note keeps its own', async () => {
 		const { read, service } = setup({
 			'Waiting.md': { text: 'MATHJS.EVALUATE("2+2") =', frontmatter: {} },
@@ -299,7 +308,7 @@ describe('random numbers while waiting', () => {
 describe('saving to `variables` meanwhile', () => {
 	test('a value still being worked out leaves `variables` as it was, and is saved once it arrives', async () => {
 		const notes: Record<string, Note> = { 'Here.md': { text: '**$a = MATHJS.EVALUATE("2+2")** and **$b = 5**', frontmatter: { variables: { $a: 3, $b: 1 } } } }
-		const { startSync, writes, reads } = setup(notes)
+		const { startSync, writes, reads, service } = setup(notes)
 		const saved = startSync()
 
 		await saved('Here.md')
@@ -313,10 +322,9 @@ describe('saving to `variables` meanwhile', () => {
 		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $a: '4', $b: 5 } })
 		expect(writes).toEqual(['Here.md', 'Here.md'])
 
-		// Not waiting any more: a later refresh doesn't even read it.
+		// Not waiting any more: a later refresh, even of every note, doesn't even read it.
 		const readsBefore = reads.length
-		engine.jobs.result('mathjs.evaluate', ['other'])
-		await engine.answer('x')
+		service.refresh.all()
 		clock.flush()
 		await settled()
 		expect(writes).toHaveLength(2)
@@ -335,6 +343,27 @@ describe('saving to `variables` meanwhile', () => {
 		clock.flush()
 		await settled()
 		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $n: 2 } })
+	})
+
+	test('a note waiting on an answer that gave up is not saved again when other answers arrive', async () => {
+		const notes: Record<string, Note> = {
+			'Here.md': { text: '**$a = MATHJS.EVALUATE("slow")**', frontmatter: { variables: { $a: 1 } } },
+			'Other.md': { text: 'MATHJS.EVALUATE("other") =', frontmatter: {} }
+		}
+		const { startSync, reads, read } = setup(notes)
+		const saved = startSync()
+		await saved('Here.md')
+		engine.start()
+		engine.advance(10_000)
+		await settled()
+		clock.flush()
+		await settled()
+		const readsBefore = reads.length
+		read('Other.md')
+		await engine.answer('fine')
+		clock.flush()
+		await settled()
+		expect(reads).toHaveLength(readsBefore)
 	})
 
 	test('a note with nothing pending is not saved again on a refresh', async () => {

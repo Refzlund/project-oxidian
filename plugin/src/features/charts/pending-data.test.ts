@@ -25,6 +25,8 @@ describe('a chart’s cells waiting for answers', () => {
 		})
 		engine.start()
 		expect(engine.sent()).toEqual(['mathjs.evaluate("2")'])
+		// (Not merely queued behind it: the cache was asked for that one answer alone.)
+		expect(engine.jobs.size).toBe(1)
 
 		await engine.answer('2')
 		expect(read()).toMatchObject({ table: { rows: [[2, null, 7]] } })

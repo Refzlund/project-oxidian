@@ -27,6 +27,8 @@ describe('sampling a curve of maths jobs', () => {
 		expect(xs.map((x) => first.curves[0].y!(x))).toEqual(xs.map(() => null))
 		engine.start()
 		expect(engine.sent()).toEqual(['mathjs.evaluate("-25")'])
+		// (Not merely queued behind it: the cache was asked for that one answer alone.)
+		expect(engine.jobs.size).toBe(1)
 		expect(first.jobs.first?.job.key).toBe('mathjs.evaluate["-25"]')
 
 		await engine.answer('-25')

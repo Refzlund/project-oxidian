@@ -101,6 +101,11 @@ describe('random numbers and the clock while waiting', () => {
 		book.refreshExternal()
 		expect(isBusy(valueOf(book, 'A1'))).toBe(true)
 		expect(engine.sent()).toHaveLength(2)
+		// Its answer arriving keeps the new draw, not the first one.
+		await engine.answer('again')
+		book.refreshPending()
+		expect(valueOf(book, 'A1')).toBe('again')
+		expect(engine.sent()).toHaveLength(2)
 	})
 })
 

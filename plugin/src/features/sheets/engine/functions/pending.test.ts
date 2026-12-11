@@ -27,9 +27,15 @@ describe('a pending answer is not caught', () => {
 		}
 	)
 
-	test('an array with a pending element keeps it pending, per element', () => {
-		const book = workbookWith({ A1: '=IFERROR({1, 1/0, $slow}, "x")' }, { external: { variable: () => slow, reference: () => null } })
-		expect([valueOf(book, 'A1'), valueOf(book, 'B1'), valueOf(book, 'C1')]).toEqual([1, 'x', slow])
+	test('an array with a pending element keeps it pending, per element: the others are answered meanwhile', () => {
+		const external = { external: { variable: () => slow, reference: () => null } }
+		const row = (formula: string) => {
+			const book = workbookWith({ A1: formula }, external)
+			return [valueOf(book, 'A1'), valueOf(book, 'B1'), valueOf(book, 'C1')]
+		}
+		expect(row('=IFERROR({1, 1/0, $slow}, "x")')).toEqual([1, 'x', slow])
+		expect(row('=ISERROR({1, 1/0, $slow})')).toEqual([false, true, slow])
+		expect(row('=ERROR.TYPE({1/0, NA(), $slow})')).toEqual([2, 7, slow])
 	})
 
 	test('real errors are still caught, as in Sheets', () => {
@@ -38,6 +44,11 @@ describe('a pending answer is not caught', () => {
 		expect(cell('=ERROR.TYPE(1/0)')).toBe(2)
 		expect(cell('=ISERROR(1/0)')).toBe(true)
 		expect(cell('=IFERROR($fast, 0)')).toBe(5)
+	})
+
+	test('a note’s formula reading a pending value is pending, even where COUNT drops it', () => {
+		const resolver = { variable: () => ({ error: 'Working on the answer…', job }), reference: () => ({ error: 'none' }) }
+		expect(evaluateFormula('=COUNT($slow, 5)', resolver)).toEqual({ error: 'Working on the answer…', job })
 	})
 
 	test('in a note’s formula too, the pending result keeps its job', () => {
