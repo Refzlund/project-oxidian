@@ -1,0 +1,100 @@
+# ──────────────────────────────
+#   Push relay: test and deploy
+# ──────────────────────────────
+# Deploys the push relay (push.oxidian.app, on Uidini's Cloudflare account) whenever a push to `next` changes
+# it. Every Oxidian server wakes phones through it, so it goes live as soon as this finishes.
+#
+# → KEY: two jobs. `test` holds no secret. `deploy` installs packages without running their scripts and
+#   holds the Cloudflare token only for wrangler, which needs it to upload.
+# → GOTCHA: wrangler is pinned (WRANGLER). An unpinned `bunx wrangler` would run whatever npm serves that
+#   day with the token in its environment. Raise it on purpose, after trying the new version locally.
+# → Secret: OXIDIAN_RELAY_CLOUDFLARE_TOKEN, a Cloudflare API token with Account → Workers Scripts: Edit and
+#   Zone (oxidian.app) → Workers Routes: Edit, nothing else. The account id comes from relay/wrangler.jsonc.
+# → The relay's own secrets (FCM_SERVICE_ACCOUNT, RELAY_SECRET) live on the Worker and survive a deploy.
+
+name: Push relay deploy
+
+on:
+  push:
+    branches: [next]
+    paths:
+      - relay/**
+      - packages/protocol/**
+      - bun.lock
+      - .github/workflows/relay-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-deploy
+  cancel-in-progress: false
+
+env:
+  WRANGLER: wrangler@4.120.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      - name: Install packages
+        run: bun install --frozen-lockfile
+
+      - name: Relay tests
+        working-directory: relay
+        run: bun test
+
+      # Bundles and checks the config without uploading (no token here).
+      - name: Dry run
+        working-directory: relay
+        run: bunx "$WRANGLER" deploy --dry-run --outdir "$RUNNER_TEMP/relay-dry-run"
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      # Without lifecycle scripts: nothing installed runs before wrangler, the one thing given the token.
+      - name: Install packages
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Deploy
+        working-directory: relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OXIDIAN_RELAY_CLOUDFLARE_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::The repository secret OXIDIAN_RELAY_CLOUDFLARE_TOKEN is missing."
+            exit 1
+          fi
+          bunx "$WRANGLER" deploy
+
+      # A deploy that printed success but serves nothing would otherwise pass.
+      - name: The relay answers
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 10 https://push.oxidian.app/ | grep -q '"service":"oxidian-push-relay"'; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::https://push.oxidian.app/ doesn't answer as the relay after the deploy."
+          exit 1
