@@ -24,6 +24,7 @@ import {
 	cellNameWarning,
 	cellNameWarningClass,
 	formulaErrorClass,
+	pendingAnswerElement,
 	referenceClass,
 	renderReference
 } from './render'
@@ -151,6 +152,11 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
 		if (index === -1) continue
 		next = index + 1
 		const answer = answers[index]
+		const pending = pendingAnswerElement(answer, ' ')
+		if (pending) {
+			edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: pending })
+			continue
+		}
 		const value = answerValueText(answer)
 		if (answerText(answer) === null || value === null) continue
 		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: createSpan({ cls: answerClass, text: ` ${value}` }) })
@@ -190,6 +196,12 @@ function formulaAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
 		index = match.at
 		from = end
 		const line = lines[match.at]
+		// An answer still being worked out is no error: it shows where its answer will.
+		if ('error' in result && result.job) {
+			const pending = query.withEquals ? pendingAnswerElement(answer) : null
+			if (pending) edits.push({ line, at: end, insert: pending })
+			continue
+		}
 		if ('error' in result) {
 			const wrap = () => {
 				const marked = createSpan({ cls: formulaErrorClass })
@@ -247,7 +259,8 @@ function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
 		for (const answer of blockAnswers) {
 			const text = answerText(answer)
 			const place = placeIn(blocks[index], answer)
-			if (text !== null && place) edits.push({ ...place, insert: createSpan({ cls: answerClass, text }) })
+			const insert = text !== null ? createSpan({ cls: answerClass, text }) : pendingAnswerElement(answer)
+			if (insert && place) edits.push({ ...place, insert })
 		}
 		applyEdits(blocks[index], edits)
 	}

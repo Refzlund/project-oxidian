@@ -13,6 +13,7 @@
 */
 
 import type { ChartDefinition } from '../charts/definition'
+import type { JobRef } from '../math/jobs'
 import type { Rich } from '../math/value'
 
 /** The first line of a block. */
@@ -167,15 +168,29 @@ export interface Spreadsheet {
  */
 export type CellValue = number | string | boolean | null | CellError | Rich
 
-/** Every error code a cell can hold. */
-export const cellErrorCodes = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!', '#CYCLE!', '#SPILL!'] as const
+/**
+ * Every error code a cell can hold. `#BUSY!` is an answer still being worked out by a maths job
+ * (`math/jobs.ts`): it carries the job, and is replaced by the answer when the job settles.
+ */
+export const cellErrorCodes = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!', '#CYCLE!', '#SPILL!', '#BUSY!'] as const
 
 /** An error value (`#DIV/0!` and friends), with the reason shown on hover. */
 export interface CellError {
 	error: (typeof cellErrorCodes)[number]
 	/** Why, in words. */
 	message?: string
+	/** A `#BUSY!` value's job, whose answer replaces it. */
+	job?: JobRef
 }
+
+/** A `#BUSY!` value: an answer that arrives later. */
+export type BusyError = CellError & { error: '#BUSY!' }
+
+/** A pending job's value, for a cell or a formula: `#BUSY!` with the job, and `message` on hover. */
+export const busyError = (job: JobRef, message: string): BusyError => ({ error: '#BUSY!', message, job })
+
+/** Whether a value is an answer still being worked out (`#BUSY!`). */
+export const isBusy = (value: unknown): value is BusyError => isCellError(value) && value.error === '#BUSY!'
 
 /**
  * The error value an error cell's text stands for: a cell error read through Variables travels as text

@@ -1,4 +1,5 @@
 import { isArithmeticOperator, operate } from '../math/arithmetic'
+import type { JobRef } from '../math/jobs'
 import { chartNumber, plainForm } from '../math/coerce'
 import { eitherRich, isRich } from '../math/value'
 import { noteNumber, noteText } from '../math/value-text'
@@ -12,8 +13,12 @@ import { callFunction, isFunction } from './spreadsheet-functions'
 /**
  * A value, or why there isn't one. `from` is the note a value was read from, and
  * `property` the property it came from, so it can be shown in context (e.g. as an image).
+ * An error with a `job` is an answer still being worked out (`math/jobs.ts`); `error` says so.
  */
-export type Result = { value: unknown; from?: string; property?: string } | { error: string }
+export type Result = { value: unknown; from?: string; property?: string } | { error: string; job?: JobRef }
+
+/** A result's pending job: set when the answer arrives later, null for a value or any other error. */
+export const pendingJob = (result: Result): JobRef | null => ('error' in result && result.job) || null
 
 export interface Resolver {
 	/** A variable of the note being evaluated, as of this point in the note. */

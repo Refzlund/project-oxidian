@@ -1,8 +1,9 @@
 import type { App, TFile } from 'obsidian'
 import { getProperty, hasProperty, isPlainObject } from '../../shared/frontmatter'
 import { evaluateNote, type Evaluation, type NoteContext } from './evaluate'
-import { formatValue, type Resolver, type Result } from './expression'
+import { formatValue, pendingJob, type Resolver, type Result } from './expression'
 import { variableKey, type ReferenceSize, type ReferenceTarget } from './reference'
+import { ValuesRefresh, workspaceTargets, type RefreshTimers } from './refresh'
 import { scan, type Scan } from './scan'
 import type { SheetRangeReference } from '../sheets/address'
 
@@ -62,8 +63,24 @@ export class VariablesService {
 
 	#providers: ((file: TFile, text: string) => ReadonlyMap<string, Result>)[] = []
 
-	constructor(app: App) {
+	/** Notes whose last evaluation had an answer still being worked out (see `evaluate`). */
+	#pending = new Set<string>()
+
+	/**
+	 * Refreshes notes when values arrive later: a spreadsheet's text, a maths job's answer (`refresh.ts`).
+	 * Request one here; never redraw panes directly.
+	 */
+	readonly refresh: ValuesRefresh
+
+	/** @param timers - the refresh's timers; the window's by default (tests pass their own) */
+	constructor(app: App, timers?: RefreshTimers) {
 		this.#app = app
+		this.refresh = new ValuesRefresh(workspaceTargets(app, () => this.invalidate()), () => this.#pending, timers)
+	}
+
+	/** The notes whose last evaluation had an answer still being worked out: those a job's answer refreshes. */
+	get pendingPaths(): ReadonlySet<string> {
+		return this.#pending
 	}
 
 	/** Lets other features render values, e.g. Image Properties renders images. */
@@ -85,13 +102,34 @@ export class VariablesService {
 	/**
 	 * Evaluates a scanned note. Results are kept per scan until `invalidate()` (any metadata change),
 	 * because Reading view asks once per section of the same note and equations are costly to solve.
+	 * Side effects: records whether the note has answers still being worked out (`pendingPaths`), from
+	 * its statements and answers, and from each value read from the evaluation later (a `{{=…}}` is
+	 * worked out only when drawn).
 	 */
 	evaluate(noteScan: Scan, sourcePath: string): Evaluation {
 		const cached = this.#evaluations.get(noteScan)
 		if (cached && cached.generation === this.#generation && cached.path === sourcePath) return cached.evaluation
-		const evaluation = evaluateNote(noteScan, this.contextFor(sourcePath))
+		const evaluation = this.#notingPending(sourcePath, evaluateNote(noteScan, this.contextFor(sourcePath)))
 		this.#evaluations.set(noteScan, { generation: this.#generation, path: sourcePath, evaluation })
 		return evaluation
+	}
+
+	/** `evaluation`, with each result it gives noted in `pendingPaths` when it is still being worked out. */
+	#notingPending(path: string, evaluation: Evaluation): Evaluation {
+		const results = [...evaluation.assignments, ...evaluation.answers].map(({ result }) => result)
+		if (results.some(pendingJob)) this.#pending.add(path)
+		else this.#pending.delete(path)
+
+		const noted = (result: Result) => {
+			if (pendingJob(result)) this.#pending.add(path)
+			return result
+		}
+		return {
+			...evaluation,
+			valueAt: (name, position) => noted(evaluation.valueAt(name, position)),
+			resolve: (target, position) => noted(evaluation.resolve(target, position)),
+			answer: (query) => noted(evaluation.answer(query))
+		}
 	}
 
 	/** Values elsewhere may have changed (frontmatter, other notes, settings): evaluate again next time. */

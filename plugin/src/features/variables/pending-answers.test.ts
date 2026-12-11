@@ -1,0 +1,247 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { MarkdownView, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { mathJobsFixture } from '../math/jobs-fixture'
+import { doc } from '../../testing/obsidian-dom'
+import { variablesReadingView } from './reading-view'
+import type { RefreshTimers } from './refresh'
+import { VariablesService } from './service'
+import { registerFrontmatterSync } from './sync'
+
+/*
+	Answers that arrive later, end to end: a note's calculation runs a maths job (`MATHJS.EVALUATE`)
+	through the real host and job cache (`math/jobs-fixture.ts`), its worker answered by hand. The job
+	settling refreshes the notes waiting for it (`refresh.ts`, wired as `variables/index.ts` wires it),
+	Reading view draws them again, and saving to `variables` waits for the answer.
+*/
+
+/** Timers for the refresh's 50 ms, fired by hand. */
+function handTimers() {
+	const waiting = new Map<number, () => void>()
+	let next = 1
+	const timers: RefreshTimers = {
+		setTimer(callback) {
+			waiting.set(next, callback)
+			return next++
+		},
+		clearTimer: (handle) => void waiting.delete(handle as number)
+	}
+	/** Runs the refresh waiting, as if its 50 ms passed. */
+	const flush = () => {
+		for (const [handle, callback] of [...waiting]) {
+			waiting.delete(handle)
+			callback()
+		}
+	}
+	return { timers, flush }
+}
+
+/** A note of the stand-in vault. */
+interface Note {
+	text: string
+	frontmatter: Record<string, unknown>
+}
+
+let engine: ReturnType<typeof mathJobsFixture>
+let clock: ReturnType<typeof handTimers>
+
+beforeEach(() => {
+	engine = mathJobsFixture()
+	clock = handTimers()
+})
+afterEach(() => engine.dispose())
+
+/**
+ * A vault of `notes`, each open in a Markdown pane, with the Variables service, Reading view and the
+ * `variables` sync wired to the engine. `log` records what the panes and the workspace were told.
+ */
+function setup(notes: Record<string, Note>) {
+	const log: string[] = []
+	const files = new Map(Object.keys(notes).map((path) => [path, { path, extension: 'md', basename: path.replace(/\.md$/, '') } as unknown as TFile]))
+	const panes = Object.keys(notes).map((path) => ({
+		view: Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, {
+			file: { path },
+			editor: { cm: { dispatch: () => void log.push(`redraw ${path}`) } },
+			getMode: () => 'source'
+		})
+	}))
+	const changed: ((file: TFile) => void)[] = []
+	const writes: string[] = []
+	const app = {
+		vault: {
+			getFileByPath: (path: string) => files.get(path) ?? null,
+			cachedRead: async (file: TFile) => notes[file.path].text
+		},
+		metadataCache: {
+			getFirstLinkpathDest: () => null,
+			getFileCache: (file: TFile) => ({ frontmatter: notes[file.path]?.frontmatter }),
+			on: (_name: string, callback: (file: TFile) => void) => void changed.push(callback)
+		},
+		fileManager: {
+			processFrontMatter: async (file: TFile, change: (frontmatter: Record<string, unknown>) => void) => {
+				change(notes[file.path].frontmatter)
+				writes.push(file.path)
+			}
+		},
+		workspace: {
+			getLeavesOfType: () => panes,
+			trigger: (name: string) => void log.push(name)
+		}
+	} as unknown as App
+	const service = new VariablesService(app, clock.timers)
+	// As `registerVariables` does: an answer that changed refreshes the notes waiting for one.
+	engine.jobs.onChange(() => service.refresh.pending())
+
+	const on = { enabled: true, readingView: true, livePreview: true, saveToFrontmatter: true }
+	const plugin = { app, settings: { data: { variables: on, math: on } }, registerEvent: () => {}, register: () => {} } as unknown as OxidianPlugin
+	const postProcess = variablesReadingView(plugin, service)
+
+	/** The note (one line) as Reading view shows it. */
+	const render = (path: string) => {
+		const el = doc.createElement('div')
+		el.innerHTML = `<p>${notes[path].text}</p>`
+		const ctx = { sourcePath: path, getSectionInfo: () => ({ text: notes[path].text, lineStart: 0, lineEnd: 0 }) }
+		void postProcess(el, ctx as unknown as MarkdownPostProcessorContext)
+		return el
+	}
+
+	/** Sets up saving to `variables`; `saved(path)` stands for Obsidian saving the note (the 3 s quiet period passes at once here). */
+	const startSync = () => {
+		registerFrontmatterSync(plugin, service)
+		return async (path: string) => {
+			for (const callback of changed) callback(files.get(path)!)
+			await Bun.sleep(0)
+		}
+	}
+	return { service, render, read: (path: string) => render(path).innerHTML, log, writes, startSync }
+}
+
+/** Lets a settled job's answer, and the saving that follows a refresh, finish. */
+const settled = () => Bun.sleep(0)
+
+const working = '<span class="oxidian-answer oxidian-answer--pending" aria-label="Working on the answer…"> working…</span>'
+
+describe('a calculation whose answer arrives later', () => {
+	test('shows nothing at first, "working…" after 150 ms, then its answer', async () => {
+		const { read, service } = setup({ 'Here.md': { text: 'Total: MATHJS.EVALUATE("2+2") =', frontmatter: {} } })
+		expect(read('Here.md')).toBe('<p>Total: MATHJS.EVALUATE("2+2") =</p>')
+		expect(service.pendingPaths).toEqual(new Set(['Here.md']))
+
+		engine.advance(150)
+		clock.flush()
+		expect(read('Here.md')).toBe(`<p>Total: MATHJS.EVALUATE("2+2") =${working}</p>`)
+
+		await engine.answer('4')
+		clock.flush()
+		expect(read('Here.md')).toBe('<p>Total: MATHJS.EVALUATE("2+2") =<span class="oxidian-answer"> 4</span></p>')
+		expect(engine.sent()).toEqual(['mathjs.evaluate("2+2")'])
+		expect(service.pendingPaths).toEqual(new Set())
+	})
+
+	test('a quick answer never shows "working…"', async () => {
+		const { read } = setup({ 'Here.md': { text: 'MATHJS.EVALUATE("1+1") =', frontmatter: {} } })
+		read('Here.md')
+		await engine.answer('2')
+		engine.advance(500)
+		clock.flush()
+		expect(read('Here.md')).toBe('<p>MATHJS.EVALUATE("1+1") =<span class="oxidian-answer"> 2</span></p>')
+	})
+
+	test('past the time limit it gave up, until Try again: "working…" at once, with double the time', async () => {
+		const { read, render } = setup({ 'Here.md': { text: 'MATHJS.EVALUATE("slow") =', frontmatter: {} } })
+		read('Here.md')
+		engine.start()
+		engine.advance(10_000)
+		await settled()
+		clock.flush()
+		const shown = render('Here.md')
+		expect(shown.innerHTML).toBe(
+			'<p>MATHJS.EVALUATE("slow") =<span class="oxidian-answer oxidian-answer--pending" aria-label="Gave up after 10 s."> gave up <button class="oxidian-try-again">Try again</button></span></p>'
+		)
+		// Drawn again with nothing changed, it stays given up: no new job.
+		read('Here.md')
+		expect(engine.sent()).toHaveLength(1)
+
+		shown.querySelector('button')!.click()
+		engine.start()
+		expect(engine.sent()).toHaveLength(2)
+		clock.flush()
+		expect(read('Here.md')).toContain(working)
+
+		// Twice the time: still working past the first limit.
+		engine.advance(15_000)
+		await settled()
+		clock.flush()
+		expect(read('Here.md')).toContain(working)
+		await engine.answer('done')
+		clock.flush()
+		expect(read('Here.md')).toBe('<p>MATHJS.EVALUATE("slow") =<span class="oxidian-answer"> done</span></p>')
+	})
+
+	test('an equation that needs an answer still being worked out waits for it, with one job, not "No solution"', () => {
+		const { service } = setup({ 'Here.md': { text: '', frontmatter: {} } })
+		const evaluation = service.evaluate(service.scan('**$x * MATHJS.EVALUATE("2") = 10**', 'Here.md'), 'Here.md')
+		expect(evaluation.assignments).toMatchObject([{ name: 'x', result: { job: { state: 'working' } } }])
+		engine.start()
+		expect(engine.sent()).toEqual(['mathjs.evaluate("2")'])
+	})
+})
+
+describe('refreshing when an answer arrives', () => {
+	test('only the panes of notes waiting for an answer are redrawn; other views still hear', async () => {
+		const { read, log } = setup({
+			'Waiting.md': { text: 'MATHJS.EVALUATE("2+2") =', frontmatter: {} },
+			'Plain.md': { text: '1 + 1 =', frontmatter: {} }
+		})
+		read('Waiting.md')
+		read('Plain.md')
+		await engine.answer('4')
+		expect(log).toEqual([])
+		clock.flush()
+		expect(log).toEqual(['oxidian:values-arrived', 'redraw Waiting.md'])
+	})
+
+	test('a `{{=…}}` worked out only when drawn counts as waiting too', () => {
+		const { read, service } = setup({ 'Here.md': { text: 'Answer: {{=MATHJS.EVALUATE("3")}}', frontmatter: {} } })
+		read('Here.md')
+		expect(service.pendingPaths).toEqual(new Set(['Here.md']))
+	})
+})
+
+describe('saving to `variables` meanwhile', () => {
+	test('a value still being worked out leaves `variables` as it was, and is saved once it arrives', async () => {
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$a = MATHJS.EVALUATE("2+2")** and **$b = 5**', frontmatter: { variables: { $a: 3, $b: 1 } } } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+
+		await saved('Here.md')
+		// $b changed, so `variables` is written, but $a keeps its stored value rather than an error's text.
+		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $a: 3, $b: 5 } })
+		expect(writes).toEqual(['Here.md'])
+
+		await engine.answer('4')
+		clock.flush()
+		await settled()
+		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $a: '4', $b: 5 } })
+		expect(writes).toEqual(['Here.md', 'Here.md'])
+
+		// Not waiting any more: a later refresh saves nothing.
+		engine.jobs.result('mathjs.evaluate', ['other'])
+		await engine.answer('x')
+		clock.flush()
+		await settled()
+		expect(writes).toHaveLength(2)
+	})
+
+	test('a note with nothing pending is not saved again on a refresh', async () => {
+		const notes = { 'Here.md': { text: '**$a = 2**', frontmatter: { variables: { $a: 2 } } } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+		await saved('Here.md')
+		engine.jobs.result('mathjs.evaluate', ['elsewhere'])
+		await engine.answer('1')
+		clock.flush()
+		await settled()
+		expect(writes).toEqual([])
+	})
+})

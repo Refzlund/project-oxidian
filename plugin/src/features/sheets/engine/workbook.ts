@@ -47,7 +47,7 @@
 */
 
 import { formatCell, maxCols, maxRows, parseCell, parseSheetRangeReference, quoteSheetName, type CellRange } from '../address'
-import { isCellError, type CellError, type CellValue, type Spreadsheet } from '../model'
+import { isBusy, isCellError, type CellError, type CellValue, type Spreadsheet } from '../model'
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
@@ -200,6 +200,11 @@ export class Workbook {
 	private readonly variableReaders = new Map<string, Set<CellNode>>()
 	/** Formulas that read outside values (refreshed by `refreshExternal`). */
 	private readonly externalReaders = new Set<CellNode>()
+	/**
+	 * Formulas whose answer is still being worked out (`#BUSY!` anywhere in it, see `math/jobs.ts`):
+	 * nothing in the sheet changes when the answer arrives, so `refreshExternal` calculates them again.
+	 */
+	private readonly busyCells = new Set<CellNode>()
 	/** Positions whose values may change during `setInput`, by key; null outside one. */
 	private touched: Map<string, Touched> | null = null
 	/** The cell being calculated. */
@@ -237,6 +242,7 @@ export class Workbook {
 		this.owners.clear()
 		this.variableReaders.clear()
 		this.externalReaders.clear()
+		this.busyCells.clear()
 
 		for (const data of [...spreadsheet.sheets].sort((a, b) => a.order - b.order)) {
 			const sheet: SheetState = {
@@ -385,10 +391,13 @@ export class Workbook {
 		return owners.map((node) => ({ name: node.name as string, sheetId: node.sheet.id, row: node.row, col: node.col, value: nameScalar(node) }))
 	}
 
-	/** Recalculate everything that reads outside values (external variables/references, TODAY/NOW/RAND). Returns changed keys. */
+	/**
+	 * Recalculate everything that reads outside values (external variables/references, TODAY/NOW/RAND),
+	 * and every answer still being worked out (whose job may have settled). Returns changed keys.
+	 */
 	refreshExternal(): Set<string> {
 		this.touched = new Map()
-		this.recalculate(new Set(this.externalReaders))
+		this.recalculate(new Set([...this.externalReaders, ...this.busyCells]))
 		return this.collectChanges()
 	}
 
@@ -449,6 +458,7 @@ export class Workbook {
 		const freed = this.clearSpill(node)
 		sheet.anchors.delete(node)
 		this.externalReaders.delete(node)
+		this.busyCells.delete(node)
 		if (node.name !== undefined) {
 			const definers = this.nameDefinitions.get(node.name)
 			definers?.delete(node)
@@ -846,6 +856,7 @@ export class Workbook {
 
 	/** Calculates one cell's formula and stores the result (spilling arrays). */
 	private compute(node: CellNode, pass: Pass): void {
+		this.busyCells.delete(node)
 		if (!node.formula && !node.template) {
 			this.setValue(node, node.parseError ?? null, pass)
 			return
@@ -872,6 +883,7 @@ export class Workbook {
 
 		const matrix = isRange(result) || Array.isArray(result) ? toMatrix(result) : null
 		const simple = matrix ? simplify(matrix) : (result as CellValue)
+		if (matrix ? matrix.some((row) => row.some(isBusy)) : isBusy(simple)) this.busyCells.add(node)
 		if (Array.isArray(simple)) this.setArray(node, simple, pass)
 		else this.setValue(node, simple, pass)
 	}

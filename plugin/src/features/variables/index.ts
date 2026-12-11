@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { debounce, MarkdownView } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { assignPropertyType, redrawPropertiesOfType, registerPropertyWidget } from '../../shared/property-types'
+import { mathJobs } from '../math/jobs'
 import { argumentSeparator } from './argument-separator'
 import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
@@ -14,6 +15,10 @@ import { registerFrontmatterSync } from './sync'
 
 export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const service = new VariablesService(plugin.app)
+	plugin.register(() => service.refresh.dispose())
+	// A maths job's answer arrived (or started showing "working…"): the notes waiting for it are refreshed.
+	const jobs = mathJobs()
+	if (jobs) plugin.register(jobs.onChange(() => service.refresh.pending()))
 
 	plugin.registerMarkdownPostProcessor(variablesReadingView(plugin, service))
 	const functionSuggest = new FunctionSuggest(plugin)

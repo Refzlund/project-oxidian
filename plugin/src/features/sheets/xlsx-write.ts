@@ -80,8 +80,11 @@ const worksheetFunctions = new Set(['SORT', 'FILTER'])
 /** Google Sheets functions Excel doesn't have: formulas using them go out as values. */
 const notInExcel = new Set(['COUNTUNIQUE', 'SPLIT', 'JOIN', 'REGEXMATCH', 'REGEXEXTRACT', 'REGEXREPLACE', 'ARRAYFORMULA', 'FLATTEN'])
 
-/** Our error codes Excel doesn't know, and the one written instead. */
-const excelErrors: Partial<Record<CellError['error'], string>> = { '#ERROR!': '#VALUE!', '#CYCLE!': '#REF!', '#SPILL!': '#REF!' }
+/**
+ * Our error codes Excel doesn't know, and the one written instead. An answer still being worked out
+ * (`#BUSY!`) has no value yet: `#N/A`, "value not available", until Excel calculates the formula itself.
+ */
+const excelErrors: Partial<Record<CellError['error'], string>> = { '#ERROR!': '#VALUE!', '#CYCLE!': '#REF!', '#SPILL!': '#REF!', '#BUSY!': '#N/A' }
 
 /** How many cell addresses a report sentence lists before "and N more". */
 const listedCells = 8

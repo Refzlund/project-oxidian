@@ -23,7 +23,8 @@ import { fillCss, strokeCss } from '../../shared/colors'
 import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
 import { tokenize } from './engine/tokens'
-import { isCellError, type BorderSide, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
+import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
+import type { JobRef } from '../math/jobs'
 import { hasMarkdown } from './markdown-text'
 import { plainNumber } from '../math/coerce'
 import { isRich } from '../math/value'
@@ -105,13 +106,28 @@ export interface ShownText {
 export function shownText(input: string | undefined, value: CellValue, format: NumberFormat | undefined): ShownText {
 	const shape = splitInput(input)
 	if (!input || shape.kind !== 'formula' || (shape.name === undefined && !shape.query) || shape.braced) {
-		const { text, color } = shownInCell(value, format)
+		const { text, color } = isBusy(value) ? { text: busyText(value), color: undefined } : shownInCell(value, format)
 		return color ? { text, color, written: false } : { text, written: false }
 	}
 	const { start, end } = unwrapEmphasis(input)
 	// (`\$test =` is escaped against a note's inline maths; the `\` is no more shown than the emphasis.)
 	const text = input.slice(start, end).replace(/^\\(?=\$)/, '')
-	return shape.asks ? { text, answer: shownInCell(value, format).text, written: true } : { text, written: true }
+	const answer = isBusy(value) ? busyText(value) : shownInCell(value, format).text
+	return shape.asks ? { text, answer, written: true } : { text, written: true }
+}
+
+/**
+ * What a cell whose answer is still being worked out shows, as a note's answer does: nothing in the
+ * job's first moments, then "working…", and "gave up" past the time limit (its Try again is the grid's).
+ */
+export function busyText(value: BusyError): string {
+	if (value.job?.state === 'gave-up') return 'gave up'
+	return value.job?.quiet ? '' : 'working…'
+}
+
+/** A cell's job to show as pending (muted, with Try again once it gave up), or null: no job, or one still quiet. */
+export function shownJob(value: CellValue): JobRef | null {
+	return isBusy(value) && value.job && !value.job.quiet ? value.job : null
 }
 
 /**
@@ -125,8 +141,12 @@ export function horizontalAlign(style: CellStyle | undefined, value: CellValue):
 	return 'left'
 }
 
-/** An error's text for hovering: the code and why (`#DIV/0!: Division by zero`). */
+/**
+ * An error's text for hovering: the code and why (`#DIV/0!: Division by zero`). None for an answer still
+ * being worked out, which is no error (yet); one that gave up says why.
+ */
 export function errorReason(value: CellValue): string | null {
+	if (isBusy(value)) return value.job?.state === 'gave-up' ? (value.message ?? null) : null
 	if (!isCellError(value)) return null
 	return value.message ? `${value.error}: ${value.message}` : value.error
 }
