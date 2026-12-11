@@ -1,0 +1,63 @@
+/** Constants both ends read. Change one here and the plugin, the server and the tests all follow. */
+export const LIMITS = {
+	/** A device gathers an open note's edits this long before sending them (the first after a pause goes at once). */
+	liveBatchMs: 1500,
+	/** A device's cursor goes out at most this often while it moves (the latest position). */
+	awarenessMs: 750,
+	/** While typing, a device tells the server how far its edits got at most this often (sooner when a new file waits). */
+	markEveryMs: 30_000,
+	/**
+	 * While a note is being typed in, its log entry (which makes every device without it open fetch it) is written
+	 * at most this often; devices with it open get every edit at once anyway.
+	 */
+	noteLogMs: 30_000,
+	/** FastCDC chunk sizes, in bytes. */
+	chunkMin: 512 * 1024,
+	chunkAvg: 2 * 1024 * 1024,
+	chunkMax: 16 * 1024 * 1024,
+	/** Most chunk hashes one "which are missing?" request may ask about. */
+	missingBatch: 1000,
+	/** Most operations in one commit. */
+	commitBatch: 200,
+	/** Most log entries one changes request returns. */
+	changesPage: 500,
+	/** How long a socket ticket lasts. */
+	ticketMs: 60_000,
+	/** How long an HTTP session token lasts. */
+	sessionMs: 10 * 60_000,
+	/** How far a device's signed time may be from the server's. */
+	clockSkewMs: 5 * 60_000,
+	/** How long a new file is held before others see it. */
+	holdMs: 30_000,
+	/** How long an owner's loosening waits for a quiet file. */
+	loosenQuietMs: 30_000,
+	/** Conflict copies per file per day, and per sync pass. */
+	conflictsPerFileDay: 3,
+	conflictsPerPass: 20,
+	/** Conflict copies in the whole vault (made by any device) past which no more are made until someone allows it. */
+	conflictsInVault: 200,
+	/** Largest WebSocket message, in bytes (Cloudflare allows 32 MiB; we stay well under). */
+	messageMax: 1024 * 1024,
+	/** Largest Yjs update part. */
+	updatePartMax: 512 * 1024,
+	/** Segment sizes for live notes, in UTF-16 code units of text. */
+	segmentTarget: 256 * 1024,
+	segmentSplitAt: 512 * 1024,
+	segmentHardCap: 1024 * 1024,
+	/**
+	 * A new note larger than this (in characters) syncs as a whole file, without live editing. Its first upload
+	 * carries every segment in one commit, which has to fit through the Worker and the Durable Object's call limits.
+	 */
+	noteLiveMax: 16 * 1024 * 1024,
+	/** Memory budget for loaded note segments on the server, in bytes. */
+	noteMemoryBudget: 32 * 1024 * 1024,
+	/** Updates stored for a note before it's compacted into one. */
+	compactEvery: 200,
+	/** Invites expire after a day. */
+	inviteMs: 24 * 3600_000,
+	/** Batcher: how often small writes go out. */
+	batchMs: 1000,
+	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
+	deleteBrakeShare: 0.5,
+	deleteBrakeMin: 20
+} as const;

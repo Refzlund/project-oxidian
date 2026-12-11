@@ -1,0 +1,224 @@
+import { onValuesArrived } from '../../shared/values-arrived'
+import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import type { VariablesService } from '../variables/service'
+import { drawingProperty, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { mergeDrawings } from './merge'
+import { mountDrawing } from './mount'
+import { loadView, saveView } from './camera-store'
+import { renameNotice } from './rename-notice'
+import { embedLink, followFrameRename, frameEmbedLink } from './host-helpers'
+import { openLink } from '../../shared/open-link'
+import { syncOf, watchSync } from '../../shared/sync-notice'
+import { renderProperties } from '../../shared/properties'
+import { DrawingSession, drawingOptions, registerShortcuts } from './session.svelte'
+import { renderDrawingText, valuesFor } from './text'
+import { createTextEditor } from './markdown-editor'
+import { draggedImages, imageUrl, pickImage, saveImage } from './media'
+import { pickIcon } from './icon-picker'
+import { chartContextFor, findSheetChart } from './chart-host'
+
+export const drawingViewType = 'oxidian-drawing'
+
+export interface ViewModes {
+	/** Opens the leaf's note as Markdown, and remembers that for this leaf. */
+	openAsMarkdown(leaf: WorkspaceLeaf): void
+}
+
+/** A drawing note, shown as its drawing. The note's text stays the source: changes are written back into it. */
+export class DrawingView extends TextFileView {
+	#session: DrawingSession
+	#unmount: (() => void) | null = null
+	/** The note's text as last read from or written to disk; the base for merging outside changes. */
+	#onDisk = ''
+	#pending = false
+
+	constructor(
+		leaf: WorkspaceLeaf,
+		private plugin: OxidianPlugin,
+		private service: VariablesService,
+		private modes: ViewModes
+	) {
+		super(leaf)
+		this.#session = new DrawingSession(
+			{
+				renderText: (el, text, id) => renderDrawingText(this.app, plugin, service, el, text, id, this.file?.path ?? '', this.#session.values),
+				createTextEditor: (el, options) => createTextEditor(this.app, el, { ...options, sourcePath: this.file?.path ?? '' }),
+				imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? ''),
+				saveImage: (data, name) => saveImage(this.app, data, name, this.file?.path ?? ''),
+				pickImage: () => pickImage(this.app),
+				pickIcon: () => pickIcon(this.app),
+				draggedImages: () => draggedImages(this.app),
+				sheetChart: (note, name) => findSheetChart(this.app, note, name, this.file?.path ?? ''),
+				openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
+				embedLink: (path) => embedLink(this.app, path, this.file?.path ?? ''),
+				hoverLink: (event, target, linktext) =>
+					this.app.workspace.trigger('hover-link', { event, source: drawingViewType, hoverParent: this, targetEl: target, linktext, sourcePath: this.file?.path ?? '' }),
+				openProperties: () => {
+					const commands = (this.app as unknown as { commands?: { executeCommandById(id: string): boolean } }).commands
+					commands?.executeCommandById('properties:open-local')
+				},
+				// Drawn once the note is known (the editor mounts before it is), and again for each note shown.
+				renderProperties: (el) => (this.file ? renderProperties(this.app, el, this.file.path, [drawingProperty]) : () => {}),
+				openAsMarkdown: () => this.modes.openAsMarkdown(this.leaf),
+				loadView: () => (this.file ? loadView(this.app, this.file.path) : null),
+				saveView: (view) => this.file && saveView(this.app, this.file.path, view),
+				frameEmbedLink: (frame) => (this.file ? frameEmbedLink(this.app, this.file, frame) : ''),
+			frameRenamed: (from, to) => {
+				if (this.file) void followFrameRename(this.app, this.file, from, to, renameNotice)
+			}
+			},
+			(drawing) => this.#changed(drawing)
+		)
+		this.#applyOptions()
+		this.scope = new Scope(this.app.scope)
+		registerShortcuts(this.scope, this.#session, this.app.scope)
+	}
+
+	getViewType() {
+		return drawingViewType
+	}
+
+	getIcon() {
+		return 'lucide-pencil-ruler'
+	}
+
+	getDisplayText() {
+		return this.file?.basename ?? 'Drawing'
+	}
+
+	async onOpen() {
+		this.contentEl.addClass('oxidian-drawing-view')
+		this.#unmount = mountDrawing(this.contentEl, this.#session, 'edit')
+		this.registerEvent(this.app.metadataCache.on('changed', () => this.#refreshValues()))
+		// A spreadsheet read in the background (a chart's range, `{{Budget:A1}}`) doesn't change any metadata.
+		this.registerEvent(onValuesArrived(this.app, () => this.#refreshValues()))
+		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
+		this.register(this.plugin.settings.onChange(() => {
+			this.#applyOptions()
+			this.#refreshValues()
+		}))
+	}
+
+	async onUnloadFile(file: TFile) {
+		// Text still being typed belongs in the save Obsidian makes now.
+		this.#session.finishTyping?.()
+		await super.onUnloadFile(file)
+	}
+
+	async onClose() {
+		this.#unmount?.()
+		this.#unmount = null
+	}
+
+	getViewData(): string {
+		return this.data
+	}
+
+	setViewData(data: string, _clear: boolean): void {
+		this.data = data
+		this.#onDisk = data
+		this.#pending = false
+		this.#session.file = this.file?.path ?? null
+		this.#session.path = this.#session.file
+		this.#session.drawing = readDrawingNote(data).drawing
+		this.#computeValues()
+	}
+
+	/** A link to `Drawing#Frame` (or the frame embed's arrow) opens the drawing on that frame. */
+	setEphemeralState(state: unknown): void {
+		super.setEphemeralState(state)
+		const subpath = (state as { subpath?: unknown } | null)?.subpath
+		if (typeof subpath === 'string' && subpath.startsWith('#') && subpath.length > 1) this.#session.pendingFrame = subpath.slice(1)
+	}
+
+	async onRename(file: TFile) {
+		await super.onRename(file)
+		// Same drawing (undo history kept); only what shows its properties follows the new name.
+		// Obsidian calls this for every rename in the vault.
+		if (file === this.file) this.#session.path = file.path
+	}
+
+	clear(): void {
+		this.data = ''
+		this.#session.file = null
+		this.#session.path = null
+		this.#session.drawing = { version: 1, elements: [] }
+	}
+
+	async save(clear?: boolean) {
+		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+		const written = this.data
+		await super.save(clear)
+		this.#onDisk = written
+		this.#pending = this.data !== written
+	}
+
+	onPaneMenu(menu: Menu, source: string) {
+		menu.addItem((item) =>
+			item
+				.setTitle('Open as Markdown')
+				.setIcon('lucide-file-text')
+				.setSection('pane')
+				.onClick(() => this.modes.openAsMarkdown(this.leaf))
+		)
+		super.onPaneMenu(menu, source)
+	}
+
+	#changed(drawing: ParsedDrawing) {
+		this.data = writeDrawingNote(this.data, drawing)
+		this.#pending = true
+		this.requestSave()
+		this.#computeValues()
+	}
+
+	/**
+	 * The note changed on disk while open (sync, another pane). Replaces Obsidian's own handling, which
+	 * merges unsaved text letter by letter. Without unsaved changes here, the new text is shown. With them,
+	 * the two drawings are merged element by element, so neither side's work is lost.
+	 */
+	onModify(file: TFile) {
+		const internal = this as unknown as { saving?: boolean }
+		if (internal.saving || !this.file || file.path !== this.file.path) return
+		void this.#outsideChange(file)
+	}
+
+	async #outsideChange(file: TFile) {
+		const text = await this.app.vault.read(file)
+		if (text === this.data || text === this.#onDisk) return
+		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		const ours = readDrawingNote(this.data).drawing
+		const theirs = readDrawingNote(text).drawing
+		const same = (a: ParsedDrawing, b: ParsedDrawing) => serializeDrawing(a) === serializeDrawing(b)
+		let next: ParsedDrawing
+		if (!this.#pending) {
+			next = theirs
+			this.data = text
+		} else {
+			const merged = mergeDrawings(readDrawingNote(this.#onDisk).drawing, ours, theirs)
+			if (merged.conflicts.length) console.warn(`[Oxidian] ${file.path}: kept this device's version of ${merged.conflicts.length} changed shape(s) also changed elsewhere`)
+			next = merged.drawing
+			this.data = writeDrawingNote(text, next)
+			this.requestSave()
+		}
+		this.#onDisk = text
+		// Only frontmatter or text around the drawing changed (such as the saved `variables`): the drawing,
+		// and its undo history, stay as they are.
+		if (!same(next, ours)) this.#session.drawing = next
+		this.#computeValues()
+	}
+
+	#refreshValues = debounce(() => this.#computeValues(), 300, true)
+
+	#computeValues() {
+		const path = this.file?.path
+		const values = path ? valuesFor(this.plugin, this.service, this.data, path) : null
+		this.#session.values = values
+		this.#session.chartContext = path ? chartContextFor(this.app, this.service, path, this.data, values) : null
+		this.#session.valuesVersion++
+	}
+
+	#applyOptions() {
+		this.#session.options = drawingOptions(this.plugin.settings.data)
+	}
+}

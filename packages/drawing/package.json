@@ -1,0 +1,24 @@
+{
+	"name": "@oxidian/drawing",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"main": "src/index.ts",
+	"exports": {
+		".": "./src/index.ts",
+		"./model": "./src/model.ts",
+		"./format": "./src/format.ts",
+		"./merge": "./src/merge.ts",
+		"./ink": "./src/ink.ts",
+		"./curve-fit": "./src/curve-fit.ts",
+		"./chart": "./src/chart.ts",
+		"./mind": "./src/mind.ts",
+		"./ink-day": "./src/ink-day.ts"
+	},
+	"scripts": {
+		"test": "bun test"
+	},
+	"dependencies": {
+		"perfect-freehand": "^1.2.3"
+	}
+}

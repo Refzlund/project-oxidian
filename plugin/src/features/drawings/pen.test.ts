@@ -1,0 +1,165 @@
+import { describe, expect, test } from 'bun:test'
+import { eraseFromStroke, PalmRejection, pressureOf, simplify, straightened, strokeFrom, strokePath } from './pen'
+
+const line = (n: number, y = 0): [number, number, number][] => Array.from({ length: n }, (_, i) => [i * 2, y, 0.5])
+
+describe('strokes', () => {
+	test('a straight line keeps only its ends', () => {
+		expect(simplify(line(50))).toEqual([
+			[0, 0, 0.5],
+			[98, 0, 0.5]
+		])
+	})
+
+	test('pressure changes survive simplifying', () => {
+		const points = line(21)
+		points[10][2] = 1
+		expect(simplify(points).some((p) => p[2] === 1)).toBe(true)
+	})
+
+	test('a stroke is stored relative to its box', () => {
+		const s = strokeFrom([[10, 10, 0.5], [20, 30, 0.6]], { size: 4, stroke: 'default', pressure: true })
+		expect([s.x, s.y, s.w, s.h]).toEqual([10, 10, 10, 20])
+		expect(s.points[0]).toEqual([0, 0, 0.5])
+		expect(s.pressure).toBe(true)
+	})
+
+	test('an outline path is produced', () => {
+		expect(strokePath({ id: 's', points: line(10), size: 4 })).toMatch(/^M.*Z$/)
+		expect(strokePath({ id: 's', points: [], size: 4 })).toBe('')
+	})
+
+	test('corners are kept however straight the line around them', () => {
+		// An L of 101 points: thinned out, it would be its two ends and nothing marks the corner.
+		const l: [number, number, number, number?][] = [...Array.from({ length: 51 }, (_, i) => [0, i * 2, 0.5]), ...Array.from({ length: 50 }, (_, i) => [(i + 1) * 2, 100, 0.5])] as never
+		l[50] = [0, 100, 0.5, 1]
+		const kept = simplify(l as never, 5)
+		expect(kept.map((p) => [p[0], p[1], p[3]])).toEqual([[0, 0, undefined], [0, 100, 1], [100, 100, undefined]])
+	})
+
+	test('a stroke keeps its corners, width sources and look, and so do the pieces erasing leaves', () => {
+		const s = strokeFrom([[0, 0, 0.5], [0, 50, 0.5, 1], [50, 50, 0.5]], { size: 4, stroke: 'default', pressure: false, widthBy: [], brush: 'pencil' })
+		expect(s.points[1]).toEqual([0, 50, 0.5, 1])
+		expect([s.widthBy, s.brush]).toEqual([[], 'pencil'])
+		expect(strokeFrom([[0, 0, 0.5], [9, 9, 0.5]], { size: 4, stroke: 'default', pressure: false, brush: 'clean' }).brush).toBeUndefined()
+		const pieces = eraseFromStroke(s, { x: 0, y: 10 }, 2)!
+		expect(pieces.every((p) => p.widthBy?.length === 0 && p.brush === 'pencil')).toBe(true)
+	})
+})
+
+describe('erasing', () => {
+	const stroke = strokeFrom(line(51), { size: 2, stroke: 'default', pressure: false })
+
+	test('untouched strokes stay', () => {
+		expect(eraseFromStroke(stroke, { x: 50, y: 40 }, 5)).toBeNull()
+	})
+
+	/** A piece's line, as absolute [x, y] of its first and last points. */
+	const ends = (p: { x: number; y: number; points: number[][] }) => [p.points[0], p.points[p.points.length - 1]].map((q) => [+(p.x + q[0]).toFixed(6), +(p.y + q[1]).toFixed(6)])
+
+	test('erasing the middle of a straight line cuts it in two, just where the circle meets it; the first keeps the id', () => {
+		// The simplified stroke is two points, 0 and 100 apart; the eraser passes between them. Radius 3,
+		// pen 2: the line is cut 4 either side, so the pieces' round ends just meet the circle.
+		const pieces = eraseFromStroke(stroke, { x: 50, y: 0 }, 3)!
+		expect(pieces.map(ends)).toEqual([
+			[[0, 0], [46, 0]],
+			[[54, 0], [100, 0]]
+		])
+		expect(pieces[0].id).toBe(stroke.id)
+		expect(pieces[1].id).not.toBe(stroke.id)
+	})
+
+	test("brushing a line's end shaves it back, a little at a time", () => {
+		const once = eraseFromStroke(stroke, { x: -2, y: 0 }, 3)!
+		expect(once.map(ends)).toEqual([[[2, 0], [100, 0]]])
+		const twice = eraseFromStroke(once[0], { x: 1, y: 0 }, 3)!
+		expect(twice.map(ends)).toEqual([[[5, 0], [100, 0]]])
+	})
+
+	test('a line the circle only passes near is left whole', () => {
+		// Reach is radius 3 + half the pen 1: 4.5 away is clear.
+		expect(eraseFromStroke(stroke, { x: 50, y: 4.5 }, 3)).toBeNull()
+	})
+
+	test('a quick swipe erases everything it passed over, not only where the pointer events landed', () => {
+		// From well above the line to well below it in one move: the line is still cut.
+		expect(eraseFromStroke(stroke, { x: 50, y: 30 }, 3)).toBeNull()
+		const pieces = eraseFromStroke(stroke, { x: 50, y: 30 }, 3, { x: 50, y: -30 })!
+		expect(pieces.map(ends)).toEqual([
+			[[0, 0], [46, 0]],
+			[[54, 0], [100, 0]]
+		])
+	})
+
+	test('a stroke wholly under the circle goes', () => {
+		const short = strokeFrom([[10, 10, 0.5], [11, 10, 0.5]], { size: 1, stroke: 'default', pressure: false })
+		expect(eraseFromStroke(short, { x: 10.5, y: 10 }, 3)).toEqual([])
+	})
+
+	test('pieces of a thin pen keep their shape (not simplified again)', () => {
+		// A calendar day's units: a wiggle 0.3 high is real writing there.
+		const wiggle = strokeFrom(Array.from({ length: 21 }, (_, i) => [i, i % 2 ? 0.3 : 0, 0.5] as [number, number, number]), { size: 0.6, stroke: 'default', pressure: false, tolerance: 0.01 })
+		const [first] = eraseFromStroke(wiggle, { x: 20, y: 0 }, 1)!
+		expect(first.points.length).toBeGreaterThan(15)
+	})
+
+	test('pieces keep the stroke’s groups and opacity', () => {
+		const grouped = { ...stroke, groups: ['g'], opacity: 0.5 }
+		const pieces = eraseFromStroke(grouped, { x: 50, y: 0 }, 3)!
+		expect(pieces.every((p) => p.groups?.[0] === 'g' && p.opacity === 0.5)).toBe(true)
+	})
+
+	test('erasing through dense points splits around the eraser', () => {
+		const wavy = strokeFrom(
+			Array.from({ length: 40 }, (_, i) => [i * 5, Math.sin(i) * 20, 0.5] as [number, number, number]),
+			{ size: 2, stroke: 'default', pressure: false }
+		)
+		const mid = { x: wavy.x + wavy.points[Math.floor(wavy.points.length / 2)][0], y: wavy.y + wavy.points[Math.floor(wavy.points.length / 2)][1] }
+		const pieces = eraseFromStroke(wavy, mid, 4)!
+		expect(pieces.length).toBe(2)
+	})
+})
+
+describe('palm rejection', () => {
+	test('touch draws until a pen is used, then only pans', () => {
+		const palm = new PalmRejection()
+		expect(palm.down(1, 'touch')).toBe('tool')
+		expect(palm.down(2, 'pen')).toBe('tool')
+		expect(palm.down(3, 'touch')).toBe('ignore')
+		palm.up(2)
+		expect(palm.down(4, 'touch')).toBe('pan')
+		expect(palm.down(5, 'mouse')).toBe('tool')
+	})
+
+	test('turned off, touch keeps drawing', () => {
+		const palm = new PalmRejection(false)
+		palm.down(1, 'pen')
+		palm.up(1)
+		expect(palm.down(2, 'touch')).toBe('tool')
+	})
+
+	test('pressure only counts from pens', () => {
+		expect(pressureOf({ pointerType: 'mouse', pressure: 0.5 })).toBeNull()
+		expect(pressureOf({ pointerType: 'pen', pressure: 0 })).toBeNull()
+		expect(pressureOf({ pointerType: 'pen', pressure: 0.7 })).toBe(0.7)
+	})
+})
+
+describe('turned strokes', () => {
+	test('straightened: the turn goes into the points, the ink stays put', () => {
+		const s = strokeFrom([[0, 0, 0.5], [50, 0, 0.5], [100, 0, 0.5]], { size: 4, stroke: 'default', pressure: false })
+		const flat = straightened({ ...s, angle: 90 })
+		expect(flat.angle).toBeUndefined()
+		// Turned a quarter about (50, 0): from (50, -50) to (50, 50).
+		expect(Math.round(flat.x)).toBe(50)
+		expect(Math.round(flat.y)).toBe(-50)
+		expect(Math.round(flat.h)).toBe(100)
+	})
+
+	test('erasing the middle of a turned stroke leaves two pieces where it was drawn', () => {
+		const s = strokeFrom(Array.from({ length: 21 }, (_, i) => [i * 5, 0, 0.5] as [number, number, number]), { size: 4, stroke: 'default', pressure: false })
+		const pieces = eraseFromStroke(straightened({ ...s, angle: 90 }), { x: 50, y: 0 }, 6)
+		expect(pieces?.length).toBe(2)
+		for (const p of pieces!) expect(Math.round(p.x)).toBe(50)
+	})
+})

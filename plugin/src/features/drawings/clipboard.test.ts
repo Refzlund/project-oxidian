@@ -1,0 +1,134 @@
+import { describe, expect, test } from 'bun:test'
+import { chartBlock } from '../charts/block-source'
+import { defaultChart } from '../charts/definition'
+import { copyText, elementsAsMarkdown, pastedFrom, type MarkdownLinks } from './clipboard'
+import { toClipboard } from './edit'
+import type { BoxElement, DrawingElement, PathElement, StrokeElement } from './model'
+
+/** Links as a vault with wikilinks writes them; frames embeddable (the drawing is a note). */
+const links: MarkdownLinks = { embed: (path) => `![[${path}]]`, frame: (name) => `![[Draw#${name}]]` }
+
+const box = (id: string, fields: Partial<BoxElement>, x = 0, y = 0): BoxElement => ({ id, type: 'rectangle', x, y, w: 100, h: 50, ...fields }) as BoxElement
+
+describe('copied elements as Markdown', () => {
+	test('an image pastes as an embed of its file', () => {
+		const image = box('i', { type: 'image', src: 'People/Avatars/Arthur Refslund.png' })
+		expect(elementsAsMarkdown([image], links)).toBe('![[People/Avatars/Arthur Refslund.png]]')
+	})
+
+	test('texts, labels, tables and line labels keep their Markdown; emoji icons are the emoji', () => {
+		const table = '| A | B |\n| --- | --- |\n| 1 | 2 |'
+		const line: PathElement = { id: 'l', type: 'arrow', x: 0, y: 300, w: 100, h: 0, points: [[0, 0], [100, 0]], text: 'leads to' }
+		const els: DrawingElement[] = [
+			box('t', { type: 'text', text: 'See [[Some note]]' }, 0, 0),
+			box('s', { text: '**Label**' }, 0, 100),
+			box('tb', { type: 'text', text: table }, 0, 200),
+			line,
+			box('e', { type: 'icon', icon: '🚀' }, 0, 400),
+			box('ic', { type: 'icon', icon: 'lucide-star' }, 0, 500)
+		]
+		expect(elementsAsMarkdown(els, links)).toBe(['See [[Some note]]', '**Label**', table, 'leads to', '🚀'].join('\n\n'))
+	})
+
+	test('shapes and ink without text have no Markdown', () => {
+		const ink: StrokeElement = { id: 'k', type: 'stroke', x: 0, y: 0, w: 10, h: 10, points: [[0, 0, 1]], size: 2 }
+		expect(elementsAsMarkdown([box('r', {}), box('blank', { text: '  ' }), ink], links)).toBe('')
+	})
+
+	test('a chart is a chart block', () => {
+		const chart = defaultChart()
+		expect(elementsAsMarkdown([box('c', { type: 'chart', chart })], links)).toBe(chartBlock(chart))
+	})
+
+	test('reading order: top to bottom, and left to right along a row', () => {
+		const els = [box('c', { type: 'text', text: 'C' }, 0, 200), box('b', { type: 'text', text: 'B' }, 300, 5), box('a', { type: 'text', text: 'A' }, 0, 0)]
+		expect(elementsAsMarkdown(els, links)).toBe('A\n\nB\n\nC')
+	})
+
+	test('a named frame embeds, and what is in it is not written again', () => {
+		const frame = box('f', { type: 'frame', name: 'Plan', w: 500, h: 500 })
+		const inside = box('in', { type: 'text', text: 'Inside' }, 10, 10)
+		const outside = box('out', { type: 'text', text: 'Outside' }, 0, 900)
+		expect(elementsAsMarkdown([frame, inside, outside], links)).toBe('![[Draw#Plan]]\n\nOutside')
+	})
+
+	test('where frames cannot be embedded, their contents are written instead', () => {
+		const frame = box('f', { type: 'frame', name: 'Plan', w: 500, h: 500 })
+		const inside = box('in', { type: 'text', text: 'Inside' }, 10, 10)
+		expect(elementsAsMarkdown([frame, inside], { embed: links.embed })).toBe('Inside')
+	})
+
+	test('a frame that can’t be embedded (an empty link) has its contents written', () => {
+		const frame = box('f', { type: 'frame', name: 'A|B', w: 500, h: 500 })
+		const inside = box('in', { type: 'text', text: 'Inside' }, 10, 10)
+		expect(elementsAsMarkdown([frame, inside], { embed: links.embed, frame: () => '' })).toBe('Inside')
+	})
+
+	test('a frame inside an embedded frame is not embedded again', () => {
+		const outer = box('o', { type: 'frame', name: 'Outer', w: 800, h: 800 })
+		const inner = box('i', { type: 'frame', name: 'Inner', w: 200, h: 200 }, 100, 100)
+		expect(elementsAsMarkdown([inner, outer], links)).toBe('![[Draw#Outer]]')
+	})
+
+	test('shapes copied with text: only the text is Markdown, and the shapes still paste back', () => {
+		const els = [box('r', {}), box('s', { text: 'Label' }, 0, 100)]
+		const text = copyText(els, links)
+		expect(text).toBe('Label')
+		expect(pastedFrom(text)?.map((el) => el.id)).toEqual(['r', 's'])
+	})
+
+	test('collapsed ideas are part of the list', () => {
+		const els = [box('r', { text: 'Root', mind: {} }), box('a', { text: 'A', mind: { parent: 'r', order: 0, collapsed: true } }), box('a1', { text: 'Hidden', mind: { parent: 'a', order: 0 } })]
+		expect(elementsAsMarkdown(els, links)).toBe('- Root\n\t- A\n\t\t- Hidden')
+	})
+
+	test('a mind map is a nested list, ideas under their parents in order', () => {
+		const els = [
+			box('r', { text: 'Trip', mind: {} }),
+			box('b', { text: 'Packing', mind: { parent: 'r', order: 1 } }),
+			box('a', { text: 'Route', mind: { parent: 'r', order: 0 } }),
+			box('a1', { text: 'Day\none', mind: { parent: 'a', order: 0 } })
+		]
+		expect(elementsAsMarkdown(els, links)).toBe('- Trip\n\t- Route\n\t\t- Day one\n\t- Packing')
+	})
+})
+
+describe('pasting a copy back', () => {
+	test('the copied text gives back the elements it was made from', () => {
+		const image = box('i', { type: 'image', src: 'a.png' })
+		const text = copyText([image], links)
+		expect(text).toBe('![[a.png]]')
+		expect(pastedFrom(text)?.[0]).toEqual(image)
+	})
+
+	test('elements with no Markdown are copied in the drawing’s own form, which still pastes', () => {
+		const shape = box('r', {})
+		const text = copyText([shape], links)
+		expect(text).toBe(toClipboard([shape]))
+		expect(pastedFrom(text)?.[0].id).toBe('r')
+	})
+
+	test('other text is not elements, even text a copy once had before another copy', () => {
+		const first = copyText([box('t', { type: 'text', text: 'One' })], links)
+		copyText([box('u', { type: 'text', text: 'Two' })], links)
+		expect(pastedFrom(first)).toBeNull()
+		expect(pastedFrom('hello')).toBeNull()
+		expect(pastedFrom('')).toBeNull()
+	})
+	test('a copy comes back with Windows line endings and still gives back its elements', () => {
+		const els = [box('a', { type: 'text', text: 'A' }, 0, 0), box('b', { type: 'text', text: 'B' }, 0, 100)]
+		const text = copyText(els, links)
+		expect(text).toBe('A\n\nB')
+		expect(pastedFrom(text.replace(/\n/g, '\r\n') + '\r\n')?.map((el) => el.id)).toEqual(['a', 'b'])
+	})
+
+	test('the elements under the drawing’s own type win, so a copy survives a restart', () => {
+		const shapes = [box('r', {}), box('s', { text: 'Label' }, 0, 100)]
+		// (Another copy since, as after a restart: the text alone would be just the label.)
+		copyText([box('x', { type: 'text', text: 'X' })], links)
+		expect(pastedFrom('Label')).toBeNull()
+		expect(pastedFrom('Label', toClipboard(shapes))?.map((el) => el.id)).toEqual(['r', 's'])
+		// Something that isn't the drawing's form under that type is passed over.
+		expect(pastedFrom('hello', 'nonsense')).toBeNull()
+	})
+})

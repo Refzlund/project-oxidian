@@ -1,0 +1,10 @@
+export { SyncEngine } from './engine';
+export { Api, setupVault, claimInvite, type FileVersion, type HeldFile } from './api';
+export { generateKeys, keysFrom, type StoredKeys } from './keys';
+export { MemoryFs, MemoryStore } from './memory';
+export { plan, brakeTripped, type DiskState, type Step } from './planner';
+export { REMOTE, type LiveNote } from './live-notes';
+export type { EngineEvents } from './events';
+export type { SyncProgress } from './progress';
+export type { TreeRecord } from './tree';
+export * from './ports';

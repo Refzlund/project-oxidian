@@ -1,0 +1,412 @@
+import type { MarkdownPostProcessor, MarkdownPostProcessorContext } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { isCellShaped } from '../sheets/address'
+import { evaluateNote, type Answer, type Evaluation } from './evaluate'
+import { findRendered, renderedEndsWith } from './query'
+import { braceTarget, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
+import {
+	bracePlaces,
+	bracesBetween,
+	fillBraces,
+	findRun,
+	firstAtOrAfter,
+	pageBraces,
+	pairBraces,
+	type BracePlaces,
+	type PageBrace
+} from './page-braces'
+import { variableNameSource } from './reference'
+import { sectionStart } from './section-anchor'
+import {
+	answerClass,
+	answerText,
+	answerValueText,
+	cellNameWarning,
+	cellNameWarningClass,
+	formulaErrorClass,
+	referenceClass,
+	renderReference
+} from './render'
+import { lineRange, type Query, type Reference, type Scan } from './scan'
+import type { VariablesService } from './service'
+
+/**
+ * Elements of a section whose text holds nothing to work on: code, maths, embeds (their own sections), values
+ * already shown, and the page's footnotes, which pair apart (see `replaceFootnotes`).
+ */
+const skipSelector = `code, pre, .math, .frontmatter, script, style, .internal-embed, .markdown-embed, .footnotes, .${referenceClass}, .${answerClass}`
+const emptyScan: Scan = { assignments: [], equations: [], references: [], queries: [] }
+
+/**
+ * Reading view: replaces `{{...}}` with its value and shows the answer after each `... =`,
+ * both as seen at that point in the note.
+ */
+export function variablesReadingView(plugin: OxidianPlugin, service: VariablesService): MarkdownPostProcessor {
+	return (el, ctx) => {
+		const { variables, math } = plugin.settings.data
+		const showValues = variables.enabled && variables.readingView && !!el.textContent?.includes('{{')
+		const showAnswers = math.enabled && math.readingView && !!el.textContent?.includes('=')
+		const showWarnings = variables.enabled && variables.readingView && !!el.textContent?.includes('=')
+
+		// The section's place in the note decides which assignments come before it.
+		const info = ctx.getSectionInfo(el)
+		if (!info) {
+			if (!variables.enabled || !variables.readingView) return
+			return showWithoutPlace(plugin, service, el, ctx, showValues)
+		}
+		if (!showValues && !showAnswers && !showWarnings) return
+
+		const noteScan = service.scan(info.text, ctx.sourcePath)
+		const evaluation = service.evaluate(noteScan, ctx.sourcePath)
+		const [from, to] = lineRange(info.text, info.lineStart, info.lineEnd)
+		const sectionAnswers = evaluation.answers.filter((a) => a.query.start >= from && a.query.start < to)
+		if (showWarnings) {
+			markCellNameAssignments(el)
+			const plain = noteScan.assignments.filter((a) => a.source === 'plain' && a.start >= from && a.start < to)
+			markPlainCellNameAssignments(el, new Set(plain.map((a) => a.name).filter(isCellShaped)))
+		}
+		if (showAnswers) {
+			// Formulas without a closing `=` are found by their text; everything else ends in `=`.
+			addAnswers(el, sectionAnswers.filter(({ query }) => !query.written && !query.withEquals))
+			addFormulaAnswers(el, sectionAnswers.filter(({ query }) => query.formula))
+		}
+		if (showValues) {
+			const places = bracePlaces(noteScan)
+			const inCalculation = (position: number) => sectionAnswers.some(({ query }) => query.start <= position && position < query.end)
+			const braces: SourceBraces = { braces: bracesBetween(places.inPlace, from, to), escaped: places.escaped, atEnd: false }
+			replaceReferences(el, service, evaluation, braces, ctx.sourcePath, inCalculation)
+			replaceFootnotes(el, service, evaluation, places, false, ctx.sourcePath)
+		}
+	}
+}
+
+/**
+ * Embeds and hover previews: no position in the note, so references show the note's end-of-note values,
+ * worked out from its text (never from its `variables` property). Every section, even one with no `{{…}}`
+ * (a heading), records where in the note it is when the page tells, for the sections after it.
+ * @param showValues - whether the section holds a `{{…}}` to show
+ */
+function showWithoutPlace(
+	plugin: OxidianPlugin,
+	service: VariablesService,
+	el: HTMLElement,
+	ctx: MarkdownPostProcessorContext,
+	showValues: boolean
+): Promise<void> | undefined {
+	// The sections of one rendering share its container (an Obsidian field the API doesn't declare).
+	const rendering = (ctx as { containerEl?: HTMLElement }).containerEl ?? null
+	const anchor = sectionStartOnPage(plugin, ctx.sourcePath, el, rendering, !rendering || !runEnds.has(rendering))
+	if (rendering && anchor !== null) runEnds.set(rendering, anchor)
+	if (!showValues) return
+
+	return noteText(plugin, ctx.sourcePath).then((text) => {
+		const noteScan = text === null ? null : service.scan(text, ctx.sourcePath)
+		const evaluation = noteScan ? service.evaluate(noteScan, ctx.sourcePath) : evaluateNote(emptyScan, service.contextFor(ctx.sourcePath))
+		const places = noteScan ? bracePlaces(noteScan) : null
+		const braces: SourceBraces = {
+			braces: places?.inPlace ?? null,
+			escaped: places?.escaped ?? new Set(),
+			atEnd: true,
+			run: { rendering, anchor }
+		}
+		replaceReferences(el, service, evaluation, braces, ctx.sourcePath)
+		replaceFootnotes(el, service, evaluation, places, true, ctx.sourcePath)
+	})
+}
+
+async function noteText(plugin: OxidianPlugin, path: string): Promise<string | null> {
+	const file = plugin.app.vault.getFileByPath(path)
+	if (!file || file.extension !== 'md') return null
+	try {
+		return await plugin.app.vault.cachedRead(file)
+	} catch {
+		return null
+	}
+}
+
+// Rendered text ending a calculation: `=`, maybe followed by spaces and a literal `**`/`__`
+// (`**… = **` isn't bold in Markdown, because of the space before the closing marker).
+const endsWithEquals = /=\s*(?:\*\*|__)?\s*$/
+
+/**
+ * Puts each answer right after its calculation's `=`, in order. Rendering trims spaces (table cells
+ * always), so a space is always put between the `=` and the answer.
+ */
+function addAnswers(el: HTMLElement, answers: Answer[]) {
+	let next = 0
+	for (const node of textNodes(el, (text) => endsWithEquals.test(text))) {
+		const index = answers.findIndex((a, i) => i >= next && renderedEndsWith(node.data, a.query.expression))
+		if (index === -1) continue
+		next = index + 1
+		const answer = answers[index]
+		const value = answerValueText(answer)
+		if (answerText(answer) === null || value === null) continue
+		node.splitText(node.data.lastIndexOf('=') + 1)
+		node.after(createSpan({ cls: answerClass, text: ` ${value}` }))
+	}
+}
+
+/**
+ * `=` formulas, found by their text in order: the answer goes after a formula without a closing `=`
+ * (` = 147`), and a formula whose answer is an error is marked, with the reason on hover. Must run
+ * before references are replaced, while the formula's `{{…}}` is still text.
+ */
+function addFormulaAnswers(el: HTMLElement, answers: Answer[]) {
+	const nodes = textNodes(el, (text) => text.includes('='))
+	// Where the previous formula ended: formulas are found in order, each one moving the search on,
+	// whether it gets an answer here or not.
+	let index = 0
+	let from = 0
+
+	/** Where the next whole formula is (see `isWholeFormula`); null when it isn't on the page. */
+	const findNext = (query: Query): { at: number; found: [number, number] } | null => {
+		for (let at = index, offset = from; at < nodes.length; at++, offset = 0) {
+			const data = nodes[at].data
+			for (let found = findRendered(data, query.expression, offset); found; found = findRendered(data, query.expression, found[0] + 1)) {
+				if (isWholeFormula(data, found, query)) return { at, found }
+			}
+		}
+		return null
+	}
+
+	for (const answer of answers) {
+		const { query, result } = answer
+		// Rendered Markdown can split a formula over several text nodes (`=2*3*4` gets italics); those are skipped.
+		const match = findNext(query)
+		if (!match) continue
+		const [start, end] = match.found
+		index = match.at
+		from = end
+		const showsAnswer = query.withEquals && 'value' in result
+		if (!showsAnswer && !('error' in result)) continue
+
+		const node = nodes[match.at]
+		const rest = node.splitText(end)
+		if ('error' in result) {
+			const formula = node.splitText(start)
+			const marked = createSpan({ cls: formulaErrorClass, text: formula.data })
+			marked.setAttr('aria-label', result.error)
+			formula.replaceWith(marked)
+		} else {
+			const text = answerText(answer)
+			if (text !== null) node.after(createSpan({ cls: answerClass, text }))
+		}
+		nodes[match.at] = rest
+		from = 0
+	}
+}
+
+/**
+ * Whether the formula found at [start, end) of rendered text is all of it, not the start of a longer one
+ * (`=SUM(1,2)` inside `=SUM(1,2)*2 =`): its `=` starts the text or follows a space or a table border, and
+ * after it comes the end of its line, or ` =` when it ends in one or has its answer written.
+ */
+function isWholeFormula(data: string, [start, end]: [number, number], query: Query): boolean {
+	const before = data[start - 1]
+	if (before !== undefined && !/[\s|]/.test(before)) return false
+	const after = data.slice(end).split('\n')[0]
+	return query.withEquals ? after.trim() === '' : /^\s*=/.test(after)
+}
+
+/**
+ * Bold and inline-code assignments of a variable named like a cell (`**$Q1 = 3**`): marked, with a warning
+ * on hover. Plain ones are `markPlainCellNameAssignments`'.
+ */
+function markCellNameAssignments(el: HTMLElement) {
+	for (const candidate of el.querySelectorAll<HTMLElement>('strong, b, code')) {
+		if (candidate.closest('pre')) continue
+		const name = cellNameAssignment.exec(candidate.textContent ?? '')?.[1]
+		if (!name || !isCellShaped(name)) continue
+		const warning = cellNameWarning(name)
+		candidate.addClass(cellNameWarningClass)
+		candidate.setAttr('aria-label', warning)
+	}
+}
+
+/**
+ * Plain assignments (`$Q1 = 3` starting a line) of a variable named like a cell: the line's text up to any
+ * markup is marked, with a warning on hover.
+ * @param names - the cell-shaped names this section's plain assignments assign, so a line that only looks
+ *   like one (shown as maths, say) stays unmarked
+ */
+function markPlainCellNameAssignments(el: HTMLElement, names: Set<string>) {
+	if (!names.size) return
+	for (const node of textNodes(el, (text) => cellNameAssignment.test(text))) {
+		const name = cellNameAssignment.exec(node.data)?.[1]
+		if (!name || !names.has(name) || !startsLine(node)) continue
+		const warning = cellNameWarning(name)
+		const marked = createSpan({ cls: cellNameWarningClass, text: node.data })
+		marked.setAttr('aria-label', warning)
+		node.replaceWith(marked)
+	}
+}
+
+/**
+ * Whether rendered text starts a line of a paragraph, list item or heading: only empty elements (a task's
+ * checkbox, a list bullet) come before it since the block's start or a line break.
+ */
+function startsLine(node: Text): boolean {
+	if (!/^(?:P|LI|H[1-6])$/.test(node.parentElement?.tagName ?? '')) return false
+	for (let sibling = node.previousSibling; sibling && sibling.nodeName !== 'BR'; sibling = sibling.previousSibling) {
+		if (sibling.textContent?.trim()) return false
+	}
+	return true
+}
+
+// Rendering drops the `\` of `\$`, so a rendered assignment always starts with `$`.
+const cellNameAssignment = new RegExp(`^\\s*\\$(${variableNameSource})\\s*=`, 'u')
+
+/** The note's `{{…}}` a section's page is paired with (see `replaceReferences`). */
+interface SourceBraces {
+	/**
+	 * The note's `{{…}}` the page can show here, in order; null when the note's text is unknown (a canvas card
+	 * rendered without its text, say), so a calculation is worked out without a pair, as before pairing.
+	 */
+	braces: Reference[] | null
+	/** Those that show as text and work nothing out (see `Scan.escaped`). */
+	escaped: ReadonlySet<Reference>
+	/**
+	 * Embeds and hover previews, which have no place in the note: a reference shows its end-of-note value,
+	 * and so does a `{{$x = …}}` (its variable's), since working it out again at the end would count what it
+	 * added twice.
+	 */
+	atEnd: boolean
+	/**
+	 * `braces` are the whole note's, for a section with no place in it: the page pairs with the run of them
+	 * that reads as its own (see `pairsFor`).
+	 */
+	run?: {
+		/** What the sections of one rendering share (its container), or null. */
+		rendering: object | null
+		/** Where in the note the section is known to start (see `sectionStart`), or null. */
+		anchor: number | null
+	}
+}
+
+/**
+ * By rendering (an embed or hover preview), where in its note the last section ended, or the next one is
+ * known to start (see `pairsFor`).
+ */
+const runEnds = new WeakMap<object, number>()
+
+/**
+ * Pairs the page's `{{…}}` with the note's (see `SourceBraces`). A section with no place in the note pairs
+ * with the run of the note's `{{…}}` that reads as its own, searched from where the section is known to
+ * start: its heading or its embed's subpath, or where the rendering's previous section ended (sections
+ * render in order). A run found only by its text, from the top, may read the same elsewhere too: then
+ * nothing tells an escaped `{{…}}` from a counted one, and no calculation is paired with an escaped one.
+ */
+function pairsFor(page: PageBrace[], braces: SourceBraces): (Reference | null)[] {
+	const source = braces.braces
+	if (!source) return page.map(() => null)
+	if (!braces.run) return pairBraces(page, source)
+	const { rendering, anchor } = braces.run
+	const at = anchor ?? (rendering ? runEnds.get(rendering) : undefined)
+	let start = at === undefined ? -1 : findRun(page, source, firstAtOrAfter(source, at))
+	const placed = start !== -1
+	if (!placed) start = findRun(page, source, 0)
+	const ambiguous = !placed && (start === -1 || findRun(page, source, start + 1) !== -1)
+	if (ambiguous) return pairBraces(page, source.filter((brace) => !braces.escaped.has(brace)))
+	if (rendering) runEnds.set(rendering, source[start + page.length - 1].end)
+	return pairBraces(page, source.slice(start, start + page.length))
+}
+
+/**
+ * Where in its note a section with no place given starts, by what its page tells (see `sectionStart` in
+ * section-anchor.ts): a heading the section holds, and, for a rendering's first section, its embed's `src`.
+ * @param rendering - what the sections of one rendering share (its container), for the embed's `src`
+ * @param first - whether no section of the rendering came before
+ */
+function sectionStartOnPage(plugin: OxidianPlugin, path: string, el: HTMLElement, rendering: object | null, first: boolean): number | null {
+	const file = plugin.app.vault.getFileByPath(path)
+	const cache = file ? plugin.app.metadataCache.getFileCache(file) : null
+	if (!cache) return null
+	// `closest` rather than `instanceof`: a popout window has its own `HTMLElement`.
+	const container = rendering && 'closest' in rendering ? (rendering as HTMLElement) : null
+	const embed = first ? (el.closest('.internal-embed[src]') ?? container?.closest('.internal-embed[src]')) : null
+	const heading = (el.matches('[data-heading]') ? el : el.querySelector('[data-heading]'))?.getAttribute('data-heading')
+	return sectionStart(cache, { heading: heading || null, src: embed?.getAttribute('src') ?? null })
+}
+
+/**
+ * Replaces each `{{…}}` with its value as seen at its place in the note. The page's `{{…}}` are paired in
+ * order with the note's (`braces`), by their text: a calculation paired with an escaped one, or with none
+ * (it was in code or maths, say), stays text, and so does any `{{…}}` paired with one in a raw HTML block.
+ * A reference with no pair shows its end-of-note value, as before.
+ * @param root - the section, or one of the page's footnotes
+ * @param inCalculation - whether a reference at a source position is part of a calculation or formula
+ *   (a range then shows as its values instead of a table)
+ */
+function replaceReferences(
+	root: HTMLElement,
+	service: VariablesService,
+	evaluation: Evaluation,
+	braces: SourceBraces,
+	sourcePath: string,
+	inCalculation: (position: number) => boolean = () => false
+) {
+	const page = pageBraces(root, skipSelector)
+	if (!page.length) return
+	const pairs = pairsFor(page, braces)
+	const atEnd = Number.POSITIVE_INFINITY
+
+	/** The element for a page `{{…}}` paired with the note's `pair`, or null to leave it as text. */
+	const valueFor = (brace: PageBrace, pair: Reference | null): HTMLElement | null => {
+		// One Markdown split over elements is read as the note writes it.
+		const raw = brace.whole ? brace.raw : pair?.raw
+		if (raw === undefined) return null
+		const target = braceTarget(raw)
+		if (!target) return null
+		if (pair && braces.escaped.has(pair)) return null
+		if (isInlineCalculation(target) && !pair && braces.braces) return null
+		if (braces.atEnd) {
+			const counted: BraceTarget = target.kind === 'assignment' && !hasOptionBar(target.expression) ? { kind: 'variable', name: target.name } : target
+			return renderReference(service, evaluation.resolve(counted, atEnd), raw, target, sourcePath)
+		}
+		const position = pair?.start ?? atEnd
+		const result = evaluation.resolve(target, position)
+		return renderReference(service, result, raw, target, sourcePath, undefined, inCalculation(position))
+	}
+
+	fillBraces(page, page.map((brace, i) => valueFor(brace, pairs[i])))
+}
+
+/**
+ * The page's footnotes (`section.footnotes`, its items numbered `fn-1-…` in order): each one's `{{…}}` pair
+ * with the note's in that footnote's text, wherever its definition or inline footnote sits.
+ * @param places - the note's `{{…}}` by where they show; null when the note's text is unknown
+ */
+function replaceFootnotes(
+	el: HTMLElement,
+	service: VariablesService,
+	evaluation: Evaluation,
+	places: BracePlaces | null,
+	atEnd: boolean,
+	sourcePath: string
+) {
+	const inCalculation = (position: number) => evaluation.answers.some(({ query }) => query.start <= position && position < query.end)
+	for (const item of el.querySelectorAll<HTMLElement>('.footnotes li[data-footnote-id]')) {
+		const number = Number(/^fn-(\d+)/.exec(item.getAttribute('data-footnote-id') ?? '')?.[1])
+		const braces: SourceBraces = {
+			braces: places ? (places.byFootnote.get(number) ?? []) : null,
+			escaped: places?.escaped ?? new Set(),
+			atEnd
+		}
+		replaceReferences(item, service, evaluation, braces, sourcePath, inCalculation)
+	}
+}
+
+/** Text nodes of `root` whose text is `wanted`, outside code, maths, embeds and values already shown. */
+function textNodes(root: HTMLElement, wanted: (text: string) => boolean): Text[] {
+	const nodes: Text[] = []
+	const walker = root.doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		const text = node as Text
+		if (!wanted(text.data)) continue
+		// Only what is inside the section counts: an embed's own sections sit inside the embedding note's.
+		const skipped = text.parentElement?.closest(skipSelector)
+		if (skipped && root.contains(skipped)) continue
+		nodes.push(text)
+	}
+	return nodes
+}

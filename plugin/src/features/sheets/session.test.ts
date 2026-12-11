@@ -1,0 +1,98 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { compileModule } from 'svelte/compiler'
+import { parseRange } from './address'
+import { fillTyped } from './commands'
+import { cellAt } from './edit'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import type { Spreadsheet } from './model'
+import type { SheetSession as Session } from './session.svelte'
+
+/*
+	The real `SheetSession`, compiled for bun: its runes only run once Svelte's compiler has turned them
+	into its runtime's calls, which bun's own loader doesn't do. The session module (and the one rune module
+	it imports) is compiled into a scratch folder with every import made absolute, so the rest of the
+	plugin's modules are the very ones the other tests load.
+
+	→ NOTE: other test files stand a fake in for `./session.svelte` (`mock.module`); this copy has its own
+	  path, so it is never the fake, whichever file runs first.
+*/
+
+const here = import.meta.dir
+const runeModules = ['session', 'markdown-cells']
+
+/** A rune module compiled to plain JavaScript, its imports pointing at absolute paths. */
+async function compiled(name: string): Promise<string> {
+	const source = await Bun.file(join(here, `${name}.svelte.ts`)).text()
+	const javascript = new Bun.Transpiler({ loader: 'ts' }).transformSync(source)
+	const code = compileModule(javascript, { filename: `${name}.svelte.js`, generate: 'client' }).js.code
+	return code.replace(/from\s*["']([^"']+)["']/g, (_, specifier: string) => {
+		const rune = runeModules.find((other) => specifier === `./${other}.svelte`)
+		if (rune) return `from './${rune}.svelte.js'`
+		const path = specifier.startsWith('.') ? join(here, specifier) : Bun.resolveSync(specifier, here)
+		return `from ${JSON.stringify(path.replace(/\\/g, '/'))}`
+	})
+}
+
+let SheetSession: typeof Session
+let folder = ''
+
+beforeAll(async () => {
+	folder = mkdtempSync(join(tmpdir(), 'oxidian-session-'))
+	for (const name of runeModules) await Bun.write(join(folder, `${name}.svelte.js`), await compiled(name))
+	SheetSession = (await import(join(folder, 'session.svelte.js'))).SheetSession
+})
+
+afterAll(() => rmSync(folder, { recursive: true, force: true }))
+
+/** A real session on a spreadsheet, its active cell at `cell`. */
+function sessionOn(spreadsheet: Spreadsheet, cell: string): Session {
+	const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof Session>[0])
+	session.load(spreadsheet, true)
+	session.select(parseRange(cell)!.start)
+	return session
+}
+
+const inputAt = (session: Session, cell: string) => cellAt(session.spreadsheet, 's1', parseRange(cell)!.start)?.input
+
+describe('what a cell draws, for fitting a column or row to it', () => {
+	test('a named cell draws what is written (and its answer), not its value; others their value', () => {
+		const session = sessionOn(spreadsheetWith({ A1: '$total = 2+3', A2: '**$asks = 2+3 =**', A3: '=2+3', A4: '{{$set = 2+3}}' }), 'A1')
+		expect(['A1', 'A2', 'A3', 'A4'].map((cell) => session.drawn(parseRange(cell)!.start.row, 0))).toEqual(['$total = 2+3', '$asks = 2+3 = 5', '5', '5'])
+		expect(session.shown(0, 0)).toBe('5')
+	})
+})
+
+describe('typing in a cell with Markdown emphasis (the real session)', () => {
+	test('opened on its input (F2, Enter), the caret is inside the emphasis, at the end of the formula', () => {
+		const session = sessionOn(spreadsheetWith({ A1: '1', B1: '**=SUM(A1:A3)**' }), 'B1')
+		session.startEdit()
+		expect(session.editing?.text).toBe('**=SUM(A1:A3)**')
+		expect(session.editing?.caret).toBe('**=SUM(A1:A3)'.length)
+	})
+
+	test('typed over, the new value keeps the emphasis; opened and changed, the text is written as it stands', () => {
+		const session = sessionOn(spreadsheetWith({ C1: '**5**', C2: '**6**' }), 'C1')
+		session.startEdit({ text: '7' })
+		session.commitEdit(null)
+		expect(inputAt(session, 'C1')).toBe('**7**')
+
+		session.select(parseRange('C2')!.start)
+		session.startEdit()
+		session.updateEdit('8', 1)
+		session.commitEdit(null)
+		expect(inputAt(session, 'C2')).toBe('8')
+	})
+
+	test('Ctrl/Cmd+Enter after opening a cell: that cell takes the text as written, the others keep their emphasis', () => {
+		const session = sessionOn(spreadsheetWith({ C1: '**5**', C2: '*6*' }), 'C1')
+		const both = parseRange('C1:C2')!
+		session.selection = { ranges: [both], active: both.start, focus: both.end }
+		session.startEdit()
+		session.updateEdit('9', 1)
+		session.commitToSelection(fillTyped)
+		expect([inputAt(session, 'C1'), inputAt(session, 'C2')]).toEqual(['9', '*9*'])
+	})
+})

@@ -1,0 +1,245 @@
+import { createFactsReader, isPrivate, START, type ParserState } from '@oxidian/metadata';
+import { docFrom, fileOfKey, layoutText, segmentKey, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
+import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
+import { factsOf, type NoteFacts, type NoteHost } from './notes';
+import type { Sql } from './sql';
+
+interface SegFacts {
+	key: string;
+	start: ParserState;
+	end: ParserState;
+	facts: FileFacts | { error: string };
+}
+
+/**
+ * A note's segments: the layout (which segment documents, in order), and its facts read segment by segment with
+ * the parser's exact state carried across each boundary, so `#secret` after a code block opened in the previous
+ * segment reads as if the note were read whole. Only the segments an edit touches are loaded; the following ones
+ * are read again only while their start state changes.
+ */
+export class NoteSegments {
+	constructor(
+		private readonly sql: Sql,
+		private readonly notes: NoteHost
+	) {}
+
+	layout(fileId: string): Layout {
+		const row = this.sql.all<{ layout: number; keys: string }>('SELECT layout, keys FROM note_layouts WHERE file_id = ?', fileId)[0];
+		return row ? { layout: row.layout, keys: JSON.parse(row.keys) as string[] } : singleLayout(fileId);
+	}
+
+	segmented(fileId: string): boolean {
+		return this.layout(fileId).keys[0] !== fileId;
+	}
+
+	/** A new note: one update (a small note, keyed by its file id) or one per segment, in order. */
+	create(fileId: string, updates: Uint8Array[], path: string): NoteFacts {
+		if (updates.length === 1) return this.notes.create(fileId, updates[0], path);
+		const keys = updates.map((_, i) => segmentKey(fileId, i + 1));
+		updates.forEach((u, i) => {
+			const text = this.notes.createSegment(keys[i], u);
+			if (text.length > LIMITS.segmentHardCap) throw new SyncError('too-large');
+		});
+		this.sql.run('INSERT INTO note_layouts (file_id, layout, keys, next) VALUES (?, 1, ?, ?)', fileId, JSON.stringify(keys), keys.length + 1);
+		return this.readFrom(fileId, path, 0, true);
+	}
+
+	/** The whole note's text (for widgets and subscriptions, which only ask for small notes). */
+	text(fileId: string): string {
+		return this.layout(fileId)
+			.keys.map((k) => this.notes.text(k))
+			.join('');
+	}
+
+	/**
+	 * One live edit to one segment. Refused when the segment isn't in the note's current layout (the device then
+	 * fetches the new one), or when it would push the segment past the hard cap. Returns the note's facts when its
+	 * text changed (null: unchanged), or null when the update changed nothing at all.
+	 */
+	/** `before` and `after`: the segment's text before and after this update. */
+	apply(key: string, update: Uint8Array, path: string, wasPrivate: boolean): { facts: NoteFacts | null; before: string; after: string } | null {
+		const fileId = fileOfKey(key);
+		const layout = this.layout(fileId);
+		const at = layout.keys.indexOf(key);
+		if (at < 0) throw new SyncError('old-epoch');
+		if (layout.keys.length === 1 && key === fileId) {
+			const r = this.notes.apply(key, update, path, wasPrivate, { check: (t) => this.cap(t) });
+			return r && { facts: r.facts, before: r.before, after: r.after };
+		}
+		const r = this.notes.apply(key, update, path, wasPrivate, { facts: false, check: (t) => this.cap(t) });
+		if (!r) return null;
+		return { facts: r.textChanged ? this.readFrom(fileId, path, at, wasPrivate) : null, before: r.before, after: r.after };
+	}
+
+	private cap(text: string): void {
+		if (text.length > LIMITS.segmentHardCap) throw new SyncError('too-large');
+	}
+
+	/**
+	 * A layout change: \`replace\` (adjacent keys of layout \`base\`) becomes new segments made from \`updates\`. Refused
+	 * when the layout moved on, when any replaced segment changed since the proposer saw it (its state vector), or
+	 * when the new segments don't hold exactly the same text: nobody's keystrokes are cut out.
+	 */
+	propose(fileId: string, base: number, replace: string[], svs: Uint8Array[], updates: Uint8Array[], path: string, wasPrivate: boolean): { layout: Layout; facts: NoteFacts } {
+		const current = this.layout(fileId);
+		if (current.layout !== base) throw new SyncError('conflict');
+		const at = current.keys.indexOf(replace[0]);
+		if (at < 0 || replace.length !== svs.length || replace.some((k, i) => current.keys[at + i] !== k) || !updates.length) throw new SyncError('bad-request');
+		let oldText = '';
+		replace.forEach((k, i) => {
+			if (!sameVector(this.notes.stateVector(k), svs[i])) throw new SyncError('conflict');
+			oldText += this.notes.text(k);
+		});
+		const docs = updates.map((u) => {
+			try {
+				return docFrom(u);
+			} catch {
+				throw new SyncError('bad-request');
+			}
+		});
+		const newText = docs.map((d) => textOf(d).toString()).join('');
+		docs.forEach((d) => d.destroy());
+		if (newText !== oldText) throw new SyncError('bad-request');
+		return this.replaceSegments(fileId, current, at, replace.length, updates, path, wasPrivate);
+	}
+
+	/**
+	 * The server's own split, near the cap: from its own current text, which can't be out of date, so people
+	 * typing nonstop in one growing segment never hit the cap.
+	 */
+	splitIfNear(key: string, path: string, wasPrivate: boolean): { layout: Layout; facts: NoteFacts } | null {
+		const text = this.notes.text(key);
+		if (text.length <= (LIMITS.segmentHardCap * 3) / 4) return null;
+		const fileId = fileOfKey(key);
+		const current = this.layout(fileId);
+		const at = current.keys.indexOf(key);
+		const cut = splitPoint(text, at === 0);
+		if (cut <= 0 || cut >= text.length) return null;
+		return this.replaceSegments(fileId, current, at, 1, [freshUpdate(text.slice(0, cut)), freshUpdate(text.slice(cut))], path, wasPrivate);
+	}
+
+	/** The whole note's text replaced by new segments (laid out at the usual sizes), a new layout. */
+	rewrite(fileId: string, text: string, path: string, wasPrivate: boolean): { layout: Layout; facts: NoteFacts } {
+		const sizes = { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap };
+		const pieces = text.length > sizes.splitAt ? layoutText(text, sizes) : [text];
+		if (!pieces) throw new SyncError('too-large');
+		const current = this.layout(fileId);
+		return this.replaceSegments(fileId, current, 0, current.keys.length, pieces.map(freshUpdate), path, wasPrivate);
+	}
+
+	private replaceSegments(fileId: string, current: Layout, at: number, count: number, updates: Uint8Array[], path: string, wasPrivate: boolean) {
+		const row = this.sql.all<{ next: number }>('SELECT next FROM note_layouts WHERE file_id = ?', fileId)[0];
+		let next = row?.next ?? 1;
+		const fresh = updates.map(() => segmentKey(fileId, next++));
+		updates.forEach((u, i) => {
+			if (this.notes.createSegment(fresh[i], u).length > LIMITS.segmentHardCap) throw new SyncError('too-large');
+		});
+		const keys = [...current.keys.slice(0, at), ...fresh, ...current.keys.slice(at + count)];
+		const layout = { layout: current.layout + 1, keys };
+		this.sql.run(
+			`INSERT INTO note_layouts (file_id, layout, keys, next) VALUES (?, ?, ?, ?)
+			 ON CONFLICT (file_id) DO UPDATE SET layout = excluded.layout, keys = excluded.keys, next = excluded.next`,
+			fileId,
+			layout.layout,
+			JSON.stringify(keys),
+			next
+		);
+		for (const k of current.keys.slice(at, at + count)) {
+			this.notes.remove(k);
+			this.sql.run('DELETE FROM seg_facts WHERE seg_key = ?', k);
+		}
+		return { layout, facts: keys.length === 1 && keys[0] === fileId ? factsOf(path, this.notes.text(fileId), wasPrivate) : this.readFrom(fileId, path, at, wasPrivate) };
+	}
+
+	/** Forgets every loaded segment of a note (deleted, or hidden from everyone loaded). */
+	forget(fileId: string): void {
+		for (const k of this.layout(fileId).keys) this.notes.forget(k);
+	}
+
+	/**
+	 * Reads segment facts from segment \`from\` on, each starting from the end state of the one before, and stops
+	 * once a segment's start state is what it was (the rest can't have changed). Returns the note's facts.
+	 */
+	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean): NoteFacts {
+		const keys = this.layout(fileId).keys;
+		const stored = new Map(
+			this.sql
+				.all<{ seg_key: string; start_state: string; end_state: string; facts: string }>('SELECT * FROM seg_facts WHERE file_id = ?', fileId)
+				.map((r) => [r.seg_key, { key: r.seg_key, start: JSON.parse(r.start_state), end: JSON.parse(r.end_state), facts: JSON.parse(r.facts) } as SegFacts])
+		);
+		let start: ParserState = from === 0 ? START : (stored.get(keys[from - 1])?.end ?? START);
+		for (let i = from; i < keys.length; i++) {
+			const before = stored.get(keys[i]);
+			if (i > from && before && JSON.stringify(before.start) === JSON.stringify(start)) break;
+			const reader = createFactsReader(path, start);
+			reader.push(this.notes.text(keys[i]));
+			const { facts, endState } = reader.end(i === keys.length - 1);
+			const seg: SegFacts = { key: keys[i], start, end: endState, facts: facts.ok ? facts.value : { error: facts.error.error } };
+			stored.set(keys[i], seg);
+			this.sql.run(
+				`INSERT INTO seg_facts (seg_key, file_id, start_state, end_state, facts) VALUES (?, ?, ?, ?, ?)
+				 ON CONFLICT (seg_key) DO UPDATE SET start_state = excluded.start_state, end_state = excluded.end_state, facts = excluded.facts`,
+				keys[i],
+				fileId,
+				JSON.stringify(start),
+				JSON.stringify(endState),
+				JSON.stringify(seg.facts)
+			);
+			start = endState;
+		}
+		return combine(keys.map((k) => stored.get(k)), wasPrivate);
+	}
+}
+
+/** Properties from the first segment; tags, links and embeds from all; unknown if any segment is (failing closed). */
+function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
+	const all = segs.map((s) => s?.facts ?? { error: 'unread' });
+	const bad = all.find((f): f is { error: string } => 'error' in f);
+	if (bad) return { private: wasPrivate, facts: JSON.stringify({ error: bad.error }) };
+	const ok = all as FileFacts[];
+	const uniq = (xs: string[]) => [...new Set(xs)];
+	const facts: FileFacts = {
+		properties: ok[0].properties,
+		tags: uniq(ok.flatMap((f) => f.tags)),
+		links: uniq(ok.flatMap((f) => f.links)),
+		embeds: uniq(ok.flatMap((f) => f.embeds)),
+		hasCode: ok.some((f) => f.hasCode)
+	};
+	return { private: isPrivate(facts.properties), facts: JSON.stringify(facts) };
+}
+
+function sameVector(a: Uint8Array, b: Uint8Array): boolean {
+	const da = Y.decodeStateVector(a);
+	const db = Y.decodeStateVector(b);
+	if (da.size !== db.size) return false;
+	for (const [k, v] of da) if (db.get(k) !== v) return false;
+	return true;
+}
+
+function freshUpdate(text: string): Uint8Array {
+	const d = new Y.Doc();
+	textOf(d).insert(0, text);
+	const u = Y.encodeStateAsUpdate(d);
+	d.destroy();
+	return u;
+}
+
+/** Where the server cuts a segment in two: a line start near the middle (after the frontmatter in the first). */
+function splitPoint(text: string, first: boolean): number {
+	const mid = Math.floor(text.length / 2);
+	let fm = 0;
+	if (first && text.startsWith('---')) {
+		const m = /\r?\n---[ \t]*(\r?\n|$)/g;
+		m.lastIndex = 3;
+		const r = m.exec(text);
+		fm = r ? r.index + r[0].length : 0;
+	}
+	const after = text.indexOf('\n', Math.max(mid, fm));
+	if (after !== -1 && after + 1 < text.length) return after + 1;
+	const before = text.lastIndexOf('\n', mid);
+	if (before > fm) return before + 1;
+	let p = Math.max(mid, fm);
+	if (/[\uDC00-\uDFFF]/.test(text[p] ?? '')) p--;
+	if (text[p - 1] === '\r' && text[p] === '\n') p--;
+	return p;
+}

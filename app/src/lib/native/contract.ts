@@ -1,0 +1,207 @@
+/*
+	──────────────────────────────
+	   The Svelte ↔ Kotlin bridge
+	──────────────────────────────
+	The app's screens are SvelteKit; everything that must run while the app is
+	closed (sync, reminders, widgets, push) is native Kotlin. They meet only here.
+
+	→ KEY: every call is `invoke('companion_call', { method, args })`, a Rust command that
+	  forwards to the Kotlin `CompanionPlugin` (one forwarder instead of one Rust command per method).
+	→ Native → JS events arrive through `addPluginListener('companion', <event>, cb)`.
+	→ The Kotlin side owns the data: the webview never talks to the server itself, so the
+	  widgets, the reminders and the screens always show the same local copy.
+*/
+
+/** The server and vault the app is paired with. */
+export interface Pairing {
+	/** The server's base URL, such as `https://oxidian-sync.example.workers.dev`. */
+	server: string
+	vaultId: string
+	/** The person's name and this device's name, as the server knows them. */
+	personName: string
+	deviceName: string
+	/** Folders the app's key may see (the server's answer, not a wish). */
+	folders: string[]
+}
+
+/** Whether reminders can ring, for the settings screen and Obsidian's "is the phone reminding" check. */
+export interface ReminderHealth {
+	notifications: boolean
+	exactAlarms: boolean
+	/** Android's full-screen permission, needed only for alarm-style calendars. */
+	fullScreen: boolean
+	/** When the planned reminders run out, ms since epoch; null when nothing is planned. */
+	plannedUntil: number | null
+	/** How many reminders are scheduled right now. */
+	scheduled: number
+}
+
+/** The app's state, for the settings screen and the first-run flow. */
+export interface Status {
+	pairing: Pairing | null
+	/** ms since epoch of the last successful fetch; null before the first. */
+	lastSync: number | null
+	/** True while a fetch is running. */
+	syncing: boolean
+	/** The last sync error's code (`offline`, `unauthorized`, `revoked`, …), or null. */
+	syncError: string | null
+	push: {
+		/** False when this build has no Firebase config or Google Play services are missing. */
+		available: boolean
+		registered: boolean
+		/** True when Google has recently delivered urgent pushes at normal priority. */
+		delayed: boolean
+	}
+	reminders: ReminderHealth
+	/** True when Samsung/Android has put the app to sleep (background restricted / battery optimised). */
+	sleeping: boolean
+	/** Edits waiting to be sent. */
+	queued: number
+	/** `play` or `direct`: which build this is (the donate link exists only in `direct`). */
+	flavor: 'play' | 'direct'
+	version: string
+}
+
+/** One note from a subscription, as the server sent it. */
+export interface NoteItem {
+	fileId: string
+	path: string
+	properties: Record<string, unknown>
+	/** The note's text, when the subscription asked for it (Ink notes, Note widget notes). */
+	text?: string
+	/** The address and coordinates a linked `Location` points to, when the person may read it. */
+	linkedLocation?: { address: string; coordinates: { lat: number; lng: number } | null } | null
+}
+
+/** Everything the screens show, from the local copy. */
+export interface Snapshot {
+	/** Calendar notes (events and Ink notes) in the calendar folders. */
+	events: NoteItem[]
+	/** `Calendar/Calendars.md`'s properties, or null when the vault has none yet. */
+	calendars: Record<string, unknown> | null
+	/** The Calendars note's file id, for `set-properties` from the settings screen; null when it doesn't exist. */
+	calendarsFileId: string | null
+	/** The notes chosen for Note widgets, by file id. */
+	notes: Record<string, NoteItem>
+	/** ms since epoch of the data. */
+	updated: number | null
+}
+
+/** Small edits, sent as widget commands. Mirrors the server's WidgetCommandSchema. */
+export type Command =
+	| { t: 'set-properties'; fileId: string; set?: Record<string, string | string[] | number | boolean | null>; remove?: string[]; add?: Record<string, string[]>; drop?: Record<string, string[]>; expect?: Record<string, unknown> }
+	| { t: 'add-note'; folder: string; title: string; properties?: Record<string, string | string[] | number | boolean>; body?: string }
+	| { t: 'add-note'; folder: string; name: string; properties?: Record<string, string | string[] | number | boolean>; body?: string }
+	| { t: 'delete-note'; fileId: string }
+	| { t: 'toggle-task'; fileId: string; n: number; done: boolean; expect?: string }
+	| { t: 'add-task'; fileId: string; text: string }
+	/** `height`: the day's height in day units (width 100), written into a NEW Ink note's header. */
+	| { t: 'ink'; day: string; height?: number; add?: unknown[]; remove?: string[] }
+
+/** The outcome of a command. */
+export type CommandResult =
+	/** Applied on the server (or queued offline: `queued: true`). */
+	| { ok: true; queued: boolean; value?: unknown }
+	/** Refused because a property changed elsewhere; `current` holds the server's values. */
+	| { ok: false; error: 'changed'; current: Record<string, unknown> }
+	| { ok: false; error: string }
+
+/** Per-phone preferences (never synced into the vault). */
+export interface Prefs {
+	/**
+	 * Reminders ring alarm-style (full screen, with the alarm sound). Prefs stored with the old per-calendar
+	 * `alarmCalendars` read as on when that list held any calendar (Kotlin `Prefs.fromStored`).
+	 */
+	alarms: boolean
+	snoozeMinutes: number
+	/** 'auto' follows the phone's 24-hour setting. */
+	clock: 'auto' | '24h' | '12h'
+	weekStart: 1 | 7
+}
+
+/** What the free APK's updater knows (the Google Play build: `enabled` false, nothing else). */
+export interface UpdateInfo {
+	/** This build updates itself (the free APK). */
+	enabled: boolean
+	/** This app's version. */
+	current: string
+	/** The newer release on GitHub, or null when this is the latest (or nothing was found yet). */
+	latest: {
+		version: string
+		/** What's new, as its release on GitHub describes it (Markdown). */
+		notes: string
+		/** The release's page on GitHub. */
+		page: string
+		/** The APK's size, in bytes. */
+		size: number
+	} | null
+	/** ms since epoch of the last check; null before the first. */
+	checkedAt: number | null
+	/** Why the last check failed (`offline`), or null. */
+	error: string | null
+	/** Android lets this app hand an update to its installer ("Install unknown apps"). */
+	canInstall: boolean
+}
+
+/** Every method the Kotlin `CompanionPlugin` implements, with its arguments and result. */
+/** The home-screen widgets. */
+export type WidgetKind = 'month' | 'day' | 'list' | 'note'
+
+export interface NativeMethods {
+	status: { args: Record<string, never>; result: Status }
+	/** Pairs from a QR payload `oxidian://pair?s=<server>&v=<vaultId>&c=<code>&n=<vault name>` or the same fields typed in. */
+	pair: { args: { payload: string; deviceName: string }; result: Status }
+	/** Forgets the pairing and every local note (asks the server to revoke this device first when online). */
+	unpair: { args: Record<string, never>; result: Status }
+	snapshot: { args: Record<string, never>; result: Snapshot }
+	/** Fetches now; resolves with the new snapshot. */
+	refresh: { args: Record<string, never>; result: Snapshot }
+	/** Sends (or queues) one edit, then updates the local copy. */
+	command: { args: { cmd: Command }; result: CommandResult }
+	/** Note names within the app's folders, for the Note widget picker. */
+	findNotes: { args: { q: string }; result: { fileId: string; path: string }[] }
+	/** Subscribes a note for a Note widget (and keeps it while any widget shows it). */
+	setNoteWidget: { args: { widgetId: number; fileId: string }; result: Snapshot }
+	getPrefs: { args: Record<string, never>; result: Prefs }
+	setPrefs: { args: { prefs: Partial<Prefs> }; result: Prefs }
+	/** Opens Android's screen for one permission. */
+	requestPermission: { args: { kind: 'notifications' | 'exactAlarm' | 'fullScreen' | 'unrestricted' }; result: Status }
+	/** Opens a note in Obsidian through `obsidian://open`. */
+	openInObsidian: { args: { path: string }; result: null }
+	/** Opens a map app at the coordinates (or searches the address). */
+	openMaps: { args: { address: string; coordinates: string | null }; result: null }
+	/** Asks the home screen to place a widget; `asked` is false when the home screen can't. */
+	addWidget: { args: { kind: WidgetKind }; result: { asked: boolean } }
+	/** Opens a web page in the browser (the donate page, the download page). */
+	openUrl: { args: { url: string }; result: null }
+	/** The free APK's update check: asks GitHub when `force`, or when the last check is a day old. */
+	checkUpdate: { args: { force: boolean }; result: UpdateInfo }
+	/**
+	 * Downloads the newer release, checks it, and opens Android's installer (`installing`); or, when Android
+	 * doesn't allow this app to install yet, opens that setting (`permission`).
+	 */
+	installUpdate: { args: Record<string, never>; result: { state: 'installing' | 'permission' } }
+	/** Where the app was opened from (a widget tap or notification), consumed once. */
+	takeLaunch: { args: Record<string, never>; result: Launch | null }
+}
+
+/** Where a widget or notification wants the app to go. */
+export type Launch =
+	| { to: 'day'; day: string }
+	| { to: 'event'; fileId: string; original: string | null }
+	| { to: 'new'; day: string | null }
+	| { to: 'write'; day: string | null }
+	| { to: 'pick-note'; widgetId: number }
+	| { to: 'note'; fileId: string }
+
+/** Events Kotlin sends to the webview. */
+export interface NativeEvents {
+	/** The local copy changed (after a fetch or an edit). */
+	changed: { updated: number }
+	/** The status changed (sync started/finished, permissions, push). */
+	status: Status
+	/** A widget or notification asked to open somewhere while the app was already open. */
+	launch: Launch
+	/** How far the update's download has got, in bytes (`total` 0 when unknown). */
+	updateProgress: { received: number; total: number }
+}

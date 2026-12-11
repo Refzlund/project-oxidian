@@ -1,0 +1,214 @@
+import type { Sql } from './sql';
+
+/**
+ * Numbered migrations. Never edit one that has shipped (every published release is someone's database); add the
+ * next. A script's statements are split on semicolons, so none may appear inside one (not even in a comment). A
+ * function migration must be safe to run on a database that already has its change.
+ *
+ * access: what each person (other than the owner) may do with each file. A looser level waits in `pending` until
+ * `loosen_at`. `held`: someone else's change tried to open it up, so it stays as strict until the owner shares it.
+ * rules: each owner's sharing rules, in order. A rule with a scope came from a removed person and covers only the
+ * files handed over from them (files.handed_from, a JSON list: a removed admin's files may have come from others). embeds: what each note embeds, as written (lower case).
+ */
+const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
+	`
+	CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+	CREATE TABLE people (
+		person_id TEXT PRIMARY KEY, name TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0,
+		removed INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+	);
+	CREATE TABLE devices (
+		device_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, name TEXT NOT NULL, public_key TEXT NOT NULL,
+		revoked INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+	);
+	CREATE TABLE invites (
+		code TEXT PRIMARY KEY, kind TEXT NOT NULL, person_id TEXT, admin INTEGER NOT NULL DEFAULT 0,
+		created_by TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE files (
+		file_id TEXT PRIMARY KEY, path TEXT NOT NULL, scope TEXT NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL,
+		version INTEGER NOT NULL, hash TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0,
+		mtime INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+		facts TEXT, path_key TEXT NOT NULL, embedded_ever INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE UNIQUE INDEX files_live_path ON files (path_key) WHERE deleted = 0;
+	CREATE TABLE file_chunks (file_id TEXT NOT NULL, version INTEGER NOT NULL, ord INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (file_id, version, ord));
+	CREATE INDEX file_chunks_hash ON file_chunks (hash);
+	CREATE TABLE chunks (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created INTEGER NOT NULL);
+	CREATE TABLE log (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT NOT NULL, action TEXT NOT NULL, path TEXT NOT NULL,
+		from_path TEXT, person TEXT, at INTEGER NOT NULL
+	);
+	CREATE INDEX log_file ON log (file_id, action);
+	CREATE TABLE note_parts (file_id TEXT NOT NULL, upd INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (file_id, upd, part));
+	CREATE TABLE access (
+		file_id TEXT NOT NULL, person_id TEXT NOT NULL, level TEXT NOT NULL, pending TEXT, loosen_at INTEGER,
+		held INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_id, person_id)
+	);
+	CREATE INDEX access_loosen ON access (loosen_at) WHERE loosen_at IS NOT NULL;
+	CREATE TABLE rules (
+		rule_id TEXT NOT NULL, owner TEXT NOT NULL, filter TEXT NOT NULL, who TEXT NOT NULL, level TEXT NOT NULL,
+		ord INTEGER NOT NULL, PRIMARY KEY (owner, rule_id)
+	);
+	CREATE TABLE embeds (note_id TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY (note_id, target));
+	CREATE INDEX embeds_target ON embeds (target);
+	`,
+	// 1 (server 0.1.4): hand-over scopes. Servers 0.1.2 and 0.1.3 already had both columns in migration 0.
+	(sql) => {
+		addColumn(sql, 'files', 'handed_from', 'TEXT');
+		addColumn(sql, 'rules', 'scope', 'TEXT');
+	},
+	// 2 (server 0.1.5): new files wait for the uploading device's live edits (the commit marker).
+	(sql) => {
+		addColumn(sql, 'devices', 'applied_mark', 'INTEGER NOT NULL DEFAULT 0');
+		addColumn(sql, 'files', 'wait_device', 'TEXT');
+		addColumn(sql, 'files', 'wait_mark', 'INTEGER');
+	},
+	// 3 (server 0.1.7): subscriptions, what each matches (with a signature of the data sent), and push tokens.
+	`
+	CREATE TABLE IF NOT EXISTS subscriptions (
+		device_id TEXT NOT NULL, sub_id TEXT NOT NULL, person_id TEXT NOT NULL, spec TEXT NOT NULL,
+		recheck_at INTEGER, version INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (device_id, sub_id)
+	);
+	CREATE TABLE IF NOT EXISTS sub_items (
+		device_id TEXT NOT NULL, sub_id TEXT NOT NULL, file_id TEXT NOT NULL, sig TEXT NOT NULL, item TEXT NOT NULL,
+		PRIMARY KEY (device_id, sub_id, file_id)
+	);
+	CREATE INDEX IF NOT EXISTS sub_items_file ON sub_items (file_id)
+	`,
+	(sql) => addColumn(sql, 'devices', 'push_token', 'TEXT'),
+	// 5 (server 0.1.8): wakes are spaced out per device; one may be due later.
+	(sql) => {
+		addColumn(sql, 'devices', 'last_wake', 'INTEGER');
+		addColumn(sql, 'devices', 'wake_due', 'INTEGER');
+	},
+	// 6 (server 0.1.10): widget apps pair with a limited key.
+	(sql) => addColumn(sql, 'devices', 'kind', "TEXT NOT NULL DEFAULT 'full'"),
+	// 7 (server 0.1.12): the version holding a file's content (renames, hand-overs and deletes raise the version
+	// without new content; an emptied file's content version has no chunks at all).
+	(sql) => {
+		addColumn(sql, 'files', 'content_version', 'INTEGER');
+		sql.run(`UPDATE files SET content_version = COALESCE(
+			(SELECT MAX(fc.version) FROM file_chunks fc WHERE fc.file_id = files.file_id AND fc.version <= files.version),
+			files.version) WHERE content_version IS NULL`);
+	},
+	// 8 (server 0.1.13): migration 7 gave a file emptied before it its old content's version. An empty file's
+	// content has no chunks, which its current version (never given chunks) has too.
+	`UPDATE files SET content_version = version WHERE kind = 'blob' AND size = 0 AND content_version IS NOT version`,
+	// 9 (server 0.1.14): a widget key's folders, chosen when it's paired.
+	(sql) => {
+		addColumn(sql, 'invites', 'folders', 'TEXT');
+		addColumn(sql, 'devices', 'folders', 'TEXT');
+	},
+	// 10 (server 0.1.14): versions of files that aren't notes, kept for a while after they're replaced, and clean-up
+	// of chunks no version uses.
+	(sql) => {
+		sql.run(`CREATE TABLE IF NOT EXISTS blob_versions (
+			file_id TEXT NOT NULL, version INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+			created INTEGER NOT NULL, replaced INTEGER, by_person TEXT, PRIMARY KEY (file_id, version)
+		)`);
+		sql.run('CREATE INDEX IF NOT EXISTS blob_versions_replaced ON blob_versions (replaced) WHERE replaced IS NOT NULL');
+		sql.run('CREATE TABLE IF NOT EXISTS gc_pending (hash TEXT PRIMARY KEY)');
+		addColumn(sql, 'chunks', 'unused_since', 'INTEGER');
+		addColumn(sql, 'chunks', 'offered', 'INTEGER');
+		// Existing files: their current content is the current version; older versions with chunks count as replaced now.
+		const now = Date.now();
+		sql.run(`INSERT OR IGNORE INTO blob_versions (file_id, version, hash, size, mtime, created, replaced)
+			SELECT file_id, COALESCE(content_version, version), hash, size, mtime, 0, CASE WHEN deleted = 1 THEN ? END
+			FROM files WHERE kind = 'blob'`, now);
+		sql.run(`INSERT OR IGNORE INTO blob_versions (file_id, version, hash, size, mtime, created, replaced)
+			SELECT DISTINCT fc.file_id, fc.version, '', 0, 0, 0, ? FROM file_chunks fc`, now);
+	},
+	// 11 (server 0.1.16): notes in segments. A note without a row is one segment, keyed by its file id.
+	`
+	CREATE TABLE IF NOT EXISTS note_layouts (file_id TEXT PRIMARY KEY, layout INTEGER NOT NULL, keys TEXT NOT NULL, next INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS seg_facts (
+		seg_key TEXT PRIMARY KEY, file_id TEXT NOT NULL, start_state TEXT NOT NULL, end_state TEXT NOT NULL, facts TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS seg_facts_file ON seg_facts (file_id)
+	`,
+	// 12 (server 0.1.16): when an invite was made (shown for a person's recovery link).
+	(sql) => addColumn(sql, 'invites', 'created', 'INTEGER'),
+	// 13 (server 0.1.18): earlier texts of notes, kept 30 days, in parts; and when a file's history starts for its
+	// owner (a file handed over from a removed person: only what was kept after that).
+	(sql) => {
+		addColumn(sql, 'files', 'history_from', 'INTEGER');
+		sql.run(`CREATE TABLE IF NOT EXISTS note_versions (
+			file_id TEXT NOT NULL, n INTEGER NOT NULL, created INTEGER NOT NULL, size INTEGER NOT NULL, by_person TEXT,
+			parts INTEGER NOT NULL, PRIMARY KEY (file_id, n)
+		)`);
+		sql.run('CREATE INDEX IF NOT EXISTS note_versions_created ON note_versions (created)');
+		sql.run('CREATE TABLE IF NOT EXISTS note_version_next (file_id TEXT PRIMARY KEY, next INTEGER NOT NULL)');
+		// Where each note's last change came from, and when: a change from elsewhere after a quiet while keeps a version.
+		sql.run('CREATE TABLE IF NOT EXISTS note_sources (file_id TEXT PRIMARY KEY, source TEXT NOT NULL, at INTEGER NOT NULL)');
+		sql.run(`CREATE TABLE IF NOT EXISTS note_version_parts (
+			file_id TEXT NOT NULL, n INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (file_id, n, part)
+		)`);
+	},
+	// 14 (server 0.1.19): things a person's devices are told about (a device joined with their recovery link), how
+	// far each device has seen them, and who removed a device.
+	(sql) => {
+		sql.run(`CREATE TABLE IF NOT EXISTS notices (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, person_id TEXT NOT NULL, kind TEXT NOT NULL, device_id TEXT NOT NULL,
+			device_name TEXT NOT NULL, at INTEGER NOT NULL
+		)`);
+		sql.run('CREATE INDEX IF NOT EXISTS notices_person ON notices (person_id, id)');
+		addColumn(sql, 'devices', 'notice_seen', 'INTEGER NOT NULL DEFAULT 0');
+		// Who removed a device and when, so the removed device can be told why.
+		addColumn(sql, 'devices', 'revoked_by', 'TEXT');
+		addColumn(sql, 'devices', 'revoked_at', 'INTEGER');
+	},
+	// 15 (server 0.1.20): two people's files may share a path when neither can see the other's (each sees theirs
+	// there; someone who sees both sees the later one with its owner's name added), so the path is no longer unique;
+	// and the request meter.
+	(sql) => {
+		sql.run('DROP INDEX IF EXISTS files_live_path');
+		sql.run('CREATE INDEX IF NOT EXISTS files_live_path_key ON files (path_key) WHERE deleted = 0');
+		// A live note's log entry still to write (see LIMITS.noteLogMs).
+		addColumn(sql, 'files', 'log_due', 'INTEGER');
+		// Requests and writes per hour (see Meter).
+		sql.run('CREATE TABLE IF NOT EXISTS meter (hour INTEGER PRIMARY KEY, requests INTEGER NOT NULL, messages INTEGER NOT NULL, writes INTEGER NOT NULL)');
+	},
+	// 16 (server 0.1.21): the companion app. Widget commands applied, by the device's own id, kept 7 days so a
+	// retry returns the first result; the notes a subscription item's linked location passes through; and each
+	// phone's latest report on its reminders.
+	(sql) => {
+		sql.run('CREATE TABLE IF NOT EXISTS widget_cmds (device_id TEXT NOT NULL, cmd_id TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (device_id, cmd_id))');
+		sql.run('CREATE INDEX IF NOT EXISTS widget_cmds_at ON widget_cmds (at)');
+		sql.run(`CREATE TABLE IF NOT EXISTS sub_deps (
+			device_id TEXT NOT NULL, sub_id TEXT NOT NULL, file_id TEXT NOT NULL, dep_id TEXT NOT NULL,
+			PRIMARY KEY (device_id, sub_id, file_id, dep_id)
+		)`);
+		sql.run('CREATE INDEX IF NOT EXISTS sub_deps_dep ON sub_deps (dep_id)');
+		sql.run(`CREATE TABLE IF NOT EXISTS reminder_status (
+			device_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, on_ INTEGER NOT NULL, planned_until INTEGER, at INTEGER NOT NULL
+		)`);
+	},
+	// 17 (server 0.1.23): the Sharing view's Private marks. `target` is a file id (kind 'file') or a folder path
+	// (kind 'folder'); `target_key` is the file id, or a folder's path in lower case (so it matches in any letter case). `scope` ('' for the owner's own), as for
+	// rules: handed over from a removed person, covering only the files that came from them. `moving`: a renamed folder's old mark, kept while the owner still has files there.
+	(sql) => {
+		sql.run(`CREATE TABLE IF NOT EXISTS path_settings (
+			owner TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, target_key TEXT NOT NULL, level TEXT NOT NULL,
+			scope TEXT NOT NULL DEFAULT '', moving INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner, kind, target_key, scope)
+		)`);
+	}
+];
+
+function addColumn(sql: Sql, table: string, column: string, type: string): void {
+	const has = sql.all<{ name: string }>(`PRAGMA table_info(${table})`).some((c) => c.name === column);
+	if (!has) sql.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+
+export function migrate(sql: Sql): void {
+	sql.run('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');
+	const done = new Set(sql.all<{ n: number }>('SELECT n FROM _migrations').map((r) => r.n));
+	MIGRATIONS.forEach((script, n) => {
+		if (done.has(n)) return;
+		sql.tx(() => {
+			if (typeof script === 'function') script(sql);
+			else for (const statement of script.split(';').map((s) => s.trim()).filter(Boolean)) sql.run(statement);
+			sql.run('INSERT INTO _migrations (n) VALUES (?)', n);
+		});
+	});
+}

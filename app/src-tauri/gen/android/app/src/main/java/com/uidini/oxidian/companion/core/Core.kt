@@ -1,0 +1,799 @@
+package com.uidini.oxidian.companion.core
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.uidini.oxidian.calendar.CalendarSettings
+import com.uidini.oxidian.calendar.propertyNames
+import com.uidini.oxidian.calendar.propsFromJsonObject
+import com.uidini.oxidian.calendar.readCalendarSettings
+import com.uidini.oxidian.companion.BuildConfig
+import com.uidini.oxidian.companion.push.Push
+import com.uidini.oxidian.companion.reminders.ReminderPlanner
+import com.uidini.oxidian.companion.widgets.Widgets
+import com.uidini.oxidian.companion.work.Background
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.GeneralSecurityException
+import java.security.SecureRandom
+import java.time.ZoneId
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * A failure the screens show as it is: `code` is a short machine word (`offline`, `invite-used`, …) and
+ * the message a sentence for a person.
+ */
+class CompanionException(val code: String, message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/*
+	──────────────────────────────
+	        The app's core
+	──────────────────────────────
+	Pairing, signing in, fetching the subscriptions into the local copy, sending edits, and telling
+	the reminders, the widgets and the webview after every change. The plugin, the refresh worker, the
+	push service and the widgets all go through here, so they always agree.
+
+	→ KEY: every network call runs on Dispatchers.IO, inside `sync` (one at a time): an edit never
+	  races a fetch, and two fetches never interleave their writes.
+	→ KEY: after every change to the local copy, `afterChange` plans reminders again, reports the
+	  reminders to the server, redraws the widgets and tells the webview — in that order, so the
+	  reminder report describes the plan just made.
+	→ GOTCHA: the session token lives in memory only; a new process signs in again (one request).
+*/
+object Core {
+    private const val TAG = "OxidianCompanion"
+
+    private lateinit var appContext: Context
+
+    /** The local copy; usable once `init` ran (the Application does it first thing). */
+    lateinit var store: Store
+        private set
+
+    private lateinit var keys: KeyVault
+
+    private val sync = Mutex()
+
+    @Volatile
+    private var syncing = false
+
+    /** The open session: its bearer token and when it expires (ms). */
+    private data class Session(val token: String, val expires: Long, val deviceId: String)
+
+    @Volatile
+    private var session: Session? = null
+
+    /** Paths seen in `findNotes` answers, by file id, so `setNoteWidget` knows where a picked note is. */
+    private val knownPaths = HashMap<String, String>()
+
+    /** Listeners for the webview's events (`changed`, `status`); the plugin is the only one. */
+    private val listeners = CopyOnWriteArrayList<(String, JSONObject) -> Unit>()
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * @description Sets up the core; safe to call more than once.
+     * @param context - any context (the application context is kept)
+     */
+    fun init(context: Context) {
+        if (::appContext.isInitialized) return
+        appContext = context.applicationContext
+        store = Store(appContext.filesDir)
+        keys = KeyVault(store)
+    }
+
+    /** @description Adds a listener for native events; the plugin calls it once it's loaded. */
+    fun listen(listener: (String, JSONObject) -> Unit) {
+        listeners.add(listener)
+    }
+
+    /** @description Removes a listener added with `listen`. */
+    fun unlisten(listener: (String, JSONObject) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    /** @description Tells the webview how far the update's download has got (contract event `updateProgress`). */
+    fun updateProgress(received: Long, total: Long) = emit("updateProgress", JSONObject().put("received", received).put("total", total))
+
+    /** @description Sends one event to the webview's listeners, on the main thread. */
+    private fun emit(event: String, payload: JSONObject) {
+        if (listeners.isEmpty()) return
+        main.post { listeners.forEach { it(event, payload) } }
+    }
+
+    // ── Reading the local copy ──
+
+    /** @description The pairing, or null when the phone isn't paired. */
+    fun pairing(): Pairing? = Pairing.fromStored(store.readJson(Store.PAIRING))
+
+    /** @description The per-phone preferences. */
+    fun prefs(): Prefs = Prefs.fromStored(store.readJson(Store.PREFS))
+
+    /**
+     * @description Changes some preferences, then plans reminders again (alarm-style reminders change
+     * which channel a reminder uses) and redraws the widgets (the clock, the week).
+     * @param patch - a `Partial<Prefs>`
+     * @returns the preferences as now stored
+     */
+    suspend fun setPrefs(patch: JSONObject): Prefs = withContext(Dispatchers.IO) {
+        val next = prefs().merged(patch)
+        store.writeJson(Store.PREFS, next.toJson())
+        ReminderPlanner.replan(appContext)
+        Widgets.updateAll(appContext)
+        next
+    }
+
+    /** @description A subscription's stored record (`spec`, `version`, `items`), or null before its first answer. */
+    fun subscription(id: String): JSONObject? = store.readJson(Store.SUB_PREFIX + id)
+
+    /** @description A subscription's stored items. */
+    fun items(id: String): List<JSONObject> {
+        val arr = subscription(id)?.optJSONArray("items") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+    }
+
+    /** @description The Calendars note as stored, or null when the vault has none (yet). */
+    fun calendarsItem(): JSONObject? = items(CALENDARS_SUB).firstOrNull()
+
+    /** @description The Note widgets' notes: widget id → the note's file id. */
+    fun noteWidgets(): Map<Int, String> {
+        val notes = store.readJson(Store.WIDGETS)?.optJSONObject("notes") ?: return emptyMap()
+        return notes.keys().asSequence().mapNotNull { key ->
+            val id = key.toIntOrNull() ?: return@mapNotNull null
+            val fileId = notes.optJSONObject(key)?.str("fileId") ?: return@mapNotNull null
+            id to fileId
+        }.toMap()
+    }
+
+    /** @description The stored item of a Note widget's note, or null when it isn't (or is no longer) available. */
+    fun noteItem(fileId: String): JSONObject? = items(noteSubId(fileId)).firstOrNull { it.str("fileId") == fileId }
+
+    /** @description A subscription item as the contract's `NoteItem`: `props` becomes `properties`. */
+    fun noteItemJson(item: JSONObject): JSONObject {
+        val out = JSONObject()
+            .put("fileId", item.str("fileId"))
+            .put("path", item.str("path"))
+            .put("properties", item.optJSONObject("props") ?: JSONObject())
+        item.str("text")?.let { out.put("text", it) }
+        // Passed on as the server sent it: `{address, coordinates: {lat, lng} | null}`.
+        if (item.has("linkedLocation")) out.put("linkedLocation", item.opt("linkedLocation"))
+        return out
+    }
+
+    /** @description The contract's `Snapshot`, from the local copy. */
+    fun snapshot(): JSONObject {
+        val events = JSONArray()
+        items(CALENDAR_SUB).filter { it.str("path") != CALENDARS_PATH }.forEach { events.put(noteItemJson(it)) }
+        val calendars = calendarsItem()
+        val notes = JSONObject()
+        for (fileId in noteWidgets().values.toSet()) noteItem(fileId)?.let { notes.put(fileId, noteItemJson(it)) }
+        val updated = store.readJson(Store.STATE)?.long("lastSync")
+        return JSONObject()
+            .put("events", events)
+            .put("calendars", calendars?.optJSONObject("props") ?: JSONObject.NULL)
+            .put("calendarsFileId", calendars?.str("fileId") ?: JSONObject.NULL)
+            .put("notes", notes)
+            .put("updated", updated ?: JSONObject.NULL)
+    }
+
+    /** @description The contract's `Status`, read fresh (permissions can change at any time). */
+    fun status(): JSONObject {
+        val state = store.readJson(Store.STATE) ?: JSONObject()
+        val plan = ReminderPlanner.summary(appContext)
+        val reminders = JSONObject()
+            .put("notifications", DeviceState.notifications(appContext))
+            .put("exactAlarms", DeviceState.exactAlarms(appContext))
+            .put("fullScreen", DeviceState.fullScreen(appContext))
+            .put("plannedUntil", plan.plannedUntil ?: JSONObject.NULL)
+            .put("scheduled", plan.scheduled)
+        val push = JSONObject()
+            .put("available", Push.available(appContext))
+            .put("registered", state.optBoolean("pushRegistered"))
+            .put("delayed", Push.delayed(state))
+        return JSONObject()
+            .put("pairing", pairing()?.toJson() ?: JSONObject.NULL)
+            .put("lastSync", state.long("lastSync") ?: JSONObject.NULL)
+            .put("syncing", syncing)
+            .put("syncError", state.str("syncError") ?: JSONObject.NULL)
+            .put("push", push)
+            .put("reminders", reminders)
+            .put("sleeping", DeviceState.sleeping(appContext))
+            // Beyond the contract: battery optimisation alone isn't "asleep", but settings may want to say it.
+            .put("batteryOptimized", DeviceState.batteryOptimized(appContext))
+            .put("queued", CommandQueue.fromJson(store.readJson(Store.QUEUE)).items.size)
+            .put("flavor", BuildConfig.FLAVOR_NAME)
+            .put("version", BuildConfig.VERSION_NAME)
+    }
+
+    /** @description Tells the webview the status changed (permissions, pushes, a sync starting or ending). */
+    fun statusChanged() = emit("status", status())
+
+    // ── Pairing ──
+
+    /**
+     * @description Pairs with a vault from a QR payload, replacing any earlier pairing, then fetches.
+     * @param payload - the QR code's text (`oxidian://pair?…`, or the same as an https link)
+     * @param deviceName - this phone's name, as Obsidian will list it
+     * @returns the new status
+     * @throws CompanionException with a sentence for the pairing screen when the payload is wrong or the
+     *   server refuses (`invite-used`: the code was used or expired)
+     */
+    suspend fun pair(payload: String, deviceName: String): JSONObject = withContext(Dispatchers.IO) {
+        val parsed = try {
+            parsePairPayload(payload)
+        } catch (e: PairPayloadException) {
+            throw CompanionException("bad-payload", e.message ?: "That isn’t a pairing link.", e)
+        }
+        val name = deviceName.trim().take(80).ifEmpty { "Phone" }
+        sync.withLock {
+            // The new claim goes first: an expired code or no connection must leave the old pairing intact.
+            val key = DeviceKey.generate()
+            val api = Api(parsed.server, parsed.vaultId)
+            val joined = try {
+                api.call("POST", "claim", JSONObject().put("code", parsed.code).put("deviceName", name).put("publicKey", key.publicKeyBase64))
+            } catch (e: ApiError) {
+                throw CompanionException(e.code, pairingMessage(e), e)
+            }
+            val pairing = Pairing(
+                server = parsed.server,
+                vaultId = parsed.vaultId,
+                vaultName = parsed.vaultName,
+                deviceId = joined.str("deviceId") ?: throw CompanionException("server-error", "The server’s answer was incomplete. Try again."),
+                personId = joined.str("personId").orEmpty(),
+                personName = joined.str("personName").orEmpty(),
+                deviceName = name,
+                folders = joined.strings("folders"),
+            )
+            if (pairing() != null) forget(revoke = true)
+            keys.save(key)
+            store.writeJson(Store.PAIRING, pairing.toStored())
+            store.writeJson(Store.STATE, JSONObject())
+            session = null
+        }
+        statusChanged()
+        // The pairing stands even if this first fetch fails; the status says why, and the next refresh retries.
+        refreshNow()
+        Push.register(appContext)
+        status()
+    }
+
+    /** @description A pairing refusal in words for the pairing screen. */
+    private fun pairingMessage(e: ApiError): String = when (e.code) {
+        "invite-used" -> "That pairing code was already used or has expired. Show a new QR code in Obsidian."
+        "not-found" -> "The server doesn’t know that vault. Check the server address."
+        "offline" -> "Couldn’t reach the server. Check the connection and try again."
+        "outdated-client" -> "The server needs a newer version of this app."
+        "forbidden" -> "The server refused this pairing."
+        else -> "Pairing failed (${e.code}). Try again."
+    }
+
+    /**
+     * @description Forgets the pairing and every local note: asks the server to remove this phone first
+     * when it can (a failure there doesn't stop the forgetting), cancels every reminder, blanks the widgets.
+     * @returns the new status
+     */
+    suspend fun unpair(): JSONObject = withContext(Dispatchers.IO) {
+        sync.withLock { forget(revoke = true) }
+        Widgets.updateAll(appContext)
+        statusChanged()
+        emit("changed", JSONObject().put("updated", System.currentTimeMillis()))
+        status()
+    }
+
+    /** @description Unpairs locally; with `revoke`, first asks the server to revoke this device. Runs inside `sync`. */
+    private fun forget(revoke: Boolean) {
+        if (revoke) {
+            try {
+                authed { api, token -> api.call("POST", "device/unpair", JSONObject(), token) }
+            } catch (e: Exception) {
+                // RECOVER: an offline or already-removed phone is forgotten anyway; the device stays listed in
+                // Obsidian until someone removes it there, which settings tells the person.
+                Log.w(TAG, "[oxidian-companion] couldn't revoke this device on the server; forgetting it locally", e)
+            }
+        }
+        session = null
+        ReminderPlanner.cancelAll(appContext)
+        // Everything goes but the phone's own preferences (alarm-style calendars, snooze, clock).
+        val prefs = store.readJson(Store.PREFS)
+        store.clear()
+        prefs?.let { store.writeJson(Store.PREFS, it) }
+    }
+
+    // ── Signing in ──
+
+    /** @description The pairing and the device key together, or an error that says the phone isn't paired. */
+    private fun credentials(): Pair<Pairing, DeviceKey> {
+        val pairing = pairing() ?: throw ApiError("not-paired", 0)
+        val key = try {
+            keys.load()
+        } catch (e: GeneralSecurityException) {
+            // A backup restored onto another phone: the key can't be read here, so the phone must pair again.
+            Log.e(TAG, "[oxidian-companion] the device key can't be decrypted; pair again", e)
+            null
+        } ?: throw ApiError("not-paired", 0)
+        return pairing to key
+    }
+
+    /** @description A session token, from memory while it's valid (with 30 s to spare), else by signing in. */
+    private fun token(api: Api, pairing: Pairing, key: DeviceKey): String {
+        session?.takeIf { it.deviceId == pairing.deviceId && it.expires - 30_000 > System.currentTimeMillis() }?.let { return it.token }
+        val at = System.currentTimeMillis()
+        val signature = key.sign(sessionChallenge(pairing.vaultId, pairing.deviceId, at))
+        val answer = api.call("POST", "session", JSONObject().put("deviceId", pairing.deviceId).put("at", at).put("signature", signature))
+        val token = answer.str("token") ?: throw ApiError("server-error", 200)
+        session = Session(token, answer.long("expires") ?: (at + 9 * 60_000), pairing.deviceId)
+        return token
+    }
+
+    /**
+     * @description Runs a signed-in call; when the token was refused (expired early, server restarted),
+     * signs in once more and tries again.
+     */
+    private fun <T> authed(block: (Api, String) -> T): T {
+        val (pairing, key) = credentials()
+        val api = Api(pairing.server, pairing.vaultId)
+        return try {
+            block(api, token(api, pairing, key))
+        } catch (e: ApiError) {
+            if (e.code != "unauthorized") throw e
+            session = null
+            block(api, token(api, pairing, key))
+        }
+    }
+
+    // ── Fetching ──
+
+    /**
+     * @description Fetches everything now (sending queued edits first), then plans reminders, redraws the
+     * widgets and tells the webview. Never throws: a failure is kept as the status's `syncError`.
+     * @returns the snapshot afterwards
+     */
+    suspend fun refresh(): JSONObject {
+        refreshNow()
+        return snapshot()
+    }
+
+    /** @description `refresh` without building a snapshot; true when the fetch succeeded. */
+    suspend fun refreshNow(): Boolean = withContext(Dispatchers.IO) {
+        if (pairing() == null) return@withContext false
+        val ok = sync.withLock {
+            // Unpaired while this waited for the lock: nothing to fetch, and no error to record.
+            if (pairing() == null) return@withLock false
+            syncing = true
+            statusChanged()
+            try {
+                flushQueue()
+                fetchAll()
+                store.update(Store.STATE) { it.put("lastSync", System.currentTimeMillis()).remove("syncError") }
+                true
+            } catch (e: ApiError) {
+                Log.w(TAG, "[oxidian-companion] fetch failed: ${e.code}", e)
+                store.update(Store.STATE) { it.put("syncError", e.code) }
+                false
+            } catch (e: Exception) {
+                // REPORT: a bug, not a network state; the status shows it and the next refresh tries again.
+                Log.e(TAG, "[oxidian-companion] fetch failed unexpectedly", e)
+                store.update(Store.STATE) { it.put("syncError", "server-error") }
+                false
+            } finally {
+                syncing = false
+            }
+        }
+        afterChange(report = ok)
+        ok
+    }
+
+    /** @description Fetches the device record, the Calendars note, the calendar and every Note widget's note. Runs inside `sync`. */
+    private fun fetchAll() {
+        val zone = ZoneId.systemDefault().id
+        refreshDevice()
+        fetch(calendarsSpec(zone))
+        // Read from the Calendars note just fetched, so changed folders or lists re-register the calendar now.
+        val folders = calendarFolders()
+        val settings = storedCalendarSettings()
+        fetch(calendarSpec(folders, propertyNames(settings.propertyNames), zone, settings.colorBy))
+
+        val wanted = noteWidgetsStored()
+        val keep = HashSet<String>()
+        for ((fileId, path) in wanted.values.toSet()) {
+            keep.add(noteSubId(fileId))
+            val record = fetch(noteSpec(fileId, path, zone))
+            if (record.optJSONArray("items")?.length() == 0) relocate(fileId, zone)
+        }
+        // Subscriptions for notes no widget shows any more.
+        for (name in store.names(Store.SUB_PREFIX)) {
+            val id = name.removePrefix(Store.SUB_PREFIX)
+            if (!id.startsWith("n-") || id in keep) continue
+            try {
+                authed { api, token -> api.call("DELETE", "subscriptions/$id", null, token) }
+            } catch (e: ApiError) {
+                // RECOVER: keep the file, so the next fetch tries the removal again; this fetch still counts.
+                if (e.retryable) {
+                    Log.w(TAG, "[oxidian-companion] couldn't remove subscription $id yet (${e.code})", e)
+                    continue
+                }
+            }
+            store.delete(name)
+        }
+    }
+
+    /** @description The calendar's folders, from the stored Calendars note (default `Calendar`). */
+    private fun calendarFolders(): List<String> {
+        val props = calendarsItem()?.optJSONObject("props") ?: return listOf("Calendar")
+        val value = props.keys().asSequence().firstOrNull { it.equals("Calendar Folders", ignoreCase = true) }?.let { props.opt(it) }
+        val list = when (value) {
+            is JSONArray -> (0 until value.length()).mapNotNull { value.opt(it) as? String }
+            is String -> listOf(value)
+            else -> emptyList()
+        }.map { it.trim().trim('/') }.filter { it.isNotEmpty() }
+        return list.ifEmpty { listOf("Calendar") }
+    }
+
+    /** @description The stored Calendars note, read (the defaults without one). */
+    private fun storedCalendarSettings(): CalendarSettings =
+        readCalendarSettings(calendarsItem()?.optJSONObject("props")?.let(::propsFromJsonObject))
+
+    /** @description Re-reads this device's record (its folders change when they're edited in Obsidian). */
+    private fun refreshDevice() {
+        val device = try {
+            authed { api, token -> api.call("GET", "device", null, token) }
+        } catch (e: ApiError) {
+            // An older server without the route: the folders from pairing stand.
+            if (e.code == "not-found" || e.code == "bad-request") return
+            throw e
+        }
+        val current = pairing() ?: return
+        val next = current.copy(
+            folders = if (device.has("folders") && !device.isNull("folders")) device.strings("folders") else current.folders,
+            deviceName = device.str("name") ?: current.deviceName,
+            personName = device.str("personName") ?: current.personName,
+        )
+        if (next != current) store.writeJson(Store.PAIRING, next.toStored())
+    }
+
+    /**
+     * @description Fetches one subscription's whole answer (every page) and stores it. A spec that changed
+     * (or was never registered, or the server lost) is registered again first.
+     * @returns the stored record
+     */
+    private fun fetch(spec: JSONObject): JSONObject {
+        val id = spec.getString("id")
+        val stored = subscription(id)
+        var registered = sameSpec(stored?.optJSONObject("spec"), spec)
+        var attempts = 0
+        while (true) {
+            attempts++
+            val first = try {
+                if (registered) authed { api, token -> api.call("GET", "subscriptions/$id", null, token) }
+                else authed { api, token -> api.call("POST", "subscriptions", JSONObject().put("sub", spec), token) }
+            } catch (e: ApiError) {
+                if (registered && e.code == "not-found") {
+                    registered = false
+                    continue
+                }
+                throw e
+            }
+            val items = JSONArray()
+            val page = first.optJSONArray("items") ?: JSONArray()
+            for (i in 0 until page.length()) items.put(page.get(i))
+            var cursor = first.str("cursor")
+            var moved = false
+            while (cursor != null) {
+                val next = try {
+                    authed { api, token -> api.call("GET", "subscriptions/$id?cursor=${Api.query(cursor!!)}", null, token) }
+                } catch (e: ApiError) {
+                    // The answer changed between pages: start over from the first page.
+                    if (e.code == "conflict" && attempts < 4) {
+                        moved = true
+                        break
+                    }
+                    throw e
+                }
+                val more = next.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until more.length()) items.put(more.get(i))
+                cursor = next.str("cursor")
+            }
+            if (moved) {
+                registered = true
+                continue
+            }
+            val record = JSONObject()
+                .put("spec", spec)
+                .put("version", first.opt("version") ?: JSONObject.NULL)
+                .put("items", withQueuedEdits(items))
+                .put("fetched", System.currentTimeMillis())
+            store.writeJson(Store.SUB_PREFIX + id, record)
+            return record
+        }
+    }
+
+    /** @description Items with every still-queued edit shown on them, so a fetch doesn't undo an offline edit on screen. */
+    private fun withQueuedEdits(items: JSONArray): JSONArray {
+        val queued = CommandQueue.fromJson(store.readJson(Store.QUEUE)).items
+        if (queued.isEmpty()) return items
+        val out = JSONArray()
+        for (i in 0 until items.length()) {
+            var item: JSONObject? = items.optJSONObject(i) ?: continue
+            for (q in queued) item = item?.let { appliedTo(it, q.cmd) }
+            item?.let(out::put)
+        }
+        return out
+    }
+
+    /**
+     * @description A Note widget's note that dropped out of its subscription may have been renamed: look
+     * it up by id among the notes the key sees, and ask again at its new path. A note that's gone (deleted,
+     * private, outside the folders) stays empty, and its widget says so.
+     */
+    private fun relocate(fileId: String, zone: String) {
+        val found = findNotesNow("").firstOrNull { it.first == fileId } ?: return
+        setStoredNotePath(fileId, found.second)
+        fetch(noteSpec(fileId, found.second, zone))
+    }
+
+    // ── Sending edits ──
+
+    /**
+     * @description Sends one edit (or queues it when the phone is offline), then fetches so the local
+     * copy shows the server's result.
+     * @param cmd - a contract `Command` (a widget command)
+     * @param fetchAfter - fetch before returning (the app's screens); false hands the fetch to background
+     *   work, for a widget tap that must finish within a broadcast's time
+     * @returns the contract's `CommandResult`
+     */
+    suspend fun command(cmd: JSONObject, fetchAfter: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+        if (pairing() == null) return@withContext JSONObject().put("ok", false).put("error", "not-paired")
+        if (!fetchAfter) return@withContext queueQuietly(cmd)
+        var changedLocally = false
+        val result = sync.withLock {
+            val queued = enqueue(cmd)
+            when (val outcome = flushQueue()[queued.id]) {
+                is SendOutcome.Sent -> JSONObject().put("ok", true).put("queued", false).put("value", outcome.value)
+                is SendOutcome.Refused -> refusal(outcome.error)
+                // Not sent: show it locally now, send it with the next refresh.
+                is SendOutcome.Later, null -> {
+                    showLocally(queued.cmd)
+                    changedLocally = true
+                    JSONObject().put("ok", true).put("queued", true)
+                }
+            }
+        }
+        if (result.optBoolean("ok") && !result.optBoolean("queued")) refreshNow()
+        else if (changedLocally) afterChange(report = false)
+        result
+    }
+
+    /**
+     * @description A widget's edit: queued and shown at once, sent by background work right after. No
+     * network and no waiting for a running fetch, because a widget tap has a broadcast's few seconds.
+     * @returns `{ok: true, queued: true}`
+     */
+    private suspend fun queueQuietly(cmd: JSONObject): JSONObject {
+        val queued = enqueue(cmd)
+        showLocally(queued.cmd)
+        afterChange(report = false)
+        Background.refreshSoon(appContext, expedited = true, replace = true)
+        return JSONObject().put("ok", true).put("queued", true)
+    }
+
+    /** @description Adds an edit to the stored queue (under the store's lock, so a running flush keeps it). */
+    private fun enqueue(cmd: JSONObject): QueuedCommand {
+        var queued: QueuedCommand? = null
+        store.update(Store.QUEUE) { json ->
+            val queue = CommandQueue.fromJson(json)
+            queued = queue.enqueue(cmd, System.currentTimeMillis(), ::newCommandId)
+            json.put("items", queue.toJson().getJSONArray("items"))
+        }
+        return queued!!
+    }
+
+    /** @description A refused command as the contract's failure (`changed` carries the server's current values). */
+    private fun refusal(error: ApiError): JSONObject {
+        val out = JSONObject().put("ok", false).put("error", error.code)
+        if (error.code == "changed") out.put("current", error.body?.optJSONObject("current") ?: JSONObject())
+        return out
+    }
+
+    /**
+     * @description Sends the queued edits in order (inside `sync`), stopping at the first that can't be sent
+     * yet. A refused edit is dropped: it would be refused again.
+     * @returns what happened to each edit tried, by id
+     */
+    private fun flushQueue(): Map<String, SendOutcome> {
+        val queue = CommandQueue.fromJson(store.readJson(Store.QUEUE))
+        if (queue.items.isEmpty()) return emptyMap()
+        val results = queue.flush { item ->
+            try {
+                SendOutcome.Sent(authed { api, token -> api.call("POST", "widget", JSONObject().put("cmd", item.cmd), token) })
+            } catch (e: ApiError) {
+                if (refusesTheCommand(e.code)) SendOutcome.Refused(e) else SendOutcome.Later(e)
+            } catch (e: Exception) {
+                // REPORT, and keep the edit: a local fault (an unreadable key file) says nothing about the edit.
+                Log.e(TAG, "[oxidian-companion] sending edit ${item.id} failed locally; kept for the next try", e)
+                SendOutcome.Later(ApiError("local-error", 0, cause = e))
+            }
+        }
+        // Only the edits this flush settled leave the queue: one queued meanwhile (a widget tap) stays.
+        val settled = results.filterValues { it !is SendOutcome.Later }.keys
+        store.update(Store.QUEUE) { json ->
+            val now = CommandQueue(CommandQueue.fromJson(json).items.filter { it.id !in settled })
+            json.put("items", now.toJson().getJSONArray("items"))
+        }
+        for ((id, outcome) in results) {
+            if (outcome is SendOutcome.Refused) Log.e(TAG, "[oxidian-companion] edit $id was refused (${outcome.error.code}); dropped")
+        }
+        return results
+    }
+
+    /** @description Shows a queued edit on every stored subscription item it touches. */
+    private fun showLocally(cmd: JSONObject) {
+        val fileId = cmd.str("fileId") ?: return
+        for (name in store.names(Store.SUB_PREFIX)) {
+            store.update(name) { record ->
+                val items = record.optJSONArray("items") ?: return@update
+                val next = JSONArray()
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    if (item.str("fileId") != fileId) next.put(item) else appliedTo(item, cmd)?.let(next::put)
+                }
+                record.put("items", next)
+            }
+        }
+    }
+
+    /** @description A fresh command id: 16 random bytes, base64url (22 characters). */
+    private fun newCommandId(): String {
+        val bytes = ByteArray(16).also(SecureRandom()::nextBytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    // ── Notes for Note widgets ──
+
+    /**
+     * @description Note names within the key's folders whose path contains `q` (any case).
+     * @returns `{fileId, path}` objects, at most 200
+     * @throws CompanionException when the server can't be asked (offline, not paired)
+     */
+    suspend fun findNotes(q: String): JSONArray = withContext(Dispatchers.IO) {
+        val found = try {
+            findNotesNow(q)
+        } catch (e: ApiError) {
+            throw CompanionException(e.code, if (e.code == "offline") "Couldn’t reach the server to search notes." else "Searching notes failed (${e.code}).", e)
+        }
+        JSONArray().also { arr -> found.forEach { (id, path) -> arr.put(JSONObject().put("fileId", id).put("path", path)) } }
+    }
+
+    /** @description `findNotes` without the bridge's shape; remembers each path for `setNoteWidget`. */
+    private fun findNotesNow(q: String): List<Pair<String, String>> {
+        val answer = authed { api, token -> api.call("GET", "notes/find?q=${Api.query(q)}", null, token) }
+        val arr = answer.optJSONArray("notes") ?: JSONArray()
+        val out = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            (o.str("fileId") ?: return@mapNotNull null) to (o.str("path") ?: return@mapNotNull null)
+        }
+        synchronized(knownPaths) { out.forEach { (id, path) -> knownPaths[id] = path } }
+        return out
+    }
+
+    /** @description Every Note widget's note as stored: widget id → (file id, path). */
+    private fun noteWidgetsStored(): Map<Int, Pair<String, String>> {
+        val notes = store.readJson(Store.WIDGETS)?.optJSONObject("notes") ?: return emptyMap()
+        return notes.keys().asSequence().mapNotNull { key ->
+            val o = notes.optJSONObject(key) ?: return@mapNotNull null
+            val id = key.toIntOrNull() ?: return@mapNotNull null
+            id to ((o.str("fileId") ?: return@mapNotNull null) to o.optString("path"))
+        }.toMap()
+    }
+
+    /** @description Records a note's new path for every widget that shows it. */
+    private fun setStoredNotePath(fileId: String, path: String) {
+        store.update(Store.WIDGETS) { json ->
+            val notes = json.optJSONObject("notes") ?: return@update
+            for (key in notes.keys()) notes.optJSONObject(key)?.takeIf { it.str("fileId") == fileId }?.put("path", path)
+        }
+    }
+
+    /**
+     * @description Shows a note on a Note widget: remembers the choice, subscribes to the note and redraws.
+     * @param widgetId - the app widget id (from the `pick-note` launch)
+     * @param fileId - the picked note (from `findNotes`)
+     * @returns the snapshot afterwards
+     * @throws CompanionException when the note's path can't be found
+     */
+    suspend fun setNoteWidget(widgetId: Int, fileId: String): JSONObject = withContext(Dispatchers.IO) {
+        var path = synchronized(knownPaths) { knownPaths[fileId] } ?: noteItem(fileId)?.str("path")
+        if (path == null) {
+            path = try {
+                sync.withLock { findNotesNow("").firstOrNull { it.first == fileId }?.second }
+            } catch (e: ApiError) {
+                null
+            } ?: throw CompanionException("not-found", "That note can’t be found in the folders this app can see.")
+        }
+        store.update(Store.WIDGETS) { json ->
+            val notes = json.optJSONObject("notes") ?: JSONObject().also { json.put("notes", it) }
+            notes.put(widgetId.toString(), JSONObject().put("fileId", fileId).put("path", path))
+        }
+        Widgets.updateAll(appContext)
+        refreshNow()
+        snapshot()
+    }
+
+    /** @description Forgets the Note widgets that were removed from the home screen. */
+    fun forgetWidgets(widgetIds: IntArray) {
+        store.update(Store.WIDGETS) { json ->
+            for (key in listOf("notes", "month", "day", "agenda")) {
+                val map = json.optJSONObject(key) ?: continue
+                widgetIds.forEach { map.remove(it.toString()) }
+            }
+        }
+    }
+
+    // ── Push ──
+
+    /**
+     * @description Sends the push token to the server (null stops pushes); remembers whether it worked.
+     * @param token - FCM's registration token
+     */
+    suspend fun sendPushToken(token: String?) = withContext(Dispatchers.IO) {
+        if (pairing() == null) return@withContext
+        try {
+            sync.withLock { authed { api, t -> api.call("POST", "push-token", JSONObject().put("token", token ?: JSONObject.NULL), t) } }
+            store.update(Store.STATE) { it.put("pushRegistered", token != null).put("pushToken", token ?: JSONObject.NULL) }
+        } catch (e: ApiError) {
+            Log.w(TAG, "[oxidian-companion] couldn't send the push token (${e.code}); trying again with the next refresh", e)
+            store.update(Store.STATE) { it.put("pushRegistered", false).put("pushToken", token ?: JSONObject.NULL) }
+        }
+        statusChanged()
+    }
+
+    // ── After every change ──
+
+    /**
+     * @description Plans reminders from the new local copy, reports them to the server (when `report`, i.e.
+     * the phone is online), redraws the widgets and tells the webview.
+     */
+    private suspend fun afterChange(report: Boolean) {
+        val plan = try {
+            ReminderPlanner.replan(appContext)
+        } catch (e: Exception) {
+            // REPORT: planning failed (a bug); the old alarms stay, and the widgets still redraw.
+            Log.e(TAG, "[oxidian-companion] planning reminders failed", e)
+            null
+        }
+        if (report && plan != null) reportReminders(plan.on, plan.plannedUntil)
+        val state = store.readJson(Store.STATE)
+        if (report && state != null && state.str("pushToken") != null && !state.optBoolean("pushRegistered")) {
+            sendPushToken(state.str("pushToken"))
+        }
+        Widgets.updateAll(appContext)
+        emit("changed", JSONObject().put("updated", store.readJson(Store.STATE)?.long("lastSync") ?: System.currentTimeMillis()))
+        statusChanged()
+    }
+
+    /**
+     * @description Tells the server whether this phone's reminders are on and how far ahead they're planned,
+     * for Obsidian's "only when my phone isn't reminding me". Sent when it changed, and at least every 6 hours.
+     */
+    private suspend fun reportReminders(on: Boolean, plannedUntil: Long?) = withContext(Dispatchers.IO) {
+        val state = store.readJson(Store.STATE) ?: JSONObject()
+        val last = state.optJSONObject("reminderReport")
+        val now = System.currentTimeMillis()
+        val same = last != null && last.optBoolean("on") == on && last.opt("plannedUntil")?.toString() == (plannedUntil?.toString() ?: "null")
+        if (same && now - (last?.long("at") ?: 0L) < 6 * 3_600_000L) return@withContext
+        try {
+            sync.withLock {
+                authed { api, token -> api.call("POST", "reminder-status", JSONObject().put("on", on).put("plannedUntil", plannedUntil ?: JSONObject.NULL), token) }
+            }
+            store.update(Store.STATE) {
+                it.put("reminderReport", JSONObject().put("on", on).put("plannedUntil", plannedUntil ?: JSONObject.NULL).put("at", now))
+            }
+        } catch (e: ApiError) {
+            Log.w(TAG, "[oxidian-companion] couldn't report reminder status (${e.code}); trying again with the next refresh", e)
+        }
+    }
+}

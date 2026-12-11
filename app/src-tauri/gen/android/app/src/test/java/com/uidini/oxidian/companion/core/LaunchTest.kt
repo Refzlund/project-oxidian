@@ -1,0 +1,46 @@
+package com.uidini.oxidian.companion.core
+
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class LaunchTest {
+    /** JSON equality (the test classpath's org.json doesn't keep key order). */
+    private fun same(expected: String, actual: org.json.JSONObject?) {
+        assertTrue("expected $expected, got $actual", actual != null && plain(org.json.JSONObject(expected)) == plain(actual))
+    }
+
+    @Test
+    fun keepsEveryContractShape() {
+        same("""{"to":"day","day":"2026-12-09"}""", parseLaunch("""{"to":"day","day":"2026-12-09"}"""))
+        same("""{"to":"event","fileId":"abc_1","original":null}""", parseLaunch("""{"to":"event","fileId":"abc_1"}"""))
+        same("""{"to":"event","fileId":"abc_1","original":"2026-12-09"}""", parseLaunch("""{"to":"event","fileId":"abc_1","original":"2026-12-09"}"""))
+        same("""{"to":"new","day":null}""", parseLaunch("""{"to":"new","day":null}"""))
+        same("""{"to":"write","day":"2026-12-09"}""", parseLaunch("""{"to":"write","day":"2026-12-09"}"""))
+        same("""{"to":"pick-note","widgetId":42}""", parseLaunch("""{"to":"pick-note","widgetId":42}"""))
+        same("""{"to":"note","fileId":"n1"}""", parseLaunch("""{"to":"note","fileId":"n1"}"""))
+    }
+
+    @Test
+    fun dropsFieldsTheContractDoesntHave() {
+        same("""{"to":"day","day":"2026-12-09"}""", parseLaunch("""{"to":"day","day":"2026-12-09","evil":"<script>"}"""))
+    }
+
+    @Test
+    fun refusesAnythingElse() {
+        assertNull(parseLaunch(null))
+        assertNull(parseLaunch("not json"))
+        assertNull(parseLaunch("""{"to":"settings"}"""))
+        assertNull(parseLaunch("""{"to":"day","day":"tomorrow"}"""))
+        assertNull(parseLaunch("""{"to":"event","fileId":"../x"}"""))
+        assertNull(parseLaunch("""{"to":"event","fileId":"a","original":"x"}"""))
+        assertNull(parseLaunch("""{"to":"pick-note","widgetId":0}"""))
+    }
+
+    @Test
+    fun buildersMakeWhatTheParserAccepts() {
+        for (launch in listOf(Launches.day("2026-01-02"), Launches.event("f", null), Launches.new(null), Launches.write("2026-01-02"), Launches.pickNote(3), Launches.note("f"))) {
+            same(launch.toString(), parseLaunch(launch.toString()))
+        }
+    }
+}

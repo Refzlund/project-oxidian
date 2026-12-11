@@ -1,0 +1,3 @@
+[test]
+# Obsidian's module for every test file, before any of them imports it (see the file).
+preload = ["./src/testing/obsidian-module.ts"]

@@ -1,0 +1,117 @@
+/*
+	──────────────────────────────
+	   The mock vault's contents
+	──────────────────────────────
+	Realistic notes for running the app in a desktop browser: a repeating Tue–Thu work event
+	with a pause and a change, yearly all-day holidays, a multi-day trip, a Time Zone call, a
+	linked location, overlapping events, a handwriting note and two Note-widget lists.
+
+	→ Dates are relative to today, so every screenshot has something to show.
+*/
+
+import { addDays, mondayOf, parts, type Day } from '@oxidian/calendar'
+import { emptyDrawing, inkPoint, newInkNote, type InkPoint } from '@oxidian/drawing'
+import { formatCoordinates } from '../geo/places'
+import { strokeFrom } from '../ink/stroke'
+import type { NoteItem } from './contract'
+
+/** A short random id, as the server's file ids look. */
+export const mockId = () => Math.random().toString(36).slice(2, 12)
+
+/** The points of an arc (or a whole circle) around (cx, cy), in day units. */
+function arc(cx: number, cy: number, rx: number, ry: number, from: number, to: number, steps = 24): InkPoint[] {
+	return Array.from({ length: steps + 1 }, (_, i) => {
+		const a = from + ((to - from) * i) / steps
+		return inkPoint(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry, 0.45 + 0.1 * Math.sin(i))
+	})
+}
+
+/** A day's handwriting: a smiley and an underline, drawn in a day of `[100, 80]`. */
+function scribbleNote(day: Day): string {
+	const pen = { size: 2.2, stroke: 'blue', pressure: true }
+	const strokes = [
+		strokeFrom(arc(50, 36, 22, 22, 0, Math.PI * 2), pen),
+		strokeFrom(arc(42, 30, 1.5, 1.5, 0, Math.PI * 2, 8), pen),
+		strokeFrom(arc(58, 30, 1.5, 1.5, 0, Math.PI * 2, 8), pen),
+		strokeFrom(arc(50, 38, 11, 8, 0.2, Math.PI - 0.2), pen),
+		strokeFrom([inkPoint(18, 70, 0.4), inkPoint(50, 67, 0.6), inkPoint(84, 71, 0.4)], { ...pen, stroke: 'red' })
+	]
+	return newInkNote(day, { day: [100, 80], strokes, drawing: emptyDrawing() })
+}
+
+/**
+ * The Calendars note's properties (colours written without '#'). Events are coloured by their `Calendar`
+ * property, which is ordinary metadata: there are no named calendars.
+ */
+export const seedCalendars = (): Record<string, unknown> => ({
+	'Default Reminders': ['10 minutes before'],
+	'Default All-Day Reminders': ['On the day at 08:00'],
+	'Default Color': '4f6bed',
+	'Color By': 'Calendar',
+	'Calendar Folders': ['Calendar'],
+	'New Events Folder': 'Calendar/Entries',
+	'Ink Folder': 'Calendar/Ink'
+})
+
+/** A note item at `Calendar/Entries/<name>.md`. */
+const entry = (name: string, properties: Record<string, unknown>, extra: Partial<NoteItem> = {}): NoteItem => ({
+	fileId: mockId(),
+	path: `Calendar/Entries/${name}.md`,
+	properties,
+	...extra
+})
+
+/**
+ * @description The calendar notes of the mock vault, dated around `today`.
+ * @param today - the phone's current day
+ */
+export function seedEvents(today: Day): NoteItem[] {
+	const { y } = parts(today)
+	const monday = mondayOf(today)
+	const tuesday = addDays(monday, 1)
+	const wednesday = addDays(monday, 2)
+	const nextWednesday = addDays(wednesday, 7)
+	const at = (day: Day, time: string) => `${day}T${time}`
+	return [
+		entry('Work', {
+			Start: at(addDays(tuesday, -28), '08:00'),
+			End: at(addDays(tuesday, -28), '15:00'),
+			Repeat: 'Every week on Tue, Wed and Thu',
+			'Repeat Pauses': [nextWednesday, `${addDays(monday, 21)} to ${addDays(monday, 27)}`],
+			'Repeat Changes': [`${wednesday} 08:00-13:00`],
+			Reminders: ['15 minutes before'],
+			Location: 'Stationsvej 11, 5492 Vissenbjerg, Denmark',
+			'Location Coordinates': formatCoordinates({ lat: 55.3848, lng: 10.1373 }, 'Stationsvej 11, 5492 Vissenbjerg, Denmark'),
+			Calendar: 'Work'
+		}, {
+			text: '---\nStart: …\n---\n## Today\n- [x] Check the **night** report\n- [ ] Order coffee beans\n- Call *Basia* about [[Holiday plans|the holidays]]\n\n> Keys are in the blue box.\n'
+		}),
+		entry('Juleaften', { Start: `${y}-12-24`, Repeat: 'Every year', Calendar: 'Holidays' }),
+		entry('Nytårsaften', { Start: `${y}-12-31`, Repeat: 'Every year', Calendar: 'Holidays' }),
+		entry('Ski trip', { Start: addDays(today, 18), End: addDays(today, 22), Calendar: 'Main', Location: 'Trysil, Norway' }),
+		entry('Mum’s birthday', { Start: addDays(today, 5), Repeat: 'Every year', Calendar: 'Birthdays' }),
+		entry('Gym', { Start: at(addDays(monday, -7), '18:00'), End: at(addDays(monday, -7), '19:15'), Repeat: 'Every week on Mon and Thu', Calendar: 'Main' }),
+		entry('Lunch w Oliver', { Start: at(today, '12:00'), End: at(today, '13:00'), Title: 'Lunch w/ Oliver', Location: '[[Café Ny]]' }, {
+			linkedLocation: { address: 'Østergade 11G, 5492 Vissenbjerg, Denmark', coordinates: { lat: 55.3871, lng: 10.129 } }
+		}),
+		entry('Design review', { Start: at(today, '12:30'), End: at(today, '14:00'), Calendar: 'Work' }),
+		entry('Dentist', { Start: at(addDays(today, 3), '14:30'), End: at(addDays(today, 3), '15:00'), Reminders: ['1 day before', '1 hour before'] }),
+		entry('Call with New York', { Start: at(addDays(today, 2), '10:00'), End: at(addDays(today, 2), '11:00'), 'Time Zone': 'America/New_York', Calendar: 'Work' }),
+		entry('Event 2026-01-01 19.24', { Start: at(addDays(today, 1), '19:30'), Title: '' }),
+		{
+			fileId: mockId(),
+			path: `Calendar/Ink/${today}.md`,
+			properties: { Start: today, Ink: true, 'oxidian-drawing': true },
+			text: scribbleNote(today)
+		}
+	]
+}
+
+/** Notes the mock's Note-widget picker can find (within the app's folders). */
+export function seedNotes(): NoteItem[] {
+	return [
+		{ fileId: 'groceries', path: 'Lists/Groceries.md', properties: {}, text: '# Groceries\n- [ ] Milk\n- [x] Rye bread\n- [ ] Apples\n- Coffee (the good one)\n' },
+		{ fileId: 'packing', path: 'Lists/Packing for the ski trip.md', properties: {}, text: '## Clothes\n- [ ] Gloves\n- [ ] Goggles\n\n## Other\n1. [ ] Passport\n2. [ ] Charger\n' },
+		{ fileId: 'ideas', path: 'Lists/Ideas.md', properties: {}, text: 'Things to try:\n\n- A **bigger** desk\n- `ripgrep` aliases\n' }
+	]
+}

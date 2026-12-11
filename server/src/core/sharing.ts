@@ -1,0 +1,618 @@
+import { accessFor, attachmentAccess, compileRule, loosens, type AccessFile, type CompiledRule, type Rule } from '@oxidian/access';
+import { classifyPath } from '@oxidian/paths';
+import { matchesOrError, type FilterAst } from '@oxidian/filters';
+import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
+import { levelFor, type Reader } from './access';
+import type { Files } from './files';
+import type { People } from './people';
+import { getFile, handedFrom, pathKey, type FileRow } from './rows';
+import type { Sql } from './sql';
+
+interface SettingRow {
+	owner: string;
+	kind: PathSetting['kind'];
+	target: string;
+	target_key: string;
+	level: PathSetting['level'];
+	/** '' for the owner's own; else the removed person it was handed over from. */
+	scope: string;
+	/** A renamed folder's old mark, kept while the owner still has files there. */
+	moving: number;
+}
+
+/** The id prefix of the rules made from Sharing-view marks (`setting:folder:Journal`), never a stored rule's. */
+const SETTING_RULE = 'setting:';
+const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
+
+interface AccessRow {
+	file_id: string;
+	person_id: string;
+	level: Level;
+	pending: Level | null;
+	loosen_at: number | null;
+	held: number;
+}
+
+/**
+ * Who may see what, stored per file and person in `access` and worked out with the `access` package:
+ * - stricter applies at once; looser waits 30 quiet seconds (`loosen_at`, restarted by each edit), and is worked
+ *   out again when the wait ends;
+ * - a new file is hidden from others for its first 30 seconds;
+ * - only the owner's own changes (edits, rules, renames) can open a file up. Someone else's edit that would loosen
+ *   it leaves it as strict, `held`, until the owner shares it again or their own edit brings it back;
+ * - attachments are no more visible than the notes of their owner that embed them.
+ * Every read of vault data asks `level`, so nothing can skip the check.
+ */
+export class Sharing {
+	private readonly cache = new Map<string, (CompiledRule & { from?: string })[]>();
+	private readonly settingCache = new Map<string, SettingRow[]>();
+
+	constructor(
+		private readonly sql: Sql,
+		private readonly files: Files,
+		private readonly people: People,
+		private readonly configDir: string,
+		private readonly now: () => number
+	) {}
+
+	/** What `reader` may do with a file: personal and own files directly, everyone else's from `access`. */
+	level(reader: Reader, row: FileRow): Level {
+		const stored =
+			row.scope === 'person' || row.owner === reader.person
+				? null
+				: (this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
+						?.level ?? 'hidden');
+		return levelFor(reader, row, this.configDir, stored);
+	}
+
+	// ── Rules ──
+
+	rules(owner: string): (CompiledRule & { from?: string })[] {
+		let hit = this.cache.get(owner);
+		if (!hit) {
+			hit = this.sql
+				.all<{ rule_id: string; filter: string; who: string; level: Level; scope: string | null }>('SELECT * FROM rules WHERE owner = ? ORDER BY ord', owner)
+				.map((r) => {
+					const c = compileRule({ id: r.rule_id, owner, filter: JSON.parse(r.filter), who: JSON.parse(r.who), level: r.level });
+					// A stored rule that no longer compiles hides what it would have matched: it matches everything.
+					const rule = c.ok ? c.rule : { id: r.rule_id, owner, filter: '', who: JSON.parse(r.who), level: 'hidden' as Level, ast: { expr: { k: 'lit', v: true }, source: 'true' } as never };
+					return { ...rule, from: r.scope ?? undefined };
+				});
+			this.cache.set(owner, hit);
+		}
+		return hit;
+	}
+
+	/** The owner's own rules (what the rules editor edits). Rules handed over from removed people aren't listed. */
+	listRules(owner: string): Rule[] {
+		return this.rules(owner)
+			.filter((r) => !r.from)
+			.map(({ ast: _ast, from: _from, ...rule }) => rule);
+	}
+
+	/** Replaces an owner's rules, then works out access to their files again (tighter at once, looser after the wait). */
+	setRules(owner: string, rules: Omit<Rule, 'owner'>[]): void {
+		const compiled = rules.map((r) => compileRule({ ...r, owner, id: r.id || randomId(6) }));
+		if (compiled.some((c) => !c.ok)) throw new SyncError('bad-request');
+		this.sql.tx(() => {
+			this.sql.run('DELETE FROM rules WHERE owner = ? AND scope IS NULL', owner);
+			compiled.forEach((c, ord) => {
+				if (!c.ok) return;
+				this.sql.run(
+					'INSERT OR REPLACE INTO rules (rule_id, owner, filter, who, level, ord) VALUES (?, ?, ?, ?, ?, ?)',
+					c.rule.id,
+					owner,
+					JSON.stringify(c.rule.filter),
+					JSON.stringify(c.rule.who),
+					c.rule.level,
+					ord
+				);
+			});
+			this.cache.delete(owner);
+			for (const row of this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault'", owner)) {
+				this.recompute(row.file_id, owner);
+			}
+		});
+	}
+
+	// ── Sharing-view settings ──
+
+	/** An owner's Private marks from the Sharing view, handed-over ones included (with where they came from). */
+	private settingRows(owner: string): SettingRow[] {
+		let hit = this.settingCache.get(owner);
+		if (!hit) {
+			hit = this.sql.all<SettingRow>('SELECT * FROM path_settings WHERE owner = ? ORDER BY kind, target_key', owner);
+			this.settingCache.set(owner, hit);
+		}
+		return hit;
+	}
+
+	/**
+	 * The owner's own marks, as the Sharing view edits them. Not listed: marks handed over from a removed person
+	 * (they cover only that person's former files), and a renamed folder's old mark still covering files whose
+	 * renames haven't arrived (see moveFolder).
+	 */
+	pathSettings(owner: string): PathSetting[] {
+		return this.settingRows(owner)
+			.filter((s) => !s.scope && !s.moving)
+			.map((s) => ({ kind: s.kind, target: s.target, level: s.level }));
+	}
+
+	/**
+	 * Marks one of the owner's files (by id) or a folder (by path) Private, or clears the mark (`level` null), then
+	 * works out access to the owner's files it covers again: tighter at once, looser after the 30-second wait.
+	 * A folder mark covers only the owner's own files in it; other people's files there keep their own sharing.
+	 */
+	setPathSetting(owner: string, kind: PathSetting['kind'], target: string, level: 'hidden' | null): void {
+		const resolved = kind === 'file' ? this.ownFile(owner, target) : this.folderTarget(target);
+		const key = kind === 'file' ? resolved : resolved.toLowerCase();
+		this.sql.tx(() => {
+			// Only the owner's own mark: a handed-over one, or a renamed folder's old one, stays until it's empty.
+			this.sql.run("DELETE FROM path_settings WHERE owner = ? AND kind = ? AND target_key = ? AND scope = '' AND moving = 0", owner, kind, key);
+			if (level) {
+				// Replaces a renamed folder's old mark on this same place: it's the owner's own mark again.
+				this.sql.run('INSERT OR REPLACE INTO path_settings (owner, kind, target, target_key, level) VALUES (?, ?, ?, ?, ?)', owner, kind, resolved, key, level);
+			}
+			this.settingCache.delete(owner);
+			const rows = kind === 'file' ? [getFile(this.sql, resolved)!] : this.ownFilesIn(owner, resolved);
+			for (const row of rows) this.recompute(row.file_id, owner);
+		});
+	}
+
+	/**
+	 * The owner renamed a folder: their folder marks on it and inside it are copied to the new place, before the
+	 * renames of that folder's files (sent in the same commit). The old mark stays, marked `moving`, for as long as
+	 * any of the owner's files are still at the old place: a rename that's refused, or a batch that never arrives,
+	 * leaves its file private rather than opening it up. It goes once the last one has left (`dropMoved`).
+	 */
+	moveFolder(owner: string, from: string, to: string): void {
+		const fromPath = this.folderTarget(from);
+		const toPath = this.folderTarget(to);
+		const fromKey = fromPath.toLowerCase();
+		const moving = this.settingRows(owner).filter((s) => s.kind === 'folder' && !s.moving && (s.target_key === fromKey || s.target_key.startsWith(fromKey + '/')));
+		for (const s of moving) {
+			const target = toPath + s.target.slice(fromPath.length);
+			const key = target.toLowerCase();
+			if (key === s.target_key) {
+				// Only the letter case changed: the same place, so the same mark, spelled anew.
+				this.sql.run('UPDATE path_settings SET target = ? WHERE owner = ? AND kind = ? AND target_key = ? AND scope = ?', target, owner, 'folder', key, s.scope);
+				continue;
+			}
+			// A mark already there with the same scope (even an old one left by an earlier rename) becomes this one.
+			this.sql.run(
+				`INSERT INTO path_settings (owner, kind, target, target_key, level, scope) VALUES (?, ?, ?, ?, ?, ?)
+				 ON CONFLICT (owner, kind, target_key, scope) DO UPDATE SET target = excluded.target, level = excluded.level, moving = 0`,
+				owner,
+				'folder',
+				target,
+				key,
+				s.level,
+				s.scope
+			);
+			this.sql.run('UPDATE path_settings SET moving = 1 WHERE owner = ? AND kind = ? AND target_key = ? AND scope = ?', owner, 'folder', s.target_key, s.scope);
+		}
+		this.settingCache.delete(owner);
+		if (!moving.length) return;
+		for (const row of this.ownFilesIn(owner, toPath)) this.recompute(row.file_id, owner);
+		this.dropMoved(owner);
+	}
+
+	/** Drops a renamed folder's old marks once none of the owner's files are left at the old place. */
+	dropMoved(owner: string): void {
+		const done = this.settingRows(owner).filter((s) => s.moving && !this.ownFilesIn(owner, s.target).length);
+		for (const s of done) this.sql.run('DELETE FROM path_settings WHERE owner = ? AND kind = ? AND target_key = ? AND scope = ?', owner, s.kind, s.target_key, s.scope);
+		if (done.length) this.settingCache.delete(owner);
+	}
+
+	/** The owner's marks that cover a file (its own and its folders'), for the Sharing view's "why". */
+	settingsCovering(row: FileRow): PathSetting[] {
+		const from = handedFrom(row);
+		const path = row.path.toLowerCase();
+		return this.settingRows(row.owner)
+			.filter((s) => !s.scope || from.includes(s.scope))
+			// Two marks on one place (own and handed-over, or old and new during a rename) are one reason.
+			.filter((s, i, all) => all.findIndex((o) => o.kind === s.kind && o.target_key === s.target_key) === i)
+			.filter((s) => (s.kind === 'file' ? s.target === row.file_id : path.startsWith(s.target_key + '/')))
+			.map((s) => ({ kind: s.kind, target: s.target, level: s.level }));
+	}
+
+	/** Ids of the owner's own rules whose filter matches a file, whoever they're for (for the Sharing view's "why"). */
+	rulesMatching(row: FileRow): string[] {
+		const facts = factsOf(row);
+		if ('error' in facts) return [];
+		return this.rulesFor(row)
+			.filter((r) => !r.id.startsWith(SETTING_RULE))
+			.filter((r) => {
+				const m = matchesOrError(r.ast, { path: row.path, facts }, {});
+				return !m.ok || m.value;
+			})
+			.map((r) => r.id);
+	}
+
+	private ownFile(owner: string, fileId: string): string {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.deleted || row.scope !== 'vault') throw new SyncError('not-found');
+		// Shared setup (plugins, shared settings) hidden from the others would break their vaults: never marked.
+		const config = this.configDir.toLowerCase();
+		const lower = row.path.toLowerCase();
+		if (row.owner === owner && (lower === config || lower.startsWith(config + '/'))) throw new SyncError('bad-request');
+		if (row.owner !== owner) {
+			// Someone else's file the caller can't see answers like one that doesn't exist: nothing to learn here.
+			const reader = this.people.readerFor(owner);
+			throw new SyncError(reader && this.level(reader, row) !== 'hidden' ? 'forbidden' : 'not-found');
+		}
+		return row.file_id;
+	}
+
+	/** A folder path as stored: no trailing slash. Settings and plugins (the config folder) can't be marked. */
+	private folderTarget(target: string): string {
+		const path = target.replace(/\/+$/, '');
+		const lower = path.toLowerCase();
+		const config = this.configDir.toLowerCase();
+		if (!path || path.startsWith('/') || path.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new SyncError('bad-request');
+		if (lower === config || lower.startsWith(config + '/')) throw new SyncError('bad-request');
+		return path;
+	}
+
+	/**
+	 * The owner's files anywhere under a folder. Matched on `path_key` (lower-cased by JavaScript, as marks are):
+	 * SQLite's own `lower()` and `LIKE` fold only ASCII, so `Økonomi` would never match `økonomi`.
+	 */
+	private ownFilesIn(owner: string, folder: string): FileRow[] {
+		const prefix = pathKey(folder, 'vault', owner) + '/';
+		// Every key starting with `prefix`: from it up to the same text with its last character ('/') raised by one.
+		const end = prefix.slice(0, -1) + '0';
+		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ?", owner, prefix, end);
+	}
+
+	// ── Working access out ──
+
+	/**
+	 * Works out every other person's access to a file after something about it changed. `editor` is who made the
+	 * change (null: the system, such as a hand-over). `created`: a new file, held from others at first.
+	 * Returns the people whose access got stricter.
+	 */
+	recompute(fileId: string, editor: string | null, created = false): string[] {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.deleted || row.scope === 'person') return [];
+		if (created) this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+		const tightened: string[] = [];
+		for (const person of this.people.others(row.owner)) {
+			const prev = this.row(fileId, person);
+			const target = this.target(person, row, prev?.level ?? null);
+			if (!prev) {
+				// Someone else's change is held back on this file: a newcomer starts held too, never looser.
+				if (this.heldBack(fileId)) {
+					this.write(fileId, person, 'hidden', null, null, 1);
+					continue;
+				}
+				if (created) this.write(fileId, person, 'hidden', target === 'hidden' ? null : target, target === 'hidden' ? null : this.now() + LIMITS.holdMs, 0);
+				else if (target !== 'hidden' && this.waiting(fileId)) {
+					// Still waiting for its device's live edits: held like everyone else, until `marked`.
+					this.write(fileId, person, 'hidden', target, this.now() + LIMITS.holdMs, 0);
+				} else {
+					this.write(fileId, person, target, null, null, 0);
+					if (target !== 'hidden') {
+						this.files.log(fileId, row.kind === 'note' ? 'note' : 'put', row.path, null, person);
+						this.files.touchClashes(fileId, [row.path_key], person);
+					}
+				}
+				continue;
+			}
+			if (LEVEL_ORDER[target] < LEVEL_ORDER[prev.level]) {
+				this.write(fileId, person, target, null, null, 0);
+				if (target === 'hidden') {
+					this.files.log(fileId, 'hidden', row.path, null, person);
+					this.files.touchClashes(fileId, [row.path_key], person);
+				}
+				tightened.push(person);
+			} else if (target === prev.level) {
+				// Back to what it is: no wait and no hold left.
+				if (prev.pending || prev.held) this.write(fileId, person, prev.level, null, null, 0);
+			} else if (prev.held) {
+				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
+			} else if (editor === row.owner || editor === null) {
+				this.write(fileId, person, prev.level, target, this.now() + LIMITS.loosenQuietMs, 0);
+			} else if (prev.pending) {
+				// Someone else's change during the owner's wait: the wait stands, and it never ends looser than the
+				// owner's own change asked for (see tick).
+			} else {
+				this.write(fileId, person, prev.level, null, null, 1);
+			}
+		}
+		if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, editor);
+		return tightened;
+	}
+
+	/**
+	 * Works out a newly invited person's access to every file at once. Files still in their first 30 seconds are
+	 * held from the newcomer too, until the same moment.
+	 */
+	addPerson(person: string): void {
+		const now = this.now();
+		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault' AND owner != ?", person);
+		// Notes first: an attachment's level follows what the newcomer has of the notes embedding it.
+		rows.sort((a, b) => Number(!this.isNote(a)) - Number(!this.isNote(b)));
+		for (const row of rows) {
+			if (this.row(row.file_id, person)) continue;
+			// Held back from everyone already here (someone else's change would open it): held from the newcomer too.
+			if (this.heldBack(row.file_id)) {
+				this.write(row.file_id, person, 'hidden', null, null, 1);
+				continue;
+			}
+			const target = this.target(person, row, null);
+			const holdEnds = row.created + LIMITS.holdMs;
+			// In its first 30 seconds, or still waiting for its device's live edits (then `write` leaves the timer to
+			// `marked`): held from the newcomer too.
+			if ((holdEnds > now || row.wait_device) && target !== 'hidden') this.write(row.file_id, person, 'hidden', target, Math.max(holdEnds, now + 1), 0);
+			else this.write(row.file_id, person, target, null, null, 0);
+		}
+	}
+
+	/**
+	 * A removed person's rules go to the admin who took over their files, but keep covering only those files
+	 * (`scope`), so the admin's own sharing doesn't change, and saving the admin's rules leaves them alone.
+	 */
+	handOverRules(from: string, to: string): void {
+		const last = this.sql.all<{ n: number | null }>('SELECT MAX(ord) AS n FROM rules WHERE owner = ?', to)[0]?.n ?? -1;
+		this.sql.run('UPDATE rules SET owner = ?, ord = ord + ?, scope = COALESCE(scope, ?) WHERE owner = ?', to, last + 1, from, from);
+		// Sharing-view marks go the same way. One the admin already has covers the handed-over files too.
+		// Each keeps its scope (an own mark gets the removed person's): only a mark identical in every part is dropped.
+		this.sql.run("UPDATE OR IGNORE path_settings SET owner = ?, scope = CASE WHEN scope = '' THEN ? ELSE scope END WHERE owner = ?", to, from, from);
+		this.sql.run('DELETE FROM path_settings WHERE owner = ?', from);
+		this.settingCache.delete(from);
+		this.settingCache.delete(to);
+		this.cache.delete(from);
+		this.cache.delete(to);
+	}
+
+	/**
+	 * The owner's "Share as it is now": clears what someone else's change held back, and stops waiting for a
+	 * device's live edits that may never come (a lost phone).
+	 */
+	release(fileId: string, owner: string): void {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.owner !== owner) throw new SyncError('forbidden');
+		this.sql.run('UPDATE access SET held = 0 WHERE file_id = ?', fileId);
+		this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
+		this.recompute(fileId, owner);
+	}
+
+	/** Opens up what's due. Each is worked out again from the file as it is now. Returns how many opened. */
+	tick(): number {
+		const due = this.sql.all<AccessRow>('SELECT * FROM access WHERE loosen_at IS NOT NULL AND loosen_at <= ?', this.now());
+		let opened = 0;
+		for (const a of due) {
+			this.sql.tx(() => {
+				const row = getFile(this.sql, a.file_id);
+				if (!row || row.deleted) {
+					this.write(a.file_id, a.person_id, a.level, null, null, 0);
+					return;
+				}
+				// Worked out again now: the file may have changed during the wait, either way.
+				// Never looser than the owner's change asked for, whatever others did during the wait.
+				const fresh = this.target(a.person_id, row, a.level);
+				const target = a.pending && LEVEL_ORDER[a.pending] < LEVEL_ORDER[fresh] ? a.pending : fresh;
+				this.write(a.file_id, a.person_id, target, null, null, 0);
+				if (target === 'hidden' && a.level !== 'hidden') {
+					this.files.log(a.file_id, 'hidden', row.path, null, a.person_id);
+					this.files.touchClashes(a.file_id, [row.path_key], a.person_id);
+				}
+				if (a.level === 'hidden' && target !== 'hidden') {
+					this.files.log(a.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, a.person_id);
+					this.files.touchClashes(a.file_id, [row.path_key], a.person_id);
+					opened++;
+				}
+				if (row.kind === 'note') for (const pic of this.embeddedBy(row)) this.recompute(pic, null);
+			});
+		}
+		return opened;
+	}
+
+	/**
+	 * A device's live edits up to `mark` have arrived: its new files waiting for them start their 30-second hold
+	 * now (worked out again when it ends, so the embeds that just arrived count).
+	 */
+	marked(device: string, mark: number): void {
+		const now = this.now();
+		for (const { file_id } of this.sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE wait_device = ? AND wait_mark <= ?', device, mark)) {
+			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, created = ? WHERE file_id = ?', now, file_id);
+			this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NULL', now + LIMITS.holdMs, file_id);
+		}
+	}
+
+	/**
+	 * An owner's files that others don't get yet for a reason only the owner can end with "Share now":
+	 * - `waiting`: new, waiting for a device's live edits (the commit marker) that haven't arrived;
+	 * - `held`: someone else's change would open it up.
+	 * `embedded`: an attachment no note of the owner's embeds (sharing it then follows the rules alone).
+	 */
+	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held'; device: string | null; embedded: boolean }[] {
+		const rows = this.sql.all<FileRow & { device_name: string | null; held_any: number }>(
+			`SELECT f.*, d.name AS device_name,
+				EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1) AS held_any
+			 FROM files f LEFT JOIN devices d ON d.device_id = f.wait_device
+			 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault'
+			   AND (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1))
+			 ORDER BY f.path`,
+			owner
+		);
+		return rows.map((r) => ({
+			fileId: r.file_id,
+			path: r.path,
+			reason: r.wait_device ? 'waiting' : 'held',
+			device: r.wait_device ? (r.device_name ?? 'a removed device') : null,
+			embedded: this.isNote(r) || this.embedders(r).length > 0
+		}));
+	}
+
+	/** Whether someone else's change to this file is held back (until its owner shares it). */
+	private heldBack(fileId: string): boolean {
+		return this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM access WHERE file_id = ? AND held = 1', fileId)[0].n > 0;
+	}
+
+	private waiting(fileId: string): boolean {
+		return !!this.sql.all<{ w: string | null }>('SELECT wait_device AS w FROM files WHERE file_id = ?', fileId)[0]?.w;
+	}
+
+	nextDue(): number | null {
+		return this.sql.all<{ t: number | null }>('SELECT MIN(loosen_at) AS t FROM access WHERE loosen_at IS NOT NULL')[0]?.t ?? null;
+	}
+
+	// ── Embeds ──
+
+	/** Records what a note embeds (from its facts), and works out access to attachments that gained or lost it. */
+	/**
+	 * `editor`: who changed the note. An attachment only opens up through the owner's own change, so someone else
+	 * embedding the owner's private picture in a shared note is held, as for any loosening by someone else.
+	 */
+	setEmbeds(noteId: string, embeds: string[], editor: string | null): void {
+		const before = this.embeddedByIds(noteId);
+		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
+		for (const target of new Set(embeds.map(normaliseTarget))) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
+		const after = this.embeddedByIds(noteId);
+		for (const id of after) this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', id);
+		for (const id of new Set([...before, ...after])) this.recompute(id, editor);
+	}
+
+	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. */
+	private target(person: string, row: FileRow, previous: Level | null): Level {
+		const reader = this.people.readerFor(person);
+		return this.levelBy(person, row, previous, (n) => (reader ? this.level(reader, n) : 'hidden'));
+	}
+
+	/**
+	 * The rules that apply to a file: its owner's own, and those handed over from where it came from, plus a hiding
+	 * rule for each Sharing-view mark that covers it. So marks combine with rules as rules do: the strictest wins.
+	 */
+	private rulesFor(row: FileRow): CompiledRule[] {
+		const from = handedFrom(row);
+		const rules: CompiledRule[] = this.rules(row.owner).filter((r) => !r.from || from.includes(r.from));
+		for (const s of this.settingsCovering(row)) {
+			rules.push({ id: `${SETTING_RULE}${s.kind}:${s.target}`, owner: row.owner, filter: 'true', who: 'everyone', level: s.level, ast: TRUE_AST });
+		}
+		return rules;
+	}
+
+	private isNote(row: FileRow): boolean {
+		return row.kind === 'note' || classifyPath(row.path, { configDir: this.configDir }) === 'note';
+	}
+
+	/** `noteLevel`: what the person has of a note that embeds an attachment. */
+	private levelBy(person: string, row: FileRow, previous: Level | null, noteLevel: (note: FileRow) => Level): Level {
+		// A Private mark hides the file whatever else holds: even a note whose frontmatter can't be read, where
+		// `accessFor` would otherwise keep its earlier level before looking at any rule.
+		if (row.scope === 'vault' && row.owner !== person && this.settingsCovering(row).length) return 'hidden';
+		const file: AccessFile = { path: row.path, owner: row.owner, scope: row.scope, facts: factsOf(row) };
+		const rules = this.rulesFor(row);
+		if (this.isNote(row)) return accessFor(person, file, rules, previous);
+		const embedders = this.embedders(row);
+		if (!embedders.length) return attachmentAccess(person, file, rules, row.embedded_ever ? [] : null, previous);
+		return attachmentAccess(person, file, rules, embedders.map(noteLevel), previous);
+	}
+
+	/**
+	 * What someone invited now would get, once the waits are over: every shared file, worked out as for them (only
+	 * rules for everyone reach a newcomer; files with no earlier level, such as orphaned attachments and notes that
+	 * couldn't be read, are hidden). Counts only: the paths of files the asker can't see aren't theirs to know.
+	 */
+	previewNewcomer(): { files: number; edit: number; read: number; hidden: number } {
+		const ghost = '\u0000newcomer';
+		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault'");
+		const notes = new Map<string, Level>();
+		// Held back from those already here: a newcomer starts held too (see addPerson).
+		const held = (row: FileRow) => this.heldBack(row.file_id);
+		for (const row of rows) if (this.isNote(row)) notes.set(row.file_id, held(row) ? 'hidden' : this.levelBy(ghost, row, null, () => 'hidden'));
+		const counts = { files: rows.length, edit: 0, read: 0, hidden: 0 };
+		for (const row of rows) {
+			const level = notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(ghost, row, null, (n) => notes.get(n.file_id) ?? 'hidden'));
+			counts[level]++;
+		}
+		return counts;
+	}
+
+	/** The owner's live notes that embed this attachment. */
+	private embedders(row: FileRow): FileRow[] {
+		return this.sql
+			.all<FileRow & { target: string }>(
+				`SELECT f.*, e.target FROM embeds e JOIN files f ON f.file_id = e.note_id WHERE f.deleted = 0 AND f.owner = ?
+				 AND (e.target = ? OR e.target = ?)`,
+				row.owner,
+				row.path.toLowerCase(),
+				baseName(row.path).toLowerCase()
+			)
+			.filter((n) => this.resolve(n.target, row.owner).includes(row.file_id));
+	}
+
+	/** Attachments a note embeds. */
+	private embeddedBy(note: FileRow): string[] {
+		return this.embeddedByIds(note.file_id);
+	}
+
+	private embeddedByIds(noteId: string): string[] {
+		const note = getFile(this.sql, noteId);
+		if (!note) return [];
+		const targets = this.sql.all<{ target: string }>('SELECT target FROM embeds WHERE note_id = ?', noteId).map((r) => r.target);
+		return [...new Set(targets.flatMap((target) => this.resolve(target, note.owner)))];
+	}
+
+	/**
+	 * Which of an owner's attachments an embed points at: an exact path, or a bare name when exactly one live file
+	 * in the vault has that name. An ambiguous name points at none, so it can't open up the wrong file.
+	 */
+	private resolve(target: string, owner: string): string[] {
+		// On `path_key` (lower-cased by JavaScript, as `target` is), never `lower(path)`: SQLite folds only ASCII, so
+		// `Pas Ødegaard.png` would match nothing and a picture embedded only in a private note would count as never
+		// embedded, and be shared. A key is the path after a NUL (and, for a person's own files, their id before it).
+		const escaped = target.replace(/[%_\\]/g, (c) => '\\' + c);
+		const exact = this.sql.all<{ file_id: string }>(
+			"SELECT file_id FROM files WHERE deleted = 0 AND kind = 'blob' AND owner = ? AND path_key LIKE ? ESCAPE '\\' AND path_key NOT LIKE '%.md'",
+			owner,
+			'%\u0000' + escaped
+		);
+		if (exact.length || target.includes('/')) return exact.map((r) => r.file_id);
+		const named = this.sql.all<{ file_id: string; owner: string }>(
+			"SELECT file_id, owner FROM files WHERE deleted = 0 AND (path_key LIKE ? ESCAPE '\\' OR path_key LIKE ? ESCAPE '\\')",
+			'%\u0000' + escaped,
+			'%/' + escaped
+		);
+		return named.length === 1 && named[0].owner === owner ? [named[0].file_id] : [];
+	}
+
+	private row(fileId: string, person: string): AccessRow | null {
+		return this.sql.all<AccessRow>('SELECT * FROM access WHERE file_id = ? AND person_id = ?', fileId, person)[0] ?? null;
+	}
+
+	private write(fileId: string, person: string, level: Level, pending: Level | null, loosenAt: number | null, held: number): void {
+		// A new file still waiting for its device's live edits doesn't start any wait yet: `marked` starts it.
+		if (pending !== null && loosenAt !== null && this.waiting(fileId)) loosenAt = null;
+		this.sql.run(
+			`INSERT INTO access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (file_id, person_id) DO UPDATE SET level = excluded.level, pending = excluded.pending,
+			 loosen_at = excluded.loosen_at, held = excluded.held`,
+			fileId,
+			person,
+			level,
+			pending,
+			loosenAt,
+			held
+		);
+	}
+}
+
+const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+function factsOf(row: FileRow): FileFacts | { error: string } {
+	if (!row.facts) return row.kind === 'note' ? { error: 'unread' } : EMPTY_FACTS;
+	try {
+		const parsed = JSON.parse(row.facts) as FileFacts | { error: string };
+		return parsed;
+	} catch {
+		return { error: 'unreadable' };
+	}
+}
+
+/** `![[Pics/cat.png|200]]` and `![](Pics/cat%20one.png)` → `pics/cat.png`, `pics/cat one.png`. */
+export function normaliseTarget(target: string): string {
+	return target.split('#')[0].split('|')[0].trim().replace(/^\.?\//, '').toLowerCase();
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the free APK only (see build.gradle.kts): its updater hands downloaded updates to Android's
+     installer. The Google Play build never asks for this; Play updates it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application>
+        <!-- The releases repository the updater checks (BuildConfig.UPDATE_REPO), for the release script to read. -->
+        <meta-data android:name="oxidian.updateRepo" android:value="${updateRepo}" />
+    </application>
+</manifest>

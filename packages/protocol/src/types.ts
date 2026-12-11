@@ -1,0 +1,178 @@
+export type VaultId = string;
+export type PersonId = string;
+export type DeviceId = string;
+export type FileId = string;
+/** Lower-case hex SHA-256. */
+export type Hash = string;
+
+/** What someone may do with a file. Ordered: hidden < read < edit. */
+export type Level = 'hidden' | 'read' | 'edit';
+export const LEVEL_ORDER: Record<Level, number> = { hidden: 0, read: 1, edit: 2 };
+export const stricter = (a: Level, b: Level): Level => (LEVEL_ORDER[a] <= LEVEL_ORDER[b] ? a : b);
+
+/** Whether a file belongs to the whole vault or to one person (their settings, their trash). */
+export type Scope = 'vault' | 'person';
+
+/** Notes are Yjs documents; everything else is a list of chunks. */
+export type FileKind = 'note' | 'blob';
+
+export interface ChunkRef {
+	hash: Hash;
+	size: number;
+}
+
+/** What the server and the devices read out of a file, with the same parser. */
+export interface FileFacts {
+	properties: Record<string, unknown>;
+	tags: string[];
+	links: string[];
+	embeds: string[];
+	/** The file holds code that plugins run (dataviewjs, scripts). */
+	hasCode: boolean;
+}
+
+export const EMPTY_FACTS: FileFacts = { properties: {}, tags: [], links: [], embeds: [], hasCode: false };
+
+/** One file as the server describes it to a device that may see it. */
+export interface FileMeta {
+	fileId: FileId;
+	path: string;
+	kind: FileKind;
+	scope: Scope;
+	owner: PersonId;
+	version: number;
+	/** Blob: hash of the whole content. Note: empty. */
+	hash: Hash;
+	size: number;
+	mtime: number;
+	deleted: boolean;
+	level: Level;
+	/** Blob only: the chunks, in order. */
+	chunks?: ChunkRef[];
+}
+
+/** One numbered action in a vault's log, as a reader may see it. */
+export type LogEntry =
+	| { seq: number; action: 'put'; file: FileMeta }
+	| { seq: number; action: 'note'; file: FileMeta }
+	| { seq: number; action: 'rename'; file: FileMeta; from: string }
+	| { seq: number; action: 'delete'; file: FileMeta }
+	/** The reader lost access: remove the file without the trash. */
+	| { seq: number; action: 'hidden'; fileId: FileId; path: string };
+
+export type CommitOp =
+	| {
+			op: 'put';
+			path: string;
+			/** Absent: a new file. */
+			fileId?: FileId;
+			/** The version this change was made on; null for a new file. */
+			base: number | null;
+			hash: Hash;
+			size: number;
+			mtime: number;
+			chunks: ChunkRef[];
+	  }
+	| {
+			op: 'note';
+			path: string;
+			/** A new note's first Yjs state, base64. */
+			update: string;
+			mtime: number;
+			/** A large note: one Yjs state per segment, in order (then \`update\` is ignored). */
+			segments?: string[];
+	  }
+	| { op: 'delete'; fileId: FileId; base: number }
+	| { op: 'rename'; fileId: FileId; to: string; base: number }
+	/** The caller renamed a folder: their folder settings move with it (send it before that folder's renames). */
+	| { op: 'folder'; from: string; to: string };
+
+/**
+ * A Private mark an owner set in the Sharing view: on one of their files (`target` is its id, so it follows renames)
+ * or on a folder (`target` is its path, matched in any letter case; it moves with the owner's folder renames).
+ * It covers only its owner's own files, and combines with their rules: the strictest wins.
+ */
+export interface PathSetting {
+	kind: 'file' | 'folder';
+	target: string;
+	level: 'hidden';
+}
+
+/** One person's access to one of the reader's own files, as the Sharing view shows it. */
+export interface SharingAccess {
+	person: PersonId;
+	level: Level;
+	/** Opening up to this level once `loosenAt` passes (the 30-second waits). */
+	pending: Level | null;
+	loosenAt: number | null;
+	/** Kept strict after someone else's change, until the owner shares it as it is now. */
+	held: boolean;
+}
+
+/** One file the reader can see, for the Sharing view. */
+export interface SharingEntry {
+	fileId: FileId;
+	/** Where the reader sees it (with its owner's name added after a clash). */
+	path: string;
+	owner: PersonId;
+	/** What the reader may do with it. */
+	level: Level;
+	/** The reader's own files only: who else gets it, and why. */
+	mine?: {
+		access: SharingAccess[];
+		/** The note says `Private: true`. */
+		property: boolean;
+		/** The reader's Sharing-view settings that cover it (its own, and its folders'). */
+		settings: PathSetting[];
+		/** Ids of the reader's rules whose filter matches it (for anyone). */
+		rules: string[];
+		/** New, waiting for its device's live edits before its first 30 seconds start. */
+		waiting: boolean;
+	};
+}
+
+export interface SharingTree {
+	/** The server's clock, for counting down `loosenAt`. */
+	now: number;
+	entries: SharingEntry[];
+	/** All of the reader's settings, including folders with none of their files in them now. */
+	settings: PathSetting[];
+}
+
+export type CommitResult =
+	| { ok: true; fileId: FileId; version: number }
+	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta };
+
+export interface Person {
+	personId: PersonId;
+	name: string;
+	admin: boolean;
+	removed: boolean;
+}
+
+export interface Device {
+	deviceId: DeviceId;
+	personId: PersonId;
+	name: string;
+	revoked: boolean;
+	/** 'widget': the phone app's limited key (absent from servers before 0.1.21, which treat every device as full). */
+	kind?: 'full' | 'widget';
+	/** A widget key's folders: the only notes it sees and changes. */
+	folders?: string[];
+}
+
+/** Something a person's devices are told about: a device joined as them with their recovery link. */
+export interface PersonNotice {
+	id: number;
+	kind: 'recovery-used';
+	deviceId: DeviceId;
+	deviceName: string;
+	at: number;
+}
+
+/** Who is signed in, as carried in a session token or socket ticket. */
+export interface Principal {
+	vault: VaultId;
+	person: PersonId;
+	device: DeviceId;
+}

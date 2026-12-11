@@ -1,0 +1,722 @@
+/*
+	──────────────────────────────
+	       A spreadsheet session
+	──────────────────────────────
+	The state shared by the host (the sheet view) and the grid's components: the spreadsheet, its
+	calculated values (the engine's `Workbook`), the tab shown, the selection, the cell being typed in,
+	and undo and redo. The components draw it; every change goes through `apply`, so undo, saving and
+	recalculation can't be skipped.
+
+	→ KEY: undo keeps whole snapshots (spreadsheets are immutable values, so a snapshot is one
+	  reference), with the tab and selection of the moment, as drawings' History does.
+	→ KEY: the workbook follows the spreadsheet by the cells that changed (`setInput`), and is loaded
+	  afresh only when sheets or named ranges change, so typing in a big sheet stays quick.
+	→ GOTCHA: `version` goes up after every recalculation; anything showing values must read it, or
+	  it shows values from before.
+*/
+
+import type { App, Scope } from 'obsidian'
+import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
+import { cellMap, clipToUsed, linesExtent, mergesOf, setInput } from './edit'
+import { editCaret, keepingEmphasis } from './emphasis'
+import { Workbook, type ExternalResolver } from './engine/workbook'
+import { History } from '../drawings/edit'
+import { gridExtent } from './layout'
+import { emptySpreadsheet, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
+import { editText } from './number-format'
+import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
+import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
+import type { SyncNotice } from '../../shared/sync-notice'
+import { effectiveFormat, shownText } from './display'
+import { selectionStats, statusText } from './stats'
+import { savedRanges, type SavedSheetView } from './view-store'
+import { sortedSheets } from './tabs'
+import type { CopiedCells } from './copy'
+import { MarkdownCells } from './markdown-cells.svelte'
+import { defaultSheetOptions, type SheetOptions } from './sheet-options'
+import type { SortChoice } from './sort-modal'
+import type { SeriesSettings } from './fill'
+import type { LinkTarget } from './link-suggest'
+import type { BraceSource } from '../variables/brace-suggest'
+import { filterHiddenRows } from './filter'
+import { formatCellValue } from './number-format'
+import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
+
+/** A rendered cell text, kept for as long as it is cached. */
+export interface RenderedMarkdown {
+	/** The rendered Markdown, detached; the grid shows copies of it. */
+	el: HTMLElement
+	/** Settles once rendering (which may be asynchronous) is done. */
+	done: Promise<void>
+	dispose(): void
+}
+
+/** What the grid asks of the place it's shown in (the sheet view). */
+export interface SheetHost {
+	/** Renders a cell's text as Markdown (links, tags, bold, `{{…}}`); missing, text shows as it is. */
+	renderMarkdown?(text: string): RenderedMarkdown
+	/** Opens a link from a cell (`[[Note]]` or a web address). */
+	openLink(href: string, newTab: boolean): void
+	/** Shows Obsidian's page preview for an internal link being hovered. */
+	hoverLink?(event: MouseEvent, target: HTMLElement, linktext: string): void
+	/** Opens Obsidian's properties panel for the note. */
+	openProperties?(): void
+	/** Draws the note's properties, editable, into `el`; returns a cleanup. */
+	renderProperties?(el: HTMLElement): () => void
+	openAsMarkdown?(): void
+	/** This device's last view of the note (`view-store.ts`). */
+	loadView?(): SavedSheetView | null
+	saveView?(view: SavedSheetView): void
+	/**
+	 * The selection's sum, average and count show at the right end of the tabs, as in Sheets: the view's
+	 * own sheet only (an embed edited in place has no room for it).
+	 */
+	showsSum?: boolean
+	/** A link that embeds a range or sheet of this note in another (`![[Budget#A1:C4]]`). */
+	embedLink?(target: string): string
+	/** The vault's files, as `[[` suggestions while typing in a cell (`link-suggest.ts`); none without it. */
+	linkTargets?(): LinkTarget[]
+	/** The note's own properties with their values, as `{{` suggestions while typing in a cell (`variables/brace-suggest.ts`); none without it. */
+	properties?(): BraceSource[]
+	/** A sheet was renamed: links and references to it in other notes follow. */
+	sheetRenamed?(from: string, to: string): void
+	/**
+	 * "Sort range…": asks for the columns to sort a range by and whether it has a header row (null when
+	 * cancelled); absent, the menu offers only the quick sorts.
+	 * @param names - a column's header text, for the choices
+	 */
+	askSort?(range: CellRange, header: boolean, names: (col: number) => string): Promise<SortChoice | null>
+	/**
+	 * "Fill series…": asks for a series' step, stop value and type for `range` (`series-modal.ts`); null when
+	 * cancelled. Absent, the menus don't offer it.
+	 * @param dated - whether the range starts with a date
+	 */
+	askSeries?(range: CellRange, dated: boolean): Promise<SeriesSettings | null>
+	/**
+	 * "Custom…" in the number format picker: asks for an Excel format code (`format-code-modal.ts`),
+	 * starting from `code` and previewing `value`; null when cancelled. Absent, the picker has no "Custom…".
+	 */
+	askFormatCode?(code: string, value: CellValue): Promise<string | null>
+	/** Editing in place (an embed or a block in a note): goes back to showing the table, saving. */
+	done?(): void
+	/** A block in a note: moves the spreadsheet into a note of its own, leaving an embed in its place. */
+	moveToNote?(): void
+	/** Where formulas read `$variables` and `{{…}}` the spreadsheet doesn't define. */
+	external?: ExternalResolver
+	/** A short message for the person (Obsidian's Notice). */
+	notify(message: string): void
+	/** Obsidian, for the dialogs the cleanup commands open (`cleanup-commands.ts`); absent, they are not offered. */
+	app?: App
+}
+
+/** What the command palette asks of the grid shown (its charts and filter panel live there). */
+export interface GridActions {
+	/** "Insert chart" from the selection. */
+	insertChart(): void
+	/** The filter panel of the active cell's column. */
+	openFilter(): void
+}
+
+/** One undo step: the spreadsheet with the tab and selection of that moment. */
+interface Snapshot {
+	spreadsheet: Spreadsheet
+	sheetId: string
+	selection: Selection
+}
+
+/** The cell being typed in. */
+export interface EditState {
+	/** The sheet, row and column of the cell (the tab shown may change while a formula picks cells elsewhere). */
+	sheetId: string
+	row: number
+	col: number
+	text: string
+	/**
+	 * The cell's text the editor opened on (its input, or a spilled value as text), left unchanged nothing is
+	 * written; null when typing replaced the cell, which writes whatever was typed unless the input already is that.
+	 */
+	original: string | null
+	/**
+	 * `enter`: typing replaced the cell, so arrows finish and move (or pick cells into a formula);
+	 * `edit`: F2 or a double-click, so arrows move the caret. F2 switches between them.
+	 */
+	mode: 'enter' | 'edit'
+	/** Which editor has the focus: the one over the cell or the formula bar. */
+	place: 'cell' | 'bar'
+	caret: number
+	caretEnd: number
+	/** The reference picked last by a click or an arrow (its span), which the next pick replaces. */
+	picked: { start: number; end: number } | null
+	/** The cell or range being pointed at by arrows, while picking. */
+	point: { sheetId: string; anchor: CellPosition; focus: CellPosition } | null
+	/** The AutoComplete shown (`editor-assist.svelte.ts`): the text with it, and the column entry's input as stored, saved instead while the text is unchanged. */
+	completion?: { text: string; entry: string } | null
+}
+
+/** What was copied, kept beside the clipboard so pasting it again keeps formulas and styles. */
+export interface Copied {
+	cells: CopiedCells
+	/** The text put on the clipboard, to recognise the same copy when pasted. */
+	text: string
+	/** Cut, not copied: pasting moves the cells (once). */
+	cut: boolean
+}
+
+/** No rows. */
+const noRows: ReadonlySet<number> = new Set()
+
+/** A fresh selection at A1. */
+const selectionAtA1 = (): Selection => ({ ranges: [{ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }], active: { row: 0, col: 0 }, focus: { row: 0, col: 0 } })
+
+/** Past this many changed cells, the workbook is loaded afresh rather than told cell by cell. */
+const reloadAfter = 2000
+
+/** State shared by the host and the grid; the host updates it, the grid follows. */
+export class SheetSession {
+	/** The saved spreadsheet. */
+	spreadsheet: Spreadsheet = $state.raw(emptySpreadsheet())
+	/** The note shown; when it changes, the history starts afresh. */
+	file: string | null = $state(null)
+	/** The note's path now (follows renames, which keep the history). */
+	path: string | null = $state(null)
+	/** The id of the tab shown. */
+	sheetId: string = $state('s1')
+	selection: Selection = $state.raw(selectionAtA1())
+	editing: EditState | null = $state.raw(null)
+	/** Goes up whenever values were recalculated. */
+	version = $state(0)
+	/** Goes up whenever undo or redo may have become possible or impossible. */
+	historyVersion = $state(0)
+	/** Sync needs attention: shown at the top. */
+	syncNotice: SyncNotice | null = $state.raw(null)
+	/** The copied (or cut) cells, shown with a dashed outline until something else happens. */
+	copied: Copied | null = $state.raw(null)
+	/** A scroll position to go to once the grid is there (from this device's saved view). */
+	pendingScroll: { top: number; left: number } | null = $state.raw(null)
+	/** The settings the sheet follows (`sheet-options.ts`): the style bar's, and the fill handle's and Flash Fill's. */
+	options: SheetOptions = $state(defaultSheetOptions())
+	/** Rows in one screen, set by the grid (Page Up and Page Down). */
+	pageRows = 20
+	/** Set by the grid: whether the keyboard focus is in it (its cells or its editors). */
+	hasFocus: () => boolean = () => false
+	/** F2 on a focused sheet tab: starts renaming it; false when no tab has the focus (set by the component). */
+	renameFocusedTab: () => boolean = () => false
+
+	readonly workbook: Workbook
+	readonly history = new History<Snapshot>()
+	/** Rows each sheet's filter hides, worked out once per spreadsheet, recalculation and sheet. */
+	#filtered: { spreadsheet: Spreadsheet; version: number; rows: Map<string, ReadonlySet<number>> } | null = null
+	/** Cell texts rendered as Markdown, kept between scroll frames. */
+	readonly markdown: MarkdownCells
+	#indexed: { spreadsheet: Spreadsheet; sheets: Map<string, Map<string, CellData>> } | null = null
+
+	constructor(
+		public host: SheetHost,
+		/** Called with each change made here, for the host to save. */
+		public onChange: (spreadsheet: Spreadsheet) => void = () => {}
+	) {
+		this.markdown = new MarkdownCells(host.renderMarkdown ? (text) => host.renderMarkdown!(text) : undefined)
+		this.workbook = new Workbook(this.spreadsheet, { variable: (name) => host.external?.variable(name), reference: (raw) => host.external?.reference(raw) ?? { error: '#REF!', message: `{{${raw}}} can't be read here.` } })
+	}
+
+	/*
+		──────────────────────────────
+		      Loading and changing
+		──────────────────────────────
+	*/
+
+	/**
+	 * Shows a spreadsheet read from the note. `fresh` (another note, or the first read): the history
+	 * starts afresh and this device's last view is restored. Otherwise (a change from elsewhere) the
+	 * view is kept and the history is cleared, as drawings do: undo must never write an older sheet
+	 * over work that arrived from another device.
+	 */
+	load(spreadsheet: Spreadsheet, fresh: boolean) {
+		if (fresh) {
+			this.history.clear()
+			this.historyVersion++
+			this.editing = null
+			this.copied = null
+			this.#setSpreadsheet(spreadsheet, true)
+			this.#restoreView()
+			return
+		}
+		if (spreadsheet === this.spreadsheet) return
+		this.history.clear()
+		this.historyVersion++
+		this.#setSpreadsheet(spreadsheet, false)
+		if (!spreadsheet.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(spreadsheet)[0].sheet
+		if (this.editing && !spreadsheet.sheets.some((s) => s.sheet === this.editing!.sheetId)) this.editing = null
+	}
+
+	/**
+	 * Makes a change: `change` gets the spreadsheet and returns the next one. Records an undo step,
+	 * recalculates, and tells the host. Optionally moves to a tab or selection afterwards (kept with the
+	 * undo step, so undo goes back to where the change was made). The copied range is forgotten unless
+	 * `keepCopied` (a paste of it).
+	 *
+	 * @returns Whether anything changed.
+	 */
+	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet, after: { sheetId?: string; selection?: Selection; keepCopied?: boolean } = {}): boolean {
+		const before = this.spreadsheet
+		const next = change(before)
+		// As in Sheets, the copied range's outline goes with any change but pasting it again.
+		if (!after.keepCopied && next !== before) this.copied = null
+		if (next === before) {
+			if (after.sheetId) this.sheetId = after.sheetId
+			if (after.selection) this.selection = after.selection
+			return false
+		}
+		this.history.push(this.#snapshot())
+		this.historyVersion++
+		this.#setSpreadsheet(next, false)
+		if (after.sheetId) this.sheetId = after.sheetId
+		if (after.selection) this.selection = after.selection
+		if (!next.sheets.some((s) => s.sheet === this.sheetId)) this.sheetId = sortedSheets(next)[0].sheet
+		this.onChange(next)
+		return true
+	}
+
+	undo() {
+		this.#travel((current) => this.history.undo(current))
+	}
+
+	redo() {
+		this.#travel((current) => this.history.redo(current))
+	}
+
+	/** Outside values changed (other notes, variables, the clock): formulas reading them are calculated again. */
+	refreshExternal() {
+		const changed = this.workbook.refreshExternal()
+		if (changed.size) this.version++
+	}
+
+	#travel(step: (current: Snapshot) => Snapshot | null) {
+		this.editing = null
+		const target = step(this.#snapshot())
+		if (!target) return
+		this.historyVersion++
+		this.#setSpreadsheet(target.spreadsheet, false)
+		this.sheetId = target.spreadsheet.sheets.some((s) => s.sheet === target.sheetId) ? target.sheetId : sortedSheets(target.spreadsheet)[0].sheet
+		this.selection = target.selection
+		this.onChange(target.spreadsheet)
+	}
+
+	#snapshot(): Snapshot {
+		return { spreadsheet: this.spreadsheet, sheetId: this.sheetId, selection: this.selection }
+	}
+
+	/** Replaces the spreadsheet and brings the workbook up to date with it. */
+	#setSpreadsheet(next: Spreadsheet, reload: boolean) {
+		const previous = this.spreadsheet
+		this.spreadsheet = next
+		if (reload || !sameStructure(previous, next)) this.workbook.load(next)
+		else {
+			const changes = changedInputs(previous, next)
+			if (changes.length > reloadAfter) this.workbook.load(next)
+			else for (const { sheet, cell, input } of changes) this.workbook.setInput(sheet, cell, input)
+		}
+		this.version++
+	}
+
+	/*
+		──────────────────────────────
+		       Reading the sheet
+		──────────────────────────────
+	*/
+
+	/** The tab shown. */
+	get sheet(): SheetData {
+		return this.spreadsheet.sheets.find((s) => s.sheet === this.sheetId) ?? sortedSheets(this.spreadsheet)[0]
+	}
+
+	/** A cell's stored line on a sheet (the tab shown by default). */
+	cellAt(row: number, col: number, sheetId = this.sheetId): CellData | undefined {
+		return this.#cellsOf(sheetId).get(formatCell({ row, col }))
+	}
+
+	/** One sheet's cell lines by address (built once per spreadsheet). */
+	#cellsOf(sheetId: string): Map<string, CellData> {
+		if (this.#indexed?.spreadsheet !== this.spreadsheet) this.#indexed = { spreadsheet: this.spreadsheet, sheets: new Map() }
+		let cells = this.#indexed.sheets.get(sheetId)
+		if (!cells) this.#indexed.sheets.set(sheetId, (cells = cellMap(this.spreadsheet, sheetId)))
+		return cells
+	}
+
+	/** A cell's calculated value on the tab shown. */
+	value(row: number, col: number, sheetId = this.sheetId): CellValue {
+		return this.workbook.value(sheetId, row, col)
+	}
+
+	/** The text a cell shows on a sheet (the tab shown by default): its value in its number format. */
+	shown(row: number, col: number, sheetId = this.sheetId): string {
+		const cell = this.cellAt(row, col, sheetId)
+		return formatCellValue(this.value(row, col, sheetId), effectiveFormat(cell, (r, c) => this.cellAt(r, c, sheetId)))
+	}
+
+	/**
+	 * The text a cell draws on a sheet (the tab shown by default), for sizing rows and columns to it: as
+	 * `shown`, except that a named cell draws what is written, and its answer after a closing ` =`.
+	 */
+	drawn(row: number, col: number, sheetId = this.sheetId): string {
+		const cell = this.cellAt(row, col, sheetId)
+		const shown = shownText(cell?.input, this.value(row, col, sheetId), effectiveFormat(cell, (r, c) => this.cellAt(r, c, sheetId)))
+		return shown.answer === undefined ? shown.text : `${shown.text} ${shown.answer}`
+	}
+
+	/** The rows a sheet's filter hides (the tab shown by default); empty without a filter. */
+	filterHidden(sheetId = this.sheetId): ReadonlySet<number> {
+		const version = this.version
+		const sheet = this.spreadsheet.sheets.find((s) => s.sheet === sheetId)
+		if (!sheet?.filter) return noRows
+		if (this.#filtered?.spreadsheet !== this.spreadsheet || this.#filtered.version !== version) this.#filtered = { spreadsheet: this.spreadsheet, version, rows: new Map() }
+		let rows = this.#filtered.rows.get(sheetId)
+		if (!rows) {
+			rows = filterHiddenRows(sheet, { value: (r, c) => this.value(r, c, sheetId), shown: (r, c) => this.shown(r, c, sheetId) })
+			this.#filtered.rows.set(sheetId, rows)
+		}
+		return rows
+	}
+
+	/** Whether a row is out of sight: hidden by hand or by the filter. */
+	isRowHidden(row: number, sheetId = this.sheetId): boolean {
+		const sheet = this.spreadsheet.sheets.find((s) => s.sheet === sheetId)
+		return !!sheet?.hiddenRows?.includes(row) || this.filterHidden(sheetId).has(row)
+	}
+
+	/** What the editor shows for a cell: what was typed, or a spilled value written so it can be typed. */
+	inputText(row: number, col: number, sheetId = this.sheetId): string {
+		return editText(this.value(row, col, sheetId), this.cellAt(row, col, sheetId)?.input)
+	}
+
+	/** The used area of a sheet (the tab shown by default) as a size, styled cells included: a fill out at Z200 can be reached. */
+	usedSize(sheetId = this.sheetId): { rows: number; cols: number } {
+		const used = this.workbook.usedRange(sheetId)
+		// (The cell lines' reach is worked out once per spreadsheet, not on each of the grid's several asks per key.)
+		const lines = linesExtent(this.spreadsheet, sheetId)
+		return { rows: Math.max(used ? used.end.row + 1 : 0, lines.rows), cols: Math.max(used ? used.end.col + 1 : 0, lines.cols) }
+	}
+
+	/** What navigation needs to know about a sheet (the tab shown by default). */
+	gridInfo(sheetId = this.sheetId): GridInfo {
+		const sheet = this.spreadsheet.sheets.find((s) => s.sheet === sheetId) ?? this.sheet
+		const extent = gridExtent(this.usedSize(sheet.sheet))
+		const hiddenRows = new Set([...(sheet.hiddenRows ?? []), ...this.filterHidden(sheet.sheet)])
+		const hiddenCols = new Set(sheet.hiddenCols ?? [])
+		const merges = mergesOf(sheet)
+		return {
+			rows: extent.rows,
+			cols: extent.cols,
+			isEmpty: (row, col) => this.value(row, col, sheet.sheet) === null,
+			isRowHidden: (row) => hiddenRows.has(row),
+			isColHidden: (col) => hiddenCols.has(col),
+			mergeAt: (row, col) => merges.find((m) => row >= m.start.row && row <= m.end.row && col >= m.start.col && col <= m.end.col) ?? null,
+			used: this.workbook.usedRange(sheet.sheet),
+			pageRows: this.pageRows
+		}
+	}
+
+	/** The selected ranges cut down to the cells in use (for styling whole rows or columns). */
+	targetRanges(): CellRange[] {
+		const used = this.workbook.usedRange(this.sheetId)
+		const info = this.gridInfo()
+		return clipToUsed(this.selection.ranges, used, info)
+	}
+
+	/** The text for the selection's sum, average and count (beside the tabs), or null for none. */
+	selectionStatus(): string | null {
+		const ranges = this.targetRanges()
+		const several = ranges.length > 1 || ranges.some((r) => r.start.row !== r.end.row || r.start.col !== r.end.col)
+		if (!several) return null
+		const values: CellValue[] = []
+		let firstNumber: CellPosition | null = null
+		const seen = new Set<string>()
+		const hidden = new Set([...(this.sheet.hiddenRows ?? []), ...this.filterHidden()])
+		for (const range of ranges) {
+			for (let row = range.start.row; row <= range.end.row; row++) {
+				// Rows out of sight don't count, as in Sheets with a filter.
+				if (hidden.has(row)) continue
+				for (let col = range.start.col; col <= range.end.col; col++) {
+					const key = `${row},${col}`
+					if (seen.has(key)) continue
+					seen.add(key)
+					const value = this.value(row, col)
+					if (typeof value === 'number' && !firstNumber) firstNumber = { row, col }
+					values.push(value)
+				}
+			}
+		}
+		const format = firstNumber ? effectiveFormat(this.cellAt(firstNumber.row, firstNumber.col), (r, c) => this.cellAt(r, c)) : undefined
+		return statusText(selectionStats(values), format)
+	}
+
+	/*
+		──────────────────────────────
+		       Moving around
+		──────────────────────────────
+	*/
+
+	/** Shows another tab (its selection starts at A1). */
+	showSheet(sheetId: string) {
+		if (sheetId === this.sheetId) return
+		this.sheetId = sheetId
+		if (!this.editing || !this.isPointing()) this.selection = selectionAtA1()
+	}
+
+	/** Selects one cell. */
+	select(at: CellPosition) {
+		this.selection = selectCell(at, this.gridInfo())
+	}
+
+	/** This device's last view, if any: its tab, selection and scroll position. */
+	#restoreView() {
+		const sheets = this.spreadsheet.sheets
+		const saved = this.host.loadView?.() ?? null
+		const sheet = saved && sheets.some((s) => s.sheet === saved.sheet) ? saved.sheet : sortedSheets(this.spreadsheet)[0].sheet
+		this.sheetId = sheet
+		if (saved && sheet === saved.sheet) {
+			const ranges = savedRanges(saved)
+			this.selection = ranges.length ? { ranges, active: saved.active, focus: saved.active } : selectCell(saved.active, this.gridInfo())
+			this.pendingScroll = { top: saved.scrollTop, left: saved.scrollLeft }
+		} else {
+			this.selection = selectionAtA1()
+			this.pendingScroll = { top: 0, left: 0 }
+		}
+	}
+
+	/*
+		──────────────────────────────
+		      Typing in a cell
+		──────────────────────────────
+	*/
+
+	/**
+	 * Starts typing in the active cell: `text` replaces what it holds (a key typed on the grid), or
+	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar).
+	 */
+	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number } = {}) {
+		const { row, col } = this.selection.active
+		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
+		const shown = this.inputText(row, col)
+		const text = options.text ?? shown
+		// Editing a cell's own input, the caret goes inside its emphasis (`**=SUM(A1:A3)|**`), where typing and picking cells extend it.
+		const caret = options.caret ?? (options.text === undefined ? editCaret(text) : text.length)
+		this.editing = {
+			sheetId: this.sheetId,
+			row,
+			col,
+			text,
+			original: options.text === undefined ? shown : null,
+			mode: options.text === undefined ? 'edit' : 'enter',
+			place: options.place ?? 'cell',
+			caret,
+			caretEnd: caret,
+			picked: null,
+			point: null
+		}
+	}
+
+	/** The editor's text or caret changed. Typing ends any picking (the next pick goes at the caret). */
+	updateEdit(text: string, caret: number, caretEnd = caret) {
+		const editing = this.editing
+		if (!editing) return
+		const typed = text !== editing.text
+		this.editing = { ...editing, text, caret, caretEnd, picked: typed ? null : editing.picked, point: typed ? null : editing.point }
+	}
+
+	/** Moves the focus between the cell's editor and the formula bar. */
+	editIn(place: 'cell' | 'bar') {
+		if (this.editing && this.editing.place !== place) this.editing = { ...this.editing, place }
+	}
+
+	/** F2 while typing: between moving the caret and picking cells with the arrows. */
+	toggleEditMode() {
+		if (this.editing) this.editing = { ...this.editing, mode: this.editing.mode === 'enter' ? 'edit' : 'enter', point: null }
+	}
+
+	/** Whether a click or an arrow would now pick a cell into the formula being typed. */
+	isPointing(): boolean {
+		const editing = this.editing
+		return !!editing && canPoint(editing.text, editing.caret, editing.picked)
+	}
+
+	/**
+	 * Picks a cell (or a range, from `anchor` to `focus`) into the formula being typed, on the tab shown.
+	 * Returns false when the formula can't take one here.
+	 */
+	pick(anchor: CellPosition, focus: CellPosition = anchor): boolean {
+		const editing = this.editing
+		if (!editing || !canPoint(editing.text, editing.caret, editing.picked)) return false
+		const range = rangeOf(anchor, focus)
+		const sheetName = this.sheetId === editing.sheetId ? null : this.sheet.name
+		const inserted = insertReference(editing.text, editing.caret, editing.picked, referenceText(range, sheetName))
+		this.editing = { ...editing, text: inserted.text, caret: inserted.caret, caretEnd: inserted.caret, picked: inserted.picked, point: { sheetId: this.sheetId, anchor, focus } }
+		return true
+	}
+
+	/** An arrow while picking: the picked cell moves (or, with Shift, the picked range grows). */
+	pickStep(direction: Direction, extend: boolean): boolean {
+		const editing = this.editing
+		if (!editing) return false
+		const info = this.gridInfo()
+		const start = editing.point ?? { sheetId: this.sheetId, anchor: { row: editing.row, col: editing.col }, focus: { row: editing.row, col: editing.col } }
+		const from = extend ? start.focus : start.anchor
+		const moved = move(selectCell(from, info), direction, info).active
+		return extend ? this.pick(start.anchor, moved) : this.pick(moved)
+	}
+
+	/**
+	 * Saves what was typed (formulas tidied: `=sum(a1` → `=SUM(A1)`) and moves on: by a commit key, an
+	 * arrow, or not at all. Back on the cell's own tab if picking had shown another.
+	 * @param also - a further change made in the same undo step (an accepted Flash Fill preview)
+	 */
+	commitEdit(then: CommitKey | Direction | null = 'enter', also?: (spreadsheet: Spreadsheet) => Spreadsheet) {
+		const editing = this.editing
+		if (!editing) return
+		this.editing = null
+		const stored = this.cellAt(editing.row, editing.col, editing.sheetId)?.input ?? ''
+		// Typed over (not opened on its input), the cell keeps its emphasis, as Sheets keeps its formatting.
+		// (An AutoComplete keeps its entry's case; `today`, `10/12` and `1 1/2` typed now become what they mean: `typed-entry.ts`.)
+		// (With an accepted Flash Fill preview, the example is saved as typed, as the cells it fills are.)
+		const entered = also ? { text: typedText(editing), format: undefined } : enteredInput(editing, this.cellAt(editing.row, editing.col, editing.sheetId)?.format)
+		const typed = finishFormula(entered.text)
+		const text = editing.original === null ? keepingEmphasis(stored, typed) : typed
+		const at = { row: editing.row, col: editing.col }
+		const backHome = this.sheetId !== editing.sheetId
+		const keep = backHome ? selectCell(at, this.gridInfo(editing.sheetId)) : this.selection
+		const next = then === null ? keep : then === 'up' || then === 'down' || then === 'left' || then === 'right' ? move(keep, then, this.gridInfo(editing.sheetId)) : advance(keep, then, this.gridInfo(editing.sheetId))
+		// Opened on the cell's text and left as it was: nothing to write (typed over, it's written unless it equals the input).
+		if (!entered.format && (text === stored || text === editing.original)) {
+			// (A further change still made is its own undo step, which puts the selection back on this cell.)
+			if (also) return void this.apply(also, { sheetId: editing.sheetId, selection: next })
+			this.sheetId = editing.sheetId
+			this.selection = next
+			return
+		}
+		// (Typed right under a list, the row takes the list's look and repeated formulas, in the same undo step.)
+		const cols = this.gridInfo(editing.sheetId).cols
+		const write = (s: Spreadsheet) => typeIntoList(s, editing.sheetId, at, text, cols, entered.format)
+		this.apply((s) => (also ? also(write(s)) : write(s)), { sheetId: editing.sheetId, selection: next })
+	}
+
+	/** Ctrl/Cmd+Enter while typing: what was typed goes into every selected cell, formulas shifted to each. */
+	commitToSelection(fill: (spreadsheet: Spreadsheet, sheetId: string, ranges: CellRange[], input: string, origin: CellPosition, edited: boolean) => Spreadsheet) {
+		const editing = this.editing
+		if (!editing) return
+		this.editing = null
+		const ranges = this.selection.ranges
+		const write = (s: Spreadsheet, input: string) => fill(s, editing.sheetId, ranges, finishFormula(input), { row: editing.row, col: editing.col }, editing.original !== null)
+		// (Read once as typed, but a target formatted as text keeps what was typed: `typed-entry.ts`.)
+		this.apply((s) => typeIntoSelection(s, editing.sheetId, ranges, editing, write), { sheetId: editing.sheetId })
+	}
+
+	/** Escape: drops what was typed. */
+	cancelEdit() {
+		const editing = this.editing
+		if (!editing) return
+		this.editing = null
+		this.sheetId = editing.sheetId
+	}
+
+	/*
+		──────────────────────────────
+		          Keys
+		──────────────────────────────
+	*/
+
+	/** Set by the grid: handles a shortcut Obsidian would otherwise take. True when it was handled. */
+	handleShortcut: ((key: string, shift: boolean, alt: boolean) => boolean) | null = null
+
+	/** Set by the grid while it's shown: what the command palette asks of it beyond the session. */
+	gridActions: GridActions | null = null
+
+	/** A cell to scroll into view once the grid has its size (a link to `Budget#B12` opened the note). */
+	pendingReveal: CellPosition | null = $state.raw(null)
+	/** A chart to pick once the grid is shown (a link to `Budget#Spending` opened the note). */
+	pendingChart: string | null = $state(null)
+
+	/** The view to remember for this device. */
+	savedView(scroll: { top: number; left: number }): SavedSheetView {
+		return {
+			sheet: this.sheetId,
+			scrollTop: Math.round(scroll.top),
+			scrollLeft: Math.round(scroll.left),
+			active: this.selection.active,
+			ranges: this.selection.ranges.map(formatRange)
+		}
+	}
+
+	/** The range copying and the context menu act on: the current one. */
+	get range(): CellRange {
+		return currentRange(this.selection)
+	}
+
+	/** Extends the current range to a cell (Shift+click, drags). */
+	extendSelection(to: CellPosition) {
+		this.selection = extendTo(this.selection, to, this.gridInfo())
+	}
+}
+
+/** Whether two spreadsheets have the same sheets (ids, names, order) and named ranges: what the workbook is built around. */
+function sameStructure(a: Spreadsheet, b: Spreadsheet): boolean {
+	if (a.sheets.length !== b.sheets.length || a.names.length !== b.names.length) return false
+	const sheetKey = (s: SheetData) => `${s.sheet}|${s.name}|${s.order}`
+	const sheetsA = a.sheets.map(sheetKey).sort()
+	const sheetsB = b.sheets.map(sheetKey).sort()
+	if (sheetsA.some((key, i) => key !== sheetsB[i])) return false
+	const namesA = a.names.map((n) => `${n.name.toLowerCase()}|${n.range}`).sort()
+	const namesB = b.names.map((n) => `${n.name.toLowerCase()}|${n.range}`).sort()
+	return namesA.every((key, i) => key === namesB[i])
+}
+
+/** The cells whose input differs between two spreadsheets (cell lines kept as the same objects are skipped quickly). */
+function changedInputs(a: Spreadsheet, b: Spreadsheet): { sheet: string; cell: string; input: string | undefined }[] {
+	const kept = new Set<CellData>(b.cells)
+	const before = new Map<string, string | undefined>()
+	for (const cell of a.cells) if (!kept.has(cell)) before.set(`${cell.sheet}!${cell.cell}`, cell.input)
+	const changes: { sheet: string; cell: string; input: string | undefined }[] = []
+	const previous = new Set<CellData>(a.cells)
+	for (const cell of b.cells) {
+		if (previous.has(cell)) continue
+		const key = `${cell.sheet}!${cell.cell}`
+		const old = before.get(key)
+		before.delete(key)
+		if ((old ?? '') !== (cell.input ?? '')) changes.push({ sheet: cell.sheet, cell: cell.cell, input: cell.input })
+	}
+	for (const [key, old] of before) {
+		if (!old) continue
+		const bang = key.indexOf('!')
+		changes.push({ sheet: key.slice(0, bang), cell: key.slice(bang + 1), input: undefined })
+	}
+	return changes
+}
+
+/**
+ * Gives the grid Ctrl/Cmd + Z, Y, C, X, V, A, B, I, U, D, R, H, F, \, ;, arrows, Home, End, Enter and Space (and
+ * Alt+Shift+5, and F2, which is Obsidian's "Rename file") before Obsidian's own hotkeys, while it has the focus.
+ *
+ * → GOTCHA: in Obsidian a handler registered for a key ends the search whatever it returns, so a key the
+ *   grid doesn't take (the focus is elsewhere, or it means nothing here) is passed on to Obsidian's own
+ *   scope by hand, through its `handleKey` (not in Obsidian's typings). Returning false is what cancels
+ *   the key's default.
+ *
+ * @param obsidian - Obsidian's own scope (`app.scope`), which the view's scope sits on.
+ */
+export function registerShortcuts(scope: Scope, session: SheetSession, obsidian: Scope) {
+	const parent = obsidian as unknown as { handleKey?(evt: KeyboardEvent, ctx: unknown): unknown }
+	if (typeof parent.handleKey !== 'function') {
+		console.error("[Oxidian] Spreadsheet: Obsidian's Scope has no handleKey; while a spreadsheet is active, hotkeys on the keys it uses won't reach Obsidian")
+	}
+	const handler = (key: string, shift: boolean, alt: boolean) => (evt: KeyboardEvent, ctx: unknown) => {
+		if (session.handleShortcut?.(key, shift, alt)) return false
+		return typeof parent.handleKey === 'function' ? parent.handleKey(evt, ctx) : true
+	}
+	const keys = ['z', 'y', 'c', 'x', 'v', 'a', 'b', 'i', 'u', 'd', 'r', 'e', 'h', 'f', '\\', ';', 'Enter', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ']
+	for (const key of keys) {
+		for (const shift of [false, true]) scope.register(shift ? ['Mod', 'Shift'] : ['Mod'], key, handler(key, shift, false))
+	}
+	// Strikethrough, as in Sheets.
+	scope.register(['Alt', 'Shift'], '5', handler('5', true, true))
+	// Edit the cell, as in Sheets (Obsidian's hotkeys would rename the note).
+	scope.register([], 'F2', handler('F2', false, false))
+}

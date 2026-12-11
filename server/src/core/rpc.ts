@@ -1,0 +1,97 @@
+import { isErrorCode, SyncError, type ErrorCode, type Principal } from '@oxidian/protocol';
+import type { VaultCore } from './vault';
+
+/** The vault methods the Worker may call. Anything else is refused, so the RPC surface is this list. */
+export const RPC_METHODS = [
+	'setup',
+	'claim',
+	'deviceKey',
+	'removal',
+	'invite',
+	'invitePreview',
+	'setRecovery',
+	'recovery',
+	'cancelRecovery',
+	'notices',
+	'seeNotices',
+	'requireAdmin',
+	'listPeople',
+	'revokeDevice',
+	'removePerson',
+	'missing',
+	'chunkPresent',
+	'canReadChunk',
+	'commit',
+	'mark',
+	'changes',
+	'snapshot',
+	'file',
+	'noteState',
+	'noteUpdate',
+	'noteLayout',
+	'proposeLayout',
+	'rules',
+	'setRules',
+	'release',
+	'heldFiles',
+	'pathSettings',
+	'setPathSetting',
+	'sharingTree',
+	'subscribe',
+	'subscription',
+	'unsubscribe',
+	'setPushToken',
+	'widgetCommand',
+	'versions',
+	'deletedFiles',
+	'noteVersions',
+	'noteVersion',
+	'restoreNote',
+	'usage',
+	'findNotes',
+	'setWidgetFolders',
+	'device',
+	'unpair',
+	'reportReminders',
+	'reminderStatus'
+] as const;
+
+export type RpcMethod = (typeof RPC_METHODS)[number];
+
+/** Before sign-in (no principal), and what a widget app's limited key may call. Everything else needs a full device. */
+const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal']);
+// Reading only within the key's folders (subscriptions, find-notes, its own device), widget commands, its push
+// token and its reminder report, and removing itself. Changing a key's folders is a full device's call.
+const WIDGET = new Set<string>([
+	'subscribe',
+	'subscription',
+	'unsubscribe',
+	'setPushToken',
+	'widgetCommand',
+	'findNotes',
+	'device',
+	'unpair',
+	'reportReminders'
+]);
+/** `detail`: what a refusal carries besides its code (`changed`: the current values). */
+export type RpcReply = { ok: true; value: unknown } | { ok: false; code: ErrorCode; detail?: unknown };
+
+/** Errors don't keep their class across a Durable Object call, so replies carry the code instead. */
+export function callCore(core: VaultCore, method: string, args: unknown[]): RpcReply {
+	if (!(RPC_METHODS as readonly string[]).includes(method)) return { ok: false, code: 'bad-request' };
+	try {
+		core.meter.request();
+		core.tick();
+		if (!OPEN.has(method) && !WIDGET.has(method)) core.requireFull(args[0] as Principal);
+		const vault = (args[0] as Partial<Principal> | undefined)?.vault;
+		if (typeof vault === 'string') core.rememberVault(vault);
+		const fn = (core as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
+		return { ok: true, value: fn.apply(core, args) ?? null };
+	} catch (e) {
+		// Only `changed` sends its detail on: other details are for the server's own log, never the device.
+		if (e instanceof SyncError) return e.code === 'changed' ? { ok: false, code: e.code, detail: e.detail } : { ok: false, code: e.code };
+		if (e instanceof Error && isErrorCode(e.message)) return { ok: false, code: e.message };
+		console.error('vault call failed', method, e);
+		return { ok: false, code: 'bad-request' };
+	}
+}

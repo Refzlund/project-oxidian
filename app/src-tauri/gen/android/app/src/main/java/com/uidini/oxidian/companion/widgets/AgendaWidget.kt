@@ -1,0 +1,238 @@
+package com.uidini.oxidian.companion.widgets
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.LocalContext
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.items
+import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.background
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.Column
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import com.uidini.oxidian.calendar.isoWeek
+import com.uidini.oxidian.companion.R
+import com.uidini.oxidian.companion.core.CalendarModel
+import com.uidini.oxidian.companion.core.Core
+import com.uidini.oxidian.companion.core.Launches
+import com.uidini.oxidian.companion.core.Shown
+import com.uidini.oxidian.companion.reminders.clockText
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+
+/*
+	──────────────────────────────
+	   The list (agenda) widget
+	──────────────────────────────
+	Samsung's agenda widget: the coming days that have events ("Today, Wed, Dec 9" / "19:22 My event" with
+	the calendar's colour), and +. Its view option adds week headings ("Week 51 of 2026") on each week's
+	first day. It scrolls; tapping an event opens it.
+*/
+
+/** How far ahead the list goes. */
+private const val AGENDA_DAYS = 60L
+
+/**
+ * The most rows the agenda widget sends.
+ * → GOTCHA: Glance sends EVERY row of a LazyColumn to the launcher in one parcel. Sixty days of a daily
+ *   standup plus a gym class came to ~115 rows and 565 KB, which killed the launcher's widget host with
+ *   TransactionTooLargeException and left the widget on its loading spinner. A home-screen list shows a
+ *   dozen rows; the app shows the rest.
+ */
+const val AGENDA_MAX_ROWS = 40
+
+/** The agenda widget. */
+class AgendaWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
+
+    /** @description Draws the widget from the local copy. */
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        Core.init(context)
+        provideContent { AgendaContent(preview = false) }
+    }
+
+    /** @description The widget picker's preview, with made-up events. */
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        Core.init(context)
+        provideContent { AgendaContent(preview = true) }
+    }
+}
+
+/** The agenda widget's receiver. */
+class AgendaWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = AgendaWidget()
+
+    /** @description Android's own update (every 30 minutes, and when placed): also fetches, when due. */
+    override fun onUpdate(context: android.content.Context, appWidgetManager: android.appwidget.AppWidgetManager, appWidgetIds: IntArray) {
+        super.onUpdate(context, appWidgetManager, appWidgetIds)
+        Widgets.shown(context)
+    }
+}
+
+/** Glance state: this agenda widget shows week headings. */
+val WEEKS = booleanPreferencesKey("weeks")
+
+/** The view option: week headings on or off. */
+class ToggleWeeks : ActionCallback {
+    /** @description Flips the widget's week headings and redraws it. */
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        updateAppWidgetState(context, glanceId) { prefs -> prefs[WEEKS] = !(prefs[WEEKS] ?: false) }
+        AgendaWidget().update(context, glanceId)
+    }
+}
+
+/** One row of the agenda. */
+sealed class AgendaRow {
+    /** A day's heading. */
+    data class Day(val day: LocalDate) : AgendaRow()
+
+    /** A week heading ("Week 51 of 2026"). */
+    data class Week(val week: Int, val year: Int) : AgendaRow()
+
+    /** An event. */
+    data class Event(val shown: Shown) : AgendaRow()
+}
+
+/**
+ * @description The agenda's rows: each day with events, its heading then its events; with `weeks`, each
+ * week's first day too, with a week heading, even without events.
+ * @param byDay - the occurrences by day
+ * @param from - the first day (today)
+ * @param days - how many days
+ * @param weeks - show week headings
+ * @param weekStart - 1 Monday, 7 Sunday
+ * @param maxRows - stop before starting another day once this many rows are made (a day is never cut short)
+ */
+fun agendaRows(byDay: Map<LocalDate, List<Shown>>, from: LocalDate, days: Long, weeks: Boolean, weekStart: Int, maxRows: Int = AGENDA_MAX_ROWS): List<AgendaRow> {
+    val rows = ArrayList<AgendaRow>()
+    val firstDow = if (weekStart == 7) DayOfWeek.SUNDAY else DayOfWeek.MONDAY
+    for (i in 0 until days) {
+        val day = from.plusDays(i)
+        val events = byDay[day].orEmpty()
+        val weekHead = weeks && day.dayOfWeek == firstDow
+        if (events.isEmpty() && !weekHead) continue
+        if (rows.size >= maxRows) break
+        rows.add(AgendaRow.Day(day))
+        if (weekHead) {
+            val (week, year) = isoWeek(day)
+            rows.add(AgendaRow.Week(week, year))
+        }
+        events.forEach { rows.add(AgendaRow.Event(it)) }
+    }
+    return rows
+}
+
+/** @description The widget's whole content. */
+@Composable
+private fun AgendaContent(preview: Boolean) {
+    val context = LocalContext.current
+    val state = widgetState()
+    state[VERSION]
+    val weeks = state[WEEKS] ?: false
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val prefs = Core.prefs()
+    val clock24 = is24(context, prefs)
+    val paired = preview || Core.pairing() != null
+
+    Column(modifier = GlanceModifier.fillMaxSize().background(WidgetColors.card).cornerRadius(20.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(modifier = GlanceModifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = dayHeading(today, today),
+                modifier = GlanceModifier.defaultWeight().clickable(openApp(context, Launches.day(today.toString()))),
+                style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                maxLines = 1,
+            )
+            IconButton(R.drawable.ic_weeks, if (weeks) "Hide week headings" else "Show week headings", actionRunCallback<ToggleWeeks>())
+            IconButton(R.drawable.ic_add, "New event", openApp(context, Launches.new(today.toString())))
+        }
+        if (!paired) {
+            NotPaired(context)
+            return@Column
+        }
+        val model = if (preview) sampleModel(today) else CalendarModel.load()
+        val byDay = model.byDay(today, today.plusDays(AGENDA_DAYS - 1), zone)
+        // Today's heading is the widget's own header, so the list starts with today's events.
+        val rows = agendaRows(byDay, today, AGENDA_DAYS, weeks, prefs.weekStart).let { all ->
+            if ((all.firstOrNull() as? AgendaRow.Day)?.day == today) all.drop(1) else all
+        }
+        if (rows.isEmpty()) {
+            Box(modifier = GlanceModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No upcoming events", style = TextStyle(color = WidgetColors.of(WidgetColors.muted), fontSize = 13.sp))
+            }
+            return@Column
+        }
+        LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
+            items(rows) { row ->
+                when (row) {
+                    is AgendaRow.Day -> DayHeadingRow(context, row.day, today)
+                    is AgendaRow.Week -> MarkRow("Week ${row.week} of ${row.year}", WidgetColors.muted, null)
+                    is AgendaRow.Event -> EventRow(context, row.shown, clock24, today)
+                }
+            }
+        }
+    }
+}
+
+/** @description A day's heading, with a divider above it. */
+@Composable
+private fun DayHeadingRow(context: Context, day: LocalDate, today: LocalDate) {
+    Column(modifier = GlanceModifier.fillMaxWidth().clickable(openApp(context, Launches.day(day.toString())))) {
+        Box(modifier = GlanceModifier.fillMaxWidth().height(1.dp).background(WidgetColors.divider)) {}
+        Text(
+            text = dayHeading(day, today),
+            modifier = GlanceModifier.padding(top = 8.dp, bottom = 2.dp),
+            style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 15.sp, fontWeight = FontWeight.Bold),
+        )
+    }
+}
+
+/** @description A line with a colour bar in front (an event, or a week heading). */
+@Composable
+private fun MarkRow(text: String, color: androidx.compose.ui.graphics.Color, time: String?, onClick: androidx.glance.action.Action? = null) {
+    val modifier = GlanceModifier.fillMaxWidth().padding(vertical = 4.dp)
+    Row(modifier = if (onClick != null) modifier.clickable(onClick) else modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = GlanceModifier.width(3.dp).height(18.dp).background(color).cornerRadius(2.dp)) {}
+        Spacer(GlanceModifier.width(8.dp))
+        if (time != null) {
+            Text(time, style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 14.sp, fontWeight = FontWeight.Bold))
+            Spacer(GlanceModifier.width(6.dp))
+        }
+        Text(text, style = TextStyle(color = WidgetColors.of(WidgetColors.text), fontSize = 14.sp), maxLines = 1)
+    }
+}
+
+/** @description An event: its start time (none for all-day) and title, in its calendar's colour. */
+@Composable
+private fun EventRow(context: Context, s: Shown, clock24: Boolean, today: LocalDate) {
+    val o = s.occurrence
+    val color = calendarColor(s.entry.color)
+    val time = if (o.allDay || o.start.isBefore(today)) null else clockText(o.startMinutes ?: 0, clock24)
+    MarkRow(s.entry.event.title, color, time, openApp(context, Launches.event(s.entry.fileId, if (s.entry.event.rule != null) o.original.toString() else null)))
+}

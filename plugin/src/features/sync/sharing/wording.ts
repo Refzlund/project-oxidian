@@ -1,0 +1,132 @@
+/*
+	──────────────────────────────
+	   The Sharing view's words
+	──────────────────────────────
+	What rows, the details panel and the confirms say. Pure, so every sentence is tested against the tree it
+	describes.
+*/
+
+import type { Level, PersonId } from '@oxidian/protocol'
+import { filesIn, type FileNode, type FolderNode, type Reason, type Status, type TreeNode } from './tree'
+
+/** Display names by person id; someone missing is "someone". */
+export type Names = ReadonlyMap<PersonId, string>
+
+const nameOf = (names: Names, id: PersonId) => names.get(id) ?? 'someone'
+
+export const STATUS_LABEL: Record<Exclude<Status, 'theirs'>, string> = {
+	shared: 'Shared',
+	private: 'Private',
+	limited: 'Limited',
+	becoming: 'Becoming shared',
+	held: 'Held',
+	new: 'New'
+}
+
+/** A row's pill. */
+export function statusLabel(node: FileNode, names: Names): string {
+	if (node.status !== 'theirs') return STATUS_LABEL[node.status]
+	return `${nameOf(names, node.owner)}'s · ${node.level === 'edit' ? 'Shared' : 'Read only'}`
+}
+
+/** A folder row's pill and its counts ("12 private, 3 shared, 2 Basia's"). */
+export function folderLabel(node: FolderNode, names: Names): { label: string; counts: string } {
+	const label = { private: 'Private', shared: 'Shared', mixed: 'Mixed', theirs: 'Not yours', empty: node.marked ? 'Private' : 'Empty' }[node.summary]
+	const parts: string[] = []
+	if (node.counts.private) parts.push(`${node.counts.private} private`)
+	if (node.counts.shared) parts.push(`${node.counts.shared} shared`)
+	for (const [who, n] of node.counts.others) parts.push(`${n} ${nameOf(names, who)}'s`)
+	return { label, counts: parts.join(', ') }
+}
+
+/** "Opens in 25 s" for a file becoming shared. */
+export function countdown(opensAt: number, now: number): string {
+	const s = Math.max(0, Math.ceil((opensAt - now) / 1000))
+	return s > 0 ? `in ${s} s` : 'now'
+}
+
+/** One reason, as a sentence part, for the details panel. `ruleNames`: a rule id → how the rules editor shows it. */
+export function reasonText(reason: Reason, ruleNames: ReadonlyMap<string, string>): string {
+	switch (reason.kind) {
+		case 'property':
+			return "the note's Private property"
+		case 'file':
+			return 'marked Private here'
+		case 'folder':
+			return `folder ${reason.folder} is Private`
+		case 'rule':
+			return `rule ${ruleNames.get(reason.id) ?? reason.id}`
+	}
+}
+
+const LEVEL_TEXT: Record<Level, string> = { hidden: "can't see it", read: 'can read it', edit: 'can edit it' }
+
+/** Who gets one of the reader's files, person by person ("Basia can read it", "Carl can't see it, in 20 s: edit"). */
+export function accessLines(node: FileNode, names: Names, now: number, skew = 0): string[] {
+	const mine = node.entry.mine
+	if (!mine) return []
+	return mine.access.map((a) => {
+		let line = `${nameOf(names, a.person)} ${LEVEL_TEXT[a.level]}`
+		if (a.held) line += ', held after someone else’s change'
+		else if (a.pending && a.loosenAt !== null) line += ` (opens to ${a.pending === 'edit' ? 'editing' : 'reading'} ${countdown(a.loosenAt + skew, now)})`
+		return line
+	})
+}
+
+/** The sentence for a locked toggle. */
+export const lockedText = (folder: string) => `Private, from folder ${folder}`
+
+/** What the "make it Shared" confirm says, or null when nothing needs confirming. */
+export function shareConfirm(node: TreeNode, names: Names, me: PersonId): string | null {
+	const others = [...names.keys()].filter((id) => id !== me)
+	const audience = others.length ? listNames(others.map((id) => nameOf(names, id))) : 'nobody else yet'
+	if (node.kind === 'file') {
+		const property = node.reasons.some((r) => r.kind === 'property')
+		const head = property ? `This removes the Private property from ${node.name}. ` : ''
+		const ruled = node.reasons.some((r) => r.kind === 'rule')
+		const tail = ruled ? ' Your sharing rules still apply to it.' : ''
+		return `${head}${node.name} will be visible to ${audience} in 30 seconds.${tail}`
+	}
+	const mine = filesIn(node).filter((f) => f.mine && f.reasons.every((r) => r.kind === 'folder' && r.folder.toLowerCase() === node.path.toLowerCase()))
+	let text = `${count(mine.length, 'file')} in ${node.path} will be visible to ${audience} in 30 seconds.`
+	const kept = filesIn(node).filter((f) => f.mine).length - mine.length
+	if (kept) text += ` ${count(kept, 'other file')} stay private for another reason (a mark, the Private property or a rule).`
+	const theirs = [...node.counts.others.entries()]
+	if (theirs.length) {
+		const who = listNames(theirs.map(([id, n]) => `${nameOf(names, id)} (${n})`))
+		text += ` ${who} also ${theirs.length === 1 && theirs[0][1] === 1 ? 'has a file' : 'have files'} here: yours will appear next to theirs.`
+	}
+	return text
+}
+
+/** What the "make it Private" confirm says, or null when it simply applies. */
+export function privateConfirm(node: TreeNode, names: Names): string | null {
+	if (node.kind === 'file' || !node.counts.others.size) return null
+	const theirs = listNames([...node.counts.others.entries()].map(([id, n]) => `${nameOf(names, id)}'s ${count(n, 'file')}`))
+	return `${theirs} here stay as their owners set them. Only your files become private.`
+}
+
+/** The banner on someone else's file inside one of the reader's Private folders. */
+export function sharedInPrivateBanner(owner: string, folder: string): string {
+	return `${owner}'s note, shared as ${owner} chose. It's in your Private folder ${folder}, but it isn't private.`
+}
+
+/** The warning before moving one of the reader's own files out of a Private folder. */
+export const moveOutWarning = (name: string, folder: string) =>
+	`Moving ${name} out of ${folder} will share it in 30 seconds. Move it back to keep it private.`
+
+/** The warning when someone else's file is moved into one of the reader's Private folders. */
+export const moveInWarning = (name: string, owner: string, folder: string) =>
+	`${name} is ${owner}'s: it stays theirs and stays shared, even in your Private folder ${folder}.`
+
+/** The notice when other people's files appear in one of the reader's Private folders. */
+export function addedNotice(owner: string, n: number, folder: string): string {
+	return `${owner} added ${count(n, 'file')} to ${folder}. Your files there are still private; ${n === 1 ? 'theirs is' : 'theirs are'} shared as ${owner} chose.`
+}
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
+
+function listNames(names: string[]): string {
+	if (names.length < 2) return names.join('')
+	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}

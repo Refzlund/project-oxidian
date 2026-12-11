@@ -1,0 +1,72 @@
+package com.uidini.oxidian.companion.core
+
+import org.json.JSONException
+import org.json.JSONObject
+
+/*
+	──────────────────────────────
+	   Where a tap wants the app to go
+	──────────────────────────────
+	A widget or a notification opens MainActivity with a `Launch` (contract.ts) as a JSON string extra.
+	The webview asks for it once with `takeLaunch`, or gets it as a `launch` event when it's already open.
+
+	→ KEY: an extra from an Intent is outside input (any app can start the exported MainActivity), so it
+	  is checked against the contract's shapes and rebuilt field by field before it reaches the webview.
+*/
+
+/** The Intent extra holding a Launch, as JSON text. */
+const val LAUNCH_EXTRA = "com.uidini.oxidian.companion.LAUNCH"
+
+private val DAY = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+private val ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+/** Builders for each Launch the native side makes, so every one has the contract's exact shape. */
+object Launches {
+    /** @description Open the calendar on a day (`YYYY-MM-DD`). */
+    fun day(day: String): JSONObject = JSONObject().put("to", "day").put("day", day)
+
+    /** @description Open an event; `original` is the repetition's original day, null for a one-off. */
+    fun event(fileId: String, original: String?): JSONObject =
+        JSONObject().put("to", "event").put("fileId", fileId).put("original", original ?: JSONObject.NULL)
+
+    /** @description Open the new-event editor, on a day or none. */
+    fun new(day: String?): JSONObject = JSONObject().put("to", "new").put("day", day ?: JSONObject.NULL)
+
+    /** @description Open the writing screen, on a day or none. */
+    fun write(day: String?): JSONObject = JSONObject().put("to", "write").put("day", day ?: JSONObject.NULL)
+
+    /** @description Open the Note widget picker for a widget. */
+    fun pickNote(widgetId: Int): JSONObject = JSONObject().put("to", "pick-note").put("widgetId", widgetId)
+
+    /** @description Open a note in the app's reader. */
+    fun note(fileId: String): JSONObject = JSONObject().put("to", "note").put("fileId", fileId)
+}
+
+/**
+ * @description Checks a Launch from an Intent extra and rebuilds it with only the contract's fields.
+ * @param text - the extra's JSON text, or null
+ * @returns the Launch, or null when it's missing or isn't one of the contract's shapes
+ */
+fun parseLaunch(text: String?): JSONObject? {
+    if (text.isNullOrBlank()) return null
+    val json = try {
+        JSONObject(text)
+    } catch (e: JSONException) {
+        return null
+    }
+    val day = json.str("day")
+    val dayOrNull = if (json.isNull("day")) null else day
+    return when (json.str("to")) {
+        "day" -> day?.takeIf(DAY::matches)?.let(Launches::day)
+        "event" -> {
+            val fileId = json.str("fileId")?.takeIf(ID::matches) ?: return null
+            val original = if (json.isNull("original")) null else json.str("original")?.takeIf(DAY::matches) ?: return null
+            Launches.event(fileId, original)
+        }
+        "new" -> if (dayOrNull == null || DAY.matches(dayOrNull)) Launches.new(dayOrNull) else null
+        "write" -> if (dayOrNull == null || DAY.matches(dayOrNull)) Launches.write(dayOrNull) else null
+        "pick-note" -> (json.opt("widgetId") as? Number)?.toInt()?.takeIf { it > 0 }?.let(Launches::pickNote)
+        "note" -> json.str("fileId")?.takeIf(ID::matches)?.let(Launches::note)
+        else -> null
+    }
+}

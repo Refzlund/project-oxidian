@@ -1,0 +1,24 @@
+{
+	"name": "oxidian",
+	"private": true,
+	"workspaces": [
+		"plugin",
+		"packages/*",
+		"server",
+		"relay",
+		"app"
+	],
+	"scripts": {
+		"build": "bun run --cwd plugin build",
+		"dev": "bun run --cwd plugin dev",
+		"check": "bun run --cwd plugin check && bunx tsc -p tsconfig.json",
+		"test": "bun test --cwd packages && bun run --cwd server test && bun run --cwd relay test && bun run --cwd plugin test"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.4.5",
+		"typescript": "6.0.3"
+	},
+	"patchedDependencies": {
+		"devflare@1.0.0-next.113": "patches/devflare@1.0.0-next.113.patch"
+	}
+}

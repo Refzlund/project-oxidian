@@ -1,0 +1,370 @@
+/*
+	──────────────────────────────
+	       The spreadsheet view
+	──────────────────────────────
+	A spreadsheet note shown as its sheet, the way `DrawingView` shows a drawing: the note's text stays
+	the source, and changes are written back into its `oxidian-sheet` block and values section, leaving
+	the rest of the note as it was.
+
+	→ KEY: the values section is written afresh from the block on every save, never merged
+	  ("Engine and file format for spreadsheets": rules for the generated section).
+	→ KEY: a change made elsewhere while this view has unsaved changes is merged cell by cell
+	  (`mergeSheets`) against the text last read or written, so neither side's work is lost.
+	→ KEY: saves and outside changes take turns (`#serial`): a save never writes over a change being
+	  read in, and a change landing during a save is looked at once the save is done.
+	→ NOTE: the note's text is only written out when Obsidian saves (`getViewData`), not on every
+	  change: building the values section of a big sheet on each keystroke would be wasted.
+*/
+
+import { Component, debounce, MarkdownRenderer, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { renderProperties } from '../../shared/properties'
+import { frameEmbedLink } from '../drawings/host-helpers'
+import { syncOf, watchSync } from '../../shared/sync-notice'
+import { renameNotice } from '../drawings/rename-notice'
+import { resolveEmbedTarget } from './embed-target'
+import { readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
+import { mergeSheets } from './merge'
+import type { Spreadsheet } from './model'
+import { mountSheet } from './mount'
+import { writeSheetWithValues } from './note-values'
+import { followSheetRename } from './rename-links'
+import { anchorCell } from './sheet-charts'
+import { askSort } from './sort-modal'
+import { askSeries } from './series-modal'
+import { askFormatCode } from './format-code-modal'
+import { registerShortcuts, SheetSession, type RenderedMarkdown } from './session.svelte'
+import { vaultLinkTargets } from './link-suggest'
+import { propertySources } from '../variables/brace-suggest'
+import { appLocale, sheetOptionsFrom } from './sheet-options'
+import { openLink } from '../../shared/open-link'
+import type { SheetCells } from './cells-service'
+import { loadSheetView, saveSheetView } from './view-store'
+import { onValuesArrived } from '../../shared/values-arrived'
+
+export const sheetViewType = 'oxidian-sheet'
+
+/** What the view needs from the note-kind switch. */
+export interface SheetViewModes {
+	/** Opens the leaf's note as Markdown, and remembers that for this leaf. */
+	openAsMarkdown(leaf: WorkspaceLeaf): void
+}
+
+/** Shown once per device: the values table is written from the sheet. */
+const valuesNoticeKey = 'oxidian-sheet-values-notice'
+
+/** A spreadsheet note, shown as its sheet. */
+export class SheetView extends TextFileView {
+	#session: SheetSession
+	#unmount: (() => void) | null = null
+	/** The note's text as last read from or written to disk: the base for merging outside changes. */
+	#onDisk = ''
+	#pending = false
+	/** The spreadsheet changed since `data` was last written from it. */
+	#dirty = false
+	/** A link's subpath that arrived before its note was read (`setEphemeralState`), with that note's path (null: not known yet). */
+	#pendingSubpath: { path: string | null; subpath: string } | null = null
+	/** The last save or outside change under way; the next one waits for it (`#serial`). */
+	#queue: Promise<unknown> = Promise.resolve()
+
+	constructor(
+		leaf: WorkspaceLeaf,
+		private plugin: OxidianPlugin,
+		private cells: SheetCells,
+		private modes: SheetViewModes
+	) {
+		super(leaf)
+		const path = () => this.file?.path ?? ''
+		this.#session = new SheetSession(
+			{
+				renderMarkdown: (text) => this.#renderMarkdown(text),
+				openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
+				hoverLink: (event, target, linktext) => this.app.workspace.trigger('hover-link', { event, source: sheetViewType, hoverParent: this, targetEl: target, linktext, sourcePath: path() }),
+				linkTargets: () => vaultLinkTargets(this.app, path()),
+				properties: () => (this.file ? propertySources(this.app.metadataCache.getFileCache(this.file)?.frontmatter) : []),
+				openProperties: () => {
+					const commands = (this.app as unknown as { commands?: { executeCommandById(id: string): boolean } }).commands
+					commands?.executeCommandById('properties:open-local')
+				},
+				renderProperties: (el) => (this.file ? renderProperties(this.app, el, this.file.path, [sheetProperty]) : () => {}),
+				openAsMarkdown: () => this.modes.openAsMarkdown(this.leaf),
+				loadView: () => (this.file ? loadSheetView(this.app, this.file.path) : null),
+				saveView: (view) => this.file && saveSheetView(this.app, this.file.path, view),
+				showsSum: true,
+				embedLink: (target) => (this.file ? frameEmbedLink(this.app, this.file, target) : ''),
+				sheetRenamed: (from, to) => void this.#sheetRenamed(from, to),
+				askSort: (range, header, names) => askSort(this.app, range, header, names),
+				askSeries: (range, dated) => askSeries(this.app, range, dated),
+				askFormatCode: (code, value) => askFormatCode(this.app, code, value),
+				external: {
+					variable: (name) => this.cells.resolver(path()).variable(name),
+					reference: (raw) => this.cells.resolver(path()).reference(raw)
+				},
+				notify: (message) => new Notice(message.startsWith('Oxidian') ? message : `Oxidian: ${message}`),
+				app: this.app
+			},
+			() => this.#changed()
+		)
+		this.#applyOptions()
+		this.scope = new Scope(this.app.scope)
+		registerShortcuts(this.scope, this.#session, this.app.scope)
+	}
+
+	getViewType() {
+		return sheetViewType
+	}
+
+	getIcon() {
+		return 'lucide-sheet'
+	}
+
+	getDisplayText() {
+		return this.file?.basename ?? 'Spreadsheet'
+	}
+
+	async onOpen() {
+		this.contentEl.addClass('oxidian-sheet-view')
+		this.#unmount = mountSheet(this.contentEl, this.#session)
+		this.registerEvent(this.app.metadataCache.on('changed', () => this.#refreshValues()))
+		// Another spreadsheet read in the background (`={{Rates:A1}}*2` while Rates was "Loading…"): no
+		// metadata changes for that, so formulas reading it would keep the error.
+		this.registerEvent(onValuesArrived(this.app, () => this.#refreshValues()))
+		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
+		this.register(this.plugin.settings.onChange(() => this.#applyOptions()))
+	}
+
+	async onUnloadFile(file: TFile) {
+		// What is being typed belongs in the save Obsidian makes now.
+		this.#session.commitEdit(null)
+		await super.onUnloadFile(file)
+	}
+
+	async onClose() {
+		this.#unmount?.()
+		this.#unmount = null
+		this.#session.markdown.clear()
+		// Obsidian's own close makes the last save (`loadFile(null)` → `onUnloadFile`, which commits what is
+		// being typed, → `save(true)`): without it, finished edits waited for the 2 s timer and quitting lost them.
+		await super.onClose()
+	}
+
+	getViewData(): string {
+		this.#writeData()
+		return this.data
+	}
+
+	setViewData(data: string, clear: boolean): void {
+		this.data = data
+		this.#onDisk = data
+		this.#pending = false
+		this.#dirty = false
+		const path = this.file?.path ?? null
+		const fresh = clear || this.#session.file !== path
+		this.#session.file = path
+		this.#session.path = path
+		this.#session.load(readSheetNote(data).spreadsheet, fresh)
+		const pending = this.#pendingSubpath
+		this.#pendingSubpath = null
+		// (Only for the note the link opened: never carried over to the next note shown here.)
+		if (pending && (pending.path === null || pending.path === path)) this.#goTo(pending.subpath)
+	}
+
+	async onRename(file: TFile) {
+		await super.onRename(file)
+		// The same spreadsheet under its new name: undo is kept, and links into it and its properties follow.
+		if (file === this.file) {
+			this.#session.file = file.path
+			this.#session.path = file.path
+		}
+	}
+
+	clear(): void {
+		this.data = ''
+		this.#dirty = false
+		this.#session.file = null
+		this.#session.path = null
+	}
+
+	async save(clear?: boolean) {
+		await this.#serial(async () => {
+			this.#writeData()
+			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+			const written = this.data
+			await super.save(clear)
+			this.#onDisk = written
+			this.#pending = this.#dirty || this.data !== written
+		})
+	}
+
+	/**
+	 * Runs `task` after the save or outside change under way, so they never overlap: a save during
+	 * `#outsideChange`'s read would write over the change being read, and its base for merging would be
+	 * wrong. Returns the task's own outcome.
+	 */
+	#serial(task: () => Promise<void>): Promise<void> {
+		const run = this.#queue.then(task)
+		// The next task waits for this one either way; a failure reaches this task's caller through `run`.
+		this.#queue = run.then(
+			() => undefined,
+			() => undefined
+		)
+		return run
+	}
+
+	onPaneMenu(menu: Menu, source: string) {
+		menu.addItem((item) =>
+			item
+				.setTitle('Open as Markdown')
+				.setIcon('lucide-file-text')
+				.setSection('pane')
+				.onClick(() => this.modes.openAsMarkdown(this.leaf))
+		)
+		menu.addItem((item) =>
+			item
+				.setTitle('Insert chart')
+				.setIcon('lucide-chart-column')
+				.setSection('action')
+				.onClick(() => this.#session.gridActions?.insertChart())
+		)
+		super.onPaneMenu(menu, source)
+	}
+
+	/**
+	 * A link with a subpath opened this note (`[[Budget#A1:C8]]`, `#Sheet 2`, `#Summary`, `#Spending`, or the
+	 * cell a chart's point stands for): shows that sheet, selects those cells or picks that chart, as an
+	 * embed of it would show (`embed-target.ts`).
+	 */
+	setEphemeralState(state: unknown) {
+		super.setEphemeralState(state)
+		const subpath = (state as { subpath?: unknown } | null)?.subpath
+		if (typeof subpath !== 'string' || !subpath.replace(/^#/, '').trim()) return
+		// (Before the note is read, it waits for it: reading it shows this device's last view otherwise.)
+		if (!this.file || this.#session.file !== this.file.path) this.#pendingSubpath = { path: this.file?.path ?? null, subpath }
+		else this.#goTo(subpath)
+	}
+
+	/** Shows what a subpath names (see `setEphemeralState`). */
+	#goTo(subpath: string) {
+		const session = this.#session
+		const target = resolveEmbedTarget(session.spreadsheet, subpath)
+		if (target.kind === 'chart') {
+			session.showSheet(target.chart.sheet)
+			const at = anchorCell(target.chart)
+			session.select(at)
+			session.pendingScroll = null
+			session.pendingReveal = at
+			session.pendingChart = target.chart.chart
+			return
+		}
+		if (target.kind !== 'cells') return
+		session.showSheet(target.sheetId)
+		const range = target.range ?? { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }
+		session.selection = { ranges: [range], active: { ...range.start }, focus: { ...range.end } }
+		session.pendingScroll = null
+		session.pendingReveal = range.start
+	}
+
+	/** The session, for commands run from the palette. */
+	get session(): SheetSession {
+		return this.#session
+	}
+
+	#changed() {
+		this.#dirty = true
+		this.#pending = true
+		this.requestSave()
+	}
+
+	/** Writes the spreadsheet (and its values section, made afresh) into the note's text, when it changed. */
+	#writeData() {
+		if (!this.#dirty) return
+		this.#dirty = false
+		const spreadsheet = this.#session.spreadsheet
+		this.data = writeSheetWithValues(this.data, spreadsheet, this.#session.workbook)
+	}
+
+
+	/**
+	 * The note changed on disk while open (sync, another pane, a hand edit as Markdown). Replaces Obsidian's
+	 * own handling, which merges unsaved text letter by letter. Without unsaved changes here, the new text is
+	 * shown; with them, the two spreadsheets are merged cell by cell and the values section written afresh.
+	 */
+	onModify(file: TFile) {
+		if (!this.file || file.path !== this.file.path) return
+		// Also our own save's write, and a change landing while we save: looked at once the save is done
+		// (our own then matches `#onDisk`), where skipping them during a save lost the other device's change.
+		this.#serial(() => this.#outsideChange(file)).catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path} after it changed`, error))
+	}
+
+	async #outsideChange(file: TFile) {
+		if (this.file?.path !== file.path) return
+		const text = await this.app.vault.read(file)
+		// The pane may have moved to another note while reading.
+		if (this.file?.path !== file.path) return
+		this.#writeData()
+		if (text === this.data || text === this.#onDisk) return
+		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
+		this.#noticeHandEditedValues(text)
+		const session = this.#session
+		const ours = session.spreadsheet
+		const theirs = readSheetNote(text).spreadsheet
+		let next: Spreadsheet
+		if (!this.#pending) {
+			next = theirs
+			this.data = text
+		} else {
+			const merged = mergeSheets(readSheetNote(this.#onDisk).spreadsheet, ours, theirs)
+			if (merged.conflicts.length) console.warn(`[Oxidian] ${file.path}: kept this device's version of ${merged.conflicts.length} cell(s) or sheet(s) also changed elsewhere`)
+			next = merged.spreadsheet
+			this.data = text
+			this.#dirty = true
+			this.requestSave()
+		}
+		this.#onDisk = text
+		// Only frontmatter or text around the sheet changed (such as the saved `variables`): the sheet and
+		// its undo history stay as they are.
+		if (serializeSheet(next) !== serializeSheet(ours)) session.load(next, false)
+		if (this.#dirty) this.#writeData()
+	}
+
+	/** The values table was edited by hand (the block wasn't): it will be written afresh, and the first time that happens, a notice says so. */
+	#noticeHandEditedValues(text: string) {
+		const section = (t: string) => new RegExp(valuesSectionPattern.source).exec(t)?.[0] ?? ''
+		const block = (t: string) => readSheetNote(t).block?.source ?? ''
+		if (section(text) === section(this.#onDisk) || block(text) !== block(this.#onDisk)) return
+		if (this.app.loadLocalStorage(valuesNoticeKey)) return
+		this.app.saveLocalStorage(valuesNoticeKey, true)
+		new Notice('Oxidian: the values table in a spreadsheet note is written from the sheet. Changes to it are replaced the next time the sheet is saved; edit the sheet instead.', 10_000)
+	}
+
+	/** Values from elsewhere (other notes, variables) may have changed: formulas reading them, and cell texts with `{{…}}`, follow. */
+	#refreshValues = debounce(
+		() => {
+			this.#session.refreshExternal()
+			this.#session.markdown.clearValues()
+		},
+		300,
+		true
+	)
+
+	#applyOptions() {
+		this.#session.options = sheetOptionsFrom(this.plugin.settings.data, appLocale())
+	}
+
+	/** A cell's text rendered by Obsidian (links, tags, emphasis, `{{…}}` values), into an element kept detached. */
+	#renderMarkdown(text: string): RenderedMarkdown {
+		const component = new Component()
+		component.load()
+		const el = createDiv()
+		const done = MarkdownRenderer.render(this.app, text, el, this.file?.path ?? '', component).catch((error: unknown) => {
+			console.error('[Oxidian] Spreadsheet: could not render a cell', error)
+			el.setText(text)
+		})
+		return { el, done, dispose: () => component.unload() }
+	}
+
+	/** A tab was renamed: links to it (`[[Budget#Old]]`) and cell references (`{{Budget:'Old'!A1}}`) in other notes follow. */
+	async #sheetRenamed(from: string, to: string) {
+		if (this.file) await followSheetRename(this.app, this.file, from, to, renameNotice)
+	}
+}

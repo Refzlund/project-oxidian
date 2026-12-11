@@ -1,0 +1,302 @@
+import { describe, expect, mock, spyOn, test } from 'bun:test'
+import type { TFile } from 'obsidian'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import * as format from './format'
+import type { Spreadsheet } from './model'
+
+/*
+	Embeds (`SheetEmbed`) and blocks (`BlockSheet`) against stand-ins: a vault in memory (text, links and
+	embeds read from it as Obsidian's metadata cache would), elements that record nothing, and a session
+	without runes (`session.svelte.ts` and the grid can't run here).
+*/
+
+/** An element: enough of Obsidian's DOM helpers for the embed's frame; draws nothing. */
+class ElementStandIn {
+	style: Record<string, string> = {}
+	isConnected = true
+	addClass() {}
+	toggleClass() {}
+	toggle() {}
+	empty() {}
+	addEventListener() {}
+	querySelector() {
+		return null
+	}
+	getAttribute() {
+		return null
+	}
+	createDiv() {
+		return new ElementStandIn()
+	}
+	createEl() {
+		return new ElementStandIn()
+	}
+}
+
+/** Every session made, newest last. */
+const sessions: SessionStandIn[] = []
+
+/** The session, without runes: a spreadsheet, and the calls that matter here counted. */
+class SessionStandIn {
+	spreadsheet: Spreadsheet = spreadsheetWith({})
+	file: string | null = null
+	path: string | null = null
+	sheetId = 's1'
+	options = {}
+	version = 0
+	editing = null
+	refreshes = 0
+	loads = 0
+	markdown = { clear() {}, clearValues() {} }
+	constructor(
+		public host: { sheetRenamed?(from: string, to: string): void; showsSum?: boolean },
+		public onChange: () => void = () => {}
+	) {
+		sessions.push(this)
+	}
+	load(spreadsheet: Spreadsheet) {
+		this.spreadsheet = spreadsheet
+		this.loads++
+	}
+	refreshExternal() {
+		this.refreshes++
+	}
+	commitEdit() {}
+	usedSize() {
+		return { rows: 1, cols: 1 }
+	}
+}
+
+class ComponentStandIn {
+	load() {}
+	unload() {}
+	addChild<T>(child: T) {
+		return child
+	}
+	removeChild() {}
+	registerEvent() {}
+	register() {}
+}
+
+mock.module('obsidian', () => ({
+	Component: ComponentStandIn,
+	MarkdownRenderChild: class extends ComponentStandIn {
+		constructor(public containerEl: unknown) {
+			super()
+		}
+	},
+	MarkdownRenderer: { render: async () => {} },
+	MarkdownView: class {},
+	Menu: class {},
+	Modal: class {},
+	Setting: class {},
+	Notice: class {},
+	Scope: class {},
+	setIcon: () => {},
+	// Runs at once: the waits don't matter here.
+	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
+}))
+mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
+mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+mock.module('./SheetChartView.svelte', () => ({ default: {} }))
+// A chart embed mounts its component through Svelte; nothing is drawn here.
+mock.module('svelte', () => ({ mount: () => ({}), unmount: () => {}, flushSync: () => {}, untrack: <T>(fn: () => T) => fn() }))
+/** What the rename notices said (Obsidian's `Notice`, with an undo button, needs the page). */
+const notices: string[] = []
+mock.module('../drawings/rename-notice', () => ({ renameNotice: (text: string) => void notices.push(text) }))
+
+const { SheetEmbed, BlockSheet, blockAsMarkdown } = await import('./inline-sheet')
+const { Workbook } = await import('./engine/workbook')
+
+/** Links and embeds in a note's text, as Obsidian's metadata cache lists them. */
+function linksIn(text: string) {
+	const links: { link: string; original: string; position: { start: { offset: number }; end: { offset: number } } }[] = []
+	const embeds: typeof links = []
+	for (const match of text.matchAll(/(!?)\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
+		const ref = { link: match[2], original: match[0], position: { start: { offset: match.index! }, end: { offset: match.index! + match[0].length } } }
+		;(match[1] ? embeds : links).push(ref)
+	}
+	return { links, embeds }
+}
+
+/** A vault in memory, with events that can be fired by hand. */
+function fakeVault(notes: Record<string, { text: string; frontmatter?: Record<string, unknown> }>) {
+	const text = new Map(Object.entries(notes).map(([name, note]) => [`${name}.md`, note.text]))
+	const frontmatter = new Map(Object.entries(notes).map(([name, note]) => [`${name}.md`, note.frontmatter ?? {}]))
+	const files = new Map([...text.keys()].map((path) => [path, { path, basename: path.replace(/\.md$/, ''), extension: 'md' } as unknown as TFile]))
+	const handlers = new Map<string, ((...args: unknown[]) => void)[]>()
+	const on = (name: string, callback: (...args: unknown[]) => void) => {
+		handlers.set(name, [...(handlers.get(name) ?? []), callback])
+		return {}
+	}
+	const app = {
+		vault: {
+			getFileByPath: (path: string) => files.get(path) ?? null,
+			getMarkdownFiles: () => [...files.values()],
+			cachedRead: async (file: TFile) => text.get(file.path)!,
+			process: async (file: TFile, fn: (text: string) => string) => {
+				const next = fn(text.get(file.path)!)
+				text.set(file.path, next)
+				return next
+			},
+			on
+		},
+		metadataCache: {
+			on,
+			getFileCache: (file: TFile) => ({ frontmatter: frontmatter.get(file.path), ...linksIn(text.get(file.path) ?? '') }),
+			getFirstLinkpathDest: (name: string) => [...files.values()].find((f) => f.basename === name) ?? null
+		},
+		workspace: { on, getLeavesOfType: () => [], trigger: () => {} },
+		fileManager: { generateMarkdownLink: () => '' },
+		keymap: { pushScope() {}, popScope() {} },
+		scope: {}
+	}
+	const plugin = { app, settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true }, spreadsheets: { embedRows: 15 } } } }
+	const cells = { resolver: () => ({ variable: () => undefined, reference: () => null }), resolverAt: () => ({ variable: () => undefined, reference: () => null }) }
+	return {
+		app,
+		plugin,
+		cells,
+		file: (name: string) => files.get(`${name}.md`)!,
+		text: (name: string) => text.get(`${name}.md`)!,
+		write: (name: string, next: string) => void text.set(`${name}.md`, next),
+		/** Fires a workspace or metadata event (`changed` for any note). */
+		fire: (name: string, ...args: unknown[]) => handlers.get(name)?.forEach((callback) => callback(...args))
+	}
+}
+
+/** A spreadsheet note holding `cells` on a first sheet "Old". */
+const sheetNote = (cells: Record<string, string>) => `---\noxidian-sheet: true\n---\n${format.sheetBlock({ ...spreadsheetWith(cells), sheets: [{ sheet: 's1', name: 'Old', order: 0 }] })}\n`
+
+/** A note naming the spreadsheet `name`'s tab "Old" in a link, an embed and a cell reference. */
+const naming = (name: string) => `See [[${name}#Old]], ![[${name}#Old]] and {{${name}:'Old'!A1}}.`
+
+/** Lets fire-and-forget work (saves, renames) finish. */
+const settle = () => Bun.sleep(5)
+
+/** `![[Budget]]` (or `![[Budget#subpath]]`) shown in a note. */
+async function embed(vault: ReturnType<typeof fakeVault>, subpath = '') {
+	const containerEl = new ElementStandIn()
+	const shown = new SheetEmbed(vault.plugin as never, vault.cells as never, { containerEl: containerEl as never }, vault.file('Budget'), subpath)
+	await shown.loadFile()
+	return { shown, session: sessions.at(-1)! }
+}
+
+/** An `oxidian-sheet` block in the note `name`, drawn as the first block there. */
+async function block(vault: ReturnType<typeof fakeVault>, name: string) {
+	const noteText = vault.text(name)
+	const found = format.findSheetBlocks(noteText)[0]
+	const ctx = {
+		sourcePath: `${name}.md`,
+		getSectionInfo: () => ({ text: noteText, lineStart: noteText.slice(0, found.from).split('\n').length - 1 }),
+		addChild() {}
+	}
+	const drawn = new BlockSheet(vault.plugin as never, vault.cells as never, new ElementStandIn() as never, found.source, ctx as never, async () => vault.file(name))
+	drawn.onload()
+	await settle()
+	return { drawn, session: sessions.at(-1)! }
+}
+
+describe('renaming a tab while editing in place', () => {
+	test('in an embed: links and cell references in other notes follow, as from the sheet view', async () => {
+		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } }, Report: { text: naming('Budget') } })
+		const { session } = await embed(vault)
+		notices.length = 0
+		session.host.sheetRenamed?.('Old', 'New')
+		await settle()
+		expect(vault.text('Report')).toBe("See [[Budget#New]], ![[Budget#New]] and {{Budget:New!A1}}.")
+		expect(notices).toEqual(['Oxidian: updated 2 links to the renamed frame.', 'Oxidian: updated 1 cell reference to the renamed sheet.'])
+	})
+
+	test('in a spreadsheet note’s own sheet shown as Markdown: they follow too', async () => {
+		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } }, Report: { text: naming('Budget') } })
+		const { session } = await block(vault, 'Budget')
+		session.host.sheetRenamed?.('Old', 'New')
+		await settle()
+		expect(vault.text('Report')).toBe("See [[Budget#New]], ![[Budget#New]] and {{Budget:New!A1}}.")
+	})
+
+	test('in a block of an ordinary note: nothing names its tabs, so nothing elsewhere changes', async () => {
+		const vault = fakeVault({ Plain: { text: `# Plain\n\n${format.sheetBlock(spreadsheetWith({ A1: '1' }))}\n` }, Report: { text: naming('Plain') } })
+		const { session } = await block(vault, 'Plain')
+		session.host.sheetRenamed?.('Old', 'New')
+		await settle()
+		expect(vault.text('Report')).toBe(naming('Plain'))
+	})
+})
+
+describe('the selection’s sum', () => {
+	test('is left out of embeds and blocks edited in place (only the sheet view shows it)', async () => {
+		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } })
+		expect((await embed(vault)).session.host.showsSum).toBeUndefined()
+		expect((await block(vault, 'Budget')).session.host.showsSum).toBeUndefined()
+	})
+})
+
+describe('reloading on every metadata change', () => {
+	test('an embed parses its note again only when the note’s text changed', async () => {
+		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
+		const { session } = await embed(vault)
+		const parses = spyOn(format, 'readSheetNote')
+		try {
+			const refreshes = session.refreshes
+			vault.fire('changed', vault.file('Other'))
+			await settle()
+			expect(parses).not.toHaveBeenCalled()
+			expect(session.refreshes).toBe(refreshes + 1)
+			// Budget itself changed: read and shown.
+			vault.write('Budget', sheetNote({ A1: '2' }))
+			vault.fire('changed', vault.file('Budget'))
+			await settle()
+			expect(parses).toHaveBeenCalledTimes(1)
+			expect(session.spreadsheet.cells.find((c) => c.cell === 'A1')?.input).toBe('2')
+		} finally {
+			parses.mockRestore()
+		}
+	})
+
+	test('a chart embed parses its note again only when the note’s text changed', async () => {
+		const chart = { chart: 'c1', name: 'Spending', sheet: 's1', anchor: { cell: 'C1', dx: 0, dy: 0, width: 300, height: 200 }, definition: { type: 'column', data: { range: 'A1:A2' } } }
+		const withChart = (a1: string) => `---\noxidian-sheet: true\n---\n${format.sheetBlock({ ...spreadsheetWith({ A1: a1 }), charts: [chart as never] })}\n`
+		const vault = fakeVault({ Budget: { text: withChart('1'), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
+		const { session } = await embed(vault, 'Spending')
+		const parses = spyOn(format, 'readSheetNote')
+		try {
+			const refreshes = session.refreshes
+			vault.fire('changed', vault.file('Other'))
+			await settle()
+			expect(parses).not.toHaveBeenCalled()
+			expect(session.refreshes).toBe(refreshes + 1)
+			vault.write('Budget', withChart('2'))
+			vault.fire('changed', vault.file('Budget'))
+			await settle()
+			expect(session.spreadsheet.cells.find((c) => c.cell === 'A1')?.input).toBe('2')
+		} finally {
+			parses.mockRestore()
+		}
+	})
+
+	test('a block parses its text again only when it changed', async () => {
+		const vault = fakeVault({ Note: { text: `# Note\n\n${format.sheetBlock(spreadsheetWith({ A1: '1' }))}\n` }, Other: { text: '' } })
+		const { session } = await block(vault, 'Note')
+		const parses = spyOn(format, 'parseSheet')
+		try {
+			const refreshes = session.refreshes
+			vault.fire('changed', vault.file('Other'))
+			await settle()
+			expect(parses).not.toHaveBeenCalled()
+			expect(session.refreshes).toBe(refreshes + 1)
+		} finally {
+			parses.mockRestore()
+		}
+	})
+})
+
+describe('turning a block into a Markdown table', () => {
+	test("a cell's Markdown emphasis comes along round its value", () => {
+		const spreadsheet = spreadsheetWith({ A1: '**Total**', B1: '**=SUM(B2:B3)**', B2: '*2*', B3: '3' })
+		const table = blockAsMarkdown(spreadsheet, new Workbook(spreadsheet))
+		expect(table).toContain('| **Total** | **5** |')
+		expect(table).toContain('| *2* |')
+	})
+})

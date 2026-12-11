@@ -1,0 +1,232 @@
+import { merge3 } from '@oxidian/content';
+import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
+import { LIMITS, SyncError, toBase64, utf8, type FileMeta } from '@oxidian/protocol';
+import { syncBlob } from './blob-sync';
+import { conflictPath, freePath, textHash, type Ctx } from './context';
+import { unchanged, type TreeRecord } from './tree';
+
+/**
+ * Notes are Yjs documents. The disk is read into the document as a text diff, and the document is written back
+ * to the disk when the server's changes arrive, except while an editor holds the note.
+ */
+const agreed = (ctx: Ctx, fileId: string) => ctx.store.get<string>(`text:${fileId}`);
+
+async function agree(ctx: Ctx, path: string, fileId: string, version: number, text: string): Promise<void> {
+	const stat = await ctx.fs.stat(path);
+	await ctx.store.set(`text:${fileId}`, text);
+	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? 0 });
+}
+
+/** The disk changed (or might have): bring the change into the note's document. */
+/** yContent: compare the text itself, not the modified time and size (a same-size edit in the same tick). */
+export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): Promise<void> {
+	const rec = ctx.tree.get(path);
+	const stat = await ctx.fs.stat(path);
+	if (!stat) {
+		if (rec) await deleteNote(ctx, path, rec);
+		return;
+	}
+	if (!byContent && unchanged(rec, stat)) return;
+	const text = await ctx.fs.readText(path);
+	if (!rec) return createNote(ctx, path, text);
+	const hash = await textHash(text);
+	if (hash === rec.hash) {
+		await ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
+		return;
+	}
+	const texts = await ctx.notes.texts(rec.fileId);
+	const last = (await agreed(ctx, rec.fileId)) ?? '';
+	const current = joinTexts(texts);
+	if (current === last) {
+		setSegmentsText(texts, text, 'disk');
+		await agree(ctx, path, rec.fileId, rec.version, text);
+		return;
+	}
+	// The document moved on too (the server's changes not yet written): merge both into it.
+	await mergeIntoDoc(ctx, path, rec, texts, last, text, current);
+}
+
+async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Text[], last: string, disk: string, current: string): Promise<void> {
+	const merged = merge3(last, disk, current);
+	if ('text' in merged) {
+		setSegmentsText(texts, merged.text, 'disk');
+		if (merged.text !== disk && !ctx.held.has(rec.fileId)) await ctx.fs.writeText(path, merged.text);
+		await agree(ctx, path, rec.fileId, rec.version, merged.text);
+		return;
+	}
+	const copy = await conflictPath(ctx, path);
+	await ctx.fs.writeText(copy, disk);
+	if (!ctx.held.has(rec.fileId)) await ctx.fs.writeText(path, current);
+	await agree(ctx, path, rec.fileId, rec.version, current);
+	ctx.events.emit('conflict', { path, copy });
+	ctx.again(copy);
+}
+
+async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
+	// A large note goes up already in segments; one whose frontmatter alone is over the cap syncs as a whole file.
+	const pieces = text.length > LIMITS.segmentSplitAt ? layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap }) : [text];
+	if (!pieces) return syncBlob(ctx, path, undefined);
+	const docs = pieces.map((p) => {
+		const d = new Y.Doc();
+		if (p) textOf(d).insert(0, p);
+		return d;
+	});
+	const doc = docs[0];
+	const mtime = (await ctx.fs.stat(path))?.mtime ?? 0;
+	const op =
+		docs.length > 1
+			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))) }
+			: { op: 'note' as const, path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime };
+	const [result] = await ctx.api.commit([op], ctx.notes.markerForCommit());
+	if (result.ok) {
+		ctx.progress.uploaded.files++;
+		ctx.progress.uploaded.bytes += utf8.encode(text).length;
+		if (docs.length > 1) {
+			const keys = docs.map((_, i) => segmentKey(result.fileId, i + 1));
+			await ctx.notes.setLayout(result.fileId, { layout: 1, keys });
+			keys.forEach((k, i) => ctx.notes.adopt(k, docs[i]));
+		} else ctx.notes.adopt(result.fileId, doc);
+		await agree(ctx, path, result.fileId, result.version, text);
+		// An editor that already shows this new note can now bind to it live.
+		ctx.events.emit('note-created', { path });
+		return;
+	}
+	docs.forEach((d) => d.destroy());
+	if (result.code === 'path-taken' && !result.current) {
+		// Someone else's file we can't see holds this path: ours moves to a free name.
+		const free = await freePath(ctx, path);
+		await ctx.fs.rename(path, free);
+		ctx.events.emit('conflict', { path, copy: free });
+		ctx.again(free);
+		return;
+	}
+	if (result.code === 'path-taken' && result.current) {
+		// Another device made a note at this path first. Same text: it's the same note. Otherwise ours is a copy.
+		await ctx.notes.sync(result.current.fileId);
+		const theirText = await ctx.notes.text(result.current.fileId);
+		if (theirText !== text) {
+			const copy = await conflictPath(ctx, path);
+			await ctx.fs.writeText(copy, text);
+			ctx.events.emit('conflict', { path, copy });
+			ctx.again(copy);
+			await ctx.fs.writeText(path, theirText);
+		}
+		await agree(ctx, path, result.current.fileId, result.current.version, theirText);
+		return;
+	}
+	ctx.events.emit('refused', { path, code: result.code });
+}
+
+async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
+	const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
+	if (result.ok || result.code === 'not-found') {
+		await ctx.tree.delete(path);
+		await ctx.notes.drop(rec.fileId);
+		await ctx.store.delete(`text:${rec.fileId}`);
+		return;
+	}
+	if (result.code === 'conflict' && result.current && !result.current.deleted) {
+		// Renamed or handed over elsewhere while we deleted it: the other change wins, and the note comes back.
+		await ctx.tree.delete(path);
+		await syncNoteRemote(ctx, result.current);
+		return;
+	}
+	ctx.events.emit('refused', { path, code: result.code });
+}
+
+/** The server says a note changed, moved or went away. */
+export async function syncNoteRemote(ctx: Ctx, file: FileMeta): Promise<void> {
+	let rec = ctx.tree.byFile(file.fileId);
+	if (file.deleted) {
+		if (!rec) return;
+		const stat = await ctx.fs.stat(rec.path);
+		const unchanged = !stat || (await textHash(await ctx.fs.readText(rec.path))) === rec.hash;
+		await ctx.tree.delete(rec.path);
+		await ctx.notes.drop(file.fileId);
+		await ctx.store.delete(`text:${file.fileId}`);
+		// Edited here while deleted there: the edit wins, as a new note.
+		if (unchanged) await ctx.fs.remove(rec.path, true);
+		else ctx.again(rec.path);
+		return;
+	}
+	if (rec && rec.path !== file.path) {
+		// A change of letter case only is the same file on Windows and macOS: nothing to move aside.
+		if (rec.path.toLowerCase() !== file.path.toLowerCase()) await moveAside(ctx, file.path);
+		if (await ctx.fs.stat(rec.path)) await ctx.fs.rename(rec.path, file.path);
+		rec = { ...rec, path: file.path };
+		await ctx.tree.set(rec);
+	}
+	if (!rec) {
+		const stat = await ctx.fs.stat(file.path);
+		const local = ctx.tree.get(file.path);
+		if (stat && local && local.fileId !== file.fileId) {
+			// A different note we know holds this path; it's being moved or deleted in the same log.
+			await moveAside(ctx, file.path);
+		}
+	}
+	// Disk edits not yet read in go into the document first, so Yjs merges them character by character.
+	if (rec && !ctx.held.has(rec.fileId)) await syncNoteLocal(ctx, rec.path);
+	if (!ctx.notes.isLive(file.fileId)) {
+		try {
+			const traffic = await ctx.notes.sync(file.fileId);
+			if (traffic.received) ctx.progress.downloaded.files++;
+		} catch (e) {
+			if (e instanceof SyncError && e.code === 'not-found') return;
+			throw e;
+		}
+	}
+	await writeNote(ctx, file.fileId, file);
+}
+
+/** Writes a note's document to the disk, merging any disk edit not yet read in. */
+export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, docWins = false): Promise<void> {
+	const rec = ctx.tree.byFile(fileId);
+	const path = rec?.path ?? file?.path;
+	if (!path || ctx.held.has(fileId)) return;
+	const version = file?.version ?? rec?.version ?? 1;
+	const texts = await ctx.notes.texts(fileId);
+	const current = joinTexts(texts);
+	const stat = await ctx.fs.stat(path);
+	// Closing an editor whose file was deleted meanwhile mustn't bring the file back.
+	if (!stat && docWins) return;
+	const disk = stat ? await ctx.fs.readText(path) : null;
+	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
+	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
+	if (disk === current) {
+		await agree(ctx, path, fileId, version, current);
+		return;
+	}
+	if (disk === null || docWins) {
+		await ctx.fs.writeText(path, current);
+		await agree(ctx, path, fileId, version, current);
+		return;
+	}
+	const diskHash = await textHash(disk);
+	if (rec && diskHash === rec.hash) {
+		await ctx.fs.writeText(path, current);
+		await agree(ctx, path, fileId, version, current);
+		return;
+	}
+	if (!rec) {
+		// An untracked file already sits where this note goes: it's kept as a copy.
+		const copy = await conflictPath(ctx, path);
+		await ctx.fs.rename(path, copy);
+		await ctx.fs.writeText(path, current);
+		await agree(ctx, path, fileId, version, current);
+		ctx.events.emit('conflict', { path, copy });
+		ctx.again(copy);
+		return;
+	}
+	await mergeIntoDoc(ctx, path, { ...rec, version }, texts, (await agreed(ctx, fileId)) ?? '', disk, current);
+}
+
+/** Moves an untracked or stale file out of the way, keeping it as a conflict copy. */
+async function moveAside(ctx: Ctx, path: string): Promise<void> {
+	if (!(await ctx.fs.stat(path))) return;
+	const copy = await conflictPath(ctx, path);
+	await ctx.fs.rename(path, copy);
+	const rec = ctx.tree.get(path);
+	if (rec) await ctx.tree.set({ ...rec, path: copy });
+	ctx.events.emit('conflict', { path, copy });
+	ctx.again(copy);
+}

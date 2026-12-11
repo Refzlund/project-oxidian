@@ -1,0 +1,117 @@
+import { describe, expect, test } from 'bun:test'
+import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, selectionFor, toClipboard, ungroup } from './edit'
+import { mergeDrawings } from './merge'
+import type { BoxElement, Drawing, DrawingElement, PathElement } from './model'
+
+const rect = (id: string, x = 0, y = 0, over: Partial<BoxElement> = {}): BoxElement => ({ id, type: 'rectangle', x, y, w: 100, h: 50, ...over })
+const arrow = (id: string, start?: string, end?: string): PathElement => ({
+	id,
+	type: 'arrow',
+	x: 0,
+	y: 0,
+	w: 1,
+	h: 1,
+	points: [[0, 0], [1, 1]],
+	...(start ? { start: { id: start } } : {}),
+	...(end ? { end: { id: end } } : {})
+})
+
+describe('editing', () => {
+	test('arrows follow moved shapes; moving an arrow alone lets go', () => {
+		const els: DrawingElement[] = [rect('a'), rect('b', 300), arrow('x', 'a', 'b')]
+		const moved = moveBy(els, new Set(['b']), 0, 100)
+		const x = moved[2] as PathElement
+		expect(x.end?.id).toBe('b')
+		expect(x.y + x.h).toBeGreaterThan(100)
+		const free = moveBy(els, new Set(['x']), 5, 5)[2] as PathElement
+		expect(free.start).toBeUndefined()
+		expect(free.end).toBeUndefined()
+	})
+
+	test('deleting a shape lets go of arrows attached to it', () => {
+		const left = remove([rect('a'), arrow('x', 'a')], new Set(['a']))
+		expect((left[0] as PathElement).start).toBeUndefined()
+	})
+
+	test('frames take what is inside them', () => {
+		const frame = rect('f', 0, 0, { type: 'frame', w: 500, h: 500, name: 'Overview' })
+		const ids = movingIds([frame, rect('in', 10, 10), rect('out', 600, 0)], new Set(['f']))
+		expect([...ids].sort()).toEqual(['f', 'in'])
+		expect(frameNamed([frame], ' overview ')?.id).toBe('f')
+		expect(frameNamed([frame], 'Missing')).toBeNull()
+	})
+
+	test('groups are selected together and undone from the outside', () => {
+		const els = group([rect('a'), rect('b'), rect('c')], new Set(['a', 'b']), 'g1')
+		expect([...selectionFor(els, els[0])]).toEqual(['a', 'b'])
+		expect([...selectionFor(els, els[2])]).toEqual(['c'])
+		const back = ungroup(els, new Set(['a']))
+		expect(back.every((el) => !el.groups)).toBe(true)
+	})
+
+	test('order', () => {
+		const els = [rect('a'), rect('b'), rect('c')]
+		expect(bringToFront(els, new Set(['a'])).map((e) => e.id)).toEqual(['b', 'c', 'a'])
+	})
+
+	test('copies get new ids, keep attachments among themselves and drop others', () => {
+		let n = 0
+		const random = () => ((n++ * 7) % 36) / 36
+		const out = copies([rect('a'), arrow('x', 'a', 'z')], 10, 10, random)
+		expect(out[0].id).not.toBe('a')
+		const x = out[1] as PathElement
+		expect(x.start?.id).toBe(out[0].id)
+		expect(x.end).toBeUndefined()
+	})
+
+	test('clipboard round trip, and other text is ignored', () => {
+		expect(fromClipboard(toClipboard([rect('a')]))?.[0].id).toBe('a')
+		expect(fromClipboard('hello')).toBeNull()
+		expect(fromClipboard('{"a":1}')).toBeNull()
+	})
+
+	test('history', () => {
+		const h = new History<number>()
+		h.push(1)
+		h.push(2)
+		expect(h.undo(3)).toBe(2)
+		expect(h.undo(2)).toBe(1)
+		expect(h.undo(1)).toBeNull()
+		expect(h.redo(1)).toBe(2)
+		h.push(5)
+		expect(h.canRedo).toBe(false)
+	})
+})
+
+describe('merging two edited copies', () => {
+	const base: Drawing = { version: 1, elements: [rect('a', 10), rect('b', 0, 100)] }
+
+	test('the same number edited on both sides never joins into a third value', () => {
+		const ours = { version: 1, elements: [rect('a', 40), rect('b', 0, 100)] }
+		const theirs = { version: 1, elements: [rect('a', 25), rect('b', 0, 100)] }
+		const m = mergeDrawings(base, ours, theirs)
+		expect(m.drawing.elements[0].x).toBe(40)
+		expect(m.conflicts).toEqual(['a'])
+	})
+
+	test('different fields and different shapes both survive', () => {
+		const ours = { version: 1, elements: [rect('a', 40), rect('b', 0, 100)] }
+		const theirs = { version: 1, elements: [rect('a', 10, 0, { fill: 'red' }), rect('b', 0, 300)] }
+		const m = mergeDrawings(base, ours, theirs)
+		expect(m.drawing.elements[0]).toMatchObject({ x: 40, fill: 'red' })
+		expect(m.drawing.elements[1].y).toBe(300)
+		expect(m.conflicts).toEqual([])
+	})
+
+	test('additions on both sides are kept, deletions too unless the other side changed it', () => {
+		const ours = { version: 1, elements: [rect('a', 10), rect('n1')] }
+		const theirs = { version: 1, elements: [rect('a', 10), rect('b', 0, 200), rect('n2')] }
+		const m = mergeDrawings(base, ours, theirs)
+		// We deleted b; they moved it: it comes back, and is reported.
+		expect(m.drawing.elements.map((e) => e.id).sort()).toEqual(['a', 'b', 'n1', 'n2'])
+		expect(m.conflicts).toEqual(['b'])
+
+		const quiet = mergeDrawings(base, { version: 1, elements: [rect('a', 10)] }, base)
+		expect(quiet.drawing.elements.map((e) => e.id)).toEqual(['a'])
+	})
+})

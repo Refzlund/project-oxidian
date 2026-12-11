@@ -1,0 +1,4499 @@
+/* Image properties: the picture shown before a link to a note. */
+.oxidian-picture {
+	display: inline-block;
+	width: var(--oxidian-picture-size, 1.3em);
+	height: var(--oxidian-picture-size, 1.3em);
+	margin-inline-end: 0.3em;
+	vertical-align: middle;
+	overflow: hidden;
+	flex-shrink: 0;
+	/* Transparent, so images with transparency (PNG, GIF, WebP, SVG) show what's behind them. */
+	background-color: transparent;
+	cursor: pointer;
+	position: relative;
+	top: -0.1em;
+}
+
+.oxidian-picture img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	margin: 0;
+	border-radius: inherit;
+}
+
+.oxidian-picture--rounded {
+	border-radius: 25%;
+}
+
+.oxidian-picture--circle {
+	border-radius: 50%;
+}
+
+.oxidian-picture--square {
+	border-radius: 0;
+}
+
+/* A picture shown in place of a {{reference}}, e.g. {{Picture}}. */
+.oxidian-picture--inline {
+	max-width: 100%;
+	cursor: default;
+}
+
+/* Without a size option ({{Picture|}}), the image's own resolution, at most as wide as the note. */
+.oxidian-picture--natural {
+	width: auto;
+	height: auto;
+	max-width: 100%;
+}
+
+.oxidian-picture--natural img {
+	width: auto;
+	height: auto;
+	max-width: 100%;
+}
+
+/* A circle stays a circle on a non-square image: cropped to a square from the middle. */
+.oxidian-picture--natural.oxidian-picture--circle img {
+	aspect-ratio: 1;
+	object-fit: cover;
+}
+
+/* Rounded corners that don't grow into an oval on a wide image. */
+.oxidian-picture--natural.oxidian-picture--rounded {
+	border-radius: var(--radius-l);
+}
+
+/* An image that didn't load: a small grey box instead of nothing. */
+.oxidian-picture.is-broken {
+	background-color: var(--background-modifier-hover);
+}
+
+.oxidian-picture--inline.is-broken {
+	min-width: var(--oxidian-picture-size, 1.3em);
+	min-height: var(--oxidian-picture-size, 1.3em);
+}
+
+/* In Live Preview, a referenced picture can be resized by dragging its corner (shown on hover). */
+.oxidian-resizable {
+	position: relative;
+	top: -0.1em;
+	display: inline-block;
+	max-width: 100%;
+	margin-inline-end: 0.3em;
+	vertical-align: middle;
+	line-height: 0;
+}
+
+.oxidian-resizable > .oxidian-picture {
+	top: 0;
+	margin-inline-end: 0;
+	vertical-align: top;
+}
+
+.oxidian-resize-handle {
+	position: absolute;
+	right: 1px;
+	bottom: 1px;
+	width: 6px;
+	height: 6px;
+	border-right: 2px solid var(--text-on-accent, white);
+	border-bottom: 2px solid var(--text-on-accent, white);
+	border-bottom-right-radius: 2px;
+	filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.6));
+	cursor: nwse-resize;
+	touch-action: none;
+	opacity: 0;
+	/* Not clickable while hidden, so clicking the picture still opens the reference (and touch screens, without hover, never resize by accident). */
+	pointer-events: none;
+	transition: opacity 120ms ease-in-out;
+}
+
+@media (hover: hover) {
+	.oxidian-resizable:hover .oxidian-resize-handle {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+
+.oxidian-resizable.is-resizing .oxidian-resize-handle {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Locations: {{Location}} as a link, {{Location|}} as a map */
+.oxidian-location-link {
+	display: inline;
+	color: var(--link-external-color, var(--link-color));
+	text-decoration: var(--link-decoration, underline);
+	cursor: pointer;
+}
+
+.oxidian-location-link:hover {
+	color: var(--link-external-color-hover, var(--link-color-hover));
+}
+
+.oxidian-location-link-icon {
+	display: inline-flex;
+	margin-inline-end: 0.15em;
+	vertical-align: -0.12em;
+}
+
+.oxidian-location-link-icon svg {
+	width: 0.95em;
+	height: 0.95em;
+}
+
+/* As wide as the note's text (or the size it was given), never wider than the note. */
+.oxidian-map {
+	position: relative;
+	display: block;
+	width: var(--file-line-width, 700px);
+	max-width: 100%;
+	overflow: hidden;
+	border-radius: var(--radius-m);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+	line-height: 0;
+}
+
+.oxidian-map iframe {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+
+.oxidian-map-open {
+	position: absolute;
+	top: var(--size-4-2);
+	right: var(--size-4-2);
+	background-color: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	opacity: 0.9;
+}
+
+.oxidian-map-open:hover {
+	opacity: 1;
+}
+
+.oxidian-resizable:has(> .oxidian-map) {
+	top: 0;
+	display: block;
+	width: fit-content;
+	margin-inline-end: 0;
+}
+
+/* While a map is being resized, the pointer mustn't get lost in the map's frame. */
+.oxidian-resizable.is-resizing iframe {
+	pointer-events: none;
+}
+
+/* The map pane (Google Maps beside a note) */
+.workspace-leaf-content[data-type='oxidian-map'] .view-content.oxidian-map-view {
+	padding: 0;
+	overflow: hidden;
+}
+
+.oxidian-map-view-frame {
+	display: flex;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+
+.oxidian-map-view-mobile {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	height: 100%;
+	padding-bottom: var(--size-4-2);
+	align-items: center;
+}
+
+.oxidian-map-view-mobile .oxidian-map-view-frame {
+	flex: 1 1 auto;
+}
+
+.oxidian-map-view-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--size-4-2);
+	height: 100%;
+	color: var(--text-muted);
+}
+
+/* The "Location" property type, and its address suggestions */
+.oxidian-location-property {
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-2);
+	width: 100%;
+	min-width: 0;
+}
+
+.oxidian-location-property .metadata-input.oxidian-location-property-input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.oxidian-location-property .metadata-input.oxidian-location-property-input.is-invalid {
+	text-decoration: underline wavy var(--text-error);
+	text-decoration-thickness: 1px;
+}
+
+/*
+ * In front of an address that comes from another note. Obsidian gives icons in a property value
+ * `margin-inline-start: -4px`, which, first in the row (overflow: hidden), cut this one off.
+ */
+.oxidian-location-property .clickable-icon.oxidian-location-note-link {
+	/* The colour Obsidian draws the field's text in. */
+	color: var(--text-normal);
+	opacity: 0.5;
+	padding: var(--size-2-1);
+	margin-inline: var(--size-2-1) 0;
+}
+
+.oxidian-location-property .clickable-icon.oxidian-location-note-link:hover {
+	opacity: 1;
+}
+
+.oxidian-location-property .clickable-icon.oxidian-location-note-link svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+.oxidian-location-property .clickable-icon {
+	flex: none;
+}
+
+.oxidian-place-suggestion {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+}
+
+.oxidian-place-suggestion-icon {
+	display: inline-flex;
+	flex: none;
+	color: var(--text-muted);
+}
+
+.oxidian-place-suggestion-text {
+	min-width: 0;
+}
+
+/* The search service's credit, under the last suggestion. */
+.oxidian-place-credit {
+	margin-top: var(--size-4-2);
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+
+/* Variables: {{references}} */
+.oxidian-ref--error,
+.oxidian-formula--error {
+	color: var(--text-error);
+	text-decoration: underline wavy var(--text-error);
+	text-decoration-thickness: 1px;
+	cursor: help;
+}
+
+/* A variable named like a cell (`**$Q1 = 3**`): it works, but reads as a cell inside formulas. */
+.oxidian-assignment--cell-name {
+	text-decoration: underline dotted var(--text-warning);
+	text-decoration-thickness: 2px;
+	cursor: help;
+}
+
+/* {{Budget:A1:C4}}: a range shown as a small table, with Obsidian's table styles (`markdown-rendered`). */
+.oxidian-ref--range {
+	display: inline-block;
+	vertical-align: top;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.oxidian-ref--range table {
+	margin: 0;
+}
+
+/*
+	The function hint while typing a formula in a note is Obsidian's own `.cm-tooltip-docstring` (its Bases
+	formula hint). Its description line is styled with the sheet's, under `.oxidian-sheet-hint-description`.
+*/
+
+/* Image properties: the "Image" property type in the Properties panel */
+.oxidian-image-property {
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-2);
+	width: 100%;
+	min-width: 0;
+}
+
+.oxidian-image-property-thumb {
+	flex: none;
+	width: 1.75em;
+	height: 1.75em;
+	border-radius: var(--radius-s);
+	overflow: hidden;
+	background-color: var(--background-modifier-hover);
+}
+
+/* Grey only as the empty or broken placeholder; images with transparency stay transparent. */
+.oxidian-image-property-thumb:not(.is-empty) {
+	background-color: transparent;
+}
+
+.oxidian-image-property-thumb.oxidian-picture--rounded {
+	border-radius: 25%;
+}
+
+.oxidian-image-property-thumb.oxidian-picture--circle {
+	border-radius: 50%;
+}
+
+.oxidian-image-property-thumb.oxidian-picture--square {
+	border-radius: 0;
+}
+
+/* The shape: plain muted text like a label, a soft background on hover, no box or arrow. */
+.oxidian-image-property select.oxidian-image-property-style {
+	flex: none;
+	appearance: none;
+	width: auto;
+	height: auto;
+	margin: 0;
+	padding: var(--size-2-1) var(--size-2-3);
+	border: none;
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.oxidian-image-property select.oxidian-image-property-style:hover,
+.oxidian-image-property select.oxidian-image-property-style:focus-visible {
+	color: var(--text-muted);
+	background-color: var(--background-modifier-hover);
+	outline: none;
+}
+
+.oxidian-image-property select.oxidian-image-property-style option {
+	color: var(--text-normal);
+	background-color: var(--background-primary);
+}
+
+.oxidian-image-property-thumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.oxidian-image-property .metadata-input.oxidian-image-property-input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.oxidian-image-property .metadata-input.oxidian-image-property-input.is-invalid {
+	color: var(--text-error);
+	text-decoration: underline wavy var(--text-error);
+	text-decoration-thickness: 1px;
+}
+
+.oxidian-image-property .clickable-icon {
+	flex: none;
+}
+
+/* Image suggestions (typing in an Image property, and the vault picker) */
+.oxidian-image-suggestion {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	min-width: 0;
+}
+
+.oxidian-image-suggestion img {
+	flex: none;
+	width: 2.5em;
+	height: 2.5em;
+	object-fit: cover;
+	border-radius: var(--radius-s);
+}
+
+.oxidian-image-suggestion-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.oxidian-image-suggestion-path {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+/* Inline maths: the answer after `... =` */
+.oxidian-answer {
+	color: var(--oxidian-answer-color, var(--color-orange));
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	white-space: pre;
+	cursor: pointer;
+	border-radius: var(--radius-s);
+}
+
+.oxidian-answer:hover {
+	background-color: color-mix(in srgb, var(--color-orange) 15%, transparent);
+}
+
+.markdown-rendered .oxidian-answer {
+	cursor: default;
+}
+
+.markdown-rendered .oxidian-answer:hover {
+	background-color: transparent;
+}
+
+/* Variables: the read-only `variables` property view — collapsed to "(4 variables) ›", rows like a small table */
+.oxidian-variables {
+	width: 100%;
+	min-width: 0;
+	font-size: var(--metadata-input-font-size, var(--font-small));
+}
+
+.oxidian-variables-summary {
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-1);
+	min-height: var(--input-height);
+}
+
+/* Plain text, not a button: Obsidian's `button:not(.clickable-icon)` would otherwise add a background. */
+.oxidian-variables button.oxidian-variables-toggle:not(.clickable-icon) {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-2-1);
+	padding: 0;
+	height: auto;
+	min-height: var(--input-height);
+	border: none;
+	background: none;
+	box-shadow: none;
+	color: var(--text-faint);
+	font-size: inherit;
+	font-weight: inherit;
+	cursor: pointer;
+}
+
+.oxidian-variables button.oxidian-variables-toggle:not(.clickable-icon):hover {
+	background: none;
+	color: var(--text-muted);
+}
+
+.oxidian-variables button.oxidian-variables-toggle:not(.clickable-icon):focus-visible {
+	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+	border-radius: var(--radius-s);
+}
+
+.oxidian-variables-chevron {
+	display: inline-flex;
+	transition: transform 120ms ease;
+}
+
+.oxidian-variables-chevron svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+.oxidian-variables.is-open .oxidian-variables-chevron {
+	transform: rotate(90deg);
+}
+
+.oxidian-variables-list {
+	display: grid;
+	grid-template-columns: minmax(5em, max-content) minmax(0, 1fr);
+	column-gap: var(--size-4-2);
+	padding: var(--size-2-1) 0 var(--size-2-2) var(--size-2-2);
+	border-inline-start: 1px solid var(--background-modifier-border);
+	margin-inline-start: var(--size-2-3);
+}
+
+.oxidian-variables-row {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	align-items: center;
+	padding: 2px 0;
+}
+
+.oxidian-variables-name {
+	min-width: 0;
+	max-width: 16em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--font-monospace);
+	color: var(--text-accent);
+}
+
+.oxidian-variables-dollar {
+	color: var(--text-faint);
+	user-select: none;
+}
+
+.oxidian-variables-value {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text-normal);
+	user-select: text;
+}
+
+.oxidian-variables-empty {
+	grid-column: 1 / -1;
+	color: var(--text-faint);
+	padding: 2px 0;
+}
+
+/* Settings */
+.oxidian-slider-value {
+	min-width: 3em;
+	text-align: end;
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+/* MathLive: its CSS hides Obsidian's drawing of formulas in the editor, expecting its own box on top.
+   Formulas whose wrong MathLive box Oxidian removed have no box, so show Obsidian's drawing again. */
+.cm-editor span.math.oxidian-show-mathjax .MathJax {
+	display: inline !important;
+}
+
+.cm-editor div.math.oxidian-show-mathjax .MathJax {
+	display: block !important;
+}
+/* Text colour and underline: ~={red,underline}text=~ */
+.oxidian-color-red { color: var(--color-red); }
+.oxidian-color-orange { color: var(--color-orange); }
+.oxidian-color-yellow { color: var(--color-yellow); }
+.oxidian-color-green { color: var(--color-green); }
+.oxidian-color-cyan { color: var(--color-cyan); }
+.oxidian-color-blue { color: var(--color-blue); }
+.oxidian-color-purple { color: var(--color-purple); }
+.oxidian-color-pink { color: var(--color-pink); }
+
+.oxidian-underline {
+	text-decoration-line: underline;
+	text-decoration-thickness: from-font;
+}
+
+.oxidian-double-underline {
+	text-decoration-line: underline;
+	text-decoration-style: double;
+}
+
+/* Marks' highlights (`o-1: highlight yellow` in the formatting section): drawn as Obsidian draws its own,
+   with its highlight colours, so `==🟡text==` and a yellow mark look alike. */
+.oxidian-highlight {
+	/* (Set here, so a default highlight inside a coloured one doesn't take the outer colour.) */
+	--highlight-background: var(--text-highlight-bg);
+	background-color: var(--highlight-background);
+	color: var(--text-normal);
+}
+.oxidian-highlight-red { --highlight-background: var(--highlight-background-red); }
+.oxidian-highlight-orange { --highlight-background: var(--highlight-background-orange); }
+.oxidian-highlight-yellow { --highlight-background: var(--highlight-background-yellow); }
+.oxidian-highlight-green { --highlight-background: var(--highlight-background-green); }
+.oxidian-highlight-blue { --highlight-background: var(--highlight-background-blue); }
+.oxidian-highlight-purple { --highlight-background: var(--highlight-background-purple); }
+
+/* Marks' fonts and sizes (`font serif`, `size large`) */
+.oxidian-font-serif { font-family: var(--oxidian-font-serif, Georgia, 'Times New Roman', serif); }
+.oxidian-font-sans { font-family: var(--font-interface); }
+.oxidian-font-mono { font-family: var(--font-monospace); }
+.oxidian-size-small { font-size: 0.85em; }
+.oxidian-size-large { font-size: 1.25em; }
+
+/* The colour swatches in the text colour menu */
+.oxidian-color-swatch {
+	display: inline-block;
+	width: 0.9em;
+	height: 0.9em;
+	border-radius: 50%;
+	background-color: currentColor;
+	box-shadow: inset 0 0 0 1px rgba(var(--mono-rgb-100), 0.1);
+}
+
+/* Rendered editing: quote marks kept in place but invisible, as Live Preview draws them on other lines */
+.markdown-source-view.mod-cm6 .oxidian-faded-mark,
+.markdown-source-view.mod-cm6 .oxidian-quote-line span.cm-formatting-quote {
+	color: transparent;
+}
+
+/* Rendered editing: a callout being edited, drawn like a rendered callout (Obsidian 1.15's .callout rules:
+   --callout-color is a whole colour, mixed in oklch). Its layout is measured from a rendered callout on
+   screen (measureRenderedCallout), so the text, the box and the space around it stay where they were;
+   Obsidian's defaults until one has been seen. The box is drawn by ::after behind the text, so the space
+   above and below it (transparent borders) stays clear. */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout {
+	--oxidian-callout-color: var(--callout-color, var(--callout-default, var(--color-blue)));
+	--oxidian-callout-edge: color-mix(in oklch, var(--oxidian-callout-color) calc(var(--callout-border-opacity, 0.25) * 100%), transparent);
+	position: relative;
+	isolation: isolate;
+	padding-inline-end: var(--oxidian-callout-inset-end, var(--size-4-3, 12px)) !important;
+	font-style: normal;
+	color: var(--text-normal);
+	background: none;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout::after {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	inset: 0;
+	pointer-events: none;
+	background-color: color-mix(in oklch, var(--oxidian-callout-color) 10%, transparent);
+	mix-blend-mode: var(--callout-blend-mode);
+	border: 0 solid var(--oxidian-callout-edge);
+	border-inline-width: var(--callout-border-width, 0px);
+}
+
+/* Live Preview gives quote lines a hanging indent in their style attribute, sized for the `> ` hidden here:
+   plain lines drop it. List lines keep it for their bullets (wrapped text then sits about one `> ` further
+   in), with the callout's inset as a transparent border that the box reaches under. */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout:not(.oxidian-callout-list) {
+	padding-inline-start: var(--oxidian-callout-inset, var(--size-4-6, 24px)) !important;
+	text-indent: 0 !important;
+}
+
+/* A line continuing a quote without `>` (see lazy-quotes.ts): the indent of the line it continues, over
+   Obsidian's own indent for its leading spaces, which are drawn before it. */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-lazy-quote,
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout.oxidian-lazy-quote:not(.oxidian-callout-list) {
+	padding-inline-start: var(--oxidian-lazy-indent) !important;
+	text-indent: var(--oxidian-lazy-outdent, 0px) !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout.oxidian-callout-list {
+	border-inline-start: var(--oxidian-callout-inset, var(--size-4-6, 24px)) solid transparent !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout.oxidian-callout-list::after {
+	inset-inline-start: calc(-1 * var(--oxidian-callout-inset, var(--size-4-6, 24px)));
+}
+
+/* Themes style quote text (italic, a colour); a callout's text is plain. */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout span.cm-quote {
+	font-style: inherit;
+	color: inherit;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout::before {
+	display: none;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-title {
+	border-top: var(--oxidian-callout-outer-top, 0px) solid transparent;
+	padding-top: var(--oxidian-callout-top, var(--size-4-3, 12px));
+	padding-bottom: var(--oxidian-callout-gap, 0px);
+	color: var(--oxidian-callout-color);
+	font-weight: var(--callout-title-weight, var(--font-semibold, 600));
+	font-size: var(--callout-title-size, inherit);
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-title::after {
+	border-top-width: var(--callout-border-width, 0px);
+	border-start-start-radius: var(--callout-radius, var(--radius-s, 4px));
+	border-start-end-radius: var(--callout-radius, var(--radius-s, 4px));
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-last {
+	border-bottom: var(--oxidian-callout-outer-bottom, 0px) solid transparent;
+	padding-bottom: var(--oxidian-callout-bottom, var(--size-4-3, 12px));
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-last::after {
+	border-bottom-width: var(--callout-border-width, 0px);
+	border-end-start-radius: var(--callout-radius, var(--radius-s, 4px));
+	border-end-end-radius: var(--callout-radius, var(--radius-s, 4px));
+}
+
+/* Rendered, blocks are spaced by margins; edited, a paragraph break is a blank line and a list follows
+   its paragraph directly. Both take the measured rendered spacing (left alone until measured). */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-blank {
+	height: var(--oxidian-callout-para-gap, auto);
+	overflow: hidden;
+}
+
+/* Blank lines a rendered callout ignores take no room (a last line keeps the callout's bottom padding). */
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-collapsed {
+	line-height: 0;
+	overflow: hidden;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.oxidian-callout-list-start {
+	padding-top: var(--oxidian-callout-list-gap, var(--list-spacing));
+}
+
+/* Hidden copies of an edited title line and text line, measured for the layout above. */
+.markdown-source-view.mod-cm6 .oxidian-callout-probe {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: max-content;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+/* As wide as a rendered title's icon and gap (measured), so the title wraps where it does rendered. */
+.oxidian-callout-header {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-4-1, 4px);
+	box-sizing: border-box;
+	width: var(--oxidian-callout-header-width, auto);
+	margin-inline-end: var(--oxidian-callout-header-margin, var(--size-4-1, 4px));
+	vertical-align: text-bottom;
+}
+
+/* Without a title the type shows as a placeholder in the header, so it takes its own width. */
+.oxidian-callout-header.is-untitled {
+	width: auto;
+	margin-inline-end: var(--size-4-1, 4px);
+}
+
+.oxidian-callout-icon {
+	display: inline-flex;
+	align-items: center;
+	color: var(--oxidian-callout-color);
+	cursor: var(--cursor, pointer);
+}
+
+.oxidian-callout-icon .svg-icon {
+	width: var(--oxidian-callout-icon-size, var(--icon-xs, 14px));
+	height: var(--oxidian-callout-icon-size, var(--icon-xs, 14px));
+}
+
+/* Moved to where the rendered icon sits next to the title (measured). Not on the hidden copy measured for
+   it (it isn't in .cm-content), so the measurement doesn't include its own correction. */
+.markdown-source-view.mod-cm6 .cm-content .oxidian-callout-icon {
+	transform: translate(var(--oxidian-callout-icon-x, 0px), var(--oxidian-callout-icon-y, 0px));
+}
+
+.oxidian-callout-placeholder {
+	color: var(--oxidian-callout-color);
+	opacity: 0.6;
+}
+
+
+/* The formatting button (format-bar.ts): a round button at the bottom right of a note, opening a bar of
+   formats to its left. Above the status bar on desktop. */
+.oxidian-format-bar {
+	position: absolute;
+	right: var(--size-4-4);
+	bottom: calc(var(--size-4-4) + var(--oxidian-format-bar-lift, 0px));
+	z-index: var(--layer-cover, 5);
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	max-width: calc(100% - 2 * var(--size-4-4));
+	pointer-events: none;
+}
+
+body:not(.is-mobile) .oxidian-format-bar {
+	--oxidian-format-bar-lift: var(--size-4-6);
+}
+
+/* Phones: above the floating navigation bar and the bottom safe area (Obsidian's spacing for views). */
+.is-phone .oxidian-format-bar {
+	--oxidian-format-bar-lift: max(0px, var(--view-bottom-spacing, 0px));
+}
+
+.oxidian-format-bar button {
+	-webkit-touch-callout: none;
+	user-select: none;
+}
+
+.oxidian-format-bar.is-hidden,
+.oxidian-format-item.is-hidden {
+	display: none;
+}
+
+.oxidian-format-bar > * {
+	pointer-events: auto;
+}
+
+.oxidian-format-toggle {
+	flex: none;
+	width: var(--size-4-10, 40px);
+	height: var(--size-4-10, 40px);
+	border-radius: 50%;
+	background-color: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: var(--shadow-s);
+	color: var(--text-muted);
+}
+
+.oxidian-format-bar.is-open .oxidian-format-toggle {
+	color: var(--interactive-accent);
+}
+
+/* The table bar: a second formatting bar one row above the formatting button, shown while a table cell
+   is being edited, its options growing out to the left the same way. */
+.oxidian-format-bar.oxidian-table-bar {
+	bottom: calc(var(--size-4-4) + var(--oxidian-format-bar-lift, 0px) + var(--size-4-10, 40px) + var(--size-4-2));
+}
+
+/* Options Obsidian wouldn't run at this cell (moving the last row down, say). */
+.oxidian-table-bar .oxidian-format-item.is-disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Grows out to the left of the button. */
+.oxidian-format-items {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	max-width: 0;
+	overflow: hidden;
+	padding: var(--size-4-1) 0;
+	border-radius: var(--radius-l);
+	background-color: var(--background-secondary);
+	border: 1px solid transparent;
+	opacity: 0;
+	transform-origin: right center;
+	transition: max-width 200ms ease-out, opacity 150ms ease-out, padding 200ms ease-out;
+}
+
+.oxidian-format-bar.is-open .oxidian-format-items {
+	max-width: 100vw;
+	overflow-x: auto;
+	scrollbar-width: none;
+	padding: var(--size-4-1) var(--size-4-2);
+	border-color: var(--background-modifier-border);
+	box-shadow: var(--shadow-s);
+	opacity: 1;
+}
+
+.oxidian-format-item {
+	position: relative;
+	flex: none;
+}
+
+.oxidian-format-item.is-active {
+	color: var(--interactive-accent);
+	background-color: var(--background-modifier-active-hover);
+}
+
+.oxidian-format-glyph {
+	font-weight: var(--font-semibold);
+	line-height: 1;
+	text-decoration-line: underline;
+	text-decoration-style: double;
+}
+
+/* Text colour and highlight: their current colour as a bar under the icon. */
+.oxidian-format-color {
+	position: absolute;
+	left: 25%;
+	right: 25%;
+	bottom: 2px;
+	height: 3px;
+	border-radius: 2px;
+	background-color: var(--oxidian-format-color, transparent);
+}
+
+.oxidian-format-separator {
+	flex: none;
+	width: 1px;
+	height: var(--size-4-5, 20px);
+	margin: 0 var(--size-4-1);
+	background-color: var(--background-modifier-border);
+}
+
+.oxidian-highlight-default {
+	color: var(--text-highlight-bg);
+}
+
+.is-mobile .oxidian-format-item {
+	padding: var(--size-4-2);
+}
+
+/* Closed, with formats on at the selection: only those show beside the button. */
+.oxidian-format-bar.has-active:not(.is-open) .oxidian-format-items {
+	max-width: 100vw;
+	overflow-x: auto;
+	scrollbar-width: none;
+	padding: var(--size-4-1) var(--size-4-2);
+	border-color: var(--background-modifier-border);
+	box-shadow: var(--shadow-s);
+	opacity: 1;
+}
+
+.oxidian-format-bar:not(.is-open) .oxidian-format-item:not(.is-active),
+.oxidian-format-bar:not(.is-open) .oxidian-format-separator {
+	display: none;
+}
+/* Sync settings: Cloudflare's Deploy button, and the setup-key section folded away. */
+.oxidian-deploy img {
+	height: 32px;
+	display: block;
+}
+.oxidian-advanced > summary {
+	cursor: pointer;
+	padding: 0.75em 0;
+	color: var(--text-muted);
+}
+
+
+/* Drawings: the editor, pictures in notes, and the pen test. */
+.oxidian-drawing-view {
+	padding: 0 !important;
+	overflow: hidden;
+	position: relative;
+}
+
+.oxidian-drawing-editor {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	outline: none;
+	background: var(--background-primary);
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.oxidian-drawing-canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	touch-action: none;
+	cursor: default;
+}
+
+.oxidian-drawing-editor.is-tool-hand .oxidian-drawing-canvas {
+	cursor: grab;
+}
+
+.oxidian-drawing-editor:is(.is-tool-rectangle, .is-tool-ellipse, .is-tool-diamond, .is-tool-line, .is-tool-chart, .is-tool-arrow, .is-tool-mindmap, .is-tool-frame, .is-tool-pen, .is-tool-highlighter) .oxidian-drawing-canvas {
+	cursor: crosshair;
+}
+
+.oxidian-drawing-editor.is-tool-text .oxidian-drawing-canvas {
+	cursor: text;
+}
+
+.oxidian-drawing-editor.is-tool-eraser .oxidian-drawing-canvas {
+	cursor: cell;
+}
+
+/* While the eraser's circle shows, the circle is the pointer. */
+.oxidian-drawing-editor .oxidian-drawing-canvas.is-erasing {
+	cursor: none;
+}
+
+/* What the eraser takes: exactly the ink this circle touches. */
+.oxidian-drawing-eraser {
+	fill: var(--background-modifier-hover);
+	fill-opacity: 0.6;
+	stroke: var(--text-muted);
+	stroke-width: 1.5;
+	pointer-events: none;
+}
+
+.oxidian-drawing-grid-dot {
+	fill: var(--background-modifier-border);
+}
+
+.oxidian-drawing-hit {
+	stroke: transparent;
+	stroke-width: 12;
+}
+
+.oxidian-drawing-el .is-highlighter {
+	mix-blend-mode: multiply;
+}
+
+.theme-dark .oxidian-drawing-el .is-highlighter {
+	mix-blend-mode: screen;
+}
+
+.oxidian-drawing-el.has-error > * {
+	outline: 1px dashed var(--text-error);
+}
+
+.oxidian-drawing-frame {
+	fill: none;
+	stroke: var(--background-modifier-border-hover);
+	stroke-width: 1.5;
+	stroke-dasharray: 6 4;
+}
+
+.oxidian-drawing-frame-name {
+	fill: var(--text-muted);
+	font-size: 14px;
+	font-family: var(--font-interface);
+}
+
+/* Charts in drawings (`DrawingChart.svelte`): a chart whose data can't be read is a dashed box saying why. */
+.oxidian-drawing-chart-error-box {
+	fill: var(--background-secondary);
+	stroke: var(--background-modifier-border-hover);
+	stroke-width: 1;
+	stroke-dasharray: 4 3;
+}
+
+.oxidian-drawing-chart-error {
+	fill: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: 12px;
+}
+
+/* Texts and labels are rendered Markdown inside the SVG. */
+.oxidian-drawing-text,
+.oxidian-drawing-label {
+	font-family: var(--font-text);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.oxidian-drawing-label {
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	text-align: center;
+	padding: 4px 8px;
+	box-sizing: border-box;
+	overflow: hidden;
+}
+
+.oxidian-drawing-text.is-center,
+.oxidian-drawing-label.is-center {
+	text-align: center;
+}
+
+.oxidian-drawing-text.is-right,
+.oxidian-drawing-label.is-right {
+	text-align: right;
+}
+
+.oxidian-drawing-label.is-left {
+	text-align: left;
+	justify-content: flex-start;
+}
+
+.oxidian-drawing-label.is-right {
+	justify-content: flex-end;
+}
+
+.oxidian-drawing-label.is-v-top {
+	align-items: flex-start;
+}
+
+.oxidian-drawing-label.is-v-bottom {
+	align-items: flex-end;
+}
+
+.oxidian-drawing-md-inner > :first-child,
+.oxidian-drawing-md-inner > div > :first-child {
+	margin-top: 0;
+}
+
+.oxidian-drawing-md-inner > :last-child,
+.oxidian-drawing-md-inner > div > :last-child {
+	margin-bottom: 0;
+}
+
+.oxidian-drawing-md-inner p {
+	margin: 0 0 0.4em;
+}
+
+.oxidian-drawing-md-inner :is(h1, h2, h3, h4, h5, h6) {
+	margin: 0 0 0.3em;
+	font-size: 1.2em;
+}
+
+.oxidian-drawing-selection {
+	fill: none;
+	stroke: var(--interactive-accent);
+	stroke-width: 1;
+	pointer-events: none;
+}
+
+.oxidian-drawing-handle {
+	fill: var(--background-primary);
+	stroke: var(--interactive-accent);
+	stroke-width: 1.5;
+	cursor: pointer;
+}
+
+/* Invisible grab areas along the selection's sides and corners (resize) and just outside its corners
+   (rotate); their cursors are set inline, turned with the selection. */
+.oxidian-drawing-zone {
+	fill: transparent;
+	stroke: none;
+}
+
+.oxidian-drawing-handle.is-bend {
+	fill: var(--interactive-accent);
+	opacity: 0.6;
+}
+
+.oxidian-drawing-marquee {
+	fill: hsla(var(--interactive-accent-hsl), 0.08);
+	stroke: var(--interactive-accent);
+	stroke-dasharray: 4 3;
+	pointer-events: none;
+}
+
+.oxidian-drawing-guide {
+	stroke: var(--color-pink);
+	stroke-width: 1;
+	pointer-events: none;
+}
+
+/* Text being edited: the same box, padding and alignment as when it's shown, so it stays put. */
+/* Around what's being edited (the shape, the text box or the line's label), not just its text. */
+.oxidian-drawing-textbox {
+	position: absolute;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	transform-origin: center;
+	pointer-events: none;
+	outline: 1px dashed var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+/* (A table's drag handles and + buttons sit just outside it: the outline goes round them, not through.) */
+.oxidian-drawing-textbox:has(.cm-table-widget) {
+	outline-offset: calc(var(--size-4-4, 16px) + 4px);
+}
+
+.oxidian-drawing-textbox.is-label {
+	padding: calc(4px * var(--oxidian-zoom, 1)) calc(8px * var(--oxidian-zoom, 1));
+}
+
+.oxidian-drawing-textbox.is-v-top {
+	justify-content: flex-start;
+}
+
+.oxidian-drawing-textbox.is-v-middle {
+	justify-content: center;
+}
+
+.oxidian-drawing-textbox.is-v-bottom {
+	justify-content: flex-end;
+}
+
+.oxidian-drawing-textarea {
+	pointer-events: auto;
+	width: 100%;
+	min-height: 1.4em;
+	flex: none;
+	margin: 0;
+	padding: 0;
+	border: none !important;
+	outline: none !important;
+	background: transparent !important;
+	box-shadow: none !important;
+	resize: none;
+	overflow: hidden;
+	font-family: var(--font-text);
+	line-height: 1.4;
+	field-sizing: content;
+}
+
+.oxidian-drawing-textbox.is-left .oxidian-drawing-textarea {
+	text-align: left;
+}
+
+.oxidian-drawing-textbox.is-center .oxidian-drawing-textarea {
+	text-align: center;
+}
+
+.oxidian-drawing-textbox.is-right .oxidian-drawing-textarea {
+	text-align: right;
+}
+
+/* The style pickers: one picture of the choices (in place of the menu's one item); the chosen part in the
+   accent colour, the one under the pointer brighter. */
+.oxidian-picker-holder {
+	cursor: default;
+	padding: 0;
+	background: none !important;
+}
+
+.oxidian-picker {
+	display: block;
+	overflow: visible;
+}
+
+.oxidian-picker-frame {
+	fill: none;
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+}
+
+.oxidian-picker-hit {
+	fill: transparent;
+}
+
+.oxidian-picker-cell {
+	color: var(--text-faint);
+	cursor: pointer;
+	outline: none;
+}
+
+.oxidian-picker-glyph {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+	stroke-linecap: round;
+	transition: color 80ms ease-out;
+}
+
+.oxidian-picker-letter {
+	fill: currentColor;
+	stroke: none;
+	font-family: var(--font-text);
+	font-weight: var(--font-semibold);
+}
+
+/* A choice's name beside or under its picture (pen styles). */
+.oxidian-picker-label {
+	fill: currentColor;
+	stroke: none;
+	font-family: var(--font-interface);
+	font-size: 11px;
+}
+
+.oxidian-picker-cell:hover {
+	color: var(--text-normal);
+}
+
+.oxidian-picker-cell.is-on {
+	color: var(--interactive-accent);
+}
+
+.oxidian-picker-cell:focus-visible .oxidian-picker-hit {
+	stroke: var(--background-modifier-border-focus);
+	stroke-width: 1.5;
+}
+
+.oxidian-align-button svg,
+.oxidian-glyph-button svg {
+	width: var(--icon-size, 18px);
+	height: var(--icon-size, 18px);
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.oxidian-glyph-button .oxidian-picker-glyph {
+	color: inherit;
+}
+
+.oxidian-picker-title {
+	fill: var(--text-faint);
+	font-size: 10px;
+	font-family: var(--font-interface);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.oxidian-picker-label {
+	fill: currentColor;
+	stroke: none;
+	font-size: 12px;
+	font-family: var(--font-interface);
+}
+
+.oxidian-picker-faint {
+	stroke-width: 1.25;
+	opacity: 0.6;
+}
+
+/* Colour swatches: a ring round the chosen one (in the accent colour), and a fainter one on hover. */
+.oxidian-picker-swatch {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+}
+
+.oxidian-picker-swatch.is-none {
+	fill: none;
+}
+
+.oxidian-picker-swatch-slash {
+	stroke: var(--text-faint);
+	stroke-width: 1.5;
+}
+
+/* The checkerboard behind an opacity tile (`opacitySection`), so how see-through a colour is shows. */
+.oxidian-picker-checker-light {
+	fill: var(--background-primary);
+}
+
+.oxidian-picker-checker-dark {
+	fill: var(--background-modifier-border);
+}
+
+.oxidian-picker-ring {
+	fill: none;
+	stroke-width: 2;
+	opacity: 0;
+}
+
+.oxidian-picker-cell:hover .oxidian-picker-ring {
+	opacity: 0.6;
+}
+
+.oxidian-picker-cell.is-on .oxidian-picker-ring {
+	opacity: 1;
+}
+
+/* Dashes moving along a line (`flow`): the dash offset runs one pattern length, over and over. */
+.oxidian-flow {
+	animation-name: oxidian-dash-flow;
+	animation-timing-function: linear;
+	animation-iteration-count: infinite;
+}
+
+@keyframes oxidian-dash-flow {
+	to {
+		stroke-dashoffset: calc(-1 * var(--oxidian-dash-period, 10px));
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.oxidian-flow {
+		animation: none;
+	}
+}
+
+.oxidian-align-frame {
+	stroke-width: 1;
+	opacity: 0.35;
+}
+
+.oxidian-drawing-rename {
+	position: absolute;
+	z-index: 2;
+	font-size: var(--font-ui-small);
+}
+
+/* The editor's controls float over the canvas: undo and redo at the top left; zoom (and an offline notice)
+   at the top centre; properties and note actions at the top right; tools at the bottom left; style at the
+   bottom right. */
+/* (A size container: its height is always set, by the pane or the in-place editor.) */
+.oxidian-drawing-editor {
+	container-type: size;
+	--oxidian-drawing-inset: 8px;
+	--oxidian-drawing-bottom: var(--oxidian-drawing-inset);
+}
+
+/* The status bar is hidden while a drawing is on screen, focused or not (`status-bar.ts`, a setting; sync's
+   offline state shows at the top instead). Where it's shown, drawing panes keep their tools clear of it. */
+body.oxidian-hides-status-bar .status-bar {
+	display: none;
+}
+
+body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidian-drawing-editor {
+	--oxidian-drawing-bottom: calc(var(--oxidian-drawing-inset) + var(--size-4-6));
+}
+
+/* For screen readers only. The calendar uses it instead of `aria-label` where the text is already on screen,
+   because Obsidian shows every `aria-label` as a hover tooltip. */
+.oxidian-drawing-sr-only,
+.oxc-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* The calendar's draft: the event the open editor is making or changing, drawn behind it as a dashed,
+   see-through template that follows the form as it is edited. Not clickable: it isn't a note yet. */
+.oxc-draft {
+	opacity: 0.75;
+	outline: 2px dashed var(--text-normal);
+	outline-offset: -2px;
+	pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.oxc-draft {
+		animation: oxc-draft-breathe 1.6s ease-in-out infinite alternate;
+	}
+}
+@keyframes oxc-draft-breathe {
+	from {
+		opacity: 0.85;
+	}
+	to {
+		opacity: 0.5;
+	}
+}
+
+/* Phones: above the floating navigation bar and the bottom safe area. */
+.is-phone .oxidian-drawing-view .oxidian-drawing-editor {
+	--oxidian-drawing-bottom: calc(var(--oxidian-drawing-inset) + max(0px, var(--view-bottom-spacing, 0px)));
+}
+
+.oxidian-drawing-toolbar,
+.oxidian-drawing-values {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+}
+
+/* The corners and zoom are minimal: plain icon buttons on the canvas, as in Obsidian's own view headers. */
+.oxidian-drawing-bar,
+.oxidian-drawing-zoom {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.oxidian-drawing-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle),
+.oxidian-drawing-zoom :is(.clickable-icon, .oxidian-drawing-zoom-level) {
+	/* Big enough to hit with a finger or a shaky hand (WCAG 2.5.8). */
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+	color: var(--icon-color);
+	background: transparent;
+	box-shadow: none;
+	border: none;
+}
+
+.oxidian-drawing-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle):hover,
+.oxidian-drawing-zoom :is(.clickable-icon, .oxidian-drawing-zoom-level):hover {
+	color: var(--icon-color-hover);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-drawing-bar .clickable-icon:disabled {
+	opacity: 0.4;
+	background: transparent;
+}
+
+/* A visible ring for keyboard users, on every control over the canvas. */
+.oxidian-drawing-editor :is(button, [tabindex="0"]):focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+	box-shadow: none;
+}
+
+/* Who asked for more contrast (or forced colours) gets outlines back. */
+@media (prefers-contrast: more) {
+	.oxidian-drawing-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle),
+	.oxidian-drawing-zoom :is(.clickable-icon, .oxidian-drawing-zoom-level) {
+		border: 1px solid var(--background-modifier-border-hover);
+		background: var(--background-primary);
+	}
+}
+
+@media (forced-colors: active) {
+	.oxidian-drawing-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle),
+	.oxidian-drawing-zoom :is(.clickable-icon, .oxidian-drawing-zoom-level) {
+		border: 1px solid ButtonText;
+	}
+}
+
+.oxidian-drawing-corner {
+	position: absolute;
+	z-index: 3;
+	top: var(--oxidian-drawing-inset);
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-width: calc(50% - 1.5 * var(--oxidian-drawing-inset));
+	pointer-events: none;
+}
+
+.oxidian-drawing-corner > * {
+	pointer-events: auto;
+}
+
+.oxidian-drawing-corner.is-top-left {
+	left: var(--oxidian-drawing-inset);
+	align-items: flex-start;
+}
+
+.oxidian-drawing-corner.is-top-right {
+	right: var(--oxidian-drawing-inset);
+	align-items: flex-end;
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset) - 80px);
+}
+
+.oxidian-drawing-properties-toggle {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: auto;
+	padding: 4px 6px 4px 8px;
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-drawing-chevron {
+	display: flex;
+	transition: transform 150ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.oxidian-drawing-chevron {
+		transition: none;
+	}
+}
+
+.oxidian-drawing-chevron svg {
+	width: var(--icon-s);
+	height: var(--icon-s);
+}
+
+.oxidian-drawing-properties-toggle.is-open .oxidian-drawing-chevron {
+	transform: rotate(180deg);
+}
+
+.oxidian-drawing-properties-toggle.is-open {
+	color: var(--icon-color-focused, var(--text-normal));
+}
+
+/* The note's properties, drawn with Obsidian's own property classes (the chart editor's panel looks the same). */
+.oxidian-drawing-properties-panel,
+.oxidian-drawing-chart-panel {
+	width: 340px;
+	max-width: 100%;
+	/* Clear of the top bar and the controls at the bottom, however short the editor. */
+	max-height: max(80px, calc(100cqh - 2 * var(--oxidian-drawing-inset) - 52px - 64px - var(--oxidian-drawing-bottom)));
+	overflow-y: auto;
+	/* The same space on every side (the rows and the add button bring their own small inner padding). */
+	padding: 6px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+}
+
+/* The chart editor over the canvas: the properties panel's box, a little wider for the editor's rows. */
+.oxidian-drawing-chart-panel {
+	width: 380px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.oxidian-drawing-chart-panel-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 2px 4px 0;
+}
+
+.oxidian-drawing-chart-panel-title {
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-semibold);
+	color: var(--text-muted);
+}
+
+.oxidian-drawing-properties.metadata-container {
+	margin: 0;
+	padding: 0;
+	border: none;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.oxidian-drawing-properties :is(.metadata-properties, .metadata-add-button) {
+	margin: 0;
+}
+
+.oxidian-drawing-properties .metadata-add-button {
+	width: 100%;
+}
+
+.oxidian-drawing-property-text {
+	padding: var(--metadata-input-padding, 4px 8px);
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-drawing-toolbar {
+	position: absolute;
+	z-index: 3;
+	bottom: var(--oxidian-drawing-bottom);
+	left: var(--oxidian-drawing-inset);
+	/* Clear of the style button at the right. */
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset) - 48px);
+	overflow-x: auto;
+	scrollbar-width: none;
+	padding: 6px;
+	border-radius: var(--radius-l);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-drawing-toolbar .clickable-icon.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+/* Grouped tools (as Uidini's toolbelt): the tool and its arrow sit flush as one unit; the arrow is thin
+   and as tall as the tool. */
+.oxidian-drawing-tool-group {
+	display: flex;
+	align-items: stretch;
+}
+
+.oxidian-drawing-tool-group .oxidian-drawing-tool {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+}
+
+.oxidian-drawing-tool-caret {
+	align-self: stretch;
+	height: auto;
+	padding: 0 1px;
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+	color: var(--icon-color);
+}
+
+.oxidian-drawing-tool-caret svg {
+	width: 10px;
+	height: 10px;
+}
+
+.oxidian-drawing-tool-caret.is-open {
+	color: var(--icon-color-focused, var(--text-normal));
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-drawing-tool-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+}
+
+/* The group's pop-up, above it. */
+.oxidian-drawing-tool-menu {
+	position: absolute;
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 180px;
+	width: max-content;
+	max-width: calc(100cqw - 16px);
+	padding: 5px;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-l);
+	font-size: var(--font-ui-small);
+	outline: none;
+}
+
+.oxidian-drawing-tool-menu .oxidian-drawing-tool-item {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	height: auto;
+	padding: 6px 8px;
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	border-radius: var(--radius-s);
+	color: var(--text-muted);
+	font: inherit;
+	text-align: start;
+	justify-content: flex-start;
+}
+
+.oxidian-drawing-tool-menu .oxidian-drawing-tool-item:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.oxidian-drawing-tool-menu .oxidian-drawing-tool-item.is-on {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.oxidian-drawing-tool-item-icon {
+	display: flex;
+}
+
+.oxidian-drawing-tool-item-icon svg {
+	width: 16px;
+	height: 16px;
+}
+
+.oxidian-drawing-tool-key {
+	margin-inline-start: auto;
+	padding-inline-start: 12px;
+	border: none;
+	background: none;
+	box-shadow: none;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	font-family: inherit;
+}
+
+.oxidian-drawing-tool-item.is-on .oxidian-drawing-tool-key {
+	color: inherit;
+	opacity: 0.8;
+}
+
+.oxidian-drawing-sep {
+	width: 1px;
+	align-self: stretch;
+	margin: 2px 4px;
+	background: var(--background-modifier-border);
+	flex-shrink: 0;
+}
+
+.oxidian-drawing-done {
+	margin-inline-start: 4px;
+}
+
+.oxidian-drawing-corner.is-top-center {
+	left: 50%;
+	transform: translateX(-50%);
+	align-items: center;
+	max-width: 40%;
+}
+
+/* Sync needs attention (`shared/SyncNotice.svelte`): a quiet notice at a view's top middle, under a
+   drawing's zoom or over a spreadsheet's column letters (details on hover and for screen readers). */
+.oxidian-sync-notice {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 10px;
+	border-radius: var(--radius-l);
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+.oxidian-sync-notice-icon {
+	display: flex;
+}
+
+.oxidian-sync-notice-icon svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+/* Always there (so a change is announced); for screen readers only. */
+.oxidian-sync-notice-live {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.oxidian-drawing-zoom-level {
+	min-width: 4em;
+	font-size: var(--font-ui-small);
+	background: transparent;
+	box-shadow: none;
+}
+
+/* The style bar reuses the formatting bar's look and behaviour (see .oxidian-format-bar), placed in the
+   editor's bottom-right corner. */
+.oxidian-drawing-editor .oxidian-drawing-style-bar {
+	right: var(--oxidian-drawing-inset);
+	bottom: var(--oxidian-drawing-bottom);
+	z-index: 3;
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+}
+
+.oxidian-drawing-color-input {
+	position: absolute;
+	right: 24px;
+	bottom: 24px;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.oxidian-drawing-menu-swatch.is-none {
+	background: linear-gradient(135deg, transparent 42%, var(--text-error) 42%, var(--text-error) 58%, transparent 58%);
+	box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+}
+
+/* Narrow editors (phones, side panes): the tools take the bottom row; the style button goes above. */
+@container (max-width: 480px) {
+	.oxidian-drawing-toolbar {
+		max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+	}
+
+	/* Zoom under the top corners' buttons, which take the whole width. */
+	.oxidian-drawing-corner.is-top-center {
+		top: calc(var(--oxidian-drawing-inset) + 40px);
+		max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+	}
+
+	/* Clear of the style button, which now sits above the tools. */
+	.oxidian-drawing-editor :is(.oxidian-drawing-properties-panel, .oxidian-drawing-chart-panel) {
+		max-height: max(80px, calc(100cqh - 2 * var(--oxidian-drawing-inset) - 52px - 120px - var(--oxidian-drawing-bottom)));
+	}
+
+	.oxidian-drawing-editor .oxidian-drawing-style-bar {
+		bottom: calc(var(--oxidian-drawing-bottom) + 56px);
+	}
+
+	/* (The style button sits above the tools here.) */
+	.oxidian-drawing-editor .oxidian-drawing-values {
+		--oxidian-drawing-values-lift: 112px;
+	}
+
+	.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above) .oxidian-drawing-values {
+		--oxidian-drawing-values-lift: 160px;
+	}
+}
+
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above) .oxidian-drawing-values {
+	--oxidian-drawing-values-lift: 104px;
+}
+
+@container (max-width: 480px) {
+	.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above) .oxidian-drawing-values {
+		--oxidian-drawing-values-lift: 160px;
+	}
+}
+
+.oxidian-drawing-style-probe {
+	position: absolute;
+	top: 0;
+	left: 0;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+/* The style options go out to the left of the button, as in notes, between it and the tools at the left.
+   When they wouldn't fit there (measured in Drawing.svelte), they open above the button instead. */
+.oxidian-drawing-style-bar.is-above .oxidian-format-items {
+	position: absolute;
+	right: 0;
+	bottom: calc(100% + 8px);
+	max-width: calc(100cqw - 2 * var(--oxidian-drawing-inset)) !important;
+}
+
+.oxidian-drawing-style-bar.is-above:not(.is-open):not(.has-active) .oxidian-format-items {
+	visibility: hidden;
+}
+
+/* Above the style button (40px), or above the options too when they open above it (+ about 44px). */
+.oxidian-drawing-values {
+	position: absolute;
+	z-index: 3;
+	right: var(--oxidian-drawing-inset);
+	--oxidian-drawing-values-lift: 56px;
+	/* (Higher again when the text bar is there, above the style button.) */
+	--oxidian-drawing-text-lift: 0px;
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-values-lift) + var(--oxidian-drawing-text-lift));
+	max-height: calc(100cqh - var(--oxidian-drawing-bottom) - var(--oxidian-drawing-values-lift) - var(--oxidian-drawing-text-lift) - 2 * var(--oxidian-drawing-inset));
+	overflow-y: auto;
+	display: grid;
+	gap: 4px;
+	padding: 8px;
+	width: 260px;
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+}
+
+.oxidian-drawing-value {
+	display: grid;
+	grid-template-columns: 6em 1fr;
+	align-items: center;
+	gap: 6px;
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-drawing-value input {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	height: auto;
+	padding: 2px 6px;
+}
+
+.oxidian-drawing-value.has-error input {
+	border-color: var(--text-error);
+}
+
+/* Pictures in notes. */
+.oxidian-drawing-picture {
+	display: block;
+	width: 100%;
+	height: auto;
+	overflow: hidden;
+}
+
+.oxidian-drawing-inline {
+	position: relative;
+	max-width: 100%;
+}
+
+.oxidian-drawing-embed.markdown-embed,
+.oxidian-drawing-embed {
+	border: none;
+	padding: 0;
+}
+
+.oxidian-drawing-inline-actions {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+
+.oxidian-drawing-inline:hover .oxidian-drawing-inline-actions,
+.oxidian-drawing-inline-actions:focus-within,
+.is-mobile .oxidian-drawing-inline-actions {
+	opacity: 1;
+}
+
+.oxidian-drawing-inline.is-editing {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	overflow: hidden;
+}
+
+.oxidian-drawing-missing {
+	color: var(--text-muted);
+	font-style: italic;
+}
+
+.block-language-oxidian-drawing {
+	min-height: 2em;
+}
+
+.oxidian-pen-test {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.oxidian-pen-test-bar {
+	display: flex;
+	gap: 8px;
+}
+
+.oxidian-pen-test-canvas {
+	flex: 1;
+	min-height: 300px;
+	width: 100%;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	touch-action: none;
+}
+
+.oxidian-pen-test-log {
+	min-height: 4em;
+	font-size: var(--font-ui-smaller);
+}
+
+/* Middle-click auto-scroll: covers the window while scrolling, with a mark where it started. */
+.oxidian-autoscroll {
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	background: transparent;
+}
+
+.oxidian-autoscroll-origin {
+	position: absolute;
+	width: 32px;
+	height: 32px;
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+	filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
+}
+
+.oxidian-autoscroll-ring {
+	fill: var(--background-primary);
+	fill-opacity: 0.85;
+	stroke: var(--text-muted);
+	stroke-width: 1;
+}
+
+.oxidian-autoscroll-arrow {
+	fill: var(--text-normal);
+}
+.oxidian-history-text {
+	max-height: 40vh;
+	overflow: auto;
+	white-space: pre-wrap;
+	font-size: var(--font-smaller);
+	padding: var(--size-4-2);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+}
+
+/* Labels on lines: centred on their place along the line, as wide as their text up to the holder's width. */
+.oxidian-drawing-line-label-holder {
+	overflow: visible;
+	pointer-events: none;
+}
+
+.oxidian-drawing-line-label-place {
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.oxidian-drawing-line-label {
+	max-width: 100%;
+	font-family: var(--font-text);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	text-align: center;
+	pointer-events: auto;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.oxidian-drawing-line-label.is-left {
+	text-align: left;
+}
+
+.oxidian-drawing-line-label.is-right {
+	text-align: right;
+}
+
+/* (While typing a line's label, the line stays out of the way under the field.) */
+.oxidian-drawing-textbox.is-line-label {
+	background: var(--background-primary);
+	border-radius: calc(4px * var(--oxidian-zoom, 1));
+}
+
+/*
+	──────────────────────────────
+	     Text bar (drawings)
+	──────────────────────────────
+	The notes' formatting button and options, for drawing text: one row above the style button, and
+	above the style options too when those open above it.
+*/
+.oxidian-drawing-editor .oxidian-drawing-text-bar {
+	--oxidian-drawing-style-row: 48px;
+	right: var(--oxidian-drawing-inset);
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row));
+	z-index: 3;
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+}
+
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above.is-open) .oxidian-drawing-text-bar,
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above.has-active) .oxidian-drawing-text-bar {
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row) + 52px);
+}
+
+/* The table bar (a table being edited): one row above the text bar, as in notes. */
+.oxidian-drawing-editor .oxidian-format-bar.oxidian-drawing-table-bar {
+	--oxidian-drawing-style-row: 48px;
+	right: var(--oxidian-drawing-inset);
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row) + 48px);
+	z-index: 3;
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+}
+
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above.is-open) .oxidian-format-bar.oxidian-drawing-table-bar,
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above.has-active) .oxidian-format-bar.oxidian-drawing-table-bar {
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row) + 48px + 52px);
+}
+
+.oxidian-drawing-editor:has(.oxidian-drawing-text-bar) .oxidian-drawing-values {
+	--oxidian-drawing-text-lift: 48px;
+}
+
+.oxidian-drawing-editor:has(.oxidian-drawing-table-bar) .oxidian-drawing-values {
+	--oxidian-drawing-text-lift: 96px;
+}
+
+.oxidian-drawing-text-bar .oxidian-format-item.is-disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Obsidian's editor in a drawing's text box: no page margins, no line width, the box's own size and colour. */
+.oxidian-drawing-md-editor {
+	pointer-events: auto;
+	width: 100%;
+	min-height: 1.4em;
+	font-family: var(--font-text);
+	line-height: 1.4;
+}
+
+.oxidian-drawing-md-editor .markdown-source-view.mod-cm6,
+.oxidian-drawing-md-editor .cm-editor,
+.oxidian-drawing-md-editor .cm-scroller {
+	padding: 0 !important;
+	background: transparent !important;
+	font-size: inherit;
+	color: inherit;
+	overflow: visible !important;
+}
+
+.oxidian-drawing-md-editor .cm-sizer {
+	max-width: none !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	min-height: 0 !important;
+}
+
+.oxidian-drawing-md-editor .cm-content {
+	padding: 0 !important;
+	min-height: 0 !important;
+	font-size: inherit;
+	color: inherit;
+	caret-color: var(--text-normal);
+}
+
+/*
+	→ GOTCHA: the inline-start padding must stay without `!important`. Live preview indents a list line
+	  with an inline style pair, `text-indent: -N px` and `padding-inline-start: N px`. Forcing the
+	  padding to 0 kept only the negative indent, so lists and checklists being edited stuck out of the
+	  box on the left. Lines without that inline style still get 0 from this rule.
+*/
+.oxidian-drawing-md-editor .cm-line {
+	padding-block: 0 !important;
+	padding-inline-end: 0 !important;
+	padding-inline-start: 0;
+}
+
+.oxidian-drawing-textbox.is-center .oxidian-drawing-md-editor .cm-line {
+	text-align: center;
+}
+
+.oxidian-drawing-textbox.is-right .oxidian-drawing-md-editor .cm-line {
+	text-align: right;
+}
+
+/* (A note's editor's extra room at the bottom, and its gutter, have no place in a text box.) */
+.oxidian-drawing-md-editor .cm-content::after,
+.oxidian-drawing-md-editor .cm-gutters,
+.oxidian-drawing-md-editor .inline-title,
+.oxidian-drawing-md-editor .metadata-container {
+	display: none !important;
+}
+
+/* (Narrow: the style button sits above the tools, so this goes one row higher.) */
+@container (max-width: 480px) {
+	.oxidian-drawing-editor .oxidian-drawing-text-bar,
+	.oxidian-drawing-editor .oxidian-format-bar.oxidian-drawing-table-bar {
+		--oxidian-drawing-style-row: 104px;
+	}
+}
+
+/*
+	The hidden editor a selected text is formatted in (no edit mode): never seen or reached (`inert` too),
+	but on screen (the whole window, under everything).
+	→ GOTCHA: not off screen or `visibility: hidden`. CodeMirror only parses what's in or near its view, so
+	  an editor out of sight knew the formatting of its first line only, and bold came off one line of
+	  several.
+*/
+.oxidian-drawing-formatter {
+	/* (Fixed, so a format scrolling its selection into view stops here instead of scrolling the note.) */
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	overflow: hidden;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* (No focus ring of its own inside the dashed box.) */
+.oxidian-drawing-md-editor .cm-editor.cm-focused {
+	outline: none;
+}
+
+/*
+	──────────────────────────────
+	  Drawing text, edited or not
+	──────────────────────────────
+	A text must not move when editing starts or ends, so the editor (Obsidian's live preview) and the
+	drawn text (rendered Markdown) are both laid out to one rule here, rather than either's own:
+	each list line is [indent][marker][a space][text].
+	→ The marker (bullet, checkbox or number) takes a column `--oxidian-marker` wide, centred on the line.
+	  The space is a real one in both: the editor keeps the one after `- ` / `[ ]` (Obsidian's task
+	  pattern is `\[(.)\](?=\s)`, so it isn't part of the checkbox), and drawn items get a no-break space
+	  before their text (Obsidian's renderer drops the one after the checkbox). Same font, same width.
+	→ Nested lists indent `--list-indent` a level in both (the editor's `.cm-indent`).
+	→ Checkboxes and bullets are placed in the line's box (line height 1.4 in both), not by their own
+	  baseline alignment, which differs between an inline label in the editor and an input in a list item.
+	→ Facts from Obsidian 1.15.1 (app.css, app.js, lib/codemirror/markdown.js): bullet lines are
+	  `.cm-formatting-list-ul` > `.list-bullet` + " "; task lines hide "- " (a zero-width replace) and put
+	  `label.task-list-label` > `input.task-list-item-checkbox` where "[ ]" was. Re-check on upgrade.
+*/
+.oxidian-drawing-md-inner,
+.oxidian-drawing-md-editor {
+	--oxidian-marker: 1.3em;
+	--oxidian-check: 1em;
+	--oxidian-line: 1.4em;
+	--oxidian-list-gap: var(--list-spacing, 0.075em);
+}
+
+/* Paragraphs and headings: a blank line is a whole empty line (as the editor shows it), headings sit tight. */
+.oxidian-drawing-md-inner p {
+	margin: 0;
+}
+
+.oxidian-drawing-md-inner p:has(+ :is(p, h1, h2, h3, h4, h5, h6, blockquote, pre)),
+.oxidian-drawing-md-inner :is(ul, ol):has(+ p) {
+	margin-block-end: var(--oxidian-line);
+}
+
+.oxidian-drawing-md-inner :is(h1, h2, h3, h4, h5, h6) {
+	margin: 0;
+	line-height: 1.4;
+}
+
+.oxidian-drawing-md-editor .cm-line:is(.HyperMD-header-1, .HyperMD-header-2, .HyperMD-header-3, .HyperMD-header-4, .HyperMD-header-5, .HyperMD-header-6) {
+	line-height: 1.4 !important;
+}
+
+/* ── Drawn lists ── */
+.oxidian-drawing-md-inner :is(ul, ol) {
+	margin-block: 0;
+	padding-inline-start: var(--oxidian-marker);
+}
+
+.oxidian-drawing-md-inner ul {
+	list-style: none;
+}
+
+/* (Nested: the next level's markers `--list-indent` in from these.) */
+.oxidian-drawing-md-inner li > :is(ul, ol) {
+	margin-inline-start: calc(var(--list-indent, 2.25em) - var(--oxidian-marker));
+}
+
+.oxidian-drawing-md-inner li {
+	position: relative;
+	padding-block: var(--oxidian-list-gap);
+	margin-inline-start: 0;
+}
+
+/* The space after the marker, before the text (in a loose list, before its first paragraph's text). */
+.oxidian-drawing-md-inner li:not(:has(> p))::before,
+.oxidian-drawing-md-inner li > p:first-child::before {
+	content: '\a0';
+}
+
+/* Obsidian's own bullet spans, if its renderer adds them, would be a second bullet. */
+.oxidian-drawing-md-inner .list-bullet {
+	display: none;
+}
+
+.oxidian-drawing-md-inner ul > li:not(.task-list-item)::after {
+	content: '';
+	position: absolute;
+	inset-inline-start: calc((var(--oxidian-marker) + var(--list-bullet-size, 0.3em)) / -2);
+	top: calc(var(--oxidian-list-gap) + (var(--oxidian-line) - var(--list-bullet-size, 0.3em)) / 2);
+	width: var(--list-bullet-size, 0.3em);
+	height: var(--list-bullet-size, 0.3em);
+	border-radius: 50%;
+	background-color: var(--list-marker-color);
+}
+
+.oxidian-drawing-md-inner ol > li::marker {
+	content: counter(list-item) '.';
+	color: var(--list-marker-color);
+}
+
+.oxidian-drawing-md-inner li.task-list-item > .task-list-item-checkbox,
+.oxidian-drawing-md-inner li.task-list-item > p > .task-list-item-checkbox {
+	position: absolute;
+	inset-inline-start: calc((var(--oxidian-marker) + var(--oxidian-check)) / -2);
+	top: calc(var(--oxidian-list-gap) + (var(--oxidian-line) - var(--oxidian-check)) / 2);
+	width: var(--oxidian-check);
+	height: var(--oxidian-check);
+	margin: 0;
+	cursor: pointer;
+}
+
+/* ── The editor's lists ── */
+.oxidian-drawing-md-editor .cm-formatting-list-ul,
+.oxidian-drawing-md-editor .cm-formatting-list-ol {
+	padding-inline-start: 0 !important;
+}
+
+.oxidian-drawing-md-editor .cm-formatting-list-ul .list-bullet {
+	display: inline-block;
+	position: relative;
+	width: var(--oxidian-marker);
+	height: var(--oxidian-line);
+	vertical-align: top;
+}
+
+.oxidian-drawing-md-editor .cm-formatting-list-ul .list-bullet::after {
+	inset-inline-start: calc((var(--oxidian-marker) - var(--list-bullet-size, 0.3em)) / 2);
+	top: calc((var(--oxidian-line) - var(--list-bullet-size, 0.3em)) / 2);
+	transform: none;
+}
+
+/* A number, right-aligned in the marker column as the drawn list's marker is; its space is part of it here. */
+.oxidian-drawing-md-editor .cm-formatting-list-ol {
+	display: inline-block;
+	min-width: var(--oxidian-marker);
+	text-align: end;
+	white-space: pre;
+}
+
+.oxidian-drawing-md-editor .task-list-label {
+	display: inline-block;
+	position: relative;
+	width: var(--oxidian-marker);
+	height: var(--oxidian-line);
+	margin: 0 !important;
+	padding: 0 !important;
+	vertical-align: top;
+}
+
+.oxidian-drawing-md-editor .task-list-label .task-list-item-checkbox {
+	position: absolute;
+	inset-inline-start: calc((var(--oxidian-marker) - var(--oxidian-check)) / 2);
+	top: calc((var(--oxidian-line) - var(--oxidian-check)) / 2);
+	width: var(--oxidian-check);
+	height: var(--oxidian-check);
+	margin: 0 !important;
+}
+
+.oxidian-drawing-md-editor .cm-line.HyperMD-list-line {
+	padding-block: var(--oxidian-list-gap) !important;
+}
+
+.oxidian-drawing-md-editor .cm-scroller,
+.oxidian-drawing-md-editor .cm-content {
+	line-height: 1.4 !important;
+}
+
+.oxidian-drawing-md-editor .cm-line:is(.HyperMD-header-1, .HyperMD-header-2, .HyperMD-header-3, .HyperMD-header-4, .HyperMD-header-5, .HyperMD-header-6) {
+	font-size: 1.2em !important;
+}
+
+.oxidian-drawing-md-editor .cm-line .cm-header {
+	font-size: inherit !important;
+}
+
+/*
+	──────────────────────────────
+	   Tables and images in text
+	──────────────────────────────
+	A table in a drawing is a text box holding a Markdown table (the Table tool starts one), so it must
+	look the same drawn and in the editor. Live preview draws tables in a widget padded 16px all round
+	(room for its drag handles), shrunk to its content, with cells padded by an inner wrapper in px; drawn
+	tables pad their cells. Both are laid out the same here, and in `em`, so they follow the text's size
+	and the zoom. (Obsidian 1.15.1 app.css: `.cm-table-widget`, `.table-cell-wrapper`.)
+	→ Tables fill the box's width: resizing the box resizes the table.
+*/
+.oxidian-drawing-md-inner table,
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget table {
+	width: 100%;
+	margin: 0;
+	border-collapse: collapse;
+	line-height: inherit;
+}
+
+.oxidian-drawing-md-inner :is(th, td) {
+	padding: 0.25em 0.5em;
+	border: var(--table-border-width, 1px) solid var(--table-border-color);
+	font-size: inherit;
+	line-height: inherit;
+	text-align: start;
+	vertical-align: var(--table-cell-vertical-alignment, top);
+}
+
+.oxidian-drawing-md-inner th {
+	font-weight: var(--table-header-weight);
+	color: var(--table-header-color);
+}
+
+.oxidian-drawing-md-inner thead tr {
+	background-color: var(--table-header-background);
+}
+
+.oxidian-drawing-md-inner :is(th, td)[align='center'] {
+	text-align: center;
+}
+
+.oxidian-drawing-md-inner :is(th, td)[align='right'] {
+	text-align: end;
+}
+
+/*
+	The editor's table: no padding round it (its handles hang outside instead), as wide as the box, its
+	cells padded as drawn.
+	→ GOTCHA: Obsidian's own rules here are `.markdown-source-view.mod-cm6 .cm-table-widget …` (0,3,0 and
+	  0,4,0, the margin `!important`). These are anchored on the drawing's text box (certainly round it)
+	  and repeat the widget's class to outweigh them, rather than leaning on which of Obsidian's elements
+	  sit in between (a first version did, and lost to them: the table shrank to its content, its cells
+	  padded in px, 16px of padding round it).
+*/
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget {
+	padding: 0 !important;
+	margin: 0 !important;
+	overflow: visible !important;
+	/* → GOTCHA: Obsidian's widget is `contain: paint`, clipped to itself; its padding was the room its drag
+	     handles and + buttons hang in. Without it they were cut off, and couldn't be clicked. */
+	contain: none !important;
+}
+
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget .table-wrapper {
+	width: 100% !important;
+}
+
+/*
+	→ GOTCHA: two differences moved the columns and text by a pixel or so (measured):
+	  - Obsidian gives editor cells a minimum width (6ch), and drawn cells have none, so a narrow
+	    column ("123") came out wider while edited and the others narrower.
+	  - A drawn table is scaled with the zoom, borders included (0.6px at 60%); the editor is sized
+	    for the zoom instead. Its borders take the zoom too, but Chromium rounds a border thinner
+	    than 1px up to 1px, so below 100% they're wider than drawn. The cells' padding gives back
+	    what they gain (half on each side of a cell, as collapsed borders are shared).
+*/
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget {
+	/* The border as drawn at this zoom, and as the editor can draw it (0, or at least 1px). */
+	--oxidian-cell-border: calc(var(--table-border-width, 1px) * var(--oxidian-zoom, 1));
+	--oxidian-cell-border-shown: max(var(--oxidian-cell-border), clamp(0px, var(--oxidian-cell-border) * 1000, 1px));
+	--oxidian-cell-excess: calc((var(--oxidian-cell-border-shown) - var(--oxidian-cell-border)) / 2);
+}
+
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget :is(th, td) {
+	min-width: 0;
+	border-width: var(--oxidian-cell-border);
+	font-size: inherit;
+	line-height: inherit;
+}
+
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget .table-cell-wrapper {
+	padding: calc(0.25em - var(--oxidian-cell-excess)) calc(0.5em - var(--oxidian-cell-excess)) !important;
+}
+
+/* (Each cell is a small editor of its own: no line height of the table widget's own, as drawn.) */
+.oxidian-drawing-textbox .cm-table-widget.cm-table-widget.cm-table-widget .cm-scroller {
+	line-height: inherit !important;
+}
+
+/* Images in text: no wider than their box, in proportion. */
+.oxidian-drawing-md-inner img,
+.oxidian-drawing-md-editor .image-embed img {
+	max-width: 100%;
+	height: auto;
+}
+
+/* An image element whose file isn't in the vault: a dashed place holding its name. */
+.oxidian-drawing-missing-image rect {
+	fill: var(--background-secondary);
+	stroke: var(--text-faint);
+	stroke-width: 1;
+	stroke-dasharray: 4 4;
+}
+
+.oxidian-drawing-missing-image text {
+	fill: var(--text-muted);
+	stroke: none;
+	font-family: var(--font-interface);
+	font-size: 12px;
+}
+
+/*
+	The editor keeps an empty line box either side of a table (somewhere for the cursor to go round it),
+	which a drawn table doesn't have: the table sat a line lower while edited, with a line of space under
+	it. Hidden while empty; one typed into shows again.
+	→ NOTE: measured in Obsidian 1.15.1, `<div class="cm-line"><br></div>` before and after the widget for a
+	  text that is nothing but the table (its doc has no blank lines).
+*/
+.oxidian-drawing-textbox .cm-line:has(+ .cm-table-widget):has(> br:only-child),
+.oxidian-drawing-textbox .cm-table-widget + .cm-line:has(> br:only-child) {
+	display: none;
+}
+
+/* ── Icons in drawings (the Icon tool; icon-picker.ts) ───────────────────────────────────────────────
+   An icon fills its element: Obsidian's icons stretch to it (their line width is the element's, in the
+   icon's own 24-unit grid, so it grows with the icon), emojis are sized to it by the font size set inline. */
+.oxidian-drawing-icon {
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	line-height: 1;
+	user-select: none;
+}
+.oxidian-drawing-icon > .svg-icon {
+	width: 100%;
+	height: 100%;
+}
+.oxidian-drawing-icon.is-missing {
+	color: var(--text-faint) !important;
+}
+
+.oxidian-icon-picker {
+	width: min(560px, 92vw);
+}
+.oxidian-icon-picker-tabs {
+	display: flex;
+	gap: var(--size-4-1);
+	margin-bottom: var(--size-4-2);
+}
+.oxidian-icon-picker-tabs button.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+.oxidian-icon-picker-search {
+	width: 100%;
+	margin-bottom: var(--size-4-2);
+}
+.oxidian-icon-picker-results {
+	height: min(360px, 50vh);
+	overflow-y: auto;
+}
+.oxidian-icon-picker-heading {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	margin: var(--size-4-1) 0;
+}
+.oxidian-icon-picker-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+	gap: var(--size-4-1);
+	margin-bottom: var(--size-4-3);
+}
+.oxidian-icon-picker-item {
+	height: 40px;
+	padding: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 22px;
+	line-height: 1;
+	background: transparent;
+	box-shadow: none;
+}
+.oxidian-icon-picker-item:hover,
+.oxidian-icon-picker-item:focus-visible {
+	background: var(--background-modifier-hover);
+}
+.oxidian-icon-picker-item > .svg-icon {
+	--icon-size: 22px;
+}
+.oxidian-icon-picker-empty {
+	color: var(--text-muted);
+	text-align: center;
+	padding: var(--size-4-6) 0;
+}
+
+/* ── Charts ─────────────────────────────────────────────────────────────────────────────────────────
+   `oxidian-chart` blocks in notes (features/charts/chart-block.ts) and the chart editor
+   (ChartEditor.svelte), which sheets and drawings mount too. The chart itself styles itself
+   (Chart.svelte). Selectors on the editor's buttons carry two classes: Obsidian's
+   `button:not(.clickable-icon)` (0,1,1) would beat one. */
+
+.oxidian-chart-block {
+	position: relative;
+	max-width: 100%;
+}
+.oxidian-chart-block-chart {
+	width: 100%;
+	min-width: 0;
+}
+.oxidian-chart-block-chart svg.oxidian-chart {
+	max-width: 100%;
+	height: auto;
+}
+.oxidian-chart-block-error {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--size-4-3);
+	border: 1px dashed var(--text-error);
+	border-radius: var(--radius-s);
+	color: var(--text-error);
+	font-size: var(--font-ui-small);
+	text-align: center;
+}
+.oxidian-chart-block-problems {
+	margin-top: var(--size-4-1);
+	color: var(--text-error);
+	font-size: var(--font-ui-smaller);
+}
+
+/* The pencil: top right, shown on hover (always on phones). In Live Preview it sits left of
+   Obsidian's own "edit block" button. */
+.oxidian-chart-block-actions {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+.markdown-source-view .oxidian-chart-block-actions {
+	right: 36px;
+}
+.oxidian-chart-block:hover .oxidian-chart-block-actions,
+.oxidian-chart-block-actions:focus-within,
+.is-mobile .oxidian-chart-block-actions {
+	opacity: 1;
+}
+
+/* Editing in place: the preview beside the editor when there's room, above it otherwise. */
+.oxidian-chart-block.is-editing {
+	container-type: inline-size;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	padding: var(--size-4-3);
+	background: var(--background-primary);
+}
+.oxidian-chart-block-edit {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--size-4-3);
+}
+@container (min-width: 760px) {
+	.oxidian-chart-block-edit > .oxidian-chart-block-preview {
+		grid-column: 1;
+		grid-row: 1 / span 2;
+		align-self: start;
+		position: sticky;
+		top: 0;
+	}
+	.oxidian-chart-block-edit {
+		grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr);
+	}
+	.oxidian-chart-block-edit > .oxidian-chart-block-panel,
+	.oxidian-chart-block-edit > .oxidian-chart-block-done {
+		grid-column: 2;
+	}
+}
+.oxidian-chart-block-done {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--size-4-2);
+}
+
+/* The chart editor. */
+.oxidian-chart-editor {
+	container-type: inline-size;
+	min-width: 0;
+}
+.oxidian-chart-editor .setting-item:first-child {
+	padding-top: 0;
+}
+@container (max-width: 420px) {
+	.oxidian-chart-editor .setting-item:not(.setting-item-heading) {
+		flex-direction: column;
+		align-items: stretch;
+		gap: var(--size-4-2);
+	}
+	.oxidian-chart-editor .setting-item:not(.setting-item-heading) .setting-item-control {
+		justify-content: flex-start;
+	}
+	.oxidian-chart-editor .setting-item-control > input[type='text'],
+	.oxidian-chart-editor .setting-item-control > select,
+	.oxidian-chart-editor .setting-item-control > textarea {
+		flex: 1;
+		width: 100%;
+	}
+}
+.oxidian-chart-editor textarea {
+	width: 100%;
+	resize: vertical;
+}
+.oxidian-chart-types {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+	gap: var(--size-4-1);
+	padding: var(--size-4-2) 0;
+}
+.oxidian-chart-editor .oxidian-chart-type {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	height: auto;
+	padding: var(--size-4-2) var(--size-4-1);
+	background: transparent;
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: normal;
+	line-height: 1.2;
+}
+.oxidian-chart-editor .oxidian-chart-type:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.oxidian-chart-editor .oxidian-chart-type.is-on {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+}
+.oxidian-chart-type-icon {
+	stroke: currentColor;
+	fill: none;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+.oxidian-chart-type-icon .is-filled {
+	fill: currentColor;
+	fill-opacity: 0.6;
+	stroke: none;
+}
+.oxidian-chart-editor-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) 0;
+}
+.oxidian-chart-editor-hint {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	padding-bottom: var(--size-4-2);
+}
+
+/* Typed values: a small grid that scrolls sideways when it's wider than the panel. */
+.oxidian-chart-rows-scroll {
+	overflow-x: auto;
+	padding: var(--size-4-1) 0;
+}
+.oxidian-chart-rows {
+	border-collapse: collapse;
+	font-size: var(--font-ui-small);
+}
+.oxidian-chart-rows th {
+	color: var(--text-muted);
+	font-weight: var(--font-normal);
+	white-space: nowrap;
+	padding: 0 2px;
+}
+.oxidian-chart-rows th > span {
+	padding: 0 2px;
+}
+.oxidian-chart-rows th > .clickable-icon {
+	padding: 2px;
+	opacity: 0;
+	--icon-size: 12px;
+}
+.oxidian-chart-rows th:hover > .clickable-icon,
+.oxidian-chart-rows th > .clickable-icon:focus-visible,
+.is-mobile .oxidian-chart-rows th > .clickable-icon {
+	opacity: 1;
+}
+.oxidian-chart-rows td {
+	padding: 1px;
+}
+.oxidian-chart-rows input[type='text'] {
+	width: 7em;
+	min-width: 4em;
+	height: auto;
+	padding: 2px var(--size-4-1);
+	font-size: var(--font-ui-small);
+}
+
+/* Series: one card each, its controls wrapping in a narrow panel. */
+.oxidian-chart-series-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+}
+.oxidian-chart-series {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: var(--size-4-2);
+}
+.oxidian-chart-series-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-2);
+}
+.oxidian-chart-series-row > input[type='text'] {
+	flex: 1 1 8em;
+	min-width: 0;
+}
+.oxidian-chart-swatches {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px;
+	margin-top: var(--size-4-2);
+}
+.oxidian-chart-editor .oxidian-chart-swatch {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 26px;
+	height: 26px;
+	padding: 0 4px;
+	background: transparent;
+	box-shadow: none;
+	border-radius: 13px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.oxidian-chart-editor .oxidian-chart-swatch .oxidian-color-swatch {
+	width: 16px;
+	height: 16px;
+}
+.oxidian-chart-editor .oxidian-chart-swatch:hover {
+	background: var(--background-modifier-hover);
+}
+.oxidian-chart-editor .oxidian-chart-swatch.is-on {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+/* Printing and PDF export: the chart as a picture, no buttons, never wider than the page. */
+@media print {
+	.oxidian-chart-block-actions {
+		display: none;
+	}
+	.oxidian-chart-block {
+		break-inside: avoid;
+	}
+}
+
+/*
+	──────────────────────────────
+	         Spreadsheets
+	──────────────────────────────
+	The sheet view: the bar along the top (undo, the formula bar, the note's controls), the grid, the
+	tabs along the bottom and the style button. Obsidian's colours, borders and fonts throughout: no
+	white grid, no blue selection; the accent colour marks the selection, as in the rest of Obsidian.
+
+	→ The grid is four panes over one scroll area (see `sheets/grid-view.svelte.ts`): the top, left and
+	  corner panes stick, so frozen rows and columns and the headers stay in view. Charts float in a
+	  layer between the main pane and the sticky ones (z-index 6 against 7–9), so they scroll under them.
+*/
+
+.oxidian-sheet-view.view-content {
+	padding: 0;
+	overflow: hidden;
+}
+
+.oxidian-sheet {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	container-type: size;
+	--oxidian-drawing-inset: 8px;
+	--oxidian-drawing-bottom: 44px;
+	--oxidian-sheet-font-size: var(--font-ui-small);
+}
+
+.oxidian-sheet-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* The top: undo and redo, the formula bar, sync's notice and the note's controls in one row. */
+.oxidian-sheet-top {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.oxidian-sheet-bar {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: none;
+}
+
+.oxidian-sheet-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle) {
+	/* Big enough to hit with a finger or a shaky hand (WCAG 2.5.8). */
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+	color: var(--icon-color);
+	background: transparent;
+	box-shadow: none;
+	border: none;
+}
+
+.oxidian-sheet-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle):hover {
+	color: var(--icon-color-hover);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-sheet-bar .clickable-icon:disabled {
+	opacity: 0.4;
+	background: transparent;
+}
+
+.oxidian-sheet :is(button, [tabindex='0'], input, textarea):focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+	box-shadow: none;
+}
+
+/* The grid's focus shows as its active cell's accent frame (it is quieter without the focus). */
+.oxidian-sheet .oxidian-sheet-grid:focus-visible {
+	outline: none;
+}
+
+.oxidian-sheet-properties.oxidian-drawing-properties-panel {
+	position: absolute;
+	z-index: 20;
+	top: 44px;
+	right: 8px;
+}
+
+/* Sync's notice over the column letters, in the middle: opaque, so the letters under it don't show
+   through (it is there only while sync is offline or paused). */
+.oxidian-sync-notice.oxidian-sheet-sync-notice {
+	position: absolute;
+	z-index: 12;
+	top: 2px;
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 1px 10px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: var(--shadow-s);
+}
+
+/* The formula bar: the name box, fx, and the active cell's whole content. */
+.oxidian-sheet-formula {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	flex: 1;
+	min-width: 0;
+}
+
+.oxidian-sheet .oxidian-sheet-name-box {
+	flex: none;
+	width: 6.5em;
+	height: 32px;
+	padding: 0 8px;
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-sheet-fx {
+	flex: none;
+	align-self: center;
+	color: var(--text-faint);
+	font-style: italic;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-sheet-formula-field {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+}
+
+/* A formula field: the coloured copy of the text shows through a textarea whose own text is transparent. */
+.oxidian-sheet-input-box {
+	position: relative;
+}
+
+.oxidian-sheet-mirror,
+.oxidian-sheet .oxidian-sheet-input {
+	margin: 0;
+	font-family: var(--font-text);
+	font-size: var(--oxidian-sheet-font-size);
+	line-height: 1.4;
+	letter-spacing: normal;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}
+
+.oxidian-sheet-mirror {
+	color: var(--text-normal);
+	pointer-events: none;
+}
+
+.oxidian-sheet .oxidian-sheet-input {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	resize: none;
+	overflow: hidden;
+	color: transparent;
+	caret-color: var(--text-normal);
+	background: transparent;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.oxidian-sheet .oxidian-sheet-input:focus,
+.oxidian-sheet .oxidian-sheet-input:focus-visible {
+	outline: none;
+	box-shadow: none;
+}
+
+.oxidian-sheet-input::selection {
+	color: transparent;
+	background: var(--text-selection);
+}
+
+.oxidian-sheet-input-box.is-bar {
+	min-height: 32px;
+	border: var(--input-border-width, 1px) solid var(--background-modifier-border);
+	border-radius: var(--input-radius, var(--radius-s));
+	background: var(--background-modifier-form-field);
+}
+
+.oxidian-sheet-input-box.is-bar:focus-within {
+	border-color: var(--background-modifier-border-focus);
+}
+
+.oxidian-sheet-input-box.is-bar :is(.oxidian-sheet-mirror, .oxidian-sheet-input) {
+	padding: 6px 8px;
+	font-size: var(--font-ui-small);
+}
+
+/* The grid. */
+.oxidian-sheet-grid {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	outline: none;
+	font-family: var(--font-text);
+	font-size: var(--oxidian-sheet-font-size);
+	line-height: 1.4;
+	color: var(--text-normal);
+}
+
+.oxidian-sheet-scroller {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	outline: none;
+	user-select: none;
+	-webkit-user-select: none;
+	/* Fingers scroll; taps select (see grid-input.ts). */
+	touch-action: pan-x pan-y;
+	overscroll-behavior: contain;
+}
+
+.oxidian-sheet-sizer {
+	position: relative;
+	display: grid;
+	grid-template: auto / auto;
+}
+
+.oxidian-sheet-pane {
+	position: relative;
+	grid-area: 1 / 1;
+	align-self: start;
+	justify-self: start;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.oxidian-sheet-pane > * {
+	pointer-events: auto;
+}
+
+.oxidian-sheet-pane.is-left,
+.oxidian-sheet-pane.is-top,
+.oxidian-sheet-pane.is-corner {
+	position: sticky;
+	background: var(--background-primary);
+}
+
+.oxidian-sheet-pane.is-left {
+	left: 0;
+	z-index: 7;
+}
+
+.oxidian-sheet-pane.is-top {
+	top: 0;
+	z-index: 8;
+}
+
+.oxidian-sheet-pane.is-corner {
+	top: 0;
+	left: 0;
+	z-index: 9;
+}
+
+/* The frozen area ends with a thicker line, as in Sheets. */
+.oxidian-sheet-pane.has-frozen-rows {
+	box-shadow: 0 2px 0 var(--background-modifier-border-hover);
+}
+
+.oxidian-sheet-pane.has-frozen-cols {
+	box-shadow: 2px 0 0 var(--background-modifier-border-hover);
+}
+
+.oxidian-sheet-pane.is-corner.has-frozen-rows.has-frozen-cols {
+	box-shadow: 2px 2px 0 var(--background-modifier-border-hover);
+}
+
+.oxidian-sheet-vline {
+	position: absolute;
+	width: 1px;
+	background: var(--background-modifier-border);
+	pointer-events: none;
+}
+
+.oxidian-sheet-row {
+	position: absolute;
+	left: 0;
+	box-sizing: border-box;
+	border-bottom: 1px solid var(--background-modifier-border);
+	pointer-events: none;
+}
+
+.oxidian-sheet-cell {
+	position: absolute;
+	top: 0;
+	z-index: 1;
+	box-sizing: border-box;
+	display: flex;
+	align-items: flex-end;
+	padding: 0 4px 2px;
+	overflow: hidden;
+	white-space: pre;
+	pointer-events: auto;
+}
+
+.oxidian-sheet-cell.is-center {
+	justify-content: center;
+	text-align: center;
+}
+
+.oxidian-sheet-cell.is-right {
+	justify-content: flex-end;
+	text-align: right;
+}
+
+.oxidian-sheet-cell.is-vtop {
+	align-items: flex-start;
+	padding-top: 2px;
+}
+
+.oxidian-sheet-cell.is-vmiddle {
+	align-items: center;
+	padding-bottom: 0;
+}
+
+.oxidian-sheet-cell.is-number {
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-sheet-cell.is-wrapped {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* Merged cells and overflowing text cover the gridlines under them. */
+.oxidian-sheet-cell.is-opaque {
+	background-color: var(--background-primary);
+}
+
+.oxidian-sheet-text {
+	min-width: 0;
+	overflow: hidden;
+}
+
+.oxidian-sheet-cell:not(.is-wrapped) .oxidian-sheet-text {
+	overflow: visible;
+}
+
+/*
+	A cell's own text colour wins over a theme's colour for emphasis (Things colours `strong` and `em`
+	pink): the colour was picked for this cell. Without one, emphasis looks as it does in a note.
+*/
+.oxidian-sheet-cell.has-color :is(strong, em, del, mark) {
+	color: inherit;
+}
+
+/* An error: a small mark in the corner, the reason on hover (its label). */
+.oxidian-sheet-cell.is-error::after {
+	content: '';
+	position: absolute;
+	top: 0;
+	right: 0;
+	border-top: 6px solid var(--text-error);
+	border-left: 6px solid transparent;
+}
+
+/* Cell text rendered as Markdown flows like plain text. */
+.oxidian-sheet-md > :is(p, div) {
+	display: inline;
+	margin: 0;
+}
+
+.oxidian-sheet-md a {
+	pointer-events: auto;
+}
+
+/* Headers: Obsidian's secondary background, muted letters and numbers. */
+.oxidian-sheet-header-row,
+.oxidian-sheet-header-line {
+	position: absolute;
+	left: 0;
+	top: 0;
+}
+
+.oxidian-sheet-header-line {
+	width: 46px;
+}
+
+.oxidian-sheet-col-header,
+.oxidian-sheet-row-header,
+.oxidian-sheet-corner-button {
+	position: absolute;
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--background-secondary);
+	border-right: 1px solid var(--background-modifier-border);
+	border-bottom: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+	overflow: hidden;
+}
+
+.oxidian-sheet-col-header {
+	top: 0;
+	height: 24px;
+}
+
+.oxidian-sheet-row-header {
+	inset: 0;
+}
+
+.oxidian-sheet-corner-button {
+	top: 0;
+	left: 0;
+	width: 46px;
+	height: 24px;
+}
+
+.oxidian-sheet-col-header.is-selected,
+.oxidian-sheet-row-header.is-selected {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.oxidian-sheet-col-header.is-whole,
+.oxidian-sheet-row-header.is-whole {
+	background: color-mix(in srgb, var(--interactive-accent) 30%, var(--background-secondary));
+	color: var(--text-normal);
+}
+
+/* The selection, the active cell, copied cells, a fill in progress and references being typed. */
+.oxidian-sheet-outline {
+	position: absolute;
+	z-index: 5;
+	box-sizing: border-box;
+	pointer-events: none;
+}
+
+.oxidian-sheet-outline.is-selection {
+	background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+	border: 1px solid var(--interactive-accent);
+}
+
+.oxidian-sheet-outline.is-active {
+	border: 2px solid var(--interactive-accent);
+}
+
+/* Without the focus, the active cell is a quieter frame, so it's clear where the keys go. */
+.oxidian-sheet-grid:not(:focus-within) .oxidian-sheet-outline.is-active {
+	border-color: var(--text-faint);
+}
+
+.oxidian-sheet-outline.is-copied {
+	border: 2px dashed var(--interactive-accent);
+}
+
+.oxidian-sheet-outline.is-fill {
+	border: 1px dashed var(--text-muted);
+}
+
+.oxidian-sheet-outline.is-reference {
+	border: 2px solid var(--oxidian-sheet-ref-color);
+	background: color-mix(in srgb, var(--oxidian-sheet-ref-color) 10%, transparent);
+}
+
+.oxidian-sheet-fill-handle {
+	position: absolute;
+	z-index: 6;
+	width: 7px;
+	height: 7px;
+	box-sizing: border-box;
+	background: var(--interactive-accent);
+	border: 1px solid var(--background-primary);
+	cursor: crosshair;
+}
+
+/* Fingers: a round handle at two corners of the selection, to drag it bigger. */
+.oxidian-sheet-touch-handle {
+	position: absolute;
+	z-index: 6;
+	width: 20px;
+	height: 20px;
+	margin: -10px 0 0 -10px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	border: 2px solid var(--background-primary);
+	box-sizing: border-box;
+	touch-action: none;
+}
+
+/* The editor over the cell being typed in. */
+.oxidian-sheet-editor {
+	position: absolute;
+	z-index: 10;
+	box-sizing: border-box;
+	background: var(--background-primary);
+	outline: 2px solid var(--interactive-accent);
+	box-shadow: var(--shadow-s);
+}
+
+.oxidian-sheet-editor.is-bold {
+	font-weight: var(--bold-weight, 700);
+}
+
+.oxidian-sheet-editor.is-italic {
+	font-style: italic;
+}
+
+.oxidian-sheet-editor :is(.oxidian-sheet-mirror, .oxidian-sheet-input) {
+	padding: 2px 4px;
+	min-height: 100%;
+}
+
+/* Functions while typing a name, or the argument the caret is in. */
+.oxidian-sheet-assist {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	z-index: 30;
+	min-width: 260px;
+	max-width: min(440px, 90cqw);
+	padding: 4px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	font-family: var(--font-interface);
+	font-size: var(--font-ui-small);
+	font-style: normal;
+	font-weight: normal;
+	white-space: normal;
+}
+
+.oxidian-sheet-suggestion {
+	padding: 4px 8px;
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+
+.oxidian-sheet-suggestion.is-selected {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-sheet-suggestion-name,
+.oxidian-sheet-suggestion-description {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+/* What a `{{` can hold: the name, and its value (or what it does) to the right, as a note's `{{` list shows them. */
+.oxidian-sheet-suggestion.is-brace {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 16px;
+}
+
+.oxidian-sheet-brace-label {
+	flex: none;
+	color: var(--text-normal);
+}
+
+.oxidian-sheet-brace-detail {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The same list in a note or a drawing's text (Obsidian's suggestion box): the name whole, the value after a gap, cut short if long. */
+.suggestion-item.oxidian-brace-suggestion .suggestion-content {
+	flex: none;
+}
+
+/* After a drag of the fill handle: the Fill options button, just past the filled range's bottom-right corner. */
+.oxidian-sheet-fill-options {
+	position: absolute;
+	z-index: 6;
+	width: 22px;
+	height: 22px;
+	padding: 3px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	box-shadow: var(--shadow-s);
+	--icon-size: 14px;
+}
+
+/* Flash Fill's suggestion under an example being typed: faint until Enter or Tab accepts it. */
+.oxidian-sheet-flash-preview {
+	position: absolute;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	padding: 0 4px;
+	overflow: hidden;
+	color: var(--text-faint);
+	font-style: italic;
+	white-space: nowrap;
+	pointer-events: none;
+	background: color-mix(in srgb, var(--interactive-accent) 6%, var(--background-primary));
+}
+
+.suggestion-item.oxidian-brace-suggestion .suggestion-aux {
+	min-width: 0;
+	margin-inline-start: 16px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The argument hint: Obsidian's `.cm-tooltip-docstring` draws the box; it sizes to its text like Obsidian's. */
+.oxidian-sheet-assist.is-hint {
+	min-width: 0;
+}
+
+/* Shared with the note's function hint: the description under the signature, which Obsidian's hint lacks. */
+.oxidian-sheet-hint-description,
+.oxidian-function-hint-description {
+	max-width: 32em;
+	margin-top: var(--size-2-1);
+	font-family: var(--font-interface);
+	font-weight: var(--font-normal);
+	opacity: 0.8;
+}
+
+/* A hidden cell, measured for the grid's font. */
+.oxidian-sheet-probe {
+	visibility: hidden;
+	left: -1000px;
+	pointer-events: none;
+}
+
+/* The tabs along the bottom. */
+.oxidian-sheet-tabs {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 36px;
+	padding: 2px 8px;
+	border-top: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+}
+
+.oxidian-sheet-tabs .oxidian-sheet-add-tab {
+	flex: none;
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+.oxidian-sheet-tab-list {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.oxidian-sheet .oxidian-sheet-tab {
+	flex: none;
+	height: 30px;
+	padding: 0 12px;
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	border-bottom: 3px solid var(--oxidian-sheet-tab-color, transparent);
+	border-radius: var(--radius-s) var(--radius-s) 0 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+
+.oxidian-sheet .oxidian-sheet-tab:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.oxidian-sheet .oxidian-sheet-tab:focus-visible {
+	/* (Inside the tab: the strip scrolls, and would cut a ring drawn outside it.) */
+	outline-offset: -2px;
+}
+
+.oxidian-sheet .oxidian-sheet-tab.is-active {
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-sheet .oxidian-sheet-tab.is-drop-before {
+	box-shadow: inset 2px 0 0 var(--interactive-accent);
+}
+
+.oxidian-sheet .oxidian-sheet-tab.is-drop-after {
+	box-shadow: inset -2px 0 0 var(--interactive-accent);
+}
+
+.oxidian-sheet .oxidian-sheet-tab-rename {
+	width: 10em;
+	height: 28px;
+	font-size: var(--font-ui-small);
+}
+
+/* The style bar: the notes' formatting button, above the tabs at the right. */
+.oxidian-sheet .oxidian-format-bar.oxidian-sheet-style-bar {
+	right: 12px;
+	bottom: 48px;
+	z-index: 15;
+}
+
+/* Where Obsidian's status bar is shown over the bottom right ("Hide the status bar" off, `status-bar.ts`),
+   the tab strip grows under it and the style bar sits above it, so neither the sum nor a tab hides. */
+body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet-tabs {
+	align-items: flex-start;
+	padding-bottom: calc(2px + var(--size-4-6));
+}
+
+body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-format-bar.oxidian-sheet-style-bar {
+	bottom: calc(48px + var(--size-4-6));
+}
+
+/* The selection's sum, average and count, at the right end of the tabs (as in Sheets). */
+.oxidian-sheet-sum {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	margin-left: auto;
+	padding-left: 12px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+	white-space: pre;
+}
+
+/* Phones: Tab, arrows, = and Done above the keyboard while typing in a cell. */
+.oxidian-sheet-mobile-keys {
+	position: absolute;
+	z-index: 25;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 8px calc(4px + max(0px, var(--view-bottom-spacing, 0px)));
+	background: var(--background-secondary);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.oxidian-sheet-mobile-keys button {
+	min-width: 40px;
+	min-height: 36px;
+	justify-content: center;
+	font-family: var(--font-monospace);
+}
+
+.oxidian-sheet-mobile-keys .oxidian-sheet-done {
+	margin-left: auto;
+	font-family: var(--font-interface);
+}
+
+/* Narrow panes and phones: the formula bar takes a row of its own under the buttons. */
+@container (max-width: 520px) {
+	.oxidian-sheet-top {
+		flex-wrap: wrap;
+	}
+
+	.oxidian-sheet-formula {
+		order: 3;
+		flex-basis: 100%;
+	}
+
+	.oxidian-sheet-top .oxidian-sheet-bar:last-child {
+		margin-left: auto;
+	}
+
+	.oxidian-sheet-properties.oxidian-drawing-properties-panel {
+		top: 84px;
+	}
+}
+
+/* Below the grid's own pieces: the charts' layer, the chart editor beside (or under) the grid, the
+   filter's buttons and panel, and spreadsheets inside notes (embeds and blocks). */
+
+/* The grid and, while a chart is edited, the chart editor at its side. */
+.oxidian-sheet-main {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+
+/* Charts float over the cells, under the frozen panes and headers (z-index 7–9). */
+.oxidian-sheet-charts {
+	position: relative;
+	grid-area: 1 / 1;
+	align-self: start;
+	justify-self: start;
+	z-index: 6;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+
+.oxidian-sheet-chart {
+	position: absolute;
+	box-sizing: border-box;
+	padding: var(--oxidian-sheet-chart-pad, 6px);
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	box-shadow: var(--shadow-s);
+	pointer-events: auto;
+	cursor: move;
+	outline: none;
+	font-family: var(--font-interface);
+}
+
+.oxidian-sheet-chart.is-readonly {
+	cursor: default;
+	box-shadow: none;
+}
+
+.oxidian-sheet-chart.is-selected,
+.oxidian-sheet-chart:focus-visible {
+	border-color: var(--interactive-accent);
+	box-shadow: 0 0 0 1px var(--interactive-accent), var(--shadow-s);
+}
+
+.oxidian-sheet-chart .oxidian-chart {
+	cursor: default;
+}
+
+.oxidian-sheet-chart-corner {
+	position: absolute;
+	width: 10px;
+	height: 10px;
+	box-sizing: border-box;
+	background: var(--background-primary);
+	border: 2px solid var(--interactive-accent);
+	border-radius: 2px;
+}
+
+.oxidian-sheet-chart-corner.is-nw {
+	left: -5px;
+	top: -5px;
+	cursor: nwse-resize;
+}
+
+.oxidian-sheet-chart-corner.is-ne {
+	right: -5px;
+	top: -5px;
+	cursor: nesw-resize;
+}
+
+.oxidian-sheet-chart-corner.is-sw {
+	left: -5px;
+	bottom: -5px;
+	cursor: nesw-resize;
+}
+
+.oxidian-sheet-chart-corner.is-se {
+	right: -5px;
+	bottom: -5px;
+	cursor: nwse-resize;
+}
+
+.oxidian-sheet-chart-error {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	padding: var(--size-4-2);
+	box-sizing: border-box;
+	border: 1px dashed var(--text-error);
+	border-radius: var(--radius-s);
+	color: var(--text-error);
+	font-size: var(--font-ui-small);
+	text-align: center;
+	white-space: normal;
+}
+
+/* The chart editor: at the side in a wide pane, a sheet along the bottom in a narrow one. */
+.oxidian-sheet-chart-panel {
+	display: flex;
+	flex-direction: column;
+	flex: none;
+	width: min(380px, 45%);
+	min-height: 0;
+	border-left: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	outline: none;
+}
+
+.oxidian-sheet-chart-panel-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 8px 4px 12px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.oxidian-sheet-chart-panel-title {
+	font-weight: var(--font-semibold);
+	font-size: var(--font-ui-medium);
+}
+
+.oxidian-sheet-chart-panel-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 0 12px 12px;
+}
+
+.oxidian-sheet-chart-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 12px;
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-sheet-chart-name input {
+	flex: 1;
+	min-width: 0;
+}
+
+.oxidian-sheet-chart-name-hint {
+	margin: 4px 0 8px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	overflow-wrap: anywhere;
+}
+
+.oxidian-sheet-chart-panel-problem {
+	color: var(--text-error);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-sheet-chart-panel-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 8px 12px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+@container (max-width: 640px) {
+	.oxidian-sheet-main {
+		flex-direction: column;
+	}
+
+	.oxidian-sheet-chart-panel {
+		width: auto;
+		max-height: 55%;
+		border-left: none;
+		border-top: 1px solid var(--background-modifier-border);
+		border-radius: var(--radius-l) var(--radius-l) 0 0;
+		box-shadow: var(--shadow-l);
+	}
+}
+
+/* The filter: an outline round its range, a button in each header cell, and a column's panel. */
+.oxidian-sheet-outline.is-filter {
+	z-index: 4;
+	border: 1px solid color-mix(in srgb, var(--color-green) 70%, transparent);
+}
+
+.oxidian-sheet-filter-button {
+	position: absolute;
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary);
+	box-shadow: none;
+	color: var(--text-muted);
+	cursor: pointer;
+}
+
+.oxidian-sheet-filter-button:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.oxidian-sheet-filter-button.is-active {
+	color: var(--color-green);
+}
+
+.oxidian-sheet-filter-button svg {
+	width: 12px;
+	height: 12px;
+}
+
+.oxidian-sheet-filter-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 40;
+}
+
+.oxidian-sheet-filter-panel {
+	position: absolute;
+	z-index: 41;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 260px;
+	max-height: min(480px, 80cqh);
+	padding: 8px;
+	box-sizing: border-box;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	font-family: var(--font-interface);
+	font-size: var(--font-ui-small);
+	outline: none;
+}
+
+.oxidian-sheet-filter-title {
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-sheet-filter-section {
+	margin-top: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-sheet-filter-sort {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.oxidian-sheet-filter-sort button {
+	justify-content: flex-start;
+	gap: 6px;
+	background: transparent;
+	box-shadow: none;
+}
+
+.oxidian-sheet-filter-sort button:hover {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-sheet-filter-sort button span {
+	display: flex;
+}
+
+.oxidian-sheet-filter-all {
+	display: flex;
+	gap: 6px;
+	color: var(--text-faint);
+}
+
+.oxidian-sheet .oxidian-sheet-link-button {
+	padding: 0;
+	height: auto;
+	background: none;
+	box-shadow: none;
+	color: var(--text-accent);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-sheet-filter-values {
+	flex: 1;
+	min-height: 60px;
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+}
+
+.oxidian-sheet-filter-values label {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 6px;
+}
+
+.oxidian-sheet-filter-values label:hover {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-sheet-filter-values .is-blank {
+	color: var(--text-muted);
+	font-style: italic;
+}
+
+.oxidian-sheet-filter-count {
+	margin-left: auto;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-sheet-filter-more {
+	padding: 4px 6px;
+	color: var(--text-muted);
+}
+
+.oxidian-sheet-filter-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+/* Editing in place: Done (and Move) at the top right. */
+.oxidian-sheet-done {
+	margin-inline-start: 4px;
+}
+
+/* The custom number format editor: the code, what is wrong with it, a preview, and codes to start from. */
+.oxidian-format-code input.oxidian-format-code-input {
+	width: 100%;
+	font-family: var(--font-monospace);
+}
+
+/* (No rows while the code is wrong: the error line says why.) */
+.oxidian-format-code-preview:empty {
+	display: none;
+}
+
+.oxidian-format-code-error {
+	min-height: 1.5em;
+	margin-top: var(--size-4-1);
+	font-size: var(--font-ui-small);
+	color: var(--text-error);
+}
+
+.oxidian-format-code-error.is-hidden {
+	visibility: hidden;
+}
+
+.oxidian-format-code-preview {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: var(--size-4-1) var(--size-4-4);
+	padding: var(--size-4-2) var(--size-4-3);
+	border-radius: var(--radius-s);
+	background: var(--background-secondary);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-format-code-row {
+	display: contents;
+}
+
+.oxidian-format-code-value {
+	color: var(--text-muted);
+}
+
+.oxidian-format-code-shown {
+	font-variant-numeric: tabular-nums;
+	white-space: pre;
+	text-align: right;
+}
+
+.oxidian-format-code-heading {
+	margin: var(--size-4-3) 0 var(--size-4-1);
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.oxidian-format-code-examples {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-1);
+}
+
+.oxidian-format-code-example {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+}
+
+/* Spreadsheets inside notes: the same grid as the sheet view, as tall as its rows up to the embed's
+   limit, with the pencil (and, for blocks, the menu) on hover. */
+.oxidian-sheet-inline {
+	position: relative;
+	max-width: 100%;
+}
+
+/* Shown as a table, it is as wide as the table, so the pencil sits at the table's corner. */
+.oxidian-sheet-inline:not(.is-editing) {
+	width: fit-content;
+}
+
+/* In Live Preview the pencil sits left of Obsidian's own "edit block" button, which goes while editing
+   (it would sit on Done). */
+.markdown-source-view .block-language-oxidian-sheet .oxidian-sheet-inline-actions {
+	right: 36px;
+}
+
+.cm-embed-block:has(.oxidian-sheet-inline.is-editing) > .edit-block-button {
+	display: none;
+}
+
+.oxidian-sheet-embed.markdown-embed,
+.oxidian-sheet-embed {
+	border: none;
+	padding: 0;
+}
+
+.oxidian-sheet.oxidian-sheet-table {
+	height: auto;
+	max-width: 100%;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	overflow: hidden;
+}
+
+.oxidian-sheet-inline-actions {
+	position: absolute;
+	z-index: 12;
+	top: 4px;
+	right: 4px;
+	display: flex;
+	gap: 2px;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+
+.oxidian-sheet-inline-actions .clickable-icon {
+	background: var(--background-primary);
+}
+
+.oxidian-sheet-inline:hover .oxidian-sheet-inline-actions,
+.oxidian-sheet-chart-embed:hover .oxidian-sheet-inline-actions,
+.oxidian-sheet-inline-actions:focus-within,
+.is-mobile .oxidian-sheet-inline-actions {
+	opacity: 1;
+}
+
+.oxidian-sheet-inline.is-editing {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	overflow: hidden;
+}
+
+.oxidian-sheet-inline.is-editing .oxidian-sheet-inline-body {
+	display: flex;
+	flex-direction: column;
+}
+
+.oxidian-sheet-missing {
+	color: var(--text-muted);
+	font-style: italic;
+}
+
+.block-language-oxidian-sheet {
+	min-height: 2em;
+}
+
+.oxidian-sheet-chart-embed {
+	position: relative;
+	max-width: 100%;
+}
+
+.oxidian-sheet-chart-embed-body svg.oxidian-chart {
+	max-width: 100%;
+}
+
+/* Who asked for more contrast gets stronger lines. */
+@media (prefers-contrast: more) {
+	.oxidian-sheet-vline {
+		background: var(--background-modifier-border-hover);
+	}
+
+	.oxidian-sheet-row {
+		border-bottom-color: var(--background-modifier-border-hover);
+	}
+
+	.oxidian-sheet-outline.is-selection {
+		border-width: 2px;
+	}
+
+	.oxidian-sheet-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle) {
+		border: 1px solid var(--background-modifier-border-hover);
+		background: var(--background-primary);
+	}
+}
+
+@media (forced-colors: active) {
+	.oxidian-sheet-vline {
+		background: CanvasText;
+	}
+
+	.oxidian-sheet-row,
+	.oxidian-sheet-col-header,
+	.oxidian-sheet-row-header {
+		border-color: CanvasText;
+	}
+
+	.oxidian-sheet-outline.is-selection {
+		border: 2px solid Highlight;
+		background: transparent;
+	}
+
+	.oxidian-sheet-outline.is-active,
+	.oxidian-sheet-outline.is-copied,
+	.oxidian-sheet-outline.is-reference {
+		border-color: Highlight;
+	}
+
+	.oxidian-sheet-fill-handle,
+	.oxidian-sheet-touch-handle {
+		background: Highlight;
+	}
+
+	.oxidian-sheet-cell.is-error::after {
+		border-top-color: Mark;
+	}
+
+	.oxidian-sheet-bar :is(.clickable-icon, .oxidian-drawing-properties-toggle) {
+		border: 1px solid ButtonText;
+	}
+}
+
+/* A menu item's keyboard shortcut, faint at the right of its title ("Copy embed link   Ctrl+Shift+C"). */
+.menu-item-title:has(> .oxidian-menu-shortcut) {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-4);
+}
+
+.oxidian-menu-shortcut {
+	margin-left: auto;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+/* Mind maps (drawings): branches don't catch the pointer; a selected idea's "+" adds the next idea; the
+   idea something dragged would branch from is outlined. */
+.oxidian-mind-branch {
+	pointer-events: none;
+}
+
+/* The "+": a small quiet ring that fills with the accent colour under the pointer. The ones beside an
+   idea are fainter until pointed at. */
+.oxidian-mind-add {
+	cursor: pointer;
+	color: var(--text-muted);
+}
+
+.oxidian-mind-add.is-beside {
+	opacity: 0.55;
+}
+
+.oxidian-mind-add:hover {
+	opacity: 1;
+	color: var(--text-on-accent);
+}
+
+.oxidian-mind-add circle {
+	fill: var(--background-primary);
+	stroke: var(--background-modifier-border-hover);
+	stroke-width: 1;
+	transition: fill 120ms ease, stroke 120ms ease;
+}
+
+.oxidian-mind-add:hover circle {
+	fill: var(--interactive-accent);
+	stroke: var(--interactive-accent);
+}
+
+.oxidian-mind-add circle.oxidian-mind-add-reach {
+	fill: transparent;
+	stroke: none;
+}
+
+.oxidian-mind-add path {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.5;
+	stroke-linecap: round;
+}
+
+.oxidian-mind-drop {
+	fill: none;
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+	stroke-dasharray: 6 4;
+	vector-effect: non-scaling-stroke;
+	pointer-events: none;
+}
+
+/* A mind map idea's fold button: a count of the ideas it hides (collapsed), or "−" to collapse it. */
+.oxidian-mind-fold {
+	cursor: pointer;
+}
+
+.oxidian-mind-fold :is(circle, rect) {
+	fill: var(--background-primary);
+	stroke: var(--oxidian-fold-color, var(--text-muted));
+	stroke-width: 1.5;
+}
+
+.oxidian-mind-fold path {
+	fill: none;
+	stroke: var(--oxidian-fold-color, var(--text-muted));
+	stroke-width: 1.8;
+	stroke-linecap: round;
+}
+
+.oxidian-mind-fold text {
+	fill: var(--oxidian-fold-color, var(--text-muted));
+	font-family: var(--font-interface);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.oxidian-mind-fold:hover :is(circle, rect) {
+	fill: var(--background-modifier-hover);
+}
+
+/* A selected idea: a soft ring the shape of it (instead of the selection box), and where something dragged
+   near an idea would branch from it: the branch it would get, dashed. */
+.oxidian-mind-selected {
+	fill: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+	pointer-events: none;
+}
+
+.oxidian-mind-drop-line {
+	fill: none;
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+	stroke-dasharray: 5 4;
+	stroke-linecap: round;
+	vector-effect: non-scaling-stroke;
+	pointer-events: none;
+}
+
+
+/* ─────────────────────────────────────────────
+   Image looks and the image bar (src/features/image-bar/)
+   ─────────────────────────────────────────────
+   An image's look comes from its mark's rule in the formatting section (`o-4: image centre; shadow`).
+   Live Preview puts the classes on the mark and on the image's line (`oxidian-image-line--…`); Reading view
+   on the rendered `<o-4>` element (`oxidian-image--…`). The image file is never changed. */
+
+/* The image bar: one row above the formatting button, where the table bar goes (they never show together). */
+.oxidian-format-bar.oxidian-image-bar {
+	bottom: calc(var(--size-4-4) + var(--oxidian-format-bar-lift, 0px) + var(--size-4-10, 40px) + var(--size-4-2));
+}
+
+/* Position: the line in Live Preview, the mark as its own block in Reading view. */
+.oxidian-image-line--left { text-align: left; }
+.oxidian-image-line--centre { text-align: center; }
+.oxidian-image-line--right { text-align: right; }
+
+.markdown-rendered :is(.oxidian-image--left, .oxidian-image--centre, .oxidian-image--right) {
+	display: block;
+}
+.markdown-rendered .oxidian-image--left { text-align: left; }
+.markdown-rendered .oxidian-image--centre { text-align: center; }
+.markdown-rendered .oxidian-image--right { text-align: right; }
+
+/* (A block already ends its line: the line break after it would add an empty line.) */
+.markdown-rendered :is(.oxidian-image--left, .oxidian-image--centre, .oxidian-image--right) + br {
+	display: none;
+}
+
+/* The caption: its own line under the image, smaller and muted, aligned with the image. */
+.oxidian-caption {
+	font-size: var(--font-smaller);
+	color: var(--text-muted);
+}
+.markdown-rendered .oxidian-caption {
+	display: block;
+	margin-top: var(--size-4-1);
+}
+.markdown-rendered .oxidian-image--centre ~ .oxidian-caption { text-align: center; }
+.markdown-rendered .oxidian-image--right ~ .oxidian-caption { text-align: right; }
+
+/* Shadow: the theme's unless set. `no-shadow` takes away whatever outlines the image's box (a shadow, a
+   background, a border), which on a transparent image shows as a faint frame; `shadow` is Oxidian's own.
+   → !important: themes style image embeds with selectors of their own, which this has to beat. */
+:is(.oxidian-image--no-shadow, .oxidian-image-line--no-shadow) :is(img, .image-embed, .internal-embed) {
+	box-shadow: none !important;
+	filter: none !important;
+	background: transparent !important;
+	border-color: transparent !important;
+	outline: none !important;
+}
+:is(.oxidian-image--shadow, .oxidian-image-line--shadow) img {
+	box-shadow: var(--shadow-l);
+}
+
+/* Shape: the theme's own corners unless one is chosen.
+   → !important: in Live Preview Obsidian rounds embeds with `.cm-content .image-embed .image-wrapper img`,
+     which is more specific than these. */
+:is(.oxidian-image--square, .oxidian-image-line--square) img {
+	border-radius: 0 !important;
+}
+:is(.oxidian-image--rounded, .oxidian-image-line--rounded) img {
+	border-radius: var(--radius-l) !important;
+}
+/* A circle stays a circle on a non-square image: cut to a square from the middle. */
+:is(.oxidian-image--circle, .oxidian-image-line--circle) img {
+	aspect-ratio: 1 !important;
+	object-fit: cover !important;
+	border-radius: 50% !important;
+}
+
+/* Crop: only the kept area is shown, and the image's box shrinks to it. */
+:is(.oxidian-image--cropped, .oxidian-image-line--cropped) img {
+	object-view-box: var(--oxidian-crop);
+}
+/* → Safari (iPhone, iPad) has no object-view-box: the cut-off parts are hidden, but still take up room. */
+@supports not (object-view-box: inset(0%)) {
+	:is(.oxidian-image--cropped, .oxidian-image-line--cropped) img {
+		clip-path: var(--oxidian-crop);
+	}
+}
+
+/* The crop window: the whole image, dimmed outside the kept area. */
+.oxidian-crop-modal {
+	width: auto;
+	max-width: min(90vw, 1000px);
+}
+.oxidian-crop-stage {
+	position: relative;
+	display: block;
+	width: fit-content;
+	margin: 0 auto;
+	overflow: hidden;
+	touch-action: none;
+	user-select: none;
+}
+.oxidian-crop-stage img {
+	display: block;
+	max-width: 100%;
+	max-height: 60vh;
+	pointer-events: none;
+}
+.oxidian-crop-box {
+	position: absolute;
+	box-sizing: border-box;
+	border: 2px solid var(--interactive-accent);
+	box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.5);
+	cursor: move;
+}
+.oxidian-crop-handle {
+	position: absolute;
+	width: 14px;
+	height: 14px;
+	margin: -7px;
+	background-color: var(--interactive-accent);
+	border: 2px solid var(--background-primary);
+	border-radius: 50%;
+}
+.is-mobile .oxidian-crop-handle {
+	width: 22px;
+	height: 22px;
+	margin: -11px;
+}
+.oxidian-crop-handle.is-nw { top: 0; left: 0; cursor: nwse-resize; }
+.oxidian-crop-handle.is-n { top: 0; left: 50%; cursor: ns-resize; }
+.oxidian-crop-handle.is-ne { top: 0; left: 100%; cursor: nesw-resize; }
+.oxidian-crop-handle.is-e { top: 50%; left: 100%; cursor: ew-resize; }
+.oxidian-crop-handle.is-se { top: 100%; left: 100%; cursor: nwse-resize; }
+.oxidian-crop-handle.is-s { top: 100%; left: 50%; cursor: ns-resize; }
+.oxidian-crop-handle.is-sw { top: 100%; left: 0; cursor: nesw-resize; }
+.oxidian-crop-handle.is-w { top: 50%; left: 0; cursor: ew-resize; }
+
+/* Sharing view: someone else's note open inside one of your Private folders (`sync/sharing/register.ts`). */
+.oxidian-shared-banner {
+	padding: var(--size-4-1) var(--size-4-3);
+	background: rgba(var(--color-blue-rgb), 0.12);
+	color: var(--text-normal);
+	border-bottom: 1px solid rgba(var(--color-blue-rgb), 0.35);
+	font-size: var(--font-ui-small);
+}
+
+/* The Sharing view's modal: wide enough for the tree and its details side by side. */
+.modal.oxidian-sharing-modal {
+	width: min(960px, 94vw);
+}

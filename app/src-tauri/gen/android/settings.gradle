@@ -1,0 +1,4 @@
+include ':app'
+include ':calendar'
+
+apply from: 'tauri.settings.gradle'

@@ -1,0 +1,269 @@
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
+import type { TFile } from 'obsidian'
+
+/*
+	`SheetCells` against a stand-in vault: notes with text and frontmatter, read asynchronously (a read
+	can be held back to stand for "still loading"). Wired as `sheets/index.ts` wires it: Variables reads
+	cells through `readCells` and blocks' named cells through `blockCells`.
+*/
+
+// cells-service reaches Obsidian at run time only for `MarkdownView` (and Live Preview's fields, through its import).
+mock.module('obsidian', () => ({
+	MarkdownView: class {},
+	editorLivePreviewField: {},
+	editorInfoField: {},
+	setIcon: () => {},
+	Menu: class {},
+	getLinkpath: (linktext: string) => linktext.split(/[#^|]/)[0].trim()
+}))
+
+const { SheetCells } = await import('./cells-service')
+const { VariablesService } = await import('../variables/service')
+const { evaluateFormula } = await import('../variables/spreadsheet-functions')
+const { Workbook } = await import('./engine/workbook')
+const { sheetBlock } = await import('./format')
+const { spreadsheetWith } = await import('./engine/workbook-fixture')
+const { resolveData } = await import('../charts/resolve-data')
+
+/** `#valuesArrived` waits on `window.setTimeout`; bun has no `window` (put back afterwards for other files). */
+const hadWindow = 'window' in globalThis
+beforeAll(() => {
+	if (!hadWindow) (globalThis as { window?: unknown }).window = globalThis
+})
+afterAll(() => {
+	if (!hadWindow) delete (globalThis as { window?: unknown }).window
+})
+
+/** A note of the stand-in vault: its text (a spreadsheet note's, for `cells`) and frontmatter. */
+interface NoteSpec {
+	cells?: Record<string, string>
+	text?: string
+	frontmatter?: Record<string, unknown>
+}
+
+/** A spreadsheet note's text holding `cells`. */
+const sheetNote = (cells: Record<string, string>) => `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(cells))}\n`
+
+/**
+ * A stand-in vault with `SheetCells` and `VariablesService` wired up. `hold()` makes reads wait until
+ * `release()`, as a note being read in the background does.
+ */
+function setup(notes: Record<string, NoteSpec>) {
+	const files = new Map<string, { file: TFile; text: string; frontmatter: Record<string, unknown> }>()
+	for (const [name, spec] of Object.entries(notes)) {
+		const file = { path: `${name}.md`, basename: name, extension: 'md', stat: { mtime: 1 } } as unknown as TFile
+		const frontmatter = { ...(spec.cells ? { 'oxidian-sheet': true } : {}), ...spec.frontmatter }
+		files.set(file.path, { file, text: spec.cells ? sheetNote(spec.cells) : (spec.text ?? ''), frontmatter })
+	}
+	let holding = false
+	const waiting: (() => void)[] = []
+	const triggered: string[] = []
+	const app = {
+		vault: {
+			getFileByPath: (path: string) => files.get(path)?.file ?? null,
+			getMarkdownFiles: () => [...files.values()].map((n) => n.file),
+			cachedRead: (file: TFile) =>
+				new Promise<string>((resolve) => {
+					const answer = () => resolve(files.get(file.path)!.text)
+					if (holding) waiting.push(answer)
+					else answer()
+				})
+		},
+		metadataCache: {
+			getFileCache: (file: TFile) => ({ frontmatter: files.get(file.path)?.frontmatter }),
+			getFirstLinkpathDest: (name: string) => [...files.values()].find((n) => n.file.basename === name)?.file ?? null
+		},
+		workspace: { getLeavesOfType: () => [], trigger: (name: string) => void triggered.push(name) }
+	}
+	const service = new VariablesService(app as never)
+	const cells = new SheetCells({ app, registerEvent: () => {} } as never, service, () => true)
+	service.cellReader = (file, ref) => cells.readCells(file, ref)
+	service.sheetBlockReader = (file, source, resolver) => cells.blockCells(file, source, resolver)
+	const file = (name: string) => files.get(`${name}.md`)!.file
+	return {
+		service,
+		cells,
+		file,
+		triggered,
+		hold: () => void (holding = true),
+		/** Reads every spreadsheet note once and waits for their text, as a vault some time after opening. */
+		ready: async () => {
+			for (const note of files.values()) if (note.frontmatter['oxidian-sheet']) cells.readCells(note.file, { range: rangeOf('A1'), text: 'A1' })
+			await Bun.sleep(80)
+		},
+		/** Answers the reads held back, and waits for what follows them (the 50 ms "values arrived"). */
+		release: async () => {
+			holding = false
+			for (const answer of waiting.splice(0)) answer()
+			await Bun.sleep(80)
+		},
+		/** Reads `{{…}}` as a note's text does. */
+		read: (from: string, raw: string) => service.contextFor(`${from}.md`).external(parseRef(raw)),
+		/** A `=` formula in a note, as Variables calculates it. */
+		formula: (from: string, formula: string) =>
+			evaluateFormula(formula, {
+				variable: (name) => ({ error: `No variable $${name}` }),
+				reference: (target) => service.contextFor(`${from}.md`).external(target)
+			}),
+		/** A cell of a spreadsheet note, as `{{Note:A1}}` reads it. */
+		cell: (name: string, address: string) => cells.readCells(file(name), { range: rangeOf(address), text: address })
+	}
+}
+
+const { parseReference } = await import('../variables/reference')
+const { parseRange } = await import('./address')
+const parseRef = (raw: string) => parseReference(raw)!
+const rangeOf = (address: string) => parseRange(address.includes(':') ? address : `${address}:${address}`)!
+
+describe('error cells in a range stay errors', () => {
+	const budget = { cells: { A1: '1', A2: '=1/0', A3: '3' } }
+
+	test('a note’s SUM and AVERAGE over the range are the error, not a sum that skipped it', async () => {
+		const { formula, ready } = setup({ Budget: budget, Note: { text: '' } })
+		await ready()
+		// (Not 4 and 2, as when the error came through as the text "#DIV/0!", which SUM skips.)
+		expect(formula('Note', '=SUM({{Budget:A1:A3}})')).toEqual({ error: expect.stringContaining('zero') })
+		expect(formula('Note', '=AVERAGE({{Budget:A1:A3}})')).toEqual({ error: expect.stringContaining('zero') })
+		expect(formula('Note', '=IFERROR(SUM({{Budget:A1:A3}}), -1)')).toEqual({ value: -1 })
+	})
+
+	test('the range’s value holds the error value with its reason (a note’s table shows it on hover)', async () => {
+		const { read, ready } = setup({ Budget: budget, Note: { text: '' } })
+		await ready()
+		const result = read('Note', 'Budget:A1:A3')
+		expect(result).toEqual({ value: [[1], [{ error: '#DIV/0!', message: expect.any(String) }], [3]], from: 'Budget.md' })
+	})
+
+	test('a chart of the range leaves a gap for the error cell, not the text “#DIV/0!”', async () => {
+		const { cells, file, ready } = setup({ Budget: budget })
+		await ready()
+		const data = resolveData({ range: '{{Budget:A1:A3}}' }, { position: 0, readRange: (target) => cells.readCells(file(target.note), target.cells)! })
+		expect(data).toEqual({ table: { rows: [[1], [null], [3]] }, problems: [] })
+	})
+
+	test('another spreadsheet’s formula over the range gets the error', async () => {
+		const { cell, ready } = setup({ Budget: budget, Report: { cells: { A1: '=SUM({{Budget:A1:A3}})', A2: '=IFERROR(SUM({{Budget:A1:A3}}), "bad")' } } })
+		await ready()
+		expect(cell('Report', 'A1')).toEqual({ error: expect.stringContaining('#DIV/0!') })
+		expect(cell('Report', 'A2')).toEqual({ value: 'bad', from: 'Report.md' })
+	})
+
+	test('one error cell read by another spreadsheet keeps its code, so IFNA and ERROR.TYPE see it', async () => {
+		const { cell, ready } = setup({
+			Lookup: { cells: { A1: '=NA()' } },
+			Report: { cells: { A1: '=IFNA({{Lookup:A1}}, "none")', A2: '=ERROR.TYPE({{Lookup:A1}})', A3: '=ISNA({{Lookup:A1}})' } }
+		})
+		await ready()
+		expect(cell('Report', 'A1')).toEqual({ value: 'none', from: 'Report.md' })
+		expect(cell('Report', 'A2')).toEqual({ value: 7, from: 'Report.md' })
+		expect(cell('Report', 'A3')).toEqual({ value: true, from: 'Report.md' })
+	})
+})
+
+describe('values arriving while other spreadsheets were built', () => {
+	test('a chain of two spreadsheets read cold (a note shows C’s A1, which reads B’s A1) ends with the value', async () => {
+		const { cell, hold, release, triggered } = setup({ B: { cells: { A1: '5' } }, C: { cells: { A1: '={{B:A1}}*2' } } })
+		hold()
+		expect(cell('C', 'A1')).toEqual({ error: 'Loading the spreadsheet…' })
+		await release()
+		// C is read now; its A1 asks for B, which starts loading.
+		hold()
+		expect(cell('C', 'A1')).toEqual({ error: expect.stringContaining('Loading') })
+		await release()
+		expect(cell('C', 'A1')).toEqual({ value: 10, from: 'C.md' })
+		expect(triggered).toContain('oxidian:values-arrived')
+	})
+})
+
+describe('a spreadsheet note’s own variables are its named cells', () => {
+	const notes = async () => {
+		const vault = setup({
+			Budget: {
+				cells: { A1: '=$x', A2: '={{variables}}', A3: '={{$x}}', A4: '={{Budget$x}}', A5: '=$total', B1: '$total =2+3', A6: '={{Other$y}}', A7: '={{title}}' },
+				// What saving wrote for other notes, edited by hand: never read by the note itself.
+				frontmatter: { variables: { $x: 99, $total: 1 }, title: 'Budget 2026' }
+			},
+			Other: { frontmatter: { variables: { $y: 7 } } }
+		})
+		await vault.ready()
+		return vault
+	}
+
+	test('a $name it doesn’t define is unknown, not read from its saved variables', async () => {
+		expect((await notes()).cell('Budget', 'A1')).toEqual({ error: expect.stringContaining('#NAME?') })
+	})
+
+	test('{{variables}}, {{$x}} and {{Budget$x}} in its formulas are errors with the reason', async () => {
+		const { cell } = await notes()
+		expect(cell('Budget', 'A2')).toEqual({ error: expect.stringContaining('saved variables can only be read from other notes') })
+		expect(cell('Budget', 'A3')).toEqual({ error: expect.stringContaining('write $x') })
+		expect(cell('Budget', 'A4')).toEqual({ error: expect.stringContaining('write $x') })
+	})
+
+	test('its named cell, another note’s variable and its own other properties still read', async () => {
+		const { cell } = await notes()
+		expect(cell('Budget', 'A5')).toEqual({ value: 5, from: 'Budget.md' })
+		expect(cell('Budget', 'A6')).toEqual({ value: 7, from: 'Budget.md' })
+		expect(cell('Budget', 'A7')).toEqual({ value: 'Budget 2026', from: 'Budget.md' })
+	})
+})
+
+describe('blocks in a note, evaluated on every keystroke', () => {
+	const block = (cells: Record<string, string>) => sheetBlock(spreadsheetWith(cells))
+	const noteText = (rate: number, extra = '') => `**$rate = ${rate}**\n\n${block({ A1: '10', A2: '20', A3: '$total =SUM(A1:A2)*$rate' })}\n\n${block({ A1: '=$rate*1000' })}\n${extra}`
+	const total = (service: InstanceType<typeof VariablesService>, text: string) => service.evaluate(service.scan(text, 'Note.md'), 'Note.md').finalValues.get('total')
+
+	test('a block’s workbook is built once while its text stays the same; a block naming no cells isn’t calculated', () => {
+		const { service } = setup({ Note: { text: '' } })
+		const loads = spyOn(Workbook.prototype, 'load')
+		try {
+			expect(total(service, noteText(2))).toEqual({ value: 60, from: 'Note.md' })
+			expect(loads).toHaveBeenCalledTimes(1)
+			// Typing elsewhere in the note: nothing is built again.
+			for (let i = 0; i < 5; i++) total(service, noteText(2, 'x'.repeat(i + 1)))
+			expect(loads).toHaveBeenCalledTimes(1)
+		} finally {
+			loads.mockRestore()
+		}
+	})
+
+	test('a kept block still follows what’s assigned above it', () => {
+		const { service } = setup({ Note: { text: '' } })
+		expect(total(service, noteText(2))).toEqual({ value: 60, from: 'Note.md' })
+		expect(total(service, noteText(3))).toEqual({ value: 90, from: 'Note.md' })
+		expect(total(service, noteText(2))).toEqual({ value: 60, from: 'Note.md' })
+	})
+
+	test('a `{{$x = …}}` in a block’s cell, whole or inside text, names it for the note too', () => {
+		const { service } = setup({ Note: { text: '' } })
+		const values = (cells: Record<string, string>) => service.evaluate(service.scan(`**$rate = 2**\n\n${block(cells)}\n`, 'Note.md'), 'Note.md').finalValues
+		expect(values({ A1: '{{$total = 5*$rate}}' }).get('total')).toEqual({ value: 10, from: 'Note.md' })
+		expect(values({ A1: 'Sum: {{$total = 6*$rate}}' }).get('total')).toEqual({ value: 12, from: 'Note.md' })
+	})
+
+	test('the same block twice in a note reads the values above each one', () => {
+		const { service } = setup({ Note: { text: '' } })
+		const named = block({ A1: '$total =$rate*10' })
+		const text = `**$rate = 1**\n\n${named}\n\n**$first = $total**\n\n**$rate = 4**\n\n${named}\n`
+		const evaluation = service.evaluate(service.scan(text, 'Note.md'), 'Note.md')
+		expect(evaluation.finalValues.get('first')).toMatchObject({ value: 10 })
+		expect(evaluation.finalValues.get('total')).toEqual({ value: 40, from: 'Note.md' })
+	})
+})
+
+describe('what a block in a note can list for `{{$`', () => {
+	test('the variables assigned above the block, valued as seen there; none below it', async () => {
+		const block = sheetBlock(spreadsheetWith({ A1: '{{$price}}' }))
+		const text = `$price = 10\n\n$price = 12\n\n${block}\n\n$after = 5\n`
+		const { cells, ready } = setup({ Note: { text } })
+		await ready()
+		const resolver = cells.resolverAt('Note.md', text, text.indexOf(block))
+		expect(resolver.visibleVariables?.()).toEqual([{ name: 'price', value: '12' }])
+	})
+
+	test('a spreadsheet note’s own formulas read only its named cells: nothing to list from outside', async () => {
+		const { cells, ready } = setup({ Budget: { cells: { A1: '1' } } })
+		await ready()
+		expect(cells.resolver('Budget.md').visibleVariables).toBeUndefined()
+	})
+})

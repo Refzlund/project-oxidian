@@ -1,0 +1,231 @@
+/*
+	──────────────────────────────
+	   One calendar view's state
+	──────────────────────────────
+	Everything a mounted calendar view reads and the actions its parts share: the base's events, the
+	Calendars note, the view options, today and the time, the open popover and the drag in progress.
+	The `BasesView` (calendar-view.ts) writes the inputs; the Svelte components only read them and
+	call the actions.
+
+	→ KEY: `index` is derived from the entries, the Calendars note and the hidden calendars only, so
+	  scrolling or ticking the clock never throws the expansion cache away.
+	→ Every change to a note goes through the calendar host; nothing here writes a file.
+*/
+
+import { DEFAULT_NAMES, DEFAULT_SETTINGS, type CalendarSettings, type Day, type NewTimes } from '@oxidian/calendar'
+import { Keymap, type App, type Plugin, type TFile } from 'obsidian'
+import { SvelteMap } from 'svelte/reactivity'
+import { DRAFT_PATH, eventDraft } from '../editor/draft.svelte'
+import { calendarHost, type CalendarEntry, type CalendarHost, type InkPreview, type NewEventDraft } from '../host'
+import { inkPreview } from '../ink/preview'
+import { inEventClock, sameTimes } from './moves'
+import { OccurrenceIndex, type Shown } from './occurrences'
+import type { CalendarKind, ViewOptions } from './options'
+
+/** The popover open over the view: an event's preview, or a day's full list ("+N more"). */
+export type Popover =
+	| { kind: 'event'; shown: Shown; x: number; y: number }
+	| { kind: 'day'; day: Day; x: number; y: number }
+
+/** An event being dragged, drawn as a ghost under the pointer. */
+export interface DragGhost {
+	key: string
+	title: string
+	color: string
+	/** Where the pointer is, relative to the view. */
+	x: number
+	y: number
+	/** The day the drop would land on (month view), to highlight it. */
+	day: Day | null
+}
+
+/** What the toolbar's buttons do; set by the view part on screen (month, week or schedule). */
+export interface Navigation {
+	previous(): void
+	next(): void
+	today(): void
+	/** Shows the given day. */
+	jump(day: Day): void
+}
+
+/** The day the view's quick-add and Write buttons start on. */
+export type DayFocus = () => Day
+
+const options0: ViewOptions = { weekStart: 1, weekNumbers: true, hour12: false, days: null, firstHour: 7, weekHeadings: false, colorBy: null, names: DEFAULT_NAMES }
+
+/** See the section note. */
+export class CalendarModel {
+	readonly plugin: Plugin
+	readonly app: App
+	readonly kind: CalendarKind
+	entries = $state.raw<readonly CalendarEntry[]>([])
+	settings = $state.raw<CalendarSettings>(DEFAULT_SETTINGS)
+	options = $state.raw<ViewOptions>(options0)
+	/** The filter warning line, or null. */
+	warning = $state<string | null>(null)
+	/** The viewer's zone, and today and the minute in it; kept current by the view's clock. */
+	zone = $state('UTC')
+	today = $state<Day>('1970-01-01')
+	nowMinutes = $state(0)
+	/** The view's size in pixels (narrow layouts below 500 wide). */
+	width = $state(0)
+	height = $state(0)
+	/** The toolbar's title ("December 2026") and its badge ("Week 50"), set by the part on screen. */
+	title = $state('')
+	badge = $state('')
+	popover = $state.raw<Popover | null>(null)
+	ghost = $state.raw<DragGhost | null>(null)
+	/** The toolbar's arrows, Today and date picker; replaced by whichever part is on screen. */
+	nav = $state.raw<Navigation>({ previous() {}, next() {}, today() {}, jump() {} })
+	/** The day quick add and Write start on: the selected or shown day. */
+	focusDay = $state.raw<DayFocus>(() => this.today)
+
+	/** The expanded occurrences, cached in blocks; replaced only when what they come from changes. */
+	readonly index = $derived(new OccurrenceIndex(this.entries, this.settings, this.zone))
+	/** True when the view is too narrow for the full layout (phones held upright, thin panes). */
+	readonly narrow = $derived(this.width > 0 && this.width < 500)
+	/**
+	 * The open editor's draft as occurrences, in an index of its own so typing in the editor never
+	 * throws the real events' cache away. Shown even in a hidden calendar: it is what is being made.
+	 */
+	readonly draftIndex = $derived.by(() => {
+		const draft = eventDraft.current
+		if (!draft) return null
+		const entry: CalendarEntry = {
+			file: { path: DRAFT_PATH, basename: draft.event.title } as TFile,
+			event: draft.event,
+			properties: {},
+			keys: {},
+			names: this.options.names
+		}
+		return new OccurrenceIndex([entry], this.settings, this.zone)
+	})
+
+	/**
+	 * @description What the view draws between two days: the base's occurrences, with the open editor's
+	 * draft first (so it always gets a place) and the note it stands in for left out.
+	 */
+	between(from: Day, to: Day): Shown[] {
+		const real = this.index.between(from, to)
+		const draft = eventDraft.current
+		if (!draft) return real
+		const drafted = (this.draftIndex?.between(from, to) ?? []).map((s) => ({ ...s, draft: true }))
+		return [...drafted, ...(draft.replaces ? real.filter((s) => s.entry.file.path !== draft.replaces) : real)]
+	}
+
+	readonly ink: InkStore
+
+	/**
+	 * @param plugin - the plugin (for the app and the Locations settings)
+	 * @param kind - which view this is
+	 */
+	constructor(plugin: Plugin, kind: CalendarKind) {
+		this.plugin = plugin
+		this.app = plugin.app
+		this.kind = kind
+		this.ink = new InkStore(plugin.app)
+	}
+
+	/** The calendar host (the editor side); an invariant that it is loaded while any view is. */
+	get host(): CalendarHost {
+		return calendarHost()
+	}
+
+	/**
+	 * @description An event was clicked: Ctrl/Cmd opens its note, anything else shows its preview.
+	 * @param shown - the occurrence clicked
+	 * @param e - the click (for its modifier keys and position)
+	 * @param origin - the view's root element, to place the preview relative to it
+	 */
+	activate(shown: Shown, e: MouseEvent, origin: Element): void {
+		if (Keymap.isModEvent(e)) {
+			this.openNote(shown.entry.file, e)
+			return
+		}
+		const at = relativePoint(e, origin)
+		this.popover = { kind: 'event', shown, x: at.x, y: at.y }
+	}
+
+	/** Shows a day's full list, as "+N more" does. */
+	openDay(day: Day, e: MouseEvent, origin: Element): void {
+		const at = relativePoint(e, origin)
+		this.popover = { kind: 'day', day, x: at.x, y: at.y }
+	}
+
+	/**
+	 * @description Opens a note: in a new tab (or split/window) with Ctrl/Cmd (and Alt/Shift) held,
+	 * otherwise in this tab, as Obsidian opens links.
+	 */
+	openNote(file: TFile, e: MouseEvent | KeyboardEvent | null): void {
+		this.popover = null
+		void this.app.workspace.getLeaf(e ? Keymap.isModEvent(e) : false).openFile(file)
+	}
+
+	/** Opens the editor on a new event, written with this view's property lists. */
+	newEvent(draft: NewEventDraft): void {
+		this.popover = null
+		this.host.newEvent({ names: this.options.names, ...draft })
+	}
+
+	/** Opens the quick-add box on a day; the note is written with this view's property lists. */
+	quickAdd(day: Day): void {
+		this.popover = null
+		this.host.quickAdd(day, this.options.names)
+	}
+
+	/**
+	 * @description Moves an occurrence to new times given in the VIEWER's clock (as dragged). Does
+	 * nothing when the drop changes nothing; the host asks about repeats and offers undo.
+	 */
+	async move(shown: Shown, times: NewTimes): Promise<void> {
+		if (sameTimes(shown.occurrence, times)) return
+		await this.host.moveEvent(shown.entry, shown.occurrence, inEventClock(shown.entry.event, this.zone, times))
+	}
+}
+
+/** A point of a pointer event relative to an element's top-left corner. */
+function relativePoint(e: MouseEvent, origin: Element): { x: number; y: number } {
+	const rect = origin.getBoundingClientRect()
+	return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+}
+
+/**
+ * Handwriting previews, read once per note version. Keyed by path and modification time, so a day
+ * written on again (here or synced from the phone) reads afresh while scrolling reads nothing.
+ */
+export class InkStore {
+	#app: App
+	#pictures = new SvelteMap<string, InkPreview | null>()
+	#loading = new Set<string>()
+
+	/** @param app - for reading the notes */
+	constructor(app: App) {
+		this.#app = app
+	}
+
+	/**
+	 * @description A day's handwriting, starting to read it on first ask.
+	 * @param file - the Ink note
+	 * @returns the picture; null when the note holds none; undefined while it is being read
+	 */
+	get(file: TFile): InkPreview | null | undefined {
+		const key = `${file.path}@${file.stat?.mtime ?? 0}`
+		if (!this.#pictures.has(key) && !this.#loading.has(key)) void this.#load(file, key)
+		return this.#pictures.get(key)
+	}
+
+	/** Reads one note and keeps its picture. */
+	async #load(file: TFile, key: string): Promise<void> {
+		this.#loading.add(key)
+		try {
+			const text = await this.#app.vault.cachedRead(file)
+			this.#pictures.set(key, inkPreview(text))
+		} catch (error) {
+			// REPORT: one unreadable Ink note shows as empty rather than breaking the view.
+			console.error(`Oxidian calendar: could not read the handwriting in ${file.path}`, error)
+			this.#pictures.set(key, null)
+		} finally {
+			this.#loading.delete(key)
+		}
+	}
+}

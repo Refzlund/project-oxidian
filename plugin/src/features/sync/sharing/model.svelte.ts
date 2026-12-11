@@ -1,0 +1,153 @@
+/*
+	──────────────────────────────
+	   The Sharing view's state
+	──────────────────────────────
+	What the modal shows (the tree, which folders are open, the selection, the filter) and what its toggles do.
+	Obsidian and the server stay behind `SharingPorts`, so this runs in tests without either.
+
+	→ Making something Private applies at once; making it Shared asks first (the server then waits 30 quiet
+	  seconds before anyone else gets it).
+	→ The tree comes from the server only: the local vault can't say who else sees a file.
+*/
+
+import { SvelteSet } from 'svelte/reactivity'
+import type { PathSetting, Person, PersonId, RuleInput, SharingTree } from '@oxidian/protocol'
+import { buildTree, findNode, foldersTo, NO_FILTER, toggleOps, visibleRows, type Filter, type FolderNode, type Row, type TreeNode } from './tree'
+import { privateConfirm, shareConfirm, type Names } from './wording'
+
+/** What the model needs from Obsidian and the server. */
+export interface SharingPorts {
+	/** The reader's person id. */
+	me: PersonId
+	/** The vault's settings folder (`.obsidian`), which has no switches. */
+	configDir: string
+	/** Everything the view shows, fetched afresh. */
+	load(): Promise<{ tree: SharingTree; people: Person[]; rules: RuleInput[] }>
+	/** Sets or clears a Private mark (see `PathSetting`). */
+	setMark(kind: PathSetting['kind'], target: string, level: 'hidden' | null): Promise<void>
+	/** Removes `Private` from a note's properties. */
+	removeProperty(path: string): Promise<void>
+	/** Asks before a change; resolves true to go ahead. */
+	confirm(text: string, action: string): Promise<boolean>
+	/** Says something briefly (an error, what just changed). */
+	notice(text: string): void
+	/** The owner's "Share as it is now" for a held file. */
+	release(fileId: string): Promise<void>
+	/** Opens a file in the workspace. */
+	open(path: string): void
+	/** The reader's clock. */
+	now(): number
+}
+
+export class SharingModel {
+	root = $state<FolderNode | null>(null)
+	names = $state<Names>(new Map())
+	/** Rule id → "2: file.inFolder("Family")", as the rules editor numbers them. */
+	ruleNames = $state<ReadonlyMap<string, string>>(new Map())
+	readonly expanded = new SvelteSet<string>()
+	selected = $state<string | null>(null)
+	filter = $state<Filter>({ ...NO_FILTER })
+	error = $state<string | null>(null)
+	busy = $state(false)
+	loaded = $state(false)
+	/** The reader's clock minus the server's, for countdowns. */
+	skew = $state(0)
+	now = $state(0)
+
+	readonly rows: Row[] = $derived(this.root ? visibleRows(this.root, this.expanded, this.filter) : [])
+	readonly selectedNode: TreeNode | null = $derived(this.root && this.selected !== null ? findNode(this.root, this.selected) : null)
+
+	constructor(private readonly ports: SharingPorts) {
+		this.now = ports.now()
+	}
+
+	get me(): PersonId {
+		return this.ports.me
+	}
+
+	/** Fetches the tree again, keeping what's open and selected. */
+	async load(): Promise<void> {
+		try {
+			const { tree, people, rules } = await this.ports.load()
+			this.now = this.ports.now()
+			this.skew = this.now - tree.now
+			this.names = new Map(people.map((p) => [p.personId, p.name]))
+			this.ruleNames = new Map(rules.map((r, i) => [r.id, `${i + 1}: ${typeof r.filter === 'string' ? r.filter : JSON.stringify(r.filter)}`]))
+			this.root = buildTree(tree, this.ports.me, this.skew, this.ports.configDir)
+			this.error = null
+		} catch (e) {
+			this.error = e instanceof Error ? e.message : String(e)
+		} finally {
+			this.loaded = true
+		}
+	}
+
+	/** Opens the folders down to a file or folder and selects it. */
+	reveal(path: string): void {
+		for (const folder of foldersTo(path)) this.expanded.add(folder)
+		this.selected = path
+	}
+
+	/** Opens or closes a folder. */
+	setOpen(path: string, open: boolean): void {
+		if (open) this.expanded.add(path)
+		else this.expanded.delete(path)
+	}
+
+	/** Moves the selection by `delta` rows (the arrow keys). */
+	move(delta: number): void {
+		const rows = this.rows
+		if (!rows.length) return
+		const at = rows.findIndex((r) => r.node.path === this.selected)
+		const next = at < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, at + delta))
+		this.selected = rows[next].node.path
+	}
+
+	/** Whether anything is about to change on its own (a countdown, a new file): the view then refreshes sooner. */
+	get changing(): boolean {
+		const walk = (node: FolderNode): boolean =>
+			node.children.some((c) => (c.kind === 'folder' ? walk(c) : c.status === 'becoming' || c.status === 'new'))
+		return !!this.root && walk(this.root)
+	}
+
+	/** "Share as it is now" for one of the reader's held files. */
+	async release(fileId: string): Promise<void> {
+		this.busy = true
+		try {
+			await this.ports.release(fileId)
+			await this.load()
+		} catch (e) {
+			this.ports.notice(`Sharing: ${e instanceof Error ? e.message : String(e)}`)
+		} finally {
+			this.busy = false
+		}
+	}
+
+	open(path: string): void {
+		this.ports.open(path)
+	}
+
+	/**
+	 * Switches a row between Private and Shared. Private applies at once (after a word when other people's files
+	 * are in the folder); Shared asks first, saying who will see what.
+	 */
+	async toggle(node: TreeNode): Promise<void> {
+		const plan = toggleOps(node)
+		if (!plan || this.busy) return
+		const { makePrivate, ops } = plan
+		const text = makePrivate ? privateConfirm(node, this.names) : shareConfirm(node, this.names, this.ports.me)
+		if (text && !(await this.ports.confirm(text, makePrivate ? 'Make private' : 'Share'))) return
+		this.busy = true
+		try {
+			for (const op of ops) {
+				if (op.op === 'mark') await this.ports.setMark(op.kind, op.target, op.level)
+				else await this.ports.removeProperty(op.path)
+			}
+			await this.load()
+		} catch (e) {
+			this.ports.notice(`Sharing: ${e instanceof Error ? e.message : String(e)}`)
+		} finally {
+			this.busy = false
+		}
+	}
+}

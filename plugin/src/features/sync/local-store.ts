@@ -1,0 +1,48 @@
+import type { LocalStore } from '@oxidian/sync-client'
+
+const STORE = 'kv'
+
+/** The engine's offline state in IndexedDB: one database per vault and person, outside the vault folder. */
+export class IndexedDbStore implements LocalStore {
+	private readonly db: Promise<IDBDatabase>
+
+	constructor(name: string) {
+		this.db = new Promise((resolve, reject) => {
+			const open = indexedDB.open(name, 1)
+			open.onupgradeneeded = () => open.result.createObjectStore(STORE)
+			open.onsuccess = () => resolve(open.result)
+			open.onerror = () => reject(open.error)
+		})
+	}
+
+	private async run<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+		const db = await this.db
+		return new Promise((resolve, reject) => {
+			const request = fn(db.transaction(STORE, mode).objectStore(STORE))
+			request.onsuccess = () => resolve(request.result)
+			request.onerror = () => reject(request.error)
+		})
+	}
+
+	get<T>(key: string): Promise<T | undefined> {
+		return this.run('readonly', (s) => s.get(key) as IDBRequest<T | undefined>)
+	}
+
+	async set(key: string, value: unknown): Promise<void> {
+		await this.run('readwrite', (s) => s.put(value, key))
+	}
+
+	async delete(key: string): Promise<void> {
+		await this.run('readwrite', (s) => s.delete(key))
+	}
+
+	async keys(prefix: string): Promise<string[]> {
+		const range = IDBKeyRange.bound(prefix, prefix + '\uffff')
+		const keys = await this.run('readonly', (s) => s.getAllKeys(range))
+		return keys.map(String)
+	}
+
+	async close(): Promise<void> {
+		;(await this.db).close()
+	}
+}

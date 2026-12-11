@@ -1,0 +1,80 @@
+import { describe, expect, test } from 'bun:test'
+import { defaultSettings, withDefaults } from './settings'
+
+describe('Danish addresses', () => {
+	test('off by default, and when saved settings lack it or hold anything else', () => {
+		expect(defaultSettings.locations.danishAddresses).toBe(false)
+		expect(withDefaults({ locations: { openIn: 'sidebar' } }).locations.danishAddresses).toBe(false)
+		expect(withDefaults({ locations: { danishAddresses: 'yes' } }).locations.danishAddresses).toBe(false)
+	})
+
+	test('kept on when turned on', () => {
+		expect(withDefaults({ locations: { danishAddresses: true } }).locations.danishAddresses).toBe(true)
+	})
+})
+
+describe('withDefaults', () => {
+	test('nothing saved gives the defaults', () => {
+		expect(withDefaults(undefined)).toEqual(defaultSettings)
+		expect(withDefaults(null)).toEqual(defaultSettings)
+	})
+
+	test('keeps valid saved values', () => {
+		const settings = withDefaults({ imageProperties: { size: 2, defaultStyle: 'circle', livePreview: false } })
+		expect(settings.imageProperties.size).toBe(2)
+		expect(settings.imageProperties.defaultStyle).toBe('circle')
+		expect(settings.imageProperties.livePreview).toBe(false)
+		expect(settings.imageProperties.pictureProperty).toBe('Picture')
+	})
+
+	test('replaces invalid saved values with defaults', () => {
+		const settings = withDefaults({
+			imageProperties: { size: 'big', defaultStyle: 'wobbly', enabled: 'yes', pictureProperty: 3 }
+		})
+		expect(settings.imageProperties).toEqual(defaultSettings.imageProperties)
+	})
+
+	test('older saves get the new integrations switched on', () => {
+		expect(withDefaults({ integrations: { notebookNavigator: false } }).integrations).toEqual({
+			notebookNavigator: false,
+			mathlive: true
+		})
+	})
+
+	test('the once-set property types list', () => {
+		expect(withDefaults({ typesSetOnce: ['picture', 3, 'variables'] }).typesSetOnce).toEqual(['picture', 'variables'])
+		expect(withDefaults({ typesSetOnce: 'picture' }).typesSetOnce).toEqual([])
+	})
+
+	test('keeps unknown top-level sections for future features', () => {
+		expect(withDefaults({ later: { a: 1 } })).toMatchObject({ later: { a: 1 } })
+	})
+})
+
+describe('mind map defaults', () => {
+	test('new installs get the look chosen as the default, the line the text colour at 40%', () => {
+		const { drawings } = withDefaults({})
+		expect(drawings).toMatchObject({ mindLayout: 'map', mindBranch: 'rounded', mindIdeas: 'text', mindCentre: 'capsule', mindSpacing: 'normal', mindColours: 'single', mindLineColour: 'default', mindLineOpacity: 40 })
+	})
+
+	test('saved choices are kept; anything not on the lists falls back to the default', () => {
+		const saved = { drawings: { mindLayout: 'down', mindBranch: 'wiggly', mindLineColour: 'purple', mindLineOpacity: 33, mindCentre: 'circle' } }
+		const { drawings } = withDefaults(saved)
+		expect(drawings.mindLayout).toBe('down')
+		expect(drawings.mindCentre).toBe('circle')
+		expect(drawings.mindLineColour).toBe('purple')
+		expect(drawings.mindBranch).toBe(defaultSettings.drawings.mindBranch)
+		expect(drawings.mindLineOpacity).toBe(defaultSettings.drawings.mindLineOpacity)
+	})
+})
+
+describe('calendar settings', () => {
+	test('both devices ring by default, snooze is 5 minutes, the clock follows the language', () => {
+		expect(withDefaults({}).calendar).toEqual({ remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' })
+	})
+
+	test('saved choices are kept; anything else falls back to the default', () => {
+		expect(withDefaults({ calendar: { remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h' } }).calendar).toEqual({ remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h' })
+		expect(withDefaults({ calendar: { remindOnThisDevice: 'sometimes', snoozeMinutes: 0, clock: 12 } }).calendar).toEqual(defaultSettings.calendar)
+	})
+})

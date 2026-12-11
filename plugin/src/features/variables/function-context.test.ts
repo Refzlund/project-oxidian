@@ -1,0 +1,127 @@
+import { describe, expect, test } from 'bun:test'
+import { forcedFunctionName, functionCallAt, signatureParts, typedFunctionName } from './function-context'
+
+describe('typing a function name', () => {
+	test('after a formula’s or assignment’s =, and after operators, ( and , in maths', () => {
+		expect(typedFunctionName('=SU')).toEqual({ start: 1, prefix: 'SU' })
+		expect(typedFunctionName('Total: =ro')).toEqual({ start: 8, prefix: 'ro' })
+		expect(typedFunctionName('**$v = AVER')).toEqual({ start: 7, prefix: 'AVER' })
+		expect(typedFunctionName('=SUM(1, MA')).toEqual({ start: 8, prefix: 'MA' })
+		expect(typedFunctionName('$a * RO')).toEqual({ start: 5, prefix: 'RO' })
+		expect(typedFunctionName('{{Budget:A6}} + (1 + 2) * MA')).toEqual({ start: 26, prefix: 'MA' })
+		expect(typedFunctionName('ROUND($a, 2) + AB')).toEqual({ start: 15, prefix: 'AB' })
+	})
+
+	test('not in prose, variables, references or numbers', () => {
+		expect(typedFunctionName('- su')).toBeNull()
+		expect(typedFunctionName('Part 2 - Se')).toBeNull()
+		expect(typedFunctionName('Hello (so')).toBeNull()
+		expect(typedFunctionName('one, two')).toBeNull()
+		expect(typedFunctionName('=$tot')).toBeNull()
+		expect(typedFunctionName('={{Bud')).toBeNull()
+		expect(typedFunctionName('= {{Budget:SU')).toBeNull()
+		expect(typedFunctionName('=SUM(1e5')).toBeNull()
+		expect(typedFunctionName('=')).toBeNull()
+	})
+
+	test('not after an `=` that is prose or code: a space after it, and no assignment', () => {
+		expect(typedFunctionName('Status = d')).toBeNull()
+		expect(typedFunctionName('if x = a')).toBeNull()
+		expect(typedFunctionName('done = Tr')).toBeNull()
+		expect(typedFunctionName('align = le')).toBeNull()
+		expect(typedFunctionName('x == ma')).toBeNull()
+		// An assignment's value is maths, in bold, inline code or a code block's line.
+		expect(typedFunctionName('`$v = RO')).toEqual({ start: 6, prefix: 'RO' })
+		expect(typedFunctionName('$v = RO')).toEqual({ start: 5, prefix: 'RO' })
+	})
+
+	test('a plain assignment after list, quote, task and heading markers; not a comparison', () => {
+		expect(typedFunctionName('- $v = RO')).toEqual({ start: 7, prefix: 'RO' })
+		expect(typedFunctionName('> - [ ] $v = RO')).toEqual({ start: 13, prefix: 'RO' })
+		expect(typedFunctionName('1. \\$v = RO')).toEqual({ start: 9, prefix: 'RO' })
+		expect(forcedFunctionName('- $v = ')).toEqual({ start: 7, prefix: '' })
+		expect(functionCallAt('- $v = ROUND($a, ')).toMatchObject({ name: 'ROUND', argIndex: 1 })
+		expect(typedFunctionName('$v == RO')).toBeNull()
+		expect(typedFunctionName('Price: $v = RO')).toBeNull()
+	})
+
+	test('inside a {{=…}} or {{$v = …}} calculation, but not a {{…}} reference in it', () => {
+		expect(typedFunctionName('Total {{=SU')).toEqual({ start: 9, prefix: 'SU' })
+		expect(typedFunctionName('{{$v = RO')).toEqual({ start: 7, prefix: 'RO' })
+		expect(typedFunctionName('{{\\$v =RO')).toEqual({ start: 7, prefix: 'RO' })
+		expect(typedFunctionName('{{=SUM({{Budget:A1}}, MA')).toEqual({ start: 22, prefix: 'MA' })
+		expect(typedFunctionName('{{=SUM({{Bud')).toBeNull()
+		// (Nesting counts, as for the `{{` pairing: a reference still open round a finished `{{…}}` is a reference.)
+		expect(typedFunctionName('{{Budget {{$a}} + MA')).toBeNull()
+		expect(typedFunctionName('{{Bud')).toBeNull()
+		expect(typedFunctionName('{{$v == RO')).toBeNull()
+		expect(typedFunctionName('{{$v => RO')).toBeNull()
+		expect(forcedFunctionName('{{=')).toEqual({ start: 3, prefix: '' })
+		expect(forcedFunctionName('{{\\$v = ')).toEqual({ start: 8, prefix: '' })
+		expect(functionCallAt('{{=ROUND($a, ')).toEqual({ name: 'ROUND', argIndex: 1 })
+		expect(functionCallAt('{{$v = IF(1, 2, ')).toEqual({ name: 'IF', argIndex: 2 })
+	})
+})
+
+describe('the call around the cursor', () => {
+	test('the innermost known function and the argument', () => {
+		expect(functionCallAt('=ROUND($a, ')).toEqual({ name: 'ROUND', argIndex: 1 })
+		expect(functionCallAt('**$v = round(SUM(1, 2), ')).toEqual({ name: 'ROUND', argIndex: 1 })
+		expect(functionCallAt('=ROUND(SUM(1; ')).toEqual({ name: 'SUM', argIndex: 1 })
+		expect(functionCallAt('=MAX(1, 2) + MIN(')).toEqual({ name: 'MIN', argIndex: 0 })
+	})
+
+	test('none outside a call, or for an unknown function', () => {
+		expect(functionCallAt('=ROUND(1, 2) ')).toBeNull()
+		expect(functionCallAt('=FOO(1, ')).toBeNull()
+		expect(functionCallAt('Hello (world, ')).toBeNull()
+		// Only on a line with a formula or an assignment.
+		expect(functionCallAt('see the IF(clause, ')).toBeNull()
+		expect(functionCallAt('x = max(1, ')).toBeNull()
+	})
+})
+
+describe('the argument hint', () => {
+	const marked = (signature: string, argIndex: number) =>
+		signatureParts(signature, argIndex)
+			.map((p) => (p.current ? `[${p.text}]` : p.text))
+			.join('')
+
+	test('marks the current argument', () => {
+		expect(marked('ROUND(value, [places])', 0)).toBe('ROUND([value], [places])')
+		expect(marked('ROUND(value, [places])', 1)).toBe('ROUND(value, [[places]])')
+		expect(marked('ROUND(value, [places])', 2)).toBe('ROUND(value, [places])')
+	})
+
+	test('repeating arguments stay marked', () => {
+		expect(marked('SUM(value1, [value2, …])', 5)).toBe('SUM(value1, [[value2, …]])')
+		expect(marked('PI()', 0)).toBe('PI()')
+	})
+})
+
+describe('Ctrl+Space for the function list', () => {
+	const at = (before: string) => forcedFunctionName(before)
+
+	test('right after a formula’s or an assignment’s `=`, the whole list opens', () => {
+		expect(at('=')).toEqual({ start: 1, prefix: '' })
+		expect(at('Total: =')).toEqual({ start: 8, prefix: '' })
+		expect(at('**$v =')).toEqual({ start: 6, prefix: '' })
+		expect(at('**$v = ')).toEqual({ start: 7, prefix: '' })
+	})
+
+	test('after `(`, `,` or an operator inside maths too, and over a name being typed', () => {
+		expect(at('=SUM(')).toEqual({ start: 5, prefix: '' })
+		expect(at('=SUM(1, ')).toEqual({ start: 8, prefix: '' })
+		expect(at('**$v = $a + ')).toEqual({ start: 12, prefix: '' })
+		expect(at('=RO')).toEqual({ start: 1, prefix: 'RO' })
+	})
+
+	test('not in prose, after a value, or after a comparison', () => {
+		expect(at('Hello there')).toBeNull()
+		expect(at('a = ')).toBeNull()
+		expect(at('=SUM(1)')).toBeNull()
+		expect(at('**$v = 5')).toBeNull()
+		expect(at('if x ==')).toBeNull()
+		expect(at('x <=')).toBeNull()
+	})
+})

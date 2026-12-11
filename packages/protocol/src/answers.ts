@@ -1,0 +1,75 @@
+import * as v from 'valibot';
+import { ERROR_MESSAGES } from './errors';
+
+/*
+	──────────────────────────────
+	   What the server answers
+	──────────────────────────────
+	The answers the companion app reads, as schemas, so `schema.json` (scripts/json-schema.ts) describes
+	both directions and the app's Kotlin types come from one source. The server builds these objects; the
+	types here are what it promises.
+*/
+
+/** One file in a subscription's answer. */
+export const SubscriptionItemSchema = v.object({
+	fileId: v.string(),
+	path: v.string(),
+	mtime: v.number(),
+	/** The properties the subscription named, as read from the note (any capitals), when the note has them. */
+	props: v.record(v.string(), v.unknown()),
+	/** A small note's text, when the subscription asks for it (up to 64 KB; an Ink note's up to 256 KB). */
+	text: v.optional(v.string()),
+	/**
+	 * Where a `Location` that is one `[[link]]` leads (through up to 5 linked notes): the linked note's address and
+	 * its coordinates (null when it has none, or they were saved for another address). Present only when the
+	 * subscriber's person may read every note on the way; nothing else of those notes is ever sent.
+	 */
+	linkedLocation: v.optional(v.object({ address: v.string(), coordinates: v.nullable(v.object({ lat: v.number(), lng: v.number() })) }))
+});
+export type SubscriptionItem = v.InferOutput<typeof SubscriptionItemSchema>;
+
+/** A subscription's answer: one page of it. `cursor`: more follow (`GET subscriptions/<id>?cursor=<cursor>`). */
+export const SubscriptionAnswerSchema = v.object({
+	id: v.string(),
+	version: v.number(),
+	items: v.array(SubscriptionItemSchema),
+	cursor: v.optional(v.string())
+});
+
+/** What a widget command answers: `{ fileId }` (toggle-task, add-task, set-properties, delete-note). */
+export const CommandResultSchema = v.object({ fileId: v.string() });
+/** add-note's answer: the new note and where it was made. */
+export const AddNoteResultSchema = v.object({ fileId: v.string(), path: v.string() });
+/** ink's answer: the day's note (null when there is none and nothing was written), and whether it was deleted. */
+export const InkResultSchema = v.object({ fileId: v.nullable(v.string()), path: v.string(), deleted: v.boolean() });
+
+/** `GET notes/find?q=`: up to 200 notes by path; `more` when there were others. */
+export const FindNotesAnswerSchema = v.object({
+	notes: v.array(v.object({ fileId: v.string(), path: v.string(), basename: v.string() })),
+	more: v.boolean()
+});
+
+/** `GET device`: the calling device; a widget key's folders. */
+export const DeviceAnswerSchema = v.object({
+	deviceId: v.string(),
+	personId: v.string(),
+	/** The person's display name, for "Paired as …" (servers before 0.1.21 leave it out). */
+	personName: v.optional(v.string()),
+	name: v.string(),
+	kind: v.picklist(['full', 'widget']),
+	folders: v.nullable(v.array(v.string()))
+});
+
+/** `POST devices/folders`: the key's folders as stored (`Calendar` always first). */
+export const WidgetFoldersAnswerSchema = v.object({ folders: v.array(v.string()) });
+
+/** `GET reminder-status`: each of the person's phones' latest report, newest first. */
+export const ReminderStatusAnswerSchema = v.object({
+	phones: v.array(v.object({ deviceId: v.string(), name: v.string(), on: v.boolean(), plannedUntil: v.nullable(v.number()), at: v.number() }))
+});
+
+/** Every refusal: `{ error }` with one of the codes; `changed` also carries the current values that differed. */
+export const ErrorAnswerSchema = v.object({
+	error: v.picklist(Object.keys(ERROR_MESSAGES) as [keyof typeof ERROR_MESSAGES, ...(keyof typeof ERROR_MESSAGES)[]]),
+	current: v.optional(v.record(v.string(), v.unknown()))
+});

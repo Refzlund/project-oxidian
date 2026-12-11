@@ -1,0 +1,84 @@
+import { expect, test } from 'bun:test';
+import { ERROR_MESSAGES, parse, ReminderStatusRequest, statusFor, SubscriptionSchema, WidgetCommandSchema, WidgetFoldersRequest } from './index';
+import { protocolJsonSchema } from '../scripts/json-schema';
+
+const cmd = (value: unknown) => parse(WidgetCommandSchema, value);
+
+test('every widget command takes an optional id of at most 64 characters', () => {
+	expect(cmd({ t: 'add-task', id: 'a1', fileId: 'f', text: 'x' })).toMatchObject({ id: 'a1' });
+	expect(cmd({ t: 'add-task', fileId: 'f', text: 'x' })).not.toBeNull();
+	expect(cmd({ t: 'delete-note', id: 'x'.repeat(65), fileId: 'f' })).toBeNull();
+	expect(cmd({ t: 'delete-note', id: '', fileId: 'f' })).toBeNull();
+});
+
+test('set-properties: values of each kind, lists item by item, and what the device last saw', () => {
+	const ok = cmd({
+		t: 'set-properties',
+		fileId: 'f',
+		set: { Start: '2026-12-11T10:00', Count: 3, Done: true, Gone: null, Reminders: ['10 minutes before'] },
+		remove: ['End'],
+		add: { 'Repeat Pauses': ['2026-12-25'] },
+		drop: { 'Repeat Changes': ['x'] },
+		expect: { Start: '2026-12-11T09:00' }
+	});
+	expect(ok).not.toBeNull();
+	expect(cmd({ t: 'set-properties', fileId: 'f', set: { Start: { nested: 1 } } })).toBeNull();
+	expect(cmd({ t: 'set-properties', fileId: 'f', add: { Pauses: 'not a list' } })).toBeNull();
+});
+
+test('add-note needs a name or a title, and takes list properties', () => {
+	expect(cmd({ t: 'add-note', folder: 'Calendar', title: 'Gym', properties: { Reminders: ['a', 'b'] } })).not.toBeNull();
+	expect(cmd({ t: 'add-note', folder: 'Calendar', title: '' })).not.toBeNull();
+	expect(cmd({ t: 'add-note', folder: 'Calendar', name: 'Gym' })).not.toBeNull();
+	expect(cmd({ t: 'add-note', folder: 'Calendar' })).toBeNull();
+});
+
+test('ink: a day, strokes with ids, and an optional day height', () => {
+	const stroke = { id: 'abcd1234', type: 'stroke', x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]], size: 2 };
+	const parsed = cmd({ t: 'ink', day: '2026-12-11', height: 240, add: [stroke], remove: ['zz'] });
+	// Strokes keep every field the drawing format has, not only the ones checked here.
+	expect(parsed).toMatchObject({ add: [stroke] });
+	expect(cmd({ t: 'ink', day: '11-12-2026' })).toBeNull();
+	expect(cmd({ t: 'ink', day: '2026-12-11', add: [{ ...stroke, type: 'rectangle' }] })).toBeNull();
+	expect(cmd({ t: 'ink', day: '2026-12-11', height: 0 })).toBeNull();
+});
+
+test('the folders and reminder requests', () => {
+	expect(parse(WidgetFoldersRequest, { deviceId: 'd', folders: ['Lists'] })).not.toBeNull();
+	expect(parse(WidgetFoldersRequest, { deviceId: 'd', folders: [] })).toBeNull();
+	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: null })).not.toBeNull();
+	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: 1.5 })).toBeNull();
+});
+
+test('a subscription names at most 10 location properties, each 1 to 200 characters', () => {
+	const sub = (locationProps: unknown) => parse(SubscriptionSchema, { id: 's', filter: 'true', locationProps });
+	expect(sub(['Place', 'Location'])).toMatchObject({ locationProps: ['Place', 'Location'] });
+	expect(sub([])).toMatchObject({ locationProps: [] });
+	expect(parse(SubscriptionSchema, { id: 's', filter: 'true' })).not.toHaveProperty('locationProps');
+	expect(sub(Array.from({ length: 10 }, (_, i) => `P${i}`))).not.toBeNull();
+	expect(sub(Array.from({ length: 11 }, (_, i) => `P${i}`))).toBeNull();
+	expect(sub(['Place', ''])).toBeNull();
+	expect(sub(['x'.repeat(200)])).not.toBeNull();
+	expect(sub(['x'.repeat(201)])).toBeNull();
+	expect(sub('Place')).toBeNull();
+});
+
+test("'changed' is a refusal of its own, answered 409", () => {
+	expect(ERROR_MESSAGES.changed).toBeTruthy();
+	expect(statusFor('changed')).toBe(409);
+});
+
+test('schema.json is up to date with the schemas', async () => {
+	const written = await Bun.file(new URL('../schema.json', import.meta.url)).text();
+	expect(written).toBe(protocolJsonSchema());
+	const defs = JSON.parse(written).$defs;
+	expect(Object.keys(defs)).toContain('WidgetCommand');
+	expect(defs.WidgetCommand.oneOf.map((o: { properties: { t: { const: string } } }) => o.properties.t.const)).toEqual([
+		'toggle-task',
+		'add-task',
+		'add-note',
+		'set-properties',
+		'delete-note',
+		'ink'
+	]);
+});

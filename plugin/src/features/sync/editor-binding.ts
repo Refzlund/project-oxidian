@@ -1,0 +1,155 @@
+import { Compartment, EditorState, Prec, Transaction, type Extension } from '@codemirror/state'
+import { keymap, type EditorView } from '@codemirror/view'
+import { MarkdownView, Notice, type App } from 'obsidian'
+import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
+import * as Y from 'yjs'
+import { merge3 } from '@oxidian/content'
+import { changeBetween, joinTexts, setSegmentsText } from '@oxidian/notes'
+import type { LiveNote, SyncEngine } from '@oxidian/sync-client'
+import { segmentsExtension, segmentSyncAnnotation } from './segment-sync'
+import { SEGMENT_CURSOR, segmentCursors } from './segment-cursors'
+
+interface Binding {
+	path: string
+	live: LiveNote
+	/** Yjs's undo, for a note in one segment; a note in several uses the editor's own. */
+	undo: Y.UndoManager | null
+}
+
+/**
+ * Binds every open Markdown editor to its note's Yjs document, with other people's cursors. One compartment per
+ * editor state holds the binding, so switching notes in a tab rebinds just that editor.
+ */
+export class EditorBindings {
+	readonly compartment = new Compartment()
+	private readonly bound = new Map<EditorView, Binding>()
+	private readonly pending = new Set<EditorView>()
+	private readonly retries = new Map<string, number>()
+
+	constructor(
+		private readonly app: App,
+		private readonly engine: () => SyncEngine | null
+	) {}
+
+	extension(): Extension {
+		return this.compartment.of([])
+	}
+
+	/** Matches bindings to what's open now: binds new notes, unbinds closed or switched ones. */
+	async refresh(): Promise<void> {
+		const engine = this.engine()
+		const seen = new Set<EditorView>()
+		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+			const view = leaf.view
+			if (!(view instanceof MarkdownView) || !view.file) continue
+			const cm = (view.editor as unknown as { cm?: EditorView }).cm
+			if (!cm) continue
+			seen.add(cm)
+			const current = this.bound.get(cm)
+			if (current?.path === view.file.path) continue
+			if (current) this.unbind(cm)
+			if (engine && !this.pending.has(cm)) await this.bind(engine, cm, view.file.path)
+		}
+		for (const cm of [...this.bound.keys()]) if (!seen.has(cm)) this.unbind(cm)
+	}
+
+	private async bind(engine: SyncEngine, cm: EditorView, path: string): Promise<void> {
+		this.pending.add(cm)
+		try {
+			const before = cm.state.doc.toString()
+			const live = await engine.openNote(path)
+			if (!live) {
+				// Not synced yet (a brand-new note, or a rename still queued): look again shortly, a few times.
+				const tries = (this.retries.get(path) ?? 0) + 1
+				this.retries.set(path, tries)
+				if (tries <= 10) window.setTimeout(() => void this.refresh(), 1000)
+				return
+			}
+			// Anything typed while the note was being opened is merged in, not overwritten.
+			const typed = cm.state.doc.toString()
+			let text = joinTexts(live.segments())
+			if (typed !== before) {
+				const merged = merge3(before, typed, text)
+				if ('text' in merged) {
+					setSegmentsText(live.segments(), merged.text, 'editor')
+					text = merged.text
+				} else new Notice(`Couldn't merge what you typed while ${path} opened; it shows the synced text.`)
+			}
+			if (cm.state.doc.toString() !== text) cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: text } })
+			const binding: Binding = { path, live, undo: null }
+			this.configure(cm, binding)
+			this.retries.delete(path)
+			this.bound.set(cm, binding)
+			// Split or joined (by this device, another, or the server): bind to the new segments.
+			live.onLayout(() => {
+				if (this.bound.get(cm) !== binding) return
+				try {
+					this.configure(cm, binding)
+				} catch {
+					this.unbind(cm)
+				}
+			})
+			live.onClosed((reason) => {
+				this.unbind(cm)
+				new Notice(reason === 'hidden' ? `You no longer have access to ${path}.` : `${path} was deleted.`)
+			})
+		} finally {
+			this.pending.delete(cm)
+		}
+	}
+
+	/**
+	 * A note in one segment: Yjs's binding, with other people's cursors and Yjs's undo (only this person's changes).
+	 * A note in several: the segments binding, with the editor's own undo, which records only this person's typing.
+	 * Either way, Obsidian's history must not record other people's edits, or its undo would take back their typing.
+	 */
+	private configure(cm: EditorView, binding: Binding): void {
+		const { live } = binding
+		binding.undo?.destroy()
+		binding.undo = null
+		// Unbound first, so nothing the old binding watched sees the editor brought up to date.
+		cm.dispatch({ effects: this.compartment.reconfigure([]) })
+		const segments = live.segments()
+		const c = changeBetween(cm.state.doc.toString(), joinTexts(segments))
+		if (c)
+			cm.dispatch({
+				changes: { from: c.at, to: c.at + c.remove, insert: c.insert },
+				annotations: [segmentSyncAnnotation.of(true), Transaction.addToHistory.of(false)]
+			})
+		let extensions: Extension[]
+		if (segments.length === 1) {
+			const text = segments[0]
+			// Cursors from when the note was in several segments aren't drawn by y-codemirror.
+			if (live.awareness.getLocalState()) live.awareness.setLocalStateField(SEGMENT_CURSOR, null)
+			binding.undo = new Y.UndoManager(text)
+			extensions = [
+				yCollab(text, live.awareness, { undoManager: binding.undo }),
+				Prec.highest(keymap.of(yUndoManagerKeymap)),
+				EditorState.transactionExtender.of((tr) =>
+					tr.annotation(ySyncAnnotation) ? { annotations: Transaction.addToHistory.of(false) } : null
+				)
+			]
+			if (live.level === 'read') extensions.push(EditorState.readOnly.of(true))
+		} else {
+			extensions = [segmentsExtension(() => live.segments(), live.level === 'read'), segmentCursors(() => live.segments(), () => live.keys(), live.awareness)]
+		}
+		cm.dispatch({ effects: this.compartment.reconfigure(extensions) })
+	}
+
+	private unbind(cm: EditorView): void {
+		const binding = this.bound.get(cm)
+		if (!binding) return
+		this.bound.delete(cm)
+		try {
+			cm.dispatch({ effects: this.compartment.reconfigure([]) })
+		} catch {
+			// the editor was already destroyed
+		}
+		binding.undo?.destroy()
+		binding.live.close()
+	}
+
+	unbindAll(): void {
+		for (const cm of [...this.bound.keys()]) this.unbind(cm)
+	}
+}

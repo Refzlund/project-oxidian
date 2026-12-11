@@ -1,0 +1,371 @@
+import { pictureStyles, type PictureStyle } from '../features/image-properties/parse'
+import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
+import { colorNames, opacityLevels } from '../shared/colors'
+
+export interface ImagePropertiesSettings {
+	enabled: boolean
+	/** Frontmatter property holding the picture (path, wikilink or URL). */
+	pictureProperty: string
+	/** Frontmatter property that overrides the style per note. */
+	styleProperty: string
+	defaultStyle: PictureStyle
+	/** Picture size, relative to the text size (em). */
+	size: number
+	readingView: boolean
+	livePreview: boolean
+}
+
+export interface VariablesSettings {
+	enabled: boolean
+	/** Write each variable's end-of-note value to the `variables` frontmatter property. */
+	saveToFrontmatter: boolean
+	/** Type `\$` instead of `$` where a variable starts, so Obsidian's inline maths can't swallow it. */
+	autoEscape: boolean
+	readingView: boolean
+	livePreview: boolean
+}
+
+export interface MathSettings {
+	/** Show the answer after calculations ending in `=`. */
+	enabled: boolean
+	readingView: boolean
+	livePreview: boolean
+}
+
+export const mapTargets = ['split', 'sidebar', 'browser'] as const
+export type MapTarget = (typeof mapTargets)[number]
+
+export interface LocationsSettings {
+	enabled: boolean
+	/** The property that holds a note's address; it gets the Location type. */
+	locationProperty: string
+	/** The name of the secret (in Obsidian's keychain, not synced) holding a Google Maps Platform API key. Empty: OpenStreetMap search. */
+	googleApiKeySecret: string
+	/** Search the Danish address register (with floors and doors) unless the search names another country. */
+	danishAddresses: boolean
+	/** Where clicking an address opens Google Maps. */
+	openIn: MapTarget
+	/** Height of an embedded map without a size, in pixels. */
+	mapHeight: number
+	/** Zoom of an embedded map without a zoom option (1 world – 21 building). */
+	zoom: number
+}
+
+/** Markdown formatting whose markers can stay hidden while editing. */
+export const hideableFormatting = [
+	'bold',
+	'italic',
+	'strikethrough',
+	'highlight',
+	'code',
+	'textStyles',
+	'headings',
+	'quotes',
+	'callouts'
+] as const
+export type HideableFormatting = (typeof hideableFormatting)[number]
+
+export type WysiwygSettings = {
+	/** Live Preview keeps the chosen markers hidden even while the cursor is in the formatted text. */
+	enabled: boolean
+	/** Formatting shortcuts work like a word processor: on formatted text they remove it, and so on. */
+	toggles: boolean
+	/** A formatting button at the bottom right of notes in Live Preview, opening a bar of formats. */
+	formatBar: boolean
+	/** With the bar closed, the formats on at the selection still show beside the button. */
+	formatBarActive: boolean
+	/** Hovering an option with a menu (colour, highlight, heading) opens it at once, above the option. */
+	formatBarHover: boolean
+} & Record<HideableFormatting, boolean>
+
+export interface TextStylesSettings {
+	/** Text colour and underline, written `~={red}text=~`. */
+	enabled: boolean
+	readingView: boolean
+	livePreview: boolean
+}
+
+export interface DrawingsSettings {
+	/** Drawing notes open as drawings, `![[Drawing]]` shows a picture, and `oxidian-drawing` blocks are drawn. */
+	enabled: boolean
+	/** Folder for new drawing notes ('' = Obsidian's folder for new notes). */
+	folder: string
+	/** Show a grid and snap to it. */
+	grid: boolean
+	/** Grid spacing, in drawing units. */
+	gridSize: number
+	/** Once a pen has been used, touches only move the view, so a resting hand doesn't draw. */
+	palmRejection: boolean
+	/** A pen stroke held still at its end becomes the shape it looks like (`shape-snap.ts`). */
+	shapeSnap: boolean
+	/** Obsidian's status bar is hidden while a drawing or spreadsheet is on screen, focused or not (`drawings/status-bar.ts`). */
+	hideStatusBar: boolean
+	/** New mind maps' look (`drawings/mindmap.ts`, `MindLook`); maps already made keep their own. */
+	mindLayout: MindLayout
+	mindBranch: BranchStyle
+	mindIdeas: NodeStyle
+	mindCentre: CenterStyle
+	mindSpacing: MindSpacing
+	mindColours: MindColors
+	/** A new one-colour map's line colour: a theme colour's name (`shared/colors.ts`). */
+	mindLineColour: string
+	/** And its opacity, in percent: one of `opacityLevels`. */
+	mindLineOpacity: number
+}
+
+export interface SpreadsheetsSettings {
+	/** Spreadsheet notes open as spreadsheets, `![[Sheet]]` shows a table, `oxidian-sheet` and `oxidian-chart` blocks are drawn, and `=SUM(…)` works in notes. */
+	enabled: boolean
+	/** Folder for new spreadsheet notes ('' = Obsidian's folder for new notes). */
+	folder: string
+	/** Most rows an embedded sheet shows before it scrolls. */
+	embedRows: number
+	/** The user's own lists the fill handle continues: one per line, entries comma-separated (`Low, Medium, High`). */
+	fillLists: string
+	/** A faint Flash Fill preview shows under the second example typed in a column. */
+	flashFillPreview: boolean
+}
+
+export interface AutoScrollSettings {
+	/** The middle mouse button scrolls like in a web browser, instead of selecting text in the editor. */
+	enabled: boolean
+}
+
+export interface IntegrationsSettings {
+	/** Notebook Navigator: `{{…|}}` images as note thumbnails, and `{{…}}` values in its preview text. */
+	notebookNavigator: boolean
+	/** MathLive: only show its formula editors where Obsidian itself shows a formula. */
+	mathlive: boolean
+}
+
+/** Per person (data.json syncs with the person's settings). What's per device lives in local storage. */
+export interface SyncSettings {
+	/** The name others see on your cursor; empty: the device's name. */
+	displayName: string
+	/** Your cursor's colour. */
+	color: string
+	/** Folders and files never synced, one per line. */
+	exclusions: string
+	/** Folders and files each device keeps its own of (not synced), one per line, as well as the built-in ones. */
+	deviceFiles: string
+}
+
+export interface UpdatesSettings {
+	/** Install new releases of Project Oxidian by itself (checked every 6 hours). */
+	auto: boolean
+	/** Name of the GitHub token in Obsidian's keychain that runs the server's update workflow ('' = none). */
+	githubTokenSecret: string
+	/** The server's GitHub repository, "owner/name" ('' = ask the server, or look through the token's repositories). */
+	serverRepo: string
+}
+
+/** Where this device rings calendar reminders. */
+export const remindModes = ['always', 'phone-quiet', 'never'] as const
+export type RemindMode = (typeof remindModes)[number]
+
+/** How the calendar shows times: from Obsidian's language, or always 24-hour or 12-hour. */
+export const clockModes = ['auto', '24h', '12h'] as const
+export type ClockMode = (typeof clockModes)[number]
+
+/**
+ * The calendar's plugin settings (this device only). The vault-wide ones live in `Calendar/Calendars.md`, a note, so the
+ * phone app reads the same ones (see features/calendar).
+ */
+export interface CalendarPluginSettings {
+	/** Ring reminders in Obsidian: always, only while the phone app isn't reminding, or never. */
+	remindOnThisDevice: RemindMode
+	/** How long Snooze waits, in minutes. */
+	snoozeMinutes: number
+	clock: ClockMode
+}
+
+export interface OxidianSettings {
+	sync: SyncSettings
+	updates: UpdatesSettings
+	imageProperties: ImagePropertiesSettings
+	variables: VariablesSettings
+	math: MathSettings
+	locations: LocationsSettings
+	wysiwyg: WysiwygSettings
+	textStyles: TextStylesSettings
+	drawings: DrawingsSettings
+	spreadsheets: SpreadsheetsSettings
+	autoScroll: AutoScrollSettings
+	integrations: IntegrationsSettings
+	calendar: CalendarPluginSettings
+	/** Property names (lowercase) the plugin has given a type once; it never sets them again. Not shown in settings. */
+	typesSetOnce: string[]
+}
+
+export const defaultSettings: OxidianSettings = {
+	typesSetOnce: [],
+	sync: {
+		displayName: '',
+		color: '#7c3aed',
+		exclusions: '',
+		deviceFiles: ''
+	},
+	updates: { auto: true, githubTokenSecret: '', serverRepo: '' },
+	math: {
+		enabled: true,
+		readingView: true,
+		livePreview: true
+	},
+	variables: {
+		enabled: true,
+		saveToFrontmatter: true,
+		autoEscape: true,
+		readingView: true,
+		livePreview: true
+	},
+	imageProperties: {
+		enabled: true,
+		pictureProperty: 'Picture',
+		styleProperty: 'Picture Style',
+		defaultStyle: 'square',
+		size: 1.3,
+		readingView: true,
+		livePreview: true
+	},
+	locations: {
+		enabled: true,
+		locationProperty: 'Location',
+		googleApiKeySecret: '',
+		// Off by default: most users aren't in Denmark.
+		danishAddresses: false,
+		openIn: 'split',
+		mapHeight: 300,
+		zoom: 15
+	},
+	wysiwyg: {
+		enabled: true,
+		toggles: true,
+		formatBar: true,
+		formatBarActive: true,
+		formatBarHover: true,
+		bold: true,
+		italic: true,
+		strikethrough: true,
+		highlight: true,
+		textStyles: true,
+		quotes: true,
+		callouts: true,
+		// Seeing # / ## tells heading levels apart; code is easier to edit with its backticks.
+		code: false,
+		headings: false
+	},
+	textStyles: {
+		enabled: true,
+		readingView: true,
+		livePreview: true
+	},
+	drawings: {
+		enabled: true,
+		folder: '',
+		grid: true,
+		gridSize: 20,
+		palmRejection: true,
+		shapeSnap: true,
+		hideStatusBar: true,
+		mindLayout: defaultLook.layout,
+		mindBranch: defaultLook.branch,
+		mindIdeas: defaultLook.nodes,
+		mindCentre: defaultLook.center,
+		mindSpacing: defaultLook.spacing,
+		mindColours: defaultLook.colors,
+		// (The text colour at 40%: `singleColour`, as a name and an opacity.)
+		mindLineColour: 'default',
+		mindLineOpacity: 40
+	},
+	spreadsheets: {
+		enabled: true,
+		folder: '',
+		embedRows: 15,
+		fillLists: '',
+		flashFillPreview: true
+	},
+	autoScroll: { enabled: true },
+	integrations: {
+		notebookNavigator: true,
+		mathlive: true
+	},
+	// Both the phone and the computer ring by default (Arthur: the app notifies "as well").
+	calendar: { remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' }
+}
+
+/**
+ * Fills in defaults for anything missing or invalid in saved data
+ * (e.g. settings added in a newer version, or a hand-edited data.json).
+ */
+export function withDefaults(saved: unknown): OxidianSettings {
+	const data = isRecord(saved) ? saved : {}
+	return {
+		...data,
+		imageProperties: section(data.imageProperties, defaultSettings.imageProperties, {
+			defaultStyle: (v) => (pictureStyles as readonly unknown[]).includes(v),
+			size: (v) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 10
+		}),
+		variables: section(data.variables, defaultSettings.variables),
+		math: section(data.math, defaultSettings.math),
+		locations: section(data.locations, defaultSettings.locations, {
+			openIn: (v) => (mapTargets as readonly unknown[]).includes(v),
+			mapHeight: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 100 && v <= 2000,
+			zoom: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 21
+		}),
+		wysiwyg: section(data.wysiwyg, defaultSettings.wysiwyg),
+		textStyles: section(data.textStyles, defaultSettings.textStyles),
+		drawings: section(data.drawings, defaultSettings.drawings, {
+			gridSize: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 4 && v <= 200,
+			mindLayout: oneOf(mindLayouts),
+			mindBranch: oneOf(branchStyles),
+			mindIdeas: oneOf(nodeStyles),
+			mindCentre: oneOf(centerStyles),
+			mindSpacing: oneOf(mindSpacings),
+			mindColours: oneOf(mindColorModes),
+			mindLineColour: oneOf(colorNames),
+			mindLineOpacity: oneOf(opacityLevels)
+		}),
+		spreadsheets: section(data.spreadsheets, defaultSettings.spreadsheets, {
+			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
+		}),
+		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
+		integrations: section(data.integrations, defaultSettings.integrations),
+		calendar: section(data.calendar, defaultSettings.calendar, {
+			remindOnThisDevice: oneOf(remindModes),
+			snoozeMinutes: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 240,
+			clock: oneOf(clockModes)
+		}),
+		updates: section(data.updates, defaultSettings.updates, {
+			serverRepo: (v) => typeof v === 'string' && (v === '' || /^[\w.-]+\/[\w.-]+$/.test(v))
+		}),
+		sync: section(data.sync, defaultSettings.sync, {
+			color: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
+		}),
+		typesSetOnce: Array.isArray(data.typesSetOnce)
+			? data.typesSetOnce.filter((k): k is string => typeof k === 'string')
+			: []
+	}
+}
+
+/** Takes each saved value only if it has the same type as its default (and passes any extra check). */
+function section<T extends object>(
+	saved: unknown,
+	defaults: T,
+	checks: { [K in keyof T]?: (value: unknown) => boolean } = {}
+): T {
+	const result = { ...defaults }
+	if (!isRecord(saved)) return result
+	for (const key of Object.keys(defaults) as (keyof T & string)[]) {
+		const value = saved[key]
+		const check = checks[key] ?? ((v: unknown) => typeof v === typeof defaults[key])
+		if (value !== undefined && check(value)) result[key] = value as T[typeof key]
+	}
+	return result
+}
+
+/** A check that a saved value is one of a list's. */
+const oneOf = (values: readonly unknown[]) => (v: unknown) => values.includes(v)
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

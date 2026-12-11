@@ -1,0 +1,364 @@
+import { describe, expect, mock, test } from 'bun:test'
+import type { TFile } from 'obsidian'
+import { parseCell } from './address'
+import { setInput } from './edit'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import { Workbook } from './engine/workbook'
+import { readSheetNote, sheetBlock } from './format'
+import type { Spreadsheet } from './model'
+
+/*
+	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
+	`onUnloadFile` and `setData` copy Obsidian 1.15.1's own (read from the running app), over a vault
+	held in memory. The grid (`mount.ts`) and the session's runes can't run here, so `SheetSession` is
+	a stand-in holding a spreadsheet, a cell being typed and the selection.
+*/
+
+/** What Obsidian's `TextFileView` does that the spreadsheet view relies on (Obsidian 1.15.1). */
+class TextFileViewStandIn {
+	app: FakeApp
+	file: TFile | null = null
+	data: string | null = ''
+	lastSavedData: string | null = null
+	savePromise: Promise<void> | null = null
+	dirty = false
+	saveRequests = 0
+	contentEl = { addClass() {}, empty() {} }
+	scope: unknown = null
+	constructor(public leaf: { app: FakeApp }) {
+		this.app = leaf.app
+	}
+	get saving() {
+		return this.savePromise !== null
+	}
+	registerEvent(ref: { off(): void }) {
+		void ref
+	}
+	register(cleanup: () => void) {
+		void cleanup
+	}
+	requestSave() {
+		this.dirty = true
+		this.saveRequests++
+	}
+	getViewData(): string {
+		return this.data ?? ''
+	}
+	setViewData(_data: string, _clear: boolean) {}
+	clear() {}
+	setEphemeralState(_state: unknown) {}
+	async onRename(_file: TFile) {}
+	async save(clear?: boolean) {
+		this.dirty = false
+		while (this.savePromise !== null) await this.savePromise.catch(() => {})
+		const file = this.file
+		if (!file) return
+		const text = this.getViewData()
+		if (this.lastSavedData !== text && this.lastSavedData !== null) {
+			this.data = text
+			this.lastSavedData = text
+			this.savePromise = this.app.vault.modify(file, text)
+			try {
+				await this.savePromise
+			} finally {
+				this.savePromise = null
+			}
+			if (clear) {
+				this.data = null
+				this.lastSavedData = null
+				this.clear()
+			}
+		}
+	}
+	async onClose() {
+		this.contentEl.empty()
+		await this.loadFile(null)
+	}
+	async loadFile(file: TFile | null) {
+		const previous = this.file
+		if (previous === file) return false
+		if (previous) await this.onUnloadFile(previous)
+		this.file = null
+		if (file) {
+			this.file = file
+			await this.onLoadFile(file)
+		}
+		return true
+	}
+	async onUnloadFile(_file: TFile) {
+		await this.save(true)
+	}
+	async onLoadFile(file: TFile) {
+		const text = await this.app.vault.read(file)
+		this.lastSavedData = text
+		this.setData(text, true)
+	}
+	setData(text: string, clear: boolean) {
+		if (this.data === text && !clear) return
+		this.data = text
+		this.setViewData(text, clear)
+	}
+}
+
+/** The session, without runes: a spreadsheet, a cell being typed, the selection, and calls counted. */
+class SessionStandIn {
+	spreadsheet: Spreadsheet = spreadsheetWith({})
+	file: string | null = null
+	path: string | null = null
+	selection: unknown = null
+	pendingScroll: unknown = null
+	pendingReveal: unknown = null
+	pendingChart: unknown = null
+	sheetId = 's1'
+	refreshes = 0
+	/** A cell being typed in, not committed yet. */
+	typing: { cell: string; text: string } | null = null
+	markdown = { clear() {}, clearValues() {} }
+	constructor(
+		public host: unknown,
+		public onChange: (spreadsheet: Spreadsheet) => void
+	) {}
+	get workbook() {
+		return new Workbook(this.spreadsheet)
+	}
+	load(spreadsheet: Spreadsheet, _fresh: boolean) {
+		this.spreadsheet = spreadsheet
+	}
+	/** A change made in the grid. */
+	type(cell: string, text: string) {
+		this.spreadsheet = setInput(this.spreadsheet, 's1', parseCell(cell)!, text)
+		this.onChange(this.spreadsheet)
+	}
+	commitEdit(_then: unknown) {
+		const typing = this.typing
+		this.typing = null
+		if (typing) this.type(typing.cell, typing.text)
+	}
+	refreshExternal() {
+		this.refreshes++
+	}
+	showSheet(sheetId: string) {
+		this.sheetId = sheetId
+	}
+	select(at: unknown) {
+		this.selection = at
+	}
+}
+
+/** Event callbacks by name, for `on`/`trigger` stand-ins. */
+type Handlers = Map<string, (() => void)[]>
+const on = (handlers: Handlers) => (name: string, callback: () => void) => {
+	handlers.set(name, [...(handlers.get(name) ?? []), callback])
+	return { off() {} }
+}
+
+mock.module('obsidian', () => ({
+	TextFileView: TextFileViewStandIn,
+	Component: class {},
+	Scope: class {},
+	Notice: class {},
+	MarkdownRenderer: {},
+	Menu: class {},
+	Modal: class {},
+	Setting: class {},
+	setIcon: () => {},
+	// Runs at once: the waits don't matter here.
+	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
+}))
+mock.module('./mount', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
+mock.module('./session.svelte', () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+
+const { SheetView } = await import('./view')
+
+/** A spreadsheet note's text holding `cells`. */
+const noteText = (cells: Record<string, string>) => `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith(cells))}\n`
+
+/** A cell's input in a note's text. */
+const inputIn = (text: string, cell: string) => readSheetNote(text).spreadsheet.cells.find((c) => c.cell === cell)?.input
+
+type FakeApp = ReturnType<typeof fakeApp>['app']
+
+/**
+ * A vault in memory: `outside()` writes a note as sync or another pane would. `holdReads()` makes reads
+ * wait until `releaseReads()`, answering with the text on disk when they were asked. `duringWrite` runs
+ * while a save's write is under way (after the text landed, before the save finishes).
+ */
+function fakeApp(notes: Record<string, string>) {
+	const disk = new Map(Object.entries(notes).map(([name, text]) => [`${name}.md`, text]))
+	const files = new Map([...disk.keys()].map((path) => [path, { path, basename: path.replace(/\.md$/, ''), extension: 'md' } as unknown as TFile]))
+	const workspaceHandlers: Handlers = new Map()
+	let holding = false
+	const held: (() => void)[] = []
+	let views: { onModify(file: TFile): void }[] = []
+	const state = { duringWrite: null as (() => Promise<void>) | null }
+	const modified = (file: TFile) => {
+		for (const view of views) view.onModify(file)
+	}
+	const app = {
+		vault: {
+			read: (file: TFile) =>
+				new Promise<string>((resolve) => {
+					const text = disk.get(file.path)!
+					if (holding) held.push(() => resolve(text))
+					else resolve(text)
+				}),
+			modify: async (file: TFile, text: string) => {
+				// Obsidian writes through the adapter before it says the file changed (the save is under way then).
+				await Promise.resolve()
+				disk.set(file.path, text)
+				modified(file)
+				const during = state.duringWrite
+				state.duringWrite = null
+				await during?.()
+			}
+		},
+		metadataCache: { on: on(new Map()) },
+		workspace: { on: on(workspaceHandlers), trigger: (name: string) => workspaceHandlers.get(name)?.forEach((callback) => callback()) },
+		scope: {},
+		loadLocalStorage: () => true,
+		saveLocalStorage: () => {}
+	}
+	return {
+		app,
+		state,
+		file: (name: string) => files.get(`${name}.md`)!,
+		disk: (name: string) => disk.get(`${name}.md`)!,
+		/** Another device or pane writes the note. */
+		outside: (name: string, text: string) => {
+			disk.set(`${name}.md`, text)
+			modified(files.get(`${name}.md`)!)
+		},
+		holdReads: () => void (holding = true),
+		releaseReads: async () => {
+			holding = false
+			for (const answer of held.splice(0)) answer()
+			await Bun.sleep(0)
+		},
+		watch: (view: { onModify(file: TFile): void }) => void (views = [view])
+	}
+}
+
+/** What `TextFileView` has at run time beyond Obsidian's typings (`loadFile` opens a note in the view). */
+type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
+
+/** A spreadsheet view in the stand-in vault, with the note `name` open. */
+async function openView(notes: Record<string, string>, name: string) {
+	const vault = fakeApp(notes)
+	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} } }
+	const view = new SheetView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} })
+	await view.onOpen()
+	vault.watch(view)
+	const opened = view as typeof view & LoadsFiles
+	await opened.loadFile(vault.file(name))
+	const session = view.session as unknown as SessionStandIn
+	return { vault, view: opened, session }
+}
+
+/** Lets queued saves and outside changes run. */
+const settle = () => Bun.sleep(5)
+
+describe('the selection’s sum', () => {
+	test('the view shows it beside its own tabs, not in Obsidian’s status bar', async () => {
+		const { session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const host = session.host as { showsSum?: boolean; setStatus?: unknown }
+		expect(host.showsSum).toBe(true)
+		expect(host.setStatus).toBeUndefined()
+	})
+})
+
+describe('closing the view', () => {
+	test('saves what was changed and what is being typed, as Obsidian’s own close does', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		session.typing = { cell: 'A3', text: '3' }
+		await view.onClose()
+		expect(inputIn(vault.disk('Budget'), 'A2')).toBe('2')
+		expect(inputIn(vault.disk('Budget'), 'A3')).toBe('3')
+	})
+})
+
+describe('values another spreadsheet sends once read in the background', () => {
+	test('formulas reading outside values are calculated again', async () => {
+		const { vault, session } = await openView({ Budget: noteText({ B1: '={{Rates:A1}}*2' }) }, 'Budget')
+		const before = session.refreshes
+		vault.app.workspace.trigger('oxidian:values-arrived')
+		expect(session.refreshes).toBe(before + 1)
+	})
+})
+
+describe('renaming the open note', () => {
+	test('a link to a cell still selects it; a link that came before the read never reaches the next note shown', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		const file = vault.file('Budget') as unknown as { path: string; basename: string }
+		file.path = 'Budget 2026.md'
+		file.basename = 'Budget 2026'
+		await view.onRename(file as unknown as TFile)
+		expect(session.path).toBe('Budget 2026.md')
+		view.setEphemeralState({ subpath: '#B12' })
+		expect(session.selection).toMatchObject({ active: { row: 11, col: 1 } })
+		// Another note opened in the same pane shows its own last view, not B12.
+		session.selection = null
+		await view.loadFile(vault.file('Other'))
+		expect(session.selection).toBeNull()
+	})
+})
+
+describe('a link’s cell waiting for its note to be read', () => {
+	test('is shown in that note only', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }), Other: noteText({ A1: '2' }) }, 'Budget')
+		// As when the link arrives before Budget is shown (the session still shows another note).
+		session.file = 'Elsewhere.md'
+		view.setEphemeralState({ subpath: '#B12' })
+		session.selection = null
+		await view.loadFile(vault.file('Other'))
+		expect(session.selection).toBeNull()
+	})
+})
+
+describe('saving while a change arrives from elsewhere', () => {
+	test('a save due while an outside change is being read waits for it, and both changes are kept', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1', B1: 'b' }) }, 'Budget')
+		session.type('A1', 'ours')
+		vault.holdReads()
+		vault.outside('Budget', noteText({ A1: '1', B1: 'theirs' }))
+		// The 2 s save fires while the outside change is still being read (a big note: the read takes longer).
+		const saving = view.save()
+		await settle()
+		await vault.releaseReads()
+		await saving
+		await settle()
+		// The merge asked for a save of its own (the debounced one); run it as Obsidian would.
+		await view.save()
+		await settle()
+		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('ours')
+		expect(inputIn(vault.disk('Budget'), 'B1')).toBe('theirs')
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'A1')?.input).toBe('ours')
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'B1')?.input).toBe('theirs')
+	})
+
+	test('a change landing while our save is under way is taken in once the save is done', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1', B1: 'b' }) }, 'Budget')
+		session.type('A1', 'ours')
+		// Another device saw our save and changed B1 before ours had finished.
+		vault.state.duringWrite = async () => vault.outside('Budget', noteText({ A1: 'ours', B1: 'theirs' }))
+		await view.save()
+		await settle()
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'B1')?.input).toBe('theirs')
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'A1')?.input).toBe('ours')
+	})
+
+	test('our own save’s write isn’t taken for an outside change', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A1', '2')
+		const loads: Spreadsheet[] = []
+		const load = session.load.bind(session)
+		session.load = (spreadsheet, fresh) => {
+			loads.push(spreadsheet)
+			load(spreadsheet, fresh)
+		}
+		await view.save()
+		await settle()
+		expect(loads).toEqual([])
+		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
+	})
+})

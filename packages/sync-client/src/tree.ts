@@ -1,0 +1,99 @@
+import type { FileKind } from '@oxidian/protocol';
+import type { LocalStore } from './ports';
+
+/** The last synced state of one path: what both the disk and the server agreed on. */
+export interface TreeRecord {
+	path: string;
+	fileId: string;
+	kind: FileKind;
+	version: number;
+	/** Blob: the content hash. Note: the hash of `text`. */
+	hash: string;
+	size: number;
+	/** The disk's mtime when it was last agreed, so unchanged files aren't read again. */
+	mtime: number;
+	/** When this record was written (this device's clock). See `unchanged`. */
+	seen?: number;
+}
+
+/**
+ * A file changed within this long of being recorded may have changed again in the same clock tick (file systems
+ * keep times to a second or two at worst), so its time and size alone don't prove it's unchanged.
+ */
+export const RACY_MS = 2000;
+
+/**
+ * Whether the disk's time and size prove a file is as recorded. Not for a record made within RACY_MS of the
+ * file's own time: a second write in the same tick would look the same. Then the content is checked instead,
+ * until the file is older than that.
+ */
+export function unchanged(rec: TreeRecord | undefined, stat: { mtime: number; size: number }): boolean {
+	if (!rec || rec.mtime !== stat.mtime || rec.size !== stat.size) return false;
+	// Within the window either side: a file dated in the future (a camera's wrong clock) isn't re-read forever.
+	return rec.seen === undefined || Math.abs(rec.mtime - rec.seen) >= RACY_MS;
+}
+
+const P = 'tree:';
+const F = 'fid:';
+
+/** The synced tree, by path and by file id. It's how a delete made while Oxidian was off is recognised. */
+export class TreeStore {
+	private byPath = new Map<string, TreeRecord>();
+	private byId = new Map<string, string>();
+
+	constructor(
+		private readonly store: LocalStore,
+		private readonly now: () => number = Date.now
+	) {}
+
+	async load(): Promise<void> {
+		for (const key of await this.store.keys(P)) {
+			const rec = await this.store.get<TreeRecord>(key);
+			if (rec) this.remember(rec);
+		}
+	}
+
+	get(path: string): TreeRecord | undefined {
+		return this.byPath.get(path);
+	}
+
+	byFile(fileId: string): TreeRecord | undefined {
+		const path = this.byId.get(fileId);
+		return path ? this.byPath.get(path) : undefined;
+	}
+
+	get size(): number {
+		return this.byPath.size;
+	}
+
+	all(): TreeRecord[] {
+		return [...this.byPath.values()];
+	}
+
+	async set(record: TreeRecord): Promise<void> {
+		const rec = { ...record, seen: this.now() };
+		const old = this.byId.get(rec.fileId);
+		if (old && old !== rec.path) await this.delete(old);
+		const prev = this.byPath.get(rec.path);
+		if (prev && prev.fileId !== rec.fileId) this.byId.delete(prev.fileId);
+		this.remember(rec);
+		await this.store.set(P + rec.path, rec);
+		await this.store.set(F + rec.fileId, rec.path);
+	}
+
+	async delete(path: string): Promise<void> {
+		const rec = this.byPath.get(path);
+		if (!rec) return;
+		this.byPath.delete(path);
+		if (this.byId.get(rec.fileId) === path) {
+			this.byId.delete(rec.fileId);
+			await this.store.delete(F + rec.fileId);
+		}
+		await this.store.delete(P + path);
+	}
+
+	private remember(rec: TreeRecord) {
+		this.byPath.set(rec.path, rec);
+		this.byId.set(rec.fileId, rec.path);
+	}
+}

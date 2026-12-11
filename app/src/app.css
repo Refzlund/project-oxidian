@@ -1,0 +1,138 @@
+/*
+	──────────────────────────────
+	        The app's look
+	──────────────────────────────
+	Material-You-like tokens, light and dark from the phone's setting (prefers-color-scheme).
+	Components read only these variables; events use their calendar's own colour.
+
+	→ Safe areas: the root layout pads by env(safe-area-inset-*), so screens never sit under
+	  the status bar or the gesture bar.
+*/
+
+:root {
+	color-scheme: light dark;
+	--font: system-ui, 'Roboto', 'Segoe UI', sans-serif;
+	--radius-s: 10px;
+	--radius-m: 16px;
+	--radius-l: 28px;
+	--tap: 48px;
+	--safe-top: env(safe-area-inset-top, 0px);
+	--safe-bottom: env(safe-area-inset-bottom, 0px);
+	--safe-left: env(safe-area-inset-left, 0px);
+	--safe-right: env(safe-area-inset-right, 0px);
+
+	--bg: #fdfbff;
+	--surface: #f3f1f8;
+	--surface-2: #e9e7ef;
+	--surface-3: #dedce6;
+	--on-bg: #1b1b21;
+	--muted: #5d5e6a;
+	--faint: #9a9aa6;
+	--outline: #c6c5d0;
+	--primary: #4f5bd5;
+	--on-primary: #ffffff;
+	--primary-container: #dfe0ff;
+	--on-primary-container: #0e1665;
+	--danger: #ba1a1a;
+	--danger-container: #ffdad6;
+	--warning: #8a5100;
+	--warning-container: #ffdcbd;
+	--now: #e53935;
+	--sunday: #d93025;
+	--scrim: rgb(0 0 0 / 0.4);
+	--shadow: 0 2px 6px rgb(0 0 0 / 0.15), 0 8px 24px rgb(0 0 0 / 0.12);
+
+	--ink-default: #1b1b21;
+	--ink-muted: #6b6b78;
+	--ink-accent: var(--primary);
+	--ink-red: #e03131;
+	--ink-orange: #e8590c;
+	--ink-yellow: #f08c00;
+	--ink-green: #2f9e44;
+	--ink-cyan: #1098ad;
+	--ink-blue: #1c7ed6;
+	--ink-purple: #7048e8;
+	--ink-pink: #d6336c;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #000000;
+		--surface: #18181c;
+		--surface-2: #222228;
+		--surface-3: #2e2e35;
+		--on-bg: #e5e4ec;
+		--muted: #a8a8b4;
+		--faint: #6e6e7a;
+		--outline: #3a3a44;
+		--primary: #b9c0ff;
+		--on-primary: #1c2678;
+		--primary-container: #343f91;
+		--on-primary-container: #dfe0ff;
+		--danger: #ffb4ab;
+		--danger-container: #690005;
+		--warning: #ffb871;
+		--warning-container: #4a2800;
+		--now: #ff6b6b;
+		--sunday: #ff7a70;
+		--scrim: rgb(0 0 0 / 0.6);
+		--shadow: 0 2px 6px rgb(0 0 0 / 0.5), 0 8px 24px rgb(0 0 0 / 0.5);
+		--ink-default: #e8e8ee;
+		--ink-muted: #a0a0ac;
+		--ink-red: #ff6b6b;
+		--ink-orange: #ff922b;
+		--ink-yellow: #fcc419;
+		--ink-green: #51cf66;
+		--ink-cyan: #3bc9db;
+		--ink-blue: #4dabf7;
+		--ink-purple: #9775fa;
+		--ink-pink: #f06595;
+	}
+}
+
+* {
+	box-sizing: border-box;
+	-webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	background: var(--bg);
+	color: var(--on-bg);
+	font-family: var(--font);
+	font-size: 16px;
+	line-height: 1.4;
+	overscroll-behavior: none;
+}
+
+button,
+input,
+select,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+:focus-visible {
+	outline: 2px solid var(--primary);
+	outline-offset: 2px;
+}
+
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	* {
+		transition: none !important;
+		animation: none !important;
+		scroll-behavior: auto !important;
+	}
+}

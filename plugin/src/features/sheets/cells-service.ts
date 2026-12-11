@@ -1,0 +1,335 @@
+/*
+	──────────────────────────────
+	   Spreadsheets for variables
+	──────────────────────────────
+	Where spreadsheets meet the Variables feature, both ways:
+	- other notes read cells: `{{Budget:A6}}` and `{{Budget:A1:C4}}` (`VariablesService.cellReader`)
+	- a sheet's named cells (`$total =SUM(A1:A3)`, `{{$total = SUM(A1:A3)}}`) become the note's variables, which Variables' own
+	  sync writes to `variables` (`addValueProvider`)
+	- formulas in a sheet read `$names` and `{{…}}` they don't define through Variables, as any note's
+	  text would (`resolver`); its own `$names` are only its named cells, never its saved `variables`
+
+	→ KEY: one calculated workbook per spreadsheet note, kept per path and modification time, built
+	  from the note's text as saved (not from an open view's unsaved changes).
+	→ GOTCHA: the cell reader is synchronous but reading a note isn't. A note not read yet answers
+	  "Loading…" (as does every workbook built from it meanwhile) until its text arrives. Then every
+	  workbook is built again when next asked for (one of them may have read "Loading…"), Variables is
+	  invalidated, Markdown panes redraw, and other views (the sheet view, embeds, blocks, drawings, charts)
+	  hear `onValuesArrived` and ask again.
+	→ GOTCHA: two notes can read each other's cells (see `note-loops.ts`).
+	→ NOTE: a range's error cells stay error values (`{error, message}`), so `SUM({{Budget:A1:A3}})` is
+	  the error, a chart shows a gap, and a note's table shows the reason on hover.
+*/
+
+import { MarkdownView, type App, type TFile } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { cellErrorFromText, isCellError, type CellValue, type Spreadsheet } from './model'
+import { hasSheetFlag, parseSheet, readSheetNote } from './format'
+import { splitInput } from './engine/input'
+import { Workbook, type ExternalResolver } from './engine/workbook'
+import { NoteLoops } from './note-loops'
+import { sortedSheets } from './tabs'
+import type { SheetRangeReference } from './address'
+import type { Resolver, Result } from '../variables/expression'
+import { formatValue } from '../variables/expression'
+import { variablesBefore } from '../variables/brace-suggest'
+import { parseReference } from '../variables/reference'
+import { variablesProperty, type VariablesService } from '../variables/service'
+import { refreshVariables } from '../variables/live-preview'
+import type { EditorView } from '@codemirror/view'
+import type { Evaluation } from '../variables/evaluate'
+import { triggerValuesArrived } from '../../shared/values-arrived'
+
+/** A spreadsheet note's text and its workbook (built when first asked for). */
+interface Entry {
+	mtime: number
+	text: string
+	workbook: Workbook | null
+	/** Sheet ids by name (lower case), and the first sheet's id. */
+	sheets: Map<string, string>
+	first: string
+}
+
+/** A calculated value as Variables reads it: errors as their code and reason. */
+function toResult(value: CellValue, from: string): Result {
+	if (isCellError(value)) return { error: value.message ? `${value.error} ${value.message}` : value.error }
+	return { value, from }
+}
+
+/** A value from Variables as a cell reads it: numbers, text, TRUE/FALSE and error values as they are, anything else as text. */
+function toCellValue(value: unknown): CellValue {
+	if (value === null || value === undefined) return null
+	if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value
+	// Another sheet's error cell in a range (`{{Budget:A1:A3}}`): an error here too, so SUM gives the error.
+	if (isCellError(value)) return value
+	return formatValue(value)
+}
+
+/** How many blocks' workbooks are kept between evaluations of their notes (the ones asked for last). */
+const blockMemoLimit = 64
+
+/** An `oxidian-sheet` block's workbook, kept between evaluations of its note while its text stays the same. */
+interface BlockMemo {
+	/** Null when the block names no cells, so it gives none and isn't calculated. */
+	workbook: Workbook | null
+	/** What its formulas read through: the evaluation asking now (its values above the block). */
+	resolver: Resolver
+}
+
+/** Whether a sheet's text holds a named cell (`$total =SUM(A1:A3)`, `{{$total = SUM(A1:A3)}}`, also inside text). */
+const namesCells = (spreadsheet: Spreadsheet) =>
+	spreadsheet.cells.some((cell) => {
+		const shape = splitInput(cell.input)
+		if (shape.kind === 'template') return shape.parts.some((part) => part.name !== undefined)
+		return shape.kind === 'formula' && shape.name !== undefined
+	})
+
+/** A `{{…}}` read through Variables as a formula takes it: a value, a range of them, or `#REF!` with the reason. */
+function referenceValue(result: Result): CellValue | CellValue[][] {
+	if ('error' in result) {
+		// Another sheet's error cell (`toResult` writes `#N/A Not found`) keeps its code, so `IFNA` and
+		// `ERROR.TYPE` see what it is; anything else that can't be read is `#REF!`. (A `#REF!` read through
+		// other notes says so once, not once per note.)
+		const cellError = cellErrorFromText(result.error)
+		if (cellError && cellError.error !== '#REF!') return cellError
+		const message = result.error.replace(/^(#REF!(\s+|$))+/, '')
+		return message ? { error: '#REF!', message } : { error: '#REF!' }
+	}
+	const value = result.value
+	if (Array.isArray(value) && value.every((row) => Array.isArray(row))) return (value as unknown[][]).map((row) => row.map(toCellValue))
+	if (Array.isArray(value)) return [value.map(toCellValue)]
+	return toCellValue(value)
+}
+
+/** Spreadsheet notes' cells and named cells for Variables, and Variables' values for spreadsheets. */
+export class SheetCells {
+	#entries = new Map<string, Entry>()
+	#loops = new NoteLoops<Workbook>()
+	#loading = new Set<string>()
+	#refresh: number | null = null
+	/** Blocks' workbooks by note path and block text, the one asked for last at the end (`blockCells`). */
+	#blocks = new Map<string, BlockMemo>()
+
+	constructor(
+		private plugin: OxidianPlugin,
+		private service: VariablesService,
+		private enabled: () => boolean
+	) {}
+
+	get #app(): App {
+		return this.plugin.app
+	}
+
+	/** Whether a file is a spreadsheet note (by its frontmatter). */
+	isSheet(file: TFile): boolean {
+		return file.extension === 'md' && hasSheetFlag(this.#app.metadataCache.getFileCache(file)?.frontmatter)
+	}
+
+	/** Keeps the cache in step with the vault: new text on change, new paths on rename, nothing on delete. */
+	register() {
+		const { app } = this.plugin
+		this.plugin.registerEvent(
+			app.metadataCache.on('changed', (file, data) => {
+				// Any note's values may be what a sheet's formulas read: workbooks are built again when next asked for.
+				this.invalidateWorkbooks()
+				if (!this.#entries.has(file.path) && !this.isSheet(file)) return
+				this.#store(file, data)
+			})
+		)
+		this.plugin.registerEvent(
+			app.vault.on('rename', (file, old) => {
+				const entry = this.#entries.get(old)
+				if (!entry) return
+				this.#entries.delete(old)
+				this.#entries.set(file.path, { ...entry, workbook: null })
+			})
+		)
+		this.plugin.registerEvent(app.vault.on('delete', (file) => void this.#entries.delete(file.path)))
+	}
+
+	#store(file: TFile, text: string) {
+		const { spreadsheet } = readSheetNote(text)
+		const sheets = new Map(spreadsheet.sheets.map((s) => [s.name.toLowerCase(), s.sheet]))
+		this.#entries.set(file.path, { mtime: file.stat.mtime, text, workbook: null, sheets, first: sortedSheets(spreadsheet)[0].sheet })
+	}
+
+	/** A note's entry when its text is known and current; starts reading it otherwise. */
+	#entry(file: TFile): Entry | null {
+		const entry = this.#entries.get(file.path)
+		if (entry && entry.mtime === file.stat.mtime) return entry
+		if (!this.#loading.has(file.path)) {
+			this.#loading.add(file.path)
+			this.#app.vault
+				.cachedRead(file)
+				.then((text) => {
+					this.#store(file, text)
+					// Workbooks built while this note was loading read "Loading…" from it (a chain: a note shows
+					// `{{C:A1}}`, C's A1 reads `{{B:A1}}`): they are built again when next asked for.
+					this.invalidateWorkbooks()
+					this.#valuesArrived()
+				})
+				.catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path}`, error))
+				.finally(() => this.#loading.delete(file.path))
+		}
+		return entry ?? null
+	}
+
+	/** An entry's workbook, built now if needed; null for a loop between notes that can't be followed (`note-loops.ts`). */
+	#workbook(path: string, entry: Entry): Workbook | null {
+		if (entry.workbook) return entry.workbook
+		return this.#loops.workbook(
+			path,
+			() => new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path)),
+			(workbook) => (entry.workbook = workbook)
+		)
+	}
+
+	/** `{{Budget:A1:C4}}`: cells of a spreadsheet note, or null when the note isn't one (it reads a property then). */
+	readCells(file: TFile, cells: SheetRangeReference): Result | null {
+		if (!this.enabled() || !this.isSheet(file)) return null
+		const entry = this.#entry(file)
+		if (!entry) return { error: 'Loading the spreadsheet…' }
+		const workbook = this.#workbook(file.path, entry)
+		if (!workbook) return { error: 'These notes read each other’s cells in a circle' }
+		const sheetId = cells.sheet === undefined ? entry.first : entry.sheets.get(cells.sheet.toLowerCase())
+		if (!sheetId) return { error: `No sheet “${cells.sheet}” in ${file.basename}` }
+		const { range } = cells
+		if (range.start.row === range.end.row && range.start.col === range.end.col) return toResult(workbook.value(sheetId, range.start.row, range.start.col), file.path)
+		// Error cells stay error values (with their reason): calculations over the range give the error, a
+		// chart leaves a gap, and a note's table shows the code with the reason on hover.
+		return { value: workbook.range(sheetId, range), from: file.path }
+	}
+
+	/** A spreadsheet note's named cells as its variables (`total` → its value); empty for other notes. */
+	namedCells(file: TFile, text: string): Map<string, Result> {
+		const out = new Map<string, Result>()
+		if (!this.enabled() || !hasSheetFlag(this.#app.metadataCache.getFileCache(file)?.frontmatter)) return out
+		let entry = this.#entries.get(file.path)
+		if (!entry || entry.text !== text) {
+			this.#store(file, text)
+			entry = this.#entries.get(file.path)!
+		}
+		const workbook = this.#workbook(file.path, entry)
+		if (!workbook) return out
+		for (const named of workbook.namedCells()) out.set(named.name, toResult(named.value, file.path))
+		return out
+	}
+
+	/**
+	 * The named cells of one `oxidian-sheet` block inside a note, for `VariablesService.sheetBlockReader`:
+	 * the note's evaluation asks at the block's place, with a resolver that sees what's assigned above it,
+	 * and the cells then count as assignments from the block's end (text below sees them, as do other
+	 * notes through the saved `variables`). A spreadsheet note's own sheet gives none here: its named cells
+	 * are `namedCells`, saved through `addValueProvider`.
+	 *
+	 * → NOTE: the note is evaluated on every keystroke, so a block's workbook is kept while its text stays
+	 *   the same; each evaluation only recalculates the formulas reading the note or the clock
+	 *   (`refreshExternal`), with this evaluation's `resolver`. A block naming no cells isn't calculated.
+	 */
+	blockCells(file: TFile, source: string, resolver: Resolver): { name: string; result: Result }[] {
+		if (!this.enabled() || hasSheetFlag(this.#app.metadataCache.getFileCache(file)?.frontmatter)) return []
+		const key = `${file.path}\n${source}`
+		let memo = this.#blocks.get(key)
+		if (memo) {
+			// Asked for last, so kept longest.
+			this.#blocks.delete(key)
+			memo.resolver = resolver
+			memo.workbook?.refreshExternal()
+		} else {
+			memo = this.#blockMemo(source, resolver)
+			while (this.#blocks.size >= blockMemoLimit) this.#blocks.delete(this.#blocks.keys().next().value!)
+		}
+		this.#blocks.set(key, memo)
+		if (!memo.workbook) return []
+		return memo.workbook.namedCells().map((named) => ({ name: named.name, result: toResult(named.value, file.path) }))
+	}
+
+	/** A block's workbook, reading through whichever resolver the memo holds at the time (see `blockCells`). */
+	#blockMemo(source: string, resolver: Resolver): BlockMemo {
+		const memo: BlockMemo = { workbook: null, resolver }
+		const spreadsheet = parseSheet(source)
+		if (!namesCells(spreadsheet)) return memo
+		memo.workbook = new Workbook(spreadsheet, {
+			variable: (name) => {
+				const result = memo.resolver.variable(name)
+				return 'error' in result ? undefined : toCellValue(result.value)
+			},
+			reference: (raw) => {
+				const target = parseReference(raw)
+				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
+				return referenceValue(memo.resolver.reference(target))
+			}
+		})
+		return memo
+	}
+
+	/**
+	 * Where a spreadsheet note's formulas read `$names` and `{{…}}` it doesn't define: Variables, as from
+	 * that note's text. Its own `$names` are only its named cells (the workbook looks those up before asking
+	 * here), so a name it doesn't define is unknown. Its own saved `variables` are off limits, as in any note
+	 * (`evaluateNote`): they are only what saving writes for other notes, and may have been edited by hand.
+	 */
+	resolver(path: string): ExternalResolver {
+		return {
+			variable: () => undefined,
+			reference: (raw) => {
+				const target = parseReference(raw)
+				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
+				const context = this.service.contextFor(path)
+				const own = !target.note || context.isThisNote(target.note)
+				if (own && target.kind === 'variable') return { error: '#REF!', message: `This spreadsheet’s own variables are its named cells: write $${target.name}.` }
+				if (own && target.kind === 'property' && target.name.trim().toLowerCase() === variablesProperty) {
+					return { error: '#REF!', message: 'This note’s saved variables can only be read from other notes.' }
+				}
+				return referenceValue(context.external(target))
+			}
+		}
+	}
+
+	/**
+	 * Where the formulas of an `oxidian-sheet` block inside a note read `$names` and `{{…}}`: as seen at the
+	 * block's place in the note (values assigned above it), as a calculation there would see them.
+	 * @param noteText - the note's text now (its open editor's, which may not be saved)
+	 * @param position - where the block starts in that text
+	 */
+	resolverAt(path: string, noteText: string, position: number): ExternalResolver {
+		// (Worked out on first use: most blocks read nothing from the note.)
+		let evaluation: Evaluation | null = null
+		const seen = () => (evaluation ??= this.service.evaluate(this.service.scan(noteText, path), path))
+		return {
+			variable: (name) => {
+				const result = seen().valueAt(name, position)
+				return 'error' in result ? undefined : toCellValue(result.value)
+			},
+			reference: (raw) => {
+				const target = parseReference(raw)
+				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
+				return referenceValue(seen().resolve(target, position))
+			},
+			// What a `{{$x}}` in the block reads: the variables assigned above it.
+			visibleVariables: () => variablesBefore(seen(), position)
+		}
+	}
+
+	/** Forgets every workbook (formulas may read values that changed); each is built again when next asked for. */
+	invalidateWorkbooks() {
+		for (const entry of this.#entries.values()) entry.workbook = null
+	}
+
+	/** A note's text arrived after a reference asked for it: Variables evaluates again and open notes redraw. */
+	#valuesArrived() {
+		if (this.#refresh !== null) return
+		this.#refresh = window.setTimeout(() => {
+			this.#refresh = null
+			this.service.invalidate()
+			// Views other than Markdown panes (the sheet view, embeds, blocks, drawings, chart blocks) ask again on this.
+			triggerValuesArrived(this.#app)
+			for (const leaf of this.#app.workspace.getLeavesOfType('markdown')) {
+				if (!(leaf.view instanceof MarkdownView)) continue
+				const cm = (leaf.view.editor as unknown as { cm?: EditorView }).cm
+				cm?.dispatch({ effects: refreshVariables.of(null) })
+				if (leaf.view.getMode() === 'preview') leaf.view.previewMode.rerender(true)
+			}
+		}, 50)
+	}
+}

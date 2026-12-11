@@ -1,0 +1,220 @@
+/*
+	──────────────────────────────
+	   The Sharing view, wired in
+	──────────────────────────────
+	Opens the Sharing view (command, file and folder menus in Obsidian and Notebook Navigator) and keeps the
+	vault's own marks for Private folders up to date (see `guards.ts`): the owner labels, the banner on someone
+	else's file in a Private folder, the notice when such files arrive, and the move warnings.
+*/
+
+import { MarkdownView, Notice, TFile, TFolder, type MenuItem, type TAbstractFile } from 'obsidian'
+import { olderVersion, type PathSetting, type PersonId, type SharingTree } from '@oxidian/protocol'
+import type OxidianPlugin from '../../../main'
+import type { SyncController } from '../index'
+import { syncRenames } from '../vault-fs'
+import { moveWarning, newArrivals, ownerCss, theirsInPrivate, type TheirsInPrivate } from './guards'
+import { SharingModal, SHARING_SERVER } from './modal'
+import { addedNotice, sharedInPrivateBanner } from './wording'
+
+/** File ids already announced (v2: ids; v1 held paths, which re-announced a file after every move). */
+const SEEN_KEY = 'oxidian-sharing-seen-v2'
+/** How long after the last vault change the marks are looked at again. */
+const REFRESH_DELAY_MS = 4000
+/** How long the events of one folder rename take to arrive (the folder's and each file's). */
+const MOVE_SETTLE_MS = 400
+
+interface NavigatorMenus {
+	registerFileMenu?(fn: (ctx: { addItem(cb: (item: MenuItem) => void): void; file: TFile }) => void): () => void
+	registerFolderMenu?(fn: (ctx: { addItem(cb: (item: MenuItem) => void): void; folder: TFolder }) => void): () => void
+}
+
+export class SharingFeature {
+	private settings: PathSetting[] = []
+	private theirs: TheirsInPrivate[] = []
+	/** Owner of each file the person sees, while they have a Private folder (for the move warnings). */
+	private owners = new Map<string, PersonId>()
+	private names = new Map<PersonId, string>()
+	private styleEl: HTMLStyleElement | null = null
+	private timer: number | null = null
+	private moves: { from: string; to: string }[] = []
+	private folderMoves = new Map<string, string>()
+	private moveTimer: number | null = null
+
+	constructor(
+		private readonly plugin: OxidianPlugin,
+		private readonly sync: SyncController
+	) {}
+
+	register(): void {
+		const { plugin } = this
+		const { app } = plugin
+		plugin.addCommand({
+			id: 'open-sharing',
+			name: 'Sharing…',
+			checkCallback: (checking) => {
+				if (!this.sync.engine) return false
+				if (!checking) this.open(app.workspace.getActiveFile()?.path ?? null)
+				return true
+			}
+		})
+		plugin.registerEvent(
+			app.workspace.on('file-menu', (menu, file) => {
+				if (!this.sync.engine) return
+				menu.addItem((item) => this.menuItem(item, file.path))
+			})
+		)
+		this.registerNavigatorMenus()
+
+		this.styleEl = document.head.createEl('style', { attr: { id: 'oxidian-sharing-owners' } })
+		plugin.register(() => this.styleEl?.remove())
+		plugin.register(() => document.querySelectorAll('.oxidian-shared-banner').forEach((el) => el.remove()))
+
+		const later = () => this.refreshSoon()
+		plugin.registerEvent(app.vault.on('create', later))
+		plugin.registerEvent(app.vault.on('delete', later))
+		plugin.registerEvent(
+			app.vault.on('rename', (file, old) => {
+				later()
+				this.moved(file, old)
+			})
+		)
+		plugin.registerEvent(app.workspace.on('file-open', () => this.showBanner()))
+		plugin.registerEvent(app.workspace.on('layout-change', () => this.showBanner()))
+		plugin.registerInterval(window.setInterval(() => void this.refresh(), 5 * 60_000))
+		this.sync.onChange(() => this.refreshSoon())
+		app.workspace.onLayoutReady(() => this.refreshSoon())
+	}
+
+	/** Opens the Sharing view, at a file or folder if given. */
+	open(reveal: string | null): void {
+		new SharingModal(this.plugin.app, this.sync, reveal, () => this.refreshSoon(500)).open()
+	}
+
+	private menuItem(item: MenuItem, path: string): void {
+		item
+			.setTitle('Sharing…')
+			.setIcon('users')
+			.setSection('info')
+			.onClick(() => this.open(path))
+	}
+
+	private registerNavigatorMenus(): void {
+		const { app } = this.plugin
+		const install = () => {
+			const api = (app as unknown as { plugins?: { getPlugin?(id: string): { api?: { menus?: NavigatorMenus } } | null } }).plugins?.getPlugin?.('notebook-navigator')?.api
+			const menus = api?.menus
+			if (!menus) return
+			const off = [
+				menus.registerFileMenu?.(({ addItem, file }) => this.sync.engine && addItem((item) => this.menuItem(item, file.path))),
+				menus.registerFolderMenu?.(({ addItem, folder }) => this.sync.engine && addItem((item) => this.menuItem(item, folder.path)))
+			]
+			this.plugin.register(() => off.forEach((fn) => fn?.()))
+		}
+		app.workspace.onLayoutReady(install)
+	}
+
+	// ── The vault's own marks ──
+
+	private refreshSoon(delay = REFRESH_DELAY_MS): void {
+		if (this.timer !== null) window.clearTimeout(this.timer)
+		this.timer = window.setTimeout(() => {
+			this.timer = null
+			void this.refresh()
+		}, delay)
+	}
+
+	/** Looks at the person's Private folders again, and at other people's files in them. */
+	async refresh(): Promise<void> {
+		const engine = this.sync.engine
+		const me = this.sync.device?.device.personId
+		if (!engine || !me || !engine.connected) return
+		if (engine.serverVersion && olderVersion(engine.serverVersion, SHARING_SERVER)) return
+		try {
+			this.settings = await engine.api.pathSettings()
+			if (!this.settings.some((s) => s.kind === 'folder')) {
+				this.apply(null, me)
+				return
+			}
+			const [tree, { people }] = await Promise.all([engine.api.sharingTree(), engine.api.people()])
+			this.names = new Map(people.map((p) => [p.personId, p.name]))
+			this.apply(tree, me)
+		} catch (e) {
+			console.warn('[Oxidian] Sharing: could not look at Private folders', e)
+		}
+	}
+
+	private apply(tree: SharingTree | null, me: PersonId): void {
+		this.owners = new Map(tree?.entries.map((e) => [e.path, e.owner]) ?? [])
+		this.theirs = tree ? theirsInPrivate(tree, me) : []
+		if (this.styleEl) this.styleEl.textContent = ownerCss(this.theirs, (t) => `${this.nameOf(t.owner)}'s · Shared`)
+		this.announce()
+		this.showBanner()
+	}
+
+	/** Tells the person, once, about other people's files that appeared in their Private folders. */
+	private announce(): void {
+		const { app } = this.plugin
+		const stored = app.loadLocalStorage(SEEN_KEY) as string[] | null
+		const seen = stored ? new Set(stored) : null
+		for (const g of newArrivals(this.theirs, seen)) new Notice(addedNotice(this.nameOf(g.owner), g.count, g.folder), 0)
+		app.saveLocalStorage(SEEN_KEY, this.theirs.map((t) => t.fileId))
+	}
+
+	/** The banner on someone else's file inside one of the person's Private folders, while it's open. */
+	private showBanner(): void {
+		for (const leaf of this.plugin.app.workspace.getLeavesOfType('markdown')) {
+			const view = leaf.view
+			if (!(view instanceof MarkdownView)) continue
+			const hit = view.file ? this.theirs.find((t) => t.path === view.file!.path) : undefined
+			const existing = view.containerEl.querySelector<HTMLElement>(':scope > .oxidian-shared-banner')
+			if (!hit) {
+				existing?.remove()
+				continue
+			}
+			const text = sharedInPrivateBanner(this.nameOf(hit.owner), hit.folder)
+			const banner = existing ?? createDiv({ cls: 'oxidian-shared-banner', attr: { role: 'note' } })
+			if (banner.textContent !== text) banner.setText(text)
+			if (!existing) view.containerEl.insertBefore(banner, view.containerEl.querySelector(':scope > .view-content'))
+		}
+	}
+
+	/** Collects the person's own moves; looked at together once a folder rename's events have all arrived. */
+	private moved(file: TAbstractFile, old: string): void {
+		if (syncRenames.has(file.path)) return
+		if (file instanceof TFolder) this.folderMoves.set(old, file.path)
+		else this.moves.push({ from: old, to: file.path })
+		if (this.moveTimer !== null) window.clearTimeout(this.moveTimer)
+		this.moveTimer = window.setTimeout(() => this.warnMoves(), MOVE_SETTLE_MS)
+	}
+
+	private warnMoves(): void {
+		this.moveTimer = null
+		const me = this.sync.device?.device.personId
+		const moves = this.moves
+		const folders = this.folderMoves
+		this.moves = []
+		this.folderMoves = new Map()
+		if (!me || !this.settings.some((s) => s.kind === 'folder')) return
+		const warnings = new Set<string>()
+		for (const { from, to } of moves) {
+			const owner = this.owners.get(from) ?? this.owners.get(to) ?? null
+			const w = moveWarning(from, to, owner, me, this.settings, (id) => this.nameOf(id), folders)
+			if (w) warnings.add(w)
+		}
+		// A whole folder moved out of a Private one: one notice, not one per file.
+		const list = [...warnings]
+		if (list.length > 3) new Notice(`${list.length} moves change who sees your files. ${list[0]}`, 0)
+		else for (const w of list) new Notice(w, 0)
+	}
+
+	private nameOf(id: PersonId): string {
+		return this.names.get(id) ?? 'someone'
+	}
+}
+
+/** Registers the Sharing view and the vault's marks for Private folders. */
+export function registerSharing(plugin: OxidianPlugin, sync: SyncController): SharingFeature {
+	const feature = new SharingFeature(plugin, sync)
+	feature.register()
+	return feature
+}

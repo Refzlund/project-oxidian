@@ -1,0 +1,155 @@
+import {
+	claimInvite,
+	generateKeys,
+	keysFrom,
+	MemoryFs,
+	MemoryStore,
+	setupVault,
+	SyncEngine,
+	type DeviceInfo,
+	type SocketLike
+} from '@oxidian/sync-client';
+import { fromBase64 } from '@oxidian/protocol';
+import { startLocalServer, type LocalServer } from '../src/local/server';
+
+export const SMALL_CHUNKS = { min: 4 * 1024, avg: 16 * 1024, max: 64 * 1024 };
+
+export interface TestDevice {
+	name: string;
+	info: DeviceInfo;
+	fs: MemoryFs;
+	store: MemoryStore;
+	engine: SyncEngine;
+	events: { type: string; value: unknown }[];
+	online: boolean;
+}
+
+export class World {
+	readonly server: LocalServer;
+	readonly vault: string;
+	readonly devices: TestDevice[] = [];
+	/** Each device's own per-device files (the setting), given to engines made after it's set. */
+	deviceFiles: string[] = [];
+	/** Devices that join take the vault's settings on their first sync (as the plugin does for a joining device). */
+	adoptConfig = false;
+	/** Live edits go out at once in tests, unless a test sets the real gathering time (`LIMITS.liveBatchMs`). */
+	liveBatchMs = 0;
+
+	/** \caseInsensitive\: every device's vault treats letter case like Windows and macOS. */
+	constructor(
+		vault = 'v' + Math.random().toString(36).slice(2, 8),
+		private readonly caseInsensitive = false,
+		/** `noteLogMs`: tests log every live edit at once, unless they measure the real gathering (`LIMITS.noteLogMs`). */
+		serverOptions: { noteLogMs?: number } = {}
+	) {
+		this.server = startLocalServer({ setupKey: 'setup-key', secret: 'test-secret', noteLogMs: 0, ...serverOptions });
+		this.vault = vault;
+	}
+
+	private async boot(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, joined = false): Promise<TestDevice> {
+		const fs = new MemoryFs(undefined, this.caseInsensitive);
+		const store = new MemoryStore();
+		const engine = new SyncEngine({
+			fs,
+			store,
+			keys,
+			device: info,
+			fetch: fetch,
+			socket: (url) => new WebSocket(url) as unknown as SocketLike,
+			presence: { name, color: '#f00' },
+			chunking: SMALL_CHUNKS,
+			deviceFiles: this.deviceFiles,
+			adoptConfig: joined && this.adoptConfig,
+			liveBatchMs: this.liveBatchMs
+		});
+		const events: TestDevice['events'] = [];
+		for (const type of ['conflict', 'conflict-cap', 'notice', 'removed', 'plugin-waiting', 'config-adopted', 'file-removed', 'paused', 'refused', 'error', 'unsaved'] as const)
+			engine.on(type, (value) => events.push({ type, value }));
+		const device = { name, info, fs, store, engine, events, online: false };
+		this.devices.push(device);
+		return device;
+	}
+
+	async setup(name: string): Promise<TestDevice> {
+		const keys = keysFrom(await generateKeys());
+		const info = await setupVault(fetch, this.server.url, this.vault, { setupKey: 'setup-key', personName: name, deviceName: `${name}'s laptop` }, keys);
+		return this.boot(name, info, keys);
+	}
+
+	async join(code: string, name: string, deviceName: string, personName?: string): Promise<TestDevice> {
+		const keys = keysFrom(await generateKeys());
+		const info = await claimInvite(fetch, this.server.url, this.vault, { code, personName, deviceName }, keys);
+		return this.boot(name, info, keys, true);
+	}
+
+	/** Lets every engine finish, several times over, until the vaults stop changing. */
+	/**
+	 * Lets every engine finish, several times over, until the vaults stop changing. Each round also moves the
+	 * server's clock past the 30-second waits (new files held, loosening), unless `wait` is false.
+	 */
+	async settle(rounds = 4, wait = true): Promise<void> {
+		for (let i = 0; i < rounds; i++) {
+			await Promise.all(this.devices.filter((d) => d.online).map((d) => d.engine.syncNow()));
+			if (wait) this.server.advance(31_000);
+			await Bun.sleep(20);
+		}
+	}
+
+	async stop(): Promise<void> {
+		await Promise.all(this.devices.filter((d) => d.online).map((d) => d.engine.stop()));
+		await this.server.stop();
+	}
+}
+
+export async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promise<void> {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		if (await check()) return;
+		await Bun.sleep(10);
+	}
+	throw new Error('timed out waiting');
+}
+
+export function randomBytes(n: number, seed: number): Uint8Array {
+	const out = new Uint8Array(n);
+	let s = seed;
+	for (let i = 0; i < n; i++) {
+		s = (s * 1664525 + 1013904223) >>> 0;
+		out[i] = s >>> 24;
+	}
+	return out;
+}
+
+/** Every visible file of a device, path → text (or byte length for binaries). */
+export function snapshot(fs: MemoryFs): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [path, f] of [...fs.files].sort(([a], [b]) => a.localeCompare(b))) {
+		out[path] = /\.(md|txt|json|canvas|css)$/.test(path) ? new TextDecoder().decode(f.bytes) : `<${f.bytes.length} bytes>`;
+	}
+	return out;
+}
+
+export async function online(d: TestDevice): Promise<void> {
+	d.online = true;
+	await d.engine.start();
+}
+
+export async function offline(d: TestDevice): Promise<void> {
+	d.online = false;
+	await d.engine.stop();
+}
+
+/**
+ * Everything the server sent to a person's devices (HTTP and sockets), as text, with the base64 Yjs updates inside
+ * JSON decoded too, so a leak test's search sees note text however it travelled.
+ */
+export function sentText(world: World, d: TestDevice): string {
+	return world.server
+		.sentTo(d.info.personId)
+		.map((b) => {
+			const text = new TextDecoder().decode(b);
+			const decoded = [...text.matchAll(/"update":"([A-Za-z0-9+/=]+)"/g)].map((m) => new TextDecoder().decode(fromBase64(m[1])));
+			return [text, ...decoded].join('\n');
+		})
+		.join('\n');
+}

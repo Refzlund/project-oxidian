@@ -1,0 +1,29 @@
+{
+	"name": "@oxidian/server",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "bunx --bun devflare dev",
+		"types": "bunx --bun devflare types",
+		"deploy": "bunx --bun devflare deploy",
+		"test": "bun test"
+	},
+	"dependencies": {
+		"@oxidian/access": "workspace:*",
+		"@oxidian/calendar": "workspace:*",
+		"@oxidian/content": "workspace:*",
+		"@oxidian/drawing": "workspace:*",
+		"@oxidian/filters": "workspace:*",
+		"@oxidian/metadata": "workspace:*",
+		"@oxidian/notes": "workspace:*",
+		"@oxidian/paths": "workspace:*",
+		"@oxidian/protocol": "workspace:*",
+		"yjs": "^13.6.33"
+	},
+	"devDependencies": {
+		"devflare": "1.0.0-next.113",
+		"@types/bun": "^1.4.5",
+		"@oxidian/sync-client": "workspace:*"
+	}
+}

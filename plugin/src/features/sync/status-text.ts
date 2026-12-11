@@ -1,0 +1,85 @@
+import type { SyncProgress } from '@oxidian/sync-client'
+
+const count = (n: number) => n.toLocaleString('en-US')
+
+export function formatBytes(n: number): string {
+	if (n < 1024) return `${n} B`
+	const units = ['KB', 'MB', 'GB', 'TB']
+	let v = n / 1024
+	let i = 0
+	while (v >= 1024 && i < units.length - 1) {
+		v /= 1024
+		i++
+	}
+	return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
+}
+
+export function formatAgo(at: number, now: number): string {
+	const s = Math.max(0, Math.round((now - at) / 1000))
+	if (s < 10) return 'just now'
+	if (s < 60) return `${s} seconds ago`
+	const m = Math.round(s / 60)
+	if (m < 60) return m === 1 ? 'a minute ago' : `${m} minutes ago`
+	const h = Math.round(m / 60)
+	if (h < 24) return h === 1 ? 'an hour ago' : `${h} hours ago`
+	return new Date(at).toLocaleString()
+}
+
+export interface StatusText {
+	connection: string
+	/** What it's doing, in a sentence. */
+	activity: string
+	/** 0–1 while there's a measurable amount left, else null. */
+	fraction: number | null
+	transferred: string
+	synced: string
+	problem: string | null
+	/** Short, for the status bar. */
+	short: string
+}
+
+/** Everything the settings and the status bar say about sync, from one progress snapshot. */
+export function describe(p: SyncProgress, server: string, now: number): StatusText {
+	const host = server.replace(/^https?:\/\//, '').replace(/\/$/, '')
+	const connection = p.connected ? `Connected to ${host}` : `Not connected to ${host}. Retrying; changes are kept on this device until then.`
+	const behind = p.log.head - p.log.position
+	let activity: string
+	let fraction: number | null = null
+	let short: string
+	if (p.state === 'paused') {
+		activity = 'Paused: many files are missing on this device. Nothing is deleted on the server until you confirm.'
+		short = 'Sync paused: see Oxidian settings'
+	} else if (p.scan && p.scan.total > 0) {
+		// By size when there's any: one large video shouldn't look like one file's worth of the work.
+		fraction = p.scan.bytesTotal > 0 ? p.scan.bytesDone / p.scan.bytesTotal : p.scan.done / p.scan.total
+		const size = p.scan.bytesTotal > 0 ? `, ${formatBytes(p.scan.bytesDone)} of ${formatBytes(p.scan.bytesTotal)}` : ''
+		activity = `Sending this device's new and changed files: ${count(p.scan.done)} of ${count(p.scan.total)}${size} (${Math.floor(fraction * 100)}%)`
+		short = `Syncing: ${count(p.scan.done)} of ${count(p.scan.total)} files`
+	} else if (behind > 0 && p.state === 'syncing') {
+		activity = `Receiving changes from the server: ${count(behind)} left`
+		short = 'Syncing: receiving changes'
+	} else if (p.state === 'syncing') {
+		activity = 'Syncing…'
+		short = 'Syncing…'
+	} else if (p.state === 'incomplete') {
+		const { failed, notTried, sample, pullFailed } = p.incomplete
+		const parts: string[] = []
+		if (pullFailed) parts.push(`couldn't fetch changes from the server (${pullFailed})`)
+		if (failed) parts.push(`${count(failed)} file${failed === 1 ? '' : 's'} couldn't be synced`)
+		if (notTried) parts.push(`${count(notTried)} not tried yet`)
+		const first = sample[0] ? ` First: ${sample[0].path}: ${sample[0].message}` : ''
+		activity = `Sync incomplete: ${parts.join(', ')}. Tried again every minute.${first}`
+		short = `Sync incomplete: ${parts.join(', ')}`
+	} else if (p.state === 'offline') {
+		activity = p.lastSynced ? `Offline. Last in sync ${formatAgo(p.lastSynced, now)}.` : 'Offline. Not synced yet.'
+		short = 'Offline: changes are kept and sent when back online'
+	} else {
+		activity = p.lastSynced ? `Up to date (checked ${formatAgo(p.lastSynced, now)})` : 'Up to date'
+		short = 'Synced'
+	}
+	if (p.current) activity += ` · ${p.current}`
+	const transferred = `Sent ${count(p.uploaded.files)} file${p.uploaded.files === 1 ? '' : 's'} (${formatBytes(p.uploaded.bytes)}) · received ${count(p.downloaded.files)} (${formatBytes(p.downloaded.bytes)})`
+	const synced = `${count(p.synced)} file${p.synced === 1 ? '' : 's'} on this device in sync with the server`
+	const problem = p.lastError ? `${p.lastError.path ? `${p.lastError.path}: ` : ''}${p.lastError.message} (${formatAgo(p.lastError.at, now)})` : null
+	return { connection, activity, fraction, transferred, synced, problem, short }
+}

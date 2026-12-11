@@ -1,0 +1,325 @@
+{
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00"
+	},
+	"Start: 2026-12-09T19:24": {
+		"Start": "2026-12-09T19:24"
+	},
+	"Start: 2026-12-24": {
+		"Start": "2026-12-24"
+	},
+	"Start: 2026-12-24\nEnd: 2026-12-26": {
+		"Start": "2026-12-24",
+		"End": "2026-12-26"
+	},
+	"Start: 2027-01-01": {
+		"Start": "2027-01-01"
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu"
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Pauses:\n  - 2026-12-21 to 2027-01-03\n  - 2027-01-06": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Pauses": [
+			"2026-12-21 to 2027-01-03",
+			"2027-01-06"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 08:00-13:00": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Changes": [
+			"2026-12-16 08:00-13:00"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 moved to 2026-12-18": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Changes": [
+			"2026-12-16 moved to 2026-12-18"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 moved to 2026-12-19 10:00-11:00": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Changes": [
+			"2026-12-16 moved to 2026-12-19 10:00-11:00"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 22:00-02:00": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Changes": [
+			"2026-12-16 22:00-02:00"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Pauses:\n  - 2026-12-16\nRepeat Changes:\n  - 2026-12-16 08:00-13:00": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Pauses": [
+			"2026-12-16"
+		],
+		"Repeat Changes": [
+			"2026-12-16 08:00-13:00"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-18 09:00-10:00": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Changes": [
+			"2026-12-18 09:00-10:00"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T09:00\nRepeat: Every week on Tue\nRepeat Changes:\n  - 2026-12-29 moved to 2026-12-24": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T09:00",
+		"Repeat": "Every week on Tue",
+		"Repeat Changes": [
+			"2026-12-29 moved to 2026-12-24"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Until: 2026-12-16": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Until": "2026-12-16"
+	},
+	"Start: 2026-12-01\nRepeat: Every 2 days": {
+		"Start": "2026-12-01",
+		"Repeat": "Every 2 days"
+	},
+	"Start: 2026-12-10T09:00\nEnd: 2026-12-10T09:15\nRepeat: Every weekday": {
+		"Start": "2026-12-10T09:00",
+		"End": "2026-12-10T09:15",
+		"Repeat": "Every weekday"
+	},
+	"Start: 2026-12-07\nRepeat: Every 2 weeks on Mon": {
+		"Start": "2026-12-07",
+		"Repeat": "Every 2 weeks on Mon"
+	},
+	"Start: 2026-12-11\nRepeat: Every week": {
+		"Start": "2026-12-11",
+		"Repeat": "Every week"
+	},
+	"Start: 2026-12-16\nRepeat: Every week on Mon and Wed": {
+		"Start": "2026-12-16",
+		"Repeat": "Every week on Mon and Wed"
+	},
+	"Start: 2026-12-18\nRepeat: Every week on Tue": {
+		"Start": "2026-12-18",
+		"Repeat": "Every week on Tue"
+	},
+	"Start: 2027-01-31\nRepeat: Every month on the 31st": {
+		"Start": "2027-01-31",
+		"Repeat": "Every month on the 31st"
+	},
+	"Start: 2027-01-31\nRepeat: Every month on the last day": {
+		"Start": "2027-01-31",
+		"Repeat": "Every month on the last day"
+	},
+	"Start: 2027-01-30\nRepeat: Every month": {
+		"Start": "2027-01-30",
+		"Repeat": "Every month"
+	},
+	"Start: 2027-01-12T17:00\nRepeat: Every month on the 2nd Tuesday": {
+		"Start": "2027-01-12T17:00",
+		"Repeat": "Every month on the 2nd Tuesday"
+	},
+	"Start: 2027-01-29\nRepeat: Every month on the last Friday": {
+		"Start": "2027-01-29",
+		"Repeat": "Every month on the last Friday"
+	},
+	"Start: 2028-02-29\nRepeat: Every year": {
+		"Start": "2028-02-29",
+		"Repeat": "Every year"
+	},
+	"Start: 2026-07-24\nRepeat: Every year on 24 July": {
+		"Start": "2026-07-24",
+		"Repeat": "Every year on 24 July"
+	},
+	"Start: 2026-12-19\nEnd: 2026-12-20\nRepeat: Every week": {
+		"Start": "2026-12-19",
+		"End": "2026-12-20",
+		"Repeat": "Every week"
+	},
+	"Start: 2026-12-14T23:00\nEnd: 2026-12-15T01:00\nRepeat: Every day": {
+		"Start": "2026-12-14T23:00",
+		"End": "2026-12-15T01:00",
+		"Repeat": "Every day"
+	},
+	"Start: 2027-03-27T02:30\nEnd: 2027-03-27T03:30\nRepeat: Every day": {
+		"Start": "2027-03-27T02:30",
+		"End": "2027-03-27T03:30",
+		"Repeat": "Every day"
+	},
+	"Start: 2026-12-15T09:00\nEnd: 2026-12-15T10:00\nTime Zone: America/New_York": {
+		"Start": "2026-12-15T09:00",
+		"End": "2026-12-15T10:00",
+		"Time Zone": "America/New_York"
+	},
+	"Start: 2027-03-08T09:00\nEnd: 2027-03-08T10:00\nRepeat: Every week on Mon\nTime Zone: America/New_York": {
+		"Start": "2027-03-08T09:00",
+		"End": "2027-03-08T10:00",
+		"Repeat": "Every week on Mon",
+		"Time Zone": "America/New_York"
+	},
+	"Start: 2026-12-15T09:00\nTime Zone: America/New_York": {
+		"Start": "2026-12-15T09:00",
+		"Time Zone": "America/New_York"
+	},
+	"Start: 2026-12-15\nRepeat: every blue moon": {
+		"Start": "2026-12-15",
+		"Repeat": "every blue moon"
+	},
+	"Start: 2026-12-15T10:00\nEnd: 2026-12-15T09:00": {
+		"Start": "2026-12-15T10:00",
+		"End": "2026-12-15T09:00"
+	},
+	"Start: 2026-12-15T10:00\nTime Zone: Mars/Olympus": {
+		"Start": "2026-12-15T10:00",
+		"Time Zone": "Mars/Olympus"
+	},
+	"Start: 2026-12-14\nRepeat: Every day\nRepeat Pauses:\n  - next tuesday\n  - 2026-12-15": {
+		"Start": "2026-12-14",
+		"Repeat": "Every day",
+		"Repeat Pauses": [
+			"next tuesday",
+			"2026-12-15"
+		]
+	},
+	"Start Date: 2027-01-01": {
+		"Start Date": "2027-01-01"
+	},
+	"start: 2026-12-15\nrepeat: every day\nrepeat until: 2026-12-16": {
+		"start": "2026-12-15",
+		"repeat": "every day",
+		"repeat until": "2026-12-16"
+	},
+	"Start: 2026-12-15T08:00": {
+		"Start": "2026-12-15T08:00"
+	},
+	"Start: 2026-12-24\nReminders:\n  - 1 day before at 09:00": {
+		"Start": "2026-12-24",
+		"Reminders": [
+			"1 day before at 09:00"
+		]
+	},
+	"Start: 2026-12-24\nReminders:\n  - 1 day before": {
+		"Start": "2026-12-24",
+		"Reminders": [
+			"1 day before"
+		]
+	},
+	"Start: 2026-12-15T08:00\nReminders:\n  - None": {
+		"Start": "2026-12-15T08:00",
+		"Reminders": [
+			"None"
+		]
+	},
+	"Start: 2026-12-15T08:00\nReminders:": {
+		"Start": "2026-12-15T08:00",
+		"Reminders": null
+	},
+	"Start: 2026-12-15T08:00\nReminders: []": {
+		"Start": "2026-12-15T08:00",
+		"Reminders": []
+	},
+	"Start: 2026-12-15T08:00\nCalendar: Work": {
+		"Start": "2026-12-15T08:00",
+		"Calendar": "Work"
+	},
+	"Default Reminders:\n  - 15 minutes before\n  - 1 hour before": {
+		"Default Reminders": [
+			"15 minutes before",
+			"1 hour before"
+		]
+	},
+	"Start: 2026-12-15": {
+		"Start": "2026-12-15"
+	},
+	"Default Reminders:\n  - 15 minutes before\nDefault All-Day Reminders:\n  - On the day at 08:00": {
+		"Default Reminders": [
+			"15 minutes before"
+		],
+		"Default All-Day Reminders": [
+			"On the day at 08:00"
+		]
+	},
+	"Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, 15 minutes before, 1 hour before": {
+		"Calendars": [
+			"Main, 4f6bed, 10 minutes before",
+			"Work, 2e7d32, 15 minutes before, 1 hour before"
+		]
+	},
+	"Start: 2026-12-10\nInk: true\nReminders:\n  - On the day at 09:00": {
+		"Start": "2026-12-10",
+		"Ink": true,
+		"Reminders": [
+			"On the day at 09:00"
+		]
+	},
+	"Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Pauses:\n  - 2026-12-16\nReminders:\n  - 30 minutes before": {
+		"Start": "2026-12-15T08:00",
+		"End": "2026-12-15T15:00",
+		"Repeat": "Every week on Tue, Wed and Thu",
+		"Repeat Pauses": [
+			"2026-12-16"
+		],
+		"Reminders": [
+			"30 minutes before"
+		]
+	},
+	"Start: 2026-12-15T08:00\nRepeat: Every day\nRepeat Changes:\n  - 2026-12-16 10:00-11:00\nReminders:\n  - At the start": {
+		"Start": "2026-12-15T08:00",
+		"Repeat": "Every day",
+		"Repeat Changes": [
+			"2026-12-16 10:00-11:00"
+		],
+		"Reminders": [
+			"At the start"
+		]
+	},
+	"Start: 2027-03-28T02:30\nReminders:\n  - 10 minutes before": {
+		"Start": "2027-03-28T02:30",
+		"Reminders": [
+			"10 minutes before"
+		]
+	},
+	"Start: 2026-12-15T09:00\nTime Zone: America/New_York\nReminders:\n  - 1 hour before": {
+		"Start": "2026-12-15T09:00",
+		"Time Zone": "America/New_York",
+		"Reminders": [
+			"1 hour before"
+		]
+	},
+	"Start: 2026-12-15T08:00\nReminders:\n  - 10 minutes before\n  - At the start": {
+		"Start": "2026-12-15T08:00",
+		"Reminders": [
+			"10 minutes before",
+			"At the start"
+		]
+	},
+	"Start: 2027-01-10T10:00\nReminders:\n  - 2 weeks before": {
+		"Start": "2027-01-10T10:00",
+		"Reminders": [
+			"2 weeks before"
+		]
+	},
+	"Start: 2027-01-05\nReminders:\n  - 4 weeks before at 09:00": {
+		"Start": "2027-01-05",
+		"Reminders": [
+			"4 weeks before at 09:00"
+		]
+	}
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The widget picker's preview of the month widget (Android 12-14; 15+ gets a generated one).
+    → A picture of the real widget, from the emulator: a text-only grid could not line up the
+      columns (it spaced "10" as "1 0"). Retake @drawable/preview_month when the widget's look changes.
+-->
+<ImageView xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:contentDescription="@null" android:scaleType="fitCenter" android:src="@drawable/preview_month" />

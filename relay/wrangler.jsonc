@@ -1,0 +1,14 @@
+// The shared Oxidian push relay. Deploy once (not per vault): `bunx wrangler deploy`, then set the secrets
+// RELAY_SECRET (a long random string) and FCM_SERVICE_ACCOUNT (the Firebase service account key file, as JSON).
+{
+	"name": "oxidian-push-relay",
+	"main": "src/worker.ts",
+	"compatibility_date": "2026-12-01",
+	"ratelimits": [
+		// Per vault server: 120 wakes a minute. Per device: 10 a minute. Registrations: 5 a minute per address.
+		{ "name": "SERVER_LIMIT", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+		{ "name": "DEVICE_LIMIT", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } },
+		{ "name": "REGISTER_LIMIT", "namespace_id": "1003", "simple": { "limit": 5, "period": 60 } }
+	],
+	"observability": { "enabled": true }
+}

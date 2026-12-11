@@ -1,0 +1,82 @@
+/*
+	──────────────────────────────
+	      Function registry
+	──────────────────────────────
+	Every spreadsheet function by name, with the signature and description the formula editor
+	shows while typing. One library serves cells, note formulas and drawings ("Formulas in
+	spreadsheets": this task owns the library).
+
+	→ NOTE: some implementations (PMT, FV, PV, IRR, RATE) come from formula.js
+	  (https://github.com/formulajs/formulajs), MIT licensed, © Formulajs. Each one used is
+	  checked against Google Sheets' answers in the tests.
+*/
+
+import { arrayFunctions } from './array'
+import { conditionalFunctions } from './conditional'
+import { dateFunctions } from './date'
+import type { FunctionDefinition } from './definition'
+import { financialFunctions } from './financial'
+import { infoFunctions } from './info'
+import { logicalFunctions } from './logical'
+import { lookupFunctions } from './lookup'
+import { mathFunctions } from './math'
+import { rankingFunctions } from './ranking'
+import { referenceFunctions } from './references'
+import { regexFunctions } from './regex'
+import { regressionFunctions } from './regression'
+import { statisticsFunctions } from './statistics'
+import { textFunctions } from './text'
+import { trigonometryFunctions } from './trigonometry'
+
+/** Every function, by its upper-case name. */
+export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byName(
+	[
+		...mathFunctions,
+		...trigonometryFunctions,
+		...conditionalFunctions,
+		...statisticsFunctions,
+		...rankingFunctions,
+		...regressionFunctions,
+		...logicalFunctions,
+		...infoFunctions,
+		...textFunctions,
+		...regexFunctions,
+		...dateFunctions,
+		...lookupFunctions,
+		...referenceFunctions,
+		...arrayFunctions,
+		...financialFunctions
+	]
+)
+
+/** Definitions by name; a name defined twice is a bug (the later one would silently win), so it throws. */
+function byName(definitions: FunctionDefinition[]): Map<string, FunctionDefinition> {
+	const map = new Map<string, FunctionDefinition>()
+	for (const definition of definitions) {
+		if (map.has(definition.name)) throw new Error(`Spreadsheet function ${definition.name} is defined twice.`)
+		map.set(definition.name, definition)
+	}
+	return map
+}
+
+/** What the formula editor shows for one function. */
+export interface FunctionHint {
+	name: string
+	category: FunctionDefinition['category']
+	/** `ROUND(value, [places])`. */
+	signature: string
+	/** One sentence. */
+	description: string
+}
+
+/**
+ * Functions whose name starts with `prefix` (any case), alphabetically, for autocomplete.
+ * An empty prefix lists them all.
+ */
+export function functionsStartingWith(prefix: string): FunctionHint[] {
+	const upper = prefix.toUpperCase()
+	return [...functionDefinitions.values()]
+		.filter((definition) => definition.name.startsWith(upper))
+		.sort((a, b) => a.name.localeCompare(b.name))
+		.map(({ name, category, signature, description }) => ({ name, category, signature, description }))
+}

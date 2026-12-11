@@ -1,0 +1,22 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+
+# Build output (made again by every build)
+.svelte-kit/
+app/build/
+.devflare/
+.wrangler/
+.kotlin/
+
+# Agents' working notes: local only
+.claude/
+
+# Secrets: never committed (signing keys, Cloudflare and Firebase settings)
+.env
+.env.*
+.dev.vars
+*.jks
+*.keystore
+google-services.json

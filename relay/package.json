@@ -1,0 +1,16 @@
+{
+	"name": "@oxidian/relay",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "bun test",
+		"deploy": "bunx wrangler deploy"
+	},
+	"dependencies": {
+		"@oxidian/protocol": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.4.5"
+	}
+}

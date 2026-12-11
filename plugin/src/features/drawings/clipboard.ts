@@ -1,0 +1,157 @@
+import { chartBlock } from '../charts/block-source'
+import { fromClipboard, insideFrame, toClipboard } from './edit'
+import { boundsOf, contains } from './geometry'
+import { isEmoji } from './icon-search'
+import { mindOf, mindTrees, type MindTree } from './mindmap'
+import { isChart, isPath, isStroke, type BoxElement, type DrawingElement } from './model'
+
+/*
+	──────────────────────────────
+	   Copied elements as Markdown
+	──────────────────────────────
+	What a copy from a drawing pastes into a note: each element as a note would hold it. Images and
+	frames as embeds, texts, labels and tables as their Markdown, emoji icons as the emoji, charts as
+	chart blocks, and a mind map as a nested list. Shapes and ink with no text have no Markdown, so
+	they're left out.
+
+	→ The clipboard's text is this Markdown, so a note gets what it can show. The elements themselves
+	  (every field, for pasting into a drawing) go beside it under their own type (`drawingClipboardType`),
+	  and are remembered here too (`copyText`, `pastedFrom`).
+	→ GOTCHA: the remembered copy is for text that comes back without that type: `navigator.clipboard`
+	  (the menu's Paste) reads plain text only. It's matched with line endings evened out, since Windows'
+	  clipboard hands text back with `\r\n`.
+*/
+
+/** How the drawing writes links to files; both follow the vault's link settings. */
+export interface MarkdownLinks {
+	/** `![[Photo.png]]` for an image's vault path. */
+	embed(path: string): string
+	/**
+	 * `![[Drawing#Frame]]` for a frame; missing where the drawing isn't a note of its own, and empty for a
+	 * frame that can't be embedded (its contents are written instead).
+	 */
+	frame?(name: string): string
+}
+
+/** One element's (or one mind map's) Markdown, with where it sits, for putting them in reading order. */
+interface Piece {
+	x: number
+	y: number
+	markdown: string
+}
+
+/** Rows closer than this (drawing units) are read as one row, left to right. */
+const sameRow = 12
+
+/**
+ * The elements as Markdown for a note, in reading order (top to bottom, then left to right), separated
+ * by blank lines. Empty when none of them has any.
+ */
+export function elementsAsMarkdown(elements: readonly DrawingElement[], links: MarkdownLinks): string {
+	const pieces: Piece[] = []
+	const covered = new Set<string>()
+
+	// A frame embedded shows what's in it (frames inside it too), so that isn't written again. Biggest
+	// first, so a frame in an embedded one isn't embedded a second time.
+	const frames = elements.filter((el) => el.type === 'frame').sort((a, b) => b.w * b.h - a.w * a.h)
+	for (const el of frames) {
+		const link = el.type === 'frame' && !covered.has(el.id) && el.name?.trim() ? (links.frame?.(el.name.trim()) ?? '') : ''
+		if (!link) continue
+		const box = boundsOf(el)
+		pieces.push({ x: box.x, y: box.y, markdown: link })
+		covered.add(el.id)
+		for (const inner of insideFrame(elements, el)) covered.add(inner.id)
+		for (const inner of frames) if (inner !== el && contains(box, boundsOf(inner))) covered.add(inner.id)
+	}
+
+	const open = elements.filter((el) => !covered.has(el.id))
+	for (const tree of mindTrees(open)) {
+		const { x, y } = boundsOf(tree.root)
+		const markdown = mindMapList(tree)
+		if (markdown) pieces.push({ x, y, markdown })
+	}
+
+	for (const el of open) {
+		if (mindOf(el)) continue
+		const markdown = elementMarkdown(el, links)
+		if (!markdown) continue
+		const { x, y } = boundsOf(el)
+		pieces.push({ x, y, markdown })
+	}
+
+	pieces.sort((a, b) => (Math.abs(a.y - b.y) < sameRow ? a.x - b.x : a.y - b.y))
+	return pieces.map((p) => p.markdown).join('\n\n')
+}
+
+/** One element that isn't an idea of a mind map; empty when it has nothing a note could hold. */
+function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
+	if (isStroke(el)) return ''
+	if (isChart(el)) return chartBlock(el.chart)
+	if (el.type === 'image') return typeof el.src === 'string' && el.src ? links.embed(el.src) : ''
+	if (el.type === 'icon') return typeof el.icon === 'string' && isEmoji(el.icon) ? el.icon : ''
+	// A frame here wasn't embedded (no name, or no note to embed it from): its contents are written instead.
+	if (el.type === 'frame') return ''
+	// Texts, shapes' labels and lines' labels (a table is a text holding a Markdown table).
+	const text = (isPath(el) ? el.text : (el as BoxElement).text) ?? ''
+	return text.trim() ? text.trim() : ''
+}
+
+/** A mind map as a nested list, its root first and each idea under its parent. */
+function mindMapList(tree: MindTree): string {
+	const lines: string[] = []
+	const walk = (idea: BoxElement, depth: number) => {
+		const text = oneLine(idea.text ?? '')
+		lines.push(`${'\t'.repeat(depth)}- ${text}`)
+		for (const child of tree.children.get(idea.id) ?? []) walk(child, depth + 1)
+	}
+	walk(tree.root, 0)
+	return lines.every((line) => /^\t*- $/.test(line)) ? '' : lines.join('\n')
+}
+
+/** An idea's text on one line, as a list item holds it (its own lines joined by spaces). */
+function oneLine(text: string): string {
+	return text
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.join(' ')
+}
+
+/*
+	──────────────────────────────
+	        What was copied
+	──────────────────────────────
+	The last copy from any drawing (in this Obsidian), to know its text again when it's pasted.
+*/
+
+/** The elements' own clipboard type, beside the Markdown, which only drawings read. */
+export const drawingClipboardType = 'application/x-oxidian-drawing'
+
+/** The last copy: the text put on the clipboard (line endings evened out), and the elements it was made from. */
+let lastCopy: { text: string; elements: readonly DrawingElement[] } | null = null
+
+/**
+ * The clipboard text for copied elements, remembered so pasting it into a drawing gives the elements
+ * back. Their Markdown; where they have none (shapes, ink), the drawing's own form of them, which only
+ * drawings read.
+ */
+export function copyText(elements: readonly DrawingElement[], links: MarkdownLinks): string {
+	const text = elementsAsMarkdown(elements, links) || toClipboard(elements)
+	lastCopy = { text: evenLines(text), elements }
+	return text
+}
+
+/**
+ * The elements a paste stands for: those under the drawing's own type (`own`), when it came with one;
+ * else the last copy's when the text is that copy's, or those written in the text when it's the drawing's
+ * own form (as copies without Markdown are). Null for any other text.
+ */
+export function pastedFrom(text: string, own?: string): DrawingElement[] | null {
+	const fromOwn = own ? fromClipboard(own) : null
+	if (fromOwn) return fromOwn
+	if (lastCopy && text && evenLines(text) === lastCopy.text) return [...lastCopy.elements]
+	return fromClipboard(text)
+}
+
+/** Text with `\r\n` (and lone `\r`) line endings as `\n`, and no line breaks at the end. */
+const evenLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')

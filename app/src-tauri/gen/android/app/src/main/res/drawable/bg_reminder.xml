@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deep teal at the top fading into warm yellow at the bottom, with a cool glow on the left (the picture's gradient). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#FF00302A" android:centerColor="#FF3F6F6A" android:endColor="#FFE6C463" android:type="linear" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:centerX="0.0" android:centerY="0.45" android:gradientRadius="420dp" android:startColor="#80607098" android:endColor="#00607098" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:centerX="1.0" android:centerY="0.38" android:gradientRadius="360dp" android:startColor="#80007A80" android:endColor="#00007A80" />
+        </shape>
+    </item>
+</layer-list>

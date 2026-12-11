@@ -1,0 +1,465 @@
+import { dependsOnTime, matchesOrError, parseFilter, type FilterAst } from '@oxidian/filters';
+import { EMPTY_FACTS, SyncError, type FileFacts, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
+import { PROP } from '@oxidian/calendar';
+import type { Reader } from './access';
+import { propIn, type Place } from './locations';
+import { getFile, type FileRow } from './rows';
+import type { Sql } from './sql';
+
+/** Notes up to this size can send their text with a subscription (a to-do list for a widget). */
+export const SUB_TEXT_MAX = 64 * 1024;
+/** Ink notes (`Ink: true`, a day's handwriting) send their text up to this size, the most a day may hold. */
+export const INK_TEXT_MAX = 256 * 1024;
+/**
+ * An answer is sent in pages of about this much JSON: the first with the subscription, the rest by `cursor`.
+ * Under the socket's 1 MB message limit, and small enough for a phone on a slow line.
+ */
+export const PAGE_BYTES = 900 * 1024;
+export const SUBS_PER_DEVICE = 50;
+
+interface SubRow {
+	device_id: string;
+	sub_id: string;
+	person_id: string;
+	spec: string;
+	recheck_at: number | null;
+	version: number;
+}
+
+interface Compiled {
+	row: SubRow;
+	spec: SubscriptionSpec;
+	ast: FilterAst;
+}
+
+export interface SubscriptionAnswer {
+	id: string;
+	version: number;
+	items: SubscriptionItem[];
+	/** More items follow: ask again with this cursor (it names this version; a newer one starts over). */
+	cursor?: string;
+}
+
+/** What changed in a subscription's answer, for a device listening on its socket. */
+export interface SubscriptionChange {
+	id: string;
+	version: number;
+	added: SubscriptionItem[];
+	changed: SubscriptionItem[];
+	removed: string[];
+}
+
+export interface SubscriptionPorts {
+	/** What a person may do with a file (the same check as every read), on this device (a widget key sees less). */
+	level(person: string, row: FileRow, device: string): Level;
+	/** A note's current text. */
+	text(fileId: string): string;
+	now(): number;
+	/** Where the person sees the file (its owner's name added after a name clash); its stored path if not given. */
+	path?(person: string, row: FileRow): string;
+	/**
+	 * Where a note's place link leads, for this person: the place (null when there's none they may read) and
+	 * the ids of the notes passed on the way, whose changes change the answer. `locationProps`: the
+	 * subscription's names for the place property (`Location` alone when absent).
+	 */
+	linked?(person: string, row: FileRow, properties: Record<string, unknown>, locationProps?: readonly string[]): { place: Place | null; via: string[] };
+}
+
+/**
+ * Standing questions: "every file matching this filter, now and whenever it changes". Each subscription keeps the
+ * files it matches (with a signature of the data it sends), so every change to a file is checked against each
+ * subscription once: added, changed (its data changed) or removed (no longer matching, deleted, or hidden from
+ * the subscriber). Filters with `today()` are checked again at the subscriber's midnight.
+ */
+export class Subscriptions {
+	private compiled = new Map<string, Compiled>();
+	private loaded = false;
+	/** Changes waiting to be delivered once the current request's transaction is done. */
+	private readonly pending = new Map<string, SubscriptionChange>();
+
+	constructor(
+		private readonly sql: Sql,
+		private readonly ports: SubscriptionPorts
+	) {}
+
+	/** Registers (or replaces) one of a device's subscriptions and returns its first answer. */
+	register(reader: Reader, device: string, spec: SubscriptionSpec): SubscriptionAnswer {
+		const parsed = parseFilter(spec.filter, 'subscription');
+		if (!parsed.ok) throw new SyncError('bad-request', undefined, parsed.error);
+		const existing = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM subscriptions WHERE device_id = ? AND sub_id != ?', device, spec.id)[0].n;
+		if (existing >= SUBS_PER_DEVICE) throw new SyncError('too-large');
+		if (spec.zone && zoneOffsetAt(spec.zone, 0) === null) throw new SyncError('bad-request', undefined, { error: `unknown time zone ${spec.zone}` });
+		const recheck = dependsOnTime(parsed.value) ? midnightAfter(this.ports.now(), spec) : null;
+		this.sql.tx(() => {
+			const old = this.sql.all<{ version: number }>('SELECT version FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, spec.id)[0];
+			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, spec.id);
+			this.sql.run('DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ?', device, spec.id);
+			this.sql.run(
+				`INSERT INTO subscriptions (device_id, sub_id, person_id, spec, recheck_at, version) VALUES (?, ?, ?, ?, ?, ?)
+				 ON CONFLICT (device_id, sub_id) DO UPDATE SET person_id = excluded.person_id, spec = excluded.spec,
+				 recheck_at = excluded.recheck_at, version = excluded.version`,
+				device,
+				spec.id,
+				reader.person,
+				JSON.stringify(spec),
+				recheck,
+				(old?.version ?? 0) + 1
+			);
+			this.compiled.delete(key(device, spec.id));
+			const sub = this.load(device, spec.id)!;
+			for (const row of this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault' OR (deleted = 0 AND owner = ?)", reader.person)) {
+				const found = this.evaluate(sub, row);
+				if (found) this.store(sub, row.file_id, found.item, found.via);
+			}
+		});
+		return this.answer(reader, device, spec.id);
+	}
+
+	unregister(device: string, subId: string): void {
+		this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, subId);
+		this.sql.run('DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ?', device, subId);
+		this.sql.run('DELETE FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, subId);
+		this.compiled.delete(key(device, subId));
+	}
+
+	/** A device that's revoked, or whose person is removed, stops asking. */
+	dropDevices(where: { device?: string; person?: string }): void {
+		const rows = where.device
+			? this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE device_id = ?', where.device)
+			: this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE person_id = ?', where.person ?? '');
+		for (const r of rows) this.unregister(r.device_id, r.sub_id);
+	}
+
+	/**
+	 * The current answer, sorted and limited, from the files it matches: one page of it, from `cursor` (a page's
+	 * `cursor`, which names the version it belongs to: one from an older version is refused with `conflict`, and
+	 * the device starts over).
+	 */
+	answer(reader: Reader, device: string, subId: string, cursor?: string): SubscriptionAnswer {
+		const sub = this.load(device, subId);
+		if (!sub || sub.row.person_id !== reader.person) throw new SyncError('not-found');
+		let from = 0;
+		if (cursor) {
+			const m = /^(\d{1,12})\.(\d{1,9})$/.exec(cursor);
+			if (!m) throw new SyncError('bad-request');
+			if (Number(m[1]) !== sub.row.version) throw new SyncError('conflict');
+			from = Number(m[2]);
+		}
+		const all = this.window(sub);
+		const items: SubscriptionItem[] = [];
+		let bytes = 0;
+		let at = from;
+		for (; at < all.length; at++) {
+			const size = all[at].size;
+			// Always at least one item, so a page never comes back empty while items remain.
+			if (items.length && bytes + size > PAGE_BYTES) break;
+			items.push(all[at].item);
+			bytes += size;
+		}
+		const answer: SubscriptionAnswer = { id: subId, version: sub.row.version, items };
+		if (at < all.length) answer.cursor = `${sub.row.version}.${at}`;
+		return answer;
+	}
+
+	/**
+	 * A file changed (content, facts, path, deletion, or who may see it): every subscription looks at it once, and
+	 * so does every item whose linked location passes through it.
+	 */
+	touched(fileId: string): void {
+		const row = getFile(this.sql, fileId);
+		for (const sub of this.all()) this.check(sub, fileId, row);
+		const dependents = this.sql.all<{ device_id: string; sub_id: string; file_id: string }>(
+			'SELECT DISTINCT device_id, sub_id, file_id FROM sub_deps WHERE dep_id = ? AND file_id != ?',
+			fileId,
+			fileId
+		);
+		for (const d of dependents) {
+			const sub = this.load(d.device_id, d.sub_id);
+			if (sub) this.check(sub, d.file_id, getFile(this.sql, d.file_id));
+		}
+	}
+
+	/** Filters with dates whose midnight has come: worked out again over every file. */
+	tick(): void {
+		const now = this.ports.now();
+		for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE recheck_at IS NOT NULL AND recheck_at <= ?', now)) {
+			const sub = this.load(r.device_id, r.sub_id);
+			if (!sub) continue;
+			const next = midnightAfter(now, sub.spec);
+			this.sql.run('UPDATE subscriptions SET recheck_at = ? WHERE device_id = ? AND sub_id = ?', next, r.device_id, r.sub_id);
+			sub.row.recheck_at = next;
+			this.recheckAll(sub);
+		}
+	}
+
+	/** A device now sees other folders: each of its subscriptions is worked out again, with changes sent as usual. */
+	recheckDevice(device: string): void {
+		for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE device_id = ?', device)) {
+			const sub = this.load(r.device_id, r.sub_id);
+			if (sub) this.recheckAll(sub);
+		}
+	}
+
+	/** Checks every file again against one subscription: those it holds, and every file there is. */
+	private recheckAll(sub: Compiled): void {
+		const ids = new Set([
+			...this.sql.all<{ file_id: string }>('SELECT file_id FROM sub_items WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id).map((x) => x.file_id),
+			...this.sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE deleted = 0').map((x) => x.file_id)
+		]);
+		for (const id of ids) this.check(sub, id, getFile(this.sql, id));
+	}
+
+	nextDue(): number | null {
+		return this.sql.all<{ t: number | null }>('SELECT MIN(recheck_at) AS t FROM subscriptions')[0]?.t ?? null;
+	}
+
+	/**
+	 * Takes the changes gathered in this request, for delivery after its transaction. A change whose version the
+	 * database doesn't have came from a transaction that rolled back: it's dropped, and the cached subscriptions are
+	 * read again.
+	 */
+	drain(): { device: string; change: SubscriptionChange }[] {
+		const out: { device: string; change: SubscriptionChange }[] = [];
+		let stale = false;
+		for (const [k, change] of this.pending) {
+			const device = k.slice(0, k.indexOf('\u0000'));
+			const stored = this.sql.all<{ version: number }>('SELECT version FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, change.id)[0];
+			if (!stored || stored.version !== change.version) {
+				stale = true;
+				continue;
+			}
+			out.push({ device, change });
+		}
+		this.pending.clear();
+		if (stale) {
+			this.compiled.clear();
+			this.loaded = false;
+		}
+		return out;
+	}
+
+	// ── Inside ──
+
+	private check(sub: Compiled, fileId: string, row: FileRow | null): void {
+		const before = this.sql.all<{ sig: string }>('SELECT sig FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId)[0];
+		const found = row ? this.evaluate(sub, row) : null;
+		const item = found?.item ?? null;
+		if (!before && !item) return;
+		if (before && found && before.sig === signature(found.item)) {
+			this.setDeps(sub, fileId, found.via);
+			return;
+		}
+		const windowBefore = sub.spec.limit ? this.window(sub) : null;
+		if (found) this.store(sub, fileId, found.item, found.via);
+		else {
+			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId);
+			this.setDeps(sub, fileId, []);
+		}
+		const change = this.change(sub);
+		if (windowBefore) {
+			// Sorted and limited: what entered or left the visible part (the next one moves up when one leaves).
+			const windowAfter = this.window(sub);
+			const was = new Map(windowBefore.map((x) => [x.item.fileId, x.sig]));
+			const is = new Map(windowAfter.map((x) => [x.item.fileId, x]));
+			let any = false;
+			for (const [id, x] of is) {
+				if (!was.has(id)) (change.added.push(x.item), (any = true));
+				else if (was.get(id) !== x.sig) (change.changed.push(x.item), (any = true));
+			}
+			for (const id of was.keys()) if (!is.has(id)) (change.removed.push(id), (any = true));
+			if (!any) return;
+		} else if (item && !before) change.added.push(item);
+		else if (item) change.changed.push(item);
+		else change.removed.push(fileId);
+		this.bump(sub);
+	}
+
+	private change(sub: Compiled): SubscriptionChange {
+		const k = key(sub.row.device_id, sub.row.sub_id);
+		let c = this.pending.get(k);
+		if (!c) {
+			c = { id: sub.row.sub_id, version: sub.row.version, added: [], changed: [], removed: [] };
+			this.pending.set(k, c);
+		}
+		return c;
+	}
+
+	private bump(sub: Compiled): void {
+		sub.row.version++;
+		this.sql.run('UPDATE subscriptions SET version = ? WHERE device_id = ? AND sub_id = ?', sub.row.version, sub.row.device_id, sub.row.sub_id);
+		const c = this.change(sub);
+		c.version = sub.row.version;
+		// One file changing twice in a request is one entry: its latest state.
+		const last = new Map<string, SubscriptionItem>();
+		for (const i of c.changed) last.set(i.fileId, i);
+		c.changed = [...last.values()].filter((i) => !c.added.some((a) => a.fileId === i.fileId));
+		c.added = [...new Map(c.added.map((i) => [i.fileId, i])).values()];
+		c.removed = [...new Set(c.removed)].filter((id) => !c.added.some((a) => a.fileId === id));
+	}
+
+	/**
+	 * The item a file contributes to a subscription, and the notes its linked location passed through; null when
+	 * it doesn't match or the subscriber can't read it.
+	 */
+	private evaluate(sub: Compiled, row: FileRow): { item: SubscriptionItem; via: string[] } | null {
+		if (row.deleted) return null;
+		if (this.ports.level(sub.row.person_id, row, sub.row.device_id) === 'hidden') return null;
+		const facts = factsOf(row);
+		if (!facts) return null;
+		const now = this.ports.now();
+		const path = this.ports.path?.(sub.row.person_id, row) ?? row.path;
+		const m = matchesOrError(sub.ast, { path, facts, size: row.size, mtime: row.mtime }, { now, zoneOffset: offsetOf(sub.spec, now) });
+		if (!m.ok || !m.value) return null;
+		const props: Record<string, unknown> = {};
+		for (const p of sub.spec.props ?? []) {
+			const found = Object.keys(facts.properties).find((k) => k.toLowerCase() === p.toLowerCase());
+			if (found !== undefined) props[p] = facts.properties[found];
+		}
+		const item: SubscriptionItem = { fileId: row.file_id, path, mtime: row.mtime, props };
+		if (sub.spec.text && row.kind === 'note') {
+			const ink = propIn(facts.properties, PROP.ink)?.value;
+			const max = ink === true || ink === 'true' ? INK_TEXT_MAX : SUB_TEXT_MAX;
+			const text = this.ports.text(row.file_id);
+			if (text.length <= max) item.text = text;
+		}
+		const linked = this.ports.linked?.(sub.row.person_id, row, facts.properties, sub.spec.locationProps) ?? { place: null, via: [] };
+		if (linked.place) item.linkedLocation = linked.place;
+		return { item, via: linked.via };
+	}
+
+	/** Records which notes an item's linked location passed through (written only when they change). */
+	private setDeps(sub: Compiled, fileId: string, via: string[]): void {
+		const stored = this.sql
+			.all<{ dep_id: string }>('SELECT dep_id FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId)
+			.map((r) => r.dep_id);
+		const wanted = [...new Set(via)];
+		if (stored.length === wanted.length && wanted.every((d) => stored.includes(d))) return;
+		this.sql.run('DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId);
+		for (const dep of wanted) this.sql.run('INSERT INTO sub_deps (device_id, sub_id, file_id, dep_id) VALUES (?, ?, ?, ?)', sub.row.device_id, sub.row.sub_id, fileId, dep);
+	}
+
+	private store(sub: Compiled, fileId: string, item: SubscriptionItem, via: string[] = []): void {
+		this.setDeps(sub, fileId, via);
+		this.sql.run(
+			`INSERT INTO sub_items (device_id, sub_id, file_id, sig, item) VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT (device_id, sub_id, file_id) DO UPDATE SET sig = excluded.sig, item = excluded.item`,
+			sub.row.device_id,
+			sub.row.sub_id,
+			fileId,
+			signature(item),
+			JSON.stringify(item)
+		);
+	}
+
+	/** The visible part of the answer: every match, sorted, then limited; `size`: an item's JSON length, for pages. */
+	private window(sub: Compiled): { item: SubscriptionItem; sig: string; size: number }[] {
+		const all = this.sql
+			.all<{ sig: string; item: string }>('SELECT sig, item FROM sub_items WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id)
+			.map((r) => ({ sig: r.sig, item: JSON.parse(r.item) as SubscriptionItem, size: r.item.length }));
+		const sort = sub.spec.sort;
+		all.sort((a, b) => {
+			if (sort) {
+				const c = compareValues(sortValue(a.item, sort.prop), sortValue(b.item, sort.prop));
+				if (c) return sort.desc ? -c : c;
+			}
+			return a.item.path.localeCompare(b.item.path);
+		});
+		return sub.spec.limit ? all.slice(0, sub.spec.limit) : all;
+	}
+
+	private all(): Compiled[] {
+		if (!this.loaded) {
+			for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions')) this.load(r.device_id, r.sub_id);
+			this.loaded = true;
+		}
+		return [...this.compiled.values()];
+	}
+
+	private load(device: string, subId: string): Compiled | null {
+		const k = key(device, subId);
+		const hit = this.compiled.get(k);
+		if (hit) return hit;
+		const row = this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, subId)[0];
+		if (!row) return null;
+		const spec = JSON.parse(row.spec) as SubscriptionSpec;
+		const parsed = parseFilter(spec.filter, 'subscription');
+		// A stored filter that no longer parses matches nothing.
+		const ast: FilterAst = parsed.ok ? parsed.value : { expr: { k: 'lit', v: false }, source: 'false' } as never;
+		const c = { row, spec, ast };
+		this.compiled.set(k, c);
+		return c;
+	}
+}
+
+const key = (device: string, subId: string) => `${device}\u0000${subId}`;
+
+// A linked location joins the signature only when there is one, so items stored before it existed keep theirs.
+const signature = (item: SubscriptionItem) =>
+	JSON.stringify(item.linkedLocation ? [item.path, item.props, item.text ?? null, item.linkedLocation] : [item.path, item.props, item.text ?? null]);
+
+function factsOf(row: FileRow): FileFacts | null {
+	if (!row.facts) return row.kind === 'note' ? null : EMPTY_FACTS;
+	try {
+		const f = JSON.parse(row.facts) as FileFacts | { error: string };
+		return 'error' in f ? null : f;
+	} catch {
+		return null;
+	}
+}
+
+function sortValue(item: SubscriptionItem, prop: string): unknown {
+	if (prop === 'file.path') return item.path;
+	if (prop === 'file.mtime') return item.mtime;
+	return item.props[prop];
+}
+
+/** Numbers by value, everything else as text; files without the property go last. */
+function compareValues(a: unknown, b: unknown): number {
+	const missing = (v: unknown) => v === undefined || v === null || v === '';
+	if (missing(a) || missing(b)) return missing(a) === missing(b) ? 0 : missing(a) ? 1 : -1;
+	if (typeof a === 'number' && typeof b === 'number') return a - b;
+	return String(a).localeCompare(String(b));
+}
+
+/**
+ * Minutes a time zone is ahead of UTC at a moment (daylight saving included), or null for a zone the runtime
+ * doesn't know.
+ */
+export function zoneOffsetAt(zone: string, at: number): number | null {
+	try {
+		const parts = new Intl.DateTimeFormat('en-US', {
+			timeZone: zone,
+			hourCycle: 'h23',
+			year: 'numeric',
+			month: 'numeric',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: 'numeric',
+			second: 'numeric'
+		}).formatToParts(at);
+		const n = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+		const local = Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second'));
+		return Math.round((local - Math.floor(at / 1000) * 1000) / 60_000);
+	} catch {
+		return null;
+	}
+}
+
+const offsetOf = (spec: SubscriptionSpec, at: number): number => (spec.zone ? (zoneOffsetAt(spec.zone, at) ?? 0) : (spec.zoneOffset ?? 0));
+
+/** The subscriber's next midnight: with a named zone, the offset at that midnight (it may differ from today's). */
+export function midnightAfter(now: number, spec: SubscriptionSpec): number {
+	let t = nextMidnight(now, offsetOf(spec, now));
+	if (spec.zone) {
+		// Across a daylight-saving change the offset at midnight differs from now's: settle on it.
+		for (let i = 0; i < 2; i++) t = nextMidnight(now, offsetOf(spec, t));
+	}
+	return t;
+}
+
+/** The next midnight in a time zone `zoneOffset` minutes ahead of UTC. */
+export function nextMidnight(now: number, zoneOffset: number): number {
+	const day = 86_400_000;
+	const local = now + zoneOffset * 60_000;
+	return Math.floor(local / day) * day + day - zoneOffset * 60_000;
+}

@@ -1,0 +1,96 @@
+import { describe, expect, test } from 'bun:test'
+import { maxRows } from '../address'
+import { adjustForStructure, formulaRanges, functionAt, normaliseFormula, renameSheet, shiftFormula } from './refs'
+
+describe('shiftFormula', () => {
+	test('relative parts shift, `$` parts stay', () => {
+		expect(shiftFormula('=A1+$B$1+B$2+$C3', 1, 1)).toBe('=B2+$B$1+C$2+$C4')
+		expect(shiftFormula('=SUM(A1:B2)', 2, 0)).toBe('=SUM(A3:B4)')
+		expect(shiftFormula('=SUM(A:A)', 5, 1)).toBe('=SUM(B:B)')
+		expect(shiftFormula('=SUM(2:2)', 1, 3)).toBe('=SUM(3:3)')
+		expect(shiftFormula("='Sheet 2'!A1", 1, 0)).toBe("='Sheet 2'!A2")
+	})
+
+	test('a reference pushed off the grid becomes #REF!', () => {
+		expect(shiftFormula('=A1+B2', -1, 0)).toBe('=#REF!+B1')
+		expect(shiftFormula('=SUM(A1:A2)', 0, -1)).toBe('=SUM(#REF!)')
+		expect(shiftFormula(`=A${maxRows}`, 1, 0)).toBe('=#REF!')
+	})
+
+	test('strings, variables, outside references and spacing are untouched', () => {
+		expect(shiftFormula('="A1" & A1 & $tax & {{Budget:A1}}', 1, 0)).toBe('="A1" & A2 & $tax & {{Budget:A1}}')
+		expect(shiftFormula('$total =SUM(A1:A3)', 1, 0)).toBe('$total =SUM(A2:A4)')
+		expect(shiftFormula('A1 is text', 1, 0)).toBe('A1 is text')
+	})
+})
+
+describe('adjustForStructure', () => {
+	const insertRow = { sheet: 'Sheet 1', axis: 'row' as const, at: 1, count: 1 }
+	const deleteRows = { sheet: 'Sheet 1', axis: 'row' as const, at: 1, count: -2 }
+
+	test('inserted rows move references below them and grow ranges across them', () => {
+		expect(adjustForStructure('=A1+A5+$A$5', insertRow, 'Sheet 1')).toBe('=A1+A6+$A$6')
+		expect(adjustForStructure('=SUM(A1:A3)', insertRow, 'Sheet 1')).toBe('=SUM(A1:A4)')
+		expect(adjustForStructure('=SUM(A2:A3)', insertRow, 'Sheet 1')).toBe('=SUM(A3:A4)')
+		expect(adjustForStructure('=SUM(A:A)', insertRow, 'Sheet 1')).toBe('=SUM(A:A)')
+	})
+
+	test('deleted rows make references into them #REF! and shrink ranges', () => {
+		expect(adjustForStructure('=A2', deleteRows, 'Sheet 1')).toBe('=#REF!')
+		expect(adjustForStructure('=A1+A10', deleteRows, 'Sheet 1')).toBe('=A1+A8')
+		expect(adjustForStructure('=SUM(A1:A5)', deleteRows, 'Sheet 1')).toBe('=SUM(A1:A3)')
+		expect(adjustForStructure('=SUM(A2:A5)', deleteRows, 'Sheet 1')).toBe('=SUM(A2:A3)')
+		expect(adjustForStructure('=SUM(A2:A3)', deleteRows, 'Sheet 1')).toBe('=SUM(#REF!)')
+		expect(adjustForStructure('=SUM(A3:A)', deleteRows, 'Sheet 1')).toBe('=SUM(A2:A)')
+	})
+
+	test('only references into the changed sheet move', () => {
+		expect(adjustForStructure("='Sheet 2'!A5+A5", insertRow, 'Sheet 1')).toBe("='Sheet 2'!A5+A6")
+		expect(adjustForStructure('=A5+Data!A5', { ...insertRow, sheet: 'data' }, 'Sheet 1')).toBe('=A5+Data!A6')
+	})
+
+	test('columns', () => {
+		expect(adjustForStructure('=SUM(A:C)+D1', { sheet: 'Sheet 1', axis: 'col', at: 1, count: 1 }, 'Sheet 1')).toBe('=SUM(A:D)+E1')
+		expect(adjustForStructure('=B1+C1', { sheet: 'Sheet 1', axis: 'col', at: 1, count: -1 }, 'Sheet 1')).toBe('=#REF!+B1')
+	})
+})
+
+describe('renameSheet', () => {
+	test('renames references to the sheet, quoting when needed', () => {
+		expect(renameSheet("='Sheet 1'!A1+Data!B2+data!C3", 'Data', 'My Data')).toBe("='Sheet 1'!A1+'My Data'!B2+'My Data'!C3")
+		expect(renameSheet("='My Data'!A1", 'My Data', 'Data')).toBe('=Data!A1')
+		expect(renameSheet('="Data!A1"&A1', 'Data', 'X')).toBe('="Data!A1"&A1')
+	})
+})
+
+describe('formulaRanges', () => {
+	test('every reference with its span and cells', () => {
+		expect(formulaRanges('=SUM(A1:B2, Data!C3)')).toEqual([
+			{ start: 5, end: 10, text: 'A1:B2', range: { start: { row: 0, col: 0 }, end: { row: 1, col: 1 } } },
+			{ start: 12, end: 19, text: 'Data!C3', sheet: 'Data', range: { start: { row: 2, col: 2 }, end: { row: 2, col: 2 } } }
+		])
+		expect(formulaRanges('=SUM(A1:')).toHaveLength(1)
+		expect(formulaRanges('plain text A1')).toEqual([])
+	})
+})
+
+describe('normaliseFormula', () => {
+	test('upper-cases names and references, writes `;` between arguments as `,`', () => {
+		expect(normaliseFormula('=sum(a1;b$2)+if(true;{1;2};0)')).toBe('=SUM(A1,B$2)+IF(TRUE,{1;2},0)')
+		expect(normaliseFormula('=concat("a;b";$tax)')).toBe('=CONCAT("a;b",$tax)')
+		expect(normaliseFormula("='sheet 2'!a1:b2+#n/a")).toBe("='sheet 2'!A1:B2+#N/A")
+	})
+})
+
+describe('functionAt', () => {
+	test('the innermost call and argument at the caret', () => {
+		expect(functionAt('=ROUND(A1, ', 11)).toEqual({ name: 'ROUND', argIndex: 1 })
+		expect(functionAt('=ROUND(', 7)).toEqual({ name: 'ROUND', argIndex: 0 })
+		const nested = '=IF(A1>0, SUM(1,'
+		expect(functionAt(nested, nested.length)).toEqual({ name: 'SUM', argIndex: 1 })
+		expect(functionAt('=IF(A1, SUM(1,2), ', 18)).toEqual({ name: 'IF', argIndex: 2 })
+		expect(functionAt('=SUM({1,2', 9)).toEqual({ name: 'SUM', argIndex: 0 })
+		expect(functionAt('=1+2', 4)).toBeNull()
+		expect(functionAt('=sum(1;', 7)).toEqual({ name: 'SUM', argIndex: 1 })
+	})
+})

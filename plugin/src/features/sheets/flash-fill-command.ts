@@ -1,0 +1,57 @@
+/*
+	──────────────────────────────
+	   Flash Fill, the command
+	──────────────────────────────
+	Ctrl/Cmd+E, the menus' and the palette's "Flash Fill", and the Flash Fill choice after a drag: the
+	active cell's column filled from the examples typed in it (`flash-fill-wiring.ts`), as one undo step,
+	with a short notice saying what was learnt.
+*/
+
+import type { CellPosition } from './address'
+import { flashBlock, flashFillBlock, writeFlashFill, type FlashGrid } from './flash-fill-wiring'
+import type { SheetSession } from './session.svelte'
+
+/** The shown tab as Flash Fill reads it: the text each cell shows. */
+export function sessionGrid(session: SheetSession): FlashGrid {
+	const used = session.usedSize()
+	return { rows: used.rows, cols: used.cols, text: (row, col) => session.drawn(row, col) }
+}
+
+/**
+ * Flash Fill on the column of `at` (the active cell by default): its empty cells filled from its examples.
+ * @param rows - only these rows are written (the Flash Fill choice after a drag fills what was dragged over)
+ * @returns whether anything was written
+ */
+export function flashFillColumn(session: SheetSession, at: CellPosition = session.selection.active, rows?: { from: number; to: number }): boolean {
+	const block = flashBlock(sessionGrid(session), at)
+	if (!block) {
+		session.host.notify('Flash Fill: put it next to a column of data, with an example or two typed in.')
+		return false
+	}
+	if (!block.filled.size) {
+		session.host.notify('Flash Fill: type an example or two in this column first.')
+		return false
+	}
+	const found = flashFillBlock(block)
+	// (Rows hidden by hand or by the filter stay as they are, as Excel's fill leaves them; the preview skips the same.)
+	const writes = found?.writes.filter((write) => (!rows || (write.row >= rows.from && write.row <= rows.to)) && !session.isRowHidden(write.row)) ?? []
+	if (!found || !writes.length) {
+		session.host.notify(found ? 'Flash Fill: every cell it could fill holds something already.' : 'Flash Fill found no pattern.')
+		return false
+	}
+	const { sheetId } = session
+	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, writes))
+	if (changed) session.host.notify(`Flash Fill: ${found.describe}`)
+	return changed
+}
+
+/**
+ * Ctrl/Cmd+E on the grid: Flash Fill on the active cell's column, as in Excel. Not while a cell is being
+ * edited (the key is the editor's) nor with Shift (another shortcut's).
+ * @returns whether the key was taken (Flash Fill ran, whether or not it wrote anything)
+ */
+export function flashFillShortcut(session: SheetSession, shift: boolean): boolean {
+	if (session.editing || shift) return false
+	flashFillColumn(session)
+	return true
+}

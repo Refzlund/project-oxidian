@@ -1,0 +1,201 @@
+/*
+	──────────────────────────────
+	        Spreadsheet model
+	──────────────────────────────
+	The plain data of a spreadsheet, as stored in an `oxidian-sheet` block (one JSON object per
+	line). Every type here is serialisable as-is; unknown fields are kept so newer versions of the
+	plugin don't lose data written by older ones, and the other way round.
+
+	→ KEY: cells are keyed by sheet id + A1 address. Inserting a row rewrites the lines below it;
+	  that is the accepted cost of a readable format (see "Engine and file format for spreadsheets").
+	→ NOTE: a cell's `input` is exactly what the user typed: `12`, `hello`, `=SUM(A1:A3)`, or a
+	  named cell `$total =SUM(A1:A3)`. Values are never stored here; they're calculated.
+*/
+
+import type { ChartDefinition } from '../charts/definition'
+
+/** The first line of a block. */
+export interface SheetHeader {
+	type: 'oxidian-sheet'
+	/** The format version. 1 is the first. */
+	version: number
+	[key: string]: unknown
+}
+
+/** A colour: a theme colour name (`accent`, `red`, `muted`, … as in drawings' `colors.ts`) or a `#rrggbb` value. */
+export type ColorName = string
+
+/** One side of a cell's border. */
+export interface BorderSide {
+	/** Line style. */
+	style: 'thin' | 'medium' | 'thick' | 'dashed' | 'dotted' | 'double'
+	color?: ColorName
+}
+
+/** How a cell's text looks. Every field is optional; absent means the default. */
+export interface CellStyle {
+	bold?: boolean
+	italic?: boolean
+	underline?: boolean
+	strike?: boolean
+	/** Text colour. */
+	color?: ColorName
+	/** Background, drawn as a tint of the colour like drawings' named fills. */
+	fill?: ColorName
+	/** Horizontal alignment. Absent: numbers right, text left (as in Sheets). */
+	align?: 'left' | 'center' | 'right'
+	/** Vertical alignment. Absent: bottom (as in Sheets). */
+	valign?: 'top' | 'middle' | 'bottom'
+	/** Wrap long text onto several lines instead of overflowing into the next empty cell. */
+	wrap?: boolean
+	border?: { top?: BorderSide; right?: BorderSide; bottom?: BorderSide; left?: BorderSide }
+	[key: string]: unknown
+}
+
+/**
+ * How a cell's number is shown. Absent: automatic (as typed, up to 10 significant digits). `custom`
+ * shows the value with an Excel format code (`format-code.ts`): `{"kind":"custom","code":"#,##0.00;[Red]-#,##0.00"}`.
+ */
+export interface NumberFormat {
+	kind: 'automatic' | 'number' | 'percent' | 'currency' | 'date' | 'time' | 'datetime' | 'duration' | 'text' | 'scientific' | 'custom'
+	/** The Excel format code of a `custom` format, kept exactly as typed or read from a file. */
+	code?: string
+	/** Digits after the decimal mark. */
+	decimals?: number
+	/** ISO 4217 code for `currency`, such as `DKK` or `EUR`. */
+	currency?: string
+	/** Group thousands (`1,234`). Default true for number and currency. */
+	grouping?: boolean
+	[key: string]: unknown
+}
+
+/** One cell line: `{"sheet":"s1","cell":"B3","input":"=SUM(B1:B2)"}`. */
+export interface CellData {
+	/** Id of the sheet (tab) the cell is on. */
+	sheet: string
+	/** The cell's A1 address, without `$`. */
+	cell: string
+	/** What was typed. Absent or empty for a cell that only has a style. */
+	input?: string
+	style?: CellStyle
+	format?: NumberFormat
+	[key: string]: unknown
+}
+
+/** A filter on one column, part of a sheet's filter. */
+export interface ColumnFilter {
+	/** Values (as shown) that are hidden. */
+	hidden?: string[]
+	/** A condition rows must meet to stay visible. */
+	condition?: { op: 'contains' | 'not-contains' | 'equals' | 'not-equals' | 'gt' | 'gte' | 'lt' | 'lte' | 'empty' | 'not-empty'; value?: string }
+}
+
+/** One sheet (tab) line: `{"sheet":"s1","name":"Sheet 1","order":0,…}`. */
+export interface SheetData {
+	/** Stable id, never shown and never reused within a spreadsheet, so renames don't touch cell lines. */
+	sheet: string
+	/** The name shown on the tab and used in formulas (`'Sheet 1'!A1`). Unique within the spreadsheet, case-insensitively. */
+	name: string
+	/** Position among the tabs, ascending. */
+	order: number
+	/** Tab colour. */
+	color?: ColorName
+	/** Column widths in pixels, by column index; absent columns use the default width. */
+	cols?: Record<string, number>
+	/** Row heights in pixels, by row index; absent rows fit their content. */
+	rows?: Record<string, number>
+	/** How many top rows stay in view while scrolling. */
+	frozenRows?: number
+	/** How many left columns stay in view while scrolling. */
+	frozenCols?: number
+	/** Hidden row indexes. */
+	hiddenRows?: number[]
+	/** Hidden column indexes. */
+	hiddenCols?: number[]
+	/** Merged ranges, as A1 ranges (`A1:B2`). The top-left cell holds the content. */
+	merges?: string[]
+	/** The sheet's filter: the range it covers (header row first) and the filter of each column, by column index. */
+	filter?: { range: string; columns: Record<string, ColumnFilter> }
+	[key: string]: unknown
+}
+
+/** A named range line: `{"name":"Summary","range":"'Sheet 1'!A1:C4"}`. */
+export interface NamedRangeData {
+	/** The name, used in formulas and as `![[Note#Summary]]`. Letters, digits and `_`, not shaped like a cell. */
+	name: string
+	/** Where it points, with the sheet name (`'Sheet 1'!A1:C4`). */
+	range: string
+	[key: string]: unknown
+}
+
+/** A chart line: a chart definition plus where it floats on a sheet. */
+export interface SheetChartData {
+	/** Stable id within the spreadsheet. */
+	chart: string
+	/**
+	 * Its name, unique within the spreadsheet whatever the capitals, used by `![[Budget#Spending]]` and shown in
+	 * the values section. Absent (older lines): the chart is found by its title.
+	 */
+	name?: string
+	/** The sheet it floats over. */
+	sheet: string
+	/** Where it sits: the top-left cell it's anchored to, an offset inside that cell, and its size, all in pixels. */
+	anchor: { cell: string; dx: number; dy: number; width: number; height: number }
+	/** What to draw. Its `data` is a range of this spreadsheet (`A1:C12` or `'Sheet 2'!A1:C12`). */
+	definition: ChartDefinition
+	[key: string]: unknown
+}
+
+/** A whole spreadsheet, as read from a block. */
+export interface Spreadsheet {
+	header: SheetHeader
+	/** Tabs, sorted by `order`. Always at least one. */
+	sheets: SheetData[]
+	/** Cells that have an input or a style. */
+	cells: CellData[]
+	names: NamedRangeData[]
+	charts: SheetChartData[]
+	/** Lines that didn't parse or aren't known, kept and written back unchanged. */
+	broken: string[]
+}
+
+/** A calculated value, as the engine returns it and as charts and other notes read it. */
+export type CellValue = number | string | boolean | null | CellError
+
+/** Every error code a cell can hold. */
+export const cellErrorCodes = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!', '#CYCLE!', '#SPILL!'] as const
+
+/** An error value (`#DIV/0!` and friends), with the reason shown on hover. */
+export interface CellError {
+	error: (typeof cellErrorCodes)[number]
+	/** Why, in words. */
+	message?: string
+}
+
+/**
+ * The error value an error cell's text stands for: a cell error read through Variables travels as text
+ * (`#N/A No match`, see `cells-service.ts` `toResult`), and its code is read back here so `IFNA` and
+ * `ERROR.TYPE` see what it was. Null for any other error text.
+ */
+export function cellErrorFromText(text: string): CellError | null {
+	const code = cellErrorCodes.find((c) => text === c || text.startsWith(`${c} `))
+	if (!code) return null
+	const message = text.slice(code.length).trim()
+	return message ? { error: code, message } : { error: code }
+}
+
+/** Whether a value is an error. */
+export const isCellError = (value: unknown): value is CellError =>
+	typeof value === 'object' && value !== null && typeof (value as CellError).error === 'string'
+
+/** A new spreadsheet with one empty sheet. */
+export function emptySpreadsheet(): Spreadsheet {
+	return {
+		header: { type: 'oxidian-sheet', version: 1 },
+		sheets: [{ sheet: 's1', name: 'Sheet 1', order: 0 }],
+		cells: [],
+		names: [],
+		charts: [],
+		broken: []
+	}
+}

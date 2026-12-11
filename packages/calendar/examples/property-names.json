@@ -1,0 +1,212 @@
+{
+	"about": "Which property each calendar field is read from, and where a change is written back. Both the TypeScript engine (property-names.ts) and the app's Kotlin port must pass every case. 'overrides' are the configured lists (per field key of PROP); the standard name is always added as the last fallback. 'canonical' is the note's properties under the standard names; 'keys' the note's own key per field; 'writes' maps standard names to the note key a change goes to. Worked out by hand.",
+	"cases": [
+		{
+			"name": "defaults read the standard names, matching capitals loosely",
+			"overrides": {},
+			"properties": {
+				"start": "2026-12-11 09:00",
+				"End": "2026-12-11 10:00",
+				"tags": [
+					"a"
+				]
+			},
+			"canonical": {
+				"Start": "2026-12-11 09:00",
+				"End": "2026-12-11 10:00",
+				"tags": [
+					"a"
+				]
+			},
+			"keys": {
+				"start": "start",
+				"end": "End"
+			},
+			"writes": {
+				"Start": "start",
+				"Repeat": "Repeat",
+				"tags": "tags"
+			}
+		},
+		{
+			"name": "the first listed name the note has wins, and lower names leave the properties",
+			"overrides": {
+				"start": [
+					"Start Date",
+					"Date"
+				]
+			},
+			"properties": {
+				"Date": "2026-01-01",
+				"Start Date": "2026-12-11"
+			},
+			"canonical": {
+				"Start": "2026-12-11"
+			},
+			"keys": {
+				"start": "Start Date"
+			},
+			"writes": {
+				"Start": "Start Date"
+			}
+		},
+		{
+			"name": "the standard name is the last fallback even when not listed",
+			"overrides": {
+				"start": [
+					"Due"
+				]
+			},
+			"properties": {
+				"Start": "2026-12-11"
+			},
+			"canonical": {
+				"Start": "2026-12-11"
+			},
+			"keys": {
+				"start": "Start"
+			},
+			"writes": {
+				"Start": "Start"
+			}
+		},
+		{
+			"name": "a field the note lacks is written under the list's first name",
+			"overrides": {
+				"start": [
+					"Due"
+				],
+				"repeat": [
+					"Recurrence",
+					"Repeat"
+				]
+			},
+			"properties": {
+				"Due": "2026-12-11"
+			},
+			"canonical": {
+				"Start": "2026-12-11"
+			},
+			"keys": {
+				"start": "Due"
+			},
+			"writes": {
+				"Start": "Due",
+				"Repeat": "Recurrence",
+				"Repeat Pauses": "Repeat Pauses"
+			}
+		},
+		{
+			"name": "the coordinates follow the location's key",
+			"overrides": {
+				"location": [
+					"Place"
+				]
+			},
+			"properties": {
+				"Start": "2026-12-11",
+				"Place": "Rome",
+				"Place Coordinates": "41.9, 12.5",
+				"Location Coordinates": "0, 0"
+			},
+			"canonical": {
+				"Start": "2026-12-11",
+				"Location": "Rome",
+				"Location Coordinates": "41.9, 12.5"
+			},
+			"keys": {
+				"start": "Start",
+				"location": "Place"
+			},
+			"writes": {
+				"Location": "Place",
+				"Location Coordinates": "Place Coordinates"
+			}
+		},
+		{
+			"name": "an empty value still counts as the note having that name",
+			"overrides": {
+				"start": [
+					"Start Date"
+				]
+			},
+			"properties": {
+				"Start Date": "",
+				"Start": "2026-12-11"
+			},
+			"canonical": {
+				"Start": ""
+			},
+			"keys": {
+				"start": "Start Date"
+			},
+			"writes": {
+				"Start": "Start Date"
+			}
+		},
+		{
+			"name": "a location key that differs only in capitals keeps its coordinates",
+			"overrides": {},
+			"properties": {
+				"Start": "2026-12-11",
+				"location": "Rome",
+				"Location Coordinates": "41.9, 12.5"
+			},
+			"canonical": {
+				"Start": "2026-12-11",
+				"Location": "Rome",
+				"Location Coordinates": "41.9, 12.5"
+			},
+			"keys": {
+				"start": "Start",
+				"location": "location"
+			},
+			"writes": {
+				"Location": "location",
+				"Location Coordinates": "location Coordinates"
+			}
+		}
+	],
+	"settings": {
+		"about": "The Calendars note's Property Names value, in each shape YAML can give it; each reads to the same overrides.",
+		"expected": {
+			"start": [
+				"Start Date",
+				"Start"
+			],
+			"location": [
+				"Place"
+			]
+		},
+		"forms": [
+			{
+				"name": "quoted strings (how Obsidian writes it)",
+				"value": [
+					"Start: Start Date, Start",
+					"Location: Place"
+				]
+			},
+			{
+				"name": "typed unquoted: a list of one-key maps",
+				"value": [
+					{
+						"Start": "Start Date, Start"
+					},
+					{
+						"Location": "Place"
+					}
+				]
+			},
+			{
+				"name": "a bare map, lists as values",
+				"value": {
+					"Start": [
+						"Start Date",
+						"Start"
+					],
+					"Location": "Place"
+				}
+			}
+		]
+	}
+}

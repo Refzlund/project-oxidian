@@ -1,0 +1,753 @@
+import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, SyncError, toBase64, type Frame, type ServerMessage } from '@oxidian/protocol';
+import { fileOfKey, joinTexts, layoutText, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
+import { merge3 } from '@oxidian/content';
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
+import type { Api } from './api';
+import type { Connection } from './connection';
+import type { Clock, LocalStore } from './ports';
+import type { Progress } from './progress';
+
+/** Changes that came from the server; everything else is ours and gets sent. */
+export const REMOTE = Symbol('remote');
+
+export interface LiveNote {
+	fileId: string;
+	/** The first segment as it is now (a note in one segment: the whole note). */
+	readonly doc: Y.Doc;
+	readonly text: Y.Text;
+	/** Every segment's text, in order, as the layout is now. */
+	segments(): Y.Text[];
+	/** The segments' keys, in the same order. */
+	keys(): string[];
+	/** Called after the note's segments changed (split or joined): an editor binds again. */
+	onLayout(fn: () => void): void;
+	awareness: Awareness;
+	level: 'read' | 'edit';
+	/** Called when the server closes the note for this device (it became hidden or was deleted). */
+	onClosed(fn: (reason: string) => void): void;
+	close(): void;
+}
+
+interface Live {
+	awareness: Awareness;
+	/** The awareness's own document: never a segment, so a reset or new layout can't destroy the awareness. */
+	presence: Y.Doc;
+	level: 'read' | 'edit';
+	opened: boolean;
+	closed: ((reason: string) => void)[];
+	layoutChanged: (() => void)[];
+	refs: number;
+	/** Resolves once the server said "opened" (with this person's level), or after a short wait offline. */
+	ready: Promise<void>;
+	settle: () => void;
+}
+
+/**
+ * Each note's Yjs document on this device: loaded from the offline copy, kept in step with the server over the
+ * socket while open, and over HTTP otherwise.
+ */
+export class NoteDocs {
+	private readonly docs = new Map<string, Y.Doc>();
+	private readonly live = new Map<string, Live>();
+	private readonly dirty = new Set<string>();
+	private cancelFlush: (() => void) | null = null;
+	private saving = Promise.resolve();
+	private flushing: Promise<void> | null = null;
+	/** Live note edits this device has made, counted for the commit marker, and the last count the server was told. */
+	private made = 0;
+	private markSent = 0;
+	private cancelMark: (() => void) | null = null;
+	/** Each note's count at its last edit here, until the server's count passes it: those are synced again on connect. */
+	private edited = new Map<string, number>();
+	/** Called when the server refuses this device's changes to a note (it's read-only for this person). */
+	refused: (fileId: string, code?: string) => void = () => {};
+	/** Whether the server takes one edit over several segments as one message (0.1.17+). */
+	batches = false;
+	/** Counts note bytes sent and received. */
+	progress: Progress | null = null;
+	/** Each note's segments, as this device last agreed with the server (a note not here: one segment). */
+	private readonly layouts = new Map<string, Layout>();
+	private readonly layoutChecks = new Map<string, () => void>();
+	/**
+	 * Each open note's edits not sent yet, sent together (one edit over a segment boundary: one message). The first
+	 * edit after a quiet second goes at once; later ones wait for the rest of that second: typing sends about one
+	 * message a second per note, which keeps to the server's request budget.
+	 */
+	private readonly outgoing = new Map<string, [string, Uint8Array][]>();
+	private readonly lastSent = new Map<string, number>();
+	private readonly sendTimers = new Map<string, () => void>();
+	/** How long typing's edits are gathered before they go out (`LIMITS.liveBatchMs`). */
+	batchMs: number = LIMITS.liveBatchMs;
+	/** How often this device's cursor goes out at most (`LIMITS.awarenessMs`). */
+	awarenessMs: number = LIMITS.awarenessMs;
+	/** Called when unsent edits couldn't be moved onto a note's new segments: the text that was here. */
+	layoutConflict: (fileId: string, text: string) => void = () => {};
+
+	constructor(
+		private readonly api: Api,
+		private readonly store: LocalStore,
+		private readonly conn: Connection,
+		private readonly clock: Clock,
+		private readonly onRemoteChange: (fileId: string) => void,
+		private readonly presence: { name: string; color: string }
+	) {}
+
+	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
+	async load(): Promise<void> {
+		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
+		for (const [id, n] of (await this.store.get<[string, number][]>('edited-notes')) ?? []) this.edited.set(id, n);
+	}
+
+	/** For a commit: new files are held on the server until it has this device's edits up to this count. */
+	get marker(): number {
+		return this.made;
+	}
+
+	/**
+	 * The marker for a new file's commit. When every edit has already been sent, the mark goes out first, on the
+	 * socket, so the server usually has it before the commit and the file only waits the usual 30 seconds.
+	 */
+	markerForCommit(): number {
+		this.markWanted = true;
+		this.sendMark();
+		return this.made;
+	}
+
+	/** The server's count from the welcome: the device's own count is never below it. */
+	welcomed(mark: number): void {
+		this.made = Math.max(this.made, mark);
+		this.markSent = mark;
+		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
+		// caught up over HTTP first; only then does the mark go out.
+		for (const [id, n] of this.edited) {
+			if (n <= mark) this.edited.delete(id);
+			else if (!this.live.get(id)) this.dirty.add(id);
+		}
+		this.saveEdited();
+		if (this.dirty.size) this.scheduleFlush();
+		this.scheduleMark();
+	}
+
+	private saveEdited(): void {
+		const entries = [...this.edited];
+		this.saving = this.saving.then(() => this.store.set('edited-notes', entries));
+	}
+
+	/** One segment's document (a note in one segment: keyed by its file id). */
+	async doc(key: string): Promise<Y.Doc> {
+		const hit = this.docs.get(key);
+		if (hit) return hit;
+		const saved = await this.store.get<Uint8Array>(`doc:${key}`);
+		const again = this.docs.get(key);
+		if (again) return again;
+		const doc = new Y.Doc();
+		if (saved) Y.applyUpdate(doc, saved, REMOTE);
+		this.adopt(key, doc);
+		return doc;
+	}
+
+	async layoutOf(fileId: string): Promise<Layout> {
+		const hit = this.layouts.get(fileId);
+		if (hit) return hit;
+		const saved = await this.store.get<Layout>(`layout:${fileId}`);
+		const layout = this.layouts.get(fileId) ?? saved ?? singleLayout(fileId);
+		this.layouts.set(fileId, layout);
+		return layout;
+	}
+
+	async setLayout(fileId: string, layout: Layout): Promise<void> {
+		this.layouts.set(fileId, layout);
+		await this.store.set(`layout:${fileId}`, layout);
+	}
+
+	/** A note's segments, in order. */
+	async texts(fileId: string): Promise<Y.Text[]> {
+		const layout = await this.layoutOf(fileId);
+		return Promise.all(layout.keys.map(async (k) => textOf(await this.doc(k))));
+	}
+
+	/** Takes over a segment's document made before the note had an id (a new note). */
+	adopt(key: string, doc: Y.Doc): void {
+		const fileId = fileOfKey(key);
+		this.docs.set(key, doc);
+		doc.on('update', (update: Uint8Array, origin: unknown) => {
+			this.save(key, doc);
+			if (origin === REMOTE) {
+				this.onRemoteChange(fileId);
+				return;
+			}
+			this.made++;
+			const made = this.made;
+			this.edited.set(fileId, made);
+			this.saving = this.saving.then(() => this.store.set('edit-mark', made));
+			this.saveEdited();
+			this.scheduleMark();
+			this.checkLayoutSoon(fileId);
+			const live = this.live.get(fileId);
+			if (live?.opened) {
+				this.queueOut(fileId, key, update);
+				return;
+			}
+			this.dirty.add(fileId);
+			this.scheduleFlush();
+		});
+		this.save(key, doc);
+	}
+
+	private queueOut(fileId: string, key: string, update: Uint8Array): void {
+		const queue = this.outgoing.get(fileId);
+		if (queue) {
+			queue.push([key, update]);
+			return;
+		}
+		this.outgoing.set(fileId, [[key, update]]);
+		const wait = (this.lastSent.get(fileId) ?? -Infinity) + this.batchMs - this.clock.now();
+		if (wait <= 0) queueMicrotask(() => this.sendOutgoing(fileId));
+		else
+			this.sendTimers.set(
+				fileId,
+				this.clock.after(wait, () => {
+					this.sendTimers.delete(fileId);
+					this.sendOutgoing(fileId);
+				})
+			);
+	}
+
+	/** Sends a note's gathered edits now (when it closes, say), rather than at the end of its second. */
+	private sendNow(fileId: string): void {
+		this.sendTimers.get(fileId)?.();
+		this.sendTimers.delete(fileId);
+		this.sendOutgoing(fileId);
+	}
+
+	/** Sends a note's gathered edits as one message (each segment's updates merged). */
+	private sendOutgoing(fileId: string): void {
+		const queue = this.outgoing.get(fileId);
+		this.outgoing.delete(fileId);
+		if (!queue?.length) return;
+		this.lastSent.set(fileId, this.clock.now());
+		// The commit marker waits for these (see `sendMark`).
+		if (this.made > this.markSent) this.scheduleMark();
+		const byKey = new Map<string, Uint8Array[]>();
+		for (const [k, u] of queue) byKey.set(k, [...(byKey.get(k) ?? []), u]);
+		const parts = [...byKey].map(([k, us]) => [k, us.length === 1 ? us[0] : Y.mergeUpdates(us)] as const);
+		const frame =
+			parts.length === 1 || !this.batches
+				? encodeFrame({ type: FRAME.update, file: parts[0][0], payload: parts[0][1] })
+				: encodeFrame({ type: FRAME.updates, file: fileId, payload: encodeUpdates(parts) });
+		if (this.live.get(fileId)?.opened) {
+			// An older server: one frame per segment, as it reads them.
+			const frames = parts.length > 1 && !this.batches ? parts.map(([k, u]) => encodeFrame({ type: FRAME.update, file: k, payload: u })) : [frame];
+			if (frames.every((f) => this.conn.send(f))) {
+				if (this.progress) for (const f of frames) this.progress.uploaded.bytes += f.length;
+				return;
+			}
+		}
+		// Not sent: the next catch-up sends what the server lacks, segment by segment.
+		this.dirty.add(fileId);
+		this.scheduleFlush();
+	}
+
+	/** A note's whole text, its segments joined. */
+	async text(fileId: string): Promise<string> {
+		return joinTexts(await this.texts(fileId));
+	}
+
+	/**
+	 * Two-way catch-up over HTTP, segment by segment: take what the server has, send what it lacks. When the
+	 * server's segments changed meanwhile, the new layout is taken first. Returns the bytes each way.
+	 */
+	async sync(fileId: string): Promise<{ received: number; sent: number }> {
+		const traffic = { received: 0, sent: 0 };
+		for (let attempt = 0; ; attempt++) {
+			try {
+				for (const key of (await this.layoutOf(fileId)).keys) {
+					const doc = await this.doc(key);
+					const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
+					const theirs = fromBase64(state.update);
+					Y.applyUpdate(doc, theirs, REMOTE);
+					const ours = Y.encodeStateAsUpdate(doc, fromBase64(state.sv));
+					if (hasContent(ours)) await this.api.noteUpdate(key, toBase64(ours));
+					if (hasContent(theirs)) traffic.received += theirs.length;
+					if (hasContent(ours)) traffic.sent += ours.length;
+				}
+				break;
+			} catch (e) {
+				if (!(e instanceof SyncError && e.code === 'old-epoch') || attempt >= 3) throw e;
+				await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
+			}
+		}
+		this.dirty.delete(fileId);
+		if (this.progress) {
+			this.progress.downloaded.bytes += traffic.received;
+			this.progress.uploaded.bytes += traffic.sent;
+		}
+		return traffic;
+	}
+
+	/**
+	 * The note's segments changed on the server (split or joined, by another device or the server itself). The
+	 * new segments are fetched; edits made here and not sent are moved onto them by a three-way text merge
+	 * against the last agreed text, and on a clash the server's text wins and ours is handed to `layoutConflict`.
+	 * Nothing needs the whole note's history, only the segments that changed.
+	 */
+	async adoptLayout(fileId: string, layout: Layout): Promise<void> {
+		const old = await this.layoutOf(fileId);
+		if (old.layout === layout.layout && old.keys.join() === layout.keys.join()) return;
+		const oldText = joinTexts(await Promise.all(old.keys.map(async (k) => textOf(await this.doc(k)))));
+		const agreed = await this.store.get<string>(`text:${fileId}`);
+		for (const key of layout.keys) {
+			if (old.keys.includes(key)) continue;
+			const doc = await this.doc(key);
+			const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
+			Y.applyUpdate(doc, fromBase64(state.update), REMOTE);
+		}
+		await this.setLayout(fileId, layout);
+		for (const key of old.keys) {
+			if (layout.keys.includes(key)) continue;
+			this.docs.get(key)?.destroy();
+			this.docs.delete(key);
+			await this.saving;
+			await this.store.delete(`doc:${key}`);
+		}
+		const texts = layout.keys.map((k) => textOf(this.docs.get(k)!));
+		const newText = joinTexts(texts);
+		if (oldText !== newText && agreed !== undefined && oldText !== agreed) {
+			const merged = merge3(agreed, oldText, newText);
+			if ('text' in merged) setSegmentsText(texts, merged.text, 'rebase');
+			else this.layoutConflict(fileId, oldText);
+		}
+		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+	}
+
+	/** After an edit here: soon, whether a segment grew past twice the target (split) or shrank to little (join). */
+	private checkLayoutSoon(fileId: string): void {
+		if (this.layoutChecks.has(fileId)) return;
+		this.layoutChecks.set(
+			fileId,
+			this.clock.after(1000, () => {
+				this.layoutChecks.delete(fileId);
+				void this.checkLayout(fileId).catch(() => {});
+			})
+		);
+	}
+
+	/**
+	 * Proposes a layout change when a segment passed twice the target size (split at line starts) or shrank to
+	 * an eighth of it next to a neighbour (joined). The server refuses it if any of those segments changed since
+	 * (someone typed there); the next edit tries again from the newer text.
+	 */
+	async checkLayout(fileId: string): Promise<void> {
+		const sizes = { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap };
+		const layout = await this.layoutOf(fileId);
+		const texts = await this.texts(fileId);
+		let at = texts.findIndex((t) => t.length > sizes.splitAt);
+		let count = 1;
+		let pieces: string[] | null = null;
+		if (at >= 0) pieces = layoutText(texts[at].toString(), sizes, at === 0);
+		else if (texts.length > 1) {
+			at = texts.findIndex((t, i) => t.length < sizes.target / 8 && i + 1 < texts.length && t.length + texts[i + 1].length < sizes.target);
+			if (at >= 0) {
+				count = 2;
+				pieces = [texts[at].toString() + texts[at + 1].toString()];
+			}
+		}
+		if (at < 0 || !pieces || (count === 1 && pieces.length < 2)) return;
+		// What the server compares against must be what it has: this note's edits go first.
+		await this.sync(fileId);
+		const now = await this.layoutOf(fileId);
+		if (now.layout !== layout.layout) return;
+		const replace = now.keys.slice(at, at + count);
+		const before = replace.map((k) => textOf(this.docs.get(k)!).toString()).join('');
+		if (before !== pieces.join('')) return;
+		const docs = pieces.map((p) => {
+			const d = new Y.Doc();
+			textOf(d).insert(0, p);
+			return d;
+		});
+		let result: Layout;
+		try {
+			result = await this.api.proposeLayout(fileId, {
+				base: now.layout,
+				replace,
+				svs: replace.map((k) => toBase64(Y.encodeStateVector(this.docs.get(k)!))),
+				segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d)))
+			});
+		} catch {
+			docs.forEach((d) => d.destroy());
+			return;
+		}
+		// The new segments are exactly the documents sent; anything typed here meanwhile moves onto them.
+		const typed = replace.map((k) => textOf(this.docs.get(k)!).toString()).join('');
+		const fresh = result.keys.slice(at, at + docs.length);
+		fresh.forEach((k, i) => this.adopt(k, docs[i]));
+		for (const k of replace) {
+			this.docs.get(k)?.destroy();
+			this.docs.delete(k);
+			await this.saving;
+			await this.store.delete(`doc:${k}`);
+		}
+		await this.setLayout(fileId, result);
+		if (typed !== before) setSegmentsText(docs.map((d) => textOf(d)), typed, 'rebase');
+		for (const fn of this.live.get(fileId)?.layoutChanged ?? []) fn();
+	}
+
+	isLive(fileId: string): boolean {
+		return !!this.live.get(fileId)?.opened;
+	}
+
+	async open(fileId: string): Promise<LiveNote> {
+		await this.texts(fileId);
+		let live = this.live.get(fileId);
+		if (!live) {
+			const presence = new Y.Doc();
+			const awareness = new Awareness(presence);
+			awareness.setLocalStateField('user', this.presence);
+			// The cursor moves with every keystroke: it goes out at most every `awarenessMs` (the latest position),
+			// so typing doesn't cost a message per key. Leaving goes at once.
+			let lastAware = -Infinity;
+			let awareTimer: (() => void) | null = null;
+			const sendAware = (ids: number[]) => {
+				lastAware = this.clock.now();
+				const payload = encodeAwarenessUpdate(awareness, ids);
+				if (this.live.get(fileId)?.opened) this.conn.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload }));
+			};
+			awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
+				if (origin === REMOTE) return;
+				const changed = [...added, ...updated, ...removed];
+				const wait = lastAware + this.awarenessMs - this.clock.now();
+				if (removed.length || wait <= 0) {
+					awareTimer?.();
+					awareTimer = null;
+					sendAware(changed);
+					return;
+				}
+				awareTimer ??= this.clock.after(wait, () => {
+					awareTimer = null;
+					if (awareness.getLocalState() !== null) sendAware([awareness.clientID]);
+				});
+			});
+			let settle = () => {};
+			const ready = new Promise<void>((resolve) => (settle = resolve));
+			live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], refs: 0, ready, settle };
+			this.live.set(fileId, live);
+			this.sendOpen(fileId);
+			const cancel = this.clock.after(3000, settle);
+			void ready.then(cancel);
+		}
+		live.refs++;
+		// The level (read-only or not) comes with "opened"; the editor shouldn't bind before it knows.
+		if (this.conn.connected) await live.ready;
+		const entry = live;
+		let closed = false;
+		const first = () => this.docs.get((this.layouts.get(fileId) ?? singleLayout(fileId)).keys[0])!;
+		return {
+			fileId,
+			get doc() {
+				return first();
+			},
+			get text() {
+				return textOf(first());
+			},
+			segments: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.map((k) => textOf(this.docs.get(k)!)),
+			keys: () => (this.layouts.get(fileId) ?? singleLayout(fileId)).keys,
+			onLayout: (fn) => entry.layoutChanged.push(fn),
+			awareness: entry.awareness,
+			get level() {
+				return entry.level;
+			},
+			onClosed: (fn) => entry.closed.push(fn),
+			close: () => {
+				if (closed) return;
+				closed = true;
+				if (--entry.refs > 0) return;
+				// Its last edits go before the server is told it closed.
+				this.sendNow(fileId);
+				removeAwarenessStates(entry.awareness, [entry.awareness.clientID], 'close');
+				entry.awareness.destroy();
+				entry.presence.destroy();
+				this.live.delete(fileId);
+				this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
+				this.dirty.add(fileId);
+				this.scheduleFlush();
+			}
+		} as LiveNote;
+	}
+
+	/** After reconnecting, every open note says so again and exchanges what was missed. */
+	reopenAll(): void {
+		for (const [fileId, live] of this.live) {
+			live.opened = false;
+			this.sendOpen(fileId);
+		}
+	}
+
+	disconnected(): void {
+		for (const live of this.live.values()) live.opened = false;
+		// What went into the socket may not have arrived: those notes catch up over HTTP before any mark.
+		for (const [id, n] of this.edited) if (n > this.markSent) this.dirty.add(id);
+		if (this.dirty.size) this.scheduleFlush();
+	}
+
+	handle(msg: ServerMessage): void {
+		if (msg.t === 'layout') {
+			const live = this.live.get(msg.file);
+			void this.adoptLayout(msg.file, { layout: msg.layout, keys: msg.keys }).then(() => {
+				if (!this.live.get(msg.file)) return;
+				live!.opened = false;
+				this.sendOpen(msg.file);
+			});
+			return;
+		}
+		if (msg.t === 'opened') {
+			const live = this.live.get(msg.file);
+			if (!live) return;
+			const known = this.layouts.get(msg.file) ?? singleLayout(msg.file);
+			const keys = msg.keys ?? [msg.file];
+			if ((msg.layout ?? 0) !== known.layout || keys.join() !== known.keys.join()) {
+				// Its segments changed while it was closed here: take the new layout, then open again.
+				void this.adoptLayout(msg.file, { layout: msg.layout ?? 0, keys }).then(() => this.live.get(msg.file) && this.sendOpen(msg.file));
+				return;
+			}
+			if (keys.length === 1 && keys[0] === msg.file) {
+				const doc = this.docs.get(msg.file);
+				if (!doc) return;
+				Y.applyUpdate(doc, fromBase64(msg.update), REMOTE);
+				const ours = Y.encodeStateAsUpdate(doc, fromBase64(msg.sv));
+				if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: msg.file, payload: ours }));
+			} else {
+				// What the server lacks, per segment; what we lack arrives as frames.
+				for (const key of keys) {
+					const doc = this.docs.get(key);
+					const sv = msg.svs?.[key];
+					if (!doc || !sv) continue;
+					const ours = Y.encodeStateAsUpdate(doc, fromBase64(sv));
+					if (hasContent(ours)) this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
+				}
+			}
+			live.level = msg.level;
+			live.opened = true;
+			live.settle();
+			this.dirty.delete(msg.file);
+			const local = live.awareness.getLocalState();
+			if (local) live.awareness.setLocalState(local);
+			this.scheduleMark();
+		} else if (msg.t === 'closed') {
+			const live = this.live.get(msg.file);
+			if (!live) return;
+			live.opened = false;
+			for (const fn of live.closed) fn(msg.reason);
+		} else if (msg.t === 'error' && msg.file && this.live.has(msg.file)) {
+			// The server refused an edit to an open note. Edits it can never take (no edit access, too large) are
+			// kept aside and the note goes back to the server's text; anything else is sent again by catching up.
+			if (msg.code === 'forbidden' || msg.code === 'not-found' || msg.code === 'too-large') {
+				this.dirty.delete(msg.file);
+				this.refused(msg.file, msg.code);
+			} else if (msg.code !== 'old-epoch') {
+				this.dirty.add(msg.file);
+				this.scheduleFlush();
+			}
+		}
+	}
+
+	frame(frame: Frame): void {
+		if (frame.type === FRAME.update) {
+			if (this.progress) this.progress.downloaded.bytes += frame.payload.length;
+			let doc = this.docs.get(frame.file);
+			// A segment of an open note this device hasn't got yet (it arrives with "opened").
+			if (!doc && this.live.has(fileOfKey(frame.file))) {
+				doc = new Y.Doc();
+				this.adopt(frame.file, doc);
+			}
+			if (doc) Y.applyUpdate(doc, frame.payload, REMOTE);
+		} else {
+			const live = this.live.get(fileOfKey(frame.file));
+			if (live) applyAwarenessUpdate(live.awareness, frame.payload, REMOTE);
+		}
+	}
+
+	/**
+	 * Throws away this device's unsent changes to a note and starts again from the server's copy. `keep` gets this device's text of the note at the moment the server's replaces it (nothing typed meanwhile
+	 * is lost to it).
+	 */
+	async reset(fileId: string, keep?: (text: string) => void): Promise<void> {
+		const keys = (await this.layoutOf(fileId)).keys;
+		// The server's copies are fetched first and swapped in at once, so an open editor never sees a note without
+		// its documents.
+		const fresh = await Promise.all(
+			keys.map(async (key) => {
+				const doc = new Y.Doc();
+				const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc))).catch((e: unknown) => {
+					doc.destroy();
+					throw e;
+				});
+				Y.applyUpdate(doc, fromBase64(state.update), REMOTE);
+				return doc;
+			})
+		).catch(() => null);
+		this.dirty.delete(fileId);
+		this.outgoing.delete(fileId);
+		this.sendTimers.get(fileId)?.();
+		this.sendTimers.delete(fileId);
+		const mine = () => {
+			const docs = keys.map((k) => this.docs.get(k));
+			if (keep && docs.every(Boolean)) keep(joinTexts(docs.map((d) => textOf(d!))));
+		};
+		if (fresh) {
+			mine();
+			keys.forEach((key, i) => {
+				this.docs.get(key)?.destroy();
+				this.adopt(key, fresh[i]);
+			});
+		} else {
+			// The layout moved on meanwhile (or the server can't be reached): start again from nothing.
+			mine();
+			for (const key of keys) {
+				this.docs.get(key)?.destroy();
+				this.docs.delete(key);
+				await this.saving;
+				await this.store.delete(`doc:${key}`);
+			}
+			await this.sync(fileId);
+		}
+		// Open in an editor: it binds to the fresh documents, and the note is opened again on them.
+		const live = this.live.get(fileId);
+		if (live) {
+			live.opened = false;
+			this.sendOpen(fileId);
+			for (const fn of live.layoutChanged) fn();
+		}
+	}
+
+	/** Forgets a note entirely: it was deleted, or this person lost access. */
+	async drop(fileId: string, reason: 'hidden' | 'deleted' = 'deleted'): Promise<void> {
+		const live = this.live.get(fileId);
+		if (live) for (const fn of live.closed) fn(reason);
+		this.live.delete(fileId);
+		const layout = await this.layoutOf(fileId);
+		for (const key of layout.keys) {
+			this.docs.get(key)?.destroy();
+			this.docs.delete(key);
+		}
+		this.dirty.delete(fileId);
+		this.layouts.delete(fileId);
+		if (this.edited.delete(fileId)) this.saveEdited();
+		await this.saving;
+		for (const key of layout.keys) await this.store.delete(`doc:${key}`);
+		await this.store.delete(`layout:${fileId}`);
+	}
+
+	/** Sends every pending change that couldn't go over the socket. */
+	async flush(): Promise<void> {
+		if (this.flushing) return this.flushing;
+		this.flushing = (async () => {
+			for (const fileId of [...this.dirty]) {
+				try {
+					await this.sync(fileId);
+				} catch (e) {
+					if (e instanceof SyncError && (e.code === 'forbidden' || e.code === 'not-found' || e.code === 'too-large')) {
+						this.dirty.delete(fileId);
+						this.refused(fileId, e.code);
+					}
+					// otherwise it stays dirty and is tried again on the next flush
+				}
+			}
+		})().finally(() => {
+			this.flushing = null;
+			this.scheduleMark();
+		});
+		return this.flushing;
+	}
+
+	async idle(): Promise<void> {
+		await this.flush();
+		await this.saving;
+		// Everything sent: say so now rather than after the short delay, so held new files start their wait.
+		this.markWanted = true;
+		this.sendMark();
+	}
+
+	pending(): boolean {
+		return this.dirty.size > 0;
+	}
+
+	/**
+	 * Tells the server every edit made so far has been sent, once that's true: nothing waits to go over HTTP, and
+	 * every open note has had its catch-up after (re)connecting, so the edits travelled on this socket, ahead of it.
+	 */
+	private scheduleMark(): void {
+		if (this.cancelMark) return;
+		// Each mark is a write on the server: while typing, one every `markEveryMs`, unless a new file waits for it.
+		const wait = this.markWanted ? 200 : Math.max(200, this.markAt + this.markEveryMs - this.clock.now());
+		this.cancelMark = this.clock.after(wait, () => {
+			this.cancelMark = null;
+			this.sendMark();
+		});
+	}
+
+	/** When the last mark went out, and whether a new file's commit waits for the next one. */
+	private markAt = -Infinity;
+	private markWanted = false;
+	/** How often the mark goes out at most while typing (`LIMITS.markEveryMs`). */
+	markEveryMs: number = LIMITS.markEveryMs;
+
+	private sendMark(): void {
+		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
+		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
+		if (this.made <= this.markSent || this.dirty.size || this.flushing || this.outgoing.size) return;
+		if (!this.markWanted && this.clock.now() - this.markAt < this.markEveryMs) {
+			this.scheduleMark();
+			return;
+		}
+		if (!this.conn.connected) {
+			// No socket: every edit went over HTTP and was answered (or was marked to, on disconnecting).
+			const n = this.made;
+			if (this.markingHttp) return;
+			this.markAt = this.clock.now();
+			this.markWanted = false;
+			this.markingHttp = this.api
+				.mark(n)
+				.then(() => (this.markSent = Math.max(this.markSent, n)))
+				.catch(() => {})
+				.finally(() => (this.markingHttp = null));
+			return;
+		}
+		for (const live of this.live.values()) if (!live.opened) return;
+		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
+			this.markSent = this.made;
+			this.markAt = this.clock.now();
+			this.markWanted = false;
+		}
+	}
+
+	private markingHttp: Promise<unknown> | null = null;
+
+	/** "Open", with this device's state vector of every segment it has. */
+	private sendOpen(fileId: string): void {
+		const layout = this.layouts.get(fileId) ?? singleLayout(fileId);
+		const svs: Record<string, string> = {};
+		for (const key of layout.keys) {
+			const doc = this.docs.get(key);
+			if (doc) svs[key] = toBase64(Y.encodeStateVector(doc));
+		}
+		const first = svs[layout.keys[0]] ?? toBase64(Y.encodeStateVector(new Y.Doc()));
+		this.conn.send(JSON.stringify(layout.keys.length > 1 || layout.keys[0] !== fileId ? { t: 'open', file: fileId, sv: first, svs } : { t: 'open', file: fileId, sv: first }));
+	}
+
+	private scheduleFlush(): void {
+		if (this.cancelFlush) return;
+		this.cancelFlush = this.clock.after(300, () => {
+			this.cancelFlush = null;
+			void this.flush();
+		});
+	}
+
+	private save(key: string, doc: Y.Doc): void {
+		this.saving = this.saving.then(() =>
+			this.docs.get(key) === doc ? this.store.set(`doc:${key}`, Y.encodeStateAsUpdate(doc)) : undefined
+		);
+	}
+}
+
+/** An update that carries nothing encodes as two zero bytes. */
+const hasContent = (update: Uint8Array) => !(update.length <= 2 && update.every((b) => b === 0));

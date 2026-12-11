@@ -1,0 +1,130 @@
+import type { PluginStaging } from './plugin-staging';
+import { sha256 } from '@oxidian/content';
+import { classifyPath, conflictName, parseConflictName, type PathClass } from '@oxidian/paths';
+import { LIMITS, utf8 } from '@oxidian/protocol';
+import type { Api } from './api';
+import type { Emitter } from './events';
+import type { NoteDocs } from './live-notes';
+import type { Progress } from './progress';
+import type { Clock, LocalStore, VaultFs } from './ports';
+import type { Transfers } from './transfers';
+import type { TreeStore } from './tree';
+
+/** What the blob and note executors share. */
+export interface Ctx {
+	api: Api;
+	fs: VaultFs;
+	store: LocalStore;
+	tree: TreeStore;
+	transfers: Transfers;
+	notes: NoteDocs;
+	events: Emitter;
+	progress: Progress;
+	clock: Clock;
+	label: string;
+	configDir: string;
+	exclusions: string[];
+	/** The person's own per-device files (see `PathContext.deviceFiles`). */
+	deviceFiles: string[];
+	/** Git repositories in the vault, from the last scan. */
+	gitRepos: string[];
+	/** Conflict copies made in this pass: past the cap, the pass stops making more. */
+	conflicts: number;
+	/** Conflict copies this device made in the last day, by original path (kept across restarts). */
+	conflictLog: { path: string; at: number }[];
+	/** Files the person allowed one more copy of past the day's or the vault's cap (after being asked). */
+	conflictAllowed: Set<string>;
+	saveConflictLog(): Promise<void>;
+	/** Paths the server refused (only an admin may change them), with the content refused, so they aren't retried. */
+	refused: Map<string, string>;
+	/** File ids of notes an editor holds (by id, so a rename keeps the hold): the engine never writes them. */
+	held: Set<string>;
+	/** Queues another look at a path, after the current step. */
+	again(path: string): void;
+	/**
+	 * A device that joined an existing vault (the switch from YAOS, a copied vault), until its first complete pass:
+	 * the vault's settings win. Its own differing ones, and its own plugins and themes the vault doesn't have, are
+	 * moved to `CONFIG_BACKUP` (never synced) rather than made into conflict copies or sent to everyone.
+	 */
+	adoptConfig: boolean;
+	/** The settings files on disk when the device joined: only these are ever moved aside (a later one syncs). */
+	adoptPaths: Set<string>;
+	/** The settings files moved to the backup during that pass. */
+	configAdopted: string[];
+	/** Where a plugin's new code files wait until all of them are here (see `PluginStaging`). */
+	staging?: PluginStaging;
+}
+
+export const CONFIG_BACKUP = '.oxidian/config-backup/';
+
+export const classify = (ctx: Ctx, path: string): PathClass =>
+	classifyPath(path, { configDir: ctx.configDir, exclusions: ctx.exclusions, gitRepos: ctx.gitRepos, deviceFiles: ctx.deviceFiles });
+
+export const textHash = (text: string) => sha256(utf8.encode(text));
+
+/**
+ * A conflict copy would go past a cap: the file waits (it isn't synced, and nothing is lost on this device) until
+ * the next pass, or until the person allows more copies. Caps so a bug or a loop can't flood the vault: YAOS once
+ * made 3,800 conflict copies.
+ */
+export class ConflictCapError extends Error {
+	constructor(
+		readonly kind: 'pass' | 'file' | 'vault',
+		readonly path: string
+	) {
+		super(
+			kind === 'pass'
+				? `Too many conflicts in one pass; ${path} waits for the next.`
+				: kind === 'file'
+					? `${path} has clashed ${LIMITS.conflictsPerFileDay} times today; it waits until you allow more conflict copies (Oxidian settings), so a loop can't fill the vault.`
+					: `The vault already holds ${LIMITS.conflictsInVault} conflict copies; ${path} waits until you tidy them or allow more (Oxidian settings).`
+		);
+	}
+}
+
+const DAY_MS = 86_400_000;
+
+/** Conflict copies in the vault now, made by any device. */
+export function conflictCopies(ctx: Ctx): number {
+	let n = 0;
+	for (const rec of ctx.tree.all()) if (parseConflictName(rec.path)) n++;
+	return n;
+}
+
+/** A free name for a conflict copy of `path`. Throws `ConflictCapError` past a cap. */
+export async function conflictPath(ctx: Ctx, path: string): Promise<string> {
+	if (ctx.conflicts >= LIMITS.conflictsPerPass) throw new ConflictCapError('pass', path);
+	const now = ctx.clock.now();
+	ctx.conflictLog = ctx.conflictLog.filter((c) => now - c.at < DAY_MS);
+	const over =
+		ctx.conflictLog.filter((c) => c.path === path).length >= LIMITS.conflictsPerFileDay
+			? 'file'
+			: conflictCopies(ctx) >= LIMITS.conflictsInVault
+				? 'vault'
+				: null;
+	if (over) {
+		if (!ctx.conflictAllowed.delete(path)) throw new ConflictCapError(over, path);
+	}
+	ctx.conflicts++;
+	ctx.conflictLog.push({ path, at: now });
+	await ctx.saveConflictLog();
+	let name = conflictName(path, ctx.label, '', now);
+	for (let i = 2; (await ctx.fs.stat(name)) || ctx.tree.get(name); i++) {
+		name = conflictName(path, `${ctx.label} ${i}`, '', now);
+	}
+	return name;
+}
+
+/** Another free name, for a file whose path someone else's hidden file already holds. */
+export async function freePath(ctx: Ctx, path: string): Promise<string> {
+	const dot = path.lastIndexOf('.');
+	const slash = path.lastIndexOf('/');
+	const [base, ext] = dot > slash + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ''];
+	for (let i = 2; ; i++) {
+		const name = `${base} ${i}${ext}`;
+		if (!(await ctx.fs.stat(name)) && !ctx.tree.get(name)) return name;
+	}
+}
+
+/** Text files keep their last agreed text, so the next clash can be merged line by line. */
+export const BASE_TEXT_MAX = 1024 * 1024;

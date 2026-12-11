@@ -1,0 +1,100 @@
+/**
+ * The engine talks only to these. The plugin passes Obsidian-backed ones; tests pass in-memory ones.
+ */
+
+export interface Stat {
+	size: number;
+	mtime: number;
+}
+
+export interface Entry extends Stat {
+	path: string;
+}
+
+export interface VaultFs {
+	/** Every file in the vault, hidden folders included, but nothing inside a git repository or node_modules. */
+	list(): Promise<Entry[]>;
+	/** Folders holding a `.git` folder, found by the last `list`: never synced. */
+	gitRepos(): string[];
+	stat(path: string): Promise<Stat | null>;
+	/** The file in pieces, so large files are never held whole. */
+	read(path: string): AsyncIterable<Uint8Array>;
+	readText(path: string): Promise<string>;
+	/** Writes to a temporary file, then renames it into place; creates parent folders. */
+	write(path: string, pieces: AsyncIterable<Uint8Array>): Promise<void>;
+	writeText(path: string, text: string): Promise<void>;
+	rename(from: string, to: string): Promise<void>;
+	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
+	remove(path: string, trash: boolean): Promise<void>;
+}
+
+/** Per vault and person: the synced tree, note states, the log position. */
+export interface LocalStore {
+	get<T>(key: string): Promise<T | undefined>;
+	set(key: string, value: unknown): Promise<void>;
+	delete(key: string): Promise<void>;
+	keys(prefix: string): Promise<string[]>;
+}
+
+export interface Keys {
+	/** Raw Ed25519 public key, base64. */
+	publicKey(): Promise<string>;
+	/** Signature, base64. */
+	sign(message: Uint8Array): Promise<string>;
+}
+
+export interface SocketLike {
+	binaryType: string;
+	readyState: number;
+	send(data: string | Uint8Array): void;
+	close(code?: number, reason?: string): void;
+	onopen: ((ev: unknown) => void) | null;
+	onmessage: ((ev: { data: unknown }) => void) | null;
+	onclose: ((ev: { code: number; reason: string }) => void) | null;
+	onerror: ((ev: unknown) => void) | null;
+}
+
+export interface Clock {
+	now(): number;
+	after(ms: number, fn: () => void): () => void;
+}
+
+export const realClock: Clock = {
+	now: () => Date.now(),
+	after(ms, fn) {
+		const t = setTimeout(fn, ms);
+		return () => clearTimeout(t);
+	}
+};
+
+/** Where this device belongs, saved after pairing. */
+export interface DeviceInfo {
+	server: string;
+	vault: string;
+	personId: string;
+	deviceId: string;
+}
+
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface Ports {
+	fs: VaultFs;
+	store: LocalStore;
+	keys: Keys;
+	device: DeviceInfo;
+	fetch: Fetch;
+	socket: (url: string) => SocketLike;
+	clock?: Clock;
+	configDir?: string;
+	exclusions?: string[];
+	/** Files or folders that stay on this device (each device keeps its own; plugin code is never one). */
+	deviceFiles?: string[];
+	/** This device joined an existing vault: on its first complete sync the vault's settings win (see `Ctx.adoptConfig`). */
+	adoptConfig?: boolean;
+	/** How long an open note's edits are gathered before they go out (default `LIMITS.liveBatchMs`; tests use less). */
+	liveBatchMs?: number;
+	/** Display name and colour for cursors. */
+	presence?: { name: string; color: string };
+	/** For tests: chunk sizes. */
+	chunking?: { min: number; avg: number; max: number };
+}

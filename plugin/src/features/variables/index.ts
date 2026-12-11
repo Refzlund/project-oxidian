@@ -1,0 +1,81 @@
+import type { EditorView } from '@codemirror/view'
+import { debounce, MarkdownView } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { assignPropertyType, redrawPropertiesOfType, registerPropertyWidget } from '../../shared/property-types'
+import { autoEscapeDollar } from './auto-escape'
+import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
+import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
+import { refreshVariables, variablesLivePreview } from './live-preview'
+import { variablesWidget } from './property-widget'
+import { variablesReadingView } from './reading-view'
+import { variablesProperty, VariablesService } from './service'
+import { registerFrontmatterSync } from './sync'
+
+export function registerVariables(plugin: OxidianPlugin): VariablesService {
+	const service = new VariablesService(plugin.app)
+
+	plugin.registerMarkdownPostProcessor(variablesReadingView(plugin, service))
+	const functionSuggest = new FunctionSuggest(plugin)
+	plugin.registerEditorExtension([
+		variablesLivePreview(plugin, service),
+		autoEscapeDollar(plugin),
+		functionArgumentHint(plugin),
+		functionSuggestKey(plugin, functionSuggest),
+		braceAutoClose(() => braceHelpOn(plugin))
+	])
+	// Both follow the Inline maths setting themselves; the `{{` list follows the Variables setting.
+	plugin.registerEditorSuggest(functionSuggest)
+	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
+	registerFrontmatterSync(plugin, service)
+
+	const removeWidget = registerPropertyWidget(plugin.app, variablesWidget)
+	if (removeWidget) {
+		plugin.register(() => {
+			removeWidget()
+			redrawPropertiesOfType(plugin.app, variablesWidget.type)
+		})
+		assignPropertyType(plugin, variablesProperty, variablesWidget.type, plugin.settings.typesSetOnce)
+	}
+
+	// Values can come from other notes, so open editors re-check them when any note's metadata changes.
+	const refresh = debounce(() => refreshEditors(plugin), 300, true)
+	const changed = () => {
+		service.invalidate()
+		refresh()
+	}
+	plugin.registerEvent(plugin.app.metadataCache.on('changed', changed))
+	// A referenced note or image can arrive after the reference was drawn (e.g. through sync).
+	plugin.registerEvent(
+		plugin.app.vault.on('create', () => {
+			if (plugin.app.workspace.layoutReady) changed()
+		})
+	)
+	// Notes opened before Obsidian finished indexing the vault get their values once it's done.
+	const onResolved = plugin.app.metadataCache.on('resolved', () => {
+		plugin.app.metadataCache.offref(onResolved)
+		changed()
+	})
+	plugin.registerEvent(onResolved)
+	plugin.registerEvent(plugin.app.vault.on('rename', changed))
+	plugin.registerEvent(plugin.app.vault.on('delete', changed))
+	plugin.settings.onChange(() => {
+		changed()
+		rerenderReadingViews(plugin)
+	})
+
+	return service
+}
+
+function refreshEditors(plugin: OxidianPlugin) {
+	for (const leaf of plugin.app.workspace.getLeavesOfType('markdown')) {
+		if (!(leaf.view instanceof MarkdownView)) continue
+		const cm = (leaf.view.editor as unknown as { cm?: EditorView }).cm
+		cm?.dispatch({ effects: refreshVariables.of(null) })
+	}
+}
+
+function rerenderReadingViews(plugin: OxidianPlugin) {
+	for (const leaf of plugin.app.workspace.getLeavesOfType('markdown')) {
+		if (leaf.view instanceof MarkdownView && leaf.view.getMode() === 'preview') leaf.view.previewMode.rerender(true)
+	}
+}

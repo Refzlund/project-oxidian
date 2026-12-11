@@ -1,0 +1,205 @@
+import { describe, expect, test } from 'bun:test'
+import type { SharingAccess, SharingEntry, SharingTree } from '@oxidian/protocol'
+import { buildTree, findNode, NO_FILTER, toggleOf, toggleOps, visibleRows, type FileNode, type FolderNode } from './tree'
+import { accessLines, addedNotice, folderLabel, privateConfirm, shareConfirm, statusLabel } from './wording'
+
+const ME = 'arthur'
+const names = new Map([
+	['arthur', 'Arthur'],
+	['basia', 'Basia'],
+	['carl', 'Carl']
+])
+
+const hiddenFromAll: SharingAccess[] = [
+	{ person: 'basia', level: 'hidden', pending: null, loosenAt: null, held: false },
+	{ person: 'carl', level: 'hidden', pending: null, loosenAt: null, held: false }
+]
+const editByAll: SharingAccess[] = hiddenFromAll.map((a) => ({ ...a, level: 'edit' }))
+
+function own(path: string, mine: Partial<NonNullable<SharingEntry['mine']>> = {}): SharingEntry {
+	return {
+		fileId: path.replace(/\W/g, ''),
+		path,
+		owner: ME,
+		level: 'edit',
+		mine: { access: editByAll, property: false, settings: [], rules: [], waiting: false, ...mine }
+	}
+}
+const theirs = (path: string, owner = 'basia', level: SharingEntry['level'] = 'edit'): SharingEntry => ({ fileId: path.replace(/\W/g, ''), path, owner, level })
+
+const journal = { kind: 'folder' as const, target: 'Journal', level: 'hidden' as const }
+const tree: SharingTree = {
+	now: 1000,
+	settings: [journal, { kind: 'folder', target: 'Old/Gone', level: 'hidden' }, { kind: 'file', target: 'NotesPlanmd', level: 'hidden' }],
+	entries: [
+		own('Journal/Monday.md', { access: hiddenFromAll, settings: [journal] }),
+		own('Journal/Deep/Tuesday.md', { access: hiddenFromAll, settings: [journal] }),
+		theirs('Journal/Hers.md'),
+		own('Notes/Plan.md', { access: hiddenFromAll, settings: [{ kind: 'file', target: 'NotesPlanmd', level: 'hidden' }] }),
+		own('Notes/Secret.md', { access: hiddenFromAll, property: true }),
+		own('Notes/Open.md'),
+		own('Family/Rules.md', { access: editByAll.map((a, i) => (i ? { ...a, level: 'read' } : a)), rules: ['fam'] }),
+		own('Fresh.md', { access: hiddenFromAll.map((a) => ({ ...a, pending: 'edit', loosenAt: 21_000 })) }),
+		own('Waiting.md', { access: hiddenFromAll, waiting: true }),
+		own('Held.md', { access: hiddenFromAll.map((a) => ({ ...a, held: true })) }),
+		theirs('Carls/Read.md', 'carl', 'read')
+	]
+}
+
+const root = buildTree(tree, ME)
+const node = <T extends FileNode | FolderNode>(path: string) => findNode(root, path) as T
+
+describe('statuses', () => {
+	test('each of my files gets the status its access says', () => {
+		expect(node<FileNode>('Journal/Monday.md').status).toBe('private')
+		expect(node<FileNode>('Notes/Open.md').status).toBe('shared')
+		expect(node<FileNode>('Family/Rules.md').status).toBe('limited')
+		expect(node<FileNode>('Fresh.md').status).toBe('becoming')
+		expect(node<FileNode>('Fresh.md').opensAt).toBe(21_000)
+		expect(node<FileNode>('Waiting.md').status).toBe('new')
+		expect(node<FileNode>('Held.md').status).toBe('held')
+	})
+
+	test("other people's files say whose they are and what I may do", () => {
+		expect(statusLabel(node<FileNode>('Journal/Hers.md'), names)).toBe("Basia's · Shared")
+		expect(statusLabel(node<FileNode>('Carls/Read.md'), names)).toBe("Carl's · Read only")
+	})
+
+	test('a file nobody else is in the vault for is shared', () => {
+		const alone = buildTree({ now: 0, settings: [], entries: [own('A.md', { access: [] })] }, ME)
+		expect((findNode(alone, 'A.md') as FileNode).status).toBe('shared')
+	})
+
+	test('the countdown is moved to my clock', () => {
+		const skewed = buildTree(tree, ME, 500)
+		expect((findNode(skewed, 'Fresh.md') as FileNode).opensAt).toBe(21_500)
+		expect(accessLines(node<FileNode>('Fresh.md'), names, 11_000)[0]).toBe("Basia can't see it (opens to editing in 10 s)")
+	})
+})
+
+describe('folders', () => {
+	test('a folder sums up what it holds at any depth', () => {
+		const j = node<FolderNode>('Journal')
+		expect(j.counts.private).toBe(2)
+		expect(j.counts.shared).toBe(0)
+		expect(j.counts.others.get('basia')).toBe(1)
+		expect(j.summary).toBe('mixed')
+		expect(folderLabel(j, names)).toEqual({ label: 'Mixed', counts: "2 private, 1 Basia's" })
+		expect(node<FolderNode>('Journal/Deep').summary).toBe('private')
+		expect(node<FolderNode>('Carls').summary).toBe('theirs')
+	})
+
+	test('a marked folder with none of my files in it is still listed', () => {
+		const gone = node<FolderNode>('Old/Gone')
+		expect(gone.kind).toBe('folder')
+		expect(gone.marked).toBe(true)
+		expect(folderLabel(gone, names).label).toBe('Private')
+	})
+
+	test('folders differing only in letter case are one folder', () => {
+		const t = buildTree({ now: 0, settings: [], entries: [own('Journal/a.md'), theirs('journal/b.md')] }, ME)
+		expect(t.children.map((c) => c.path)).toEqual(['Journal'])
+		expect((t.children[0] as FolderNode).children.map((c) => c.path)).toEqual(['Journal/a.md', 'journal/b.md'])
+	})
+
+	test('folders come first, then names in natural order', () => {
+		const names = root.children.map((c) => c.name)
+		expect(names).toEqual(['Carls', 'Family', 'Journal', 'Notes', 'Old', 'Fresh.md', 'Held.md', 'Waiting.md'])
+	})
+})
+
+describe('toggles (strictest wins)', () => {
+	test('under a Private folder, files and folders are locked on', () => {
+		expect(toggleOf(node('Journal/Monday.md'))).toEqual({ state: 'on', locked: true, folder: 'Journal' })
+		expect(toggleOf(node('Journal/Deep'))).toEqual({ state: 'on', locked: true, folder: 'Journal' })
+	})
+
+	test('the marked folder itself, a marked file and a Private note can be switched off', () => {
+		expect(toggleOf(node('Journal'))).toEqual({ state: 'on', locked: false, removesProperty: false })
+		expect(toggleOf(node('Notes/Plan.md'))).toEqual({ state: 'on', locked: false, removesProperty: false })
+		expect(toggleOf(node('Notes/Secret.md'))).toEqual({ state: 'on', locked: false, removesProperty: true })
+	})
+
+	test('nothing in the settings folder has a switch', () => {
+		const t = buildTree({ now: 0, settings: [], entries: [own('.obsidian/snippets/look.css'), own('Notes/A.md')] }, ME)
+		expect(toggleOf(findNode(t, '.obsidian')!)).toEqual({ state: 'none' })
+		expect(toggleOf(findNode(t, '.obsidian/snippets/look.css')!)).toEqual({ state: 'none' })
+		expect(toggleOf(findNode(t, 'Notes')!)).toEqual({ state: 'off', locked: false })
+	})
+
+	test("a shared file can be marked; someone else's file and a folder of only theirs have no toggle", () => {
+		expect(toggleOf(node('Notes/Open.md'))).toEqual({ state: 'off', locked: false })
+		expect(toggleOf(node('Journal/Hers.md'))).toEqual({ state: 'none' })
+		expect(toggleOf(node('Carls'))).toEqual({ state: 'none' })
+	})
+})
+
+describe('what a toggle does', () => {
+	test('marking and unmarking a folder', () => {
+		expect(toggleOps(node('Notes'))).toEqual({ makePrivate: true, ops: [{ op: 'mark', kind: 'folder', target: 'Notes', level: 'hidden' }] })
+		expect(toggleOps(node('Journal'))).toEqual({ makePrivate: false, ops: [{ op: 'mark', kind: 'folder', target: 'Journal', level: null }] })
+	})
+
+	test('a file is marked by its id; sharing a Private note removes its property', () => {
+		expect(toggleOps(node('Notes/Open.md'))).toEqual({ makePrivate: true, ops: [{ op: 'mark', kind: 'file', target: 'NotesOpenmd', level: 'hidden' }] })
+		expect(toggleOps(node('Notes/Plan.md'))).toEqual({ makePrivate: false, ops: [{ op: 'mark', kind: 'file', target: 'NotesPlanmd', level: null }] })
+		expect(toggleOps(node('Notes/Secret.md'))).toEqual({ makePrivate: false, ops: [{ op: 'unproperty', path: 'Notes/Secret.md' }] })
+	})
+
+	test('nothing for a locked row or for someone else’s file', () => {
+		expect(toggleOps(node('Journal/Monday.md'))).toBeNull()
+		expect(toggleOps(node('Journal/Deep'))).toBeNull()
+		expect(toggleOps(node('Journal/Hers.md'))).toBeNull()
+	})
+})
+
+describe('confirms', () => {
+	test('sharing a folder counts the files it opens, the ones that stay private, and whose files are there', () => {
+		expect(shareConfirm(node('Journal'), names, ME)).toBe(
+			'2 files in Journal will be visible to Basia and Carl in 30 seconds. Basia (1) also has a file here: yours will appear next to theirs.'
+		)
+	})
+
+	test("sharing a Private note says it removes the property", () => {
+		expect(shareConfirm(node('Notes/Secret.md'), names, ME)).toBe(
+			'This removes the Private property from Secret.md. Secret.md will be visible to Basia and Carl in 30 seconds.'
+		)
+	})
+
+	test("making a folder with other people's files Private says theirs stay as they are", () => {
+		expect(privateConfirm(node('Journal'), names)).toBe("Basia's 1 file here stay as their owners set them. Only your files become private.")
+		expect(privateConfirm(node('Notes'), names)).toBeNull()
+		expect(privateConfirm(node('Notes/Open.md'), names)).toBeNull()
+	})
+
+	test('the notice for files added to a Private folder', () => {
+		expect(addedNotice('Basia', 2, 'Journal')).toBe('Basia added 2 files to Journal. Your files there are still private; theirs are shared as Basia chose.')
+	})
+})
+
+describe('rows and filters', () => {
+	test('only expanded folders show their contents', () => {
+		const top = visibleRows(root, new Set(), NO_FILTER).map((r) => r.node.path)
+		expect(top).toEqual(['Carls', 'Family', 'Journal', 'Notes', 'Old', 'Fresh.md', 'Held.md', 'Waiting.md'])
+		const open = visibleRows(root, new Set(['Journal']), NO_FILTER)
+		expect(open.map((r) => `${r.depth}:${r.node.path}`).slice(2, 6)).toEqual(['0:Journal', '1:Journal/Deep', '1:Journal/Hers.md', '1:Journal/Monday.md'])
+	})
+
+	test('a search keeps matches and the folders leading to them, opened', () => {
+		const rows = visibleRows(root, new Set(), { ...NO_FILTER, query: 'tues' }).map((r) => r.node.path)
+		expect(rows).toEqual(['Journal', 'Journal/Deep', 'Journal/Deep/Tuesday.md'])
+	})
+
+	test('a search for a folder name keeps everything in it', () => {
+		const rows = visibleRows(root, new Set(), { ...NO_FILTER, query: 'deep' }).map((r) => r.node.path)
+		expect(rows).toEqual(['Journal', 'Journal/Deep', 'Journal/Deep/Tuesday.md'])
+	})
+
+	test('the chips', () => {
+		const paths = (f: Partial<typeof NO_FILTER>) => visibleRows(root, new Set(), { ...NO_FILTER, ...f }).filter((r) => r.node.kind === 'file').map((r) => r.node.path)
+		expect(paths({ theirs: true })).toEqual(['Carls/Read.md', 'Journal/Hers.md'])
+		expect(paths({ private: true })).toEqual(['Journal/Deep/Tuesday.md', 'Journal/Monday.md', 'Notes/Plan.md', 'Notes/Secret.md'])
+		expect(paths({ mixed: true })).toEqual(['Journal/Deep/Tuesday.md', 'Journal/Hers.md', 'Journal/Monday.md', 'Notes/Open.md', 'Notes/Plan.md', 'Notes/Secret.md'])
+		expect(paths({ mine: true, query: 'notes' })).toEqual(['Notes/Open.md', 'Notes/Plan.md', 'Notes/Secret.md'])
+	})
+})

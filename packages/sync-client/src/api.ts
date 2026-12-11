@@ -1,0 +1,281 @@
+import {
+	isErrorCode,
+	PROTOCOL_VERSION,
+	sessionChallenge,
+	SyncError,
+	type CommitOp,
+	type CommitResult,
+	type Device,
+	type FileMeta,
+	type LogEntry,
+	type PathSetting,
+	type Person,
+	type PersonNotice,
+	type RuleInput,
+	type SharingTree,
+	type SubscriptionItem,
+	type SubscriptionSpec,
+	type WidgetCommand
+} from '@oxidian/protocol';
+import type { DeviceInfo, Fetch, Keys } from './ports';
+
+async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}): Promise<T> {
+	const headers = new Headers(init.headers);
+	headers.set('x-oxidian-protocol', String(PROTOCOL_VERSION));
+	if (init.body && typeof init.body === 'string') headers.set('content-type', 'application/json');
+	let res: Response;
+	try {
+		res = await fetcher(url, { ...init, headers });
+	} catch {
+		// fetch only throws when no answer came back at all.
+		throw new SyncError('network', 0);
+	}
+	if (!res.ok) {
+		const body = (await res.json().catch(() => null)) as { error?: string; removed?: unknown } | null;
+		const code = isErrorCode(body?.error) ? body.error : res.status === 429 ? 'rate-limited' : res.status >= 500 ? 'server-error' : 'bad-request';
+		throw new SyncError(code, res.status, body?.removed);
+	}
+	const type = res.headers.get('content-type') ?? '';
+	return (type.includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer())) as T;
+}
+
+const vaultUrl = (server: string, vault: string, rest: string) => `${server.replace(/\/$/, '')}/api/vaults/${vault}/${rest}`;
+
+/** Pairing, before the device has a session. */
+export async function setupVault(
+	fetcher: Fetch,
+	server: string,
+	vault: string,
+	/** The claim code from a fresh server's setup page, or a configured setup key. */
+	body: { setupKey?: string; claimCode?: string; personName: string; deviceName: string },
+	keys: Keys
+): Promise<DeviceInfo> {
+	const joined = await request<{ personId: string; deviceId: string }>(fetcher, vaultUrl(server, vault, 'setup'), {
+		method: 'POST',
+		body: JSON.stringify({ ...body, publicKey: await keys.publicKey() })
+	});
+	return { server, vault, ...joined };
+}
+
+export async function claimInvite(
+	fetcher: Fetch,
+	server: string,
+	vault: string,
+	body: { code: string; personName?: string; deviceName: string },
+	keys: Keys
+): Promise<DeviceInfo> {
+	const joined = await request<{ personId: string; deviceId: string }>(fetcher, vaultUrl(server, vault, 'claim'), {
+		method: 'POST',
+		body: JSON.stringify({ ...body, publicKey: await keys.publicKey() })
+	});
+	return { server, vault, ...joined };
+}
+
+export interface DeviceRemoval {
+	at: number | null;
+	/** The name of the device that removed this one. */
+	by: string | null;
+	/** That device had joined with this person's recovery link: the link may have leaked. */
+	byRecovery: boolean;
+}
+
+/** The typed HTTP API, with a session token that renews itself by signing a challenge. */
+export class Api {
+	private token: { value: string; expires: number } | null = null;
+
+	constructor(
+		private readonly fetcher: Fetch,
+		private readonly device: DeviceInfo,
+		private readonly keys: Keys,
+		private readonly now: () => number = Date.now
+	) {}
+
+	private url(rest: string) {
+		return vaultUrl(this.device.server, this.device.vault, rest);
+	}
+
+	/** This device was removed: when, by which device, and whether that one joined with a recovery link. */
+	onRemoved: (removed: DeviceRemoval) => void = () => {};
+	private toldRemoved = false;
+
+	private async session(): Promise<string> {
+		if (this.token && this.token.expires - 30_000 > this.now()) return this.token.value;
+		const at = Date.now();
+		const signature = await this.keys.sign(sessionChallenge(this.device.vault, this.device.deviceId, at));
+		const res = await request<{ token: string; expires: number }>(this.fetcher, this.url('session'), {
+			method: 'POST',
+			body: JSON.stringify({ deviceId: this.device.deviceId, at, signature })
+		}).catch((e: unknown) => {
+			if (e instanceof SyncError && e.code === 'revoked' && e.detail && !this.toldRemoved) {
+				this.toldRemoved = true;
+				this.onRemoved(e.detail as DeviceRemoval);
+			}
+			throw e;
+		});
+		this.token = { value: res.token, expires: res.expires };
+		return res.token;
+	}
+
+	private async authed<T>(rest: string, init: RequestInit = {}): Promise<T> {
+		const headers = new Headers(init.headers);
+		headers.set('authorization', `Bearer ${await this.session()}`);
+		try {
+			return await request<T>(this.fetcher, this.url(rest), { ...init, headers });
+		} catch (e) {
+			// Removed while its session was still good: a fresh session request says when and by whom.
+			if (e instanceof SyncError && e.code === 'revoked' && !this.toldRemoved) {
+				this.token = null;
+				await this.session().catch(() => {});
+			}
+			throw e;
+		}
+	}
+
+	ticket = () => this.authed<{ ticket: string }>('ticket', { method: 'POST' }).then((r) => r.ticket);
+
+	socketUrl(ticket: string): string {
+		return this.url(`socket?ticket=${encodeURIComponent(ticket)}`).replace(/^http/, 'ws');
+	}
+
+	/** `folders`: for a widget, the only folders its key sees and changes. */
+	invite = (kind: 'person' | 'device' | 'widget', admin = false, folders?: string[]) =>
+		this.authed<{ code: string }>('invites', { method: 'POST', body: JSON.stringify({ kind, admin, folders }) }).then((r) => r.code);
+
+	people = () => this.authed<{ people: Person[]; devices: Device[] }>('people');
+
+	removePerson = (personId: string) => this.authed('people/remove', { method: 'POST', body: JSON.stringify({ personId }) });
+
+	revokeDevice = (deviceId: string) => this.authed('devices/revoke', { method: 'POST', body: JSON.stringify({ deviceId }) });
+
+	/** Changes which folders a paired phone app (a widget key) may see; `Calendar` is always kept by the server. */
+	setWidgetFolders = (deviceId: string, folders: string[]) =>
+		this.authed<{ folders: string[] }>('devices/folders', { method: 'POST', body: JSON.stringify({ deviceId, folders }) }).then((r) => r.folders);
+
+	/** The caller's paired phones' latest "are my reminders working" reports, newest first. */
+	reminderStatus = () =>
+		this.authed<{ phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number }[] }>('reminder-status').then((r) => r.phones);
+
+	missing = (hashes: string[]) =>
+		this.authed<{ missing: string[] }>('chunks/missing', { method: 'POST', body: JSON.stringify({ hashes }) }).then((r) => r.missing);
+
+	putChunk = (hash: string, bytes: Uint8Array) =>
+		this.authed(`chunks/${hash}`, {
+			method: 'PUT',
+			body: bytes as Uint8Array<ArrayBuffer>,
+			headers: { 'content-type': 'application/octet-stream' }
+		});
+
+	getChunk = (hash: string) => this.authed<Uint8Array>(`chunks/${hash}`);
+
+	subscribe = (sub: SubscriptionSpec) =>
+		this.authed<SubscriptionAnswerBody>('subscriptions', { method: 'POST', body: JSON.stringify({ sub }) });
+	subscription = (id: string) => this.authed<SubscriptionAnswerBody>(`subscriptions/${encodeURIComponent(id)}`);
+	unsubscribe = (id: string) => this.authed(`subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+	setPushToken = (token: string | null) => this.authed('push-token', { method: 'POST', body: JSON.stringify({ token }) });
+
+	/** Admins: whether the server's repository may update it on its schedule (a setting of the whole server). */
+	setServerAutoUpdate = (on: boolean) => this.authed('server/auto-update', { method: 'POST', body: JSON.stringify({ on }) });
+
+	mark = (n: number) => this.authed('mark', { method: 'POST', body: JSON.stringify({ n }) });
+
+	/** A note's segments, in order (a note in one segment: its file id). */
+	noteLayout = (fileId: string) => this.authed<{ layout: number; keys: string[] }>(`notes/${fileId}/layout`);
+	/** Proposes a layout change; refused (conflict) when a replaced segment changed meanwhile. */
+	proposeLayout = (fileId: string, body: { base: number; replace: string[]; svs: string[]; segments: string[] }) =>
+		this.authed<{ layout: number; keys: string[] }>(`notes/${fileId}/layout`, { method: 'POST', body: JSON.stringify(body) });
+
+	/** A note's kept earlier texts, newest first (the owner's notes only). */
+	noteVersions = (fileId: string) =>
+		this.authed<{ path: string; versions: { n: number; created: number; size: number; by: string | null }[] }>(`notes/${fileId}/versions`);
+	noteVersion = (fileId: string, n: number) => this.authed<{ text: string }>(`notes/${fileId}/versions/${n}`);
+	/** Brings the note back to that text on every device; the text it had is kept as a version first. */
+	restoreNote = (fileId: string, n: number) =>
+		this.authed<{ kept: number | null }>(`notes/${fileId}/versions/${n}/restore`, { method: 'POST', body: '{}' });
+
+	/** A file's kept versions, newest first, each with its chunks (the owner's files only). */
+	versions = (fileId: string) => this.authed<{ path: string; deleted: boolean; versions: FileVersion[] }>(`files/${fileId}/versions`);
+	/** The caller's own deleted files that can still be brought back (kept 30 days). */
+	/** `kind` is missing from servers before 0.1.18 (which list files other than notes only). */
+	deletedFiles = () =>
+		this.authed<{ files: { fileId: string; path: string; size: number; deleted: number; kind?: 'blob' | 'note' }[] }>('deleted').then((r) => r.files);
+
+	/** A widget's small edit (tick or add a to-do, add a note). */
+	widgetCommand = (cmd: WidgetCommand) => this.authed<{ fileId: string }>('widget', { method: 'POST', body: JSON.stringify({ cmd }) });
+
+	/** The caller's own files held back from others, and why: `waiting` for a device's edits, or `held`. */
+	heldFiles = () => this.authed<{ files: HeldFile[] }>('held').then((r) => r.files);
+
+	/** Makes the caller's recovery link (cancelling the one before); its code is only ever returned here. */
+	createRecovery = () => this.authed<{ code: string; created: number }>('recovery', { method: 'POST', body: '{}' });
+	/** When the caller's unused recovery link was made, or null. */
+	recovery = () => this.authed<{ created: number | null }>('recovery');
+	/** Requests and writes per hour on the server, newest first (admins only). */
+	usage = (hours = 48) => this.authed<{ hours: { hour: number; requests: number; messages: number; writes: number; billable: number }[] }>(`usage?hours=${hours}`).then((r) => r.hours);
+	/** This device's unseen notices about its person (a device joined with their recovery link). */
+	notices = () => this.authed<{ notices: PersonNotice[] }>('notices').then((r) => r.notices);
+	seeNotices = (id: number) => this.authed<{ ok: true }>('notices/seen', { method: 'POST', body: JSON.stringify({ id }) });
+	cancelRecovery = () => this.authed<{ ok: true }>('recovery/cancel', { method: 'POST', body: '{}' });
+
+	/** Admins: what someone invited now would see of the vault's shared files (counts). */
+	invitePreview = () => this.authed<{ files: number; edit: number; read: number; hidden: number }>('invites/preview');
+
+	/** `marker`: this device's live note edits made so far (new files wait on the server until it has them). */
+	commit = (ops: CommitOp[], marker?: number) =>
+		this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(marker ? { ops, marker } : { ops }) }).then((r) => r.results);
+
+	changes = (since: number) => this.authed<{ entries: LogEntry[]; next: number; more: boolean }>(`changes?since=${since}`);
+
+	snapshot = () => this.authed<{ files: FileMeta[]; head: number }>('snapshot');
+
+	rules = () => this.authed<{ rules: RuleInput[] }>('rules').then((r) => r.rules);
+
+	setRules = (rules: RuleInput[]) => this.authed('rules', { method: 'POST', body: JSON.stringify({ rules }) });
+
+	/** Every file the caller can see, with its sharing (the Sharing view; servers 0.1.23+). */
+	sharingTree = () => this.authed<SharingTree>('sharing');
+
+	/** The caller's Private marks from the Sharing view. */
+	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);
+
+	/** Marks one of the caller's files (by id) or folders (by path) Private, or clears the mark (`level` null). */
+	setPathSetting = (kind: PathSetting['kind'], target: string, level: 'hidden' | null) =>
+		this.authed<{ ok: true }>('sharing/settings', { method: 'POST', body: JSON.stringify({ kind, target, level }) });
+
+	/** The owner's "Share as it is now" for a file someone else's change held back. */
+	release = (fileId: string) => this.authed(`files/${fileId}/release`, { method: 'POST' });
+
+	file = (fileId: string) => this.authed<FileMeta>(`files/${fileId}`);
+
+	noteState = (fileId: string, sv: string) =>
+		this.authed<{ update: string; sv: string }>(`notes/${fileId}?sv=${encodeURIComponent(sv)}`);
+
+	noteUpdate = (fileId: string, update: string) =>
+		this.authed(`notes/${fileId}`, { method: 'POST', body: JSON.stringify({ update }) });
+}
+
+export interface SubscriptionAnswerBody {
+	id: string;
+	version: number;
+	items: SubscriptionItem[];
+}
+
+export interface HeldFile {
+	fileId: string;
+	path: string;
+	reason: 'waiting' | 'held';
+	/** The device whose live edits it waits for. */
+	device: string | null;
+	/** False for an attachment no note of its owner embeds: sharing it then follows the rules alone. */
+	embedded: boolean;
+}
+
+export interface FileVersion {
+	version: number;
+	hash: string;
+	size: number;
+	mtime: number;
+	created: number;
+	replaced: number | null;
+	current: boolean;
+	chunks: { hash: string; size: number }[];
+}

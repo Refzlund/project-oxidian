@@ -1,0 +1,279 @@
+/*
+	──────────────────────────────
+	     How a cell is shown
+	──────────────────────────────
+	What the grid needs to draw one cell, worked out from its stored line and its calculated value:
+	the text, the number format that text follows, which way it lines up, and its look as CSS. Pure
+	(no DOM), so the rules are tested with bun.
+
+	→ KEY: a cell without a format of its own shows its value the way it was typed (`12%` stays a
+	  percent, `2026-12-10` a date), and a formula the way its result reads (TODAY() a date, `=B2`
+	  as B2 is shown), as Sheets does.
+	→ KEY: colours are theme names turned into Obsidian's CSS variables (`shared/colors.ts`); fills
+	  are tints, as in drawings, so a sheet reads well in light and dark themes alike.
+	→ KEY: a named cell (`$test = SUM(B4:B6)`) shows what is written, as a note shows an assignment;
+	  ending in ` =` it shows the answer after it (`$test = SUM(B4:B6) = 6`), as a note's calculation
+	  does. Its VALUE is still the result: references, charts, sorting, filters, CSV and the note's
+	  values section all use that. To show the result in the cell, write `{{$test = SUM(B4:B6)}}`.
+	→ NOTE: a named cell whose result is an error shows what is written with the error mark in the
+	  corner (the reason on hover), as any error cell has; ending in ` =`, the answer is the error's code.
+*/
+
+import { fillCss, strokeCss } from '../../shared/colors'
+import { parseCell, type CellRange } from './address'
+import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
+import { tokenize } from './engine/tokens'
+import { isCellError, type BorderSide, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
+import { formatCellDisplay } from './number-format'
+
+/** Functions whose result is a date, a date and time, or a time of day, as Sheets formats them. */
+const dateFunctions = new Set(['TODAY', 'DATE', 'EDATE', 'EOMONTH', 'DATEVALUE', 'WORKDAY', 'WORKDAY.INTL'])
+const dateTimeFunctions = new Set(['NOW'])
+const timeFunctions = new Set(['TIME', 'TIMEVALUE'])
+
+/** Implied formats of typed inputs, by input (reading a literal again on every scroll would add up). */
+const literalFormats = new Map<string, NumberFormat | undefined>()
+
+/** The format a typed input implies (`12%` → percent, `$5` → currency), if any. */
+export function literalFormat(input: string): NumberFormat | undefined {
+	if (literalFormats.has(input)) return literalFormats.get(input)
+	const format = readLiteral(input).format
+	if (literalFormats.size > 5000) literalFormats.clear()
+	literalFormats.set(input, format)
+	return format
+}
+
+/**
+ * The number format a cell shows its value with: its own; else what its typing implies; else what its
+ * formula implies (a date function's result is a date; a formula starting with a reference shows the
+ * way that cell does, up to a few steps deep).
+ *
+ * @param cellOf - A cell line of the same sheet, by position, for following references.
+ */
+export function effectiveFormat(cell: CellData | undefined, cellOf: (row: number, col: number) => CellData | undefined, depth = 0): NumberFormat | undefined {
+	if (!cell) return undefined
+	if (cell.format) return cell.format
+	const input = cell.input
+	if (!input) return undefined
+	const shape = splitInput(input)
+	if (shape.kind === 'literal') return literalFormat(input)
+	// (A template's value is text.)
+	if (shape.kind === 'template' || depth > 3) return undefined
+
+	for (const token of tokenize(expressionText(input, shape), shape.start)) {
+		if (token.kind === 'function') {
+			if (dateFunctions.has(token.name)) return { kind: 'date' }
+			if (dateTimeFunctions.has(token.name)) return { kind: 'datetime' }
+			if (timeFunctions.has(token.name)) return { kind: 'time' }
+			// SUM(B2:B9) shows like B2; other functions say nothing about their result's format.
+			if (!['SUM', 'MIN', 'MAX', 'AVERAGE', 'ROUND', 'ABS', 'SUMIF', 'SUMIFS'].includes(token.name)) return undefined
+			continue
+		}
+		if (token.kind === 'reference') {
+			if (token.ref.sheet !== undefined || token.ref.start.row === undefined || token.ref.start.col === undefined) return undefined
+			return effectiveFormat(cellOf(token.ref.start.row, token.ref.start.col), cellOf, depth + 1)
+		}
+		if (token.kind !== 'punctuation' && token.kind !== 'operator') return undefined
+	}
+	return undefined
+}
+
+/** What a cell shows as text (see the header), from its input, value and number format. */
+export interface ShownText {
+	/** The value in its number format; for a named cell, its input as written (emphasis markers left out). */
+	text: string
+	/** A named cell ending in ` =`: its answer, shown after `text` in a note's answer colour. */
+	answer?: string
+	/** The colour a custom format's `[Red]`-style tag gives the value. */
+	color?: ColorName
+	/** The input is shown as written, so it lines up and overflows as text and is never read as Markdown. */
+	written: boolean
+}
+
+/**
+ * What a cell shows: a named cell what is written (and, ending in ` =`, its answer after it); anything
+ * else its value in its number format.
+ *
+ * @example shownText('$test = SUM(B4:B6) =', 6, undefined) // { text: '$test = SUM(B4:B6) =', answer: '6', written: true }
+ */
+export function shownText(input: string | undefined, value: CellValue, format: NumberFormat | undefined): ShownText {
+	const shape = splitInput(input)
+	if (!input || shape.kind !== 'formula' || (shape.name === undefined && !shape.query) || shape.braced) {
+		const { text, color } = formatCellDisplay(value, format)
+		return color ? { text, color, written: false } : { text, written: false }
+	}
+	const { start, end } = unwrapEmphasis(input)
+	// (`\$test =` is escaped against a note's inline maths; the `\` is no more shown than the emphasis.)
+	const text = input.slice(start, end).replace(/^\\(?=\$)/, '')
+	return shape.asks ? { text, answer: formatCellDisplay(value, format).text, written: true } : { text, written: true }
+}
+
+/** Which way a cell's content lines up: its own alignment, else numbers right, TRUE/FALSE centred, text and errors left (as in Sheets). */
+export function horizontalAlign(style: CellStyle | undefined, value: CellValue): 'left' | 'center' | 'right' {
+	if (style?.align) return style.align
+	if (typeof value === 'number') return 'right'
+	if (typeof value === 'boolean') return 'center'
+	return 'left'
+}
+
+/** An error's text for hovering: the code and why (`#DIV/0!: Division by zero`). */
+export function errorReason(value: CellValue): string | null {
+	if (!isCellError(value)) return null
+	return value.message ? `${value.error}: ${value.message}` : value.error
+}
+
+/** Whether cell text holds Markdown worth rendering (links, emphasis, tags, references); plain text is shown as it is. */
+export function hasMarkdown(text: string): boolean {
+	return /\[\[|\]\(|[*_~=`]{1,2}\S|(^|\s)#[^\s#]|\{\{|https?:\/\/|<[a-z]/i.test(text)
+}
+
+/**
+ * Whether a cell's text goes through Markdown: when it holds some (`hasMarkdown`) and its input isn't kept as
+ * text by a leading `'` (`'__init__`, `'**x**` show exactly that; emphasis round the whole input still
+ * draws, `**'x**`). The `'` is the one way to have a cell show its text as written, so its value stays exact.
+ * @param input - the cell's input as written
+ * @param text - what the cell shows
+ */
+export function shownAsMarkdown(input: string | undefined, text: string): boolean {
+	return !keptAsText(input) && hasMarkdown(text)
+}
+
+/** Pixels of each border style. */
+const borderWidths: Record<BorderSide['style'], number> = { thin: 1, medium: 2, thick: 3, dashed: 1, dotted: 1, double: 3 }
+
+/** CSS for one border side. */
+function borderCss(side: BorderSide): string {
+	const style = side.style === 'thin' || side.style === 'medium' || side.style === 'thick' ? 'solid' : side.style
+	return `${borderWidths[side.style] ?? 1}px ${style} ${strokeCss(side.color ?? 'default')}`
+}
+
+/**
+ * A cell's look as inline CSS: weight, slant, lines, text colour, fill (a tint for theme colours, drawn as
+ * a background image) and borders. Alignment and wrapping are left to classes. Empty for a plain cell.
+ */
+export function cellCss(style: CellStyle | undefined): string {
+	if (!style) return ''
+	const parts: string[] = []
+	if (style.bold) parts.push('font-weight: var(--bold-weight, 700)')
+	if (style.italic) parts.push('font-style: italic')
+	const lines = [style.underline ? 'underline' : '', style.strike ? 'line-through' : ''].filter(Boolean)
+	if (lines.length) parts.push(`text-decoration-line: ${lines.join(' ')}`)
+	if (style.color) parts.push(`color: ${strokeCss(style.color)}`)
+	// An image, so it lies over a merged cell's opaque background (which hides the gridlines under it).
+	if (style.fill && style.fill !== 'none') parts.push(`background-image: linear-gradient(${fillCss(style.fill)}, ${fillCss(style.fill)})`)
+	for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+		const border = style.border?.[side]
+		if (border) parts.push(`border-${side}: ${borderCss(border)}`)
+	}
+	return parts.join('; ')
+}
+
+/** How far each side of an outline sits in from its range's edge, in pixels. */
+export interface EdgeInsets {
+	top: number
+	right: number
+	bottom: number
+	left: number
+}
+
+/**
+ * How far the selection and active-cell outlines sit inside a range so the borders on its edges stay
+ * visible: per side, the widest border a cell draws on that edge of the range (0 where none does).
+ *
+ * Cell borders are drawn inside the cell's own box, and the outlines lie over the cells; drawn on the
+ * range's edge, the active cell's 2px frame hid a freshly placed border completely (it looked like the
+ * frame's colour, not the border's). Sheets draws its selection inside the borders for the same reason.
+ *
+ * @param range - The outlined range (a merge for a merged active cell).
+ * @param borders - The sheet's bordered cells, from `indexBorders` (built once per spreadsheet: the
+ *   outlines move on every key press, and reading 100k cell addresses each time took 16–30 ms; only the
+ *   range's own rows are looked at).
+ * @param extentOf - The range a cell covers: its merge, or the cell alone. A merge's border lies on the
+ *   merge's edge, which is the range's edge even when the cell holding it isn't on it.
+ */
+export function outlineInsets(range: CellRange, borders: BorderIndex, extentOf: (at: { row: number; col: number }) => CellRange): EdgeInsets {
+	const insets: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 }
+	const cells = borders.byRow
+	// Only the range's rows are looked at: the first at or after its top row, found by halving.
+	let low = 0
+	let high = cells.length
+	while (low < high) {
+		const middle = (low + high) >>> 1
+		if (cells[middle].at.row < range.start.row) low = middle + 1
+		else high = middle
+	}
+	for (let i = low; i < cells.length && cells[i].at.row <= range.end.row; i++) {
+		const { at, border } = cells[i]
+		if (at.col < range.start.col || at.col > range.end.col) continue
+		const extent = extentOf(at)
+		const widest = (side: keyof EdgeInsets, onEdge: boolean) => {
+			const line = border[side]
+			if (line && onEdge) insets[side] = Math.max(insets[side], borderWidths[line.style] ?? 1)
+		}
+		widest('top', extent.start.row === range.start.row)
+		widest('bottom', extent.end.row === range.end.row)
+		widest('left', extent.start.col === range.start.col)
+		widest('right', extent.end.col === range.end.col)
+	}
+	return insets
+}
+
+/** A cell with borders, its address read once. */
+export interface BorderedCell {
+	at: { row: number; col: number }
+	border: NonNullable<CellStyle['border']>
+}
+
+/** A sheet's bordered cells, for `outlineInsets`. */
+export interface BorderIndex {
+	/** Sorted by row, so a range's rows are found without reading the others. */
+	readonly byRow: readonly BorderedCell[]
+}
+
+/** The bordered cells among `cells`, with their positions (cells whose address doesn't parse are left out). */
+export function indexBorders(cells: Iterable<CellData>): BorderIndex {
+	const out: BorderedCell[] = []
+	for (const cell of cells) {
+		const border = cell.style?.border
+		if (!border) continue
+		const at = positionOf(cell)
+		if (at) out.push({ at, border })
+	}
+	return { byRow: out.sort((a, b) => a.at.row - b.at.row) }
+}
+
+/** A rectangle on the grid, in pixels. */
+export interface Rect {
+	x: number
+	y: number
+	width: number
+	height: number
+}
+
+/**
+ * A range's rectangle moved in past the borders on its edges (`insets`, from `outlineInsets`), never
+ * below zero in size: where the selection and active-cell frames are drawn.
+ * → GOTCHA: a cell's box stops 1px short of its right and bottom edges (the gridline, `Pane.svelte`), so
+ *   a border on those sides lies 1px further in than its width says.
+ */
+export function insetRect(rect: Rect, insets: EdgeInsets): Rect {
+	const right = insets.right ? insets.right + 1 : 0
+	const bottom = insets.bottom ? insets.bottom + 1 : 0
+	return {
+		x: rect.x + insets.left,
+		y: rect.y + insets.top,
+		width: Math.max(0, rect.width - insets.left - right),
+		height: Math.max(0, rect.height - insets.top - bottom)
+	}
+}
+
+/** The fill handle: a 7px square centred on the bottom-right corner of the selection's frame (from `insetRect`). */
+export function fillHandleRect(frame: Rect): Rect {
+	return { x: frame.x + frame.width - 4, y: frame.y + frame.height - 4, width: 7, height: 7 }
+}
+
+/** A cell line's position, or null for an address that doesn't parse. */
+export function positionOf(cell: CellData): { row: number; col: number } | null {
+	const at = parseCell(cell.cell)
+	return at ? { row: at.row, col: at.col } : null
+}

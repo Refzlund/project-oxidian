@@ -1,0 +1,78 @@
+import { Plugin } from 'obsidian'
+import { registerAutoScroll } from './features/auto-scroll'
+import { registerCalendar } from './features/calendar'
+import { registerCharts } from './features/charts'
+import { registerDrawings } from './features/drawings'
+import { registerFormatting } from './features/formatting'
+import { registerImageBar } from './features/image-bar'
+import { registerImageProperties } from './features/image-properties'
+import { registerLocations } from './features/locations'
+import { registerMathLiveCompat } from './features/mathlive'
+import { registerNotebookNavigator } from './features/notebook-navigator'
+import { registerSheets } from './features/sheets'
+import { registerSync, type SyncController } from './features/sync'
+import { registerUpdates, type Updates } from './features/updates'
+import { registerVariables } from './features/variables'
+import { sweepPropertyEditors, unmountPropertyEditors } from './shared/property-editors'
+import { OxidianSettingTab } from './settings/setting-tab'
+import { SettingsStore } from './settings/settings-store.svelte'
+
+const pictureSizeVar = '--oxidian-picture-size'
+
+export default class OxidianPlugin extends Plugin {
+	settings = new SettingsStore(this)
+	sync!: SyncController
+	updates!: Updates
+
+	async onload() {
+		await this.settings.load()
+
+		this.applyCssVariables()
+		this.settings.onChange(() => this.applyCssVariables())
+		this.registerEvent(this.app.workspace.on('window-open', (_, win) => this.applyCssVariables(win.document)))
+
+		const variables = registerVariables(this)
+		const images = registerImageProperties(this, variables)
+		const locations = registerLocations(this, variables)
+		registerNotebookNavigator(this, variables, images.referencedImage)
+		registerMathLiveCompat(this)
+		registerFormatting(this)
+		registerImageBar(this)
+		registerDrawings(this, variables)
+		registerCalendar(this, locations)
+		registerCharts(this, variables)
+		registerSheets(this, variables)
+		registerAutoScroll(this)
+		this.sync = registerSync(this)
+		this.updates = registerUpdates(this)
+		this.registerInterval(window.setInterval(sweepPropertyEditors, 2 * 60 * 1000))
+
+		this.addSettingTab(new OxidianSettingTab(this.app, this))
+	}
+
+	/** data.json changed on disk (another device, or edited by hand): load it instead of later overwriting it. */
+	async onExternalSettingsChange() {
+		await this.settings.load()
+		this.settings.notify()
+	}
+
+	onunload() {
+		this.settings.flush()
+		unmountPropertyEditors()
+		for (const doc of this.openDocuments()) doc.body.style.removeProperty(pictureSizeVar)
+	}
+
+	/** CSS variables go on every window's body, so pop-out windows follow the settings too. */
+	private applyCssVariables(...docs: Document[]) {
+		const { size } = this.settings.data.imageProperties
+		for (const doc of docs.length ? docs : this.openDocuments()) {
+			doc.body.style.setProperty(pictureSizeVar, `${size}em`)
+		}
+	}
+
+	private openDocuments(): Set<Document> {
+		const docs = new Set<Document>([document])
+		this.app.workspace.iterateAllLeaves((leaf) => docs.add(leaf.view.containerEl.ownerDocument))
+		return docs
+	}
+}

@@ -1,0 +1,264 @@
+/*
+	──────────────────────────────
+	   Reminders in Obsidian
+	──────────────────────────────
+	Rings the calendar's reminders while Obsidian runs, worked out on this device
+	from its own notes with the engine's `planReminders` (the server never sends one).
+
+	  which events  → notes with `Start` inside the Calendars note's Calendar Folders
+	                  (Ink notes never remind: the engine skips them), read with the
+	                  vault's property lists: reminders belong to no Bases view
+	  when planned  → the next two days, plus the last hour for missed ones; again on
+	                  any calendar note change, the Calendars note changing, every
+	                  10 minutes, and when the window wakes (focus, visibility)
+	  when checked  → a timer for the next reminder, and a 30-second tick as a net,
+	                  so a reminder rings within 30 s even after the computer slept
+
+	→ KEY: what has rung, and what is snoozed, lives in this device's local storage
+	  (`app.saveLocalStorage`, per vault), so a reload never repeats a reminder.
+	→ An event created or changed so that a reminder's moment is already past does
+	  NOT ring a "missed" reminder for it: those keys are silenced when the change
+	  arrives. Missed reminders are for Obsidian being closed or the computer asleep.
+	→ "Only when my phone isn't reminding me": the server's reminder status
+	  (through the sync controller) is asked when a reminder is due; this device
+	  stays quiet only while a phone reported, within 24 hours, that its reminders
+	  are on and planned past this one (`phoneWillRing`). No sync, offline, or no
+	  answer: it rings. A snoozed reminder always rings here.
+*/
+
+import { getLanguage, TFile, type App, type TAbstractFile } from 'obsidian'
+import { fromInstant, planReminders, propertyNames, readEventIn, type CalEvent, type PropertyNames } from '@oxidian/calendar'
+import type OxidianPlugin from '../../../main'
+import { inFolders } from '../editor/calendars-note'
+import { uses12Hour } from '../editor/clock'
+import { deviceZone } from '../editor/calendar-host'
+import type { CalendarSettingsSource } from '../editor/settings-source'
+import { showReminder } from './notify'
+import { MISSED_WINDOW_MS, nextRing, phoneWillRing, type PhoneReminderStatus, readMemory, reminderBody, reminderKey, snooze, takeDue, type DueReminder, type ReminderMemory, type Ring } from './schedule'
+import { remindMode } from './device-choice'
+
+/** Where this device's reminder memory is kept (per vault). */
+const STORAGE_KEY = 'oxidian-calendar-reminders'
+/** How far ahead reminders are planned. */
+const HORIZON_DAYS = 2
+/** How often the plan is made again even when nothing changed (day changes, long sleeps). */
+const REPLAN_MS = 10 * 60_000
+/** The safety net: how often due reminders are looked for besides the timer. */
+const TICK_MS = 30_000
+/** How long the phones' reminder status is trusted before the server is asked again. */
+const PHONE_STATUS_MAX_AGE_MS = 5 * 60_000
+/** The most reminders planned at once (two days of a busy calendar fit easily). */
+const PLAN_LIMIT = 1000
+
+/** An event with the note it's in. */
+type NoteEvent = CalEvent & { path: string }
+
+/** The reminder service: one per plugin load. */
+export class Reminders {
+	#events = new Map<string, NoteEvent>()
+	#plan: DueReminder[] = []
+	#memory: ReminderMemory
+	#timer: number | null = null
+	#replanSoon: number | null = null
+	/** Before the first full scan, every event is "new"; only later changes are silenced. */
+	#scanned = false
+
+	constructor(
+		private readonly plugin: OxidianPlugin,
+		private readonly settings: CalendarSettingsSource
+	) {
+		this.#memory = readMemory(plugin.app.loadLocalStorage(STORAGE_KEY))
+	}
+
+	get #app(): App {
+		return this.plugin.app
+	}
+
+	/** Starts listening; everything is released by the plugin on unload. */
+	start(): void {
+		const { app } = this.plugin
+		const plugin = this.plugin
+		app.workspace.onLayoutReady(() => this.#rescan())
+		plugin.registerEvent(app.metadataCache.on('changed', (file) => this.#update(file)))
+		plugin.registerEvent(app.metadataCache.on('resolved', () => this.#scanned || this.#rescan()))
+		plugin.registerEvent(app.vault.on('delete', (file) => this.#remove(file.path)))
+		plugin.registerEvent(
+			app.vault.on('rename', (file, oldPath) => {
+				this.#remove(oldPath)
+				this.#update(file)
+			})
+		)
+		plugin.register(this.settings.onChange(() => this.#rescan()))
+		plugin.register(plugin.settings.onChange(() => this.#replan()))
+		plugin.registerInterval(window.setInterval(() => this.#replan(), REPLAN_MS))
+		plugin.registerInterval(window.setInterval(() => this.#check(), TICK_MS))
+		// A computer waking from sleep, or Obsidian brought back, plans and rings what's due at once.
+		plugin.registerDomEvent(window, 'focus', () => this.#replan())
+		plugin.registerDomEvent(document, 'visibilitychange', () => document.visibilityState === 'visible' && this.#replan())
+		plugin.register(() => {
+			if (this.#timer !== null) window.clearTimeout(this.#timer)
+			if (this.#replanSoon !== null) window.clearTimeout(this.#replanSoon)
+		})
+	}
+
+	/** Reads every note in the Calendar Folders again (on load, and when the folders change). */
+	#rescan() {
+		const folders = this.settings.get().folders
+		const names = this.#names()
+		this.#events.clear()
+		for (const file of this.#app.vault.getMarkdownFiles()) {
+			if (!inFolders(file.path, folders)) continue
+			const event = this.#read(file, names)
+			if (event) this.#events.set(file.path, event)
+		}
+		this.#scanned = true
+		this.#replan()
+	}
+
+	/** The vault's property lists (a Calendars note change rescans, so they are never stale for long). */
+	#names(): PropertyNames {
+		return propertyNames(this.settings.get().propertyNames)
+	}
+
+	/** The event in a note, or null when it has no readable `Start`. */
+	#read(file: TFile, names: PropertyNames): NoteEvent | null {
+		const frontmatter = this.#app.metadataCache.getFileCache(file)?.frontmatter
+		const event = frontmatter ? readEventIn(frontmatter, file.basename, names)?.event : null
+		return event ? { ...event, path: file.path } : null
+	}
+
+	/** One note changed (an edit here, or one arriving through sync). */
+	#update(file: TAbstractFile) {
+		if (!(file instanceof TFile) || file.extension !== 'md') return
+		const event = inFolders(file.path, this.settings.get().folders) ? this.#read(file, this.#names()) : null
+		if (event) {
+			this.#events.set(file.path, event)
+			if (this.#scanned) this.#silencePast(event)
+		} else if (!this.#events.delete(file.path)) return
+		this.#replanLater()
+	}
+
+	#remove(path: string) {
+		if (this.#events.delete(path)) this.#replanLater()
+	}
+
+	/** Marks a changed event's already-past reminders as rung, so an edit never rings a "missed" one. */
+	#silencePast(event: NoteEvent) {
+		const now = Date.now()
+		const past = planReminders([event], now - MISSED_WINDOW_MS, 1, deviceZone(), this.settings.get().defaultReminders, PLAN_LIMIT)
+		const fired = { ...this.#memory.fired }
+		let changed = false
+		for (const p of past) {
+			if (p.at > now) break
+			const key = reminderKey(event.path, p.occurrence.original, p.at)
+			if (!(key in fired)) {
+				fired[key] = p.at
+				changed = true
+			}
+		}
+		if (changed) this.#remember({ ...this.#memory, fired })
+	}
+
+	/** Several notes change at once when sync catches up: plan once, a moment later. */
+	#replanLater() {
+		if (this.#replanSoon !== null) window.clearTimeout(this.#replanSoon)
+		this.#replanSoon = window.setTimeout(() => {
+			this.#replanSoon = null
+			this.#replan()
+		}, 500)
+	}
+
+	/** Plans the coming reminders and rings what's due. */
+	#replan() {
+		if (!this.#scanned) return
+		if (remindMode(this.plugin.app, this.plugin.settings.data.calendar.remindOnThisDevice) === 'never') {
+			this.#plan = []
+			this.#schedule()
+			return
+		}
+		const now = Date.now()
+		const zone = deviceZone()
+		const today = fromInstant(now, zone).day
+		const twelveHour = uses12Hour(this.plugin.settings.data.calendar.clock, getLanguage())
+		// From an hour back, so reminders missed while Obsidian was closed or asleep are found too.
+		const planned = planReminders([...this.#events.values()], now - MISSED_WINDOW_MS, HORIZON_DAYS, zone, this.settings.get().defaultReminders, PLAN_LIMIT)
+		this.#plan = planned.map((p) => ({
+			key: reminderKey(p.event.path, p.occurrence.original, p.at),
+			at: p.at,
+			path: p.event.path,
+			title: p.event.title.trim() || '(No title)',
+			body: reminderBody(p.occurrence, p.event.location, today, twelveHour)
+		}))
+		this.#check()
+	}
+
+	/** Rings what's due now and sets the timer for the next one. */
+	#check() {
+		if (remindMode(this.plugin.app, this.plugin.settings.data.calendar.remindOnThisDevice) === 'never') {
+			this.#schedule()
+			return
+		}
+		const { ring, memory } = takeDue(this.#plan, this.#memory, Date.now())
+		const count = (m: ReminderMemory) => Object.keys(m.fired).length + Object.keys(m.snoozed).length
+		// (Saved only when something rang, was dropped or forgotten, not on every quiet tick.)
+		if (ring.length || count(memory) !== count(this.#memory)) this.#remember(memory)
+		this.#schedule()
+		if (!ring.length) return
+		// (Remembered as rung above, before any wait, so a tick meanwhile can't ring them twice.)
+		if (remindMode(this.plugin.app, this.plugin.settings.data.calendar.remindOnThisDevice) !== 'phone-quiet') {
+			for (const one of ring) void showReminder(one, this.#actions)
+			return
+		}
+		void this.#phones().then((phones) => {
+			const now = Date.now()
+			// A snooze was asked for on this device, so it rings here whatever the phone does.
+			for (const one of ring) if (one.snoozed || !phoneWillRing(phones, one.reminder.at, now)) void showReminder(one, this.#actions)
+		})
+	}
+
+	/** The phones' last report, asked of the server at most every few minutes; null when it can't be asked. */
+	#phoneCache: { at: number; phones: PhoneReminderStatus[] | null } | null = null
+
+	async #phones(): Promise<PhoneReminderStatus[] | null> {
+		const now = Date.now()
+		if (this.#phoneCache && now - this.#phoneCache.at < PHONE_STATUS_MAX_AGE_MS) return this.#phoneCache.phones
+		let phones: PhoneReminderStatus[] | null = null
+		try {
+			// (`sync` is set after the calendar loads; it's there by the time a reminder is due.)
+			phones = (await this.plugin.sync?.phoneReminderStatus())?.phones ?? null
+		} catch (error) {
+			// RECOVER: without an answer the phone may not ring, so this device rings (the safe side).
+			console.warn('[Oxidian calendar] Could not ask the server whether the phone is reminding; ringing here.', error)
+		}
+		this.#phoneCache = { at: now, phones }
+		return phones
+	}
+
+	#schedule() {
+		if (this.#timer !== null) window.clearTimeout(this.#timer)
+		this.#timer = null
+		if (remindMode(this.plugin.app, this.plugin.settings.data.calendar.remindOnThisDevice) === 'never') return
+		const now = Date.now()
+		const next = nextRing(this.#plan, this.#memory, now)
+		if (next === null) return
+		// Long timers drift while a computer sleeps; the tick and the replan catch up.
+		this.#timer = window.setTimeout(() => this.#check(), Math.min(Math.max(0, next - now), REPLAN_MS))
+	}
+
+	#remember(memory: ReminderMemory) {
+		this.#memory = memory
+		this.#app.saveLocalStorage(STORAGE_KEY, memory)
+	}
+
+	#actions = {
+		open: (path: string) => {
+			const file = this.#app.vault.getFileByPath(path)
+			if (file) void this.#app.workspace.getLeaf(false).openFile(file)
+		},
+		snooze: (ring: Ring) => {
+			this.#remember(snooze(this.#memory, ring.reminder, Date.now(), this.plugin.settings.data.calendar.snoozeMinutes))
+			this.#schedule()
+		},
+		snoozeMinutes: () => this.plugin.settings.data.calendar.snoozeMinutes
+	}
+}

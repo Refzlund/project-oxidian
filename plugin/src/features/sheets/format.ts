@@ -1,0 +1,468 @@
+/*
+	──────────────────────────────
+	    Spreadsheet file format
+	──────────────────────────────
+	How spreadsheets are saved in Markdown, exactly as drawings are (`drawings/format.ts`).
+
+	A spreadsheet is a fenced `oxidian-sheet` block of one JSON object per line: a header line, one
+	line per sheet (tab), per named range, per chart, and per cell with content or a style. A line's
+	kind follows from its keys. One cell per line keeps diffs small and lets two devices' edits to
+	different cells merge cleanly (`merge.ts`); a line that doesn't parse is kept as it is.
+
+	A spreadsheet note has `oxidian-sheet: true` in its frontmatter. Its first block is the sheet;
+	after it comes a generated section between `<!-- oxidian-sheet-values -->` markers holding each
+	sheet's calculated values as a Markdown table, so search, links and backlinks see what the cells
+	show, and the note reads well without the plugin.
+
+	→ KEY: the values section is never merged. After any merge it is written again from the merged
+	  block (see "Engine and file format for spreadsheets", Rules for the generated section).
+	→ KEY: saving an unchanged sheet gives the identical text: lines are ordered (sheets by order,
+	  cells by sheet, row, column) and each line's known keys come first in a fixed order.
+	→ GOTCHA: sheet names in the values section are bold lines, not headings: a heading would be
+	  taken by `![[Note#Name]]`, which must find the sheet (or a named range) first.
+*/
+
+import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
+import { escapeTableCell } from './clipboard'
+import { emptySpreadsheet, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
+
+export const sheetLanguage = 'oxidian-sheet'
+export const sheetProperty = 'oxidian-sheet'
+export const valuesSectionStart = '<!-- oxidian-sheet-values -->'
+export const valuesSectionEnd = '<!-- /oxidian-sheet-values -->'
+export const valuesSectionPattern = /<!-- oxidian-sheet-values -->[\s\S]*?<!-- \/oxidian-sheet-values -->/g
+
+/** The format version new spreadsheets are written with. */
+export const sheetFormatVersion = 1
+
+/** Past this many cells (the used areas of all sheets together), the values section lists only cells with text. */
+export const defaultMaxCells = 5000
+
+/** An `oxidian-sheet` block in a note; the same shape as a drawing's block. */
+export type SheetBlock = DrawingBlock
+
+// ─── Blocks ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The `oxidian-sheet` blocks of a note, skipping frontmatter and other code blocks. A block without a
+ * closing fence runs to the end of the note.
+ */
+export function findSheetBlocks(text: string): SheetBlock[] {
+	// → NOTE: the same scan as `findDrawingBlocks` with another language; worth one shared
+	//   `findFencedBlocks(text, language)` once both features can change together.
+	const blocks: SheetBlock[] = []
+	let offset = 0
+	let index = 0
+	let inFrontmatter = false
+	let fence: { marker: string; language: string; from: number; contentFrom: number } | null = null
+
+	for (const line of text.split('\n')) {
+		const lineStart = offset
+		offset += line.length + 1
+		const content = line.replace(/\r$/, '')
+		if (index++ === 0 && content === '---') {
+			inFrontmatter = true
+			continue
+		}
+		if (inFrontmatter) {
+			if (content === '---' || content === '...') inFrontmatter = false
+			continue
+		}
+		if (fence) {
+			const close = new RegExp(`^\\s{0,3}${fence.marker[0] === '`' ? '`' : '~'}{${fence.marker.length},}\\s*$`)
+			if (!close.test(content)) continue
+			if (fence.language === sheetLanguage) {
+				blocks.push({
+					from: fence.from,
+					to: lineStart + content.length,
+					source: text.slice(fence.contentFrom, Math.max(fence.contentFrom, lineStart - 1)),
+					contentFrom: fence.contentFrom,
+					closed: true
+				})
+			}
+			fence = null
+			continue
+		}
+		const open = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(content)
+		if (open) fence = { marker: open[1], language: open[2].toLowerCase(), from: lineStart, contentFrom: Math.min(offset, text.length) }
+	}
+	if (fence?.language === sheetLanguage) {
+		blocks.push({ from: fence.from, to: text.length, source: text.slice(fence.contentFrom), contentFrom: fence.contentFrom, closed: false })
+	}
+	return blocks
+}
+
+/** The whole fenced block for a spreadsheet, its fence longer than any run of backticks inside. */
+export function sheetBlock(spreadsheet: Spreadsheet): string {
+	const source = serializeSheet(spreadsheet)
+	const longest = Math.max(0, ...(source.match(/`+/g) ?? []).map((run) => run.length))
+	const fence = '`'.repeat(Math.max(3, longest + 1))
+	return `${fence}${sheetLanguage}\n${source}\n${fence}`
+}
+
+/**
+ * Finds a block in a note by its content, as a code block processor sees it (`source`). With several
+ * identical blocks, the one starting nearest `near` (a line's offset, when known) is taken; without
+ * `near`, null.
+ */
+export function locateSheetBlock(text: string, source: string, near?: number): SheetBlock | null {
+	const wanted = source.replace(/\r/g, '').trim()
+	const matches = findSheetBlocks(text).filter((b) => b.source.replace(/\r/g, '').trim() === wanted)
+	if (!matches.length) return null
+	if (near === undefined) return matches.length === 1 ? matches[0] : null
+	return matches.reduce((best, b) => (Math.abs(b.from - near) < Math.abs(best.from - near) ? b : best))
+}
+
+/**
+ * Replaces one block (found by its exact old text) in any note with the spreadsheet's block. When the
+ * note changed around it, the same old text is looked for elsewhere, if it is there exactly once.
+ *
+ * @returns The new note text, or null when the block can't be found any more.
+ */
+export function replaceSheetBlock(text: string, block: Pick<SheetBlock, 'from' | 'to'>, oldBlockText: string, spreadsheet: Spreadsheet): string | null {
+	const next = sheetBlock(spreadsheet)
+	if (text.slice(block.from, block.to) === oldBlockText) return text.slice(0, block.from) + next + text.slice(block.to)
+	const first = text.indexOf(oldBlockText)
+	if (first === -1 || text.indexOf(oldBlockText, first + 1) !== -1) return null
+	return text.slice(0, first) + next + text.slice(first + oldBlockText.length)
+}
+
+// ─── Reading and writing a block ──────────────────────────────────────────────────────────
+
+/** A parsed JSON object. */
+type Json = Record<string, unknown>
+
+/** What a block line holds, decided by its keys. */
+type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart'
+
+/** Whether a value is a plain JSON object. */
+const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * Reads a block's content. Never throws: a line that doesn't parse, isn't a known kind, repeats an
+ * earlier key, or belongs to a sheet that doesn't exist (cells and charts) is kept in `broken` and
+ * written back unchanged.
+ *
+ * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`).
+ * - A line with `chart` is a chart; with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
+ *   `name` + `range`, a named range.
+ * - Duplicates keep the first: sheets by id, cells by sheet + address, named ranges by name
+ *   (case-insensitively, as formulas read them), charts by id.
+ * - Cell addresses are stored plain and upper-case (`$b$3` reads as `B3`).
+ * - There is always at least one sheet (`s1`, "Sheet 1", when none is written); sheets are sorted by
+ *   `order`, and a sheet without one is put after the others in file order.
+ */
+export function parseSheet(source: string): Spreadsheet {
+	let header: SheetHeader | null = null
+	const sheets: SheetData[] = []
+	const cells: { line: string; cell: CellData }[] = []
+	const charts: { line: string; chart: SheetChartData }[] = []
+	const names: NamedRangeData[] = []
+	const broken: string[] = []
+	const seen = new Set<string>()
+
+	for (const raw of source.split('\n')) {
+		const line = raw.replace(/\r$/, '')
+		if (!line.trim()) continue
+		const value = parseJson(line.trim())
+		const kind = lineKind(value)
+		if (!kind || !isRecord(value)) {
+			broken.push(line)
+			continue
+		}
+
+		if (kind === 'header') {
+			if (header) broken.push(line)
+			else header = { ...value, type: 'oxidian-sheet', version: typeof value.version === 'number' ? value.version : sheetFormatVersion }
+			continue
+		}
+		if (kind === 'cell') {
+			const at = parseCell(value.cell as string)!
+			const cell = { ...value, cell: formatCell({ row: at.row, col: at.col }) } as CellData
+			if (firstOf(seen, `cell:${cell.sheet}!${cell.cell}`)) cells.push({ line, cell })
+			else broken.push(line)
+			continue
+		}
+		if (kind === 'sheet') {
+			if (firstOf(seen, `sheet:${value.sheet}`)) sheets.push(value as SheetData)
+			else broken.push(line)
+			continue
+		}
+		if (kind === 'name') {
+			if (firstOf(seen, `name:${(value.name as string).toLowerCase()}`)) names.push(value as NamedRangeData)
+			else broken.push(line)
+			continue
+		}
+		if (firstOf(seen, `chart:${value.chart}`)) charts.push({ line, chart: value as SheetChartData })
+		else broken.push(line)
+	}
+
+	const spreadsheet = emptySpreadsheet()
+	if (header) spreadsheet.header = header
+	if (sheets.length) spreadsheet.sheets = sortSheets(withOrder(sheets))
+	const sheetIds = new Set(spreadsheet.sheets.map((s) => s.sheet))
+	for (const { line, chart } of charts) {
+		if (sheetIds.has(chart.sheet)) spreadsheet.charts.push(chart)
+		else broken.push(line)
+	}
+	for (const { line, cell } of cells) {
+		if (sheetIds.has(cell.sheet)) spreadsheet.cells.push(cell)
+		else broken.push(line)
+	}
+	spreadsheet.names = names
+	spreadsheet.broken = broken
+	return spreadsheet
+}
+
+/**
+ * The block's content, deterministic for a given spreadsheet: the header, the sheets by `order`, the
+ * named ranges by name, the charts by sheet then id, the cells by sheet, row and column, and the broken
+ * lines last as they were. Cells with nothing but an address (no input, style, format or other field)
+ * are left out.
+ */
+export function serializeSheet(spreadsheet: Spreadsheet): string {
+	const sheets = sortSheets(spreadsheet.sheets)
+	const sheetIndex = new Map(sheets.map((sheet, i) => [sheet.sheet, i]))
+	const sheetRank = (id: string) => sheetIndex.get(id) ?? sheets.length
+
+	const header = { ...spreadsheet.header, type: 'oxidian-sheet', version: spreadsheet.header.version ?? sheetFormatVersion }
+	const lines = [line(header, headerKeys)]
+	for (const sheet of sheets) lines.push(line(sheet, sheetKeys))
+
+	const names = [...spreadsheet.names].sort((a, b) => compareText(a.name.toLowerCase(), b.name.toLowerCase()) || compareText(a.name, b.name))
+	for (const name of names) lines.push(line(name, nameKeys))
+
+	const charts = [...spreadsheet.charts].sort((a, b) => sheetRank(a.sheet) - sheetRank(b.sheet) || compareText(a.sheet, b.sheet) || compareText(a.chart, b.chart))
+	for (const chart of charts) lines.push(line(chart, chartKeys))
+
+	const cells = spreadsheet.cells
+		.filter(hasContent)
+		.map((cell) => ({ cell, at: parseCell(cell.cell) }))
+		.sort(
+			(a, b) =>
+				sheetRank(a.cell.sheet) - sheetRank(b.cell.sheet) ||
+				compareText(a.cell.sheet, b.cell.sheet) ||
+				(a.at?.row ?? Infinity) - (b.at?.row ?? Infinity) ||
+				(a.at?.col ?? Infinity) - (b.at?.col ?? Infinity) ||
+				compareText(a.cell.cell, b.cell.cell)
+		)
+	for (const { cell } of cells) lines.push(line(cell, cellKeys))
+
+	lines.push(...spreadsheet.broken)
+	return lines.join('\n')
+}
+
+/** Known keys of each line kind, in the order they are written; other keys follow in their own order. */
+const headerKeys = ['type', 'version']
+const sheetKeys = ['sheet', 'name', 'order', 'color', 'cols', 'rows', 'frozenRows', 'frozenCols', 'hiddenRows', 'hiddenCols', 'merges', 'filter']
+const nameKeys = ['name', 'range']
+const chartKeys = ['chart', 'name', 'sheet', 'anchor', 'definition']
+const cellKeys = ['sheet', 'cell', 'input', 'format', 'style']
+
+/** One block line: the object as JSON with its known keys first, in `keys` order. */
+function line(value: object, keys: readonly string[]): string {
+	const record = value as Json
+	const ordered: Json = {}
+	for (const key of keys) if (key in record) ordered[key] = record[key]
+	for (const key of Object.keys(record)) if (!(key in ordered)) ordered[key] = record[key]
+	return JSON.stringify(ordered)
+}
+
+/** JSON of one line, or undefined when it isn't JSON (the line is then kept as broken). */
+function parseJson(text: string): unknown {
+	try {
+		return JSON.parse(text)
+	} catch (error) {
+		if (error instanceof SyntaxError) return undefined
+		throw error
+	}
+}
+
+/** The kind of a parsed line, or null when it is none of them. */
+function lineKind(value: unknown): LineKind | null {
+	if (!isRecord(value)) return null
+	if (value.type === 'oxidian-sheet') return 'header'
+	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
+	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
+	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
+	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
+	return null
+}
+
+/** Records `key` in `seen`; true when it wasn't there yet. */
+function firstOf(seen: Set<string>, key: string): boolean {
+	if (seen.has(key)) return false
+	seen.add(key)
+	return true
+}
+
+/** Gives sheets without a numeric `order` one after all the others, in file order. */
+function withOrder(sheets: SheetData[]): SheetData[] {
+	let next = Math.max(-1, ...sheets.filter((s) => typeof s.order === 'number' && Number.isFinite(s.order)).map((s) => s.order)) + 1
+	return sheets.map((sheet) => (typeof sheet.order === 'number' && Number.isFinite(sheet.order) ? sheet : { ...sheet, order: next++ }))
+}
+
+/** Sheets by `order`; equal orders keep their order in the array. */
+function sortSheets(sheets: readonly SheetData[]): SheetData[] {
+	return [...sheets].sort((a, b) => a.order - b.order)
+}
+
+/** Whether a cell line says anything beyond its address. */
+function hasContent(cell: CellData): boolean {
+	return Object.entries(cell).some(([key, value]) => key !== 'sheet' && key !== 'cell' && value !== undefined && !(key === 'input' && value === ''))
+}
+
+/** Plain code-unit comparison, so the order doesn't depend on the device's language. */
+function compareText(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
+// ─── The generated values section ─────────────────────────────────────────────────────────
+
+/** The text a cell shows (its calculated value, formatted), as the engine works it out. */
+export type DisplayText = (sheetId: string, row: number, col: number) => string
+
+/** The area of a sheet holding values (spilled results included), or null when it is empty. */
+export type UsedRange = (sheetId: string) => CellRange | null
+
+/** Options for `valuesSection`. */
+export interface ValuesSectionOptions {
+	/** Past this many cells in all used areas together, only cells with text are listed. Default 5000. */
+	maxCells?: number
+}
+
+/** A cell's text worth listing for search and backlinks once the section is too big for tables: it has letters, a link or a tag. */
+const worthListing = (text: string) => /\p{L}/u.test(text) || text.includes('[[') || /(^|\s)#[^\s#]/.test(text)
+
+/**
+ * The generated values section: per sheet, a bold line with its name and a Markdown table of its used
+ * area (column letters across the top, row numbers down the side), then its charts as
+ * `Chart: <title> (<range>)`. Cell text is escaped with `escapeTableCell`, so `$5 … $10` isn't maths and
+ * `|` doesn't split a column.
+ *
+ * Past `maxCells` cells, the tables give way to `B3: text` lines for the stored cells whose text has
+ * letters, a link or a tag, after one line saying the rest is in the sheet. Values spilled into cells
+ * with no input aren't listed then; they are numbers far more often than text.
+ *
+ * @param display - The shown text of a cell; the only way values reach this module.
+ * @param usedRange - The area of each sheet to show.
+ */
+export function valuesSection(spreadsheet: Spreadsheet, display: DisplayText, usedRange: UsedRange, options: ValuesSectionOptions = {}): string {
+	const sheets = sortSheets(spreadsheet.sheets)
+	const ranges = new Map(sheets.map((sheet) => [sheet.sheet, usedRange(sheet.sheet)]))
+	const total = [...ranges.values()].reduce((sum, range) => sum + (range ? areaOf(range) : 0), 0)
+	const tables = total <= (options.maxCells ?? defaultMaxCells)
+
+	const blocks: string[] = []
+	if (!tables) blocks.push('*Only cells with text are listed here; the rest is in the sheet.*')
+	for (const sheet of sheets) {
+		blocks.push(`**${escapeName(sheet.name)}**`)
+		const range = ranges.get(sheet.sheet) ?? null
+		const body = tables ? (range ? sheetTable(sheet.sheet, range, display) : '') : cellList(spreadsheet, sheet.sheet, display)
+		if (body) blocks.push(body)
+		const charts = spreadsheet.charts.filter((chart) => chart.sheet === sheet.sheet).sort((a, b) => compareText(a.chart, b.chart))
+		if (charts.length) blocks.push(charts.map(chartLine).join('\n'))
+	}
+	return [valuesSectionStart, '', ...blocks.flatMap((block) => [block, '']), valuesSectionEnd].join('\n')
+}
+
+/** How many cells a range covers. */
+function areaOf(range: CellRange): number {
+	return (range.end.row - range.start.row + 1) * (range.end.col - range.start.col + 1)
+}
+
+/** A sheet's used area as a Markdown table, with column letters as the header and row numbers as the first column. */
+function sheetTable(sheetId: string, range: CellRange, display: DisplayText): string {
+	const cols: number[] = []
+	for (let col = range.start.col; col <= range.end.col; col++) cols.push(col)
+	const lines = [`| | ${cols.map(columnName).join(' | ')} |`, `| --- | ${cols.map(() => '---').join(' | ')} |`]
+	for (let row = range.start.row; row <= range.end.row; row++) {
+		lines.push(`| ${row + 1} | ${cols.map((col) => escapeTableCell(display(sheetId, row, col))).join(' | ')} |`)
+	}
+	return lines.join('\n')
+}
+
+/** A sheet's stored cells worth listing, as `B3: text` lines in row then column order. */
+function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText): string {
+	return spreadsheet.cells
+		.filter((cell) => cell.sheet === sheetId)
+		.map((cell) => parseCell(cell.cell))
+		.filter((at) => at !== null)
+		.sort((a, b) => a.row - b.row || a.col - b.col)
+		.map((at) => ({ at, text: display(sheetId, at.row, at.col) }))
+		.filter(({ text }) => worthListing(text))
+		.map(({ at, text }) => `${formatCell(at)}: ${escapeTableCell(text)}`)
+		.join('\n')
+}
+
+/**
+ * A chart's line: `Chart: Sales (A1:C12)`, with the range only when its data is a range. A chart whose name
+ * differs from its title says both, `Chart Spending: Money out (A1:C12)`, so search finds either.
+ */
+function chartLine(chart: SheetChartData): string {
+	const titleText = chart.definition.title?.trim() ?? ''
+	const title = escapeTableCell(titleText || 'Untitled')
+	const name = chart.name?.trim() ?? ''
+	const label = name && name.toLowerCase() !== titleText.toLowerCase() ? `Chart ${escapeTableCell(name)}` : 'Chart'
+	const data = chart.definition.data as { range?: unknown } | undefined
+	const range = typeof data?.range === 'string' ? ` (${escapeTableCell(data.range)})` : ''
+	return `${label}: ${title}${range}`
+}
+
+/** A sheet name for its bold line: Markdown punctuation escaped, so `*Q1*` doesn't end the bold early. */
+function escapeName(name: string): string {
+	return name.replace(/[\r\n]+/g, ' ').replace(/[\\`*_[\]#<>$|~=%!]/g, (ch) => `\\${ch}`)
+}
+
+// ─── Spreadsheet notes ────────────────────────────────────────────────────────────────────
+
+/** Whether a note's frontmatter marks it as a spreadsheet note (`oxidian-sheet` set to anything but false or empty). */
+export function hasSheetFlag(frontmatter: Record<string, unknown> | null | undefined): boolean {
+	if (!frontmatter) return false
+	const key = Object.keys(frontmatter).find((k) => k.toLowerCase() === sheetProperty)
+	if (!key) return false
+	const value = frontmatter[key]
+	return value !== false && value !== 'false' && value !== null && value !== undefined && value !== ''
+}
+
+/** The text of a new spreadsheet note: the flag, an empty sheet's block, and its (empty) values section. */
+export function newSheetNote(): string {
+	const spreadsheet = emptySpreadsheet()
+	return `---\n${sheetProperty}: true\n---\n${sheetBlock(spreadsheet)}\n\n${valuesSection(spreadsheet, () => '', () => null)}\n`
+}
+
+/** The spreadsheet of a spreadsheet note: its first block, or an empty spreadsheet when it has none. */
+export function readSheetNote(text: string): { spreadsheet: Spreadsheet; block: SheetBlock | null } {
+	const block = findSheetBlocks(text)[0] ?? null
+	return { spreadsheet: block ? parseSheet(block.source) : emptySpreadsheet(), block }
+}
+
+/**
+ * Writes a spreadsheet into a spreadsheet note: replaces its first block and its first values section,
+ * and leaves everything else (frontmatter, anything written around them) as it is. A note without a
+ * block gets one after its frontmatter; one without a section gets it right after the block.
+ *
+ * @param section - The values section, from `valuesSection`.
+ */
+export function writeSheetNote(text: string, spreadsheet: Spreadsheet, section: string): string {
+	const block = findSheetBlocks(text)[0]
+	const blockText = sheetBlock(spreadsheet)
+	const hasSection = new RegExp(valuesSectionPattern.source).test(text)
+
+	let out: string
+	if (block) {
+		const before = text.slice(0, block.from)
+		const after = block.closed ? text.slice(block.to) : ''
+		out = before + blockText + after
+	} else {
+		const end = frontmatterEnd(text)
+		const rest = text.slice(end)
+		out = text.slice(0, end) + blockText + '\n' + (rest.startsWith('\n') || rest === '' ? '' : '\n') + rest
+	}
+	// Only the first section is this sheet's (a note could quote another's).
+	if (hasSection) return out.replace(new RegExp(valuesSectionPattern.source), () => section)
+	const at = findSheetBlocks(out)[0]
+	const after = out.slice(at.to)
+	return out.slice(0, at.to) + '\n\n' + section + (after.startsWith('\n') ? after : after ? '\n' + after : '\n')
+}

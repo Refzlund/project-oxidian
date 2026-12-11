@@ -1,0 +1,575 @@
+import {
+	fromBase64,
+	LIMITS,
+	randomId,
+	SyncError,
+	type CommitOp,
+	type CommitResult,
+	type FileMeta,
+	type LogEntry
+} from '@oxidian/protocol';
+import { classifyPath, scopeOf, syncs } from '@oxidian/paths';
+import { mayWritePath, type Reader } from './access';
+import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
+import type { Level } from '@oxidian/protocol';
+import type { Sql } from './sql';
+import type { Sharing } from './sharing';
+
+/** What the Worker read from a whole-file note's text: only the Worker sets this, never the device. */
+export interface WorkerFacts {
+	private: boolean;
+	facts: string;
+}
+
+interface LogRow {
+	seq: number;
+	file_id: string;
+	action: string;
+	path: string;
+	from_path: string | null;
+	person: string | null;
+}
+
+export interface NoteSink {
+	/** Stores a new note's first state (one update, or one per segment) and returns its facts. */
+	create(fileId: string, updates: Uint8Array[], path: string): { private: boolean; facts: string };
+}
+
+/** The file pipeline: chunks, versions, commits and the numbered log. Runs inside the vault's single thread. */
+export class Files {
+	sharing!: Sharing;
+
+	constructor(
+		private readonly sql: Sql,
+		private readonly configDir: string,
+		private readonly now: () => number
+	) {}
+
+	head(): number {
+		return this.sql.all<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM log')[0]?.seq ?? 0;
+	}
+
+	/**
+	 * Which of these chunks the server lacks. A chunk being cleaned up counts as missing (so it's uploaded again,
+	 * and a commit can't use it until the clean-up is done); a present one is marked as offered, so clean-up
+	 * leaves it alone for a day.
+	 */
+	missing(hashes: string[]): string[] {
+		const present = new Set<string>();
+		const now = this.now();
+		for (let i = 0; i < hashes.length; i += 90) {
+			const batch = hashes.slice(i, i + 90);
+			const marks = batch.map(() => '?').join(',');
+			for (const r of this.sql.all<{ hash: string }>(
+				`SELECT hash FROM chunks WHERE hash IN (${marks}) AND hash NOT IN (SELECT hash FROM gc_pending)`,
+				...batch
+			))
+				present.add(r.hash);
+			this.sql.run(`UPDATE chunks SET offered = ? WHERE hash IN (${marks})`, now, ...batch);
+		}
+		return [...new Set(hashes)].filter((h) => !present.has(h));
+	}
+
+	chunkPresent(hash: string, size: number): void {
+		const now = this.now();
+		this.sql.run('INSERT OR IGNORE INTO chunks (hash, size, created) VALUES (?, ?, ?)', hash, size, now);
+		this.sql.run('UPDATE chunks SET offered = ?, unused_since = NULL WHERE hash = ?', now, hash);
+	}
+
+	// ── Versions and clean-up ──
+
+	/** A new content version of a blob: recorded, and the one it replaces starts its time in the history. */
+	private recordVersion(fileId: string, version: number, op: { hash: string; size: number; mtime: number }, person: string): void {
+		const now = this.now();
+		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', now, fileId);
+		this.sql.run(
+			'INSERT OR REPLACE INTO blob_versions (file_id, version, hash, size, mtime, created, replaced, by_person) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)',
+			fileId,
+			version,
+			op.hash,
+			op.size,
+			op.mtime,
+			now,
+			person
+		);
+	}
+
+	/** A file's versions still kept, newest first, with each one's chunks (to restore it). The owner's only. */
+	versions(reader: Reader, fileId: string): { path: string; deleted: boolean; versions: BlobVersion[] } {
+		const row = getFile(this.sql, fileId);
+		if (!row || this.sharing.level(reader, row) === 'hidden') throw new SyncError('not-found');
+		if (row.owner !== reader.person) throw new SyncError('forbidden');
+		const current = row.content_version ?? row.version;
+		const versions = this.sql
+			.all<{ version: number; hash: string; size: number; mtime: number; created: number; replaced: number | null }>(
+				'SELECT version, hash, size, mtime, created, replaced FROM blob_versions WHERE file_id = ? AND hash != ? ORDER BY version DESC',
+				fileId,
+				''
+			)
+			.map((v) => ({ ...v, current: v.version === current && !row.deleted, chunks: chunksOf(this.sql, fileId, v.version) }))
+			// Handed over from a removed person: only the current version and later ones (the rest may hold what was hidden).
+			.filter((v) => v.current || !row.history_from || v.created >= row.history_from);
+		return { path: row.deleted ? row.path : this.shownPath(reader, row), deleted: !!row.deleted, versions };
+	}
+
+	/** The reader's own deleted files whose content is still kept, most recently deleted first. */
+	deletedFiles(reader: Reader): { fileId: string; path: string; size: number; deleted: number; kind: 'blob' | 'note' }[] {
+		// Notes: their newest kept text, which is the text they had when deleted.
+		const notes = this.sql
+			.all<{ file_id: string; path: string; size: number; at: number }>(
+				`SELECT f.file_id, f.path, nv.size, nv.created AS at FROM files f
+				 JOIN note_versions nv ON nv.file_id = f.file_id AND nv.n = (SELECT MAX(n) FROM note_versions WHERE file_id = f.file_id)
+				 WHERE f.owner = ? AND f.deleted = 1 AND f.kind = 'note'
+				 ORDER BY nv.created DESC LIMIT 200`,
+				reader.person
+			)
+			.map((r) => ({ fileId: r.file_id, path: r.path, size: r.size, deleted: r.at, kind: 'note' as const }));
+		return [...notes, ...this.blobsDeleted(reader)].sort((a, b) => b.deleted - a.deleted).slice(0, 200);
+	}
+
+	private blobsDeleted(reader: Reader): { fileId: string; path: string; size: number; deleted: number; kind: 'blob' }[] {
+		return this.sql
+			.all<{ file_id: string; path: string; size: number; at: number }>(
+				`SELECT f.file_id, f.path, bv.size, bv.replaced AS at FROM files f
+				 JOIN blob_versions bv ON bv.file_id = f.file_id AND bv.version = COALESCE(f.content_version, f.version)
+				 WHERE f.owner = ? AND f.deleted = 1 AND f.kind = 'blob' AND bv.hash != ''
+				   AND NOT EXISTS (SELECT 1 FROM files g WHERE g.deleted = 0 AND g.path_key = f.path_key AND g.file_id != f.file_id AND 0)
+				 ORDER BY bv.replaced DESC LIMIT 200`,
+				reader.person
+			)
+			.map((r) => ({ fileId: r.file_id, path: r.path, size: r.size, deleted: r.at, kind: 'blob' as const }));
+	}
+
+	/**
+	 * The daily clean-up, step one (inside the vault): versions replaced longer ago than `keepMs` are dropped, chunks
+	 * no version uses start counting, and chunks unused and not offered for `graceMs` are handed out for deletion
+	 * from storage. Until `chunksDeleted` confirms, they count as missing, so nothing can commit them meanwhile.
+	 */
+	collect(keepMs: number, graceMs: number, max = 1000): string[] {
+		const now = this.now();
+		return this.sql.tx(() => {
+			for (const v of this.sql.all<{ file_id: string; version: number }>(
+				'SELECT file_id, version FROM blob_versions WHERE replaced IS NOT NULL AND replaced < ?',
+				now - keepMs
+			)) {
+				this.sql.run('DELETE FROM file_chunks WHERE file_id = ? AND version = ?', v.file_id, v.version);
+				this.sql.run('DELETE FROM blob_versions WHERE file_id = ? AND version = ?', v.file_id, v.version);
+			}
+			this.sql.run(
+				'UPDATE chunks SET unused_since = ? WHERE unused_since IS NULL AND NOT EXISTS (SELECT 1 FROM file_chunks fc WHERE fc.hash = chunks.hash)',
+				now
+			);
+			this.sql.run('UPDATE chunks SET unused_since = NULL WHERE unused_since IS NOT NULL AND EXISTS (SELECT 1 FROM file_chunks fc WHERE fc.hash = chunks.hash)');
+			const due = this.sql
+				.all<{ hash: string }>(
+					`SELECT hash FROM chunks WHERE unused_since IS NOT NULL AND unused_since < ? AND COALESCE(offered, created) < ?
+					 AND hash NOT IN (SELECT hash FROM gc_pending) LIMIT ?`,
+					now - graceMs,
+					now - graceMs,
+					max
+				)
+				.map((r) => r.hash);
+			for (const h of due) this.sql.run('INSERT OR IGNORE INTO gc_pending (hash) VALUES (?)', h);
+			// Ones handed out before whose deletion was never confirmed (the platform stopped part-way) go again.
+			return this.sql.all<{ hash: string }>('SELECT hash FROM gc_pending LIMIT ?', max).map((r) => r.hash);
+		});
+	}
+
+	/** Step two: storage no longer has them. Any re-uploaded meanwhile is gone with them, so it counts as missing. */
+	chunksDeleted(hashes: string[]): void {
+		this.sql.tx(() => {
+			for (const h of hashes) {
+				this.sql.run('DELETE FROM chunks WHERE hash = ?', h);
+				this.sql.run('DELETE FROM gc_pending WHERE hash = ?', h);
+			}
+		});
+	}
+
+	/** A chunk may be read by anyone who may see a current version that uses it. */
+	canReadChunk(reader: Reader, hash: string): boolean {
+		const rows = this.sql.all<FileRow>(
+			`SELECT f.* FROM file_chunks fc JOIN files f ON f.file_id = fc.file_id AND fc.version = COALESCE(f.content_version, f.version)
+			 WHERE fc.hash = ? AND f.deleted = 0 LIMIT 50`,
+			hash
+		);
+		if (rows.some((row) => this.sharing.level(reader, row) !== 'hidden')) return true;
+		// An earlier version still kept, of a file the reader owns (to restore it).
+		return (
+			this.sql.all<{ n: number }>(
+				`SELECT COUNT(*) AS n FROM file_chunks fc JOIN blob_versions bv ON bv.file_id = fc.file_id AND bv.version = fc.version
+				 JOIN files f ON f.file_id = fc.file_id WHERE fc.hash = ? AND f.owner = ?`,
+				hash,
+				reader.person
+			)[0].n > 0
+		);
+	}
+
+	file(reader: Reader, fileId: string): FileMeta {
+		const row = getFile(this.sql, fileId);
+		const level = row ? this.sharing.level(reader, row) : 'hidden';
+		if (!row || level === 'hidden') throw new SyncError('not-found');
+		return this.meta(reader, row, level);
+	}
+
+	/** `hold`: new files wait for this device's live edits up to `mark` before others may get them. */
+	commit(reader: Reader, ops: CommitOp[], notes: NoteSink, facts: (WorkerFacts | null)[] = [], hold: Hold | null = null): CommitResult[] {
+		this.hold = hold;
+		return ops.map((op, i) => {
+			try {
+				return this.sql.tx(() => this.apply(reader, op, notes, facts[i] ?? null));
+			} catch (e) {
+				if (e instanceof SyncError) return { ok: false, code: e.code, current: e.detail as FileMeta | undefined };
+				throw e;
+			}
+		});
+	}
+
+	changes(reader: Reader, since: number): { entries: LogEntry[]; next: number; more: boolean } {
+		const rows = this.sql.all<LogRow>(
+			'SELECT seq, file_id, action, path, from_path, person FROM log WHERE seq > ? AND (person IS NULL OR person = ?) ORDER BY seq LIMIT ?',
+			since,
+			reader.person,
+			LIMITS.changesPage
+		);
+		const entries: LogEntry[] = [];
+		for (const r of rows) {
+			if (r.action === 'hidden') {
+				entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: r.path });
+				continue;
+			}
+			const row = getFile(this.sql, r.file_id);
+			if (!row) continue;
+			const level = this.sharing.level(reader, row);
+			if (level === 'hidden') continue;
+			const file = this.meta(reader, row, level);
+			if (r.action === 'rename') entries.push({ seq: r.seq, action: 'rename', file, from: r.from_path ?? '' });
+			else entries.push({ seq: r.seq, action: r.action as 'put' | 'note' | 'delete', file });
+		}
+		const more = rows.length === LIMITS.changesPage;
+		return { entries, next: more ? rows[rows.length - 1].seq : Math.max(since, this.head()), more };
+	}
+
+	/** Every file a reader may see, for a first sync. */
+	snapshot(reader: Reader): { files: FileMeta[]; head: number } {
+		const head = this.head();
+		const files = this.sql
+			.all<FileRow>('SELECT * FROM files WHERE deleted = 0')
+			.map((row) => ({ row, level: this.sharing.level(reader, row) }))
+			.filter((x) => x.level !== 'hidden')
+			.map((x) => this.meta(reader, x.row, x.level));
+		return { files, head };
+	}
+
+	/** Called for every change logged (what subscriptions watch). */
+	onLog: ((fileId: string) => void) | null = null;
+
+	log(fileId: string, action: string, path: string, from: string | null = null, person: string | null = null): void {
+		// A note's log entry says "this note changed": only the latest one matters, so older ones are dropped.
+		if (action === 'note') this.sql.run("DELETE FROM log WHERE file_id = ? AND action = 'note' AND person IS ?", fileId, person);
+		this.sql.run(
+			'INSERT INTO log (file_id, action, path, from_path, person, at) VALUES (?, ?, ?, ?, ?, ?)',
+			fileId,
+			action,
+			path,
+			from,
+			person,
+			this.now()
+		);
+		this.onLog?.(fileId);
+	}
+
+	private hold: Hold | null = null;
+
+	private holdNew(fileId: string, scope: string): void {
+		if (this.hold && scope === 'vault') this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', this.hold.device, this.hold.mark, fileId);
+	}
+
+	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | null): CommitResult {
+		switch (op.op) {
+			case 'put':
+				return this.put(reader, op, facts);
+			case 'note':
+				return this.createNote(reader, op, notes);
+			case 'delete':
+				return this.remove(reader, op);
+			case 'rename':
+				return this.rename(reader, op);
+			case 'folder':
+				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
+				this.sharing.moveFolder(reader.person, op.from, op.to);
+				return { ok: true, fileId: '', version: 0 };
+		}
+	}
+
+	private classify(reader: Reader, path: string) {
+		const cls = classifyPath(path, { configDir: this.configDir });
+		if (!syncs(cls)) throw new SyncError('bad-request');
+		if (!mayWritePath(reader, path, this.configDir)) throw new SyncError('forbidden');
+		return cls;
+	}
+
+	/**
+	 * Another live file the reader can see holds the path (or shows there for them). A file hidden from them
+	 * doesn't: both exist, each person sees theirs at the path, and nothing tells the reader the other is there.
+	 */
+	private taken(reader: Reader, key: string, path: string): void {
+		for (const row of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', key)) {
+			const level = this.sharing.level(reader, row);
+			if (level !== 'hidden') throw new SyncError('path-taken', undefined, this.meta(reader, row, level));
+		}
+		// "Plan (Basia).md": where the reader sees Basia's Plan.md, so a new file there would land on it.
+		const plain = withoutOwner(path);
+		if (plain === null) return;
+		for (const row of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', pathKey(plain, 'vault', reader.person))) {
+			const level = this.sharing.level(reader, row);
+			if (level !== 'hidden' && this.shownPath(reader, row).toLowerCase() === path.toLowerCase()) throw new SyncError('path-taken', undefined, this.meta(reader, row, level));
+		}
+	}
+
+	/** A file's details as this reader sees them: its path with its owner's name added after a clash. */
+	meta(reader: Reader, row: FileRow, level: Level): FileMeta {
+		const meta = toMeta(this.sql, row, level);
+		return row.deleted ? meta : { ...meta, path: this.shownPath(reader, row) };
+	}
+
+	/**
+	 * Where the reader sees a file. Files at the same path that the reader can see: theirs keeps the path (or, if
+	 * none is theirs, the one there longest); each other one gets its owner's name, `Plan (Basia).md`.
+	 */
+	shownPath(reader: Reader, row: FileRow): string {
+		const all = this.sql.all<FileRow & { rid: number }>('SELECT rowid AS rid, * FROM files WHERE path_key = ? AND deleted = 0', row.path_key);
+		if (all.length < 2) return row.path;
+		const seen = all.filter((r) => r.file_id === row.file_id || this.sharing.level(reader, r) !== 'hidden');
+		if (seen.length < 2) return row.path;
+		seen.sort((a, b) => (a.owner === reader.person ? 0 : 1) - (b.owner === reader.person ? 0 : 1) || a.rid - b.rid);
+		if (seen[0].file_id === row.file_id) return row.path;
+		const name = this.sql.all<{ name: string }>('SELECT name FROM people WHERE person_id = ?', row.owner)[0]?.name ?? 'someone';
+		const rest = seen.slice(1).filter((r) => r.owner === row.owner);
+		let n = Math.max(0, rest.findIndex((r) => r.file_id === row.file_id));
+		// A name the reader already sees a real file at (someone named theirs "Plan (Basia).md"): the next number.
+		for (let tries = 0; tries < 50; tries++, n++) {
+			const shown = withOwner(row.path, n > 0 ? `${name} ${n + 1}` : name);
+			const holders = this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', pathKey(shown, row.scope, row.owner));
+			if (!holders.some((h) => this.sharing.level(reader, h) !== 'hidden')) return shown;
+		}
+		return withOwner(row.path, `${name} ${row.file_id.slice(0, 6)}`);
+	}
+
+	/** The path keys whose files' shown paths can depend on a file at `path`: its own, and the one its name may copy. */
+	private clashKeys(path: string, scope: FileRow['scope'], owner: string): string[] {
+		const plain = withoutOwner(path);
+		return plain === null ? [pathKey(path, scope, owner)] : [pathKey(path, scope, owner), pathKey(plain, scope, owner)];
+	}
+
+	/**
+	 * Files sharing a path with this one may now show elsewhere for `person` (this one became visible or hidden to
+	 * them): each gets a log entry for that person only, so their devices fetch where they now see it.
+	 */
+	touchClashes(fileId: string, keys: string[], person: string): void {
+		const row = getFile(this.sql, fileId);
+		const all = row ? [...keys, ...this.clashKeys(row.path, row.scope, row.owner)] : keys;
+		for (const key of new Set(all)) {
+			for (const other of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND file_id != ?', key, fileId)) {
+				this.log(other.file_id, 'rename', other.path, other.path, person);
+			}
+		}
+	}
+
+	/**
+	 * The people who see this file and another live one at `key`: only their shown paths can change when it
+	 * appears, goes or moves there. Nobody else is told anything (a hidden file reveals nothing, not even when).
+	 */
+	clashWitnesses(row: FileRow, key: string): string[] {
+		const keys = new Set([key, ...this.clashKeys(row.path, row.scope, row.owner)]);
+		const others = [...keys].flatMap((k) => this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND file_id != ?', k, row.file_id));
+		if (!others.length) return [];
+		const people = this.sql.all<{ person_id: string; admin: number }>('SELECT person_id, admin FROM people WHERE removed = 0');
+		return people
+			.map((p) => ({ person: p.person_id, admin: !!p.admin }))
+			.filter((reader) => this.sharing.level(reader, row) !== 'hidden' && others.some((o) => this.sharing.level(reader, o) !== 'hidden'))
+			.map((r) => r.person);
+	}
+
+	private tellWitnesses(fileId: string, key: string, people: string[]): void {
+		for (const person of people) this.touchClashes(fileId, [key], person);
+	}
+
+	private editable(reader: Reader, fileId: string, base: number): FileRow {
+		const row = getFile(this.sql, fileId);
+		if (!row) throw new SyncError('not-found');
+		const level = this.sharing.level(reader, row);
+		if (level === 'hidden') throw new SyncError('not-found');
+		if (level !== 'edit') throw new SyncError('forbidden');
+		if (row.deleted || row.version !== base) throw new SyncError('conflict', undefined, toMeta(this.sql, row, level));
+		return row;
+	}
+
+	private put(reader: Reader, op: Extract<CommitOp, { op: 'put' }>, facts: WorkerFacts | null): CommitResult {
+		const cls = this.classify(reader, op.path);
+		// A note too large for live editing syncs as a whole file, with its facts read by the Worker.
+		if (cls === 'note' && !facts) throw new SyncError('bad-request');
+		if (this.missing(op.chunks.map((c) => c.hash)).length) throw new SyncError('missing-chunks');
+		if (op.chunks.reduce((n, c) => n + c.size, 0) !== op.size) throw new SyncError('bad-request');
+		const scope = scopeOf(cls);
+		let fileId: string;
+		let version: number;
+		if (!op.fileId) {
+			if (op.base !== null) throw new SyncError('bad-request');
+			const key = pathKey(op.path, scope, reader.person);
+			this.taken(reader, key, op.path);
+			fileId = randomId(12);
+			version = 1;
+			this.sql.run(
+				'INSERT INTO files (file_id, path, scope, owner, kind, version, hash, size, mtime, path_key, content_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
+				fileId,
+				op.path,
+				scope,
+				reader.person,
+				'blob',
+				version,
+				op.hash,
+				op.size,
+				op.mtime,
+				key
+			);
+			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
+			this.recordVersion(fileId, version, op, reader.person);
+			this.holdNew(fileId, scope);
+			this.sharing.recompute(fileId, reader.person, true);
+			if (facts) this.sharing.setEmbeds(fileId, embedsOf(facts.facts), reader.person);
+			// A new attachment may already be embedded by notes made before it arrived.
+			else this.sharing.recompute(fileId, reader.person);
+		} else {
+			const row = this.editable(reader, op.fileId, op.base ?? -1);
+			if (row.kind !== 'blob' || (row.path !== op.path && this.shownPath(reader, row) !== op.path)) throw new SyncError('bad-request');
+			fileId = row.file_id;
+			version = row.version + 1;
+			this.sql.run(
+				'UPDATE files SET version = ?, content_version = ?, hash = ?, size = ?, mtime = ? WHERE file_id = ?',
+				version,
+				version,
+				op.hash,
+				op.size,
+				op.mtime,
+				fileId
+			);
+			this.recordVersion(fileId, version, op, reader.person);
+			if (facts) {
+				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
+				this.sharing.recompute(fileId, reader.person);
+				this.sharing.setEmbeds(fileId, embedsOf(facts.facts), reader.person);
+			}
+		}
+		op.chunks.forEach((c, ord) =>
+			this.sql.run('INSERT INTO file_chunks (file_id, version, ord, hash, size) VALUES (?, ?, ?, ?, ?)', fileId, version, ord, c.hash, c.size)
+		);
+		const stored = getFile(this.sql, fileId)!;
+		this.log(fileId, 'put', stored.path);
+		if (!op.fileId) this.tellWitnesses(fileId, stored.path_key, this.clashWitnesses(stored, stored.path_key));
+		return { ok: true, fileId, version };
+	}
+
+	private createNote(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, notes: NoteSink): CommitResult {
+		const cls = this.classify(reader, op.path);
+		if (cls !== 'note') throw new SyncError('bad-request');
+		const scope = scopeOf(cls);
+		const key = pathKey(op.path, scope, reader.person);
+		this.taken(reader, key, op.path);
+		const fileId = randomId(12);
+		this.sql.run(
+			'INSERT INTO files (file_id, path, scope, owner, kind, version, mtime, path_key) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
+			fileId,
+			op.path,
+			scope,
+			reader.person,
+			'note',
+			op.mtime,
+			key
+		);
+		const facts = notes.create(fileId, op.segments?.length ? op.segments.map(fromBase64) : [fromBase64(op.update)], op.path);
+		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
+		this.log(fileId, 'note', op.path);
+		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
+		this.holdNew(fileId, scope);
+		this.sharing.recompute(fileId, reader.person, true);
+		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), reader.person);
+		return { ok: true, fileId, version: 1 };
+	}
+
+	private remove(reader: Reader, op: Extract<CommitOp, { op: 'delete' }>): CommitResult {
+		const row = this.editable(reader, op.fileId, op.base);
+		const witnesses = this.clashWitnesses(row, row.path_key);
+		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
+		// Its last content is kept for a while too, like any replaced version.
+		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
+		this.log(row.file_id, 'delete', row.path);
+		this.tellWitnesses(row.file_id, row.path_key, witnesses);
+		// What it embedded may now be orphaned, which never opens anything up.
+		if (row.kind === 'note' || row.path.toLowerCase().endsWith('.md')) this.sharing.setEmbeds(row.file_id, [], reader.person);
+		this.sharing.dropMoved(row.owner);
+		return { ok: true, fileId: row.file_id, version: row.version + 1 };
+	}
+
+	private rename(reader: Reader, op: Extract<CommitOp, { op: 'rename' }>): CommitResult {
+		const row = this.editable(reader, op.fileId, op.base);
+		const cls = this.classify(reader, op.to);
+		if (scopeOf(cls) !== row.scope || (row.kind === 'note' && cls !== 'note')) throw new SyncError('bad-request');
+		if (!mayWritePath(reader, row.path, this.configDir)) throw new SyncError('forbidden');
+		const key = pathKey(op.to, row.scope, row.owner);
+		if (key !== row.path_key) this.taken(reader, key, op.to);
+		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
+		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
+		this.log(row.file_id, 'rename', op.to, row.path);
+		if (key !== row.path_key) {
+			this.tellWitnesses(row.file_id, row.path_key, leaving);
+			this.tellWitnesses(row.file_id, key, this.clashWitnesses(getFile(this.sql, row.file_id)!, key));
+		}
+		// A new path can match other rules (by folder, by name), and change which embeds point at it.
+		this.sharing.recompute(row.file_id, reader.person);
+		// The last file to leave a renamed Private folder ends that folder's old mark.
+		this.sharing.dropMoved(row.owner);
+		return { ok: true, fileId: row.file_id, version: row.version + 1 };
+	}
+}
+
+/** `Notes/Plan.md` + Basia → `Notes/Plan (Basia).md`. */
+export function withOwner(path: string, name: string): string {
+	const slash = path.lastIndexOf('/');
+	const dot = path.lastIndexOf('.');
+	const cut = dot > slash + 1 ? dot : path.length;
+	return `${path.slice(0, cut)} (${name.replace(/[\\/:*?"<>|()]/g, '')})${path.slice(cut)}`;
+}
+
+/** `Notes/Plan (Basia).md` → `Notes/Plan.md`; null when the name has no part in brackets at its end. */
+export function withoutOwner(path: string): string | null {
+	const m = path.match(/^(.*) \([^()/]+\)(\.[^./]+)?$/);
+	return m ? m[1] + (m[2] ?? '') : null;
+}
+
+/** The embeds in a note's stored facts. */
+export function embedsOf(facts: string): string[] {
+	try {
+		const parsed = JSON.parse(facts) as { embeds?: unknown };
+		return Array.isArray(parsed.embeds) ? parsed.embeds.filter((e): e is string => typeof e === 'string') : [];
+	} catch {
+		return [];
+	}
+}
+
+export interface Hold {
+	device: string;
+	mark: number;
+}
+
+export interface BlobVersion {
+	version: number;
+	hash: string;
+	size: number;
+	mtime: number;
+	/** When the server got it (0: from before versions were recorded). */
+	created: number;
+	/** When a newer version (or deleting the file) replaced it; kept until that's VERSION_KEEP_MS ago. */
+	replaced: number | null;
+	current: boolean;
+	chunks: { hash: string; size: number }[];
+}

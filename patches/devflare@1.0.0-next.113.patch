@@ -1,0 +1,13 @@
+diff --git a/dist/test/index.js b/dist/test/index.js
+index db286b6079e80685dd4dfeab99d4f55af8302eb1..656412a5416dcb309d795fcbc53668dffb85e0be 100644
+--- a/dist/test/index.js
++++ b/dist/test/index.js
+@@ -2261,7 +2261,7 @@ async function resolveLocalDurableObjects(config, configDir) {
+ 			nativeRpc = discoveredClass.nativeRpc;
+ 		}
+ 		const runtimeClassName = nativeRpc ? doInfo.className : `__Devflare${toGeneratedIdentifier(name)}RpcWrapper`;
+-		doConfig[name] = runtimeClassName;
++		doConfig[name] = (config.migrations ?? []).some((m) => m.new_sqlite_classes?.includes(doInfo.className)) ? { className: runtimeClassName, useSQLite: true } : runtimeClassName;
+ 		doInfos.push({
+ 			name,
+ 			className: doInfo.className,

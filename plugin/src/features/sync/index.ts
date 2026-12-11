@@ -1,0 +1,509 @@
+import { Notice, Platform, TFile, TFolder, type TAbstractFile } from 'obsidian'
+import {
+	claimInvite,
+	generateKeys,
+	keysFrom,
+	setupVault,
+	SyncEngine,
+	type EngineEvents,
+	type SocketLike,
+	type SyncProgress
+} from '@oxidian/sync-client'
+import { olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
+import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
+import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
+import type OxidianPlugin from '../../main'
+import { loadDevice, saveDevice, type DeviceState } from './device-store'
+import { EditorBindings } from './editor-binding'
+import { parseInvite, parseSetupLink, inviteLink, phonePairLink } from './invite'
+import { IndexedDbStore } from './local-store'
+import { HistoryModal, NoteHistoryModal } from './history'
+import { pluginCodeDir } from '@oxidian/paths'
+import { PluginSync } from './plugin-sync'
+import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type YaosDeps, type YaosState } from './yaos-switch'
+import type { NoteText } from './rules'
+import { describe } from './status-text'
+import { SyncStatusBar } from './status'
+import { ObsidianVaultFs, syncRenames } from './vault-fs'
+import { registerSharing, type SharingFeature } from './sharing/register'
+
+export type SyncState = EngineEvents['status']['state'] | 'off'
+
+/** Hidden folders and settings aren't in Obsidian's vault events, so they're rescanned now and then. */
+const RESCAN_MS = 60_000
+
+/** Everything sync does inside Obsidian: pairing, the engine's lifetime, vault events, editors, status. */
+export class SyncController {
+	engine: SyncEngine | null = null
+	/** The Sharing view and the vault's marks for Private folders. */
+	sharing: SharingFeature | null = null
+	state: SyncState = 'off'
+	private store: IndexedDbStore | null = null
+	private readonly listeners = new Set<() => void>()
+	private readonly bindings: EditorBindings
+	private readonly status: SyncStatusBar
+	private offEngine: (() => void)[] = []
+	private pluginSync: PluginSync | null = null
+	private localPluginTimer: number | null = null
+
+	constructor(private readonly plugin: OxidianPlugin) {
+		this.bindings = new EditorBindings(plugin.app, () => this.engine)
+		this.status = new SyncStatusBar(plugin)
+	}
+
+	get device(): DeviceState | null {
+		return loadDevice(this.plugin.app)
+	}
+
+	onChange(fn: () => void): () => void {
+		this.listeners.add(fn)
+		return () => this.listeners.delete(fn)
+	}
+
+	register(): void {
+		const { plugin } = this
+		const { app } = plugin
+		plugin.registerEditorExtension(this.bindings.extension())
+		const changed = (file: TAbstractFile) => file instanceof TFile && this.engine?.fileChanged(file.path)
+		plugin.registerEvent(app.vault.on('create', changed))
+		plugin.registerEvent(app.vault.on('modify', changed))
+		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path)))
+		plugin.registerEvent(
+			app.vault.on('rename', (file, old) => {
+				if (file instanceof TFile) this.engine?.fileRenamed(old, file.path)
+				// A folder's own event: its Private marks move along with its files (see SyncEngine.folderRenamed).
+				else if (file instanceof TFolder && !syncRenames.has(file.path)) this.engine?.folderRenamed(old, file.path)
+			})
+		)
+		// Version history of every synced file, kept on the server: notes' earlier texts, other files' versions.
+		const hasHistory = (file: TAbstractFile | null): file is TFile => file instanceof TFile && !!this.engine?.fileIdOf(file.path)
+		plugin.addCommand({
+			id: 'show-file-history',
+			name: "Show this file's history",
+			checkCallback: (checking) => {
+				const file = app.workspace.getActiveFile()
+				if (!hasHistory(file)) return false
+				if (!checking) (this.engine?.kindOf(file.path) === 'note' ? new NoteHistoryModal(app, this, file) : new HistoryModal(app, this, file)).open()
+				return true
+			}
+		})
+		plugin.registerEvent(
+			app.workspace.on('file-menu', (menu, file) => {
+				if (!hasHistory(file)) return
+				menu.addItem((item) =>
+					item
+						.setTitle('Version history')
+						.setIcon('history')
+						.onClick(() => (this.engine?.kindOf(file.path) === 'note' ? new NoteHistoryModal(app, this, file) : new HistoryModal(app, this, file)).open())
+				)
+			})
+		)
+		const refresh = () => void this.bindings.refresh()
+		plugin.registerEvent(app.workspace.on('file-open', refresh))
+		plugin.registerEvent(app.workspace.on('layout-change', refresh))
+		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
+		// The status bar says how far a long sync got (the first upload of a vault can take a while).
+		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
+		plugin.registerObsidianProtocolHandler('oxidian-invite', (params) => {
+			openSettings(this.plugin)
+			new Notice(`Oxidian invite for vault "${params.vault}": finish joining in Oxidian's settings → Sync.`)
+			this.pendingInvite = inviteLink(params.server, params.vault, params.code)
+			this.emit()
+		})
+		plugin.registerObsidianProtocolHandler('oxidian-setup', (params) => {
+			const setup = parseSetupLink(params)
+			if (!setup) {
+				new Notice('That Oxidian setup link is incomplete.')
+				return
+			}
+			this.pendingSetup = setup
+			openSettings(this.plugin)
+			this.emit()
+		})
+		app.workspace.onLayoutReady(() => void this.start())
+	}
+
+	/** An invite link opened from outside Obsidian, waiting for the user to confirm in settings. */
+	pendingInvite = ''
+	/** A fresh server's "Open in Obsidian" link, waiting for the user to finish setting up in settings. */
+	pendingSetup: { server: string; code: string } | null = null
+
+	async start(): Promise<void> {
+		const state = this.device
+		if (!state || this.engine) return
+		const { app } = this.plugin
+		const settings = this.plugin.settings.data.sync
+		this.store = new IndexedDbStore(`oxidian-sync/${state.device.vault}/${state.device.personId}`)
+		const engine = new SyncEngine({
+			fs: new ObsidianVaultFs(app),
+			store: this.store,
+			keys: keysFrom(state.keys),
+			device: state.device,
+			fetch: (input, init) => fetch(input, init),
+			socket: (url) => new WebSocket(url) as unknown as SocketLike,
+			configDir: app.vault.configDir,
+			exclusions: settings.exclusions.split('\n').map((l) => l.trim()).filter(Boolean),
+			deviceFiles: settings.deviceFiles.split('\n').map((l) => l.trim()).filter(Boolean),
+			adoptConfig: state.joined === true,
+			presence: { name: settings.displayName || state.deviceName, color: settings.color }
+		})
+		this.engine = engine
+		const pluginSync = new PluginSync(app, this.plugin.manifest.id, () => engine.progress.state === 'syncing', {
+			notify: (message, sticky) => new Notice(message, sticky ? 0 : undefined),
+			isMobile: Platform.isMobile,
+			// Only its code: a cache file that can't be written here mustn't hold a plugin back.
+			waiting: (dir) => engine.waitingUnder(dir, (p) => pluginCodeDir(p, app.vault.configDir) !== null)
+		})
+		this.pluginSync = pluginSync
+		let admin: boolean | null = null
+		pluginSync.watchLocal(() => {
+			// A plugin installed, updated, enabled or removed here goes out within seconds, not at the next rescan
+			// (after Obsidian's own delayed save, about a second).
+			if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
+			this.localPluginTimer = window.setTimeout(() => {
+				this.localPluginTimer = null
+				void this.engine?.syncNow()
+			}, 2500)
+			void (async () => {
+				admin ??= (await this.whoAmI().catch(() => null))?.admin ?? null
+				if (admin === false) new Notice("This vault's plugins are managed by its admins: your change goes back to the shared setup when sync runs.")
+			})()
+		})
+		this.offEngine = [
+			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
+			engine.on('status', ({ state }) => this.setState(state)),
+			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
+			engine.on('file-removed', ({ path }) => new Notice(`${path} is no longer shared with you.`)),
+			engine.on('paused', ({ deletes }) => {
+				this.setState('paused')
+				new Notice(`Sync paused: ${deletes} files are missing on this device. Confirm in Oxidian's settings to delete them everywhere.`, 0)
+			}),
+			engine.on('config-adopted', ({ files, backup }) =>
+				new Notice(
+					`Sync: this device took the vault's settings. Its own ${files.length} differing settings file${files.length === 1 ? '' : 's'} (plugins, themes and the like) are kept in ${backup}, which doesn't sync.`,
+					0
+				)
+			),
+			engine.on('plugin-waiting', ({ plugin, files, reason }) =>
+				new Notice(
+					reason === 'write'
+						? `Sync: the update of plugin "${plugin}" can't be put in place: ${files.join(', ')} can't be written on this device (read-only, or open in another program?). It keeps running its old version here until then.`
+						: `Sync: the update of plugin "${plugin}" is waiting${files.length ? ` for ${files.join(', ')}` : ''}, which hasn't synced to this device yet. It keeps running its old version here until then. See Settings → Oxidian → Sync → Status.`
+				)
+			),
+			engine.on('notice', ({ deviceName, at }) =>
+				new Notice(
+					`Sync: "${deviceName}" joined as you with your recovery link (${new Date(at).toLocaleString()}). That link no longer works; make a new one in Settings → Oxidian → Sync → Recovery link. If this wasn't you, shut that device out under Your devices at once.`,
+					0
+				)
+			),
+			engine.on('removed', ({ at, by, byRecovery }) =>
+				new Notice(
+					`Sync: this device was removed from the vault${by ? ` by "${by}"` : ''}${at ? ` (${new Date(at).toLocaleString()})` : ''}. ${
+						byRecovery
+							? 'That device had joined as you with your recovery link. If it wasn\'t you, your link was used by someone else: ask an admin of the vault to remove that device, and make a new recovery link from a device you trust.'
+							: 'Files stay on this device; it no longer syncs.'
+					}`,
+					0
+				)
+			),
+			engine.on('conflict-cap', ({ path, kind }) =>
+				new Notice(
+					kind === 'vault'
+						? `Sync made no conflict copy of ${path}: the vault already has many. Tidy them, or allow more in Oxidian's settings.`
+						: `${path} keeps clashing (several conflict copies today). It waits, unchanged on this device, until you allow more in Oxidian's settings.`,
+					0
+				)
+			),
+			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
+			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
+			engine.on('note-created', () => void this.bindings.refresh()),
+			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
+		]
+		await engine.start()
+		await this.bindings.refresh()
+		this.emit()
+	}
+
+	async stop(): Promise<void> {
+		this.pluginSync?.unload()
+		this.pluginSync = null
+		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
+		this.localPluginTimer = null
+		this.bindings.unbindAll()
+		for (const off of this.offEngine) off()
+		this.offEngine = []
+		await this.engine?.stop()
+		this.engine = null
+		await this.store?.close()
+		this.store = null
+		this.setState('off')
+	}
+
+	/** The deployer's first device: creates the vault on the server and makes this person its first admin. */
+	/** `auth`: the claim code from a fresh server's setup page, or a setup key configured on the server. */
+	async setup(
+		server: string,
+		vault: string,
+		auth: { claimCode?: string; setupKey?: string },
+		personName: string,
+		deviceName: string
+	): Promise<void> {
+		const keys = await generateKeys()
+		const device = await setupVault(fetch, server, vault, { ...auth, personName, deviceName }, keysFrom(keys))
+		this.pendingSetup = null
+		await this.paired({ device, keys, deviceName })
+	}
+
+	/** Joins with an invite link: a new person, or another device of an existing one. */
+	async join(link: string, deviceName: string, personName?: string): Promise<void> {
+		const invite = parseInvite(link)
+		if (!invite) throw new Error('That is not an Oxidian invite link.')
+		const keys = await generateKeys()
+		const device = await claimInvite(fetch, invite.server, invite.vault, { code: invite.code, personName, deviceName }, keysFrom(keys))
+		this.pendingInvite = ''
+		await this.paired({ device, keys, deviceName, joined: true })
+		// A recovery link works once: after using one (or with none), the next is made here.
+		const recovery = await this.engine?.api.recovery().catch(() => null)
+		if (recovery && recovery.created === null)
+			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
+	}
+
+	// ── Switching from YAOS ──
+
+	private yaosDeps(): YaosDeps {
+		const app = this.plugin.app
+		const adapter = app.vault.adapter
+		return {
+			configDir: app.vault.configDir,
+			exists: (p) => adapter.exists(p),
+			removeFolder: (p) => adapter.rmdir(p, true),
+			plugins: ((app as unknown as { plugins?: YaosDeps['plugins'] }).plugins ?? null) as YaosDeps['plugins'],
+			databases: typeof indexedDB !== 'undefined' && 'databases' in indexedDB ? () => indexedDB.databases() : undefined,
+			deleteDatabase: (name) =>
+				new Promise<void>((resolve, reject) => {
+					const req = indexedDB.deleteDatabase(name)
+					req.onsuccess = () => resolve()
+					req.onerror = () => reject(req.error)
+					// Another tab holding it open: it goes when that closes.
+					req.onblocked = () => resolve()
+				})
+		}
+	}
+
+	yaosState(): Promise<YaosState> {
+		return yaosState(this.yaosDeps())
+	}
+
+	/** The conflict files YAOS left in the vault, to merge or delete before switching. */
+	yaosConflicts(): string[] {
+		return this.plugin.app.vault.getFiles().map((f) => f.path).filter(isYaosConflict).sort()
+	}
+
+	removeYaos() {
+		return removeYaos(this.yaosDeps())
+	}
+
+	/** On a computer: copies the vault next to its folder (never inside it, where it would sync). Returns where. */
+	async backUpVault(): Promise<string> {
+		const base = (this.plugin.app.vault.adapter as unknown as { getBasePath?(): string }).getBasePath?.()
+		const req = (window as unknown as { require?: (m: string) => unknown }).require
+		if (!base || !req || Platform.isMobile) throw new Error('A backup can only be made here on a computer. Back the vault up on your computer, or with your phone\'s own backup.')
+		const fs = req('fs') as { promises: { cp(src: string, dest: string, o: { recursive: true; errorOnExist: true; force: false; filter(src: string): boolean }): Promise<void> } }
+		const dest = backupFolder(base, new Date())
+		await fs.promises.cp(base, dest, { recursive: true, errorOnExist: true, force: false, filter: (src) => !backupSkips(src.split(/[\\/]/).pop() ?? '') })
+		return dest
+	}
+
+	/** A new recovery link for the person signed in here; the one before stops working. */
+	async recoveryLink(): Promise<{ link: string; created: number }> {
+		const state = this.device
+		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
+		const { code, created } = await this.engine.api.createRecovery()
+		return { link: inviteLink(state.device.server, state.device.vault, code), created }
+	}
+
+	async invite(kind: 'person' | 'device', admin = false): Promise<string> {
+		const state = this.device
+		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
+		const code = await this.engine.api.invite(kind, admin)
+		return inviteLink(state.device.server, state.device.vault, code)
+	}
+
+	/**
+	 * A pairing link for the companion phone app, shown as a QR code. Its key may only see `folders`
+	 * (the server always adds `Calendar`), read its subscriptions and make small widget edits.
+	 */
+	async pairPhone(folders: string[]): Promise<string> {
+		const state = this.device
+		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
+		const code = await this.engine.api.invite('widget', false, folders)
+		return phonePairLink(state.device.server, state.device.vault, code, this.plugin.app.vault.getName())
+	}
+
+	/** The vault's top-level folders (hidden ones left out), for choosing what a phone may see. */
+	topFolders(): string[] {
+		return this.plugin.app.vault
+			.getRoot()
+			.children.filter((f) => 'children' in f && !f.name.startsWith('.'))
+			.map((f) => f.name)
+			.sort((a, b) => a.localeCompare(b))
+	}
+
+	/**
+	 * The folders a phone may be given: the vault's top-level ones plus the calendar's own from the Calendars
+	 * note (`Calendar Folders`, `Ink Folder`), which start ticked. Read from the metadata cache, so a note
+	 * not indexed yet reads as the defaults.
+	 */
+	phoneFolders(): PhoneFolderChoices {
+		const { app } = this.plugin
+		const note = app.vault.getFileByPath(CALENDARS_NOTE)
+		const settings = readCalendarSettings(note ? app.metadataCache.getFileCache(note)?.frontmatter : undefined)
+		return phoneFolderChoices(this.topFolders(), settings)
+	}
+
+	/** This person's paired phone apps (widget keys), with the folders each may see. */
+	async phones(): Promise<Device[]> {
+		const state = this.device
+		if (!state || !this.engine) return []
+		const { devices } = await this.engine.api.people()
+		return devices.filter((d) => d.kind === 'widget' && !d.revoked && d.personId === state.device.personId)
+	}
+
+	/** Changes the folders a paired phone app may see. */
+	async setPhoneFolders(deviceId: string, folders: string[]): Promise<string[]> {
+		if (!this.engine) throw new Error('Sync is not set up on this device.')
+		return this.engine.api.setWidgetFolders(deviceId, folders)
+	}
+
+	/**
+	 * The paired phones' latest reminder reports, for "Only when my phone isn't reminding me".
+	 * Null when sync isn't set up or the server can't be reached, so the caller rings rather than stays quiet.
+	 */
+	async phoneReminderStatus(): Promise<{ phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number }[] } | null> {
+		if (!this.engine) return null
+		try {
+			return { phones: await this.engine.api.reminderStatus() }
+		} catch (e) {
+			// RECOVER: unknown phone state means "not reminding", so the computer still rings. Logged, not thrown.
+			console.warn("Oxidian: could not read the phone app's reminder status", e)
+			return null
+		}
+	}
+
+	/** The vault's notes, for previewing sharing rules. */
+	async noteTexts(): Promise<NoteText[]> {
+		const vault = this.plugin.app.vault
+		return Promise.all(vault.getMarkdownFiles().map(async (f) => ({ path: f.path, text: await vault.cachedRead(f) })))
+	}
+
+	async unpair(): Promise<void> {
+		await this.stop()
+		saveDevice(this.plugin.app, null)
+		this.emit()
+	}
+
+	/** The connected server's release, and whether its repository may update it on its schedule. */
+	async serverHealth(): Promise<{ version: string; autoUpdate: boolean; repo?: string } | null> {
+		const state = this.device
+		if (!state) return null
+		try {
+			const body = (await (await fetch(`${state.device.server}/api/health`, { cache: 'no-store' })).json()) as {
+				version?: string
+				autoUpdate?: boolean
+				repo?: string
+			}
+			return { version: body.version ?? '0.0.0', autoUpdate: body.autoUpdate !== false, ...(typeof body.repo === 'string' ? { repo: body.repo } : {}) }
+		} catch {
+			return null
+		}
+	}
+
+	/** The connected server's release, and whether a newer one exists (the user then syncs their fork). */
+	async serverVersion(): Promise<{ version: string; outdated: boolean } | null> {
+		const state = this.device
+		if (!state) return null
+		try {
+			const res = await fetch(`${state.device.server}/api/health`)
+			const body = (await res.json()) as { version?: string }
+			const version = body.version ?? '0.0.0'
+			return { version, outdated: olderVersion(version, SERVER_VERSION) }
+		} catch {
+			return null
+		}
+	}
+
+	/** What sync is doing now, or null when it's off. */
+	get progress(): SyncProgress | null {
+		return this.engine?.progress ?? null
+	}
+
+	/** This device's person on the server: their name and whether they're an admin. */
+	async whoAmI(): Promise<{ name: string; admin: boolean } | null> {
+		const state = this.device
+		if (!state || !this.engine) return null
+		const { people } = await this.engine.api.people()
+		const me = people.find((p) => p.personId === state.device.personId)
+		return me ? { name: me.name, admin: !!me.admin } : null
+	}
+
+	private showProgress(): void {
+		const progress = this.progress
+		const state = this.device
+		if (!progress || !state) return
+		this.status.show(this.state, describe(progress, state.device.server, Date.now()).short)
+	}
+
+	/** After a conflict cap: a few more copies may be made, and the waiting files are looked at again. */
+	allowConflicts(): void {
+		this.engine?.allowConflicts()
+		this.emit()
+	}
+
+	confirmDeletes(): void {
+		this.engine?.confirmDeletes()
+	}
+
+	defaultDeviceName(): string {
+		if (Platform.isMobile) return Platform.isIosApp ? 'iPhone' : 'Phone'
+		// On desktop, the computer's own name (Electron has Node's os module).
+		try {
+			const os = (window as unknown as { require?: (m: string) => { hostname(): string } }).require?.('os')
+			const name = os?.hostname().replace(/\.local$/, '')
+			if (name) return name
+		} catch {
+			// not available: fall through
+		}
+		return Platform.isMacOS ? 'Mac' : 'Computer'
+	}
+
+	private async paired(state: DeviceState): Promise<void> {
+		saveDevice(this.plugin.app, state)
+		await this.start()
+	}
+
+	private setState(state: SyncState): void {
+		this.state = state
+		this.status.show(state)
+		this.emit()
+	}
+
+	private emit(): void {
+		for (const fn of this.listeners) fn()
+	}
+}
+
+export function registerSync(plugin: OxidianPlugin): SyncController {
+	const controller = new SyncController(plugin)
+	controller.register()
+	controller.sharing = registerSharing(plugin, controller)
+	plugin.register(() => void controller.stop())
+	return controller
+}
+
+/** Obsidian has no public call for this; the settings modal is pp.setting. */
+function openSettings(plugin: OxidianPlugin): void {
+	const setting = (plugin.app as unknown as { setting?: { open(): void; openTabById(id: string): void } }).setting
+	setting?.open()
+	setting?.openTabById(plugin.manifest.id)
+}

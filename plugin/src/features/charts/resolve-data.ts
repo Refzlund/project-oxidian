@@ -1,0 +1,219 @@
+/*
+	──────────────────────────────
+	      Resolving chart data
+	──────────────────────────────
+	Turns where a chart's numbers come from (`ChartDataSource`) into the rectangle of values the chart
+	component draws (`ChartTable`), for a chart in a note. Pure: the note's text, its variables and the
+	sheets arrive through `DataContext`, so this is tested without Obsidian.
+
+	→ KEY: expressions are worked out as a calculation at the chart's place sees them: `$x` is the value
+	  assigned ABOVE the block (for a table, above the cell's row), never one further down.
+	→ KEY: a cell is worked out only when it uses a variable or a `{{…}}`; plain `10 - 2` or `3/4` stays
+	  as written, since in a table it is as likely a score or a date as a sum.
+	→ GOTCHA: a cell that can't be worked out becomes a gap (`null`) and is listed in `problems`, so the
+	  chart still draws and the block can say which cell is wrong.
+*/
+
+import { evaluate, formatValue, parseStrict, type Node, type Resolver, type Result } from '../variables/expression'
+import { parseReference, type ReferenceTarget } from '../variables/reference'
+import { formatCell, parseSheetRangeReference, quoteSheetName, type SheetRangeReference } from '../sheets/address'
+import type { ChartCell, ChartDataSource, ChartTable } from './definition'
+import { findTables, readLooseNumber } from './markdown-table'
+
+/** A sheet range named in a chart: the note and the cells. */
+export interface RangeTarget {
+	/** The note's name as written (`Budget`), resolved like a link from the chart's note. */
+	note: string
+	cells: SheetRangeReference
+}
+
+/** What resolving needs from the note holding the chart. */
+export interface DataContext {
+	/** Where the chart's block starts in the note: expressions in typed rows see the values above it. */
+	position: number
+	/** The note's text, for `{ table }`. */
+	noteText?: string
+	/** Values as seen at an offset of the note; absent (Variables off): cells with expressions stay as text. */
+	resolverAt?: (position: number) => Resolver
+	/** Reads a sheet range; the value is a 2D array of cells (one cell's is the value itself). Absent: ranges can't be read here. */
+	readRange?: (target: RangeTarget) => Result
+}
+
+/** A cell that couldn't be worked out. */
+export interface CellProblem {
+	/** Its row and column in the data, 0-based, the header row counting as row 0. */
+	row: number
+	column: number
+	/** Why, in words. */
+	message: string
+}
+
+/** Resolved data, or why there is none. */
+export type DataResult = { table: ChartTable; problems: CellProblem[] } | { error: string }
+
+/**
+ * Reads a chart's data.
+ * @param source - the definition's `data`
+ * @param context - the note's text, values and sheets
+ * @returns the table (with any cells that failed listed in `problems`), or an error saying why there's none
+ */
+export function resolveData(source: ChartDataSource, context: DataContext): DataResult {
+	const data = source as Record<string, unknown>
+	if (Array.isArray(data.rows)) return resolveRows(data.rows as unknown[], context)
+	if (typeof data.table === 'string') return resolveTable(data.table, context)
+	if (typeof data.range === 'string') return resolveRange(data.range, context)
+	return { error: "The chart's data says nowhere to read from." }
+}
+
+/** Typed rows: numbers as they are, text read as a number when it is one, expressions worked out at the block. */
+function resolveRows(rows: unknown[], context: DataContext): DataResult {
+	const problems: CellProblem[] = []
+	const resolver = context.resolverAt?.(context.position)
+	const table = rows.map((row, r) =>
+		(Array.isArray(row) ? row : [row]).map((cell, c) => {
+			const read = readCell(cell, resolver)
+			if (read.problem) problems.push({ row: r, column: c, message: read.problem })
+			return read.value
+		})
+	)
+	return { table: { rows: table }, problems }
+}
+
+/** A Markdown table of the note, by its block id. */
+function resolveTable(id: string, context: DataContext): DataResult {
+	const wanted = id.trim().replace(/^#?\^?/, '')
+	if (!wanted) return { error: 'Pick the table to chart: its block id is empty.' }
+	if (context.noteText === undefined) return { error: "This note's tables can't be read here." }
+	const table = findTables(context.noteText).find((t) => t.id === wanted)
+	if (!table) return { error: `There's no table with the block id ^${wanted} in this note.` }
+	const problems: CellProblem[] = []
+	const rows = table.rows.map((row, r) => {
+		const resolver = context.resolverAt?.(table.rowOffsets[r])
+		return row.map((text, c) => {
+			const read = readCell(text, resolver)
+			if (read.problem) problems.push({ row: r, column: c, message: read.problem })
+			return read.value
+		})
+	})
+	return { table: { rows }, problems }
+}
+
+/**
+ * The note and cells a chart's range names: `{{Budget:A1:C4}}` or `Budget:A1:C4`.
+ * @returns the target, or why the text isn't one (in words for the block's error line)
+ */
+function rangeTarget(text: string): RangeTarget | { error: string } {
+	const inner = text.trim().replace(/^\{\{\s*/, '').replace(/\s*\}\}$/, '')
+	if (!inner) return { error: 'Type the range to chart, such as {{Budget:A1:C12}}.' }
+	// (First: `A1:C4` alone would otherwise read as the cell C4 of a note called "A1".)
+	if (parseSheetRangeReference(inner)) return { error: `Name the sheet ${inner} is in, such as {{Budget:${inner}}}.` }
+	const target: ReferenceTarget | null = parseReference(inner)
+	if (!target || target.kind !== 'property' || !target.cells || !target.note) {
+		return { error: `"${text.trim()}" isn't a sheet range. Write it like {{Budget:A1:C12}}.` }
+	}
+	return { note: target.note, cells: target.cells }
+}
+
+/**
+ * The link to the sheet cell behind a point of a chart whose data is a range, so a click can open the
+ * spreadsheet there: `Budget#C4`, or `Budget#'Sheet 2'!C4` on another sheet than the first.
+ * @param range - the chart's `data.range`, as written
+ * @param row - the row in the table handed to the chart (`PointInfo.row`; the header row counts)
+ * @param column - the column in that table
+ * @returns the link text, or null when the range can't be read
+ */
+export function rangeCellLink(range: string, row: number, column: number): string | null {
+	const target = rangeTarget(range)
+	if ('error' in target) return null
+	const { sheet, range: cells } = target.cells
+	const cell = formatCell({ row: cells.start.row + row, col: cells.start.col + column })
+	return `${target.note}#${sheet ? `${quoteSheetName(sheet)}!` : ''}${cell}`
+}
+
+/** A sheet's range: `{{Budget:A1:C4}}` or `Budget:A1:C4`. */
+function resolveRange(text: string, context: DataContext): DataResult {
+	const target = rangeTarget(text)
+	if ('error' in target) return target
+	if (!context.readRange) return { error: "Sheet ranges can't be read here." }
+	const result = context.readRange(target)
+	if ('error' in result) return { error: result.error }
+	const value = result.value
+	const grid = Array.isArray(value) ? value.map((row) => (Array.isArray(row) ? row : [row])) : [[value]]
+	return { table: { rows: grid.map((row) => row.map(sheetCell)) }, problems: [] }
+}
+
+/** A sheet's cell value as a chart cell: anything that isn't a number, text or true/false (an error) is a gap. */
+function sheetCell(value: unknown): ChartCell {
+	if (typeof value === 'number') return Number.isFinite(value) ? value : null
+	if (typeof value === 'string' || typeof value === 'boolean') return value
+	return null
+}
+
+/** Whether a parsed expression reads a variable or a reference (and so is worth working out). */
+function usesValues(node: Node): boolean {
+	switch (node.type) {
+		case 'variable':
+		case 'reference':
+			return true
+		case 'unary':
+			return usesValues(node.operand)
+		case 'binary':
+			return usesValues(node.left) || usesValues(node.right)
+		default:
+			return false
+	}
+}
+
+/** A `{{…}}` written anywhere in a text, outside an expression (`About {{$n}} people`). */
+const referenceInText = /\{\{([^{}\n]+)\}\}/g
+
+/**
+ * One cell, as written in typed rows or a table.
+ * @param cell - a number, text or `null` as written
+ * @param resolver - values at the cell's place; absent: expressions stay as written
+ * @returns the cell's value, and a problem when it couldn't be worked out (the value is then `null`)
+ */
+export function readCell(cell: unknown, resolver: Resolver | undefined): { value: ChartCell; problem?: string } {
+	if (cell === null || cell === undefined) return { value: null }
+	if (typeof cell === 'number') return { value: Number.isFinite(cell) ? cell : null }
+	if (typeof cell === 'boolean') return { value: cell }
+	if (typeof cell !== 'string') return { value: null, problem: 'Not a number or text' }
+	const text = cell.trim()
+	if (text === '') return { value: null }
+
+	if (resolver) {
+		const node = parseStrict(text)
+		if (node && usesValues(node)) {
+			const result = evaluate(node, resolver)
+			return 'error' in result ? { value: null, problem: result.error } : valueCell(result.value)
+		}
+		if (text.includes('{{')) {
+			// Text with references in it: each reference becomes its value, as a note shows it.
+			let failed: string | undefined
+			const shown = text.replace(referenceInText, (whole, raw: string) => {
+				const target = parseReference(raw)
+				if (!target) return whole
+				const result = resolver.reference(target)
+				if ('error' in result) {
+					failed ??= result.error
+					return whole
+				}
+				return formatValue(result.value)
+			})
+			if (failed) return { value: null, problem: failed }
+			return { value: readLooseNumber(shown) ?? shown }
+		}
+	}
+	return { value: readLooseNumber(text) ?? text.replace(/\\([\\`*_{}[\]()#+\-.!|$])/g, '$1') }
+}
+
+/** A worked-out value as a chart cell. */
+function valueCell(value: unknown): { value: ChartCell; problem?: string } {
+	if (typeof value === 'number') return Number.isFinite(value) ? { value } : { value: null, problem: 'Not a finite number' }
+	if (typeof value === 'string') return { value: readLooseNumber(value) ?? value }
+	if (typeof value === 'boolean') return { value }
+	if (value === null || value === undefined) return { value: null }
+	if (Array.isArray(value) && value.length === 1 && !Array.isArray(value[0])) return valueCell(value[0])
+	if (Array.isArray(value) && value.length === 1 && Array.isArray(value[0]) && value[0].length === 1) return valueCell(value[0][0])
+	return { value: null, problem: `Holds a list or object, not one value: ${formatValue(value)}` }
+}

@@ -1,0 +1,237 @@
+/*
+	──────────────────────────────
+	   A calendar view in a base
+	──────────────────────────────
+	The `BasesView` Obsidian creates for each Month, Week-and-day or Schedule view in a base. It reads
+	the base's results into events, keeps today and the time current, watches the Calendars note, and
+	mounts `CalendarRoot` into the view's container. All drawing is in the Svelte components.
+
+	→ GOTCHA: Obsidian recreates `this.data` (and every `BasesEntry`) on each update, so nothing keeps
+	  a reference to them; the entries are copied into the model as `CalendarEntry` values.
+	→ The entries are read with the view's property lists (`ViewOptions.names`), so the options are
+	  read FIRST, and a change to the lists (the view's Properties options, or the Calendars note) reads
+	  the entries again.
+	→ The base's own filters aren't in the public API. They are read from the `.base` file the view
+	  sits in (an open base, or a `![[x.base]]` embed); a ```base block in a note can't be found, so
+	  there the warning sees only this view's limit and filters.
+*/
+
+import { colorValue, fromInstant, prop, propertyNames } from '@oxidian/calendar'
+import { BasesView, moment, parseYaml, type BasesEntry, type BasesPropertyId, type Plugin, type QueryController, type TFile } from 'obsidian'
+import type OxidianPlugin from '../../../main'
+import { uses12Hour } from '../editor/clock'
+import { mount, unmount } from 'svelte'
+import { readEntry } from '../entry'
+import { calendarHost, type CalendarEntry } from '../host'
+import CalendarRoot from './CalendarRoot.svelte'
+import { filterWarning, vaultListWarning } from './filter-warning'
+import { CalendarModel } from './model.svelte'
+import { readOptions, sameOptions, type CalendarKind } from './options'
+
+/** The view ids in a `.base` file, namespaced so they can't clash with Obsidian's or other plugins'. */
+export const VIEW_IDS: Record<CalendarKind, string> = {
+	month: 'oxidian-calendar-month',
+	week: 'oxidian-calendar-week',
+	schedule: 'oxidian-calendar-schedule'
+}
+
+/** How often the clock is read; the now-line moves within this of each minute. */
+const CLOCK_MS = 15_000
+
+/** One calendar view in a base; see the section note. */
+export class CalendarBasesView extends BasesView {
+	type: string
+	#plugin: Plugin
+	#el: HTMLElement
+	#model: CalendarModel
+	#component: ReturnType<typeof mount> | null = null
+	#started = false
+	/** The `.base` file's filters, by its version, so the file is parsed once per change. */
+	#baseFile: { key: string; filters: unknown; viewFilters: unknown; limit: unknown } | null = null
+
+	/**
+	 * @param controller - Obsidian's query controller for this base
+	 * @param containerEl - the element below the Bases toolbar the view draws into
+	 * @param kind - which calendar view this is
+	 * @param plugin - the plugin, for the app and the Locations settings
+	 */
+	constructor(controller: QueryController, containerEl: HTMLElement, kind: CalendarKind, plugin: Plugin) {
+		super(controller)
+		this.type = VIEW_IDS[kind]
+		this.#plugin = plugin
+		this.#el = containerEl
+		this.#model = new CalendarModel(plugin, kind)
+	}
+
+	onload(): void {
+		this.#start()
+	}
+
+	onunload(): void {
+		if (this.#component) void unmount(this.#component)
+		this.#component = null
+		this.#el.empty()
+		this.#started = false
+	}
+
+	onDataUpdated(): void {
+		this.#start()
+		this.#readOptions()
+		this.#readEntries()
+		void this.#readWarning()
+	}
+
+	/** Mounts the calendar and starts its clock and settings watch, once. Obsidian may send data before or after loading the view. */
+	#start(): void {
+		if (this.#started) return
+		this.#started = true
+		const model = this.#model
+		try {
+			const host = calendarHost()
+			model.settings = host.settings()
+			this.register(
+				host.onSettingsChange(() => {
+					model.settings = host.settings()
+					// The Calendars note's Property Names and Colour by change what each note says: read them all again.
+					this.#readOptions()
+					this.#readEntries()
+					// The vault's Start list decides the "Reminders and the phone don't read …" line.
+					void this.#readWarning()
+				})
+			)
+		} catch (error) {
+			// REPORT at the view's boundary: without the calendar feature the view can only say so.
+			console.error('Oxidian calendar: the calendar views need the calendar feature, which has not loaded', error)
+			this.#el.empty()
+			this.#el.createDiv({ cls: 'oxidian-calendar-error', text: 'The calendar has not loaded. Reload Obsidian, or check that the calendar is turned on in Oxidian’s settings.' })
+			return
+		}
+
+		// Settings → Calendar → Clock decides 12/24 hours wherever this view's own option says "auto".
+		const store = (this.#plugin as Partial<OxidianPlugin>).settings
+		if (store) this.register(store.onChange(() => this.#readOptions()))
+
+		this.#tick()
+		this.registerInterval(window.setInterval(() => this.#tick(), CLOCK_MS))
+		// After sleep, or coming back to the window, the clock may be minutes behind: read it now.
+		this.registerDomEvent(document, 'visibilitychange', () => this.#tick())
+		this.registerDomEvent(window, 'focus', () => this.#tick())
+
+		const target = this.#el.createDiv({ cls: 'oxidian-calendar-host' })
+		target.style.height = '100%'
+		this.#component = mount(CalendarRoot, { target, props: { model } })
+	}
+
+	/** Reads today, the minute and the zone into the model. */
+	#tick(): void {
+		const model = this.#model
+		const zone = calendarHost().zone()
+		const now = fromInstant(Date.now(), zone)
+		model.zone = zone
+		model.today = now.day
+		model.nowMinutes = now.minutes
+	}
+
+	/**
+	 * Copies the base's results into events, read with the view's property lists. Notes without a readable
+	 * start aren't events and are skipped.
+	 */
+	#readEntries(): void {
+		const results = this.data?.data ?? []
+		const names = this.#model.options.names
+		const entries: CalendarEntry[] = []
+		for (const result of results) {
+			const file = result.file
+			if (file.extension !== 'md') continue
+			const properties = this.app.metadataCache.getFileCache(file)?.frontmatter as Record<string, unknown> | undefined
+			if (!properties) continue
+			const entry = readEntry(file, properties, names)
+			if (entry) entries.push({ ...entry, colorValue: this.#colorValue(result, properties) })
+		}
+		this.#model.entries = entries
+	}
+
+	/**
+	 * The note's value of the property events are coloured by: this view's Colour by, else the vault's
+	 * (Settings → Calendar). A note property is read from the note itself, so a list gives its first item;
+	 * a file property or formula (`file.folder`) is read through Bases.
+	 */
+	#colorValue(result: BasesEntry, properties: Record<string, unknown>): string | null {
+		const byView = this.#model.options.colorBy
+		if (!byView) {
+			const byVault = this.#model.settings.colorBy
+			return byVault ? colorValue(prop(properties, byVault)) : null
+		}
+		if (/^note\./i.test(byView)) return colorValue(prop(properties, byView.slice(5)))
+		const text = result.getValue(byView as BasesPropertyId)?.toString()
+		return text && text !== 'null' ? colorValue(text) : null
+	}
+
+	/**
+	 * Reads the view options saved in the base. When the property lists changed, the entries are read again
+	 * (on a data update they are read right after anyway; a settings change has no data update).
+	 * @returns true when the lists changed
+	 */
+	#readOptions(): boolean {
+		const clock = (this.#plugin as Partial<OxidianPlugin>).settings?.data?.calendar?.clock ?? 'auto'
+		const options = readOptions((key) => this.config?.get(key), this.#model.settings, uses12Hour(clock, moment.locale()))
+		if (sameOptions(options, this.#model.options)) return false
+		const namesChanged = JSON.stringify(options.names) !== JSON.stringify(this.#model.options.names)
+		this.#model.options = options
+		return namesChanged
+	}
+
+	/** Works out the filter warning from this view's limit and filters and, when it can be found, the base file's filters. */
+	async #readWarning(): Promise<void> {
+		const own = { limit: this.config?.get('limit'), viewFilters: this.config?.get('filters') }
+		const file = this.#baseFileOf()
+		let fromFile: { filters: unknown; viewFilters: unknown; limit: unknown } | null = null
+		if (file) {
+			const key = `${file.path}@${file.stat.mtime}@${this.config?.name ?? ''}`
+			if (this.#baseFile?.key !== key) this.#baseFile = { key, ...(await this.#parseBase(file)) }
+			fromFile = this.#baseFile
+		}
+		const filter = filterWarning({
+			baseFilters: fromFile?.filters,
+			viewFilters: own.viewFilters ?? fromFile?.viewFilters,
+			limit: own.limit ?? fromFile?.limit,
+			startNames: this.#model.options.names.start
+		})
+		const lists = vaultListWarning(this.#model.options.names.start, propertyNames(this.#model.settings.propertyNames).start)
+		this.#model.warning = [filter, lists].filter(Boolean).join(" ") || null
+	}
+
+	/** Reads the base file's filters, and this view's own entry in it (matched by name). */
+	async #parseBase(file: TFile): Promise<{ filters: unknown; viewFilters: unknown; limit: unknown }> {
+		const none = { filters: undefined, viewFilters: undefined, limit: undefined }
+		let parsed: unknown
+		try {
+			parsed = parseYaml(await this.app.vault.cachedRead(file))
+		} catch {
+			// RECOVER: a base file Bases can't read shows its own error; the warning then has nothing to go on.
+			return none
+		}
+		if (!parsed || typeof parsed !== 'object') return none
+		const base = parsed as { filters?: unknown; views?: { name?: unknown; filters?: unknown; limit?: unknown }[] }
+		const view = Array.isArray(base.views) ? base.views.find((v) => v && v.name === this.config?.name) : undefined
+		return { filters: base.filters, viewFilters: view?.filters, limit: view?.limit }
+	}
+
+	/** The `.base` file this view is showing: the open base, or the base a note embeds here. */
+	#baseFileOf(): TFile | null {
+		let found: TFile | null = null
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (found) return
+			const view = leaf.view as { file?: TFile | null; containerEl?: HTMLElement }
+			if (!view.containerEl?.contains(this.#el) || !view.file) return
+			if (view.file.extension === 'base') {
+				found = view.file
+				return
+			}
+			const src = this.#el.closest('.internal-embed')?.getAttribute('src')
+			const linked = src ? this.app.metadataCache.getFirstLinkpathDest(src.split('#')[0], view.file.path) : null
+			if (linked?.extension === 'base') found = linked
+		})
+		return found
+	}
+}

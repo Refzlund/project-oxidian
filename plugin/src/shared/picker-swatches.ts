@@ -1,0 +1,101 @@
+/*
+	──────────────────────────────
+	   Colour swatches in a picker
+	──────────────────────────────
+	A `visual-picker.ts` section of round colour swatches, the chosen one ringed in the accent colour, and
+	"none" drawn crossed out, and "custom" (the system's colour picker) drawn as a little colour wheel. The
+	drawing editor, the spreadsheet's style bar and the calendar's event colour all draw their swatches with it.
+*/
+
+import { opacityLevels } from './colors'
+import { section, svgEl, type PickerSection } from './visual-picker'
+
+/** One swatch: the value picked, its name (tooltip and screen readers), and the CSS colour drawn. */
+export interface SwatchChoice {
+	/** What `pick` receives; `none` is drawn crossed out (no colour). */
+	value: string
+	/** The colour's name, such as "Red" or "No fill". */
+	label: string
+	/** The CSS colour the swatch is filled with (ignored for `none`). */
+	css: string
+}
+
+/**
+ * A picker section of colour swatches, six to a row.
+ *
+ * @param choices - The swatches, in order.
+ * @param now - The value chosen now (ringed); one matching no choice rings none.
+ * @param pick - Called with the picked swatch's value.
+ * @param title - Shown small above the swatches (and read out); none by default.
+ */
+export function swatchSection(choices: readonly SwatchChoice[], now: () => string, pick: (value: string) => void, title?: string): PickerSection<unknown> {
+	return section({
+		title,
+		columns: 6,
+		cell: { w: 30, h: 30 },
+		options: choices.map((c) => ({ value: c.value, label: c.label, draw: (g: SVGGElement, w: number, h: number) => drawSwatch(g, w, h, c) })),
+		isOn: (v) => now() === v,
+		pick
+	})
+}
+
+/**
+ * Draws one swatch centred in a `w` × `h` cell: the ring (shown when chosen or hovered) round a filled disc.
+ * `none` is drawn crossed out; `custom` (the system's colour picker) as a little colour wheel until a custom
+ * colour is chosen, then as that colour.
+ */
+export function drawSwatch(g: SVGGElement, w: number, h: number, c: SwatchChoice) {
+	svgEl('circle', { class: 'oxidian-picker-ring', cx: w / 2, cy: h / 2, r: 12 }, g)
+	if (c.value === 'none') {
+		svgEl('circle', { class: 'oxidian-picker-swatch is-none', cx: w / 2, cy: h / 2, r: 8.5 }, g)
+		svgEl('line', { class: 'oxidian-picker-swatch-slash', x1: w / 2 - 6, y1: h / 2 + 6, x2: w / 2 + 6, y2: h / 2 - 6 }, g)
+	} else if (c.value === 'custom' && !c.css) {
+		const hues = ['#e5484d', '#f5a524', '#f7d61c', '#30a46c', '#0091ff', '#8e4ec6']
+		const r = 8.5
+		hues.forEach((hue, k) => {
+			const a0 = (k / hues.length) * Math.PI * 2
+			const a1 = ((k + 1) / hues.length) * Math.PI * 2
+			svgEl('path', { d: `M${w / 2},${h / 2} L${w / 2 + r * Math.cos(a0)},${h / 2 + r * Math.sin(a0)} A${r},${r} 0 0,1 ${w / 2 + r * Math.cos(a1)},${h / 2 + r * Math.sin(a1)} Z`, style: `fill: ${hue}; stroke: none` }, g)
+		})
+	} else svgEl('circle', { class: 'oxidian-picker-swatch', cx: w / 2, cy: h / 2, r: 8.5, style: `fill: ${c.css}` }, g)
+}
+
+/**
+ * A picker section of opacity steps (`opacityLevels`, 100% to 20%): each a small tile of the colour at that
+ * opacity over a checkerboard, so how see-through it is shows. The colour's own value is kept; only its
+ * opacity changes (see `withAlpha`).
+ *
+ * @param cssAt - The CSS colour the tiles show at an opacity in percent (the current colour, faded).
+ * @param now - The current opacity in percent (ringed when it is one of the steps).
+ * @param pick - Called with the picked opacity in percent.
+ * @param title - Shown small above the tiles (and read out); "Opacity" by default.
+ */
+export function opacitySection(cssAt: (alpha: number) => string, now: () => number, pick: (alpha: number) => void, title = 'Opacity'): PickerSection<unknown> {
+	return section<number>({
+		title,
+		columns: opacityLevels.length,
+		cell: { w: 36, h: 26 },
+		options: opacityLevels.map((alpha) => ({ value: alpha, label: `${alpha}% opacity`, draw: (g: SVGGElement, w: number, h: number) => drawOpacity(g, w, h, cssAt(alpha)) })),
+		isOn: (v) => now() === v,
+		pick
+	})
+}
+
+/** Size of a checkerboard square, in picker units. */
+const checker = 4
+
+/** Draws one opacity tile centred in a `w` × `h` cell: a checkerboard, the faded colour over it, and the ring. */
+function drawOpacity(g: SVGGElement, w: number, h: number, css: string) {
+	const tw = 28
+	const th = 16
+	const x = (w - tw) / 2
+	const y = (h - th) / 2
+	svgEl('rect', { class: 'oxidian-picker-ring', x: x - 3, y: y - 3, width: tw + 6, height: th + 6, rx: 6 }, g)
+	svgEl('rect', { class: 'oxidian-picker-checker-light', x, y, width: tw, height: th, rx: 3 }, g)
+	for (let row = 0; row < th / checker; row++) {
+		for (let col = 0; col < tw / checker; col++) {
+			if ((row + col) % 2) svgEl('rect', { class: 'oxidian-picker-checker-dark', x: x + col * checker, y: y + row * checker, width: checker, height: checker }, g)
+		}
+	}
+	svgEl('rect', { class: 'oxidian-picker-swatch', x, y, width: tw, height: th, rx: 3, style: `fill: ${css}` }, g)
+}

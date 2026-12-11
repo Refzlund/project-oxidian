@@ -1,0 +1,53 @@
+{
+	"name": "@oxidian/plugin",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "bun --bun vite build",
+		"dev": "bun --bun vite build --watch --mode development",
+		"check": "svelte-check --tsconfig ./tsconfig.json",
+		"test": "bun test"
+	},
+	"devDependencies": {
+		"@codemirror/commands": "^6.11.2",
+		"@codemirror/language": "^6.13.1",
+		"@codemirror/state": "6.7.6",
+		"@codemirror/view": "6.43.13",
+		"@lezer/highlight": "^1.2.5",
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"@types/bun": "^1.4.5",
+		"@types/d3-array": "^3.2.2",
+		"@types/d3-scale": "^4.0.9",
+		"@types/d3-shape": "^3.2.0",
+		"happy-dom": "^21.0.4",
+		"obsidian": "1.14.4",
+		"svelte": "^5.60.2",
+		"svelte-check": "^4.7.9",
+		"typescript": "6.0.3",
+		"vite": "^8.4.2"
+	},
+	"dependencies": {
+		"@formulajs/formulajs": "^4.6.1",
+		"@oxidian/access": "workspace:*",
+		"@oxidian/calendar": "workspace:*",
+		"@oxidian/content": "workspace:*",
+		"@oxidian/drawing": "workspace:*",
+		"@oxidian/filters": "workspace:*",
+		"@oxidian/metadata": "workspace:*",
+		"@oxidian/notes": "workspace:*",
+		"@oxidian/paths": "workspace:*",
+		"@oxidian/protocol": "workspace:*",
+		"@oxidian/sync-client": "workspace:*",
+		"d3-array": "^3.2.5",
+		"d3-scale": "^4.0.3",
+		"d3-shape": "^3.2.1",
+		"emojilib": "^4.0.3",
+		"fflate": "^0.8.4",
+		"perfect-freehand": "^1.2.3",
+		"qrcode-generator": "2.0.4",
+		"y-codemirror.next": "^0.3.6",
+		"y-protocols": "^1.0.7",
+		"yjs": "^13.6.33"
+	}
+}

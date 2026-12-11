@@ -1,0 +1,1101 @@
+{
+	"about": "The calendar engine's contract. Both the TypeScript engine and the app's Kotlin port must pass every example. Expected values were worked out by hand, never generated. Occurrences are 'start/end' in the viewer's zone: a day for all-day (end = last day), YYYY-MM-DDTHH:MM for timed. Reminders are wall-clock times in the viewer's zone.",
+	"events": [
+		{
+			"name": "single timed event",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00"
+			]
+		},
+		{
+			"name": "timed event without End lasts one hour",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-09T19:24",
+			"from": "2026-12-09",
+			"to": "2026-12-09",
+			"occurrences": [
+				"2026-12-09T19:24/2026-12-09T20:24"
+			]
+		},
+		{
+			"name": "all-day event",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-24",
+			"from": "2026-12-20",
+			"to": "2026-12-27",
+			"occurrences": [
+				"2026-12-24/2026-12-24"
+			]
+		},
+		{
+			"name": "all-day event over several days, End is the last day",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-24\nEnd: 2026-12-26",
+			"from": "2026-12-25",
+			"to": "2026-12-25",
+			"occurrences": [
+				"2026-12-24/2026-12-26"
+			]
+		},
+		{
+			"name": "event outside the window",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-24",
+			"from": "2027-01-01",
+			"to": "2027-01-31",
+			"occurrences": []
+		},
+		{
+			"name": "the existing vault entry with Start only",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-01-01",
+			"from": "2027-01-01",
+			"to": "2027-01-01",
+			"occurrences": [
+				"2027-01-01/2027-01-01"
+			]
+		},
+		{
+			"name": "every week on Tue, Wed and Thu",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu",
+			"from": "2026-12-14",
+			"to": "2026-12-27",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-16T08:00/2026-12-16T15:00",
+				"2026-12-17T08:00/2026-12-17T15:00",
+				"2026-12-22T08:00/2026-12-22T15:00",
+				"2026-12-23T08:00/2026-12-23T15:00",
+				"2026-12-24T08:00/2026-12-24T15:00"
+			]
+		},
+		{
+			"name": "a holiday range and a sick day are paused",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Pauses:\n  - 2026-12-21 to 2027-01-03\n  - 2027-01-06",
+			"from": "2026-12-14",
+			"to": "2027-01-10",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-16T08:00/2026-12-16T15:00",
+				"2026-12-17T08:00/2026-12-17T15:00",
+				"2027-01-05T08:00/2027-01-05T15:00",
+				"2027-01-07T08:00/2027-01-07T15:00"
+			]
+		},
+		{
+			"name": "went home at 13 instead of 15",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 08:00-13:00",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-16T08:00/2026-12-16T13:00",
+				"2026-12-17T08:00/2026-12-17T15:00"
+			]
+		},
+		{
+			"name": "moved to another day keeps its times",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 moved to 2026-12-18",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-17T08:00/2026-12-17T15:00",
+				"2026-12-18T08:00/2026-12-18T15:00"
+			]
+		},
+		{
+			"name": "moved to another day and time",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 moved to 2026-12-19 10:00-11:00",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-17T08:00/2026-12-17T15:00",
+				"2026-12-19T10:00/2026-12-19T11:00"
+			]
+		},
+		{
+			"name": "an end before the start runs past midnight",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-16 22:00-02:00",
+			"from": "2026-12-16",
+			"to": "2026-12-16",
+			"occurrences": [
+				"2026-12-16T22:00/2026-12-17T02:00"
+			]
+		},
+		{
+			"name": "a pause wins over a change on the same day",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Pauses:\n  - 2026-12-16\nRepeat Changes:\n  - 2026-12-16 08:00-13:00",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-17T08:00/2026-12-17T15:00"
+			],
+			"unusedChanges": [
+				"2026-12-16 08:00-13:00"
+			]
+		},
+		{
+			"name": "a change on a day the rule never makes is unused",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Changes:\n  - 2026-12-18 09:00-10:00",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-16T08:00/2026-12-16T15:00",
+				"2026-12-17T08:00/2026-12-17T15:00"
+			],
+			"unusedChanges": [
+				"2026-12-18 09:00-10:00"
+			]
+		},
+		{
+			"name": "a moved repetition can land in the window from outside it",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T09:00\nRepeat: Every week on Tue\nRepeat Changes:\n  - 2026-12-29 moved to 2026-12-24",
+			"from": "2026-12-24",
+			"to": "2026-12-24",
+			"occurrences": [
+				"2026-12-24T08:00/2026-12-24T09:00"
+			]
+		},
+		{
+			"name": "Repeat Until is the last day",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Until: 2026-12-16",
+			"from": "2026-12-14",
+			"to": "2026-12-27",
+			"occurrences": [
+				"2026-12-15T08:00/2026-12-15T15:00",
+				"2026-12-16T08:00/2026-12-16T15:00"
+			]
+		},
+		{
+			"name": "every 2 days",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-01\nRepeat: Every 2 days",
+			"from": "2026-12-10",
+			"to": "2026-12-16",
+			"occurrences": [
+				"2026-12-11/2026-12-11",
+				"2026-12-13/2026-12-13",
+				"2026-12-15/2026-12-15"
+			]
+		},
+		{
+			"name": "every weekday",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-10T09:00\nEnd: 2026-12-10T09:15\nRepeat: Every weekday",
+			"from": "2026-12-10",
+			"to": "2026-12-16",
+			"occurrences": [
+				"2026-12-10T09:00/2026-12-10T09:15",
+				"2026-12-11T09:00/2026-12-11T09:15",
+				"2026-12-14T09:00/2026-12-14T09:15",
+				"2026-12-15T09:00/2026-12-15T09:15",
+				"2026-12-16T09:00/2026-12-16T09:15"
+			]
+		},
+		{
+			"name": "every 2 weeks on Mon",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-07\nRepeat: Every 2 weeks on Mon",
+			"from": "2026-12-07",
+			"to": "2027-01-10",
+			"occurrences": [
+				"2026-12-07/2026-12-07",
+				"2026-12-21/2026-12-21",
+				"2027-01-04/2027-01-04"
+			]
+		},
+		{
+			"name": "every week with no days repeats on the start's weekday",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-11\nRepeat: Every week",
+			"from": "2026-12-11",
+			"to": "2026-12-31",
+			"occurrences": [
+				"2026-12-11/2026-12-11",
+				"2026-12-18/2026-12-18",
+				"2026-12-25/2026-12-25"
+			]
+		},
+		{
+			"name": "weekdays before the start in its first week are skipped",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-16\nRepeat: Every week on Mon and Wed",
+			"from": "2026-12-14",
+			"to": "2026-12-24",
+			"occurrences": [
+				"2026-12-16/2026-12-16",
+				"2026-12-21/2026-12-21",
+				"2026-12-23/2026-12-23"
+			]
+		},
+		{
+			"name": "a start off the rule still happens first",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-18\nRepeat: Every week on Tue",
+			"from": "2026-12-14",
+			"to": "2026-12-31",
+			"occurrences": [
+				"2026-12-18/2026-12-18",
+				"2026-12-22/2026-12-22",
+				"2026-12-29/2026-12-29"
+			]
+		},
+		{
+			"name": "the 31st skips short months",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-01-31\nRepeat: Every month on the 31st",
+			"from": "2027-01-01",
+			"to": "2027-05-31",
+			"occurrences": [
+				"2027-01-31/2027-01-31",
+				"2027-03-31/2027-03-31",
+				"2027-05-31/2027-05-31"
+			]
+		},
+		{
+			"name": "the last day of every month",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-01-31\nRepeat: Every month on the last day",
+			"from": "2027-01-01",
+			"to": "2027-05-31",
+			"occurrences": [
+				"2027-01-31/2027-01-31",
+				"2027-02-28/2027-02-28",
+				"2027-03-31/2027-03-31",
+				"2027-04-30/2027-04-30",
+				"2027-05-31/2027-05-31"
+			]
+		},
+		{
+			"name": "every month from the 30th skips February",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-01-30\nRepeat: Every month",
+			"from": "2027-01-01",
+			"to": "2027-05-31",
+			"occurrences": [
+				"2027-01-30/2027-01-30",
+				"2027-03-30/2027-03-30",
+				"2027-04-30/2027-04-30",
+				"2027-05-30/2027-05-30"
+			]
+		},
+		{
+			"name": "the 2nd Tuesday of every month",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-01-12T17:00\nRepeat: Every month on the 2nd Tuesday",
+			"from": "2027-01-01",
+			"to": "2027-04-30",
+			"occurrences": [
+				"2027-01-12T17:00/2027-01-12T18:00",
+				"2027-02-09T17:00/2027-02-09T18:00",
+				"2027-03-09T17:00/2027-03-09T18:00",
+				"2027-04-13T17:00/2027-04-13T18:00"
+			]
+		},
+		{
+			"name": "the last Friday of every month",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-01-29\nRepeat: Every month on the last Friday",
+			"from": "2027-01-01",
+			"to": "2027-04-30",
+			"occurrences": [
+				"2027-01-29/2027-01-29",
+				"2027-02-26/2027-02-26",
+				"2027-03-26/2027-03-26",
+				"2027-04-30/2027-04-30"
+			]
+		},
+		{
+			"name": "every year from 29 February only in leap years",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2028-02-29\nRepeat: Every year",
+			"from": "2028-01-01",
+			"to": "2032-12-31",
+			"occurrences": [
+				"2028-02-29/2028-02-29",
+				"2032-02-29/2032-02-29"
+			]
+		},
+		{
+			"name": "every year on 24 July",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-07-24\nRepeat: Every year on 24 July",
+			"from": "2026-12-01",
+			"to": "2028-12-31",
+			"occurrences": [
+				"2027-07-24/2027-07-24",
+				"2028-07-24/2028-07-24"
+			]
+		},
+		{
+			"name": "a several-day weekly event touching the window from before",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-19\nEnd: 2026-12-20\nRepeat: Every week",
+			"from": "2026-12-20",
+			"to": "2026-12-27",
+			"occurrences": [
+				"2026-12-19/2026-12-20",
+				"2026-12-26/2026-12-27"
+			]
+		},
+		{
+			"name": "a daily event past midnight touches the next day",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-14T23:00\nEnd: 2026-12-15T01:00\nRepeat: Every day",
+			"from": "2026-12-15",
+			"to": "2026-12-15",
+			"occurrences": [
+				"2026-12-14T23:00/2026-12-15T01:00",
+				"2026-12-15T23:00/2026-12-16T01:00"
+			]
+		},
+		{
+			"name": "floating times keep their clock time across daylight saving",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-03-27T02:30\nEnd: 2027-03-27T03:30\nRepeat: Every day",
+			"from": "2027-03-27",
+			"to": "2027-03-29",
+			"occurrences": [
+				"2027-03-27T02:30/2027-03-27T03:30",
+				"2027-03-28T02:30/2027-03-28T03:30",
+				"2027-03-29T02:30/2027-03-29T03:30"
+			]
+		},
+		{
+			"name": "a Time Zone event is shown at its moment in the viewer's zone",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T09:00\nEnd: 2026-12-15T10:00\nTime Zone: America/New_York",
+			"from": "2026-12-15",
+			"to": "2026-12-15",
+			"occurrences": [
+				"2026-12-15T15:00/2026-12-15T16:00"
+			]
+		},
+		{
+			"name": "a Time Zone event when the two zones change clocks on different days",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2027-03-08T09:00\nEnd: 2027-03-08T10:00\nRepeat: Every week on Mon\nTime Zone: America/New_York",
+			"from": "2027-03-08",
+			"to": "2027-03-29",
+			"occurrences": [
+				"2027-03-08T15:00/2027-03-08T16:00",
+				"2027-03-15T14:00/2027-03-15T15:00",
+				"2027-03-22T14:00/2027-03-22T15:00",
+				"2027-03-29T15:00/2027-03-29T16:00"
+			]
+		},
+		{
+			"name": "a Time Zone event in the viewer's own zone",
+			"zone": "America/New_York",
+			"frontmatter": "Start: 2026-12-15T09:00\nTime Zone: America/New_York",
+			"from": "2026-12-15",
+			"to": "2026-12-15",
+			"occurrences": [
+				"2026-12-15T09:00/2026-12-15T10:00"
+			]
+		},
+		{
+			"name": "an unreadable Repeat happens once and is reported",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15\nRepeat: every blue moon",
+			"from": "2026-12-01",
+			"to": "2026-12-31",
+			"occurrences": [
+				"2026-12-15/2026-12-15"
+			],
+			"problems": [
+				"Repeat"
+			]
+		},
+		{
+			"name": "an End before the Start is reported and ignored",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T10:00\nEnd: 2026-12-15T09:00",
+			"from": "2026-12-15",
+			"to": "2026-12-15",
+			"occurrences": [
+				"2026-12-15T10:00/2026-12-15T11:00"
+			],
+			"problems": [
+				"End"
+			]
+		},
+		{
+			"name": "an unknown Time Zone is reported and the time stays floating",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-15T10:00\nTime Zone: Mars/Olympus",
+			"from": "2026-12-15",
+			"to": "2026-12-15",
+			"occurrences": [
+				"2026-12-15T10:00/2026-12-15T11:00"
+			],
+			"problems": [
+				"Time Zone"
+			]
+		},
+		{
+			"name": "an unreadable pause is reported and the others still apply",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start: 2026-12-14\nRepeat: Every day\nRepeat Pauses:\n  - next tuesday\n  - 2026-12-15",
+			"from": "2026-12-14",
+			"to": "2026-12-16",
+			"occurrences": [
+				"2026-12-14/2026-12-14",
+				"2026-12-16/2026-12-16"
+			],
+			"problems": [
+				"Repeat Pauses"
+			]
+		},
+		{
+			"name": "a note without Start is not an event",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "Start Date: 2027-01-01",
+			"from": "2027-01-01",
+			"to": "2027-01-01",
+			"notAnEvent": true
+		},
+		{
+			"name": "property names are matched regardless of capitals",
+			"zone": "Europe/Copenhagen",
+			"frontmatter": "start: 2026-12-15\nrepeat: every day\nrepeat until: 2026-12-16",
+			"from": "2026-12-14",
+			"to": "2026-12-20",
+			"occurrences": [
+				"2026-12-15/2026-12-15",
+				"2026-12-16/2026-12-16"
+			]
+		}
+	],
+	"reminders": [
+		{
+			"name": "a timed event's default is 10 minutes before",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-15T07:50"
+			]
+		},
+		{
+			"name": "an all-day event's default is 09:00 on the day",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-23T12:00",
+			"frontmatter": "Start: 2026-12-24",
+			"horizonDays": 2,
+			"rings": [
+				"2026-12-24T09:00"
+			]
+		},
+		{
+			"name": "one day before at 09:00",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-20T12:00",
+			"frontmatter": "Start: 2026-12-24\nReminders:\n  - 1 day before at 09:00",
+			"horizonDays": 7,
+			"rings": [
+				"2026-12-23T09:00"
+			]
+		},
+		{
+			"name": "an all-day 'one day before' rings at 09:00 the day before",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-20T12:00",
+			"frontmatter": "Start: 2026-12-24\nReminders:\n  - 1 day before",
+			"horizonDays": 7,
+			"rings": [
+				"2026-12-23T09:00"
+			]
+		},
+		{
+			"name": "None means no reminders",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nReminders:\n  - None",
+			"horizonDays": 1,
+			"rings": []
+		},
+		{
+			"name": "a cleared Reminders property means none",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nReminders:",
+			"horizonDays": 1,
+			"rings": []
+		},
+		{
+			"name": "an empty list means none",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nReminders: []",
+			"horizonDays": 1,
+			"rings": []
+		},
+		{
+			"name": "the vault's default reminders, for a note without its own (a Calendar property is ordinary metadata)",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nCalendar: Work",
+			"settings": "Default Reminders:\n  - 15 minutes before\n  - 1 hour before",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-15T07:00",
+				"2026-12-15T07:45"
+			]
+		},
+		{
+			"name": "an all-day event takes the all-day default",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15",
+			"settings": "Default Reminders:\n  - 15 minutes before\nDefault All-Day Reminders:\n  - On the day at 08:00",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-15T08:00"
+			]
+		},
+		{
+			"name": "a Calendars note from before: its first calendar's reminders are the default, whatever Calendar the note names",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nCalendar: Work",
+			"settings": "Calendars:\n  - Main, 4f6bed, 10 minutes before\n  - Work, 2e7d32, 15 minutes before, 1 hour before",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-15T07:50"
+			]
+		},
+		{
+			"name": "handwriting never reminds",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-09T12:00",
+			"frontmatter": "Start: 2026-12-10\nInk: true\nReminders:\n  - On the day at 09:00",
+			"horizonDays": 2,
+			"rings": []
+		},
+		{
+			"name": "a repeating event rings for each repetition, minus pauses",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-14T00:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nEnd: 2026-12-15T15:00\nRepeat: Every week on Tue, Wed and Thu\nRepeat Pauses:\n  - 2026-12-16\nReminders:\n  - 30 minutes before",
+			"horizonDays": 4,
+			"rings": [
+				"2026-12-15T07:30",
+				"2026-12-17T07:30"
+			]
+		},
+		{
+			"name": "a changed repetition rings at its new time",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-16T00:00",
+			"frontmatter": "Start: 2026-12-15T08:00\nRepeat: Every day\nRepeat Changes:\n  - 2026-12-16 10:00-11:00\nReminders:\n  - At the start",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-16T10:00"
+			]
+		},
+		{
+			"name": "a reminder in the spring-forward gap moves later by the gap",
+			"zone": "Europe/Copenhagen",
+			"now": "2027-03-27T12:00",
+			"frontmatter": "Start: 2027-03-28T02:30\nReminders:\n  - 10 minutes before",
+			"horizonDays": 2,
+			"rings": [
+				"2027-03-28T03:20"
+			]
+		},
+		{
+			"name": "a Time Zone event rings at its moment",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T12:00",
+			"frontmatter": "Start: 2026-12-15T09:00\nTime Zone: America/New_York\nReminders:\n  - 1 hour before",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-15T14:00"
+			]
+		},
+		{
+			"name": "reminders already past are not planned",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-15T07:55",
+			"frontmatter": "Start: 2026-12-15T08:00\nReminders:\n  - 10 minutes before\n  - At the start",
+			"horizonDays": 1,
+			"rings": [
+				"2026-12-15T08:00"
+			]
+		},
+		{
+			"name": "a reminder two weeks ahead is planned even with a short horizon",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-20T12:00",
+			"frontmatter": "Start: 2027-01-10T10:00\nReminders:\n  - 2 weeks before",
+			"horizonDays": 7,
+			"rings": [
+				"2026-12-27T10:00"
+			]
+		},
+		{
+			"name": "an all-day event five weeks out, reminded 4 weeks before at 09:00",
+			"zone": "Europe/Copenhagen",
+			"now": "2026-12-01T12:00",
+			"frontmatter": "Start: 2027-01-05\nReminders:\n  - 4 weeks before at 09:00",
+			"horizonDays": 7,
+			"rings": [
+				"2026-12-08T09:00"
+			]
+		}
+	],
+	"rules": [
+		{
+			"text": "Every day"
+		},
+		{
+			"text": "Every 2 days"
+		},
+		{
+			"text": "Every weekday"
+		},
+		{
+			"text": "Every week"
+		},
+		{
+			"text": "Every week on Tue, Wed and Thu"
+		},
+		{
+			"text": "Every 2 weeks on Mon"
+		},
+		{
+			"text": "Every week on Mon and Fri"
+		},
+		{
+			"text": "Every month"
+		},
+		{
+			"text": "Every month on the 15th"
+		},
+		{
+			"text": "Every month on the 1st"
+		},
+		{
+			"text": "Every month on the 22nd"
+		},
+		{
+			"text": "Every month on the last day"
+		},
+		{
+			"text": "Every month on the 2nd Tuesday"
+		},
+		{
+			"text": "Every month on the last Friday"
+		},
+		{
+			"text": "Every 3 months on the 1st Monday"
+		},
+		{
+			"text": "Every year"
+		},
+		{
+			"text": "Every year on 24 July"
+		},
+		{
+			"text": "every week on tuesday and thursday",
+			"canonical": "Every week on Tue and Thu"
+		},
+		{
+			"text": "EVERY DAY",
+			"canonical": "Every day"
+		},
+		{
+			"text": "Every 1 days",
+			"unreadable": true
+		},
+		{
+			"text": "Every 2 week",
+			"unreadable": true
+		},
+		{
+			"text": "Every week on Funday",
+			"unreadable": true
+		},
+		{
+			"text": "Every month on the 32nd",
+			"unreadable": true
+		},
+		{
+			"text": "Every month on the 15st",
+			"unreadable": true
+		},
+		{
+			"text": "Every year on 24 Smarch",
+			"unreadable": true
+		},
+		{
+			"text": "Every blue moon",
+			"unreadable": true
+		},
+		{
+			"text": "Every 2 years on 1 January"
+		},
+		{
+			"text": "Every 4 weeks on Sat and Sun"
+		}
+	],
+	"reminderTexts": [
+		{
+			"text": "10 minutes before"
+		},
+		{
+			"text": "1 minute before"
+		},
+		{
+			"text": "1 hour before"
+		},
+		{
+			"text": "2 hours before"
+		},
+		{
+			"text": "1 day before"
+		},
+		{
+			"text": "2 weeks before"
+		},
+		{
+			"text": "At the start"
+		},
+		{
+			"text": "On the day at 08:00"
+		},
+		{
+			"text": "1 day before at 09:00"
+		},
+		{
+			"text": "1 week before at 09:00"
+		},
+		{
+			"text": "None"
+		},
+		{
+			"text": "60 minutes before",
+			"canonical": "1 hour before"
+		},
+		{
+			"text": "1440 minutes before",
+			"canonical": "1 day before"
+		},
+		{
+			"text": "7 days before at 09:00",
+			"canonical": "1 week before at 09:00"
+		},
+		{
+			"text": "1 minutes before",
+			"unreadable": true
+		},
+		{
+			"text": "soon",
+			"unreadable": true
+		},
+		{
+			"text": "1 day before at 25:00",
+			"unreadable": true
+		}
+	],
+	"quickAdd": [
+		{
+			"line": "7 AM jogging",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "jogging",
+				"start": "2026-12-12",
+				"startMinutes": 420,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "7 PM jogging",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "jogging",
+				"start": "2026-12-11",
+				"startMinutes": 1140,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Lunch with Oliver friday 12-13 at Café Ny",
+			"now": "2026-12-09T08:00",
+			"expect": {
+				"title": "Lunch with Oliver",
+				"start": "2026-12-11",
+				"startMinutes": 720,
+				"endMinutes": 780,
+				"repeat": null,
+				"reminders": null,
+				"location": "Café Ny"
+			}
+		},
+		{
+			"line": "Dentist 3/2 14:30 remind 1 day before",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Dentist",
+				"start": "2027-02-03",
+				"startMinutes": 870,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": [
+					"1 day before"
+				],
+				"location": null
+			}
+		},
+		{
+			"line": "Gym every tue thu 18:00",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Gym",
+				"start": "2026-12-15",
+				"startMinutes": 1080,
+				"endMinutes": null,
+				"repeat": "Every week on Tue and Thu",
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Christmas dinner 24 dec all day",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Christmas dinner",
+				"start": "2026-12-24",
+				"startMinutes": null,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Standup every weekday 09:15",
+			"now": "2026-12-11T08:00",
+			"expect": {
+				"title": "Standup",
+				"start": "2026-12-11",
+				"startMinutes": 555,
+				"endMinutes": null,
+				"repeat": "Every weekday",
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Meeting next friday 10:00-11:30",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Meeting",
+				"start": "2026-12-18",
+				"startMinutes": 600,
+				"endMinutes": 690,
+				"repeat": null,
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Party 2027-01-02 20:00 at Stationsvej 11",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Party",
+				"start": "2027-01-02",
+				"startMinutes": 1200,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": null,
+				"location": "Stationsvej 11"
+			}
+		},
+		{
+			"line": "7-9pm Movie night",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Movie night",
+				"start": "2026-12-11",
+				"startMinutes": 1140,
+				"endMinutes": 1260,
+				"repeat": null,
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Pay rent every month",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Pay rent",
+				"start": "2026-12-11",
+				"startMinutes": null,
+				"endMinutes": null,
+				"repeat": "Every month",
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "Call mom tomorrow 18:30 remind me 15 min before",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Call mom",
+				"start": "2026-12-12",
+				"startMinutes": 1110,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": [
+					"15 minutes before"
+				],
+				"location": null
+			}
+		},
+		{
+			"line": "Shiba's birthday 24 feb every year",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Shiba's birthday",
+				"start": "2027-02-24",
+				"startMinutes": null,
+				"endMinutes": null,
+				"repeat": "Every year",
+				"reminders": null,
+				"location": null
+			}
+		},
+		{
+			"line": "   ",
+			"now": "2026-12-11T12:00",
+			"expect": null
+		},
+		{
+			"line": "Dentist 3/2/2027 14:30",
+			"now": "2026-12-11T12:00",
+			"expect": {
+				"title": "Dentist",
+				"start": "2027-02-03",
+				"startMinutes": 870,
+				"endMinutes": null,
+				"repeat": null,
+				"reminders": null,
+				"location": null
+			}
+		}
+	],
+	"names": [
+		{
+			"title": "Gym",
+			"day": "2026-12-16",
+			"minutes": 480,
+			"taken": [],
+			"expect": {
+				"name": "Gym",
+				"title": null
+			}
+		},
+		{
+			"title": "Gym",
+			"day": "2026-12-16",
+			"minutes": 480,
+			"taken": [
+				"Gym"
+			],
+			"expect": {
+				"name": "Gym 2026-12-16",
+				"title": "Gym"
+			}
+		},
+		{
+			"title": "Gym",
+			"day": "2026-12-16",
+			"minutes": 480,
+			"taken": [
+				"Gym",
+				"Gym 2026-12-16"
+			],
+			"expect": {
+				"name": "Gym 2026-12-16 2",
+				"title": "Gym"
+			}
+		},
+		{
+			"title": "Lunch w/ Oliver",
+			"day": "2026-12-16",
+			"minutes": 720,
+			"taken": [],
+			"expect": {
+				"name": "Lunch w Oliver",
+				"title": "Lunch w/ Oliver"
+			}
+		},
+		{
+			"title": "Call: Bank?",
+			"day": "2026-12-16",
+			"minutes": 720,
+			"taken": [],
+			"expect": {
+				"name": "Call Bank",
+				"title": "Call: Bank?"
+			}
+		},
+		{
+			"title": "",
+			"day": "2026-12-16",
+			"minutes": 1164,
+			"taken": [],
+			"expect": {
+				"name": "Event 2026-12-16 19.24",
+				"title": ""
+			}
+		},
+		{
+			"title": "",
+			"day": "2026-12-24",
+			"minutes": null,
+			"taken": [],
+			"expect": {
+				"name": "Event 2026-12-24",
+				"title": ""
+			}
+		},
+		{
+			"title": "...",
+			"day": "2026-12-16",
+			"minutes": 600,
+			"taken": [],
+			"expect": {
+				"name": "Event 2026-12-16 10.00",
+				"title": "..."
+			}
+		}
+	]
+}

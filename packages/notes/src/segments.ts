@@ -1,0 +1,167 @@
+import * as Y from 'yjs';
+
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
+/**
+ * Large notes are an ordered list of segments, each its own Yjs document of about 256 KB of text. A note with one
+ * segment uses its file id as the segment's key (layout 0), so small notes look exactly as before. Later
+ * segments get keys `<fileId>~<n>`, with `n` never reused for a note.
+ */
+export const segmentKey = (fileId: string, n: number): string => `${fileId}~${n}`;
+export const fileOfKey = (key: string): string => key.split('~')[0];
+
+export interface Layout {
+	/** Raised on every layout change; never repeats for a note. */
+	layout: number;
+	keys: string[];
+}
+
+export const singleLayout = (fileId: string): Layout => ({ layout: 0, keys: [fileId] });
+
+export interface SegmentSizes {
+	target: number;
+	splitAt: number;
+	hardCap: number;
+}
+
+/** Where frontmatter ends (the offset after its closing line), or 0 when the note has none. Null: never closed. */
+export function frontmatterEnd(text: string): number | null {
+	if (!/^---\r?\n/.test(text)) return 0;
+	const close = /\r?\n---[ \t]*(\r?\n|$)/g;
+	close.lastIndex = 3;
+	const m = close.exec(text);
+	return m ? m.index + m[0].length : null;
+}
+
+/** A position never inside a two-unit character or between `\r` and `\n`. */
+function safeCut(text: string, at: number): number {
+	let p = Math.max(1, Math.min(at, text.length - 1));
+	const code = text.charCodeAt(p);
+	if (code >= 0xdc00 && code <= 0xdfff) p--;
+	if (text[p - 1] === '\r' && text[p] === '\n') p--;
+	return p;
+}
+
+/**
+ * Lays text out in segments: the first holds the whole frontmatter (alone, when it's large); then cuts at line
+ * starts near the target size, outside code blocks where possible; with no such place within the hard cap, a cut
+ * mid-line at the target. Returns the pieces; joined, they're exactly the text. Null when the frontmatter itself
+ * is over the hard cap (such a note syncs as a whole file).
+ */
+export function layoutText(text: string, sizes: SegmentSizes, first = true): string[] | null {
+	// Only a note's first segment can hold frontmatter; a later one that happens to start with --- doesn't.
+	const fm = first ? frontmatterEnd(text) : 0;
+	if (fm === null ? text.length > sizes.hardCap : fm > sizes.hardCap) return null;
+	if (text.length <= sizes.splitAt) return [text];
+	const pieces: string[] = [];
+	let start = 0;
+	// The frontmatter alone when it's big; otherwise it opens the first segment.
+	if (fm && fm > sizes.target / 2) {
+		pieces.push(text.slice(0, fm));
+		start = fm;
+	}
+	const fences = fenceRanges(text);
+	const inFence = (p: number) => fences.some(([a, b]) => p > a && p < b);
+	while (text.length - start > sizes.splitAt || (start === 0 && fm && text.length - start > sizes.target && fm > sizes.target)) {
+		const ideal = start + sizes.target;
+		const min = Math.max(start + 1, start === 0 && fm ? fm : start + 1, start + Math.floor(sizes.target / 2));
+		const max = Math.min(text.length - 1, start + sizes.hardCap);
+		let cut = -1;
+		// The line start nearest the target (after it first, then before), outside a code block.
+		for (let p = text.indexOf('\n', ideal - 1); p !== -1 && p + 1 <= max; p = text.indexOf('\n', p + 1)) {
+			if (!inFence(p + 1)) {
+				cut = p + 1;
+				break;
+			}
+		}
+		if (cut === -1) {
+			for (let p = text.lastIndexOf('\n', ideal - 1); p !== -1 && p + 1 >= min; p = text.lastIndexOf('\n', p - 1)) {
+				if (!inFence(p + 1)) {
+					cut = p + 1;
+					break;
+				}
+			}
+		}
+		// Any line start, even inside a block (the parser state carries across); then mid-line.
+		if (cut === -1) {
+			const p = text.indexOf('\n', ideal - 1);
+			cut = p !== -1 && p + 1 <= max ? p + 1 : safeCut(text, ideal);
+		}
+		if (cut <= start) cut = safeCut(text, ideal);
+		pieces.push(text.slice(start, cut));
+		start = cut;
+	}
+	pieces.push(text.slice(start));
+	return pieces;
+}
+
+/** Code blocks as [start, end) offsets, by fence lines. */
+function fenceRanges(text: string): [number, number][] {
+	const out: [number, number][] = [];
+	const re = /^[ \t]{0,3}(`{3,}|~{3,})/gm;
+	let open: { at: number; fence: string } | null = null;
+	for (let m = re.exec(text); m; m = re.exec(text)) {
+		if (!open) open = { at: m.index, fence: m[1] };
+		else if (m[1][0] === open.fence[0] && m[1].length >= open.fence.length) {
+			out.push([open.at, m.index + m[0].length]);
+			open = null;
+		}
+	}
+	if (open) out.push([open.at, text.length]);
+	return out;
+}
+
+export const joinTexts = (texts: readonly Y.Text[]): string => texts.map((t) => t.toString()).join('');
+
+/**
+ * Applies one change to the whole note (replace `from`..`to` with `insert`, in offsets of the joined text) to its
+ * segments. Deletions take what they cover from each segment; an insertion goes into the segment where it falls,
+ * and exactly at a boundary into the end of the earlier one, as on every device and the server alike. Each
+ * segment is changed in its own document's transaction, with `origin`.
+ */
+export function applyChange(texts: readonly Y.Text[], from: number, to: number, insert: string, origin: unknown): void {
+	let offset = 0;
+	let inserted = !insert;
+	for (let i = 0; i < texts.length; i++) {
+		const t = texts[i];
+		const len = t.length;
+		const segStart = offset;
+		const segEnd = offset + len;
+		offset = segEnd;
+		const delFrom = Math.max(from, segStart);
+		const delTo = Math.min(to, segEnd);
+		// The first segment whose range holds the position: exactly at a boundary, that's the earlier one.
+		const insertHere = !inserted && from >= segStart && from <= segEnd;
+		if (delTo <= delFrom && !insertHere) continue;
+		t.doc!.transact(() => {
+			if (delTo > delFrom) t.delete(delFrom - segStart, delTo - delFrom);
+			if (insertHere) {
+				t.insert(from - segStart, insert);
+				inserted = true;
+			}
+		}, origin);
+	}
+	// Past the end of every segment (an empty note): into the last one.
+	if (!inserted && texts.length) texts[texts.length - 1].doc!.transact(() => texts[texts.length - 1].insert(texts[texts.length - 1].length, insert), origin);
+}
+
+/** The change that turns `from` into `to` (common start and end kept), or null when they're equal. */
+export function changeBetween(from: string, to: string): { at: number; remove: number; insert: string } | null {
+	if (from === to) return null;
+	let start = 0;
+	const max = Math.min(from.length, to.length);
+	while (start < max && from.charCodeAt(start) === to.charCodeAt(start)) start++;
+	// Never inside a character made of two UTF-16 units (most emoji): Yjs would turn the lone half into U+FFFD.
+	if (start > 0 && isHigh(from.charCodeAt(start - 1))) start--;
+	let end = 0;
+	while (end < max - start && from.charCodeAt(from.length - 1 - end) === to.charCodeAt(to.length - 1 - end)) end++;
+	if (end > 0 && isLow(from.charCodeAt(from.length - end))) end--;
+	return { at: start, remove: from.length - start - end, insert: to.slice(start, to.length - end) };
+}
+
+/** Applies a whole-text change (from the disk, say) to a note's segments as small edits. */
+export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown): void {
+	const c = changeBetween(joinTexts(texts), to);
+	if (c) applyChange(texts, c.at, c.at + c.remove, c.insert, origin);
+}

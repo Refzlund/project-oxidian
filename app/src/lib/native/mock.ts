@@ -1,0 +1,380 @@
+/*
+	──────────────────────────────
+	   The mock native side
+	──────────────────────────────
+	Answers every `NativeMethods` call in a desktop browser, so the screens can be built and
+	screenshotted without a phone. State lives in memory and in localStorage; commands are applied
+	locally with the same engine functions the server uses (`applyPatch`, `nameForEvent`, the Ink
+	day functions), so what the UI sends is exercised end to end.
+
+	URL switches (read once, on load), comma-separated in `?mock=`:
+	  reset     forget the stored state and seed again
+	  unpaired  start on the pairing screen
+	  play      the Google Play build (no Donate)
+	  warnings  pushes delayed, app sleeping, no full-screen permission
+	  offline   commands are queued instead of applied ("queued: true")
+	  update    a newer release is on GitHub (the free APK's updater offers it)
+	`?launch=<json>` hands one Launch to `takeLaunch`.
+
+	→ NOTE: never shipped to the phone: `index.ts` imports this only outside Tauri.
+*/
+
+import {
+	applyPatch,
+	CALENDARS_NOTE,
+	nameForEvent,
+	parseWhen,
+	readCalendarSettings,
+	type PropertyPatch
+} from '@oxidian/calendar'
+import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote, parseInkDay, removeStrokes, writeInkDay, type StrokeElement } from '@oxidian/drawing'
+import { nowParts } from '../calendar/now'
+import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
+import type { Command, CommandResult, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo } from './contract'
+import { mockId, seedCalendars, seedEvents, seedNotes } from './mock-seed'
+
+const STORE = 'oxidian-companion-mock-v1'
+
+/** Everything the mock keeps. */
+interface MockState {
+	paired: boolean
+	deviceName: string
+	events: NoteItem[]
+	/** Notes in the app's folders (the Note widget's candidates), by file id. */
+	library: NoteItem[]
+	/** Notes chosen for widgets, by file id. */
+	widgetNotes: string[]
+	prefs: Prefs
+	permissions: { notifications: boolean; exactAlarms: boolean; fullScreen: boolean; unrestricted: boolean }
+	updated: number
+}
+
+const switches = new Set(typeof location === 'undefined' ? [] : (new URLSearchParams(location.search).get('mock') ?? '').split(',').filter(Boolean))
+
+/** A fresh mock vault, dated around today. */
+function seed(): MockState {
+	const calendarsNote: NoteItem = { fileId: 'calendars', path: CALENDARS_NOTE, properties: seedCalendars() }
+	return {
+		paired: !switches.has('unpaired'),
+		deviceName: 'Pixel test phone',
+		events: [calendarsNote, ...seedEvents(nowParts().today)],
+		library: seedNotes(),
+		widgetNotes: ['groceries'],
+		prefs: { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1 },
+		permissions: { notifications: true, exactAlarms: true, fullScreen: !switches.has('warnings'), unrestricted: !switches.has('warnings') },
+		updated: Date.now()
+	}
+}
+
+function load(): MockState {
+	if (typeof localStorage === 'undefined' || switches.has('reset')) return seed()
+	const raw = localStorage.getItem(STORE)
+	if (!raw) return seed()
+	try {
+		const state = JSON.parse(raw) as MockState
+		if (switches.has('unpaired')) state.paired = false
+		return state
+	} catch (error) {
+		// RECOVER: a broken store (an older shape) is replaced by a fresh seed; say why.
+		console.warn('[oxidian-companion mock] stored state unreadable; seeding again.', error)
+		return seed()
+	}
+}
+
+let state = load()
+const save = () => {
+	state.updated = Date.now()
+	if (typeof localStorage !== 'undefined') localStorage.setItem(STORE, JSON.stringify(state))
+}
+save()
+
+/*
+	──────────────────────────────
+	          Events
+	──────────────────────────────
+*/
+
+const listeners = new Map<string, Set<(payload: never) => void>>()
+
+/** Subscribes to a mock event; returns the stop function. */
+export function mockListen<E extends keyof NativeEvents>(event: E, handler: (payload: NativeEvents[E]) => void): () => void {
+	const set = listeners.get(event) ?? new Set()
+	set.add(handler as (payload: never) => void)
+	listeners.set(event, set)
+	return () => set.delete(handler as (payload: never) => void)
+}
+
+function emit<E extends keyof NativeEvents>(event: E, payload: NativeEvents[E]) {
+	for (const handler of listeners.get(event) ?? []) (handler as (p: NativeEvents[E]) => void)(payload)
+}
+
+/*
+	──────────────────────────────
+	       Status and data
+	──────────────────────────────
+*/
+
+function status(): Status {
+	const p = state.permissions
+	const warn = switches.has('warnings')
+	return {
+		pairing: state.paired
+			? { server: 'https://oxidian-sync.example.workers.dev', vaultId: 'vault-demo', personName: 'Arthur', deviceName: state.deviceName, folders: ['Calendar', 'Lists'] }
+			: null,
+		lastSync: state.paired ? state.updated : null,
+		syncing: false,
+		syncError: null,
+		push: { available: true, registered: state.paired, delayed: warn },
+		reminders: { notifications: p.notifications, exactAlarms: p.exactAlarms, fullScreen: p.fullScreen, plannedUntil: state.paired ? Date.now() + 14 * 86_400_000 : null, scheduled: state.paired ? 37 : 0 },
+		sleeping: warn && !p.unrestricted,
+		queued: 0,
+		flavor: switches.has('play') ? 'play' : 'direct',
+		version: '0.1.0-mock'
+	}
+}
+
+function snapshot(): Snapshot {
+	if (!state.paired) return { events: [], calendars: null, calendarsFileId: null, notes: {}, updated: null }
+	const calendarsNote = state.events.find((e) => e.path === CALENDARS_NOTE)
+	const calendars = calendarsNote?.properties ?? null
+	const notes: Record<string, NoteItem> = {}
+	for (const id of state.widgetNotes) {
+		const note = state.library.find((n) => n.fileId === id)
+		if (note) notes[id] = note
+	}
+	return structuredClone({ events: state.events, calendars, calendarsFileId: calendarsNote?.fileId ?? null, notes, updated: state.updated })
+}
+
+const allNotes = () => [...state.events, ...state.library]
+const noteName = (path: string) => path.replace(/^.*\//, '').replace(/\.md$/, '')
+const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
+
+/*
+	──────────────────────────────
+	          Commands
+	──────────────────────────────
+*/
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
+function valueOf(properties: Record<string, unknown>, name: string): unknown {
+	const key = Object.keys(properties).find((k) => k.toLowerCase() === name.toLowerCase())
+	return key === undefined ? undefined : properties[key]
+}
+
+function setProperties(cmd: Extract<Command, { t: 'set-properties' }>): CommandResult {
+	const note = allNotes().find((n) => n.fileId === cmd.fileId)
+	if (!note) return { ok: false, error: 'not-found' }
+	if (cmd.expect) {
+		const changed = Object.keys(cmd.expect).filter((k) => !same(valueOf(note.properties, k), cmd.expect![k]))
+		if (changed.length) return { ok: false, error: 'changed', current: Object.fromEntries(changed.map((k) => [k, valueOf(note.properties, k) ?? null])) }
+	}
+	const set: Record<string, string | string[]> = {}
+	const remove = [...(cmd.remove ?? [])]
+	for (const [k, v] of Object.entries(cmd.set ?? {})) {
+		if (v === null) remove.push(k)
+		else set[k] = v as string | string[]
+	}
+	const patch: PropertyPatch = { set, remove, add: cmd.add ?? {}, drop: cmd.drop ?? {} }
+	applyPatch(note.properties, patch)
+	return { ok: true, queued: false }
+}
+
+function addNote(cmd: Extract<Command, { t: 'add-note' }>): CommandResult {
+	const folder = cmd.folder.replace(/^\/+|\/+$/g, '')
+	const taken = (name: string) => allNotes().some((n) => folderOf(n.path) === folder && noteName(n.path).toLowerCase() === name.toLowerCase())
+	const properties: Record<string, unknown> = { ...(cmd.properties ?? {}) }
+	let name: string
+	if ('title' in cmd) {
+		const start = parseWhen(properties.Start) ?? { day: nowParts().today, minutes: null }
+		const named = nameForEvent(cmd.title, start.day, start.minutes, taken)
+		name = named.name
+		if (named.title !== null) properties.Title = named.title
+	} else {
+		name = cmd.name.replace(/[\\/:*?"<>|#^[\]]/g, ' ').trim()
+		if (taken(name)) return { ok: false, error: 'path-taken' }
+	}
+	const note: NoteItem = { fileId: mockId(), path: `${folder ? `${folder}/` : ''}${name}.md`, properties, text: cmd.body ?? '' }
+	state.events.push(note)
+	return { ok: true, queued: false, value: { fileId: note.fileId, path: note.path } }
+}
+
+function ink(cmd: Extract<Command, { t: 'ink' }>): CommandResult {
+	const settings = readCalendarSettings(snapshot().calendars)
+	const path = inkNotePath(settings.inkFolder, cmd.day)
+	const index = state.events.findIndex((n) => n.path === path)
+	const existing = index === -1 ? null : state.events[index]
+	const text = existing?.text ?? ''
+	let day = existing ? parseInkDay(text) : { day: [100, cmd.height ?? 100] as [number, number], strokes: [], drawing: { version: 1, elements: [] } }
+	day = removeStrokes(day, cmd.remove ?? [])
+	day = addStrokes(day, (cmd.add ?? []) as StrokeElement[])
+	if (existing && isInkNoteDisposable(text, day)) {
+		state.events.splice(index, 1)
+		return { ok: true, queued: false, value: { fileId: null, path, deleted: true } }
+	}
+	const next = existing ? writeInkDay(text, day) : newInkNote(cmd.day, day)
+	if (!fitsInkLimit(next)) return { ok: false, error: 'too-large' }
+	if (existing) {
+		existing.text = next
+		return { ok: true, queued: false, value: { fileId: existing.fileId, path, deleted: false } }
+	}
+	const note: NoteItem = { fileId: mockId(), path, properties: { Start: cmd.day, Ink: true, 'oxidian-drawing': true }, text: next }
+	state.events.push(note)
+	return { ok: true, queued: false, value: { fileId: note.fileId, path, deleted: false } }
+}
+
+function command(cmd: Command): CommandResult {
+	if (switches.has('offline')) return { ok: true, queued: true }
+	let result: CommandResult
+	switch (cmd.t) {
+		case 'set-properties':
+			result = setProperties(cmd)
+			break
+		case 'add-note':
+			result = addNote(cmd)
+			break
+		case 'delete-note': {
+			const before = state.events.length
+			state.events = state.events.filter((n) => n.fileId !== cmd.fileId)
+			result = before === state.events.length ? { ok: false, error: 'not-found' } : { ok: true, queued: false }
+			break
+		}
+		case 'toggle-task': {
+			const note = allNotes().find((n) => n.fileId === cmd.fileId)
+			const task = note?.text === undefined ? undefined : tasks(note.text)[cmd.n]
+			if (!note || note.text === undefined || !task) result = { ok: false, error: 'not-found' }
+			else if (cmd.expect !== undefined && task.text.trim() !== cmd.expect.trim()) result = { ok: false, error: 'conflict' }
+			else {
+				note.text = toggleTaskText(note.text, cmd.n, cmd.done) ?? note.text
+				result = { ok: true, queued: false }
+			}
+			break
+		}
+		case 'add-task': {
+			const note = allNotes().find((n) => n.fileId === cmd.fileId)
+			if (!note) result = { ok: false, error: 'not-found' }
+			else {
+				note.text = addTaskText(note.text ?? '', cmd.text)
+				result = { ok: true, queued: false }
+			}
+			break
+		}
+		case 'ink':
+			result = ink(cmd)
+			break
+	}
+	if (result.ok) {
+		save()
+		queueMicrotask(() => emit('changed', { updated: state.updated }))
+	}
+	return result
+}
+
+/*
+	──────────────────────────────
+	       The method table
+	──────────────────────────────
+*/
+
+let launch: Launch | null = (() => {
+	const raw = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('launch')
+	if (!raw) return null
+	try {
+		return JSON.parse(raw) as Launch
+	} catch (error) {
+		console.warn('[oxidian-companion mock] ?launch= is not JSON; ignored.', error)
+		return null
+	}
+})()
+
+type Handlers = { [M in keyof NativeMethods]: (args: NativeMethods[M]['args']) => NativeMethods[M]['result'] }
+
+const handlers: Handlers = {
+	status,
+	pair: ({ payload, deviceName }) => {
+		const text = payload.trim()
+		if (!/^oxidian:\/\/pair\?/.test(text) && !/^https?:\/\//.test(text)) throw new Error('That isn’t a pairing link. It starts with oxidian://pair.')
+		state = { ...seed(), paired: true, deviceName: deviceName || 'Phone' }
+		save()
+		return status()
+	},
+	unpair: () => {
+		state.paired = false
+		save()
+		return status()
+	},
+	snapshot,
+	refresh: () => {
+		save()
+		return snapshot()
+	},
+	command: ({ cmd }) => command(cmd),
+	findNotes: ({ q }) => {
+		const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+		return state.library.filter((n) => words.every((w) => n.path.toLowerCase().includes(w))).map((n) => ({ fileId: n.fileId, path: n.path }))
+	},
+	setNoteWidget: ({ fileId }) => {
+		if (!state.widgetNotes.includes(fileId)) state.widgetNotes.push(fileId)
+		save()
+		return snapshot()
+	},
+	getPrefs: () => structuredClone(state.prefs),
+	setPrefs: ({ prefs }) => {
+		state.prefs = { ...state.prefs, ...prefs }
+		save()
+		return structuredClone(state.prefs)
+	},
+	requestPermission: ({ kind }) => {
+		state.permissions[kind === 'exactAlarm' ? 'exactAlarms' : kind] = true
+		save()
+		const next = status()
+		queueMicrotask(() => emit('status', next))
+		return next
+	},
+	openInObsidian: ({ path }) => {
+		console.info(`[oxidian-companion mock] would open obsidian://open?file=${encodeURIComponent(path)}`)
+		return null
+	},
+	openMaps: ({ address, coordinates }) => {
+		const where = coordinates?.split('#')[0].trim() || address
+		window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`, '_blank', 'noopener')
+		return null
+	},
+	// A desktop browser has no home screen.
+	addWidget: () => ({ asked: false }),
+	openUrl: ({ url }) => {
+		window.open(url, '_blank', 'noopener')
+		return null
+	},
+	checkUpdate: (): UpdateInfo => {
+		const enabled = !switches.has('play')
+		return {
+			enabled,
+			current: '0.1.0',
+			latest: enabled && switches.has('update') ? { version: '0.2.0', notes: '- Write on one day\n- The eraser takes only what it touches', page: 'https://github.com/Refzlund/oxidian-companion/releases/tag/v0.2.0', size: 18_400_000 } : null,
+			checkedAt: enabled ? Date.now() : null,
+			error: null,
+			canInstall: true
+		}
+	},
+	installUpdate: () => {
+		// A pretend download. (The call answers at once, so the bar shows only as long as the screen still waits.)
+		const total = 18_400_000
+		for (let i = 1; i <= 10; i++) setTimeout(() => emit('updateProgress', { received: (total * i) / 10, total }), i * 100)
+		return { state: 'installing' }
+	},
+	takeLaunch: () => {
+		const once = launch
+		launch = null
+		return once
+	}
+}
+
+/**
+ * @description Answers one native call from the mock, after a short delay like a real bridge.
+ * @throws an Error for a refused pairing payload, as the native side would reject it
+ */
+export async function mockCall<M extends keyof NativeMethods>(method: M, args: NativeMethods[M]['args']): Promise<NativeMethods[M]['result']> {
+	await new Promise((resolve) => setTimeout(resolve, 15))
+	return (handlers[method] as (a: NativeMethods[M]['args']) => NativeMethods[M]['result'])(args)
+}

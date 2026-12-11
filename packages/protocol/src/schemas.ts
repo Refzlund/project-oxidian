@@ -1,0 +1,286 @@
+import * as v from 'valibot';
+import { LIMITS } from './limits';
+import type { PersonNotice } from './types';
+import type { SubscriptionItem } from './answers';
+
+const id = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}$/));
+const hash = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const b64 = v.pipe(v.string(), v.regex(/^[A-Za-z0-9+/=]*$/));
+/** A note segment's key: the file id (a note's only segment), or `<fileId>~<n>`. */
+const segKey = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}(~\d{1,9})?$/));
+const path = v.pipe(
+	v.string(),
+	v.minLength(1),
+	v.maxLength(1024),
+	v.check((p) => !p.startsWith('/') && !p.split('/').some((s) => s === '' || s === '.' || s === '..'), 'bad path')
+);
+const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80));
+const count = v.pipe(v.number(), v.integer(), v.minValue(0));
+
+export const ChunkRefSchema = v.object({ hash, size: count });
+
+/** The first admin sets up a vault with the one-time claim code from the server's setup page, or a SETUP_KEY. */
+export const SetupRequest = v.object({
+	setupKey: v.optional(v.string()),
+	claimCode: v.optional(v.string()),
+	personName: name,
+	deviceName: name,
+	publicKey: b64
+});
+
+export const ClaimRequest = v.object({
+	code: v.string(),
+	personName: v.optional(name),
+	deviceName: name,
+	publicKey: b64
+});
+
+export const InviteRequest = v.object({
+	/**
+	 * 'person' invites someone new; 'device' pairs another device of the caller; 'widget' pairs the caller's widget
+	 * app with a limited key (its subscriptions, its push token and widget commands, nothing else).
+	 */
+	kind: v.picklist(['person', 'device', 'widget']),
+	admin: v.optional(v.boolean()),
+	/** A widget's folders: the only notes its key sees and changes (required for 'widget'). */
+	folders: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(500))), v.minLength(1), v.maxLength(20)))
+});
+
+export const SessionRequest = v.object({
+	deviceId: id,
+	at: count,
+	signature: b64
+});
+
+export const MissingRequest = v.object({
+	hashes: v.pipe(v.array(hash), v.maxLength(LIMITS.missingBatch))
+});
+
+export const CommitOpSchema = v.variant('op', [
+	v.object({
+		op: v.literal('put'),
+		path,
+		fileId: v.optional(id),
+		base: v.nullable(count),
+		hash,
+		size: count,
+		mtime: count,
+		chunks: v.array(ChunkRefSchema)
+	}),
+	/** A new note: `update` (a small note), or `segments` (one Yjs update per segment, in order) for a large one. */
+	v.object({ op: v.literal('note'), path, update: b64, mtime: count, segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))) }),
+	v.object({ op: v.literal('delete'), fileId: id, base: count }),
+	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count }),
+	/** The caller renamed a folder: their folder settings move with it, before the renames in the same commit (0.1.23+). */
+	v.object({ op: v.literal('folder'), from: path, to: path })
+]);
+
+export const CommitRequest = v.object({
+	ops: v.pipe(v.array(CommitOpSchema), v.minLength(1), v.maxLength(LIMITS.commitBatch)),
+	/**
+	 * How many live note edits this device had made when it committed. New files are held from others until the
+	 * server has this device's edits up to here (an embed typed into an open note may still be on its way).
+	 */
+	marker: v.optional(count)
+});
+
+export const NoteUpdateRequest = v.object({ update: b64 });
+
+/**
+ * A layout change proposed by a device: `replace` (adjacent segments of layout `base`, each with the state vector
+ * the device saw) becomes `segments` (one Yjs update each), holding exactly the same text.
+ */
+export const LayoutRequest = v.object({
+	base: count,
+	replace: v.pipe(v.array(segKey), v.minLength(1), v.maxLength(20)),
+	svs: v.pipe(v.array(b64), v.minLength(1), v.maxLength(20)),
+	segments: v.pipe(v.array(b64), v.minLength(1), v.maxLength(40))
+});
+
+/** A device without a socket: its live edits up to `n` went over HTTP and were answered. */
+export const MarkRequest = v.object({ n: count });
+
+/** Whether the server's repository may update it on its own schedule. */
+export const AutoUpdateRequest = v.object({ on: v.boolean() });
+
+export const RemovePersonRequest = v.object({ personId: id });
+export const RevokeDeviceRequest = v.object({ deviceId: id });
+/** A device has shown its person's notices up to this one. */
+export const SeenRequest = v.object({ id: v.pipe(v.number(), v.integer(), v.minValue(0)) });
+
+/** An owner's sharing rules, in order. The filter is checked by the server with the `filters` package. */
+export const RuleSchema = v.object({
+	id: v.optional(v.pipe(v.string(), v.maxLength(64)), ''),
+	filter: v.union([v.pipe(v.string(), v.maxLength(4000)), v.record(v.string(), v.unknown())]),
+	who: v.union([v.literal('everyone'), v.pipe(v.array(id), v.maxLength(500))]),
+	level: v.picklist(['hidden', 'read', 'edit'])
+});
+export const RulesRequest = v.object({ rules: v.pipe(v.array(RuleSchema), v.maxLength(200)) });
+export type RuleInput = v.InferOutput<typeof RuleSchema>;
+
+/**
+ * Marks one of the caller's files (by id) or folders (by path) Private, or clears that mark (`level` null). A
+ * setting covers only the caller's own files (0.1.23+).
+ */
+export const PathSettingRequest = v.object({
+	kind: v.picklist(['file', 'folder']),
+	target: v.union([id, path]),
+	level: v.nullable(v.literal('hidden'))
+});
+export type PathSettingRequest = v.InferOutput<typeof PathSettingRequest>;
+
+/**
+ * A standing question: the files matching `filter` (Bases filter subset), with the properties named in `props`
+ * (and a note's text, when small, with `text`), optionally sorted and limited. `zoneOffset`: minutes ahead of
+ * UTC, for `today()`.
+ */
+export const SubscriptionSchema = v.object({
+	id,
+	filter: v.union([v.pipe(v.string(), v.minLength(1), v.maxLength(4000)), v.record(v.string(), v.unknown())]),
+	props: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(50))),
+	text: v.optional(v.boolean()),
+	sort: v.optional(v.object({ prop: v.pipe(v.string(), v.maxLength(200)), desc: v.optional(v.boolean()) })),
+	limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
+	zoneOffset: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-840), v.maxValue(840))),
+	/** The subscriber's time zone (IANA, such as `Europe/Copenhagen`): `today()` and midnight follow daylight saving. */
+	zone: v.optional(v.pipe(v.string(), v.maxLength(64), v.regex(/^[A-Za-z0-9_+\-/]+$/))),
+	/**
+	 * Which properties hold a note's location, in order: the first one a note has wins, at every note a linked
+	 * location passes through (the vault's `Property Names` list for Location). The server adds `Location` last
+	 * when it's missing; absent or empty reads `Location` alone (0.1.22+; older servers drop the unknown key and
+	 * read `Location` alone).
+	 */
+	locationProps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(10)))
+});
+export type SubscriptionSpec = v.InferOutput<typeof SubscriptionSchema>;
+export const SubscribeRequest = v.object({ sub: SubscriptionSchema });
+/** The token Google's push service gave the widget app, or null to stop pushes. */
+export const PushTokenRequest = v.object({ token: v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(4096))) });
+
+/**
+ * A command's own id, chosen by the device: the vault remembers applied ids for 7 days, and a command sent again
+ * with the same id (a retry after a lost answer) returns the first result without being applied twice.
+ */
+const cmdId = v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(64)));
+const propName = v.pipe(v.string(), v.minLength(1), v.maxLength(200));
+const propText = v.pipe(v.string(), v.maxLength(2000));
+const propList = v.pipe(v.array(propText), v.maxLength(200));
+/** A list item to add or remove: matched as written (after YAML quoting is undone). */
+const itemsByProp = v.pipe(v.record(propName, propList), v.check((r) => Object.keys(r).length <= 50, 'too many properties'));
+/** A property value a command may write: text, a number, true/false, a list of texts, or null (empty). */
+const PropValue = v.union([propText, v.number(), v.boolean(), propList, v.null()]);
+const day = v.pipe(v.string(), v.regex(/^\d{4}-\d{2}-\d{2}$/));
+
+/** A widget's small edits: the server makes them in the note, so every open editor sees them live. */
+export const WidgetCommandSchema = v.variant('t', [
+	/** Ticks or unticks the n-th to-do; `expect`: the to-do's text as the widget showed it. */
+	v.object({ t: v.literal('toggle-task'), id: cmdId, fileId: id, n: count, done: v.boolean(), expect: v.optional(v.pipe(v.string(), v.maxLength(2000))) }),
+	v.object({ t: v.literal('add-task'), id: cmdId, fileId: id, text: v.pipe(v.string(), v.minLength(1), v.maxLength(2000)) }),
+	/**
+	 * A new note (a calendar item) in a folder the widget sees, with properties as frontmatter. Give `name` (the
+	 * note's name), or `title`: the server then names it the calendar's way (`nameForEvent`, from `Start`) and
+	 * writes `Title` when the name can't be the title.
+	 */
+	v.pipe(
+		v.object({
+			t: v.literal('add-note'),
+			id: cmdId,
+			folder: v.pipe(v.string(), v.maxLength(500)),
+			name: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
+			title: v.optional(v.pipe(v.string(), v.maxLength(200))),
+			properties: v.optional(v.record(propName, v.union([propText, v.number(), v.boolean(), propList]))),
+			body: v.optional(v.pipe(v.string(), v.maxLength(64 * 1024)))
+		}),
+		v.check((c) => c.name !== undefined || c.title !== undefined, 'add-note needs a name or a title')
+	),
+	/**
+	 * Edits only the named properties' lines in the note's frontmatter (keeping every other line, order, comments
+	 * and list styles). Applied in this order: `remove`, `set`, `drop` (list items out), `add` (list items in).
+	 * `expect`: the values the device last saw for properties it sets; one that differs now refuses the whole
+	 * command with `changed`.
+	 */
+	v.object({
+		t: v.literal('set-properties'),
+		id: cmdId,
+		fileId: id,
+		set: v.optional(v.pipe(v.record(propName, PropValue), v.check((r) => Object.keys(r).length <= 50, 'too many properties'))),
+		remove: v.optional(v.pipe(v.array(propName), v.maxLength(50))),
+		add: v.optional(itemsByProp),
+		drop: v.optional(itemsByProp),
+		expect: v.optional(v.pipe(v.record(propName, v.unknown()), v.check((r) => Object.keys(r).length <= 50, 'too many properties')))
+	}),
+	/** Deletes a note as a sync commit does (it can be brought back from the deleted files). */
+	v.object({ t: v.literal('delete-note'), id: cmdId, fileId: id }),
+	/**
+	 * Handwriting on one day: strokes (`@oxidian/drawing` stroke elements, in the day's units) added or replaced by
+	 * id, and strokes removed by id, in `<Ink Folder>/<day>.md`. The note is made on the first stroke (its day's
+	 * shape `[100, height]`, square without `height`) and deleted when its last stroke goes.
+	 */
+	v.object({
+		t: v.literal('ink'),
+		id: cmdId,
+		day,
+		height: v.optional(v.pipe(v.number(), v.minValue(1), v.maxValue(100_000))),
+		add: v.optional(v.pipe(v.array(v.looseObject({ id: v.pipe(v.string(), v.minLength(1), v.maxLength(64)), type: v.literal('stroke') })), v.maxLength(2000))),
+		remove: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(64))), v.maxLength(2000)))
+	})
+]);
+export type WidgetCommand = v.InferOutput<typeof WidgetCommandSchema>;
+export const WidgetRequest = v.object({ cmd: WidgetCommandSchema });
+
+/** A full device changes which folders one of its person's widget keys sees (an admin: anyone's). */
+export const WidgetFoldersRequest = v.object({
+	deviceId: id,
+	folders: v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(500))), v.minLength(1), v.maxLength(20))
+});
+
+/** The phone app's reminders: on or off, and the moment (ms) up to which they're planned (null: none planned). */
+export const ReminderStatusRequest = v.object({ on: v.boolean(), plannedUntil: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))) });
+
+/** Messages a device sends over its socket, as JSON. */
+export const ClientMessage = v.variant('t', [
+	v.object({ t: v.literal('hello'), v: v.number() }),
+	/** `sv`: the first segment's state vector; `svs`: every segment's, by key, for a note in segments. */
+	v.object({ t: v.literal('open'), file: id, sv: b64, svs: v.optional(v.record(segKey, b64)) }),
+	v.object({ t: v.literal('close'), file: id }),
+	/** Every live note edit this device made, up to the n-th, has been sent before this message. */
+	v.object({ t: v.literal('mark'), n: count }),
+	v.object({ t: v.literal('subscribe'), sub: SubscriptionSchema }),
+	v.object({ t: v.literal('unsubscribe'), id })
+]);
+
+export type SetupRequest = v.InferOutput<typeof SetupRequest>;
+export type ClaimRequest = v.InferOutput<typeof ClaimRequest>;
+export type InviteRequest = v.InferOutput<typeof InviteRequest>;
+export type SessionRequest = v.InferOutput<typeof SessionRequest>;
+export type CommitRequest = v.InferOutput<typeof CommitRequest>;
+export type MissingRequest = v.InferOutput<typeof MissingRequest>;
+export type ClientMessage = v.InferOutput<typeof ClientMessage>;
+
+/** Messages the server sends over a socket, as JSON. */
+export type ServerMessage =
+	/** `mark`: how many of this device's live note edits the server has (see the commit marker). */
+	/** `version`: the server's release (0.1.17+; older servers send none). */
+	| { t: 'welcome'; person: string; device: string; head: number; mark: number; version?: string; notices?: PersonNotice[] }
+	/** A notice for this person, as it happens (0.1.19+). */
+	| { t: 'notice'; notice: PersonNotice }
+	| { t: 'head'; head: number }
+	/** A subscription's first answer, after "subscribe". */
+	/** `cursor`: more items follow; fetch them with `GET subscriptions/<id>?cursor=<cursor>`. */
+	| { t: 'sub-answer'; id: string; version: number; items: SubscriptionItem[]; cursor?: string }
+	/** What changed in one of this device's subscriptions. */
+	| { t: 'sub'; id: string; version: number; added: SubscriptionItem[]; changed: SubscriptionItem[]; removed: string[] }
+	/**
+	 * A note opened. One segment: `update` and `sv` as always. In segments: `keys` and each one's `svs`; what
+	 * the device lacks then follows as one update frame per segment.
+	 */
+	| { t: 'opened'; file: string; update: string; sv: string; level: 'read' | 'edit'; layout: number; keys: string[]; svs?: Record<string, string> }
+	/** A note's segments changed (split or joined): updates for the old ones are refused from now on. */
+	| { t: 'layout'; file: string; layout: number; keys: string[] }
+	| { t: 'closed'; file: string; reason: 'hidden' | 'deleted' }
+	| { t: 'error'; code: string; file?: string };
+
+export function parse<T extends v.GenericSchema>(schema: T, value: unknown): v.InferOutput<T> | null {
+	const result = v.safeParse(schema, value);
+	return result.success ? result.output : null;
+}

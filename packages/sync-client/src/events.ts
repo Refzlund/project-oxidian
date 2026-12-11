@@ -1,0 +1,47 @@
+import type { PersonNotice, ServerMessage } from '@oxidian/protocol';
+
+export interface EngineEvents {
+	/** A subscription's first answer or a change to it, over the socket. */
+	subscription: Extract<ServerMessage, { t: 'sub' | 'sub-answer' }>;
+	/** `incomplete`: idle, but some files couldn't be sent or fetched; they're tried again on the next pass. */
+	status: { state: 'idle' | 'syncing' | 'offline' | 'paused' | 'incomplete'; connected: boolean };
+	conflict: { path: string; copy: string };
+	'file-removed': { path: string; reason: 'hidden' | 'deleted' };
+	paused: { reason: 'delete-brake'; deletes: number };
+	/** Something this person should know: a device joined as them with their recovery link. */
+	notice: PersonNotice;
+	/** A plugin's update has waited a while for some of its code files: it still runs its old version here. */
+	/** A device that joined took the vault's settings; its own differing ones were moved to `backup`. */
+	'config-adopted': { files: string[]; backup: string };
+	'plugin-waiting': { plugin: string; files: string[]; reason: 'fetch' | 'write' };
+	/** This device was removed from the vault (it can't sync any more), and by whom. */
+	removed: { at: number | null; by: string | null; byRecovery: boolean };
+	/** A conflict copy went past a cap: the file waits until `allowConflicts` (or, for one pass's cap, the next pass). */
+	'conflict-cap': { path: string; kind: 'pass' | 'file' | 'vault' };
+	refused: { path: string; code: string };
+	/** Edits the server never took, kept on this device only. */
+	unsaved: { path: string; copy: string };
+	/** The server's change was written to (or removed from) this device's disk: for apps to pick it up. */
+	'remote-file': { path: string; deleted: boolean };
+	/** A note made on this device is now on the server and can be edited live. */
+	'note-created': { path: string };
+	error: { message: string; path?: string };
+}
+
+type Handler<T> = (value: T) => void;
+
+/** One typed emitter for everything the engine reports. The plugin shows the UI; the engine never does. */
+export class Emitter {
+	private readonly handlers = new Map<keyof EngineEvents, Set<Handler<never>>>();
+
+	on<K extends keyof EngineEvents>(event: K, fn: Handler<EngineEvents[K]>): () => void {
+		const set = this.handlers.get(event) ?? new Set();
+		set.add(fn as Handler<never>);
+		this.handlers.set(event, set);
+		return () => set.delete(fn as Handler<never>);
+	}
+
+	emit<K extends keyof EngineEvents>(event: K, value: EngineEvents[K]): void {
+		for (const fn of this.handlers.get(event) ?? []) (fn as Handler<EngineEvents[K]>)(value);
+	}
+}

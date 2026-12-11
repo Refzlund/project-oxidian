@@ -1,0 +1,284 @@
+import { checkStructured, merge3 } from '@oxidian/content';
+import { adminOnly, isText } from '@oxidian/paths';
+import { SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, freePath, type Ctx } from './context';
+import { plan, type DiskState, type Step } from './planner';
+import { RACY_MS, unchanged, type TreeRecord } from './tree';
+
+/** Files that aren't notes: whole versions made of chunks, merged line by line when they're text. */
+export async function diskState(ctx: Ctx, path: string, rec: TreeRecord | undefined): Promise<DiskState> {
+	const stat = await ctx.fs.stat(path);
+	if (!stat) return { exists: false };
+	if (rec && rec.kind === 'blob' && unchanged(rec, stat)) return { exists: true, hash: rec.hash, ...stat };
+	const hashed = await ctx.transfers.hashFile(path);
+	return { exists: true, hash: hashed.hash, size: hashed.size, mtime: stat.mtime };
+}
+
+/** The server's current state of a file this device knows, or null when it's gone or hidden. */
+export async function remoteOf(ctx: Ctx, rec: TreeRecord | undefined): Promise<FileMeta | null> {
+	if (!rec) return null;
+	try {
+		return await ctx.api.file(rec.fileId);
+	} catch (e) {
+		if (e instanceof SyncError && e.code === 'not-found') return null;
+		throw e;
+	}
+}
+
+export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null | undefined, depth = 0): Promise<void> {
+	const rec = ctx.tree.get(path);
+	const disk = await diskState(ctx, path, rec);
+	const server = remote === undefined ? await remoteOf(ctx, rec) : remote;
+	// Left by servers before 0.1.11, which sent some files without their chunks: an empty file written here,
+	// recorded with the real size and hash. It's fetched again, never uploaded over the real one.
+	if (rec && server && !server.deleted && disk.exists && disk.size === 0 && rec.size > 0 && disk.mtime === rec.mtime && server.hash === rec.hash) {
+		return download(ctx, path, server, disk);
+	}
+	const step = plan(rec, disk, server);
+	// Checked by content because it was recent (see `unchanged`), and the same: recorded again, so once it's old
+	// enough its time and size are trusted.
+	if (step.do === 'none' && rec && disk.exists && server && disk.hash === rec.hash && rec.seen !== undefined && Math.abs(rec.mtime - rec.seen) < RACY_MS) {
+		await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
+	}
+	await execute(ctx, path, step, rec, disk, server, depth);
+}
+
+async function execute(
+	ctx: Ctx,
+	path: string,
+	step: Step,
+	rec: TreeRecord | undefined,
+	disk: DiskState,
+	remote: FileMeta | null,
+	depth: number
+): Promise<void> {
+	switch (step.do) {
+		case 'none':
+			return;
+		case 'upload':
+		case 'upload-new':
+			return upload(ctx, path, step.do === 'upload' ? rec : undefined, depth);
+		case 'download':
+			return download(ctx, path, remote!, disk);
+		case 'record':
+			return record(ctx, path, remote!, disk);
+		case 'forget':
+			await ctx.tree.delete(path);
+			return;
+		case 'delete-local':
+			await ctx.fs.remove(path, true);
+			await ctx.tree.delete(path);
+			ctx.events.emit('remote-file', { path, deleted: true });
+			return;
+		case 'delete-remote': {
+			const [result] = await ctx.api.commit([{ op: 'delete', fileId: rec!.fileId, base: rec!.version }]);
+			if (result.ok) await ctx.tree.delete(path);
+			else if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
+			return;
+		}
+		case 'conflict':
+			return conflict(ctx, path, rec, remote!, depth);
+	}
+}
+
+async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth: number): Promise<void> {
+	const before = await ctx.fs.stat(path);
+	if (!before) return;
+	// The vault's version waits in staging to replace it: nothing to send.
+	if (ctx.staging?.has(path)) return;
+	// Already backed up for the vault's version, which hasn't arrived yet (its fetch failed): it waits for that.
+	if (adopting(ctx, path, rec) && (await ctx.fs.stat(CONFIG_BACKUP + path))) return;
+	// Joining a vault that has settings: this device's own plugins, themes and snippets aren't sent to everyone.
+	// Its personal settings are new for its person, so they go up as usual.
+	if (adopting(ctx, path, rec) && adminOnly(classify(ctx, path)) && ctx.tree.all().some((r) => r.path.startsWith(ctx.configDir + '/'))) {
+		await backUpConfig(ctx, path);
+		return;
+	}
+	const refused = ctx.refused.get(path);
+	if (refused && refused === (await ctx.transfers.hashFile(path)).hash) return;
+	const up = await ctx.transfers.upload(path);
+	const after = await ctx.fs.stat(path);
+	// Changed while uploading: look again rather than commit a half-old state.
+	if (!after || after.mtime !== before.mtime || after.size !== before.size) {
+		ctx.again(path);
+		return;
+	}
+	const op: CommitOp = {
+		op: 'put',
+		path,
+		fileId: rec?.fileId,
+		base: rec ? rec.version : null,
+		hash: up.hash,
+		size: up.size,
+		mtime: after.mtime,
+		chunks: up.chunks
+	};
+	const [result] = await ctx.api.commit([op], rec ? undefined : ctx.notes.markerForCommit());
+	if (result.ok) {
+		await ctx.tree.set({ path, fileId: result.fileId, kind: 'blob', version: result.version, hash: up.hash, size: up.size, mtime: after.mtime });
+		await keepBase(ctx, path, result.fileId);
+		ctx.progress.uploaded.files++;
+		return;
+	}
+	if (result.code === 'path-taken' && !result.current) {
+		// Someone else's file we can't see holds this path: ours moves to a free name.
+		const free = await freePath(ctx, path);
+		await ctx.fs.rename(path, free);
+		ctx.events.emit('conflict', { path, copy: free });
+		ctx.again(free);
+		return;
+	}
+	if ((result.code === 'conflict' || result.code === 'path-taken') && result.current && depth < 2) {
+		if (!rec && result.current) {
+			// Someone else made a file at this path first: theirs takes the path, ours becomes a copy.
+			await syncBlobAgainst(ctx, path, result.current, depth + 1);
+			return;
+		}
+		await syncBlob(ctx, path, result.current, depth + 1);
+		return;
+	}
+	if (result.code === 'forbidden' && rec) {
+		// Read-only for this person (or admin-only plugin code): the change is kept on this device only, in
+		// `.oxidian/unsaved/`, and the file goes back to the shared version.
+		const remote = await remoteOf(ctx, rec);
+		if (remote && !remote.deleted) {
+			await ctx.fs.rename(path, `.oxidian/unsaved/${path}`);
+			ctx.events.emit('unsaved', { path, copy: `.oxidian/unsaved/${path}` });
+			await ctx.tree.delete(path);
+			await download(ctx, path, remote, { exists: false });
+			ctx.events.emit('refused', { path, code: result.code });
+			return;
+		}
+	}
+	if (result.code === 'forbidden') ctx.refused.set(path, up.hash);
+	ctx.events.emit('refused', { path, code: result.code });
+}
+
+/**
+ * Several files sent in one commit (a plugin's code), so other devices get all of them or none. Only files that
+ * are plain uploads go this way; the others, and any the server turns down, are returned to be synced one by one.
+ */
+export async function uploadTogether(ctx: Ctx, paths: string[]): Promise<string[]> {
+	// A device taking the vault's settings looks at each file on its own (see upload).
+	if (ctx.adoptConfig) return paths;
+	const rest: string[] = [];
+	const ready: { path: string; rec: TreeRecord | undefined; op: CommitOp; mtime: number; hash: string; size: number }[] = [];
+	for (const path of paths) {
+		const rec = ctx.tree.get(path);
+		const disk = await diskState(ctx, path, rec);
+		const step = plan(rec, disk, await remoteOf(ctx, rec));
+		if (step.do !== 'upload' || !disk.exists || ctx.refused.has(path)) {
+			rest.push(path);
+			continue;
+		}
+		const up = await ctx.transfers.upload(path);
+		const after = await ctx.fs.stat(path);
+		if (!after || after.mtime !== disk.mtime || after.size !== up.size) {
+			rest.push(path);
+			continue;
+		}
+		const op: CommitOp = { op: 'put', path, fileId: rec?.fileId, base: rec ? rec.version : null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks };
+		ready.push({ path, rec, op, mtime: after.mtime, hash: up.hash, size: up.size });
+	}
+	if (ready.length < 2) return [...rest, ...ready.map((r) => r.path)];
+	const results = await ctx.api.commit(
+		ready.map((r) => r.op),
+		ready.some((r) => !r.rec) ? ctx.notes.markerForCommit() : undefined
+	);
+	for (const [i, r] of ready.entries()) {
+		const result = results[i];
+		if (!result?.ok) {
+			rest.push(r.path);
+			continue;
+		}
+		await ctx.tree.set({ path: r.path, fileId: result.fileId, kind: 'blob', version: result.version, hash: r.hash, size: r.size, mtime: r.mtime });
+		await keepBase(ctx, r.path, result.fileId);
+		ctx.progress.uploaded.files++;
+	}
+	return rest;
+}
+
+/** Our new file met a server file at the same path that we didn't know about. */
+async function syncBlobAgainst(ctx: Ctx, path: string, current: FileMeta, depth: number): Promise<void> {
+	const disk = await diskState(ctx, path, undefined);
+	if (disk.exists && disk.hash === current.hash) return record(ctx, path, current, disk);
+	await conflict(ctx, path, undefined, current, depth);
+}
+
+async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskState): Promise<void> {
+	const rec = ctx.tree.get(path);
+	if (rec && rec.fileId !== remote.fileId) await ctx.tree.delete(path);
+	// The disk must still be what the plan saw; if it moved on, plan again instead of overwriting.
+	const now = await ctx.fs.stat(path);
+	if (seen.exists ? !now || now.mtime !== seen.mtime || now.size !== seen.size : !!now) {
+		ctx.again(path);
+		return;
+	}
+	if (ctx.staging?.wants(path)) return ctx.staging.stage(path, remote, seen);
+	await ctx.transfers.download(remote, path);
+	ctx.progress.downloaded.files++;
+	const stat = (await ctx.fs.stat(path))!;
+	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: stat.mtime });
+	await keepBase(ctx, path, remote.fileId);
+	ctx.events.emit('remote-file', { path, deleted: false });
+}
+
+async function record(ctx: Ctx, path: string, remote: FileMeta, disk: DiskState): Promise<void> {
+	if (!disk.exists) return;
+	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: disk.mtime });
+	await keepBase(ctx, path, remote.fileId);
+}
+
+/** Text: three-way merge against the last agreed text. Otherwise, or on a clash: a conflict copy. */
+async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, remote: FileMeta, depth: number): Promise<void> {
+	if (adopting(ctx, path, rec)) {
+		// Copied, not moved: the file stays in place until the vault's version replaces it (a plugin's code goes
+		// in only with the rest of its files, see `PluginStaging`), so the plugin can always load.
+		await backUpConfig(ctx, path, true);
+		const now = await ctx.fs.stat(path);
+		await download(ctx, path, remote, now ? { exists: true, hash: '', size: now.size, mtime: now.mtime } : { exists: false });
+		return;
+	}
+	const cls = classify(ctx, path);
+	if (rec && isText(cls, path) && remote.size <= BASE_TEXT_MAX) {
+		const base = await ctx.store.get<string>(`base:${rec.fileId}`);
+		if (base !== undefined) {
+			const ours = await ctx.fs.readText(path);
+			const theirs = await ctx.transfers.text(remote);
+			const merged = merge3(base, ours, theirs);
+			if ('text' in merged && checkStructured(path, merged.text)) {
+				await ctx.fs.writeText(path, merged.text);
+				await ctx.tree.set({ ...rec, version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
+				await ctx.store.set(`base:${rec.fileId}`, theirs);
+				if (merged.text !== theirs) await upload(ctx, path, ctx.tree.get(path), depth);
+				else await syncBlob(ctx, path, remote, depth + 1);
+				return;
+			}
+		}
+	}
+	const copy = await conflictPath(ctx, path);
+	await ctx.fs.rename(path, copy);
+	await ctx.tree.delete(path);
+	await download(ctx, path, remote, { exists: false });
+	ctx.events.emit('conflict', { path, copy });
+	ctx.again(copy);
+}
+
+const adopting = (ctx: Ctx, path: string, rec: TreeRecord | undefined) => ctx.adoptConfig && !rec && ctx.adoptPaths.has(path);
+
+/** Moves (or copies) this device's own copy of a settings file to the backup (never synced), replacing an older one. */
+async function backUpConfig(ctx: Ctx, path: string, copy = false): Promise<void> {
+	const to = CONFIG_BACKUP + path;
+	if (copy) await ctx.fs.write(to, ctx.fs.read(path));
+	else {
+		if (await ctx.fs.stat(to)) await ctx.fs.remove(to, false);
+		await ctx.fs.rename(path, to);
+	}
+	ctx.configAdopted.push(path);
+}
+
+async function keepBase(ctx: Ctx, path: string, fileId: string): Promise<void> {
+	const rec = ctx.tree.get(path);
+	if (!rec || !isText(classify(ctx, path), path) || rec.size > BASE_TEXT_MAX) return;
+	await ctx.store.set(`base:${fileId}`, await ctx.fs.readText(path));
+}

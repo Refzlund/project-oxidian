@@ -1,0 +1,1387 @@
+import {
+	LIMITS,
+	SERVER_VERSION,
+	decodeFrame,
+	decodeUpdates,
+	encodeFrame,
+	FRAME,
+	fromBase64,
+	parse,
+	ClientMessage,
+	PROTOCOL_VERSION,
+	SyncError,
+	toBase64,
+	type CommitOp,
+	type CommitResult,
+	type FileMeta,
+	type Level,
+	type LogEntry,
+	type PathSetting,
+	type SharingAccess,
+	type SharingEntry,
+	type SharingTree,
+	type Principal,
+	type ServerMessage,
+	type SubscriptionSpec,
+	type WidgetCommand
+} from '@oxidian/protocol';
+import { Subscriptions, type SubscriptionAnswer } from './subscriptions';
+import { addTask, noteText, toggleTask, widgetInkPath, widgetNotePath } from './widgets';
+import { editProperties } from './frontmatter-edit';
+import { aliasesOf, linkedLocation, linkTarget, locationIn, locationNames, locationText, propIn, type LocationNote } from './locations';
+import { CALENDARS_NOTE, nameForEvent, parseWhen, PROP, readCalendarSettings } from '@oxidian/calendar';
+import { addStrokes, fitsInkLimit, isInkNoteDisposable, newInkNote, parseInkDay, removeStrokes, writeInkDay } from '@oxidian/drawing/ink-day';
+import { isElement, type StrokeElement } from '@oxidian/drawing/model';
+import { isPrivate, readFacts } from '@oxidian/metadata';
+import { textOf, Y } from '@oxidian/notes';
+import { mayWritePath, type Reader } from './access';
+import { Files } from './files';
+import { NoteHost, type NoteFacts } from './notes';
+import { NoteSegments } from './segments';
+import { NoteHistory, type NoteVersion } from './note-history';
+import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
+import { inFolders, People, type Joined } from './people';
+import { getFile, handedFrom, pathKey, type FileRow } from './rows';
+import { Sharing } from './sharing';
+import type { Rule } from '@oxidian/access';
+import { embedsOf, type WorkerFacts } from './files';
+import { migrate } from './schema';
+import { Meter } from './meter';
+import type { Sql } from './sql';
+
+/** How long a replaced version of a file is kept; chunks unused for a day (and not offered) are deleted. */
+export const VERSION_KEEP_MS = 30 * 86_400_000;
+export const CHUNK_GRACE_MS = 86_400_000;
+const GC_EVERY_MS = 86_400_000;
+/** Deletions from storage that weren't confirmed are tried again this soon. */
+const GC_RETRY_MS = 60_000;
+
+/** The least time between two wakes of one device through the push relay. */
+export const WAKE_GAP_MS = 15_000;
+
+/** How long a widget command's id is remembered, so a retry of it returns its first result. */
+export const COMMAND_KEEP_MS = 7 * 86_400_000;
+
+/** Most notes one find-notes answer lists. */
+export const FIND_MAX = 200;
+
+/** One live connection, however the platform holds it (a hibernating WebSocket, or Bun's). */
+export interface Conn {
+	readonly principal: Principal;
+	/** Notes this connection has open; persisted with the connection so it survives hibernation. */
+	readonly open: Set<string>;
+	send(data: string | Uint8Array): void;
+	close(code: number, reason: string): void;
+	/** Persists `open` after it changes. */
+	save(): void;
+}
+
+export interface VaultOptions {
+	configDir?: string;
+	now?: () => number;
+	/** Every live connection to this vault. */
+	conns: () => Iterable<Conn>;
+	/** How often a note being typed in is logged at most (default `LIMITS.noteLogMs`; tests use 0). */
+	noteLogMs?: number;
+	/** Wakes a device with no socket open (the widget app) through the push relay: "wake device X", nothing else. */
+	push?: (device: string, token: string) => void;
+}
+
+/**
+ * The vault: every decision about people, files, notes and access, on one SQLite database. The Durable Object
+ * and the local server are thin shells around it.
+ */
+/** Whether a file's stored facts say `Private: true` (facts that can't be read don't count as the property). */
+function isPrivateRow(row: FileRow): boolean {
+	if (!row.facts) return false;
+	try {
+		const facts = JSON.parse(row.facts) as { properties?: Record<string, unknown> };
+		return !!facts.properties && isPrivate(facts.properties);
+	} catch {
+		return false;
+	}
+}
+
+export class VaultCore {
+	readonly people: People;
+	readonly files: Files;
+	readonly notes: NoteHost;
+	readonly segments: NoteSegments;
+	readonly history: NoteHistory;
+	readonly sharing: Sharing;
+	readonly subs: Subscriptions;
+	private readonly configDir: string;
+	private readonly now: () => number;
+
+	readonly meter: Meter;
+	private readonly sql: Sql;
+
+	constructor(
+		raw: Sql,
+		private readonly options: VaultOptions
+	) {
+		migrate(raw);
+		const now = options.now ?? Date.now;
+		this.now = now;
+		this.meter = new Meter(raw, now);
+		// Every service writes through this, so the meter counts the vault's writes.
+		const sql = this.meter.counted(raw);
+		this.sql = sql;
+		this.configDir = options.configDir ?? '.obsidian';
+		this.people = new People(sql, now);
+		this.files = new Files(sql, this.configDir, now);
+		this.notes = new NoteHost(sql);
+		this.segments = new NoteSegments(sql, this.notes);
+		this.history = new NoteHistory(sql, now);
+		this.sharing = new Sharing(sql, this.files, this.people, this.configDir, now);
+		this.files.sharing = this.sharing;
+		this.subs = new Subscriptions(sql, {
+			level: (person, row, device) => {
+				const reader = this.people.readerFor(person);
+				if (!reader) return 'hidden';
+				// A widget key sees only its folders.
+				const folders = this.people.folders(device);
+				if (folders && !inFolders(row.path, folders)) return 'hidden';
+				return this.sharing.level(reader, row);
+			},
+			text: (fileId) => this.segments.text(fileId),
+			now,
+			path: (person, row) => {
+				const reader = this.people.readerFor(person);
+				return reader ? this.files.shownPath(reader, row) : row.path;
+			},
+			// The person's rights, not the key's folders: a linked place may be outside them (only its address and
+			// coordinates leave it).
+			linked: (person, row, properties, locationProps) => {
+				const names = locationNames(locationProps);
+				if (!linkTarget(locationIn(properties, names)?.value)) return { place: null, via: [] };
+				const reader = this.people.readerFor(person);
+				if (!reader) return { place: null, via: [] };
+				return linkedLocation(properties, row.path, { find: (target, from) => this.linkedNote(reader, target, from, names) }, names);
+			}
+		});
+		this.files.onLog = (fileId) => this.subs.touched(fileId);
+	}
+
+	/** Opens up files whose wait is over and tells everyone the log moved. Called before every request and by the alarm. */
+	tick(): void {
+		if (this.sharing.tick() > 0) {
+			this.enforceOpen();
+			this.announceHead();
+		}
+		if (this.logDueNotes() > 0) this.announceHead();
+		this.subs.tick();
+		this.deliverSubs();
+		this.sendDueWakes();
+		this.forgetOldCommands();
+	}
+
+	/** Drops widget command ids older than `COMMAND_KEEP_MS` (a read only, unless some are due). */
+	private forgetOldCommands(): void {
+		const cutoff = this.now() - COMMAND_KEEP_MS;
+		const oldest = this.sql.all<{ t: number | null }>('SELECT MIN(at) AS t FROM widget_cmds')[0]?.t ?? null;
+		if (oldest !== null && oldest < cutoff) this.sql.run('DELETE FROM widget_cmds WHERE at < ?', cutoff);
+	}
+
+	/** When `tick` next has work, for the Durable Object's alarm. */
+	nextDue(): number | null {
+		const wake = this.sql.all<{ t: number | null }>('SELECT MIN(wake_due) AS t FROM devices WHERE wake_due IS NOT NULL')[0]?.t ?? null;
+		const logDue = this.sql.all<{ t: number | null }>('SELECT MIN(log_due) AS t FROM files WHERE log_due IS NOT NULL')[0]?.t ?? null;
+		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue].filter((t): t is number => t !== null);
+		return due.length ? Math.min(...due) : null;
+	}
+
+	// ── Versions and clean-up ──
+
+	/** A file's kept versions (the owner's files only), each with its chunks so a device can restore it. */
+	versions(p: Principal, fileId: string) {
+		return this.files.versions(this.people.authorize(p), fileId);
+	}
+
+	/** A note's kept earlier texts, newest first (the owner's notes only, as for other files). */
+	noteVersions(p: Principal, fileId: string): { path: string; versions: NoteVersion[] } {
+		const reader = this.people.authorize(p);
+		const row = this.ownNote(reader, fileId, true);
+		return { path: row.deleted ? row.path : this.files.shownPath(reader, row), versions: this.history.list(fileId) };
+	}
+
+	noteVersion(p: Principal, fileId: string, n: number): { text: string } {
+		this.ownNote(this.people.authorize(p), fileId, true);
+		const text = this.history.text(fileId, n);
+		if (text === null) throw new SyncError('not-found');
+		return { text };
+	}
+
+	/**
+	 * Brings a note back to an earlier text. The text now is kept as a version first, then the change is made as
+	 * an ordinary live edit (the smallest one between the two texts), so open editors show it at once and every
+	 * device gets it.
+	 */
+	restoreNote(p: Principal, fileId: string, n: number): { kept: number | null } {
+		const reader = this.people.authorize(p);
+		this.ownNote(reader, fileId);
+		const old = this.history.text(fileId, n);
+		if (old === null) throw new SyncError('not-found');
+		const keys = this.segments.layout(fileId).keys;
+		const docs = keys.map((k) => {
+			const d = new Y.Doc();
+			Y.applyUpdate(d, this.notes.state(k, Y.encodeStateVector(new Y.Doc())).update);
+			return d;
+		});
+		try {
+			const texts = docs.map((d) => textOf(d));
+			const now = joinTexts(texts);
+			if (now === old) return { kept: null };
+			const updates = new Map<string, Uint8Array>();
+			docs.forEach((d, i) => d.on('update', (u: Uint8Array) => updates.set(keys[i], u)));
+			setSegmentsText(texts, old, 'restore');
+			try {
+				this.applyNoteUpdates(reader, fileId, [...updates], null, null);
+			} catch (e) {
+				if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
+				// Too much for one segment (say the note was wiped and the old text is all of it): new segments.
+				this.rewriteNote(reader, fileId, old);
+			}
+			// Kept only once the restore worked: a refused one leaves the history as it was.
+			return { kept: this.history.keep(fileId, now, null) };
+		} finally {
+			docs.forEach((d) => d.destroy());
+		}
+	}
+
+	/** Replaces a note's whole text with new segments, as the server's own layout change. */
+	private rewriteNote(reader: Reader, fileId: string, text: string): void {
+		const row = getFile(this.sql, fileId)!;
+		const layout = this.sql.tx(() => {
+			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
+			this.noteFactsChanged(reader, row, r.facts);
+			this.files.log(fileId, 'note', row.path);
+			return r.layout;
+		});
+		this.announceLayout(fileId, layout);
+		this.announceHead();
+	}
+
+	/** `deleted`: a deleted note too (its kept texts can still be read, to bring it back). */
+	private ownNote(reader: Reader, fileId: string, deleted = false): FileRow {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.kind !== 'note' || (row.deleted && !deleted)) throw new SyncError('not-found');
+		if (!row.deleted && this.sharing.level(reader, row) === 'hidden') throw new SyncError('not-found');
+		if (row.owner !== reader.person) throw new SyncError('forbidden');
+		return row;
+	}
+
+	/** The caller's own deleted notes and files that can still be brought back. */
+	deletedFiles(p: Principal) {
+		return this.files.deletedFiles(this.people.authorize(p));
+	}
+
+	/**
+	 * When the next clean-up is due: daily, or a minute after one whose deletions weren't all confirmed. None
+	 * while the vault's id isn't known (its storage keys need it), so the alarm is never left in the past.
+	 */
+	private gcAt(): number | null {
+		if (!this.people.isSetUp() || !this.vaultId()) return null;
+		const meta = (key: string) => this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0]?.value;
+		let at = meta('gc_at');
+		if (!at) {
+			at = String(this.now() + GC_EVERY_MS);
+			this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", at);
+		}
+		const retry = meta('gc_retry_at');
+		const pending = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM gc_pending')[0].n > 0;
+		return pending && retry ? Math.min(Number(at), Number(retry)) : Number(at);
+	}
+
+	gcDue(): boolean {
+		const at = this.gcAt();
+		return at !== null && at <= this.now();
+	}
+
+	/**
+	 * The daily clean-up, run by the platform (which owns the chunk storage): returns the chunks to delete from
+	 * storage, then the platform calls `chunksDeleted` with those it deleted.
+	 */
+	collectGarbage(): string[] {
+		const meta = (key: string) => this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0]?.value;
+		// A retry of unconfirmed deletions doesn't move the daily run.
+		if (Number(meta('gc_at') ?? 0) <= this.now()) this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", String(this.now() + GC_EVERY_MS));
+		this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_retry_at', ?)", String(this.now() + GC_RETRY_MS));
+		this.history.collect(VERSION_KEEP_MS);
+		return this.files.collect(VERSION_KEEP_MS, CHUNK_GRACE_MS);
+	}
+
+	chunksDeleted(hashes: string[]): void {
+		this.files.chunksDeleted(hashes);
+	}
+
+	/** The vault's id (its chunk keys' prefix), remembered from the first signed call. */
+	private vaultKnown = false;
+
+	rememberVault(vault: string): void {
+		if (this.vaultKnown) return;
+		this.sql.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('vault', ?)", vault);
+		this.vaultKnown = true;
+	}
+
+	vaultId(): string | null {
+		return this.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'vault'")[0]?.value ?? null;
+	}
+
+	// ── Subscriptions ──
+
+	/** Registers (or replaces) one of the calling device's subscriptions; returns its first answer. */
+	subscribe(p: Principal, spec: SubscriptionSpec): SubscriptionAnswer {
+		return this.subs.register(this.people.authorize(p), p.device, spec);
+	}
+
+	/** A subscription's current answer (the widget app fetches it when woken), one page from `cursor`. */
+	subscription(p: Principal, subId: string, cursor?: string): SubscriptionAnswer {
+		return this.subs.answer(this.people.authorize(p), p.device, subId, cursor || undefined);
+	}
+
+	unsubscribe(p: Principal, subId: string): void {
+		this.people.authorize(p);
+		this.subs.unregister(p.device, subId);
+	}
+
+	/** The widget app's push token (or null): changes then wake it when it has no socket open. */
+	setPushToken(p: Principal, token: string | null): void {
+		this.people.authorize(p);
+		this.sql.run('UPDATE devices SET push_token = ? WHERE device_id = ?', token, p.device);
+	}
+
+	/**
+	 * Sends what changed in subscriptions, after the request's transaction: over the socket to devices connected,
+	 * and a wake through the push relay to the others that have a push token (once per device).
+	 */
+	private deliverSubs(): void {
+		const woken = new Set<string>();
+		for (const { device, change } of this.subs.drain()) {
+			const msg = JSON.stringify({ t: 'sub', ...change } satisfies ServerMessage);
+			let sent = false;
+			for (const c of this.options.conns()) {
+				if (c.principal.device !== device) continue;
+				c.send(msg);
+				sent = true;
+			}
+			if (sent || woken.has(device) || !this.options.push) continue;
+			woken.add(device);
+			this.wake(device);
+		}
+	}
+
+	/**
+	 * Wakes a device through the push relay, at most once every WAKE_GAP_MS: a burst of changes (typing in a note a
+	 * widget shows) is one wake now and one when the gap ends, never one per keystroke. Google slows down apps
+	 * that get many silent urgent pushes.
+	 */
+	private wake(device: string): void {
+		const d = this.sql.all<{ t: string | null; last: number | null; due: number | null }>(
+			'SELECT push_token AS t, last_wake AS last, wake_due AS due FROM devices WHERE device_id = ? AND revoked = 0',
+			device
+		)[0];
+		if (!d?.t || !this.options.push) return;
+		const now = this.now();
+		if (d.last === null || now - d.last >= WAKE_GAP_MS) {
+			this.sql.run('UPDATE devices SET last_wake = ?, wake_due = NULL WHERE device_id = ?', now, device);
+			this.options.push(device, d.t);
+		} else if (d.due === null) {
+			this.sql.run('UPDATE devices SET wake_due = ? WHERE device_id = ?', d.last + WAKE_GAP_MS, device);
+		}
+	}
+
+	private sendDueWakes(): void {
+		const now = this.now();
+		for (const { device_id } of this.sql.all<{ device_id: string }>('SELECT device_id FROM devices WHERE wake_due IS NOT NULL AND wake_due <= ?', now)) {
+			this.sql.run('UPDATE devices SET wake_due = NULL WHERE device_id = ?', device_id);
+			this.wake(device_id);
+		}
+	}
+
+	// ── People ──────────────────────────────────────────────────────────
+
+	/** `vault`: the vault's id (its storage keys' prefix), which the router knows. */
+	setup(personName: string, deviceName: string, publicKey: string, vault?: string): Joined {
+		if (vault) this.rememberVault(vault);
+		return this.people.setup(personName, deviceName, publicKey);
+	}
+
+	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, vault?: string, recoveryHash?: string): Joined {
+		if (vault) this.rememberVault(vault);
+		const joined = this.sql.tx(() => {
+			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash);
+			this.sharing.addPerson(j.personId);
+			return j;
+		});
+		// Joined with a recovery link: the person's devices that are connected now are told at once.
+		const notice = this.people.lastNotice(joined.personId);
+		if (notice && notice.deviceId === joined.deviceId) {
+			const msg = JSON.stringify({ t: 'notice', notice } satisfies ServerMessage);
+			for (const c of this.options.conns()) if (c.principal.person === joined.personId && c.principal.device !== joined.deviceId) c.send(msg);
+		}
+		return joined;
+	}
+
+	// ── Sharing rules ──
+
+	rules(p: Principal): Rule[] {
+		return this.sharing.listRules(this.people.authorize(p).person);
+	}
+
+	/** Replaces the caller's own rules. Tighter applies at once; looser after the wait. */
+	setRules(p: Principal, rules: Omit<Rule, 'owner'>[]): void {
+		const reader = this.people.authorize(p);
+		this.sharing.setRules(reader.person, rules);
+		this.enforceOpen();
+		this.announceHead();
+	}
+
+	/** The caller's Private marks from the Sharing view. */
+	pathSettings(p: Principal): PathSetting[] {
+		return this.sharing.pathSettings(this.people.authorize(p).person);
+	}
+
+	/** Marks one of the caller's files or folders Private, or clears the mark. Tighter at once; looser after the wait. */
+	setPathSetting(p: Principal, kind: PathSetting['kind'], target: string, level: 'hidden' | null): void {
+		const reader = this.people.authorize(p);
+		this.sharing.setPathSetting(reader.person, kind, target, level);
+		this.enforceOpen();
+		this.announceHead();
+	}
+
+	/**
+	 * Every file the caller can see, as the Sharing view lists them: where they see it, whose it is and what they
+	 * may do; for their own files also who else gets it and why. Files hidden from the caller aren't in it at all.
+	 */
+	sharingTree(p: Principal): SharingTree {
+		const reader = this.people.authorize(p);
+		const rows = this.sql.all<FileRow>(
+			`SELECT * FROM files f WHERE f.deleted = 0 AND f.scope = 'vault' AND (f.owner = ?
+			 OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.person_id = ? AND a.level != 'hidden'))
+			 ORDER BY f.path`,
+			reader.person,
+			reader.person
+		);
+		const access = new Map<string, SharingAccess[]>();
+		for (const a of this.sql.all<{ file_id: string; person_id: string; level: Level; pending: Level | null; loosen_at: number | null; held: number }>(
+			`SELECT a.* FROM access a JOIN files f ON f.file_id = a.file_id JOIN people pe ON pe.person_id = a.person_id
+			 WHERE f.owner = ? AND f.deleted = 0 AND pe.removed = 0`,
+			reader.person
+		)) {
+			const list = access.get(a.file_id) ?? [];
+			list.push({ person: a.person_id, level: a.level, pending: a.pending, loosenAt: a.loosen_at, held: !!a.held });
+			access.set(a.file_id, list);
+		}
+		const entries: SharingEntry[] = [];
+		for (const row of rows) {
+			const level = this.sharing.level(reader, row);
+			if (level === 'hidden') continue;
+			const entry: SharingEntry = { fileId: row.file_id, path: this.files.shownPath(reader, row), owner: row.owner, level };
+			if (row.owner === reader.person) {
+				entry.mine = {
+					access: access.get(row.file_id) ?? [],
+					property: isPrivateRow(row),
+					settings: this.sharing.settingsCovering(row),
+					rules: this.sharing.rulesMatching(row),
+					waiting: !!row.wait_device
+				};
+			}
+			entries.push(entry);
+		}
+		return { now: this.now(), entries, settings: this.sharing.pathSettings(reader.person) };
+	}
+
+	/** The caller's own files held back from others, and why (for "Share now" in settings). */
+	heldFiles(p: Principal) {
+		return this.sharing.heldFiles(this.people.authorize(p).person);
+	}
+
+	/** The owner's "Share as it is now" for a file someone else's change held back. */
+	release(p: Principal, fileId: string): void {
+		this.sharing.release(fileId, this.people.authorize(p).person);
+		this.announceHead();
+	}
+
+	removal(deviceId: string) {
+		return this.people.removal(deviceId);
+	}
+
+	deviceKey(deviceId: string): { publicKey: string; personId: string } | null {
+		const d = this.people.device(deviceId);
+		return d && !d.revoked ? { publicKey: d.public_key, personId: d.person_id } : null;
+	}
+
+	/** A widget app's limited key may only use its own calls (see rpc.ts); this refuses it everything else. */
+	requireFull(p: Principal): void {
+		this.people.authorize(p);
+		if (this.people.limited(p.device)) throw new SyncError('forbidden');
+	}
+
+	// ── Widget commands (the companion app) ──
+
+	/**
+	 * @description A widget's small edit, made as an ordinary change: to-dos and properties as a live edit of the
+	 * note (facts read again, access worked out, open editors updated), new and deleted notes as an ordinary
+	 * commit by the widget's person. A command with an `id` that was applied before returns its first result and
+	 * changes nothing (a retry after a lost answer); a refused one is not remembered, so it can be tried again.
+	 * @param p - the caller (a widget key or a full device)
+	 * @param cmd - the command, as `WidgetCommandSchema` checked it
+	 * @returns per command: `{ fileId }`; add-note `{ fileId, path }`; ink `{ fileId, path, deleted }`
+	 * @throws forbidden (a note the person may only read, or outside the key's folders for a new note),
+	 *   not-found, conflict (a to-do that changed), changed (a property that changed; `detail` holds the current
+	 *   values), too-large (an Ink day over 256 KB), bad-request
+	 */
+	widgetCommand(p: Principal, cmd: WidgetCommand): unknown {
+		const reader = this.people.authorize(p);
+		if (cmd.id) {
+			const done = this.sql.all<{ result: string }>('SELECT result FROM widget_cmds WHERE device_id = ? AND cmd_id = ?', p.device, cmd.id)[0];
+			if (done) return JSON.parse(done.result);
+		}
+		const result = this.runWidgetCommand(p, reader, cmd);
+		if (cmd.id) this.sql.run('INSERT OR REPLACE INTO widget_cmds (device_id, cmd_id, result, at) VALUES (?, ?, ?, ?)', p.device, cmd.id, JSON.stringify(result), this.now());
+		return result;
+	}
+
+	/** Applies one widget command (no id bookkeeping; see `widgetCommand`) and returns its result. */
+	private runWidgetCommand(p: Principal, reader: Reader, cmd: WidgetCommand): unknown {
+		const folders = this.people.folders(p.device);
+		if (cmd.t === 'add-note') return this.addNote(p, reader, folders, cmd);
+		if (cmd.t === 'ink') return this.ink(p, reader, folders, cmd);
+		this.editableByWidget(reader, folders, cmd.fileId);
+		if (cmd.t === 'delete-note') {
+			const row = getFile(this.sql, cmd.fileId)!;
+			const [result] = this.commit(p, [{ op: 'delete', fileId: row.file_id, base: row.version }]);
+			if (!result.ok) throw new SyncError(result.code);
+			return { fileId: cmd.fileId };
+		}
+		if (cmd.t === 'set-properties') {
+			this.setProperties(p, reader, cmd);
+			return { fileId: cmd.fileId };
+		}
+		// Each segment as a document of its own; the edit lands in the segments it covers (usually one).
+		this.editSegments(p, reader, cmd.fileId, (texts, whole) => {
+			const edit = cmd.t === 'toggle-task' ? toggleTask(whole, cmd.n, cmd.done, cmd.expect) : addTask(whole, cmd.text);
+			if (edit === 'not-found' || edit === 'conflict') throw new SyncError(edit);
+			if (edit) applyChange(texts, edit.at, edit.at + edit.remove, edit.insert, 'widget');
+		});
+		return { fileId: cmd.fileId };
+	}
+
+	/** A note the widget's person may edit, inside the key's folders (outside them, it doesn't exist for the key). */
+	private editableByWidget(reader: Reader, folders: string[] | null, fileId: string): FileRow {
+		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
+		const row = getFile(this.sql, fileId)!;
+		if (folders && !inFolders(row.path, folders)) throw new SyncError('not-found');
+		return row;
+	}
+
+	/**
+	 * Loads a note's segments as documents, lets `change` edit their texts, and applies what changed as one live
+	 * edit from this widget.
+	 * @param change - edits `texts` (the segments' texts, in order); `whole` is the note's text before
+	 */
+	private editSegments(p: Principal, reader: Reader, fileId: string, change: (texts: Y.Text[], whole: string) => void, only?: number): void {
+		const keys = this.segments.layout(fileId).keys;
+		const used = only === undefined ? keys : keys.slice(only, only + 1);
+		const docs = used.map((k) => {
+			const d = new Y.Doc();
+			Y.applyUpdate(d, this.notes.state(k, Y.encodeStateVector(new Y.Doc())).update);
+			return d;
+		});
+		try {
+			const texts = docs.map((d) => textOf(d));
+			const updates = new Map<string, Uint8Array>();
+			docs.forEach((d, i) => d.on('update', (u: Uint8Array) => updates.set(used[i], u)));
+			change(texts, joinTexts(texts));
+			if (updates.size) this.applyNoteUpdates(reader, fileId, [...updates], null, `widget:${p.device}`);
+		} finally {
+			docs.forEach((d) => d.destroy());
+		}
+	}
+
+	/**
+	 * `set-properties`: the named properties' frontmatter lines, edited in place in the note's first segment
+	 * (where the frontmatter always is). Refused with `changed` when a property it sets now differs from the
+	 * value the device last saw.
+	 */
+	private setProperties(p: Principal, reader: Reader, cmd: Extract<WidgetCommand, { t: 'set-properties' }>): void {
+		const row = getFile(this.sql, cmd.fileId)!;
+		this.editSegments(
+			p,
+			reader,
+			cmd.fileId,
+			([first]) => {
+				const text = first.toString();
+				// The line editor models only the frontmatter `readFacts` reads; on anything else (a nested map, a
+				// key written twice, a list item over two lines) its edits would leave orphaned lines and break the
+				// note's frontmatter for Obsidian too. So a note it can't read is refused, untouched.
+				const read = readFacts(row.path, text);
+				if (!read.ok) throw new SyncError('bad-request');
+				if (cmd.expect) {
+					const now = read.value.properties;
+					const differs: Record<string, unknown> = {};
+					for (const name of Object.keys(cmd.set ?? {})) {
+						const seen = propIn(cmd.expect, name);
+						if (!seen) continue;
+						const current = propIn(now, name)?.value ?? null;
+						if (JSON.stringify(current) !== JSON.stringify(seen.value ?? null)) differs[name] = current;
+					}
+					if (Object.keys(differs).length) throw new SyncError('changed', undefined, differs);
+				}
+				const edits = editProperties(text, cmd);
+				if (edits === 'unreadable') throw new SyncError('bad-request');
+				// Last first, so every offset still points where it was worked out.
+				first.doc!.transact(() => {
+					for (const e of edits) {
+						if (e.remove) first.delete(e.at, e.remove);
+						if (e.insert) first.insert(e.at, e.insert);
+					}
+				}, 'widget');
+			},
+			0
+		);
+	}
+
+	/** Whether a path is taken for this reader: a live file there that they can see. */
+	private pathTaken(reader: Reader, path: string | null): boolean {
+		if (!path) return false;
+		return this.sql
+			.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', pathKey(path, 'vault', reader.person))
+			.some((row) => this.sharing.level(reader, row) !== 'hidden');
+	}
+
+	/**
+	 * `add-note`: a new note in a folder the key sees. Named as given, or from the title the calendar's way
+	 * (`nameForEvent`: a taken name gets the day, an empty title `Event <day>`), with `Title` written when the
+	 * name can't be the title.
+	 */
+	private addNote(p: Principal, reader: Reader, folders: string[] | null, cmd: Extract<WidgetCommand, { t: 'add-note' }>): { fileId: string; path: string } {
+		const properties: Record<string, string | number | boolean | string[]> = { ...(cmd.properties ?? {}) };
+		let name = cmd.name;
+		if (name === undefined) {
+			const when = parseWhen(propIn(properties, PROP.start)?.value) ?? { day: new Date(this.now()).toISOString().slice(0, 10), minutes: null };
+			const named = nameForEvent(cmd.title ?? '', when.day, when.minutes, (n) => this.pathTaken(reader, widgetNotePath(cmd.folder, n)));
+			name = named.name;
+			if (named.title !== null) properties[propIn(properties, PROP.title)?.key ?? PROP.title] = named.title;
+		}
+		const path = widgetNotePath(cmd.folder, name);
+		if (!path) throw new SyncError('bad-request');
+		if (folders && !inFolders(path, folders)) throw new SyncError('forbidden');
+		const doc = new Y.Doc();
+		textOf(doc).insert(0, noteText(properties, cmd.body ?? ''));
+		const [result] = this.commit(p, [{ op: 'note', path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime: this.now() }]);
+		doc.destroy();
+		if (!result.ok) throw new SyncError(result.code);
+		return { fileId: result.fileId, path };
+	}
+
+	/**
+	 * `ink`: strokes added (or replaced, by id) and removed in the day's Ink note, `<Ink Folder>/<day>.md` (the
+	 * folder from the Calendars note). The note is made on the first stroke and deleted when it holds nothing
+	 * more; a day past 256 KB is refused. Strokes are merged one by one into the note as it is now, so two phones
+	 * writing on the same day both keep theirs.
+	 */
+	private ink(p: Principal, reader: Reader, folders: string[] | null, cmd: Extract<WidgetCommand, { t: 'ink' }>): { fileId: string | null; path: string; deleted: boolean } {
+		const strokes = (cmd.add ?? []) as unknown[];
+		if (!strokes.every((s) => isElement(s) && s.type === 'stroke')) throw new SyncError('bad-request');
+		// The Ink Folder is typed into a note, so it gets the same checks as any path a device sends: no empty,
+		// `.` or `..` part and no hidden folder (else `../../x` would be stored outside the vault), and the
+		// reader's right to write there.
+		const path = widgetInkPath(this.inkFolder(reader), cmd.day);
+		if (!path) throw new SyncError('bad-request');
+		if (!mayWritePath(reader, path, this.configDir)) throw new SyncError('forbidden');
+		if (folders && !inFolders(path, folders)) throw new SyncError('forbidden');
+		const row = this.sql
+			.all<FileRow>("SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND kind = 'note'", pathKey(path, 'vault', reader.person))
+			.find((r) => this.sharing.level(reader, r) !== 'hidden');
+		const change = (ink: ReturnType<typeof parseInkDay>) => removeStrokes(addStrokes(ink, strokes as StrokeElement[]), cmd.remove ?? []);
+		if (!row) {
+			const empty = parseInkDay('');
+			const ink = change({ ...empty, day: [empty.day[0], cmd.height ?? empty.day[1]] });
+			if (!ink.strokes.length) return { fileId: null, path, deleted: false };
+			const text = newInkNote(cmd.day, ink);
+			if (!fitsInkLimit(text)) throw new SyncError('too-large');
+			const doc = new Y.Doc();
+			textOf(doc).insert(0, text);
+			const [result] = this.commit(p, [{ op: 'note', path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime: this.now() }]);
+			doc.destroy();
+			if (!result.ok) throw new SyncError(result.code);
+			return { fileId: result.fileId, path, deleted: false };
+		}
+		if (this.sharing.level(reader, row) !== 'edit') throw new SyncError('forbidden');
+		const before = this.segments.text(row.file_id);
+		const ink = change(parseInkDay(before));
+		if (isInkNoteDisposable(before, ink)) {
+			const [result] = this.commit(p, [{ op: 'delete', fileId: row.file_id, base: row.version }]);
+			if (!result.ok) throw new SyncError(result.code);
+			return { fileId: row.file_id, path, deleted: true };
+		}
+		const after = writeInkDay(before, ink);
+		if (!fitsInkLimit(after)) throw new SyncError('too-large');
+		if (after !== before) this.editSegments(p, reader, row.file_id, (texts) => setSegmentsText(texts, after, 'widget'));
+		return { fileId: row.file_id, path, deleted: false };
+	}
+
+	/** The Ink folder named in the Calendars note (when the person can read it), else the default. */
+	private inkFolder(reader: Reader): string {
+		const note = this.sql
+			.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', pathKey(CALENDARS_NOTE, 'vault', reader.person))
+			.find((r) => this.sharing.level(reader, r) !== 'hidden');
+		const facts = note?.facts ? (JSON.parse(note.facts) as { properties?: Record<string, unknown> }) : null;
+		return readCalendarSettings(facts?.properties ?? null).inkFolder;
+	}
+
+	/**
+	 * The note a location link names, for a linked location: found as Obsidian finds a link (the path, else the
+	 * note of that name nearest the linking note), else by an alias among notes with a location; only among
+	 * notes the reader may read.
+	 * @param names - the place property names (`locationNames`): a note "with a location" has one under any of them
+	 */
+	private linkedNote(reader: Reader, target: string, fromPath: string, names: readonly string[]): LocationNote | null {
+		const wanted = target.replace(/^\/+/, '').replace(/\.md$/i, '').toLowerCase() + '.md';
+		const folder = fromPath.includes('/') ? fromPath.slice(0, fromPath.lastIndexOf('/') + 1).toLowerCase() : '';
+		const like = '%' + wanted.replace(/[\\%_]/g, (c) => '\\' + c);
+		const readable = (r: FileRow) => this.sharing.level(reader, r) !== 'hidden';
+		const named = this.sql
+			.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND kind = 'note' AND lower(path) LIKE ? ESCAPE '\\'", like)
+			.filter((r) => {
+				const path = r.path.toLowerCase();
+				return (path === wanted || path.endsWith('/' + wanted)) && readable(r);
+			})
+			.sort((a, b) => {
+				const score = (r: FileRow) => {
+					const path = r.path.toLowerCase();
+					return path === wanted ? 0 : path === folder + wanted ? 1 : 2;
+				};
+				return score(a) - score(b) || a.path.length - b.path.length || a.path.localeCompare(b.path);
+			});
+		const note = (r: FileRow): LocationNote | null => {
+			const facts = r.facts ? (JSON.parse(r.facts) as { properties?: Record<string, unknown> }) : null;
+			return facts?.properties ? { fileId: r.file_id, path: r.path, properties: facts.properties } : null;
+		};
+		if (named.length) return note(named[0]);
+		const alias = target.toLowerCase();
+		for (const r of this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND kind = 'note' AND facts LIKE '%alias%'")) {
+			const n = note(r);
+			if (!n || !locationText(locationIn(n.properties, names)?.value)) continue;
+			if (aliasesOf(n.properties).some((a) => a.toLowerCase() === alias) && readable(r)) return n;
+		}
+		return null;
+	}
+
+	/**
+	 * @description Lists and searches the notes a device may see by name, for the Note widget's picker: a widget key
+	 * only within its folders.
+	 * @param q - text the path must hold (any capitals); empty lists every note
+	 * @returns up to `FIND_MAX` notes, by path, and whether there were more
+	 */
+	findNotes(p: Principal, q: string): { notes: { fileId: string; path: string; basename: string }[]; more: boolean } {
+		const reader = this.people.authorize(p);
+		const folders = this.people.folders(p.device);
+		const wanted = q.trim().toLowerCase();
+		const notes: { fileId: string; path: string; basename: string }[] = [];
+		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND kind = 'note' ORDER BY lower(path)");
+		for (const row of rows) {
+			if (folders && !inFolders(row.path, folders)) continue;
+			if (this.sharing.level(reader, row) === 'hidden') continue;
+			const path = this.files.shownPath(reader, row);
+			if (wanted && !path.toLowerCase().includes(wanted)) continue;
+			if (notes.length === FIND_MAX) return { notes, more: true };
+			notes.push({ fileId: row.file_id, path, basename: path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '') });
+		}
+		return { notes, more: false };
+	}
+
+	/**
+	 * @description Changes which folders a widget key sees (from a full device of its person, or an admin); its
+	 * subscriptions are worked out again at once, and the phone is told what changed.
+	 * @returns the folders as stored (`Calendar` always among them)
+	 */
+	setWidgetFolders(p: Principal, deviceId: string, folders: string[]): { folders: string[] } {
+		const stored = this.people.setFolders(this.people.authorize(p), deviceId, folders);
+		this.subs.recheckDevice(deviceId);
+		this.deliverSubs();
+		return { folders: stored };
+	}
+
+	/** The calling device as the server knows it: a widget key reads its folders here, and its person's name. */
+	device(p: Principal): { deviceId: string; personId: string; personName: string; name: string; kind: 'full' | 'widget'; folders: string[] | null } {
+		this.people.authorize(p);
+		const d = this.people.device(p.device)!;
+		const folders = this.people.folders(p.device);
+		const personName = this.people.person(d.person_id)?.name ?? '';
+		return { deviceId: d.device_id, personId: d.person_id, personName, name: d.name, kind: folders ? 'widget' : 'full', folders };
+	}
+
+	/** The calling device removes itself (the phone app's "Unpair"; a widget key can't use `revokeDevice`). */
+	unpair(p: Principal): void {
+		this.people.revokeDevice(this.people.authorize(p), p.device, p.device);
+		this.subs.dropDevices({ device: p.device });
+		this.kick((c) => c.principal.device === p.device);
+	}
+
+	/** The phone app's report on its reminders: on or off, and how far ahead they're planned (ms, or null). */
+	reportReminders(p: Principal, on: boolean, plannedUntil: number | null): void {
+		this.people.authorize(p);
+		this.sql.run(
+			'INSERT OR REPLACE INTO reminder_status (device_id, person_id, on_, planned_until, at) VALUES (?, ?, ?, ?, ?)',
+			p.device,
+			p.person,
+			on ? 1 : 0,
+			plannedUntil,
+			this.now()
+		);
+	}
+
+	/** The latest report of each of the caller's person's phones (devices still paired), newest first. */
+	reminderStatus(p: Principal): { phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number }[] } {
+		const reader = this.people.authorize(p);
+		const rows = this.sql.all<{ device_id: string; name: string; on_: number; planned_until: number | null; at: number }>(
+			`SELECT r.device_id, d.name, r.on_, r.planned_until, r.at FROM reminder_status r JOIN devices d ON d.device_id = r.device_id
+			 WHERE r.person_id = ? AND d.revoked = 0 AND d.person_id = r.person_id ORDER BY r.at DESC`,
+			reader.person
+		);
+		return { phones: rows.map((r) => ({ deviceId: r.device_id, name: r.name, on: !!r.on_, plannedUntil: r.planned_until, at: r.at })) };
+	}
+
+	/** Throws unless the caller is an admin (for server-wide settings, which the Worker keeps). */
+	requireAdmin(p: Principal): void {
+		if (!this.people.authorize(p).admin) throw new SyncError('forbidden');
+	}
+
+	/** Requests and writes per hour, newest first (admins only): the request budget and the diagnostics. */
+	usage(p: Principal, hours = 48) {
+		this.requireAdmin(p);
+		return this.meter.report(Math.min(Math.max(1, Math.floor(hours)), 24 * 14));
+	}
+
+	/** Before inviting someone (admins only): how many of the vault's shared files they would see. */
+	invitePreview(p: Principal): { files: number; edit: number; read: number; hidden: number } {
+		if (!this.people.authorize(p).admin) throw new SyncError('forbidden');
+		return this.sharing.previewNewcomer();
+	}
+
+	invite(p: Principal, kind: 'person' | 'device' | 'widget', admin?: boolean, folders?: string[]): string {
+		return this.people.invite(this.people.authorize(p), kind, admin, folders);
+	}
+
+	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */
+	setRecovery(p: Principal, hash: string): { created: number } {
+		if (!/^[0-9a-f]{64}$/.test(hash)) throw new SyncError('bad-request');
+		return this.people.setRecovery(this.people.authorize(p), hash);
+	}
+
+	recovery(p: Principal): { created: number | null } {
+		return this.people.recovery(this.people.authorize(p));
+	}
+
+	/** This device's unseen notices (the same as in "welcome"), for a device without a socket. */
+	notices(p: Principal) {
+		this.people.authorize(p);
+		return this.people.notices(p.person, p.device);
+	}
+
+	seeNotices(p: Principal, id: number): void {
+		this.people.authorize(p);
+		this.people.seeNotices(p.device, id);
+	}
+
+	cancelRecovery(p: Principal): void {
+		this.people.cancelRecovery(this.people.authorize(p));
+	}
+
+	listPeople(p: Principal) {
+		this.people.authorize(p);
+		return this.people.list();
+	}
+
+	revokeDevice(p: Principal, deviceId: string): void {
+		this.people.revokeDevice(this.people.authorize(p), deviceId, p.device);
+		this.subs.dropDevices({ device: deviceId });
+		this.kick((c) => c.principal.device === deviceId);
+	}
+
+	/** Removes a person: their devices stop, and their shared files go to the admin who removed them. */
+	removePerson(p: Principal, personId: string): void {
+		const reader = this.people.authorize(p);
+		this.sql.tx(() => {
+			this.people.remove(reader, personId);
+			this.subs.dropDevices({ person: personId });
+			const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE owner = ? AND deleted = 0', personId);
+			for (const row of rows) {
+				if (row.scope === 'person') {
+					this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
+					// Their versions start their time too, so the clean-up frees them later.
+					this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
+					this.files.log(row.file_id, 'delete', row.path, null, personId);
+				} else {
+					const chain = JSON.stringify([...handedFrom(row), personId]);
+					// The new owner never sees versions from before: they may hold text that was hidden from them.
+					this.sql.run('UPDATE files SET owner = ?, handed_from = ?, version = version + 1, history_from = ? WHERE file_id = ?', reader.person, chain, this.now(), row.file_id);
+					this.history.dropFile(row.file_id);
+					this.sql.run('DELETE FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person);
+					this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, reader.person);
+				}
+			}
+			this.sql.run('DELETE FROM access WHERE person_id = ?', personId);
+			this.sharing.handOverRules(personId, reader.person);
+			for (const row of rows) if (row.scope !== 'person') this.sharing.recompute(row.file_id, null);
+		});
+		this.enforceOpen();
+		this.kick((c) => c.principal.person === personId);
+		this.announceHead();
+	}
+
+	// ── Files ───────────────────────────────────────────────────────────
+
+	missing(p: Principal, hashes: string[]): string[] {
+		this.people.authorize(p);
+		return this.files.missing(hashes);
+	}
+
+	/** Called by the Worker after it stored a chunk in R2 and checked its hash. */
+	chunkPresent(p: Principal, hash: string, size: number): void {
+		this.people.authorize(p);
+		this.files.chunkPresent(hash, size);
+	}
+
+	canReadChunk(p: Principal, hash: string): boolean {
+		return this.files.canReadChunk(this.people.authorize(p), hash);
+	}
+
+	/** `facts`: what the Worker read from whole-file notes, one entry per op (null for the rest). */
+	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | null)[] = [], marker = 0): CommitResult[] {
+		const reader = this.people.authorize(p);
+		const hold = marker > this.appliedMark(p.device) ? { device: p.device, mark: marker } : null;
+		// A note about to be deleted: its text now, kept as a version so its owner can bring it back.
+		const deleting = new Map<string, string>();
+		for (const op of ops) {
+			if (op.op !== 'delete') continue;
+			const row = getFile(this.sql, op.fileId);
+			if (row?.kind === 'note' && !row.deleted) deleting.set(op.fileId, this.segments.text(op.fileId));
+		}
+		const results = this.files.commit(
+			reader,
+			ops,
+			{ create: (fileId, updates, path) => this.segments.create(fileId, updates, path) },
+			facts,
+			hold
+		);
+		for (const [i, r] of results.entries()) {
+			const op = ops[i];
+			if (r.ok && op.op === 'delete') {
+				const text = deleting.get(r.fileId);
+				if (text) this.history.keep(r.fileId, text, reader.person);
+				this.closeEverywhere(r.fileId, 'deleted');
+			}
+		}
+		// A folder's marks moving can hide files from others at once: close their open copies, as a rule change does.
+		if (ops.some((op) => op.op === 'folder')) this.enforceOpen();
+		if (results.some((r) => r.ok)) this.announceHead();
+		return results;
+	}
+
+	changes(p: Principal, since: number): { entries: LogEntry[]; next: number; more: boolean } {
+		return this.files.changes(this.people.authorize(p), since);
+	}
+
+	snapshot(p: Principal): { files: FileMeta[]; head: number } {
+		return this.files.snapshot(this.people.authorize(p));
+	}
+
+	file(p: Principal, fileId: string): FileMeta {
+		return this.files.file(this.people.authorize(p), fileId);
+	}
+
+	// ── Notes ───────────────────────────────────────────────────────────
+
+	/**
+	 * HTTP fallback and catch-up for closed notes: what a device with `sv` is missing of one segment (`key`: the
+	 * file id for a note in one segment). A segment no longer in the note's layout is refused (old-epoch).
+	 */
+	noteState(p: Principal, key: string, sv: string): { update: string; sv: string } {
+		const reader = this.people.authorize(p);
+		const fileId = fileOfKey(key);
+		this.readable(reader, fileId);
+		if (!this.segments.layout(fileId).keys.includes(key)) throw new SyncError('old-epoch');
+		const state = this.notes.state(key, fromBase64(sv));
+		return { update: toBase64(state.update), sv: toBase64(state.sv) };
+	}
+
+	noteUpdate(p: Principal, key: string, update: string): void {
+		const reader = this.people.authorize(p);
+		this.applyNoteUpdate(reader, key, fromBase64(update), null, `${p.device}:sync`);
+	}
+
+	/** A note's segments, in order. */
+	noteLayout(p: Principal, fileId: string): { layout: number; keys: string[] } {
+		this.readable(this.people.authorize(p), fileId);
+		return this.segments.layout(fileId);
+	}
+
+	/** A device's layout change (a segment grew past twice the target): checked, applied, then announced. */
+	proposeLayout(p: Principal, fileId: string, base: number, replace: string[], svs: string[], updates: string[]): { layout: number; keys: string[] } {
+		const reader = this.people.authorize(p);
+		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
+		const row = getFile(this.sql, fileId)!;
+		const result = this.sql.tx(() => {
+			const r = this.segments.propose(fileId, base, replace, svs.map(fromBase64), updates.map(fromBase64), row.path, !!row.private);
+			this.noteFactsChanged(reader, row, r.facts);
+			this.files.log(fileId, 'note', row.path);
+			return r.layout;
+		});
+		this.announceLayout(fileId, result);
+		this.announceHead();
+		return result;
+	}
+
+	private announceLayout(fileId: string, layout: { layout: number; keys: string[] }): void {
+		const row = getFile(this.sql, fileId);
+		if (!row) return;
+		const msg = JSON.stringify({ t: 'layout', file: fileId, layout: layout.layout, keys: layout.keys } satisfies ServerMessage);
+		for (const c of this.options.conns()) if (c.open.has(fileId) && this.levelOf(c, row) !== 'hidden') c.send(msg);
+	}
+
+	/** After a note's facts were read again: stored, access worked out, embeds updated. */
+	private noteFactsChanged(reader: Reader, row: FileRow, facts: { facts: string }): void {
+		// Typing that leaves the properties, tasks and embeds as they were changes nothing here.
+		if (facts.facts === row.facts) return;
+		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
+		const embedsBefore = embedsOf(row.facts ?? '{}');
+		this.sharing.recompute(row.file_id, reader.person);
+		const embeds = embedsOf(facts.facts);
+		if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, reader.person);
+	}
+
+	// ── Sockets ─────────────────────────────────────────────────────────
+
+	connected(conn: Conn): void {
+		try {
+			this.people.authorize(conn.principal);
+			// A widget app's limited key has no socket: it fetches its subscriptions when woken.
+			if (this.people.limited(conn.principal.device)) conn.close(4003, 'forbidden');
+		} catch {
+			conn.close(4001, 'unauthorized');
+		}
+	}
+
+	message(conn: Conn, data: string | ArrayBuffer | Uint8Array): void {
+		this.meter.message();
+		this.tick();
+		let reader: Reader;
+		try {
+			reader = this.people.authorize(conn.principal);
+			if (this.people.limited(conn.principal.device)) throw new SyncError('forbidden');
+		} catch {
+			conn.close(4003, 'revoked');
+			return;
+		}
+		try {
+			if (typeof data === 'string') this.control(conn, reader, data);
+			else this.frame(conn, reader, data);
+		} catch (e) {
+			const code = e instanceof SyncError ? e.code : 'bad-request';
+			// A refused edit names its note, so the device can deal with it rather than lose it.
+			const frame = typeof data === 'string' ? null : decodeFrame(data);
+			const file = frame && frame.type !== FRAME.awareness ? fileOfKey(frame.file) : undefined;
+			conn.send(JSON.stringify({ t: 'error', code, ...(file ? { file } : {}) } satisfies ServerMessage));
+		}
+	}
+
+	private control(conn: Conn, reader: Reader, text: string): void {
+		const msg = parse(ClientMessage, safeJson(text));
+		if (!msg) throw new SyncError('bad-request');
+		if (msg.t === 'hello') {
+			// The welcome answers the device's hello, so it can't be sent before the device is listening.
+			if (msg.v !== PROTOCOL_VERSION) {
+				conn.close(4026, 'outdated-client');
+				return;
+			}
+			const welcome: ServerMessage = {
+				t: 'welcome',
+				person: conn.principal.person,
+				device: conn.principal.device,
+				head: this.files.head(),
+				mark: this.appliedMark(conn.principal.device),
+				version: SERVER_VERSION,
+				notices: this.people.notices(conn.principal.person, conn.principal.device)
+			};
+			conn.send(JSON.stringify(welcome));
+			return;
+		}
+		if (msg.t === 'close') {
+			conn.open.delete(msg.file);
+			conn.save();
+			return;
+		}
+		if (msg.t === 'mark') {
+			// Messages on one socket are handled in order, so every edit frame before this one is applied.
+			this.applyMark(conn.principal.device, msg.n);
+			return;
+		}
+		if (msg.t === 'subscribe') {
+			const answer = this.subs.register(reader, conn.principal.device, msg.sub);
+			conn.send(JSON.stringify({ t: 'sub-answer', ...answer } satisfies ServerMessage));
+			return;
+		}
+		if (msg.t === 'unsubscribe') {
+			this.subs.unregister(conn.principal.device, msg.id);
+			return;
+		}
+		const level = this.readable(reader, msg.file);
+		const layout = this.segments.layout(msg.file);
+		conn.open.add(msg.file);
+		conn.save();
+		const lvl = level === 'edit' ? 'edit' : 'read';
+		if (layout.keys.length === 1 && layout.keys[0] === msg.file) {
+			const state = this.notes.state(msg.file, fromBase64(msg.sv));
+			conn.send(JSON.stringify({ t: 'opened', file: msg.file, update: toBase64(state.update), sv: toBase64(state.sv), level: lvl, layout: layout.layout, keys: layout.keys } satisfies ServerMessage));
+			return;
+		}
+		// In segments: each segment's state vector now, then what the device lacks, one frame per segment, so no
+		// message ever holds the whole note.
+		const svs: Record<string, string> = {};
+		const missing: [string, Uint8Array][] = [];
+		for (const key of layout.keys) {
+			const theirs = msg.svs?.[key];
+			const state = this.notes.state(key, theirs ? fromBase64(theirs) : Y.encodeStateVector(new Y.Doc()));
+			svs[key] = toBase64(state.sv);
+			missing.push([key, state.update]);
+		}
+		conn.send(JSON.stringify({ t: 'opened', file: msg.file, update: '', sv: '', level: lvl, layout: layout.layout, keys: layout.keys, svs } satisfies ServerMessage));
+		for (const [key, update] of missing) if (update.length > 2) conn.send(encodeFrame({ type: FRAME.update, file: key, payload: update }));
+	}
+
+	private frame(conn: Conn, reader: Reader, data: ArrayBuffer | Uint8Array): void {
+		const frame = decodeFrame(data);
+		// `file` is a segment's key; the note is open by its file id.
+		const fileId = frame ? fileOfKey(frame.file) : '';
+		if (!frame || !conn.open.has(fileId)) throw new SyncError('bad-request');
+		if (frame.type === FRAME.update || frame.type === FRAME.updates) {
+			let parts: [string, Uint8Array][] | null = [[frame.file, frame.payload]];
+			if (frame.type === FRAME.updates) {
+				// One edit over several segments of this note: its `file` is the note, every key one of its segments.
+				parts = decodeUpdates(frame.payload);
+				if (!parts || frame.file !== fileId || parts.some(([k]) => fileOfKey(k) !== fileId)) throw new SyncError('bad-request');
+			}
+			try {
+				this.applyNoteUpdates(reader, fileId, parts, conn, `${conn.principal.device}:live`);
+			} catch (e) {
+				// An update for a segment the layout replaced: the device gets the current layout and catches up.
+				if (e instanceof SyncError && e.code === 'old-epoch') {
+					const layout = this.segments.layout(fileId);
+					conn.send(JSON.stringify({ t: 'layout', file: fileId, layout: layout.layout, keys: layout.keys } satisfies ServerMessage));
+					return;
+				}
+				throw e;
+			}
+			return;
+		}
+		// Cursors: passed on to everyone else who has the note open and may read it.
+		this.readable(reader, fileId);
+		const row = getFile(this.sql, fileId)!;
+		const out = encodeFrame(frame);
+		for (const other of this.options.conns()) {
+			if (other === conn || !other.open.has(fileId)) continue;
+			if (this.levelOf(other, row) !== 'hidden') other.send(out);
+		}
+	}
+
+	/**
+	 * One live edit: applied, facts read again, access worked out, and only then stored and passed on, with no
+	 * outside call in between. Text typed after `Private: true` never reaches anyone who just lost access.
+	 */
+	private applyNoteUpdate(reader: Reader, key: string, update: Uint8Array, from: Conn | null, source: string): void {
+		this.applyNoteUpdates(reader, fileOfKey(key), [[key, update]], from, source);
+	}
+
+	/**
+	 * Updates to one or more segments of a note, as one edit: all are applied, or (one refused: past the cap, or a
+	 * segment the layout replaced) none, so an edit over a boundary never lands half.
+	 */
+	/** `source`: the device (or widget key) the change came from, for history; null keeps no version (a restore). */
+	private applyNoteUpdates(reader: Reader, fileId: string, parts: [string, Uint8Array][], from: Conn | null, source: string | null): void {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
+		const level = this.sharing.level(reader, row);
+		if (level === 'hidden') throw new SyncError('not-found');
+		if (level !== 'edit') throw new SyncError('forbidden');
+		let split: { layout: number; keys: string[] } | null = null;
+		let logged = true;
+		const changed: [string, Uint8Array][] = [];
+		let result: true | null;
+		try {
+			result = this.sql.tx(() => {
+				const keysBefore = this.segments.layout(fileId).keys;
+				// Each changed segment's text from before this edit (the first, if one is changed twice).
+				const pre = new Map<string, string>();
+				const post = new Map<string, string>();
+				let facts: NoteFacts | null = null;
+				for (const [key, update] of parts) {
+					const applied = this.segments.apply(key, update, row.path, false);
+					if (!applied) continue;
+					changed.push([key, update]);
+					if (!pre.has(key)) pre.set(key, applied.before);
+					post.set(key, applied.after);
+					// Each is the whole note's facts after that part: the last one stands.
+					if (applied.facts) facts = applied.facts;
+				}
+				if (!changed.length) return null;
+				if (source !== null) {
+					// How much this edit took out: worked out only when the cheaper checks leave it to decide.
+					const cut = () => {
+						let removed = 0;
+						let base = 0;
+						for (const [key, was] of pre) {
+							removed += changeBetween(was, post.get(key)!)?.remove ?? 0;
+							base += was.length;
+						}
+						return { removed, base };
+					};
+					if (this.history.due(fileId, source, cut)) {
+						// The whole note as it was: the changed segments' earlier texts, the rest as they are.
+						const before = keysBefore.map((k) => pre.get(k) ?? this.notes.text(k)).join('');
+						if (before !== '') this.history.keep(fileId, before, reader.person);
+					}
+					this.history.changedBy(fileId, source);
+				}
+				if (facts) this.noteFactsChanged(reader, row, facts);
+				// Near the hard cap, the server splits the segment itself, from its own current text.
+				for (const [key] of changed) {
+					const near = this.segments.splitIfNear(key, row.path, false);
+					if (near) {
+						this.noteFactsChanged(reader, getFile(this.sql, fileId)!, near.facts);
+						split = near.layout;
+						break;
+					}
+				}
+				logged = this.logNote(fileId, row.path);
+				return true;
+			});
+		} catch (e) {
+			// The transaction stored none of it; the documents in memory may hold the parts before the refused one.
+			if (parts.length > 1) this.segments.forget(fileId);
+			throw e;
+		}
+		if (!result) return;
+		const updated = getFile(this.sql, fileId)!;
+		// Passed on one segment at a time: every device reads those, and each part is whole on its own.
+		const outs = changed.map(([key, update]) => encodeFrame({ type: FRAME.update, file: key, payload: update }));
+		for (const other of this.options.conns()) {
+			if (!other.open.has(fileId) || other === from) continue;
+			if (this.levelOf(other, updated) === 'hidden') {
+				other.open.delete(fileId);
+				other.save();
+				other.send(JSON.stringify({ t: 'closed', file: fileId, reason: 'hidden' } satisfies ServerMessage));
+			} else for (const out of outs) other.send(out);
+		}
+		if (split) this.announceLayout(fileId, split);
+		if (logged) this.announceHead();
+	}
+
+	/**
+	 * Logs a live note's change, unless it was logged less than `noteLogMs` ago: then once that time is up (by
+	 * `tick`), so typing doesn't make every other device fetch the log each second. Subscriptions hear at once.
+	 * Returns whether it was logged now.
+	 */
+	private logNote(fileId: string, path: string): boolean {
+		const wait = this.options.noteLogMs ?? LIMITS.noteLogMs;
+		const last = this.sql.all<{ at: number }>("SELECT at FROM log WHERE file_id = ? AND action = 'note' AND person IS NULL ORDER BY seq DESC LIMIT 1", fileId)[0]?.at;
+		if (wait <= 0 || last === undefined || this.now() - last >= wait) {
+			this.files.log(fileId, 'note', path);
+			if (this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null) this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', fileId);
+			return true;
+		}
+		const pending = this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d;
+		if (pending == null) this.sql.run('UPDATE files SET log_due = ? WHERE file_id = ?', last + wait, fileId);
+		this.subs.touched(fileId);
+		return false;
+	}
+
+	/** Live notes whose log entry is due (see `logNote`). Returns how many were logged. */
+	private logDueNotes(): number {
+		const due = this.sql.all<{ file_id: string; path: string; deleted: number }>(
+			'SELECT file_id, path, deleted FROM files WHERE log_due IS NOT NULL AND log_due <= ?',
+			this.now()
+		);
+		for (const f of due) {
+			if (!f.deleted) this.files.log(f.file_id, 'note', f.path);
+			this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', f.file_id);
+		}
+		return due.length;
+	}
+
+	/**
+	 * The same over HTTP, from a device without a socket: it sends this only once its edits went over HTTP and
+	 * were answered (so they're applied), with nothing on a socket that could still be on its way.
+	 */
+	mark(p: Principal, n: number): void {
+		this.people.authorize(p);
+		this.applyMark(p.device, n);
+	}
+
+	private applyMark(device: string, n: number): void {
+		this.sql.tx(() => {
+			this.sql.run('UPDATE devices SET applied_mark = MAX(applied_mark, ?) WHERE device_id = ?', n, device);
+			this.sharing.marked(device, n);
+		});
+	}
+
+	private appliedMark(device: string): number {
+		return this.sql.all<{ m: number }>('SELECT applied_mark AS m FROM devices WHERE device_id = ?', device)[0]?.m ?? 0;
+	}
+
+	private readable(reader: Reader, fileId: string) {
+		const row = getFile(this.sql, fileId);
+		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
+		const level = this.sharing.level(reader, row);
+		if (level === 'hidden') throw new SyncError('not-found');
+		return level;
+	}
+
+	private levelOf(conn: Conn, row: FileRow) {
+		const reader = this.people.readerFor(conn.principal.person);
+		return reader ? this.sharing.level(reader, row) : 'hidden';
+	}
+
+	private closeEverywhere(fileId: string, reason: 'deleted' | 'hidden'): void {
+		for (const c of this.options.conns()) {
+			if (!c.open.delete(fileId)) continue;
+			c.save();
+			c.send(JSON.stringify({ t: 'closed', file: fileId, reason } satisfies ServerMessage));
+		}
+		this.segments.forget(fileId);
+	}
+
+	/** Closes every open note a connection may no longer read (after a rule change or a wait ended). */
+	private enforceOpen(): void {
+		for (const c of this.options.conns()) {
+			for (const fileId of [...c.open]) {
+				const row = getFile(this.sql, fileId);
+				if (row && !row.deleted && this.levelOf(c, row) !== 'hidden') continue;
+				c.open.delete(fileId);
+				c.save();
+				c.send(JSON.stringify({ t: 'closed', file: fileId, reason: 'hidden' } satisfies ServerMessage));
+			}
+		}
+	}
+
+	private announceHead(): void {
+		this.deliverSubs();
+		const msg = JSON.stringify({ t: 'head', head: this.files.head() } satisfies ServerMessage);
+		for (const c of this.options.conns()) c.send(msg);
+	}
+
+	private kick(match: (c: Conn) => boolean): void {
+		for (const c of this.options.conns()) if (match(c)) c.close(4003, 'revoked');
+	}
+}
+
+function safeJson(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return null;
+	}
+}
