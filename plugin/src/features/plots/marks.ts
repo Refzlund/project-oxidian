@@ -11,9 +11,12 @@
 	  `1/$x` changes sign at 0 and `1/$x^2` peaks there, but neither has a zero or a maximum: after
 	  refining, a zero must be (nearly) 0 and a peak must stay near the samples around it, or it's a pole.
 	→ NOTE: two marks closer than a millionth of the range are one mark (a root found from both sides).
+	→ NOTE: with a `limit`, a curve (or pair of curves) whose search runs past the drawing's time gets no
+	  marks at all rather than the ones found before time ran out, and the rest aren't searched.
 */
 
 import type { MarkKind } from './plot-source'
+import type { WorkLimit } from './work-limit'
 
 /** A function of one variable, `null` where it isn't defined. */
 export type RealFunction = (x: number) => number | null
@@ -196,33 +199,43 @@ export const maxCrossingCurves = 6
  * @param curves - the plot's curves in order; `null` for curves that aren't `y = …` (parametric, polar)
  * @param kinds - which marks were asked for
  * @param range - the x range the curves are drawn over
+ * @param limit - the drawing's time; sets `limit.marksLeftOut` when some marks are dropped for it
  */
-export function plotMarks(curves: (RealFunction | null)[], kinds: readonly MarkKind[], range: readonly [number, number]): Mark[] {
+export function plotMarks(curves: (RealFunction | null)[], kinds: readonly MarkKind[], range: readonly [number, number], limit?: WorkLimit): Mark[] {
 	const marks: Mark[] = []
 	const want = new Set<MarkKind>(kinds)
+	// Past the time, every evaluation answers "undefined", and `kept` drops what that curve's search found.
+	const timed = (f: RealFunction): RealFunction => (x) => (limit?.spent() ? null : f(x))
+	const kept = (found: Mark[]) => {
+		if (limit?.spent()) limit.marksLeftOut = true
+		else marks.push(...found)
+	}
 	// (Bounded work: each scan is ~2,000 evaluations, and pairs grow with the square of the curves.)
 	let marked = 0
-	curves.forEach((f, curve) => {
-		if (!f || marked++ >= maxMarkedCurves) return
+	curves.forEach((plain, curve) => {
+		if (!plain || marked++ >= maxMarkedCurves) return
+		const f = timed(plain)
+		const found: Mark[] = []
 		const extremes = want.has('zeros') || want.has('extremes') ? findExtremes(f, range) : []
 		if (want.has('zeros')) {
 			const zeros = findZeros(f, range)
-			for (const x of zeros) marks.push({ kind: 'zero', x, y: 0, curve })
+			for (const x of zeros) found.push({ kind: 'zero', x, y: 0, curve })
 			// A touching zero (a minimum or maximum of 0) is a zero the sign test can't see.
 			const near = (range[1] - range[0]) * 1e-6
 			for (const e of extremes) {
-				if (Math.abs(e.y) <= 1e-12 && !zeros.some((z) => Math.abs(z - e.x) <= near)) marks.push({ kind: 'zero', x: e.x, y: 0, curve })
+				if (Math.abs(e.y) <= 1e-12 && !zeros.some((z) => Math.abs(z - e.x) <= near)) found.push({ kind: 'zero', x: e.x, y: 0, curve })
 			}
 		}
 		if (want.has('extremes')) {
-			for (const e of extremes) marks.push({ kind: e.kind, x: e.x, y: e.y, curve })
+			for (const e of extremes) found.push({ kind: e.kind, x: e.x, y: e.y, curve })
 		}
+		kept(found)
 	})
 	if (want.has('intersections')) {
-		const crossing = curves.flatMap((f, i) => (f ? [{ f, i }] : [])).slice(0, maxCrossingCurves)
+		const crossing = curves.flatMap((f, i) => (f ? [{ f: timed(f), i }] : [])).slice(0, maxCrossingCurves)
 		for (const [k, a] of crossing.entries()) {
 			for (const b of crossing.slice(k + 1)) {
-				for (const p of findIntersections(a.f, b.f, range)) marks.push({ kind: 'intersection', x: p.x, y: p.y, curve: a.i, other: b.i })
+				kept(findIntersections(a.f, b.f, range).map((p) => ({ kind: 'intersection' as const, x: p.x, y: p.y, curve: a.i, other: b.i })))
 			}
 		}
 	}

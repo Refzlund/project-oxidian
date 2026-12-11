@@ -8,7 +8,9 @@
 	changes sign, by straight-line interpolation along the cell's edges.
 
 	→ KEY: work is bounded by the grid: at most `maxGridCells` cells for all a plot's implicit curves and
-	  regions together (`gridSize`), one evaluation per grid corner and one per crossing found.
+	  regions together (`gridSize`), one evaluation per grid corner and a few per crossing found. A slow
+	  difference (one reading spreadsheet cells) gets a coarser grid (`affordableGrid`), and once the
+	  drawing's time is up a crossing is placed by the straight line alone (`work-limit.ts`).
 	→ KEY: a sign change is believed only where the difference really is (nearly) 0 on the edge (`edgeRoot`:
 	  the straight-line guess, else halving the edge). At a pole (`TAN($x) = $y`) the sign flips across the
 	  asymptote but the value there is huge, so no false segment is drawn along it.
@@ -19,6 +21,7 @@
 */
 
 import type { PlanePoint } from './sampling'
+import type { WorkLimit } from './work-limit'
 
 /** A function of a point of the plane, `null` where it isn't defined. */
 export type PlaneFunction = (x: number, y: number) => number | null
@@ -58,6 +61,38 @@ export function gridSize(width: number, height: number, count: number): { cols: 
 		rows = Math.max(2, Math.floor(rows * shrink))
 	}
 	return { cols, rows }
+}
+
+/**
+ * A grid no finer than `limit` leaves time for: `cols × rows` when it does, else fewer cells of the same
+ * shape (at least 4 × 4), with `limit.coarser` set. The cost of one evaluation is measured on rows of
+ * the grid first: the faster of two, after a few untimed points (the first calls of a new function, and
+ * a pause to collect garbage, are many times slower than the rest). A slow function is timed on part of
+ * one row only, so measuring takes at most a tenth of the time left.
+ * @param share - the part of the time left this grid may use (1 / the grids still to sample)
+ */
+export function affordableGrid(g: PlaneFunction, x: readonly [number, number], y: readonly [number, number], size: { cols: number; rows: number }, limit: WorkLimit, share: number): { cols: number; rows: number } {
+	const probes = size.cols + 1
+	for (let i = 0; i < 8; i++) g(x[0] + ((x[1] - x[0]) * i) / 8, y[0])
+	const measuring = limit.left() / 10
+	/** The time one evaluation took along the row a part `at` of the way up, and whether the row was cut short. */
+	const row = (at: number) => {
+		const py = y[0] + (y[1] - y[0]) * at
+		const started = limit.now()
+		let count = 0
+		while (count < probes && limit.now() - started < measuring) g(x[0] + ((x[1] - x[0]) * count++) / size.cols, py)
+		return { each: (limit.now() - started) / Math.max(1, count), short: count < probes }
+	}
+	const first = row(1 / 3)
+	// (A row too slow to finish is no pause: no need for a second.)
+	const perEvaluation = first.short ? first.each : Math.min(first.each, row(2 / 3).each)
+	const corners = (size.cols + 1) * (size.rows + 1)
+	// (Refining the crossings costs a few evaluations each: allow a quarter more than the corners.)
+	const affordable = perEvaluation > 0 ? (limit.left() * share) / (1.25 * perEvaluation) : Infinity
+	if (corners <= affordable) return size
+	limit.coarser = true
+	const scale = Math.sqrt(affordable / corners)
+	return { cols: Math.max(4, Math.floor(size.cols * scale)), rows: Math.max(4, Math.floor(size.rows * scale)) }
 }
 
 /** Samples `g` at every corner of a `cols × rows` grid over `x` × `y`. */
@@ -109,11 +144,15 @@ const edgeHalvings = 40
  * `TAN($x) = $y` changes sign across its asymptote without being 0). The straight-line crossing is kept when
  * `g` is nearer 0 there than at either end; otherwise the edge is halved towards the sign change until `g`
  * is close to 0 (a real crossing the straight line misplaced, where the curve bends inside the cell) or the
- * edge is used up with `g` still large (a pole).
+ * edge is used up with `g` still large (a pole). Once `limit`'s time is up: the straight-line crossing, unchecked.
  */
-function edgeRoot(g: PlaneFunction, first: Corner, second: Corner): PlanePoint | null {
+function edgeRoot(g: PlaneFunction, first: Corner, second: Corner, limit: WorkLimit | undefined): PlanePoint | null {
 	const [a, b] = ordered(first, second)
 	const guess = crossing(a, b)
+	if (limit?.spent()) {
+		limit.coarser = true
+		return guess
+	}
 	const small = Math.min(Math.abs(a.v), Math.abs(b.v))
 	const atGuess = g(guess.x, guess.y)
 	if (atGuess !== null && Number.isFinite(atGuess) && Math.abs(atGuess) <= small * 0.5) return guess
@@ -140,9 +179,10 @@ function edgeRoot(g: PlaneFunction, first: Corner, second: Corner): PlanePoint |
 /**
  * The curve where `g` is 0, as straight segments, one or two per grid cell it passes through.
  * @param g - checked again at each crossing (see the section note)
+ * @param limit - the drawing's time; absent: every crossing is checked
  * @returns segments as pairs of points in the plane
  */
-export function contourSegments(g: PlaneFunction, grid: Grid): [PlanePoint, PlanePoint][] {
+export function contourSegments(g: PlaneFunction, grid: Grid, limit?: WorkLimit): [PlanePoint, PlanePoint][] {
 	const segments: [PlanePoint, PlanePoint][] = []
 	const tiny = Math.hypot((grid.x[1] - grid.x[0]) / grid.cols, (grid.y[1] - grid.y[0]) / grid.rows) * 1e-9
 	for (let j = 0; j < grid.rows; j++) {
@@ -157,7 +197,7 @@ export function contourSegments(g: PlaneFunction, grid: Grid): [PlanePoint, Plan
 				const a = corners[e]
 				const b = corners[(e + 1) % 4]
 				if (a.v > 0 === b.v > 0) continue
-				const p = edgeRoot(g, a, b)
+				const p = edgeRoot(g, a, b, limit)
 				if (p) cuts.push(p)
 			}
 			// (Shorter than a billionth of a cell is no segment: two cuts at the same corner, apart only by rounding.)

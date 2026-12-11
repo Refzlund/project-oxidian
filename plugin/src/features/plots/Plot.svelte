@@ -89,6 +89,9 @@
 		{#if layout.message}
 			<text class="oxidian-chart-message" x={plot.x + plot.width / 2} y={plot.y + plot.height / 2} text-anchor="middle" dominant-baseline="central">{layout.message}</text>
 		{/if}
+		{#if layout.notice}
+			<text class="oxidian-chart-message oxidian-plot-notice" x={plot.x + plot.width - 4} y={plot.y + 4} text-anchor="end" dominant-baseline="hanging">{layout.notice}</text>
+		{/if}
 
 		{#each layout.legend.items as item (item.key)}
 			{@const cy = item.y + legendRow / 2}

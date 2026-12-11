@@ -2647,6 +2647,9 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 .oxidian-chart .oxidian-chart-message {
 	fill: var(--text-muted);
 }
+.oxidian-chart .oxidian-plot-notice {
+	font-size: var(--font-smallest);
+}
 .oxidian-chart-line {
 	fill: none;
 	stroke-width: 2;

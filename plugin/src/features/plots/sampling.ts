@@ -13,8 +13,11 @@
 	  `TAN($x)`) or a step's doesn't, and then the line breaks there instead of joining the two sides.
 	→ NOTE: work is bounded: at most `maxDepth` halvings per starting interval and `budget` evaluations a
 	  curve, so a curve that wiggles without end (`SIN(1/$x)` near 0) costs a fixed amount and is drawn as
-	  well as that buys.
+	  well as that buys. With a `limit`, once its time is up each starting interval is drawn as a straight
+	  line (`work-limit.ts`).
 */
+
+import type { WorkLimit } from './work-limit'
 
 /** A point of the plane, in the plot's own units. */
 export interface PlanePoint {
@@ -52,6 +55,8 @@ export interface SampleOptions {
 	tolerance?: number
 	/** The most evaluations for the whole curve (default 30 000). */
 	budget?: number
+	/** The drawing's time; once it's up, no more refining (and `limit.coarser` is set). Absent: no limit. */
+	limit?: WorkLimit
 }
 
 /** How many more halvings the jump test makes at the finest level. */
@@ -81,6 +86,10 @@ export function sampleCurve(curve: CurveFunction, range: readonly [number, numbe
 	const jumpPx = Math.max(2, tolerance * 4)
 
 	const at = (t: number): CurvePoint | null => {
+		if (budget > 0 && options.limit?.spent()) {
+			budget = 0
+			options.limit.coarser = true
+		}
 		budget--
 		const p = curve(t)
 		return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { t, x: p.x, y: p.y } : null
