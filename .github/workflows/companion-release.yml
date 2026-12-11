@@ -5,13 +5,19 @@
 # with app/scripts/release-apk.ts, and publishes it on the public releases repository the app updates from.
 #
 # → KEY: started by hand only (Actions → "Companion app release" → Run workflow). With "publish" off it
-#   builds, signs and checks, and keeps the APK as a run artifact; nothing is released.
-# → KEY: the release key lives only in this repository's secrets, which no one can read back. Keep the
-#   backup you made when creating it: every future version must be signed with the same key.
-# → Secrets: OXIDIAN_KEYSTORE_BASE64 (the .jks file, base64), OXIDIAN_KEYSTORE_PASSWORD (also the key's:
-#   keytool's keystores have one password), and OXIDIAN_RELEASE_TOKEN (a fine-grained token that may write Contents on
-#   Refzlund/oxidian-companion only). Without the key the APK is left unsigned and
-#   can't be published.
+#   builds, signs and checks, and keeps the signed APK as a run artifact; nothing is released.
+# → KEY: two jobs, so the release key and token never share a job with installed packages. `build` holds
+#   no secrets: it installs packages, runs every npm, cargo and Gradle build script, tests, and hands over
+#   the UNSIGNED APK. `release` runs in the `release` environment, the only place its secrets are kept,
+#   installs no packages (only bun, Java and Android's build-tools), and signs, checks and publishes.
+# → GOTCHA: that keeps the key and token from being read, not the APK from being changed: whatever `build`
+#   produced is what gets signed. Every action is pinned to a commit (the tag in the comment beside it).
+# → KEY: keep the keystore's backup. Every future version must be signed with the same key: Android and
+#   the app refuse an update signed with another, and release-apk.ts refuses to publish one.
+# → Secrets, in the `release` environment: OXIDIAN_KEYSTORE_BASE64 (the .jks file, base64),
+#   OXIDIAN_KEYSTORE_PASSWORD (also the key's: keytool's keystores have one password), and
+#   OXIDIAN_RELEASE_TOKEN (a fine-grained token that may write Contents on Refzlund/oxidian-companion only).
+#   Repository variables: the four OXIDIAN_FCM_* (Firebase's app settings; the build stops without them).
 
 name: Companion app release
 
@@ -35,20 +41,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       NDK_VERSION: 30.0.16248370
       OXIDIAN_FLAVOR: direct
     steps:
-      - uses: actions/checkout@v4
+      # Before 20 minutes of building: the `release` environment's branch rule refuses other branches too.
+      - name: Publishing is from next only
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$PUBLISH" = "true" ] && [ "$GITHUB_REF" != "refs/heads/next" ]; then
+            echo "::error::Releases are published from next, not $GITHUB_REF."
+            exit 1
+          fi
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
@@ -62,7 +80,7 @@ jobs:
       - name: Rust Android targets
         run: rustup target add aarch64-linux-android armv7-linux-androideabi
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
 
@@ -73,57 +91,131 @@ jobs:
         working-directory: app
         run: bun test
 
-      - name: Release key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.OXIDIAN_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::No OXIDIAN_KEYSTORE_BASE64 secret: the APK is left unsigned and can't be published."
-            exit 0
-          fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          echo "OXIDIAN_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-
+      # Unsigned: no key in this job. build.gradle.kts stops the build when an OXIDIAN_FCM_* is missing.
       - name: Build the APK
         working-directory: app
         env:
-          OXIDIAN_KEYSTORE_PASSWORD: ${{ secrets.OXIDIAN_KEYSTORE_PASSWORD }}
           # Firebase's app settings, for push (repository VARIABLES: they're in every APK, so not secret).
-          # Without them the app has no push and refreshes every 15 minutes.
           OXIDIAN_FCM_PROJECT_ID: ${{ vars.OXIDIAN_FCM_PROJECT_ID }}
           OXIDIAN_FCM_APP_ID: ${{ vars.OXIDIAN_FCM_APP_ID }}
           OXIDIAN_FCM_API_KEY: ${{ vars.OXIDIAN_FCM_API_KEY }}
           OXIDIAN_FCM_SENDER_ID: ${{ vars.OXIDIAN_FCM_SENDER_ID }}
         run: bunx tauri android build --apk --target aarch64 --target armv7
 
+      # The updater's own tests among them (UpdatesTest). After the build, which writes the Gradle files
+      # Tauri generates; before anything is signed.
+      - name: Kotlin tests
+        working-directory: app/src-tauri/gen/android
+        run: ./gradlew :calendar:test :app:testUniversalDebugUnitTest
+
+      # A moved or split output (an AGP or Tauri update) must fail here, not hand over nothing.
+      - name: Exactly one APK
+        run: |
+          shopt -s nullglob
+          apks=(app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk)
+          if [ ${#apks[@]} -ne 1 ]; then
+            echo "::error::Expected one APK in outputs/apk/universal/release, found ${#apks[@]}: ${apks[*]}"
+            exit 1
+          fi
+
+      - name: Hand the unsigned APK to the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apk
+          path: app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    env:
+      BUILD_TOOLS: 36.0.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android build-tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;$BUILD_TOOLS" > /dev/null
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-apk
+          path: ${{ runner.temp }}/unsigned
+
+      # Aligned first (16 KB pages for the native libraries, as AGP does), then signed with the v2 scheme
+      # only, as AGP signed v0.1.0 and v0.1.1. The passwords reach apksigner by name, never on its command line.
+      - name: Sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OXIDIAN_KEYSTORE_BASE64 }}
+          OXIDIAN_KEYSTORE_PASSWORD: ${{ secrets.OXIDIAN_KEYSTORE_PASSWORD }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          shopt -s nullglob
+          apks=("$RUNNER_TEMP"/unsigned/*.apk)
+          if [ ${#apks[@]} -ne 1 ]; then
+            echo "::error::Expected one unsigned APK from the build job, found ${#apks[@]}."
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            if [ "$PUBLISH" = "true" ]; then echo "::error::No release key in the secrets: can't publish."; exit 1; fi
+            echo "::warning::No OXIDIAN_KEYSTORE_BASE64 secret: the APK is left unsigned and unchecked (it is the build job's artifact)."
+            exit 0
+          fi
+          umask 077
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          zipalign -P 16 -f 4 "${apks[0]}" "$RUNNER_TEMP/aligned.apk"
+          apksigner sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias oxidian \
+            --ks-pass env:OXIDIAN_KEYSTORE_PASSWORD --key-pass env:OXIDIAN_KEYSTORE_PASSWORD \
+            --v1-signing-enabled false --v3-signing-enabled false --v4-signing-enabled false \
+            --out "$RUNNER_TEMP/oxidian-companion.apk" "$RUNNER_TEMP/aligned.apk"
+          echo "SIGNED_APK=$RUNNER_TEMP/oxidian-companion.apk" >> "$GITHUB_ENV"
+
       - name: Forget the key
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
-      - name: Keep the APK
-        uses: actions/upload-artifact@v4
+      - name: Keep the signed APK
+        if: env.SIGNED_APK != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: oxidian-companion-apk
-          path: app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          path: ${{ env.SIGNED_APK }}
+          if-no-files-found: error
           retention-days: 14
 
+      # --no-install: the script needs no packages, so bun fetches none into the job that holds the secrets.
       - name: Check, and publish
+        if: env.SIGNED_APK != ''
         working-directory: app
         env:
           GH_TOKEN: ${{ secrets.OXIDIAN_RELEASE_TOKEN }}
           PUBLISH: ${{ inputs.publish }}
           NOTES: ${{ inputs.notes }}
         run: |
-          if [ -z "$OXIDIAN_KEYSTORE" ]; then
-            if [ "$PUBLISH" = "true" ]; then echo "::error::No release key in the secrets: can't publish."; exit 1; fi
-            echo "No release key: built and kept the APK, skipped the release checks."
-            exit 0
-          fi
-          apk=$(ls src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk | head -1)
-          args=("$apk")
-          if [ -n "$NOTES" ]; then printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"; args+=(--notes "$RUNNER_TEMP/notes.md"); fi
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            if [ -n "$NOTES" ]; then printf '%s\n\n' "$NOTES"; fi
+            printf 'Built from %s@%s by %s/%s/actions/runs/%s.\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > "$notes"
+          args=("$SIGNED_APK" --notes "$notes")
           if [ "$PUBLISH" = "true" ]; then
             if [ -z "$GH_TOKEN" ]; then echo "::error::No OXIDIAN_RELEASE_TOKEN secret: can't publish."; exit 1; fi
             args+=(--yes)
           fi
-          bun scripts/release-apk.ts "${args[@]}"
+          bun --no-install scripts/release-apk.ts "${args[@]}"

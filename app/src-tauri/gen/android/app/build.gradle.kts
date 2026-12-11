@@ -127,6 +127,29 @@ android {
     }
 }
 
+// A release of the free APK must have push. Without the four Firebase settings it still builds, silently
+// without push, and nothing after the build can tell (aapt2 can't read BuildConfig): 0.1.0 shipped that way.
+// So a release build of it stops instead. Test builds and the JVM unit tests still run without them.
+val missingPushSettings = listOf("OXIDIAN_FCM_PROJECT_ID", "OXIDIAN_FCM_APP_ID", "OXIDIAN_FCM_API_KEY", "OXIDIAN_FCM_SENDER_ID")
+    .filter { setting(it) == null }
+val checkReleasePush = tasks.register("checkReleasePush") {
+    description = "Stops a release of the free APK that would have no push (an OXIDIAN_FCM_* setting is missing)."
+    // Worked out here, so the action holds only this list: the configuration cache can't keep the script.
+    val missing = if (flavorName == "direct") missingPushSettings else emptyList()
+    doLast {
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "A release of the free APK needs push: set ${missing.joinToString()} (Companion App (setup), section 4). " +
+                    "Without them the app has no push and only refreshes every 15 minutes."
+            )
+        }
+    }
+}
+// Each release variant's first task, so the build stops before anything is compiled.
+tasks.configureEach {
+    if (name.startsWith("pre") && name.endsWith("ReleaseBuild")) dependsOn(checkReleasePush)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_17
