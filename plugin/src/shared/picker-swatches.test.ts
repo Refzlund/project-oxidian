@@ -16,7 +16,27 @@ test('the opacity row offers the steps from opaque to faint, rings the current o
 test('a swatch colour from a note cannot add declarations or fetch a URL; real colours pass', async () => {
 	const { swatchFill } = await import('./picker-swatches')
 	expect(swatchFill('x; filter: url(https://e.example/b)')).toBe('none')
-	expect(swatchFill('url(b)')).toBe('none')
-	expect(swatchFill('red"; x')).toBe('none')
-	for (const css of ['#4f6bed', 'rebeccapurple', 'rgb(1, 2, 3)', 'var(--color-red)', 'color-mix(in srgb, #f00 40%, transparent)']) expect(swatchFill(css)).toBe(css)
+	// Each sample carries ONE thing that must be refused, so letting any one of them through fails here.
+	for (const css of ['red; opacity 0', 'red:hover', 'url(b)', 'red"', "red'", 'r\\65 d', 'red /* x */']) expect(swatchFill(css)).toBe('none')
+	for (const css of ['#4f6bed', 'rebeccapurple', 'rgb(1, 2, 3)', 'var(--color-red)', 'color-mix(in srgb, #f00 40%, transparent)', 'rgb(0 0 0 / 50%)', 'hsl(120 50% 50% / 0.3)'])
+		expect(swatchFill(css)).toBe(css)
+})
+
+test('the swatch drawn for a hostile colour gets no declarations of its own', async () => {
+	const { Window } = await import('happy-dom')
+	const { drawSwatch } = await import('./picker-swatches')
+	const window = new Window()
+	const host = globalThis as { document?: unknown }
+	const before = host.document
+	// `svgEl` makes its elements with the global document.
+	host.document = window.document
+	try {
+		const g = window.document.createElementNS('http://www.w3.org/2000/svg', 'g') as unknown as SVGGElement
+		drawSwatch(g, 30, 30, { value: '#x', label: 'From a note', css: 'red; filter: url(https://e.example/b)' })
+		drawSwatch(g, 30, 30, { value: '#y', label: 'Half black', css: 'rgb(0 0 0 / 50%)' })
+		const fills = [...g.querySelectorAll('.oxidian-picker-swatch')].map((el) => el.getAttribute('style'))
+		expect(fills).toEqual(['fill: none', 'fill: rgb(0 0 0 / 50%)'])
+	} finally {
+		host.document = before
+	}
 })

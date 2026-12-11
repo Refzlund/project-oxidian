@@ -302,17 +302,10 @@ describe('a timed one-day draft on a busy day', () => {
 	test('is drawn on its day, ahead of the all-day event and the earlier meeting, with "+2 more"', async () => {
 		const { layoutRow } = await import('./month-layout')
 		const { withDraft } = await import('./occurrences')
-		// Capacity 2 is the wide month's at its smallest (92 px) row.
+		// Capacity 2 is the wide month's at its smallest (92 px) row, the least any row drawing "+N more"
+		// has: a capacity-1 case would grade a layout no view renders (narrow rows draw no "+N more").
 		const layout = layoutRow(days, withDraft([holiday, meeting], [draft], null), 2)
 		expect(layout.items.map((i) => [i.shown.entry.event.title, i.col, i.lane, !!i.shown.draft])).toEqual([['New event', 2, 0, true]])
-		expect(layout.more[2]).toBe(2)
-	})
-
-	test('still drawn when a day has room for only one lane', async () => {
-		const { layoutRow } = await import('./month-layout')
-		const { withDraft } = await import('./occurrences')
-		const layout = layoutRow(days, withDraft([holiday, meeting], [draft], null), 1)
-		expect(layout.items.map((i) => i.shown.entry.event.title)).toEqual(['New event'])
 		expect(layout.more[2]).toBe(2)
 	})
 })

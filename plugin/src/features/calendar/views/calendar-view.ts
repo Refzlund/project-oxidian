@@ -148,7 +148,8 @@ export class CalendarBasesView extends BasesView {
 			const entry = readEntry(file, properties, names)
 			if (entry) entries.push({ ...entry, colorValue: this.#colorValue(result, properties) })
 		}
-		this.#model.entries = entries
+		// A saved new event's note left out once the cache has read it is one this view's filters exclude.
+		this.#model.receive(entries, (path) => !!this.app.metadataCache.getCache(path)?.frontmatter)
 	}
 
 	/**

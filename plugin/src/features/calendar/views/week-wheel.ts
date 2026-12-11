@@ -9,13 +9,19 @@
 	the browser scrolls itself) glides onto the next line in the direction it was going.
 
 	→ The pure parts are `isNotch`/`wheelWeeks` (what a wheel event is worth), `glideStep` (one frame
-	  of the glide) and `settleTarget` (where a stopped scroll glides to); `weekWheel` wires them to a
-	  scroller.
+	  of the glide) and `settleTarget`/`lineTolerance` (where a stopped scroll glides to); `weekWheel`
+	  wires them to a scroller.
 	→ GOTCHA: the month view re-anchors its range by moving `scrollTop` (virtual-weeks.ts), which
 	  would yank a glide off course and read as a scroll the other way; `shift` moves the glide's
 	  target, and the remembered position, by the same amount.
 	→ GOTCHA: settling to the NEAREST line (the first version) undid every native scroll shorter than
 	  half a row: an arrow key's 40px, and slow auto-scroll's 1px steps, snapped straight back.
+	→ GOTCHA: the settle's "next line in the direction" must not fire for a position that IS on a line.
+	  Chromium rounds `scrollTop` to the NEAREST device pixel, so zoomed out (devicePixelRatio below 1:
+	  Obsidian's Ctrl+− folds into it) a write of exactly `k·row` reads back up to half a device pixel
+	  off, which is more than half a CSS pixel; read as "just past the line, going down", it glided a
+	  whole extra week per notch, per arrow key and per month jump. So "on a line" is within one device
+	  pixel (`lineTolerance`).
 */
 
 /** A trackpad's small deltas add up to this many pixels before they move a week. */
@@ -42,9 +48,15 @@ export interface WheelLike {
  * `wheelDeltaY` that is a whole multiple of 120 is a notch, so Windows' "1 line per notch" (33px) still
  * moves a week and a fast trackpad flick (large deltas, odd `wheelDeltaY`) is summed rather than
  * counted one week per event. The size of one event decides only when `wheelDeltaY` is missing.
+ * @param event - the wheel event
+ * @param smoothGesture - whether an earlier event of the same gesture (no pause longer than
+ *   `SETTLE_MS`) was not a notch: then a pixel-mode event is a slice too, whatever its numbers
  */
-export function isNotch(event: WheelLike): boolean {
+export function isNotch(event: WheelLike, smoothGesture = false): boolean {
 	if (event.deltaMode !== 0) return true
+	// macOS gives a trackpad `wheelDeltaY` of -3 × deltaY, so any slice that happens to be a multiple
+	// of 40px passes the 120 test; once a gesture has shown itself smooth, it stays summed.
+	if (smoothGesture) return false
 	if (typeof event.wheelDeltaY === 'number' && event.wheelDeltaY !== 0) return event.wheelDeltaY % 120 === 0
 	return Math.abs(event.deltaY) >= NOTCH
 }
@@ -78,17 +90,28 @@ export function glideStep(from: number, to: number, ms: number): number {
 }
 
 /**
+ * @description How far from a week line a scroll position still counts as ON it: one device pixel, and
+ * never less than half a CSS pixel. The browser rounds `scrollTop` to the nearest device pixel, so a
+ * position written exactly on a line can read back anywhere within half a device pixel of it.
+ * @param devicePixelRatio - device pixels per CSS pixel (below 1 when zoomed out); 1 when unknown
+ */
+export function lineTolerance(devicePixelRatio: number): number {
+	return Math.max(0.5, 1 / (devicePixelRatio > 0 ? devicePixelRatio : 1))
+}
+
+/**
  * @description The week line a scroll that stopped at `top` glides onto: the next one in the direction
  * it was travelling, so a short scroll (an arrow key, a slow auto-scroll step) still gets somewhere;
- * the nearest one when the direction is unknown. A position within half a pixel of a line stays.
+ * the nearest one when the direction is unknown. A position within `onLine` of a line stays there.
  * @param top - where the scroll stopped
  * @param row - the row height
  * @param direction - the sign of the last movement: 1 down, -1 up, 0 unknown
  * @param max - the largest scroll position
+ * @param onLine - how close to a line counts as on it, in CSS pixels (`lineTolerance`)
  */
-export function settleTarget(top: number, row: number, direction: number, max: number): number {
+export function settleTarget(top: number, row: number, direction: number, max: number, onLine = 0.5): number {
 	const nearest = Math.round(top / row) * row
-	if (Math.abs(nearest - top) <= 0.5) return nearest
+	if (Math.abs(nearest - top) <= onLine) return nearest
 	const line = direction > 0 ? Math.ceil(top / row) * row : direction < 0 ? Math.floor(top / row) * row : nearest
 	return Math.min(Math.max(0, max), Math.max(0, line))
 }
@@ -115,6 +138,8 @@ export function weekWheel(scroller: HTMLElement, rowHeight: () => number): WeekW
 	let target: number | null = null
 	let carried = 0
 	let lastWheel = -Infinity
+	/** Whether the wheel gesture going on has sent a slice that was not a notch (see `isNotch`). */
+	let smooth = false
 	let frame = 0
 	let last = 0
 	/**
@@ -125,6 +150,8 @@ export function weekWheel(scroller: HTMLElement, rowHeight: () => number): WeekW
 	let pos = 0
 
 	const maxTop = () => scroller.scrollHeight - scroller.clientHeight
+	// Read each time: Ctrl+−/+ in Obsidian changes it while the view stays open.
+	const onLine = () => lineTolerance(win.devicePixelRatio)
 
 	const tick = (now: number) => {
 		if (target === null) return
@@ -163,10 +190,15 @@ export function weekWheel(scroller: HTMLElement, rowHeight: () => number): WeekW
 		if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.cancelable) return
 		event.preventDefault()
 		// A leftover from a gesture that has ended must not count toward the next one.
-		if (event.timeStamp - lastWheel > SETTLE_MS) carried = 0
+		if (event.timeStamp - lastWheel > SETTLE_MS) {
+			carried = 0
+			smooth = false
+		}
 		lastWheel = event.timeStamp
 		const px = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * scroller.clientHeight : event.deltaY
-		const step = wheelWeeks(px, carried, isNotch(event as WheelLike))
+		const notch = isNotch(event as WheelLike, smooth)
+		if (!notch) smooth = true
+		const step = wheelWeeks(px, carried, notch)
 		carried = step.carried
 		if (step.weeks) stepWeeks(step.weeks)
 	}
@@ -201,8 +233,8 @@ export function weekWheel(scroller: HTMLElement, rowHeight: () => number): WeekW
 			return
 		}
 		const top = scroller.scrollTop
-		const line = settleTarget(top, rowHeight(), direction, maxTop())
-		if (Math.abs(line - top) > 0.5) glideTo(line)
+		const line = settleTarget(top, rowHeight(), direction, maxTop(), onLine())
+		if (Math.abs(line - top) > onLine()) glideTo(line)
 	}
 	const onscroll = () => {
 		const top = scroller.scrollTop

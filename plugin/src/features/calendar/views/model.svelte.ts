@@ -15,8 +15,9 @@
 import { DEFAULT_NAMES, DEFAULT_SETTINGS, type CalendarSettings, type Day, type NewTimes } from '@oxidian/calendar'
 import { Keymap, type App, type Plugin, type TFile } from 'obsidian'
 import { SvelteMap } from 'svelte/reactivity'
-import { DRAFT_PATH, eventDraft } from '../editor/draft.svelte'
+import { eventDraft, type EventDraft } from '../editor/draft.svelte'
 import { calendarHost, type CalendarEntry, type CalendarHost, type InkPreview, type NewEventDraft } from '../host'
+import { clickAction, draftEntry, settlesDraft, visibleDraft } from './draft-view'
 import { inkPreview } from '../ink/preview'
 import { inEventClock, sameTimes } from './moves'
 import { OccurrenceIndex, withDraft, type Shown } from './occurrences'
@@ -59,6 +60,8 @@ export class CalendarModel {
 	readonly app: App
 	readonly kind: CalendarKind
 	entries = $state.raw<readonly CalendarEntry[]>([])
+	/** The saved new event's draft this view is done with (see draft-view.ts); set with the entries. */
+	settledDraft = $state.raw<EventDraft | null>(null)
 	settings = $state.raw<CalendarSettings>(DEFAULT_SETTINGS)
 	options = $state.raw<ViewOptions>(options0)
 	/** The filter warning line, or null. */
@@ -86,13 +89,12 @@ export class CalendarModel {
 	readonly narrow = $derived(this.width > 0 && this.width < 500)
 	/**
 	 * The open editor's draft, while this view should draw it: a saved new event's draft only until this
-	 * view lists its note (`EventDraft.savedAs`), so it is never drawn twice nor missing for a moment.
+	 * view lists its note or is done with it (`visibleDraft`), so it is never drawn twice, nor missing
+	 * for a moment, nor back after an Undo.
 	 */
-	readonly draft = $derived.by(() => {
-		const draft = eventDraft.current
-		if (draft?.savedAs && this.entries.some((e) => e.file.path === draft.savedAs)) return null
-		return draft
-	})
+	readonly draft = $derived(
+		visibleDraft(eventDraft.current, this.settledDraft, (path) => this.entries.some((e) => e.file.path === path))
+	)
 
 	/**
 	 * The open editor's draft as occurrences, in an index of its own so typing in the editor never
@@ -103,15 +105,7 @@ export class CalendarModel {
 		const draft = this.draft
 		if (!draft) return null
 		const replaced = draft.replaces ? this.entries.find((e) => e.file.path === draft.replaces) : undefined
-		const entry: CalendarEntry = {
-			file: { path: DRAFT_PATH, basename: draft.event.title } as TFile,
-			event: draft.event,
-			properties: {},
-			keys: {},
-			names: this.options.names,
-			colorValue: replaced?.colorValue ?? null
-		}
-		return new OccurrenceIndex([entry], this.settings, this.zone)
+		return new OccurrenceIndex([draftEntry(draft, replaced, this.options.names)], this.settings, this.zone)
 	})
 
 	/**
@@ -123,6 +117,21 @@ export class CalendarModel {
 		const draft = this.draft
 		if (!draft) return real
 		return withDraft(real, this.draftIndex?.between(from, to) ?? [], draft.replaces)
+	}
+
+	/**
+	 * @description Takes the base's latest entries, and marks the saved draft this view is done with when
+	 * they settle it (`settlesDraft`): they list its note, or the note is indexed and still not here.
+	 * @param entries - the view's events, as read from the base
+	 * @param indexed - whether the metadata cache has read the properties of the note at a path
+	 */
+	receive(entries: readonly CalendarEntry[], indexed: (path: string) => boolean): void {
+		this.entries = entries
+		const draft = eventDraft.current
+		const saved = draft?.savedAs
+		if (!saved) return
+		const listed = entries.some((e) => e.file.path === saved)
+		if (settlesDraft(draft, listed, indexed(saved))) this.settledDraft = draft
 	}
 
 	readonly ink: InkStore
@@ -150,10 +159,10 @@ export class CalendarModel {
 	 * @param origin - the view's root element, to place the preview relative to it
 	 */
 	activate(shown: Shown, e: MouseEvent, origin: Element): void {
-		// The editor's draft is a picture of what is being made, not a note: there is nothing to open
-		// (its file is a stand-in). Its rows are out of the tab order too; this catches any other way in.
-		if (shown.draft) return
-		if (Keymap.isModEvent(e)) {
+		// The draft's rows are out of the tab order too; `clickAction` catches any other way in.
+		const action = clickAction(!!shown.draft, !!Keymap.isModEvent(e))
+		if (action === 'nothing') return
+		if (action === 'open') {
 			this.openNote(shown.entry.file, e)
 			return
 		}
