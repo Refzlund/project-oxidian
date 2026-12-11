@@ -18,7 +18,7 @@ import { createCalendarHost, deviceZone } from './editor/calendar-host'
 import type { EditorContext } from './editor/event-modal'
 import { nextOccurrence } from './editor/occurrence'
 import { registerCalendarPropertyTypes } from './editor/property-widgets'
-import { calendarActive, calendarHistory, historyKeys, registerHistoryKeys } from './editor/history'
+import { registerCalendarHistory } from './editor/history'
 import { CalendarSettingsSource } from './editor/settings-source'
 import { readEntry } from './entry'
 import { setCalendarHost, type CalendarHost } from './host'
@@ -46,7 +46,7 @@ export function registerCalendar(plugin: OxidianPlugin, locations: LocationServi
 	registerCalendarMigration(plugin)
 	registerCommands(plugin, host)
 	// Ctrl+Z and Ctrl+Y / Ctrl+Shift+Z for calendar writes, in every window, while the active tab is a calendar.
-	registerHistoryKeys(plugin, document, historyKeys(calendarHistory, calendarActive, Platform.isMacOS))
+	registerCalendarHistory(plugin, document, Platform.isMacOS)
 	return host
 }
 

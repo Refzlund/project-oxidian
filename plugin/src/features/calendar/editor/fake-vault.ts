@@ -70,13 +70,16 @@ function parse(text: string): Pick<FakeNote, 'frontmatter' | 'body'> {
  * @description A vault in memory, with the root folder.
  * @returns the `app` to hand the code under test, and ways to set up and inspect the vault: `add` puts a
  *   note in (as another device or the person would), `text` reads one, `trash` lists what was trashed,
- *   `failWrites` makes writes to a path throw (a full disk)
+ *   `failWrites` makes writes to a path throw (a full disk), `syncBeforeWrite` lands a change in the middle
+ *   of the next write
  */
 export function fakeVault() {
 	const folders = new Map<string, FakeFolder>([['', new FakeFolder('/')]])
 	const files = new Map<string, FakeNote>()
 	const trash: string[] = []
 	const failing = new Set<string>()
+	/** Changes to land on a note as the next write to it reads it, each once. */
+	const landing = new Map<string, (note: FakeNote) => void>()
 	const parentPath = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 
 	const addFolder = (path: string) => {
@@ -108,6 +111,13 @@ export function fakeVault() {
 		if (failing.has(file.path)) throw new Error('Disk full.')
 		Object.assign(noteOf(file), parse(text))
 	}
+	/** The note a write is about to read, with any change set to land on it first. */
+	const readForWrite = (file: FakeFile) => {
+		const note = noteOf(file)
+		landing.get(file.path)?.(note)
+		landing.delete(file.path)
+		return note
+	}
 
 	const app = {
 		vault: {
@@ -124,7 +134,7 @@ export function fakeVault() {
 			read: async (file: FakeFile) => textOf(noteOf(file)),
 			modify: async (file: FakeFile, text: string) => write(file, text),
 			process: async (file: FakeFile, fn: (text: string) => string) => {
-				const text = fn(textOf(noteOf(file)))
+				const text = fn(textOf(readForWrite(file)))
 				write(file, text)
 				return text
 			}
@@ -137,7 +147,7 @@ export function fakeVault() {
 		fileManager: {
 			processFrontMatter: async (file: FakeFile, fn: (frontmatter: Record<string, unknown>) => void) => {
 				if (failing.has(file.path)) throw new Error('Disk full.')
-				const note = noteOf(file)
+				const note = readForWrite(file)
 				note.frontmatter ??= {}
 				fn(note.frontmatter)
 			},
@@ -169,6 +179,11 @@ export function fakeVault() {
 		/** Renames a note, as the person can in the file explorer. */
 		rename: (file: FakeFile, path: string) => app.fileManager.renameFile(file, path),
 		/** Makes every write to a path throw from now on. */
-		failWrites: (path: string) => failing.add(path)
+		failWrites: (path: string) => failing.add(path),
+		/**
+		 * Lands a change on a note (another device's sync) just as the next `process` or `processFrontMatter` of
+		 * it reads it: after any check made before the write, which only a re-check inside the write can see.
+		 */
+		syncBeforeWrite: (path: string, change: (note: FakeNote) => void) => landing.set(path, change)
 	}
 }

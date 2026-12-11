@@ -18,7 +18,7 @@
 */
 
 import { Notice, type Plugin, type Workspace } from 'obsidian'
-import type { Outcome, Undo } from './apply'
+import { PartlyRun, type Outcome, type Undo } from './apply'
 
 /** One recorded write. */
 interface Step {
@@ -30,8 +30,16 @@ interface Step {
 	notice: Notice | null
 }
 
-/** How many writes the history keeps. */
+/**
+ * How many writes the history keeps.
+ * → GOTCHA: a step that falls off the end (the 51st write), or is lost when the plugin reloads, takes its undo
+ *   with it. For a note deleted while the trash setting is "Permanently delete", that undo held the only copy
+ *   of its text.
+ */
 const LIMIT = 50
+
+/** What running a step did: its outcome, or a combined one that stopped part way (`PartlyRun`). */
+type Ran = Outcome | { kind: 'partly'; redo: Undo; reason: string }
 
 /** The calendar's undo and redo lists, shared by every view and window. */
 export class CalendarHistory {
@@ -89,7 +97,8 @@ export class CalendarHistory {
 
 	/**
 	 * Runs one step and moves it to the other list. A refusal the person can clear, or a failure, leaves it
-	 * where it is, as the vault is then as it was (`undoAll` puts back any part that ran).
+	 * where it is, for another try. A combined step that could not put back a part it ran (`PartlyRun`) leaves
+	 * too, as it can no longer run whole, and the part that ran is offered the other way.
 	 * @param announce - say "Undone" when done: false for the notice's own button, which was the feedback
 	 */
 	async #run(what: 'undo' | 'redo', step: Step, announce: boolean): Promise<void> {
@@ -100,7 +109,7 @@ export class CalendarHistory {
 		const outcome = await this.#attempt(what, step)
 		if (!outcome) return
 
-		const leaves = outcome.kind === 'done' || !outcome.refusal.retry
+		const leaves = outcome.kind !== 'refused' || !outcome.refusal.retry
 		if (leaves) {
 			// Looked up again: a write recorded meanwhile can have replaced the redo list.
 			const list = what === 'undo' ? this.#undo : this.#redo
@@ -113,22 +122,31 @@ export class CalendarHistory {
 			return
 		}
 		const reversal: Step = { message: step.message, run: outcome.redo, notice: null }
-		if (what === 'redo') this.#undo.push(reversal)
 		// A write recorded while this undo ran cleared the redo list; this redo would sit above it.
-		else if (writes === this.#writes) this.#redo.push(reversal)
-		if (announce) new Notice(`${what === 'undo' ? 'Undone' : 'Redone'}: ${plain(step.message)}`)
+		const offered = what === 'redo' || writes === this.#writes
+		if (what === 'redo') this.#undo.push(reversal)
+		else if (offered) this.#redo.push(reversal)
+
+		if (outcome.kind === 'partly') {
+			const done = what === 'undo' ? 'undone' : 'redone'
+			const parts = [`Could not ${what} ${plain(step.message)}: only part of it was ${done}.`, `Still ${done}: ${outcome.reason}`]
+			if (offered) parts.push(what === 'undo' ? 'Redo does that part again.' : 'Undo takes that part back.')
+			new Notice(parts.join(' '))
+		} else if (announce) new Notice(`${what === 'undo' ? 'Undone' : 'Redone'}: ${plain(step.message)}`)
 	}
 
 	/**
 	 * Runs an undo or redo, reporting a failure.
-	 * @returns what it did, or null when it failed (shown here, once)
+	 * @returns what it did, or null when it failed (shown here, once); a step that stopped part way is shown
+	 *   by `#run`, which moves it
 	 */
-	async #attempt(what: 'undo' | 'redo', step: Step): Promise<Outcome | null> {
+	async #attempt(what: 'undo' | 'redo', step: Step): Promise<Ran | null> {
 		try {
 			return await step.run.run()
 		} catch (error) {
 			// REPORT: the undo is the person's way back, so its failure must be visible.
 			console.error(`[Oxidian calendar] Could not ${what} "${step.message}"`, error)
+			if (error instanceof PartlyRun) return { kind: 'partly', redo: error.redo, reason: error.message }
 			new Notice(`Could not ${what} ${plain(step.message)}: ${error instanceof Error ? error.message : String(error)}`)
 			return null
 		}
@@ -233,4 +251,14 @@ export function registerHistoryKeys(host: KeysHost, main: Document, onKey: (even
 	const { workspace } = host.app
 	workspace.onLayoutReady(() => workspace.iterateAllLeaves((leaf) => listen(leaf.getContainer().doc)))
 	host.registerEvent(workspace.on('window-open', (_, win) => listen(win.document)))
+}
+
+/**
+ * @description Wires the calendar's history keys, as the plugin runs them: the shared history, acting only while
+ * a calendar view is the active tab (`calendarActive`), in every window (`registerHistoryKeys`).
+ * @param main - the main window's document
+ * @param mac - Cmd rather than Ctrl (Platform.isMacOS)
+ */
+export function registerCalendarHistory(host: KeysHost, main: Document, mac: boolean): void {
+	registerHistoryKeys(host, main, historyKeys(calendarHistory, calendarActive, mac))
 }

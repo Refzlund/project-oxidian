@@ -6,18 +6,23 @@
 	with `processFrontMatter`, a new note made with `vault.create`, a note moved to
 	the trash, each handing back an undo for the notice and Ctrl+Z.
 
-	→ KEY: every undo remembers what its write LEFT, and runs only while the vault
-	  still holds that; otherwise it refuses and changes nothing. Ctrl+Z reaches an
-	  undo long after its write, so without this an old snapshot would overwrite
-	  whatever changed since (another device's writing, the Bases toolbar's options).
+	→ KEY: an undo compares the vault with what its write LEFT before it changes
+	  anything, and refuses (changing nothing) where taking the write back would
+	  overwrite, or clash with, something done since. Ctrl+Z reaches an undo long
+	  after its write, so without this an old snapshot would overwrite whatever
+	  changed since (another device's writing, the Bases toolbar's options). A
+	  property write compares the properties it changed; a whole-note write, the
+	  note's text; a rename, only that the note is still the one it renamed, at the
+	  name it gave.
 	→ KEY: a property write's undo puts back only the properties it CHANGED. A list
-	  (pauses, changes, reminders) is undone item by item, so a pause synced from the
-	  phone since stays; any other changed value, or a list item the write added and
-	  someone removed since, makes it refuse. Properties it did not change are never
-	  looked at.
-	→ An undo finds its note by PATH (and the note's current path, when it was only
-	  renamed), never by the `TFile` it wrote: undoing a delete makes a new `TFile`,
-	  and every older undo of that note must still work.
+	  (pauses, changes, reminders) is undone item by item: the items it added are
+	  taken out, so a pause synced from the phone since stays. The items it took out
+	  come back only while nothing else was added to the list since, as a
+	  `Repeat Changes` entry for the same day would then show that day twice.
+	→ An undo finds its note as the `TFile` it wrote, renamed or not, and follows it
+	  to the note an undo made again in its place (undoing a delete makes a new
+	  `TFile`, and every older undo of that note must still work: `madeAgain`). A
+	  different note that took its old name is not it.
 	→ A split-off note is named from the title and day, so two devices splitting the
 	  same repetition reach the same note. A note already at that name is reused only
 	  when it IS that split (`Repeat Of` this note, same `Start` day). Any other note
@@ -92,20 +97,45 @@ const goneSince = (path: string): Refusal => ({ reason: `${shownName(path)} is n
 const pathTaken = (path: string): Refusal => ({ reason: `a note named ${shownName(path)} is there now. Move or rename it, then try again.`, retry: true })
 
 /**
+ * Thrown by a combined undo (or redo, `undoAll`) that stopped part way and then could not put back every part
+ * it had already run: the vault is left partly undone. The history drops the step, as it can no longer run
+ * whole, and offers `redo` the other way.
+ */
+export class PartlyRun extends Error {
+	/** Takes back the parts left run: after an undo, it redoes the parts left undone, in the order they were written. */
+	readonly redo: Undo
+
+	/**
+	 * @param message - which notes were left as they are and why, as a sentence ending in a full stop
+	 * @param redo - takes back the parts left run
+	 */
+	constructor(message: string, redo: Undo, options?: ErrorOptions) {
+		super(message, options)
+		this.name = 'PartlyRun'
+		this.redo = redo
+	}
+}
+
+/**
  * @description Several writes taken back together, the last one first: all of them or none. Every part is
  * checked before any runs; a part that refuses or fails while running anyway (the vault moved in between)
  * has the parts already run put back.
  * @param undos - in the order the writes were made
  * @returns an undo whose reversal redoes them all in their order
+ * @throws PartlyRun when a part stopped it and a part already run could not be put back
  */
 export function undoAll(undos: readonly Undo[]): Undo {
 	const lastFirst = [...undos].reverse()
 	const check = async (): Promise<Refusal | null> => {
+		// Every part is asked: one that no retry can mend outranks one the person can clear, or the step would be
+		// kept for a retry that, once the way is clear, only meets the other refusal.
+		let retryable: Refusal | null = null
 		for (const undo of lastFirst) {
 			const refusal = await undo.check()
-			if (refusal) return refusal
+			if (refusal && !refusal.retry) return refusal
+			retryable ??= refusal
 		}
-		return null
+		return retryable
 	}
 	return guarded(check, async () => {
 		// Collected last write first, which is the order `undoAll` lists writes in reverse.
@@ -115,7 +145,8 @@ export function undoAll(undos: readonly Undo[]): Undo {
 			try {
 				outcome = await undo.run()
 			} catch (error) {
-				// PROPAGATE, after putting back what ran: the history then reports it with nothing half done.
+				// PROPAGATE, after putting back what ran: the history then reports it with nothing half done (or, when
+				// a part cannot be put back, as the PartlyRun that `putBackRun` throws instead).
 				await putBackRun(redos, error)
 				throw error
 			}
@@ -131,21 +162,31 @@ export function undoAll(undos: readonly Undo[]): Undo {
 
 /**
  * @description Redoes the parts of a combined undo that already ran, latest first, after a later part stopped it.
+ * Every part is tried, even after one fails, so as little as possible is left half done.
  * @param redos - the parts' reversals, in the order the parts ran
  * @param why - what stopped it (an error or a refusal's reason), kept as the cause
- * @throws when a part cannot be redone: the writes are then partly undone, which the message says
+ * @throws PartlyRun when a part cannot be redone, saying why; its `redo` redoes the parts left undone
  */
 async function putBackRun(redos: readonly Undo[], why: unknown): Promise<void> {
-	const partly = 'only part of it was undone'
+	// The parts left undone, in the order they ran (as `redos`), why each was, and what was thrown.
+	const left: Undo[] = []
+	const reasons: string[] = []
+	const errors: unknown[] = []
 	for (const redo of [...redos].reverse()) {
-		let outcome: Outcome
 		try {
-			outcome = await redo.run()
+			const outcome = await redo.run()
+			if (outcome.kind === 'done') continue
+			reasons.push(outcome.refusal.reason)
 		} catch (error) {
-			throw new AggregateError([why, error], `${partly}: ${error instanceof Error ? error.message : String(error)}`)
+			// PROPAGATE, inside the PartlyRun below, once the other parts are put back.
+			errors.push(error)
+			const message = error instanceof Error ? error.message : String(error)
+			reasons.push(/[.!?]$/.test(message) ? message : `${message}.`)
 		}
-		if (outcome.kind === 'refused') throw new Error(`${partly}: ${outcome.refusal.reason}`, { cause: why })
+		left.unshift(redo)
 	}
+	if (!left.length) return
+	throw new PartlyRun(reasons.join(' '), undoAll(left), { cause: errors.length ? new AggregateError([why, ...errors]) : why })
 }
 
 /** True when a patch changes nothing. */
@@ -282,18 +323,28 @@ export async function editFrontmatter(app: App, file: TFile, edit: (frontmatter:
 	return undo
 }
 
-/** Where a write went: the note's path then, and the note itself, in case it has only been renamed since. */
+/** Where a write went: the note itself, and its path then (for a message, once it is gone or renamed). */
 interface NoteRef {
 	path: string
 	file: TFile
 }
 
 /**
- * The note a write went to, now: the one at the path it was written at (a delete that was undone made it
- * again, as a new `TFile`), else the same note under another name; null when there is neither.
+ * Each note an undo made again (a delete undone, `restoreNote`), from the `TFile` it stands in for, so a write
+ * recorded against the old one follows it (`noteNow`). Weak: a note no undo can reach any more is let go.
+ */
+const madeAgain = new WeakMap<TFile, TFile>()
+
+/**
+ * The note a write went to, now: the `TFile` it wrote while that is in the vault (renamed or not), else the
+ * note an undo made again in its place; null when there is neither. A different note that took its path since
+ * is not it (its text is someone else's).
  */
 function noteNow(app: App, ref: NoteRef): TFile | null {
-	return app.vault.getFileByPath(ref.path) ?? (app.vault.getFileByPath(ref.file.path) === ref.file ? ref.file : null)
+	let file: TFile | undefined = ref.file
+	// A deleted `TFile` keeps its path, so the vault hands back another note there, or none.
+	while (file && app.vault.getFileByPath(file.path) !== file) file = madeAgain.get(file)
+	return file ?? null
 }
 
 /** A property that is not in the note (removed, or never there). */
@@ -312,12 +363,13 @@ const sameValue = (a: unknown, b: unknown): boolean => (a === absent || b === ab
 
 /**
  * @description The value a property goes back to: `back`, while it still holds what the write left. A list
- * changed since goes back item by item: the items the write added are taken out and the ones it took out
- * come back, and whatever else was added stays.
+ * changed since goes back item by item: the items the write added are taken out, and whatever else was added
+ * since stays; the items it took out come back while nothing else was added.
  * @param now - its value now (`absent` for none); `left` and `back` likewise
  * @returns the value to write (`absent`: remove it), or null when it cannot go back: a value that is not a
- *   list changed since, or an item the write added was taken out since (someone else changed that item,
- *   perhaps to another value for the same day, which undoing would then fight)
+ *   list changed since; an item the write added was taken out since (someone else changed that item, perhaps
+ *   to another value for the same day, which undoing would then fight); or the write took an item out and the
+ *   list gained another since
  */
 function valueToPutBack(now: unknown, left: unknown, back: unknown): { to: unknown } | null {
 	if (sameValue(now, left)) return { to: back }
@@ -326,9 +378,14 @@ function valueToPutBack(now: unknown, left: unknown, back: unknown): { to: unkno
 	const has = (list: unknown[], item: unknown) => list.some((other) => sameValue(other, item))
 	const added = wrote.filter((item) => !has(before, item))
 	if (added.some((item) => !has(current, item))) return null
+	const removed = before.filter((item) => !has(wrote, item))
+	// Equal text is all this can compare, and a `Repeat Changes` entry is keyed by the day it names: an entry the
+	// write took out, brought back beside one for the same day added since, would show that day twice. So it
+	// comes back only when the list gained nothing but itself.
+	const gained = current.filter((item) => !has(wrote, item) && !has(removed, item))
+	if (removed.length && gained.length) return null
 	// An item it took out that is back already is not added twice.
-	const removed = before.filter((item) => !has(wrote, item) && !has(current, item))
-	const to = [...current.filter((item) => !has(added, item)), ...removed]
+	const to = [...current.filter((item) => !has(added, item)), ...removed.filter((item) => !has(current, item))]
 	return { to: to.length || back !== absent ? to : absent }
 }
 
@@ -513,7 +570,7 @@ export async function trashNote(app: App, file: TFile): Promise<Undo> {
 	const path = file.path
 	const text = await app.vault.read(file)
 	await app.fileManager.trashFile(file)
-	return restoreNote(app, path, null, text)
+	return restoreNote(app, path, null, text, file)
 }
 
 /**
@@ -551,9 +608,11 @@ export function restoreNotes(app: App, writes: readonly NoteWrite[]): Undo {
  * the write left. A note to have no text goes to the trash; one to come back is made again.
  * @param left - the text the write left (null: it left no note)
  * @param back - the text to put back (null: none)
+ * @param gone - the note being brought back, when it was trashed as a `TFile` other writes were recorded
+ *   against: the note made again stands in for it (`madeAgain`)
  * @returns an undo whose reversal writes back what this one replaced (the redo)
  */
-export function restoreNote(app: App, path: string, left: string | null, back: string | null): Undo {
+export function restoreNote(app: App, path: string, left: string | null, back: string | null, gone: TFile | null = null): Undo {
 	const check = async (): Promise<Refusal | null> => {
 		const file = app.vault.getFileByPath(path)
 		if (left === null) return app.vault.getAbstractFileByPath(path) || existingNote(app, path) ? pathTaken(path) : null
@@ -562,11 +621,14 @@ export function restoreNote(app: App, path: string, left: string | null, back: s
 	}
 	return guarded(check, async () => {
 		const file = app.vault.getFileByPath(path)
-		// What this replaces, exactly as it is on disk, for the redo to compare with.
+		// What this replaces, exactly as it is on disk, for the redo to compare with; and the note it trashes, for
+		// the redo to make again in its place.
 		let replaced: string | null = null
+		let trashed: TFile | null = null
 		if (file && back === null) {
 			replaced = await app.vault.read(file)
 			await app.fileManager.trashFile(file)
+			trashed = file
 		} else if (file && back !== null && left !== null) {
 			// Compared again inside the write, the one place a sync cannot land between the check and it.
 			const written: { was?: string } = {}
@@ -579,9 +641,10 @@ export function restoreNote(app: App, path: string, left: string | null, back: s
 			replaced = written.was
 		} else if (back !== null) {
 			await ensureFolder(app, path.slice(0, Math.max(0, path.lastIndexOf('/'))))
-			await app.vault.create(path, back)
+			const made = await app.vault.create(path, back)
+			if (gone) madeAgain.set(gone, made)
 		}
-		return { kind: 'done', redo: restoreNote(app, path, back, replaced) }
+		return { kind: 'done', redo: restoreNote(app, path, back, replaced, trashed) }
 	})
 }
 
@@ -618,26 +681,30 @@ const sortedJson = (value: unknown): string =>
 export async function renameNote(app: App, file: TFile, path: string): Promise<Undo> {
 	const from = file.path
 	await app.fileManager.renameFile(file, path)
-	return renameBack(app, path, from)
+	return renameBack(app, { path: file.path, file }, from)
 }
 
 /**
- * @description The undo (or redo) of a rename: names the note at `at` back to `to`. Its text is not compared:
+ * @description The undo (or redo) of a rename: names the note it renamed back to `to`, while that note is still
+ * at the name it gave (`noteNow`: a different note there now is left alone). Its text is not compared:
  * renaming keeps whatever was written in it since.
+ * @param renamed - the note renamed, and the name it was given
  * @returns an undo whose reversal renames it again
  */
-function renameBack(app: App, at: string, to: string): Undo {
+function renameBack(app: App, renamed: NoteRef, to: string): Undo {
 	const check = async (): Promise<Refusal | null> => {
-		const file = app.vault.getFileByPath(at)
-		if (!file) return goneSince(at)
+		const file = noteNow(app, renamed)
+		// Gone, or renamed again since: the note is not where this rename put it.
+		if (file?.path !== renamed.path) return goneSince(renamed.path)
 		// The note itself is no obstacle when only capitals change ("gym" back to "Gym").
 		const there = app.vault.getAbstractFileByPath(to) ?? existingNote(app, to)
 		return there && there !== file ? pathTaken(to) : null
 	}
 	return guarded(check, async () => {
 		// (`check` found it a moment ago.)
-		await app.fileManager.renameFile(app.vault.getFileByPath(at) as TFile, to)
-		return { kind: 'done', redo: renameBack(app, to, at) }
+		const file = noteNow(app, renamed) as TFile
+		await app.fileManager.renameFile(file, to)
+		return { kind: 'done', redo: renameBack(app, { path: file.path, file }, renamed.path) }
 	})
 }
 
