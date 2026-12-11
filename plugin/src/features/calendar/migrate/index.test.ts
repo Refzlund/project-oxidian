@@ -85,6 +85,14 @@ describe('Convert calendar properties: its undo', () => {
 		expect(vault.files.get('Calendar/Dentist.md')!.frontmatter).toEqual({ 'Start Date': '2027-02-03T14:30' })
 	})
 
+	test('a note converted elsewhere since the list was made is not counted', async () => {
+		const { vault, items } = notes()
+		// The phone converted Dentist while the list was open.
+		vault.files.get('Calendar/Dentist.md')!.frontmatter = { Start: '2027-02-03T14:30' }
+		await convertNotes(vault.app, items)
+		expect(shown.at(-1)).toBe('Converted 1 note. ')
+	})
+
 	test('a converted property changed since (the phone moved Dentist) refuses the whole undo: no note is renamed back', async () => {
 		const { vault, items } = notes()
 		await convertNotes(vault.app, items)

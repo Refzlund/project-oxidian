@@ -198,24 +198,14 @@ class InkWriterModal extends Modal {
 			new Notice(`Not saved: ${plan.full.map(dayName).join(', ')} ${plan.full.length === 1 ? 'is' : 'are'} full (256 KB a day). Erase some writing there.`)
 			return false
 		}
-		const full: Day[] = []
-		const folder = this.#host.settings().inkFolder
-		/** Each day's note before and after this save, for undo. */
-		const saved: NoteWrite[] = []
+		let full: Day[]
 		try {
 			// (The one-day writer's crop to the writing is already in the plan: `planSave` makes it.)
-			for (const change of plan.changes) {
-				const write = await saveDay(this.app, folder, change)
-				if (write) saved.push(write)
-				else full.push(change.date)
-			}
+			full = await saveDays(this.app, this.#host.settings().inkFolder, plan.changes)
 		} catch (error) {
 			console.error(`${tag}: saving failed`, error)
 			new Notice(`Couldn't save the writing: ${error instanceof Error ? error.message : String(error)}`)
 			return false
-		} finally {
-			// Recorded even when a later day failed: the days already written can be taken back.
-			recordSave(this.app, saved)
 		}
 		if (full.length) {
 			new Notice(`${full.map(dayName).join(', ')} became full with writing from another device; those days weren't saved.`)
@@ -309,14 +299,41 @@ export async function saveDay(app: App, inkFolder: string, change: DayChange): P
 }
 
 /**
+ * @description Saves a page's days one by one (`saveDay`), and records what was written in the calendar's history
+ * (`recordSave`), also when a later day fails: the days already written can then be taken back.
+ * @param inkFolder - the Calendars note's Ink Folder
+ * @param changes - each day's change, as `planSave` makes them
+ * @returns the days that turned out full (another device filled them meanwhile), where nothing was written
+ * @throws the first day's failure to write, once the days before it are recorded
+ */
+export async function saveDays(app: App, inkFolder: string, changes: readonly DayChange[]): Promise<Day[]> {
+	const full: Day[] = []
+	const saved: NoteWrite[] = []
+	try {
+		for (const change of changes) {
+			const write = await saveDay(app, inkFolder, change)
+			if (write) saved.push(write)
+			else full.push(change.date)
+		}
+	} finally {
+		// Also when a day threw: the days before it are written, and must stay undoable.
+		recordSave(app, saved)
+	}
+	return full
+}
+
+/**
  * @description Records a save in the calendar's history, so Ctrl+Z (or the notice's Undo) takes every day of it
  * back (or, when a day changed since, none: `restoreNotes`), and Ctrl+Y does it again. Nothing is recorded
- * when no day was written.
+ * when no day was changed.
  * @param saved - the days written, in order (`saveDay`)
  */
 export function recordSave(app: App, saved: readonly NoteWrite[]): void {
-	if (!saved.length) return
-	undoNotice(`Saved writing on ${saved.length === 1 ? dayName(dayOfPath(saved[0].path)) : `${saved.length} days`}.`, restoreNotes(app, saved))
+	// A day that came out as it was (erasing a day whose note another device had deleted already) is left out:
+	// its undo would only refuse once a note is made on that day again, and with it the whole save's.
+	const changed = saved.filter((write) => write.before !== write.after)
+	if (!changed.length) return
+	undoNotice(`Saved writing on ${changed.length === 1 ? dayName(dayOfPath(changed[0].path)) : `${changed.length} days`}.`, restoreNotes(app, changed))
 }
 
 /**

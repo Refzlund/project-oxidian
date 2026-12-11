@@ -5,7 +5,7 @@ import { fakeVault, obsidianStandIns } from './fake-vault'
 
 mock.module('obsidian', () => ({ ...obsidianStandIns, Notice: class {} }))
 
-const { applyEdit, createEventNote, editFrontmatter, noteTextAt, patchNote, renameNote, restoreNote, restoreNotes, takenIn, trashNote, undoAll, undoCreate } = await import('./apply')
+const { applyEdit, createEventNote, editFrontmatter, nothingToUndo, noteTextAt, PartlyRun, patchNote, renameNote, restoreNote, restoreNotes, takenIn, trashNote, undoAll, undoCreate } = await import('./apply')
 import type { Outcome, Refusal, Undo } from './apply'
 
 /** Runs an undo that must be done, handing back its redo. */
@@ -614,5 +614,228 @@ describe('putting whole notes back (a saved handwriting page)', () => {
 		const vault = fakeVault()
 		await done(restoreNotes(vault.app, [{ path: 'Calendar/Ink/2026-12-18.md', before: 'erased writing', after: null }]))
 		expect(vault.text('Calendar/Ink/2026-12-18.md')).toBe('erased writing')
+	})
+})
+
+describe('a list item the write took out comes back only while the list gained nothing else', () => {
+	/** Where Gym's repetition of Thu 2026-12-17 shows now, by its start day: once, unless an undo doubled it. */
+	const seventeenths = (frontmatter: Record<string, unknown>) =>
+		expand(readEvent(frontmatter, 'Gym')!, '2026-12-14', '2026-12-31', 'UTC')
+			.filter((occurrence) => occurrence.original === '2026-12-17')
+			.map((occurrence) => occurrence.start)
+
+	/** The 17th's own slot, and the 19th at the same hour. */
+	const at17 = { start: '2026-12-17', startMinutes: 18 * 60, end: '2026-12-17', endMinutes: 19 * 60 }
+	const at19 = { start: '2026-12-19', startMinutes: 18 * 60, end: '2026-12-19', endMinutes: 19 * 60 }
+
+	/** Gym with its 17th moved to the 19th, dragged back to its own slot: the write takes the change out. */
+	async function draggedBack() {
+		const vault = fakeVault()
+		const moved = { ...structuredClone(gym), 'Repeat Changes': ['2026-12-17 moved to 2026-12-19'] }
+		const file = vault.add('Gym.md', structuredClone(moved))
+		const event = readEvent(moved, 'Gym')!
+		const occurrence = expand(event, '2026-12-19', '2026-12-19', 'UTC')[0]
+		const undo = await patchNote(vault.app, file as never, moveOccurrence(event, moved, 'Gym', occurrence, at17, 'one').patch, DEFAULT_NAMES)
+		const frontmatter = () => vault.files.get('Gym.md')!.frontmatter!
+		// The premise: the repetition dragged was the 17th's, and the write took its entry out.
+		expect(occurrence.original).toBe('2026-12-17')
+		expect(frontmatter()['Repeat Changes']).toBeUndefined()
+		return { undo, frontmatter }
+	}
+
+	test('R1: the phone moved the same day elsewhere since: the undo refuses, and the day shows once', async () => {
+		const { undo, frontmatter } = await draggedBack()
+		frontmatter()['Repeat Changes'] = ['2026-12-17 moved to 2026-12-20']
+		expect(await refusal(undo)).toEqual({ reason: 'Gym changed since, so it was left as it is.', retry: false })
+		expect(frontmatter()['Repeat Changes']).toEqual(['2026-12-17 moved to 2026-12-20'])
+		expect(seventeenths(frontmatter())).toEqual(['2026-12-20'])
+	})
+
+	test('R1b: a drag undone, then the phone moved that day elsewhere: the redo refuses, and the day shows once', async () => {
+		const vault = fakeVault()
+		const file = vault.add('Gym.md', structuredClone(gym))
+		const frontmatter = () => vault.files.get('Gym.md')!.frontmatter!
+		const event = readEvent(gym, 'Gym')!
+		const occurrence = expand(event, '2026-12-17', '2026-12-17', 'UTC')[0]
+		const redo = await done(await patchNote(vault.app, file as never, moveOccurrence(event, gym, 'Gym', occurrence, at19, 'one').patch, DEFAULT_NAMES))
+		expect(frontmatter()['Repeat Changes']).toBeUndefined()
+		frontmatter()['Repeat Changes'] = ['2026-12-17 moved to 2026-12-20']
+		expect((await refusal(redo)).reason).toBe('Gym changed since, so it was left as it is.')
+		expect(seventeenths(frontmatter())).toEqual(['2026-12-20'])
+	})
+
+	test('an item the write took out that is back already (the phone made the same move) is not added twice', async () => {
+		const { undo, frontmatter } = await draggedBack()
+		frontmatter()['Repeat Changes'] = ['2026-12-17 moved to 2026-12-19']
+		await done(undo)
+		expect(frontmatter()['Repeat Changes']).toEqual(['2026-12-17 moved to 2026-12-19'])
+		expect(seventeenths(frontmatter())).toEqual(['2026-12-19'])
+	})
+
+	test('a list the write made, put in another order since, goes whole: no empty list is left behind', async () => {
+		const vault = fakeVault()
+		const file = vault.add('Gym.md', { Start: '2026-12-15T18:00' })
+		const undo = await editFrontmatter(vault.app, file as never, (frontmatter) => {
+			frontmatter.Reminders = ['1 day before', '10 minutes before']
+		})
+		// Reordered in the Properties panel: the list is no longer exactly as written, so it goes item by item.
+		vault.files.get('Gym.md')!.frontmatter!.Reminders = ['10 minutes before', '1 day before']
+		await done(undo)
+		expect(vault.files.get('Gym.md')!.frontmatter).toEqual({ Start: '2026-12-15T18:00' })
+	})
+})
+
+describe('a sync landing between the check and the write is seen inside the write', () => {
+	test('a whole-note undo compares again as it writes, and refuses (the base)', async () => {
+		const vault = fakeVault()
+		const path = 'Calendar/Calendar.base'
+		vault.addFolder('Calendar')
+		vault.add(path, null, 'views: [set up]')
+		const undo = restoreNote(vault.app, path, 'views: [set up]', 'views: [before]')
+		vault.syncBeforeWrite(path, (note) => {
+			note.body = 'views: [set up, toolbar option]'
+		})
+		expect(await refusal(undo)).toEqual({ reason: 'Calendar.base changed since, so it was left as it is.', retry: false })
+		expect(vault.text(path)).toBe('views: [set up, toolbar option]')
+	})
+
+	test('a property undo plans again on the note as it writes, and refuses', async () => {
+		const vault = fakeVault()
+		const file = vault.add('Gym.md', structuredClone(gym))
+		const undo = await patchNote(vault.app, file as never, pause17(gym), DEFAULT_NAMES)
+		// The phone's pauses: ours taken out, another put in.
+		vault.syncBeforeWrite('Gym.md', (note) => {
+			note.frontmatter!['Repeat Pauses'] = ['2026-12-24']
+		})
+		expect((await refusal(undo)).reason).toBe('Gym changed since, so it was left as it is.')
+		expect(vault.files.get('Gym.md')!.frontmatter!['Repeat Pauses']).toEqual(['2026-12-24'])
+	})
+})
+
+describe('an undo follows the note it wrote, not whatever took its name', () => {
+	test('a note at the old name since is another note: the undo goes to the renamed original', async () => {
+		const vault = fakeVault()
+		const file = vault.add('Gym.md', structuredClone(gym))
+		const undo = await patchNote(vault.app, file as never, pause17(gym), DEFAULT_NAMES)
+		const patched = structuredClone(vault.files.get('Gym.md')!.frontmatter)
+		await vault.rename(file, 'Gym class.md')
+		// A copy made at the old name (as a duplicate would be), holding exactly what the write left.
+		vault.add('Gym.md', structuredClone(patched))
+		await done(undo)
+		expect(vault.files.get('Gym class.md')!.frontmatter).toEqual(gym)
+		expect(vault.files.get('Gym.md')!.frontmatter).toEqual(patched)
+	})
+
+	test('a renamed note deleted elsewhere and another made at its name: the rename is not undone on that one', async () => {
+		const vault = fakeVault()
+		const file = vault.add('Gym.md', { Start: '2026-12-15T18:00' })
+		const undo = await renameNote(vault.app, file as never, 'Gym class.md')
+		// Deleted in the file explorer, not through the calendar, and a new note made at the name.
+		vault.remove('Gym class.md')
+		vault.add('Gym class.md', {}, 'someone else\n')
+		expect(await refusal(undo)).toEqual({ reason: 'Gym class is no longer there.', retry: false })
+		expect([...vault.files.keys()]).toEqual(['Gym class.md'])
+	})
+
+	test('a renamed note renamed again since is not named back by the first rename', async () => {
+		const vault = fakeVault()
+		const file = vault.add('Gym.md', { Start: '2026-12-15T18:00' })
+		const undo = await renameNote(vault.app, file as never, 'Gym class.md')
+		await vault.rename(file, 'Gym evening.md')
+		expect((await refusal(undo)).reason).toBe('Gym class is no longer there.')
+		expect([...vault.files.keys()]).toEqual(['Gym evening.md'])
+	})
+
+	test('add, edit, Ctrl+Z, Ctrl+Z, Ctrl+Y, Ctrl+Y: the edit is redone on the note the redo made again', async () => {
+		const vault = fakeVault()
+		const made = await createEventNote(vault.app, '', 'Dentist', { Start: '2027-02-03T14:30' }, '')
+		const undoAdd = await undoCreate(vault.app, made.file)
+		const undoEdit = await patchNote(vault.app, made.file, { set: { Location: 'Main St 1' }, remove: [], add: {}, drop: {} }, DEFAULT_NAMES)
+		const redoEdit = await done(undoEdit)
+		const redoAdd = await done(undoAdd)
+		await done(redoAdd)
+		// The premise: the redo made the note again as another object.
+		expect(vault.fileAt('Dentist.md')).not.toBe(made.file as never)
+		await done(redoEdit)
+		expect(vault.files.get('Dentist.md')!.frontmatter).toEqual({ Start: '2027-02-03T14:30', Location: 'Main St 1' })
+	})
+})
+
+describe('a combined undo: refusals, and a part that cannot be put back', () => {
+	/** An undo whose check refuses as given. */
+	const refusing = (refusal: Refusal): Undo => ({ check: async () => refusal, run: async (): Promise<Outcome> => ({ kind: 'refused', refusal }) })
+	const changed: Refusal = { reason: 'Gym class changed since, so it was left as it is.', retry: false }
+	const taken: Refusal = { reason: 'a note named Gym is there now. Move or rename it, then try again.', retry: true }
+
+	test('a refusal no retry can mend outranks one the person can clear, whichever part it is in', async () => {
+		expect(await undoAll([refusing(changed), refusing(taken)]).check()).toEqual(changed)
+		expect(await undoAll([refusing(taken), refusing(changed)]).check()).toEqual(changed)
+		expect(await undoAll([refusing(taken), nothingToUndo]).check()).toEqual(taken)
+	})
+
+	test('a part that cannot be put back leaves only that part undone, names it, and every other part is put back', async () => {
+		const vault = fakeVault()
+		const undoGym = await patchNote(vault.app, vault.add('Gym.md', structuredClone(gym)) as never, pause17(gym), DEFAULT_NAMES)
+		// A value, not a list: put back once, it no longer holds what its undo left, so running it again refuses.
+		const undoSwim = await patchNote(vault.app, vault.add('Swim.md', { Start: '2026-12-15T07:00' }) as never, { set: { Location: 'Pool' }, remove: [], add: {}, drop: {} }, DEFAULT_NAMES)
+		const pauses = () => vault.files.get('Gym.md')!.frontmatter!['Repeat Pauses']
+		const swim = () => vault.files.get('Swim.md')!.frontmatter
+		// Written first, so run last: it refuses, after a sync that lands on Gym just as Gym is put back.
+		const stopper: Undo = {
+			check: async () => null,
+			run: async (): Promise<Outcome> => {
+				vault.syncBeforeWrite('Gym.md', (note) => {
+					note.frontmatter!['Repeat Pauses'] = ['2026-12-24']
+				})
+				return { kind: 'refused', refusal: { reason: 'it moved', retry: false } }
+			}
+		}
+
+		const error = await undoAll([stopper, undoGym, undoSwim])
+			.run()
+			.then(
+				() => null,
+				(thrown: unknown) => thrown
+			)
+		if (!(error instanceof PartlyRun)) throw new Error(`Not partly run: ${String(error)}`)
+		expect(error.message).toBe('Gym changed since, so it was left as it is.')
+		// Swim, put back after Gym could not be, is as the save left it again; Gym stays as the phone left it.
+		expect(swim()).toEqual({ Start: '2026-12-15T07:00', Location: 'Pool' })
+		expect(pauses()).toEqual(['2026-12-24'])
+
+		// Its redo does Gym's part again, once the phone's change is gone, and only Gym's.
+		vault.files.get('Gym.md')!.frontmatter!['Repeat Pauses'] = ['2027-02-10']
+		await done(error.redo)
+		expect(pauses()).toEqual(['2027-02-10', '2026-12-17'])
+		expect(swim()).toEqual({ Start: '2026-12-15T07:00', Location: 'Pool' })
+	})
+
+	test('a part whose put-back throws is left undone, and its error is given as a sentence', async () => {
+		const state = { value: 'a1' }
+		/** A part written first: its undo runs, and its redo cannot write (a full disk). */
+		const stuck: Undo = {
+			check: async () => null,
+			run: async (): Promise<Outcome> => {
+				state.value = 'a0'
+				return {
+					kind: 'done',
+					redo: {
+						check: async () => null,
+						run: async () => {
+							throw new Error('ENOSPC: no space left on device')
+						}
+					}
+				}
+			}
+		}
+		const stopper: Undo = { check: async () => null, run: async (): Promise<Outcome> => ({ kind: 'refused', refusal: changed }) }
+		const error = await undoAll([stopper, stuck])
+			.run()
+			.then(
+				() => null,
+				(thrown: unknown) => thrown
+			)
+		if (!(error instanceof PartlyRun)) throw new Error(`Not partly run: ${String(error)}`)
+		expect([error.message, state.value]).toEqual(['ENOSPC: no space left on device.', 'a0'])
 	})
 })

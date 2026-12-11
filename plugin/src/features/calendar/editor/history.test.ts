@@ -27,8 +27,8 @@ mock.module('obsidian', () => ({
 	return fragment
 }
 
-const { CalendarHistory, calendarActive, historyKey, historyKeys, registerHistoryKeys } = await import('./history')
-const { applyEdit, createEventNote, trashNote, undoAll, undoCreate } = await import('./apply')
+const { CalendarHistory, calendarActive, calendarHistory, historyKey, historyKeys, registerCalendarHistory, registerHistoryKeys } = await import('./history')
+const { applyEdit, createEventNote, patchNote, renameNote, trashNote, undoAll, undoCreate } = await import('./apply')
 import type { Outcome, Refusal, Undo } from './apply'
 
 /** A value written and taken back: each undo hands back its redo, which hands back the undo. */
@@ -107,6 +107,17 @@ describe('the calendar history', () => {
 		aButton()
 		await history.redo()
 		expect(a.value).toBe('a0')
+	})
+
+	test("the notice's Undo shows no second notice when it is done: the button was the feedback", async () => {
+		const history = new CalendarHistory()
+		const a = { value: '' }
+		history.record('Moved A.', toggle(a, 'a0', 'a1'))
+		const notices = noticesFrom()
+		buttons.at(-1)!()
+		// Queued behind the button's undo, with nothing left to undo by then: it only waits for it.
+		await history.undo()
+		expect([a.value, notices()]).toEqual(['a0', []])
 	})
 
 	test('rapid presses run one after another, never interleaved', async () => {
@@ -231,6 +242,42 @@ describe('a refused undo is shown as refused, never as done', () => {
 		expect(shown.at(-1)).toBe('Undone: Deleted A')
 	})
 
+	test('a combined undo that cannot put back a part it ran leaves, says what is still undone, and Redo does it again', async () => {
+		const history = new CalendarHistory()
+		const a = { value: 'a1' }
+		let blocked = false
+		/** Sets A; its reversal sets it back, refusing while something is in the way. */
+		const set = (to: string, back: string): Undo => ({
+			check: async () => (blocked ? taken : null),
+			run: async () => {
+				if (blocked) return { kind: 'refused', refusal: taken }
+				a.value = to
+				return { kind: 'done', redo: set(back, to) }
+			}
+		})
+		// Written first, so run last: it stops the undo, and a note then stands in the way of putting A back.
+		const stopper: Undo = {
+			check: async () => null,
+			run: async () => {
+				blocked = true
+				return { kind: 'refused', refusal: changed }
+			}
+		}
+		history.record('Saved A.', undoAll([stopper, set('a0', 'a1')]))
+		const errors = console.error
+		console.error = () => {}
+		const notices = noticesFrom()
+		await history.undo()
+		console.error = errors
+		expect(a.value).toBe('a0')
+		expect(notices()).toEqual(['Could not undo Saved A: only part of it was undone. Still undone: a note named A is there now. Move or rename it, then try again. Redo does that part again.'])
+		// It can no longer be undone whole; what was undone can be done again.
+		expect([history.canUndo, history.canRedo]).toEqual([false, true])
+		blocked = false
+		await history.redo()
+		expect([a.value, history.canUndo]).toEqual(['a1', true])
+	})
+
 	test('a combined undo stopped half way is reported as not done', async () => {
 		const history = new CalendarHistory()
 		const a = { value: '' }
@@ -272,6 +319,24 @@ describe('undo chains on a vault, with the real writes', () => {
 		vault.remove('Gym.md')
 		await history.undo()
 		expect(vault.text('Gym.md')).toBe(text)
+	})
+
+	test('R2: a title edit whose note changed since, with a new note at the old name, is refused as changed and dropped', async () => {
+		const vault = fakeVault()
+		const history = new CalendarHistory()
+		const file = vault.add('Gym.md', { Start: '2026-12-15T18:00', End: '2026-12-15T19:00', Repeat: 'Every week on Tue and Thu' })
+		// As the editor saves a new title: the Title property, then the note renamed to it.
+		const undoTitle = await patchNote(vault.app, file as never, { set: { Title: 'Gym class' }, remove: [], add: {}, drop: {} }, DEFAULT_NAMES)
+		history.record('Saved Gym class.', undoAll([undoTitle, await renameNote(vault.app, file as never, 'Gym class.md')]))
+		// The phone retitles it again, and a new note named Gym appears.
+		vault.files.get('Gym class.md')!.frontmatter!.Title = 'Gym evening class'
+		vault.add('Gym.md', {}, 'unrelated\n')
+		const notices = noticesFrom()
+		await history.undo()
+		// Not "move the note named Gym", which would only meet this refusal once the person had.
+		expect(notices()).toEqual(['Could not undo Saved Gym class: Gym class changed since, so it was left as it is.'])
+		expect(history.canUndo).toBe(false)
+		expect(vault.text('Gym.md')).toBe('---\n{}\n---\nunrelated\n')
 	})
 
 	test('split off, delete the split, Ctrl+Z, Ctrl+Z: the day shows once (P3)', async () => {
@@ -390,6 +455,34 @@ describe('the keys', () => {
 		const elsewhere = calendarWindow(history, calendarTab.replace('mod-active', ''))
 		expect((await elsewhere.press({ key: 'z', ctrlKey: true })).defaultPrevented).toBe(false)
 		expect(a.value).toBe('a1')
+	})
+
+	test('as the plugin wires them (registerCalendarHistory): a calendar tab steps the shared history, a note tab does not', async () => {
+		const window = new Window()
+		const doc = window.document as unknown as Document
+		let pending: unknown
+		// The plugin's `registerDomEvent`, keeping what the handler hands back so a press can wait for its step.
+		const host = {
+			registerDomEvent: (target: Document, type: 'keydown', handler: (event: KeyboardEvent) => unknown, options: AddEventListenerOptions) =>
+				target.addEventListener(type, (event) => (pending = handler(event)), options),
+			registerEvent: () => {},
+			app: { workspace: { onLayoutReady: () => {}, iterateAllLeaves: () => {}, on: () => ({}) } }
+		}
+		registerCalendarHistory(host as never, doc, false)
+		const a = { value: '' }
+		calendarHistory.record('Moved A.', toggle(a, 'a0', 'a1'))
+		const press = async () => {
+			pending = undefined
+			const event = new window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }) as unknown as KeyboardEvent
+			doc.body.firstElementChild!.dispatchEvent(event)
+			await pending
+			return event
+		}
+
+		doc.body.innerHTML = '<div class="workspace-leaf mod-active"><div class="workspace-leaf-content" data-type="markdown"><div class="internal-embed bases-embed"><div class="oxc-root"></div></div></div></div>'
+		expect([(await press()).defaultPrevented, a.value]).toEqual([false, 'a1'])
+		doc.body.innerHTML = calendarTab
+		expect([(await press()).defaultPrevented, a.value]).toEqual([true, 'a0'])
 	})
 
 	test('held down, the repeats are taken but undo nothing: one press, one step', async () => {
