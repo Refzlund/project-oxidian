@@ -51,6 +51,12 @@ export interface Status {
 		registered: boolean
 		/** True when Google has recently delivered urgent pushes at normal priority. */
 		delayed: boolean
+		/**
+		 * The last wake-up push: when it came (`at`, ms), how long Google took to deliver it (`deliveryMs`; null
+		 * from an older relay), and how long the phone's fetch and redraw took after (`fetchMs`). `ok` is false when
+		 * the fetch failed or outlasted the push's wait. Null before the first one.
+		 */
+		lastWake: { at: number; deliveryMs: number | null; fetchMs: number; ok: boolean } | null
 	}
 	reminders: ReminderHealth
 	/** True when Samsung/Android has put the app to sleep (background restricted / battery optimised). */

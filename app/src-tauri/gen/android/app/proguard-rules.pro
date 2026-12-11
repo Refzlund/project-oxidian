@@ -24,3 +24,8 @@
 # BouncyCastle (the device key's Ed25519) references JCA classes Android doesn't have; only its
 # lightweight Ed25519 API is used.
 -dontwarn org.bouncycastle.**
+
+# Each home-screen widget stays its own class. R8 merged all four into one (app 0.1.2), and Glance finds a
+# kind's placed widgets by class name (getGlanceIds), so every redraw drew the month into the list widget.
+# The app now finds them by receiver (WidgetKinds), and this keeps the classes apart for Glance itself.
+-keep class * extends androidx.glance.appwidget.GlanceAppWidget

@@ -81,13 +81,7 @@ object WidgetSettings {
     fun kindOf(context: Context, widgetId: Int): String? {
         val provider = AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)?.provider ?: return null
         if (provider.packageName != context.packageName) return null
-        return when (provider.className) {
-            MonthWidgetReceiver::class.java.name -> "month"
-            DayWidgetReceiver::class.java.name -> "day"
-            AgendaWidgetReceiver::class.java.name -> "list"
-            NoteWidgetReceiver::class.java.name -> "note"
-            else -> null
-        }
+        return WidgetKinds.ofReceiver(provider.className)?.name
     }
 
     /**
@@ -96,20 +90,11 @@ object WidgetSettings {
      * a launcher without "Settings" on a widget).
      */
     fun placed(context: Context): JSONArray {
-        val manager = AppWidgetManager.getInstance(context)
         val out = JSONArray()
-        for ((kind, receiver) in listOf("month" to MonthWidgetReceiver::class.java, "day" to DayWidgetReceiver::class.java, "list" to AgendaWidgetReceiver::class.java, "note" to NoteWidgetReceiver::class.java)) {
-            for (id in manager.getAppWidgetIds(ComponentName(context, receiver))) out.put(JSONObject().put("widgetId", id).put("kind", kind))
+        for (kind in WidgetKinds.all) {
+            for (id in WidgetKinds.placedIds(context, kind)) out.put(JSONObject().put("widgetId", id).put("kind", kind.name))
         }
         return out
-    }
-
-    /** @description The Glance widget that draws a kind. */
-    private fun widgetFor(kind: String): GlanceAppWidget = when (kind) {
-        "month" -> MonthWidget()
-        "day" -> DayWidget()
-        "list" -> AgendaWidget()
-        else -> NoteWidget()
     }
 
     /**
@@ -162,24 +147,20 @@ object WidgetSettings {
     }
 
     /** @description Glance's redraw of one widget, then Android's update broadcast to its receiver. */
-    private suspend fun redraw(context: Context, widgetId: Int, kind: String) {
+    private suspend fun redraw(context: Context, widgetId: Int, kindName: String) {
+        // kindOf gave the name, from the same table: never unknown here.
+        val kind = WidgetKinds.named(kindName) ?: error("unknown widget kind $kindName")
         try {
-            widgetFor(kind).update(context, GlanceAppWidgetManager(context).getGlanceIdBy(widgetId))
+            kind.make().update(context, GlanceAppWidgetManager(context).getGlanceIdBy(widgetId))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             // REPORT: the options are saved; the broadcast below, or the next update, draws them.
             Log.e(TAG, "[oxidian-companion] redrawing widget $widgetId failed", e)
         }
-        val receiver = when (kind) {
-            "month" -> MonthWidgetReceiver::class.java
-            "day" -> DayWidgetReceiver::class.java
-            "list" -> AgendaWidgetReceiver::class.java
-            else -> NoteWidgetReceiver::class.java
-        }
         context.sendBroadcast(
             Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
-                .setComponent(ComponentName(context, receiver))
+                .setComponent(ComponentName(context, kind.receiver))
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(widgetId))
         )
     }

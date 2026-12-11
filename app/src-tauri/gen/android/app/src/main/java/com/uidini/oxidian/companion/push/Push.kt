@@ -142,12 +142,17 @@ class PushService : FirebaseMessagingService() {
      * (which waits for the running one, and retries if Android stops the app first).
      */
     override fun onMessageReceived(message: RemoteMessage) {
+        val received = System.currentTimeMillis()
         Core.init(applicationContext)
         Push.recordDelivery(message.originalPriority, message.priority)
         val fetched = FetchWait.within(scope, WAIT_MS, onError = { e ->
             // REPORT: a fault outside refreshNow's own handling; WorkManager tries again (below).
             Log.e("OxidianCompanion", "[oxidian-companion] the push fetch failed", e)
         }) { Core.refreshNow() }
+        // Where the time went, for Settings: the relay's send time (`sent`) to now.
+        val timing = WakeTiming.record(message.data["sent"]?.toLongOrNull(), received, System.currentTimeMillis(), fetched)
+        Core.store.update(Store.STATE) { it.put("lastWake", timing) }
+        Core.statusChanged()
         if (!fetched) Background.refreshSoon(applicationContext, expedited = true)
     }
 

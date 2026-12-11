@@ -7,7 +7,7 @@ export const PONG = 'pong';
  * The newest server release this code knows. The server reports its own in /api/health; when it's older than the
  * plugin's, the plugin offers "Server update available". Bump it with each server release.
  */
-export const SERVER_VERSION = '0.1.24';
+export const SERVER_VERSION = '0.1.25';
 
 /** Whether release `a` is older than `b` (both "major.minor.patch"). */
 export function olderVersion(a: string, b: string): boolean {

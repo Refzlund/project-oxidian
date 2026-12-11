@@ -9,6 +9,7 @@
 	import { goto } from '$app/navigation'
 	import { defaultRemindersFor, formatReminder, parts } from '@oxidian/calendar'
 	import { dayText, relativeDayText, timeText } from '#lib/calendar/format.ts'
+	import { lastWakeText } from '#lib/settings/push-timing.ts'
 	import { dayOfDate } from '#lib/calendar/now.ts'
 	import Button from '#lib/components/Button.svelte'
 	import ChoiceSheet from '#lib/components/ChoiceSheet.svelte'
@@ -181,6 +182,10 @@
 		{#if status?.pairing}
 			<Row icon="phone" label={status.pairing.deviceName} detail="{status.pairing.personName} · {status.pairing.server.replace(/^https?:\/\//, '')}" />
 			<Row icon="refresh" label="Last synced {lastSync}" detail={status.syncError ? `Problem: ${commandErrorText(status.syncError)}` : status.queued ? `${status.queued} change${status.queued === 1 ? '' : 's'} waiting to be sent` : status.syncing ? 'Syncing…' : null} tone={status.syncError ? 'danger' : 'normal'} onclick={() => void app.refresh().then(() => notices.show('Up to date'), (e) => notices.show(String(e), { tone: 'error' }))} />
+			{@const wakeLine = lastWakeText(status.push.lastWake)}
+			{#if wakeLine}
+				<p class="note">{wakeLine}</p>
+			{/if}
 			<h3>Folders this phone can see</h3>
 			{#each status.pairing.folders as folder (folder)}
 				<Row icon="folder" label={folder} />

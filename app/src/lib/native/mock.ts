@@ -132,7 +132,7 @@ function status(): Status {
 		lastSync: state.paired ? state.updated : null,
 		syncing: false,
 		syncError: null,
-		push: { available: true, registered: state.paired, delayed: warn },
+		push: { available: true, registered: state.paired, delayed: warn, lastWake: state.paired ? { at: Date.now() - 60_000, deliveryMs: 640, fetchMs: 1_180, ok: true } : null },
 		reminders: { notifications: p.notifications, exactAlarms: p.exactAlarms, fullScreen: p.fullScreen, plannedUntil: state.paired ? Date.now() + 14 * 86_400_000 : null, scheduled: state.paired ? 37 : 0 },
 		sleeping: warn && !p.unrestricted,
 		queued: 0,

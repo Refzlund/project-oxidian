@@ -115,9 +115,6 @@ object Widgets {
     private const val TAG = "OxidianCompanion"
     private val mutex = Mutex()
 
-    /** Every widget kind, for redrawing them all. */
-    private fun all(): List<GlanceAppWidget> = listOf(MonthWidget(), DayWidget(), AgendaWidget(), NoteWidget())
-
     /**
      * @description Redraws every placed widget from the local copy. Never throws: one widget kind failing
      * is reported and the others still redraw.
@@ -125,12 +122,14 @@ object Widgets {
     suspend fun updateAll(context: Context) = mutex.withLock {
         val manager = GlanceAppWidgetManager(context)
         val now = System.currentTimeMillis()
-        for (widget in all()) {
+        // By receiver, not by the Glance widget's class (see WidgetKinds).
+        for (kind in WidgetKinds.all) {
             try {
-                for (id in manager.getGlanceIds(widget.javaClass)) bump(context, widget, id, now)
+                val widget = kind.make()
+                for (appWidgetId in WidgetKinds.placedIds(context, kind)) bump(context, widget, manager.getGlanceIdBy(appWidgetId), now)
             } catch (e: Exception) {
                 // REPORT: one widget kind failed to redraw (a bug); the rest still update.
-                Log.e(TAG, "[oxidian-companion] redrawing ${widget.javaClass.simpleName} failed", e)
+                Log.e(TAG, "[oxidian-companion] redrawing the ${kind.name} widgets failed", e)
             }
         }
     }
@@ -152,7 +151,7 @@ object Widgets {
         if (Core.store.readJson(Store.STATE)?.optLong("previewsVersion") == version) return
         val manager = GlanceAppWidgetManager(context)
         var all = true
-        for (receiver in listOf(MonthWidgetReceiver::class, DayWidgetReceiver::class, AgendaWidgetReceiver::class, NoteWidgetReceiver::class)) {
+        for (receiver in WidgetKinds.all.map { it.receiver.kotlin }) {
             try {
                 if (manager.setWidgetPreviews(receiver) != GlanceAppWidgetManager.SET_WIDGET_PREVIEWS_RESULT_SUCCESS) all = false
             } catch (e: Exception) {

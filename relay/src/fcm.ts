@@ -13,7 +13,8 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 /**
  * Firebase Cloud Messaging (HTTP v1): an OAuth token from the service account (a signed JWT, cached until shortly
  * before it expires), then one data-only, high-priority message per wake. The message carries nothing but
- * `t: wake`, so Google never sees anything from a vault.
+ * `t: wake` and `sent` (when the relay sent it, so the app can tell how long Google took), so Google never sees
+ * anything from a vault.
  */
 export class Fcm {
 	private token: { value: string; until: number } | null = null;
@@ -29,7 +30,7 @@ export class Fcm {
 		const res = await this.fetcher(`https://fcm.googleapis.com/v1/projects/${this.account.project_id}/messages:send`, {
 			method: 'POST',
 			headers: { authorization: `Bearer ${access}`, 'content-type': 'application/json' },
-			body: JSON.stringify({ message: { token: pushToken, data: { t: 'wake' }, android: { priority: 'HIGH' } } })
+			body: JSON.stringify({ message: { token: pushToken, data: { t: 'wake', sent: String(this.now()) }, android: { priority: 'HIGH' } } })
 		});
 		if (res.ok) return 'sent';
 		// The app was uninstalled or the token rotated: the server should forget it.

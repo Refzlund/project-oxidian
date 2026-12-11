@@ -101,7 +101,7 @@ test('Google: a service-account token (signed JWT, cached), then a data-only urg
 	expect(await fcm.send('uninstalled')).toBe('gone');
 	expect(calls.filter((c) => c.url.includes('oauth2'))).toHaveLength(1);
 	const message = JSON.parse(calls[1].body).message;
-	expect(message).toEqual({ token: 'device-token', data: { t: 'wake' }, android: { priority: 'HIGH' } });
+	expect(message).toEqual({ token: 'device-token', data: { t: 'wake', sent: '1000000' }, android: { priority: 'HIGH' } });
 	expect(calls[1].auth).toBe('Bearer ya29.x');
 	// The JWT verifies with the account's public key, for Google's token endpoint.
 	const assertion = new URLSearchParams(calls[0].body).get('assertion')!;

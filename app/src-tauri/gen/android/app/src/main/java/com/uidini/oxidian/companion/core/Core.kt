@@ -15,6 +15,9 @@ import com.uidini.oxidian.companion.widgets.DailyNote
 import com.uidini.oxidian.companion.widgets.Widgets
 import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -234,6 +237,7 @@ object Core {
             .put("available", Push.available(appContext))
             .put("registered", state.optBoolean("pushRegistered"))
             .put("delayed", Push.delayed(state))
+            .put("lastWake", com.uidini.oxidian.companion.push.WakeTiming.status(state.optJSONObject("lastWake")) ?: JSONObject.NULL)
         return JSONObject()
             .put("pairing", pairing()?.toJson() ?: JSONObject.NULL)
             .put("lastSync", state.long("lastSync") ?: JSONObject.NULL)
@@ -427,29 +431,45 @@ object Core {
         ok
     }
 
-    /** @description Fetches the device record, the Calendars note, the calendar and every Note widget's note. Runs inside `sync`. */
-    private fun fetchAll() {
+    /**
+     * @description Fetches the device record, the Calendars note, the calendar and every Note widget's note. Runs
+     * inside `sync`. The requests go out side by side, not one after another: each is a round trip to the server,
+     * and a push waits for all of them before the widgets are drawn.
+     */
+    private suspend fun fetchAll() = coroutineScope {
         val zone = ZoneId.systemDefault().id
-        refreshDevice()
-        fetch(calendarsSpec(zone))
-        // Read from the Calendars note just fetched, so changed folders or lists re-register the calendar now.
-        val folders = calendarFolders()
-        val settings = storedCalendarSettings()
-        fetch(calendarSpec(folders, propertyNames(settings.propertyNames), zone, settings.colorBy))
+        // Signed in once, before the requests that share the session (each would otherwise sign in).
+        credentials().let { (pairing, key) -> token(Api(pairing.server, pairing.vaultId), pairing, key) }
 
-        val wanted = noteWidgetsStored()
-        val keep = HashSet<String>()
-        for ((fileId, path) in wanted.values.toSet()) {
+        // The calendar as the stored Calendars note describes it; asked again below if the fetched note differs.
+        fun calendarSpecNow(): JSONObject {
+            val settings = storedCalendarSettings()
+            return calendarSpec(calendarFolders(), propertyNames(settings.propertyNames), zone, settings.colorBy)
+        }
+        val calendarAsked = calendarSpecNow()
+        val keep = java.util.Collections.synchronizedSet(HashSet<String>())
+        val requests = mutableListOf(
+            async { refreshDevice() },
+            async { fetch(calendarsSpec(zone)) },
+            async { fetch(calendarAsked) },
+        )
+        for ((fileId, path) in noteWidgetsStored().values.toSet()) {
             keep.add(noteSubId(fileId))
-            val record = fetch(noteSpec(fileId, path, zone))
-            if (record.optJSONArray("items")?.length() == 0) relocate(fileId, zone)
+            requests += async {
+                val record = fetch(noteSpec(fileId, path, zone))
+                if (record.optJSONArray("items")?.length() == 0) relocate(fileId, zone)
+            }
         }
         // Today's daily notes, by path: a new day asks for a new note (the midnight alarm fetches).
         for ((folder, format) in dailyNoteWidgets().values.toSet()) {
             val path = DailyNote.pathFor(folder, format, java.time.LocalDate.now())
             keep.add(noteSubId(dailyKey(path)))
-            fetch(noteSpec(dailyKey(path), path, zone))
+            requests += async { fetch(noteSpec(dailyKey(path), path, zone)) }
         }
+        requests.awaitAll()
+        // Changed folders or lists in the Calendars note just fetched re-register the calendar now.
+        val calendarNow = calendarSpecNow()
+        if (!sameSpec(calendarAsked, calendarNow)) fetch(calendarNow)
         // Subscriptions for notes no widget shows any more.
         for (name in store.names(Store.SUB_PREFIX)) {
             val id = name.removePrefix(Store.SUB_PREFIX)
