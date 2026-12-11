@@ -181,8 +181,16 @@ export function parsePlotSource(source: string): PlotSpec {
 	return spec
 }
 
-/** A whole fenced block for a plot, ready to put into a note. */
-export const plotBlock = (body: string) => `\`\`\`${plotLanguage}\n${body}\n\`\`\``
+/**
+ * A whole fenced block for a plot, ready to put into a note. Its fence is longer than any run of backticks
+ * in the text (a plot's title may hold some), so nothing inside can close it early.
+ * @param body - the block's lines
+ */
+export function plotBlock(body: string): string {
+	const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map((run) => run[0].length))
+	const fence = '`'.repeat(Math.max(3, longest + 1))
+	return `${fence}${plotLanguage}\n${body}\n${fence}`
+}
 
 /** What **Insert plot** writes: a curve and its range, ready to change. */
 export const defaultPlotSource = 'y = SIN($x)\n$x from -2*PI() to 2*PI()\nmark zeros, extremes'

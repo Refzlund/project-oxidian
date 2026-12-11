@@ -7,6 +7,7 @@
 <script lang="ts">
 	import PlotSliders from '../plots/PlotSliders.svelte'
 	import type { DrawingPlotParts } from './plot-element'
+	import { perFrame } from '../plots/per-frame'
 
 	interface Props {
 		/** The panel's heading id, for the region's name. */
@@ -24,6 +25,8 @@
 	}
 
 	let { labelId, source, parts, onSource, onSlider, onReset, onDone, onKey }: Props = $props()
+	/** Typing fast: the plot is drawn (and saved) again once a frame at most, with the latest text. */
+	const edit = perFrame((_: 'text', text: string) => onSource(text))
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -32,7 +35,7 @@
 		<span class="oxidian-drawing-chart-panel-title" id={labelId}>Plot</span>
 		<button type="button" class="mod-cta" onclick={onDone}>Done</button>
 	</div>
-	<textarea class="oxidian-drawing-plot-source" spellcheck="false" rows="6" aria-label="Plot lines" value={source} oninput={(e) => onSource(e.currentTarget.value)}></textarea>
+	<textarea class="oxidian-drawing-plot-source" spellcheck="false" rows="6" aria-label="Plot lines" value={source} oninput={(e) => edit('text', e.currentTarget.value)}></textarea>
 	<div class="oxidian-chart-editor-hint">One line each: y = …, x = … with y = … ($t), r = … ($θ), $x from -5 to 5, y from … to …, mark zeros, extremes, intersections.</div>
 	<PlotSliders sliders={parts.sliders} onChange={onSlider} {onReset} />
 	{#if parts.problems.length}

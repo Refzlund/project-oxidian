@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parsePlotSource } from './plot-source'
+import { parsePlotSource, plotBlock } from './plot-source'
 
 describe('parsePlotSource', () => {
 	test('reads y = … curves, ranges and the shown y', () => {
@@ -50,5 +50,12 @@ describe('parsePlotSource', () => {
 		const spec = parsePlotSource('y = $x\nhello there\nmark peaks\nheight: 5\nz from 1 to 2')
 		expect(spec.problems.map((p) => p.line)).toEqual([1, 2, 3, 4])
 		expect(spec.curves).toHaveLength(1)
+	})
+})
+
+describe('plotBlock', () => {
+	test('fences with three backticks, or more than any run inside', () => {
+		expect(plotBlock('y = $x')).toBe('```oxidian-plot\ny = $x\n```')
+		expect(plotBlock('title: a ```` b')).toBe('`````oxidian-plot\ntitle: a ```` b\n`````')
 	})
 })

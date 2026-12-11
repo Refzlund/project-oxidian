@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Resolver } from '../variables/expression'
-import { compilePlot, defaultSliderRange, plotFigure, plotSliders } from './plot-model'
+import { compilePlot, defaultSliderRange, figureKey, plotFigure, plotSliders } from './plot-model'
 import { parsePlotSource } from './plot-source'
 
 /** A note's values as a resolver: only these variables are assigned. */
@@ -134,5 +134,28 @@ describe('references', () => {
 		}
 		const figure = plotFigure(compilePlot(parsePlotSource('y = {{Budget:B2}} * $x'), resolver))
 		expect(figure.curves[0].y!(2)).toBe(6)
+	})
+})
+
+describe('read once per figure', () => {
+	test('a reference is read once, however many samples, and is part of the figure key', () => {
+		let reads = 0
+		let cell = 3
+		const resolver: Resolver = { variable: () => ({ error: 'none' }), reference: () => (reads++, { value: cell }) }
+		const plot = compilePlot(parsePlotSource('y = {{Budget:B2}} * $x'), resolver)
+		const figure = plotFigure(plot)
+		for (let x = 0; x < 100; x++) figure.curves[0].y!(x)
+		expect(reads).toBe(1)
+		const same = figureKey(plotFigure(plot))
+		expect(same).toBe(figureKey(figure))
+		cell = 4
+		expect(figureKey(plotFigure(plot))).not.toBe(same)
+		expect(figureKey(plotFigure(plot, { q: 1 }))).toBe(figureKey(plotFigure(plot)))
+	})
+
+	test('a range too wide to draw is a problem', () => {
+		const figure = plotFigure(compiled('y = $x\n$x from -10^308 to 10^308'))
+		expect(figure.problems.map((p) => p.message)).toEqual(['The range is too wide to draw.'])
+		expect(figure.curves[0].range).toEqual([-10, 10])
 	})
 })

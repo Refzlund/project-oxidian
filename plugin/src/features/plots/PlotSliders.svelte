@@ -8,6 +8,7 @@
 <script lang="ts">
 	import { formatNumber } from '../charts/scales'
 	import type { PlotSlider } from './plot-model'
+	import { perFrame } from './per-frame'
 
 	interface Props {
 		sliders: PlotSlider[]
@@ -19,6 +20,8 @@
 
 	let { sliders, onChange, onReset }: Props = $props()
 	const uid = $props.id()
+	/** A drag fires many inputs per frame; the plot is worked out again once a frame, with the latest. */
+	const slide = perFrame((name: string, value: number) => onChange(name, value))
 </script>
 
 {#if sliders.length}
@@ -33,7 +36,7 @@
 					max={s.max}
 					step={s.step}
 					value={s.value}
-					oninput={(e) => onChange(s.name, Number(e.currentTarget.value))}
+					oninput={(e) => slide(s.name, Number(e.currentTarget.value))}
 					aria-describedby={s.fromNote ? undefined : `${uid}-${s.name}-hint`}
 				/>
 				<output for={`${uid}-${s.name}`}>{formatNumber(s.value, 4)}</output>

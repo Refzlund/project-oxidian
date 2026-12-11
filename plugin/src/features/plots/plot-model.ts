@@ -21,6 +21,7 @@ import { angleNames, curveParameter, type CurveSpec, type MarkKind, type PlotPro
 import type { CurveFunction } from './sampling'
 import type { RealFunction } from './marks'
 import { palette } from '../charts/series'
+import type { BraceTarget } from '../variables/brace'
 
 /** The names a curve's own variable can have, by kind of curve. */
 const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
@@ -171,6 +172,31 @@ export interface PlotFigure {
 	marks: MarkKind[]
 	/** Ranges that couldn't be worked out, as problems (the default is used instead). */
 	problems: PlotProblem[]
+	/** The note variables' values it was worked out with, by name. */
+	values: Record<string, number>
+	/** Each `{{…}}` the curves use, by its target as JSON: its value (or error), read once for the whole figure. */
+	references: Record<string, Result>
+}
+
+/**
+ * A figure's identity as text: equal for two figures that draw the same, so a holder can keep the one it
+ * has (and spare sampling every curve again) when the note changed somewhere the plot doesn't read.
+ */
+export function figureKey(figure: PlotFigure): string {
+	const { title, view, marks, problems, values, references } = figure
+	const curves = figure.curves.map((c) => [c.kind, c.label, c.color, c.range])
+	return JSON.stringify({ title, curves, view, marks, problems, values, references })
+}
+
+/** The `{{…}}` an expression uses, each once. */
+function bracesOf(node: Node, into: Node[] = []): Node[] {
+	if (node.type === 'reference') into.push(node)
+	else if (node.type === 'unary') bracesOf(node.operand, into)
+	else if (node.type === 'binary') {
+		bracesOf(node.left, into)
+		bracesOf(node.right, into)
+	} else if (node.type === 'call') for (const arg of node.args) bracesOf(arg, into)
+	return into
 }
 
 /** One slider beside a plot. */
@@ -235,13 +261,20 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	const base = plot.resolver ?? noNote
 	const problems: PlotProblem[] = []
 
+	// `{{…}}` are read once for the whole figure, not once per sample: a reference reads another note or a
+	// sheet, and its value can't change between two samples of one drawing.
+	const braces: Record<string, Result> = {}
+	const once = (target: BraceTarget, read: () => Result): Result => (braces[JSON.stringify(target)] ??= read())
+
 	/** A resolver with the plot's values; `own` names the curve's variable, read from `current.value`. */
 	const resolverWith = (own: readonly string[], current: { value: number }): Resolver => ({
 		variable: (name) => (own.includes(name) ? { value: current.value } : values.has(name) ? { value: values.get(name) } : base.variable(name)),
-		reference: (target) => base.reference(target),
-		calculation: base.calculation ? (target) => base.calculation!(target) : undefined
+		reference: (target) => once(target, () => base.reference(target)),
+		calculation: base.calculation ? (target) => once(target, () => base.calculation!(target)) : undefined
 	})
 	const fixed = resolverWith([], { value: 0 })
+	// (Read up front, so `references` — part of the figure's key — is complete before any sampling.)
+	for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluate(brace, fixed)
 
 	/** A range line's ends as numbers, or `fallback` (with a problem) when they can't be worked out. */
 	const rangeOf = (range: RangeSpec | null, fallback: readonly [number, number] | null): [number, number] | null => {
@@ -251,8 +284,10 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 			return node ? numberOf(evaluate(node, fixed)) : null
 		})
 		const [from, to] = ends
-		if (from === null || to === null || from === to) {
-			problems.push({ line: range.line, message: from === to && from !== null ? 'A range needs two different ends.' : `The range "${range.from} to ${range.to}" can't be worked out.` })
+		if (from === null || to === null || from === to || !Number.isFinite(to - from)) {
+			const message =
+				from === null || to === null ? `The range "${range.from} to ${range.to}" can't be worked out.` : from === to ? 'A range needs two different ends.' : 'The range is too wide to draw.'
+			problems.push({ line: range.line, message })
 			return fallback ? [fallback[0], fallback[1]] : null
 		}
 		return from < to ? [from, to] : [to, from]
@@ -304,7 +339,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		seen.add(key)
 		return true
 	})
-	return { title: plot.spec.title, curves, view: { x: viewX, y: viewY }, marks: plot.spec.marks, problems: unique }
+	return { title: plot.spec.title, curves, view: { x: viewX, y: viewY }, marks: plot.spec.marks, problems: unique, values: Object.fromEntries(values), references: braces }
 }
 
 /** A result as a finite number, or null. */

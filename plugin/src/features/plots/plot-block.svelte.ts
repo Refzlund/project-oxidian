@@ -8,13 +8,14 @@
 
 	→ KEY: the sliders' values live here and nowhere else: they change the plot, never the note, and are
 	  forgotten when the block is drawn again (the note is reopened, or the block's text changes).
-	→ NOTE: the note's values are read again only when the note's text, the block's place or `version`
-	  change; moving a slider only works the curves out again.
+	→ NOTE: the note's values are read again when the note's text, the block's place or `version` change
+	  (any note's metadata), but the plot is drawn again only when what it draws changed (`figureKey`);
+	  moving a slider only works the curves out again.
 */
 
 import type { Resolver } from '../variables/expression'
 import { chartBlockSize } from '../charts/block-source'
-import { compilePlot, plotFigure, plotSliders, type PlotSlider } from './plot-model'
+import { compilePlot, figureKey, plotFigure, plotSliders, type PlotFigure, type PlotSlider } from './plot-model'
 import { parsePlotSource, type PlotProblem } from './plot-source'
 
 /** Builds the note's values as seen at the block's place; null where there are none (Variables off). */
@@ -53,8 +54,21 @@ export class PlotBlockState {
 		return compilePlot(this.spec, this.#resolverFor(this.noteText, this.position))
 	})
 
-	/** The plot with the sliders' values. */
-	readonly figure = $derived(plotFigure(this.compiled, this.overrides))
+	/** The figure handed to the plot last, and its key (see `figure`). */
+	#last: { key: string; figure: PlotFigure } | null = null
+
+	/**
+	 * The plot with the sliders' values. Any note's metadata changing reads the note again, but the plot
+	 * keeps the figure it has (and isn't sampled again) unless what it draws changed: its lines, its
+	 * variables' values or its references' (`figureKey`).
+	 */
+	readonly figure: PlotFigure = $derived.by(() => {
+		const next = plotFigure(this.compiled, this.overrides)
+		const key = figureKey(next)
+		if (this.#last?.key === key) return this.#last.figure
+		this.#last = { key, figure: next }
+		return next
+	})
 
 	/** One slider per note variable the plot uses. */
 	readonly sliders: PlotSlider[] = $derived(plotSliders(this.compiled, this.overrides))

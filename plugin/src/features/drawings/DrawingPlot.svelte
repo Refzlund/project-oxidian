@@ -13,6 +13,7 @@
 	import type { DataContext } from '../charts/resolve-data'
 	import { chartFit } from './chart-element'
 	import { drawingPlot } from './plot-element'
+	import { figureKey } from '../plots/plot-model'
 	import type { PlotElement } from './model'
 
 	interface Props {
@@ -36,10 +37,12 @@
 	/** The last parts handed to the plot, and what they were worked out from, so equal inputs keep the same figure. */
 	let last: { key: string; parts: ReturnType<typeof drawingPlot> } | null = null
 	const parts = $derived.by(() => {
+		void version
 		const next = drawingPlot(source, context, overrides)
-		// Every edit elsewhere in the drawing gives a new context; when the plot's text, values and sliders
-		// are as they were, keeping the figure spares sampling every curve again on each keystroke.
-		const key = JSON.stringify([source, version, next.sliders.map((s) => [s.name, s.value])])
+		// Every edit elsewhere in the drawing gives a new context; when what the plot draws is as it was
+		// (its lines, values and references: `figureKey`), keeping the figure spares sampling every curve
+		// again on each keystroke.
+		const key = figureKey(next.figure)
 		if (last && last.key === key) return last.parts
 		last = { key, parts: next }
 		return next
