@@ -364,8 +364,12 @@ export class VaultCore {
 	 * and a wake through the push relay to the others that have a push token (once per device).
 	 * → A phone (a widget key) is sent the change over its socket AND woken: its app holds the socket only while
 	 *   open on screen, and a socket a phone lost without closing it would otherwise leave its widgets stale.
+	 * → KEY: every request and socket message ends here (`callCore`, `message`), so no change waits for the next
+	 *   request. One did: a live note's edit inside its log gathering (`logNote`) was sent only when some other
+	 *   device next called, 3–6 s later in use, and the waiting changes live only in memory, which a sleeping
+	 *   Durable Object loses.
 	 */
-	private deliverSubs(): void {
+	deliverSubs(): void {
 		const woken = new Set<string>();
 		for (const { device, change } of this.subs.drain()) {
 			const msg = JSON.stringify({ t: 'sub', ...change } satisfies ServerMessage);
@@ -1106,6 +1110,7 @@ export class VaultCore {
 			const file = frame && frame.type !== FRAME.awareness ? fileOfKey(frame.file) : undefined;
 			conn.send(JSON.stringify({ t: 'error', code, ...(file ? { file } : {}) } satisfies ServerMessage));
 		}
+		this.deliverSubs();
 	}
 
 	private control(conn: Conn, reader: Reader, text: string): void {

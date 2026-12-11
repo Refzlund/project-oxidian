@@ -35,7 +35,8 @@ import type { Resolver, Result } from '../variables/expression'
 import { formatValue } from '../variables/expression'
 import { variablesBefore } from '../variables/brace-suggest'
 import { parseReference } from '../variables/reference'
-import { variablesProperty, type VariablesService } from '../variables/service'
+import { isSavedVariablesProperty } from '../variables/saved-values'
+import type { VariablesService } from '../variables/service'
 import { refreshVariables } from '../variables/live-preview'
 import type { EditorView } from '@codemirror/view'
 import type { Evaluation } from '../variables/evaluate'
@@ -281,7 +282,7 @@ export class SheetCells {
 				const context = this.service.contextFor(path)
 				const own = !target.note || context.isThisNote(target.note)
 				if (own && target.kind === 'variable') return { error: '#REF!', message: `This spreadsheet’s own variables are its named cells: write $${target.name}.` }
-				if (own && target.kind === 'property' && target.name.trim().toLowerCase() === variablesProperty) {
+				if (own && target.kind === 'property' && isSavedVariablesProperty(target.name)) {
 					return { error: '#REF!', message: 'This note’s saved variables can only be read from other notes.' }
 				}
 				return referenceValue(context.external(target))

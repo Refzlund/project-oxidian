@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.uidini.oxidian.companion.core.LaunchInbox
+import com.uidini.oxidian.companion.widgets.Widgets
 
 /**
  * The app's one screen: the Tauri webview with the SvelteKit app.
@@ -47,6 +48,13 @@ class MainActivity : TauriActivity() {
         moveTaskToBack(true)
       }
     })
+  }
+
+  /** @description Leaving the screen: the widgets are drawn again once the home screen is back (see `Widgets`). */
+  override fun onStop() {
+    super.onStop()
+    // A rotation stops the activity too, but the app never left the screen.
+    if (!isChangingConfigurations) Widgets.redrawAfterLeaving(this)
   }
 
   /** @description Makes `getIntent()` the latest tap's intent, then lets the plugins see it. */

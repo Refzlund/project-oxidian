@@ -3,6 +3,7 @@ import { callsUnknownFunction, evaluate, parseExpression, parseStrict, toNumber,
 import { calculationOptionsError, hasOptionBar, type BraceTarget } from './brace'
 import type { ReferenceTarget } from './reference'
 import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
+import { isSavedVariablesProperty } from './saved-values'
 import { solve } from './solve'
 import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
 
@@ -74,7 +75,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 
 	const isOwnVariablesProperty = (target: BraceTarget) =>
 		target.kind === 'property' &&
-		target.name.trim().toLowerCase() === 'variables' &&
+		isSavedVariablesProperty(target.name) &&
 		(!target.note || context.isThisNote(target.note))
 
 	// This note's `variables` property is only what saving writes for other notes. The note itself never reads it:

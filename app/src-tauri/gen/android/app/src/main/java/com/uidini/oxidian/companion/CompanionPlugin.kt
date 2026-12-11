@@ -219,13 +219,6 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.ok(org.json.JSONObject().put("widgets", com.uidini.oxidian.companion.widgets.WidgetSettings.placed(activity)))
     }
 
-    /** @description Draws a placed widget again as it is now (its settings screen closing). */
-    @Command
-    fun refreshWidget(invoke: Invoke) = run(invoke) {
-        com.uidini.oxidian.companion.widgets.WidgetSettings.refresh(activity, widgetIdOf(invoke))
-        invoke.ok(org.json.JSONObject())
-    }
-
     /** @description A command's `widgetId`, or a bad-request failure naming what's missing. */
     private fun widgetIdOf(invoke: Invoke): Int =
         invoke.getArgs().long("widgetId")?.toInt()?.takeIf { it > 0 } ?: throw CompanionException("bad-request", "A widget command needs `widgetId`.")

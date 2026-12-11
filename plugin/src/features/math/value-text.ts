@@ -9,15 +9,17 @@
 	| note answer    | `noteText`    | `1/2`, `5 + 1i`, `3.107 mi`, `-7, 7`  |
 	| written answer | `insertText`  | as `noteText`, `$` escaped as `\$`    |
 	| cell           | `cellDisplay` | number formats apply to the number    |
-	| saved / `&`    | `exactText`   | `1/3`, `3+4i`, `{-7, 7}`, every digit |
+	| `&`            | `exactText`   | `1/3`, `3+4i`, `{-7, 7}`, every digit |
+	| saved          | `savedText`   | as `exactText`, `{1/3, 7.0}`          |
 
-	→ KEY: `exactText` is the ONLY way a rich value is serialised. `JSON.stringify` throws on the
-	  bigints of an exact value, so nothing may stringify one directly.
+	→ KEY: `exactText` and `savedText` are the ONLY ways a rich value is serialised. `JSON.stringify`
+	  throws on the bigints of an exact value, so nothing may stringify one directly.
 	→ NOTE: `readExact` reads an expression's exact text through the note parser (`symbolic/read.ts`),
 	  which runs nothing: a `$name` there is always an unknown.
 	→ NOTE: in exact text a whole number without a decimal point (`7`) reads back as an EXACT integer,
 	  so `EXACTLY(6)` saved as `6` stays exact. A plain float inside a list (`{-7, 7}`) therefore
-	  reads back as exact integers; they calculate and show the same.
+	  reads back as exact integers; they calculate and show the same. `savedText` writes such a float
+	  `7.0`, so a value saved in `variables exact` comes back exactly as it was.
 */
 
 import { numberToText } from '../sheets/engine/values'
@@ -119,6 +121,36 @@ export function insertText(value: Rich, escapeDollar: (before: string) => boolea
 /** A rich value's exact text: the form that is saved and that `&` joins (`1/3`, `3+4i`, `{-7, 7}`). Reads back through `readExact`. */
 export function exactText(value: Rich): string {
 	return richText(value, exactStyle, true)
+}
+
+/**
+ * The saved form: `exactText`, except that a whole-number float inside a list, an interval or a matrix is
+ * written `7.0`. Bare `7` there reads back as an EXACT integer (see the note at the top), so without the
+ * `.0` a saved `{1/3, 7}` would come back with a different seven.
+ */
+const savedStyle: TextStyle = {
+	...exactStyle,
+	scalar: (value) => {
+		if (typeof value === 'number') return savedFloat(value)
+		// An expression is read back by the note parser, where `7` is already a float.
+		if (isRich(value) && value.kind === 'expression') return exactText(value)
+		return scalarText(value, savedStyle, true, true)
+	}
+}
+
+/** A float that `readExact` reads back as the same float: `7` as `7.0`, anything else as `String(n)`. */
+function savedFloat(value: number): string {
+	const text = exactStyle.number(value)
+	return Number.isInteger(value) && /^-?\d+$/.test(text) ? `${text}.0` : text
+}
+
+/**
+ * A value's text in `variables exact` (`variables/saved-values.ts`): a rich value or a matrix element,
+ * written so `readExact` gives back the very same value. Text is quoted, a float keeps every digit.
+ * @example savedText(solutions([exact(1n, 3n), 7])) // '{1/3, 7.0}'
+ */
+export function savedText(value: Scalar): string {
+	return savedStyle.scalar(value)
 }
 
 /*
