@@ -225,9 +225,9 @@ export function calculateQuery(query: Query, resolver: Resolver): Result {
 	if (!query.equalsInMaths || !('error' in result) || result.job) return result
 	const reading = readLatex(query.expression)
 	if ('error' in reading) return { error: typesetTextError }
-	// The calculus' own variables are unassigned by design (`withLocals`); only the note's count.
-	const unassigned = [...freeVariablesOf(reading.node, () => true)].some(
-		(name) => !reading.locals.has(name) && (resolver.isAssigned ? !resolver.isAssigned(name) : 'error' in resolver.variable(name))
+	// Free variables only: the calculus' own (a sum's k, a derivative's x) are bound by its function, not the note's.
+	const unassigned = [...freeVariablesOf(reading.node, () => true)].some((name) =>
+		resolver.isAssigned ? !resolver.isAssigned(name) : 'error' in resolver.variable(name)
 	)
 	return unassigned ? { error: typesetTextError } : result
 }

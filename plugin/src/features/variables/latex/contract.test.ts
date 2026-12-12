@@ -10,6 +10,7 @@ import type { JobRequest, JobScope, WorkerMessage } from '../../math/worker/prot
 import { jobTable, serve } from '../../math/worker/serve'
 import { evaluateNote } from '../evaluate'
 import { formatAnswer, type Result } from '../expression'
+import { answerNotice } from '../render'
 import { scan } from '../scan'
 
 /*
@@ -260,16 +261,29 @@ describe('6. a function named in capitals', () => {
 	})
 
 	test('anything else stays letters: one capital, a run that is no function, one with no bracket or in a longer word', async () => {
-		const above = '**$A = 2**\n**$B = 3**\n**$E = 5**\n**$X = 7**\n'
+		const above = '**$A = 2**\n**$B = 3**\n**$E = 5**\n**$X = 7**\n**$P = 2**\n**$I = 3**\n'
 		await expectAnswers(
 			[
 				['AB(2)', '12'],
 				['X(2)', '14'],
 				['AE', '10'],
+				// PI is a function, but not without its bracket.
+				['PI', '6'],
 				['AEXACTLY(1)', 'error: $C is not assigned above this line']
 			],
 			above
 		)
+	})
+})
+
+describe('6b. a formula asking with its own =, worked out by the engine', () => {
+	test('calculus answers, and its own variable never makes a failure typeset text', async () => {
+		expect(await answer('$\\int_0^1 x^2 \\, dx=$')).toBe('1/3')
+		expect(await answer('$\\sum_{k=1}^{4} k=$')).toBe('10')
+		// The sum's k is unassigned by design: the failure is real, so it says why.
+		const note = '$\\sum_{k=1}^{3} \\frac{k}{0}=$'
+		expect(await answer(note)).toStartWith('error: ')
+		expect(evaluateNote(scan(note), { external: () => ({ error: 'No such note' }), isThisNote: () => false }).answers.map(answerNotice)).toEqual([' ?'])
 	})
 })
 
