@@ -52,7 +52,7 @@ describe('solveSystem', () => {
 		expect(solveSystem(([a, b]) => [a + b - 10, a - b - 2], 2)).toEqual([6, 4])
 		expect(solveSystem(([x, y, z]) => [x + 2 * y + 3 * z - 14, 2 * x - y + z - 3, x + y - z], 3)).toEqual([1, 2, 3])
 		const circle = solveSystem(([x, y]) => [x * x + y * y - 25, x + y - 7], 2)
-		expect(circle === null ? null : [circle[0] ** 2 + circle[1] ** 2, circle[0] + circle[1]]).toEqual([25, 7])
+		expect(Array.isArray(circle) ? [circle[0] ** 2 + circle[1] ** 2, circle[0] + circle[1]] : circle).toEqual([25, 7])
 	})
 
 	test('float noise rounded off where the rounded point still solves it, and noise beside the others made 0', () => {
@@ -69,7 +69,7 @@ describe('solveSystem', () => {
 	test('a point is judged beside the size of its terms there, so large terms can solve it', () => {
 		// x² + y² = 25·10⁶ comes within float rounding of 0, not within 1e-9 of it.
 		const found = solveSystem(([x, y]) => [x * x + y * y - 25e6, x + y - 7000], 2)
-		expect(found === null ? null : [...found].sort((a, b) => a - b)).toEqual([3000, 4000])
+		expect(Array.isArray(found) ? [...found].sort((a, b) => a - b) : found).toEqual([3000, 4000])
 	})
 
 	test('never beside where the search started: two circles that don\'t meet have no solution, from any start', () => {
@@ -85,5 +85,30 @@ describe('solveSystem', () => {
 		expect(solveSystem(touching, 2, [[-0.00013, 1.00013]])).toEqual([0, 1])
 		// A simple root keeps its digits: only a point at a singular Jacobian is given at its plainest.
 		expect(solveSystem(([x, y]) => [x * x - 2, y - x], 2)).toEqual([1.41421356237, 1.41421356237])
+	})
+
+	test('a contact away from 0 is placed where every run ends at the same plain point, and refused where they don’t', () => {
+		// sin x + y = 1.5 and x + y = 1.5 touch at 0, 1.5; a run from beside it can stall, so two ends are enough.
+		expect(solveSystem(([x, y]) => [Math.sin(x) + y - 1.5, x + y - 1.5], 2)).toEqual([0, 1.5])
+		// Moved to touch at x = c: c = 1/3 and √2 have no plain digits to agree on, so none is given, and said
+		// apart from finding none.
+		const touching = (c: number) => ([x, y]: number[]) => [Math.sin(x - c) + y - 1, x + y - 1 - c]
+		expect(solveSystem(touching(1 / 3), 2)).toBe('unplaced')
+		expect(solveSystem(touching(Math.SQRT2), 2)).toBe('unplaced')
+		expect(solveSystem(touching(0), 2)).toEqual([0, 1])
+	})
+
+	test('a narrow crossing is no contact: it is not rounded to its plainest, which can land far off it', () => {
+		// x + y = 3.58 and x + 1.0000001 y = 3.58000023454 cross at 1.2346, 2.3454 at an angle of 1e-7, where the
+		// equations barely change along the crossing: rounded as a contact, 1.23, 2.35 would pass.
+		const found = solveSystem(([x, y]) => [x + y - 3.58, x + 1.0000001 * y - 3.58000023454], 2)
+		expect(Array.isArray(found) && found.map((value, i) => Math.abs(value - [1.2346, 2.3454][i]) < 1e-7)).toEqual([true, true])
+		// A crossing where one equation is flat (y = 1 is tangent to the circle) is still placed.
+		expect(solveSystem(([x, y]) => [x * x + y * y - 1, y - 1], 2)).toEqual([0, 1])
+	})
+
+	test('a tiny value is kept: only a value whose 0 solves the system strictly is made 0', () => {
+		// x·y = 1e-20 with x + y = 1: x is 1e-20, which 0 doesn't solve, though it is noise beside 1.
+		expect(solveSystem(([x, y]) => [x * y - 1e-20, x + y - 1], 2)).toEqual([1e-20, 1])
 	})
 })

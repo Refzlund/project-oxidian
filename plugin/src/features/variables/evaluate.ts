@@ -15,6 +15,8 @@ export interface EvaluatedAssignment extends Assignment {
 	result: Result
 	/** Set when the value came from solving an equation. */
 	equation?: Equation
+	/** Set when it came from a run of bold equations solved as one system (`systems.ts`). */
+	fromSystem?: true
 }
 
 export interface Answer {
@@ -89,6 +91,18 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		return null
 	}
 
+	/**
+	 * `assignedBefore` as it was before runs of bold equations were solved as systems: a value a run gave
+	 * (`fromSystem`) is passed over. A bold equation counts its unknowns this way (`equationParts`).
+	 */
+	const assignedBeforeSystems = (name: string, position: number): Result | null => {
+		for (let i = evaluated.length - 1; i >= 0; i--) {
+			const a = evaluated[i]
+			if (a.name === name && a.end <= position && !a.fromSystem) return a.result
+		}
+		return null
+	}
+
 	const valueAt = (name: string, position: number): Result =>
 		assignedBefore(name, position) ?? { error: `$${name} is not assigned above this line` }
 
@@ -151,10 +165,6 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	let system: PendingSystem | null = null
 
 	for (const statement of statements) {
-		// → GOTCHA: an equation's unknowns are counted BEFORE a run ending here gives its values, so a line after
-		//   the run reads as it did before systems existed (Math Q10): `$a + 1 = 8` after a run that solves $a
-		//   still solves $a, 7, rather than becoming a lone equation the run's $a = 6 makes untrue. Counting after
-		//   `solveRun` would change that answer (`systems.test.ts`).
 		const parts = statement.kind === 'equation' ? equationParts(statement.item) : null
 		const joins = system !== null && parts !== null && joinsSystem(system, statement.item as Equation, parts.unknowns)
 		// The run ends before anything else: its unknowns take their values there, before the next line's.
@@ -206,6 +216,9 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	/**
 	 * An equation's difference (left minus right) and its unknowns: the variables in it nothing assigns
 	 * above it. Null when a side isn't note maths.
+	 * → GOTCHA: a run's values don't count here (`assignedBeforeSystems`), so a bold equation anywhere after
+	 *   a run has the unknowns it had before systems, and answers as it did (the task's rule, Math Q10):
+	 *   `$a + 1 = 8` still solves $a as 7 after a run that gives $a = 6, whatever stands between them.
 	 */
 	function equationParts(equation: Equation): EquationParts | null {
 		const left = parseStrict(equation.left)
@@ -214,7 +227,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		// Built, not written: its sides come from two texts, so it has no place in either.
 		const difference: Node = { type: 'binary', op: '-', left, right, start: 0, end: 0 }
 		const used = variablesOf(difference, isOwnVariable)
-		return { difference, unknowns: [...used].filter((name) => assignedBefore(name, equation.start) === null) }
+		return { difference, unknowns: [...used].filter((name) => assignedBeforeSystems(name, equation.start) === null) }
 	}
 
 	/**
@@ -234,7 +247,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		const expression = equations.map(({ equation }) => `${equation.left} = ${equation.right}`).join(', ')
 		names.forEach((name, k) => {
 			const result: Result = outcome.kind === 'solved' ? { value: outcome.values[k] } : outcome.kind === 'pending' ? outcome.result : { error: outcome.problem }
-			evaluated.push({ name, expression, start: first.start, end: last.end, source: last.source, result, equation: last })
+			evaluated.push({ name, expression, start: first.start, end: last.end, source: last.source, result, equation: last, fromSystem: true })
 		})
 	}
 

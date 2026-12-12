@@ -99,7 +99,7 @@ describe('every root of one equation', () => {
 	})
 
 	test('a root among large terms that cancel still counts: each is checked beside the size of its terms', () => {
-		expect(roots('$x^2 - 100000 $x + 7')).toBe('0.000070000000049, (100000 + 6 * SQRT(277777777)) / 2')
+		expect(roots('$x^2 - 100000 $x + 7')).toBe('(100000 - 6 * SQRT(277777777)) / 2, (100000 + 6 * SQRT(277777777)) / 2')
 		expect(roots('$x^4 - 10000 $x^2 + 1').split(', ')).toHaveLength(4)
 		expect(roots('$x^5 - 1000 $x^4 + 2').split(', ')).toHaveLength(5)
 		// …and the same equation written the other way round gives the same roots.
@@ -121,6 +121,46 @@ describe('every root of one equation', () => {
 	test('every value, or none it can find, is said rather than listed', () => {
 		expect(() => roots('$x - $x')).toThrow('Every value of $x solves it.')
 		expect(() => roots('SQRT($x) + 3')).toThrow("SOLVE couldn't find a solution for $x.")
+	})
+})
+
+describe('every root, judged by its own rounding: none merged, none lost, none made up', () => {
+	test('many roots whose terms cancel hugely are all kept: Wilkinson’s polynomial', () => {
+		const factors = Array.from({ length: 20 }, (_, k) => `($x - ${k + 1})`).join(' * ')
+		expect(roots(factors)).toBe(Array.from({ length: 20 }, (_, k) => k + 1).join(', '))
+	})
+
+	test('roots 1e-8 apart are two roots, a repeated one beside them included', () => {
+		expect(roots('($x - 1) * ($x - 1.00000001)')).toBe('1, 100000001/100000000')
+		expect(roots('($x - 1)^3 * ($x - 1.00000001)')).toBe('1, 100000001/100000000')
+		expect(roots('($x - 0.000001) * ($x + 0.000001)')).toBe('-1/1000000, 1/1000000')
+	})
+
+	test('a tiny root is a root, not a part dropped beside 1: none goes missing from the list', () => {
+		expect(roots('$t * 300000000', '0.000001', 't')).toBe('1/300000000000000')
+		expect(roots('$x^2 - 0.000000001')).toBe('-SQRT(10) / 100000, SQRT(10) / 100000')
+		expect(roots('$x * ($x - 0.000000001)')).toBe('0, 1/1000000000')
+		expect(roots('$x^2 + 0.0000000000000001')).toBe('-1i / 100000000, 1i / 100000000')
+	})
+
+	test('a root inside a function is checked through the function’s slope, so an exact one stands', () => {
+		expect(roots('EXP($x / 2) - 1')).toBe('0')
+		expect(roots('SIN($x / 3)')).toBe('0')
+	})
+
+	test('a root that holds for some values of another unknown only is refused, whichever values those are', () => {
+		// 5 solves (|x| + a)(x - 5) = 0 for every a, but nerdamer's -a and a hold only for a ≤ 0 and a ≥ 0.
+		expect(() => roots('(ABS($x) + $a) * ($x - 5)')).toThrow("SOLVE's solutions for $x hold only for some values of $a, so none is given.")
+		expect(() => roots('SQRT($x + $a)', '$x')).toThrow("SOLVE's solutions for $x hold only for some values of $a, so none is given.")
+	})
+
+	test('a root of a divisor is no root, whether nerdamer cancels it or not', () => {
+		expect(roots('($x - 1) / ($x^2 - 1)')).toBe('{}')
+		expect(roots('$x / $x + $x', '1')).toBe('{}')
+	})
+
+	test('a root too near a pole to tell apart from it is refused rather than listed or lost', () => {
+		expect(() => roots('1 / ($x^2 - 100000 $x + 7)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x.")
 	})
 })
 
@@ -170,6 +210,11 @@ describe('where an inequality holds', () => {
 		expect(where('($x - 1)^2 * ($x - 3)', '>=')).toBe('INTERVAL(1, 1), INTERVAL(3, ∞, FALSE, TRUE)')
 	})
 
+	test('two ends close together are two ends: the sliver between them is kept', () => {
+		expect(where('($x - 1) * ($x - 1.00000005)', '<')).toBe('INTERVAL(1, 20000001/20000000, TRUE, TRUE)')
+		expect(where('($x - 1) * ($x - 2) * ($x - 3)', '<')).toBe('INTERVAL(-∞, 1, TRUE, TRUE), INTERVAL(2, 3, TRUE, TRUE)')
+	})
+
 	test('a divisor written in the sides is a pole, though nerdamer cancels it', () => {
 		expect(shown(jobs['nerdamer.solveInequality'](tree('($x^2 - 1) / ($x - 1)'), '<=', tree('2'), 'x'))).toBe('INTERVAL(-∞, 1, TRUE, TRUE)')
 		expect(shown(jobs['nerdamer.solveInequality'](tree('$x / $x'), '>=', tree('1'), 'x'))).toBe('INTERVAL(-∞, 0, TRUE, TRUE), INTERVAL(0, ∞, TRUE, TRUE)')
@@ -205,6 +250,17 @@ describe('a system', () => {
 	test('rows nerdamer has only as decimals are refined, and those that are one solution meet', () => {
 		// sin x = x only at 0, a flat contact: nerdamer gave four decimal rows near it.
 		expect(system(['SIN($x) + $y - 1', '$x + $y - 1'], ['x', 'y'])).toBe('0, 1')
+		expect(system(['SIN($x) + $y - 1.5', '$x + $y - 1.5'], ['x', 'y'])).toBe('0, 1.5')
+	})
+
+	test('a contact floats can’t place is refused, not given as a rough row', () => {
+		expect(() => system(['SIN($x - 1/3) + $y - 1', '$x + $y - 4/3'], ['x', 'y'])).toThrow("SOLVE can't place every solution of this system for $x, $y.")
+	})
+
+	test('an exact row with a tiny value stands, its exact form not flattened to 0', () => {
+		const rows = system(['$x * $y - 0.00000000000000000001', '$x + $y - 1'], ['x', 'y'])
+		expect(rows).toStartWith('{1/2 - SQRT(24999999999999999999) / 10000000000, ')
+		expect(rows.split('; ')).toHaveLength(2)
 	})
 })
 

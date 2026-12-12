@@ -16,7 +16,7 @@
 import { complexExp, complexLn, complexOperate, complexSqrt, complexTrigonometry, type ComplexTrigonometry } from '../kinds/complex'
 import { exactToNumber } from '../kinds/exact'
 import { complex, isRich, type Complex } from '../value'
-import type { SymNode } from './node'
+import type { SymBinaryOperator, SymNode } from './node'
 
 /** A complex number as plain parts, which is all the arithmetic here needs. */
 export interface Parts {
@@ -42,56 +42,117 @@ export function numericValue(node: SymNode, values: ReadonlyMap<string, Parts>):
 export const size = (value: Parts): number => Math.hypot(value.re, value.im)
 
 /**
- * @description The size of the terms a tree adds up at these values, which is what a value that should be 0
- * is compared with: floats that cancel leave noise in proportion to the terms, not to the result
- * (`$x^2 - 100000 $x + 7` at its root near 100000 leaves about 1e-6). A sum's is its parts' added, a
- * product's their product, a quotient's the top's over the bottom's value, a whole power's its base's to
- * that power, and anything else its own size, at least 1 for a function (whose argument rounds too).
- * @returns the size, or null where the tree has no value there
+ * @description How much rounding a tree's value can carry at these values: a first-order bound, in units of
+ * the float precision (a running error bound, after Wilkinson). Each input and each result rounds in
+ * proportion to its own size, and a part's rounding reaches the whole through the slope of what is done to
+ * it: |b|·e(a) + |a|·e(b) for a product, |f′(u)|·e(u) for a function. A value that should be 0 is compared
+ * with a few float precisions of this, so a root among large terms that cancel (`$x^2 - 100000 $x + 7`
+ * near 100000) counts, while a product of small factors (`($x - 1000)($x - 1000.001)`) is held to its
+ * own small size.
+ * @returns the bound, or null where the tree has no value there
  * @example numericScale(tree of `$x - 1`, new Map([['x', { re: 1, im: 0 }]])) // 2, though the value is 0
  */
 export function numericScale(node: SymNode, values: ReadonlyMap<string, Parts>): number | null {
+	return bounded(node, values)?.error ?? null
+}
+
+/** A node's value with the rounding it can carry (`numericScale`). */
+interface Bounded {
+	/** The value. */
+	readonly value: Complex
+	/** Its rounding bound, in units of the float precision. */
+	readonly error: number
+}
+
+/** One node's value and rounding bound, or null where it has no value. */
+function bounded(node: SymNode, values: ReadonlyMap<string, Parts>): Bounded | null {
 	switch (node.type) {
-		case 'value':
-		case 'symbol': {
-			const value = numericValue(node, values)
-			return value && size(value)
+		case 'value': {
+			// A whole constant (`2` in `$x^2`) is exact in floats; any other rounds as it is read.
+			const value = valueOf(node, values)
+			const whole = value !== null && value.im === 0 && Number.isSafeInteger(value.re)
+			return value && { value, error: whole ? 0 : size(value) }
 		}
-		case 'unary':
-			return numericScale(node.operand, values)
-		case 'binary':
-			return binaryScale(node, values)
+		case 'symbol': {
+			const value = valueOf(node, values)
+			return value && { value, error: size(value) }
+		}
+		case 'unary': {
+			const operand = bounded(node.operand, values)
+			return operand && { value: complex(-operand.value.re, -operand.value.im), error: operand.error }
+		}
+		case 'binary': {
+			const left = bounded(node.left, values)
+			const right = left && bounded(node.right, values)
+			const value = right && finite(complexOperate(node.op, left!.value, right.value))
+			return value && { value, error: binaryError(node.op, left!, right!, value) }
+		}
 		case 'call': {
-			const value = numericValue(node, values)
-			return value && Math.max(1, size(value))
+			const args: Bounded[] = []
+			for (const arg of node.args) {
+				const part = bounded(arg, values)
+				if (!part) return null
+				args.push(part)
+			}
+			const value = finite(
+				callOf(
+					node.name,
+					args.map((arg) => arg.value)
+				)
+			)
+			if (!value) return null
+			// Each argument's rounding through the function's slope in it; a slope that can't be read counts as 1.
+			const passed = args.reduce(
+				(total, arg, k) =>
+					total +
+					(slopeIn(
+						node.name,
+						args.map((other) => other.value),
+						k
+					) ?? 1) *
+						arg.error,
+				0
+			)
+			return { value, error: passed + size(value) }
 		}
 	}
 }
 
-/** `numericScale` of a binary node. */
-function binaryScale(node: Extract<SymNode, { type: 'binary' }>, values: ReadonlyMap<string, Parts>): number | null {
-	const left = numericScale(node.left, values)
-	const right = left === null ? null : numericScale(node.right, values)
-	if (left === null || right === null) return null
-	switch (node.op) {
+/** A binary node's rounding bound from its operands' (`numericScale`). */
+function binaryError(op: SymBinaryOperator, left: Bounded, right: Bounded, value: Complex): number {
+	const [a, b, own] = [size(left.value), size(right.value), size(value)]
+	switch (op) {
 		case '+':
 		case '-':
-			return left + right
+			return left.error + right.error + own
 		case '*':
-			return left * right
-		case '/': {
-			const below = numericValue(node.right, values)
-			return below && size(below) > 0 ? left / size(below) : null
-		}
+			return b * left.error + a * right.error + own
+		case '/':
+			return (left.error + own * right.error) / b + own
 		case '^': {
-			const value = numericValue(node, values)
-			if (!value) return null
-			// A written whole power (`^2`, often an exact 2) of a sum is the sum's terms multiplied out.
-			const power = node.right.type === 'value' ? numericValue(node.right, values) : null
-			const exponent = power && power.im === 0 ? power.re : Number.NaN
-			return Number.isInteger(exponent) && exponent > 0 ? Math.max(size(value), left ** exponent) : size(value)
+			// d(aᵇ) = b·aᵇ⁻¹·da + ln a·aᵇ·db, in sizes.
+			if (a === 0) return own + right.error
+			const base = (size(right.value) * own) / a
+			const exponent = Math.hypot(Math.log(a), Math.atan2(left.value.im, left.value.re)) * own
+			return base * left.error + exponent * right.error + own
 		}
 	}
+}
+
+/** The size of a function's slope in argument `k` at these arguments, by a central difference; null where it has none. */
+function slopeIn(name: string, args: readonly Complex[], k: number): number | null {
+	const h = 1e-6 * Math.max(1, size(args[k]))
+	const moved = (by: number) =>
+		finite(
+			callOf(
+				name,
+				args.map((arg, i) => (i === k ? complex(arg.re + by, arg.im) : arg))
+			)
+		)
+	const ahead = moved(h)
+	const behind = moved(-h)
+	if (!ahead || !behind) return null
+	return Math.hypot(ahead.re - behind.re, ahead.im - behind.im) / (2 * h)
 }
 
 /** A constant's value as a complex number, null for one that is no number (text, TRUE, a quantity). */

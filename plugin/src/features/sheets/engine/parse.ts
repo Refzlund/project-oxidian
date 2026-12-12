@@ -185,6 +185,14 @@ export function parseExpression(text: string, from = 0): ParseResult {
 /** A recursive-descent parser over one formula's tokens. */
 class Parser {
 	private i = 0
+	/**
+	 * Each list of equations tried, by the index of its `{`: what it read and where it ended, or null where it
+	 * failed (`equationArray`). Read again as an expression, a list's inner lists are then not tried again.
+	 * → GOTCHA: without this, trying a list and reading its `{` again as an expression doubles the work at each
+	 *   level of lists nested in tree arguments (`SOLVE({SOLVE({…} * 1, $x)} * 1, $x)`): a second at 20 levels,
+	 *   on every keystroke.
+	 */
+	private readonly equationArrays = new Map<number, { node: Node; end: number } | null>()
 
 	constructor(
 		private readonly tokens: Token[],
@@ -365,15 +373,23 @@ class Parser {
 	 */
 	private equationArray(): Node | null {
 		const before = this.i
-		try {
-			const open = this.tokens[this.i++]
-			const array = this.array(open.start, () => this.treeArgument())
-			const next = this.peek()
-			const ends = next?.kind === 'punctuation' && (next.char === ',' || next.char === ';' || next.char === ')')
-			if (ends) return array
-		} catch (error) {
-			// Not an array of tree arguments: read again from its `{` as an expression, which reports the real failure.
-			if (!(error instanceof ParseFailure)) throw error
+		let tried = this.equationArrays.get(before)
+		if (tried === undefined) {
+			tried = null
+			try {
+				const open = this.tokens[this.i++]
+				tried = { node: this.array(open.start, () => this.treeArgument()), end: this.i }
+			} catch (error) {
+				// Not an array of tree arguments: read again from its `{` as an expression, which reports the real failure.
+				if (!(error instanceof ParseFailure)) throw error
+			}
+			this.equationArrays.set(before, tried)
+		}
+		const next = tried && this.tokens[tried.end]
+		const ends = next?.kind === 'punctuation' && (next.char === ',' || next.char === ';' || next.char === ')')
+		if (tried && ends) {
+			this.i = tried.end
+			return tried.node
 		}
 		this.i = before
 		return null

@@ -38,17 +38,23 @@ describe('a run of bold equations is one system', () => {
 
 	test('a linear system without a single solution says so for each unknown', () => {
 		expect(answers('**$a + $b = 10**\n**$a + $b = 2**\n$a =\n$b =')).toEqual(['error: No solution for $a and $b', 'error: No solution for $a and $b'])
-		expect(answers('**$a + $b = 10**\n**2 $a + 2 $b = 20**\n$a =')).toEqual(['error: No solution for $a and $b'])
+		expect(answers('**$a + $b = 10**\n**2 $a + 2 $b = 20**\n$a =')).toEqual(['error: No single solution for $a and $b: the equations leave one free'])
 	})
 
-	test('a non-linear system with no real solution has none, not a near miss', () => {
+	test('a non-linear system with no real solution has none found, not a near miss', () => {
 		// Two circles that don't meet; and a sum of squares that can't be negative.
-		expect(answers('**$a^2 + $b^2 = 1**\n**($a - 2.00001)^2 + $b^2 = 1**\n$a =')).toEqual(['error: No solution for $a and $b'])
-		expect(answers('**$a^2 + $b^2 + 0.00001 = 0**\n**$a - $b = 0**\n$a =')).toEqual(['error: No solution for $a and $b'])
+		expect(answers('**$a^2 + $b^2 = 1**\n**($a - 2.00001)^2 + $b^2 = 1**\n$a =')).toEqual(['error: No solution found for $a and $b'])
+		expect(answers('**$a^2 + $b^2 + 0.00001 = 0**\n**$a - $b = 0**\n$a =')).toEqual(['error: No solution found for $a and $b'])
+	})
+
+	test('where the equations only touch: the plain point every run agrees on, or a refusal that says why', () => {
+		expect(answers('**SIN($x) + $y = 1.5**\n**$x + $y = 1.5**\n$x =\n$y =')).toEqual(['0', '1.5'])
+		// Touching at x = 1/3, which floats place only to about 5 digits: no rough number passed off as the solution.
+		expect(answers('**SIN($x - 1/3) + $y = 1**\n**$x + $y = 4/3**\n$x =')).toEqual(["error: Can't place the solution for $x and $y precisely: the equations only touch there"])
 	})
 
 	test('a complex solution is no bold value (Math Q5): none, rather than a number that isn’t one', () => {
-		expect(answers('**$a + $b = 2i**\n**$a - $b = 0**\n$a =\n$b =')).toEqual(['error: No solution for $a and $b', 'error: No solution for $a and $b'])
+		expect(answers('**$a + $b = 2i**\n**$a - $b = 0**\n$a =\n$b =')).toEqual(['error: No solution found for $a and $b', 'error: No solution found for $a and $b'])
 	})
 })
 
@@ -68,6 +74,10 @@ describe('only where today gives nothing', () => {
 		// Before systems, `$a + 1 = 8` solved $a as 7; the run before it must not turn it into a check of $a = 6.
 		expect(answers('**$a + $b = 10**\n**$a - $b = 2**\n\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
 		expect(answers('**$a + $b = 10**\n**$a - $b = 2**\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
+		// …whatever stands between: an assignment, another run, or a run that has no solution.
+		expect(answers('**$a + $b = 10**\n**$a - $b = 2**\n**$z = 1**\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
+		expect(answers('**$a + $b = 10**\n**$a - $b = 2**\n**$c + $d = 3**\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
+		expect(answers('**$a + $b = 10**\n**$a + $b = 2**\n**$z = 1**\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
 	})
 
 	test('a lone equation with too many unknowns still gives nothing', () => {

@@ -101,26 +101,36 @@ describe('principal values off the real line, as nerdamer and the IM functions t
 	})
 })
 
-describe('the size of the terms a value comes from (what a root is checked beside)', () => {
-	/** The tree's term size at x = `value`. */
-	const scaleAt = (node: SymNode, value: number) => numericScale(node, new Map([['x', { re: value, im: 0 }]]))
+describe('the rounding a value can carry (what a root is checked against)', () => {
+	/** The tree's rounding bound at x = `value`. */
+	const boundAt = (node: SymNode, value: number) => numericScale(node, new Map([['x', { re: value, im: 0 }]]))
+	const quadratic = bin('+', bin('-', bin('^', x, num(2)), bin('*', num(100000), x)), num(7))
 
-	test('a sum’s terms added, though they cancel; a product’s multiplied; a quotient over the bottom’s value', () => {
-		expect(scaleAt(bin('-', x, num(1)), 1)).toBe(2)
-		expect(scaleAt(bin('+', bin('-', bin('^', x, num(2)), bin('*', num(100000), x)), num(7)), 100000)).toBe(2e10 + 7)
-		expect(scaleAt(bin('*', bin('-', x, num(3)), bin('+', x, num(1))), 3)).toBe(24)
-		expect(scaleAt(bin('/', bin('-', x, num(2)), num(4)), 2)).toBe(1)
+	test('a whole constant is exact; the unknown rounds as its size', () => {
+		expect(boundAt(bin('-', x, num(1)), 1)).toBe(1)
+		expect(boundAt(bin('-', x, exactNode(1n)), 1)).toBe(1)
+		expect(boundAt(bin('-', x, num(0.1)), 0.1)).toBeCloseTo(0.2, 12)
 	})
 
-	test('a whole power of a sum is its terms multiplied out; a function at least 1, as its argument rounds too', () => {
-		expect(scaleAt(bin('^', bin('-', x, num(1)), num(2)), 1)).toBe(4)
-		expect(scaleAt(bin('^', bin('-', x, num(1)), exactNode(2n)), 1)).toBe(4)
-		expect(scaleAt(call('SIN', x), Math.PI)).toBe(1)
-		expect(scaleAt(call('EXP', x), 10)).toBeCloseTo(Math.exp(10), 6)
+	test('large terms that cancel carry their own size, though the value is near 0', () => {
+		const bound = boundAt(quadratic, 99999.99993)!
+		expect(bound).toBeGreaterThan(1e10)
+		expect(bound).toBeLessThan(1e11)
+	})
+
+	test('a product of small factors is held to its small size, not to its factors’ terms', () => {
+		const product = bin('*', bin('-', x, num(1000)), bin('-', x, num(1000.001)))
+		expect(boundAt(product, 1000.0005)).toBeLessThan(10)
+	})
+
+	test('a function passes on its argument’s rounding through its slope', () => {
+		expect(boundAt(call('SIN', quadratic), 99999.99993)).toBeGreaterThan(1e10)
+		expect(boundAt(call('EXP', x), 10)).toBeCloseTo(11 * Math.exp(10), -2)
+		expect(boundAt(call('SIN', x), Math.PI)).toBeCloseTo(Math.PI, 6)
 	})
 
 	test('none where the tree has no value', () => {
-		expect(scaleAt(bin('/', num(1), x), 0)).toBeNull()
+		expect(boundAt(bin('/', num(1), x), 0)).toBeNull()
 		expect(numericScale(x, new Map())).toBeNull()
 	})
 })

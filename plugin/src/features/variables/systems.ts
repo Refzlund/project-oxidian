@@ -10,7 +10,8 @@
 	  exactly (as EXACTLY does, `0.1` is 1/10), so `$a + $b = 0.3` and `$a - $b = 0.1` give 0.2 and 0.1,
 	  not a float's neighbours; the values are then plain numbers, as every bold equation's are (Math Q5).
 	→ NOTE: a linear system without a single solution (its equations dependent or contradicting) solves
-	  nothing; a non-linear one gives the first solution Newton's method finds (`solve.ts` `solveSystem`).
+	  nothing; a non-linear one gives the first solution Newton's method finds that floats can place (`solve.ts`
+	  `solveSystem`). Each message says only what is known: none, none single, none found, or one not placed.
 */
 
 import { exactToNumber } from '../math/kinds/exact'
@@ -64,12 +65,14 @@ export function solveBoldSystem(differences: readonly Node[], names: readonly st
 		return out
 	}, names.length)
 	if (pending) return { kind: 'pending', result: pending }
+	if (values === 'unplaced') return { kind: 'none', problem: `Can't place the solution for ${listed(names)} precisely: the equations only touch there` }
 	if (values) return { kind: 'solved', values }
-	return { kind: 'none', problem: problem ?? noSolution(names) }
+	// Newton's method not finding one doesn't prove there is none, so this says only what was found.
+	return { kind: 'none', problem: problem ?? `No solution found for ${listed(names)}` }
 }
 
-/** The message for a system with no solution found. */
-const noSolution = (names: readonly string[]): string => `No solution for ${names.map((name) => `$${name}`).join(' and ')}`
+/** The unknowns as a message names them: `$a and $b`. */
+const listed = (names: readonly string[]): string => names.map((name) => `$${name}`).join(' and ')
 
 /** The linear system's single solution, `not linear` when the equations aren't linear (or can't be read so). */
 function linearSolution(differences: readonly Node[], names: readonly string[], evaluateAt: EvaluateAt): SystemOutcome | { kind: 'not linear' } {
@@ -92,8 +95,9 @@ function linearSolution(differences: readonly Node[], names: readonly string[], 
 		case 'stopped':
 			return { kind: 'pending', result: outcome.stop }
 		case 'none':
+			return { kind: 'none', problem: `No solution for ${listed(names)}` }
 		case 'many':
-			return { kind: 'none', problem: noSolution(names) }
+			return { kind: 'none', problem: `No single solution for ${listed(names)}: the equations leave one free` }
 		default:
 			return { kind: 'not linear' }
 	}
