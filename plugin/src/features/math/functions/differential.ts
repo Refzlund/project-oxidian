@@ -14,8 +14,11 @@
 	| `DSOLVE(D($y, $t) == 2 * $y, $y, $t, 0, 3)`                     | `3 * EXP(2 $t)`                       |
 
 	ODE solves numerically (`numerics/ode.ts`, Dormand–Prince with adaptive steps) any order and any number
-	of unknowns; DSOLVE solves exactly the linear equations with constant coefficients of the first and
-	second order (`symbolic/linear-ode.ts`), and refuses any other, pointing to ODE.
+	of unknowns. DSOLVE solves exactly: the linear equations with constant coefficients of the first and
+	second order here, on the main thread (`symbolic/linear-ode.ts`); any other first-order one as a maths
+	job (`calculus/first-order-ode.ts`: linear with coefficients in t, by an integrating factor, or
+	separable), which needs nerdamer's antiderivatives, so a cell shows `#BUSY!` and a note "working…"
+	until it answers. Anything else it refuses, pointing to ODE.
 
 	→ KEY: ODE answers a table, a row of names over its rows of values (`{"t", "y"; 0, 1; …}`), as MINIMIZE
 	  does: a spreadsheet spills it, a note shows the literal, INDEX picks a value out, a chart can draw the
@@ -30,8 +33,9 @@
 	  the t it reached.
 	→ NOTE: neither name is a Google Sheets or Excel function, so formulas using them export to xlsx as
 	  their values (`sheets/xlsx-write.ts`).
-	→ NOTE: separable equations and linear ones whose coefficients change with t need symbolic integration
-	  (INTEGRAL, the calculus task), so DSOLVE refuses them for now; ODE solves them numerically.
+	→ KEY: the job gets the equation as a tree, its unknown and variable as unknowns and y' a slot of its own
+	  (`firstOrderJob`), every other `$name` and cell as its value; an unknown nothing assigns besides
+	  these is refused here, as the answer can't hold it.
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
@@ -39,8 +43,14 @@ import { defineNodes, type Binder, type FunctionDefinition } from '../../sheets/
 import type { Node } from '../../sheets/engine/parse'
 import { err, isMatrix, isRange, toMatrix, type Scalar, type Value } from '../../sheets/engine/values'
 import { solveInitialValue, tableSteps } from '../numerics/ode'
+import { functionDefinitions } from '../../sheets/engine/functions/registry'
+import { freeUnknowns } from '../calculus/port'
+import { jobValue } from '../job-function'
 import { answerOf } from '../symbolic/arrange'
+import { symbolic, type CallRule } from '../symbolic/from-tree'
+import { crossesToNerdamer, writeProblem } from '../symbolic/nerdamer-syntax'
 import { linearForm, linearSolution, satisfies, type EquationFunction } from '../symbolic/linear-ode'
+import { exactLiterals } from './exactly'
 import { formulaOf, numberOf, runSearch, variablesArgument, type Search } from './formula-of'
 import { checkLinear, derivativeName, readOdeSystem, reads, systemFunction, type OdeSystem } from './ode-system'
 
@@ -152,10 +162,6 @@ function dsolve(args: Node[], bind: Binder): Value {
 	if (isCellError(system)) return system
 	const order = system.orders[0]
 	if (order > 2) return err('#NUM!', `Function ${fn} solves equations of the first and second order; ODE solves this one numerically.`)
-	// Its forms have numbers for coefficients and the right side, so an equation reading $t isn't one (and the
-	// numeric reading of the form couldn't see a term in $t that is 0 where it looks: SIN(100 PI() $t)).
-	if (reads(system.equations[0].tree, variable)) return err('#NUM!', notLinear(fn))
-
 	let initial: { t0: number; values: number[] } | null = null
 	if (args.length === 5) {
 		const t0 = numberOf(bind.value(args[3]), fn, 4)
@@ -165,8 +171,17 @@ function dsolve(args: Node[], bind: Binder): Value {
 		if (values.length !== order) return err('#VALUE!', `Function ${fn} parameter 5 must give ${order} initial value${order === 1 ? '' : 's'}: ${initialHint(system, variable)} at the start.`)
 		initial = { t0, values }
 	}
+	// The free constants' names, kept clear of the unknown's and the variable's.
+	const taken = [variable, unknowns[0]]
+	const base = ['C', 'K', 'A'].find((name) => !taken.some((t) => t === name || t.startsWith(name))) ?? 'C'
+	const job = () => firstOrderJob(system, unknowns[0], variable, bind, initial, base)
+	// The constant-coefficient forms have numbers for coefficients and the right side, so an equation reading $t
+	// isn't one (and the numeric reading of the form couldn't see a term in $t that is 0 where it looks:
+	// SIN(100 PI() $t)).
+	if (reads(system.equations[0].tree, variable)) return order === 1 ? job() : err('#NUM!', notLinear(fn))
 
-	return runSearch(fn, (search) => {
+	let outside = false
+	const answer = runSearch(fn, (search) => {
 		const [equation] = system.equations
 		const top = derivativeName(unknowns[0], order)
 		const formula = formulaOf(equation.tree, [variable, ...system.state, top], bind, search, 1)
@@ -176,17 +191,52 @@ function dsolve(args: Node[], bind: Binder): Value {
 			return equation.solved ? ys[order] - value : value
 		}
 		const form = linearForm(F, order)
-		if (!form || form.a[order] === 0) return err('#NUM!', notLinear(fn))
-		// The free constants' names, kept clear of the unknown's and the variable's.
-		const taken = [variable, unknowns[0]]
-		const base = ['C', 'K', 'A'].find((name) => !taken.some((t) => t === name || t.startsWith(name))) ?? 'C'
+		if (!form || form.a[order] === 0) {
+			outside = true
+			return err('#NUM!', notLinear(fn))
+		}
 		const request = { variable, constants: order === 1 ? [base] : [`${base}1`, `${base}2`], initial }
 		const solution = linearSolution(form, request)
 		if (!solution || !satisfies(solution, F, form, request)) {
+			// Constant coefficients only where it was read: a first-order one may still be separable or linear.
+			outside = true
 			return err('#NUM!', `Function ${fn} couldn't check its answer against the equation, so it gives none; ODE solves it numerically.`)
 		}
 		return answerOf(solution)
 	})
+	return outside && order === 1 ? job() : answer
+}
+
+/** Calls a tree keeps for nerdamer; the rest are worked out first, as INTEGRAL's are (`calculus.ts`). */
+const symbolicCalls: CallRule = {
+	keeps: crossesToNerdamer,
+	readsTrees: (name) => functionDefinitions.get(name)?.call === 'nodes'
+}
+
+/**
+ * @description DSOLVE's first-order equation as a maths job (`calculus/first-order-ode.ts`): its tree with the
+ * unknown, the variable and y' (a slot, `derivativeName`) as unknowns, literals exact, everything else its
+ * value. Side effect: posts the job the first time it is asked for.
+ * @returns the job's answer, `#BUSY!` while it is worked out, or why the equation can't be sent
+ */
+function firstOrderJob(system: OdeSystem, unknown: string, variable: string, bind: Binder, initial: { t0: number; values: number[] } | null, constant: string): Value {
+	const slope = derivativeName(unknown, 1)
+	const own = new Set([variable, unknown, slope])
+	// The equation's own names stay unknowns whatever a note assigns above the call.
+	const ownBind: Binder = {
+		variable: (name) => (own.has(name) ? undefined : bind.variable(name)),
+		value: (node) => bind.value(node),
+		exactly: (node) => bind.exactly(node)
+	}
+	const [equation] = system.equations
+	const tree = symbolic(exactLiterals(equation.tree), ownBind, symbolicCalls)
+	if (isCellError(tree)) return tree
+	const problem = writeProblem(tree)
+	if (problem) return err('#VALUE!', `DSOLVE: ${problem} ODE solves it numerically.`)
+	const stray = [...freeUnknowns(tree)].find((name) => !own.has(name))
+	if (stray !== undefined) return err('#VALUE!', `DSOLVE: $${stray} has no value here, and the solution can't hold an unknown other than $${unknown} and $${variable}.`)
+	const start = initial ? { t0: initial.t0, y0: initial.values[0] } : null
+	return jobValue('calculus.dsolve', [{ tree, solved: equation.solved, variable, unknown, slope, constant, initial: start }])
 }
 
 /** Why DSOLVE gives no answer to an equation outside its forms. */
