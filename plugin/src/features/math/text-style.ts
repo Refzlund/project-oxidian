@@ -17,6 +17,8 @@ export interface TextStyle {
 	scalar(value: Scalar): string
 	/** How an unknown is written, from its name without `$`: `$x`, or `\$x` where a note would read `$` as maths. */
 	symbol(name: string): string
+	/** Whether ∞ is written quoted, `"∞"`, as a formula reads it (a cell); `∞` otherwise, as note maths reads it. */
+	quotesInfinity?: boolean
 	/** Spaces around a complex number's sign (`5 + 1i`, as notes show it) or none (`5+1i`, Sheets' text form). */
 	spaced: boolean
 }

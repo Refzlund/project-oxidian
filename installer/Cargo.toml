@@ -20,10 +20,16 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Stored entries only: the server writes its ready vault uncompressed (server/src/http/zip.ts).
 zip = { version = "9", default-features = false }
 sha2 = "0.11"
-# The folder picker only; every other dialog is plain Win32 (src/ui.rs).
+# The folder picker only; the setup window itself is plain Win32 (src/window.rs).
 rfd = { version = "0.18", default-features = false }
+# Names the setup window as the folder picker's owner (already in the tree through rfd).
+raw-window-handle = "0.6"
+# Encodes screenshots: only with the `screenshots` feature (src/shots.rs), never in a shipped build.
+png = { version = "0.18", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
@@ -35,11 +41,20 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[features]
+# `cargo build --release --features screenshots`: adds `--screenshots <dir>` (every screen as a PNG, light
+# and dark, 100% and 150%) and OXIDIAN_SETUP_SHOTS (a real run that captures each screen it reaches).
+screenshots = ["dep:png", "windows-sys/Win32_Storage_Xps"]
 
 [profile.release]
 opt-level = "z"

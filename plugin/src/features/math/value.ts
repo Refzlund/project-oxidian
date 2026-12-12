@@ -231,8 +231,8 @@ export function revive(value: unknown): unknown {
 /** Whether a value names one of a date's parts. */
 const isDatePart = (part: unknown): part is DateValue['part'] => part === 'date' || part === 'time' || part === 'datetime'
 
-/** An expression tree with the values at its leaves revived. */
-function reviveNode(node: SymNode): SymNode {
+/** An expression tree with the values at its leaves revived (a tree a job is sent arrives with their marks dropped). */
+export function reviveNode(node: SymNode): SymNode {
 	switch (node.type) {
 		case 'value':
 			return { type: 'value', value: revive(node.value) as Scalar }

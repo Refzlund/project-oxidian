@@ -77,7 +77,11 @@ export class SyncController {
 		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path)))
 		plugin.registerEvent(
 			app.vault.on('rename', (file, old) => {
-				if (file instanceof TFile) this.engine?.fileRenamed(old, file.path)
+				// Not sync's own renames reported back (each would be taken for the person's, and some undo and redo
+				// a move: see SyncEngine.bringDownInPlace).
+				if (file instanceof TFile) {
+					if (!syncRenames.has(file.path)) this.engine?.fileRenamed(old, file.path)
+				}
 				// A folder's own event: its Private marks move along with its files (see SyncEngine.folderRenamed).
 				else if (file instanceof TFolder && !syncRenames.has(file.path)) this.engine?.folderRenamed(old, file.path)
 			})

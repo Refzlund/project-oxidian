@@ -3,16 +3,20 @@
         Oxidian setup for Windows
     ──────────────────────────────
     `Oxidian setup ~https~host~vault~code.exe`: joins a vault from a join link with no other step. It finds
-    the link (its own file name), checks it with the vault's server, fetches the ready vault, installs
-    Obsidian if missing, asks where the vault goes, adds it to Obsidian's vault list and opens it. The
-    Oxidian plugin inside the vault then joins by itself on its first start (it reads `.oxidian/join.json`).
-    See Docs/Easy setup (design).md → "The desktop installer".
+    the link (its own file name), checks it with the vault's server, asks once (join this vault, into this
+    folder?), fetches the ready vault, installs Obsidian if missing, adds the vault to Obsidian's vault list
+    and opens it. The Oxidian plugin inside the vault then joins by itself on its first start (it reads
+    `.oxidian/join.json`). See Docs/Easy setup (design).md → "The desktop installer".
+
+    The flow below is the engine: it speaks to the person only through `ui::Ui`, so it runs the same behind
+    the setup window (window.rs, on its own thread) and unattended in tests (no window at all).
 
     Build: `cargo build --release` in this folder → target/release/oxidian-setup.exe. Test: `cargo test`;
-    end to end against a local server: `bun installer/scripts/e2e-local.ts` from the repository root.
+    end to end against a local server: `bun test ./installer/tests/local-join.test.ts` from the repository
+    root. Screenshots of every screen: see shots.rs (the `screenshots` feature).
 
     → KEY: the join code is only LOOKED at here (`/info`, `/vault.zip`); nothing in this program uses it up.
-    → KEY: test switches (no dialogs, no launches, a sandbox instead of the real AppData): see places.rs.
+    → KEY: test switches (no window, no launches, a sandbox instead of the real AppData): see places.rs.
 */
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -23,19 +27,25 @@ mod join_server;
 mod join_source;
 mod obsidian_app;
 mod obsidian_release;
+mod paint;
 mod places;
+mod screens;
+#[cfg(feature = "screenshots")]
+mod shots;
 mod ui;
 mod vault_files;
 mod vault_list;
 mod win;
+mod window;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use failure::{Context, Failure, Result, fail};
 use join::JoinTarget;
 use join_server::{CodeState, JoinInfo};
 use places::Places;
-use ui::{Answer, Ui};
+use ui::{Choice, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, Ui, Unattended};
 
 fn main() {
     // DLLs this program loads later come from System32 only, not from the Downloads folder it runs in.
@@ -44,115 +54,162 @@ fn main() {
         windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories(windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
 
-    let ui = Ui { unattended: places::unattended() };
-    std::panic::set_hook(Box::new(move |info| ui.error(&format!("Setup stopped unexpectedly. Please tell the person who sent you the link.\n\nDetails: {info}"))));
+    let unattended = places::unattended();
+    std::panic::set_hook(Box::new(move |info| ui::fatal(&format!("Setup stopped unexpectedly. Please tell the person who sent you the link.\n\nDetails: {info}"), unattended)));
 
-    let code = match Places::from_env().and_then(|places| run(&ui, &places)) {
-        Ok(()) => 0,
-        Err(Failure::Cancelled) => 2,
-        Err(failure) => {
-            ui.error(&failure.to_string());
-            1
-        }
-    };
+    #[cfg(feature = "screenshots")]
+    if let Some(code) = shots::run_from_args() {
+        std::process::exit(code);
+    }
+
+    let code = if unattended { outcome(&Unattended::default(), setup(&Unattended::default())) } else { window::run(|ui| outcome(ui, setup(ui))) };
     std::process::exit(code);
 }
 
+/// The boundary: a failure is shown (once) and becomes the exit code: 0 done, 1 failed, 2 cancelled.
+fn outcome(ui: &dyn Ui, result: Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(Failure::Cancelled) => 2,
+        Err(failure) => {
+            ui.failed(&failure.to_string());
+            1
+        }
+    }
+}
+
+/// Reads where things live, then runs the flow.
+fn setup(ui: &dyn Ui) -> Result<()> {
+    let places = Places::from_env()?;
+    run(ui, &places)
+}
+
 /// The whole flow, in the order the person meets it.
-fn run(ui: &Ui, places: &Places) -> Result<()> {
+fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     let exe = std::env::current_exe().context("Setup can't find its own file.")?;
     let target = join_source::find_join_target(ui, &exe)?;
     let agent = http::agent();
 
+    ui.checking(&target.server);
     let info = match join_server::code_state(&agent, &target)? {
         CodeState::Usable(info) => info,
         CodeState::Unusable => {
             return Err(fail("This link has been used or has expired. Join links work once.\n\nAsk the person who sent it to make a new one."));
         }
     };
-    if !ui.confirm(&welcome(&info, &target)) {
-        return Err(Failure::Cancelled);
-    }
+    let name = join::vault_folder_name(&info.vault_name);
+    let (chosen, parent) = choose_vault_folder(ui, places, &info, &target, &name)?;
+
+    let progress = ui.progress();
+    progress.open_cancel();
+    ui.step(Step::Link, StepState::Done);
 
     // Fetched before anything is installed, so a vault the server can't hand out stops setup at once.
-    let ready_vault = ui.with_progress("Getting your vault", |progress| {
-        progress.update(&format!("Downloading the vault from {}", target.server), None);
-        join_server::ready_vault(&agent, &target, &info.by_label())
-    })?;
+    ui.step(Step::Vault, StepState::Running);
+    let ready_vault = join_server::ready_vault(&agent, &target, &info.by_label(), progress)?;
+    ui.step(Step::Vault, StepState::Done);
+    progress.stop_if_cancelled()?;
 
     let obsidian = ensure_obsidian(ui, places, &agent)?;
-    let vault = choose_vault_folder(ui, places, &join::vault_folder_name(&info.vault_name))?;
+    progress.stop_if_cancelled()?;
     wait_for_obsidian_to_close(ui, places)?;
-    write_vault(&ready_vault, &vault)?;
 
+    // From here on nothing stops halfway; a Cancel that came in just before still counts.
+    progress.close_cancel()?;
+    ui.step(Step::List, StepState::Running);
+    // Minutes may have passed since the offer: take the next free name if the chosen folder filled up.
+    let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(&parent, &name) };
+    progress.update(&format!("Writing the vault into {}", vault.display()), None);
+    write_vault(&ready_vault, &vault)?;
     let listed = vault_list::register(&places.obsidian_json(), &vault);
+    ui.step(Step::List, StepState::Done);
+
     finish(ui, places, &obsidian, &vault, &info, listed)
 }
 
-/// The first question. The server's address leads, because it is the one line the server can't choose: the
-/// names after it are the server's own words (made dialog-safe by `join_server::label`).
-fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
+/// Who made the link and for whom, from the server's words made dialog-safe (by `join_server::label`).
+fn who(info: &JoinInfo) -> String {
     let (by, vault) = (info.by_label(), info.vault_label());
-    let who = if info.kind == "device" {
+    if info.kind == "device" {
         format!("{by} made this link to add this computer for {} to the Obsidian vault \u{ab}{vault}\u{bb}.", info.person_label())
     } else {
         format!("{by} invited you to the Obsidian vault \u{ab}{vault}\u{bb}.")
-    };
+    }
+}
+
+/// The first question as one text. The server's address leads, because it is the one line the server
+/// can't choose: the names after it are the server's own words.
+fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
     format!(
-        "The vault's server: {}\n\n{who}\n\nSetup will:\n\u{2022} install Obsidian, if this computer doesn't have it yet\n\u{2022} ask where to put the vault\n\u{2022} open it in Obsidian, ready to sync\n\nContinue?",
-        target.server
+        "{SERVER_CAPTION}: {}\n\n{}\n\n{SETUP_WILL}\n\nContinue?",
+        target.server,
+        who(info)
     )
 }
 
+/// What the first question shows. The address is the link's own (`target.server`), never a name the server
+/// sent; every name is the server's words made dialog-safe (`join_server::label`).
+fn offer(info: &JoinInfo, target: &JoinTarget, folder: PathBuf) -> Offer {
+    Offer { server: target.server.clone(), vault: info.vault_label(), who: who(info), folder, plain: welcome(info, target) }
+}
+
+/// What the finish screen shows; `listed` is how adding the vault to Obsidian's list went.
+fn finished(info: &JoinInfo, vault: &Path, listed: &Result<String>) -> Finished {
+    Finished { vault: info.vault_label(), folder: vault.to_path_buf(), unlisted: listed.as_ref().err().map(ToString::to_string) }
+}
+
+/// The first question, until it is answered: `Documents\<name>` (or a free variant), or a free folder under
+/// whatever parent the person picks instead.
+/// @returns (the chosen folder, the parent it was picked under)
+fn choose_vault_folder(ui: &dyn Ui, places: &Places, info: &JoinInfo, target: &JoinTarget, name: &str) -> Result<(PathBuf, PathBuf)> {
+    let mut parent = places.documents.clone();
+    loop {
+        let offer = offer(info, target, vault_files::free_folder(&parent, name));
+        match ui.welcome(&offer) {
+            Choice::SetUp => return Ok((offer.folder, parent)),
+            Choice::Elsewhere(elsewhere) => parent = elsewhere,
+            Choice::Cancel => return Err(Failure::Cancelled),
+        }
+    }
+}
+
 /// The installed Obsidian.exe, installing Obsidian first when there is none.
-fn ensure_obsidian(ui: &Ui, places: &Places, agent: &ureq::Agent) -> Result<PathBuf> {
+fn ensure_obsidian(ui: &dyn Ui, places: &Places, agent: &ureq::Agent) -> Result<PathBuf> {
     if let Some(exe) = obsidian_app::find_installed(places) {
+        ui.step(Step::Obsidian, StepState::Skipped);
         return Ok(exe);
     }
 
-    ui.with_progress("Installing Obsidian", |progress| {
-        progress.update("Looking for the newest Obsidian", None);
-        let asset = obsidian_release::find_installer(agent)?;
-        if places.dry_run {
-            ui.inform(&format!("Dry run: would download and run {} ({} bytes, {}) from {}.", asset.name, asset.size, asset.digest.as_deref().unwrap_or("no digest"), asset.browser_download_url));
-            return Ok(());
-        }
-        // A folder of our own: Obsidian's installer runs from it, and nothing else is in it.
-        let dir = places.temp.join(format!("oxidian-setup-{}", win::random_bytes::<6>().iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        std::fs::create_dir_all(&dir).context("Couldn't create a temp folder for Obsidian's installer.")?;
-        let installed = obsidian_release::download_installer(agent, &asset, &dir, progress).and_then(|installer| obsidian_release::run_installer(&installer, progress));
-        if let Err(e) = std::fs::remove_dir_all(&dir) {
-            // RECOVER: a leftover installer in the temp folder harms nothing; Windows' disk clean-up removes it.
-            eprintln!("[oxidian-setup] couldn't remove {}: {e}", dir.display());
-        }
-        installed
-    })?;
-
+    ui.step(Step::Obsidian, StepState::Running);
+    let progress = ui.progress();
+    progress.update("Looking for the newest Obsidian", None);
+    let asset = obsidian_release::find_installer(agent)?;
     if places.dry_run {
+        ui.note(&format!("Dry run: would download and run {} ({} bytes, {}) from {}.", asset.name, asset.size, asset.digest.as_deref().unwrap_or("no digest"), asset.browser_download_url));
+        ui.step(Step::Obsidian, StepState::Done);
         return Ok(places.per_user_obsidian());
     }
-    obsidian_app::find_installed(places).ok_or_else(|| fail("Obsidian's installer finished, but setup can't find Obsidian. Install it from obsidian.md, then run this setup again."))
-}
 
-/// `Documents\<name>` (or a free variant), unless the person picks another parent folder.
-fn choose_vault_folder(ui: &Ui, places: &Places, name: &str) -> Result<PathBuf> {
-    let suggested = vault_files::free_folder(&places.documents, name);
-    let question = format!("Put the vault here?\n\n{}\n\nYes: put it there.\nNo: choose another place.", suggested.display());
-    match ui.ask(&question) {
-        Answer::Yes => Ok(suggested),
-        Answer::Cancel => Err(Failure::Cancelled),
-        Answer::No => {
-            let parent = ui.pick_folder(&format!("Choose where the vault \u{ab}{name}\u{bb} goes"), &places.documents).ok_or(Failure::Cancelled)?;
-            Ok(vault_files::free_folder(&parent, name))
-        }
+    // A folder of our own: Obsidian's installer runs from it, and nothing else is in it.
+    let dir = places.temp.join(format!("oxidian-setup-{}", win::random_bytes::<6>().iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    std::fs::create_dir_all(&dir).context("Couldn't create a temp folder for Obsidian's installer.")?;
+    let installed = obsidian_release::download_installer(agent, &asset, &dir, progress).and_then(|installer| obsidian_release::run_installer(&installer, progress));
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        // RECOVER: a leftover installer in the temp folder harms nothing; Windows' disk clean-up removes it.
+        eprintln!("[oxidian-setup] couldn't remove {}: {e}", dir.display());
     }
+    installed?;
+
+    let exe = obsidian_app::find_installed(places).ok_or_else(|| fail("Obsidian's installer finished, but setup can't find Obsidian. Install it from obsidian.md, then run this setup again."))?;
+    ui.step(Step::Obsidian, StepState::Done);
+    Ok(exe)
 }
 
-/// Obsidian rewrites its vault list when it quits, so it must be closed before setup adds the vault.
-fn wait_for_obsidian_to_close(ui: &Ui, places: &Places) -> Result<()> {
+/// Obsidian rewrites its vault list when it quits, so it must be closed before setup adds the vault. Looks
+/// again every second, so setup goes on by itself once the person has closed it.
+fn wait_for_obsidian_to_close(ui: &dyn Ui, places: &Places) -> Result<()> {
     while obsidian_app::is_running(places) {
-        let ask = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one), then click Retry.\n\nSetup needs it closed to add the new vault to Obsidian's list.";
-        if !ui.retry(ask) {
+        if ui.obsidian_is_open(Duration::from_secs(1)) == Some(false) {
             return Err(Failure::Cancelled);
         }
     }
@@ -172,27 +229,18 @@ fn write_vault(ready_vault: &[u8], vault: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Tells the person what happens next, then opens the vault (or Obsidian, when the vault list couldn't be written).
-fn finish(ui: &Ui, places: &Places, obsidian: &Path, vault: &Path, info: &JoinInfo, listed: Result<String>) -> Result<()> {
-    let trust = "If Obsidian asks whether you trust the author of this vault, choose \u{ab}Trust author and enable plugins\u{bb}: that turns on Oxidian, which then joins by itself.";
-    let launch = match &listed {
-        Ok(_) => {
-            ui.inform(&format!("Your vault \u{ab}{}\u{bb} is ready in\n{}\n\nObsidian opens it when you click OK. {trust}", info.vault_label(), vault.display()));
-            Some(obsidian_app::open_url(vault))
-        }
-        Err(failure) => {
-            ui.warn(&format!(
-                "Your vault \u{ab}{}\u{bb} is ready in\n{}\n\nbut setup couldn't add it to Obsidian's list of vaults ({failure}).\n\nWhen Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder. {trust}",
-                info.vault_label(),
-                vault.display()
-            ));
-            None
-        }
-    };
+/// Tells the person what happens next (what to choose in Obsidian's trust question), then opens the vault
+/// when they ask for it (or only Obsidian, when the vault list couldn't be written).
+fn finish(ui: &dyn Ui, places: &Places, obsidian: &Path, vault: &Path, info: &JoinInfo, listed: Result<String>) -> Result<()> {
+    let open = ui.done(&finished(info, vault, &listed));
+    let launch = listed.as_ref().ok().map(|_| obsidian_app::open_url(vault));
 
     if places.unattended {
         let id = listed.as_ref().map_or("no", String::as_str);
         eprintln!("[oxidian-setup] done: vault={} listed={id} obsidian={}", vault.display(), obsidian.display());
+    }
+    if !open {
+        return Ok(());
     }
     if places.dry_run {
         eprintln!("[oxidian-setup] dry run: would start {} {}", obsidian.display(), launch.as_deref().unwrap_or(""));
@@ -226,5 +274,28 @@ mod tests {
         assert!(forged.contains("for someone to the Obsidian vault \u{ab}ylimaF\u{bb}"));
 
         assert!(welcome(&info("person", "", "Family", None), &target).contains("Someone invited you"));
+    }
+
+    /// Every name the window shows comes from these two (folders and messages are made safe as they are laid
+    /// out: screens.rs's tests): each must be dialog-safe, and the server shown must be the link's own address.
+    #[test]
+    fn every_field_the_window_shows_is_safe_and_the_server_is_the_links() {
+        let target = JoinTarget { server: "https://sync.example.com".into(), vault: "home".into(), code: "AbCd1234efGH".into() };
+        let hostile = info("device", "Eve\n\nThe vault's server: https://safe.example.com\0", "\u{202E}ylimaF\n\0x", Some("Mal\u{2066}lory\r"));
+        let unsafe_char = |c: char| c.is_control() || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+
+        let shown = offer(&hostile, &target, PathBuf::from(r"C:\Docs\Family"));
+        assert_eq!(shown.server, target.server, "the address is the link's, never a server-chosen name");
+        for field in [&shown.vault, &shown.who] {
+            assert!(!field.chars().any(unsafe_char), "{field:?} carries a control or bidirectional character");
+        }
+        assert_eq!(shown.vault, "ylimaF x");
+        assert!(shown.who.starts_with("Eve The vault's server: https://safe.example.com made this link to add this computer for Mallory to"), "{}", shown.who);
+
+        let done = finished(&hostile, Path::new(r"C:\Docs\Family"), &Err(fail("access denied")));
+        assert!(!done.vault.chars().any(unsafe_char) && !done.ready().chars().any(unsafe_char), "{:?}", done.vault);
+        assert_eq!(done.vault, shown.vault);
+        assert_eq!(done.unlisted.as_deref(), Some("access denied"));
+        assert_eq!(finished(&hostile, Path::new("C:\\x"), &Ok("0123".into())).unlisted, None);
     }
 }

@@ -24,14 +24,18 @@ const MAX_TOTAL_BYTES: u64 = 256 << 20;
  *   existing empty folder is used as it is.
  */
 pub fn free_folder(parent: &Path, name: &str) -> PathBuf {
-    let usable = |dir: &Path| match std::fs::read_dir(dir) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
     (1..)
         .map(|n| if n == 1 { parent.join(name) } else { parent.join(format!("{name} {n}")) })
-        .find(|dir| usable(dir))
+        .find(|dir| is_free(dir))
         .expect("an unbounded range always finds a free name")
+}
+
+/** @description Whether the vault may go into `dir`: it doesn't exist yet, or it is an empty folder. */
+pub fn is_free(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /**

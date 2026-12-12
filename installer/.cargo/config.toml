@@ -1,0 +1,8 @@
+# The C runtime linked into the program (static), so it starts on a clean Windows without the Visual C++
+# Redistributable: no VCRUNTIME140.dll or api-ms-win-crt-*.dll import. Check with
+# `dumpbin /dependents target/release/oxidian-setup.exe`.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
