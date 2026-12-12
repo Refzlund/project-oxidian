@@ -78,7 +78,7 @@ export function localeMarksHint(code: string, locale: string = deviceLocale()): 
 	const fix = decimalCommaCodeFix(code)
 	if (!fix) return null
 	const shown = formatCellDisplay(1234.5, { kind: 'custom', code }, locale).text
-	return { code: fix, message: `Format codes use . for decimals and , between thousands in every language, as Excel's do, so this code shows 1234.5 as ${shown}.` }
+	return { code: fix, message: `Format codes use . for decimals and , between thousands in every language, as Excel's do, so this code shows 1234.5 as ${shown}. A language tag fixes the marks a code shows: [$-406] gives 1.234,50, [$-414] 1 234,50.` }
 }
 
 /**

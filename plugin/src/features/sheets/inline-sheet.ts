@@ -31,7 +31,6 @@ import { frameEmbedLink } from '../drawings/host-helpers'
 import { renameNotice } from '../drawings/rename-notice'
 import type { CellRange } from './address'
 import type { SheetCells } from './cells-service'
-import { cellMap } from './edit'
 import { resolveEmbedTarget, shownArea, type EmbedTarget } from './embed-target'
 import { Workbook, type ExternalResolver } from './engine/workbook'
 import { findSheetBlocks, hasSheetFlag, locateSheetBlock, newSheetNote, parseSheet, readSheetNote, serializeSheet, sheetBlock } from './format'
@@ -39,7 +38,7 @@ import { headerHeight, defaultColumnWidth, defaultRowHeight } from './layout'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { mountSheet, mountSheetTable } from './mount'
-import { displayText, writeSheetWithValues } from './note-values'
+import { writeSheetWithValues } from './note-values'
 import { registerShortcuts, SheetSession, type RenderedMarkdown, type SheetHost } from './session.svelte'
 import { vaultLinkTargets } from './link-suggest'
 import { propertySources } from '../variables/brace-suggest'
@@ -48,8 +47,8 @@ import { isModifierAlone } from '../../shared/modifier-keys'
 import { openLink } from '../../shared/open-link'
 import { anchorCell } from './sheet-charts'
 import { isNotesOwnSheet } from './sheet-blocks'
-import { spreadsheetToMarkdown } from './table-convert'
-import { emphasisOf, wrapInEmphasis } from './emphasis'
+import { applyEdits, sheetReading, spreadsheetToMarkdown, styledTableEdits, turnIntoTableQuestion, type MarkersFor } from './table-convert'
+import { marksOn } from '../formatting/commands'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { askSort } from './sort-modal'
 import { askSeries } from './series-modal'
@@ -420,11 +419,7 @@ export class InlineSheet {
 	/** "Turn into Markdown table" (blocks): asks first, since formulas are lost. */
 	async toTable() {
 		if (!this.source.toTable) return
-		const ok = await confirmChoice(this.plugin.app, {
-			title: 'Turn into Markdown table',
-			message: 'The table keeps the values the cells show now. Formulas, styles, other sheets’ names and charts are lost (undo brings the spreadsheet back).',
-			confirm: 'Turn into table'
-		})
+		const ok = await confirmChoice(this.plugin.app, turnIntoTableQuestion(marksOn()))
 		if (!ok) return
 		this.#session.commitEdit(null)
 		this.#dirty = false
@@ -803,8 +798,12 @@ export class BlockSheet extends MarkdownRenderChild {
 	}
 
 	async #toTable(spreadsheet: Spreadsheet, workbook: Workbook) {
-		const markdown = blockAsMarkdown(spreadsheet, workbook)
-		const ok = await this.#replace((text, block) => text.slice(0, block.from) + markdown + text.slice(block.to))
+		// The looks go as marks, their rules into the note's formatting section, in the same write. An
+		// unclosed block is left alone, as #write leaves it: where it ends isn't known.
+		const ok = await this.#replace((text, block) => {
+			if (!findSheetBlocks(text).find((b) => b.from === block.from)?.closed) return null
+			return applyEdits(text, styledTableEdits(text, block.from, block.to, (markersFor) => blockAsMarkdown(spreadsheet, workbook, markersFor), marksOn()))
+		})
 		if (!ok) new Notice('Oxidian: the spreadsheet block was not found in the note any more.')
 	}
 }
@@ -815,15 +814,13 @@ function blockSource(spreadsheet: Spreadsheet): string {
 }
 
 /**
- * A spreadsheet's values as a Markdown table (several, one per sheet with something in it), each column
- * aligned as its first cell is. A cell's Markdown emphasis comes along (`**=SUM(B2:B4)**` → `**12**`).
+ * A spreadsheet's values as a Markdown table (several, one per sheet with something in it). A cell's
+ * Markdown emphasis comes along (`**=SUM(B2:B4)**` → `**12**`).
+ * @param markersFor - Hands out marks for the cells' looks (`table-convert.ts` `spreadsheetToMarkdown`, which
+ *   also says how columns are aligned); absent, the table is plain, each column aligned as its header cell is.
  */
-export function blockAsMarkdown(spreadsheet: Spreadsheet, workbook: Workbook): string {
-	const maps = new Map(spreadsheet.sheets.map((s) => [s.sheet, cellMap(spreadsheet, s.sheet)]))
-	const cellOf = (sheetId: string, row: number, col: number) => maps.get(sheetId)?.get(formatCell({ row, col }))
-	const shown = displayText(spreadsheet, workbook)
-	const text = (sheetId: string, row: number, col: number) => wrapInEmphasis(shown(sheetId, row, col), emphasisOf(cellOf(sheetId, row, col)?.input))
-	return spreadsheetToMarkdown(spreadsheet, text, (sheetId) => workbook.usedRange(sheetId), (sheetId, row, col) => cellOf(sheetId, row, col)?.style?.align)
+export function blockAsMarkdown(spreadsheet: Spreadsheet, workbook: Workbook, markersFor?: MarkersFor): string {
+	return spreadsheetToMarkdown(spreadsheet, sheetReading(spreadsheet, workbook), markersFor)
 }
 
 /** Waits (at most a few seconds) until Obsidian has read a new note's properties. */

@@ -14,6 +14,7 @@
 	import RecentlyDeleted from './RecentlyDeleted.svelte'
 	import PairPhone from './PairPhone.svelte'
 	import { DEPLOY_URL } from '@oxidian/protocol'
+	import { QUIET_DAY_CHOICES, quietLabel } from './on-demand-words'
 	import { DEVICE_PLUGIN_FILES } from '@oxidian/paths'
 
 	interface Props {
@@ -214,6 +215,23 @@
 	>
 		<textarea aria-label="Each device keeps its own" rows="3" placeholder=".obsidian/plugins/some-plugin/state.json" value={settings.data.sync.deviceFiles} oninput={(e) => setText('deviceFiles', e.currentTarget.value)}></textarea>
 	</SettingItem>
+	{#if sync.engine}
+		<SettingItem
+			name="Files on demand go back to placeholders"
+			description="On this device only. Files you set to On demand (in the Sharing view, or a file's menu) download when you open them, and are cleared again once unused this long, as long as every change is sent. Their names, folders and properties stay searchable; their text only once downloaded."
+		>
+			<select
+				class="dropdown"
+				aria-label="Files on demand go back to placeholders"
+				value={String(sync.engine.demandDays())}
+				onchange={(e) => void sync.engine?.setDemandDays(Number(e.currentTarget.value)).catch((err) => new Notice(err instanceof Error ? err.message : String(err)))}
+			>
+				{#each QUIET_DAY_CHOICES as days (days)}
+					<option value={String(days)}>{quietLabel(days)}</option>
+				{/each}
+			</select>
+		</SettingItem>
+	{/if}
 	<SettingItem
 		name="Add another of your devices"
 		description="A new computer or phone of yours: copy this link, open it on the new device (with Oxidian installed), and it joins as you, with everything you can see and do. The link works once, for a day. If every device of yours could be lost, make a recovery link too."

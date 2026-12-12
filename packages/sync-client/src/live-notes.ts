@@ -672,6 +672,14 @@ export class NoteDocs {
 	}
 
 	/**
+	 * Whether this note has edits the server hasn't taken yet: waiting to go over HTTP, gathered for the socket,
+	 * or sent but not yet counted by the server.
+	 */
+	unsent(fileId: string): boolean {
+		return this.dirty.has(fileId) || !!this.outgoing.get(fileId)?.length || (this.edited.get(fileId) ?? 0) > this.markSent;
+	}
+
+	/**
 	 * Tells the server every edit made so far has been sent, once that's true: nothing waits to go over HTTP, and
 	 * every open note has had its catch-up after (re)connecting, so the edits travelled on this socket, ahead of it.
 	 */

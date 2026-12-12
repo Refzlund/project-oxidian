@@ -5,6 +5,8 @@ import { confirmChoice } from '../../../shared/confirm-choice'
 import type { SyncController } from '../index'
 import { SharingModel, type SharingPorts } from './model.svelte'
 import SharingView from './SharingView.svelte'
+import { deviceChoice } from './device-choice'
+import type { DeviceMode } from '@oxidian/sync-client'
 
 /** The first server release with the Sharing view's calls. */
 export const SHARING_SERVER = '0.1.23'
@@ -21,7 +23,9 @@ export class SharingModal extends Modal {
 		private readonly sync: SyncController,
 		private readonly reveal: string | null = null,
 		/** Called after the person changed a mark, so the vault's own marks follow. */
-		private readonly changed: () => void = () => {}
+		private readonly changed: () => void = () => {},
+		/** Chooses what this device keeps (confirms and reports; see SharingFeature.chooseDeviceMode). */
+		private readonly chooseDevice: (path: string, mode: DeviceMode | null) => Promise<boolean> = async () => false
 	) {
 		super(app)
 	}
@@ -29,7 +33,7 @@ export class SharingModal extends Modal {
 	onOpen() {
 		this.setTitle('Sharing')
 		this.modalEl.addClass('oxidian-sharing-modal')
-		const ports = sharingPorts(this.app, this.sync, this.changed)
+		const ports = sharingPorts(this.app, this.sync, this.changed, this.chooseDevice)
 		if (!ports) {
 			this.contentEl.setText('Sync isn’t set up on this device. Set it up in Settings → Oxidian → Sync.')
 			return
@@ -48,7 +52,12 @@ export class SharingModal extends Modal {
 }
 
 /** The model's ports over Obsidian and this device's sync engine, or null without sync. */
-export function sharingPorts(app: App, sync: SyncController, changed: () => void): SharingPorts | null {
+export function sharingPorts(
+	app: App,
+	sync: SyncController,
+	changed: () => void,
+	chooseDevice: (path: string, mode: DeviceMode | null) => Promise<boolean>
+): SharingPorts | null {
 	const engine = sync.engine
 	const me = sync.device?.device.personId
 	if (!engine || !me) return null
@@ -82,6 +91,9 @@ export function sharingPorts(app: App, sync: SyncController, changed: () => void
 			if (file instanceof TFile) void app.workspace.getLeaf(false).openFile(file)
 			else new Notice(`${path} isn’t on this device yet.`)
 		},
-		now: () => Date.now()
+		now: () => Date.now(),
+		deviceChoice: (path) => deviceChoice(path, engine.deviceModes()),
+		chooseDevice,
+		demandDays: () => engine.demandDays()
 	}
 }

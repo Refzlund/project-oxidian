@@ -37,6 +37,7 @@ export const RPC_METHODS = [
 	'pathSettings',
 	'setPathSetting',
 	'sharingTree',
+	'noteHeads',
 	'subscribe',
 	'subscription',
 	'unsubscribe',

@@ -18,7 +18,7 @@ import { findTables, tableAtLine, type MarkdownTable as NoteTable } from '../cha
 import { parseMarkdownTable } from './clipboard'
 import { findSheetBlocks, parseSheet, sheetBlock, type SheetBlock } from './format'
 import { emptySpreadsheet } from './model'
-import { tableToSpreadsheet } from './table-convert'
+import { noteStyles, styledTableEdits, tableToSpreadsheet, type MarkersFor } from './table-convert'
 import type { Workbook } from './engine/workbook'
 import type { Spreadsheet } from './model'
 
@@ -29,11 +29,15 @@ export interface TextEdit {
 	insert: string
 }
 
-/** The edit that replaces a Markdown table of a note with an `oxidian-sheet` block holding its cells; null when the text there isn't a table. */
+/**
+ * The edit that replaces a Markdown table of a note with an `oxidian-sheet` block holding its cells, each
+ * cell's look read from its mark's rule in the note's formatting section; null when the text there isn't a
+ * table. The rules stay in the section: undoing the edit brings the marks back, and they need them.
+ */
 export function tableToBlockEdit(text: string, table: Pick<NoteTable, 'from' | 'to'>): TextEdit | null {
 	const parsed = parseMarkdownTable(text.slice(table.from, table.to))
 	if (!parsed) return null
-	return { from: table.from, to: table.to, insert: sheetBlock(tableToSpreadsheet(parsed)) }
+	return { from: table.from, to: table.to, insert: sheetBlock(tableToSpreadsheet(parsed, noteStyles(text))) }
 }
 
 /** The `oxidian-sheet` block a line (0-based) is in, fences included, or null. */
@@ -94,16 +98,19 @@ export function turnTableIntoSpreadsheet(editor: Editor) {
 }
 
 /**
- * "Turn into Markdown table" from the editor: the block under the cursor becomes a table of its values.
+ * "Turn into Markdown table" from the editor: the block under the cursor becomes a table of its values,
+ * cell looks as marks with their rules in the note's formatting section, as one edit (one undo).
  * @param sheetNote - whether the note is a spreadsheet note (its own sheet is left alone)
  * @param calculate - a workbook for the block's spreadsheet (its formulas see the note at the block)
- * @param toMarkdown - the spreadsheet's values as a Markdown table
+ * @param toMarkdown - the spreadsheet's values as a Markdown table, handing out marks for looks through `markersFor` (none: a plain table)
+ * @param marks - whether Oxidian's text styles are on; off, the table is plain, with no marks and no section
  */
-export function turnBlockIntoTable(editor: Editor, sheetNote: boolean, calculate: (spreadsheet: Spreadsheet, blockFrom: number, noteText: string) => Workbook, toMarkdown: (spreadsheet: Spreadsheet, workbook: Workbook) => string) {
+export function turnBlockIntoTable(editor: Editor, sheetNote: boolean, calculate: (spreadsheet: Spreadsheet, blockFrom: number, noteText: string) => Workbook, toMarkdown: (spreadsheet: Spreadsheet, workbook: Workbook, markersFor: MarkersFor | undefined) => string, marks = true) {
 	const text = editor.getValue()
 	const block = convertibleBlockAtLine(text, editor.getCursor().line, sheetNote)
 	if (!block?.closed) return
 	const spreadsheet = parseSheet(block.source)
-	const markdown = toMarkdown(spreadsheet, calculate(spreadsheet, block.from, text))
-	editor.replaceRange(markdown, editor.offsetToPos(block.from), editor.offsetToPos(block.to))
+	const workbook = calculate(spreadsheet, block.from, text)
+	const edits = styledTableEdits(text, block.from, block.to, (markersFor) => toMarkdown(spreadsheet, workbook, markersFor), marks)
+	editor.transaction({ changes: edits.map((edit) => ({ from: editor.offsetToPos(edit.from), to: editor.offsetToPos(edit.to), text: edit.insert })) })
 }

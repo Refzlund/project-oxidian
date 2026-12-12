@@ -4,6 +4,7 @@
 	import type { SharingModel } from './model.svelte'
 	import { toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
 	import { accessLines, countdown, folderLabel, lockedText, reasonText, statusLabel } from './wording'
+	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, nextChoice } from './device-choice'
 
 	interface Props {
 		model: SharingModel
@@ -154,8 +155,9 @@
 					{@const node = row.node}
 					{@const toggle = toggleOf(node)}
 					{@const p = pill(node)}
+					{@const here = model.deviceChoice(node.path)}
 					<div
-						class={['oxidian-sharing-row', { 'is-selected': model.selected === node.path }]}
+						class={['oxidian-sharing-row', { 'is-selected': model.selected === node.path, 'is-not-here': here.mode === 'skip' }]}
 						role="treeitem"
 						aria-selected={model.selected === node.path}
 						aria-expanded={node.kind === 'folder' ? model.expanded.has(node.path) : undefined}
@@ -186,6 +188,18 @@
 							<span class="oxidian-sharing-avatar" title={model.names.get(node.owner) ?? 'someone'}>{initial(node.owner)}</span>
 						{/if}
 						<span class={['oxidian-sharing-pill', `is-${p.tone}`]}>{p.text}</span>
+						<button
+							class={['oxidian-sharing-device', 'clickable-icon', { 'is-not-here': here.mode === 'skip' }]}
+							aria-label={`${modeLabel(here.mode)}: ${node.name}. ${nextChoice(here).title}`}
+							title={`${modeLabel(here.mode)}. Click: ${nextChoice(here).title.toLowerCase()}.`}
+							tabindex="-1"
+							disabled={model.busy}
+							onclick={(e) => {
+								e.stopPropagation()
+								void model.chooseDevice(node, nextChoice(here).mode)
+							}}
+							use:icon={modeIcon(here.mode)}
+						></button>
 						{#if toggle.state !== 'none'}
 							<span
 								class={['oxidian-sharing-toggle', 'checkbox-container', { 'is-enabled': toggle.state === 'on', 'is-locked': toggle.locked }]}
@@ -221,6 +235,7 @@
 				{:else}
 					{@render theirDetails(node)}
 				{/if}
+				{@render deviceDetails(node)}
 			{:else}
 				<p class="oxidian-sharing-hint">
 					Pick a file or folder to see who can see it and why. Mark your own files and folders Private with the switch; a Private
@@ -230,6 +245,20 @@
 		</aside>
 	</div>
 </div>
+
+{#snippet deviceDetails(node: TreeNode)}
+	{@const here = model.deviceChoice(node.path)}
+	<h4>This device</h4>
+	<p>{choiceText(node.path, here)}</p>
+	{#if here.mode === 'demand'}
+		<p class="oxidian-sharing-note">{demandText(model.demandDays())}</p>
+	{/if}
+	<div class="oxidian-sharing-actions">
+		{#each menuChoices(here) as choice (choice.mode)}
+			<button disabled={model.busy} onclick={() => void model.chooseDevice(node, choice.mode)}>{choice.title}</button>
+		{/each}
+	</div>
+{/snippet}
 
 {#snippet folderDetails(node: FolderNode)}
 	{@const { label, counts } = folderLabel(node, model.names)}
@@ -429,6 +458,23 @@
 	.oxidian-sharing-toggle.is-locked {
 		opacity: 0.5;
 		cursor: not-allowed;
+	}
+	.oxidian-sharing-device {
+		flex: none;
+		width: 22px;
+		height: 22px;
+		padding: 0;
+		color: var(--text-faint);
+	}
+	.oxidian-sharing-device.is-not-here {
+		color: var(--text-muted);
+	}
+	.oxidian-sharing-device :global(svg) {
+		width: 14px;
+		height: 14px;
+	}
+	.oxidian-sharing-row.is-not-here .oxidian-sharing-name {
+		color: var(--text-faint);
 	}
 	.oxidian-sharing-toggle-gap {
 		width: 40px;

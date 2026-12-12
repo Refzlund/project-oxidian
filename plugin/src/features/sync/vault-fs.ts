@@ -113,6 +113,15 @@ export class ObsidianVaultFs implements VaultFs {
 		}
 	}
 
+	/** Removes a folder's empty folders, deepest first, then the folder itself if it's empty. Files are never touched. */
+	async removeEmptyFolders(path: string): Promise<void> {
+		if (!(await this.adapter.exists(path))) return
+		const listing = await this.adapter.list(path)
+		for (const sub of listing.folders) await this.removeEmptyFolders(sub)
+		const after = await this.adapter.list(path)
+		if (!after.files.length && !after.folders.length) await this.adapter.rmdir(path, false)
+	}
+
 	async remove(path: string, trash: boolean): Promise<void> {
 		if (!(await this.adapter.exists(path))) return
 		if (trash) await this.app.vault.adapter.trashLocal(path)

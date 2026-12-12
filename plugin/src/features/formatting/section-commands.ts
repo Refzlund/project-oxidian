@@ -20,7 +20,7 @@ import { allowMarkTags, renderedMarks, styleRenderedMarks, type Purifier } from 
 import { knownStyles, sectionField } from './section-state'
 import { formattingOf } from './spans'
 import { ownEdit } from './live-preview'
-import { ownRulesEditor } from './format-section'
+import { convertEvent, ownRulesEditor } from './format-section'
 import { hasDrawingFlag } from '../drawings/format'
 
 /** A note's rules by number, read from its text. */
@@ -204,7 +204,7 @@ export function convertOpenNote(view: EditorView): Pick<Conversion, 'converted' 
 	const newTail = tailLine <= after.lines ? after.line(tailLine).from - 1 : result.text.length
 	if (text.slice(oldTail) !== result.text.slice(newTail)) changes.push({ from: oldTail, to: text.length, insert: result.text.slice(newTail) })
 	// (Its own event: the hidden section is rewritten on purpose here, which edits a person makes can't do.)
-	view.dispatch({ changes, userEvent: 'oxidian-convert', scrollIntoView: false })
+	view.dispatch({ changes, userEvent: convertEvent, scrollIntoView: false })
 	return { converted: result.converted }
 }
 
