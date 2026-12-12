@@ -37,6 +37,7 @@ import { intervalText, readInterval } from './kinds/interval'
 import { quantityText, readQuantity, unitSuffix } from './kinds/quantity'
 import { readSolutions, solutionsExactText, solutionsText } from './kinds/solutions'
 import type { TextStyle } from './text-style'
+import { currencyDecimals, isCurrencyCode } from './units/currency-units'
 import { isRich, type Rich, type Scalar } from './value'
 
 /** A float as a note shows it: 12 significant digits, so floating-point noise is gone (0.1 + 0.2 → 0.3). */
@@ -53,7 +54,8 @@ function richText(value: Rich, style: TextStyle, exact: boolean): string {
 		case 'complex':
 			return complexText(value, style)
 		case 'quantity':
-			return quantityText(value, style)
+			// Shown and written answers round money to cents; the saved exact form keeps every digit.
+			return quantityText(value, style, !exact)
 		case 'date':
 			return dateText(value, exact)
 		case 'expression':
@@ -176,6 +178,10 @@ export function cellDisplay(value: Rich, format: NumberFormat | undefined, local
 		case 'exact':
 			return isAutomatic(format) ? { text: fractionText(value) } : formatCellDisplay(exactToNumber(value), format, locale)
 		case 'quantity': {
+			// An amount of money shows as the cell's own currency format would (`DKK 1,776.19`).
+			if (isAutomatic(format) && isCurrencyCode(value.unit)) {
+				return formatCellDisplay(value.value, { kind: 'currency', currency: value.unit, decimals: currencyDecimals(value.unit) }, locale)
+			}
 			const shown = formatCellDisplay(value.value, format, locale)
 			return { ...shown, text: `${shown.text}${unitSuffix(value.unit)}` }
 		}

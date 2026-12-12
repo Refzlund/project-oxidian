@@ -12,12 +12,14 @@
 
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
 	  holds an array literal (`{1, 2}`), an equation (`==` in an argument of a function that reads
-	  trees) or an imaginary number (`3i`, the Complex numbers task); and a value, the text read alike,
-	  where an arithmetic operator meets a list with no text on the other side (`$list * 2`), which now
-	  works element by element. In a note, a value may also change because a variable it reads did. A
-	  value may also differ where the text calls a function whose answer depends on the dialect
-	  (`sheetsForm`, as the IM functions) or that reads trees (`call: 'nodes'`, as EXACTLY): the old copy
-	  calls every function in Sheets' dialect through placeholders, so it can't give note maths' answer.
+	  trees), an imaginary number (`3i`, the Complex numbers task), a unit, currency or conversion (`5 km`,
+	  `$5`, `in mi`), or an ISO date (`2026-12-24 - 1`; Unit conversions); a date function's answer
+	  (`TODAY()`), now a date with the same serial; and a value, the text read alike, where an arithmetic
+	  operator meets a list with no text on the other side (`$list * 2`), which now works element by element.
+	  In a note, a value may also change because a variable it reads did. A value may also differ where the
+	  text calls a function whose answer depends on the dialect (`sheetsForm`, as the IM functions) or that
+	  reads trees (`call: 'nodes'`, as EXACTLY): the old copy calls every function in Sheets' dialect through
+	  placeholders, so it can't give note maths' answer.
 	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
@@ -27,7 +29,7 @@
 
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { join } from 'node:path'
-import { complex, exact } from '../../math/value'
+import { complex, exact, isRich } from '../../math/value'
 import { valueKey } from '../../math/value-key'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
@@ -41,6 +43,7 @@ import { evaluateNote as oldEvaluateNote } from './base/evaluate'
 import * as old from './base/expression'
 import { findQuery as oldFindQuery } from './base/query'
 import { assignedExpression as oldAssignedExpression, parseEquation as oldParseEquation, scan as oldScan } from './base/scan'
+import { noteTokens } from './notations'
 
 /*
 	──────────────────────────────
@@ -258,11 +261,75 @@ function withoutSpans(node: unknown): unknown {
 }
 
 /**
- * Whether a tree holds notation the old parser didn't have: an array literal, an equation, or a value written
- * as itself (`3i`; the old parser made no `value` node at all).
+ * Whether a tree holds notation the old parser didn't have: an array literal, an equation, a value written as
+ * itself (`3i`, an ISO date; the old parser made no `value` node at all), a unit or a conversion.
  */
 function holdsNewNotation(node: Node): boolean {
-	return node.type === 'array' || node.type === 'equation' || node.type === 'value' || childNodes(node).some(holdsNewNotation)
+	const units = node.type === 'unit' || node.type === 'convert'
+	return units || node.type === 'array' || node.type === 'equation' || node.type === 'value' || childNodes(node).some(holdsNewNotation)
+}
+
+/**
+ * Whether two trees (positions left out) are the same but where the new one has a date: there the old one may
+ * hold anything (`2026-12-24 - 1` was ((2026 - 12) - 24) - 1, and is date - 1). Any other difference, an
+ * operator or an operand moved by the date's place in the precedence, is not one the dates notation explains.
+ */
+function sameBesideDates(old: unknown, now: unknown): boolean {
+	if (typeof now === 'object' && now !== null && (now as { type?: unknown }).type === 'value') {
+		const value = (now as { value?: unknown }).value
+		if (isRich(value) && value.kind === 'date') return true
+	}
+	if (Array.isArray(old) || Array.isArray(now)) {
+		return Array.isArray(old) && Array.isArray(now) && old.length === now.length && old.every((item, i) => sameBesideDates(item, now[i]))
+	}
+	if (typeof old !== 'object' || old === null || typeof now !== 'object' || now === null) return Bun.deepEquals(old, now, true)
+	const keys = new Set([...Object.keys(old), ...Object.keys(now)])
+	return [...keys].every((key) => sameBesideDates((old as Record<string, unknown>)[key], (now as Record<string, unknown>)[key]))
+}
+
+/** Whether a tree holds a date written as one (`2026-12-24`). */
+function holdsDateLiteral(node: Node): boolean {
+	return (node.type === 'value' && isRich(node.value) && node.value.kind === 'date') || childNodes(node).some(holdsDateLiteral)
+}
+
+/** The functions whose answer note maths now gives as a date (`spreadsheet-functions.ts` `noteDateFunctions`). */
+const dateFunctions = new Set(['TODAY', 'NOW', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY', 'WORKDAY.INTL'])
+
+/** Whether a tree calls a function whose answer is now a date. */
+function callsDateFunction(node: Node): boolean {
+	return (node.type === 'call' && dateFunctions.has(node.name)) || childNodes(node).some(callsDateFunction)
+}
+
+/** A value with each date as its serial, so a date answer compares with the serial the old parser gave. */
+function asSerials(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(asSerials)
+	return isRich(value) && value.kind === 'date' ? value.serial : value
+}
+
+/**
+ * Whether a text's new value is its old one with dates where the old had their serials: a date function's
+ * answer (`TODAY() + 1`), the one value change that isn't new notation.
+ */
+function onlyDatesForSerials(text: string, node: Node): boolean {
+	if (!callsDateFunction(node)) return false
+	const oldNode = old.parseStrict(text)
+	if (!oldNode) return false
+	const before = sameRandom(() => old.evaluate(oldNode, resolver))
+	const after = sameRandom(() => evaluate(node, resolver))
+	if ('error' in before || 'error' in after) return 'error' in before && 'error' in after && before.error === after.error
+	return Bun.deepEquals(asSerials(before.value), asSerials(after.value), true)
+}
+
+/** The token kinds only the units notation reads: a unit after a number, `in`/`to` and a unit, a currency before an amount. */
+const unitTokenKinds = new Set(['unit', 'convert', 'currency', 'date'])
+
+/**
+ * Whether text reads with a unit, currency or conversion token. The old parser had no reader for any of
+ * them (a letter it read only as a function's name or TRUE/FALSE, and `$` only before a name), so a text
+ * that reads with one couldn't read before.
+ */
+function hasUnitTokens(text: string): boolean {
+	return noteTokens(text)?.some((token) => unitTokenKinds.has(token.kind)) ?? false
 }
 
 /** Whether a tree's positions are sane: each part inside its parent, the root covering the text. */
@@ -310,11 +377,12 @@ function readNew(text: string, parse: (text: string) => Node | null = parseStric
 }
 
 /**
- * Whether text has the new notation's characters: `==`, a digit straight before an `i` that ends a word
- * (`3i`), or a `{` or `}` that isn't part of a `{{…}}`. Only such text may answer differently at all.
+ * Whether text has the new notation's pieces: `==`, a digit straight before an `i` that ends a word (`3i`),
+ * a unit, currency, conversion or date token, or a `{` or `}` that isn't part of a `{{…}}`. Only such text
+ * may answer differently at all.
  */
 function hasNewCharacters(text: string): boolean {
-	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text)) return true
+	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text) || hasUnitTokens(text)) return true
 	let rest = text
 	for (let before = ''; before !== rest; ) {
 		before = rest
@@ -327,11 +395,15 @@ function hasNewCharacters(text: string): boolean {
 function explained(text: string, before: Reading, after: Reading, parse: (text: string) => Node | null = parseStrict): boolean {
 	const node = parse(text)
 	if (before.parsed) {
+		// An ISO date the old parser read as subtractions (`2026-12-24 - 1` as 2026 - 12 - 24 - 1): a wrong old
+		// answer the dates notation changes, as the task note says (Math Q10).
+		// Only where the rest of the tree is the old one: the date takes the place of the old subtractions.
+		if (node !== null && holdsDateLiteral(node) && sameBesideDates(before.tree, after.tree)) return true
 		// The same text, read alike: only its value may differ, and only where an arithmetic operator meets a
 		// list or array and no text, which now works element by element (`$list * 2`) instead of failing or
 		// joining text.
 		const sameReading = before.maths === after.maths && Bun.deepEquals(before.tree, after.tree, true) && Bun.deepEquals(before.facts, after.facts, true)
-		return sameReading && node !== null && (operatesOnList(node, resolver) || callsDialectFunction(node))
+		return sameReading && node !== null && (operatesOnList(node, resolver) || callsDialectFunction(node) || onlyDatesForSerials(text, node))
 	}
 	if (node) return holdsNewNotation(node)
 	// Not maths either way, but its pieces now read: only the new pieces (`{`, `}`, `==`) can make that so.
@@ -462,7 +534,7 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 		const was = value(before)
 		const is = value(after)
 		if (!was || !is || resultKey(was) === resultKey(is)) continue
-		if (valueChangeExplained(item, before, after)) continue
+		if (valueChangeExplained(item, before, after, was, is)) continue
 		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
 	}
 	return problems
@@ -470,11 +542,18 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 
 /**
  * Whether an item's changed value comes from the new notation, from list arithmetic, from a function the old
- * copy calls in another dialect (`callsDialectFunction`), or from a variable that changed.
+ * copy calls in another dialect (`callsDialectFunction`), from a date function's answer now being a date with
+ * the same serial, or from a variable that changed.
  */
-function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun): boolean {
+function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: Result, is: Result): boolean {
 	const texts = itemText(item)
 	if (texts.some(holdsNewText)) return true
+	// A date function's answer is a date now: the same serial, shown as a date.
+	const callsDates = texts.some((text) => {
+		const node = parseStrict(text)
+		return node !== null && callsDateFunction(node)
+	})
+	if (callsDates && 'value' in was && 'value' in is && Bun.deepEquals(asSerials(was.value), asSerials(is.value), true)) return true
 	const at = item.start
 	const values: Resolver = {
 		variable: (name) => after.evaluation.valueAt(name, at),
@@ -533,6 +612,12 @@ describe('the old note parser against the new one', () => {
 		const sample = ['1 - 2', '$a - $b', '10 % 3', '2 + 2']
 		expect(unexplainedDifferences(sample, swapped).map((d) => d.text)).toEqual(['1 - 2', '$a - $b'])
 		expect(unexplainedDifferences(sample, noRemainder).map((d) => d.text)).toEqual(['10 % 3'])
+		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
+		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through.
+		expect(unexplainedDifferences(['2026-12-24 - 1', '5 * 2026-12-24']).map((d) => d.text)).toEqual(['5 * 2026-12-24'])
+		// Only the units notation's own pieces explain text that now reads: not words, numbers or operators.
+		expect(['5 km +', '$5 +', '2026-12-24 -', '5 km in mi'].map(hasNewCharacters)).toEqual([true, true, true, true])
+		expect(['5 +', '$a + (', 'SUM(1,', '5 apples'].map(hasNewCharacters)).toEqual([false, false, false, false])
 	})
 
 	test('every input reads, parses and evaluates as it did, but for the new notation', () => {

@@ -24,7 +24,7 @@
 */
 
 import { jobWatch, notePending, watching, type JobWatch } from '../math/jobs'
-import { isRich } from '../math/value'
+import { dateValue, isRich } from '../math/value'
 import { isCellShaped } from '../sheets/address'
 import { busyError, busyIn, cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
 import { callDefinition, evaluate as evaluateFormulaNode, stackArray, type EvalContext } from '../sheets/engine/evaluate'
@@ -64,7 +64,30 @@ export function callFunction(name: string, args: FormulaNode[], resolver: Resolv
 		resolver.exact
 	)
 	const watch = jobWatch()
-	return pendingIfWaiting(fromEngineValue(watching(watch, () => callDefinition(definition, args, noteBinder(resolver), context))), watch)
+	return asNoteDate(upper, pendingIfWaiting(fromEngineValue(watching(watch, () => callDefinition(definition, args, noteBinder(resolver), context))), watch))
+}
+
+/**
+ * The functions whose answer is a date (as a Sheets serial), and which part of one: in note maths they answer
+ * a date, so `TODAY() =` shows 2026-12-12 and `2026-12-24 - TODAY()` is the days between ([[Unit
+ * conversions]]). `=` formulas keep Sheets' serials.
+ */
+const noteDateFunctions: Readonly<Record<string, 'date' | 'datetime'>> = {
+	TODAY: 'date',
+	NOW: 'datetime',
+	DATE: 'date',
+	DATEVALUE: 'date',
+	EDATE: 'date',
+	EOMONTH: 'date',
+	WORKDAY: 'date',
+	'WORKDAY.INTL': 'date'
+}
+
+/** A date function's serial answer as a date value; any other result as it is. */
+function asNoteDate(name: string, result: Result): Result {
+	const part = noteDateFunctions[name]
+	if (!part || !('value' in result) || typeof result.value !== 'number' || !Number.isFinite(result.value)) return result
+	return { ...result, value: dateValue(result.value, part) }
 }
 
 /** How note maths works out a function's arguments: by note rules, through the note's resolver. */

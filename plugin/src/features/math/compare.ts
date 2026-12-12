@@ -21,7 +21,7 @@ import { isCellError, type CellError } from '../sheets/model'
 import { complexEquals } from './kinds/complex'
 import { dateEquals } from './kinds/date'
 import { compareExact, exactAsFloat, exactEquals, exactToNumber } from './kinds/exact'
-import { compareQuantities, pendingConversion, quantityEquals } from './kinds/quantity'
+import { compareQuantities, orderAmount, quantityEquals, unitsDiffer } from './kinds/quantity'
 import { exactText } from './value-text'
 import { isRich, type Exact, type Rich, type Scalar } from './value'
 
@@ -154,7 +154,7 @@ export function compareValues(a: Scalar, b: Scalar): number | CellError {
 	if (quantityA && quantityB) return compareQuantities(quantityA, quantityB)
 	// A quantity with a unit against a plain number: which is larger depends on the number's unit.
 	const lone = quantityA ?? quantityB
-	if (lone && (left !== null || right !== null)) return pendingConversion(lone.unit, '')
+	if (lone && (left !== null || right !== null)) return unitsDiffer(lone.unit, '')
 	return typeRank(a) - typeRank(b)
 }
 
@@ -180,7 +180,7 @@ export function orderValues(a: Scalar, b: Scalar): number {
 	if (rankDiff !== 0) return rankDiff
 	const left = orderNumber(a)
 	const right = orderNumber(b)
-	// Equal amounts in different units are different values (MATCH must not find `5 m` for `5 km`).
+	// Equal amounts in different units are different values (MATCH must not find `5000 m` for `5 km`).
 	if (left !== null && right !== null) return compareNumeric(left, right) || compareText(unitOf(a), unitOf(b))
 	if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
 	return compareText(textOf(a), textOf(b))
@@ -224,8 +224,11 @@ export function identityOf(value: Scalar): unknown {
 	}
 }
 
-/** The number a value orders as in the total order, quantities by their amount; null for the text-ranked kinds. */
+/**
+ * The number a value orders as in the total order, quantities by their amount in base units (so `600 m` sorts
+ * before `5 km`); null for the text-ranked kinds.
+ */
 function orderNumber(value: Scalar): Numeric | null {
-	if (isRich(value) && value.kind === 'quantity') return value.value
+	if (isRich(value) && value.kind === 'quantity') return orderAmount(value)
 	return numeric(value)
 }
