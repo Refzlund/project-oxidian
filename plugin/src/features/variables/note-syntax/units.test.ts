@@ -222,6 +222,11 @@ describe('which lines ask for a calculation', () => {
 			'5 pm',
 			'5 PM'
 		])
+		// Nor is a name read only without regard to case, a bare-digit power or an unusual prefix, glued.
+		const more = ['**$auth = 2FA**', '**$console = 3DS**', '**$area = 6ft2**', '**$t = 3ds**'].join('\n')
+		const evaluated = evaluateNote(scan(more), { external: () => ({ error: 'none' }), isThisNote: () => false })
+		expect(evaluated.assignments.map((a) => ('value' in a.result ? a.result.value : a.result))).toEqual(['2FA', '3DS', '6ft2', '3ds'])
+		expect(['10ms', '4KiB', '100mL', '5cm'].map(value)).toEqual(['10 ms', '4 KiB', '100 mL', '5 cm'])
 		// With a space, or as a symbol of two letters or more, they are units.
 		expect(['24 h', '4 K', '5km', '2GB', '30°', '20€'].map(value)).toEqual(['24 h', '4 K', '5 km', '2 GB', '30°', '20 EUR'])
 	})

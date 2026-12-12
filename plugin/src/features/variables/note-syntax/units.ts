@@ -28,7 +28,7 @@
 import { exactToNumber } from '../../math/kinds/exact'
 import { convertAmount } from '../../math/units/convert'
 import { currencyCodes, symbolsBefore } from '../../math/units/currency-units'
-import { isUnitProblem, parseUnit, readUnitAt } from '../../math/units/unit'
+import { isUnitProblem, parseUnit, readUnitAt, type UnitReading } from '../../math/units/unit'
 import { isRich, quantity } from '../../math/value'
 import type { Node } from '../../sheets/engine/parse'
 import { isCellError } from '../../sheets/model'
@@ -51,21 +51,35 @@ const unitReader: TokenReader = {
 	order: 210,
 	read({ text }, at, before) {
 		if (!afterNumber(before)) return null
+		const glued = before[before.length - 1].end === at
 		const read = readUnitAt(text, at)
 		if (!read) return null
 		if (read.written === 'in' && keywordFollows(text, read.end)) return null
-		const glued = before[before.length - 1].end === at
-		if (glued && (/^\p{L}$/u.test(read.written) || gluedWords.has(read.written))) return null
+		if (glued && !readsGlued(read.written, read.reading)) return null
 		return { kind: 'unit', unit: read.written, start: at, end: read.end }
 	}
 }
 
 /**
  * Unit names that aren't read straight after a number with no space, because text writes them so for
- * other things: `1st`, `12pt` (a font size), and `3in`, which is one letter from the imaginary `3i`. A single letter isn't either (`4K`, `2B`, `3A`, `24h`, `60s`):
- * those need the space, `4 K`. Notes written before units existed hold such text, and it must not change.
+ * other things: `1st`, `12pt` (a font size), and `3in`, which is one letter from the imaginary `3i`.
  */
 const gluedWords: ReadonlySet<string> = new Set(['st', 'pt', 'in'])
+
+/** The prefixes a unit glued to its number may have: the everyday ones (`5km`, `2GB`, `10ms`, `4KiB`), not `3ds` or `2fA`. */
+const gluedPrefixes: ReadonlySet<string> = new Set(['k', 'M', 'G', 'T', 'P', 'm', 'c', 'µ', 'n', 'Ki', 'Mi', 'Gi', 'Ti', 'Pi'])
+
+/**
+ * Whether a unit written straight after its number, with no space, is read as one. Notes written before units
+ * existed hold such text (`1st`, `4K`, `2B`, `2FA`, `6ft2`), and what it meant must not change (Math Q10), so
+ * only an unmistakable unit is: two characters or more (`5km`, not `4K`; `30°` and `20€` are signs, not
+ * letters), no power written as a bare digit (`6ft2`), an everyday prefix (`2FA` would be femtoamperes), and
+ * none of `gluedWords`.
+ */
+function readsGlued(written: string, reading: UnitReading): boolean {
+	if (/^\p{L}$/u.test(written) || gluedWords.has(written) || /\d$/.test(written)) return false
+	return isUnitProblem(reading) || reading.parts.every(({ named }) => named.prefix === null || gluedPrefixes.has(named.prefix.symbol))
+}
 
 /** Whether `in` ending at `end` is the keyword: a space, then a unit other than `in` itself (`3 in in cm`). */
 function keywordFollows(text: string, end: number): boolean {

@@ -1,7 +1,7 @@
 import { isPlainObject } from '../../shared/frontmatter'
 import { storedValue, type Result } from './expression'
 import { variableKey } from './reference'
-import { savedByOlderVersion, stampRates, yieldsToNewerRates } from './older-saves'
+import { differsOnlyByStamp, savedByOlderVersion, stampRates, yieldsToNewerRates } from './older-saves'
 import { exactEntry } from './saved-values'
 
 /** A note's two saved properties as they are, straight from its frontmatter. */
@@ -30,7 +30,8 @@ export interface SavedVariables {
  * - Every variable assigned in the text gets its value at the end of the note, plus an exact entry
  *   where `variables` can't hold it (`exactEntry`).
  * - A variable whose value is an error, or still pending, keeps whatever is stored in both properties, as
- *   does one whose stored entries another device saved and that mean the same (`older-saves.ts`).
+ *   does one whose stored entries another device saved and that mean the same (`older-saves.ts`). That
+ *   reads this device's currency rates, and may ask for newer ones (`yieldsToNewerRates`).
  * - Anything else (e.g. variables added or changed by hand) is removed.
  *
  * @param stored - both properties as the note has them now
@@ -49,10 +50,12 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 
 	for (const [name, result] of finalValues) {
 		const key = variableKey(name)
-		const otherDevice = 'value' in result && (savedByOlderVersion(current[key], result.value) || yieldsToNewerRates(currentExact[key], result.value))
+		const entry = 'value' in result ? stampRates(exactEntry(result.value), result.value) : undefined
+		const otherDevice =
+			'value' in result &&
+			(savedByOlderVersion(current[key], result.value) || yieldsToNewerRates(currentExact[key], result.value) || differsOnlyByStamp(currentExact[key], entry))
 		if ('value' in result && !otherDevice) {
 			next[key] = storedValue(result.value)
-			const entry = stampRates(exactEntry(result.value), result.value)
 			if (entry !== undefined) nextExact[key] = entry
 		} else {
 			// An error, a pending value, or another device's save that means the same (`older-saves.ts`): the pair

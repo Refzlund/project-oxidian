@@ -5,6 +5,7 @@ import {
 	currentRates,
 	isRates,
 	onRatesNeeded,
+	ratesAreDue,
 	readEcbRates,
 	retryAfterMs,
 	setCurrencyFetching,
@@ -95,8 +96,9 @@ function parseCache(text: string): Rates | null {
 
 /**
  * Fetches the day's rates, sets them and caches them.
- * @returns whether rates arrived; a failure (offline, an error page, a changed format) is logged and
- *   answered false, so the caller waits before trying again
+ * @returns whether rates arrived that aren't due again at once; a failure (offline, an error page, a changed
+ *   format) is logged and answered false, as are rates older than a day another device saved with, so the
+ *   caller waits before trying again
  */
 async function fetchRates(plugin: OxidianPlugin, cachePath: string): Promise<boolean> {
 	let text: string
@@ -119,5 +121,7 @@ async function fetchRates(plugin: OxidianPlugin, cachePath: string): Promise<boo
 	}
 	setRates(rates)
 	await plugin.app.vault.adapter.write(cachePath, JSON.stringify(rates))
-	return true
+	// Still due: a note was saved with rates of a later day than the source serves (a hand edit, another source),
+	// so wait as after a failure rather than fetch again on every conversion.
+	return !ratesAreDue(rates, Date.now())
 }

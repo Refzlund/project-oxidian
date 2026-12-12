@@ -114,6 +114,15 @@ describe('saving', () => {
 		expect(same(46367, dateValue(46368, 'date'))).toEqual({ variables: { $v: '2026-12-12' }, exact: { $v: '2026-12-12' } })
 	})
 
+	test('a stamp alone is never rewritten: a device without rates leaves a stamped entry, and one with rates an unstamped one', () => {
+		const five = new Map([['x', { value: quantity(5, 'DKK') }]])
+		const stamped = { variables: { $x: 5 }, exact: { $x: '5 DKK @2026-12-11' } }
+		expect(nextVariables(stamped, five)).toBeNull()
+		setRates(readEcbRates(ecbDailyXml, Date.now()))
+		expect(nextVariables({ variables: { $x: 5 }, exact: { $x: '5 DKK' } }, five)).toBeNull()
+		expect(nextVariables({ variables: { $x: 5 }, exact: { $x: '5 DKK @2026-12-01' } }, five)).toBeNull()
+	})
+
 	test("money keeps its rate: stamped with its rates' day, and left to a device with newer rates", () => {
 		const money = new Map([['c', { value: quantity(1776.190476190476, 'DKK') }]])
 		expect(nextVariables({ variables: undefined, exact: undefined }, money)).toEqual({
@@ -133,6 +142,9 @@ describe('saving', () => {
 		expect(nextVariables(newer, money)).toBeNull()
 		expect(asked).toBe(1)
 		onRatesNeeded(null)
+		// Saved with the same day's rates and since edited: written.
+		const sameDay = { variables: { $c: 1770 }, exact: { $c: '1770 DKK @2026-12-11' } }
+		expect(nextVariables(sameDay, money)).toEqual({ variables: { $c: 1776.19047619 }, exact: { $c: '1776.190476190476 DKK @2026-12-11' } })
 		// Saved with older rates: this device, being newer, writes its own.
 		const older = { variables: { $c: 1770 }, exact: { $c: '1770 DKK @2026-12-10' } }
 		expect(nextVariables(older, money)).toEqual({ variables: { $c: 1776.19047619 }, exact: { $c: '1776.190476190476 DKK @2026-12-11' } })

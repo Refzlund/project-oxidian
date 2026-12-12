@@ -60,6 +60,17 @@ function stampOf(entry: unknown): string | null {
 	return typeof entry === 'string' ? (/ @(\d{4}-\d{2}-\d{2})$/.exec(entry)?.[1] ?? null) : null
 }
 
+/**
+ * Whether a variable's stored exact entry is the new one but for the rates stamp: one device stamped it and this
+ * one has no rates, or rates of another day, for a value that needed none (`5 DKK`, `$5 + $3`). Writing the
+ * entry again would only move the stamp, and two such devices would rewrite each other's save for ever.
+ */
+export function differsOnlyByStamp(storedExact: unknown, entry: string | undefined): boolean {
+	if (typeof storedExact !== 'string' || entry === undefined) return false
+	const unstamped = (text: string) => text.replace(/ @\d{4}-\d{2}-\d{2}$/, '')
+	return storedExact !== entry && unstamped(storedExact) === unstamped(entry)
+}
+
 /** A money value's exact entry with the day of the rates it was worked out with; any other entry as it is. */
 export function stampRates(entry: string | undefined, value: unknown): string | undefined {
 	const rates = currentRates()
