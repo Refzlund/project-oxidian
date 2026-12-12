@@ -3,7 +3,7 @@
 	         The unit table
 	──────────────────────────────
 	Every unit note maths reads, with its size in base units (metre, kilogram, second, kelvin, ampere,
-	radian, bit, euro), the prefixes it takes, and the names it is read by. At least the Windows
+	radian, bit, euro, mole), the prefixes it takes, and the names it is read by. At least the Windows
 	Calculator converter's lists ([[Unit conversions]]), plus what those need (newtons for `kg * m/s^2`).
 
 	The names are one map, built once (`names.ts`): every symbol, alias and full name, with every
@@ -279,6 +279,9 @@ export const units: readonly UnitDef[] = [
 	},
 	{ symbol: 'Ω', name: 'ohm', dimension: dimensionOf({ mass: 1, length: 2, time: -3, current: -2 }), factor: 1, prefixes: 'metric', words: withPlurals('ohm') },
 	{ symbol: 'Hz', name: 'hertz', dimension: dimensionOf({ time: -1 }), factor: 1, prefixes: 'metric', words: withPlurals('hertz') },
+
+	// Amount of substance, for the constants per mole (`CONST("NA")`, `math/functions/constants.ts`)
+	{ symbol: 'mol', name: 'mole', dimension: baseDimension('amount'), factor: 1, prefixes: 'metric', words: withPlurals('mole') },
 
 	// Angle
 	{ symbol: '°', name: 'degree', dimension: angle, factor: Math.PI / 180, closed: true, aliases: ['deg'], words: withPlurals('degree') },

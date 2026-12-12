@@ -7,6 +7,7 @@ import manifest from './manifest.json' with { type: 'json' }
 import { mathWorker } from './scripts/math-worker'
 import { mathliveCss } from './scripts/mathlive-css'
 import { installIntoVault } from './scripts/install-into-vault'
+import { thirdPartyNotices } from './scripts/third-party-notices'
 
 /** The vault this project lives in: .code/plugin → .code → Oxidian → Projects → vault. */
 // node:url rather than Bun.fileURLToPath: svelte-check loads this config under Node.
@@ -35,7 +36,8 @@ export default defineConfig(({ mode }) => {
 				// Provided by Obsidian at runtime.
 				external: ['obsidian', 'electron', /^@codemirror\//, /^@lezer\//, ...builtinModules],
 				// A dynamic import() is inlined, never written as a second file Obsidian wouldn't install.
-				output: { exports: 'default', codeSplitting: false }
+				// The licence notices of code ported into the source, which minifying would drop (`third-party-notices.ts`).
+				output: { exports: 'default', codeSplitting: false, postBanner: thirdPartyNotices }
 			}
 		}
 	}

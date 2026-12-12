@@ -8,10 +8,12 @@
 	→ NOTE: angle, information and money are base quantities of their own here (SI calls angles
 	  dimensionless). So `30° + 1` is an error rather than 30° plus a radian, `1 GiB in s` is refused, and
 	  two currencies convert only through the day's rates.
+	→ NOTE: `amount` (the mole) came last, with the physical constants (Avogadro's number is per mole): a
+	  dimension is only ever built from this list, never saved, so appending to it changes no saved value.
 */
 
 /** The base quantities, in the order a dimension lists their powers. */
-export const baseQuantities = ['length', 'mass', 'time', 'temperature', 'current', 'angle', 'information', 'money'] as const
+export const baseQuantities = ['length', 'mass', 'time', 'temperature', 'current', 'angle', 'information', 'money', 'amount'] as const
 
 /** One base quantity. */
 export type BaseQuantity = (typeof baseQuantities)[number]
@@ -67,6 +69,7 @@ const kindNames: [Dimension, string][] = [
 	[dimensionOf({ angle: 1 }), 'an angle'],
 	[dimensionOf({ information: 1 }), 'an amount of data'],
 	[dimensionOf({ money: 1 }), 'an amount of money'],
+	[dimensionOf({ amount: 1 }), 'an amount of substance'],
 	[dimensionOf({ length: 2 }), 'an area'],
 	[dimensionOf({ length: 3 }), 'a volume'],
 	[dimensionOf({ length: 1, time: -1 }), 'a speed'],

@@ -24,6 +24,8 @@ export type Token = { start: number; end: number } & (
 	| { kind: 'superscript'; value: number }
 	/** A constant written as its symbol: `π`, `∞`, or `e` beside an operator (`notation.ts`). */
 	| { kind: 'constant'; name: string }
+	/** A question in words read whole (`questions.ts`): what it asks, and the parts of the text it asks about. */
+	| { kind: 'question'; ask: string; parts: readonly QuestionPart[] }
 	| { kind: 'string'; value: string }
 	/** `TRUE` or `FALSE`, in any case. */
 	| { kind: 'boolean'; value: boolean }
@@ -46,6 +48,13 @@ export type Token = { start: number; end: number } & (
 	/** A date written `2026-12-24`, as its Sheets serial (`dates.ts`). */
 	| { kind: 'date'; serial: number }
 )
+
+/** A stretch of a question in words that the question is about (`Oct 14` in `days until Oct 14`). */
+export interface QuestionPart {
+	readonly text: string
+	readonly start: number
+	readonly end: number
+}
 
 /** The text being read, with what its readers share about it. */
 export interface Source {

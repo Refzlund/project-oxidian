@@ -12,6 +12,7 @@
 */
 
 import { complexFunctions } from '../../../math/functions/complex'
+import { constantFunctions } from '../../../math/functions/constants'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
 import { linearFunctions } from '../../../math/functions/linear'
@@ -72,7 +73,8 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 		...exactlyFunctions,
 		...complexFunctions,
 		...linearFunctions,
-		...numberTheoryFunctions
+		...numberTheoryFunctions,
+		...constantFunctions
 	])
 )
 
