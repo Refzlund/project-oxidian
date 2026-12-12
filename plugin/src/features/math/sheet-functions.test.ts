@@ -147,14 +147,21 @@ describe('information and text functions', () => {
 			['$km', 1],
 			['$holiday', 1],
 			['$z', 2],
-			['$e', 2],
-			['$roots', 2]
+			['$e', 2]
 		]
 		for (const [name, type] of kinds) {
 			expect(calculate(`=TYPE(${name})`)).toBe(type)
 			expect(calculate(`=ISNUMBER(${name})`)).toBe(type === 1)
 			expect(calculate(`=ISTEXT(${name})`)).toBe(type === 2)
 		}
+	})
+
+	test('a list of solutions is the array it is: TYPE 64, and a function of one value works on each solution', () => {
+		expect(calculate('=TYPE($roots)')).toBe(64)
+		expect(calculate('=ROWS($roots)')).toBe(2)
+		expect(calculate('=INDEX($roots, 2)')).toBe(7)
+		expect(calculate('=ABS($roots)')).toBe(7)
+		expect(calculate('=ISNUMBER($roots)')).toBe(true)
 	})
 
 	test('TEXT, VALUE, N and IF read the number a rich value stands for', () => {

@@ -70,7 +70,7 @@ import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
 import { calculateTypedInput, canBeTypedMaths, readTypedInput } from './typed-maths'
 import { withVolatile, type VolatileSource } from '../../variables/volatile'
-import { err, isRange, sameValue, simplify, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
+import { err, isRange, sameValue, simplify, solutionsColumn, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
 /** Where a spreadsheet reads values it doesn't define itself. */
 export interface ExternalResolver {
@@ -1012,7 +1012,8 @@ export class Workbook {
 			if (this.dirtyIn(sheet, dependency.range, pass).some((target) => !pass.computed.has(target))) pass.late.add(node)
 		}
 
-		const matrix = isRange(result) || Array.isArray(result) ? toMatrix(result) : null
+		// A list of solutions spills down a column, a solution a cell; an empty one shows as `{}` in its own cell.
+		const matrix = solutionsColumn(result) ?? (isRange(result) || Array.isArray(result) ? toMatrix(result) : null)
 		let simple = matrix ? simplify(matrix) : (result as CellValue)
 		// Met a pending answer, but its functions dropped it (COUNT, a lookup): pending all the same.
 		if (watch.first && !busyIn(simple)) simple = busyError(watch.first.job, watch.first.message)

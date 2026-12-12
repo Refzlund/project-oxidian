@@ -118,11 +118,12 @@ describe.each(names)('%s', (name) => {
 		expect(compareValues(row.value, row.value)).toBe(0)
 	})
 
-	test('a cell formula reading it through a variable holds the same value', () => {
+	test('a cell formula reading it through a variable holds the same value; a list of solutions spills, one a cell', () => {
 		const spreadsheet = emptySpreadsheet()
 		spreadsheet.cells = [{ sheet: 's1', cell: 'A1', input: '=$v' }]
 		const workbook = new Workbook(spreadsheet, { variable: () => row.value, reference: () => null })
-		expect(sameValue(workbook.value('s1', 0, 0), row.value)).toBe(true)
+		const cells = row.value.kind === 'solutions' ? row.value.items : [row.value]
+		cells.forEach((value, at) => expect(sameValue(workbook.value('s1', at, 0), value)).toBe(true))
 	})
 })
 

@@ -23,6 +23,7 @@ import { functionDefinitions } from './functions/registry'
 import { childNodes, type Node } from './parse'
 import { referenceRange } from './reference-text'
 import {
+	asArgument,
 	compareValues,
 	err,
 	isRange,
@@ -220,8 +221,9 @@ export function callDefinition(definition: FunctionDefinition, args: Node[], bin
 	switch (definition.call) {
 		case 'values': {
 			const impl = (ctx.exact && definition.exact) || (ctx.dialect !== 'note' && definition.sheetsForm) || definition.impl
+			// A list of solutions reaches every function as the array it is (`asArgument`).
 			return impl(
-				args.map((arg) => bind.value(arg)),
+				args.map((arg) => asArgument(bind.value(arg))),
 				ctx
 			)
 		}
@@ -352,8 +354,11 @@ function arrayLiteral(rows: Node[][], ctx: EvalContext): Value {
 export function stackArray(rows: Node[][], valueOf: (element: Node) => Value): Value {
 	const stacked: Matrix = []
 	for (const row of rows) {
-		const parts = row.map((element) => toMatrix(valueOf(element)))
+		const parts = row.map((element) => toMatrix(asArgument(valueOf(element))))
 		const height = parts[0].length
+		// An element that is one error, an answer still being worked out among them, has no size yet: it stands for the array.
+		const failed = parts.find((part) => part.length === 1 && part[0].length === 1 && isCellError(part[0][0]))
+		if (failed && parts.some((part) => part.length !== height)) return failed[0][0]
 		if (parts.some((part) => part.length !== height)) {
 			return err('#VALUE!', `Function ARRAY_ROW parameter 2 has mismatched row size. Expected: ${height}. Actual: ${parts.find((part) => part.length !== height)?.length}.`)
 		}
