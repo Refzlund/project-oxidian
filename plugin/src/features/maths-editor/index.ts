@@ -1,6 +1,7 @@
 import { editorLivePreviewField, MarkdownView, Notice, Platform, Scope, type App, type Editor, type Menu } from 'obsidian'
 import type { EditorState, Extension } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import type { MathfieldElement } from 'mathlive'
 import type OxidianPlugin from '../../main'
 import { configureClipboard } from './clipboard'
 import { configureTyping } from './conversions'
@@ -14,6 +15,8 @@ import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type Inpu
 import { drawRenderedMaths, readingViewOrder } from './reading-view'
 import { setStartedMathsEditor, type StartedMathsEditor } from './started-editor'
 import { setAnswerDrawer, type AnswerDrawer } from '../variables/typeset'
+import { namesAssignedBefore } from '../variables/live-preview'
+import { fieldPlace } from './field-widget'
 
 /*
 	──────────────────────────────
@@ -137,6 +140,16 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 }
 
 /**
+ * @description The names of the variables assigned above a note's field's formula, as Variables' Live Preview
+ * read them: the words typed in the field that become names (part 3). None for a field of no note's formula.
+ * @param field - the field
+ */
+export function namesAbove(field: MathfieldElement): ReadonlySet<string> {
+	const place = fieldPlace(field)
+	return place ? namesAssignedBefore(place.view, place.position) : new Set()
+}
+
+/**
  * @description Typeset answers drawn by MathLive's static renderer, as the formulas beside them are (part 3);
  * one it can't draw is left to MathJax.
  * @param runtime - MathLive, loaded
@@ -173,7 +186,7 @@ function drawReadingViewsAgain(app: App) {
  */
 export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): Extension[] {
 	const { settings, app } = plugin
-	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff)))
+	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff), () => namesAbove(field)))
 	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {
 		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)

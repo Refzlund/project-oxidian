@@ -15,7 +15,9 @@
 	  space, a bracket, an operator) or after a short pause. A word starts at a boundary, and takes the
 	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
 	  `x2pi ` and `pin` stay as typed. Shift and the other modifier keys alone don't end a word (`Delta`),
-	  and a word right after `$` (a `$name`) never converts.
+	  and a word right after `$` (a `$name`) never converts. A word that converts to nothing but is the name
+	  of a variable assigned above the formula becomes that variable (`\mathit{budget}`, which the
+	  calculations read as one name, not a product of letters); a word that converts wins over a name.
 	Every conversion comes from `math/notation-symbols.ts`, and each can be turned off: the settings hold
 	the ids (`typed` forms) of those turned off.
 
@@ -28,11 +30,27 @@
 	→ NOTE: Backspace right after a conversion undoes it, for these too (`field-widget.ts`).
 	→ NOTE: the pause can't know a word goes on: `pi`, a pause, then `n` gives πn (Backspace right after
 	  the conversion gives `pi` back).
+	→ NOTE: the name is the note's `\mathit{…}`, its letters one atom each in the field, not a box that
+	  Backspace takes whole. A MathLive macro for such a box was tried and dropped: macros can only be set
+	  on a mounted field, `openField` sets the value before mounting, and a remount keeps only attribute
+	  options (MathLive 0.111.4's `disconnectedCallback`), so the box would come and go with the field's
+	  history.
 */
 
 import type { InlineShortcutDefinition, MathfieldElement } from 'mathlive'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
 import { isModifierKey, isShortcut, markConversion } from './field-widget'
+
+/** No variables' names: a field whose formula has none above it, or no note. */
+const noNames: ReadonlySet<string> = new Set()
+
+/**
+ * @description The LaTeX of a variable whose name is a word, as the calculations read one
+ * (`variables/latex/read.ts`), for a word typed in a field.
+ * @param name - the variable's name, two or more letters and digits
+ * @example wordVariable('budget') // '\\mathit{budget}'
+ */
+const wordVariable = (name: string): string => `\\mathit{${name}}`
 
 /** The id of the fraction conversion (`/` takes what is before it as the numerator). */
 export const fractionConversion = '/'
@@ -97,11 +115,12 @@ export function inlineShortcuts(off: ReadonlySet<string>): Record<string, Inline
  * @param field - a focused field, its selection collapsed
  * @param word - the word typed (`wordOf`)
  * @param words - the words that convert, to their LaTeX
+ * @param names - the variables' names a word may be (more than one letter: a single letter is a variable already)
  * @returns the LaTeX written, or null when nothing converted (not a word that converts, not in maths,
  *   or the letters before the caret aren't those any more)
  */
-function convertWord(field: MathfieldElement, word: string, words: ReadonlyMap<string, string>): string | null {
-	const latex = words.get(word)
+function convertWord(field: MathfieldElement, word: string, words: ReadonlyMap<string, string>, names: () => ReadonlySet<string>): string | null {
+	const latex = words.get(word) ?? (word.length > 1 && names().has(word) ? wordVariable(word) : undefined)
 	if (!latex || field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return null
 	const end = field.position
 	// Still one letter per atom, right before the caret, as typed.
@@ -172,8 +191,9 @@ export const wordOf = (run: string): string => run.replace(/^\d+/, '')
  * for words and `!=`.
  * @param field - a field just made, not yet mounted
  * @param off - the ids of the conversions turned off, read now
+ * @param names - the names of the variables assigned above the field's formula, asked when a word ends
  */
-export function configureTyping(field: MathfieldElement, off: ReadonlySet<string>) {
+export function configureTyping(field: MathfieldElement, off: ReadonlySet<string>, names: () => ReadonlySet<string> = () => noNames) {
 	const shortcuts = inlineShortcuts(off)
 	const words = new Map(symbolWords.filter((word) => !off.has(word.typed)).map((word) => [word.typed, word.latex]))
 	const notEqual = off.has(notEqualConversion) ? null : (combiningOperators.find((symbol) => symbol.typed === notEqualConversion)?.latex ?? null)
@@ -199,7 +219,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	let beforePrevious = ''
 	let pause: ReturnType<typeof setTimeout> | undefined
 	const convert = () => {
-		const latex = afterDollar(field, run) ? null : convertWord(field, wordOf(run), words)
+		const latex = afterDollar(field, run) ? null : convertWord(field, wordOf(run), words, names)
 		run = ''
 		return latex
 	}

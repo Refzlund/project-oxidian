@@ -13,18 +13,18 @@ const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInFi
 type Field = import('./test-editor').Field
 
 /** A field on its own, with typing set up as the settings say (`off`: the conversions turned off). */
-async function fieldWith(off: string[] = []): Promise<Field> {
+async function fieldWith(off: string[] = [], names: string[] = []): Promise<Field> {
 	const field = new runtime.mathlive.MathfieldElement()
-	configureTyping(field, new Set(off))
+	configureTyping(field, new Set(off), () => new Set(names))
 	body().appendChild(field)
 	await settle()
 	field.focus()
 	return field
 }
 
-/** What typing `text` into a new field gives (its LaTeX). */
-async function typed(text: string, off: string[] = []): Promise<string> {
-	const field = await fieldWith(off)
+/** What typing `text` into a new field gives (its LaTeX), the variables named `names` assigned above it. */
+async function typed(text: string, off: string[] = [], names: string[] = []): Promise<string> {
+	const field = await fieldWith(off, names)
 	await typeInField(field, text)
 	const latex = field.getValue('latex')
 	field.remove()
@@ -264,6 +264,23 @@ describe('typing in a field', () => {
 		expect(field.getValue('latex')).toBe('\\text{api b}')
 		field.remove()
 		expect(await typed('\\alpha ')).toBe('\\alpha')
+	})
+
+	test('a word that is a variable’s name becomes that variable, at a boundary or after the pause', async () => {
+		expect(await typed('2budget+', [], ['budget'])).toBe('2\\mathit{budget}+')
+		const paused = await fieldWith([], ['budget'])
+		await typeInField(paused, 'budget')
+		await new Promise((resolve) => setTimeout(resolve, wordPause + 50))
+		expect(paused.getValue('latex')).toBe('\\mathit{budget}')
+		paused.remove()
+	})
+
+	test('not part of a name, nor a single letter, nor after `$`; a word that converts wins over a name', async () => {
+		expect(await typed('bud+', [], ['budget'])).toBe('bud+')
+		expect(await typed('budgets+', [], ['budget'])).toBe('budgets+')
+		expect(await typed('x+', [], ['x'])).toBe('x+')
+		expect(await typed('$budget+', [], ['budget'])).toBe('\\$budget+')
+		expect(await typed('pi+', [], ['pi'])).toBe('\\pi+')
 	})
 
 	test('each conversion can be turned off', async () => {
