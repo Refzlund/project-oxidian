@@ -260,7 +260,10 @@ export function replaceLine(text: string, line: CommentLine): Edit[] {
 		for (const found of section.lines) {
 			if (found.line?.id !== line.id) continue;
 			const first = edits.length === 0;
-			edits.push(first ? { from: found.from, to: found.to, insert: serializeLine(line) } : { from: found.from, to: found.end, insert: '' });
+			// → GOTCHA: replace the whole line, ending included. Replacing only the text (`from…to`) lets two
+			// concurrent edits of one message, or an edit racing "Delete thread", glue onto one line (or onto
+			// the closing `-->`) under Yjs, hiding every thread in the section. Whole lines stay whole lines.
+			edits.push(first ? { from: found.from, to: found.end, insert: serializeLine(line) + text.slice(found.to, found.end) } : { from: found.from, to: found.end, insert: '' });
 		}
 	}
 	return edits;
