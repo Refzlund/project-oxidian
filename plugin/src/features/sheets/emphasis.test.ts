@@ -13,6 +13,7 @@ import { coloredRanges, finishFormula, isFormulaText, nameAtCaret } from './form
 import { readCsv, sheetToCsv } from './import-export-files'
 import { emptySpreadsheet, type Spreadsheet } from './model'
 import { formatCellValue } from './number-format'
+import { mathJobsFixture } from '../math/jobs-fixture'
 import { relocateReferences } from './relocate'
 import type { SheetSession } from './session.svelte'
 import { activeLook } from './style-menus'
@@ -420,6 +421,16 @@ describe('pasting values only of typed maths and exact values (mutant: the old l
 		const back = new Workbook(spreadsheetWith({ A1: value })).value('s1', 0, 0)
 		expect(typeof back).toBe('number')
 		expect(back as number).toBeCloseTo(1 / 3, 9)
+	})
+
+	test('a text cell holding typed calculus pastes quoted (it would read back as its answer), asking no maths job', () => {
+		const engine = mathJobsFixture()
+		try {
+			expect(pasted("'$\\int_0^1 x\\,dx$")).toBe("'$\\int_0^1 x\\,dx$")
+			expect(engine.jobs.size).toBe(0)
+		} finally {
+			engine.dispose()
+		}
 	})
 
 	test('a complex number pastes as `3+4i`', () => {
