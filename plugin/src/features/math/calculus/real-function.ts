@@ -29,7 +29,8 @@ export type RealFunction = (values: readonly number[]) => number
  * What each definite integral kept inside a compiled tree saw, one entry per integral: whether any of its
  * quadratures saw a value other than 0. One that only ever saw zeros may have stepped over a peak at every
  * point it was asked for (`Quadrature.onlyZeros`), which its caller refuses; one that saw values somewhere
- * is taken to be 0 where it saw only zeros (the far tails of e^(-x² - y²)).
+ * is taken to be 0 where it saw only zeros (the far tails of e^(-x² - y²) over a wide finite range: one
+ * running to ∞ is refused before it is tried, `innerRunsToInfinity` in `integrals.ts`).
  */
 export type InnerIntegrals = { sawValue: boolean }[]
 

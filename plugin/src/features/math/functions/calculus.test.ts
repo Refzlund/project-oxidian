@@ -309,9 +309,11 @@ describe('integrals', () => {
 		await expectTable([
 			['INTEGRAL(INTEGRAL(INTEGRAL($x * $y * $z, $x, 0, 1), $y, 0, 1), $z, 0, 1)', '1/8'],
 			['INTEGRAL(INTEGRAL($x + $y, $x, 0, $y), $y, 0, 1)', '1/2'],
-			// nerdamer leaves ∫ e^(-x² - y²) dx undone, so this one is numeric throughout: π, to the 10 digits a
-			// nested quadrature is trusted with.
-			['INTEGRAL(INTEGRAL(EXP(-$x^2 - $y^2), $x, -∞, ∞), $y, -∞, ∞)', String(Number(Math.PI.toPrecision(10)))]
+			// nerdamer leaves ∫ e^(-x² - y²) dx undone, so these are numeric throughout: π erf(1)², to the 10
+			// digits a nested quadrature is trusted with, and π erf(1) with the outer range infinite (only an
+			// inner one running to ∞ is refused: the next tests).
+			['INTEGRAL(INTEGRAL(EXP(-$x^2 - $y^2), $x, -1, 1), $y, -1, 1)', '2.230985141'],
+			['INTEGRAL(INTEGRAL(EXP(-$x^2 - $y^2), $x, -1, 1), $y, -∞, ∞)', '2.64742262']
 		])
 	}, 30_000)
 
@@ -533,10 +535,27 @@ describe('wrong answers a review found, each now refused or right', () => {
 	})
 
 	test('an inner integral that only ever saw zeros is refused, not taken as 0', async () => {
-		expect(await answer('INTEGRAL(INTEGRAL(EXP(-($x - 1000)^2), $x, -∞, ∞) + $y, $y, 0, 1) =')).toBe(
+		// Over a finite range: one running to ∞ is refused before it is tried (the next test).
+		expect(await answer('INTEGRAL(INTEGRAL(EXP(-($x - 1000.3)^2), $x, 0, 3001) + $y, $y, 0, 1) =')).toBe(
 			'error: An integral inside it was 0 at every point the numbers looked at, so a narrow peak can’t be ruled out.'
 		)
 	})
+
+	test('a multiple integral worked out numerically is refused when an integral inside it runs to ∞', async () => {
+		const refused = 'error: An integral inside this one runs to ∞ and can only be worked out numerically, where a narrow peak that moves with the outer unknown can be missed, so it isn’t worked out.'
+		await expectTable([
+			// √π at every y; the inner quadrature sees the peak near y = 0 and misses it further on.
+			['INTEGRAL(INTEGRAL(EXP(-($x - 1000*$y)^2), $x, -∞, ∞), $y, 0, 1)', refused],
+			// Γ(1/4)/2 at every y, and nerdamer has no antiderivative to try first; and the same from -∞ only.
+			['INTEGRAL(INTEGRAL(EXP(-($x - 1000*$y)^4), $x, -∞, ∞), $y, 0, 1)', refused],
+			['INTEGRAL(INTEGRAL(EXP(-($x + 1000*$y)^4), $x, -∞, 0), $y, 0, 1)', refused],
+			// π, but nothing tells its tails, 0 far out, from a peak missed there.
+			['INTEGRAL(INTEGRAL(EXP(-$x^2 - $y^2), $x, -∞, ∞), $y, -∞, ∞)', refused],
+			// At any depth.
+			['INTEGRAL(INTEGRAL(INTEGRAL(EXP(-$x^4 - $y^2 - $z^2), $x, 0, 1), $y, 0, ∞), $z, 0, 1)', refused],
+			['INTEGRAL(INTEGRAL(INTEGRAL(EXP(-$x^4 - $y^2 - $z^2), $x, 0, ∞), $y, 0, 1), $z, 0, 1)', refused]
+		])
+	}, 30_000)
 
 	test('a closed form true only on part of the line is caught at values past π: ∫₀^y 1/(2 + cos x) jumps at ±π', async () => {
 		// 2π²/√3: the inner closed form is refused, so the double integral is numeric throughout.
