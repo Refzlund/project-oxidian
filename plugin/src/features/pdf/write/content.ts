@@ -345,12 +345,15 @@ interface FontInfo {
  * bundle a second copy of the same 140 KB of metrics). */
 type StandardMetrics = ReturnType<typeof StandardFontEmbedder.for>['font']
 
+/** A standard font by name (pdf-lib's `StandardFonts` and its embedder's `FontNames` are the same strings). */
+const embedderFor = (name: string) => StandardFontEmbedder.for(name as Parameters<typeof StandardFontEmbedder.for>[0])
+
 /** Code → glyph name for WinAnsi (pdf-lib's table, turned around), built on first use. */
 let winAnsi: Map<number, string> | undefined
 const winAnsiNames = () => {
 	if (winAnsi) return winAnsi
 	winAnsi = new Map()
-	const table = (StandardFontEmbedder.for(StandardFonts.Helvetica).encoding as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
+	const table = (embedderFor(StandardFonts.Helvetica).encoding as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
 	for (const [code, name] of Object.values(table)) winAnsi.set(code, name)
 	return winAnsi
 }
@@ -368,7 +371,7 @@ function standardFont(baseFont: string): StandardMetrics | undefined {
 		CourierNew: 'Courier'
 	}
 	const name = aliases[bare] ?? bare
-	return (Object.values(StandardFonts) as string[]).includes(name) ? StandardFontEmbedder.for(name as StandardFonts).font : undefined
+	return (Object.values(StandardFonts) as string[]).includes(name) ? embedderFor(name).font : undefined
 }
 
 /** Reads a ToUnicode CMap's single and range mappings (§9.10.3). */
