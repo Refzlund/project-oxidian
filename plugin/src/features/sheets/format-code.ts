@@ -12,7 +12,8 @@
 	`_x` (a space as wide as x) and `*x` (fill, shown as nothing); digit placeholders `0 # ?`, `.`, `,`
 	for grouping and as a trailing ×1000 scale, `%`, `E+`/`E-`, fractions (`# ?/?`, `# ?/8`); dates and
 	times (`y m d h s`, `AM/PM`, `A/P`, `ss.00`, elapsed `[h] [mm] [ss]`); `@` and `General`; currency
-	tags `[$€-407]` (the symbol shows, the locale part is ignored).
+	tags `[$€-407]` (the symbol shows; the language part is read by `format-code-locale.ts`, where it sets
+	the marks and names the code shows).
 
 	→ KEY: the code's `.` and `,` mean decimal point and grouping, as in Excel's own (English) codes, but
 	  what is SHOWN is the locale's marks (`FormatMarks`), like every other number format here, so one

@@ -101,12 +101,50 @@ export function parseHtmlTableCells(html: string, parser: HtmlParser = new DOMPa
  *   Markdown table, and without a header row it puts an empty one on top. Its cells say
  *   `font-weight: normal`, so spreadsheets (ours included, `parseHtmlTableCells`) don't paste them bold.
  */
-export function toHtmlTable(rows: readonly (readonly string[])[], looks: readonly (readonly Emphasis[])[] = []): string {
+export function toHtmlTable(rows: readonly (readonly string[])[], looks: readonly (readonly Emphasis[])[] = [], cells: readonly (readonly (CopiedCell | undefined)[])[] = []): string {
 	const text = (value: string, r: number, c: number) => withTags(escapeHtml(value).replace(/\r?\n/g, '<br>'), value ? looks[r]?.[c] : undefined)
-	const tr = (row: readonly string[], r: number, cell: (value: string, c: number) => string) => `<tr>${row.map(cell).join('')}</tr>`
+	const tr = (row: readonly string[], r: number, cell: (value: string, c: number) => string) =>
+		`<tr>${row.map((value, c) => (cells[r]?.[c]?.covered ? '' : cell(value, c))).join('')}</tr>`
 	const [head, ...body] = rows
-	const thead = head ? `<thead>${tr(head, 0, (v, c) => `<th style="font-weight: normal">${text(v, 0, c)}</th>`)}</thead>` : ''
-	return `<table>${thead}<tbody>${body.map((row, i) => tr(row, i + 1, (v, c) => `<td>${text(v, i + 1, c)}</td>`)).join('')}</tbody></table>`
+	const thead = head ? `<thead>${tr(head, 0, (v, c) => `<th${cellAttributes(cells[0]?.[c], 'font-weight: normal')}>${text(v, 0, c)}</th>`)}</thead>` : ''
+	return `<table>${thead}<tbody>${body.map((row, i) => tr(row, i + 1, (v, c) => `<td${cellAttributes(cells[i + 1]?.[c])}>${text(v, i + 1, c)}</td>`)).join('')}</tbody></table>`
+}
+
+/**
+ * What a copied cell carries beyond its text, for `toHtmlTable`: its merge, and its look for a note that
+ * pastes it (the formatting feature reads `data-oxidian-cell`; other apps read the inline CSS).
+ */
+export interface CopiedCell {
+	/** Columns and rows a merge starting here spans in the copy (more than 1 only for a merge). */
+	colspan?: number
+	rowspan?: number
+	/** Covered by a merge starting in another copied cell: left out of the HTML, as tables write merges. */
+	covered?: true
+	/** The cell's own style as stored (theme colour names such as `red` kept). */
+	style?: CellStyle
+	/** The raw number when the cell holds one. */
+	value?: number
+	/** The Excel format code of its number format; absent for automatic. */
+	code?: string
+}
+
+/**
+ * A copied cell's attributes: spans, `data-oxidian-cell` (JSON of style, value and code) and inline CSS
+ * for alignment, which every app reads. Colours stay in the JSON only: the sheet's colours are theme
+ * names and CSS variables, which mean nothing outside Obsidian.
+ */
+function cellAttributes(cell: CopiedCell | undefined, extraCss = ''): string {
+	const parts: string[] = []
+	if (cell?.colspan && cell.colspan > 1) parts.push(`colspan="${cell.colspan}"`)
+	if (cell?.rowspan && cell.rowspan > 1) parts.push(`rowspan="${cell.rowspan}"`)
+	const data: { style?: CellStyle; value?: number; code?: string } = {}
+	if (cell?.style && Object.keys(cell.style).length) data.style = cell.style
+	if (cell?.value !== undefined) data.value = cell.value
+	if (cell?.code) data.code = cell.code
+	if (Object.keys(data).length) parts.push(`data-oxidian-cell="${escapeHtml(JSON.stringify(data))}"`)
+	const css = [extraCss, cell?.style?.align ? `text-align: ${cell.style.align}` : '', cell?.style?.valign ? `vertical-align: ${cell.style.valign}` : ''].filter(Boolean).join('; ')
+	if (css) parts.push(`style="${css}"`)
+	return parts.length ? ` ${parts.join(' ')}` : ''
 }
 
 /** HTML wrapped in the tags for a cell's Markdown emphasis (bold `<strong>`, italic `<em>`, strike `<del>`, highlight `<mark>`). */

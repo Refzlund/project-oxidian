@@ -6,9 +6,8 @@ import { Workbook } from './engine/workbook'
 import { findSheetBlocks, locateSheetBlock, parseSheet, replaceSheetBlock, sheetBlock } from './format'
 import { setStyle } from './edit'
 import { parseRange } from './address'
-import { displayText } from './note-values'
 import { convertibleBlockAtLine, sheetBlockAtLine, tableToBlockEdit, turnBlockIntoTable } from './sheet-blocks'
-import { spreadsheetToMarkdown, tableToSpreadsheet } from './table-convert'
+import { sheetReading, spreadsheetToMarkdown, tableToSpreadsheet } from './table-convert'
 
 /** A sheet's typed inputs by address. */
 const inputs = (s: ReturnType<typeof parseSheet>) => Object.fromEntries(s.cells.filter((c) => c.input).map((c) => [c.cell, c.input]))
@@ -40,7 +39,7 @@ describe('a spreadsheet into a Markdown table', () => {
 		let s = spreadsheetWith({ A1: 'Item', B1: 'Total', A2: 'a|b', B2: '=2*3', A3: '$5', B3: '50%' })
 		s = setStyle(s, 's1', [parseRange('B1')!], { align: 'right' })
 		const workbook = new Workbook(s)
-		const markdown = spreadsheetToMarkdown(s, displayText(s, workbook), (id) => workbook.usedRange(id), (id, row, col) => s.cells.find((c) => c.cell === (col === 1 ? 'B' : 'A') + (row + 1))?.style?.align)
+		const markdown = spreadsheetToMarkdown(s, sheetReading(s, workbook))
 		expect(markdown).toBe('| Item | Total |\n| --- | --: |\n| a\\|b | 6 |\n| \\$5.00 | 50% |')
 		// It reads back as the same values.
 		expect(parseMarkdownTable(markdown)!.rows).toEqual([['Item', 'Total'], ['a|b', '6'], ['$5.00', '50%']])
@@ -49,13 +48,13 @@ describe('a spreadsheet into a Markdown table', () => {
 	test('several sheets: a bold name over each table; empty ones left out', () => {
 		const s = spreadsheetWith({ A1: '1', "'Sheet 2'!A1": 'x' }, ['Sheet 2', 'Empty'])
 		const workbook = new Workbook(s)
-		expect(spreadsheetToMarkdown(s, displayText(s, workbook), (id) => workbook.usedRange(id))).toBe('**Sheet 1**\n\n| 1 |\n| --- |\n\n**Sheet 2**\n\n| x |\n| --- |')
+		expect(spreadsheetToMarkdown(s, sheetReading(s, workbook))).toBe('**Sheet 1**\n\n| 1 |\n| --- |\n\n**Sheet 2**\n\n| x |\n| --- |')
 	})
 
 	test('nothing in it: a one-cell table', () => {
 		const s = spreadsheetWith({})
 		const workbook = new Workbook(s)
-		expect(spreadsheetToMarkdown(s, displayText(s, workbook), (id) => workbook.usedRange(id))).toBe('|  |\n| --- |')
+		expect(spreadsheetToMarkdown(s, sheetReading(s, workbook))).toBe('|  |\n| --- |')
 	})
 })
 
@@ -90,7 +89,7 @@ describe('blocks in a note', () => {
 	test('the command, run on a spreadsheet note’s own sheet, changes nothing', () => {
 		const text = `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith({ A1: '1' }))}\n`
 		const edits: string[] = []
-		const editor = { getValue: () => text, getCursor: () => ({ line: 4, ch: 0 }), replaceRange: (insert: string) => void edits.push(insert), offsetToPos: (offset: number) => offset }
+		const editor = { getValue: () => text, getCursor: () => ({ line: 4, ch: 0 }), transaction: (tx: { changes: { text: string }[] }) => void edits.push(...tx.changes.map((change) => change.text)), offsetToPos: (offset: number) => offset }
 		turnBlockIntoTable(editor as never, true, (spreadsheet) => new Workbook(spreadsheet), () => '| table |')
 		expect(edits).toEqual([])
 		turnBlockIntoTable(editor as never, false, (spreadsheet) => new Workbook(spreadsheet), () => '| table |')
