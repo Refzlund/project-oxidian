@@ -239,12 +239,12 @@ describe('mergePdfs', () => {
 		])
 		const doc = await PDFDocument.load(result.bytes)
 		const fonts = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict).lookup(PDFName.of('DR'), PDFDict).lookup(PDFName.of('Font'), PDFDict)
-		const types = fonts.entries().map(([, value]) => {
+		// Each name leads to the font the source file gave that name (the corpus font carries it as /Name).
+		const named = fonts.entries().map(([key, value]) => {
 			const font = value instanceof PDFRef ? doc.context.lookup(value) : value
-			return font instanceof PDFDict ? font.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() : String(font)
+			return [key.decodeText(), font instanceof PDFDict ? font.lookupMaybe(PDFName.of('Name'), PDFName)?.decodeText() : String(font)]
 		})
-		expect(types.length).toBeGreaterThan(0)
-		expect(types.every((type) => type === 'Font')).toBe(true)
+		expect(named).toEqual([['Helv', 'Helv']])
 	})
 
 	test('a protected input: refused without a choice, open when the person drops it, protected when asked', async () => {

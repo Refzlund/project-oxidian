@@ -400,8 +400,11 @@ async function buildAcroForm(): Promise<CorpusFile> {
 	size.addOptionToPage('large', pages[2], { x: 72, y: 570, width: 18, height: 18 })
 	size.select('large')
 	// As Acrobat and Word write a form: shared default resources naming a font object, and a default look.
+	// The font is its own object, numbered after everything else, and carries its resource name (/Name):
+	// a test can tell it from an object that merely got its number in another file.
 	const acroForm = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict)
-	acroForm.set(PDFName.of('DR'), doc.context.obj({ Font: { Helv: font.ref } }))
+	const helv = doc.context.register(doc.context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding', Name: 'Helv' }))
+	acroForm.set(PDFName.of('DR'), doc.context.obj({ Font: { Helv: helv } }))
 	acroForm.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'))
 	return { name: 'acroForm', bytes: await save(doc), pages: 3, marks: [], pageText: ['Form page 1', 'Form page 2', 'Form page 3'] }
 }
