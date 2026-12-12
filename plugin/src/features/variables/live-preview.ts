@@ -186,7 +186,10 @@ export class AnswerWidget extends WidgetType {
 	}
 
 	toDOM(view: EditorView) {
-		const el = createSpan({ cls: answerClass })
+		// In the editor's own document, not the main window's (`createSpan`): a typeset answer's drawing puts its
+		// stylesheets into the document of the element it is drawn in, which in a pop-out window is the pop-out's.
+		const el = view.dom.ownerDocument.createElement('span')
+		el.className = answerClass
 		setAnswerContent(el, this.text, answerSpacing(this.answer), this.latex)
 		const help = this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'
 		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))

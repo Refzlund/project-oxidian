@@ -151,7 +151,7 @@ export function namesAbove(field: MathfieldElement): ReadonlySet<string> {
 
 /**
  * @description Typeset answers drawn by MathLive's static renderer, as the formulas beside them are (part 3);
- * one it can't draw is left to MathJax.
+ * one it fails on (`undrawnClass`) is left to MathJax.
  * @param runtime - MathLive, loaded
  */
 export function answersDrawnBy(runtime: MathRuntime): AnswerDrawer {

@@ -25,7 +25,10 @@ const { answersDrawnBy, namesAbove } = await import('./index')
 const { configureTyping } = await import('./conversions')
 const { refreshVariables } = await import('../variables/live-preview')
 const { editor, fieldsOf, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
+const { fieldIn } = await import('./field-widget')
+const { floatingClass } = await import('./floating-field')
 type View = import('./test-editor').View
+type Field = import('./test-editor').Field
 
 // MathJax stands in loaded (its global set): typesetting waits for it.
 ;(globalThis as { MathJax?: unknown }).MathJax = { tex2chtml: () => null }
@@ -104,6 +107,29 @@ describe('a formula’s answer, with the formula edited in a field', () => {
 		expect(answerIn(view)?.textContent).toBe(' 10')
 	})
 
+	test('in a callout, whose formula is edited in a floating field, a typed word reads the variable above too', async () => {
+		const view = note('$budget = 5\n\n> [!note] Cost\n> Twice the budget: $2$| =\n\nAfter')
+		view.focus()
+		hostsOf(view)[0].dispatchEvent(new window.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true, clientX: 1, clientY: 1 }) as unknown as Event)
+		const popover = window.document.body.querySelector(`.${floatingClass}`) as unknown as HTMLElement | null
+		expect(!!popover && !view.dom.contains(popover)).toBe(true)
+		await typeInField(fieldIn(popover!)! as Field, 'budget ')
+		expect(view.state.doc.toString()).toBe('$budget = 5\n\n> [!note] Cost\n> Twice the budget: $2\\mathit{budget}$ =\n\nAfter')
+	})
+
+	test('typing on after a name, or a second name beside it, still reads each variable', async () => {
+		const view = note('$rate = 3\n\n$budget = 5\n\n$2$| =')
+		keyInNote(view, 'ArrowLeft')
+		await typeInField(fieldsOf(view)[0], 'budget(1+1)')
+		expect(view.state.doc.toString()).toBe('$rate = 3\n\n$budget = 5\n\n$2\\mathit{budget}\\left(1+1\\right)$ =')
+		await settle()
+		expect(answerIn(view)?.textContent).toBe(' 20')
+		await typeInField(fieldsOf(view)[0], 'rate budget ')
+		expect(view.state.doc.toString()).toBe('$rate = 3\n\n$budget = 5\n\n$2\\mathit{budget}\\left(1+1\\right)\\mathit{rate}\\,\\mathit{budget}$ =')
+		await settle()
+		expect(answerIn(view)?.textContent).toBe(' 300')
+	})
+
 	test('nor once the note shows neither values nor answers (Variables reads none then)', async () => {
 		const view = note('$budget = 5\n\n$2$| =')
 		settings.livePreview = false
@@ -124,5 +150,17 @@ describe('a formula’s answer, with the formula edited in a field', () => {
 		setAnswerDrawer(answersDrawnBy(runtime))
 		const view = note('$\\operatorname{EXACTLY}(\\frac{1}{3})$ =')
 		expect(answerIn(view)?.querySelector('.ML__latex')).not.toBeNull()
+	})
+
+	test('a typeset answer is drawn for the editor’s own document (a pop-out window’s, there)', async () => {
+		// The stand-in `createSpan` makes its element in a page of its own, as Obsidian's makes it in the main window.
+		const documents: Document[] = []
+		const drawer = answersDrawnBy(runtime)
+		setAnswerDrawer((doc, latex) => {
+			documents.push(doc)
+			return drawer(doc, latex)
+		})
+		const view = note('$\\operatorname{EXACTLY}(\\frac{1}{3})$ =')
+		expect(documents.length > 0 && documents.every((doc) => doc === view.dom.ownerDocument)).toBe(true)
 	})
 })

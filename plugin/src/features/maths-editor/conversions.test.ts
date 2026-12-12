@@ -283,6 +283,51 @@ describe('typing in a field', () => {
 		expect(await typed('pi+', [], ['pi'])).toBe('\\pi+')
 	})
 
+	test('two names side by side stay two, with a thin space between, before or after the one there', async () => {
+		expect(await typed('rate budget+', [], ['rate', 'budget'])).toBe('\\mathit{rate}\\,\\mathit{budget}+')
+		// A symbol beside a name isn't written into it: no space.
+		expect(await typed('rate pi+', [], ['rate'])).toBe('\\mathit{rate}\\pi+')
+		const before = await fieldWith([], ['budget'])
+		before.value = '\\mathit{rate}'
+		before.position = 0
+		await typeInField(before, 'budget ')
+		expect(before.getValue('latex')).toBe('\\mathit{budget}\\,\\mathit{rate}')
+		before.remove()
+	})
+
+	test('what is typed right after a name is plain, also after the pause and once the field is put back', async () => {
+		expect(await typed('budget(1+1)', [], ['budget'])).toBe('\\mathit{budget}\\left(1+1\\right)')
+		const paused = await fieldWith([], ['budget'])
+		await typeInField(paused, 'budget')
+		await new Promise((resolve) => setTimeout(resolve, wordPause + 50))
+		await typeInField(paused, 'x')
+		expect(paused.getValue('latex')).toBe('\\mathit{budget}x')
+		// Taken out and put back, as CodeMirror redrawing a line does: mounted with MathLive's defaults.
+		paused.remove()
+		body().appendChild(paused)
+		await settle()
+		paused.focus()
+		// Right after the name again.
+		paused.position = 'budget'.length
+		await typeInField(paused, 'y')
+		expect(paused.getValue('latex')).toBe('\\mathit{budget}yx')
+		paused.remove()
+	})
+
+	test('a unit’s or bold letters typed on go on in their style, as MathLive has it', async () => {
+		for (const [value, key, latex] of [
+			['5\\,\\mathrm{k}', 'g', '5\\,\\mathrm{kg}'],
+			['\\mathbf{v}', 'w', '\\mathbf{vw}']
+		]) {
+			const field = await fieldWith()
+			field.value = value
+			field.position = field.lastOffset
+			await typeInField(field, key)
+			expect([value, field.getValue('latex')]).toEqual([value, latex])
+			field.remove()
+		}
+	})
+
 	test('each conversion can be turned off', async () => {
 		expect(await typed('a>=b', ['>='])).toBe('a>=b')
 		expect(await typed('pi ', ['pi'])).toBe('pi')

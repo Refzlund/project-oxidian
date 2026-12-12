@@ -15,8 +15,12 @@
 	  any text, so a `\text{…}` holds what it shows (F4).
 	→ NOTE: until MathJax is on the page (`variables/index.ts` loads it), answers show as text; loading redraws them.
 	→ NOTE: while the maths editor is on, it draws typeset answers (`setAnswerDrawer`), so an answer looks like
-	  the formula beside it; MathJax draws one it can't. Answers drawn before it started keep their drawing
-	  until they are drawn again (MathJax is still loaded, and still waited for, either way).
+	  the formula beside it; MathJax draws one it fails on (MathLive draws an unknown command in red rather
+	  than failing). Answers drawn before it started keep their drawing until they are drawn again (MathJax
+	  is still loaded, and still waited for, either way).
+	→ NOTE: the drawing's stylesheets go into the document the answer's element was made in: the editor's
+	  own in Live Preview (a pop-out window's, there); Reading view and drawings make theirs with Obsidian's
+	  `createSpan`, in the main window's.
 	→ GOTCHA: drawn maths takes `currentColor`, so it is the answer colour without a style of its own.
 */
 
