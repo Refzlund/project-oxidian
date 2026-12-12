@@ -230,10 +230,13 @@ describe('`e` only beside an operator, never in prose or `$variables`', () => {
 		expect(shown('2e3')).toBe('2000')
 		expect(shown('3i')).toBe('3i')
 		for (const text of ['2e', '2e + 1', '1.e + 1', '2.5e * 2']) expect(shown(text)).toBe('not maths')
+		// Not even a token there, so `2e +` isn't maths being typed either (auto-escape asks `readsAsNoteMaths`).
+		for (const text of ['2e + 1', '1 + 2e', '1.5e - 1']) expect(readsAsNoteMaths(text)).toBe(false)
 	})
 
 	test('alone, in a word or in a name it is no constant', () => {
 		for (const text of ['e', '(e)', 'e e', 'e.g. + 1', 'exp(1) + e2', 'e2 + 1', 'e_x + 1', 'é + 1', 'the + 1']) expect(shown(text)).toBe('not maths')
+		for (const text of ['1 + e2', '1 + eπ', '1 + e_x']) expect(readsAsNoteMaths(text)).toBe(false)
 		expect(shown('$e + 1')).toBe('6')
 		expect(shown('\\$e * 2')).toBe('10')
 	})

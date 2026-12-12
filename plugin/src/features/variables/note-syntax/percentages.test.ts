@@ -48,7 +48,7 @@ describe('`20% of 150`', () => {
 	})
 
 	test('`of` only as a whole word straight after the `%`', () => {
-		for (const text of ['20% off 150', '20% often', '20% of', 'of 150', '20 of 150', '20% ofs 150']) expect(shown(text)).toBe('not maths')
+		for (const text of ['20% off 150', '20% often', '20% of', 'of 150', '20 of 150', '20% ofs 150', '20% of2', '20% of150']) expect(shown(text)).toBe('not maths')
 	})
 
 	test('a line asking for it answers from the percentage on', () => {
