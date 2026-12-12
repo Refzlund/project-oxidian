@@ -4,12 +4,22 @@
  * as using something before it's defined, which unit tests and type checks miss, before the build is
  * installed. It doesn't check behaviour: the stand-in answers every call with another stand-in.
  *
- *   bun scripts/load-check.ts dist/main.js
+ * With `--older`, the stand-in is an Obsidian older than the manifest's `minAppVersion` that has only what
+ * `main.ts` may use before its version check, and the plugin must load and say so in one notice. Obsidian
+ * loads a plugin whatever its `minAppVersion` says, and a bundle that touches a newer API while loading fails
+ * with only "Failed to load plugin" (see `src/main.ts`).
+ *
+ *   bun scripts/load-check.ts dist/main.js [--older]
+ *
+ * Run it in the plugin's folder: the manifest it hands the plugin is `manifest.json` there.
  */
 import { plugin } from 'bun'
 import { resolve } from 'node:path'
 
-const file = resolve(process.argv[2] ?? 'dist/main.js')
+const args = process.argv.slice(2)
+const older = args.includes('--older')
+const file = resolve(args.find((a) => !a.startsWith('--')) ?? 'dist/main.js')
+const manifest = { ...(await Bun.file(resolve('manifest.json')).json()), dir: '' }
 
 /** Anything: callable, constructible, every property is another stand-in, never a promise. */
 function anything(name = 'stub'): any {
@@ -142,15 +152,47 @@ const obsidian: Record<string, unknown> = {
 	// Answers typeset with MathJax ask for it at load (`variables/index.ts`); Obsidian's returns a promise.
 	loadMathJax: async () => {},
 	editorInfoField: anything('editorInfoField'),
-	editorLivePreviewField: anything('editorLivePreviewField')
+	editorLivePreviewField: anything('editorLivePreviewField'),
+	// An Obsidian just new enough (the `--older` one is below).
+	apiVersion: manifest.minAppVersion,
+	requireApiVersion: () => true
+}
+
+/** The Obsidian of the `--older` check: what installer 1.7.6 runs until it restarts into its own downloaded update. */
+const OLDER_VERSION = '1.7.6'
+const olderNotices: string[] = []
+
+/** @description Whether version `a` is at least `b`, compared number by number as Obsidian's `requireApiVersion` does. */
+function atLeast(a: string, b: string): boolean {
+	const [x, y] = [a, b].map((v) => v.split('.').map(Number))
+	for (let i = 0; i < Math.max(x.length, y.length); i++) {
+		if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
+	}
+	return true
+}
+
+/**
+ * An Obsidian older than the manifest asks for. It has only what `main.ts` may use before its version check:
+ * every other export is missing, as a newer API is in a real older Obsidian (`require('obsidian').BasesView`
+ * is undefined in 1.7.6), so any other module's code running while the plugin loads fails this check.
+ */
+const olderObsidian = {
+	Plugin,
+	Notice: class Notice {
+		constructor(message: string) {
+			olderNotices.push(message)
+		}
+	},
+	apiVersion: OLDER_VERSION,
+	requireApiVersion: (version: string) => atLeast(OLDER_VERSION, version)
 }
 
 plugin({
 	name: 'obsidian stand-in',
 	setup(build) {
 		build.module('obsidian', () => ({
-			// Anything not listed above is a stand-in too.
-			exports: new Proxy(obsidian, { get: (t, k) => (k in t ? t[k as string] : anything(String(k))) }),
+			// In the usual check, anything not listed above is a stand-in too.
+			exports: older ? olderObsidian : new Proxy(obsidian, { get: (t, k) => (k in t ? t[k as string] : anything(String(k))) }),
 			loader: 'object'
 		}))
 		build.module('electron', () => ({ exports: { ipcRenderer: anything('ipcRenderer') }, loader: 'object' }))
@@ -230,15 +272,26 @@ const watchdog = setTimeout(() => {
 try {
 	const mod = require(file)
 	const PluginClass = mod.default ?? mod
-	const instance = new PluginClass(app, { id: 'project-oxidian', version: '0.0.0', dir: '' })
+	const instance = new PluginClass(app, manifest)
 	await instance.onload()
 	clearTimeout(watchdog)
+	if (older) {
+		// Loading quietly would leave the person with a plugin that does nothing and no reason why.
+		const said = olderNotices.length === 1 && olderNotices[0].includes(OLDER_VERSION) && olderNotices[0].includes(manifest.minAppVersion)
+		if (!said) {
+			console.error(`Load check FAILED: in Obsidian ${OLDER_VERSION} (older than ${manifest.minAppVersion}) the plugin loaded but didn't say why it isn't running. Notices: ${JSON.stringify(olderNotices)}`)
+			process.exit(1)
+		}
+		console.log(`Load check passed: in Obsidian ${OLDER_VERSION} the plugin loads and says it needs ${manifest.minAppVersion}.`)
+		process.exit(0)
+	}
 	console.log('Load check passed: onload() ran without errors.')
 	// The plugin's timers would keep this process running.
 	process.exit(0)
 } catch (error) {
 	onloadErrors.push(error)
-	console.error('Load check FAILED: the plugin throws while loading.')
+	const where = older ? ` in Obsidian ${OLDER_VERSION}, older than the manifest's minAppVersion ${manifest.minAppVersion}` : ''
+	console.error(`Load check FAILED: the plugin throws while loading${where}.`)
 	console.error(error)
 	process.exit(1)
 }

@@ -2,8 +2,9 @@
 	──────────────────────────────
 	   Installing a build into a vault
 	──────────────────────────────
-	After each successful build, checks it (one file; loads without throwing) and copies `main.js`,
-	`manifest.json` and `styles.css` into `<vault>/.obsidian/plugins/<id>/`.
+	After each successful build, checks it (one file; loads without throwing, also in an Obsidian older than
+	its `minAppVersion`) and copies `main.js`, `manifest.json` and `styles.css` into
+	`<vault>/.obsidian/plugins/<id>/`.
 
 	→ GOTCHA: this runs in `writeBundle`, never `closeBundle`. Rolldown calls `closeBundle` after a
 	  FAILED build too (with the error), which installed the previous build's `main.js` and announced
@@ -24,8 +25,11 @@ export interface InstallOptions {
 	outDir: string
 	/** The vault to install into; without `.obsidian/app.json` there, nothing is installed (with a warning). */
 	vaultDir: string
-	/** From `manifest.json`: the plugin folder's name, and the version the message names. */
-	manifest: { id: string; version: string }
+	/**
+	 * From `manifest.json`: the plugin folder's name, the version the message names, and the oldest Obsidian it
+	 * runs in; with that, the build is also load-checked in an older Obsidian (`load-check.ts --older`).
+	 */
+	manifest: { id: string; version: string; minAppVersion?: string }
 }
 
 /**
@@ -47,14 +51,18 @@ export function installIntoVault(options: InstallOptions): Plugin {
 			if (strays.length) {
 				this.error(`Not installed: the build must be main.js alone, but it also wrote ${strays.join(', ')}.`)
 			}
-			// A plugin that throws while loading isn't installed (Obsidian would only say "Failed to load").
-			const check = Bun.spawnSync([process.execPath, join(import.meta.dirname, 'load-check.ts'), mainJs], {
-				cwd: root,
-				stdout: 'pipe',
-				stderr: 'pipe'
-			})
-			if (check.exitCode !== 0) {
-				this.error(`Not installed: the plugin fails to load.\n${check.stderr.toString()}${check.stdout.toString()}`)
+			// A plugin that throws while loading isn't installed (Obsidian would only say "Failed to load"), in an
+			// Obsidian new enough nor in one older than its minAppVersion, which Obsidian loads it in all the same.
+			const modes = manifest.minAppVersion ? [[], ['--older']] : [[]]
+			for (const mode of modes) {
+				const check = Bun.spawnSync([process.execPath, join(import.meta.dirname, 'load-check.ts'), mainJs, ...mode], {
+					cwd: root,
+					stdout: 'pipe',
+					stderr: 'pipe'
+				})
+				if (check.exitCode !== 0) {
+					this.error(`Not installed: the plugin fails to load.\n${check.stderr.toString()}${check.stdout.toString()}`)
+				}
 			}
 			if (!(await Bun.file(join(vaultDir, '.obsidian', 'app.json')).exists())) {
 				this.warn(`No Obsidian vault found at ${vaultDir}; set OXIDIAN_VAULT to install the plugin.`)
