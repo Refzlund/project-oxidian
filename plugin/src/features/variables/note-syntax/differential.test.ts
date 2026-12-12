@@ -315,7 +315,7 @@ function holdsPaperNotation(node: Node, text: string): boolean {
 function hasNotationTokens(text: string): boolean {
 	const tokens = noteTokens(text) ?? []
 	return tokens.some((token) => {
-		if (token.kind === 'superscript' || token.kind === 'constant') return true
+		if (token.kind === 'superscript' || token.kind === 'constant' || token.kind === 'question') return true
 		return token.kind === 'operator' && (notationOperators.has(token.op) || percentageOperators.has(token.op) || token.op.startsWith('words: '))
 	})
 }

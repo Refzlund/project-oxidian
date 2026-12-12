@@ -38,10 +38,11 @@ const questionWords: readonly { words: string; by: number }[] = [
 	{ words: 'a fifth of', by: 5 }
 ]
 
-/** The prefix operator's name for a question word: the words in lower case with single spaces. */
-const opName = (words: string) => `words: ${words}`
-
-const byWords = new Map(questionWords.map((word) => [opName(word.words), word]))
+/**
+ * The prefix operator's name for a question in words: the words in lower case with single spaces, after
+ * `words: `, which every question's operator starts with (here and in `questions.ts`).
+ */
+export const opName = (words: string) => `words: ${words}`
 
 // Longest first, so `a half of` isn't read as `a` and then nothing.
 const wordsPattern = new RegExp(
@@ -102,7 +103,10 @@ export const words: Notation = {
 	evaluators
 }
 
-/** Whether a tree holds a question in words, which `findQuery` takes only at the start of a line. */
+/**
+ * Whether a tree holds a question in words (here or in `questions.ts`), which `findQuery` takes only at the
+ * start of a line, or where nothing shorter is a calculation.
+ */
 export function holdsQuestionInWords(node: Node): boolean {
-	return (node.type === 'prefix' && byWords.has(node.op)) || childNodes(node).some(holdsQuestionInWords)
+	return (node.type === 'prefix' && node.op.startsWith(opName(''))) || childNodes(node).some(holdsQuestionInWords)
 }
