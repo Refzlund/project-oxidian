@@ -98,6 +98,14 @@ describe('solveSystem', () => {
 		expect(solveSystem(touching(0), 2)).toEqual([0, 1])
 	})
 
+	test('a point no other run can check is not placed: on a flat stretch, solving the system is no proof of the solution', () => {
+		// Defined only within 1e-5 of the contact, so the runs from either side of it end nowhere; from 0.000005
+		// the residual is already below the tolerance and Newton's method takes no step.
+		const fenced = (c: number) => ([x, y]: number[]) => (Math.abs(x - c) > 1e-5 ? null : [Math.sin(x - c) + y - 1, x + y - 1 - c])
+		expect(solveSystem(fenced(0), 2, [[5e-6, 1 - 5e-6]])).toBe('unplaced')
+		expect(solveSystem(fenced(1 / 3), 2, [[1 / 3 + 5e-6, 1 - 5e-6]])).toBe('unplaced')
+	})
+
 	test('a narrow crossing is no contact: it is not rounded to its plainest, which can land far off it', () => {
 		// x + y = 3.58 and x + 1.0000001 y = 3.58000023454 cross at 1.2346, 2.3454 at an angle of 1e-7, where the
 		// equations barely change along the crossing: rounded as a contact, 1.23, 2.35 would pass.

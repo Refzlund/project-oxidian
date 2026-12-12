@@ -118,9 +118,11 @@ describe('the rounding a value can carry (what a root is checked against)', () =
 		expect(bound).toBeLessThan(1e11)
 	})
 
-	test('a product of small factors is held to its small size, not to its factors’ terms', () => {
+	test('a product of small factors is held to its small size, not to its factors’ terms, nor to its own value', () => {
+		// Each factor is 5e-4 and carries its terms' rounding, about 1000 and 2000: scaled by the other, 0.5 and 1.
 		const product = bin('*', bin('-', x, num(1000)), bin('-', x, num(1000.001)))
 		expect(boundAt(product, 1000.0005)).toBeLessThan(10)
+		expect(boundAt(product, 1000.0005)).toBeGreaterThan(1)
 	})
 
 	test('a function passes on its argument’s rounding through its slope', () => {

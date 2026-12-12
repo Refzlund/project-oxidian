@@ -118,10 +118,10 @@ describe('values and calls', () => {
 		// Each `{…} * 1` is first tried as a list of equations, then read again from its `{`. Tried afresh each
 		// time, the work doubled with each level: 20 levels took a second.
 		let nested = '$x'
-		for (let level = 0; level < 30; level++) nested = `SOLVE({${nested}} * 1, $x)`
+		for (let level = 0; level < 22; level++) nested = `SOLVE({${nested}} * 1, $x)`
 		const started = performance.now()
 		expect(parseFormula(`=${nested}`).ok).toBe(true)
-		expect(performance.now() - started).toBeLessThan(1000)
+		expect(performance.now() - started).toBeLessThan(500)
 	})
 
 	test('parse errors carry a position', () => {

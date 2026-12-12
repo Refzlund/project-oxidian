@@ -244,16 +244,19 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 	 * stands with its noise taken off (`cleaned`). Where they touch (`touches`, or the ends spread past 7
 	 * digits), each run ends somewhere else along the flat stretch, so the solution is given at its plainest, only
 	 * when every end (this one and at least one other) rounds to the same point (`plainest`). Null when they
-	 * don't, as at an irrational point of contact, whose digits past the stretch aren't known.
+	 * don't, as at an irrational point of contact, whose digits past the stretch aren't known, and when no other
+	 * run ends anywhere.
 	 */
 	const placed = (found: { x: number[]; touching: boolean }): number[] | null => {
 		const { x } = found
 		const others = [1, -1].map((side) => newton(x.map((value) => value + side * 1e-4 * Math.max(1, Math.abs(value))))?.x ?? null)
 		const ends = [x, ...others.filter((end): end is number[] => end !== null)]
 		const spread = ends.some((end) => end.some((value, i) => Math.abs(value - x[i]) > 1e-7 * Math.max(1, Math.abs(x[i]))))
-		if (!found.touching && !spread) return cleaned(x)
+		// With no other end there is nothing to place it by: on a flat stretch a point can solve the system without
+		// being its solution (sin x + y = 1, x + y = 1 at 0.000005, 0.999995, where Newton's method takes no step).
 		// At a contact a run from beside it can stall (the Jacobian is nearly singular there); one other end is enough.
 		if (ends.length < 2) return null
+		if (!found.touching && !spread) return cleaned(x)
 		const plains = ends.map((end) => plainest(end, solves))
 		return plains.every((plain) => plain.every((value, i) => value === plains[0][i])) ? plains[0] : null
 	}

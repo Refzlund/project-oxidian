@@ -8,9 +8,10 @@
 	→ KEY: nothing nerdamer answers is shown unchecked. Each root is found again by Newton's method on the
 	  equation as written, in complex floating point (`symbolic/numeric.ts`), other unknowns at fixed values
 	  and then at other ones, and kept only where nerdamer's root is that root (see *Checking a root*).
-	→ KEY: a polynomial's roots can be counted, so its list is known complete: nerdamer's checked roots when
-	  they make the count, else its top's numeric roots, refined, fill it (x³ + x + 1, whose roots nerdamer
-	  writes with `cbrt`, comes out as three numbers). A list that can't be made complete is refused.
+	→ KEY: a polynomial's roots can be counted, so its list is known complete: nerdamer's checked roots stand
+	  only when they make the count of its top's distinct roots, those of a written divisor left out. A root
+	  nerdamer writes with `cbrt` counts as its number (x³ + x + 1 comes out as three numbers). A list short
+	  of the count is refused.
 	→ NOTE: a periodic equation's family of roots (nerdamer's `_n`, `π/6 + 2nπ`) is given by its n = 0
 	  member, one root per family nerdamer writes (`SOLVE(COS($x) == 0, $x)` is π/2 alone).
 	→ GOTCHA: nerdamer's own `{all}` (every value solves it) and `{}` (none does) are read before anything
@@ -23,7 +24,7 @@ import { answerOf, arrange, overOneDenominator } from '../../symbolic/arrange'
 import { readNerdamer, unknownsOf, writeWithNames } from '../../symbolic/nerdamer-syntax'
 import type { SymNode } from '../../symbolic/node'
 import { numericScale, numericValue, size, type Parts } from '../../symbolic/numeric'
-import { coefficientsIn, polynomialRoots, residual, type Coefficients } from '../../symbolic/polynomial'
+import { coefficientsIn, polynomialRoots, type Coefficients } from '../../symbolic/polynomial'
 import { complex, interval, isRich, reviveNode, solutions, type Interval, type Scalar, type Solutions } from '../../value'
 import type { JobTable } from '../../worker/serve'
 
@@ -318,16 +319,18 @@ const same = (a: Parts, b: Parts): boolean => size(minus(a, b)) <= 1e-9 * Math.m
 
 /**
  * @description Every root, where the list can be known complete. A polynomial (over one denominator, the
- * others at their values) has as many as its top has distinct roots the bottom doesn't share: nerdamer's
- * checked roots are the list when they make that count; with no other unknown, the top's numeric roots,
- * refined on the equation as written, fill it, each shown as a number. Anything else is nerdamer's checked
- * roots, or one real root found numerically when nerdamer has none.
+ * others at their values) has as many as its top has distinct roots where no written divisor is 0
+ * (`countedTop`): nerdamer's checked roots are the list only when they make that count. Anything else is
+ * nerdamer's checked roots, or one real root found numerically when nerdamer has none, which may not be
+ * every one.
+ * → NOTE: a root of the top that a check left out (too near a pole for floats to tell it from one, or one
+ *   nerdamer got wrong) makes the list short, so it is refused, not given without that root.
  * @param exact - nerdamer's candidates, checked (`checkedRoots`)
  * @throws Error when the list can't be made complete, or nothing is found
  */
 function rootList(sides: Sides, names: readonly string[], name: string, parameters: Map<string, Parts>, exact: Checked): Root[] {
-	const fraction = squareFreeFraction(sides, names, name, parameters)
-	if (!fraction) {
+	const counted = countedTop(sides, names, name, parameters)
+	if (!counted) {
 		if (exact.unwritten.length > 0) throw new Error(`SOLVE can't write every solution for $${name}: nerdamer gave ${exact.unwritten.join(', ')}.`)
 		if (exact.roots.length > 0) return exact.roots
 		// nerdamer found nothing it could stand by: a real root by the numeric search, as bold equations find one.
@@ -336,51 +339,33 @@ function rootList(sides: Sides, names: readonly string[], name: string, paramete
 		throw new Error(`SOLVE couldn't find a solution for $${name}.`)
 	}
 
-	// The top's roots, but where a written divisor is 0 exactly too. One the bottom still shares to 8 digits, or
-	// where a divisor is 0 within its rounding, sits closer to a pole than floats can tell apart: the list can't
-	// be known complete there.
-	const tops = polynomialRoots(fraction.top).filter((root) => !fraction.excluded.some((point) => same(point, root)))
-	const nearPole = (root: Parts) => sharedWith(fraction.bottom, root) || dividesByZero(sides, withRoot(parameters, name, root))
-	if (tops.some(nearPole)) throw new Error(`SOLVE couldn't find every solution for $${name}.`)
-	const roots = [...exact.roots]
-	if (roots.length !== tops.length && parameters.size === 0) {
-		for (const start of tops) {
-			const root = refined(sides, name, parameters, start)
-			if (!root || roots.some((other) => same(other.at, root))) continue
-			const at = tidied(root, sides, name, parameters)
-			roots.push({ at, shown: numberOf(at) })
-		}
-	}
-	if (roots.length === tops.length) return roots
+	// The top's roots, but where a written divisor is 0 exactly too: there the sides have no value.
+	const tops = polynomialRoots(counted.top).filter((root) => !counted.excluded.some((point) => same(point, root)))
+	if (exact.roots.length === tops.length) return exact.roots
 	const others = [...parameters.keys()].map((other) => `$${other}`).join(', ')
 	if (parameters.size > 0) throw new Error(`SOLVE can't write every solution for $${name} in terms of ${others}.`)
 	if (exact.unwritten.length > 0) throw new Error(`SOLVE can't write every solution for $${name}: nerdamer gave ${exact.unwritten.join(', ')}.`)
 	throw new Error(`SOLVE couldn't find every solution for $${name}.`)
 }
 
-/** Whether a polynomial (the bottom) is 0 at a root of the top, to 8 digits of the size of its terms. */
-function sharedWith(bottom: Coefficients, root: Parts): boolean {
-	const { value, scale } = residual(bottom, root)
-	return size(value) <= 1e-8 * scale
-}
-
-/** A fraction's top and bottom, each as a polynomial with each root once, and the points outside its domain. */
-interface SquareFreeFraction {
-	/** The top's square-free part, with any factor the bottom shares cancelled. */
+/** What a fraction's roots are counted by: its top with each root once, and the points outside its domain. */
+interface CountedTop {
+	/** The top's square-free part. */
 	readonly top: Coefficients
-	/** The bottom's square-free part, likewise (`[1]` for a polynomial). */
-	readonly bottom: Coefficients
-	/** Roots of the top where a divisor written in the sides is 0 exactly, so the sides have no value there. */
+	/**
+	 * Roots of the top where a divisor written in the sides is 0 exactly, so the sides have no value there:
+	 * a factor the bottom shares (`($x^2 - 1) / ($x - 1)` at 1), or one nerdamer cancelled before the top was
+	 * formed (`$x / $x + $x == 1` at 0).
+	 */
 	readonly excluded: Parts[]
 }
 
 /**
- * The difference over one denominator, any factor its top and bottom share cancelled exactly (nerdamer's
- * gcd: `($x^2 - 1) / ($x - 1)` is `$x + 1` over 1), top and bottom each with each root once
- * (`squareFree`), the other unknowns at their values; and the top's roots that a written divisor shares
- * exactly (`$x / $x + $x == 1` at 0). Null when it isn't a fraction of polynomials in `name`.
+ * The difference over one denominator, its top with each root once (`squareFree`), the other unknowns at
+ * their values; and the top's roots that a written divisor shares exactly (nerdamer's gcd). Null when it
+ * isn't a fraction of polynomials in `name`.
  */
-function squareFreeFraction(sides: Sides, names: readonly string[], name: string, parameters: Map<string, Parts>): SquareFreeFraction | null {
+function countedTop(sides: Sides, names: readonly string[], name: string, parameters: Map<string, Parts>): CountedTop | null {
 	const variable = `v${names.indexOf(name)}`
 	const expanded = (text: string) => run(`expand(${text})`)
 	const coefficientsOf = (text: string) => {
@@ -389,23 +374,16 @@ function squareFreeFraction(sides: Sides, names: readonly string[], name: string
 	}
 	try {
 		const { numerator, denominator } = overOneDenominator(readNerdamer(run(writeWithNames(difference(sides), names)), names))
-		let topText = expanded(writeWithNames(numerator, names))
-		let bottomText = expanded(writeWithNames(denominator, names))
-		const cancelled = commonFactor(topText, bottomText, variable)
-		if (cancelled) {
-			topText = expanded(`divide(${topText},${cancelled})`)
-			bottomText = expanded(`divide(${bottomText},${cancelled})`)
-		}
-		const once = (text: string) => (/^0$/.test(text) ? text : squareFree(text, variable))
-		const top = coefficientsOf(once(topText))
-		const bottom = coefficientsOf(once(bottomText))
+		const topText = expanded(writeWithNames(numerator, names))
+		const top = coefficientsOf(/^0$/.test(topText) ? topText : squareFree(topText, variable))
+		const bottom = coefficientsOf(expanded(writeWithNames(denominator, names)))
 		if (!top || !bottom || bottom.length === 0) return null
 		const excluded = divisorsOf(difference(sides)).flatMap((divisor) => {
 			const shared = commonFactor(topText, expanded(writeWithNames(divisor, names)), variable)
 			const coefficients = shared && coefficientsOf(shared)
 			return coefficients ? polynomialRoots(coefficients) : []
 		})
-		return { top, bottom, excluded }
+		return { top, excluded }
 	} catch {
 		// nerdamer can't work with it: no polynomial to count roots by (`rootList` takes nerdamer's roots alone).
 		return null
@@ -456,19 +434,6 @@ function substituted(tree: SymNode, values: ReadonlyMap<string, Parts>): SymNode
 		case 'call':
 			return { ...tree, args: tree.args.map((arg) => substituted(arg, values)) }
 	}
-}
-
-/**
- * A refined numeric root with its float noise taken off, where the equation still holds without it: a part
- * that is noise beside the other (`1e-17 + 2i`, never beside 1, so a root of 1e-15 stays), and digits past 12.
- */
-function tidied(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): Parts {
-	const holdsAt = (z: Parts) => holds(sides, withRoot(parameters, name, z))
-	let z = root
-	if (z.im !== 0 && Math.abs(z.im) <= 1e-9 * Math.abs(z.re) && holdsAt({ re: z.re, im: 0 })) z = { re: z.re, im: 0 }
-	if (z.re !== 0 && Math.abs(z.re) <= 1e-9 * Math.abs(z.im) && holdsAt({ re: 0, im: z.im })) z = { re: 0, im: z.im }
-	const rounded = { re: Number(z.re.toPrecision(12)), im: Number(z.im.toPrecision(12)) }
-	return holdsAt(rounded) ? rounded : z
 }
 
 /** A numeric root as an answer holds it: a number, or a complex number. */
@@ -713,6 +678,9 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
  *   rounding of that point, as its text can lose its digits in floats (`(1 - SQRT(1 - 4e-20)) / 2` is 0).
  * - Any other row must hold at the sample point (`holds`); one keeping an unknown free, at other values of
  *   that unknown too (`otherValues`).
+ * → NOTE: no test reaches a row that holds at one set of the free unknown's values only: nerdamer 2.1.0 gives
+ *   rows with a free unknown for systems polynomial in their unknowns, whose rows hold at every value of it,
+ *   and none for the rest found so far (`SQRT($x) == $y`). The check stands for an answer that would.
  * @throws Error when a decimal row can't be placed, or a row holds for some values of a free unknown only: left
  *   out, the list would claim to be every solution without it
  */

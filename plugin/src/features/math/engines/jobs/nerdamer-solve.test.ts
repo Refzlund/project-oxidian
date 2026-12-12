@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import nerdamer from 'nerdamer'
 import type { Binder } from '../../../sheets/engine/functions/definition'
 import { formatAnswer, parseStrict } from '../../../variables/expression'
@@ -108,6 +108,8 @@ describe('every root of one equation', () => {
 
 	test('a tiny equation is held to its own size: 0.000000001 |x| = 0.000000001 x is not true for every x', () => {
 		expect(() => roots('0.000000001 * ABS($x) - 0.000000001 * $x')).toThrow("SOLVE can't list the solutions for $x")
+		// Its sides differ by 4e-12 at x = -2.17: never beside 1, where that would pass for 0.
+		expect(() => roots('0.000000000001 * ABS($x) - 0.000000000001 * $x')).toThrow("SOLVE can't list the solutions for $x")
 	})
 
 	test('beyond polynomials: what nerdamer finds, checked; a periodic family in one period', () => {
@@ -159,8 +161,15 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 		expect(roots('$x / $x + $x', '1')).toBe('{}')
 	})
 
-	test('a root too near a pole to tell apart from it is refused rather than listed or lost', () => {
+	test('near a pole: a root floats can tell apart from it stands, one they can’t is refused rather than listed or lost', () => {
+		expect(roots('1 / ($x - 1)', '10000000000')).toBe('10000000001/10000000000')
+		expect(() => roots('1 / ($x - 1)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x.")
 		expect(() => roots('1 / ($x^2 - 100000 $x + 7)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x.")
+	})
+
+	test('where a divisor is 0 within the rounding of a float, there is no value, though floats give 1 for 0/0', () => {
+		// 49 times the float nearest 1/49 is not 1, so the fraction is a float divided by itself there.
+		expect(roots('(49 $x - 1) / (49 $x - 1) + $x', '1 + 1/49')).toBe('{}')
 	})
 })
 
@@ -255,6 +264,21 @@ describe('a system', () => {
 
 	test('a contact floats can’t place is refused, not given as a rough row', () => {
 		expect(() => system(['SIN($x - 1/3) + $y - 1', '$x + $y - 4/3'], ['x', 'y'])).toThrow("SOLVE can't place every solution of this system for $x, $y.")
+		expect(() => system(['EXP($x - 1/3) + $y - 2', '$x + $y - 4/3'], ['x', 'y'])).toThrow("SOLVE can't place every solution of this system for $x, $y.")
+	})
+
+	test('where nerdamer has no method for a system, the search finds one solution, and one it can’t place is refused, not called none', () => {
+		// nerdamer has rows for every system found so far that has a solution, so its failure is stood in for here.
+		const noMethod = spyOn(nerdamer as unknown as { solveEquations(): unknown }, 'solveEquations').mockImplementation(() => {
+			throw new Error('no method')
+		})
+		try {
+			expect(system(['SIN($x) + $y - 1.5', '$x + $y - 1.5'], ['x', 'y'])).toBe('0, 1.5')
+			expect(() => system(['SIN($x - 1/3) + $y - 1', '$x + $y - 4/3'], ['x', 'y'])).toThrow("SOLVE can't place every solution of this system for $x, $y.")
+			expect(() => system(['$x^2 + $y^2 + 1', '$x - $y'], ['x', 'y'])).toThrow("SOLVE couldn't find a solution of this system for $x, $y.")
+		} finally {
+			noMethod.mockRestore()
+		}
 	})
 
 	test('an exact row with a tiny value stands, its exact form not flattened to 0', () => {
