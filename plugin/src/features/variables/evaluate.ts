@@ -1,6 +1,6 @@
 import { recordingJobs, type RecordedJob } from '../math/job-record'
 import type { Node } from '../sheets/engine/parse'
-import { callsUnknownFunction, evaluate, parseExpression, parseStrict, toNumber, variablesOf, type Resolver, type Result } from './expression'
+import { callsUnknownFunction, evaluate, freeVariablesOf, parseExpression, parseStrict, toNumber, type Resolver, type Result } from './expression'
 import { calculationOptionsError, hasOptionBar, type BraceTarget } from './brace'
 import type { ReferenceTarget } from './reference'
 import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
@@ -226,7 +226,8 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		if (!left || !right) return null
 		// Built, not written: its sides come from two texts, so it has no place in either.
 		const difference: Node = { type: 'binary', op: '-', left, right, start: 0, end: 0 }
-		const used = variablesOf(difference, isOwnVariable)
+		// (A name a function binds of its own, as ODE's $t or INTEGRAL's unknown, is no unknown of the equation.)
+		const used = freeVariablesOf(difference, isOwnVariable)
 		return { difference, unknowns: [...used].filter((name) => assignedBeforeSystems(name, equation.start) === null) }
 	}
 

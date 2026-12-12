@@ -687,3 +687,16 @@ describe('names and export', () => {
 		for (const { name } of calculusFunctions) expect(excelFormula(`=${name}(2)`, 1, new Map())).toBeNull()
 	})
 })
+
+describe('the unknown a calculus function binds, inside a search or an equation', () => {
+	test('a search over the same name leaves the integral its own unknown and sets only its bound', async () => {
+		// ∫₀ˣ x dx = x²/2 is 2 at x = 2. The search's $x is the bound; INTEGRAL's own $x stays its unknown.
+		expect(await answer('FINDROOT(INTEGRAL($x, $x, 0, $x) - 2, $x, 1) =')).toBe('2')
+		expect(await cellValue({ A1: '=FINDROOT(INTEGRAL($x,$x,0,$x)-2,$x,1)' }, 'A1')).toBeCloseTo(2, 9)
+	})
+
+	test("a bold equation's unknown is what it reads from outside, not the integral's own unknown", async () => {
+		// ∫₀ᵇ t² dt = b³/3 is 9 at b = 3; $t is INTEGRAL's own, so $b is the equation's one unknown.
+		expect(await answer('**INTEGRAL($t^2, $t, 0, $b) = 9**\n\nThen $b =')).toBe('3')
+	})
+})
