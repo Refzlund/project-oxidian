@@ -305,3 +305,82 @@ describe('a note ending inside an unclosed code block', () => {
 		view.destroy()
 	})
 })
+
+/** Selects `text` in the editor and fires its own `cut`, as the browser does; returns the clipboard's text. */
+function domCut(view: View, text: string): string {
+	const from = view.state.doc.toString().indexOf(text)
+	view.focus()
+	// (CodeMirror cuts only while the page's selection is in the editor: put it there, as a browser has it.)
+	window.document.getSelection()!.selectAllChildren(view.contentDOM as never)
+	;(view as unknown as { observer: { readSelectionRange(): void } }).observer.readSelectionRange()
+	view.dispatch({ selection: { anchor: from, head: from + text.length } })
+	const event = new window.Event('cut', { bubbles: true, cancelable: true })
+	const data = new window.DataTransfer()
+	Object.defineProperty(event, 'clipboardData', { value: data })
+	view.contentDOM.dispatchEvent(event as unknown as Event)
+	return data.getData('text/plain')
+}
+
+/** Fires the editor's own `paste` of `text` at the end of its first line, as the browser does. */
+function domPaste(view: View, text: string) {
+	view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
+	const event = new window.Event('paste', { bubbles: true, cancelable: true })
+	const data = new window.DataTransfer()
+	data.setData('text/plain', text)
+	Object.defineProperty(event, 'clipboardData', { value: data })
+	view.contentDOM.dispatchEvent(event as unknown as Event)
+}
+
+describe('undoing a cut’s paste into another note after a reply there', () => {
+	/** Note A with a comment on "world", cut and pasted into note B ("Hello "), then a reply in B. */
+	async function cutPasteReply(sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }) {
+		const a = noteEditor('Some world here')
+		const hostA = await hostOf(a.view)
+		select(a.view, 'world')
+		addComment(a.view, { draft: (_h, d) => a.drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		const { write, thread } = startWrite(a.drafts[0], 'First')
+		await hostA.write(write)
+
+		const b = noteEditor('Hello ', sync)
+		const hostB = await hostOf(b.view)
+		const clip = domCut(a.view, `<oc-${thread}>world</oc-${thread}>`)
+		expect(clip).toBe(`<oc-${thread}>world</oc-${thread}>`)
+		domPaste(b.view, clip)
+		expect(b.view.state.doc.line(1).text).toBe(`Hello <oc-${thread}>world</oc-${thread}>`)
+		expect(readLines(b.view.state.doc.toString()).map((line) => line.type)).toEqual(['thread', 'message'])
+		await hostB.write(replyWrite(thread, 'A reply'))
+		a.view.destroy()
+		return { view: b.view, thread }
+	}
+
+	/** Note B after the paste is undone: as `expectDetachedWithReply`, on "Hello " instead of "Hello world". */
+	function expectPasteUndone(text: string, thread: string) {
+		expect(text.split('\n')[0]).toBe('Hello ')
+		expect(anchoredThreads(text).has(thread)).toBe(false)
+		expect(findSections(text)).toHaveLength(1)
+		expect(text.split('\n').filter((line) => line.startsWith('{'))).toHaveLength(readLines(text).length)
+		expect(foldThreads(readLines(text)).map((t) => [t.id, t.messages.map((m) => m.text)])).toEqual([[thread, ['A reply']]])
+	}
+
+	test('without sync: B keeps a readable section, the thread detached with its reply', async () => {
+		const { view, thread } = await cutPasteReply()
+		undo(view)
+		expectPasteUndone(view.state.doc.toString(), thread)
+		view.destroy()
+	})
+
+	test('with sync: the same on both devices', async () => {
+		const mine = new Y.Doc()
+		const theirs = new Y.Doc()
+		mine.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(theirs, update, 'remote'))
+		theirs.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(mine, update, 'remote'))
+		const ytext = mine.getText('note')
+		ytext.insert(0, 'Hello ')
+		const undoManager = new Y.UndoManager(ytext)
+		const { view, thread } = await cutPasteReply({ ytext, undo: undoManager })
+		undoManager.undo()
+		expectPasteUndone(view.state.doc.toString(), thread)
+		expectPasteUndone(theirs.getText('note').toString(), thread)
+		view.destroy()
+	})
+})

@@ -1,5 +1,5 @@
 import type { CommentLine } from '@oxidian/comments/lines'
-import { appendLines, readLines, type Edit } from '@oxidian/comments/section'
+import { appendLines, findSections, newSectionEdit, readLines, type Edit } from '@oxidian/comments/section'
 
 /*
 	──────────────────────────────
@@ -82,15 +82,32 @@ export function clipboardText(text: string, noteText: string): string {
  */
 export function pastePlan(pasted: string, noteText: string): { text: string; section: Edit | null } {
 	if (!hasAnchorTag.test(pasted)) return { text: pasted, section: null }
+	const missing = missingCutLines(pasted, noteText)
+	if (!missing) return { text: withoutAnchors(pasted), section: null }
+	lastCut = null
+	return { text: pasted, section: missing.length ? appendLines(noteText, missing) : null }
+}
+
+/** The pending cut's lines `noteText` lacks when `pasted` is that cut's text; null when it isn't. */
+function missingCutLines(pasted: string, noteText: string): CommentLine[] | null {
 	const cut = lastCut
 	const normal = pasted.replace(/\r\n/g, '\n')
-	const fromCut = !!cut && (normal === cut.text || normal === `${cut.text}\n`)
-	if (!fromCut) return { text: withoutAnchors(pasted), section: null }
-
-	lastCut = null
+	if (!cut || (normal !== cut.text && normal !== `${cut.text}\n`)) return null
 	const have = new Set(readLines(noteText).map((line) => line.id))
-	const missing = cut.lines.filter((line) => !have.has(line.id))
-	return { text: pasted, section: missing.length ? appendLines(noteText, missing) : null }
+	return cut.lines.filter((line) => !have.has(line.id))
+}
+
+/**
+ * @description The empty comments section to write (outside undo) BEFORE a paste is applied, when the paste is
+ *   a cut's first and will bring thread lines into a note that has no section yet; null otherwise. The paste's
+ *   own undo step then holds only the tags and the lines inside that section, so undoing it after a reply
+ *   leaves the reply in a section that still reads.
+ * @param pasted - the text about to be pasted
+ * @param noteText - the note it goes into, now
+ */
+export function sectionBeforePaste(pasted: string, noteText: string): Edit | null {
+	if (!hasAnchorTag.test(pasted) || findSections(noteText).length) return null
+	return missingCutLines(pasted, noteText)?.length ? newSectionEdit(noteText, []) : null
 }
 
 /** For tests: forgets the last cut and the pending kind. */

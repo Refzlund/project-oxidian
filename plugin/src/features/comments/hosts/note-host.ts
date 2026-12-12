@@ -9,6 +9,7 @@ import { commentsEvent } from '../../formatting/format-section'
 import { noteTail } from '../../formatting/section-state'
 import type { TextEdit } from '../../sync/editor-binding'
 import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../host'
+import { sectionBeforePaste } from './note-clipboard'
 import { anchorField, anchorInsertions, anchorRemovals, commentRefusal, commentSpecs, type AnchorMap } from './note-anchor'
 
 /*
@@ -532,7 +533,26 @@ export function noteComments(services: NoteCommentsServices): Extension {
 		{ decorations: (plugin) => plugin.decorations }
 	)
 
+	/**
+	 * A cut's first paste (or drop) into a note without a comments section: the empty section goes in first,
+	 * outside undo, before CodeMirror applies the paste (whose filter adds the lines: `format-section.ts`).
+	 */
+	const sectionFirst = (view: EditorView, text: string | undefined) => {
+		const host = noteHostOf(view)
+		if (!host || !text || host.cannotWrite()) return
+		const wrapper = sectionBeforePaste(text, view.state.doc.toString())
+		if (wrapper) services.writeUntracked(view, [wrapper])
+	}
+
 	const pointer = EditorView.domEventHandlers({
+		paste(event, view) {
+			sectionFirst(view, event.clipboardData?.getData('text/plain'))
+			return false
+		},
+		drop(event, view) {
+			sectionFirst(view, event.dataTransfer?.getData('text/plain') || event.dataTransfer?.getData('Text'))
+			return false
+		},
 		click(event, view) {
 			const thread = threadOfEvent(event)
 			const host = noteHostOf(view)
