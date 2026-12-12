@@ -15,6 +15,7 @@ import type { CellData, ColorName, SheetChartData, SheetData, Spreadsheet } from
 import { renameSheet as renameInFormula } from './engine/refs'
 import { dropSheetReferences, rewriteRangeText, withRewrittenRanges } from './relocate'
 import { hasContent, sheetById } from './edit'
+import { copiedComments, type CopyThread } from './comment-cells'
 
 /** Characters a sheet name can't have: they would break `![[Note#Sheet]]` links. */
 const unsafeName = /[|#^[\]\\]/
@@ -116,12 +117,12 @@ export function deleteSheet(spreadsheet: Spreadsheet, sheetId: string): Spreadsh
 
 /**
  * Copies a sheet with its cells, merges, sizes and charts into a new tab right after it, named `Copy of …`.
- * The copied cells leave their comments behind: a thread placed twice would be one conversation on two
- * cells. A cell that held nothing but comments isn't copied.
- *
- * → TODO(comments U6): give the copies their own threads, with new ids and copied lines.
+ * The copied cells' comments go on new threads (`copyThread`): a thread placed twice would be one
+ * conversation on two cells. Without `copyThread` they are left behind, and a cell that held nothing but
+ * comments isn't copied.
+ * @param copyThread - makes each copied comment's new thread (`comment-cells.ts`)
  */
-export function duplicateSheet(spreadsheet: Spreadsheet, sheetId: string, random?: () => number): { spreadsheet: Spreadsheet; sheetId: string } {
+export function duplicateSheet(spreadsheet: Spreadsheet, sheetId: string, random?: () => number, copyThread?: CopyThread): { spreadsheet: Spreadsheet; sheetId: string } {
 	const sheet = sheetById(spreadsheet, sheetId)
 	const copyId = newSheetId(spreadsheet, random)
 	let name = `Copy of ${sheet.name}`
@@ -136,8 +137,9 @@ export function duplicateSheet(spreadsheet: Spreadsheet, sheetId: string, random
 	const copiedCells = spreadsheet.cells
 		.filter((c) => c.sheet === sheetId)
 		.map((c): CellData => {
-			const { comments: _threads, ...copy } = structuredClone(c)
-			return { ...copy, sheet: copyId }
+			const { comments, ...copy } = structuredClone(c)
+			const copies = copyThread && copiedComments(comments, copyThread)
+			return { ...copy, sheet: copyId, ...(copies && { comments: copies }) }
 		})
 		.filter(hasContent)
 	const cells = [...spreadsheet.cells, ...copiedCells]

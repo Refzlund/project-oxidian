@@ -6,6 +6,9 @@ import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { readSheetNote, sheetBlock } from './format'
 import type { Spreadsheet } from './model'
+import { appendLines, readLines } from '@oxidian/comments/section'
+import type { CommentLine } from '@oxidian/comments/lines'
+import { withThreadOn } from './comment-cells'
 
 /*
 	`SheetView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `onClose`, `loadFile`,
@@ -128,6 +131,12 @@ class SessionStandIn {
 	type(cell: string, text: string) {
 		this.spreadsheet = setInput(this.spreadsheet, 's1', parseCell(cell)!, text)
 		this.onChange(this.spreadsheet)
+	}
+	/** A change made through the session (a comment's anchor). */
+	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet) {
+		this.spreadsheet = change(this.spreadsheet)
+		this.onChange(this.spreadsheet)
+		return true
 	}
 	commitEdit(_then: unknown) {
 		const typing = this.typing
@@ -362,3 +371,95 @@ describe('saving while a change arrives from elsewhere', () => {
 		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
 	})
 })
+
+describe('writing comments through the view’s own save path', () => {
+	/** A thread's line, or a message in it, by `name` (another device's or ours). */
+	const thread = (id: string): CommentLine => ({ type: 'thread', id, by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' })
+	const message = (id: string, threadId: string, text: string): CommentLine => ({ type: 'message', id, thread: threadId, by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z', text })
+	/** Messages in the note's comments section, by text. */
+	const messages = (text: string) => readLines(text).flatMap((line) => (line.type === 'message' ? [line.text] : []))
+	/** Counts the vault's writes. */
+	const countWrites = (vault: ReturnType<typeof fakeApp>) => {
+		const counter = { writes: [] as string[] }
+		const modify = vault.app.vault.modify
+		vault.app.vault.modify = async (file, text) => {
+			counter.writes.push(text)
+			await modify(file, text)
+		}
+		return counter
+	}
+	const withThread = (cells: Record<string, string>) => `${noteText(cells)}
+<!-- oxidian-comments
+{"type":"thread","id":"t0000001","by":"p1","name":"Ann","at":"2026-12-01T10:00:00Z"}
+-->
+`
+
+	test('a reply goes out in a save of its own, after unsaved cell changes went out in theirs', async () => {
+		const { vault, view, session } = await openView({ Budget: withThread({ A1: '1' }) }, 'Budget')
+		const counter = countWrites(vault)
+		session.type('A1', '2')
+		await view.writeComments({ section: (text) => [appendLines(text, [message('m0000001', 't0000001', 'ours')])] })
+		expect(counter.writes).toHaveLength(2)
+		expect(inputIn(counter.writes[0], 'A1')).toBe('2')
+		expect(messages(counter.writes[0])).toEqual([])
+		expect(messages(counter.writes[1])).toEqual(['ours'])
+		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('2')
+	})
+
+	test('a new thread’s anchor and its lines go out in one save', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		const counter = countWrites(vault)
+		await view.writeComments({
+			section: (text) => [appendLines(text, [thread('t0000002'), message('m0000002', 't0000002', 'first')])],
+			cells: (s) => withThreadOn(s, { sheet: 's1', cell: 'B2' }, 't0000002')
+		})
+		expect(counter.writes).toHaveLength(1)
+		expect(messages(counter.writes[0])).toEqual(['first'])
+		expect(readSheetNote(counter.writes[0]).spreadsheet.cells.find((c) => c.cell === 'B2')?.comments).toEqual([{ thread: 't0000002' }])
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'B2')?.comments).toEqual([{ thread: 't0000002' }])
+	})
+
+	test('two devices replying: each reply is written against the text the other’s arrived in, and both are kept', async () => {
+		const { vault, view, session } = await openView({ Budget: withThread({ A1: '1' }) }, 'Budget')
+		// Another device's reply arrives (sync wrote it into the note) while this one has a cell change unsaved.
+		session.type('A1', 'ours')
+		vault.outside('Budget', applyAppend(vault.disk('Budget'), message('mtheirs1', 't0000001', 'theirs')))
+		// Our reply, sent at once: it waits for the outside change to be read, then is applied to that text.
+		await view.writeComments({ section: (text) => [appendLines(text, [message('mours001', 't0000001', 'ours')])] })
+		await settle()
+		expect(messages(vault.disk('Budget'))).toEqual(['theirs', 'ours'])
+		expect(inputIn(vault.disk('Budget'), 'A1')).toBe('ours')
+
+		// And a reply landing while our reply's save is under way is taken in, not written over.
+		vault.state.duringWrite = async () => vault.outside('Budget', applyAppend(vault.disk('Budget'), message('mtheirs2', 't0000001', 'theirs again')))
+		await view.writeComments({ section: (text) => [appendLines(text, [message('mours002', 't0000001', 'ours again')])] })
+		await settle()
+		await view.writeComments({ section: (text) => [appendLines(text, [message('mours003', 't0000001', 'last')])] })
+		await settle()
+		expect(messages(vault.disk('Budget'))).toEqual(['theirs', 'ours', 'ours again', 'theirs again', 'last'])
+	})
+
+	test('a note whose sheet block is unclosed refuses, writing nothing', async () => {
+		const unclosed = '---\noxidian-sheet: true\n---\n```oxidian-sheet\n{"type":"header","version":1}\n\nAfter the block\n'
+		const { vault, view } = await openView({ Budget: unclosed }, 'Budget')
+		const counter = countWrites(vault)
+		await expect(view.writeComments({ section: (text) => [appendLines(text, [thread('t0000003')])] })).rejects.toThrow(/closing/)
+		expect(counter.writes).toEqual([])
+		expect(vault.disk('Budget')).toBe(unclosed)
+	})
+})
+
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses comments, writing nothing', async () => {
+		const text = `${noteText({ A1: '1' })}\nSome code:\n\n\`\`\`js\nlet x = 1\n`
+		const { vault, view } = await openView({ Budget: text }, 'Budget')
+		await expect(view.writeComments({ section: (t) => [appendLines(t, [{ type: 'thread', id: 't0000004', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }])] })).rejects.toThrow(/never closed/)
+		expect(vault.disk('Budget')).toBe(text)
+	})
+})
+
+/** `text` with `line` added to its comments section. */
+function applyAppend(text: string, line: CommentLine): string {
+	const edit = appendLines(text, [line])
+	return text.slice(0, edit.from) + edit.insert + text.slice(edit.to)
+}

@@ -5244,3 +5244,45 @@ button.oxidian-comments-card:hover {
 	gap: 6px;
 	padding: 0 10px 8px;
 }
+
+/* Comments on a spreadsheet's cells (sheets/comment-host.ts): pins and whole-cell triangles in a layer over
+   the cells and charts, under the frozen panes and headers (z-index 7–9); cards over the whole view. */
+.oxidian-sheet-comment-layer {
+	position: relative;
+	grid-area: 1 / 1;
+	align-self: start;
+	justify-self: start;
+	z-index: 6;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+
+.oxidian-sheet-comments {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 0;
+	height: 0;
+}
+
+.oxidian-sheet-view.view-content {
+	position: relative;
+}
+
+.oxidian-sheet-comments-pane {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.oxidian-sheet-grid.is-commenting .oxidian-sheet-scroller {
+	cursor: crosshair;
+}
+
+/* In a note, a card may reach past a small embed's edges. */
+.oxidian-sheet-comments-pane.is-inline {
+	overflow: visible;
+}
