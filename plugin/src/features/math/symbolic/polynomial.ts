@@ -119,8 +119,10 @@ export function polynomialRoots(coefficients: Coefficients): Parts[] {
 	const monic = coefficients.map((c) => divide(c, lead))
 	if (degree === 1) return [negate(monic[0])]
 
-	// Every root lies within 1 + max |c_k| (Cauchy); start on a circle of that radius, at angles that avoid symmetry.
-	const radius = 1 + Math.max(...monic.slice(0, degree).map(size))
+	// Every root lies within Fujiwara's bound, 2·max |c_(n-k)|^(1/k) (the constant term halved): start on a
+	// circle of that radius, at angles that avoid symmetry. Cauchy's 1 + max |c_k| is far too wide for large
+	// coefficients (1e19 for (x - 1)…(x - 20)), and the iteration then crawls in from it.
+	const radius = 2 * Math.max(...monic.slice(0, degree).map((c, k) => (size(c) / (k === 0 ? 2 : 1)) ** (1 / (degree - k))))
 	let roots: Parts[] = Array.from({ length: degree }, (_, k) => {
 		const angle = (2 * Math.PI * k) / degree + 0.4
 		return { re: radius * Math.cos(angle), im: radius * Math.sin(angle) }

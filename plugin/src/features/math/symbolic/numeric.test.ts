@@ -1,0 +1,102 @@
+import { describe, expect, test } from 'bun:test'
+import { complex, exact } from '../value'
+import type { SymNode } from './node'
+import { numericValue, size, type Parts } from './numeric'
+
+/*
+	Trees worked out in complex floating point: SOLVE's check of every root. Each function is compared with
+	its value from Math (on its real domain) or with a known complex value, so a wrong formula can't pass.
+*/
+
+const num = (value: number): SymNode => ({ type: 'value', value })
+const x: SymNode = { type: 'symbol', name: 'x' }
+const call = (name: string, ...args: SymNode[]): SymNode => ({ type: 'call', name, args })
+const bin = (op: '+' | '-' | '*' | '/' | '^', left: SymNode, right: SymNode): SymNode => ({ type: 'binary', op, left, right })
+
+/** The tree's value at x = `at` (a real number or complex parts). */
+const at = (node: SymNode, value: number | Parts): Parts | null => numericValue(node, new Map([['x', typeof value === 'number' ? { re: value, im: 0 } : value]]))
+
+/** Whether two complex values agree to about 12 digits. */
+const close = (a: Parts | null, b: Parts) => a !== null && size({ re: a.re - b.re, im: a.im - b.im }) <= 1e-12 * Math.max(1, size(b))
+
+describe('arithmetic and constants', () => {
+	test('the operators in complex arithmetic, with exact and complex constants', () => {
+		expect(at(bin('+', bin('^', x, num(2)), num(1)), { re: 0, im: 1 })).toEqual({ re: 0, im: 0 })
+		expect(close(at(bin('/', { type: 'value', value: exact(1n, 3n) }, x), 2), { re: 1 / 6, im: 0 })).toBe(true)
+		expect(close(at(bin('*', { type: 'value', value: complex(0, 1) }, x), 3), { re: 0, im: 3 })).toBe(true)
+		expect(close(at({ type: 'unary', op: '-', operand: x }, 4), { re: -4, im: 0 })).toBe(true)
+		expect(close(at(call('PI'), 0), { re: Math.PI, im: 0 })).toBe(true)
+	})
+
+	test('no value where the tree has none: a pole, a logarithm of 0, an unknown missing, a function it doesn’t know, text', () => {
+		expect(at(bin('/', num(1), x), 0)).toBeNull()
+		expect(at(call('LN', x), 0)).toBeNull()
+		expect(numericValue(bin('+', x, { type: 'symbol', name: 'y' }), new Map([['x', { re: 1, im: 0 }]]))).toBeNull()
+		expect(at(call('ROUND', x), 1)).toBeNull()
+		expect(at({ type: 'value', value: 'a' }, 1)).toBeNull()
+		expect(at(bin('^', num(10), x), 400)).toBeNull()
+	})
+})
+
+describe('every function a tree may hold, as Math has it on its real domain', () => {
+	const real: [string, (value: number) => number, number][] = [
+		['SIN', Math.sin, 0.7],
+		['COS', Math.cos, 0.7],
+		['TAN', Math.tan, 0.7],
+		['SEC', (v) => 1 / Math.cos(v), 0.7],
+		['CSC', (v) => 1 / Math.sin(v), 0.7],
+		['COT', (v) => 1 / Math.tan(v), 0.7],
+		['ASIN', Math.asin, 0.3],
+		['ACOS', Math.acos, 0.3],
+		['ATAN', Math.atan, 1.7],
+		['ACOT', (v) => Math.atan(1 / v), 1.7],
+		['SINH', Math.sinh, 0.7],
+		['COSH', Math.cosh, 0.7],
+		['TANH', Math.tanh, 0.7],
+		['SECH', (v) => 1 / Math.cosh(v), 0.7],
+		['CSCH', (v) => 1 / Math.sinh(v), 0.7],
+		['COTH', (v) => 1 / Math.tanh(v), 0.7],
+		['ASINH', Math.asinh, 1.7],
+		['ACOSH', Math.acosh, 1.7],
+		['ATANH', Math.atanh, 0.3],
+		['ACOTH', (v) => Math.atanh(1 / v), 1.7],
+		['EXP', Math.exp, 0.7],
+		['LN', Math.log, 1.7],
+		['LOG10', Math.log10, 1.7],
+		['SQRT', Math.sqrt, 1.7],
+		['ABS', Math.abs, -1.7]
+	]
+	for (const [name, expected, value] of real) {
+		test(`${name}(${value})`, () => expect(close(at(call(name, x), value), { re: expected(value), im: 0 })).toBe(true))
+	}
+
+	test('LOG with and without its base, POWER', () => {
+		expect(close(at(call('LOG', x), 1000), { re: 3, im: 0 })).toBe(true)
+		expect(close(at(call('LOG', x, num(2)), 8), { re: 3, im: 0 })).toBe(true)
+		expect(close(at(call('POWER', x, num(3)), 2), { re: 8, im: 0 })).toBe(true)
+	})
+})
+
+describe('principal values off the real line, as nerdamer and the IM functions take them', () => {
+	test('√-4 is 2i, ln(-1) is iπ, asin(2) is π/2 - i ln(2 + √3)', () => {
+		expect(close(at(call('SQRT', x), -4), { re: 0, im: 2 })).toBe(true)
+		expect(close(at(call('LN', x), -1), { re: 0, im: Math.PI })).toBe(true)
+		expect(close(at(call('ASIN', x), 2), { re: Math.PI / 2, im: -Math.log(2 + Math.sqrt(3)) })).toBe(true)
+	})
+
+	test('each inverse undoes its function at a complex point', () => {
+		const z = { re: 0.4, im: 0.3 }
+		for (const [fn, inverse] of [
+			['SIN', 'ASIN'],
+			['COS', 'ACOS'],
+			['TAN', 'ATAN'],
+			['SINH', 'ASINH'],
+			['COSH', 'ACOSH'],
+			['TANH', 'ATANH'],
+			['COT', 'ACOT'],
+			['COTH', 'ACOTH']
+		]) {
+			expect([fn, close(at(call(fn, call(inverse, x)), z), z)]).toEqual([fn, true])
+		}
+	})
+})

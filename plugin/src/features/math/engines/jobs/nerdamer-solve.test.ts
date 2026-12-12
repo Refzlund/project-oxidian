@@ -1,0 +1,196 @@
+import { describe, expect, test } from 'bun:test'
+import nerdamer from 'nerdamer'
+import type { Binder } from '../../../sheets/engine/functions/definition'
+import { formatAnswer, parseStrict } from '../../../variables/expression'
+import { exactLiterals } from '../../functions/exactly'
+import { symbolic } from '../../symbolic/from-tree'
+import type { SymNode } from '../../symbolic/node'
+import { isRich, type Interval } from '../../value'
+import { noteText } from '../../value-text'
+import jobs, { checkedRoots } from './nerdamer-solve'
+
+/*
+	SOLVE's jobs on the test's thread against the real nerdamer, from trees as SOLVE makes them (literals
+	exact, every `$name` an unknown). The last part pins nerdamer 2.1.0's own answers these jobs rely on or
+	work around, so an upgrade that changes one is noticed.
+*/
+
+/** A binder where every `$name` is an unknown, as for a note that assigns none. */
+const unknowns: Binder = {
+	variable: () => undefined,
+	value: () => {
+		throw new Error('nothing to work out')
+	},
+	exactly: () => {
+		throw new Error('nothing to work out')
+	}
+}
+
+/** The tree SOLVE sends for note maths `text`. */
+function tree(text: string): SymNode {
+	const converted = symbolic(exactLiterals(parseStrict(text)!), unknowns)
+	if ('error' in converted) throw new Error(converted.error)
+	return converted
+}
+
+/** An answer as a note shows it. */
+const shown = (answer: unknown): string => (isRich(answer) ? noteText(answer) : formatAnswer(answer))
+
+/** The roots of `left == right` in `name`, as shown. */
+const roots = (left: string, right = '0', name = 'x') => shown(jobs['nerdamer.solve'](tree(left), tree(right), name))
+
+/** Where `left op 0` holds, as shown. */
+const where = (left: string, op: '<' | '<=' | '>' | '>=') => shown(jobs['nerdamer.solveInequality'](tree(left), op, tree('0'), 'x'))
+
+/** A system's solutions, as shown. */
+const system = (equations: string[], names: string[]) =>
+	shown(
+		jobs['nerdamer.solveSystem'](
+			equations.map((equation) => [tree(equation), tree('0')]),
+			names
+		)
+	)
+
+describe('every root of one equation', () => {
+	test('the task’s examples', () => {
+		expect(roots('$r^2', '49', 'r')).toBe('-7, 7')
+		expect(roots('$x^3 - 6 $x^2 + 11 $x - 6')).toBe('1, 2, 3')
+		expect(roots('$x^2 + 1')).toBe('-1i, 1i')
+	})
+
+	test('exact where nerdamer has an exact root: roots, fractions, cosines of π, a logarithm', () => {
+		expect(roots('$x^2 - 2')).toBe('-SQRT(2), SQRT(2)')
+		expect(roots('$x^3 - 3 $x + 1')).toBe('2 * COS(10 * PI() / 9), 2 * COS(4 * PI() / 9), 2 * COS(2 * PI() / 9)')
+		expect(roots('1/$x - 2')).toBe('1/2')
+		expect(roots('EXP($x)', '2')).toBe('LN(2)')
+		expect(roots('0.5 $x - 1')).toBe('2')
+	})
+
+	test('every root of a polynomial, as a number where nerdamer has no exact one to write', () => {
+		// nerdamer writes x³ = 2's roots with cbrt, which Oxidian has no function for.
+		expect(roots('$x^3', '2')).toBe('-0.629960524947 - 1.09112363597i, -0.629960524947 + 1.09112363597i, 1.25992104989')
+		// A quintic nerdamer only has decimals for: complex numbers, not sums of decimals.
+		expect(roots('$x^5 - $x - 1')).toBe('-0.764884433601 - 0.352471546032i, -0.764884433601 + 0.352471546032i, 0.18123244447 - 1.08395410132i, 0.18123244447 + 1.08395410132i, 1.16730397826')
+		expect(roots('$x^3 + $x + 1')).toBe('-0.682327803828, 0.341163901914 - 1.1615414i, 0.341163901914 + 1.1615414i')
+	})
+
+	test('each root once; a root of the bottom is no root; none is an empty list', () => {
+		expect(roots('($x - 1)^2')).toBe('1')
+		expect(roots('($x^2 - 1) / ($x - 1)')).toBe('-1')
+		expect(roots('$x^2 + 1', '$x^2')).toBe('{}')
+		expect(roots('3')).toBe('{}')
+	})
+
+	test('other unknowns stay in the roots, and each is checked with them at fixed values', () => {
+		expect(roots('$x^2 + $a $x + $b')).toBe('(-$a - SQRT($a^2 - 4 $b)) / 2, (-$a + SQRT($a^2 - 4 $b)) / 2')
+		expect(roots('$a $x + $b')).toBe('-$b / $a')
+	})
+
+	test('beyond polynomials: what nerdamer finds, checked; a periodic family in one period', () => {
+		expect(roots('SIN($x)', '1/2')).toBe('PI() / 6, 5 * PI() / 6')
+		expect(roots('ABS($x)', '2')).toBe('-2, 2')
+		expect(roots('SQRT($x)', '3')).toBe('9')
+		expect(roots('EXP($x) + 1')).toBe('1i * PI()')
+		expect(roots('SQRT($x + 5) - $x + 1')).toBe('4')
+	})
+
+	test('every value, or none it can find, is said rather than listed', () => {
+		expect(() => roots('$x - $x')).toThrow('Every value of $x solves it.')
+		expect(() => roots('SQRT($x) + 3')).toThrow("SOLVE couldn't find a solution for $x.")
+	})
+})
+
+describe('checking a root: nerdamer’s answer is never shown unchecked', () => {
+	const sides = { left: tree('$x^2'), right: tree('4') }
+	const check = (candidates: string[]) => checkedRoots(candidates, ['x'], sides, 'x', new Map())
+
+	test('a wrong root is left out, a right one kept, a repeat kept once', () => {
+		const checked = check(['5', '2', '-2', '2'])
+		expect(checked !== 'all' && checked.roots.map((root) => root.shown)).toEqual([2, -2])
+	})
+
+	test('a root Oxidian can’t write is kept as its number, or reported when it has none', () => {
+		const cube = checkedRoots(['cbrt(2)'], ['x'], { left: tree('$x^3'), right: tree('2') }, 'x', new Map())
+		expect(cube !== 'all' && cube.roots.map((root) => root.at.re.toFixed(9))).toEqual(['1.259921050'])
+		const unwritten = check(['foo(v0)'])
+		expect(unwritten !== 'all' && unwritten.unwritten).toEqual(['foo(v0)'])
+	})
+
+	test('nerdamer’s `all` stands only where every sample point holds', () => {
+		expect(checkedRoots(['all'], ['x'], { left: tree('$x / $x'), right: tree('1') }, 'x', new Map())).toBe('all')
+		expect(() => checkedRoots(['all', '0'], ['x'], { left: tree('ABS($x)'), right: tree('$x') }, 'x', new Map())).toThrow("SOLVE can't list the solutions for $x")
+	})
+})
+
+describe('where an inequality holds', () => {
+	test('one interval, open or closed at its ends; ∞ where it runs on', () => {
+		expect(where('$x^2 - 4', '<')).toBe('INTERVAL(-2, 2, TRUE, TRUE)')
+		expect(where('$x^2 - 4', '<=')).toBe('INTERVAL(-2, 2)')
+		expect(where('$x^2 + 1', '>')).toBe('INTERVAL(-∞, ∞, TRUE, TRUE)')
+		expect(where('$x^2', '<=')).toBe('INTERVAL(0, 0)')
+	})
+
+	test('several pieces as a list; none as an empty list', () => {
+		expect(where('$x^2 - 4', '>')).toBe('INTERVAL(-∞, -2, TRUE, TRUE), INTERVAL(2, ∞, TRUE, TRUE)')
+		expect(where('$x^3 - $x', '>')).toBe('INTERVAL(-1, 0, TRUE, TRUE), INTERVAL(1, ∞, TRUE, TRUE)')
+		expect(where('$x^2 + 1', '<')).toBe('{}')
+	})
+
+	test('a fraction: never at a pole, its zero included where `>=` asks', () => {
+		expect(where('($x - 1) / ($x + 2)', '>=')).toBe('INTERVAL(-∞, -2, TRUE, TRUE), INTERVAL(1, ∞, FALSE, TRUE)')
+		expect(where('1 / $x', '<')).toBe('INTERVAL(-∞, 0, TRUE, TRUE)')
+	})
+
+	test('an exact fraction stays one at an end; an irrational end is its float', () => {
+		const third = jobs['nerdamer.solveInequality'](tree('3 $x - 1'), '<', tree('0'), 'x') as Interval
+		expect(noteText(third)).toBe('INTERVAL(-∞, 1/3, TRUE, TRUE)')
+		const root = jobs['nerdamer.solveInequality'](tree('$x^2 - 2'), '<', tree('0'), 'x') as Interval
+		expect(Math.abs((root.hi as number) - Math.SQRT2)).toBeLessThan(1e-15)
+	})
+
+	test('only polynomials and fractions of them, in one unknown', () => {
+		expect(() => where('SIN($x)', '<')).toThrow('SOLVE solves an inequality only where both sides are polynomials or fractions of them.')
+		expect(() => jobs['nerdamer.solveInequality'](tree('$x + $a'), '<', tree('0'), 'x')).toThrow('SOLVE solves an inequality in one unknown; this one also has $a.')
+	})
+})
+
+describe('a system', () => {
+	test('one row per solution, each unknown in the order given, the rows in order', () => {
+		expect(system(['$a + $b - 10', '$a - $b - 2'], ['a', 'b'])).toBe('6, 4')
+		expect(system(['$a + $b - 10', '$a - $b - 2'], ['b', 'a'])).toBe('4, 6')
+		expect(system(['$x^2 + $y^2 - 25', '$x + $y - 7'], ['x', 'y'])).toBe('{3, 4; 4, 3}')
+		expect(system(['$x + 2 $y + 3 $z - 14', '2 $x - $y + $z - 3', '$x + $y - $z'], ['x', 'y', 'z'])).toBe('1, 2, 3')
+	})
+
+	test('an unknown the system leaves free stays in the answer; contradicting equations have no solution', () => {
+		expect(system(['$x + $y - 1', '2 $x + 2 $y - 2'], ['x', 'y'])).toBe('-$y + 1, $y')
+		expect(system(['$x + $y - 1', '$x + $y - 2'], ['x', 'y'])).toBe('{}')
+	})
+})
+
+describe('nerdamer 2.1.0’s answers SOLVE relies on, pinned', () => {
+	const solved = (text: string) => (nerdamer as unknown as { solve(a: string, b: string): { toString(): string } }).solve(text, 'x').toString()
+
+	test('roots it writes with cbrt, a periodic family with _n, every value as all', () => {
+		expect(solved('x^3-2')).toStartWith('{cbrt(2), ')
+		expect(solved('sin(x)-1/2')).toBe('{(1/6)*pi+2*_n*pi, (5/6)*pi+2*_n*pi}')
+		expect(solved('x/x-1')).toBe('{all}')
+	})
+
+	test('a defect: `all` beside a root where only some values solve it (|x| = x holds for x ≥ 0 alone)', () => {
+		expect(solved('abs(x)-x')).toBe('{all, 0}')
+	})
+
+	test('only decimals for a quintic, and gcd left unworked for what isn’t a polynomial', () => {
+		expect(solved('x^5-x-1')).toStartWith('{1.1673039782614186843, ')
+		expect(nerdamer('gcd(x^(1/2),x)').toString()).toBe('gcd(x^(1/2), x)')
+	})
+
+	test('solveEquations answers a Vector of Dictionaries, one per solution', () => {
+		const answer = (nerdamer as unknown as { solveEquations(e: string[], v: string[]): { elements: { _entries: Map<string, unknown> }[] } }).solveEquations(['x+y=7', 'x^2+y^2=25'], ['x', 'y'])
+		expect(answer.elements.map((solution) => [...solution._entries].map(([name, value]) => `${name}=${value}`))).toEqual([
+			['x=4', 'y=3'],
+			['x=3', 'y=4']
+		])
+	})
+})

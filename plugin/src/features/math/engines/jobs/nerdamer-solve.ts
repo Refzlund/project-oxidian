@@ -25,7 +25,7 @@ import { readNerdamer, unknownsOf, writeWithNames } from '../../symbolic/nerdame
 import type { SymNode } from '../../symbolic/node'
 import { numericValue, size, type Parts } from '../../symbolic/numeric'
 import { coefficientsIn, polynomialRoots, residual, type Coefficients } from '../../symbolic/polynomial'
-import { complex, interval, isRich, solutions, type Interval, type Scalar, type Solutions } from '../../value'
+import { complex, interval, isRich, reviveNode, solutions, type Interval, type Scalar, type Solutions } from '../../value'
 import type { JobTable } from '../../worker/serve'
 
 /** nerdamer's text for its answer to `text`. */
@@ -82,7 +82,7 @@ function holds({ left, right }: Sides, values: ReadonlyMap<string, Parts>): bool
 */
 
 /** A root found: its value at the sample point, and what the answer shows for it. */
-interface Root {
+export interface Root {
 	/** Its value with the other unknowns at their fixed values (`parameterValues`). */
 	readonly at: Parts
 	/** What the answer holds: an exact number, an expression, or a float. */
@@ -100,12 +100,14 @@ export function rootsOf(sides: Sides, name: string): Solutions {
 	const difference: SymNode = { type: 'binary', op: '-', left: sides.left, right: sides.right }
 	const variable = `v${names.indexOf(name)}`
 
-	const exact = exactRoots(writeWithNames(difference, names), variable, names, sides, name, parameters)
+	const exact = checkedRoots(nerdamerRoots(writeWithNames(difference, names), variable) ?? [], names, sides, name, parameters)
 	if (exact === 'all') throw new Error(`Every value of $${name} solves it.`)
 
+	// A polynomial's own numeric roots are the whole list, so a root nerdamer wrote unreadably is in it anyway.
 	const polynomial = numericPolynomialRoots(difference, names, name, parameters, sides)
-	if (polynomial) return solutions(ordered(withExact(polynomial, exact)).map((root) => root.shown))
-	if (exact.length > 0) return solutions(ordered(exact).map((root) => root.shown))
+	if (polynomial) return solutions(ordered(withExact(polynomial, exact.roots)).map((root) => root.shown))
+	if (exact.unwritten.length > 0) throw new Error(`SOLVE can't write every solution for $${name}: nerdamer gave ${exact.unwritten.join(', ')}.`)
+	if (exact.roots.length > 0) return solutions(ordered(exact.roots).map((root) => root.shown))
 
 	// nerdamer found nothing it could stand by: a real root by the numeric search, as bold equations find one.
 	const found = parameters.size === 0 ? numericRealRoot(sides, name) : null
@@ -113,28 +115,42 @@ export function rootsOf(sides: Sides, name: string): Solutions {
 	throw new Error(`SOLVE couldn't find a solution for $${name}.`)
 }
 
-/**
- * nerdamer's roots that check out, or `all` when it says every value solves it. A root it writes with
- * something Oxidian can't read (`cbrt`) is left out; the numeric roots stand in for it.
- */
-function exactRoots(text: string, variable: string, names: readonly string[], sides: Sides, name: string, parameters: Map<string, Parts>): Root[] | 'all' {
-	let answer: { elements?: { toString(): string }[]; toString(): string }
+/** nerdamer's roots of `text` = 0 in `variable`, as its texts; null when it has no method for the equation. */
+function nerdamerRoots(text: string, variable: string): string[] | null {
 	try {
-		answer = (nerdamer as unknown as { solve(text: string, variable: string): typeof answer }).solve(text, variable)
+		const answer = (nerdamer as unknown as { solve(text: string, variable: string): { elements?: { toString(): string }[] } }).solve(text, variable)
+		return (answer.elements ?? []).map((element) => element.toString())
 	} catch {
-		// nerdamer can't solve it (it throws for what it has no method for): the numeric roots answer instead.
-		return []
+		// nerdamer throws for what it has no method for: the numeric roots answer instead (`rootsOf`).
+		return null
 	}
-	if (answer.toString() === '{all}') return 'all'
+}
 
+/** Fixed points where nerdamer's "every value solves it" is put to the test. */
+const everyValueSamples = [0.37, -1.91, 2.63, -0.58]
+
+/**
+ * @description The candidates nerdamer gave that check out (see the header), each once; or `all` when it said
+ * every value solves it and that holds at every sample point.
+ * @param candidates - nerdamer's texts for the roots (`2^(1/2)`, `(1/6)*pi+2*_n*pi`, `all`)
+ * @returns the roots, and the candidates Oxidian can't write even as a number (`unwritten`)
+ * @throws Error when nerdamer's `all` doesn't hold (`abs(x) - x` gives `{all, 0}`): the solutions are then
+ *   more than a list can hold
+ */
+export function checkedRoots(candidates: readonly string[], names: readonly string[], sides: Sides, name: string, parameters: Map<string, Parts>): { roots: Root[]; unwritten: string[] } | 'all' {
+	if (candidates.includes('all')) {
+		const holdsEverywhere = everyValueSamples.every((x) => holds(sides, new Map([...parameters, [name, { re: x, im: 0 }]])))
+		if (holdsEverywhere) return 'all'
+		throw new Error(`SOLVE can't list the solutions for $${name}: nerdamer says every value solves it, which doesn't hold.`)
+	}
 	const roots: Root[] = []
-	for (const element of answer.elements ?? []) {
+	const unwritten: string[] = []
+	for (const candidate of candidates) {
 		// A periodic family `π/6 + 2nπ` in one period: n = 0.
-		const written = element.toString().replace(/\b_n\b/g, '0')
-		let tree: SymNode
-		try {
-			tree = arrange(readNerdamer(written, names))
-		} catch {
+		const written = candidate.replace(/\b_n\b/g, '0')
+		const tree = readTree(written, names) ?? numberTree(written, names)
+		if (!tree) {
+			unwritten.push(written)
 			continue
 		}
 		const at = numericValue(tree, parameters)
@@ -142,7 +158,27 @@ function exactRoots(text: string, variable: string, names: readonly string[], si
 		if (roots.some((root) => same(root.at, at))) continue
 		roots.push({ at, shown: shownRoot(tree, at) })
 	}
-	return roots
+	return { roots, unwritten }
+}
+
+/** nerdamer's text read as a tree Oxidian writes; null when it holds what Oxidian has no function for (`cbrt`). */
+function readTree(text: string, names: readonly string[]): SymNode | null {
+	try {
+		return arrange(readNerdamer(text, names))
+	} catch {
+		// Not readable as written: `numberTree` tries its value instead.
+		return null
+	}
+}
+
+/** nerdamer's text as the number it works out to (`cbrt(2)` is 1.2599…); null when it has none (an unknown in it). */
+function numberTree(text: string, names: readonly string[]): SymNode | null {
+	try {
+		return readTree((nerdamer(text).evaluate() as unknown as { text(style: string): string }).text('decimals'), names)
+	} catch {
+		// nerdamer can't work it out to a number: the candidate stays unwritten.
+		return null
+	}
 }
 
 /**
@@ -340,9 +376,10 @@ export function intervalsOf(sides: Sides, op: InequalityOperator, name: string):
 		if (Number.isFinite(hi) && !poles.includes(hi) && (op === '<=' || op === '>=')) add(hi, hi, false, false)
 	}
 	// An end nerdamer has as an exact fraction is one (`1/3`); any other end is its float.
-	const exact = exactRoots(writeWithNames(difference, names), `v${names.indexOf(name)}`, names, sides, name, new Map())
+	const checked = checkedRoots(nerdamerRoots(writeWithNames(difference, names), `v${names.indexOf(name)}`) ?? [], names, sides, name, new Map())
+	const exact = checked === 'all' ? [] : checked.roots
 	const endOf = (value: number): Scalar => {
-		if (!Number.isFinite(value) || exact === 'all') return value
+		if (!Number.isFinite(value)) return value
 		const match = exact.find((root) => same(root.at, { re: value, im: 0 }))?.shown
 		return match !== undefined && (typeof match === 'number' || (isRich(match) && match.kind === 'exact')) ? match : value
 	}
@@ -532,6 +569,12 @@ function rankOf(matrix: number[][]): number {
 	return rank
 }
 
+/**
+ * Two sides as a job is sent them, their constants' marks restored: structured clone drops them, and an exact
+ * value without one is no number to `numericValue` (`isRich`).
+ */
+const revived = (left: SymNode, right: SymNode): Sides => ({ left: reviveNode(left), right: reviveNode(right) })
+
 export default {
 	/**
 	 * @description SOLVE of one equation: every root of `left == right` in `name` (see `rootsOf`).
@@ -541,12 +584,12 @@ export default {
 	 * @returns a list of solutions
 	 * @throws Error when every value solves it or no root is found, and nerdamer's own errors
 	 */
-	'nerdamer.solve': (left: SymNode, right: SymNode, name: string) => rootsOf({ left, right }, name),
+	'nerdamer.solve': (left: SymNode, right: SymNode, name: string) => rootsOf(revived(left, right), name),
 	/**
 	 * @description SOLVE of an inequality: where `left op right` holds (see `intervalsOf`).
 	 * @param op - `<`, `<=`, `>` or `>=`
 	 */
-	'nerdamer.solveInequality': (left: SymNode, op: InequalityOperator, right: SymNode, name: string) => intervalsOf({ left, right }, op, name),
+	'nerdamer.solveInequality': (left: SymNode, op: InequalityOperator, right: SymNode, name: string) => intervalsOf(revived(left, right), op, name),
 	/**
 	 * @description SOLVE of a system: each solution a row (see `systemSolutions`), or `{}` for none.
 	 * @param equations - each equation's two sides
@@ -554,7 +597,7 @@ export default {
 	 */
 	'nerdamer.solveSystem': (equations: [SymNode, SymNode][], names: string[]) => {
 		const rows = systemSolutions(
-			equations.map(([left, right]) => ({ left, right })),
+			equations.map(([left, right]) => revived(left, right)),
 			names
 		)
 		return rows.length === 0 ? solutions([]) : rows

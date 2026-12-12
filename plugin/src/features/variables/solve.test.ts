@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { solve } from './solve'
+import { solve, solveSystem } from './solve'
 
 describe('solve', () => {
 	test('linear', () => {
@@ -44,5 +44,31 @@ describe('solve', () => {
 	test('repeated roots are found precisely', () => {
 		expect(solve((x) => (x - 1000000) ** 2)).toBe(1000000)
 		expect(solve((x) => (x - 3) ** 2)).toBe(3)
+	})
+})
+
+describe('solveSystem', () => {
+	test('a linear system, and one of a non-linear system\'s solutions, each checked by putting it back in', () => {
+		expect(solveSystem(([a, b]) => [a + b - 10, a - b - 2], 2)).toEqual([6, 4])
+		expect(solveSystem(([x, y, z]) => [x + 2 * y + 3 * z - 14, 2 * x - y + z - 3, x + y - z], 3)).toEqual([1, 2, 3])
+		const circle = solveSystem(([x, y]) => [x * x + y * y - 25, x + y - 7], 2)
+		expect(circle === null ? null : [circle[0] ** 2 + circle[1] ** 2, circle[0] + circle[1]]).toEqual([25, 7])
+	})
+
+	test('float noise rounded off where the rounded point still solves it, and noise beside the others made 0', () => {
+		expect(solveSystem(([a, b]) => [a + b - 0.3, a - b - 0.1], 2)).toEqual([0.2, 0.1])
+		expect(solveSystem(([x, y]) => [Math.sin(x) - y, x - 2 * y], 2)).toEqual([0, 0])
+	})
+
+	test('none where no point solves it, or the equations aren\'t defined anywhere it looks', () => {
+		expect(solveSystem(([x, y]) => [x * x + y * y + 1, x - y], 2)).toBeNull()
+		expect(solveSystem(() => null, 2)).toBeNull()
+		expect(solveSystem(([a, b]) => [a + b - 1, a + b - 2], 2)).toBeNull()
+	})
+
+	test('a point is judged beside the size its equations started at, so large terms can solve it', () => {
+		// x² + y² = 25·10⁶ comes within float rounding of 0, not within 1e-9 of it.
+		const found = solveSystem(([x, y]) => [x * x + y * y - 25e6, x + y - 7000], 2)
+		expect(found === null ? null : [...found].sort((a, b) => a - b)).toEqual([3000, 4000])
 	})
 })

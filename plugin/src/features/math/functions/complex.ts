@@ -192,7 +192,10 @@ export const complexFunctions: FunctionDefinition[] = [
 	}),
 	realValued('IMREAL(complex_number)', 'Returns the real part of a complex number.', (value) => value.re),
 	realValued('IMAGINARY(complex_number)', 'Returns the imaginary part of a complex number.', (value) => value.im),
-	realValued('IMABS(number)', 'Returns the absolute value (modulus) of a complex number.', complexAbs),
+	// → GOTCHA: keep `complexAbs` wrapped in a lambda, never passed bare. The registry imports every function
+	//   module, so when a run imports kinds/complex.ts first it is still loading here, and a bare reference
+	//   throws "before initialization" (`registry-load-order.test.ts` covers it).
+	realValued('IMABS(number)', 'Returns the absolute value (modulus) of a complex number.', (value) => complexAbs(value)),
 	realValued('IMARGUMENT(number)', 'Returns the angle of a complex number in radians, between -π and π.', (value) =>
 		value.re === 0 && value.im === 0 ? err('#DIV/0!', 'Function IMARGUMENT parameter 1 cannot be zero: zero has no angle.') : Math.atan2(value.im, value.re)
 	),

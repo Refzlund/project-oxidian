@@ -149,7 +149,7 @@ export function solve(f: (x: number) => number | null): number | null {
 	What the engine can't solve exactly: n equations in n unknowns, numerically.
 */
 
-/** How close to zero every equation must come, beside the size of its terms, for a point to solve the system. */
+/** How close to zero every equation must come, beside how far from 0 it started, for a point to solve the system. */
 const systemTolerance = 1e-9
 
 /**
@@ -158,32 +158,31 @@ const systemTolerance = 1e-9
  * Each equation is `f(x)[i] = 0`; `f` returns null where the equations aren't defined.
  * @param f - the equations' values at a point (one per equation, as many as unknowns)
  * @param size - how many unknowns
- * @param scale - the size each equation's terms add up to at a point, so a solution is judged beside it
- *   (1 when left out)
  * @returns the unknowns' values, each with float noise rounded off where the rounded point fits as well;
  *   null when no start leads to a point where every equation is 0
  * @example solveSystem(([a, b]) => [a + b - 10, a * b - 21], 2) // [3, 7] or [7, 3]
  */
-export function solveSystem(f: (x: number[]) => number[] | null, size: number, scale: (x: number[]) => number[] = () => new Array(size).fill(1)): number[] | null {
+export function solveSystem(f: (x: number[]) => number[] | null, size: number): number[] | null {
 	const g = (x: number[]): number[] | null => {
 		if (x.some((value) => !Number.isFinite(value))) return null
 		const y = f(x)
 		return y && y.length === size && y.every(Number.isFinite) ? y : null
 	}
 	const norm = (y: number[]) => Math.hypot(...y)
-	const solves = (x: number[]) => {
+	// An equation's size where the search starts stands for the size of its terms (`x² + y² = 25e6` can't come
+	// within 1e-9 of 0 in floats, but within 1e-9 of where it started).
+	const solves = (x: number[], scales: readonly number[]) => {
 		const y = g(x)
-		if (!y) return false
-		const sizes = scale(x)
-		return y.every((value, i) => Math.abs(value) <= systemTolerance * Math.max(1, sizes[i] ?? 1))
+		return y !== null && y.every((value, i) => Math.abs(value) <= systemTolerance * Math.max(1, scales[i]))
 	}
 
-	const newton = (start: number[]): number[] | null => {
+	const newton = (start: number[]): { x: number[]; scales: number[] } | null => {
 		let x = start
 		let y = g(x)
 		if (!y) return null
+		const scales = y.map(Math.abs)
 		for (let iteration = 0; iteration < 100; iteration++) {
-			if (norm(y) === 0) return x
+			if (norm(y) === 0) return { x, scales }
 			const jacobian = jacobianAt(g, x, y)
 			const step = jacobian && linearSolve(jacobian, y.map((value) => -value))
 			if (!step) return null
@@ -201,13 +200,13 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 				}
 				factor /= 2
 			}
-			if (!next || !nextY) return solves(x) ? x : null
+			if (!next || !nextY) return solves(x, scales) ? { x, scales } : null
 			const settled = next.every((value, i) => Math.abs(value - x[i]) <= 1e-15 * Math.max(1, Math.abs(value)))
 			x = next
 			y = nextY
 			if (settled) break
 		}
-		return solves(x) ? x : null
+		return solves(x, scales) ? { x, scales } : null
 	}
 
 	const starts = [0.5, 1, -1, 2, -2, 0.1, 10, -10, 100]
@@ -215,7 +214,7 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 		// Spread the unknowns apart, so a symmetric system (`$a + $b = …`) doesn't start on its own fold.
 		const point = Array.from({ length: size }, (_, i) => start * (1 + 0.37 * i))
 		const found = newton(point)
-		if (found) return found.map((value, i) => cleanAt(found, i, solves))
+		if (found) return found.x.map((_, i) => cleanAt(found.x, i, (point) => solves(point, found.scales)))
 	}
 	return null
 }
