@@ -59,6 +59,14 @@ export const LIMITS = {
 	personInviteMs: 7 * 24 * 3600_000,
 	/** Batcher: how often small writes go out. */
 	batchMs: 1000,
+	/** A person's or a device's name, in UTF-16 code units after trimming (the server refuses longer). */
+	nameMax: 80,
+	/**
+	 * How many days a file "On demand" may stay unused on a device before it goes back to a placeholder: the
+	 * default, and the most a device may choose (0 means never).
+	 */
+	demandDays: 7,
+	demandDaysMax: 90,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
 	deleteBrakeShare: 0.5,
 	deleteBrakeMin: 20

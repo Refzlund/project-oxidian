@@ -14,6 +14,7 @@ import {
 	toBase64,
 	type CommitOp,
 	type InviteKind,
+	type JoinFolders,
 	type JoinInfo,
 	type OpenInvite,
 	type CommitResult,
@@ -46,6 +47,7 @@ import { NoteSegments } from './segments';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { inFolders, People, type Joined } from './people';
+import { topFolders } from './join-folders';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
@@ -933,6 +935,25 @@ export class VaultCore {
 		const row = this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', pathKey(path, 'vault', ''))[0];
 		if (!row || row.kind !== 'blob') return null;
 		return { chunks: chunksOf(this.sql, row.file_id, row.content_version ?? row.version), size: row.size };
+	}
+
+	/**
+	 * Before sign-in, for the setup program holding a usable code: the vault's top-level folders as the device
+	 * joining with it would get them (`JoinFolders`). A person code gets what someone invited now would see; a device
+	 * code what its person sees. Null when the code can't be used (as `peekInvite`: never a widget or recovery code,
+	 * nor a removed person's link). Only folder names, counts and sizes leave: nothing the joiner couldn't see.
+	 */
+	joinFolders(code: string): JoinFolders | null {
+		const info = this.peekInvite(code);
+		if (!info) return null;
+		if (info.kind === 'person') {
+			const seen = this.sharing.newcomerLevels().filter((x) => x.level !== 'hidden');
+			return { folders: topFolders(seen.map((x) => x.row)) };
+		}
+		const reader = info.personId ? this.people.readerFor(info.personId) : null;
+		if (!reader) return null;
+		const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0');
+		return { folders: topFolders(rows.filter((row) => this.sharing.level(reader, row) !== 'hidden')) };
 	}
 
 	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */

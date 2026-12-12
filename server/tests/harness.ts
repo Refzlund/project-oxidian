@@ -7,6 +7,7 @@ import {
 	setupVault,
 	SyncEngine,
 	type DeviceInfo,
+	type Ports,
 	type SocketLike
 } from '@oxidian/sync-client';
 import { fromBase64 } from '@oxidian/protocol';
@@ -22,6 +23,14 @@ export interface TestDevice {
 	engine: SyncEngine;
 	events: { type: string; value: unknown }[];
 	online: boolean;
+}
+
+/** How a joining test device's engine is made, besides the world's own settings. */
+export interface JoinOptions {
+	/** What the device keeps, chosen before it joined (as the plugin passes a join file's). */
+	joinChoices?: Ports['joinChoices'];
+	/** Its local store (default: a fresh `MemoryStore`), for a test that needs a slow or pre-filled one. */
+	store?: MemoryStore;
 }
 
 export class World {
@@ -46,9 +55,10 @@ export class World {
 		this.vault = vault;
 	}
 
-	private async boot(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, joined = false): Promise<TestDevice> {
+	private async boot(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, joined = false, options: JoinOptions = {}): Promise<TestDevice> {
 		const fs = new MemoryFs(undefined, this.caseInsensitive);
-		const store = new MemoryStore();
+		const store = options.store ?? new MemoryStore();
+		const joinChoices = options.joinChoices;
 		const engine = new SyncEngine({
 			fs,
 			store,
@@ -60,7 +70,8 @@ export class World {
 			chunking: SMALL_CHUNKS,
 			deviceFiles: this.deviceFiles,
 			adoptConfig: joined && this.adoptConfig,
-			liveBatchMs: this.liveBatchMs
+			liveBatchMs: this.liveBatchMs,
+			joinChoices
 		});
 		const events: TestDevice['events'] = [];
 		for (const type of ['conflict', 'conflict-cap', 'notice', 'removed', 'plugin-waiting', 'config-adopted', 'file-removed', 'paused', 'refused', 'error', 'unsaved'] as const)
@@ -76,10 +87,10 @@ export class World {
 		return this.boot(name, info, keys);
 	}
 
-	async join(code: string, name: string, deviceName: string, personName?: string): Promise<TestDevice> {
+	async join(code: string, name: string, deviceName: string, personName?: string, options?: JoinOptions): Promise<TestDevice> {
 		const keys = keysFrom(await generateKeys());
 		const info = await claimInvite(fetch, this.server.url, this.vault, { code, personName, deviceName }, keys);
-		return this.boot(name, info, keys, true);
+		return this.boot(name, info, keys, true, options);
 	}
 
 	/** Lets every engine finish, several times over, until the vaults stop changing. */

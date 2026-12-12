@@ -13,6 +13,14 @@ export const stricter = (a: Level, b: Level): Level => (LEVEL_ORDER[a] <= LEVEL_
 /** Whether a file belongs to the whole vault or to one person (their settings, their trash). */
 export type Scope = 'vault' | 'person';
 
+/**
+ * What a device keeps of a part of the vault: everything (`keep`, the default), placeholders that download when
+ * used (`demand`, "On demand"), or nothing (`skip`, "Not on this device"). Chosen per device, never sent to the
+ * server (see sync-client's `device-modes.ts`); listed here so a ready vault's join file can carry the choices.
+ */
+export const DEVICE_MODES = ['keep', 'demand', 'skip'] as const;
+export type DeviceMode = (typeof DEVICE_MODES)[number];
+
 /** Notes are Yjs documents; everything else is a list of chunks. */
 export type FileKind = 'note' | 'blob';
 
@@ -227,6 +235,32 @@ export interface JoinInfo {
 	/** The vault's folder name on the device that made the link: the suggested folder name on the new device. */
 	vaultName: string;
 	expires: number;
+}
+
+/**
+ * GET `/join/<vault>/<code>/folders` (server 0.1.31+): the vault's top-level folders as the device joining with a
+ * usable person or device code would get them, for the setup program's "what this device keeps" step. Answered
+ * like `/info`: 409 `invite-used` for a code that can't be used (used, expired, cancelled, a widget or recovery
+ * code, a removed person's link, an unknown vault); an older server answers 404.
+ */
+export interface JoinFolders {
+	/**
+	 * Each top-level folder holding at least one file the joiner may see, by name (case-insensitively, A to Z).
+	 * Hidden folders (`.obsidian`, `.trash`…) and files at the vault's top level are left out.
+	 */
+	folders: JoinFolder[];
+}
+
+/** One top-level folder: its name (a path of one part, as `JoinFolderChoice.path` takes it) and what's in it. */
+export interface JoinFolder {
+	name: string;
+	/** Files in it, at any depth, that the joiner would get. */
+	files: number;
+	/**
+	 * The total size of its files other than notes, in bytes: roughly what keeping it here downloads. Notes count
+	 * as 0 (the server keeps them as edits, and knows no size for them); they're small next to pictures and PDFs.
+	 */
+	bytes: number;
 }
 
 /** Who is signed in, as carried in a session token or socket ticket. */

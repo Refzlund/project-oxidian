@@ -6,6 +6,7 @@ import {
 	setupVault,
 	SyncEngine,
 	type EngineEvents,
+	type Ports,
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
@@ -16,7 +17,7 @@ import type OxidianPlugin from '../../main'
 import { loadDevice, saveDevice, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
+import { joinChoicesFor, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
 import { personNoticeText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -119,6 +120,8 @@ export class SyncController {
 			openSettings(this.plugin)
 			new Notice(`Oxidian invite for vault "${params.vault}": finish joining in Oxidian's settings → Sync.`)
 			this.pendingInvite = inviteLink(params.server, params.vault, params.code)
+			// A join file's names belong to its own link, not to this one.
+			this.pendingNames = {}
 			this.emit()
 		})
 		plugin.registerObsidianProtocolHandler('oxidian-setup', (params) => {
@@ -140,10 +143,17 @@ export class SyncController {
 
 	/** An invite link opened from outside Obsidian, waiting for the user to confirm in settings. */
 	pendingInvite = ''
+	/** Names a join file brought with `pendingInvite` (typed in the setup program), to fill the join form with. */
+	pendingNames: { personName?: string; deviceName?: string } = {}
 	/** A fresh server's "Open in Obsidian" link, waiting for the user to finish setting up in settings. */
 	pendingSetup: { server: string; code: string } | null = null
 
-	async start(): Promise<void> {
+	/**
+	 * Starts syncing, when this device has joined a vault.
+	 * @param joinChoices - what this device keeps, chosen before it joined (a join file's): only from `paired`, right
+	 *   after joining, so the engine has them before its first sync
+	 */
+	async start(joinChoices?: Ports['joinChoices']): Promise<void> {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
@@ -160,6 +170,7 @@ export class SyncController {
 			exclusions: settings.exclusions.split('\n').map((l) => l.trim()).filter(Boolean),
 			deviceFiles: settings.deviceFiles.split('\n').map((l) => l.trim()).filter(Boolean),
 			adoptConfig: state.joined === true,
+			joinChoices,
 			presence: { name: settings.displayName || state.deviceName, color: settings.color }
 		})
 		this.engine = engine
@@ -273,10 +284,13 @@ export class SyncController {
 	async join(link: string, deviceName: string, personName?: string): Promise<void> {
 		const invite = parseInvite(link)
 		if (!invite) throw new Error('That is not an Oxidian invite link.')
+		// Read before the code is used: the join file goes once this device has joined.
+		const choices = await joinChoicesFor(this.joinFilePorts(), invite)
 		const keys = await generateKeys()
 		const device = await claimInvite(fetch, invite.server, invite.vault, { code: invite.code, personName, deviceName }, keysFrom(keys))
 		this.pendingInvite = ''
-		await this.paired({ device, keys, deviceName, joined: true })
+		this.pendingNames = {}
+		await this.paired({ device, keys, deviceName, joined: true }, choices ?? undefined)
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
 		const recovery = await this.engine?.api.recovery().catch(() => null)
@@ -290,8 +304,9 @@ export class SyncController {
 
 	/**
 	 * On startup: when this vault holds a join file and this device hasn't joined a vault yet, joins with it as an
-	 * `oxidian-invite` link would — by itself for a device code, through the join form for a new person. Never
-	 * blocks startup, and does nothing on a paired device (except delete its own leftover join file).
+	 * `oxidian-invite` link would — by itself for a device code, or a new person whose name the setup program
+	 * asked; through the join form otherwise. Never blocks startup, and does nothing on a paired device (except
+	 * delete its own leftover join file).
 	 */
 	async joinFromFile(): Promise<void> {
 		if (this.joiningFromFile) return
@@ -328,15 +343,16 @@ export class SyncController {
 			fetch: (url) => fetch(url, { cache: 'no-store' }),
 			yaosEnabled: () => this.yaosEnabled(),
 			deviceName: () => this.defaultDeviceName(),
-			join: (link, deviceName) => this.join(link, deviceName),
-			ask: (link, message) => this.askToJoin(link, message),
+			join: (link, deviceName, personName) => this.join(link, deviceName, personName),
+			ask: (link, message, names) => this.askToJoin(link, message, names),
 			notify: (message, sticky) => void new Notice(message, sticky ? 0 : undefined)
 		}
 	}
 
-	/** Opens the join form with `link` filled in, and tells the person what's left to do. */
-	private askToJoin(link: string, message: string): void {
+	/** Opens the join form with `link` (and any names the join file has) filled in, and tells the person what's left. */
+	private askToJoin(link: string, message: string, names: { personName?: string; deviceName?: string }): void {
 		this.pendingInvite = link
+		this.pendingNames = names
 		openSettings(this.plugin)
 		new Notice(message, 0)
 		this.emit()
@@ -596,9 +612,10 @@ export class SyncController {
 		return Platform.isMacOS ? 'Mac' : 'Computer'
 	}
 
-	private async paired(state: DeviceState): Promise<void> {
+	/** @param joinChoices - see `start` */
+	private async paired(state: DeviceState, joinChoices?: Ports['joinChoices']): Promise<void> {
 		saveDevice(this.plugin.app, state)
-		await this.start()
+		await this.start(joinChoices)
 	}
 
 	private setState(state: SyncState): void {

@@ -517,18 +517,27 @@ export class Sharing {
 	 * couldn't be read, are hidden). Counts only: the paths of files the asker can't see aren't theirs to know.
 	 */
 	previewNewcomer(): { files: number; edit: number; read: number; hidden: number } {
+		const levels = this.newcomerLevels();
+		const counts = { files: levels.length, edit: 0, read: 0, hidden: 0 };
+		for (const { level } of levels) counts[level]++;
+		return counts;
+	}
+
+	/**
+	 * Every live shared file with the level someone invited now would get (see `previewNewcomer`). Never leaves the
+	 * server as such: callers reduce it to counts, or to what the newcomer may see.
+	 */
+	newcomerLevels(): { row: FileRow; level: Level }[] {
 		const ghost = '\u0000newcomer';
 		const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND scope = 'vault'");
 		const notes = new Map<string, Level>();
 		// Held back from those already here: a newcomer starts held too (see addPerson).
 		const held = (row: FileRow) => this.heldBack(row.file_id);
 		for (const row of rows) if (this.isNote(row)) notes.set(row.file_id, held(row) ? 'hidden' : this.levelBy(ghost, row, null, () => 'hidden'));
-		const counts = { files: rows.length, edit: 0, read: 0, hidden: 0 };
-		for (const row of rows) {
-			const level = notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(ghost, row, null, (n) => notes.get(n.file_id) ?? 'hidden'));
-			counts[level]++;
-		}
-		return counts;
+		return rows.map((row) => ({
+			row,
+			level: notes.get(row.file_id) ?? (held(row) ? 'hidden' : this.levelBy(ghost, row, null, (n) => notes.get(n.file_id) ?? 'hidden'))
+		}));
 	}
 
 	/** The owner's live notes that embed this attachment. */

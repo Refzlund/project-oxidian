@@ -39,7 +39,6 @@ const TRASH = '.trash/';
 const NOTE_HEADS_SERVER = '0.1.29';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
-const DEFAULT_QUIET_DAYS = 7;
 const DAY_MS = 86_400_000;
 
 const noPieces = async function* (): AsyncIterable<Uint8Array> {};
@@ -210,7 +209,7 @@ export class SyncEngine {
 			await this.notes.load();
 			this.position = (await this.ports.store.get<number>('position')) ?? 0;
 			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
-			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? DEFAULT_QUIET_DAYS;
+			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
 			await this.finishRemoving();
 			this.ctx.conflictLog = (await this.ports.store.get<{ path: string; at: number }[]>('conflict-log')) ?? [];
 			await this.ctx.staging!.load();
@@ -231,8 +230,25 @@ export class SyncEngine {
 			}
 		})();
 		await this.ready;
+		await this.applyJoinChoices();
 		this.conn.start();
 		this.queuePass();
+	}
+
+	private joinChoicesApplied = false;
+
+	/**
+	 * The choices made before joining (`Ports.joinChoices`), once per engine, before the first pass and before the
+	 * socket opens, so nothing comes down under the old choices. Outside the queue on purpose: nothing is queued
+	 * yet, and a failure here fails `start` rather than letting a pass download a folder the person left out.
+	 * @throws what `setDemandDays` or storing the choices throws
+	 */
+	private async applyJoinChoices(): Promise<void> {
+		const choices = this.ports.joinChoices;
+		if (!choices || this.joinChoicesApplied) return;
+		if (choices.quietDays !== undefined) await this.setDemandDays(choices.quietDays);
+		for (const { path, mode } of choices.folders ?? []) await this.applyDeviceMode(path, mode);
+		this.joinChoicesApplied = true;
 	}
 
 	async stop(): Promise<void> {
@@ -946,16 +962,16 @@ export class SyncEngine {
 		return rec?.placeholder ? { size: rec.placeholder.size } : null;
 	}
 
-	private quietDays = DEFAULT_QUIET_DAYS;
+	private quietDays: number = LIMITS.demandDays;
 
 	/** How many days unused before a file on demand goes back to a placeholder on this device (0: never). */
 	demandDays(): number {
 		return this.quietDays;
 	}
 
-	/** Sets the quiet period: a whole number of days from 1 to 90, or 0 for never. */
+	/** Sets the quiet period: a whole number of days from 1 to `LIMITS.demandDaysMax`, or 0 for never. */
 	async setDemandDays(days: number): Promise<void> {
-		if (!Number.isInteger(days) || days < 0 || days > 90) throw new Error('Choose 1 to 90 days, or never.');
+		if (!Number.isInteger(days) || days < 0 || days > LIMITS.demandDaysMax) throw new Error(`Choose 1 to ${LIMITS.demandDaysMax} days, or never.`);
 		this.quietDays = days;
 		await this.ports.store.set(DEMAND_DAYS, days);
 	}

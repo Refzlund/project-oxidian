@@ -14,7 +14,11 @@ const path = v.pipe(
 	v.maxLength(1024),
 	v.check((p) => !p.startsWith('/') && !p.split('/').some((s) => s === '' || s === '.' || s === '..'), 'bad path')
 );
-const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80));
+const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(LIMITS.nameMax));
+/** A person's or a device's name as the server takes it (trimmed, 1 to `LIMITS.nameMax`). */
+export const NameSchema = name;
+/** A path inside the vault as the server takes it (relative, no empty, `.` or `..` parts). */
+export const VaultPathSchema = path;
 const count = v.pipe(v.number(), v.integer(), v.minValue(0));
 
 export const ChunkRefSchema = v.object({ hash, size: count });

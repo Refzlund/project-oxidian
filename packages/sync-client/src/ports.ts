@@ -1,6 +1,7 @@
 /**
  * The engine talks only to these. The plugin passes Obsidian-backed ones; tests pass in-memory ones.
  */
+import type { DeviceModeSetting } from './device-modes';
 
 export interface Stat {
 	size: number;
@@ -95,6 +96,13 @@ export interface Ports {
 	adoptConfig?: boolean;
 	/** How long an open note's edits are gathered before they go out (default `LIMITS.liveBatchMs`; tests use less). */
 	liveBatchMs?: number;
+	/**
+	 * What this device keeps, chosen before it joined (a ready vault's join file, from the setup program). Applied
+	 * as `setDeviceMode`/`setDemandDays` would, once, by `start` before its first pass, so a folder chosen `skip` never
+	 * comes down and a `demand` folder's files arrive as placeholders. Give it only to the engine that starts right
+	 * after joining; a later start keeps whatever the device has chosen since.
+	 */
+	joinChoices?: { folders?: DeviceModeSetting[]; quietDays?: number };
 	/** Display name and colour for cursors. */
 	presence?: { name: string; color: string };
 	/** For tests: chunk sizes. */

@@ -11,6 +11,10 @@
 	→ KEY: a join code is a bearer secret until it is used. Opening any of these never uses it up; only the
 	  device's POST to `claim` does (so link previews in chat apps can't spend it).
 */
+import * as v from 'valibot';
+import { LIMITS } from './limits';
+import { NameSchema, VaultPathSchema } from './schemas';
+import { DEVICE_MODES, type DeviceMode } from './types';
 
 /** Where a join code is used: the server's address, the vault's id on it, and the code. */
 export interface JoinTarget {
@@ -20,11 +24,57 @@ export interface JoinTarget {
 	code: string;
 }
 
-/** A ready vault's join file, relative to the vault's folder. `.oxidian/` never syncs. */
+/**
+ * A ready vault's join file, relative to the vault's folder. `.oxidian/` never syncs. It is UTF-8 JSON, one object:
+ *
+ *   {
+ *     "server": "https://sync.example.com",   required: the server's origin (`http://` only for a local test server)
+ *     "vault": "family",                       required: the vault's id on it
+ *     "code": "AbCd1234efGH",                  required: the one-time join code (person or device)
+ *     "vaultName": "Family",                   optional: the vault's name, for messages
+ *     "personName": "Basia",                   optional: a NEW person's name (person code only)
+ *     "deviceName": "BASIA-LAPTOP",            optional: this device's name
+ *     "folders": [                             optional: what this device keeps, before anything downloads
+ *       { "path": "Archive", "mode": "skip" },
+ *       { "path": "Library", "mode": "demand" }
+ *     ],
+ *     "quietDays": 7                           optional: days unused before "On demand" files go back to placeholders
+ *   }
+ *
+ * The join page, the setup program and the phone app write it; the plugin reads it on its first start
+ * (`readJoinFile` in the plugin, the optional fields through `joinFileChoices`) and joins with it.
+ *
+ * → KEY: with `personName` (and a person code) the plugin joins BY ITSELF, without its join form; without it a new
+ *   person is asked their name. A device code always joins by itself, as its person.
+ * → KEY: `folders` and `quietDays` are in place before the device's first sync, so a folder set `skip` never
+ *   comes down and a `demand` folder's files arrive as placeholders. Paths are inside the vault, with `/`, any
+ *   depth (the setup program offers the top-level ones: GET `/join/<vault>/<code>/folders`, `JoinFolders`).
+ * → GOTCHA: a bad optional field is IGNORED, never the whole file: the join itself still works, and what was
+ *   ignored falls back to today's behaviour (the name is asked, a folder is kept, the quiet period is the default).
+ *   A bad `folders` entry drops only that entry.
+ */
 export const JOIN_FILE = '.oxidian/join.json';
 
-/** What `JOIN_FILE` holds: the target, and the vault's name as the inviting device knew it. */
-export interface JoinFile extends JoinTarget {
+/** One choice of what a device keeps: a path inside the vault (no leading or trailing `/`) and its mode. */
+export interface JoinFolderChoice {
+	path: string;
+	mode: DeviceMode;
+}
+
+/** The choices a join file may carry besides its target: who joins, as what device, and what it keeps. */
+export interface JoinChoices {
+	/** A new person's name, trimmed, 1 to `LIMITS.nameMax` characters. Used only with a person code. */
+	personName?: string;
+	/** This device's name, trimmed, 1 to `LIMITS.nameMax` characters (else the plugin uses the computer's name). */
+	deviceName?: string;
+	/** Per folder or file: `keep`, `demand` or `skip` (unlisted paths are kept). Later entries for a path win. */
+	folders?: JoinFolderChoice[];
+	/** Whole days from 0 (never) to `LIMITS.demandDaysMax`; absent: `LIMITS.demandDays`. */
+	quietDays?: number;
+}
+
+/** What `JOIN_FILE` holds: the target, the vault's name as the inviting device knew it, and the choices. */
+export interface JoinFile extends JoinTarget, JoinChoices {
 	vaultName?: string;
 }
 
@@ -47,6 +97,44 @@ const cleanServer = (server: string): string | null => {
 export function joinTarget(server: string, vault: string, code: string): JoinTarget | null {
 	const origin = cleanServer(server);
 	return origin && VAULT.test(vault) && CODE.test(code) ? { server: origin, vault, code } : null;
+}
+
+/**
+ * @description The choices in a parsed join file, each checked on its own: a field that is missing or not usable
+ *   is left out (see `JOIN_FILE`), so a damaged choice never stops the join. Names are trimmed as the server
+ *   trims them; a folder in a hidden top-level folder (`.obsidian`, `.oxidian`, `.trash`) is dropped, since only
+ *   the vault's own folders are this device's to choose.
+ * @param raw - the file's JSON object
+ * @returns only the usable fields (none of them `undefined`)
+ * @example joinFileChoices({ personName: ' Basia ', folders: [{ path: 'Archive', mode: 'skip' }, { path: '../x', mode: 'skip' }], quietDays: 400 })
+ *   → { personName: 'Basia', folders: [{ path: 'Archive', mode: 'skip' }] }
+ */
+export function joinFileChoices(raw: Record<string, unknown>): JoinChoices {
+	const choices: JoinChoices = {};
+	const name = (value: unknown) => {
+		const parsed = v.safeParse(NameSchema, value);
+		return parsed.success ? parsed.output : undefined;
+	};
+	const personName = name(raw.personName);
+	if (personName) choices.personName = personName;
+	const deviceName = name(raw.deviceName);
+	if (deviceName) choices.deviceName = deviceName;
+
+	if (Array.isArray(raw.folders)) choices.folders = raw.folders.flatMap(folderChoice);
+
+	const days = raw.quietDays;
+	if (typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= LIMITS.demandDaysMax) choices.quietDays = days;
+	return choices;
+}
+
+/** One `folders` entry, tidied (no trailing `/`), or nothing when it can't be used. */
+function folderChoice(entry: unknown): JoinFolderChoice[] {
+	if (!entry || typeof entry !== 'object') return [];
+	const { path, mode } = entry as Record<string, unknown>;
+	if (typeof path !== 'string' || !(DEVICE_MODES as readonly unknown[]).includes(mode)) return [];
+	const tidy = path.replace(/\/+$/, '');
+	if (!v.safeParse(VaultPathSchema, tidy).success || tidy.startsWith('.')) return [];
+	return [{ path: tidy, mode: mode as DeviceMode }];
 }
 
 /** @description The join page's address: `<server>/join/<vault>/<code>`. */

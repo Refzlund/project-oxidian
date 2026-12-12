@@ -15,6 +15,7 @@ import {
 	SERVER_REPO,
 	installerFileName,
 	joinTarget,
+	type JoinFolders,
 	type JoinInfo,
 	LIMITS,
 	MissingRequest,
@@ -433,15 +434,16 @@ async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp)
 
 // ── Join page ── (see join.ts; nothing here uses a code up)
 
-const JOIN = /^\/join\/([A-Za-z0-9-][A-Za-z0-9_-]{0,63})\/([A-Za-z0-9_-]{8,64})(?:\/(vault\.zip|setup\.exe|info))?\/?$/;
+const JOIN = /^\/join\/([A-Za-z0-9-][A-Za-z0-9_-]{0,63})\/([A-Za-z0-9_-]{8,64})(?:\/(vault\.zip|setup\.exe|info|folders))?\/?$/;
 
 const noStore = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' };
 const html = (body: string, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...noStore } });
 
 /**
- * @description Serves a join link: the page, its JSON (`info`, for the companion app), the ready vault, or the
- *   Windows setup program. Every answer for an unusable code is the page saying the link no longer works.
- * @param what - '' for the page, 'info', 'vault.zip' or 'setup.exe'
+ * @description Serves a join link: the page, its JSON (`info`, for the companion app; `folders`, for the setup
+ *   program's "what this device keeps" step), the ready vault, or the Windows setup program. Every answer for an
+ *   unusable code is the page saying the link no longer works (the JSON ones: 409 `invite-used`).
+ * @param what - '' for the page, 'info', 'folders', 'vault.zip' or 'setup.exe'
  */
 async function joinRoute(request: Request, platform: Platform, vaultId: string, code: string, what: string): Promise<Response> {
 	const origin = new URL(request.url).origin;
@@ -455,6 +457,14 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 	};
 	const info = vault ? await ask<JoinInfo>('peekInvite', code) : null;
 	if (what === 'info') return info ? json(info) : fail('invite-used');
+	if (what === 'folders') {
+		const folders = info ? await ask<JoinFolders>('joinFolders', code) : null;
+		if (!folders) return fail('invite-used');
+		// Folder names are the vault's: never kept by a cache between the setup program and the server.
+		const answer = json(folders);
+		for (const [k, v] of Object.entries(noStore)) answer.headers.set(k, v);
+		return answer;
+	}
 	const family = deviceFamily(request.headers.get('user-agent') ?? '');
 	if (!target || !info) return html(joinPage({ server: origin, vault: vaultId, code }, null, family, { vault: false }), 404);
 
