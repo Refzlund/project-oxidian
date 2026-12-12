@@ -5,7 +5,7 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { minimizeConstrained, type Constraints } from './constrained'
+import { minimizeConstrained, sharpenKKT, type Constraints } from './constrained'
 import { unbounded, type Box } from './minimize-nd'
 
 /** The minimum, failing the test when there is none. */
@@ -78,6 +78,20 @@ describe('Hock–Schittkowski', () => {
 		expect(x[1]).toBeCloseTo(4.74299963, 5)
 		expect(x[2]).toBeCloseTo(3.82114998, 5)
 		expect(x[3]).toBeCloseTo(1.37940829, 5)
+	})
+})
+
+describe('the KKT sharpening', () => {
+	test("is refused when it would leave the box: the conditions' own solution may lie outside it", () => {
+		// (x − 2)² + y² on x + y = 1 solves its conditions at (1.5, −0.5); with x ≤ 1 the answer is (1, 0), and a
+		// point just inside the bound mustn't be sharpened out past it.
+		const f = ([a, b]: readonly number[]) => (a - 2) ** 2 + b * b
+		const box: Box = { lo: [-Infinity, -Infinity], hi: [1, Infinity] }
+		const from = [0.9999, 0.0001]
+		expect(sharpenKKT(f, box, { equalities: [([a, b]) => a + b - 1], inequalities: [] }, from, [1], [])).toEqual(from)
+		// Without the bound it does go there.
+		const free = sharpenKKT(f, unbounded(2), { equalities: [([a, b]) => a + b - 1], inequalities: [] }, from, [1], [])
+		expect(free).toEqual([1.5, -0.5].map((v) => expect.closeTo(v, 12)))
 	})
 })
 

@@ -110,7 +110,7 @@ export function minimizeConstrained(f: VectorFunction, n: number, box: Box, cons
  * @param mu - the inequalities' multipliers from the runs
  * @returns the sharper point, or `x` as it was
  */
-function sharpenKKT(f: VectorFunction, box: Box, constraints: Constraints, x: number[], lambda: number[], mu: number[]): number[] {
+export function sharpenKKT(f: VectorFunction, box: Box, constraints: Constraints, x: number[], lambda: number[], mu: number[]): number[] {
 	const tolerance = feasibleWithin(x)
 	const active = constraints.inequalities.map((g, j) => j).filter((j) => mu[j] > 0 || constraints.inequalities[j](x) > -tolerance)
 	const parts = [...constraints.equalities, ...active.map((j) => constraints.inequalities[j])]
@@ -139,6 +139,9 @@ function sharpenKKT(f: VectorFunction, box: Box, constraints: Constraints, x: nu
 	// An inequality taken as active whose multiplier comes out negative isn't holding the point back: the
 	// minimum is inside it, and pinning the point to it would move it off the minimum.
 	const signed = solved.p.slice(free.length + constraints.equalities.length).every((m) => m >= 0)
+	// → NOTE: no test reaches this one: Levenberg–Marquardt lowers the conditions' residual, which holds the
+	//   constraints' own residuals, so in every case tried the constraints were met better, not worse. It stays
+	//   as the contract's last line; a mutant that drops it survives the suite.
 	const met = violation(constraints, point) <= Math.max(violation(constraints, x), tolerance * 1e-3)
 	return inside && signed && met ? point : x
 }
