@@ -11,6 +11,7 @@
 	  used is checked against Google Sheets' answers in the tests; see `formulajs.ts`.
 */
 
+import { calculusFunctions } from '../../../math/functions/calculus'
 import { complexFunctions } from '../../../math/functions/complex'
 import { constantFunctions } from '../../../math/functions/constants'
 import { differentialFunctions } from '../../../math/functions/differential'
@@ -138,6 +139,7 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = lazy
 		...mathFunctions,
 		...symbolicFunctions,
 		...solveFunctions,
+		...calculusFunctions,
 		...trigonometryFunctions,
 		...conditionalFunctions,
 		...statisticsFunctions,

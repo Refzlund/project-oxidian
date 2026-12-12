@@ -979,3 +979,60 @@ describe('marks stay whole through drags, cuts and pastes', () => {
 		expect(v.state.doc.toString()).toBe('a <o-1>b' + rules)
 	})
 })
+
+describe('pasting spreadsheet cells', async () => {
+	const { pasteTable } = await import('./table-paste')
+	const parser = new new Window().DOMParser() as unknown as import('../sheets/clipboard').HtmlParser
+	const sheets = (rows: string[]) => `<google-sheets-html-origin><table>${rows.map((r) => `<tr>${r}</tr>`).join('')}</table>`
+	const html = sheets(['<td>Item</td><td>Cost</td>', '<td style="background-color:#ffff00">Rent</td><td style="color:#ff0000">x</td>'])
+
+	test('the table goes on its own lines, with its rules in the section; a style the note has reuses its mark', () => {
+		const v = view('Intro|\nafter' + section('o-1: #ff0000'))
+		expect(pasteTable(asView(v), html, parser)).toBe(true)
+		expect(written(v.state)).toBe(
+			'Intro\n\n| Item | Cost |\n| --- | --- |\n| <o-2>Rent</o-2> | <o-1>x</o-1> |\n|\nafter' + section('o-1: #ff0000', 'o-2: fill #ffff00')
+		)
+	})
+
+	test('it replaces the selection, and one undo takes the table and its rules away', () => {
+		const v = new FakeView(editorState('[old]', [...extensions(), history()]))
+		pasteTable(asView(v), html, parser)
+		// (At the note's end the cursor goes below a blank line: on the line right under the table, typing would add a row.)
+		expect(written(v.state)).toBe('| Item | Cost |\n| --- | --- |\n| <o-1>Rent</o-1> | <o-2>x</o-2> |\n\n|' + section('o-1: fill #ffff00', 'o-2: #ff0000'))
+		undo({ state: v.state, dispatch: (tr) => v.dispatch(tr) })
+		expect(v.state.doc.toString()).toBe('old')
+	})
+
+	test('pasted on the line under a paragraph, a blank line is put between them', () => {
+		const v = view('Intro\n|')
+		pasteTable(asView(v), html, parser)
+		expect(v.state.doc.toString().startsWith('Intro\n\n| Item | Cost |')).toBe(true)
+	})
+
+	test('with a blank line below, the cursor goes onto it, off the table', () => {
+		const v = view('|\n\nnext')
+		pasteTable(asView(v), html, parser)
+		expect(written(v.state).split('<!--')[0]).toBe('| Item | Cost |\n| --- | --- |\n| <o-1>Rent</o-1> | <o-2>x</o-2> |\n|\nnext\n\n')
+	})
+
+	test('inside a code block, and where only the older syntax can be written, the paste is left to Obsidian', () => {
+		const code = view('```\n|\n```')
+		expect(pasteTable(asView(code), html, parser)).toBe(false)
+		expect(code.state.doc.toString()).toBe('```\n\n```')
+		const legacy = view('|', 'legacy')
+		expect(pasteTable(asView(legacy), html, parser)).toBe(false)
+	})
+})
+
+describe('an editor whose text keeps its own rules (a drawing text box)', async () => {
+	const { StyleWriter } = await import('./format-section')
+	test('writes marks with their rules into its own text, though it isn’t a note', () => {
+		const v = view('[x]', 'legacy')
+		expect(new StyleWriter(asView(v)).marks).toBe(false)
+		const writer = new StyleWriter(asView(v), true, true)
+		expect(writer.marks).toBe(true)
+		const [open, close] = writer.markersFor({ cell: { fill: 'yellow' } })
+		v.dispatch({ changes: { from: 0, to: 1, insert: `${open}x${close}` }, effects: writer.effects() })
+		expect(v.state.doc.toString()).toBe('<o-1>x</o-1>' + section('o-1: fill yellow'))
+	})
+})

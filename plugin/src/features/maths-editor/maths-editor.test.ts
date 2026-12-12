@@ -275,6 +275,34 @@ describe('MathLive in this runtime', () => {
 		expect(runtime.renderStatic(doc, sum, true).innerHTML).toBe(markup(`\\displaystyle ${sum}`))
 	})
 
+	test('a name’s box is drawn as the field draws it, and the scratch field reads it as a field does', () => {
+		const drawn = runtime.renderStatic(window.document as unknown as Document, '2\\mathit{budget}', false)
+		expect([drawn.textContent?.includes('budget'), !!drawn.querySelector('.ML__error')]).toEqual([true, false])
+		// A field with the box writes the subscript after it as `_1` (one without it keeps `_{1}`).
+		expect(runtime.fieldValue('\\oxidianName{budget}_{1}')).toBe('\\oxidianName{budget}_1')
+	})
+
+	test('a name’s box is one from the field’s first reading of its value, and again once it is put back, the caret kept', async () => {
+		const field = runtime.createField(window.document as unknown as Document, { display: false, phone: false })
+		field.value = '2\\oxidianName{budget}+1'
+		body().appendChild(field)
+		// Before the mount event, where `openField` places the caret (from a click too): offsets 2 to 8 are the
+		// box's letters, 9 is after the box, then `+` and `1`. Read without the box, it has one more.
+		expect(field.lastOffset).toBe(11)
+		await settle()
+		field.focus()
+		field.position = 9
+		// Taken out and put back, as CodeMirror redrawing a line does: mounted with MathLive's defaults.
+		field.remove()
+		body().appendChild(field)
+		await settle()
+		field.focus()
+		expect(field.position).toBe(9)
+		await keyInField(field, 'Backspace')
+		expect(field.getValue('latex')).toBe('2+1')
+		field.remove()
+	})
+
 	test('a formula MathLive can’t draw shows its LaTeX, and is reported once', async () => {
 		const mathlive = await importMathLive()
 		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), styles)
@@ -573,6 +601,34 @@ describe('entering and leaving a formula', () => {
 })
 
 describe('editing in a field', () => {
+	test('a word variable is one box: entered and left, the note is as it was; the arrows step over it', async () => {
+		const view = editor('Area $\\mathit{budget}\\cdot 2$| now')
+		expect(runtime.carries('\\mathit{budget}\\cdot 2')).toBe(true)
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		expect(field.getValue('latex')).toBe('\\oxidianName{budget}\\cdot2')
+		field.position = field.lastOffset
+		keyInNote(view, 'ArrowRight')
+		expect(view.state.doc.toString()).toBe('Area $\\mathit{budget}\\cdot 2$ now')
+		keyInNote(view, 'ArrowLeft')
+		const [again] = fieldsOf(view)
+		again.position = 0
+		await keyInField(again, 'ArrowRight')
+		await typeInField(again, 'x')
+		expect(view.state.doc.toString()).toBe('Area $\\mathit{budget}x\\cdot2$ now')
+		view.destroy()
+	})
+
+	test('Backspace takes a word variable’s box whole, as one step of the note’s undo', async () => {
+		const view = editor('Area $2\\mathit{budget}$| now')
+		keyInNote(view, 'ArrowLeft')
+		await keyInField(fieldsOf(view)[0], 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $2$ now')
+		undo(view)
+		expect(view.state.doc.toString()).toBe('Area $2\\mathit{budget}$ now')
+		view.destroy()
+	})
+
 	test('each keystroke is a change to the note as it lands, and the same field stays (focus and caret kept)', async () => {
 		const view = editor('Area $x$| now')
 		keyInNote(view, 'ArrowLeft')

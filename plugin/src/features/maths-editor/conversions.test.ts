@@ -12,19 +12,22 @@ const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts,
 const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
-/** A field on its own, with typing set up as the settings say (`off`: the conversions turned off). */
-async function fieldWith(off: string[] = []): Promise<Field> {
-	const field = new runtime.mathlive.MathfieldElement()
-	configureTyping(field, new Set(off))
+/**
+ * A field on its own, made as the editor makes its fields (names' boxes and all), with typing set up as the
+ * settings say (`off`: the conversions turned off).
+ */
+async function fieldWith(off: string[] = [], names: string[] = []): Promise<Field> {
+	const field = runtime.createField(window.document as unknown as Document, { display: true, phone: false })
+	configureTyping(field, new Set(off), () => new Set(names))
 	body().appendChild(field)
 	await settle()
 	field.focus()
 	return field
 }
 
-/** What typing `text` into a new field gives (its LaTeX). */
-async function typed(text: string, off: string[] = []): Promise<string> {
-	const field = await fieldWith(off)
+/** What typing `text` into a new field gives (its LaTeX), the variables named `names` assigned above it. */
+async function typed(text: string, off: string[] = [], names: string[] = []): Promise<string> {
+	const field = await fieldWith(off, names)
 	await typeInField(field, text)
 	const latex = field.getValue('latex')
 	field.remove()
@@ -264,6 +267,72 @@ describe('typing in a field', () => {
 		expect(field.getValue('latex')).toBe('\\text{api b}')
 		field.remove()
 		expect(await typed('\\alpha ')).toBe('\\alpha')
+	})
+
+	test('a word that is a variable’s name becomes that variable’s box, at a boundary or after the pause', async () => {
+		expect(await typed('2budget+', [], ['budget'])).toBe('2\\oxidianName{budget}+')
+		const paused = await fieldWith([], ['budget'])
+		await typeInField(paused, 'budget')
+		await new Promise((resolve) => setTimeout(resolve, wordPause + 50))
+		expect(paused.getValue('latex')).toBe('\\oxidianName{budget}')
+		paused.remove()
+	})
+
+	test('not part of a name, nor a single letter, nor after `$`; a word that converts wins over a name', async () => {
+		expect(await typed('bud+', [], ['budget'])).toBe('bud+')
+		expect(await typed('budgets+', [], ['budget'])).toBe('budgets+')
+		expect(await typed('x+', [], ['x'])).toBe('x+')
+		expect(await typed('$budget+', [], ['budget'])).toBe('\\$budget+')
+		expect(await typed('pi+', [], ['pi'])).toBe('\\pi+')
+	})
+
+	test('two names side by side are two boxes, a thin space between, before or after the one there', async () => {
+		expect(await typed('rate budget+', [], ['rate', 'budget'])).toBe('\\oxidianName{rate}\\,\\oxidianName{budget}+')
+		// A symbol beside a name, or a name after another further back: no space.
+		expect(await typed('rate pi+', [], ['rate'])).toBe('\\oxidianName{rate}\\pi+')
+		expect(await typed('rate+budget+', [], ['rate', 'budget'])).toBe('\\oxidianName{rate}+\\oxidianName{budget}+')
+		const before = await fieldWith([], ['budget'])
+		before.value = '\\oxidianName{rate}'
+		before.position = 0
+		await typeInField(before, 'budget ')
+		expect(before.getValue('latex')).toBe('\\oxidianName{budget}\\,\\oxidianName{rate}')
+		before.remove()
+	})
+
+	test('what is typed right after a box is plain', async () => {
+		expect(await typed('budget(1+1)', [], ['budget'])).toBe('\\oxidianName{budget}\\left(1+1\\right)')
+	})
+
+	test('what is typed right after an italic letter is plain, also once the field is put back', async () => {
+		const field = await fieldWith()
+		field.value = '2\\mathit{x}'
+		field.position = field.lastOffset
+		await typeInField(field, '(1)')
+		expect(field.getValue('latex')).toBe('2\\mathit{x}\\left(1\\right)')
+		// Taken out and put back, as CodeMirror redrawing a line does: mounted with MathLive's defaults.
+		field.remove()
+		body().appendChild(field)
+		await settle()
+		field.focus()
+		// Right after the letter again.
+		field.position = 2
+		await typeInField(field, 'y')
+		expect(field.getValue('latex')).toBe('2\\mathit{x}y\\left(1\\right)')
+		field.remove()
+	})
+
+	test('a unit’s or bold letters typed on go on in their style, as MathLive has it', async () => {
+		for (const [value, key, latex] of [
+			['5\\,\\mathrm{k}', 'g', '5\\,\\mathrm{kg}'],
+			['\\mathbf{v}', 'w', '\\mathbf{vw}']
+		]) {
+			const field = await fieldWith()
+			field.value = value
+			field.position = field.lastOffset
+			await typeInField(field, key)
+			expect([value, field.getValue('latex')]).toEqual([value, latex])
+			field.remove()
+		}
 	})
 
 	test('each conversion can be turned off', async () => {

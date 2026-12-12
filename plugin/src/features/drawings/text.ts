@@ -5,6 +5,7 @@ import { setAnswerContent, typesetLatex } from '../variables/typeset'
 import { scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
+import { styleMarksByOwnRules } from '../formatting/section-commands'
 
 /**
  * The values of one drawing block, worked out from the whole note it's in (`noteText`), as the
@@ -60,6 +61,8 @@ export function renderDrawingText(
 	}
 
 	void MarkdownRenderer.render(app, markdown, target, sourcePath, component).then(() => {
+		// (A table's cell looks: the text box keeps their rules at the end of its own Markdown, not the note's.)
+		if (!cancelled) styleMarksByOwnRules(target, text)
 		if (cancelled || !local || !placed) return
 		const walker = target.doc.createTreeWalker(target, NodeFilter.SHOW_TEXT)
 		const nodes: Text[] = []

@@ -868,6 +868,11 @@ body:not(.is-mobile) .oxidian-format-bar {
 	bottom: calc(var(--size-4-4) + var(--oxidian-format-bar-lift, 0px) + var(--size-4-10, 40px) + var(--size-4-2));
 }
 
+/* The table style bar (fill, borders, numbers, merge): one row above the table bar. */
+.oxidian-format-bar.oxidian-table-style-bar {
+	bottom: calc(var(--size-4-4) + var(--oxidian-format-bar-lift, 0px) + 2 * (var(--size-4-10, 40px) + var(--size-4-2)));
+}
+
 /* Options Obsidian wouldn't run at this cell (moving the last row down, say). */
 .oxidian-table-bar .oxidian-format-item.is-disabled {
 	opacity: 0.4;
@@ -4671,4 +4676,29 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 /* The Sharing view's modal: wide enough for the tree and its details side by side. */
 .modal.oxidian-sharing-modal {
 	width: min(960px, 94vw);
+}
+
+/* The table style bar in a drawing (a table being edited in a text box): one row above its table bar. */
+.oxidian-drawing-editor .oxidian-format-bar.oxidian-table-style-bar {
+	--oxidian-drawing-style-row: 48px;
+	right: var(--oxidian-drawing-inset);
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row) + 96px);
+	z-index: 3;
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset));
+}
+
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above.is-open) .oxidian-format-bar.oxidian-table-style-bar,
+.oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above.has-active) .oxidian-format-bar.oxidian-table-style-bar {
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row) + 96px + 52px);
+}
+
+@container (max-width: 480px) {
+	.oxidian-drawing-editor .oxidian-format-bar.oxidian-table-style-bar {
+		--oxidian-drawing-style-row: 104px;
+	}
+}
+
+/* (Only a mount point: the bar inside it is placed against the drawing editor.) */
+.oxidian-drawing-table-style-host {
+	display: contents;
 }

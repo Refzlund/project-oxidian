@@ -8,7 +8,10 @@
 
 	→ Line by line: Markdown emphasis can't span paragraphs. A line's list, heading or quote mark stays
 	  outside the wrapper; table rows and blank lines are left as they are.
+	→ A text's own rules section (its table cells' looks, at its end: `splitOwnRules`) is left as it is.
 */
+
+import { splitOwnRules } from './format'
 
 /** The kinds a whole text can be toggled to, with their Markdown. */
 export const wholeTextMarkers = { bold: '**', italic: '*' } as const
@@ -48,7 +51,7 @@ function rewrap(line: string, marker: string, wrap: boolean): string {
 /** Whether every wrappable line of every text is already in `kind` (and there's at least one). */
 export function allFormatted(texts: readonly string[], kind: WholeTextKind): boolean {
 	const marker = wholeTextMarkers[kind]
-	const lines = texts.flatMap((text) => text.split('\n')).filter(wrappable)
+	const lines = texts.flatMap((text) => splitOwnRules(text).body.split('\n')).filter(wrappable)
 	return lines.length > 0 && lines.every((line) => isWrapped(lead.exec(line)![2], marker))
 }
 
@@ -59,15 +62,18 @@ export function allFormatted(texts: readonly string[], kind: WholeTextKind): boo
 export function toggleWholeTexts(texts: readonly string[], kind: WholeTextKind): string[] {
 	const marker = wholeTextMarkers[kind]
 	const unwrap = allFormatted(texts, kind)
-	return texts.map((text) =>
-		text
-			.split('\n')
-			.map((line) => {
-				if (!wrappable(line)) return line
-				const wrapped = isWrapped(lead.exec(line)![2], marker)
-				if (unwrap) return wrapped ? rewrap(line, marker, false) : line
-				return wrapped ? line : rewrap(line, marker, true)
-			})
-			.join('\n')
-	)
+	return texts.map((text) => {
+		const { body, rules } = splitOwnRules(text)
+		return (
+			body
+				.split('\n')
+				.map((line) => {
+					if (!wrappable(line)) return line
+					const wrapped = isWrapped(lead.exec(line)![2], marker)
+					if (unwrap) return wrapped ? rewrap(line, marker, false) : line
+					return wrapped ? line : rewrap(line, marker, true)
+				})
+				.join('\n') + rules
+		)
+	})
 }

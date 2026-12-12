@@ -17,6 +17,7 @@
 
 import type { BranchStyle, CenterStyle, MindColors, MindLayout, MindLink, MindSpacing, NodeStyle } from '@oxidian/drawing/mind'
 import { parseColor } from '../../shared/colors'
+import { withoutFormatting } from './format'
 import type { BoxElement, DrawingElement } from './model'
 
 // The stored fields of `el.mind` are part of the drawing format, so they live in `@oxidian/drawing`.
@@ -661,9 +662,12 @@ export const estimateText: MeasureText = (text, fontSize) => text.length * fontS
 /** How high a line of an idea's text is, for its font size (the drawing's labels' line height, `styles.css`). */
 const lineHeight = 1.4
 
-/** The text of a bit of Markdown, as it reads: links as their text, without the marks around words. */
+/**
+ * The text of a bit of Markdown, as it reads: links as their text, without the marks around words (nor a
+ * table's `<o-N>` marks and their rules: `withoutFormatting`).
+ */
 export function plainText(md: string): string {
-	return md
+	return withoutFormatting(md)
 		.replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, target: string, alias?: string) => alias || target)
 		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
 		.replace(/\*\*|__|~~|==|`/g, '')

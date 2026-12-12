@@ -15,6 +15,7 @@
 	import { themeColors } from '../formatting/extended'
 	import { focusIsText, onFocusLeavingText, type TextEditor } from './markdown-editor'
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
+	import { TableStyleBar } from '../formatting/table-style-bar'
 	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
 	import { toggleTask } from './tasks'
 	import { drawIcon } from './icon-picker'
@@ -77,6 +78,7 @@
 		isPlot,
 		isStroke,
 		newId,
+		hasWords,
 		type BindableKey,
 		type BoxElement,
 		type ChartElement,
@@ -1589,7 +1591,9 @@
 		editing = null
 		const before = editBefore
 		editBefore = null
-		const text = editText.replace(/\s+$/, '')
+		// (A text left with no words but its rules, as a table emptied by hand, is empty: its rules go with it.)
+		const typed = editText.replace(/\s+$/, '')
+		const text = hasWords(typed) ? typed : ''
 		const el = elements.find((x) => x.id === id)
 		if (!el) return
 		// (An existing text left as it was: no undo step, nothing to save.)
@@ -2115,7 +2119,7 @@
 	let formatterVersion = $state(0)
 	let formatterHost: HTMLElement | undefined = $state()
 	/** What it's for: one selected element with text, not being edited. (Empty text: the bar opens the editor instead.) */
-	const formatterTarget = $derived(!editing && single && holdsText(single) && single.text?.trim() ? single : null)
+	const formatterTarget = $derived(!editing && single && holdsText(single) && hasWords(single.text) ? single : null)
 
 	$effect(() => {
 		const host = formatterHost
@@ -2215,6 +2219,36 @@
 		if (cell) runTableOption(cell, option)
 		tableVersion++
 	}
+
+	/**
+	 * The table style bar (fill, borders, numbers, merge, …), as in notes, one row above the table bar. The text
+	 * box keeps its cells' rules at the end of its own Markdown (`ownSection`), not in the note.
+	 */
+	let tableStyleBar: TableStyleBar | null = null
+	function mountTableStyleBar(host: HTMLElement) {
+		const bar = new TableStyleBar(host.ownerDocument, {
+			view: () => textEditor?.view ?? null,
+			cell: () => (editing ? (textEditor?.tableCell() ?? null) : null),
+			hover: () => session.options.menusOnHover,
+			showActive: () => session.options.showActiveStyle,
+			ownSection: true
+		})
+		host.append(bar.dom)
+		tableStyleBar = bar
+		// (Untracked: what it reads would otherwise make the attachment rebuild the bar, dropping a held painter.)
+		untrack(() => bar.refresh())
+		return () => {
+			bar.destroy()
+			if (tableStyleBar === bar) tableStyleBar = null
+		}
+	}
+	// (Its buttons follow the cell and the selection, as the table bar's do.)
+	$effect(() => {
+		void editorVersion
+		void tableVersion
+		void tableCell
+		tableStyleBar?.refresh()
+	})
 
 	/** The editor the bar's options act on: the one being edited, or the hidden one. */
 	const formatView = $derived.by(() => textEditor?.view ?? formatter?.view ?? null)
@@ -2611,7 +2645,7 @@
 	 * field). False when it's Obsidian's to do, or there's no text to format.
 	 */
 	function formatWholeTexts(kind: WholeTextKind): boolean {
-		const texts = selectedElements.filter((el) => holdsText(el) && el.text?.trim())
+		const texts = selectedElements.filter((el) => holdsText(el) && hasWords(el.text))
 		if (!texts.length || (texts.length === 1 && formatter)) return false
 		const next = toggleWholeTexts(texts.map((el) => el.text ?? ''), kind)
 		const byId = new Map(texts.map((el, i) => [el.id, next[i]]))
@@ -3440,7 +3474,7 @@
 	/** Where a line's label is and how big, from the text being typed while it's edited. Null without one. */
 	function labelLayout(el: PathElement, line: Point[]): { center: Point; size: { w: number; h: number }; box: Rect } | null {
 		const text = el.id === editing ? editText : el.text
-		if (!text?.trim()) return null
+		if (!hasWords(text)) return null
 		const fontSize = el.fontSize ?? defaultLabelSize
 		const size = el.id === editing ? estimateLabelSize(text, fontSize) : (labelSizes.get(el.id) ?? estimateLabelSize(text, fontSize))
 		const center = pointAlong(line, labelAtOf(el))
@@ -5221,6 +5255,10 @@
 				</div>
 				<button type="button" class="oxidian-format-toggle clickable-icon" aria-label="Table" aria-expanded={tableOpen} {@attach styleButton({ run: () => (tableOpen = !tableOpen) })} {@attach icon('lucide-table')}></button>
 			</div>
+		{/if}
+
+		{#if tableCell}
+			<div class="oxidian-drawing-table-style-host" {@attach mountTableStyleBar}></div>
 		{/if}
 
 		<!-- The text bar: the notes' formatting options for drawing text, above the style button. Not editing,

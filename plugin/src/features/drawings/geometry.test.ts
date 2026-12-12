@@ -10,6 +10,8 @@ describe('hit testing', () => {
 		expect(hits(rect(), { x: 2, y: 25 })).toBe(true)
 		expect(hits(rect({ fill: 'red' }), { x: 50, y: 25 })).toBe(true)
 		expect(hits(rect({ text: 'Label' }), { x: 50, y: 25 })).toBe(true)
+		// A text with nothing but a table's rules left is empty.
+		expect(hits(rect({ text: '\n\n<!-- oxidian-format\no-1: fill red\n-->' }), { x: 50, y: 25 })).toBe(false)
 	})
 
 	test('images are picked anywhere on them', () => {

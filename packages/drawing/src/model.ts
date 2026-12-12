@@ -194,5 +194,44 @@ export function isElement(value: unknown): value is DrawingElement {
 	return true;
 }
 
+/*
+	A text box's own rules: its table cells' looks (`<o-N>` marks) keep their rules in a section at the end of
+	its own text, as a note keeps its own (the plugin's `marks.ts` `findSection` reads both).
+*/
+
+/**
+ * The rules section ending a text: a `<!-- oxidian-format` line (up to 3 spaces before it, any after) up to
+ * the first `-->` line after it, with only blank space after that. As `findSection` reads a note's: an
+ * example written earlier (in a code block, say) isn't it. Line breaks may be `\r\n`.
+ */
+const ownRulesAtEnd = /(?:^|\n) {0,3}<!-- oxidian-format[ \t]*\r?\n(?:(?![ \t]*-->[ \t]*\r?\n)(?!.*<!-- oxidian-format)[^\n]*\n)*?[ \t]*-->[ \t]*\s*$/;
+
+/** An `<o-N>` or `</o-N>` mark tag (not an escaped `\<o-N>`). */
+const markTag = /(?<!\\)<\/?o-\d{1,6}>/g;
+
+/**
+ * A text split into its words and the rules section ending it (see `ownRulesAtEnd`), the blank lines before
+ * the section going with it. `rules` is empty when there's none; `body + rules` is the text.
+ */
+export function splitOwnRules(text: string): { body: string; rules: string } {
+	const found = ownRulesAtEnd.exec(text);
+	if (!found) return { body: text, rules: '' };
+	let start = found.index;
+	while (start > 0 && (text[start - 1] === '\n' || text[start - 1] === '\r')) start--;
+	return { body: text.slice(0, start), rules: text.slice(start) };
+}
+
+/**
+ * A text without its formatting, for where only its words count (the text section, a copy for a note, a
+ * mind map's sizes and lists): its `<o-N>` marks and the rules section ending it. Escaped, those rules would
+ * show as text in a note; as they are, they'd decide what the note's own marks look like.
+ */
+export function withoutFormatting(text: string): string {
+	return splitOwnRules(text).body.replace(markTag, '');
+}
+
+/** Whether a text has words in it: more than blank space and a rules section (an emptied table's, say). */
+export const hasWords = (text: unknown): text is string => typeof text === 'string' && splitOwnRules(text).body.trim() !== '';
+
 /** Elements with text in them, in the order they are saved. */
-export const textsOf = (drawing: Drawing) => drawing.elements.filter((el) => typeof el.text === 'string' && el.text.trim() !== '');
+export const textsOf = (drawing: Drawing) => drawing.elements.filter((el) => hasWords(el.text));

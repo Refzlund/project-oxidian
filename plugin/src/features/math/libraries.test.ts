@@ -32,7 +32,7 @@ async function filesMatching(pattern: RegExp): Promise<string[]> {
 
 test('only engines/jobs imports mathjs or nerdamer', async () => {
 	// The job files are listed rather than skipped, so the check is shown to see an import when there is one.
-	expect(await filesMatching(libraryImport)).toEqual(['features/math/engines/jobs/mathjs.ts', 'features/math/engines/jobs/nerdamer-solve.ts', 'features/math/engines/jobs/nerdamer.ts'])
+	expect(await filesMatching(libraryImport)).toEqual(['features/math/engines/jobs/calculus.ts', 'features/math/engines/jobs/mathjs.ts', 'features/math/engines/jobs/nerdamer-solve.ts', 'features/math/engines/jobs/nerdamer.ts'])
 })
 
 test('only the worker imports job files or the worker code by value', async () => {

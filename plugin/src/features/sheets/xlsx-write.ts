@@ -117,6 +117,8 @@ const notInExcel = new Set([
 for (const name of ['SIMPLIFY', 'EXPAND', 'FACTOR', 'COLLECT', 'CANCEL', 'SUBS']) notInExcel.add(name)
 // SOLVE and INTERVAL (`math/functions/solve.ts`, likewise not importable here).
 for (const name of ['SOLVE', 'INTERVAL']) notInExcel.add(name)
+// The calculus functions (`math/functions/calculus.ts`, the same import cycle; a test there checks the list).
+for (const name of ['D', 'INTEGRAL', 'LIMIT', 'TAYLOR', 'SUMOF', 'PRODUCTOF', 'GRADIENT', 'JACOBIAN', 'HESSIAN']) notInExcel.add(name)
 
 /**
  * Our error codes Excel doesn't know, and the one written instead. An answer still being worked out

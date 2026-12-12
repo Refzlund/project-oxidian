@@ -17,6 +17,9 @@ export function allowMarks(allowed: () => boolean) {
 	marksAllowed = allowed
 }
 
+/** Whether Oxidian's text styles are on, so marks may be written at all (other features writing tables ask this). */
+export const marksOn = () => marksAllowed()
+
 /** Whether formatting in this editor is written as marks (a note, with Oxidian's text styles on). */
 export const writesMarks = (view: EditorView) => marksAllowed() && !!hostOf(view)
 

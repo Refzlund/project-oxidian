@@ -13,6 +13,7 @@ import { forgetCalloutLooks } from './callout-look'
 import { colorNames, fillColorMenu } from './color-menu'
 import { formatBar } from './format-bar'
 import { renderStyledText } from './reading-view'
+import { registerTablePaste } from './table-paste'
 import type { NativeKind } from './spans'
 
 /** Obsidian's names for the formatting its toggle handles that Oxidian takes over. */
@@ -36,6 +37,8 @@ export function registerFormatting(plugin: OxidianPlugin) {
 		return styles.enabled && styles.readingView
 	})
 	registerSectionCommands(plugin)
+	// Cells copied from a spreadsheet paste as a table that looks as they did.
+	registerTablePaste(plugin, () => settings().textStyles.enabled)
 	// Obsidian's parser reads `<o-1>` as marks, not HTML, from now on; notes it parsed before are reopened.
 	plugin.register(unwrapAll)
 	whenParserWrapped(() => {

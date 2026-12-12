@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { blockRanges, formulaAt, formulasIn, latexRange, type TokenNode } from './formulas'
-import { emptyInline, fieldLatex, isRefused, keepsTokens, minimalChange, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
+import { emptyInline, fieldLatex, isRefused, keepsTokens, minimalChange, nameBoxOf, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
 
 /** Token nodes as Obsidian's parser names them (classes joined by `_`). */
 const node = (name: string, from: number, to: number): TokenNode => ({ name, from, to })
@@ -65,6 +65,8 @@ describe('what a field can carry', () => {
 			expect(isRefused(latex)).toBe(true)
 		}
 		for (const latex of ['50\\%', '\\definite', '\\left( x \\right)', '\\delta']) expect(isRefused(latex)).toBe(false)
+		// A name's box written by hand: an edit would write it as `\mathit`.
+		expect([isRefused('2\\oxidianName{x}'), isRefused('\\oxidianNames')]).toEqual([true, false])
 	})
 
 	test('kept tokens: a rewrite that drops a command, an empty group or a character loses it; spaces and braces don’t count', () => {
@@ -97,6 +99,21 @@ describe('what a field can carry', () => {
 		expect(keepsTokens("f'", 'f')).toBe(false)
 		expect(keepsTokens("f''", "f'")).toBe(false)
 		expect(keepsTokens("f'_1", 'f_1^{\\prime}')).toBe(true)
+	})
+})
+
+describe('a word variable is a box of its own in the field', () => {
+	test('`\\mathit` round two or more letters and digits is a name’s box, and `\\mathit` again in the note', () => {
+		expect(fieldLatex('2\\mathit{budget}+\\mathit{x1}')).toBe('2\\oxidianName{budget}+\\oxidianName{x1}')
+		expect(writtenLatex('2\\oxidianName{budget}\\,\\oxidianName{x1}', false)).toBe('2\\mathit{budget}\\,\\mathit{x1}')
+		expect(nameBoxOf('budget')).toBe('\\oxidianName{budget}')
+	})
+
+	test('a single letter, a name with `_` or a space, one starting with a digit, and `\\mathrm` stay as written', () => {
+		for (const latex of ['\\mathit{x}', '\\mathit{x_1}', '\\mathit{1a}', '5\\,\\mathrm{kg}', '\\mathit{a b}']) {
+			expect([latex, fieldLatex(latex)]).toEqual([latex, latex])
+			expect([latex, writtenLatex(fieldLatex(latex), false)]).toEqual([latex, latex])
+		}
 	})
 })
 

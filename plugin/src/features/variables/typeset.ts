@@ -14,6 +14,13 @@
 	→ KEY: the LaTeX comes from `math/symbolic/print.ts`'s printer for expressions, and its `latexText` for
 	  any text, so a `\text{…}` holds what it shows (F4).
 	→ NOTE: until MathJax is on the page (`variables/index.ts` loads it), answers show as text; loading redraws them.
+	→ NOTE: while the maths editor is on, it draws typeset answers (`setAnswerDrawer`), so an answer looks like
+	  the formula beside it; MathJax draws one it fails on (MathLive draws an unknown command in red rather
+	  than failing). Answers drawn before it started keep their drawing until they are drawn again (MathJax
+	  is still loaded, and still waited for, either way).
+	→ NOTE: the drawing's stylesheets go into the document the answer's element was made in: the editor's
+	  own in Live Preview (a pop-out window's, there); Reading view and drawings make theirs with Obsidian's
+	  `createSpan`, in the main window's.
 	→ GOTCHA: drawn maths takes `currentColor`, so it is the answer colour without a style of its own.
 */
 
@@ -172,10 +179,33 @@ export function typesetLatex(answer: Answer, mode: TypesetMode | undefined): str
 	return latex.latex
 }
 
+/**
+ * Draws an answer's LaTeX as static maths in a document, or gives null to leave it to MathJax: the maths
+ * editor's drawing, while it is on (`maths-editor/index.ts`).
+ */
+export type AnswerDrawer = (doc: Document, latex: string) => HTMLElement | null
+
+/** What draws typeset answers now; none: Obsidian's MathJax. */
+let answerDrawer: AnswerDrawer | null = null
+
+/**
+ * @description Sets what draws typeset answers from now on (null: Obsidian's MathJax). Side effect: every
+ * answer drawn after it, in notes, Reading view and drawings.
+ * @param drawer - the drawer, or null
+ */
+export function setAnswerDrawer(drawer: AnswerDrawer | null) {
+	answerDrawer = drawer
+}
+
 let finishing = false
 
-/** Draws LaTeX with Obsidian's MathJax, and flushes MathJax's stylesheet once the drawing is on the page. */
-function drawLatex(latex: string): HTMLElement {
+/**
+ * Draws LaTeX for an answer in `doc`: with the answer drawer while there is one and it can, else with
+ * Obsidian's MathJax, whose stylesheet is flushed once the drawing is on the page.
+ */
+function drawLatex(latex: string, doc: Document): HTMLElement {
+	const own = answerDrawer?.(doc, latex)
+	if (own) return own
 	const drawn = renderMath(latex, false)
 	if (!finishing) {
 		finishing = true
@@ -199,7 +229,7 @@ export function setAnswerContent(el: HTMLElement, text: string, spacing: string,
 		return
 	}
 	el.textContent = spacing
-	el.append(drawLatex(latex))
+	el.append(drawLatex(latex, el.ownerDocument))
 }
 
 /**

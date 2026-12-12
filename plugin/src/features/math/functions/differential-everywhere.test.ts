@@ -4,8 +4,8 @@
 	cells, and a function plot, which draws an ODE's table as a curve.
 
 	→ NOTE: most use the right-hand-side form (`ODE(SIN($t) - $y, …)`); `D($y, $t) == …` works too, as a
-	  `D(…)` inside ODE's and DSOLVE's equations is notation they read, not a call (`derivativeNotation`),
-	  so a note doesn't take it for prose while `D` itself is the calculus task's, not yet merged.
+	  `D(…)` inside ODE's and DSOLVE's equations is notation they read, never a call of the calculus D
+	  (`derivativeNotation`).
 */
 
 import { describe, expect, test } from 'bun:test'
@@ -39,16 +39,17 @@ describe('in a note', () => {
 		expect(formula).toBe(' = 3 * EXP(2 $t)')
 	})
 
-	test('derivatives written as D(…) inside the equations, where D alone is still prose', () => {
+	test('derivatives written as D(…) inside the equations are notation; outside them D is the calculus function', () => {
 		const note = ['DSOLVE(D($y, $t) == 2 * $y, $y, $t, 0, 3) =', '=DSOLVE(D($y, $t, 2) == -$y, $y, $t, 0, {1, 0})', 'ODE(D($y, $t) == -$y, $y, $t, 0, 1, 1, 1) =', 'Then D($y, $t) + 1 ='].join('\n')
-		const [particular, formula, table, ...rest] = answers(note)
+		const [particular, formula, table] = answers(note)
 		expect(particular).toBe(' 3 * EXP(2 $t)')
 		expect(formula).toBe(' = COS($t)')
 		expect(Number(table!.match(/; 1, (\S+)\}$/)![1])).toBeCloseTo(Math.exp(-1), 9)
-		// Outside the equations it is the unknown function it is, so that line isn't calculated.
-		expect(rest).toEqual([])
-		// Nor is a D in another argument: only the equations are notation.
-		expect(answers('ODE(-$y, $y, $t, 0, D(1), 1) =')).toEqual([])
+		// Outside the equations it is a call of D, which runs in the maths engine (none here; with one,
+		// `calculus.test.ts`), and so is a D in another argument: only the equations are notation.
+		const results = (line: string) => evaluateNote(scan(line), context).answers.map(({ result }) => result)
+		expect(results('Then D($y, $t) + 1 =')).toEqual([{ error: 'The maths engine isn’t running.' }])
+		expect(results('ODE(-$y, $y, $t, 0, D(1), 1) =')).toEqual([{ error: expect.stringContaining('Wrong number of arguments to D') }])
 	})
 
 	test("a note's own $t above doesn't fix the variable", () => {

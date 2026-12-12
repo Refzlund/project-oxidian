@@ -26,7 +26,8 @@
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { fieldLatex, isRefused, keepsTokens, withoutPlaceholders } from './latex-edit'
+import { fieldLatex, isRefused, keepsTokens, nameBox, nameBoxMacro, withoutPlaceholders } from './latex-edit'
+import { speakNames } from './name-speech'
 import { RecentCache } from './recent-cache'
 
 /** MathLive's module, as the plugin uses it. */
@@ -205,6 +206,8 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			scratch = new fieldClass()
 			scratch.style.display = 'none'
 			document.body.appendChild(scratch)
+			// Mounted at once (`connectedCallback`), so its macros can be read and set now.
+			scratch.macros = { ...scratch.macros, [nameBox]: nameBoxMacro }
 		}
 		const result = use(scratch)
 		scratch.setValue('', { silenceNotifications: true, mode: 'math' })
@@ -214,6 +217,14 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 		}
 		return result
 	}
+
+	let macros: MathfieldElement['macros'] | null = null
+	/**
+	 * Every field's macros: MathLive's own and a name's box (`latex-edit.ts`, `nameBox`). Read once from the
+	 * scratch field, as a field's macros can only be read while it is mounted, and setting them replaces
+	 * MathLive's own.
+	 */
+	const fieldMacros = () => (macros ??= inScratch((field) => field.macros))
 
 	const carriesCache = new RecentCache<string, boolean>(carriesCacheSize)
 	/**
@@ -260,12 +271,20 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			field.defaultMode = options.display ? 'math' : 'inline-math'
 			field.mathVirtualKeyboardPolicy = options.phone ? 'auto' : 'manual'
 			field.readOnly = !!options.readOnly
+			// Before the value: the field reads its first value with them, so a name is a box from the start,
+			// and a caret placed before the mount event (`openField`) counts the box as the box.
+			field.macros = { ...fieldMacros() }
 			// Key bindings can only be read and set while mounted, and a field taken out of the page and put
 			// back (CodeMirror redrawing a line) is mounted afresh with MathLive's defaults (mathlive.mjs,
-			// `connectedCallback`, `disconnectedCallback`), so they're set on every mount.
+			// `connectedCallback`, `disconnectedCallback`), so they're set on every mount. So are the macros:
+			// put back, the field read its value without them (a name's box an unknown command), and setting
+			// them makes MathLive read it again, the selection kept (`setOptions`, `reparse`).
 			field.addEventListener('mount', () => {
 				field.keybindings = field.keybindings.filter((binding) => !historyCommands.has(String(binding.command)))
+				field.macros = { ...fieldMacros() }
 			})
+			// A screen reader hears a name's box as its name (`name-speech.ts`).
+			speakNames(field)
 			for (const configure of configurators) configure(field)
 			return field
 		},
@@ -278,7 +297,11 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 				// renders its root in the default context's display style, whatever the mode), so inline maths
 				// asks for text style itself: limits beside `\sum`, a fraction the height of a line.
 				const shown = fieldLatex(latex)
-				span.innerHTML = mathlive.convertLatexToMarkup(display ? shown : `\\textstyle ${shown}`, { defaultMode: display ? 'math' : 'inline-math' })
+				// The fields' macros: a name's box drawn as the field draws it.
+				span.innerHTML = mathlive.convertLatexToMarkup(display ? shown : `\\textstyle ${shown}`, {
+					defaultMode: display ? 'math' : 'inline-math',
+					macros: fieldMacros()
+				})
 			} catch (error) {
 				// One formula MathLive can't draw shows its LaTeX; the rest of the note is still drawn.
 				span.textContent = latex
