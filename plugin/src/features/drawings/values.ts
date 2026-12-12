@@ -1,4 +1,4 @@
-import type { Answer, Evaluation } from '../variables/evaluate'
+import { recordedAnswer, type Answer, type Evaluation } from '../variables/evaluate'
 import { evaluate, formatValue, parseExpression, toNumber, type Result } from '../variables/expression'
 import { withVolatile, type VolatilePlaces } from '../variables/volatile'
 import type { DrawingScan, Scan } from '../variables/scan'
@@ -30,7 +30,7 @@ export function drawingValues(drawing: DrawingScan, evaluation: Evaluation, vola
 		answers.set(
 			id,
 			// The note's own answer logic, so `=SUM(…)` formulas and calculations answer exactly as in notes.
-			scan.queries.map((query) => ({ query, result: evaluation.answer(query) }))
+			scan.queries.map((query) => recordedAnswer(query, evaluation.answer))
 		)
 	}
 	return { texts, answers, at: drawing.to, evaluation, ...(volatileAt && { volatileAt }) }

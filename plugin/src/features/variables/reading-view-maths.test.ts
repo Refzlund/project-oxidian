@@ -1,0 +1,101 @@
+import { describe, expect, test } from 'bun:test'
+import type { App, MarkdownPostProcessorContext } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { doc } from '../../testing/obsidian-dom'
+import { evaluateNote } from './evaluate'
+import { variablesReadingView } from './reading-view'
+import { answerHover } from './render'
+import { scan } from './scan'
+import { VariablesService } from './service'
+
+/*
+	Reading view answers to maths regions ([[Calculate LaTeX formulas]]): Obsidian draws `$…$` as a `.math`
+	element (MathJax inside it), so the answer goes after the `=` that follows that element.
+*/
+
+const here = { path: 'Here.md', extension: 'md', basename: 'Here' }
+const app = {
+	vault: { getFileByPath: (path: string) => (path === here.path ? here : null) },
+	metadataCache: { getFirstLinkpathDest: () => null, getFileCache: () => ({ frontmatter: {} }) }
+} as unknown as App
+const service = new VariablesService(app)
+const on = { enabled: true, readingView: true, livePreview: true }
+const plugin = { settings: { data: { variables: on, math: on } } } as unknown as OxidianPlugin
+const postProcess = variablesReadingView(plugin, service)
+
+/** Obsidian's rendered maths: what MathJax draws stands in as the LaTeX itself. */
+const maths = (latex: string) => `<span class="math math-inline is-loaded"><mjx-container>${latex}</mjx-container></span>`
+
+/** Renders the note's lines `line` to `lastLine` as `html`, as Obsidian hands a section to the post-processor. */
+function render(note: string, html: string, line = 0, lastLine = line): string {
+	const el = doc.createElement('div')
+	el.innerHTML = html
+	const ctx = { sourcePath: here.path, getSectionInfo: () => ({ text: note, lineStart: line, lineEnd: lastLine }) } as unknown as MarkdownPostProcessorContext
+	service.invalidate()
+	void postProcess(el, ctx)
+	return el.innerHTML
+}
+
+describe('Reading view: answers to maths regions', () => {
+	test('the answer goes after the = following the rendered maths', () => {
+		expect(render('$\\frac{1}{2} + \\frac{1}{3}$ =', `<p>${maths('½ + ⅓')} =</p>`)).toBe(`<p>${maths('½ + ⅓')} =<span class="oxidian-answer"> 0.833333333333</span></p>`)
+	})
+
+	test("several in one paragraph, each beside its own, on the formula's line", () => {
+		const note = '**$a = 3**\n$a^2$ =\n$2a$ ='
+		const html = `<p><strong>$a = 3</strong><br>${maths('a²')} =<br>${maths('2a')} =</p>`
+		expect(render(note, html, 0, 2)).toBe(
+			`<p><strong>$a = 3</strong><br>${maths('a²')} =<span class="oxidian-answer"> 9</span><br>${maths('2a')} =<span class="oxidian-answer"> 6</span></p>`
+		)
+		// With soft line breaks the lines are one text node, and each answer still ends its own line.
+		const soft = `<p><strong>$a = 3</strong>\n${maths('a²')} =\n${maths('2a')} =</p>`
+		expect(render(note, soft, 0, 2)).toBe(
+			`<p><strong>$a = 3</strong>\n${maths('a²')} =<span class="oxidian-answer"> 9</span>\n${maths('2a')} =<span class="oxidian-answer"> 6</span></p>`
+		)
+	})
+
+	test('an answer that is an error shows nothing, as for any calculation', () => {
+		expect(render('$\\int_0^1 x \\, dx$ =', `<p>${maths('∫x dx')} =</p>`)).toBe(`<p>${maths('∫x dx')} =</p>`)
+	})
+
+	test('maths not followed by = alone gets nothing, and answers are never paired with the wrong maths', () => {
+		// The first maths has text after its `=` on its line: the scanner asks nothing for it, and neither does this.
+		const note = '$1$ = one and $2$ =\n$\\frac12$ ='
+		const html = `<p>${maths('1')} = one and ${maths('2')} =<br>${maths('½')} =</p>`
+		expect(render(note, html, 0, 1)).toBe(
+			`<p>${maths('1')} = one and ${maths('2')} =<span class="oxidian-answer"> 2</span><br>${maths('½')} =<span class="oxidian-answer"> 0.5</span></p>`
+		)
+		// Rendered maths asking for more answers than the note's text has (an unexpected rendering): none is shown.
+		expect(render('$2$ =', `<p>${maths('2')} =<br>${maths('3')} =</p>`)).toBe(`<p>${maths('2')} =<br>${maths('3')} =</p>`)
+	})
+
+	test('maths with more text after its = on its line is passed by, so the next one still gets its answer', () => {
+		const note = '$2$ = *one* and $3$ ='
+		const html = `<p>${maths('2')} = <em>one</em> and ${maths('3')} =</p>`
+		expect(render(note, html)).toBe(`<p>${maths('2')} = <em>one</em> and ${maths('3')} =<span class="oxidian-answer"> 3</span></p>`)
+	})
+
+	test('drawn maths that only looks like it asks (its comment hidden) never takes another formula’s answer', () => {
+		// The first line's `=` is followed by a comment, so it asks for nothing, though it draws as just ` =`.
+		const note = '$x$ = %%note%%\n$2$ ='
+		const html = `<p>${maths('x')} = <br>${maths('2')} =</p>`
+		expect(render(note, html, 0, 1)).toBe(`<p>${maths('x')} = <br>${maths('2')} =<span class="oxidian-answer"> 2</span></p>`)
+	})
+
+	test('a calculation ending as a formula does is answered as itself, never with the formula’s answer', () => {
+		const note = '$2$ =\n1 + 2 ='
+		const html = `<p>${maths('2')} =<br>1 + 2 =</p>`
+		expect(render(note, html, 0, 1)).toBe(`<p>${maths('2')} =<span class="oxidian-answer"> 2</span><br>1 + 2 =<span class="oxidian-answer"> 3</span></p>`)
+	})
+
+	test('a unit in a formula says on hover how it was read, from its LaTeX', () => {
+		// (The test DOM's `createSpan` drops `attr`, so the hover is read from `answerHover`, which the answer's span shows.)
+		const [answer] = evaluateNote(scan('$5\\,\\mathrm{gal}$ ='), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
+		expect(answerHover(answer)).toBe('gal is the US gallon; write gal_UK for the UK one')
+	})
+
+	test("an embed's maths is its own section's", () => {
+		const html = `<p>${maths('2')} =</p><div class="internal-embed">${maths('3')} =</div>`
+		expect(render('$2$ =', html)).toBe(`<p>${maths('2')} =<span class="oxidian-answer"> 2</span></p><div class="internal-embed">${maths('3')} =</div>`)
+	})
+})

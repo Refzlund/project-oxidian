@@ -33,7 +33,15 @@ function unitsIn(node: Node, into: string[] = []): string[] {
  */
 export function unitHover(expression: string, today = localDay(new Date())): string | null {
 	const node = parseStrict(expression)
-	if (!node) return null
+	return node ? unitHoverOf(node, today) : null
+}
+
+/**
+ * `unitHover` for a calculation already read into its tree: a LaTeX formula's (`latex/read.ts`), which
+ * note maths' parser can't read from its text.
+ * @param today - today as `YYYY-MM-DD`, for how old the rates are
+ */
+export function unitHoverOf(node: Node, today = localDay(new Date())): string | null {
 	const notes: string[] = []
 	let money = false
 	for (const text of unitsIn(node)) {

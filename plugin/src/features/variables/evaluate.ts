@@ -1,3 +1,4 @@
+import { recordingJobs, type RecordedJob } from '../math/job-record'
 import type { Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, evaluate, parseExpression, parseStrict, toNumber, variablesOf, type Resolver, type Result } from './expression'
 import { calculationOptionsError, hasOptionBar, type BraceTarget } from './brace'
@@ -8,6 +9,7 @@ import { solve } from './solve'
 import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
 import { solveBoldSystem } from './systems'
 import type { Scalar } from '../sheets/engine/values'
+import { calculateLatex } from './latex/calculate'
 
 export interface EvaluatedAssignment extends Assignment {
 	result: Result
@@ -18,6 +20,17 @@ export interface EvaluatedAssignment extends Assignment {
 export interface Answer {
 	query: Query
 	result: Result
+	/** The maths jobs whose answers it used, in order, when it used any: its step-by-step working comes from these. */
+	jobs?: RecordedJob[]
+}
+
+/**
+ * @description A calculation's answer, with the jobs it used recorded (`job-record.ts`).
+ * @param answerOf - works the calculation out
+ */
+export function recordedAnswer(query: Query, answerOf: (query: Query) => Result): Answer {
+	const { value: result, jobs } = recordingJobs(() => answerOf(query))
+	return jobs.length > 0 ? { query, result, jobs } : { query, result }
 }
 
 export interface NoteContext {
@@ -267,10 +280,11 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	const answer = (query: Query): Result => {
 		const resolver = resolverAt(query.start)
 		if (query.formula) return evaluateFormula(query.expression, resolver)
+		if (query.latex) return calculateLatex(query.expression, resolver)
 		const node = parseStrict(query.expression)
 		return node ? evaluate(node, resolver) : { error: 'Not a calculation' }
 	}
-	const answers: Answer[] = scan.queries.map((query) => ({ query, result: answer(query) }))
+	const answers: Answer[] = scan.queries.map((query) => recordedAnswer(query, answer))
 
 	const finalValues = new Map<string, Result>()
 	for (const a of evaluated) finalValues.set(a.name, a.result)
