@@ -80,6 +80,13 @@ describe('MathLive in this runtime', () => {
 		expect(doc.head.querySelectorAll(`style.${fontStyleClass}`).length).toBe(1)
 	})
 
+	test('static maths’s stylesheets, for drawing it outside a page, hold its rules and its fonts', () => {
+		expect(runtime.staticStyles).toContain(styles.fontCss)
+		expect(runtime.staticStyles).toContain(styles.staticCss)
+		// Not the editor's own look: an image of a formula isn't a field.
+		expect(runtime.staticStyles).not.toContain(styles.editorCss)
+	})
+
 	test('steps added with `configureField` run on every field made from then on, until taken away', () => {
 		const doc = window.document as unknown as Document
 		const configured: unknown[] = []

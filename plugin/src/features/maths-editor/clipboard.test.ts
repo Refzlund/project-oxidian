@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { settle, useTestDom, window } from './test-dom'
 
 /*
@@ -20,7 +20,7 @@ afterEach(() => {
 /** A field with copy and paste set up, on the page, holding `latex`. */
 async function fieldWith(latex: string, options: { display?: boolean; readOnly?: boolean } = {}): Promise<Field> {
 	const field = runtime.createField(window.document as unknown as Document, { display: !!options.display, phone: false, readOnly: options.readOnly })
-	configureClipboard(field)
+	configureClipboard(runtime)(field)
 	body().appendChild(field)
 	made.push(field)
 	await settle()
@@ -98,6 +98,115 @@ describe('copying', () => {
 		field.selection = { ranges: [[0, 1]] }
 		expect(clipboardEvent(field, 'cut').getData('text/plain')).toBe('$a$')
 		expect(field.getValue('latex')).toBe('+b')
+	})
+})
+
+/** An item of a field's menu, as far as these tests read it. */
+type MenuEntry = { id?: string; label?: unknown; submenu?: MenuEntry[]; onMenuSelect?: (selected: unknown) => void }
+
+/** The field's Copy submenu. */
+const copyMenu = (field: Field) => ((field.menuItems as MenuEntry[]).find((item) => item.id === 'copy')?.submenu ?? []) as MenuEntry[]
+
+/** Chooses the item of the field's Copy submenu with `id`, as the menu does. */
+const choose = (field: Field, id: string) => copyMenu(field).find((item) => item.id === id)!.onMenuSelect!({ modifiers: {} })
+
+/**
+ * The test window's clipboard, with what is written to it recorded, or refused when asked to. Like a
+ * browser's, it waits for an item's data before taking it, and refuses the item when the data fails.
+ */
+function recordedClipboard(options: { refuses?: boolean } = {}) {
+	const clipboard = (window.navigator as unknown as Navigator).clipboard
+	const texts: string[] = []
+	const written: string[][] = []
+	const writeText = spyOn(clipboard, 'writeText').mockImplementation(async (text: string) => {
+		if (options.refuses) throw new Error('refused')
+		texts.push(text)
+	})
+	const write = spyOn(clipboard, 'write').mockImplementation(async (items: ClipboardItems) => {
+		written.push(...items.map((item) => [...item.types]))
+		await Promise.all(items.flatMap((item) => item.types.map((type) => item.getType(type))))
+		if (options.refuses) throw new Error('refused')
+	})
+	const restore = () => {
+		writeText.mockRestore()
+		write.mockRestore()
+	}
+	return { texts, written, restore }
+}
+
+/** The errors a test's run logs, by their message; `restore()` puts the console back. */
+function loggedErrors() {
+	const logged = spyOn(console, 'error').mockImplementation(() => {})
+	return { messages: () => logged.mock.calls.map(([message]) => message), restore: () => logged.mockRestore() }
+}
+
+describe('the field’s menu', () => {
+	test('copies as LaTeX, as text, as MathML and as an image; MathLive’s other items stay', async () => {
+		const field = await fieldWith('x^2')
+		expect(copyMenu(field).map((item) => [item.id, item.label])).toEqual([
+			['copy-latex', 'Copy as LaTeX'],
+			['copy-text', 'Copy as text'],
+			['copy-math-ml', expect.any(Function)],
+			['copy-image', 'Copy as image']
+		])
+		const ids = (field.menuItems as MenuEntry[]).map((item) => item.id)
+		expect(ids).toContain('cut')
+		expect(ids).toContain('paste')
+	})
+
+	test('as LaTeX is what Ctrl+C gives; as text is ASCIIMath; a selection copies its part', async () => {
+		const clipboard = recordedClipboard()
+		try {
+			const field = await fieldWith('\\frac{a}{b}+c', { display: true })
+			choose(field, 'copy-latex')
+			choose(field, 'copy-text')
+			field.selection = { ranges: [[field.lastOffset, field.lastOffset - 1]] }
+			choose(field, 'copy-latex')
+			choose(field, 'copy-text')
+			expect(clipboard.texts).toEqual(['$$\\frac{a}{b}+c$$', '(a)/(b)+c', '$c$', 'c'])
+		} finally {
+			clipboard.restore()
+		}
+	})
+
+	test('as an image hands the clipboard a PNG; one that can’t be drawn is reported', async () => {
+		const clipboard = recordedClipboard()
+		const errors = loggedErrors()
+		try {
+			const field = await fieldWith('x^2')
+			choose(field, 'copy-image')
+			await settle()
+			expect(clipboard.written).toEqual([['image/png']])
+			// happy-dom has no canvas to draw on, so the drawing fails here (it is checked in a browser:
+			// `formula-image.ts`), and that is reported as any failed copy is.
+			expect(errors.messages()).toEqual(['Oxidian: the formula could not be copied as an image.'])
+		} finally {
+			errors.restore()
+			clipboard.restore()
+		}
+	})
+
+	test('a copy the clipboard refuses is reported', async () => {
+		const clipboard = recordedClipboard({ refuses: true })
+		const errors = loggedErrors()
+		try {
+			const field = await fieldWith('x')
+			choose(field, 'copy-latex')
+			choose(field, 'copy-text')
+			await settle()
+			expect(errors.messages()).toEqual(['Oxidian: the formula could not be copied as LaTeX.', 'Oxidian: the formula could not be copied as text.'])
+		} finally {
+			errors.restore()
+			clipboard.restore()
+		}
+	})
+
+	test('still Oxidian’s after the field is mounted again', async () => {
+		const field = await fieldWith('x')
+		field.remove()
+		body().appendChild(field)
+		await settle()
+		expect(copyMenu(field).map((item) => item.id)).toEqual(['copy-latex', 'copy-text', 'copy-math-ml', 'copy-image'])
 	})
 })
 
@@ -188,7 +297,7 @@ describe('pasting', () => {
 describe('in a note', () => {
 	let remove: () => void
 	beforeAll(() => {
-		remove = runtime.configureField(configureClipboard)
+		remove = runtime.configureField(configureClipboard(runtime))
 	})
 	afterAll(() => remove())
 

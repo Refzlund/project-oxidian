@@ -145,7 +145,7 @@ function drawReadingViewsAgain(app: App) {
 export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): Extension[] {
 	const { settings, app } = plugin
 	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff)))
-	runtime.configureField(configureClipboard)
+	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {
 		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
 		plugin.register(() => keyboard.dispose())

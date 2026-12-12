@@ -92,6 +92,8 @@ export interface MathRuntime {
 	 * `createField`, the stylesheets.
 	 */
 	renderStatic(doc: Document, latex: string, display: boolean): HTMLElement
+	/** The stylesheets static maths needs, the fonts as `data:` URLs: for drawing it outside a page (an image). */
+	readonly staticStyles: string
 	/** Whether a field may take over the formula: nothing in it would be lost on the field's first edit. */
 	carries(latex: string): boolean
 	/**
@@ -261,6 +263,7 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			for (const configure of configurators) configure(field)
 			return field
 		},
+		staticStyles: `${styles.fontCss}\n${styles.staticCss}`,
 		renderStatic(doc, latex, display) {
 			ensureStyles(doc)
 			const span = doc.createElement('span')
