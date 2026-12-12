@@ -58,7 +58,7 @@ describe('plotFigure', () => {
 	test('ranges are worked out, with the default when absent', () => {
 		const figure = plotFigure(compiled('y = $x\n$x from -$w to 2*$w\ny from -1 to 1', { w: 2 }))
 		expect(figure.curves[0].range).toEqual([-2, 4])
-		expect(figure.view).toEqual({ x: null, y: [-1, 1] })
+		expect(figure.view).toEqual({ x: null, y: [-1, 1], z: null })
 		expect(plotFigure(compiled('y = $x')).curves[0].range).toEqual([-10, 10])
 		expect(plotFigure(compiled('x = $t\ny = $t')).curves[0].range).toEqual([0, 2 * Math.PI])
 	})

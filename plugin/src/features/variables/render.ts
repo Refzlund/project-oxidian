@@ -7,7 +7,8 @@ import type { Answer } from './evaluate'
 import { formatAnswer, formatValue, pendingJob, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
-import { unitHover } from './unit-hover'
+import { unitHover, unitHoverOf } from './unit-hover'
+import { readLatex } from './latex/read'
 import { answerWorking } from '../math/steps/answer-steps'
 import { workingLines } from '../math/steps/print'
 import { isNoRates } from '../math/units/currency'
@@ -73,8 +74,16 @@ export function noticeSpan(answer: Answer, text: string): HTMLElement {
 export function answerHover(answer: Answer): string | null {
 	if (!('value' in answer.result)) return null
 	const working = answer.jobs ? answerWorking(answer.jobs, answer.result.value) : null
-	const parts = [unitHover(answer.query.expression), working && workingLines(working).join('\n')].filter(Boolean)
+	const parts = [unitsHover(answer), working && workingLines(working).join('\n')].filter(Boolean)
 	return parts.length > 0 ? parts.join('\n\n') : null
+}
+
+/** How an answer's unit names were read (a LaTeX formula's through its reading), or null. */
+function unitsHover(answer: Answer): string | null {
+	const { query } = answer
+	if (!query.latex) return unitHover(query.expression)
+	const reading = readLatex(query.expression)
+	return 'node' in reading ? unitHoverOf(reading.node) : null
 }
 
 /**

@@ -151,8 +151,8 @@ describe('in Live Preview', () => {
 		const answerIn = async (a: number) => (await evaluated(`**$a = ${a}**\n\nSIMPLIFY($x + $a - $a) =`)).answers[0]
 		const [one, two, oneAgain] = [await answerIn(1), await answerIn(2), await answerIn(1)]
 		expect(answerHover(one)).not.toBe(answerHover(two))
-		expect(new AnswerWidget(one, '$x').eq(new AnswerWidget(two, '$x'))).toBe(false)
-		expect(new AnswerWidget(one, '$x').eq(new AnswerWidget(oneAgain, '$x'))).toBe(true)
+		expect(new AnswerWidget(one, '$x', null, true).eq(new AnswerWidget(two, '$x', null, true))).toBe(false)
+		expect(new AnswerWidget(one, '$x', null, true).eq(new AnswerWidget(oneAgain, '$x', null, true))).toBe(true)
 	})
 })
 

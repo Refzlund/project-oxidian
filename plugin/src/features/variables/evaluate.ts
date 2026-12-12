@@ -7,6 +7,7 @@ import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
 import { isSavedVariablesProperty } from './saved-values'
 import { solve } from './solve'
 import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
+import { calculateLatex } from './latex/calculate'
 
 export interface EvaluatedAssignment extends Assignment {
 	result: Result
@@ -220,6 +221,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	const answer = (query: Query): Result => {
 		const resolver = resolverAt(query.start)
 		if (query.formula) return evaluateFormula(query.expression, resolver)
+		if (query.latex) return calculateLatex(query.expression, resolver)
 		const node = parseStrict(query.expression)
 		return node ? evaluate(node, resolver) : { error: 'Not a calculation' }
 	}

@@ -35,8 +35,10 @@ mock.module('obsidian', () => ({
 	EditorSuggest: EditorSuggestStandIn,
 	editorInfoField: {},
 	editorLivePreviewField: {},
+	finishRenderMath: async () => {},
 	getFrontMatterInfo: () => ({ exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 }),
 	getLinkpath: (linktext: string) => linktext,
+	loadMathJax: async () => {},
 	MarkdownRenderChild: Inert,
 	MarkdownRenderer: {},
 	MarkdownView: Inert,
@@ -45,6 +47,9 @@ mock.module('obsidian', () => ({
 	normalizePath: (path: string) => path,
 	Notice: Inert,
 	parseYaml: () => ({}),
+	// MathJax's drawing stands in as a `.math` span holding the LaTeX, where the test page's helpers exist.
+	renderMath: (source: string, display: boolean) =>
+		(globalThis as { createSpan?: (options: { cls: string[]; text: string }) => HTMLElement }).createSpan?.({ cls: ['math', display ? 'math-block' : 'math-inline'], text: source }),
 	Platform: {},
 	requestUrl: async () => ({ status: 404, json: null, text: '' }),
 	Scope: Inert,

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
+	import Dropdown from '../../ui/Dropdown.svelte'
+	import { typesetChoices } from '../../features/variables/typeset-modes'
 	import type { HideableFormatting, MathSettings, TextStylesSettings, VariablesSettings, WysiwygSettings } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
 
@@ -143,6 +145,13 @@
 
 	<SettingItem name="Show answers in Reading view">
 		<Toggle label="Show answers in Reading view" checked={math.readingView} onchange={(v) => setMath('readingView', v)} />
+	</SettingItem>
+
+	<SettingItem
+		name="Typeset answers"
+		description="Draw answers as maths, so fractions stack, powers rise and matrices show as grids. When it reads better: only answers like those. Tab or a click still writes the answer as text; Alt-click writes it as maths."
+	>
+		<Dropdown label="Typeset answers" options={typesetChoices} value={math.typesetAnswers} onchange={(v) => setMath('typesetAnswers', v)} />
 	</SettingItem>
 
 	<SettingItem

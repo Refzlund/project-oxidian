@@ -39,6 +39,8 @@ import {
 	answerToWrite
 } from './render'
 import { paragraphAbove } from './escape'
+import { latexToWrite, setAnswerContent, typesetLatex } from './typeset'
+import type { TypesetMode } from './typeset-modes'
 import { scan, type Scan } from './scan'
 import type { VariablesService } from './service'
 
@@ -144,26 +146,38 @@ function resizeReference(view: EditorView, el: HTMLElement, raw: string, size: R
 	})
 }
 
-/** The orange answer after `=`. Clicking it writes it into the note. (Exported for tests.) */
+/** The orange answer after `=`, as text or typeset maths. Clicking it writes it into the note; Alt-clicking writes it as LaTeX. (Exported for tests.) */
 export class AnswerWidget extends WidgetType {
 	constructor(
 		private readonly answer: Answer,
-		private readonly text: string
+		private readonly text: string,
+		/** The LaTeX it is drawn as (`typesetLatex`), or null for its text. */
+		private readonly latex: string | null,
+		/** Whether Alt-click writes it as LaTeX: not in code, where `$` is no maths. */
+		private readonly writesLatex: boolean
 	) {
 		super()
 	}
 
 	eq(other: AnswerWidget) {
 		// The jobs too: the same answer from other inputs (`$a` now -3, not 3) has other steps on hover.
-		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt && valueKey(other.answer.jobs) === valueKey(this.answer.jobs)
+		return (
+			other.text === this.text &&
+			other.latex === this.latex &&
+			other.writesLatex === this.writesLatex &&
+			other.answer.query.answerAt === this.answer.query.answerAt &&
+			valueKey(other.answer.jobs) === valueKey(this.answer.jobs)
+		)
 	}
 
 	toDOM(view: EditorView) {
-		const el = createSpan({ cls: answerClass, text: this.text })
-		el.setAttr('aria-label', [answerHover(this.answer), 'Click or press Tab to insert'].filter(Boolean).join('\n'))
+		const el = createSpan({ cls: answerClass })
+		setAnswerContent(el, this.text, answerSpacing(this.answer), this.latex)
+		const help = this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'
+		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
-			insertAnswer(view, this.answer)
+			insertAnswer(view, this.answer, event.altKey)
 		})
 		return el
 	}
@@ -220,15 +234,19 @@ class PendingAnswerWidget extends WidgetType {
 /** How many lines above an answer's are read for its paragraph, as auto-escape reads them. */
 const paragraphLookBack = 50
 
-/** Writes an answer into the note after its `=`, with `\$` where the note would read a `$` as maths (see `answerToWrite`). */
-function insertAnswer(view: EditorView, answer: Answer) {
+/**
+ * Writes an answer into the note after its `=`: as note text, with `\$` where the note would read a `$` as
+ * maths (see `answerToWrite`), or as LaTeX, `$\frac{1}{2}$` (`latexToWrite`), which in code it never is.
+ */
+function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
 	const { answerAt } = answer.query
 	const line = view.state.doc.lineAt(answerAt)
 	const linesAbove: string[] = []
 	for (let n = Math.max(1, line.number - paragraphLookBack); n < line.number; n++) linesAbove.push(view.state.doc.line(n).text)
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
 	const inCode = !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt)
-	const insert = answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
+	const latex = asLatex && !inCode ? latexToWrite(answer) : null
+	const insert = latex ?? answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
 	if (insert === null) return
 	view.dispatch({
 		changes: { from: answerAt, insert },
@@ -238,19 +256,25 @@ function insertAnswer(view: EditorView, answer: Answer) {
 	view.focus()
 }
 
+/** The shown answer the cursor is right after (only spaces between it and the calculation's `=`), if any. */
+function answerAtCursor(view: EditorView): Answer | null {
+	const cursor = view.state.selection.main
+	if (!cursor.empty || view.state.selection.ranges.length !== 1) return null
+	const line = view.state.doc.lineAt(cursor.head)
+	const answer = shownAnswers.get(view)?.find(({ query }) => {
+		if (query.end < line.from || query.end > line.to || cursor.head < query.end) return false
+		return view.state.doc.sliceString(query.end, cursor.head).trim() === ''
+	})
+	return answer ?? null
+}
+
 /** Tab, with the cursor right after a calculation's `=`, inserts its answer. */
 const insertAnswerOnTab = Prec.high(
 	keymap.of([
 		{
 			key: 'Tab',
 			run: (view) => {
-				const cursor = view.state.selection.main
-				if (!cursor.empty || view.state.selection.ranges.length !== 1) return false
-				const line = view.state.doc.lineAt(cursor.head)
-				const answer = shownAnswers.get(view)?.find(({ query }) => {
-					if (query.end < line.from || query.end > line.to || cursor.head < query.end) return false
-					return view.state.doc.sliceString(query.end, cursor.head).trim() === ''
-				})
+				const answer = answerAtCursor(view)
 				if (!answer) return false
 				insertAnswer(view, answer)
 				return true
@@ -258,6 +282,17 @@ const insertAnswerOnTab = Prec.high(
 		}
 	])
 )
+
+/**
+ * The command "Insert answer as LaTeX": the answer after the cursor's `=` written as `$…$`. False when there
+ * is none to write (`checking` asks only that).
+ */
+export function insertAnswerAsLatex(view: EditorView, checking: boolean): boolean {
+	const answer = answerAtCursor(view)
+	if (!answer || latexToWrite(answer) === null || isInsideSkippedNode(view.state, answer.query.answerAt)) return false
+	if (!checking) insertAnswer(view, answer, true)
+	return true
+}
 
 export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesService): Extension {
 	plugin.register(wakeNone)
@@ -327,7 +362,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				if (showAnswers) {
 					const answers = evaluation.answers.filter((a) => 'value' in a.result && !a.query.written)
 					shownAnswers.set(view, answers)
-					ranges.push(...answerDecorations(view, answers))
+					ranges.push(...answerDecorations(view, answers, math.typesetAnswers))
 					ranges.push(...pendingAnswerDecorations(view, evaluation.answers))
 					ranges.push(...formulaErrorDecorations(view, evaluation.answers))
 				}
@@ -389,7 +424,8 @@ function referenceDecorations(
 	return ranges
 }
 
-function answerDecorations(view: EditorView, answers: Answer[]): Range<Decoration>[] {
+/** Each answer's widget at its place, drawn as text or typeset maths as `mode` says (`typesetLatex`). */
+function answerDecorations(view: EditorView, answers: Answer[], mode: TypesetMode): Range<Decoration>[] {
 	const ranges: Range<Decoration>[] = []
 	for (const answer of answers) {
 		const { answerAt } = answer.query
@@ -399,7 +435,10 @@ function answerDecorations(view: EditorView, answers: Answer[]): Range<Decoratio
 		if (text === null && notice === null) continue
 		// At the end of the line the answer follows the cursor; before closing markup (`**`) it stays in front of it.
 		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
-		const widget = text !== null ? new AnswerWidget(answer, text) : new NoticeWidget(answer, notice as string)
+		// The editor knows code the scanner can miss (a fence in a callout): nothing there is maths.
+		const inCode = isInsideSkippedNode(view.state, answerAt)
+		const latex = inCode ? null : typesetLatex(answer, mode)
+		const widget = text !== null ? new AnswerWidget(answer, text, latex, !inCode && latexToWrite(answer) !== null) : new NoticeWidget(answer, notice as string)
 		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
 	}
 	return ranges
