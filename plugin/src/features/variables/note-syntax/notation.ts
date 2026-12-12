@@ -4,9 +4,10 @@
 	──────────────────────────────
 	Maths written the way it is on paper calculates (the Maths notation in calculations task):
 
-	  operators     `·` `⋅` `×` (times), `÷`, `−` (minus and sign), `≥` `≤` `≠`, `±` (both answers, a list)
+	  operators     `·` `⋅` `×` (times), `÷`, `−` (minus and sign), `≥` `≤` `≠`, `±` (both answers, a list:
+	                `a ± b` is `a + b * {1, -1}`, so each side is read and worked out once)
 	  roots         `√16`, `∛27`, `∜16` (prefix; the operand binds as a sign's does, so `√3²` is √9)
-	  constants     `π`, `∞`, and `e` where an operator stands beside it (`e^2`, `2 * e`)
+	  constants     `π`, `∞` (compares only: `$x < ∞`), and `e` where an operator stands beside it (`e^2`, `2 * e`)
 	  factorial     `5!` (postfix, tighter than `^`: `2^3!` is 2⁶)
 	  superscripts  `3²`, `(…)³`, `10⁻³` straight after a number, a `)` or `π`: a power, as `^` binds
 	  implicit ×    `2 $x`, `$a $b`, `3($a + $b)`, `($a)($b)`, `2π`, `2√3`: a `*` node, as `*` binds
@@ -20,8 +21,11 @@
 	→ KEY: implicit × is a zero-width operator token put between two operands that would otherwise stand side
 	  by side, which never parsed before. It goes only before a `$variable` (a space between is fine, and is
 	  how the `$` rule wants it written), before `π √ ∛ ∜`, and before a `(` with NO space after a number, a
-	  `$variable` or a `)`. Never before a function call (`Chapter 3 ROUND(2.5) =` keeps its answer), a
-	  number, `{{…}}` or `e`, and never after a `{{…}}`, so prose around maths is captured no further.
+	  `$variable`, a `)` or `π`. Never before a function call (`Chapter 3 ROUND(2.5) =` keeps its answer), a
+	  number, `{{…}}` or `e`, and never after a `{{…}}`.
+	→ KEY: even so, a number in a sentence can stand before a `$variable` (`Week 3 $sales =`), so a calculation
+	  holding implicit × is taken from inside a sentence only when no shorter one is there (`query.ts`
+	  `readsLikeProse`): that line still answers `$sales`, while `2 $x =` on its own line answers 2 × $x.
 	→ KEY: `e` is never read straight after a digit or `.` (`1.26765060023e+30` stays E notation), inside a
 	  word or `$e`, or on its own: only with an operator before it, an operator after it, or as a function's
 	  argument. So `**$grade = e**` stays the text "e", and "the e * 2 + 1 =" now reads `e * 2 + 1` (Math Q10).
@@ -29,6 +33,9 @@
 	  `reference.ts`), so no variable is renamed; `($x)²` squares it.
 	→ NOTE: `!` must touch its operand (`5!`, not `5 !`), and `5!!` is no maths (a double factorial, not 120!).
 	  `5!=` asks for nothing, as before: `findQuery` refuses an `=` straight after `!`.
+	→ NOTE: `!` and `√` aren't FACT and SQRT, on purpose: `5.5!` is an error where FACT truncates to 120
+	  (on paper 5.5! isn't 120), `√-4` names IMSQRT, and `√(9 m²)` is 3 m where SQRT refuses a unit. Inside
+	  EXACTLY, `n!` is exact up to 5000! and an error beyond (FACT's exact form has its own limit).
 	→ NOTE: `|x|` isn't read (`|` splits table cells): absolute value stays ABS(x). Functions keep their
 	  brackets: `sin π/2` is no maths.
 	→ GOTCHA: `∛ ∜ · ⋅ × ÷ −` and the superscripts aren't in the shared table yet (`ownSymbols` below); they
@@ -37,7 +44,7 @@
 
 import { combiningOperators, greekLetters, symbolWords, type NotationSymbol } from '../../math/notation-symbols'
 import { exact, isRich } from '../../math/value'
-import type { Node } from '../../sheets/engine/parse'
+import { childNodes, type Node } from '../../sheets/engine/parse'
 import { variableNameSource } from '../reference'
 import { formatValue, type Result } from '../expression'
 import { binaryOperator } from './core'
@@ -143,7 +150,8 @@ const implicitReader: TokenReader = {
 		if (!endsOperand(last) || !last) return null
 		const char = text[at]
 		const glued = last.end === at
-		const bracketMayFollow = last.kind === 'number' || last.kind === 'variable' || (last.kind === 'punctuation' && last.char === ')')
+		const bracketMayFollow =
+			last.kind === 'number' || last.kind === 'variable' || (last.kind === 'constant' && last.name === pi) || (last.kind === 'punctuation' && last.char === ')')
 		const startsOperand = variableAt(text, at) || char === pi || roots.has(char) || (char === '(' && glued && bracketMayFollow)
 		return startsOperand ? { kind: 'operator', op: implicitTimes, start: at, end: at } : null
 	}
@@ -183,15 +191,16 @@ const factorialReader: TokenReader = {
 	}
 }
 
-/** The one-character operator symbols, `π` and `∞`. */
+/** The one-character operator symbols. */
 const symbolReader: TokenReader = {
 	order: 650,
-	read({ text }, at) {
-		const char = text[at]
-		if (operatorCharacters.has(char)) return { kind: 'operator', op: char, start: at, end: at + 1 }
-		if (constantCharacters.has(char)) return { kind: 'constant', name: char, start: at, end: at + 1 }
-		return null
-	}
+	read: ({ text }, at) => (operatorCharacters.has(text[at]) ? { kind: 'operator', op: text[at], start: at, end: at + 1 } : null)
+}
+
+/** `π` and `∞`, read before the function reader (500): `π(2)` is π times 2, not a call of a function `Π`. */
+const constantReader: TokenReader = {
+	order: 450,
+	read: ({ text }, at) => (constantCharacters.has(text[at]) ? { kind: 'constant', name: text[at], start: at, end: at + 1 } : null)
 }
 
 /** Characters that start an operator: an `e` followed by one is part of a calculation. */
@@ -199,12 +208,13 @@ const operatorStart = new RegExp(`[-+*/%^<>!${[...operatorCharacters].join('')}]
 
 /**
  * `e`, the constant, only beside an operator or as a function's argument (see the KEY above): never after a
- * digit or `.`, never followed by a letter, digit, `_`, `.` or `(` (`exp(`, `e.g.`, `e2`).
+ * digit or `.`, never followed by a letter, decimal digit, `_`, `.` or `(` (`exp(`, `e.g.`, `e2`); a
+ * superscript may follow (`2 * e²`).
  */
 const eReader: TokenReader = {
 	order: 660,
 	read({ text }, at, before) {
-		if (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? '') || /[\p{L}\p{N}_.(]/u.test(text[at + 1] ?? '')) return null
+		if (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? '') || /[\p{L}\p{Nd}_.(]/u.test(text[at + 1] ?? '')) return null
 		const last = lastOf(before)
 		const operatorBefore =
 			last !== undefined &&
@@ -237,24 +247,33 @@ function prefixOperator(symbol: string, node: (operand: Node, token: Token) => N
 	}
 }
 
+/**
+ * `b * {1, -1}`: what `±` puts in place of `b`, so `a ± b` is `a + b * {1, -1}` and `±b` is `b * {1, -1}`.
+ * Each side appears once in the tree, so a chain of `±` doesn't double the tree at each one, and
+ * `RAND() ± 1` draws one number. The `{1, -1}` takes the `±`'s own place in the text.
+ */
+function bothSigns(token: Token, operand: Node): Node {
+	const at = { start: token.start, end: token.end }
+	const signs: Node = {
+		type: 'array',
+		rows: [
+			[
+				{ type: 'number', value: 1, ...at },
+				{ type: 'number', value: -1, ...at }
+			]
+		],
+		...at
+	}
+	return { type: 'binary', op: '*', left: operand, right: signs, start: token.start, end: operand.end }
+}
+
 /** `a ± b`: both answers, `a + b` and `a − b`, as a one-row list (so `(-$b ± $r) / 2` divides each). */
 const plusMinusInfix: InfixRule = {
 	symbol: plusMinus,
 	power: 20,
-	parse(left, _token, parser) {
+	parse(left, token, parser) {
 		const right = parser.expression(20)
-		if (!right) return null
-		const span = { start: left.start, end: right.end }
-		return {
-			type: 'array',
-			rows: [
-				[
-					{ type: 'binary', op: '+', left, right, ...span },
-					{ type: 'binary', op: '-', left, right, ...span }
-				]
-			],
-			...span
-		}
+		return right && { type: 'binary', op: '+', left, right: bothSigns(token, right), start: left.start, end: right.end }
 	}
 }
 
@@ -292,19 +311,7 @@ const prefix: PrefixRule[] = [
 		start: token.start,
 		end: operand.end
 	})),
-	prefixOperator(plusMinus, (operand, token) => {
-		const span = { start: token.start, end: operand.end }
-		return {
-			type: 'array',
-			rows: [
-				[
-					{ type: 'unary', op: '+', operand, ...span },
-					{ type: 'unary', op: '-', operand, ...span }
-				]
-			],
-			...span
-		}
-	})
+	prefixOperator(plusMinus, (operand, token) => bothSigns(token, operand))
 ]
 
 const infix: InfixRule[] = [
@@ -369,7 +376,7 @@ const infix: InfixRule[] = [
 
 /** The largest n whose n! a float holds. */
 const largestFactorial = 170
-/** The largest n whose exact n! is worked out on the spot (wave-b design: beyond it, a job). */
+/** The largest n whose exact n! is worked out (the wave-b design's bound for work done on the spot); beyond it, an error. */
 const largestExactFactorial = 5000n
 
 /** n! of one value: exact for an exact whole number (inside EXACTLY), else a float. */
@@ -434,10 +441,27 @@ const evaluators: NodeEvaluator[] = [
 /** Maths notation as on paper. */
 export const notation: Notation = {
 	name: 'notation',
-	readers: [implicitReader, superscriptReader, factorialReader, symbolReader, eReader],
+	readers: [implicitReader, superscriptReader, constantReader, factorialReader, symbolReader, eReader],
 	prefix,
 	infix,
 	evaluators
+}
+
+/**
+ * The symbols that stand between two operands (`×`, `−`, `≥`, `±`…): a calculation never starts with one
+ * (`findQuery`'s dangling-operator rule), as it never starts with `*`.
+ */
+export const binaryOperatorSymbols: ReadonlySet<string> = new Set([...operatorSymbols.map((rule) => rule.symbol), plusMinus])
+
+/**
+ * Whether a tree multiplies without a written operator (`2 $x`, `3($a)`), read from the text it came from: an
+ * implicit × leaves nothing but spaces between its operands.
+ * @param text - the text the tree was parsed from (its positions index it)
+ */
+export function holdsImplicitProduct(node: Node, text: string): boolean {
+	const between = node.type === 'binary' && node.left.end <= node.right.start ? text.slice(node.left.end, node.right.start) : null
+	if (node.type === 'binary' && node.op === '*' && between?.trim() === '') return true
+	return childNodes(node).some((child) => holdsImplicitProduct(child, text))
 }
 
 /** The operator token symbols this notation reads, for telling its text apart (tests). */

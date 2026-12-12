@@ -78,6 +78,26 @@ describe('operators as on paper', () => {
 		expect(shown('10 − 2 − 3')).toBe('5')
 	})
 
+	test('± puts each side in the tree once: one RAND() draw, and a long chain stays quick', () => {
+		const random = Math.random
+		let draws = 0
+		Math.random = () => {
+			draws++
+			return 0.5
+		}
+		try {
+			// A template literal: the EXACTLY differential harvests quoted strings, and RAND() differs in and out of EXACTLY.
+			expect(shown(`RAND() ± 1`)).toBe('1.5, -0.5')
+		} finally {
+			Math.random = random
+		}
+		expect(draws).toBe(1)
+		const chain = `1${' ± 1'.repeat(40)}`
+		const started = performance.now()
+		expect(findQuery(`${chain} =`)?.expression).toBe(chain)
+		expect(performance.now() - started).toBeLessThan(500)
+	})
+
 	test('± gives both answers, and arithmetic works on each: the quadratic formula', () => {
 		// $a = 1, $b = 2… so x² + 2x - 3 has the roots 1 and -3.
 		expect(shown('(-$b ± √(($b)² - 4 $a $c)) / (2 $a)')).toBe('1, -3')
@@ -92,6 +112,13 @@ describe('operators as on paper', () => {
 		expect(shown(`${symbol('sqrt')}9`)).toBe('3')
 		expect(shown(`${symbol('pi')} * 0`)).toBe('0')
 		expect(shown(`1 < ${symbol('inf')}`)).toBe('TRUE')
+	})
+
+	test('a sentence ending in one of them keeps its answer: no calculation starts with an operator', () => {
+		expect(findQuery('Income − $x =')?.expression).toBe('$x')
+		expect(findQuery('Error ± $x =')?.expression).toBe('$x')
+		expect(findQuery('Price × $x =')?.expression).toBe('$x')
+		expect(findQuery('Then −3 + $x =')?.expression).toBe('−3 + $x')
 	})
 
 	test('the combining operators stay as typed: `>=`, `<>` and `3+-2` mean what they meant', () => {
@@ -123,6 +150,15 @@ describe('roots, constants and factorial', () => {
 		['2 * e', '5.43656365692'],
 		['EXP(e - 1)', '5.57494152476'],
 		['1 < ∞', 'TRUE'],
+		['-∞ < -1e300', 'TRUE'],
+		['-∞', '-∞'],
+		['∞ + 1', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['1/∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['2 * ∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['"a" + ∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['π(2)', '6.28318530718'],
+		['2π($r + 1)', '18.8495559215'],
+		['2 * e²', '14.7781121979'],
 		['5!', '120'],
 		['0!', '1'],
 		['$x!', '6'],
@@ -221,6 +257,29 @@ describe('implicit multiplication', () => {
 	test('a sentence before maths isn’t captured by it', () => {
 		expect(findQuery('Chapter 3 ROUND(2.5) =')?.expression).toBe('ROUND(2.5)')
 		expect(findQuery('Page 2 (see above) 1 + 1 =')?.expression).toBe('1 + 1')
+	})
+
+	test('a number in a sentence before a variable keeps the answer it had: the variable alone', () => {
+		const lines: [line: string, answer: string][] = [
+			['Pages 1-2 $x =', '$x'],
+			['In 2026 $revenue =', '$revenue'],
+			['version 2.0 $x =', '$x'],
+			['Week 3 $sales =', '$sales'],
+			['Total (2) $x =', '$x'],
+			['On 12/24 $cost =', '$cost'],
+			['Wow 5! $total =', '$total'],
+			['Thanks $name! $total =', '$total'],
+			['Area: 2 $x + 1 =', '$x + 1']
+		]
+		expect(lines.map(([line]) => [line, findQuery(line)?.expression])).toEqual(lines)
+	})
+
+	test('on its own line, or where nothing shorter is a calculation, it is the calculation', () => {
+		expect(findQuery('2 $x + 1 =')?.expression).toBe('2 $x + 1')
+		expect(findQuery('- **3($a + $b) =**')?.expression).toBe('3($a + $b)')
+		expect(findQuery('| Area | π $r² = |')?.expression).toBe('π $r²')
+		// Nothing after `Total` is a calculation without the implicit ×, so the whole product is.
+		expect(findQuery('Total 3($a + $b) =')?.expression).toBe('3($a + $b)')
 	})
 })
 

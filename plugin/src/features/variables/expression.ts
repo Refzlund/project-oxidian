@@ -206,6 +206,7 @@ function elementByElement(op: string, left: unknown, right: unknown): boolean {
 
 /** `-value` or `+value` by note rules, for one value (`elementwise` hands over a list's elements one by one). */
 function unaryValue(op: '-' | '+', value: unknown): Result {
+	if (isInfinite(value)) return { value: op === '-' ? -value : value }
 	if (isRich(value)) return op === '-' ? richResult(operate('*', -1, value)) : { value }
 	const n = arithmeticNumber(value)
 	if (n === null) return { error: `Not a number: ${formatValue(value)}` }
@@ -215,6 +216,7 @@ function unaryValue(op: '-' | '+', value: unknown): Result {
 /** A binary operator by note rules (`%` the remainder, `+` joining text), for one value on each side. */
 function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
 	if (comparisons.has(nodeOp)) return compareValues(nodeOp, left, right)
+	if (isInfinite(left) || isInfinite(right)) return { error: infinityHasNoArithmetic }
 	// The value core and the messages call the remainder by its symbol.
 	const op = nodeOp === 'mod' ? '%' : nodeOp
 	if (eitherRich(left, right)) return richBinary(op, left, right)
@@ -229,6 +231,18 @@ function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
 	if (value === null) return { error: `Unknown operator ${op}` }
 	return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
 }
+
+/**
+ * Whether a value is ∞ or -∞, which only `∞` (`note-syntax/notation.ts`) makes: every other answer is checked
+ * to be finite. It compares (`$x < ∞`) but takes part in no arithmetic.
+ */
+const isInfinite = (value: unknown): value is number => value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY
+
+/**
+ * Why arithmetic with ∞ has no answer. Without this, `∞ + 1` joined the two as text, as `+` does with any
+ * value that isn't a number.
+ */
+const infinityHasNoArithmetic = '∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'
 
 /** A note-only node's notation, for the message when no notation works it out: `the postfix !`, `units`. */
 function notationName(node: NotationNode): string {
@@ -330,11 +344,12 @@ export function toNumber(value: unknown): number | null {
 /**
  * How a value is shown in a note. Rounds away floating-point noise (0.1 + 0.2 → 0.3), writes TRUE and
  * FALSE as Sheets does, so `{{$done}}` and the answer to `$done =` read the same, and shows a rich value in its
- * note form (`1/3`, `5 + 1i`; `math/value-text.ts`).
+ * note form (`1/3`, `5 + 1i`; `math/value-text.ts`), and ∞ as `∞`, so it reads back.
  */
 export function formatValue(value: unknown): string {
 	if (value === null || value === undefined) return ''
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+	if (isInfinite(value)) return value > 0 ? '∞' : '-∞'
 	if (typeof value === 'number') return noteNumber(value)
 	if (Array.isArray(value)) return value.map(formatValue).join(', ')
 	if (isCellError(value)) return value.error

@@ -11,9 +11,9 @@
 	As in Tahoe, the word takes everything after it up to a comparison: `half of 10 + 2` is 6.
 
 	→ KEY: a question in words is the WHOLE calculation, never words inside a sentence: the words are read
-	  only as the first token of a text, and `findQuery` (`query.ts`) takes such a calculation only where it
-	  starts the line (after list markers and markup, or a table cell's border). So "I spent half of 10 + 2 ="
-	  still answers `10 + 2`.
+	  only as the first token of a text, and `findQuery` (`query.ts`) takes such a calculation where it starts
+	  the line (after list markers and markup, or a table cell's border), or where nothing shorter in the
+	  sentence is a calculation. So "I spent half of 10 + 2 =" still answers `10 + 2`.
 	→ GOTCHA: Tahoe's `double`, `twice` and `triple` (no `of`) are left out on purpose: a line often starts
 	  with a label word before its maths, and `Twice $m * 2 =` (a line in this repo's own tests) would answer
 	  4 × $m instead of $m * 2. Every form kept here needs its `of`.
@@ -27,15 +27,15 @@ import type { NodeEvaluator, Notation, PrefixRule } from './grammar'
 import { noteOperate } from './note-values'
 import type { TokenReader } from './tokens'
 
-/** Each question word, and what it does to the value after it. */
-const questionWords: readonly { words: string; op: '/'; by: number }[] = [
-	{ words: 'half of', op: '/', by: 2 },
-	{ words: 'a half of', op: '/', by: 2 },
-	{ words: 'a third of', op: '/', by: 3 },
-	{ words: 'one third of', op: '/', by: 3 },
-	{ words: 'a quarter of', op: '/', by: 4 },
-	{ words: 'one quarter of', op: '/', by: 4 },
-	{ words: 'a fifth of', op: '/', by: 5 }
+/** Each question's words, and the number they divide the value after them by. */
+const questionWords: readonly { words: string; by: number }[] = [
+	{ words: 'half of', by: 2 },
+	{ words: 'a half of', by: 2 },
+	{ words: 'a third of', by: 3 },
+	{ words: 'one third of', by: 3 },
+	{ words: 'a quarter of', by: 4 },
+	{ words: 'one quarter of', by: 4 },
+	{ words: 'a fifth of', by: 5 }
 ]
 
 /** The prefix operator's name for a question word: the words in lower case with single spaces. */
@@ -88,10 +88,10 @@ const prefix: PrefixRule[] = questionWords.map(({ words }) => ({
 	}
 }))
 
-const evaluators: NodeEvaluator[] = questionWords.map(({ words, op, by }) => ({
+const evaluators: NodeEvaluator[] = questionWords.map(({ words, by }) => ({
 	type: 'prefix',
 	op: opName(words),
-	value: (operand) => noteOperate(op, operand, by)
+	value: (operand) => noteOperate('/', operand, by)
 }))
 
 /** `half of 150`, `a third of $rent`. */

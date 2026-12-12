@@ -288,14 +288,27 @@ function writtenAsNewNotation(node: Node, text: string): boolean {
 		case 'postfix':
 			return true
 		case 'call':
-			return text.slice(node.start, node.start + node.name.length).toUpperCase() !== node.name
+			return written(node, text).slice(0, node.name.length).toUpperCase() !== node.name
 		case 'unary':
-			return text[node.start] !== node.op
+			return written(node, text)[0] !== node.op
 		case 'binary':
 			return text.slice(node.left.end, node.right.start).trim() !== (node.op === 'mod' ? '%' : node.op)
 		default:
 			return false
 	}
+}
+
+/**
+ * A node's text from its first symbol on: a bracketed node's span starts at its `(` (`(-1)`, `(SUM(1))`), which
+ * isn't how the node itself was written.
+ */
+function written(node: Node, text: string): string {
+	return text.slice(node.start, node.end).replace(/^[\s(]+/, '')
+}
+
+/** Whether any node of a tree was written in the paper notation, percentages or words (`writtenAsNewNotation`). */
+function holdsPaperNotation(node: Node, text: string): boolean {
+	return writtenAsNewNotation(node, text) || childNodes(node).some((child) => holdsPaperNotation(child, text))
 }
 
 /** Whether text reads with a token only the paper notation, percentages or questions in words read. */
@@ -654,7 +667,7 @@ describe('the old note parser against the new one', () => {
 		// signs, the remainder).
 		const paper = ['2 $x', '3($a)', '5!', '√4', '3²', 'π', 'e + 1', '20% of 5', '1 + 2%', 'half of 4', '3 × 2', '6 ÷ 2', '−1', '1 ≥ 2', '1 ± 2']
 		expect(paper.filter((text) => !holdsNewText(text))).toEqual([])
-		const plain = ['2 * $x', '5', '1 - 2', '(1)+(2)', '10 % 3', 'sum(1)', 'Sum(1, 2)', '-1', '+1', '2^3', '$a >= 2', '$a<>1', '"a" + "b"', '{{$a}} * 2']
+		const plain = ['2 * $x', '5', '1 - 2', '(1)+(2)', '10 % 3', 'sum(1)', 'Sum(1, 2)', '-1', '+1', '2^3', '$a >= 2', '$a<>1', '"a" + "b"', '{{$a}} * 2', '(-1)^2', '( -$x)', '(SUM(1))', '((+2))']
 		expect(plain.filter((text) => holdsNewText(text))).toEqual([])
 		expect(['5!', '√', 'π π', '3² 3', 'half of 4 4', 'e +'].map(hasNewCharacters)).toEqual([true, true, true, true, true, true])
 		expect(['5 +', '$a + (', 'the e', 'e', '5 ²'].map(hasNewCharacters)).toEqual([false, false, false, false, false])
@@ -664,6 +677,16 @@ describe('the old note parser against the new one', () => {
 		explainedCount = 0
 		expect(unexplainedDifferences(inputs)).toEqual([])
 		if (Bun.env.NOTE_SYNTAX_SUMMARY) console.log(`differential: ${explainedCount} inputs differ only where the new notation explains it`)
+	}, 120_000)
+
+	test('no text the old parser read holds the paper notation, percentages or words, unless one of their tokens is in it', () => {
+		// The premise of waving a difference through as new notation: a tree of old notation is never taken for
+		// it. Measured over the whole corpus, so a detector too lax for some written form is caught.
+		const taken = inputs.filter((text) => {
+			const node = old.parseStrict(text) === null ? null : parseStrict(text)
+			return node !== null && !hasNotationTokens(text) && holdsPaperNotation(node, text)
+		})
+		expect(taken.slice(0, 20)).toEqual([])
 	}, 120_000)
 
 	test('the new notation is all that new text reads as', () => {
