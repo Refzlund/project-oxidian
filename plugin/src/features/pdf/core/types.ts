@@ -75,6 +75,12 @@ export interface CompanionHeader {
 	[key: string]: unknown
 }
 
+/**
+ * Why an annotation couldn't be placed on a page: its page was deleted by a page tool (`page-deleted`), or its
+ * quote wasn't found again in a changed PDF (`not-found`). Listed under *Couldn't place*; never drawn on a page.
+ */
+export type UnplacedReason = 'page-deleted' | 'not-found'
+
 /** What every stored annotation has. */
 export interface AnnotationBase {
 	id: string
@@ -82,6 +88,11 @@ export interface AnnotationBase {
 	page: PageNumber
 	/** The `pageMap` version `page` is counted in. `page` and `map` always merge as one field. */
 	map: number
+	/**
+	 * Set when it couldn't be placed. `page` and `map` then stay as they were when it was last placed, and the
+	 * annotation lives in `Companion.unplaced`, not `Companion.annotations`. (Drawing elements carry it too.)
+	 */
+	unplaced?: UnplacedReason
 	/** Unknown fields from newer versions are kept. */
 	[key: string]: unknown
 }
@@ -196,7 +207,13 @@ export const isPdfKind = (a: { type: unknown }): a is Exclude<Annotation, InkAnn
 /** A parsed companion note block. */
 export interface Companion {
 	header: CompanionHeader
+	/** The annotations placed on pages: everything the view draws. */
 	annotations: Annotation[]
+	/**
+	 * *Couldn't place*: annotations whose page was deleted or whose quote is gone, each with `unplaced` set.
+	 * Kept in the note (one line each, like the rest) so nothing is ever dropped; the Notes tab lists them.
+	 */
+	unplaced?: Annotation[]
 	/** Lines that didn't parse, written back as they were. */
 	broken: string[]
 }
