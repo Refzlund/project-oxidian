@@ -121,14 +121,12 @@ describe('Shift+F2 comments on the cell; F2 still edits it (mutant: Shift+F2 han
 	})
 })
 
-describe('Shift+C toggles comments while nothing is typed (mutant: it starts typing a C, or fires while typing in a card)', () => {
-	test('Shift+C toggles; a plain c starts typing', () => {
+describe('a capital C still types into a cell; keys in a card never reach the cells', () => {
+	test('Shift+C starts typing a C, with comments on (no toggle key in sheets)', () => {
 		const { session, input, asked } = open()
 		input.onKeyDown(key('C', { shift: true, code: 'KeyC' }))
-		expect(asked.toggles).toBe(1)
-		expect(session.editing).toBeNull()
-		input.onKeyDown(key('c', { code: 'KeyC' }))
-		expect(session.editing?.text).toBe('c')
+		expect(asked.toggles).toBe(0)
+		expect(session.editing?.text).toBe('C')
 	})
 
 	test('without comments a capital C starts typing as before', () => {

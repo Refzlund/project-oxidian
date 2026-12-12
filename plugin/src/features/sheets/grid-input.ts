@@ -619,12 +619,8 @@ export class GridInput {
 				break
 		}
 
-		// Shift+C hides or shows comments here, as in Figma (so a capital C starts a cell only with Caps Lock).
-		if (session.host.comments && e.shiftKey && !mod && !e.altKey && e.code === 'KeyC') {
-			e.preventDefault()
-			session.host.comments.toggle()
-			return
-		}
+		// → NOTE: no Shift+C toggle here, unlike drawings and PDFs: in a sheet a capital C typed into a selected
+		//   cell must start the entry. Comments are hidden or shown with the toolbar button or the command.
 
 		// A character typed starts editing the cell with it, replacing what it held (also one typed with AltGr or a Mac's Option).
 		if (startsTyping(e, Platform.isMacOS)) {
