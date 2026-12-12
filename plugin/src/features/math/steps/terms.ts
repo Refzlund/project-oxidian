@@ -12,6 +12,11 @@
 	  holds as a float.
 	→ NOTE: `termsOf` multiplies everything out and combines nothing; `combined` combines like terms. The
 	  two are kept apart because "collect like terms" is a step of its own.
+	→ KEY: neither ever drops a point where the tree has no value. `$x / $x` is 1 except at 0, `$x^0` is 1
+	  except where `$x` is 0, `1/$x - 1/$x` is 0 except at 0: a rewrite like that would be a step that is
+	  true almost everywhere, which the numbers check can't see (no sample point lands on 0). So such a tree
+	  is unreadable here (`termsOf` and `combined` give null) and gets no working. Cancelling a common factor,
+	  the one rule that does drop such points, says so in its words (`simplify.ts`).
 */
 
 import { arrange } from '../symbolic/arrange'
@@ -109,22 +114,53 @@ export function termTimes(a: Term, b: Term): Term {
 	return { coefficient: times(a.coefficient, b.coefficient), powers: merged([...a.powers, ...b.powers]) }
 }
 
+/** Raised inside `termsOf` when multiplying out would drop a point where the tree has no value (see the header). */
+class DropsPoints extends Error {}
+
+/**
+ * Two terms multiplied, as `termsOf` multiplies them.
+ * @throws DropsPoints when a part in one term's denominator would cancel (`$x * $x^-1`)
+ */
+function readTimes(a: Term, b: Term): Term {
+	for (const power of a.powers) {
+		const other = b.powers.find((p) => p.key === power.key)
+		if (other && Math.min(power.exponent, other.exponent) < 0 && power.exponent + other.exponent >= 0) throw new DropsPoints()
+	}
+	return termTimes(a, b)
+}
+
+/** Whether any term has a part in its denominator. */
+const hasDenominator = (terms: readonly Term[]): boolean => terms.some((term) => term.powers.some((p) => p.exponent < 0))
+
 /** A part as a term on its own. */
 const partTerm = (base: SymNode, exponent = 1): Term => ({ coefficient: one, powers: [{ base, key: keyOf(base), exponent }] })
 
 /** Every term of a times every term of b, in order. */
 function sumTimes(a: Term[], b: Term[]): Term[] | null {
 	if (a.length * b.length > mostTerms) return null
-	return a.flatMap((x) => b.map((y) => termTimes(x, y)))
+	// 0 times something with a denominator is 0 only where that has a value.
+	if ((a.length === 0 && hasDenominator(b)) || (b.length === 0 && hasDenominator(a))) throw new DropsPoints()
+	return a.flatMap((x) => b.map((y) => readTimes(x, y)))
 }
 
 /**
  * @description A tree multiplied out into its terms, like terms not combined, in the order the tree has
  * them. A division by anything with an unknown keeps that part in the denominator, unexpanded.
- * @returns the terms, or null when the tree holds a constant that isn't exact or is too big to multiply out
+ * @returns the terms, or null when the tree holds a constant that isn't exact, is too big to multiply out,
+ *   or would lose a point where it has no value by being multiplied out (`$x / $x`, see the header)
  * @example termsOf(readTree('($x + 1)($x - 1)')) // $x^2, -$x, $x, -1
  */
 export function termsOf(node: SymNode): Term[] | null {
+	try {
+		return readTerms(node)
+	} catch (error) {
+		if (error instanceof DropsPoints) return null
+		throw error
+	}
+}
+
+/** `termsOf`'s work. @throws DropsPoints (see `termsOf`) */
+function readTerms(node: SymNode): Term[] | null {
 	switch (node.type) {
 		case 'value': {
 			const value = exactOf(node.value)
@@ -133,17 +169,17 @@ export function termsOf(node: SymNode): Term[] | null {
 		case 'symbol':
 			return [partTerm(node)]
 		case 'unary': {
-			const inner = termsOf(node.operand)
-			return inner && inner.map((term) => ({ ...term, coefficient: negative(term.coefficient) }))
+			const inner = readTerms(node.operand)
+			return inner?.map((term) => ({ ...term, coefficient: negative(term.coefficient) })) ?? null
 		}
 		case 'call':
 			return [partTerm(node)]
 		case 'binary': {
-			const left = termsOf(node.left)
+			const left = readTerms(node.left)
 			if (!left) return null
 			if (node.op === '^') return powerTerms(node, left)
 			if (node.op === '/') return quotientTerms(left, node.right)
-			const right = termsOf(node.right)
+			const right = readTerms(node.right)
 			if (!right) return null
 			if (node.op === '+') return [...left, ...right]
 			if (node.op === '-') return [...left, ...right.map((term) => ({ ...term, coefficient: negative(term.coefficient) }))]
@@ -154,12 +190,12 @@ export function termsOf(node: SymNode): Term[] | null {
 
 /** `left / right`: a constant or a single term divides each term; any other denominator is a part. */
 function quotientTerms(left: Term[], right: SymNode): Term[] | null {
-	const bottom = termsOf(right)
+	const bottom = readTerms(right)
 	if (!bottom) return null
 	if (bottom.length === 1) {
 		const [only] = bottom
 		const inverse: Term = { coefficient: reciprocal(only.coefficient), powers: only.powers.map((power) => ({ ...power, exponent: -power.exponent })) }
-		return left.map((term) => termTimes(term, inverse))
+		return left.map((term) => readTimes(term, inverse))
 	}
 	if (bottom.length === 0) return null
 	return sumTimes(left, [partTerm(right, -1)])
@@ -170,10 +206,16 @@ function powerTerms(node: Extract<SymNode, { type: 'binary' }>, base: Term[]): T
 	const exponent = node.right.type === 'value' ? exactOf(node.right.value) : null
 	const n = exponent && exponent.den === 1n ? Number(exponent.num) : null
 	if (n === null) return [partTerm(node)]
-	if (n === 0) return [{ coefficient: one, powers: [] }]
+	// Anything to the power 0 is 1 except where it is 0 (0^0 has no value): only a non-zero constant is read.
+	if (n === 0) {
+		if (base.length !== 1 || base[0].powers.length > 0) throw new DropsPoints()
+		return [{ coefficient: one, powers: [] }]
+	}
 	if (base.length === 1) {
 		const [only] = base
 		if (n < 0 && isZero(only.coefficient)) return null
+		// A denominator raised to a negative power would move up and lose its zero: (1/$x)^-1 isn't $x at 0.
+		if (n < 0 && only.powers.some((power) => power.exponent < 0)) throw new DropsPoints()
 		return [{ coefficient: toPower(only.coefficient, n), powers: merged(only.powers.map((power) => ({ ...power, exponent: power.exponent * n }))) }]
 	}
 	if (n < 0 || n > largestPower) return [partTerm(node.left, n)]
@@ -182,15 +224,20 @@ function powerTerms(node: Extract<SymNode, { type: 'binary' }>, base: Term[]): T
 	return result
 }
 
-/** Like terms (the same powers) added together, in the order each first appears; terms that add to 0 dropped. */
-export function combined(terms: readonly Term[]): Term[] {
+/**
+ * Like terms (the same powers) added together, in the order each first appears; terms that add to 0 dropped.
+ * @returns the terms, or null when terms with a denominator add to 0 (`1/$x - 1/$x` is 0 only where $x isn't)
+ */
+export function combined(terms: readonly Term[]): Term[] | null {
 	const byPowers = new Map<string, Term>()
 	for (const term of terms) {
 		const key = powersKey(term)
 		const known = byPowers.get(key)
 		byPowers.set(key, known ? { ...known, coefficient: plus(known.coefficient, term.coefficient) } : term)
 	}
-	return [...byPowers.values()].filter((term) => !isZero(term.coefficient))
+	const all = [...byPowers.values()]
+	if (all.some((term) => isZero(term.coefficient) && term.powers.some((p) => p.exponent < 0))) return null
+	return all.filter((term) => !isZero(term.coefficient))
 }
 
 /** The text that tells a term's powers apart from another's. */

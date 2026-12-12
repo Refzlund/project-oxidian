@@ -7,8 +7,14 @@
 	and must agree at every one.
 
 	→ KEY: strict. A point where one side has a value and the other hasn't is a disagreement, so a step that
-	  is true only on part of the line (`SQRT($x)^2 = $x`) fails. Cancelling a common factor changes the
-	  answer only where that factor is 0, a single point the samples never hit; the step says so in words.
+	  is true only on part of the line (`SQRT($x)^2` to `$x`) fails.
+	→ KEY: a tree of only numbers, unknowns, + − × ÷ and whole powers (every polynomial and fraction the
+	  rules write) is worked out EXACTLY, in fractions, at rational sample points: no tolerance, so an
+	  off-by-one constant in a huge expansion is still a disagreement. Anything else (a function, a root) is
+	  worked out in floats and must agree within 1E-9 of the larger value.
+	→ NOTE: a step true everywhere except at isolated points (where a cancelled factor is 0) passes unless a
+	  sample lands on such a point. The rules never write one unannounced: multiplying out refuses a tree it
+	  would do that to (`terms.ts`), and cancelling says "where it isn't 0".
 	→ KEY: a node this can't work out (a function it doesn't know, a complex constant) makes the check
 	  `unknown`, and an unknown check counts as a failure: no step is shown that wasn't checked.
 	→ NOTE: the points are fixed, not random, so a working is the same on every device and in every test
@@ -16,11 +22,12 @@
 */
 
 import { exactToNumber } from '../kinds/exact'
-import { isRich } from '../value'
+import { exact, isRich, type Exact } from '../value'
 import type { SymNode } from '../symbolic/node'
+import { exactOf, isZero, plus, times, toPower } from './terms'
 
 /** The values the first unknown takes at the sample points; the others shift along this list. */
-const samples = [0.7316, 1.6181, -0.5773, 2.4142, -1.3027, 0.3183, 3.1416, -2.7183, 1.2599]
+const samples = [0.7316, 1.6181, -0.5773, 2.4142, -1.3027, 0.3183, 3.1291, -2.6893, 1.2599]
 
 /** How many sample points both sides are worked out at. */
 const pointCount = 6
@@ -116,12 +123,88 @@ export function unknownsOf(...nodes: SymNode[]): string[] {
 	return [...names].sort()
 }
 
-/** The sample points for a set of unknowns: each unknown starts at its own place in `samples`. */
-function samplePoints(names: readonly string[]): Map<string, number>[] {
+/** A sample as an exact fraction of 10,000ths. */
+const sampleAt = (value: number): Exact => exact(BigInt(Math.round(value * 10_000)), 10_000n)
+
+/** The sample points for a set of unknowns, as exact fractions: each unknown starts at its own place in `samples`. */
+function samplePoints(names: readonly string[]): Map<string, Exact>[] {
 	return Array.from(
 		{ length: pointCount },
-		(_, point) => new Map(names.map((name, index) => [name, samples[(point + 2 * index) % samples.length] + 0.1 * index]))
+		(_, point) => new Map(names.map((name, index) => [name, sampleAt(samples[(point + 2 * index) % samples.length] + 0.1 * index)]))
 	)
+}
+
+/** The highest whole power worked out exactly; a higher one is worked out in floats. */
+const largestExactPower = 200
+
+/**
+ * @description A tree's exact value at a rational point.
+ * @returns the value, or undefined where the tree has none (a division by 0, 0 to a power that isn't positive)
+ * @throws Uncheckable for anything that isn't a whole-power rational expression (a function, a root, a float)
+ */
+function exactValueAt(node: SymNode, point: ReadonlyMap<string, Exact>): Exact | undefined {
+	switch (node.type) {
+		case 'value': {
+			const value = exactOf(node.value)
+			if (!value) throw new Uncheckable('Not an exact constant.')
+			return value
+		}
+		case 'symbol': {
+			const value = point.get(node.name)
+			if (!value) throw new Uncheckable(`No value for $${node.name}.`)
+			return value
+		}
+		case 'unary': {
+			const value = exactValueAt(node.operand, point)
+			return value && exact(-value.num, value.den)
+		}
+		case 'call':
+			throw new Uncheckable('A function.')
+		case 'binary': {
+			if (node.op === '^') {
+				const exponent = node.right.type === 'value' ? exactOf(node.right.value) : null
+				const limit = BigInt(largestExactPower)
+				if (!exponent || exponent.den !== 1n || exponent.num > limit || exponent.num < -limit) throw new Uncheckable('Not a whole power.')
+				const base = exactValueAt(node.left, point)
+				if (!base) return undefined
+				const n = Number(exponent.num)
+				// 0^0 and 0 to a negative power have no value, as in note maths.
+				return isZero(base) && n <= 0 ? undefined : toPower(base, n)
+			}
+			const left = exactValueAt(node.left, point)
+			const right = exactValueAt(node.right, point)
+			if (!left || !right) return undefined
+			switch (node.op) {
+				case '+':
+					return plus(left, right)
+				case '-':
+					return plus(left, exact(-right.num, right.den))
+				case '*':
+					return times(left, right)
+				case '/':
+					return isZero(right) ? undefined : times(left, exact(right.den, right.num))
+			}
+		}
+	}
+}
+
+/** Both trees compared exactly at the points; null when either isn't a whole-power rational expression. */
+function exactVerdict(a: SymNode, b: SymNode, points: readonly Map<string, Exact>[]): Verdict | null {
+	let defined = 0
+	try {
+		for (const point of points) {
+			const left = exactValueAt(a, point)
+			const right = exactValueAt(b, point)
+			if ((left === undefined) !== (right === undefined)) return 'different'
+			if (left === undefined || right === undefined) continue
+			if (left.num !== right.num || left.den !== right.den) return 'different'
+			defined++
+		}
+	} catch (error) {
+		if (error instanceof Uncheckable) return null
+		throw error
+	}
+	return defined >= fewestDefined ? 'equal' : 'unknown'
 }
 
 /** Whether two values count as the same: both non-finite, or within 1E-9 of the larger. */
@@ -140,9 +223,13 @@ export type Verdict = 'equal' | 'different' | 'unknown'
  * @example sameValue(readTree('($x + 1)^2'), readTree('$x^2 + 2 $x + 1')) // 'equal'
  */
 export function sameValue(a: SymNode, b: SymNode): Verdict {
+	const points = samplePoints(unknownsOf(a, b))
+	const exactly = exactVerdict(a, b, points)
+	if (exactly) return exactly
 	let defined = 0
 	try {
-		for (const point of samplePoints(unknownsOf(a, b))) {
+		for (const exactPoint of points) {
+			const point = new Map([...exactPoint].map(([name, value]) => [name, exactToNumber(value)]))
 			const left = valueAt(a, point)
 			const right = valueAt(b, point)
 			const leftDefined = Number.isFinite(left)

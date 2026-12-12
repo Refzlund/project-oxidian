@@ -18,9 +18,9 @@ import { arrange, collected } from '../symbolic/arrange'
 import type { SymNode } from '../symbolic/node'
 import { isSum, multipliedOut, newSteps } from './expand'
 import { factorization, productNode, type Product } from './factor'
-import { exact } from '../value'
+import { exact, gcd } from '../value'
 import { unknownsOf } from './numeric'
-import { combined, constantNode, isOne, keyOf, negative, one, reciprocal, sumNode, termsOf, times, type Term } from './terms'
+import { combined, constantNode, keyOf, one, reciprocal, sumNode, termsOf, times, type Term } from './terms'
 import type { Steps } from './working'
 
 /** The top and bottom of a tree that is one fraction, or null. */
@@ -78,9 +78,12 @@ function cancelled(top: Product, bottom: Product): Cancelled {
 	const topPowers = [...powers.values()].filter((p) => p.exponent > 0)
 	const bottomPowers = [...powers.values()].filter((p) => p.exponent < 0).map((p) => ({ ...p, exponent: -p.exponent }))
 	const topNumber = exact(ratio.num)
-	const cancelledNumber = times(top.front.coefficient, reciprocal(topNumber))
-	if (!isOne(cancelledNumber) && !isOne(negative(cancelledNumber)))
-		shared.unshift(constantNode(cancelledNumber.num < 0n ? negative(cancelledNumber) : cancelledNumber))
+	// A number is named only when it divides both whole numbers in front: a fraction in front of the top
+	// (`1/2 ($x - 1)`) moves to the bottom rather than being cancelled.
+	const topWhole = top.front.coefficient
+	const bottomWhole = bottom.front.coefficient
+	const sharedNumber = topWhole.den === 1n && bottomWhole.den === 1n ? gcd(topWhole.num, bottomWhole.num) : 1n
+	if (sharedNumber > 1n) shared.unshift(constantNode(exact(sharedNumber)))
 	return {
 		top: { front: { coefficient: topNumber, powers: topPowers }, brackets: topBrackets },
 		bottom: { front: { coefficient: exact(ratio.den), powers: bottomPowers }, brackets: remaining },
@@ -122,8 +125,8 @@ export function cancelSteps(start: SymNode): Steps | null {
 
 /** A tree multiplied out and its like terms collected, in order, or the tree itself when it can't be. */
 function expandedNode(node: SymNode): SymNode {
-	const terms = termsOf(node)
-	return terms ? arrange(sumNode(combined(terms))) : node
+	const collected = combined(termsOf(node) ?? [])
+	return collected ? arrange(sumNode(collected)) : node
 }
 
 /**

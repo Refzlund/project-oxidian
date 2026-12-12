@@ -73,6 +73,18 @@ describe('multiplying out (EXPAND)', () => {
 		expect(lines('nerdamer.expand', 'SIN($x) * ($x + 1)')?.at(-1)).toBe('= $x * SIN($x) + SIN($x)   (Work out each term)')
 	})
 
+	test('no steps where multiplying out would drop a point where the expression has no value', () => {
+		// $x / $x is 1 except at 0, $x^0 is 1 except at 0, 1/$x - 1/$x is 0 except at 0.
+		expect(working('nerdamer.expand', tree('$x / $x + $y'))).toBeNull()
+		expect(working('nerdamer.expand', tree('$x * (1 / $x + 1)'))).toBeNull()
+		expect(working('nerdamer.simplify', tree('$x^0 + 1'))).toBeNull()
+		expect(working('nerdamer.simplify', tree('1 / $x - 1 / $x + $y'))).toBeNull()
+		expect(working('nerdamer.cancel', tree('($x^3 / $x - 1) / ($x - 1)'))).toBeNull()
+		// A denominator that stays one is kept: no point is lost.
+		expect(working('nerdamer.expand', tree('($x + 1) / ($x - 1)'))).not.toBeNull()
+		expect(working('nerdamer.expand', tree('$x^2 / $x^3 + 1'))).not.toBeNull()
+	})
+
 	test('nothing to multiply out, or a power too high to show, has no steps', () => {
 		expect(lines('nerdamer.expand', '$x^2 + 1')).toBeNull()
 		expect(lines('nerdamer.expand', '($x + 1)^13')).toBeNull()
@@ -144,7 +156,16 @@ describe('SIMPLIFY, CANCEL and COLLECT', () => {
 			'= ($x - 2)($x + 2) / ($x + 2)^2   (Factor the bottom)',
 			'= ($x - 2) / ($x + 2)   (Cancel the common factor $x + 2, where it isn’t 0)'
 		])
-		expect(lines('nerdamer.cancel', '(2 * $x + 2) / (4 * $x + 4)')?.slice(-1)).toEqual(['= 1/2   (Work out the number)'])
+		expect(lines('nerdamer.cancel', '(2 * $x + 2) / (4 * $x + 4)')?.slice(-2)).toEqual([
+			'= 1 / 2   (Cancel the common factors 2 and $x + 1, where they aren’t 0)',
+			'= 1/2   (Work out the number)'
+		])
+		// The 1/2 in front of the top isn't common to both: it moves to the bottom, and only $x - 1 is named.
+		expect(lines('nerdamer.cancel', '($x^2 / 2 - 1 / 2) / ($x - 1)')?.find((line) => line.includes('Cancel'))).toBe(
+			'= ($x + 1) / 2   (Cancel the common factor $x - 1, where it isn’t 0)'
+		)
+		// Cancelling $x itself says where it holds.
+		expect(lines('nerdamer.simplify', '$x / $x')).toEqual(['$x / $x', '= 1   (Cancel the common factor $x, where it isn’t 0)'])
 	})
 
 	test('what is left kept factored when the answer keeps it so', () => {
@@ -210,6 +231,12 @@ describe('checking a step with numbers', () => {
 	test('a difference far below what a step could show still counts', () => {
 		expect(sameValue(tree('$x'), tree('$x * 1.00001'))).toBe('different')
 		expect(sameValue(tree('$x + 1'), tree('$x + 1.000001'))).toBe('different')
+		// Worked out exactly: off by one in about 10^12 is still off.
+		expect(sameValue(tree('($x + 1000)^4'), tree('($x + 1000)^4 + 1'))).toBe('different')
+		expect(sameValue(tree('($x + 1000)^4'), tree('$x^4 + 4000 * $x^3 + 6000000 * $x^2 + 4000000000 * $x + 1000000000000'))).toBe('equal')
+		// A function is worked out in floats, within 1E-9.
+		expect(sameValue(tree('SIN($x) * 2'), tree('2 * SIN($x)'))).toBe('equal')
+		expect(sameValue(tree('SIN($x)'), tree('SIN($x) + 0.000001'))).toBe('different')
 	})
 
 	test('what it can’t work out is unknown, never equal', () => {
@@ -220,6 +247,15 @@ describe('checking a step with numbers', () => {
 	test('a tree a step can’t be checked on makes the working go', () => {
 		const start = tree('COT($x) * ($x + 1)')
 		expect(working('nerdamer.expand', start)).toBeNull()
+	})
+})
+
+describe('cost', () => {
+	test('a polynomial with many possible rational roots is not searched while an answer is drawn', () => {
+		const start = tree('720720 * $x^60 + $x + 720720')
+		const began = performance.now()
+		jobWorking({ fn: 'nerdamer.factor', args: [start], answer: expression(start) })
+		expect(performance.now() - began).toBeLessThan(1000)
 	})
 })
 

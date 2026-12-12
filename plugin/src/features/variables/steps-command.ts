@@ -9,6 +9,8 @@
 	  any other line, so it never writes "no steps" into a note.
 	→ NOTE: the callout is written once and is the note's own text from then on: it doesn't follow later
 	  changes to the calculation. Writing it again adds a second one.
+	→ NOTE: it goes after the block the line is in (the paragraph, list or table, up to the next blank line),
+	  so it never splits a table or a list.
 */
 
 import type { Editor, MarkdownFileInfo, MarkdownView } from 'obsidian'
@@ -44,6 +46,16 @@ export function stepsInsert(working: Working): string {
 }
 
 /**
+ * @description The last line of the block a line is in: the line before the next blank line, or the last line.
+ * @param lineAt - a line's text by its number
+ */
+export function blockEnd(line: number, lineCount: number, lineAt: (line: number) => string): number {
+	let last = line
+	while (last + 1 < lineCount && lineAt(last + 1).trim() !== '') last++
+	return last
+}
+
+/**
  * @description Adds the command "Write the steps into the note". Side effect: registers the command; it is
  * offered while inline maths is on and the cursor's line has an answer with a working.
  */
@@ -63,7 +75,10 @@ export function registerStepsCommand(plugin: OxidianPlugin, service: VariablesSe
 			const lineEnd = editor.getLine(line).length
 			const working = lineWorking(evaluation, lineFrom, lineFrom + lineEnd)
 			if (!working) return false
-			if (!checking) editor.replaceRange(stepsInsert(working), { line, ch: lineEnd })
+			if (!checking) {
+				const last = blockEnd(line, editor.lineCount(), (n) => editor.getLine(n))
+				editor.replaceRange(stepsInsert(working), { line: last, ch: editor.getLine(last).length })
+			}
 			return true
 		}
 	})

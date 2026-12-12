@@ -8,7 +8,8 @@
 	→ KEY: the Markdown holds no `$name` and no line ending in `=`, so nothing in it calculates or assigns:
 	  the maths is LaTeX inside `$$…$$` (whose letters are maths letters), and the rules are `\text{…}`.
 	→ NOTE: LaTeX products are written side by side (`2 x^{2}`) rather than with `\cdot`, as maths is
-	  printed, except before a number (`x \cdot 2`), where side by side would read as one number.
+	  printed, except before a number, a fraction or a constant's text (`x \cdot 2`, `2 \cdot \frac{1}{2}`), where
+	  side by side would read as one number or a mixed number (2½).
 */
 
 import { latexSyntax } from '../symbolic/print'
@@ -49,9 +50,9 @@ export function workingLines(working: Working): string[] {
 	return lines
 }
 
-/** A tree as LaTeX, products side by side where that reads unambiguously. */
+/** A tree as LaTeX, products side by side where that reads unambiguously (see the header). */
 export function latexMaths(node: SymNode): string {
-	return latexSyntax(node, style).replace(/ \\cdot (?=[^0-9.-])/g, ' ')
+	return latexSyntax(node, style).replace(/ \\cdot (?![0-9.-]|\\frac|\\text)/g, ' ')
 }
 
 /** Text LaTeX shows as written inside `\text{…}`. */

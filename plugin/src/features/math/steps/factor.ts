@@ -255,11 +255,14 @@ const rootBracket = (part: Power, root: Exact): Term[] => [
 ]
 
 /** The value of a polynomial at a point. */
-function valueOf(coefficients: readonly Exact[], at: Exact): Exact {
+function valueAtPoint(coefficients: readonly Exact[], at: Exact): Exact {
 	let value = zero
 	for (let k = coefficients.length - 1; k >= 0; k--) value = plus(times(value, at), coefficients[k])
 	return value
 }
+
+/** The most rational roots tried for one polynomial. */
+const mostCandidates = 2000
 
 /** The positive divisors of a whole number, or null when it is too big to try them all. */
 function divisors(value: bigint): bigint[] | null {
@@ -288,7 +291,9 @@ function rootCandidates(coefficients: readonly Exact[]): Exact[] | null {
 	const whole = wholeCoefficients(coefficients)
 	const tops = divisors(whole[0])
 	const bottoms = divisors(whole[whole.length - 1])
-	if (!tops || !bottoms) return null
+	// Each candidate costs an exact evaluation of the whole polynomial, and the steps are built while the
+	// answer is drawn: past this many, the search is not shown.
+	if (!tops || !bottoms || tops.length * bottoms.length * 2 > mostCandidates) return null
 	const seen = new Set<string>()
 	const candidates: Exact[] = []
 	for (const p of tops) {
@@ -361,7 +366,7 @@ function rationalRootSplit(part: Power, coefficients: readonly Exact[]): Split |
 	const candidates = rootCandidates(coefficients)
 	if (!candidates) return null
 	for (const root of candidates) {
-		if (!isZero(valueOf(coefficients, root))) continue
+		if (!isZero(valueAtPoint(coefficients, root))) continue
 		const bracket = rootBracket(part, root)
 		// Dividing by (x − p/q) and writing the factor as (q x − p) moves a 1/q into the quotient.
 		const quotient = dividedByRoot(coefficients, root).map((c) => times(c, reciprocal(exact(root.den))))
@@ -411,7 +416,7 @@ export function factorization(steps: Steps): Factorization | null {
 	const terms = termsOf(steps.current)
 	if (!terms) return null
 	const all = combined(terms)
-	if (all.length === 0) return null
+	if (!all || all.length === 0) return null
 	if (all.every((term) => term.powers.length === 0)) {
 		const primes = primeFactors(steps, all[0].coefficient)
 		return primes && { steps: primes, product: null }
@@ -430,10 +435,18 @@ export function factorization(steps: Steps): Factorization | null {
 		steps.add(minusOnly ? ['Take out the minus sign'] : ['Take out the common factor ', termNode(common)], productNode(product))
 	}
 
+	// A bracket no rule splits is tried once: it stays the same list of terms until the end.
+	const whole = new WeakSet<Term[]>()
 	for (let split = 0; split < mostSplits; split++) {
-		const index = product.brackets.findIndex((bracket) => splitOf(bracket) !== null)
-		if (index < 0) break
-		const found = splitOf(product.brackets[index])!
+		let index = -1
+		let found: Split | null = null
+		for (let i = 0; i < product.brackets.length && !found; i++) {
+			if (whole.has(product.brackets[i])) continue
+			found = splitOf(product.brackets[i])
+			if (found) index = i
+			else whole.add(product.brackets[i])
+		}
+		if (!found) break
 		product.front = { ...product.front, coefficient: times(product.front.coefficient, found.front) }
 		product.brackets.splice(index, 1, ...found.brackets)
 		steps.add(found.rule, productNode(product))

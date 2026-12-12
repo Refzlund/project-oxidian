@@ -275,7 +275,7 @@ function collectedInBrackets(node: SymNode): SymNode {
 		const terms = termsOf(child)
 		if (!terms) return child
 		const collected = combined(terms)
-		return collected.length < terms.length ? arrange(sumNode(collected)) : child
+		return collected && collected.length < terms.length ? arrange(sumNode(collected)) : child
 	}
 	const bracket = bracketKind(node) !== null
 	switch (node.type) {
@@ -326,6 +326,7 @@ export function multipliedOut(steps: Steps): Steps | null {
 	const terms = termsOf(steps.current)
 	if (!terms) return null
 	const collected = combined(terms)
+	if (!collected) return null
 	const ordered = arrange(sumNode(collected))
 	steps.add([collected.length < terms.length ? 'Collect like terms' : 'Write the terms in order'], ordered)
 	return steps

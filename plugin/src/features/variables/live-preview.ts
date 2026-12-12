@@ -154,7 +154,8 @@ class AnswerWidget extends WidgetType {
 	}
 
 	eq(other: AnswerWidget) {
-		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt
+		// The jobs too: the same answer from other inputs (`$a` now -3, not 3) has other steps on hover.
+		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt && valueKey(other.answer.jobs) === valueKey(this.answer.jobs)
 	}
 
 	toDOM(view: EditorView) {

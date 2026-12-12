@@ -6,14 +6,14 @@ import { valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
 import { evaluateNote, type Evaluation, type NoteContext } from '../../variables/evaluate'
 import { answerHover } from '../../variables/render'
 import { scan } from '../../variables/scan'
-import { lineWorking, stepsInsert } from '../../variables/steps-command'
+import { blockEnd, lineWorking, stepsInsert } from '../../variables/steps-command'
 import { cellSteps } from './cell-steps'
 import { MathHost, type EngineThread, type HostPlatform } from '../engines/host'
 import nerdamerJobs from '../engines/jobs/nerdamer'
 import { installMathJobs, MathJobs } from '../jobs'
 import type { JobRequest, JobScope, WorkerMessage } from '../worker/protocol'
 import { jobTable, serve } from '../worker/serve'
-import { workingCallout, workingLines } from './print'
+import { latexMaths, workingCallout, workingLines } from './print'
 
 /*
 	Steps in every place an answer shows: a note's answers (Live Preview and Reading view both show
@@ -167,6 +167,30 @@ describe('written into the note', () => {
 				'> $$'
 			].join('\n')
 		)
+	})
+
+	test('the callout goes after the block the line is in, so it never splits a table or a list', () => {
+		const lines = ['Intro', '', '| a | b |', '| - | - |', '| EXPAND(($x + 1)^2) = | 2 |', '| 3 | 4 |', '', 'After']
+		expect(blockEnd(4, lines.length, (n) => lines[n])).toBe(5)
+		expect(blockEnd(0, lines.length, (n) => lines[n])).toBe(0)
+		expect(blockEnd(7, lines.length, (n) => lines[n])).toBe(7)
+	})
+
+	test('a fraction next to a number keeps its dot: 2 · ½ x, never the mixed number 2½ x', () => {
+		const node = {
+			type: 'binary',
+			op: '*',
+			left: {
+				type: 'binary',
+				op: '*',
+				left: { type: 'value', value: 2 },
+				right: { type: 'binary', op: '/', left: { type: 'value', value: 1 }, right: { type: 'value', value: 2 } }
+			},
+			right: { type: 'symbol', name: 'x' }
+		} as const
+		expect(latexMaths(node)).toBe('2 \\cdot \\frac{1}{2} x')
+		expect(latexMaths({ type: 'binary', op: '*', left: { type: 'symbol', name: 'x' }, right: { type: 'value', value: 2 } })).toBe('x \\cdot 2')
+		expect(latexMaths({ type: 'binary', op: '*', left: { type: 'value', value: 2 }, right: { type: 'symbol', name: 'x' } })).toBe('2 x')
 	})
 
 	test('nothing written calculates or assigns: the note answers and saves exactly what it did', async () => {
