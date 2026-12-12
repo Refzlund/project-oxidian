@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import nerdamer from 'nerdamer'
+// The registry first: `functions/exactly` reaches it through `sheets/engine/values`, and loaded the other way
+// round the registry reads `exactlyFunctions` before it exists, so this file failed when run on its own.
+import '../../../sheets/engine/functions/registry'
 import { exactLiterals } from '../../functions/exactly'
 import { symbolic } from '../../symbolic/from-tree'
 import type { SymNode } from '../../symbolic/node'
@@ -169,5 +172,69 @@ describe('nerdamer 2.1.0’s defects and quirks, pinned (reported; worked around
 		expect(said('log10(x)')).toBe('log(x)*log(10)^-1')
 		expect(said('(x+1)/(x-1)')).toBe('(1+x)*((-1+x)^-1)')
 		expect(said('factor(x^2-5*x+6)')).toBe('(-3+x)*(-2+x)')
+	})
+})
+
+describe('nerdamer 2.1.0’s calculus defects and quirks, pinned (reported; refused or worked around in `math/calculus/`)', () => {
+	const said = (text: string) => nerdamer(text).toString()
+
+	test('limits it gets WRONG, which the numeric check refuses (`calculus/limits.ts`)', () => {
+		// No limit at 0 (-1 from the left, 1 from the right), yet 0; the sides alone are right.
+		expect(said('limit(abs(x)/x,x,0)')).toBe('0')
+		expect(said('limit(abs(x)/x,x,0,left)')).toBe('-1')
+		expect(said('limit(sign(x),x,0)')).toBe('0')
+		// ∞ from both sides, yet 0, from each side too.
+		expect(said('limit(1/abs(x),x,0)')).toBe('0')
+		expect(said('limit(1/abs(x),x,0,right)')).toBe('0')
+		// e^a, yet ∞.
+		expect(said('limit((1+a/x)^x,x,Infinity)')).toBe('Inf')
+		// Left of 0 the square root has no real value, yet 0.
+		expect(said('limit(sqrt(x),x,0,left)')).toBe('0')
+	})
+
+	test('limits it leaves undone or answers in decimals', () => {
+		expect(said('limit(sqrt(x^2+x)-x,x,Infinity)')).toBe('limit(-x+(x+x^2)^(1/2), x, Inf, both)')
+		expect(said('limit(x*sin(1/x),x,0)')).toBe('limit(x*sin(x^-1), x, 0, both)')
+		expect(said('limit(e^(1/x),x,0,right)')).toBe('limit(e^x^-1, x, 0, right)')
+		// erf alone has a limit at ∞; times a constant (as ∫ e^(-x²) is) it is left undone…
+		expect(said('limit(erf(x),x,Infinity)')).toBe('1')
+		expect(said('limit((1/2)*pi^(1/2)*erf(x),x,Infinity)')).toBe('limit((1/2)*pi^(1/2)*erf(x), x, Inf, both)')
+		// …while putting ∞ in works: `endValue` in `calculus/integrals.ts` tries that first.
+		expect(said('(1/2)*pi^(1/2)*erf(Infinity)')).toBe('(1/2)*pi^(1/2)')
+		expect(said('limit((2^x-1)/x,x,0)')).toBe('0.69314718055994530942')
+	})
+
+	test('antiderivatives: a real one written with i, one that jumps inside an interval, ones left undone', () => {
+		// -i·atan(-i·x) is -atanh(x); `realAtan` in `calculus/integrals.ts` turns it real.
+		expect(said('integrate(1/(x^2-1),x)')).toBe('-i*atan(-x*i)')
+		expect(said('integrate(1/(1-x^2),x)')).toBe('atanh(x)')
+		// Jumps at x = π: its value at 2π minus at 0 is 0, where ∫ over [0, 2π] is 2π/√3. Quadrature decides.
+		expect(said('integrate(1/(2+cos(x)),x)')).toBe('(2/3)*3^(1/2)*atan((1/3)*3^(1/2)*tan((1/2)*x))')
+		// The antiderivative's difference across the pole at 0 is -2; the integral diverges.
+		expect(said('integrate(1/x^2,x)')).toBe('-x^-1')
+		expect(said('integrate(e^(-x^2-y^2),x)')).toBe('integrate(e^(-x^2-y^2), x)')
+		expect(said('integrate(sin(x)/x,x)')).toBe('Si(x)')
+	})
+
+	test('sums: p-series left undone (Oxidian writes ζ(2m) itself), closed forms in an unknown bound', () => {
+		expect(said('sum(1/k^2,k,1,Infinity)')).toBe('sum(k^-2, k, 1, Inf)')
+		expect(said('sum(k,k,1,n)')).toBe('(1/2)*n*(1+n)')
+		expect(said('product(k,k,1,n)')).toBe('fact(n)')
+		expect(said('sum(1/3^k,k,1,Infinity)')).toBe('1/2')
+	})
+
+	test('defint is numeric only and takes its unknown second; taylor keeps itself undone where a derivative has no value', () => {
+		expect(() => said('defint(x^2,0,3,x)')).toThrow('Expected plain variable')
+		expect(said('taylor(sqrt(x),x,0,2)')).toBe('taylor(x^(1/2), x, 0, 2)')
+	})
+
+	test('ACOT means π/2 − atan(x), Sheets’ ACOT atan(1/x): they differ by π for a negative number', () => {
+		expect(Number(nerdamer('acot(-4)').evaluate().text({ decimal: true }))).toBeCloseTo(Math.PI - 0.24497866312686414, 12)
+		// The calculus checks evaluate Sheets' meaning (`calculus/real-function.ts`); both have the same derivative.
+		expect(said('diff(acot(x),x)')).toBe('-(1+x^2)^-1')
+	})
+
+	test('`text({ decimal: true })` gives 20 digits even of a fraction of 433 digits (the `decimal` port relies on it)', () => {
+		expect(nerdamer('sum(1/k,k,1,1000)').evaluate().text({ decimal: true })).toBe('7.4854708605503449127')
 	})
 })

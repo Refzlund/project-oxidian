@@ -46,11 +46,15 @@ function formulaValue(value: unknown): Value {
 	return scalarValue(value)
 }
 
-/** One plain value or rich value as a scalar; anything else as its JSON text. */
+/**
+ * One plain value or rich value as a scalar; an error a job answered with (a calculus job's `#NUM!` for a
+ * series that diverges) as that error; anything else as its JSON text.
+ */
 function scalarValue(value: unknown): Scalar {
 	if (value === null || value === undefined) return null
 	if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value
 	if (isRich(value)) return value
+	if (isCellError(value)) return err(value.error, value.message)
 	return JSON.stringify(value) ?? ''
 }
 

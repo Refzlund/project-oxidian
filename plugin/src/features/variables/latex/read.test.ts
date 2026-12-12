@@ -28,7 +28,8 @@ describe('LaTeX formulas calculate as note maths', () => {
 	test("the task's examples", () => {
 		close(String.raw`\frac{1}{2} + \frac{1}{3}`, 5 / 6)
 		expect(answer(String.raw`\sqrt{a^2 + b^2}`)).toBe(5)
-		expect(answer(String.raw`\int_0^1 x^2 \, dx`)).toEqual({ error: 'An integral isn\'t calculated yet: it comes with "Integrals"' })
+		// The integral is INTEGRAL, worked out by the engine (`calculus.test.ts`).
+		expect(readLatex(String.raw`\int_0^1 x^2 \, dx`)).toMatchObject({ node: { type: 'call', name: 'INTEGRAL' } })
 	})
 
 	test('fractions, roots and binomials, with single-token arguments as LaTeX takes them', () => {
@@ -159,13 +160,20 @@ describe('LaTeX formulas calculate as note maths', () => {
 		expect(answer(String.raw`3 \pm 1`)).toEqual([[4, 2]])
 	})
 
-	test('what binds a variable waits on the calculus functions, and says so', () => {
-		expect(answer(String.raw`\sum_{k=1}^{10} k`)).toEqual({ error: 'A sum isn\'t calculated yet: it comes with "Limits, series and sums"' })
-		expect(answer(String.raw`\lim_{x \to 0} x`)).toEqual({ error: 'A limit isn\'t calculated yet: it comes with "Limits, series and sums"' })
-		expect(answer(String.raw`\frac{d}{dx} x^2`)).toEqual({ error: 'A derivative isn\'t calculated yet: it comes with "Derivatives"' })
-		expect(answer(String.raw`\frac{\mathrm{d}y}{\mathrm{d}x}`)).toEqual({ error: 'A derivative isn\'t calculated yet: it comes with "Derivatives"' })
-		// An upright d is the differential, never the day unit.
-		expect(answer(String.raw`2\,\mathrm{d}x`)).toEqual({ error: 'A derivative isn\'t calculated yet: it comes with "Derivatives"' })
+	test('what binds a variable is read as a calculus function (worked out in `calculus.test.ts`)', () => {
+		const called = (latex: string) => {
+			const reading = readLatex(latex)
+			return 'node' in reading && reading.node.type === 'call' ? reading.node.name : reading
+		}
+		expect(called(String.raw`\sum_{k=1}^{10} k`)).toBe('SUMOF')
+		expect(called(String.raw`\prod_{k=1}^{10} k`)).toBe('PRODUCTOF')
+		expect(called(String.raw`\lim_{x \to 0} x`)).toBe('LIMIT')
+		expect(called(String.raw`\frac{d}{dx} x^2`)).toBe('D')
+		expect(called(String.raw`\frac{\mathrm{d}y}{\mathrm{d}x}`)).toBe('D')
+		// An upright d is the differential, never the day unit: outside an integral or a derivative it says so.
+		expect(answer(String.raw`2\,\mathrm{d}x`)).toEqual({
+			error: '\\mathrm{d} is a differential: it ends an integral, \\int f \\, \\mathrm{d}x, or writes a derivative, \\frac{\\mathrm{d}}{\\mathrm{d}x} f'
+		})
 		// A d over a number, or over d, is no derivative: below it there must be a differential of a letter.
 		expect(answer(String.raw`\frac{d}{d}`)).toBe(1)
 		expect(answer(String.raw`\frac{d}{2}`)).toBe(4)
