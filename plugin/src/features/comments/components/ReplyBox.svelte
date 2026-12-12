@@ -14,6 +14,8 @@
 		ctx: CommentsContext
 		/** A stored text to start from (editing a message). */
 		initial?: string
+		/** The file the message goes into: the `@` list greys people who can't see it. */
+		path?: string
 		placeholder?: string
 		focus?: boolean
 		/** Why nothing can be sent now; the box is disabled and says so. */
@@ -25,7 +27,7 @@
 		oncancel?: () => void
 	}
 
-	let { ctx, initial = '', placeholder = 'Reply', focus = false, disabled = null, sendLabel = 'Send', onsend, oncancel }: Props = $props()
+	let { ctx, initial = '', path, placeholder = 'Reply', focus = false, disabled = null, sendLabel = 'Send', onsend, oncancel }: Props = $props()
 
 	// The box starts from `initial` once; it is the user's text from then on.
 	const start = untrack(() => toTyped(initial))
@@ -138,7 +140,7 @@
 		onclick={followCaret}
 	></textarea>
 	{#if people.length || (query !== null && query.length > 0)}
-		<MentionList {ctx} {people} active={Math.min(active, Math.max(0, people.length - 1))} onpick={pick} />
+		<MentionList {ctx} {people} {path} active={Math.min(active, Math.max(0, people.length - 1))} onpick={pick} />
 	{/if}
 	<div class="oxidian-comments-reply-actions">
 		<button class="clickable-icon oxidian-comments-icon" aria-label="Emoji" disabled={!!disabled} onclick={() => (emojiOpen = !emojiOpen)}>☺</button>

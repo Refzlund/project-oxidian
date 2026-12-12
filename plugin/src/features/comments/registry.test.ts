@@ -77,3 +77,25 @@ test("removing the active leaf's host clears it; removing a replaced host change
 	removeSecond()
 	expect(registry.active).toBeNull()
 })
+
+test('hostsOf lists the hosts showing a path, the followed leaf first', () => {
+	const registry = setup()
+	const [a, b, other] = [leaf('source'), leaf('source'), leaf('source')]
+	const [hostA, hostB] = [host('note', 'Budget.md'), host('note', 'Budget.md')]
+	registry.register(a, hostA)
+	registry.register(b, hostB)
+	registry.register(other, host('note', 'Other.md'))
+	registry.leafChanged(b)
+	expect(registry.hostsOf('Budget.md').map((found) => found.host)).toEqual([hostB, hostA])
+	expect(registry.hostsOf('Missing.md')).toEqual([])
+})
+
+test('whenShown resolves once a host for the path registers, or empty after the timeout', async () => {
+	const registry = setup()
+	const waiting = registry.whenShown('Budget.md', 1000)
+	const note = leaf('source')
+	const budget = host('note', 'Budget.md')
+	registry.register(note, budget)
+	expect((await waiting).map((found) => found.host)).toEqual([budget])
+	expect(await registry.whenShown('Missing.md', 5)).toEqual([])
+})

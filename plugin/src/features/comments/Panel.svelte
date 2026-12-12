@@ -4,6 +4,8 @@
 	import Avatar from './components/Avatar.svelte'
 	import type { CommentsContext } from './context.svelte'
 	import type { CommentHost } from './host'
+	import { fileTitle, inboxItems, searchInbox, unreadCount } from './inbox'
+	import type { CommentIndex } from './inbox-index'
 	import { toTyped } from './mention-text'
 	import type { PaneComments } from './pane.svelte'
 	import { defaultFilter, filterThreads, inReadingOrder, stateFilters, type PanelFilter } from './panel-filter'
@@ -11,8 +13,10 @@
 	import { exactTime, isUnread, relativeTime } from './when'
 
 	/**
-	 * The comments panel (a right-sidebar view): the active file's threads with a search box and filters, Detached
-	 * threads with Delete and Place again. Clicking a thread scrolls to it and opens it.
+	 * The comments panel (a right-sidebar view), in two tabs. *This file*: the active file's threads with filters,
+	 * Detached threads with Delete and Place again; clicking a thread scrolls to it and opens it. *Inbox*: threads
+	 * anywhere in the vault that mention the user or have replies in threads they're in; clicking one opens its file
+	 * and the thread. The search box filters whichever tab is showing.
 	 */
 	interface Props {
 		ctx: CommentsContext
@@ -21,9 +25,22 @@
 		paneOf: (host: CommentHost) => PaneComments | undefined
 		/** Opens a thread's card in its pane. */
 		open: (host: CommentHost, thread: string) => void
+		/** The vault's comment index and how to open a thread from it; without it there is no Inbox tab. */
+		inbox?: {
+			index: CommentIndex
+			/** Opens the file and the thread's card; resolves why it couldn't, or null. */
+			open(path: string, thread: string): Promise<string | null>
+			/** Whether some files are only placeholders on this device (sync's files on demand). */
+			hasPlaceholders(): boolean
+		}
 	}
 
-	let { ctx, registry, paneOf, open }: Props = $props()
+	let { ctx, registry, paneOf, open, inbox }: Props = $props()
+
+	let tab = $state<'file' | 'inbox'>('file')
+	/** Bumped on every index change, so what is read from the index below is read again. */
+	let indexVersion = $state(0)
+	$effect(() => inbox?.index.subscribe(() => indexVersion++))
 
 	let filter = $state<PanelFilter>({ ...defaultFilter })
 	let problem = $state<string | null>(null)
@@ -39,6 +56,28 @@
 		return filterThreads(inReadingOrder(file.threads, order), filter, { me, detached, nameOf: (by, name) => ctx.look(by, name).name })
 	})
 	const stateLabels = { open: 'Open', resolved: 'Resolved', all: 'All' } as const
+
+	const nameOf = (by: string, name: string) => ctx.look(by, name).name
+	const inboxAll = $derived.by(() => {
+		void indexVersion
+		return inbox ? inboxItems(inbox.index.files(), me) : []
+	})
+	const inboxShown = $derived(searchInbox(inboxAll, filter.search, nameOf))
+	const inboxUnread = $derived(unreadCount(inboxAll, (id) => ctx.seen.get(id), me))
+	const inboxLoaded = $derived.by(() => {
+		void indexVersion
+		return !!inbox?.index.loaded
+	})
+	const placeholders = $derived.by(() => {
+		void indexVersion
+		return tab === 'inbox' && !!inbox?.hasPlaceholders()
+	})
+
+	async function goInbox(path: string, thread: string) {
+		if (!inbox) return
+		problem = null
+		problem = await inbox.open(path, thread)
+	}
 
 	async function go(thread: Thread) {
 		if (!host) return
@@ -76,22 +115,64 @@
 </script>
 
 <div class="oxidian-comments-panel">
-	<input class="oxidian-comments-search" type="search" placeholder="Search comments" aria-label="Search comments" bind:value={filter.search} />
-	<div class="oxidian-comments-filters" role="toolbar" aria-label="Filters">
-		{#each stateFilters as state (state)}
-			<button class={['oxidian-comments-chip', { 'is-active': filter.state === state }]} aria-pressed={filter.state === state} onclick={() => (filter.state = state)}>{stateLabels[state]}</button>
-		{/each}
-		<button class={['oxidian-comments-chip', { 'is-active': filter.mine }]} aria-pressed={filter.mine} onclick={() => (filter.mine = !filter.mine)}>Mine</button>
-		<button class={['oxidian-comments-chip', { 'is-active': filter.mentionsMe }]} aria-pressed={filter.mentionsMe} onclick={() => (filter.mentionsMe = !filter.mentionsMe)}>Mentions me</button>
-		<button class={['oxidian-comments-chip', { 'is-active': filter.detached }]} aria-pressed={filter.detached} onclick={() => (filter.detached = !filter.detached)}>
-			Detached{detached.size ? ` (${detached.size})` : ''}
-		</button>
-	</div>
+	{#if inbox}
+		<div class="oxidian-comments-tabs" role="tablist" aria-label="Comments">
+			<button class={['oxidian-comments-tab', { 'is-active': tab === 'file' }]} role="tab" aria-selected={tab === 'file'} onclick={() => (tab = 'file')}>This file</button>
+			<button class={['oxidian-comments-tab', { 'is-active': tab === 'inbox' }]} role="tab" aria-selected={tab === 'inbox'} onclick={() => (tab = 'inbox')}>
+				Inbox{#if inboxUnread}<span class="oxidian-comments-tab-count" aria-label="{inboxUnread} unread">{inboxUnread}</span>{/if}
+			</button>
+		</div>
+	{/if}
+	<input class="oxidian-comments-search" type="search" placeholder={tab === 'inbox' ? 'Search inbox' : 'Search comments'} aria-label={tab === 'inbox' ? 'Search inbox' : 'Search comments'} bind:value={filter.search} />
+	{#if tab === 'file'}
+		<div class="oxidian-comments-filters" role="toolbar" aria-label="Filters">
+			{#each stateFilters as state (state)}
+				<button class={['oxidian-comments-chip', { 'is-active': filter.state === state }]} aria-pressed={filter.state === state} onclick={() => (filter.state = state)}>{stateLabels[state]}</button>
+			{/each}
+			<button class={['oxidian-comments-chip', { 'is-active': filter.mine }]} aria-pressed={filter.mine} onclick={() => (filter.mine = !filter.mine)}>Mine</button>
+			<button class={['oxidian-comments-chip', { 'is-active': filter.mentionsMe }]} aria-pressed={filter.mentionsMe} onclick={() => (filter.mentionsMe = !filter.mentionsMe)}>Mentions me</button>
+			<button class={['oxidian-comments-chip', { 'is-active': filter.detached }]} aria-pressed={filter.detached} onclick={() => (filter.detached = !filter.detached)}>
+				Detached{detached.size ? ` (${detached.size})` : ''}
+			</button>
+		</div>
+	{/if}
 
 	{#if problem}<p class="oxidian-comments-problem" role="alert">{problem}</p>{/if}
 
 	{#if !ctx.settings.enabled}
 		<p class="oxidian-comments-empty">Comments are turned off in Oxidian's settings.</p>
+	{:else if tab === 'inbox'}
+		{#if placeholders}<p class="oxidian-comments-note">Files not downloaded yet aren't included.</p>{/if}
+		<div class="oxidian-comments-list">
+			{#each inboxShown as item (item.path + '\n' + item.thread.id)}
+				{@const first = item.thread.messages[0]}
+				{@const author = ctx.look(first.by, first.name)}
+				{@const latest = item.newest !== first ? ctx.look(item.newest.by, item.newest.name) : null}
+				<div class={['oxidian-comments-row', { 'is-resolved': item.thread.resolved }]}>
+					<button class="oxidian-comments-row-main" onclick={() => void goInbox(item.path, item.thread.id)}>
+						<span class="oxidian-comments-card-head">
+							<Avatar {author} />
+							<span class="oxidian-comments-name">{author.name}</span>
+							<span class="oxidian-comments-file" title={item.path}>{fileTitle(item.path)}</span>
+							<time class="oxidian-comments-time" datetime={item.newest.at} title={exactTime(item.newest.at)}>{relativeTime(item.newest.at, Date.now())}</time>
+							{#if isUnread(item.thread, ctx.seen.get(item.thread.id), me)}<span class="oxidian-comments-unread" aria-label="Unread"></span>{/if}
+						</span>
+						<span class="oxidian-comments-preview-text">{toTyped(first.text).text}</span>
+						{#if latest}
+							<span class="oxidian-comments-preview-text oxidian-comments-latest"><span class="oxidian-comments-name">{latest.name}:</span> {toTyped(item.newest.text).text}</span>
+						{/if}
+						<span class="oxidian-comments-replies">
+							{#if item.why === 'mention'}<span class="oxidian-comments-resolved-tag">Mentions you</span>{:else}<span class="oxidian-comments-resolved-tag">Reply</span>{/if}
+							{#if item.thread.resolved}<span class="oxidian-comments-resolved-tag">Resolved</span>{/if}
+						</span>
+					</button>
+				</div>
+			{:else}
+				<p class="oxidian-comments-empty">
+					{#if !inboxLoaded}Reading the vault's comments…{:else if inboxAll.length}No threads match.{:else}Nothing yet. Threads that mention you, and replies in threads you're in, show here.{/if}
+				</p>
+			{/each}
+		</div>
 	{:else if !host || !file}
 		<p class="oxidian-comments-empty">Open a note, drawing, spreadsheet or PDF to see its comments.</p>
 	{:else}

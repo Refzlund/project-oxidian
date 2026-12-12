@@ -97,5 +97,5 @@
 	{/if}
 
 	{#if pane.problem && pane.problem !== pane.cannotWrite}<p class="oxidian-comments-problem" role="alert">{pane.problem}</p>{/if}
-	<ReplyBox {ctx} placeholder={thread ? 'Reply' : 'Add a comment'} focus={!thread} disabled={pane.cannotWrite} onsend={pane.send} oncancel={pane.close} />
+	<ReplyBox {ctx} path={pane.host.path} placeholder={thread ? 'Reply' : 'Add a comment'} focus={!thread} disabled={pane.cannotWrite} onsend={pane.send} oncancel={pane.close} />
 </div>
