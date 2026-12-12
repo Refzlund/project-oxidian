@@ -85,7 +85,7 @@ export interface Query {
 	latex?: 'inline' | 'display'
 	/**
 	 * A maths region asking with an `=` of its own, its last character (`$\frac12=$`): that `=` and the spaces
-	 * before it. `end` is just after the closing `$`; writing the answer moves the `=` out (`answerChanges`).
+	 * before it. `end` is just after the closing `$`; writing the answer moves the `=` out (`answerChange`).
 	 */
 	equalsInMaths?: { from: number; to: number }
 	/** A calculation with `$…$` formulas inside it (`$\frac12$ + 1 =`), each the value it works out to (`calculateQuery`). */

@@ -8,6 +8,9 @@ import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { registerExactToggle } from './exact-toggle'
 import { registerStepsCommand } from './steps-command'
+import { registerAnswerMenu } from './answer-menu'
+import { registerExamplesNote } from './examples-note'
+import { registerInsertFunction } from './insert-function'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
 import { insertAnswerAsLatex, refreshVariables, variablesLivePreview } from './live-preview'
 import { variablesWidget } from './property-widget'
@@ -42,6 +45,10 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
 	registerExactToggle(plugin)
 	registerStepsCommand(plugin, service)
+	// What maths can do, where it's needed: on an answer, by searching what functions do, and in a note of examples.
+	registerAnswerMenu(plugin, service)
+	registerInsertFunction(plugin)
+	registerExamplesNote(plugin)
 	plugin.addCommand({
 		id: 'insert-answer-as-latex',
 		name: 'Insert answer as LaTeX',

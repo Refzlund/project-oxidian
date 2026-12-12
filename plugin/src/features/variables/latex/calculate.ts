@@ -10,7 +10,7 @@
 	  answerPlaceAfterMaths(text, mathsEnd)  where that answer goes: after the `=` that follows the maths
 	  equalsInMaths(text, region)            or, for `$\frac12=$`, after the maths, its `=` moved out when written
 	  calculateQuery(query, resolver)        the answer of any query holding LaTeX, `$\frac12$ + 1 =` included
-	  answerChanges(query, insert)           the edits that write an answer into the note
+	  answerChange(query, insert, text)      the edit that writes an answer into the text
 
 	→ KEY: the formula is read into note maths' own tree (`read.ts`) and worked out by note maths' `evaluate`,
 	  so its answer is decimal unless EXACTLY asks otherwise (Math Q5), `\operatorname{EXACTLY}(\frac13)`
@@ -29,6 +29,7 @@ import type { InlineCalculation } from '../brace'
 import { evaluate, freeVariablesOf, parseStrict, type Resolver, type Result } from '../expression'
 import { answerTrailing } from '../query'
 import type { MathsRegion, Query } from '../scan'
+import { inlineSpans } from '../inline'
 import { readLatex, type LatexReading } from './read'
 
 /**
@@ -99,7 +100,7 @@ export function answerPlaceAfterMaths(text: string, mathsEnd: number): MathsAnsw
 	   The = inside the formula
 	──────────────────────────────
 	`$\frac12=$` asks as `$\frac12$ =` does: the answer shows after the closing `$`, and writing it moves the `=`
-	out (`answerChanges`), so the note holds `$\frac12$ = 0.5`. Only an `=` that is the formula's last character
+	out (`answerChange`), so the note holds `$\frac12$ = 0.5`. Only an `=` that is the formula's last character
 	(spaces aside), with nothing after the maths on its line but what may follow any asking `=`.
 
 	→ KEY: such a formula is also how typeset maths is written (`$f(x)=$`, the start of a definition), so one
@@ -156,28 +157,23 @@ export function equalsInMaths(text: string, region: MathsRegion): EqualsInMaths 
 	return { expression: asking[1], equals: { from, to: at + 1 }, answerAt: region.to + spaces, needsSpace: spaces === 0 }
 }
 
-/** A change to a note's text: replace `from`…`to` with `insert`. */
-export interface TextChange {
-	from: number
-	to: number
-	insert: string
-}
-
 /**
- * The changes that write an answer into the note, in order: `insert` (what `answerToWrite` or `latexToWrite`
- * gives) at the answer's place, and for a formula asking with an `=` inside it, that `=` moved out after the
- * maths, so `$\frac12=$` becomes `$\frac12$ = 0.5`. Tab, a click and Alt-click write through this (`live-preview.ts`
- * `insertAnswer`); anything else that writes an answer must too, or it leaves `$\frac12=$ 0.5`.
- * @param query - the calculation the answer is for
+ * The change that writes an answer into its text: `insert` (what `answerToWrite` or `latexToWrite` gives) at the
+ * answer's place, and for a formula asking with an `=` inside it, that `=` moved out after the maths, so
+ * `$\frac12=$` becomes `$\frac12$ = 0.5`. Every writer goes through this (`answer-actions.ts`
+ * `answerInsertChange`: Tab, a click, Alt-click and the answer menu), or it would leave `$\frac12=$ 0.5`.
+ * @param query - the calculation the answer is for, placed in `text`
  * @param insert - the answer as it is written, with its spacing
- * @example answerChanges(scan('$\\frac12=$').queries[0], ' 0.5') // [{ 8, 9, '' }, { 10, 10, ' =' }, { 10, 10, ' 0.5' }]
+ * @param text - the text the calculation is in
+ * @example answerChange(query, ' 0.5', '$\\frac12=$') // { from: 8, to: 10, insert: '$ = 0.5' }
  */
-export function answerChanges(query: Pick<Query, 'answerAt' | 'end' | 'equalsInMaths'>, insert: string): TextChange[] {
-	const answer = { from: query.answerAt, to: query.answerAt, insert }
-	if (!query.equalsInMaths) return [answer]
+export function answerChange(query: Pick<Query, 'answerAt' | 'end' | 'equalsInMaths'>, insert: string, text: string): { from: number; to: number; insert: string } {
+	if (!query.equalsInMaths) return { from: query.answerAt, to: query.answerAt, insert }
 	const { from, to } = query.equalsInMaths
-	// After the closing `$`: ` =`, then the answer with its own spacing (` 0.5`, or `0.5` after a space).
-	return [{ from, to, insert: '' }, { from: query.end, to: query.end, insert: ' =' }, answer]
+	// One change from the `=` on: what follows it up to the closing `$`, ` =`, the spaces after the maths, and the
+	// answer with its own spacing (` 0.5`, or `0.5` after a space).
+	const kept = `${text.slice(to, query.end)} =${text.slice(query.end, query.answerAt)}`
+	return { from, to: query.answerAt, insert: kept + insert }
 }
 
 /*
@@ -246,13 +242,26 @@ export function calculateQuery(query: Query, resolver: Resolver): Result {
 }
 
 /**
+ * A calculation's formulas as offsets into its expression. Where the expression was edited since it was scanned
+ * (the answer menu works out `EXACTLY(…)` around it before writing it), they are found in it again, in order, by
+ * Obsidian's own reading of inline maths (`inlineSpans`).
+ */
+function operandsIn(query: Query): Operand[] {
+	const stored = (query.maths ?? []).map((region) => ({ ...region, from: region.from - query.start, to: region.to - query.start }))
+	const { expression } = query
+	const inPlace = stored.every(({ from, to }) => expression[from] === '$' && expression[to - 1] === '$')
+	if (inPlace) return stored
+	const found = inlineSpans(expression).filter(({ from }) => expression[from] === '$')
+	return found.length === stored.length ? found.map(({ from, to }, i) => ({ ...stored[i], from, to })) : stored
+}
+
+/**
  * A query holding LaTeX read as one tree: a maths region's LaTeX, or a calculation with each formula's tree in its
  * stand-in's place (see above), with the variables their calculus works over; or why it can't be read.
  */
 export function readQuery(query: Query): LatexReading {
 	if (!query.maths) return readLatex(query.expression)
-	const regions = query.maths.map((region) => ({ ...region, from: region.from - query.start, to: region.to - query.start }))
-	const { text, operands } = operandText(query.expression, regions)
+	const { text, operands } = operandText(query.expression, operandsIn(query))
 	// (An asking formula's stand-in ends in `=`, which is the query's own and no part of the calculation.)
 	const node = parseStrict(text.replace(/=$/, ''))
 	if (!node) return { error: 'Not a calculation' }

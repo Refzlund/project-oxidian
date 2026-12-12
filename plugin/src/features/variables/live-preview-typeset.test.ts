@@ -109,7 +109,7 @@ describe('Live Preview: typeset answers', () => {
 	})
 
 	test('the hover offers Alt-click where it writes LaTeX', () => {
-		expect(answerIn(editor('2 + 2 ='))?.getAttribute('aria-label')).toBe('Click or press Tab to insert; Alt-click to insert as LaTeX')
+		expect(answerIn(editor('2 + 2 ='))?.getAttribute('aria-label')).toBe('Click or press Tab to insert; Alt-click to insert as LaTeX; right-click for more')
 	})
 
 	test('where the editor reads code, nothing is typeset or written as LaTeX', () => {
@@ -119,7 +119,7 @@ describe('Live Preview: typeset answers', () => {
 		forceParsing(view, view.state.doc.length)
 		view.dispatch({ effects: refreshVariables.of(null), selection: { anchor: '**EXACTLY(1/3 + 1/6) ='.length } })
 		expect(answerIn(view)?.innerHTML).toBe(' 1/2')
-		expect(answerIn(view)?.getAttribute('aria-label')).toBe('Click or press Tab to insert')
+		expect(answerIn(view)?.getAttribute('aria-label')).toBe('Click or press Tab to insert; right-click for more')
 		expect(insertAnswerAsLatex(view, true)).toBe(false)
 		answerIn(view)?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, altKey: true }) as unknown as Event)
 		expect(view.state.doc.toString()).toBe('**EXACTLY(1/3 + 1/6) = 1/2**')

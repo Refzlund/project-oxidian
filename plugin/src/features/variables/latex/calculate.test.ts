@@ -7,7 +7,8 @@ import type { Resolver } from '../expression'
 import { findQuery } from '../query'
 import { answerNotice, answerText, answerToWrite } from '../render'
 import { scan } from '../scan'
-import { answerChanges, answerPlaceAfterMaths, calculateLatex } from './calculate'
+import { answerPlaceAfterMaths, calculateLatex } from './calculate'
+import { answerInsertChange } from '../answer-actions'
 
 const context: NoteContext = { external: () => ({ error: 'No such' }), isThisNote: () => false }
 
@@ -128,14 +129,11 @@ describe('maths regions in a drawing text box', () => {
 	})
 })
 
-/** A note's text with the changes that write its last answer applied (`answerChanges`), as Tab writes it. */
+/** A note's text with its last answer written in, through the change Tab, a click and the answer menu all make. */
 function written(note: string): string {
 	const answer = evaluateNote(scan(note), context).answers.at(-1)!
-	const changes = answerChanges(answer.query, answerToWrite(answer, '', '', false)!)
-	// Applied from the end back, so each change's offsets still hold; at one place, in the order given.
-	let text = note
-	for (const { from, to, insert } of [...changes].reverse()) text = text.slice(0, from) + insert + text.slice(to)
-	return text
+	const { from, to, insert } = answerInsertChange(answer, { text: note, query: answer.query, inCode: false }, false)!
+	return note.slice(0, from) + insert + note.slice(to)
 }
 
 /** What shows in a failed answer's place (`answerNotice`), for each answer of a note. */
