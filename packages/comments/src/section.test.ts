@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { CommentLine, MessageLine } from './lines';
-import { appendLines, applyEdits, findSections, newSectionEdit, noteTextEnd, readLines, removeLines, replaceLine } from './section';
+import { appendLines, applyEdits, findSections, newSectionEdit, noteTextEnd, oxidianStretch, readLines, removeLines, replaceLine } from './section';
 
 const T = '{"id":"t1","type":"thread","by":"a","name":"A","at":"1"}';
 const M = '{"id":"m1","type":"message","thread":"t1","by":"a","name":"A","at":"1","text":"x"}';
@@ -61,6 +61,43 @@ describe('noteTextEnd', () => {
 
 	test('a section with text after it is not part of the stretch', () =>
 		expect(noteTextEnd(lines('Hi', '', format, 'more', ''))).toBe(lines('Hi', '', format, 'more', '').length));
+});
+
+describe('oxidianStretch', () => {
+	/** A note's lines with their offsets, as an editor gives them. */
+	const withOffsets = (text: string) => {
+		let from = 0;
+		return text.split('\n').map((line) => {
+			const out = { text: line, from };
+			from += line.length + 1;
+			return out;
+		});
+	};
+	const stretch = (text: string, start?: number) => oxidianStretch(withOffsets(text), start);
+	const comments = lines('<!-- oxidian-comments', T, '-->');
+
+	test('each section alone ends the note', () => {
+		expect(stretch(lines('Hi', '', format))).toEqual({ firstLine: 2, from: 4, comments: false, format: true });
+		expect(stretch(lines('Hi', '', comments, ''))).toEqual({ firstLine: 2, from: 4, comments: true, format: false });
+	});
+
+	test('both, in either order, are one stretch from the first', () => {
+		expect(stretch(lines('Hi', '', comments, '', format))).toEqual({ firstLine: 2, from: 4, comments: true, format: true });
+		expect(stretch(lines('Hi', '', format, '', '', comments))).toEqual({ firstLine: 2, from: 4, comments: true, format: true });
+	});
+
+	test('a section followed by text is not in it; one inside a code block is not a section', () => {
+		expect(stretch(lines('Hi', '', format, 'more'))).toBeNull();
+		expect(stretch(lines('Hi', '', format, 'more', '', comments))).toEqual({ firstLine: 7, from: lines('Hi', '', format, 'more', '').length + 1, comments: true, format: false });
+		expect(stretch(lines('```', format, '```'))).toBeNull();
+		expect(stretch('Hi')).toBeNull();
+	});
+
+	test('read from a given line, a fence still open above the stretch cannot hide it', () => {
+		const note = lines('Hi', '```', 'code', '', comments);
+		expect(stretch(note)).toBeNull();
+		expect(stretch(note, 4)).toEqual({ firstLine: 4, from: lines('Hi', '```', 'code', '').length + 1, comments: true, format: false });
+	});
 });
 
 describe('appendLines', () => {

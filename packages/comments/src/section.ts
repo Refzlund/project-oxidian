@@ -89,13 +89,13 @@ interface FoundSection {
 }
 
 /**
- * Every closed Oxidian section (comments or format) outside fenced code, in order. An opening line with no
- * `-->` after it isn't a section.
+ * Every closed Oxidian section (comments or format) outside fenced code, in order, from line `start` on
+ * (lines above it aren't read at all). An opening line with no `-->` after it isn't a section.
  */
-function oxidianSections(lines: readonly TextLine[]): FoundSection[] {
+function oxidianSections(lines: readonly { text: string }[], start = 0): FoundSection[] {
 	const found: FoundSection[] = [];
 	let fence: string | null = null;
-	for (let n = 0; n < lines.length; n++) {
+	for (let n = start; n < lines.length; n++) {
 		const text = lines[n].text;
 		if (fence) {
 			const close = new RegExp(`^ {0,3}${fence[0] === '`' ? '`' : '~'}{${fence.length},}\\s*$`);
@@ -152,20 +152,57 @@ const eolOf = (text: string) => (text.includes('\r\n') ? '\r\n' : '\n');
  */
 export function noteTextEnd(text: string): number {
 	const lines = textLines(text);
-	const sections = oxidianSections(lines);
-
-	let stretch = lines.length;
-	let after = lines.length;
-	for (let s = sections.length - 1; s >= 0; s--) {
-		const { first, last } = sections[s];
-		const onlyBlankBetween = lines.slice(last + 1, after).every((line) => line.text.trim() === '');
-		if (!onlyBlankBetween) break;
-		stretch = first;
-		after = first;
-	}
-
+	const stretch = trailingSections(lines, oxidianSections(lines))[0]?.first ?? lines.length;
 	for (let n = stretch - 1; n >= 0; n--) if (lines[n].text.trim() !== '') return lines[n].end;
 	return 0;
+}
+
+/** The sections (of `sections`, in order) that end the note with only blank lines between and after them. */
+function trailingSections(lines: readonly { text: string }[], sections: readonly FoundSection[]): FoundSection[] {
+	let after = lines.length;
+	let s = sections.length;
+	while (s > 0) {
+		const { first, last } = sections[s - 1];
+		const onlyBlankBetween = lines.slice(last + 1, after).every((line) => line.text.trim() === '');
+		if (!onlyBlankBetween) break;
+		after = first;
+		s--;
+	}
+	return sections.slice(s);
+}
+
+/** The stretch of Oxidian sections that ends a note (see `oxidianStretch`). */
+export interface OxidianStretch {
+	/** The index (in the lines given) of its first line: the opening line of its first section. */
+	firstLine: number;
+	/** Where that line starts. */
+	from: number;
+	/** Whether it holds a comments section. */
+	comments: boolean;
+	/** Whether it holds a format section. */
+	format: boolean;
+}
+
+/**
+ * The stretch of Oxidian sections (comments and format, in any order, any number) that ends a note, with
+ * only blank lines between and after them, and none inside a fenced code block: the part of the note an
+ * editor hides and protects as one. Null when the note doesn't end with one.
+ * @param lines - the note's lines, each with where it starts
+ * @param start - the first line to read; lines above it aren't read, so a code fence still being written
+ *   above a stretch the caller already knows can't hide it
+ * @example oxidianStretch([{ text: 'a', from: 0 }, { text: '', from: 2 }, { text: '<!-- oxidian-format', from: 3 }, { text: '-->', from: 23 }])
+ *   // { firstLine: 2, from: 3, comments: false, format: true }
+ */
+export function oxidianStretch(lines: readonly { text: string; from: number }[], start = 0): OxidianStretch | null {
+	const trailing = trailingSections(lines, oxidianSections(lines, start));
+	if (!trailing.length) return null;
+	const { first } = trailing[0];
+	return {
+		firstLine: first,
+		from: lines[first].from,
+		comments: trailing.some((section) => section.kind === 'comments'),
+		format: trailing.some((section) => section.kind === 'format')
+	};
 }
 
 /**

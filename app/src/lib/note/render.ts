@@ -8,6 +8,9 @@
 
 	→ KEY: to-dos carry their index as the server counts them (`tasks.ts`), for `toggle-task`.
 	→ Frontmatter is skipped; an `oxidian-drawing` block shows as one "Drawing" line.
+	→ Hidden text is skipped: HTML comments, one-line or running over several lines (Oxidian's
+	  `<!-- oxidian-comments` and `<!-- oxidian-format` sections), and Oxidian's inline tags, formatting marks
+	  (`<o-3>`) and comment anchors (`<oc-k3a9x2m1>`), are taken off their text.
 */
 
 import { tasks } from './tasks'
@@ -39,6 +42,12 @@ type Style = Omit<Run, 'text'>
 /** The inline patterns, tried left to right; the earliest match wins. */
 const INLINE = /(!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\])|(\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\))|(`([^`]+)`)|(\*\*(.+?)\*\*|__(.+?)__)|(~~(.+?)~~)|(==(.+?)==)|(\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w]))/
 
+/** Oxidian's inline tags, either family: formatting marks and comment anchors (an escaped `\<o-1>` stays text). */
+const OXIDIAN_TAG = /(?<!\\)<\/?(?:o-\d{1,6}|oc-[a-z0-9]{8})>/g
+
+/** A line that opens an HTML comment it doesn't close on the same line (an Oxidian section, say). */
+const COMMENT_OPEN = /^\s{0,3}<!--(?!.*-->)/
+
 /**
  * @description Splits a line's Markdown into styled runs.
  * @param text - one line (or a block's text)
@@ -46,7 +55,7 @@ const INLINE = /(!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\])|(\[([^\]]+)\]\(((?:[^()\s]|
  */
 export function inlineRuns(text: string, style: Style = {}): Run[] {
 	const out: Run[] = []
-	let rest = text
+	let rest = text.replace(OXIDIAN_TAG, '')
 	while (rest) {
 		const m = INLINE.exec(rest)
 		if (!m) {
@@ -121,6 +130,14 @@ export function renderNote(text: string): Block[] {
 		}
 		if (!line.trim() || /^<!--.*-->$/.test(line.trim())) {
 			flush()
+			continue
+		}
+		if (COMMENT_OPEN.test(line)) {
+			// Hidden up to the line that closes it; one never closed hides the rest of the note, as it would render.
+			flush()
+			let close = i + 1
+			while (close < lines.length && !lines[close].includes('-->')) close++
+			i = close
 			continue
 		}
 		const heading = /^(#{1,6})[ \t]+(.*?)[ \t#]*$/.exec(line)

@@ -3,6 +3,7 @@ import type { EditorView } from '@codemirror/view'
 import { findStyledSpans, restyle, type StyledSpan, type TextStyle, type Underline } from './extended'
 import { hostOf, StyleWriter } from './format-section'
 import { ownEdit, pendingFormat, setPending, setTypingAt, typingAt, type MarkerPair, type PendingFormat } from './live-preview'
+import { hasMarkTag } from './mark-tags'
 import { findHighlightSpans, findMarkSpans, highlightEmoji, markerPairs, nestMarks, onlyHas, styleText } from './marks'
 import { sectionField, styleOfMarker } from './section-state'
 import { formattingOf, nativeMarkers, skippedStretches, toLine, type NativeKind } from './spans'
@@ -115,7 +116,7 @@ function nestTouched(state: EditorState, changes: ChangeSet, selection: EditorSe
 	})
 	const edits: { from: number; to: number; text: string; map: (pos: number, assoc: 1 | -1) => number }[] = []
 	for (const line of [...lines.values()].sort((a, b) => a.from - b.from)) {
-		if (!line.text.includes('o-')) continue
+		if (!hasMarkTag(line.text)) continue
 		const onLine = carried.filter((c) => c.span.from >= line.from && c.span.to <= line.to).map((c) => ({ kind: c.kind, span: toLine(c.span, line.from) }))
 		const code = [
 			...onLine.filter((c) => c.kind === 'code').map((c) => c.span),
