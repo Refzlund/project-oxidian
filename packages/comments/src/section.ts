@@ -119,6 +119,25 @@ function oxidianSections(lines: readonly { text: string }[], start = 0): FoundSe
 	return found;
 }
 
+/**
+ * Whether the note ends inside a fenced code block that is never closed. A comments section written there
+ * would be part of the code block, so no reader would find it, and every write would add another unreadable
+ * section. Hosts refuse to write comments while this is true (`CommentHost.cannotWrite`).
+ */
+export function endsInsideCodeFence(text: string): boolean {
+	let fence: string | null = null;
+	for (const { text: line } of textLines(text)) {
+		if (fence) {
+			const close = new RegExp(`^ {0,3}${fence[0] === '`' ? '`' : '~'}{${fence.length},}\\s*$`);
+			if (close.test(line)) fence = null;
+			continue;
+		}
+		const open = fenceOpen.exec(line);
+		if (open) fence = open[1];
+	}
+	return fence !== null;
+}
+
 /** Reads a found comments section's lines. */
 function readSection(lines: readonly TextLine[], { first, last }: FoundSection): CommentsSection {
 	const inner: SectionLine[] = [];
