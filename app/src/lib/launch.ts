@@ -1,6 +1,6 @@
 /*
-	Where a widget tap or a notification opens the app (`Launch`, from the native side), as an app
-	path. Used on start (`takeLaunch`) and while open (the `launch` event).
+	Where a widget tap, a notification or a join link opens the app (`Launch`, from the native side), as
+	an app path. Used on start (`takeLaunch`) and while open (the `launch` event).
 */
 
 import type { Launch } from './native/contract'
@@ -28,5 +28,7 @@ export function launchPath(launch: Launch): string {
 			return `/widget-settings${q({ widget: launch.widgetId })}`
 		case 'note':
 			return `/note${q({ id: launch.fileId })}`
+		case 'join':
+			return `/join${q({ link: launch.link })}`
 	}
 }

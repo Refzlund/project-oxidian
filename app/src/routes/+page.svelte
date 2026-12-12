@@ -1,7 +1,8 @@
 <!--
 	The calendar, the start screen: Month (one continuous scroll of weeks, the tapped day's events
 	below), Week (1/3/5/7 days of hours) or Schedule. The top bar switches views, searches and goes
-	to today; the quick-add bar floats at the bottom. `?day=` (a widget tap) opens that day.
+	to today; the quick-add bar floats at the bottom. `?day=` (a widget tap) opens that day. Under the
+	switches, the phone's own vault: Install the vault on this phone, or Open Obsidian (`VaultBar`).
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
@@ -27,6 +28,7 @@
 	import TopBar from '#lib/components/TopBar.svelte'
 	import { notices } from '#lib/notices.svelte.ts'
 	import { app } from '#lib/state.svelte.ts'
+	import VaultBar from '#lib/vault/VaultBar.svelte'
 
 	const VIEWS: { value: CalendarViewKind; label: string }[] = [
 		{ value: 'month', label: 'Month' },
@@ -130,6 +132,8 @@
 			</div>
 		{/if}
 	</div>
+
+	<VaultBar />
 
 	<main class="content">
 		{#if calendarView.view === 'month'}

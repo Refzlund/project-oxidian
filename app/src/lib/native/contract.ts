@@ -63,9 +63,58 @@ export interface Status {
 	sleeping: boolean
 	/** Edits waiting to be sent. */
 	queued: number
+	/** The phone's own Obsidian vault, set up from a join link (the start screen's Install / Open Obsidian). */
+	vault: VaultSetup
 	/** `play` or `direct`: which build this is (the donate link exists only in `direct`). */
 	flavor: 'play' | 'direct'
 	version: string
+}
+
+/**
+ * The phone's own Obsidian vault (Kotlin `VaultSetup`). A join link redeemed in the app brings a second,
+ * single-use code for it, kept (sealed) on the phone until the vault is installed; the code itself never
+ * crosses to the webview.
+ */
+export interface VaultSetup {
+	/**
+	 * `ready`: a code is kept (Install the vault on this phone); `installed`: a vault was set up (Open Obsidian);
+	 * `expired`: the kept code ran out or was used, nothing installed; `none`: neither.
+	 */
+	state: 'none' | 'ready' | 'expired' | 'installed'
+	/** The kept code's vault name (the suggested folder name), who made the link, and when the code runs out; null without one. */
+	vaultName: string | null
+	by: string | null
+	expires: number | null
+	/** Where the vault was installed: its folder (its name in Obsidian), where that is in words, and its path when known. */
+	installed: { folder: string; location: string; path: string | null } | null
+	/** Obsidian is installed on this phone. */
+	obsidian: boolean
+}
+
+/** What a join code is for, as the server's join page tells without using it (protocol `JoinInfo`). */
+export interface JoinInfo {
+	/** `person`: someone new joins the vault; `device`: another device of `personName`. */
+	kind: 'person' | 'device'
+	personName?: string
+	/** Who made the link. */
+	by: string
+	vaultName: string
+	/** When the code stops working, ms since epoch. */
+	expires: number
+}
+
+/** The join screen's look at a link before anything is used. */
+export interface JoinPreview {
+	/** The server's origin and the vault's id on it. */
+	server: string
+	vault: string
+	info: JoinInfo
+	/**
+	 * What joining does to the pairing: `pair` (not paired yet); `keep` (already paired as this person in this vault:
+	 * the pairing stays and the link is kept for the phone's vault); `replace` (paired elsewhere or as someone else:
+	 * joining replaces it, and must be confirmed).
+	 */
+	plan: 'pair' | 'keep' | 'replace'
 }
 
 /** One note from a subscription, as the server sent it. */
@@ -170,6 +219,24 @@ export interface NativeMethods {
 	pair: { args: { payload: string; deviceName: string }; result: Status }
 	/** Forgets the pairing and every local note (asks the server to revoke this device first when online). */
 	unpair: { args: Record<string, never>; result: Status }
+	/** Asks the server what a join link (`oxidian://join?…` or `https://<server>/join/<vault>/<code>`) is for; uses nothing. */
+	joinInfo: { args: { link: string }; result: JoinPreview }
+	/**
+	 * Redeems a join link as its preview's `plan` says; `personName` is needed for a `person` code, and `replace`
+	 * must be true when the plan is `replace` (it rejects `needs-confirmation` otherwise).
+	 */
+	join: { args: { link: string; deviceName: string; personName: string | null; replace: boolean }; result: Status }
+	/**
+	 * Asks for a folder with Android's folder picker, then installs the phone's vault into it with the kept code
+	 * (a new folder named after the vault, never over one with anything in it). `cancelled` when no folder was picked.
+	 */
+	installVault: { args: Record<string, never>; result: { state: 'installed' | 'cancelled'; vault: VaultSetup } }
+	/** Opens the installed vault in Obsidian (at its path when known, else Obsidian's start); rejects when Obsidian is missing. */
+	openVault: { args: Record<string, never>; result: null }
+	/** Opens Obsidian's page on Google Play. */
+	getObsidian: { args: Record<string, never>; result: null }
+	/** Forgets a kept vault code that ran out (hides the notice). */
+	forgetVaultCode: { args: Record<string, never>; result: Status }
 	snapshot: { args: Record<string, never>; result: Snapshot }
 	/** Fetches now; resolves with the new snapshot. */
 	refresh: { args: Record<string, never>; result: Snapshot }
@@ -215,7 +282,7 @@ export interface NativeMethods {
 	takeLaunch: { args: Record<string, never>; result: Launch | null }
 }
 
-/** Where a widget or notification wants the app to go. */
+/** Where a widget, a notification or a join link wants the app to go. */
 export type Launch =
 	| { to: 'day'; day: string }
 	| { to: 'event'; fileId: string; original: string | null }
@@ -224,6 +291,8 @@ export type Launch =
 	| { to: 'pick-note'; widgetId: number }
 	| { to: 'widget-settings'; widgetId: number }
 	| { to: 'note'; fileId: string }
+	/** A join link opened the app (the join page's "Open in the app"); `link` is rebuilt from its checked fields. */
+	| { to: 'join'; link: string }
 
 /** Events Kotlin sends to the webview. */
 export interface NativeEvents {

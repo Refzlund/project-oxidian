@@ -1,0 +1,209 @@
+package com.uidini.oxidian.companion.core
+
+import org.json.JSONObject
+
+/*
+	──────────────────────────────
+	   Joining, and the phone's vault
+	──────────────────────────────
+	Redeeming a join link gives the app its own limited key AND a second, single-use 'device' code for an
+	Obsidian vault on the same phone (Docs/Easy setup (design).md, section 5). The code is kept here, sealed,
+	until the vault is installed; then the start screen offers Obsidian instead. Pure (no Android), so the
+	decisions are checked in JVM tests (`VaultSetupTest`).
+
+	→ KEY: the kept code is a bearer secret: it is stored sealed with the Keystore key (`KeyVault.seal`), never
+	  crosses the bridge, and is dropped once it is inside the installed vault's `.oxidian/join.json`.
+	→ KEY: forgetting the pairing drops the code too, but keeps where the vault was installed: that vault is the
+	  phone's own, whatever the app is paired with.
+*/
+
+/** What a join code is for, as `<server>/join/<vault>/<code>/info` answers (protocol `JoinInfo`); it never uses the code. */
+data class JoinInfo(
+    /** `person` (someone new joins the vault) or `device` (another device of an existing person). */
+    val kind: String,
+    /** The person a device joins as; null for a new person. */
+    val personName: String?,
+    /** Who made the link. */
+    val by: String,
+    /** The vault's folder name on the device that made the link: the suggested folder name here. */
+    val vaultName: String,
+    /** When the code stops working, ms since epoch. */
+    val expires: Long,
+) {
+    /** @description The contract's `JoinInfo`. */
+    fun toJson(): JSONObject = JSONObject()
+        .put("kind", kind)
+        .put("by", by)
+        .put("vaultName", vaultName)
+        .put("expires", expires)
+        .also { json -> personName?.let { json.put("personName", it) } }
+
+    companion object {
+        /** @description Reads the server's answer; null when it isn't a person or device code's info. */
+        fun fromJson(json: JSONObject): JoinInfo? {
+            val kind = json.str("kind")?.takeIf { it == "person" || it == "device" } ?: return null
+            return JoinInfo(
+                kind = kind,
+                personName = json.str("personName"),
+                by = json.str("by").orEmpty(),
+                vaultName = json.str("vaultName")?.takeIf { it.isNotBlank() } ?: "Vault",
+                expires = json.long("expires") ?: return null,
+            )
+        }
+    }
+}
+
+/** What redeeming a join link does to the app's pairing (`joinPlan`). */
+enum class JoinPlan(
+    /** The word the contract's `JoinPreview.plan` uses. */
+    val word: String,
+) {
+    /** Not paired yet: the app claims the code and pairs. */
+    PAIR("pair"),
+
+    /** Already paired as this person in this vault: the pairing stays, and the code is kept for the phone's vault. */
+    KEEP("keep"),
+
+    /** Paired with another vault, or as someone else: claiming replaces that pairing (asked first). */
+    REPLACE("replace"),
+}
+
+/**
+ * @description Decides what a join link does to the app's pairing.
+ *
+ * → WHY keep the pairing for a link to the same person: the link is a 'device' code for this person, which is
+ *   exactly the code the phone's vault needs. Claiming it as the app would only make a second app device for the
+ *   person (and spend the code on it); keeping it costs nothing and the vault joins with it.
+ * → GOTCHA: "the same person" is judged by name, because a join code's info carries the person's name and not
+ *   their id. Two people of one vault with the same name could be mistaken for each other; the vault would then
+ *   join as the person the link names (the admin's choice), and the app stays as it was.
+ * @param pairing - the current pairing, or null
+ * @param link - the join link
+ * @param info - what the server says the code is for
+ */
+fun joinPlan(pairing: Pairing?, link: JoinLink, info: JoinInfo): JoinPlan {
+    if (pairing == null) return JoinPlan.PAIR
+    val sameVault = serverOrigin(pairing.server) == link.server && pairing.vaultId == link.vault
+    val samePerson = info.kind == "device" && pairing.personName.isNotEmpty() && info.personName == pairing.personName
+    return if (sameVault && samePerson) JoinPlan.KEEP else JoinPlan.REPLACE
+}
+
+/** A vault code kept until the phone's vault is installed. */
+data class PendingVault(
+    /** The server's origin, where the vault is downloaded from. */
+    val server: String,
+    /** The vault's id on that server. */
+    val vault: String,
+    /** The suggested folder name (the inviting device's vault name). */
+    val vaultName: String,
+    /** Who made the link, for "ask … for a new link". */
+    val by: String,
+    /** When the code stops working, ms since epoch. */
+    val expires: Long,
+    /** The code, sealed by `KeyVault.seal` (`{iv, data}`); opened only to download the vault. */
+    val sealedCode: JSONObject,
+)
+
+/** Where the phone's vault was installed. */
+data class InstalledVault(
+    /** The vault's folder name, which is also its name in Obsidian. */
+    val folder: String,
+    /** Where it is, for people (`Documents/Family`). */
+    val location: String,
+    /** Its absolute path (`/storage/emulated/0/Documents/Family`), or null when the picked folder isn't on the phone's own storage. */
+    val path: String?,
+    /** The server and vault it joins, so the pairing's vault name can follow it. */
+    val server: String,
+    val vault: String,
+    /** When it was installed, ms since epoch. */
+    val at: Long,
+)
+
+/**
+ * The phone's vault: a kept code, and where a vault was installed. `Store.VAULT` holds it.
+ *
+ * → State, in order: a code still valid → `ready` (Install the vault on this phone); else an installed vault →
+ *   `installed` (Open Obsidian); else a code that ran out → `expired`; else `none`. A new join link's code wins
+ *   over an installed vault, because the person just asked for one.
+ */
+data class VaultSetup(
+    /** The kept code; null when there's none. */
+    val pending: PendingVault? = null,
+    /** Where the vault was installed; null before. */
+    val installed: InstalledVault? = null,
+) {
+    /** @description `ready`, `installed`, `expired` or `none` (see the class note). */
+    fun state(now: Long): String = when {
+        pending != null && now < pending.expires -> "ready"
+        installed != null -> "installed"
+        pending != null -> "expired"
+        else -> "none"
+    }
+
+    /** @description With a newly kept code (a join link redeemed). */
+    fun keeping(code: PendingVault): VaultSetup = copy(pending = code)
+
+    /** @description After installing: the code is inside the vault now, so it's dropped here. */
+    fun installedAt(vault: InstalledVault): VaultSetup = VaultSetup(pending = null, installed = vault)
+
+    /** @description The code can't be used any more (the server said so): shown as expired from now on. */
+    fun codeSpent(now: Long): VaultSetup = copy(pending = pending?.copy(expires = minOf(pending.expires, now)))
+
+    /** @description Without the code (the person hid the expired notice). */
+    fun withoutCode(): VaultSetup = copy(pending = null)
+
+    /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
+    fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed)
+
+    /**
+     * @description The contract's `VaultSetup`. The code itself is never in it.
+     * @param now - ms since epoch, for the state
+     * @param obsidian - whether Obsidian is installed on this phone
+     */
+    fun toJson(now: Long, obsidian: Boolean): JSONObject = JSONObject()
+        .put("state", state(now))
+        .put("vaultName", pending?.vaultName ?: JSONObject.NULL)
+        .put("by", pending?.by ?: JSONObject.NULL)
+        .put("expires", pending?.expires ?: JSONObject.NULL)
+        .put("installed", installed?.let { JSONObject().put("folder", it.folder).put("location", it.location).put("path", it.path ?: JSONObject.NULL) } ?: JSONObject.NULL)
+        .put("obsidian", obsidian)
+
+    /** @description Everything, for the local file. */
+    fun toStored(): JSONObject = JSONObject()
+        .put("pending", pending?.let {
+            JSONObject().put("server", it.server).put("vault", it.vault).put("vaultName", it.vaultName).put("by", it.by)
+                .put("expires", it.expires).put("code", it.sealedCode)
+        } ?: JSONObject.NULL)
+        .put("installed", installed?.let {
+            JSONObject().put("folder", it.folder).put("location", it.location).put("path", it.path ?: JSONObject.NULL)
+                .put("server", it.server).put("vault", it.vault).put("at", it.at)
+        } ?: JSONObject.NULL)
+
+    companion object {
+        /** @description Reads the local file; an incomplete part reads as absent. */
+        fun fromStored(json: JSONObject?): VaultSetup {
+            json ?: return VaultSetup()
+            val pending = json.optJSONObject("pending")?.let { p ->
+                PendingVault(
+                    server = p.str("server") ?: return@let null,
+                    vault = p.str("vault") ?: return@let null,
+                    vaultName = p.str("vaultName") ?: "Vault",
+                    by = p.str("by").orEmpty(),
+                    expires = p.long("expires") ?: return@let null,
+                    sealedCode = p.optJSONObject("code") ?: return@let null,
+                )
+            }
+            val installed = json.optJSONObject("installed")?.let { i ->
+                InstalledVault(
+                    folder = i.str("folder") ?: return@let null,
+                    location = i.str("location") ?: i.str("folder") ?: return@let null,
+                    path = i.str("path"),
+                    server = i.str("server").orEmpty(),
+                    vault = i.str("vault").orEmpty(),
+                    at = i.long("at") ?: 0L,
+                )
+            }
+            return VaultSetup(pending, installed)
+        }
+    }
+}

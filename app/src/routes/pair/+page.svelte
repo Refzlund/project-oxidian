@@ -1,12 +1,15 @@
 <!--
 	First run: pair this phone with a vault. Explains the steps in Obsidian, then scans the QR code
-	(the barcode-scanner plugin) or takes the pairing link pasted in. Errors are said plainly.
+	(the barcode-scanner plugin) or takes the pairing link pasted in. A join link (someone's invite, or
+	the join page's address scanned off a screen) goes on to the join screen. Errors are said plainly.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation'
 	import Button from '#lib/components/Button.svelte'
 	import Field from '#lib/components/Field.svelte'
-	import { call, isNative } from '#lib/native/index.ts'
+	import { defaultDeviceName } from '#lib/device-name.ts'
+	import { isJoinLink } from '#lib/join-link.ts'
+	import { call, failureText, isNative } from '#lib/native/index.ts'
 	import { app } from '#lib/state.svelte.ts'
 
 	let link = $state('')
@@ -14,25 +17,23 @@
 	let busy = $state(false)
 	let error = $state<string | null>(null)
 
-	/** A starting device name from the phone's user agent ("Pixel 8"), or "Phone". */
-	function defaultDeviceName(): string {
-		// A WebView's agent reads "Android 16; Pixel 8 Build/BE2A.250530.026; wv": the model ends at " Build/".
-		const model = /Android [\d.]+; ([^;)]+)/.exec(navigator.userAgent)?.[1]?.replace(/\s+Build\/.*$/, '').trim()
-		return model && model !== 'K' ? model : 'Phone'
-	}
-
 	/** Plain words for what went wrong while pairing. */
 	function pairingError(error: unknown): string {
 		const text = error instanceof Error ? error.message : String(error)
 		if (/expired/i.test(text)) return 'That code has expired. Make a new one in Obsidian and scan it again.'
 		if (/offline|network|connect/i.test(text)) return 'The phone couldn’t reach your sync server. Check the internet connection and try again.'
 		if (/used|claimed|invalid code/i.test(text)) return 'That code was already used. Make a new one in Obsidian.'
-		return text.replace(/^pair:\s*/, '')
+		return failureText(error)
 	}
 
 	async function pair(payload: string) {
 		if (!payload.trim()) {
 			error = 'Paste the pairing link first, or scan the QR code.'
+			return
+		}
+		// Someone's invite: the join screen says who it's from before anything is used.
+		if (isJoinLink(payload)) {
+			await goto(`/join?${new URLSearchParams({ link: payload.trim() })}`)
 			return
 		}
 		if (!deviceName.trim()) {
@@ -104,6 +105,7 @@
 			<li>Choose <strong>Pair phone app</strong>, and pick the folders this phone may see.</li>
 			<li>Scan the QR code it shows, or copy its link and paste it below.</li>
 		</ol>
+		<p class="lead">Invited by someone? Scan the QR code of their join link, or paste the link below.</p>
 	</section>
 
 	<form
@@ -115,7 +117,7 @@
 		<Field label="This phone’s name" bind:value={deviceName} hint="Shown in Obsidian under your paired devices." autocomplete="off" />
 		<Button icon="qr" wide onclick={() => void scan()} disabled={busy}>Scan QR code</Button>
 		<div class="or" aria-hidden="true"><span>or</span></div>
-		<Field label="Pairing link" bind:value={link} placeholder="oxidian://pair?…" autocomplete="off" autocapitalize="off" spellcheck={false} />
+		<Field label="Pairing or join link" bind:value={link} placeholder="oxidian://pair?… or …/join/…" autocomplete="off" autocapitalize="off" spellcheck={false} />
 		{#if error}<p class="error" role="alert">{error}</p>{/if}
 		<Button type="submit" variant="tonal" wide disabled={busy}>{busy ? 'Pairing…' : 'Pair with the link'}</Button>
 	</form>
@@ -150,6 +152,9 @@
 	h2 {
 		margin: 0 0 8px;
 		font-size: 17px;
+	}
+	.steps .lead {
+		margin-top: 12px;
 	}
 	ol {
 		margin: 0;

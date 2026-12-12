@@ -13,8 +13,9 @@ import com.uidini.oxidian.companion.widgets.Widgets
 /**
  * The app's one screen: the Tauri webview with the SvelteKit app.
  *
- * → A widget or notification tap arrives here with a Launch extra. A cold start keeps it for `takeLaunch`;
- *   a tap while the app is open reaches the plugin's `onNewIntent`, which sends it as a `launch` event.
+ * → A widget or notification tap arrives here with a Launch extra, and a join link (`oxidian://join?…`, the
+ *   manifest's VIEW filter) as the intent's address. A cold start keeps it for `takeLaunch`; one while the app
+ *   is open reaches the plugin's `onNewIntent`, which sends it as a `launch` event.
  */
 class MainActivity : TauriActivity() {
   /** @description Keeps the Launch the app was opened with, before the webview exists to ask for it. */
