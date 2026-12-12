@@ -74,7 +74,7 @@ describe('solutions that cannot be followed', () => {
 	test("y' = y² from y(0) = 1 blows up at t = 1: stalled there, not a number, and soon", () => {
 		let evaluations = 0
 		const result = solveInitialValue((_, y) => (evaluations++, [y[0] ** 2]), 0, [1], [0.5, 2])
-		// About 7,800 measured; waiting for steps too short for a float to tell from t took 144,000.
+		// About 11,200 measured; checking the step's size only on rejected steps took 144,000.
 		expect(evaluations).toBeLessThan(20_000)
 		expect(Array.isArray(result)).toBe(false)
 		const failure = result as { failure: string; at: number }
@@ -95,8 +95,9 @@ describe('solutions that cannot be followed', () => {
 		expect((result as { at: number }).at).toBeCloseTo(0.5, 9)
 	})
 
-	test('f without a value at the start fails there', () => {
+	test('f without a value at the start fails there, as does a start without a value', () => {
 		expect(solveInitialValue(() => [Number.NaN], 2, [1], [3])).toEqual({ failure: 'undefined', at: 2 })
+		expect(solveInitialValue(() => [1], 2, [Number.NaN], [3])).toEqual({ failure: 'undefined', at: 2 })
 	})
 })
 

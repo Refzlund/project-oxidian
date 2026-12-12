@@ -55,9 +55,6 @@ const a: number[][] = [
 const b5 = [35 / 384, 0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84, 0]
 const b4 = [5179 / 57600, 0, 7571 / 16695, 393 / 640, -92097 / 339200, 187 / 2100, 1 / 40]
 
-/** How many tiny steps in a row stall a solution (see the stall test in `solveInitialValue`). */
-const tinyRun = 60
-
 /** Whether every component is a finite number. */
 const finite = (v: readonly number[]) => v.every(Number.isFinite)
 
@@ -79,7 +76,7 @@ export function solveInitialValue(f: OdeFunction, t0: number, y0: readonly numbe
 	let t = t0
 	let y = [...y0]
 	let k1 = f(t, y)
-	if (!finite(k1)) return { failure: 'undefined', at: t }
+	if (!finite(y) || !finite(k1)) return { failure: 'undefined', at: t }
 	// A first step from the size of y and its slope (Hairer, Nørsett and Wanner's simple guess).
 	const scale = y.map((v) => absolute + relative * Math.abs(v))
 	const d0 = Math.hypot(...y.map((v, i) => v / scale[i])) / Math.sqrt(n)
@@ -88,8 +85,6 @@ export function solveInitialValue(f: OdeFunction, t0: number, y0: readonly numbe
 	h = Math.min(Math.max(h, span * 1e-12), span || 1)
 
 	const results: number[][] = []
-	// How many steps in a row have been tiny (see the stall test below).
-	let tinySteps = 0
 	for (const target of outputs) {
 		while ((target - t) * direction > Math.abs(target) * 4e-16) {
 			// (The last step before an output lands on it.)
@@ -129,14 +124,12 @@ export function solveInitialValue(f: OdeFunction, t0: number, y0: readonly numbe
 			const factor = error === 0 ? 5 : Number.isFinite(error) ? Math.min(5, Math.max(0.2, 0.9 * error ** -0.2)) : 0.2
 			const landed = error <= 1 && step < h
 			h = landed ? Math.max(h, step * factor) : step * factor
-			// Steps that stay below a ten-billionth of the span: the solution runs off (a blow-up, as y' = y² at t = 1,
-			// takes steps ever shorter in proportion to the way left) or is too stiff for this method. A jump in f
-			// needs a few such steps and then grows them again, so only a long run of them stalls, or one below
-			// what a float can tell from t. Measured: y' = y² stalls just short of t = 1 after about 8,000
-			// evaluations; with the float floor alone it took 144,000.
+			// A step below what a float can tell from t (or no step at all): the solution runs off (a blow-up, as
+			// y' = y² at t = 1, takes steps ever shorter in proportion to the way left), or f has no value just
+			// ahead. Checked on every step, accepted ones too: y' = y² stalls 3.5E-12 short of t = 1 after about
+			// 11,200 evaluations, where checking rejected steps only took 144,000.
 			const scale = Math.max(Math.abs(t), span, 1e-300)
-			tinySteps = h <= scale * 1e-10 ? tinySteps + 1 : 0
-			if (tinySteps > tinyRun || h <= scale * 1e-14) return { failure: undefinedAt ? 'undefined' : 'stalled', at: t }
+			if (!(h > scale * 1e-14)) return { failure: undefinedAt ? 'undefined' : 'stalled', at: t }
 		}
 		results.push([...y])
 	}

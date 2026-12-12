@@ -101,5 +101,8 @@ describe('in a function plot', () => {
 		const figure = plotFigure(compilePlot(parsePlotSource('y = $x^2\ny = 3'), null))
 		expect(figure.curves.map((c) => c.table)).toEqual([null, null])
 		expect(figure.curves[1].y!(5)).toBe(3)
+		// Even when the note's $x holds a table: $x is the plot's own, so the line is a curve of it.
+		const noteX: Resolver = { variable: (name) => (name === 'x' ? { value: [[0, 1], [1, 2]] } : { error: 'Not assigned' }), reference: () => ({ error: 'No such note' }), calculation: () => ({ error: 'No such note' }) }
+		expect(plotFigure(compilePlot(parsePlotSource('y = $x'), noteX)).curves[0].table).toBeNull()
 	})
 })
