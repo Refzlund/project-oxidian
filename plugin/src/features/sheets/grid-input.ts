@@ -136,6 +136,15 @@ export class GridInput {
 		this.view.touch = e.pointerType === 'touch'
 		const target = e.target as Element | null
 
+		// The Comment tool (or "Place again") is armed: this press places a comment where it lands.
+		if (this.session.commentTool && (e.button === 0 || e.pointerType === 'touch')) {
+			e.preventDefault()
+			const hit = this.view.hit(point.x, point.y)
+			if (hit.region === 'cell') this.#commentAt({ row: hit.row, col: hit.col }, point)
+			else this.cancelComment()
+			return
+		}
+
 		// A header cell's filter button opens the column's filter panel under it.
 		const filterButton = target?.closest('[data-filter-col]')
 		if (filterButton) {
@@ -202,6 +211,37 @@ export class GridInput {
 		else if (e.ctrlKey || e.metaKey) session.selection = addCell(session.selection, at, session.gridInfo())
 		else session.select(at)
 		this.#begin(e, { kind: 'select' })
+	}
+
+	/*
+		──────────────────────────────
+		           Comments
+		──────────────────────────────
+	*/
+
+	/**
+	 * Places a comment on a cell (its merge's top-left), at a point of the scroll area, or on the whole cell
+	 * when there is no point. The cell is selected, as a click would.
+	 */
+	#commentAt(at: CellPosition, point: { x: number; y: number } | null) {
+		const comments = this.session.host.comments
+		if (!comments) return
+		this.session.commitEdit(null)
+		this.session.select(at)
+		const rect = this.view.screenRect(at.row, at.col)
+		comments.commentAt(at, point && { x: point.x - rect.x, y: point.y - rect.y })
+	}
+
+	/** Shift+F2 and the menu's "Comment on cell": a comment on the active cell. */
+	commentOnActive() {
+		this.#commentAt(this.session.selection.active, null)
+	}
+
+	/** Disarms the Comment tool (Escape, a press outside the cells); "Place again" is cancelled. */
+	cancelComment() {
+		const comments = this.session.host.comments
+		if (comments?.picking) comments.cancelPick()
+		this.session.commentTool = false
 	}
 
 	/** The indexes of whole rows (columns) selected from their headers. */
@@ -431,7 +471,10 @@ export class GridInput {
 				else if (hit.region === 'cell') session.select(at)
 			}
 		}
-		cellMenu(session, this.clipboard).showAtMouseEvent(e)
+		const hit = point && this.view.hit(point.x, point.y)
+		const rect = hit?.region === 'cell' ? this.view.screenRect(hit.row, hit.col) : null
+		const spot = hit && rect ? { at: { row: hit.row, col: hit.col }, inCell: { x: point!.x - rect.x, y: point!.y - rect.y } } : { at: session.selection.active, inCell: null }
+		cellMenu(session, this.clipboard, spot).showAtMouseEvent(e)
 	}
 
 	/**
@@ -459,7 +502,7 @@ export class GridInput {
 		const { row, col } = this.session.selection.active
 		const rect = this.view.screenRect(row, col)
 		const box = scroller.getBoundingClientRect()
-		cellMenu(this.session, this.clipboard).showAtPosition({ x: box.left + rect.x + rect.width / 2, y: box.top + rect.y + rect.height }, scroller.ownerDocument)
+		cellMenu(this.session, this.clipboard, { at: { row, col }, inCell: null }).showAtPosition({ x: box.left + rect.x + rect.width / 2, y: box.top + rect.y + rect.height }, scroller.ownerDocument)
 	}
 
 	/** Clicks on rendered links in cells open them (Ctrl/Cmd: in a new tab). */
@@ -489,6 +532,8 @@ export class GridInput {
 	onKeyDown(e: KeyboardEvent) {
 		const session = this.session
 		if (this.view.readonly || e.defaultPrevented || session.editing || e.isComposing) return
+		// Typed into a comment's card (when one is drawn inside the grid): the card's, never the cells'.
+		if ((e.target as Element | null)?.closest?.('.oxidian-comments-card, .oxidian-comments-popover, .oxidian-comments-emoji')) return
 		const info = () => session.gridInfo()
 		const mod = e.ctrlKey || e.metaKey
 		const direction = arrows[e.key]
@@ -533,6 +578,10 @@ export class GridInput {
 				clearSelection(session, 'contents')
 				return
 			case 'Escape':
+				if (session.commentTool) {
+					e.preventDefault()
+					this.cancelComment()
+				}
 				if (stopFormatPainter(session)) e.preventDefault()
 				if (session.copied) {
 					e.preventDefault()
@@ -566,6 +615,13 @@ export class GridInput {
 					return done(session.selection.active)
 				}
 				break
+		}
+
+		// Shift+C hides or shows comments here, as in Figma (so a capital C starts a cell only with Caps Lock).
+		if (session.host.comments && e.shiftKey && !mod && !e.altKey && e.code === 'KeyC') {
+			e.preventDefault()
+			session.host.comments.toggle()
+			return
 		}
 
 		// A character typed starts editing the cell with it, replacing what it held (also one typed with AltGr or a Mac's Option).
@@ -656,7 +712,7 @@ export class GridInput {
 	handleShortcut(key: string, shift: boolean, alt: boolean): boolean {
 		const session = this.session
 		// F2 on a tab renames the sheet, not the note.
-		if (key === 'F2' && session.renameFocusedTab()) return true
+		if (key === 'F2' && !shift && session.renameFocusedTab()) return true
 		if (!session.hasFocus()) return false
 		if (heldInMathsField(session.editing, key, alt)) return true
 		const editing = !!session.editing
@@ -727,6 +783,12 @@ export class GridInput {
 				typeNow(session, shift)
 				return true
 			case 'F2':
+				// Shift+F2 comments on the cell, as in Excel (the edit is finished first).
+				if (shift) {
+					if (!session.host.comments) return false
+					this.commentOnActive()
+					return true
+				}
 				// Editing: switches between moving through cells and moving through the text, as in Sheets.
 				if (editing) session.toggleEditMode()
 				else session.startEdit()

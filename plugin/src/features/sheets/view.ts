@@ -14,6 +14,9 @@
 	  read in, and a change landing during a save is looked at once the save is done.
 	→ NOTE: the note's text is only written out when Obsidian saves (`getViewData`), not on every
 	  change: building the values section of a big sheet on each keystroke would be wasted.
+	→ KEY: comment threads live in the note's comments section and are written by `writeComments`, in turn
+	  with saves (`#serial`): unsaved cell changes go out in their own save first, so a reply is never held
+	  back by them; only a thread's anchor (created or deleted) is saved together with its lines.
 */
 
 import { Component, debounce, MarkdownRenderer, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
@@ -23,7 +26,9 @@ import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { renameNotice } from '../drawings/rename-notice'
 import { resolveEmbedTarget } from './embed-target'
-import { readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
+import { findSheetBlocks, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
+import { applyEdits } from '@oxidian/comments/section'
+import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
 import { mountSheet } from './mount'
@@ -66,6 +71,9 @@ export class SheetView extends TextFileView {
 	#pendingSubpath: { path: string | null; subpath: string } | null = null
 	/** The last save or outside change under way; the next one waits for it (`#serial`). */
 	#queue: Promise<unknown> = Promise.resolve()
+	/** The comments on the cells, once the view is open and comments are set up (`comment-host.ts`). */
+	#comments: SheetComments | null = null
+	#detachComments: (() => void) | null = null
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -124,6 +132,7 @@ export class SheetView extends TextFileView {
 
 	async onOpen() {
 		this.contentEl.addClass('oxidian-sheet-view')
+		this.#openComments()
 		this.#unmount = mountSheet(this.contentEl, this.#session)
 		this.registerEvent(this.app.metadataCache.on('changed', () => this.#refreshValues()))
 		// Another spreadsheet read in the background (`={{Rates:A1}}*2` while Rates was "Loading…"): no
@@ -143,6 +152,8 @@ export class SheetView extends TextFileView {
 	async onClose() {
 		this.#unmount?.()
 		this.#unmount = null
+		this.#detachComments?.()
+		this.#detachComments = null
 		this.#session.markdown.clear()
 		// Obsidian's own close makes the last save (`loadFile(null)` → `onUnloadFile`, which commits what is
 		// being typed, → `save(true)`): without it, finished edits waited for the 2 s timer and quitting lost them.
@@ -168,6 +179,7 @@ export class SheetView extends TextFileView {
 		this.#pendingSubpath = null
 		// (Only for the note the link opened: never carried over to the next note shown here.)
 		if (pending && (pending.path === null || pending.path === path)) this.#goTo(pending.subpath)
+		this.#comments?.textChanged()
 	}
 
 	async onRename(file: TFile) {
@@ -187,14 +199,76 @@ export class SheetView extends TextFileView {
 	}
 
 	async save(clear?: boolean) {
-		await this.#serial(async () => {
+		await this.#serial(() => this.#saveNow(clear))
+	}
+
+	/** Saves now; only from inside `#serial`. */
+	async #saveNow(clear?: boolean) {
+		this.#writeData()
+		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+		const written = this.data
+		await super.save(clear)
+		this.#onDisk = written
+		this.#pending = this.#dirty || this.data !== written
+		this.#comments?.textChanged()
+	}
+
+	/**
+	 * Writes comments into the note, in turn with saves and outside changes, and saves at once. Unsaved cell
+	 * changes are saved first, on their own; then the section edits are worked out against the text as it is
+	 * then (a reply from another device may have arrived) and saved. A thread's anchor (`cells`) is the one
+	 * cell change saved together with its lines. Rejects, writing nothing, when the note can't take comments.
+	 */
+	writeComments(change: SheetCommentWrite): Promise<void> {
+		return this.#serial(async () => {
+			const refusal = this.#commentsRefusal()
+			if (refusal) throw new Error(refusal)
+			if (this.#pending) await this.#saveNow()
+			const cells = change.cells
+			if (cells) this.#session.apply((spreadsheet) => cells(spreadsheet))
 			this.#writeData()
-			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
-			const written = this.data
-			await super.save(clear)
-			this.#onDisk = written
-			this.#pending = this.#dirty || this.data !== written
+			this.data = applyEdits(this.data, change.section(this.data))
+			// (A comments-only write still differs from what Obsidian last saved: `save` writes it.)
+			await this.#saveNow()
 		})
+	}
+
+	/** Why the note can't take comments now, or null. */
+	#commentsRefusal(): string | null {
+		if (!this.file) return 'This spreadsheet is no longer open.'
+		// Writing the sheet drops everything after an unclosed block (`writeSheetNote`), the comments too.
+		if (findSheetBlocks(this.data)[0]?.closed === false) return "The sheet's block in this note has no closing ``` line, so comments can't be saved. Close it first (Open as Markdown)."
+		return null
+	}
+
+	/** Shows comments on the cells, when comments are set up (`plugin.comments`). */
+	#openComments() {
+		const ui = this.plugin.comments
+		if (!ui) return
+		const doc = this.contentEl.ownerDocument
+		const content = doc.createElement('div')
+		content.className = 'oxidian-sheet-comments'
+		const pane = doc.createElement('div')
+		pane.className = 'oxidian-sheet-comments-pane'
+		this.contentEl.appendChild(pane)
+		const comments = new SheetComments({
+			ui,
+			session: this.#session,
+			layers: { content, pane },
+			path: () => this.file?.path ?? '',
+			text: () => this.data,
+			cannotWrite: () => this.#commentsRefusal(),
+			write: (change) => this.writeComments(change)
+		})
+		this.#comments = comments
+		this.#session.host.comments = comments
+		const detach = ui.attach(comments, this.leaf)
+		this.#detachComments = () => {
+			detach()
+			pane.remove()
+			this.#session.host.comments = undefined
+			this.#comments = null
+		}
 	}
 
 	/**
@@ -322,10 +396,11 @@ export class SheetView extends TextFileView {
 			this.requestSave()
 		}
 		this.#onDisk = text
-		// Only frontmatter or text around the sheet changed (such as the saved `variables`): the sheet and
-		// its undo history stay as they are.
+		// Only frontmatter or text around the sheet changed (such as the saved `variables`, or a comment
+		// thread's lines): the sheet and its undo history stay as they are.
 		if (serializeSheet(next) !== serializeSheet(ours)) session.load(next, false)
 		if (this.#dirty) this.#writeData()
+		this.#comments?.textChanged()
 	}
 
 	/** The values table was edited by hand (the block wasn't): it will be written afresh, and the first time that happens, a notice says so. */

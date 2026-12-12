@@ -1,0 +1,288 @@
+/*
+	──────────────────────────────
+	    The sheet's comments host
+	──────────────────────────────
+	A spreadsheet as a place comments live (`comments/host.ts`): pins and whole-cell triangles over the
+	cells of the tab shown, threads in the note's comments section, written through the sheet view's own
+	save path (`SheetView.writeComments`). The grid connects itself (`connect`, `mountContent`) once it is
+	drawn; until then there is nothing to anchor to.
+
+	→ KEY: the content layer sits in the grid's sizer, over the cells and under the frozen panes, as the
+	  floating charts do, so pins scroll natively. Anchors use the grid's own rectangles (`GridView.rectOf`),
+	  which read the live `Axis` sizes: resizing a row or column moves the pins with it.
+	→ KEY: the anchors read the session's and the grid's runes, so a pane reading them (in a `$derived`) follows
+	  cell edits, tabs, resizes and scrolling without any event; `'text'` events say the note's text changed.
+	→ GOTCHA: copies of comments (paste, duplicating a tab) need their thread lines written too. `copyThread`
+	  answers at once with the new id, so the cells can carry it, and writes the lines a moment later, all
+	  copies of one change in one save. It refuses (null: the copy goes without the comment) when comments
+	  can't be written, since a cell naming a thread with no lines would show nothing.
+*/
+
+import { newId } from '@oxidian/comments/lines'
+import { appendLines, readLines, type Edit } from '@oxidian/comments/section'
+import type { CommentsUI } from '../comments/index'
+import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../comments/host'
+import { formatCell, type CellPosition } from './address'
+import { anchorsOn, cellOfThread, copyThreadLines, placeIn, pointOf, withoutThread, withThreadOn, type CellSpot } from './comment-cells'
+import type { GridView } from './grid-view.svelte'
+import type { Spreadsheet } from './model'
+import type { SheetSession } from './session.svelte'
+
+/** What the grid and the sheet's commands ask of the comments (`SheetHost.comments`). */
+export interface CellCommenting {
+	/** Makes a copied comment's new thread (see the GOTCHA above). */
+	copyThread(thread: string): string | null
+	/**
+	 * Opens a new thread's card on a cell (or, during "Place again", places the thread there).
+	 * @param inCell - the point picked, from the cell's (its merge's) top-left corner; null for the whole cell
+	 */
+	commentAt(at: CellPosition, inCell: Point | null): void
+	/** Shift+C and the toolbar's button: hides or shows comments in this pane. */
+	toggle(): void
+	/** Whether this pane shows comments now. Reactive. */
+	shown(): boolean
+	/** The grid is drawn: anchors follow its layout. Returns the disconnect. */
+	connect(grid: GridView): () => void
+	/** Puts the content layer into the grid's sizer (a Svelte attachment). */
+	mountContent(el: HTMLElement): () => void
+	/** "Place again" is waiting for a cell to be picked (the Comment tool is armed for it). */
+	readonly picking: boolean
+	/** Escape while picking: "Place again" is cancelled. */
+	cancelPick(): void
+}
+
+/** A write the sheet view applies (`SheetView.writeComments`). */
+export interface SheetCommentWrite {
+	/** Section edits, worked out against the note's text at the moment they are applied. */
+	section(text: string): readonly Edit[]
+	/** The anchor's change to the cells, saved together with the section edits (a thread created or deleted). */
+	cells?: (spreadsheet: Spreadsheet) => Spreadsheet
+}
+
+/** What the host needs from the sheet view. */
+export interface SheetCommentsDeps {
+	ui: CommentsUI
+	session: SheetSession
+	/** The content layer (put into the grid's sizer) and the pane layer (over the view's content). */
+	layers: { content: HTMLElement; pane: HTMLElement }
+	/** The note's path now (follows renames). */
+	path(): string
+	/** The note's text now. */
+	text(): string
+	/** Why the note can't take comments now (not open, its block unclosed), or null. */
+	cannotWrite(): string | null
+	write(change: SheetCommentWrite): Promise<void>
+	/** Ids for copied threads; `newId` unless a test passes its own. */
+	makeId?: () => string
+	/** Runs `task` soon after the current change (a microtask unless a test passes its own). */
+	later?: (task: () => void) => void
+}
+
+/** The draft of a new comment on a cell: where to place it. */
+interface SheetDraft extends Draft {
+	readonly spot: CellSpot
+}
+
+/** A spreadsheet view's comments host. */
+export class SheetComments implements CommentHost, CellCommenting {
+	readonly kind = 'sheet'
+	readonly presentation = 'pins'
+	readonly layers: { content: HTMLElement; pane: HTMLElement }
+	#deps: SheetCommentsDeps
+	#grid: GridView | null = null
+	#listeners = new Set<(what: 'text' | 'layout') => void>()
+	/** "Place again" waiting for a pick. */
+	#pick: ((draft: Draft | null) => void) | null = null
+	/** Copies asked for since the last write of copies: each new thread with the thread it copies. */
+	#copies: { from: string; to: string }[] = []
+	/** The thread ids in the note's text, read once per text. */
+	#threadIds: { text: string; ids: Set<string> } | null = null
+
+	constructor(deps: SheetCommentsDeps) {
+		this.#deps = deps
+		this.layers = deps.layers
+	}
+
+	get path(): string {
+		return this.#deps.path()
+	}
+
+	get #session(): SheetSession {
+		return this.#deps.session
+	}
+
+	/*
+		──────────────────────────────
+		       The host contract
+		──────────────────────────────
+	*/
+
+	text(): string {
+		return this.#deps.text()
+	}
+
+	anchors(): readonly AnchorView[] {
+		const grid = this.#grid
+		if (!grid) return []
+		const session = this.#session
+		return anchorsOn(session.spreadsheet.cells, session.sheetId, (at) => this.#rectOf(grid, at))
+	}
+
+	/** The cell's rectangle (its merge's), in content coordinates. */
+	#rectOf(grid: GridView, at: CellPosition): Rect {
+		const merge = grid.layout.mergeAt.get(`${at.row},${at.col}`)
+		const rect = grid.rectOf(merge ?? { start: at, end: at })
+		return { x: rect.x, y: rect.y, w: rect.width, h: rect.height }
+	}
+
+	contentToPane(p: Point): Point {
+		const grid = this.#grid
+		const scroller = grid?.scroller
+		if (!grid || !scroller) return p
+		const box = scroller.getBoundingClientRect()
+		const pane = this.layers.pane.getBoundingClientRect()
+		return { x: p.x - grid.scroll.left + box.left - pane.left, y: p.y - grid.scroll.top + box.top - pane.top }
+	}
+
+	visible(): Rect {
+		const pane = this.layers.pane
+		return { x: 0, y: 0, w: pane.clientWidth, h: pane.clientHeight }
+	}
+
+	subscribe(changed: (what: 'text' | 'layout') => void): () => void {
+		this.#listeners.add(changed)
+		return () => this.#listeners.delete(changed)
+	}
+
+	/** The note's text changed (read, saved, or changed elsewhere). */
+	textChanged(): void {
+		for (const listener of [...this.#listeners]) listener('text')
+	}
+
+	/** The grid scrolled, resized or re-laid out. */
+	layoutChanged(): void {
+		for (const listener of [...this.#listeners]) listener('layout')
+	}
+
+	async reveal(thread: string): Promise<boolean> {
+		const grid = this.#grid
+		const found = cellOfThread(this.#session.spreadsheet, thread)
+		if (!grid || !found) return false
+		const session = this.#session
+		if (session.sheetId !== found.sheet) session.showSheet(found.sheet)
+		const rect = this.#rectOf(grid, found.at)
+		if (rect.w <= 0 || rect.h <= 0) return false
+		grid.reveal(found.at)
+		return true
+	}
+
+	pick(): Promise<Draft | null> {
+		this.#pick?.(null)
+		this.#session.commentTool = true
+		return new Promise((resolve) => (this.#pick = resolve))
+	}
+
+	get picking(): boolean {
+		return this.#pick !== null
+	}
+
+	cancelPick(): void {
+		const pick = this.#pick
+		this.#pick = null
+		this.#session.commentTool = false
+		pick?.(null)
+	}
+
+	cannotWrite(): string | null {
+		return this.#deps.cannotWrite()
+	}
+
+	write(change: CommentWrite): Promise<void> {
+		const anchor = change.anchor
+		let cells: ((spreadsheet: Spreadsheet) => Spreadsheet) | undefined
+		if (anchor?.kind === 'add') {
+			const spot = (anchor.draft as SheetDraft).spot
+			cells = (spreadsheet) => withThreadOn(withoutThread(spreadsheet, anchor.thread), spot, anchor.thread)
+		} else if (anchor?.kind === 'remove') {
+			cells = (spreadsheet) => withoutThread(spreadsheet, anchor.thread)
+		}
+		return this.#deps.write({ section: (text) => change.section(text), cells })
+	}
+
+	/*
+		──────────────────────────────
+		   The grid's and commands' side
+		──────────────────────────────
+	*/
+
+	connect(grid: GridView): () => void {
+		this.#grid = grid
+		this.layoutChanged()
+		return () => {
+			if (this.#grid === grid) this.#grid = null
+		}
+	}
+
+	mountContent = (el: HTMLElement): (() => void) => {
+		el.append(this.layers.content)
+		return () => this.layers.content.remove()
+	}
+
+	commentAt(at: CellPosition, inCell: Point | null): void {
+		const grid = this.#grid
+		if (!grid) return
+		const merge = grid.layout.mergeAt.get(`${at.row},${at.col}`)
+		const cell = merge?.start ?? at
+		const rect = this.#rectOf(grid, cell)
+		const spot: CellSpot = { sheet: this.#session.sheetId, cell: formatCell(cell) }
+		if (inCell) Object.assign(spot, placeIn(rect, { x: rect.x + inCell.x, y: rect.y + inCell.y }))
+		const draft: SheetDraft = { at: pointOf(rect, spot), spot }
+
+		this.#session.commentTool = false
+		const pick = this.#pick
+		this.#pick = null
+		if (pick) pick(draft)
+		else this.#deps.ui.draft(this, draft)
+	}
+
+	toggle(): void {
+		this.#deps.ui.toggle(this)
+	}
+
+	shown(): boolean {
+		return this.#deps.ui.shown(this)
+	}
+
+	copyThread(thread: string): string | null {
+		if (this.cannotWrite() ?? this.#deps.ui.gate(this.path)) return null
+		if (!this.#threadsInText().has(thread)) return null
+		const to = (this.#deps.makeId ?? newId)()
+		this.#copies.push({ from: thread, to })
+		if (this.#copies.length === 1) (this.#deps.later ?? queueMicrotask)(() => void this.#writeCopies())
+		return to
+	}
+
+	/** The ids of the threads whose lines the note holds. */
+	#threadsInText(): Set<string> {
+		const text = this.text()
+		if (this.#threadIds?.text !== text) this.#threadIds = { text, ids: new Set(readLines(text).flatMap((line) => (line.type === 'thread' ? [line.id] : []))) }
+		return this.#threadIds.ids
+	}
+
+	/** Writes the lines of every copy asked for since the last time, in one save. */
+	async #writeCopies(): Promise<void> {
+		const copies = this.#copies.splice(0)
+		if (!copies.length) return
+		const section = (text: string): Edit[] => {
+			const lines = readLines(text)
+			const added = copies.flatMap(({ from, to }) => copyThreadLines(lines, from, to, this.#deps.makeId))
+			return added.length ? [appendLines(text, added)] : []
+		}
+		try {
+			await this.#deps.write({ section })
+		} catch (error) {
+			// REPORT: the pasted cells keep the new ids; their threads show nothing until the lines are written.
+			console.error(`[Oxidian] Spreadsheet: could not write the copied comment threads into ${this.path}`, error)
+		}
+	}
+}

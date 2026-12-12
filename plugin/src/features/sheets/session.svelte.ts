@@ -33,6 +33,7 @@ import { selectionStats, statusText } from './stats'
 import { savedRanges, type SavedSheetView } from './view-store'
 import { sortedSheets } from './tabs'
 import type { CopiedCells } from './copy'
+import type { CellCommenting } from './comment-host'
 import { MarkdownCells } from './markdown-cells.svelte'
 import { defaultSheetOptions, type SheetOptions } from './sheet-options'
 import type { SortChoice } from './sort-modal'
@@ -107,6 +108,8 @@ export interface SheetHost {
 	notify(message: string): void
 	/** Obsidian, for the dialogs the cleanup commands open (`cleanup-commands.ts`); absent, they are not offered. */
 	app?: App
+	/** Comments on cells (`comment-host.ts`); absent where none are shown, and then copies carry none. */
+	comments?: CellCommenting
 }
 
 /** What the command palette asks of the grid shown (its charts and filter panel live there). */
@@ -199,6 +202,8 @@ export class SheetSession {
 	pendingScroll: { top: number; left: number } | null = $state.raw(null)
 	/** The settings the sheet follows (`sheet-options.ts`): the style bar's, and the fill handle's and Flash Fill's. */
 	options: SheetOptions = $state(defaultSheetOptions())
+	/** The Comment tool is armed: the next click on a cell places a comment there (Escape disarms it). */
+	commentTool = $state(false)
 	/** Rows in one screen, set by the grid (Page Up and Page Down). */
 	pageRows = 20
 	/** Set by the grid: whether the keyboard focus is in it (its cells or its editors). */
@@ -752,7 +757,7 @@ function changedInputs(a: Spreadsheet, b: Spreadsheet): { sheet: string; cell: s
 
 /**
  * Gives the grid Ctrl/Cmd + Z, Y, C, X, V, A, B, I, U, D, R, H, F, \, ;, arrows, Home, End, Enter and Space (and
- * Alt+Shift+5, and F2, which is Obsidian's "Rename file") before Obsidian's own hotkeys, while it has the focus.
+ * Alt+Shift+5, and F2, which is Obsidian's "Rename file", and Shift+F2) before Obsidian's own hotkeys, while it has the focus.
  *
  * → GOTCHA: in Obsidian a handler registered for a key ends the search whatever it returns, so a key the
  *   grid doesn't take (the focus is elsewhere, or it means nothing here) is passed on to Obsidian's own
@@ -778,4 +783,6 @@ export function registerShortcuts(scope: Scope, session: SheetSession, obsidian:
 	scope.register(['Alt', 'Shift'], '5', handler('5', true, true))
 	// Edit the cell, as in Sheets (Obsidian's hotkeys would rename the note).
 	scope.register([], 'F2', handler('F2', false, false))
+	// Comment on the cell, as in Excel (and not "edit the cell" as F2 is).
+	scope.register(['Shift'], 'F2', handler('F2', true, false))
 }

@@ -1,6 +1,6 @@
 <!--
-	The grid: one scroll area holding the four panes (`grid-view.svelte.ts`) and the charts floating over
-	them, the editor over the cell being typed in, and the wiring of pointer, key and clipboard events to
+	The grid: one scroll area holding the four panes (`grid-view.svelte.ts`), the charts floating over
+	them and the comment pins, the editor over the cell being typed in, and the wiring of pointer, key and clipboard events to
 	`grid-input.ts`. Draws only.
 -->
 <script lang="ts">
@@ -47,6 +47,9 @@
 			view.scroller = null
 		}
 	})
+
+	// Comments on the cells (the sheet view's): anchored to this grid's rows and columns while it is drawn.
+	$effect(() => session.host.comments?.connect(view))
 
 	// This device's last scroll position, once the grid has its size.
 	$effect(() => {
@@ -95,7 +98,7 @@
 
 <div
 	bind:this={grid}
-	class="oxidian-sheet-grid"
+	class={['oxidian-sheet-grid', { 'is-commenting': session.commentTool }]}
 	role="grid"
 	tabindex="0"
 	aria-labelledby={labelId}
@@ -130,6 +133,10 @@
 		<div class="oxidian-sheet-sizer" style:width={`${layout.width}px`} style:height={`${layout.height}px`}>
 			<Pane {view} pane="main" />
 			<ChartLayer {view} />
+			{#if session.host.comments}
+				<!-- Comment pins: over the cells and charts, under the frozen panes (`comment-host.ts`). -->
+				<div class="oxidian-sheet-comment-layer" role="presentation" {@attach session.host.comments.mountContent}></div>
+			{/if}
 			<Pane {view} pane="left" />
 			<Pane {view} pane="top" />
 			<Pane {view} pane="corner" />

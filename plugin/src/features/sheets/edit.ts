@@ -402,6 +402,12 @@ export interface BlockCell {
 	style?: CellStyle
 	/** Replaces the target's number format; absent keeps it. */
 	format?: NumberFormat | null
+	/**
+	 * Comments the pasted cell brings, ON THEIR OWN NEW THREADS (`comment-cells.ts` → `copiedComments`): added
+	 * to the target's own. A block repeated to fill an area places them in its first repeat only, since one
+	 * thread placed twice would be one conversation on two cells.
+	 */
+	comments?: CellComment[]
 }
 
 /**
@@ -430,6 +436,8 @@ export function pasteBlock(spreadsheet: Spreadsheet, sheetId: string, at: CellPo
 			if (source.format) next.format = { ...source.format }
 			else delete next.format
 		}
+		const firstRepeat = p.row - origin.row < height && p.col - origin.col < width
+		if (source.comments?.length && firstRepeat) next.comments = unionComments(cell?.comments, source.comments)
 		return next
 	})
 }
