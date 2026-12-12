@@ -101,9 +101,10 @@ export function pdfjsRenderer(options: PdfjsRendererOptions): { renderArea: Rend
 	}
 
 	const renderArea: RenderArea = async (bytes, pageNumber, rect) => {
-		const scale = (options.areaDpi ?? 144) / 72
-		const page = await renderWhole(bytes, pageNumber, scale)
-		const [left, , , top] = page.box
+		const page = await renderWhole(bytes, pageNumber, (options.areaDpi ?? 144) / 72)
+		const [left, , right, top] = page.box
+		// Pixels per user-space unit, from what was drawn: PDF.js also scales by the page's /UserUnit.
+		const scale = page.width / (right - left)
 		// User space → pixels: x from the box's left, y down from its top.
 		const x0 = Math.max(0, Math.floor((rect[0] - left) * scale))
 		const x1 = Math.min(page.width, Math.ceil((rect[2] - left) * scale))

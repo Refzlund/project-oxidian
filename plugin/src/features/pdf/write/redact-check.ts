@@ -36,7 +36,8 @@ import {
 	PDFString
 } from '@cantoo/pdf-lib'
 import type { UserRect } from '../core/types'
-import { apply, contains, invert, isName, walkContent, walkPage, type ContentEvent, type Matrix, type Operand } from './content'
+import { apply, contains, invert, isName, isString, pageContentBytes, parseContent, safeDecode, walkContent, walkPage, type ContentEvent, type Matrix, type Operand } from './content'
+import { drawnGroups, reachableRefs, resourceUses } from './objects'
 import { decodeStream, filtersOf, latin1 } from './streams'
 
 /** One redacted area: a page (1-based) and a rectangle in its user space. */
@@ -61,6 +62,8 @@ export interface CheckReport {
 export interface RedactionCheck {
 	passed: boolean
 	checks: CheckReport[]
+	/** What the check couldn't look for, said rather than skipped silently (phrases too short to search). */
+	notes: string[]
 }
 
 /** Pixels of a rendered area, RGBA, row by row from the top. */
@@ -144,43 +147,40 @@ function componentsOf(doc: PDFDocument, space: PDFObject | Operand | undefined):
 	return undefined
 }
 
-/**
- * Whether the pixels of an image that sit under a mark are all the same. `undefined` when the image
- * can't be read (a JPEG, an unknown colour space), which the check reports as a problem.
- */
-export function pixelsUnderMarkAreUniform(doc: PDFDocument, event: Extract<ContentEvent, { kind: 'image' }>, mark: UserRect): boolean | undefined {
-	const toImage = invert(event.matrix)
-	if (!toImage) return true
-	let width: number
-	let height: number
-	let bits: number
-	let components: number | undefined
-	let data: Uint8Array | undefined
-	if (event.stream) {
-		const dict = event.stream.dict
-		const n = (k: string) => dict.lookupMaybe(PDFName.of(k), PDFNumber)?.asNumber()
-		width = n('Width') ?? 0
-		height = n('Height') ?? 0
-		const mask = dict.lookup(PDFName.of('ImageMask'))?.toString() === 'true'
-		bits = mask ? 1 : (n('BitsPerComponent') ?? 8)
-		components = mask ? 1 : componentsOf(doc, dict.lookup(PDFName.of('ColorSpace')))
-		try {
-			data = decodeStream(event.stream)
-		} catch {
-			data = undefined
-		}
-	} else if (event.inline) {
-		const get = (k: string, short: string) => event.inline!.dict.get(k) ?? event.inline!.dict.get(short)
-		width = Number(get('Width', 'W')) || 0
-		height = Number(get('Height', 'H')) || 0
-		const mask = get('ImageMask', 'IM') === true
-		bits = mask ? 1 : Number(get('BitsPerComponent', 'BPC')) || 8
-		components = mask ? 1 : componentsOf(doc, get('ColorSpace', 'CS') as Operand)
-		// Inline images that are compressed would need their filters run; only plain ones are read here.
-		data = get('Filter', 'F') === undefined ? event.inline.data : undefined
-	} else return undefined
-	if (!data || !components || !width || !height) return undefined
+/** An image's samples, as the uniformity test reads them. */
+interface Samples {
+	width: number
+	height: number
+	bits: number
+	components: number
+	data: Uint8Array
+}
 
+/** Reads an image XObject's samples; undefined when they can't be read (a JPEG, an unknown colour space). */
+function samplesOf(doc: PDFDocument, stream: PDFStream): Samples | undefined {
+	const dict = stream.dict
+	const n = (k: string) => dict.lookupMaybe(PDFName.of(k), PDFNumber)?.asNumber()
+	const mask = dict.lookup(PDFName.of('ImageMask'))?.toString() === 'true'
+	const width = n('Width') ?? 0
+	const height = n('Height') ?? 0
+	const bits = mask ? 1 : (n('BitsPerComponent') ?? 8)
+	// A soft mask has no colour space of its own: it is grey.
+	const isSoftMask = !dict.get(PDFName.of('ColorSpace')) && !mask
+	const components = mask || isSoftMask ? 1 : componentsOf(doc, dict.lookup(PDFName.of('ColorSpace')))
+	let data: Uint8Array | undefined
+	try {
+		data = decodeStream(stream)
+	} catch {
+		data = undefined
+	}
+	if (!data || !components || !width || !height) return undefined
+	return { width, height, bits, components, data }
+}
+
+/** Whether every sample whose pixel's middle lies under the mark is the same; undefined when unreadable. */
+function uniformUnder(samples: Samples | undefined, toImage: Matrix, mark: UserRect): boolean | undefined {
+	if (!samples) return undefined
+	const { width, height, bits, components, data } = samples
 	// The mark's corners in image space (the unit square, y up), then in pixels (row 0 at the top).
 	const corners = [apply(toImage, mark[0], mark[1]), apply(toImage, mark[2], mark[1]), apply(toImage, mark[0], mark[3]), apply(toImage, mark[2], mark[3])]
 	const u0 = Math.max(0, Math.min(...corners.map((p) => p.x)))
@@ -188,7 +188,6 @@ export function pixelsUnderMarkAreUniform(doc: PDFDocument, event: Extract<Conte
 	const v0 = Math.max(0, Math.min(...corners.map((p) => p.y)))
 	const v1 = Math.min(1, Math.max(...corners.map((p) => p.y)))
 	if (u1 <= u0 || v1 <= v0) return true
-	// Pixels whose middle is under the mark.
 	const col0 = Math.max(0, Math.ceil(u0 * width - 0.5))
 	const col1 = Math.min(width - 1, Math.floor(u1 * width - 0.5))
 	const row0 = Math.max(0, Math.ceil((1 - v1) * height - 0.5))
@@ -199,10 +198,7 @@ export function pixelsUnderMarkAreUniform(doc: PDFDocument, event: Extract<Conte
 	const pixel = (row: number, col: number) => {
 		let value = ''
 		const first = col * pixelBits
-		for (let bit = first; bit < first + pixelBits; bit++) {
-			const byte = data![row * stride + (bit >> 3)]
-			value += (byte >> (7 - (bit & 7))) & 1
-		}
+		for (let bit = first; bit < first + pixelBits; bit++) value += (data[row * stride + (bit >> 3)] >> (7 - (bit & 7))) & 1
 		return value
 	}
 	let reference: string | undefined
@@ -214,6 +210,32 @@ export function pixelsUnderMarkAreUniform(doc: PDFDocument, event: Extract<Conte
 		}
 	}
 	return true
+}
+
+/**
+ * Whether what an image shows under a mark is one plain colour: its own pixels there, and its soft
+ * mask's and stencil mask's too (a mask shaped like the words would show them through any colour).
+ * `undefined` when something can't be read (a JPEG, an unknown colour space), which the check reports.
+ */
+export function pixelsUnderMarkAreUniform(doc: PDFDocument, event: Extract<ContentEvent, { kind: 'image' }>, mark: UserRect): boolean | undefined {
+	const toImage = invert(event.matrix)
+	if (!toImage) return true
+	if (event.inline) {
+		const get = (k: string, short: string) => event.inline!.dict.get(k) ?? event.inline!.dict.get(short)
+		const mask = get('ImageMask', 'IM') === true
+		const components = mask ? 1 : componentsOf(doc, get('ColorSpace', 'CS') as Operand)
+		// Inline images that are compressed would need their filters run; only plain ones are read here.
+		const plain = get('Filter', 'F') === undefined
+		const samples = plain && components ? { width: Number(get('Width', 'W')) || 0, height: Number(get('Height', 'H')) || 0, bits: mask ? 1 : Number(get('BitsPerComponent', 'BPC')) || 8, components, data: event.inline.data } : undefined
+		return samples?.width && samples.height ? uniformUnder(samples, toImage, mark) : undefined
+	}
+	if (!event.stream) return undefined
+	const results = [uniformUnder(samplesOf(doc, event.stream), toImage, mark)]
+	for (const key of ['SMask', 'Mask']) {
+		const mask = event.stream.dict.lookup(PDFName.of(key))
+		if (mask instanceof PDFStream) results.push(uniformUnder(samplesOf(doc, mask), toImage, mark))
+	}
+	return results.includes(undefined) ? undefined : results.every(Boolean)
 }
 
 /** The problems check 2 finds on one page. */
@@ -238,7 +260,8 @@ function hiddenOnPage(doc: PDFDocument, pageNumber: number, rects: UserRect[]): 
 			if (event.kind === 'glyph' && event.blank) continue
 			if (event.kind === 'glyph') report(`Page ${pageNumber}: text is still under the mark ${describe(rect)}${event.invisible ? ' (invisible text)' : ''}`)
 			else if (event.kind === 'path') {
-				const harmless = event.fill && !event.stroke && event.rectangle && contains(event.rectangle, rect, touch)
+				// A plain fill over the whole mark carries nothing; a pattern fill can draw anything.
+				const harmless = event.fill && !event.stroke && !event.pattern && event.rectangle && contains(event.rectangle, rect, touch)
 				if (!harmless) report(`Page ${pageNumber}: a drawing is still under the mark ${describe(rect)}`)
 			} else if (event.kind === 'image') {
 				const uniform = pixelsUnderMarkAreUniform(doc, event, rect)
@@ -307,29 +330,6 @@ export const textProperties = new Set(['ActualText', 'Alt', 'E'])
 /** A phrase squeezed to letters and digits, lower case: how the leak search compares text. */
 export const squeeze = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 
-/** Every object a value refers to, followed through dictionaries, arrays and stream dictionaries. */
-function eachRef(value: PDFObject | undefined, visit: (ref: PDFRef) => void) {
-	if (value instanceof PDFRef) visit(value)
-	else if (value instanceof PDFDict) for (const [, v] of value.entries()) eachRef(v, visit)
-	else if (value instanceof PDFArray) for (const v of value.asArray()) eachRef(v, visit)
-	else if (value instanceof PDFStream) eachRef(value.dict, visit)
-}
-
-/** The objects reachable from the trailer. */
-function reachable(doc: PDFDocument): Set<string> {
-	const seen = new Set<string>()
-	const queue: PDFRef[] = []
-	const info = doc.context.trailerInfo
-	for (const root of [info.Root, info.Info, info.Encrypt]) if (root instanceof PDFRef) queue.push(root)
-	while (queue.length) {
-		const ref = queue.pop()!
-		if (seen.has(ref.tag)) continue
-		seen.add(ref.tag)
-		eachRef(doc.context.lookup(ref), (next) => queue.push(next))
-	}
-	return seen
-}
-
 /** Text an object holds directly: strings and names. */
 function textsIn(value: PDFObject | undefined, out: string[]) {
 	if (value instanceof PDFString || value instanceof PDFHexString) out.push(value.decodeText())
@@ -340,7 +340,7 @@ function textsIn(value: PDFObject | undefined, out: string[]) {
 }
 
 /** Whether a stream is a picture or a font program, whose bytes aren't searched as text. */
-function isBinary(doc: PDFDocument, stream: PDFStream, fontPrograms: Set<PDFObject>): boolean {
+function isBinary(stream: PDFStream, fontPrograms: Set<PDFObject>): boolean {
 	const subtype = stream.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
 	return subtype === 'Image' || fontPrograms.has(stream) || filtersOf(stream).some((f) => f === 'DCTDecode' || f === 'JPXDecode' || f === 'JBIG2Decode' || f === 'CCITTFaxDecode')
 }
@@ -363,7 +363,7 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 	if (repeated.length) problems.push(`Objects ${repeated.slice(0, 5).join(', ')} are written more than once; the older copies are still in the file`)
 
 	// Objects nothing uses.
-	const used = reachable(doc)
+	const used = reachableRefs(doc)
 	const objects = doc.context.enumerateIndirectObjects()
 	const unused = objects.filter(([ref, object]) => {
 		if (used.has(ref.tag)) return false
@@ -394,42 +394,69 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 		if (action === 'JavaScript' || dict.get(PDFName.of('JS'))) problems.push('A script is still in the file')
 	}
 
-	// Marked content that carries replacement text, in every content stream (pages, forms, glyph procs).
-	const contentTexts: string[] = []
-	const replacementTexts = (event: ContentEvent) => {
-		if (event.kind === 'marked' && event.keys.some((k) => textProperties.has(k))) problems.push(`Marked content still carries ${event.keys.filter((k) => textProperties.has(k)).join(' and ')}`)
-		if (event.kind === 'text') contentTexts.push(event.text)
+	// Pages outside the page tree: whatever still refers to them keeps their content in the file.
+	const inTree = new Set(doc.getPages().map((page) => page.ref.tag))
+	for (const [ref, object] of objects) {
+		if (object instanceof PDFDict && object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page' && !inTree.has(ref.tag)) problems.push(`A page that isn't in the document (${ref.toString()}) is still in the file`)
 	}
-	doc.getPages().forEach((page) => walkPage(page, replacementTexts))
 
-	// The phrases: in every string and name, every decoded text stream, the text the pages show, the raw file.
-	const wanted = phrases.map((p) => ({ phrase: p, squeezed: squeeze(p) })).filter((p) => p.squeezed.length >= 3)
-	if (wanted.length) {
-		const haystacks: { where: string; text: string }[] = [{ where: 'the text the pages show', text: contentTexts.join('') }, { where: 'the raw file', text: rawText }]
-		for (const [ref, object] of objects) {
-			const texts: string[] = []
-			textsIn(object, texts)
-			haystacks.push({ where: `object ${ref.toString()}`, text: texts.join(' ') })
-			if (object instanceof PDFStream && !isBinary(doc, object, fontPrograms)) {
-				let decoded: Uint8Array | undefined
-				try {
-					decoded = decodeStream(object)
-				} catch {
-					problems.push(`Stream ${ref.toString()} can't be decoded, so it can't be searched`)
-				}
-				if (decoded) {
-					haystacks.push({ where: `stream ${ref.toString()}`, text: latin1(decoded) })
-					// Content streams that aren't a page's (forms, glyph procedures): their shown text too.
-					const shown: string[] = []
-					walkContent(doc, decoded, object.dict.lookupMaybe(PDFName.of('Resources'), PDFDict), [1, 0, 0, 1, 0, 0] as Matrix, (event) => {
-						if (event.kind === 'text') shown.push(event.text)
-					})
-					haystacks.push({ where: `stream ${ref.toString()}`, text: shown.join('') })
+	// Resources nothing draws: a shared /Resources can still name a removed page's picture or font.
+	doc.getPages().forEach((page, i) => {
+		const { uses, problems: unreadable } = resourceUses(doc, page.node, page.node.Resources(), pageContentBytes(page), `Page ${i + 1}`)
+		problems.push(...unreadable)
+		for (const use of uses) {
+			for (const group of drawnGroups) {
+				for (const key of use.resources?.lookupMaybe(PDFName.of(group), PDFDict)?.keys() ?? []) {
+					if (!use.used.get(group)?.has(key.decodeText())) problems.push(`${use.where}: ${group} /${key.decodeText()} is still in the file but nothing draws it`)
 				}
 			}
 		}
+	})
+
+	// Marked content that carries replacement text, and the text every page shows. Text a walk can't
+	// decode (a missing font, an unknown encoding) can't be searched, so it fails the check.
+	const contentTexts: string[] = []
+	const contentEvents = (where: string) => (event: ContentEvent) => {
+		if (event.kind === 'marked' && event.keys.some((k) => textProperties.has(k))) problems.push(`Marked content still carries ${event.keys.filter((k) => textProperties.has(k)).join(' and ')}`)
+		if (event.kind === 'text') contentTexts.push(event.text)
+		if (event.kind === 'problem') problems.push(`${where} can't be read to search it: ${event.message}`)
+	}
+	doc.getPages().forEach((page, i) => walkPage(page, contentEvents(`Page ${i + 1}`)))
+	// Forms and tiling patterns, with their own resources (a page's own forms are walked with it too).
+	for (const [ref, object] of objects) {
+		if (!(object instanceof PDFStream)) continue
+		const isForm = object.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Form'
+		const isPattern = object.dict.lookupMaybe(PDFName.of('PatternType'), PDFNumber)?.asNumber() === 1
+		const decoded = isForm || isPattern ? safeDecode(object) : undefined
+		if (decoded) walkContent(doc, decoded, object.dict.lookupMaybe(PDFName.of('Resources'), PDFDict), [1, 0, 0, 1, 0, 0] as Matrix, contentEvents(`Stream ${ref.toString()}`))
+	}
+
+	// The phrases: in every string and name, every decoded text stream and the strings it shows (even
+	// without a font, plain bytes give Latin text away), the text the pages show, the raw file.
+	const wanted = phrases.map((p) => ({ phrase: p, squeezed: squeeze(p) }))
+	if (wanted.some((p) => p.squeezed.length >= 3)) {
+		const haystacks: { where: string; text: string }[] = [
+			{ where: 'the text the pages show', text: squeeze(contentTexts.join('')) },
+			{ where: 'the raw file', text: squeeze(rawText) }
+		]
+		for (const [ref, object] of objects) {
+			const texts: string[] = []
+			textsIn(object, texts)
+			haystacks.push({ where: `object ${ref.toString()}`, text: squeeze(texts.join(' ')) })
+			if (!(object instanceof PDFStream) || isBinary(object, fontPrograms)) continue
+			let decoded: Uint8Array | undefined
+			try {
+				decoded = decodeStream(object)
+			} catch {
+				problems.push(`Stream ${ref.toString()} can't be decoded, so it can't be searched`)
+			}
+			if (!decoded) continue
+			const shown = parseContent(decoded).flatMap(({ op, operands }) => (op === 'Tj' || op === 'TJ' || op === "'" || op === '"' ? operands.flat() : []).filter(isString).map((o) => latin1(o.bytes)))
+			haystacks.push({ where: `stream ${ref.toString()}`, text: squeeze(latin1(decoded)) }, { where: `stream ${ref.toString()}`, text: squeeze(shown.join('')) })
+		}
 		for (const { phrase, squeezed } of wanted) {
-			const hit = haystacks.find((h) => squeeze(h.text).includes(squeezed))
+			if (squeezed.length < 3) continue
+			const hit = haystacks.find((h) => h.text.includes(squeezed))
 			if (hit) problems.push(`"${phrase}" is still in ${hit.where}`)
 		}
 	}
@@ -455,10 +482,12 @@ export async function checkRedaction(bytes: Uint8Array, options: CheckOptions): 
 		doc = await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true })
 	} catch (error) {
 		const reason = `The file can't be read: ${error instanceof Error ? error.message : String(error)}`
-		return { passed: false, checks: checkNames.map((name) => ({ name, status: 'failed', problems: [reason] })) }
+		return { passed: false, checks: checkNames.map((name) => ({ name, status: 'failed', problems: [reason] })), notes: [] }
 	}
 	const checks = [await checkVisible(bytes, options), checkHidden(doc, options.marks), checkLeftBehind(doc, bytes, options.phrases ?? [])]
-	return { passed: checks.every((c) => c.status === 'passed'), checks }
+	// Two letters or digits occur by chance in any file: such a phrase is checked by position only.
+	const notes = (options.phrases ?? []).filter((p) => squeeze(p).length < 3).map((p) => `"${p}" is too short to search the file for; only its marked area was checked`)
+	return { passed: checks.every((c) => c.status === 'passed'), checks, notes }
 }
 
 /** A drawn thing reduced to what identifies it, for comparing two versions of a page. */

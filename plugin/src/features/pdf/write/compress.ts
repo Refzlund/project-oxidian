@@ -18,7 +18,7 @@
 
 import { PDFArray, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, type PDFDocument, type PDFObject } from '@cantoo/pdf-lib'
 import { walkPage } from './content'
-import { reencryptLike, type Passwords } from './encrypt'
+import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite } from './load'
 import { dropUnreferenced } from './objects'
 import { decodeStream, filtersOf } from './streams'
@@ -113,10 +113,12 @@ function shownSizes(doc: PDFDocument): Map<PDFStream, { width: number; height: n
  * Makes a smaller copy of a PDF.
  *
  * @param reencode - turns a picture into a JPEG of a given size (the canvas, in the plugin)
+ * @throws {PasswordChoiceError} for a protected input without `keepPassword` or `dropPassword`
  * @example const result = await compressPdf(bytes, 'ebook', canvasReencoder)
  */
-export async function compressPdf(bytes: Uint8Array, preset: Preset, reencode: ReencodeImage, options: { password?: string; keepPassword?: Passwords } = {}): Promise<CompressResult> {
-	const { doc } = await openForWrite(bytes, options.password)
+export async function compressPdf(bytes: Uint8Array, preset: Preset, reencode: ReencodeImage, options: PasswordChoice & { password?: string } = {}): Promise<CompressResult> {
+	const { doc, encryption } = await openForWrite(bytes, options.password)
+	requirePasswordChoice(encryption, options)
 	const { dpi, quality } = presets[preset]
 	let reencoded = 0
 	let skipped = 0
@@ -172,6 +174,6 @@ export async function compressPdf(bytes: Uint8Array, preset: Preset, reencode: R
 
 	dropUnreferenced(doc)
 	const saved = await doc.save({ useObjectStreams: true })
-	const out = options.keepPassword ? await reencryptLike(bytes, saved, options.keepPassword) : saved
+	const out = await applyPasswordChoice(bytes, saved, encryption, options)
 	return { bytes: out, before: bytes.length, after: out.length, smaller: out.length < bytes.length, reencoded, skipped }
 }

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDocument, PDFName, rgb } from '@cantoo/pdf-lib'
+import { PDFDocument, PDFName, PDFRawStream, rgb } from '@cantoo/pdf-lib'
 import { appendContent, corpusFile, rgbImage, type CorpusMark } from '../testing/corpus'
 import type { UserRect } from '../core/types'
 import { testRenderer } from './pdfjs-in-tests'
@@ -84,6 +84,67 @@ describe('the check fails on bad copies', () => {
 		expect(statuses(result)).toMatchObject({ 'nothing-visible': 'passed', 'nothing-hidden': 'passed', 'nothing-left-behind': 'failed' })
 		expect(problems(result)).toContain('object(s) nothing uses are still in the file')
 		expect(problems(result)).toContain('"1234-5678-9012" is still in stream')
+	})
+
+	test('a photo nothing draws, kept in the resources of a page that stays', async () => {
+		// Review, 2026-12-12: everything reachable counted as used, so a photo a kept page merely LISTS passed.
+		const file = await corpusFile('sharedResources')
+		const mark = file.marks[0]
+		const { checked } = await prepareRedaction(file.bytes, { areas: [mark], engine: pictureEngine(renderer.renderPage) })
+		expect((await check(checked, [mark], [mark.text!])).passed).toBe(true)
+		const doc = await PDFDocument.load(checked, { updateMetadata: false })
+		const photo = rgbImage(doc, 32, 32, (x, y) => [(x * 7) % 256, (y * 7) % 256, 128])
+		doc.getPage(1).node.Resources()!.set(PDFName.of('XObject'), doc.context.obj({ Im1: photo }))
+		const result = await check(await doc.save(), [mark], [mark.text!])
+		expect(statuses(result)['nothing-left-behind']).toBe('failed')
+		expect(problems(result)).toContain('XObject /Im1 is still in the file but nothing draws it')
+	})
+
+	test('a page outside the page tree, named by a page that stays, with the redacted words on it', async () => {
+		// Review, 2026-12-12: such a page counted as used, and its hex text, read without its fonts, was never searched.
+		const file = await corpusFile('separationInfo')
+		const mark = file.marks[0]
+		const { checked } = await prepareRedaction(file.bytes, { areas: [mark], engine: pictureEngine(renderer.renderPage) })
+		const doc = await PDFDocument.load(checked, { updateMetadata: false })
+		// The original page 1, as the old rewrite kept it: out of the tree, reached through page 2.
+		const [loose] = await doc.copyPages(await PDFDocument.load(file.bytes, { updateMetadata: false }), [0])
+		const second = doc.getPage(1)
+		second.node.set(PDFName.of('SeparationInfo'), doc.context.obj({ Pages: [loose.ref, second.ref], DeviceColorant: 'Cyan' }))
+		const result = await check(await doc.save(), [mark], [mark.text!])
+		expect(statuses(result)['nothing-left-behind']).toBe('failed')
+		expect(problems(result)).toContain("A page that isn't in the document")
+		expect(problems(result)).toContain('"Salary 98765 USD" is still in')
+	})
+
+	test('a rectangle filled with a pattern over a mark: the pattern can draw anything', async () => {
+		// Review, 2026-12-12: every filled rectangle covering a mark counted as a plain background.
+		const doc = await strippedCopy('offsetBoxes')
+		const { context } = doc
+		const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }))
+		const tile = context.register(context.flateStream('BT /F1 6 Tf 2 20 Td (secret) Tj ET', { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, 50, 50], XStep: 50, YStep: 50, Resources: { Font: { F1: font } } }))
+		doc.getPage(0).node.Resources()!.set(PDFName.of('Pattern'), context.obj({ P0: tile }))
+		appendContent(doc.getPage(0), 'q /Pattern cs /P0 scn 0 0 400 400 re f Q')
+		const result = await check(await doc.save(), [{ page: 1, rect: [100, 100, 150, 150] }])
+		expect(statuses(result)['nothing-hidden']).toBe('failed')
+	})
+
+	test('a picture plain under the mark whose soft mask is not', async () => {
+		// Review, 2026-12-12: only the colour samples were read; a mask can carry a shape on its own.
+		const build = async (shaped: boolean) => {
+			const doc = await strippedCopy('offsetBoxes')
+			const mask = doc.context.register(
+				doc.context.flateStream(Uint8Array.from({ length: 100 }, (_, i) => (shaped && i === 55 ? 0 : 255)), { Type: 'XObject', Subtype: 'Image', Width: 10, Height: 10, ColorSpace: 'DeviceGray', BitsPerComponent: 8 })
+			)
+			const image = rgbImage(doc, 10, 10, () => [255, 255, 255])
+			const imageStream = doc.context.lookup(image) as PDFRawStream
+			imageStream.dict.set(PDFName.of('SMask'), mask)
+			doc.getPage(0).node.Resources()!.set(PDFName.of('XObject'), doc.context.obj({ P: image }))
+			appendContent(doc.getPage(0), 'q 100 0 0 100 100 100 cm /P Do Q')
+			// The mark covers the image's right-hand columns, rows 3–7.
+			return check(await doc.save(), [{ page: 1, rect: [150, 120, 200, 170] }])
+		}
+		expect(statuses(await build(false))['nothing-hidden']).toBe('passed')
+		expect(statuses(await build(true))['nothing-hidden']).toBe('failed')
 	})
 
 	test('an older revision kept by an incremental update', async () => {
@@ -189,6 +250,12 @@ describe('helpers', () => {
 		const doc = await PDFDocument.load(checked)
 		doc.getPage(0).drawRectangle({ x: 400, y: 400, width: 20, height: 20, color: rgb(0, 0, 0) })
 		expect(await differsOnlyInside(checked, await doc.save(), [{ page: 1, rect: [72, 690, 300, 720] }])).toEqual(['Page 1: something new was drawn outside the marks'])
+	})
+
+	test('a phrase too short to search the file for is said, not skipped silently', async () => {
+		const result = await check((await corpusFile('text')).bytes, [], ['ab', 'long enough'])
+		expect(result.notes).toHaveLength(1)
+		expect(result.notes[0]).toContain('"ab" is too short')
 	})
 
 	test('phrases are compared by their letters and digits only', () => {

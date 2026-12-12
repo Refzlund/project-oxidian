@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { PDFDocument, PDFRawStream } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFRef } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { corpusFile } from '../testing/corpus'
 import type { UserRect } from '../core/types'
-import { isString, parseContent, walkPage } from './content'
+import { walkPage } from './content'
+import { PasswordChoiceError } from './encrypt'
+import { allShownText, allStrings, imagesIn, pageObjectsIn } from './file-contents-in-tests'
 import { readEncryption } from './load'
 import { addPageNumbers, addWatermark, choosePages, cropPages, displayFrame, mergePdfs, organisePages, planOrganise, organiseMap, planSplit, restoreCrops, roman, splitPdf } from './pages'
 import { fieldsOf, readWithPdfjs } from './pdfjs-in-tests'
-import { decodeStream, latin1 } from './streams'
+import { latin1 } from './streams'
 
 type Pdf = Awaited<ReturnType<typeof readWithPdfjs>>
 
@@ -41,26 +43,6 @@ async function outlineOf(pdf: Pdf): Promise<unknown[]> {
 			})
 		)
 	return walk((await pdf.getOutline()) as never)
-}
-
-/**
- * Every string any content stream in the file shows (Tj/TJ operands, hex or literal), page or not, used
- * or not: proves a page's words left the file with it. (pdf-lib writes shown text as hex, so a plain
- * search of the decoded streams would find nothing either way.)
- */
-async function allShownText(bytes: Uint8Array): Promise<string> {
-	const doc = await PDFDocument.load(bytes)
-	const shown: string[] = []
-	for (const [, object] of doc.context.enumerateIndirectObjects()) {
-		if (!(object instanceof PDFRawStream)) continue
-		const decoded = decodeStream(object)
-		if (!decoded) continue
-		for (const { op, operands } of parseContent(decoded)) {
-			if (op !== 'Tj' && op !== 'TJ') continue
-			for (const operand of op === 'TJ' && Array.isArray(operands[0]) ? operands[0] : operands) if (isString(operand)) shown.push(latin1(operand.bytes))
-		}
-	}
-	return shown.join('\n')
 }
 
 describe('planOrganise', () => {
@@ -172,6 +154,38 @@ describe('organisePages', () => {
 		expect((await readWithPdfjs(result.bytes, password!.user)).numPages).toBe(2)
 	})
 
+	test('a tagged PDF: a deleted page leaves the structure tree too, and the kept page keeps its part', async () => {
+		// Review, 2026-12-12: the structure tree's /Pg kept a deleted page, and its words, in the file.
+		const file = await corpusFile('tagged')
+		const result = await organisePages(file.bytes, [{ kind: 'delete', pages: [2] }])
+		expect(result.map).toEqual([1, null])
+		const shown = await allShownText(result.bytes)
+		expect(shown).toContain('Public page one')
+		expect(shown).not.toContain('Confidential page two')
+		expect(await allStrings(result.bytes)).not.toContain('Alt text of page two')
+		const doc = await PDFDocument.load(result.bytes)
+		const onPages = [...doc.context.enumerateIndirectObjects()].flatMap(([, object]) =>
+			object instanceof PDFDict && object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'StructElem' && object.get(PDFName.of('Pg')) ? [object.get(PDFName.of('Pg'))] : []
+		)
+		expect(onPages).toEqual([doc.getPage(0).ref])
+	})
+
+	test('a page keeps only what it draws: not a deleted page’s photo from shared resources, nor the page it names', async () => {
+		// Review, 2026-12-12: a kept page dragged along everything it REFERS to (shared /Resources, /SeparationInfo).
+		const shared = await corpusFile('sharedResources')
+		const organised = await organisePages(shared.bytes, [{ kind: 'delete', pages: [1] }])
+		expect(await imagesIn(organised.bytes)).toEqual([])
+		expect(await allShownText(organised.bytes)).not.toContain('Salary')
+		const [first, second] = await splitPdf(shared.bytes, { kind: 'every', size: 1 })
+		expect(await imagesIn(first.bytes)).toEqual([[32, 32]])
+		expect(await imagesIn(second.bytes)).toEqual([])
+		expect(await allShownText(second.bytes)).not.toContain('Salary')
+		const named = await corpusFile('separationInfo')
+		const left = await organisePages(named.bytes, [{ kind: 'delete', pages: [1] }])
+		expect(await allShownText(left.bytes)).not.toContain('Salary')
+		expect(await pageObjectsIn(left.bytes)).toBe(1)
+	})
+
 	test('a thousand pages: deleting one is quick', async () => {
 		const { bytes } = await corpusFile('thousand')
 		const started = performance.now()
@@ -217,10 +231,31 @@ describe('mergePdfs', () => {
 		expect(Object.keys(fields)).toContain('size (2)')
 	})
 
-	test('a protected input opens with its password', async () => {
+	test('the form’s shared settings (/DR) point at the copied fonts, not at whatever took their old numbers', async () => {
+		// Review, 2026-12-12: /DR was cloned with the source file's object numbers.
+		const result = await mergePdfs([
+			{ bytes: (await corpusFile('text')).bytes, title: 'T' },
+			{ bytes: (await corpusFile('acroForm')).bytes, title: 'F' }
+		])
+		const doc = await PDFDocument.load(result.bytes)
+		const fonts = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict).lookup(PDFName.of('DR'), PDFDict).lookup(PDFName.of('Font'), PDFDict)
+		// Each name leads to the font the source file gave that name (the corpus font carries it as /Name).
+		const named = fonts.entries().map(([key, value]) => {
+			const font = value instanceof PDFRef ? doc.context.lookup(value) : value
+			return [key.decodeText(), font instanceof PDFDict ? font.lookupMaybe(PDFName.of('Name'), PDFName)?.decodeText() : String(font)]
+		})
+		expect(named).toEqual([['Helv', 'Helv']])
+	})
+
+	test('a protected input: refused without a choice, open when the person drops it, protected when asked', async () => {
 		const enc = await corpusFile('encrypted')
-		const result = await mergePdfs([{ bytes: enc.bytes, password: enc.password!.user, title: 'Locked' }])
-		expect((await readWithPdfjs(result.bytes)).numPages).toBe(3)
+		const inputs = [{ bytes: enc.bytes, password: enc.password!.user, title: 'Locked' }]
+		await expect(mergePdfs(inputs)).rejects.toThrow(PasswordChoiceError)
+		const open = await mergePdfs(inputs, { dropPasswords: true })
+		expect((await readWithPdfjs(open.bytes)).numPages).toBe(3)
+		const locked = await mergePdfs(inputs, { protect: { userPassword: 'merged' } })
+		await expect(readWithPdfjs(locked.bytes)).rejects.toThrow()
+		expect((await readWithPdfjs(locked.bytes, 'merged')).numPages).toBe(3)
 	})
 })
 
