@@ -96,6 +96,8 @@ export interface JoinInfo {
 	/** `person`: someone new joins the vault; `device`: another device of `personName`. */
 	kind: 'person' | 'device'
 	personName?: string
+	/** That person's id (absent for a new person, and from a server before e8c401f); Kotlin's `joinPlan` compares it. */
+	personId?: string
 	/** Who made the link. */
 	by: string
 	vaultName: string

@@ -23,6 +23,8 @@ data class JoinInfo(
     val kind: String,
     /** The person a device joins as; null for a new person. */
     val personName: String?,
+    /** That person's id; null for a new person, and from a server before e8c401f, which didn't send it. */
+    val personId: String?,
     /** Who made the link. */
     val by: String,
     /** The vault's folder name on the device that made the link: the suggested folder name here. */
@@ -36,7 +38,10 @@ data class JoinInfo(
         .put("by", by)
         .put("vaultName", vaultName)
         .put("expires", expires)
-        .also { json -> personName?.let { json.put("personName", it) } }
+        .also { json ->
+            personName?.let { json.put("personName", it) }
+            personId?.let { json.put("personId", it) }
+        }
 
     companion object {
         /** @description Reads the server's answer; null when it isn't a person or device code's info. */
@@ -45,6 +50,7 @@ data class JoinInfo(
             return JoinInfo(
                 kind = kind,
                 personName = json.str("personName"),
+                personId = json.str("personId")?.takeIf { it.isNotEmpty() },
                 by = json.str("by").orEmpty(),
                 vaultName = json.str("vaultName")?.takeIf { it.isNotBlank() } ?: "Vault",
                 expires = json.long("expires") ?: return null,
@@ -74,9 +80,11 @@ enum class JoinPlan(
  * → WHY keep the pairing for a link to the same person: the link is a 'device' code for this person, which is
  *   exactly the code the phone's vault needs. Claiming it as the app would only make a second app device for the
  *   person (and spend the code on it); keeping it costs nothing and the vault joins with it.
- * → GOTCHA: "the same person" is judged by name, because a join code's info carries the person's name and not
- *   their id. Two people of one vault with the same name could be mistaken for each other; the vault would then
- *   join as the person the link names (the admin's choice), and the app stays as it was.
+ * → KEY: "the same person" is judged by the person's id, which `/info` sends for a device link: two people of
+ *   one vault may share a name, and a renamed person is still the same one.
+ * → GOTCHA: a server from before e8c401f sends no id. Only then is the name compared, so two people sharing a
+ *   name could be mistaken for each other there; the vault would join as the person the link names (the admin's
+ *   choice), and the app stays as it was.
  * @param pairing - the current pairing, or null
  * @param link - the join link
  * @param info - what the server says the code is for
@@ -84,7 +92,10 @@ enum class JoinPlan(
 fun joinPlan(pairing: Pairing?, link: JoinLink, info: JoinInfo): JoinPlan {
     if (pairing == null) return JoinPlan.PAIR
     val sameVault = serverOrigin(pairing.server) == link.server && pairing.vaultId == link.vault
-    val samePerson = info.kind == "device" && pairing.personName.isNotEmpty() && info.personName == pairing.personName
+    val samePerson = info.kind == "device" && when (val id = info.personId) {
+        null -> pairing.personName.isNotEmpty() && info.personName == pairing.personName
+        else -> id == pairing.personId
+    }
     return if (sameVault && samePerson) JoinPlan.KEEP else JoinPlan.REPLACE
 }
 

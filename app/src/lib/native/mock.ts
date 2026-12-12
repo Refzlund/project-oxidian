@@ -364,7 +364,7 @@ const handlers: Handlers = {
 		return {
 			server: 'https://oxidian-sync.example.workers.dev',
 			vault: 'vault-demo',
-			info: { kind: person ? 'person' : 'device', ...(person ? {} : { personName: 'Arthur' }), by: 'Arthur', vaultName, expires: Date.now() + 86_400_000 },
+			info: { kind: person ? 'person' : 'device', ...(person ? {} : { personName: 'Arthur', personId: 'p-arthur' }), by: 'Arthur', vaultName, expires: Date.now() + 86_400_000 },
 			plan: !state.paired ? 'pair' : person ? 'replace' : 'keep'
 		}
 	},

@@ -83,9 +83,15 @@ class VaultSetupTest {
     // ── joinPlan ──
 
     private val link = JoinLink("https://sync.example.com", "home", "AbCd1234efGH", "Family")
-    private val deviceForBasia = JoinInfo("device", "Basia", "Arthur", "Family", now + 60_000)
-    private fun paired(server: String = "https://sync.example.com", vault: String = "home", person: String = "Basia") =
-        Pairing(server, vault, "Family", "d1", "p1", person, "Pixel", listOf("Calendar"))
+
+    /** A device link for Basia (id `p1`), as a server since e8c401f describes it: with her id. */
+    private val deviceForBasia = JoinInfo("device", "Basia", "p1", "Arthur", "Family", now + 60_000)
+
+    /** The same link as an older server describes it: her name only. */
+    private val deviceForBasiaByName = deviceForBasia.copy(personId = null)
+
+    private fun paired(server: String = "https://sync.example.com", vault: String = "home", person: String = "Basia", personId: String = "p1") =
+        Pairing(server, vault, "Family", "d1", personId, person, "Pixel", listOf("Calendar"))
 
     @Test
     fun anUnpairedAppPairs() {
@@ -100,23 +106,43 @@ class VaultSetupTest {
     }
 
     @Test
+    fun theSamePersonIsJudgedByIdNotByName() {
+        // Two people of one vault called Basia: a link for the other one replaces the pairing (asked first).
+        assertEquals(JoinPlan.REPLACE, joinPlan(paired(), link, deviceForBasia.copy(personId = "p2")))
+        // Basia renamed since this phone paired is still Basia.
+        assertEquals(JoinPlan.KEEP, joinPlan(paired(), link, deviceForBasia.copy(personName = "Basia K.")))
+        // A pairing that never learned its person's id can't be matched by id.
+        assertEquals(JoinPlan.REPLACE, joinPlan(paired(personId = ""), link, deviceForBasia))
+    }
+
+    @Test
+    fun anOlderServerWithoutIdsIsJudgedByName() {
+        assertEquals(JoinPlan.KEEP, joinPlan(paired(), link, deviceForBasiaByName))
+        assertEquals(JoinPlan.REPLACE, joinPlan(paired(person = "Carl"), link, deviceForBasiaByName))
+        // A pairing from a server that never said the person's name can't be matched either.
+        assertEquals(JoinPlan.REPLACE, joinPlan(paired(person = ""), link, deviceForBasiaByName.copy(personName = "")))
+    }
+
+    @Test
     fun anythingElseReplacesThePairingOnlyWhenAsked() {
-        assertEquals(JoinPlan.REPLACE, joinPlan(paired(person = "Carl"), link, deviceForBasia))
         assertEquals(JoinPlan.REPLACE, joinPlan(paired(vault = "other"), link, deviceForBasia))
         assertEquals(JoinPlan.REPLACE, joinPlan(paired(server = "https://other.example.com"), link, deviceForBasia))
         // A link for someone new makes a new person, even in the same vault.
-        assertEquals(JoinPlan.REPLACE, joinPlan(paired(), link, JoinInfo("person", null, "Arthur", "Family", now)))
-        // A pairing from a server that never said the person's name can't be matched.
-        assertEquals(JoinPlan.REPLACE, joinPlan(paired(person = ""), link, deviceForBasia.copy(personName = "")))
+        assertEquals(JoinPlan.REPLACE, joinPlan(paired(), link, JoinInfo("person", null, null, "Arthur", "Family", now)))
     }
 
     @Test
     fun joinInfoIsReadFromTheServersAnswer() {
-        assertEquals(deviceForBasia, JoinInfo.fromJson(JSONObject("""{"kind":"device","personName":"Basia","by":"Arthur","vaultName":"Family","expires":${now + 60_000}}""")))
+        assertEquals(deviceForBasia, JoinInfo.fromJson(JSONObject("""{"kind":"device","personName":"Basia","personId":"p1","by":"Arthur","vaultName":"Family","expires":${now + 60_000}}""")))
+        assertEquals(deviceForBasiaByName, JoinInfo.fromJson(JSONObject("""{"kind":"device","personName":"Basia","by":"Arthur","vaultName":"Family","expires":${now + 60_000}}""")))
+        assertNull(JoinInfo.fromJson(JSONObject("""{"kind":"device","personName":"Basia","personId":"","by":"Arthur","vaultName":"Family","expires":5}"""))!!.personId)
+        assertEquals("p1", deviceForBasia.toJson().getString("personId"))
         val person = JoinInfo.fromJson(JSONObject("""{"kind":"person","by":"Arthur","vaultName":"","expires":5}"""))!!
         assertNull(person.personName)
+        assertNull(person.personId)
         assertEquals("Vault", person.vaultName)
         assertFalse(person.toJson().has("personName"))
+        assertFalse(person.toJson().has("personId"))
         assertNull(JoinInfo.fromJson(JSONObject("""{"kind":"widget","by":"Arthur","vaultName":"Family","expires":5}""")))
         assertNull(JoinInfo.fromJson(JSONObject("""{"kind":"device","by":"Arthur","vaultName":"Family"}""")))
     }
