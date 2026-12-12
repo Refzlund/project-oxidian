@@ -4,6 +4,7 @@ import { sampleGrid } from './implicit'
 import { compilePlot, plotFigure } from './plot-model'
 import { describePlot, gridValue, layoutPlot, nearestPlotHit, plotTooltip } from './plot-layout'
 import { parsePlotSource } from './plot-source'
+import { WorkLimit } from './work-limit'
 
 /** A frame of `width` × `height` px over x and y from -10 to 10 (y up on screen). */
 const frameOf = (width = 400, height = 400, x: [number, number] = [-10, 10], y: [number, number] = [-10, 10]): Frame => ({
@@ -114,6 +115,14 @@ describe('slope fields', () => {
 		const long = solutionCurve(() => 0, { x: 0, y: 0 }, { x: [-1e9, 1e9], y: [-1, 1] }, 1e9)
 		expect(long).toHaveLength(2 * maxSolutionSteps + 1)
 		expect(solutionCurve(() => null, { x: 0, y: 0 }, { x: [-1, 1], y: [-1, 1] }, 100)).toEqual([])
+	})
+
+	test('it ends when the drawing’s time is up, and says the plot was drawn coarser', () => {
+		let ms = 0
+		const limit = new WorkLimit(100, () => ms)
+		const curve = solutionCurve(() => ((ms += 1), 0), { x: 0, y: 0 }, { x: [-1e9, 1e9], y: [-1, 1] }, 1e9, limit)
+		expect(curve.length).toBeLessThan(60)
+		expect(limit.coarser).toBe(true)
 	})
 })
 

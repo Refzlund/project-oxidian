@@ -324,7 +324,7 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 				const values = [{ name: 'level', value: level }]
 				const placed = joinSegments(contourSegments(atLevel, shifted, options.limit)).map((line) => line.map((p) => ({ ...toScreen(p), values })))
 				lines.push(...placed)
-				const label = levelLabel(placed, formatNumber(level, 4, locale), plot)
+				const label = levelLabel(placed, formatNumber(level, 4, locale), plot, labels)
 				if (label) labels.push(label)
 			}
 			layout.curves.push({ ...identity, ...blank, d: pathOf(lines), points: lines.flat(), labels })
@@ -340,7 +340,7 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 			const dashes = slopeDashes(curve.field, frame)
 			const r = round
 			const strokes = dashes.map((d) => `M${r(d.from.x)} ${r(d.from.y)}L${r(d.to.x)} ${r(d.to.y)}`).join('')
-			const lines = curve.through.map((start) => solutionCurve(curve.field!, start, { x: xDomain, y: yDomain }, plot.width).map(toScreen))
+			const lines = curve.through.map((start) => solutionCurve(curve.field!, start, { x: xDomain, y: yDomain }, plot.width, options.limit).map(toScreen))
 			const dashPoints = dashes.map((d) => ({ x: (d.from.x + d.to.x) / 2, y: (d.from.y + d.to.y) / 2, dataX: d.at.x, dataY: d.at.y, values: [{ name: 'dy/dx', value: d.slope }] }))
 			layout.curves.push({ ...identity, ...blank, d: pathOf(lines), points: [...lines.flat(), ...dashPoints], strokes })
 			return
@@ -396,20 +396,30 @@ function colorBarOf(span: [number, number], plot: Rect, number: (digits: number)
 	return { ...bar, stops: rampStops, ticks, span }
 }
 
+/** How far apart two contour labels keep, px. */
+const labelGap = 40
+
 /**
- * Where a contour line's level is written: the middle of its longest line, if that is long enough to
- * carry it (60 px) and inside the plot.
+ * Where a contour line's level is written: on one of its lines long enough to carry it (60 px), longest
+ * first, at its middle or a quarter of the way either side, inside the plot and `labelGap` px from every
+ * label already placed (`taken`); null where there is no such place.
  */
-function levelLabel(lines: PlotPointMark[][], text: string, plot: Rect): TextMark | null {
-	let best: { length: number; at: PlotPointMark } | null = null
-	for (const line of lines) {
+function levelLabel(lines: PlotPointMark[][], text: string, plot: Rect, taken: readonly TextMark[]): TextMark | null {
+	const measured = lines.map((line) => {
 		let length = 0
 		for (let i = 1; i < line.length; i++) length += Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y)
-		const at = line[Math.floor(line.length / 2)]
-		const inside = at && at.x > plot.x + 10 && at.x < plot.x + plot.width - 10 && at.y > plot.y + 8 && at.y < plot.y + plot.height - 8
-		if (inside && length >= 60 && (!best || length > best.length)) best = { length, at }
+		return { line, length }
+	})
+	measured.sort((a, b) => b.length - a.length)
+	for (const { line, length } of measured) {
+		if (length < 60) break
+		for (const part of [0.5, 0.25, 0.75]) {
+			const at = line[Math.floor((line.length - 1) * part)]
+			const inside = at.x > plot.x + 10 && at.x < plot.x + plot.width - 10 && at.y > plot.y + 8 && at.y < plot.y + plot.height - 8
+			if (inside && taken.every((t) => Math.hypot(t.x - at.x, t.y - at.y) >= labelGap)) return { text, x: at.x, y: at.y, anchor: 'middle' }
+		}
 	}
-	return best ? { text, x: best.at.x, y: best.at.y, anchor: 'middle' } : null
+	return null
 }
 
 /** What the pointer is over: a mark, or the nearest drawn point of a curve. */

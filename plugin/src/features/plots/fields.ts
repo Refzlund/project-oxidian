@@ -4,22 +4,24 @@
 	──────────────────────────────
 	The geometry of the 2D plots of a function of the plane: a heat map's coloured cells, a contour plot's
 	levels, a vector field's arrows, a slope field's dashes and the solution curves through its points.
-	Pure: \`plot-layout.ts\` samples the functions and places what this returns.
+	Pure: `plot-layout.ts` samples the functions and places what this returns.
 
-	→ KEY: arrows and dashes are laid out in SCREEN px (a \`Frame\`), not in the plane: a field's look is a
+	→ KEY: arrows and dashes are laid out in SCREEN px (a `Frame`), not in the plane: a field's look is a
 	  question of pixels (one arrow every ~40 px; a dash as long whatever the axes' units), and an x axis
 	  from 0 to 1000 against a y axis from 0 to 1 would otherwise draw every dash flat.
-	→ KEY: colours come from one ramp (\`rampColor\`, after viridis): dark to light and blue to yellow, so
+	→ KEY: colours come from one ramp (`rampColor`, after viridis): dark to light and blue to yellow, so
 	  it reads in light and dark themes, in grey, and to most colour-blind readers. Values never rely on
 	  colour alone: the colour bar names its ends and the tooltip gives the value.
 	→ NOTE: a solution curve is integrated with fixed RK4 steps of about 2 px, forwards and backwards from its
-	  point, until it leaves the view by a margin, meets a point where the slope isn't defined, or has
-	  taken \`maxSolutionSteps\` steps each way.
+	  point, until it leaves the view by a margin, meets a point where the slope isn't defined, has taken
+	  `maxSolutionSteps` steps each way, or the drawing's time is up (it ends there, and the plot says it
+	  was drawn coarser).
 */
 
 import { ticks } from 'd3-array'
 import type { Grid, PlaneFunction } from './implicit'
 import { robustSpan, type PlanePoint } from './sampling'
+import type { WorkLimit } from './work-limit'
 
 /** The ramp's colours, evenly spaced from its low end to its high end (viridis, at nine stops). */
 export const rampStops = ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'] as const
@@ -218,8 +220,9 @@ export const maxSolutionSteps = 2000
  * half its height or width, where the slope isn't defined, or after `maxSolutionSteps` steps.
  * @param view - the plane shown, x and y low to high
  * @param width - the plot's width in px, which sets the step
+ * @param limit - the drawing's time; once it is up the curve ends (and `limit.coarser` is set)
  */
-export function solutionCurve(slope: PlaneFunction, start: PlanePoint, view: { x: readonly [number, number]; y: readonly [number, number] }, width: number): PlanePoint[] {
+export function solutionCurve(slope: PlaneFunction, start: PlanePoint, view: { x: readonly [number, number]; y: readonly [number, number] }, width: number, limit?: WorkLimit): PlanePoint[] {
 	const h = ((view.x[1] - view.x[0]) / Math.max(1, width)) * 2
 	const marginY = (view.y[1] - view.y[0]) / 2
 	const marginX = (view.x[1] - view.x[0]) / 2
@@ -234,6 +237,10 @@ export function solutionCurve(slope: PlaneFunction, start: PlanePoint, view: { x
 		let { x, y } = start
 		const step = dir * h
 		for (let k = 0; k < maxSolutionSteps; k++) {
+			if (limit?.spent()) {
+				limit.coarser = true
+				break
+			}
 			const k1 = f(x, y)
 			const k2 = k1 === null ? null : f(x + step / 2, y + (step / 2) * k1)
 			const k3 = k2 === null ? null : f(x + step / 2, y + (step / 2) * k2)

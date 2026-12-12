@@ -238,3 +238,25 @@ describe('a plot follows moved and deleted cells', () => {
 		expect(next.charts[0].anchor.cell).toBe('D1')
 	})
 })
+
+describe('3D and field plots on a sheet', () => {
+	test("a surface puts $x and $y in their cells: B1's formula over the plane, in the copy", () => {
+		const spreadsheet = withPlot({ A1: '0', A2: '0', B1: '=A1 * A2 + 1' }, 'z = {{B1}}\n$x in A1\n$y in A2')
+		const live = source(spreadsheet)
+		const parts = sheetPlotParts(live, plotOf(spreadsheet))
+		expect(parts.problems).toEqual([])
+		expect(parts.figure.space).toBe(true)
+		expect(parts.figure.curves[0].surface!(2, 3)).toEqual({ x: 2, y: 3, z: 7 })
+		expect(live.workbook.value('s1', 0, 1)).toBe(1)
+	})
+
+	test('a heat map, contour plot or vector field reads cells and puts $x and $y in them too', () => {
+		const spreadsheet = withPlot({ A1: '0', A2: '0', B1: '=A1 - A2', C1: '5' }, 'heat {{B1}}\ncontour {{B1}} * {{C1}}\nvector {{B1}}, {{C1}}\n$x in A1\n$y in A2')
+		const parts = sheetPlotParts(source(spreadsheet), plotOf(spreadsheet))
+		expect(parts.problems).toEqual([])
+		const [heat, contour, vectors] = parts.figure.curves
+		expect(heat.field!(5, 2)).toBe(3)
+		expect(contour.field!(5, 2)).toBe(15)
+		expect(vectors.vector!(5, 2)).toEqual({ x: 3, y: 5 })
+	})
+})
