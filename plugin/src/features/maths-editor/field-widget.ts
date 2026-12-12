@@ -35,6 +35,7 @@ import { EditorSelection, MapMode, type ChangeDesc } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { noteLatex, withLineStarts, writtenIn } from './contexts'
+import { escapeLeavesField } from './escape-leaves-field'
 import type { FieldScope } from './field-scope'
 import { floatingPopover } from './floating-field'
 import { drawnRange, formulasOf } from './formula-state'
@@ -575,9 +576,11 @@ function listenToHost(host: HTMLElement) {
 			// Shift on its way to a character: the character's key is the one that counts.
 			if (!binding || isModifierKey(event.key)) return
 			const { field } = binding
-			// Escape leaves a floating field for the note, after the formula. (In LaTeX entry it is MathLive's,
-			// which ends the entry; in a field in place, MathLive's too: it starts LaTeX entry.)
-			if (anchor !== null && event.key === 'Escape' && field.mode !== 'latex') {
+			// Escape leaves a floating field for the note, after the formula, and a field in place where its
+			// editor asks for that (`escapeLeavesField`: a drawing's text). (In LaTeX entry it is MathLive's,
+			// which ends the entry; in a note's field in place, MathLive's too: it starts LaTeX entry.)
+			const escapeLeaves = anchor !== null || editor.state.facet(escapeLeavesField)
+			if (escapeLeaves && event.key === 'Escape' && field.mode !== 'latex') {
 				event.preventDefault()
 				event.stopPropagation()
 				// (Each keystroke is in the note already: nothing to write.)

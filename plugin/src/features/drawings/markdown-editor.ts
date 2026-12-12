@@ -2,6 +2,7 @@ import { Prec } from '@codemirror/state'
 import { keymap, type EditorView, type ViewUpdate } from '@codemirror/view'
 import type { App, Editor, EventRef, Events, MarkdownFileInfo, TFile } from 'obsidian'
 import { tableCellOf, type TableCell } from '../formatting/table-options'
+import { escapeLeavesField } from '../maths-editor/escape-leaves-field'
 import { clickTarget, endsEditing } from './table-cells'
 import { supplyBraceVariables, type BraceVariables } from '../variables/brace-editor'
 
@@ -153,7 +154,9 @@ export function createTextEditor(app: App, container: HTMLElement, options: Text
 						{ key: 'Escape', run: done },
 						{ key: 'Mod-Enter', run: done }
 					])
-				)
+				),
+				// Escape in a maths field leaves the field first, so the next one ends editing.
+				escapeLeavesField.of(true)
 			)
 			return extensions
 		}

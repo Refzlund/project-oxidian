@@ -157,6 +157,7 @@
 	import { defaultLabelSize, defaultLabelStyle, estimateLabelSize, labelAtOf, labelMaxWidth, labelPadding, labelRect, nearestAlong, pointAlong } from './line-label'
 	import { applyBindings, bindingResult, keepBound } from './values'
 	import { textVariables } from './text-variables'
+	import { floatingClass } from '../maths-editor/floating-field'
 	import DrawingChart from './DrawingChart.svelte'
 	import ChartEditor from '../charts/ChartEditor.svelte'
 	import SyncNotice from '../../shared/SyncNotice.svelte'
@@ -1743,6 +1744,8 @@
 		const mind = el && mindOf(el)
 		if (!id || !mind || e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey) return
 		if ((e.target as Element | null)?.closest?.('.cm-table-widget')) return
+		// Enter and Tab in a maths field are the field's (Tab: its next box).
+		if ((e.target as Element | null)?.closest?.('math-field')) return
 		const handled = () => {
 			e.preventDefault()
 			e.stopPropagation()
@@ -1929,7 +1932,9 @@
 				win.clearTimeout(timer)
 				const lostToNowhere = !e.relatedTarget
 				const check = () => {
-					if (textEditor !== created || container.contains(doc.activeElement) || regained()) return
+					// (A maths field floating outside the text, for a formula in a callout, is the text's too.)
+					const inText = container.contains(doc.activeElement) || !!doc.activeElement?.closest(`.${floatingClass}`)
+					if (textEditor !== created || inText || regained()) return
 					if (doc.querySelector('.menu')) {
 						if (lostToNowhere) timer = win.setTimeout(check, 200)
 						return

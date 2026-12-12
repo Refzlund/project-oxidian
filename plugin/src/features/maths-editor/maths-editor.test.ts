@@ -14,6 +14,7 @@ const { EditorSelection, EditorState, Prec, StateField } = await import('@codemi
 type Extension = import('@codemirror/state').Extension
 const { historyKeymap, undo, redo } = await import('@codemirror/commands')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
+const { escapeLeavesField } = await import('./escape-leaves-field')
 const { formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
 const { insertMaths, insertMathsChange } = await import('./insert-maths')
@@ -434,6 +435,33 @@ describe('entering and leaving a formula', () => {
 		await keyInField(field, 'ArrowLeft')
 		expect(shown(view)).toBe('Area |$x$ now')
 		view.destroy()
+	})
+
+	test('Escape in a note’s field is MathLive’s (it starts LaTeX entry); where the editor asks, it leaves the field', async () => {
+		const note = editor('Area $x$| now')
+		keyInNote(note, 'ArrowLeft')
+		const [inNote] = fieldsOf(note)
+		await keyInField(inNote, 'Escape')
+		// (While a field is open the note's cursor is at its formula's start: `cursorToFormula`.)
+		expect(shown(note)).toBe('Area |$x$ now')
+		expect(inNote.mode).toBe('latex')
+		note.destroy()
+
+		const drawing = editor('Area $x$| now', { before: [escapeLeavesField.of(true)] })
+		keyInNote(drawing, 'ArrowLeft')
+		const [field] = fieldsOf(drawing)
+		await typeInField(field, '+1')
+		await keyInField(field, 'Escape')
+		expect(shown(drawing)).toBe('Area $x+1$| now')
+		// In LaTeX entry, Escape stays MathLive's: it ends the entry, and the field stays open.
+		keyInNote(drawing, 'ArrowLeft')
+		const [again] = fieldsOf(drawing)
+		again.mode = 'latex'
+		await keyInField(again, 'Escape')
+		expect(shown(drawing)).toBe('Area |$x+1$ now')
+		// (Read past TypeScript's narrowing: the key changed it.)
+		expect(again.mode as string).toBe('math')
+		drawing.destroy()
 	})
 
 	test('a press on static maths opens its field', () => {
