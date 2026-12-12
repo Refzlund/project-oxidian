@@ -315,6 +315,16 @@ export const commentThreadAction = Facet.define<CommentThreadAction, CommentThre
 	combine: (values) => values[0] ?? null
 })
 
+/**
+ * @description How the "Add comment thread" button shows in an editor: hidden where no note host gives the action
+ *   or comments are turned off, dimmed when nothing selected can be commented.
+ */
+export function threadButtonState(view: EditorView): { hidden: boolean; disabled: boolean } {
+	const action = view.state.facet(commentThreadAction)
+	if (!action || !action.offered(view)) return { hidden: true, disabled: true }
+	return { hidden: false, disabled: !action.available(view) }
+}
+
 /** The table cell being edited in this note, if any (see table-options.ts). */
 function tableCellIn(view: EditorView) {
 	return tableCellOf(view.state.field(editorInfoField, false)?.editor)
@@ -407,19 +417,14 @@ class FormatBar {
 		return button
 	}
 
-	/**
-	 * Shows the thread button only where a note host gives the action and comments are on, dimmed when nothing
-	 * can be commented.
-	 */
+	/** Shows the thread button as `threadButtonState` says. */
 	refreshThreadButton() {
 		const button = this.threadButton
 		if (!button) return
-		const action = this.view.state.facet(commentThreadAction)
-		const offered = !!action && action.offered(this.view)
-		button.toggleClass('is-hidden', !offered)
-		const available = offered && action.available(this.view)
-		button.toggleClass('is-disabled', !available)
-		button.setAttr('aria-disabled', available ? null : 'true')
+		const { hidden, disabled } = threadButtonState(this.view)
+		button.toggleClass('is-hidden', hidden)
+		button.toggleClass('is-disabled', disabled)
+		button.setAttr('aria-disabled', disabled ? 'true' : null)
 	}
 
 	/** The table bar: its options (a separator between groups) to the left of its button. */

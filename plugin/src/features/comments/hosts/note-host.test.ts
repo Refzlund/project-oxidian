@@ -48,7 +48,7 @@ const { Awareness } = await import('y-protocols/awareness')
 const { yCollab } = await import('y-codemirror.next')
 const { formattingExtension } = await import('../../formatting/live-preview')
 const { markNotation } = await import('../../formatting/format-section')
-const { commentThreadAction } = await import('../../formatting/format-bar')
+const { commentThreadAction, threadButtonState } = await import('../../formatting/format-bar')
 const { writeUntrackedTo } = await import('../../sync/editor-binding')
 const { addComment, canAddComment, noteComments, noteHostOf } = await import('./note-host')
 type NoteHost = import('./note-host').NoteHost
@@ -60,11 +60,11 @@ let ids = 0
 const makeId = () => `id${String(++ids).padStart(6, '0')}`
 
 /** A note editor with comments, and what its host asked of the UI. */
-function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }) {
+function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }, settings = () => defaultSettings.comments) {
 	const drafts: Draft[] = []
 	const told: string[] = []
 	const services = {
-		settings: () => defaultSettings.comments,
+		settings,
 		gate: () => null,
 		color: () => '#ff0000',
 		writeUntracked: (view: View, edits: readonly { from: number; to: number; insert: string }[]) => writeUntrackedTo(view, sync?.ytext ?? null, edits),
@@ -163,6 +163,23 @@ describe('adding a comment', () => {
 		expect(told).toHaveLength(4)
 		select(view, 'text')
 		expect(canAddComment(view, defaultSettings.comments)).toBe(true)
+		view.destroy()
+	})
+})
+
+describe('with comments turned off', () => {
+	test('the format bar shows no "Add comment thread" button, and the action does nothing', async () => {
+		let comments = defaultSettings.comments
+		const { view, drafts } = noteEditor('Some text here', undefined, () => comments)
+		await hostOf(view)
+		select(view, 'text')
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: false })
+
+		comments = { ...defaultSettings.comments, enabled: false }
+		expect(threadButtonState(view)).toEqual({ hidden: true, disabled: true })
+		expect(canAddComment(view, comments)).toBe(false)
+		view.state.facet(commentThreadAction)!.run(view)
+		expect(drafts).toHaveLength(0)
 		view.destroy()
 	})
 })
