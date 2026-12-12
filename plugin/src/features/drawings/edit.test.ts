@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, selectionFor, toClipboard, ungroup } from './edit'
+import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, Drawing, DrawingElement, PathElement } from './model'
 
@@ -113,5 +114,52 @@ describe('merging two edited copies', () => {
 
 		const quiet = mergeDrawings(base, { version: 1, elements: [rect('a', 10)] }, base)
 		expect(quiet.drawing.elements.map((e) => e.id)).toEqual(['a'])
+	})
+})
+
+describe("arrows attached to a host's things (a PDF's highlights)", () => {
+	// A highlight is no element: the host gives its box (`DrawingHost.attachTargets`), as `targetShape`.
+	const highlight = targetShape({ id: 'h1', x: 400, y: 200, w: 120, h: 20 })
+	const targets: AttachTargets = (id) => (id === highlight.id ? highlight : undefined)
+	/** An arrow from a shape to the highlight, routed as the editor routes it. */
+	const drawn = () => reroute([rect('a'), arrow('x', 'a', 'h1')], targets)
+
+	test("an arrow's end stays on the highlight's outline", () => {
+		const x = drawn()[1] as PathElement
+		expect(x.end).toEqual({ id: 'h1' })
+		const end = absolutePoints(x).at(-1)!
+		// Just outside the highlight's box (a few px off its top edge, along the way to the shape, which is up
+		// and to the left).
+		expect(end.x).toBeGreaterThan(highlight.x)
+		expect(end.x).toBeLessThan(highlight.x + highlight.w)
+		expect(end.y).toBeLessThan(highlight.y)
+		expect(end.y).toBeGreaterThan(highlight.y - 4)
+	})
+
+	test("without the host's things it's an attachment to nothing, and lets go, as for a deleted shape", () => {
+		expect((reroute([rect('a'), arrow('x', 'a', 'h1')])[1] as PathElement).end).toBeUndefined()
+	})
+
+	test('it stays attached while other things move, change or go', () => {
+		const els = drawn()
+		expect((moveBy(els, new Set(['a']), 0, 30, targets)[1] as PathElement).end).toEqual({ id: 'h1' })
+		expect((update(els, new Set(['a']), (el) => ({ ...el, stroke: 'red' }), targets)[1] as PathElement).end).toEqual({ id: 'h1' })
+		expect((remove([...els, rect('b', 900)], new Set(['b']), targets)[1] as PathElement).end).toEqual({ id: 'h1' })
+	})
+
+	test('moving the arrow alone lets go of the highlight, as of a shape', () => {
+		const free = moveBy(drawn(), new Set(['x']), 5, 5, targets)[1] as PathElement
+		expect(free.start).toBeUndefined()
+		expect(free.end).toBeUndefined()
+	})
+
+	test("an arrow's end over a highlight finds it, under the shapes", () => {
+		const shapes = [rect('a'), rect('over', 400, 190, { w: 40, h: 40 })]
+		const over = withTargetsBelow(shapes, [{ id: 'h1', x: 400, y: 200, w: 120, h: 20 }])
+		expect(attachableAt(over, { x: 480, y: 210 }, '')?.id).toBe('h1')
+		// (Where a shape covers it, the shape is what the end meets.)
+		expect(attachableAt(over, { x: 410, y: 210 }, '')?.id).toBe('over')
+		// (Without the host's things, it's the shapes alone.)
+		expect(withTargetsBelow(shapes, undefined)).toBe(shapes)
 	})
 })

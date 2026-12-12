@@ -144,6 +144,39 @@ export interface SpreadsheetsSettings {
 	flashFillPreview: boolean
 }
 
+export const pdfThemeModes = ['theme', 'original', 'sepia'] as const
+export type PdfThemeMode = (typeof pdfThemeModes)[number]
+export const pdfLayouts = ['column', 'spread', 'spread-cover', 'row', 'grid'] as const
+export type PdfLayout = (typeof pdfLayouts)[number]
+
+/** PDFs open in Oxidian's own view (`features/pdf`; see `Docs/PDFs (design).md`). */
+export interface PdfSettings {
+	/** PDFs open in Oxidian's view, `![[x.pdf]]` embeds are Oxidian's, and the PDF tools are on. */
+	enabled: boolean
+	/** How pages look in dark themes when a PDF has no mode of its own. */
+	darkMode: PdfThemeMode
+	/** How pages look in light themes when a PDF has no mode of its own. */
+	lightMode: PdfThemeMode
+	/** Photos and pictures keep their colours in Theme mode. */
+	keepPictures: boolean
+	/** The layout a PDF opens in when this device has none saved for it. */
+	layout: PdfLayout
+	/** Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer and Notebook Navigator. */
+	hideCompanions: boolean
+	/** Bookmarks are also added to Obsidian's core Bookmarks. */
+	coreBookmarks: boolean
+	/** The quote source label: `{author}`, `{title}`, `{file}`, `{page}`. */
+	sourceLabel: string
+	/** Extra copy formats for the selection pop-up: one per line, `Name: template` (`{text}`, `{link}`, `{source}`). */
+	copyFormats: string
+	/** The folder holding snippets (signatures, stamps). */
+	snippetsFolder: string
+	/** The layers `![[x.pdf…]]` embeds show by default: a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`. */
+	embedLayers: string
+	/** OCR languages (Tesseract codes), comma-separated. */
+	ocrLanguages: string
+}
+
 export interface AutoScrollSettings {
 	/** The middle mouse button scrolls like in a web browser, instead of selecting text in the editor. */
 	enabled: boolean
@@ -207,6 +240,7 @@ export interface OxidianSettings {
 	drawings: DrawingsSettings
 	spreadsheets: SpreadsheetsSettings
 	autoScroll: AutoScrollSettings
+	pdf: PdfSettings
 	integrations: IntegrationsSettings
 	calendar: CalendarPluginSettings
 	/** Property names (lowercase) the plugin has given a type once; it never sets them again. Not shown in settings. */
@@ -310,6 +344,21 @@ export const defaultSettings: OxidianSettings = {
 		flashFillPreview: true
 	},
 	autoScroll: { enabled: true },
+	// Arthur's choices of 2026-12-12 (Docs/PDFs (design).md): theme colours by default in dark themes, companions hidden.
+	pdf: {
+		enabled: true,
+		darkMode: 'theme',
+		lightMode: 'theme',
+		keepPictures: true,
+		layout: 'column',
+		hideCompanions: true,
+		coreBookmarks: true,
+		sourceLabel: '{author}, *{title}*, p. {page}',
+		copyFormats: '',
+		snippetsFolder: 'Oxidian/Snippets',
+		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',
+		ocrLanguages: 'dan,eng'
+	},
 	integrations: {
 		notebookNavigator: true
 	},
@@ -356,6 +405,11 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
+		pdf: section(data.pdf, defaultSettings.pdf, {
+			darkMode: oneOf(pdfThemeModes),
+			lightMode: oneOf(pdfThemeModes),
+			layout: oneOf(pdfLayouts)
+		}),
 		integrations: section(data.integrations, defaultSettings.integrations),
 		calendar: section(data.calendar, defaultSettings.calendar, {
 			remindOnThisDevice: oneOf(remindModes),

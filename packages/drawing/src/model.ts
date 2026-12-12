@@ -6,9 +6,17 @@ import type { MindLink } from './mind';
 
 export const drawingVersion = 1;
 
-export type BoxType = 'rectangle' | 'ellipse' | 'diamond' | 'frame' | 'text' | 'image' | 'icon' | 'chart' | 'plot';
-export type PathType = 'line' | 'arrow';
-export type ElementType = BoxType | PathType | 'stroke';
+/**
+ * The kinds of box: shapes, frames, texts, pictures, charts, plots, and the parts of PDFs a drawing can hold
+ * (`pdf`, a region of a page; `quote`, a passage's text with its source).
+ */
+export const boxTypes = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'pdf', 'quote'] as const;
+export type BoxType = (typeof boxTypes)[number];
+export const pathTypes = ['line', 'arrow'] as const;
+export type PathType = (typeof pathTypes)[number];
+/** Every kind of element a drawing holds: what `isElement` accepts. */
+export const elementTypes = [...boxTypes, ...pathTypes, 'stroke'] as const;
+export type ElementType = (typeof elementTypes)[number];
 
 /** Settings of a shape that can be set to an expression instead of a number (see `bindings.ts`). */
 export const bindableKeys = ['x', 'y', 'w', 'h', 'angle', 'stroke', 'fill'] as const;
@@ -89,6 +97,27 @@ export interface BoxElement extends Base {
 	plot?: string;
 	/** Its place in a mind map, when it's one of its ideas (`mindmap.ts`); a root's holds the map's look. */
 	mind?: MindLink;
+	/** A `pdf` or `quote` element's source: a link to the PDF's passage or region (`[[Paper.pdf#page=3&rect=…]]`). */
+	link?: string;
+}
+
+/**
+ * A region of a PDF's page on the canvas: a box showing what `link` points at
+ * (`[[Paper.pdf#page=3&rect=72,640,410,652]]`).
+ */
+export interface PdfElement extends BoxElement {
+	type: 'pdf';
+	link: string;
+}
+
+/**
+ * A quote: a box showing a passage's text (`text`, Markdown) with a source line under it, from `link`
+ * (`[[Paper.pdf#page=3&selection=…|Smith 2020, p. 3]]`).
+ */
+export interface QuoteElement extends BoxElement {
+	type: 'quote';
+	text: string;
+	link: string;
 }
 
 /** A function plot on the canvas: a box drawing the curves its `plot` text describes. */
@@ -167,6 +196,10 @@ export const isIcon = (el: DrawingElement): el is BoxElement & { type: 'icon' } 
 export const isChart = (el: DrawingElement): el is ChartElement => el.type === 'chart';
 /** A function plot on the canvas (`plot-element.ts`). */
 export const isPlot = (el: DrawingElement): el is PlotElement => el.type === 'plot';
+/** A region of a PDF's page on the canvas. */
+export const isPdf = (el: DrawingElement): el is PdfElement => el.type === 'pdf';
+/** A quote from a PDF, with its source. */
+export const isQuote = (el: DrawingElement): el is QuoteElement => el.type === 'quote';
 /** Shapes that arrows attach to (images, icons and charts too). */
 export const isAttachable = (el: DrawingElement) => isBox(el) && el.type !== 'frame';
 
@@ -178,16 +211,22 @@ export function newId(random: () => number = Math.random): string {
 	return id;
 }
 
-/** Checks the parts of an element the editor relies on; anything else is kept untouched. */
+/**
+ * Checks the parts of an element the editor relies on; anything else is kept untouched. So fields another
+ * format adds stay with the element: a PDF's companion note stores drawing elements with their `page` and
+ * `map`, and accepts them with this check as they are.
+ */
 export function isElement(value: unknown): value is DrawingElement {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
 	const el = value as Record<string, unknown>;
-	const known = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'line', 'arrow', 'stroke'];
-	if (typeof el.id !== 'string' || !el.id || !known.includes(el.type as string)) return false;
+	if (typeof el.id !== 'string' || !el.id || !(elementTypes as readonly string[]).includes(el.type as string)) return false;
 	for (const key of ['x', 'y', 'w', 'h']) if (typeof el[key] !== 'number' || !Number.isFinite(el[key])) return false;
 	// (A chart's definition is checked where it's drawn, so a newer kind of data still loads and moves.)
 	if (el.type === 'plot' && typeof el.plot !== 'string') return false;
 	if (el.type === 'chart' && (typeof el.chart !== 'object' || el.chart === null || Array.isArray(el.chart))) return false;
+	// (What a PDF part shows comes from its link; a quote's words are its own, kept for when the PDF is away.)
+	if ((el.type === 'pdf' || el.type === 'quote') && typeof el.link !== 'string') return false;
+	if (el.type === 'quote' && typeof el.text !== 'string') return false;
 	if (el.type === 'line' || el.type === 'arrow' || el.type === 'stroke') {
 		if (!Array.isArray(el.points) || el.points.some((p) => !Array.isArray(p) || p.some((n) => typeof n !== 'number'))) return false;
 	}
@@ -233,5 +272,8 @@ export function withoutFormatting(text: string): string {
 /** Whether a text has words in it: more than blank space and a rules section (an emptied table's, say). */
 export const hasWords = (text: unknown): text is string => typeof text === 'string' && splitOwnRules(text).body.trim() !== '';
 
-/** Elements with text in them, in the order they are saved. */
-export const textsOf = (drawing: Drawing) => drawing.elements.filter((el) => hasWords(el.text));
+/**
+ * Elements with text in them, in the order they are saved: what Variables scans. Not quotes: their words
+ * are a source's, never a calculation (the text section still lists them, `sectionTexts`).
+ */
+export const textsOf = (drawing: Drawing) => drawing.elements.filter((el) => el.type !== 'quote' && hasWords(el.text));
