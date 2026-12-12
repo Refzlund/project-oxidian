@@ -8,6 +8,7 @@
 import { describe, expect, test } from 'bun:test'
 import { brentMin, minimize1D, noHigher } from './minimize-1d'
 import { halton, minimizeND, sharpenND, unbounded, type Box } from './minimize-nd'
+import { solve } from '../../variables/solve'
 import { newtonRoot, rootInBracket, searchRoot, secantRoot } from './roots'
 
 /** The root of an outcome, failing the test when there is none. */
@@ -36,6 +37,9 @@ describe('roots', () => {
 
 	test('a pole or a jump changes sign without a root', () => {
 		expect(rootInBracket((x) => 1 / x, -1, 2, 'brent')).toEqual({ failure: 'discontinuous' })
+		// An end at the pole itself is +∞, next to which the pole's huge values would look tiny.
+		expect(rootInBracket((x) => 1 / x, -0.025, 0, 'brent')).toEqual({ failure: 'discontinuous' })
+		expect(searchRoot((x) => 1 / x)).toEqual({ failure: 'no-root' })
 		expect(rootInBracket((x) => (x < 0.3 ? -1 : 1), 0, 1, 'bisection')).toEqual({ failure: 'discontinuous' })
 		// (SIGN(x − 0.3) is a root: it is 0 at the float 0.3, which bisection reaches.)
 		expect(rootInBracket((x) => Math.sign(x - 0.3), 0, 1, 'bisection')).toEqual({ root: 0.3 })
@@ -56,13 +60,53 @@ describe('roots', () => {
 		expect(newtonRoot(Math.exp, 0)).toEqual({ failure: 'no-root' })
 		expect(secantRoot((x) => Math.exp(x), 0)).toEqual({ failure: 'no-root' })
 		expect(searchRoot((x) => x * x + 1e-6)).toEqual({ failure: 'no-root' })
+		// EXP(−x) underflows to exactly 0 past 745: no root there.
+		expect(searchRoot((x) => Math.exp(-x))).toEqual({ failure: 'no-root' })
 	})
 
 	test('the search takes the root nearest 0 and looks past [−10, 10] when it must', () => {
 		expect(rootOf(searchRoot((x) => (x - 3) * (x + 2) * (x - 0.5)))).toBeCloseTo(0.5, 15)
+		expect(rootOf(searchRoot((x) => x * x - 4))).toBe(2)
 		expect(rootOf(searchRoot((x) => x - 12345.678))).toBeCloseTo(12345.678, 9)
 		expect(rootOf(searchRoot((x) => Math.log(x) - 1))).toBeCloseTo(Math.E, 14)
 	})
+})
+
+describe("the search against the note's own equation solver (`variables/solve.ts`)", () => {
+	// The two differ only in the last digits: the note's solver rounds its root to 12 significant digits
+	// where that fits as well (`clean`), the search doesn't. Which root they pick, whether there is one, and
+	// poles, underflow and double roots agree over this corpus.
+	const corpus: [string, (x: number) => number][] = [
+		['x³ − 2x − 5', (x) => x ** 3 - 2 * x - 5],
+		['cos x − x', (x) => Math.cos(x) - x],
+		['x² − 4', (x) => x * x - 4],
+		['(x − 3)²', (x) => (x - 3) ** 2],
+		['eˣ − 10', (x) => Math.exp(x) - 10],
+		['ln x − 1', (x) => Math.log(x) - 1],
+		['sin x', Math.sin],
+		['x − 12345.678', (x) => x - 12345.678],
+		['1/x', (x) => 1 / x],
+		['x² + 1', (x) => x * x + 1],
+		['tan x − 1', (x) => Math.tan(x) - 1],
+		['x³ − x', (x) => x ** 3 - x],
+		['e⁻ˣ', (x) => Math.exp(-x)],
+		['(x − 1)(x − 2)(x − 3)', (x) => (x - 1) * (x - 2) * (x - 3)],
+		['√x − 3', (x) => Math.sqrt(x) - 3],
+		['2ˣ − 10⁶', (x) => 2 ** x - 1e6],
+		['x⁵ + x + 1', (x) => x ** 5 + x + 1]
+	]
+
+	test.each(corpus)('%s', (_, f) => {
+		const mine = searchRoot(f)
+		const theirs = solve((x) => {
+			const y = f(x)
+			return Number.isFinite(y) ? y : null
+		})
+		if (theirs === null) return expect(mine).toEqual({ failure: 'no-root' })
+		expect(Math.abs(rootOf(mine) - theirs)).toBeLessThanOrEqual(1e-11 * Math.max(1, Math.abs(theirs)))
+	})
+
+	test('the corpus is all there', () => expect(corpus.length).toBe(17))
 })
 
 describe('minimum in one variable', () => {

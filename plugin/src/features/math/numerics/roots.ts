@@ -64,7 +64,9 @@ export function rootInBracket(f: RealFunction, a: number, b: number, method: 'br
 	if (!(Math.sign(fa) * Math.sign(fb) < 0)) return { failure: 'same-sign' }
 	const root = method === 'brent' ? brentRoot(f, a, b, fa, fb) : bisect(f, a, b, fa)
 	const near = Math.abs(f(root))
-	return continuous(near, Math.max(Math.abs(fa), Math.abs(fb))) ? { root } : { failure: 'discontinuous' }
+	// The far side is the ends' finite values: an infinite end (1/x at 0) would make anything look tiny next to it.
+	const far = Math.max(...[fa, fb].filter(Number.isFinite).map(Math.abs))
+	return continuous(near, far) ? { root } : { failure: 'discontinuous' }
 }
 
 /** Bisection down to neighbouring floats; f(a) and f(b) differ in sign. Returns the end with the smaller |f|. */
@@ -185,7 +187,8 @@ function settled(f: RealFunction, x: number, fx: number, scale: number): RootOut
 }
 
 /**
- * @description A root with nothing given: the sign change nearest 0 on [−10, 10], widening ten times at a
+ * @description A root with nothing given: the sign change nearest 0 on [−10, 10] (the positive one of two as
+ * near), widening ten times at a
  * time; without any, a point where |f| dips to (nearly) 0 (a double root, such as x² at 0, never changes
  * sign). Poles and jumps are skipped.
  * @returns the root, or `no-root` when none was seen out to ±1E10
@@ -207,15 +210,19 @@ export function searchRoot(f: RealFunction): RootOutcome {
 			const xs = Array.from({ length: steps + 1 }, (_, i) => (i === steps ? to : from + ((to - from) * i) / steps))
 			const ys = xs.map(f)
 			for (let i = 0; i < xs.length; i++) {
-				if (ys[i] === 0) found.push(xs[i])
-				else if (i > 0 && Math.sign(ys[i]) * Math.sign(ys[i - 1]) < 0) {
+				// An exact 0 counts where f isn't 0 on both sides: EXP(−x) underflows to 0 past x ≈ 745 and has no
+				// root there (the note's own solver, `variables/solve.ts`, refuses it the same way).
+				if (ys[i] === 0) {
+					if (ys[i - 1] !== 0 && ys[i + 1] !== 0) found.push(xs[i])
+				} else if (i > 0 && Math.sign(ys[i]) * Math.sign(ys[i - 1]) < 0) {
 					const inside = rootInBracket(f, Math.min(xs[i - 1], xs[i]), Math.max(xs[i - 1], xs[i]), 'brent')
 					if ('root' in inside) found.push(inside.root)
 				}
 			}
 			if (found.length === 0) found.push(...touching(f, xs, ys))
 		}
-		if (found.length > 0) return { root: found.reduce((best, x) => (Math.abs(x) < Math.abs(best) ? x : best)) }
+		// The nearest 0; of two as near (±2 for x² = 4), the positive one, as a square root is.
+		if (found.length > 0) return { root: found.reduce((best, x) => (Math.abs(x) < Math.abs(best) || (Math.abs(x) === Math.abs(best) && x > best) ? x : best)) }
 		inner = outer
 	}
 	return { failure: 'no-root' }
@@ -232,7 +239,8 @@ function touching(f: RealFunction, xs: number[], ys: number[]): number[] {
 		const here = size(ys[i])
 		const left = size(ys[i - 1])
 		const right = size(ys[i + 1])
-		if (!(here <= left && here <= right && here < Number.POSITIVE_INFINITY)) continue
+		// Strictly lower than both neighbours: a stretch where f has underflowed to 0 is no dip.
+		if (!(here < left && here < right)) continue
 		const dip = brentMin((x) => Math.abs(f(x)), xs[i - 1], xs[i + 1])
 		if (dip.fx <= 1e-12 * Math.max(left, right)) roots.push(dip.x)
 	}
