@@ -10,7 +10,8 @@ import { settle, useTestDom, window } from './test-dom'
 useTestDom()
 const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
 const { refocusField } = await import('./field-widget')
-const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
+const { escapeLeavesField } = await import('./escape-leaves-field')
+const { body, editor, fieldsOf, keyInField, keyInNote, pressInField, runtime, shown, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
 /**
@@ -705,6 +706,26 @@ describe('in a note', () => {
 		remove = runtime.configureField((field) => configureTyping(field, new Set()))
 	})
 	afterAll(() => remove())
+
+	test('Escape that leaves the field (a drawing’s text) ends the last word, and writes it, before the note has the focus', async () => {
+		// The focus leaving sends the field its `focusout`, which ends a word and writes the field too; held back
+		// here, as when the focus wasn't in the field, so only the key can.
+		const doc = window.document as unknown as Document
+		const held = (event: Event) => event.stopPropagation()
+		doc.addEventListener('focusout', held, true)
+		try {
+			const view = editor('Area $5$| now', { before: [escapeLeavesField.of(true)] })
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, ' km')
+			// Nothing waited for: the unit is in the note as the cursor lands after the formula.
+			pressInField(field, 'Escape')
+			expect(shown(view)).toBe('Area $5\\,\\mathrm{km}$| now')
+			view.destroy()
+		} finally {
+			doc.removeEventListener('focusout', held, true)
+		}
+	})
 
 	test('Backspace right after a word’s conversion gives the letters back, and typing goes on after them', async () => {
 		const view = editor('Area $x$| now')
