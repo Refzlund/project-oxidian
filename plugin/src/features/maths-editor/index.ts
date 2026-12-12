@@ -10,6 +10,7 @@ import { mathsEditorCss } from './maths-css'
 import { loadMathRuntime, type MathRuntime } from './mathlive-runtime'
 import { mathsPalette, type PaletteConfig } from './palette/palette-button'
 import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type InputDevice } from './phone-keyboard'
+import { drawRenderedMaths, readingViewOrder } from './reading-view'
 
 /*
 	──────────────────────────────
@@ -72,9 +73,9 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 
 /**
  * @description Starts each part of the maths editor on a loaded runtime: typing conversions and copy and
- * paste in every field, the maths keyboard where it may show, and the Live Preview editor, `$$` and the
- * palette in every editor. Side effects: the runtime's field steps, the keyboard's set-up (undone on
- * unload), and the plugin's editor extensions.
+ * paste in every field, the maths keyboard where it may show, maths drawn in rendered Markdown, and the
+ * Live Preview editor, `$$` and the palette in every editor. Side effects: the runtime's field steps,
+ * the keyboard's set-up (undone on unload), a Markdown post-processor, and the plugin's editor extensions.
  * @param plugin - the plugin (its settings are read as each field is made, and as they change)
  * @param runtime - MathLive, loaded
  * @param openPopover - draws the palette's popover (`openPalettePopover`)
@@ -88,6 +89,9 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 		plugin.register(() => keyboard.dispose())
 		runtime.configureField(keyboard.configure)
 	}
+	// Reading view, embeds, hover previews, and the Markdown Live Preview draws as widgets (a callout, a
+	// table's cells): all go through Obsidian's Markdown renderer.
+	plugin.registerMarkdownPostProcessor((el) => drawRenderedMaths(el, runtime), readingViewOrder)
 	const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 	plugin.registerEditorExtension([
 		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, isLivePreview }),

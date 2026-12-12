@@ -16,6 +16,7 @@ const { mathsEditorConfig } = await import('./live-preview')
 const { loadMathRuntime } = await import('./mathlive-runtime')
 const { paletteBarClass } = await import('./palette/palette-css')
 const { keyboardLayouts } = await import('./phone-keyboard')
+const { readingViewOrder } = await import('./reading-view')
 const { importMathLive } = await import('./test-dom')
 const { body, testStyles } = await import('./test-editor')
 type Extension = import('@codemirror/state').Extension
@@ -40,7 +41,8 @@ function fakePlugin() {
 			}
 		},
 		register: mock((disposer: () => void) => disposers.push(disposer)),
-		registerEditorExtension: mock((_extension: Extension) => {})
+		registerEditorExtension: mock((_extension: Extension) => {}),
+		registerMarkdownPostProcessor: mock((_processor: (el: HTMLElement) => void, _sortOrder?: number) => {})
 	}
 	started.push({ dispose: () => disposers.forEach((disposer) => disposer()) })
 	return { plugin, listeners }
@@ -94,6 +96,17 @@ describe('starting the maths editor', () => {
 		expect(listeners.size).toBe(1)
 		view.destroy()
 		expect(listeners.size).toBe(0)
+	})
+
+	test('rendered Markdown’s maths (Reading view, embeds) is drawn by Oxidian, before Obsidian’s own', async () => {
+		const { plugin } = await start()
+		expect(plugin.registerMarkdownPostProcessor).toHaveBeenCalledTimes(1)
+		const [[processor, sortOrder]] = plugin.registerMarkdownPostProcessor.mock.calls
+		expect(sortOrder).toBe(readingViewOrder)
+		const section = window.document.createElement('div') as unknown as HTMLElement
+		section.innerHTML = '<span class="math math-inline">x^2</span>'
+		processor(section)
+		expect(section.querySelector('.math')!.classList.contains('is-loaded')).toBe(true)
 	})
 
 	test('the maths keyboard is set up only where it may show, and taken down on unload (part 5)', async () => {
