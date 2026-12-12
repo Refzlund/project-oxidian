@@ -30,11 +30,13 @@ import { formatCell, formatRange, parseCell, parseSheetRangeReference, type Cell
 import { effectiveFormat } from './display'
 import { shownStyle } from './emphasis'
 import { expressionText, splitInput } from './engine/input'
+import { parseExpression } from './engine/parse'
 import { tokenize } from './engine/tokens'
 import { isCellError, type CellData, type CellError, type CellStyle, type CellValue, type NumberFormat, type SheetData, type Spreadsheet } from './model'
 import { renameSheets, rewriteFunctions } from './xlsx-input'
 import { colorToHex, columnPadding, firstCustomFormatId, pixelsPerChar, pixelsPerPoint, writeNumberFormat } from './xlsx-styles'
 import { escapeXml, xmlDeclaration, xmlElement } from './xlsx-xml'
+import { excelExpression } from './excel-formula'
 
 /** Where the writer reads calculated values: the engine's `Workbook` fits. */
 export interface CalculatedValues {
@@ -407,7 +409,7 @@ function cellXml(
 	const style = context.styles.index(shownStyle(cell), rich?.kind === 'number' ? rich.format : effectiveFormat(cell, cellOf))
 	const input = cell?.input ?? ''
 	const shape = splitInput(input)
-	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames) : null
+	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames, calculated) : null
 	const isFormula = shape.kind === 'formula' && formula !== null
 
 	let type: string | undefined
@@ -428,15 +430,23 @@ function cellXml(
 }
 
 /**
- * A formula input as Excel's formula text (no `=`): renamed sheets followed, newer functions
- * prefixed. Null when Excel can't calculate it: it reads `$variables` or other notes, uses a
- * function Excel doesn't have, or an open-ended range (`A2:B`).
+ * A formula input as Excel's formula text (no `=`): the one maths language's tree printed the way Excel reads
+ * it (`excel-formula.ts`: `-2^2` goes out as `-(2^2)`, `×` as `*`), renamed sheets followed, newer functions
+ * prefixed. Null when Excel can't calculate it: it doesn't parse, reads `$variables` or other notes, uses
+ * notation or a function Excel doesn't have, or an open-ended range (`A2:B`).
  *
  * @param input - The input cut after its expression (`expressionText`), so closing emphasis isn't read.
  * @param start - Where the expression starts in the input (after `=`, or after `$name =`).
+ * @param value - The cell's calculated value: text tells a `+` at the formula's top joined text, so it goes out as `&`.
  */
-export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>): string | null {
-	for (const token of tokenize(input, start)) {
+export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>, value?: CellValue): string | null {
+	const parsed = parseExpression(input, start)
+	if (!parsed.ok) return null
+	const expression = excelExpression(parsed.node, input, { valueIsText: typeof value === 'string' })
+	if (expression === null) return null
+
+	const formula = `=${expression}`
+	for (const token of tokenize(formula, 1)) {
 		if (token.kind === 'variable' || token.kind === 'external' || token.kind === 'invalid') return null
 		if (token.kind === 'function' && notInExcel.has(token.name)) return null
 		if (token.kind === 'reference' && token.ref.end) {
@@ -445,8 +455,8 @@ export function excelFormula(input: string, start: number, renames: ReadonlyMap<
 			if (openEnded) return null
 		}
 	}
-	const formula = renameSheets(`=${input.slice(start)}`, renames)
-	return rewriteFunctions(formula, (name) => (worksheetFunctions.has(name) ? `_xlfn._xlws.${name}` : prefixedFunctions.has(name) ? `_xlfn.${name}` : name)).slice(1)
+	const renamed = renameSheets(formula, renames)
+	return rewriteFunctions(renamed, (name) => (worksheetFunctions.has(name) ? `_xlfn._xlws.${name}` : prefixedFunctions.has(name) ? `_xlfn.${name}` : name)).slice(1)
 }
 
 /** The frozen pane of a sheet view, or nothing. */

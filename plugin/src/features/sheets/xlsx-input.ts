@@ -24,6 +24,7 @@ import { formatReference } from './engine/reference-text'
 import { tokenize, type Token } from './engine/tokens'
 import { readTypedInput } from './engine/typed-maths'
 import { functionDefinitions } from './engine/functions/registry'
+import { oneLanguageFormula } from './excel-formula'
 import { formatCodeShows } from './format-code'
 import { isRich } from '../math/value'
 import { exactText } from '../math/value-text'
@@ -159,22 +160,23 @@ function grouped(text: string): string {
 const prefixPattern = /^(?:_XLFN\.)?(?:_XLWS\.)?/
 
 /**
- * An Excel formula (as stored, without `=`) as a formula input here, or null when the engine can't
- * calculate it: it doesn't parse (structured table references, `A1#`, `@`), calls a function the
- * engine doesn't have, or names a range that didn't come along.
+ * An Excel formula (as stored, without `=`) as a formula input here, written in the one maths language so it
+ * keeps its Excel value (`-2^2` becomes `=(-2)^2`: `excel-formula.ts`). Null when the engine can't calculate
+ * it: it doesn't parse (structured table references, `A1#`, `@`), calls a function the engine doesn't have, or
+ * names a range that didn't come along.
  *
  * @param names - The named ranges the spreadsheet has, lower case.
  * @example importFormula('_xlfn.XLOOKUP(A1,B:B,C:C)', new Set()) // '=XLOOKUP(A1,B:B,C:C)'
+ * @example importFormula('-2^2', new Set()) // '=(-2)^2'
  */
 export function importFormula(text: string, names: ReadonlySet<string>): string | null {
 	const input = `=${withoutPrefixes(text)}`
-	if (!parseFormula(input).ok) return null
 	for (const token of tokenize(input, 1)) {
 		if (token.kind === 'invalid' || token.kind === 'variable' || token.kind === 'external') return null
 		if (token.kind === 'function' && !functionDefinitions.has(token.name)) return null
 		if (token.kind === 'name' && !names.has(token.name.toLowerCase())) return null
 	}
-	return input
+	return oneLanguageFormula(input)
 }
 
 /** Excel's function prefixes removed from formula text, strings left alone. */
