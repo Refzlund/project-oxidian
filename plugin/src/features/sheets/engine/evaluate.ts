@@ -183,11 +183,30 @@ function formulaBinder(ctx: EvalContext): Binder {
 		binder = {
 			variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)),
 			value: (node) => evaluate(node, ctx),
-			exactly: (node) => evaluate(node, inExactMode(ctx))
+			exactly: (node) => evaluate(node, inExactMode(ctx)),
+			withUnknowns: (names) => formulaBinder(withUnknownNames(ctx, names))
 		}
 		binders.set(ctx, binder)
 	}
 	return binder
+}
+
+/**
+ * The same context with `names` unknowns nothing assigns: what a function that binds them reads where they
+ * are its own (`Binder.withUnknowns`). A proxy, as in `inExactMode`, so a context that is a class keeps its
+ * methods' own fields.
+ */
+function withUnknownNames(ctx: EvalContext, names: readonly string[]): EvalContext {
+	return new Proxy(ctx, {
+		get(target, key) {
+			if (key === 'isUnknown') return (name: string) => names.includes(name) || target.isUnknown?.(name) === true
+			if (key === 'variable') {
+				return (name: string) => (names.includes(name) ? err('#NAME?', `$${name} is the unknown of the function it is in, so it has no value here.`) : target.variable(name))
+			}
+			const member = Reflect.get(target, key, target)
+			return typeof member === 'function' ? member.bind(target) : member
+		}
+	})
 }
 
 /**

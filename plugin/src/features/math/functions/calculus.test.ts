@@ -213,8 +213,9 @@ describe('derivatives', () => {
 		expect(await answer('GRADIENT($x^2 * $y, {$x, $y}) =')).toBe('2 $x $y, $x^2')
 	})
 
-	test('the unknown must have no value at the call’s place, as SUBS asks; a variable holding an expression is its tree', async () => {
-		expect(await answer('**$x = 3**\n\nD($x^2, $x) =')).toBe('error: D needs an unknown here, but $x has a value at this place.')
+	test('the unknown is D’s own, whatever the note assigns; a variable holding an expression is its tree', async () => {
+		expect(await answer('**$x = 3**\n\nD($x^2, $x) =')).toBe('2 $x')
+		expect(await answer('**$x = 3**\n\nD($x^2, $x, 1, $x) =')).toBe('6')
 		expect(await answer('D($x^2, 2) =')).toBe('error: D needs an unknown such as $x here.')
 		expect(await answer('**$e = EXPAND(($x + 1)^2)**\n\nD($e, $x) =')).toBe('2 $x + 2')
 	})
@@ -504,8 +505,9 @@ describe('sums and products', () => {
 		expect(await answer('PRODUCTOF($k, $k, 1, 5) =')).toBe('120')
 	})
 
-	test('the counter must have no value at the call’s place', async () => {
-		expect(await answer('**$k = 3**\n\nSUMOF($k, $k, 1, 4) =')).toBe('error: SUMOF needs an unknown here, but $k has a value at this place.')
+	test('the counter is the sum’s own, whatever the note assigns; a bound is the note’s', async () => {
+		expect(await answer('**$k = 3**\n\nSUMOF($k, $k, 1, 4) =')).toBe('10')
+		expect(await answer('**$k = 3**\n\nSUMOF($k, $k, 1, $k) =')).toBe('6')
 	})
 
 	test('in a `=` formula and a cell, ∞ as the text "∞" or "inf"', async () => {
