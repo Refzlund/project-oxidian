@@ -56,11 +56,11 @@ describe('answerPlaceAfterMaths: where the answer goes', () => {
 
 describe('maths regions in a note ask for their answers', () => {
 	test("the task's examples, with variables assigned above", () => {
-		const note = ['**$a = 3** and **$b = 4**', '$\\frac{1}{2} + \\frac{1}{3}$ =', 'Hypotenuse: $\\sqrt{a^2 + b^2}$ =', '$$\\int_0^1 x^2 \\, dx$$ ='].join('\n')
+		const note = ['**$a = 3** and **$b = 4**', '$\\frac{1}{2} + \\frac{1}{3}$ =', 'Hypotenuse: $\\sqrt{a^2 + b^2}$ =', '$$\\binom{5}{2}$$ ='].join('\n')
 		expect(answers(note)).toEqual([
 			['\\frac{1}{2} + \\frac{1}{3}', 0.8333333333333333],
 			['\\sqrt{a^2 + b^2}', 5],
-			['\\int_0^1 x^2 \\, dx', 'An integral isn\'t calculated yet: it comes with "Integrals"']
+			['\\binom{5}{2}', 10]
 		])
 	})
 
