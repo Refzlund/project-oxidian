@@ -50,3 +50,25 @@ export function limitNotice(limit: WorkLimit | undefined): string | null {
 	if (limit.marksLeftOut) return 'Slow to work out: some marks left out.'
 	return null
 }
+
+/**
+ * How many of `wanted` evaluations the time left allows this piece of work (`share` of it): all of them,
+ * or fewer, with `limit.coarser` set. One evaluation's cost is measured on the first few (`probe(k)` runs
+ * number `k`), after two untimed ones, and measuring stops at a tenth of the time left, so a slow function
+ * costs little to measure.
+ * @param share - the part of the time left this work may use (1 / the pieces still to do)
+ * @returns at least 2
+ */
+export function affordableCount(probe: (k: number) => void, wanted: number, limit: WorkLimit, share: number): number {
+	const measuring = limit.left() / 10
+	probe(0)
+	probe(1)
+	const started = limit.now()
+	let count = 0
+	while (count < 16 && 2 + count < wanted && limit.now() - started < measuring) probe(2 + count++)
+	const each = count ? (limit.now() - started) / count : 0
+	const affordable = each > 0 ? Math.floor((limit.left() * share) / each) : Infinity
+	if (wanted <= affordable) return wanted
+	limit.coarser = true
+	return Math.max(2, affordable)
+}

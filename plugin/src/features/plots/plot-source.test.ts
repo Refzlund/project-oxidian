@@ -47,7 +47,7 @@ describe('parsePlotSource', () => {
 	})
 
 	test('unreadable lines and words are problems with their line', () => {
-		const spec = parsePlotSource('y = $x\nhello there\nmark peaks\nheight: 5\nz from 1 to 2')
+		const spec = parsePlotSource('y = $x\nhello there\nmark peaks\nheight: 5\nw from 1 to 2')
 		expect(spec.problems.map((p) => p.line)).toEqual([1, 2, 3, 4])
 		expect(spec.curves).toHaveLength(1)
 	})
