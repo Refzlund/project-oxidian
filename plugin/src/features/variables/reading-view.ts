@@ -19,7 +19,10 @@ import { variableNameSource } from './reference'
 import { sectionStart } from './section-anchor'
 import {
 	answerClass,
+	answerHover,
+	answerNotice,
 	answerText,
+	noticeSpan,
 	answerValueText,
 	cellNameWarning,
 	cellNameWarningClass,
@@ -159,10 +162,18 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
 			continue
 		}
 		const value = answerValueText(answer)
+		const notice = answerNotice(answer)
+		if (notice !== null) edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: noticeSpan(answer, notice) })
 		if (answerText(answer) === null || value === null) continue
-		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: createSpan({ cls: answerClass, text: ` ${value}` }) })
+		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: answerSpan(answer, ` ${value}`) })
 	}
 	return edits
+}
+
+/** An answer's orange text, saying on hover how its units were read (`answerHover`) when there is anything to say. */
+function answerSpan(answer: Answer, text: string): HTMLElement {
+	const hover = answerHover(answer)
+	return createSpan({ cls: answerClass, text, attr: hover ? { 'aria-label': hover } : {} })
 }
 
 /**
@@ -259,8 +270,9 @@ function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
 		const edits: LineEdit[] = []
 		for (const answer of blockAnswers) {
 			const text = answerText(answer)
+			const notice = answerNotice(answer)
 			const place = placeIn(blocks[index], answer)
-			const insert = text !== null ? createSpan({ cls: answerClass, text }) : pendingAnswerElement(answer)
+			const insert = text !== null ? answerSpan(answer, text) : notice !== null ? noticeSpan(answer, notice) : pendingAnswerElement(answer)
 			if (insert && place) edits.push({ ...place, insert })
 		}
 		applyEdits(blocks[index], edits)

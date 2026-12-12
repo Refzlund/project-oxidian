@@ -33,6 +33,11 @@ export interface MathSettings {
 	livePreview: boolean
 	/** The maths editor prototype (`features/maths-editor`): formulas in Live Preview as editable maths. Read at start-up. */
 	editor: boolean
+	/**
+	 * Fetch currency rates from the European Central Bank when a note first converts a currency, and daily after
+	 * (`math/units/currency-service.ts`). Off: no request is ever made; rates already on the device still apply.
+	 */
+	currencyRates: boolean
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -212,7 +217,9 @@ export const defaultSettings: OxidianSettings = {
 		readingView: true,
 		livePreview: true,
 		// A prototype: off until Maths editor in notes ships.
-		editor: false
+		editor: false,
+		// Nothing is fetched until a note converts a currency.
+		currencyRates: true
 	},
 	variables: {
 		enabled: true,

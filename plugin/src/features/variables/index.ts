@@ -16,6 +16,7 @@ import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
 import { registerHiddenRows } from '../image-properties/hidden-style-rows'
+import { onRatesChanged } from '../math/units/currency'
 
 export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const service = new VariablesService(plugin.app)
@@ -81,6 +82,9 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 		changed()
 		rerenderReadingViews(plugin)
 	})
+	// Currency rates arrived (`math/units/currency.ts`): answers converting currencies change, anywhere. Notes
+	// aren't saved for it, so a saved answer keeps the rate it was worked out with until its note is edited.
+	plugin.register(onRatesChanged(() => service.refresh.all()))
 
 	return service
 }
