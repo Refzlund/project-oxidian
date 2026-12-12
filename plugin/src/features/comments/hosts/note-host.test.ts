@@ -169,9 +169,15 @@ describe('adding a comment', () => {
 })
 
 describe('typing in a note', () => {
-	/** Types `count` characters one keystroke at a time; resolves once the editor has measured. */
+	/**
+	 * Types `count` characters one keystroke at a time, half at the first line's end and half at the note's end
+	 * (where a comments section would start); resolves once the editor has measured.
+	 */
 	async function typeKeys(view: View, count: number) {
-		for (let i = 0; i < count; i++) typeAtFirstLineEnd(view, 'x')
+		for (let i = 0; i < count; i++) {
+			if (i % 2) typeAtFirstLineEnd(view, 'x')
+			else view.dispatch({ changes: { from: view.state.doc.length, insert: 'y' }, userEvent: 'input.type' })
+		}
 		await new Promise((resolve) => setTimeout(resolve, 20))
 	}
 
@@ -200,8 +206,8 @@ describe('typing in a note', () => {
 		const host = await hostOf(view)
 		const events: string[] = []
 		host.subscribe((what) => void events.push(what))
-		await typeKeys(view, 3)
-		expect(events.filter((what) => what === 'text')).toHaveLength(3)
+		await typeKeys(view, 4)
+		expect(events.filter((what) => what === 'text')).toHaveLength(4)
 		expect(events).toContain('layout')
 		view.destroy()
 	})
