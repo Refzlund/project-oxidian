@@ -250,6 +250,8 @@ export function treeValue(node: SymNode, values: Readonly<Record<string, number>
 /**
  * @description Whether a solution satisfies the equation: with its free constants set to a few test values,
  * F(t, y, y', y'') is ~0 at several t (derivatives by five-point differences), and the initial values hold.
+ * The t's and the differences' step are measured in the equation's own time scale (`timeScale`), so
+ * y' = 1000 y is checked over thousandths, where its solution still has a value.
  * @param F - the equation as written (see `EquationFunction`)
  * @param form - its coefficients, which size the residual allowed (the terms' sizes, not y's alone)
  */
@@ -258,14 +260,15 @@ export function satisfies(solution: SymNode, F: EquationFunction, form: LinearFo
 	const constants = Object.fromEntries(request.constants.map((name, i) => [name, [0.7, -1.3][i] ?? 0.5]))
 	const y = (t: number) => treeValue(solution, { ...constants, [request.variable]: t })
 	const start = request.initial?.t0 ?? 0
+	const scale = timeScale(form)
 	const derivatives = (t: number): number[] => {
-		const h = 1e-3 * Math.max(1, Math.abs(t))
+		const h = 1e-3 * scale * Math.max(1, Math.abs(t))
 		const [m2, m1, z, p1, p2] = [y(t - 2 * h), y(t - h), y(t), y(t + h), y(t + 2 * h)]
 		const first = (-p2 + 8 * p1 - 8 * m1 + m2) / (12 * h)
 		const second = (-p2 + 16 * p1 - 30 * z + 16 * m1 - m2) / (12 * h * h)
 		return [z, first, second].slice(0, order + 1)
 	}
-	for (const t of [start, start + 0.3, start + 0.9, start - 0.4]) {
+	for (const t of [0, 0.3, 0.9, -0.4].map((step) => start + step * scale)) {
 		const ys = derivatives(t)
 		if (!ys.every(Number.isFinite)) return false
 		const residual = F(t, ys)
@@ -277,4 +280,15 @@ export function satisfies(solution: SymNode, F: EquationFunction, form: LinearFo
 		for (const [j, value] of request.initial.values.entries()) if (!(Math.abs(ys[j] - value) <= 1e-6 * Math.max(1, Math.abs(value)))) return false
 	}
 	return true
+}
+
+/**
+ * @description How long the equation takes to change its solution much, at most 1: 1 over the largest rate its
+ * coefficients set (|k| in y' = k y; |b| and √|c| in y'' + b y' + c y = d).
+ */
+function timeScale(form: LinearForm): number {
+	const order = form.a.length - 1
+	const lead = form.a[order]
+	const rates = form.a.slice(0, order).map((coefficient, j) => Math.abs(coefficient / lead) ** (1 / (order - j)))
+	return 1 / Math.max(1, ...rates)
 }

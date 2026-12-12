@@ -47,6 +47,16 @@ describe('ODE', () => {
 		}
 	})
 
+	test('values to ten significant digits, the ones the method vouches for', () => {
+		// e = 2.718281828459…: the eleventh digit would be the method's tolerance showing.
+		expect(cell('=INDEX(ODE($y, $y, $t, 0, 1, 1, 1), 3, 2)')).toBe(2.718281828)
+	})
+
+	test('inside a search: the start is the caller\'s $y, the equation\'s $y the ODE\'s own', () => {
+		// y' = −y from y(0) = y0 has y(1) = y0 / e, which is 1 for y0 = e.
+		expect(cell('=FINDROOT(INDEX(ODE(-$y, $y, $t, 0, $y, 1, 1), 3, 2) - 1, $y, 1)') as number).toBeCloseTo(Math.E, 7)
+	})
+
 	test("a second-order equation: y'' = −y from y(0) = 1, y'(0) = 0 is cos t", () => {
 		for (const [t, y] of rows(cell('=ODE(D($y, $t, 2) == -$y, $y, $t, 0, {1, 0}, 6, 6)'))) expect(y).toBeCloseTo(Math.cos(t), 8)
 	})
@@ -136,5 +146,18 @@ describe('DSOLVE', () => {
 			expect(cell(formula)).toMatchObject({ error: '#NUM!', message: expect.stringContaining('ODE solves this one numerically') })
 		}
 		expect(cell('=DSOLVE(D($y, $t, 3) == $y, $y, $t)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('first and second order') })
+	})
+
+	test('an answer that fails its check is refused: an equation that looks linear only where it is read', () => {
+		// The extra term is 0 at the four t's the form is read at (`linearForm`), so the form reads y' = y; the
+		// check, at other t's, finds C e^t doesn't satisfy the equation.
+		const disguised = '=DSOLVE($y + ($t + 1.7) * ($t + 0.3) * ($t - 0.6) * ($t - 2.2), $y, $t)'
+		expect(cell(disguised)).toMatchObject({ error: '#NUM!', message: expect.stringContaining("couldn't check its answer") })
+	})
+
+	test('fast equations are checked over their own time scale, so a right answer is shown', () => {
+		expect(shown(cell('=DSOLVE(1000 * $y, $y, $t)'))).toBe('$C * EXP(1000 $t)')
+		expect(shown(cell('=DSOLVE(-1000 * $y, $y, $t, 0, 1)'))).toBe('EXP(-1000 $t)')
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) == -10000 * $y, $y, $t)'))).toBe('$C1 * COS(100 $t) + $C2 * SIN(100 $t)')
 	})
 })

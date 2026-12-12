@@ -58,11 +58,24 @@ describe('solveInitialValue against known solutions', () => {
 		expect(atOne[0]).toBeCloseTo(0, 9)
 		expect(atTwo[0]).toBeCloseTo(1, 9)
 	})
+
+	test('a step cut short to land on an output leaves the next one its full length', () => {
+		// Outputs in close pairs, 1E-7 apart: 2,413 evaluations measured; letting each short landing set the next
+		// step's length took 4,381.
+		let evaluations = 0
+		const outputs = Array.from({ length: 50 }, (_, i) => [i * 0.2 + 0.1, i * 0.2 + 0.1 + 1e-7]).flat()
+		const rows = solved((_, y) => (evaluations++, [-y[0]]), 0, [1], outputs)
+		expect(rows.at(-1)![0]).toBeCloseTo(Math.exp(-outputs.at(-1)!), 10)
+		expect(evaluations).toBeLessThan(3_000)
+	})
 })
 
 describe('solutions that cannot be followed', () => {
-	test("y' = y² from y(0) = 1 blows up at t = 1: stalled there, not a number", () => {
-		const result = solveInitialValue((_, y) => [y[0] ** 2], 0, [1], [0.5, 2])
+	test("y' = y² from y(0) = 1 blows up at t = 1: stalled there, not a number, and soon", () => {
+		let evaluations = 0
+		const result = solveInitialValue((_, y) => (evaluations++, [y[0] ** 2]), 0, [1], [0.5, 2])
+		// About 7,800 measured; waiting for steps too short for a float to tell from t took 144,000.
+		expect(evaluations).toBeLessThan(20_000)
 		expect(Array.isArray(result)).toBe(false)
 		const failure = result as { failure: string; at: number }
 		expect(failure.failure).toBe('stalled')
@@ -74,6 +87,12 @@ describe('solutions that cannot be followed', () => {
 		const result = solveInitialValue((_, [y]) => [y > 0 ? -1 / (2 * y) : Number.NaN], 0, [1], [0.75, 2])
 		expect(Array.isArray(result)).toBe(false)
 		expect((result as { at: number }).at).toBeGreaterThan(0.99)
+	})
+
+	test('an infinite slope is a blow-up too, not a missing value', () => {
+		const result = solveInitialValue((t) => [t > 0.5 ? Number.POSITIVE_INFINITY : 1], 0, [0], [1])
+		expect((result as { failure: string }).failure).toBe('stalled')
+		expect((result as { at: number }).at).toBeCloseTo(0.5, 9)
 	})
 
 	test('f without a value at the start fails there', () => {
