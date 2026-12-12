@@ -82,13 +82,13 @@ function plain(value: unknown): unknown {
 function agree(a: unknown, b: unknown): boolean {
 	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => agree(x, b[i]))
 	if (typeof a === 'number' && typeof b === 'number') return a === b || Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a))
-	if (isPart(a, 're') && isPart(b, 're')) return agree(a.re, b.re) && agree(a.im, b.im)
+	if (isPart(a, 're') && isPart(b, 're') && isPart(a, 'im') && isPart(b, 'im')) return agree(a.re, b.re) && agree(a.im, b.im)
 	if (isPart(a, 'error') && isPart(b, 'error')) return a.error === b.error
 	return a === b
 }
 
 /** Whether a plain answer is an object with this key (a complex number's parts, an error's code). */
-const isPart = <K extends string>(value: unknown, key: K): value is Record<K | 'im', unknown> => typeof value === 'object' && value !== null && !Array.isArray(value) && key in value
+const isPart = <K extends string>(value: unknown, key: K): value is Record<K, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value) && key in value
 
 /**
  * Whether a formula or calculation reads a value as text: it joins with `&` or calls a Text function (LEN,

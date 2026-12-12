@@ -81,6 +81,9 @@ describe('literals inside EXACTLY', () => {
 		expect(literalText('1e308')).toEqual({})
 		expect(literalText('1.234567e-320')).toEqual({ text: '1.234567e-320' })
 		expect(literalText('2.3e-308')).toEqual({})
+		// The same without an exponent: 400 zeros written out.
+		expect(literalText(`1${'0'.repeat(400)}`)).toEqual({ text: `1${'0'.repeat(400)}` })
+		expect(literalText(`0.${'0'.repeat(400)}1`)).toEqual({ text: `0.${'0'.repeat(400)}1` })
 		const parsed = parseFormula('=98765432109876543210')
 		expect(parsed.ok && parsed.node).toMatchObject({ type: 'number', text: '98765432109876543210' })
 		expect(parseStrict('98765432109876543210 + 0.1')).toMatchObject({ left: { text: '98765432109876543210' }, right: { type: 'number', value: 0.1 } })
@@ -93,6 +96,8 @@ describe('literals inside EXACTLY', () => {
 		expect(formula('=EXACTLY(2e308 / 2e307)')).toBe('10')
 		expect(formula('=EXACTLY(0.1e-330 * 10^331)')).toBe('1')
 		expect(note('EXACTLY(1.234567e-320 * 10^326)')).toBe('1234567')
+		expect(note(`EXACTLY(1${'0'.repeat(400)} / 10^399)`)).toBe('10')
+		expect(formula(`=EXACTLY(0.${'0'.repeat(400)}1 * 10^401)`)).toBe('1')
 		// Outside EXACTLY it is the float it always was.
 		expect(note('1e-400')).toBe('0')
 	})
