@@ -358,6 +358,15 @@ describe('integrals', () => {
 		expect('table' in data && data.table.rows).toEqual([['Area', 8 / 3]])
 	})
 
+	test('a chart’s data cell calls one itself, waiting for its answer as a calculation does', async () => {
+		const note = '**$side = 3**\n'
+		const evaluation = await evaluated(note)
+		const context = { position: note.length, resolverAt: (position: number) => evaluation.resolverAt(position) }
+		const read = () => resolveData({ rows: [['INTEGRAL($x^2, $x, 0, $side)', 'SUMOF(1/2^$k, $k, 0, ∞)']] }, context)
+		const data = await settled(read, (result) => 'table' in result && result.problems.length > 0)
+		expect('table' in data && data.table.rows).toEqual([[9, 2]])
+	})
+
 	test('an antiderivative written in calculates again (D of it is the integrand) and is saved as its exact text', async () => {
 		expect(await written('INTEGRAL(EXP(-\\$x^2), \\$x) =')).toBe(' ERF($x) * SQRT(PI()) / 2')
 		const antiderivative = (await written('INTEGRAL(\\$x * EXP(\\$x), \\$x) =')).trim()

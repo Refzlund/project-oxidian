@@ -17,8 +17,9 @@
 	→ KEY: a formula that meets an answer still being worked out (`#BUSY!`) stops at once with it, so the
 	  calculation shows as pending and runs again when the answer arrives. A formula whose worker function
 	  reads the unknown would ask a new job at every point, so `workerCallReading` refuses it beforehand.
-	→ NOTE: `math/numerics`' `formula-of.ts` (MINIMIZE, FINDROOT) does the same for its searches; the two can
-	  share one once both are on `next`.
+	→ TODO(calculus residual: one formula-of-x module): `math/functions/formula-of.ts` (MINIMIZE, FINDROOT)
+	  does the same for its searches, with limits shared by nested searches; this file should become a use of
+	  it. Kept apart while the two branches landed separately.
 */
 
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
