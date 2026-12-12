@@ -574,7 +574,7 @@ function writeBookmarks(doc: PDFDocument, bookmarks: (ExportItem & { kind: 'book
 /** Loads fontkit and embeds a font as a subset, or Helvetica without one. */
 async function loadFont(doc: PDFDocument, font: Uint8Array | undefined): Promise<PDFFont> {
 	if (!font) return doc.embedFont(StandardFonts.Helvetica)
-	// fontkit (~0.8 MB) is evaluated only when a font is given.
+	// fontkit (376 KB minified) is evaluated only when a font is given.
 	const { default: fontkit } = await import('@cantoo/fontkit')
 	doc.registerFontkit(fontkit)
 	return doc.embedFont(font, { subset: true })

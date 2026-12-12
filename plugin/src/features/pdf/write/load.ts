@@ -8,9 +8,9 @@
 
 	→ KEY: this is the only module in `write/` that is safe to import from code that runs when Oxidian
 	  starts. pdf-lib is reached through `import()` only, so the build (one file, `codeSplitting: false`)
-	  evaluates its ~0.9 MB only when a tool first runs. Every other `write/` module imports pdf-lib
-	  directly, so the plugin must reach them through `import()` too (as `maths-editor/index.ts` does for
-	  MathLive). `load.test.ts` fails if a static pdf-lib import lands here.
+	  evaluates it only when a tool first runs (with the rest of `write/`: 663 KB minified). Every other
+	  `write/` module imports pdf-lib directly, so the plugin must reach them through `import()` too (as
+	  `maths-editor/index.ts` does for MathLive). `load.test.ts` fails if a static pdf-lib import lands here.
 	→ GOTCHA: pdf-lib writes an encrypted file's copy WITHOUT encryption unless told otherwise, which
 	  would silently strip a password and sync an open file everywhere. So `openForWrite` always reports
 	  the encryption it found, and `encrypt.ts` `reencryptLike` puts it back.
