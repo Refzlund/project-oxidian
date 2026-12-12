@@ -192,3 +192,33 @@ describe('revealing a thread', () => {
 		expect(await host.reveal('nowhere1')).toBe(false)
 	})
 })
+
+/*
+	The layers take no presses themselves (happy-dom never hit-tests, so the rules are read from `styles.css`):
+	the cards' layer covers the whole sheet view or block, above the cells and the in-place pencil.
+*/
+describe('the comment layers let presses through to the sheet (mutant: a layer over the sheet taking every press)', () => {
+	/** The declarations of the rule whose selector is exactly `selector`, whitespace folded. */
+	async function rule(selector: string): Promise<string> {
+		const css = (await Bun.file(new URL('../../../styles.css', import.meta.url)).text()).replace(/\s+/g, ' ')
+		const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+		const found = new RegExp(`(?:^|[}/] )${escaped} \\{([^}]*)\\}`).exec(css)
+		if (!found) throw new Error(`no rule for ${selector}`)
+		return found[1]
+	}
+
+	test('the cards’ layer over the view and blocks takes no presses; the pop-overs take their own', async () => {
+		expect(await rule('.oxidian-sheet-comments-pane')).toContain('pointer-events: none;')
+		expect(await rule('.oxidian-comments-popover')).toContain('pointer-events: auto;')
+	})
+
+	test('the pins’ layer over the cells takes no presses; its pins and cell triangles do', async () => {
+		expect(await rule('.oxidian-sheet-comment-layer')).toContain('pointer-events: none;')
+		expect(await rule('.oxidian-sheet-comment-layer .oxidian-comments-pin')).toContain('pointer-events: auto;')
+	})
+
+	test('a drawing’s overlay is the same: no presses on the layer, its pins take their own', async () => {
+		expect(await rule('.oxidian-drawing-overlay')).toContain('pointer-events: none;')
+		expect(await rule('.oxidian-drawing-overlay .oxidian-comments-pin')).toContain('pointer-events: auto;')
+	})
+})

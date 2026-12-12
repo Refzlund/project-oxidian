@@ -5258,6 +5258,11 @@ button.oxidian-comments-card:hover {
 	pointer-events: none;
 }
 
+/* (The layer takes no presses; its pins and whole-cell triangles take their own, as in a drawing's overlay.) */
+.oxidian-sheet-comment-layer .oxidian-comments-pin {
+	pointer-events: auto;
+}
+
 .oxidian-sheet-comments {
 	position: absolute;
 	left: 0;
@@ -5270,10 +5275,13 @@ button.oxidian-comments-card:hover {
 	position: relative;
 }
 
+/* The cards' layer over the whole view (or block). It takes no presses itself, or it would take every press,
+   wheel and hover meant for the cells and the in-place pencil under it; the pop-overs take their own. */
 .oxidian-sheet-comments-pane {
 	position: absolute;
 	inset: 0;
 	z-index: 20;
+	pointer-events: none;
 }
 
 /* ──────────────────────────────
