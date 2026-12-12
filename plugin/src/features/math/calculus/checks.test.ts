@@ -36,6 +36,29 @@ describe('a derivative checked against the numbers', () => {
 		expect(agree(0, 1e-6, 1e-5)).toBe(true)
 	})
 
+	test('∞ agrees only with ∞ of the same sign, NaN with nothing, and an unknown slack lets nothing agree', () => {
+		// The tolerance grows with the larger number: measured the plain way, ∞ agreed with every number.
+		for (const number of [0, 1, -3, 1e308]) {
+			for (const infinite of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+				expect(agree(infinite, number)).toBe(false)
+				expect(agree(number, infinite)).toBe(false)
+				expect(agree(number, infinite, 1)).toBe(false)
+			}
+		}
+		expect(agree(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)).toBe(true)
+		expect(agree(Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY)).toBe(true)
+		expect(agree(Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY)).toBe(false)
+		expect(agree(Number.NaN, Number.NaN)).toBe(false)
+		expect(agree(Number.NaN, Number.POSITIVE_INFINITY)).toBe(false)
+		expect(agree(1, 2, Number.POSITIVE_INFINITY)).toBe(false)
+		// The same for a match to the numbers' accuracy.
+		expect(matches(1, Number.POSITIVE_INFINITY, 1e-12)).toBe(false)
+		expect(matches(Number.POSITIVE_INFINITY, 1, 1e-12)).toBe(false)
+		expect(matches(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 0)).toBe(true)
+		expect(matches(Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY, 0)).toBe(false)
+		expect(matches(1, 2, Number.POSITIVE_INFINITY)).toBe(false)
+	})
+
 	test('a shown value matches the numbers to their accuracy, not to 7 digits', () => {
 		// A jump of 3.6 missed in 5.5·10⁷ agrees to 7 digits; it doesn't match a quadrature good to 10⁻¹³.
 		expect(agree(54775438.98, 54775442.61)).toBe(true)
