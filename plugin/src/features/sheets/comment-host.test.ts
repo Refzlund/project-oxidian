@@ -156,8 +156,8 @@ describe('placing a comment (mutant: the point stored from the wrong corner, or 
 describe('copying threads for pasted cells (mutant: lines not written, written per copy, or copies made when comments can’t be written)', () => {
 	test('answers new ids at once and writes all their lines in one later write', async () => {
 		const { host, note, runLater } = setUp({ text: `Note\n\n${section('t0000001')}\n` })
-		const first = host.copyThread('t0000001')
-		const second = host.copyThread('t0000001')
+		const first = host.copyThread('t0000001')!
+		const second = host.copyThread('t0000001')!
 		expect(first).not.toBeNull()
 		expect(second).not.toBe(first)
 		expect(note.writes).toHaveLength(0)

@@ -5281,3 +5281,8 @@ button.oxidian-comments-card:hover {
 .oxidian-sheet-grid.is-commenting .oxidian-sheet-scroller {
 	cursor: crosshair;
 }
+
+/* In a note, a card may reach past a small embed's edges. */
+.oxidian-sheet-comments-pane.is-inline {
+	overflow: visible;
+}

@@ -21,6 +21,11 @@
 	  reading other notes are calculated again. Parsing and comparing a 50,000-cell embed took ~200 ms.
 	→ GOTCHA: while editing, events stop at the container: Live Preview would otherwise select the embed,
 	  and CodeMirror would take the keys.
+	→ NOTE: comments on the cells show here too (`comment-host.ts`), their threads in the comments section of
+	  the note holding the spreadsheet (the embedded note, or the note holding the block). New comments are
+	  placed while editing in place. Writes go through `vault.process`, the lines first and then the cells'
+	  own save, so a thread's lines and its anchor are two writes here, not one.
+	  → TODO(comments U5): write a block's comments through the note's Live Preview writer once it exists.
 */
 
 import { Component, debounce, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Menu, Notice, Scope, setIcon, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
@@ -57,6 +62,7 @@ import { followSheetRename } from './rename-links'
 import SheetChartView from './SheetChartView.svelte'
 import { onValuesArrived } from '../../shared/values-arrived'
 import { formatCell } from './address'
+import { SheetComments, type SheetCommentWrite } from './comment-host'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -116,6 +122,10 @@ export class InlineSheet {
 	#scopePushed = false
 	/** Renders cells' Markdown; unloaded with the sheet. */
 	#component = new Component()
+	/** The text of the note holding the spreadsheet, as last read (for its comment threads). */
+	#noteText = ''
+	#comments: SheetComments | null = null
+	#detachComments: (() => void) | null = null
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -198,6 +208,8 @@ export class InlineSheet {
 		// Escape, with nothing else taking it (a cell being typed in, a panel, a copied range), is Done.
 		container.addEventListener('keydown', (e) => {
 			if (!this.#editing || e.key !== 'Escape' || e.defaultPrevented || this.#session.editing) return
+			// (Escape in a comment's card is the card's.)
+			if ((e.target as Element | null)?.closest?.('.oxidian-comments-popover')) return
 			e.preventDefault()
 			void this.done()
 		})
@@ -209,6 +221,47 @@ export class InlineSheet {
 			const to = (e as FocusEvent).relatedTarget as Node | null
 			if (!to || !container.contains(to)) this.#popScope()
 		})
+	}
+
+	/**
+	 * Shows comments on the cells, attached to `owner` (the embed's or block's component). Called once by
+	 * the embed or block, when comments are set up.
+	 */
+	showComments(owner: object) {
+		const ui = this.plugin.comments
+		if (!ui || this.#comments) return
+		const pane = this.container.createDiv({ cls: 'oxidian-sheet-comments-pane is-inline' })
+		const content = createDiv({ cls: 'oxidian-sheet-comments' })
+		const comments = new SheetComments({
+			ui,
+			session: this.#session,
+			layers: { content, pane },
+			path: () => this.source.path,
+			text: () => this.#noteText,
+			cannotWrite: () => null,
+			write: (change) => this.#writeComments(change)
+		})
+		this.#comments = comments
+		this.#session.host.comments = comments
+		const detach = ui.attach(comments, owner)
+		this.#detachComments = () => {
+			detach()
+			pane.remove()
+			this.#session.host.comments = undefined
+			this.#comments = null
+		}
+	}
+
+	/** Writes comments: the section edits into the note holding the spreadsheet, then an anchor's change to the cells, saved. */
+	async #writeComments(change: SheetCommentWrite) {
+		const file = this.plugin.app.vault.getFileByPath(this.source.path)
+		if (!file) throw new Error(`${this.source.path} can't be found.`)
+		await this.plugin.app.vault.process(file, (text) => applyEdits(text, change.section(text)))
+		const cells = change.cells
+		if (!cells) return
+		this.#session.apply((spreadsheet) => cells(spreadsheet))
+		this.#saveSoon.cancel()
+		await this.#save(false)
 	}
 
 	get editing() {
@@ -237,6 +290,8 @@ export class InlineSheet {
 			return
 		}
 		this.#session.host.external = this.source.external(loaded.noteText, loaded.blockFrom)
+		const textChanged = loaded.noteText !== this.#noteText
+		this.#noteText = loaded.noteText
 		// A read that overlapped one of our saves may hold the spreadsheet from before it: values only then.
 		const settled = !this.#dirty && !this.#saving && saves === this.#saves
 		const first = this.#base === null
@@ -261,6 +316,7 @@ export class InlineSheet {
 		this.#session.markdown.clearValues()
 		if (!this.#editing) this.#showTarget()
 		if (!this.#unmount) this.#show()
+		if (textChanged) this.#comments?.textChanged()
 	}
 
 	/** Starts editing in place, unless the spreadsheet can't be written back from here. */
@@ -301,6 +357,8 @@ export class InlineSheet {
 		if (this.#dirty) void this.#save(true)
 		this.#unmount?.()
 		this.#unmount = null
+		this.#detachComments?.()
+		this.#detachComments = null
 		this.#session.markdown.clear()
 		this.#component.unload()
 	}
@@ -543,6 +601,7 @@ export class SheetEmbed extends Component {
 			},
 			{ subpath: this.subpath, height }
 		)
+		this.#inline.showComments(this)
 	}
 
 	/** A chart of the spreadsheet: drawn from its live values; a point opens the sheet at its cell. */
@@ -698,6 +757,7 @@ export class BlockSheet extends MarkdownRenderChild {
 	}
 
 	onload() {
+		this.#inline.showComments(this)
 		void this.#inline.reload()
 		this.registerEvent(this.plugin.app.metadataCache.on('changed', () => this.#refresh()))
 		// Another spreadsheet read in the background (`{{Budget:A1}}` in a cell): formulas reading it update;
