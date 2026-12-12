@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, canvasElements, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { bringToFront, canvasElements, commentsFromClipboard, copies, copiesWithPins, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -195,5 +195,73 @@ describe('comment pins among the elements', () => {
 
 	test('the clipboard’s own form holds no pins', () => {
 		expect(fromClipboard(toClipboard([rect('a'), pin('p')]))?.map((el) => el.id)).toEqual(['a'])
+	})
+})
+
+describe('copying pins with their threads (U6)', () => {
+	const pin = (id: string, over: Partial<CommentElement> = {}): CommentElement => ({ id, type: 'comment', x: 50, y: 25, w: 0, h: 0, thread: 'k3a9x2m1', ...over })
+	/** Ids from a counter, so each test reads the same ones. */
+	const counter = () => {
+		let n = 0
+		return () => ((n++ * 7) % 36) / 36
+	}
+
+	test('a duplicate copies the pin on a copied shape under a new pin id and a new thread, onto the copy', () => {
+		const source = [rect('a'), rect('b', 200)]
+		const pins = [pin('p1', { on: { id: 'a', fx: 0.5, fy: 0.5 } }), pin('p2', { thread: 'elsewhr1', on: { id: 'z', fx: 0, fy: 0 } })]
+		const out = copiesWithPins([...source, ...pins], 20, 20, { random: counter() })
+		// The shapes' copies first, in the order given (a duplicate maps `elements[i]` to the i-th shape).
+		expect(out.elements.slice(0, 2).map((el) => el.type)).toEqual(['rectangle', 'rectangle'])
+		expect(out.elements.slice(0, 2).map((el) => el.x)).toEqual([20, 220])
+		// The pin on `a` only (the one on a shape not copied stays behind).
+		const copied = out.elements.slice(2) as CommentElement[]
+		expect(copied).toHaveLength(1)
+		expect(copied[0].id).not.toBe('p1')
+		expect(copied[0].on).toEqual({ id: out.elements[0].id, fx: 0.5, fy: 0.5 })
+		expect(copied[0].thread).toBe(out.threads.get('k3a9x2m1')!)
+		expect(copied[0].thread).not.toBe('k3a9x2m1')
+		expect(copied[0].thread).toMatch(/^[a-z0-9]{8}$/)
+		expect([...out.kept]).toEqual([])
+		// Every id is new and different.
+		const ids = out.elements.map((el) => el.id)
+		expect(new Set([...ids, 'a', 'b', 'p1']).size).toBe(ids.length + 3)
+	})
+
+	test('two pins of one thread on copied shapes share its one copy', () => {
+		const out = copiesWithPins([rect('a'), pin('p1', { on: { id: 'a' } }), pin('p2', { on: { id: 'a' } })], 0, 0, { random: counter() })
+		const threads = (out.elements.slice(1) as CommentElement[]).map((p) => p.thread)
+		expect(threads[0]).toBe(threads[1])
+		expect(out.threads.size).toBe(1)
+	})
+
+	test('a cut’s first paste keeps the pin’s and thread’s ids, while the shape still gets a new one', () => {
+		const out = copiesWithPins([rect('a'), pin('p1', { on: { id: 'a' } })], 0, 0, { keep: () => true, random: counter() })
+		const moved = out.elements[1] as CommentElement
+		expect(moved.id).toBe('p1')
+		expect(moved.thread).toBe('k3a9x2m1')
+		expect(moved.on?.id).toBe(out.elements[0].id)
+		expect(out.elements[0].id).not.toBe('a')
+		expect([...out.kept]).toEqual(['k3a9x2m1'])
+		expect(out.threads.size).toBe(0)
+	})
+
+	test('copies() alone still leaves pins out (pastes into another place without comments)', () => {
+		expect(copies([rect('a'), pin('p1', { on: { id: 'a' } })]).map((el) => el.type)).toEqual(['rectangle'])
+	})
+
+	test('a frame carries the pins on the canvas inside it, and a group the canvas pins it holds', () => {
+		const frame = rect('f', 0, 0, { type: 'frame', w: 500, h: 500 })
+		expect([...movingIds([frame, pin('in', { x: 10, y: 10 }), pin('out', { x: 900, y: 0 })], new Set(['f']))].sort()).toEqual(['f', 'in'])
+		const grouped = [rect('a', 0, 0, { groups: ['g'] }), pin('held', { groups: ['g'] }), pin('other', { groups: ['h'] })]
+		expect([...movingIds(grouped, new Set(['a']))].sort()).toEqual(['a', 'held'])
+	})
+
+	test('the clipboard carries pins and lines beside the shapes, which still paste without them', () => {
+		const comments = { pins: [pin('p1', { on: { id: 'a' } })], lines: ['{"id":"k3a9x2m1"}'], cut: { token: 't', from: 'Sketch.md' } }
+		const text = toClipboard([rect('a'), comments.pins[0]], comments)
+		expect(fromClipboard(text)?.map((el) => el.id)).toEqual(['a'])
+		expect(commentsFromClipboard(text)).toEqual(comments)
+		expect(commentsFromClipboard(toClipboard([rect('a')]))).toBeNull()
+		expect(commentsFromClipboard('not json')).toBeNull()
 	})
 })

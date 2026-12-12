@@ -2,7 +2,11 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
-import { drawingProperty, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { applyEdits, type Edit } from '@oxidian/comments/section'
+import { unclosedBlockReason } from '../comments/gate'
+import { DrawingCommentHost } from './comment-host'
+import { confirmChoice } from '../../shared/confirm-choice'
 import { mergeDrawings } from './merge'
 import { mountDrawing } from './mount'
 import { loadView, saveView } from './camera-store'
@@ -11,7 +15,7 @@ import { embedLink, followFrameRename, frameEmbedLink } from './host-helpers'
 import { openLink } from '../../shared/open-link'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { renderProperties } from '../../shared/properties'
-import { DrawingSession, drawingOptions, registerShortcuts } from './session.svelte'
+import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } from './session.svelte'
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
 import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
@@ -41,6 +45,8 @@ export class DrawingView extends TextFileView {
 	#pending = false
 	/** The last save or outside change under way; the next one waits for it (`#serial`). */
 	#queue: Promise<unknown> = Promise.resolve()
+	/** Who follows `data` for its comments section (`comment-host.ts`). */
+	#textListeners = new Set<() => void>()
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -76,7 +82,8 @@ export class DrawingView extends TextFileView {
 				frameEmbedLink: (frame) => (this.file ? frameEmbedLink(this.app, this.file, frame) : ''),
 			frameRenamed: (from, to) => {
 				if (this.file) void followFrameRename(this.app, this.file, from, to, renameNotice)
-			}
+			},
+				...this.#commentsHost()
 			},
 			(drawing) => this.#changed(drawing)
 		)
@@ -127,6 +134,7 @@ export class DrawingView extends TextFileView {
 
 	setViewData(data: string, _clear: boolean): void {
 		this.data = data
+		this.#textChanged()
 		this.#onDisk = data
 		this.#pending = false
 		this.#session.file = this.file?.path ?? null
@@ -151,19 +159,84 @@ export class DrawingView extends TextFileView {
 
 	clear(): void {
 		this.data = ''
+		this.#textChanged()
 		this.#session.file = null
 		this.#session.path = null
 		this.#session.drawing = { version: 1, elements: [] }
 	}
 
 	async save(clear?: boolean) {
-		await this.#serial(async () => {
-			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
-			const written = this.data
-			await super.save(clear)
-			this.#onDisk = written
-			this.#pending = this.data !== written
+		await this.#serial(() => this.#write(clear))
+	}
+
+	/** Writes the text as it is now (inside `#serial`). */
+	async #write(clear?: boolean) {
+		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+		const written = this.data
+		await super.save(clear)
+		this.#onDisk = written
+		this.#pending = this.data !== written
+	}
+
+	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
+	cannotWriteComments(): string | null {
+		if (!this.file) return 'This drawing is no longer open'
+		// `writeDrawingNote` drops everything after an unclosed block, the comments section with it.
+		if (findDrawingBlocks(this.data)[0]?.closed === false) return unclosedBlockReason('drawing')
+		return null
+	}
+
+	/**
+	 * @description Writes comments into the note, in turn with saves and outside changes (`#serial`): unsaved
+	 *   drawing changes are saved first, on their own, then the section edits (worked out against the text as it
+	 *   is then) as a save of their own. With `block` (a pin added or taken away), that drawing change and the
+	 *   section edits go out in one save instead.
+	 * @param section - the section edits for the text they're applied to
+	 * @param block - changes the drawing (through the editor, so it's an undo step there)
+	 * @throws when comments can't be written here now (`cannotWriteComments`), or the save fails
+	 */
+	writeComments(section: (text: string) => readonly Edit[], block?: () => void): Promise<void> {
+		return this.#serial(async () => {
+			const reason = this.cannotWriteComments()
+			if (reason) throw new Error(reason)
+			if (block) block()
+			else if (this.#pending) await this.#write()
+			const edits = section(this.data)
+			if (!edits.length && !block) return
+			this.data = applyEdits(this.data, edits)
+			this.#pending = true
+			this.#textChanged()
+			await this.#write()
 		})
+	}
+
+	/** The comments host this view gives its drawing (`DrawingHost.overlay` and `.comments`), when comments are on. */
+	#commentsHost(): Pick<DrawingHost, 'overlay' | 'comments'> {
+		const ui = this.plugin.comments
+		if (!ui) return {}
+		const comments = new DrawingCommentHost({
+			ui,
+			owner: this.leaf,
+			path: () => this.file?.path ?? '',
+			session: () => this.#session,
+			confirm: (message, action) => confirmChoice(this.app, { title: 'Delete comment pin', message, confirm: action }),
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			writer: {
+				text: () => this.data,
+				cannotWrite: () => this.cannotWriteComments(),
+				write: (section, block) => this.writeComments(section, block),
+				onText: (changed) => {
+					this.#textListeners.add(changed)
+					return () => this.#textListeners.delete(changed)
+				}
+			}
+		})
+		return { overlay: comments, comments }
+	}
+
+	/** `data` changed: what follows its comments section reads it again. */
+	#textChanged() {
+		for (const changed of [...this.#textListeners]) changed()
 	}
 
 	/**
@@ -194,6 +267,7 @@ export class DrawingView extends TextFileView {
 
 	#changed(drawing: ParsedDrawing) {
 		this.data = writeDrawingNote(this.data, drawing)
+		this.#textChanged()
 		this.#pending = true
 		this.requestSave()
 		this.#computeValues()
@@ -233,6 +307,7 @@ export class DrawingView extends TextFileView {
 			this.requestSave()
 		}
 		this.#onDisk = text
+		this.#textChanged()
 		// Only frontmatter or text around the drawing changed (such as the saved `variables`): the drawing,
 		// and its undo history, stay as they are.
 		if (!same(next, ours)) this.#session.drawing = next

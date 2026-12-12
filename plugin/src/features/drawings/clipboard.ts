@@ -1,6 +1,6 @@
 import { chartBlock } from '../charts/block-source'
 import { plotBlock } from '../plots/plot-source'
-import { canvasElements, fromClipboard, insideFrame, toClipboard } from './edit'
+import { canvasElements, commentsFromClipboard, fromClipboard, insideFrame, toClipboard, type ClipboardComments } from './edit'
 import { boundsOf, contains } from './geometry'
 import { withoutFormatting } from './format'
 import { isEmoji } from './icon-search'
@@ -132,18 +132,19 @@ function oneLine(text: string): string {
 /** The elements' own clipboard type, beside the Markdown, which only drawings read. */
 export const drawingClipboardType = 'application/x-oxidian-drawing'
 
-/** The last copy: the text put on the clipboard (line endings evened out), and the elements it was made from. */
-let lastCopy: { text: string; elements: readonly DrawingElement[] } | null = null
+/** The last copy: the text put on the clipboard (line endings evened out), the elements it was made from, and their comments. */
+let lastCopy: { text: string; elements: readonly DrawingElement[]; comments: ClipboardComments | null } | null = null
 
 /**
  * The clipboard text for copied elements, remembered so pasting it into a drawing gives the elements
  * back. Their Markdown; where they have none (shapes, ink), the drawing's own form of them, which only
- * drawings read. Comment pins are left out of both.
+ * drawings read. Comment pins are left out of both; `comments` (the pins on them, with their threads'
+ * lines) are remembered with the copy, for a paste into a drawing that only gets the text back.
  */
-export function copyText(all: readonly DrawingElement[], links: MarkdownLinks): string {
+export function copyText(all: readonly DrawingElement[], links: MarkdownLinks, comments?: ClipboardComments): string {
 	const elements = canvasElements(all)
-	const text = elementsAsMarkdown(elements, links) || toClipboard(elements)
-	lastCopy = { text: evenLines(text), elements }
+	const text = elementsAsMarkdown(elements, links) || toClipboard(elements, comments)
+	lastCopy = { text: evenLines(text), elements, comments: comments?.pins.length ? comments : null }
 	return text
 }
 
@@ -157,6 +158,30 @@ export function pastedFrom(text: string, own?: string): DrawingElement[] | null 
 	if (fromOwn) return fromOwn
 	if (lastCopy && text && evenLines(text) === lastCopy.text) return [...lastCopy.elements]
 	return fromClipboard(text)
+}
+
+/** The comments the same paste carries (`pastedFrom`'s elements' pins and their threads' lines), or null. */
+export function pastedComments(text: string, own?: string): ClipboardComments | null {
+	if (own && fromClipboard(own)) return commentsFromClipboard(own)
+	if (lastCopy && text && evenLines(text) === lastCopy.text) return lastCopy.comments
+	return commentsFromClipboard(text)
+}
+
+/** The cuts pasted once already (by their token), in any drawing: a second paste of the same cut copies. */
+const pastedCuts = new Set<string>()
+
+/**
+ * @description Which of a paste's comment threads keep their ids (Docs/Comments (design).md → Cut and copy): on
+ *   a cut's first paste, every thread not already anchored where it's pasted (in the same drawing, that's the
+ *   thread moving); on a copy, or a cut pasted before, none. Records the cut as pasted.
+ * @param anchored - the threads anchored in the file pasted into
+ * @returns undefined when every thread is copied
+ */
+export function keptByPaste(comments: ClipboardComments, anchored: ReadonlySet<string>): ((thread: string) => boolean) | undefined {
+	const cut = comments.cut
+	if (!cut || pastedCuts.has(cut.token)) return undefined
+	pastedCuts.add(cut.token)
+	return (thread) => !anchored.has(thread)
 }
 
 /** Text with `\r\n` (and lone `\r`) line endings as `\n`, and no line breaks at the end. */

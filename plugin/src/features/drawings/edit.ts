@@ -1,6 +1,6 @@
 import { boundsOf, contains, routeArrow, type Rect } from './geometry'
 import { mindOf, withIdeas } from './mindmap'
-import { isComment, isPath, newId, type DrawingElement, type PathElement } from './model'
+import { isComment, isPath, newId, type CommentElement, type DrawingElement, type PathElement } from './model'
 
 /** Pure changes to a drawing's elements. Each returns a new array; elements are never changed in place. */
 
@@ -54,10 +54,16 @@ export function insideFrame(elements: readonly DrawingElement[], frame: DrawingE
 	return elements.filter((el) => el.id !== frame.id && el.type !== 'frame' && contains(box, boundsOf(el)))
 }
 
-/** The ids moved when `ids` are dragged: frames take what's inside them, a mind map's ideas what branches from them. */
+/**
+ * The ids moved when `ids` are dragged: frames take what's inside them (comment pins on the bare canvas too),
+ * a mind map's ideas what branches from them, and a group the canvas pins it holds. (Pins on an element
+ * follow it without moving: `comment-pins.ts`.)
+ */
 export function movingIds(elements: readonly DrawingElement[], ids: ReadonlySet<string>): Set<string> {
 	const out = withIdeas(elements, ids)
 	for (const el of elements) if (ids.has(el.id) && el.type === 'frame') for (const inner of insideFrame(elements, el)) out.add(inner.id)
+	const groups = new Set(elements.filter((el) => out.has(el.id) && !isComment(el)).flatMap((el) => el.groups ?? []))
+	if (groups.size) for (const el of elements) if (isComment(el) && !el.on && el.groups?.some((g) => groups.has(g))) out.add(el.id)
 	return out
 }
 
@@ -133,20 +139,22 @@ export function selectionFor(elements: readonly DrawingElement[], el: DrawingEle
 
 /**
  * Copies of elements with new ids, moved by an offset. Attachments and groups among the copies point to
- * the copies; attachments to shapes that weren't copied are dropped. Comment pins aren't copied.
- *
- * → NOTE: a copied pin would be a second anchor for the same thread, and this release can't write the
- *   thread's lines to give the copy its own. Duplicating pins with their threads replaces this (U6).
+ * the copies; attachments to shapes that weren't copied are dropped. Comment pins aren't copied: copying
+ * them with their threads is `copiesWithPins`.
  */
 export function copies(all: readonly DrawingElement[], dx = 0, dy = 0, random?: () => number): DrawingElement[] {
-	const source = canvasElements(all)
+	return copyShapes(canvasElements(all), dx, dy, random).made
+}
+
+/** `copies`, with the copies' ids by the originals' ids. */
+function copyShapes(source: readonly DrawingElement[], dx: number, dy: number, random?: () => number): { made: DrawingElement[]; ids: Map<string, string> } {
 	const ids = new Map(source.map((el) => [el.id, newId(random)]))
 	const groupIds = new Map<string, string>()
 	const groupFor = (g: string) => {
 		if (!groupIds.has(g)) groupIds.set(g, newId(random))
 		return groupIds.get(g)!
 	}
-	return reroute(
+	const made = reroute(
 		source.map((el) => {
 			const next: Record<string, unknown> = { ...el, id: ids.get(el.id)!, x: el.x + dx, y: el.y + dy }
 			if (el.groups) next.groups = el.groups.map(groupFor)
@@ -161,6 +169,51 @@ export function copies(all: readonly DrawingElement[], dx = 0, dy = 0, random?: 
 			return clean(next as DrawingElement)
 		})
 	)
+	return { made, ids }
+}
+
+/** What `copiesWithPins` did with the comment threads of the pins it took along. */
+export interface PinCopies {
+	/** The copies: the shapes in the order given, then the pins. */
+	elements: DrawingElement[]
+	/** Old thread id → new thread id, for pins copied under a new thread: its lines must be copied too. */
+	threads: Map<string, string>
+	/** Threads whose pin kept its own id and thread (a cut's first paste): its lines move as they are. */
+	kept: Set<string>
+}
+
+/**
+ * @description Copies of shapes (as `copies`) with the comment pins on them (Docs/Comments (design).md → Cut and
+ *   copy). A pin on a copied shape is copied onto the shape's copy: under a new pin id and a new thread id, or,
+ *   where `keep` says so for its thread (the first paste of a cut), keeping both. Pins on shapes not copied,
+ *   and pins on the bare canvas, are left out.
+ * @param all - the shapes to copy and any pins among them (pins on other shapes are ignored)
+ * @param options.keep - whether a pin keeps its pin id and thread (a cut's first paste, when the thread isn't
+ *   already anchored where it's pasted); copied otherwise
+ * @returns the copies (shapes first, in the order given, so `elements[i]` is the copy of the i-th shape), and
+ *   which threads were copied or kept
+ * @example copiesWithPins([rect, pinOnRect], 20, 20).threads // Map { 'k3a9x2m1' => '<new id>' }
+ */
+export function copiesWithPins(all: readonly DrawingElement[], dx = 0, dy = 0, options: { keep?: (thread: string) => boolean; random?: () => number } = {}): PinCopies {
+	const { made, ids } = copyShapes(canvasElements(all), dx, dy, options.random)
+	const threads = new Map<string, string>()
+	const kept = new Set<string>()
+	const pins: DrawingElement[] = []
+	for (const el of all) {
+		if (!isComment(el) || !el.on || !ids.has(el.on.id)) continue
+		const keep = options.keep?.(el.thread) ?? false
+		let thread = el.thread
+		if (keep) kept.add(thread)
+		else {
+			if (!threads.has(el.thread)) threads.set(el.thread, newId(options.random))
+			thread = threads.get(el.thread)!
+		}
+		const pin: CommentElement = { ...el, id: keep ? el.id : newId(options.random), x: el.x + dx, y: el.y + dy, thread, on: { ...el.on, id: ids.get(el.on.id)! } }
+		// (A copy's groups would name the originals' groups, which the shapes' copies no longer share.)
+		delete pin.groups
+		pins.push(pin)
+	}
+	return { elements: [...made, ...pins], threads, kept }
 }
 
 /** A frame by its name, ignoring case and spaces at the ends. */
@@ -212,19 +265,49 @@ export class History<T> {
 /** Clipboard text for elements, recognised when pasted into a drawing. */
 export const clipboardKey = 'oxidian-drawing-clipboard'
 
-/** The clipboard's text for `elements`, without comment pins (`copies` makes none of them either). */
-export function toClipboard(elements: readonly DrawingElement[]): string {
-	return JSON.stringify({ [clipboardKey]: 1, elements: canvasElements(elements) })
+/** The comments a copy carries beside its elements (Docs/Comments (design).md → Cut and copy). */
+export interface ClipboardComments {
+	/** The pins on the copied shapes. */
+	pins: CommentElement[]
+	/** Their threads' lines, as written in the comments section, for a paste into another file. */
+	lines: string[]
+	/** A cut: which one (each cut is its own, so its second paste copies) and from which file. */
+	cut?: { token: string; from: string }
+}
+
+/**
+ * The clipboard's text for `elements`: their shapes, and the pins on them with their threads' lines when
+ * `comments` are given (pins aren't elements to the paste: `copies` makes none of them).
+ */
+export function toClipboard(elements: readonly DrawingElement[], comments?: ClipboardComments): string {
+	const data: Record<string, unknown> = { [clipboardKey]: 1, elements: canvasElements(elements) }
+	if (comments?.pins.length) data.comments = comments
+	return JSON.stringify(data)
+}
+
+/** The clipboard's own form, read; null for any other text. */
+function readClipboard(text: string): Record<string, unknown> | null {
+	try {
+		const data = JSON.parse(text) as Record<string, unknown>
+		return data && data[clipboardKey] === 1 && Array.isArray(data.elements) ? data : null
+	} catch {
+		// RECOVER: any other text on the clipboard is pasted as text.
+		return null
+	}
 }
 
 export function fromClipboard(text: string): DrawingElement[] | null {
-	try {
-		const data = JSON.parse(text) as Record<string, unknown>
-		if (!data || data[clipboardKey] !== 1 || !Array.isArray(data.elements)) return null
-		return data.elements as DrawingElement[]
-	} catch {
-		return null
-	}
+	return (readClipboard(text)?.elements as DrawingElement[] | undefined) ?? null
+}
+
+/** The comments a copy carried (`toClipboard`); null when it carried none, or isn't the drawing's own form. */
+export function commentsFromClipboard(text: string): ClipboardComments | null {
+	const comments = readClipboard(text)?.comments as Partial<ClipboardComments> | undefined
+	if (!comments || !Array.isArray(comments.pins) || !Array.isArray(comments.lines)) return null
+	const pins = comments.pins.filter((pin): pin is CommentElement => !!pin && typeof pin === 'object' && isComment(pin) && typeof pin.thread === 'string')
+	const lines = comments.lines.filter((line): line is string => typeof line === 'string')
+	const cut = comments.cut && typeof comments.cut.token === 'string' && typeof comments.cut.from === 'string' ? { token: comments.cut.token, from: comments.cut.from } : undefined
+	return cut ? { pins, lines, cut } : { pins, lines }
 }
 
 export function boundsOfAll(elements: readonly DrawingElement[]): Rect | null {

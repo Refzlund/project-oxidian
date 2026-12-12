@@ -34,7 +34,8 @@ export interface CommentsUI {
 	/** Hides or shows comments in the host's pane (Shift+C, the command), remembered per pane on this device. */
 	toggle(host: CommentHost): void
 	/** Whether the host's pane shows comments now (the setting and the per-pane toggle). Reactive. */
-	shown(host: CommentHost): boolean
+	shown(host: CommentHost): boolean	/** The build gate's reason not to write comments into `path` now, or null: for writes outside the store (copied threads). */
+	gate(path: string): string | null
 }
 
 /** The leaf id the per-pane toggle remembers a pane by; null for an embed's `Component`. */
@@ -163,7 +164,8 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 				if (pane.shown) pane.close()
 				ctx.togglePane(pane.paneKey)
 			}),
-		shown: (host) => panes.get(host)?.shown ?? false
+		shown: (host) => panes.get(host)?.shown ?? false,
+		gate: (path) => ctx.gate.reason(path)
 	}
 
 	plugin.registerView(commentsViewType, (leaf) => new CommentsPanelView(leaf, { ctx, registry, paneOf: (host) => panes.get(host), open: ui.open }))

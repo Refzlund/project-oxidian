@@ -29,6 +29,16 @@ export function gateReason(builds: FileBuilds | null): string | null {
 	return `Waiting for ${builds.behind} ${builds.behind === 1 ? 'device' : 'devices'} to update`
 }
 
+/**
+ * @description Why comments can't be written into a file whose drawing or sheet block isn't closed: saving the
+ *   block rewrites the note up to its end, so the comments section after it would be lost
+ *   (`writeDrawingNote`, the sheet's writer). A host's `cannotWrite` returns it.
+ * @param what - the block's kind, as the message names it
+ */
+export function unclosedBlockReason(what: 'drawing' | 'sheet'): string {
+	return `This ${what}'s block isn't closed (its closing \`\`\` is missing), so comments can't be saved in this note.`
+}
+
 /** What the gate asks sync. */
 export interface BuildsSource {
 	/** Whether the file is synced (has a file id on a server). Not synced: nobody else has it. */
