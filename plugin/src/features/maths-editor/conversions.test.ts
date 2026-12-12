@@ -9,6 +9,7 @@ import { settle, useTestDom, window } from './test-dom'
 
 useTestDom()
 const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
+const { refocusField } = await import('./field-widget')
 const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
@@ -502,6 +503,54 @@ describe('typing in a field', () => {
 		for (const listener of ours) expect(presses(removed)).toContain(listener)
 		added.mockRestore()
 		removed.mockRestore()
+	})
+
+	test('the last word ends as the caret leaves it: an arrow, Home or End, Escape, or the focus leaving', async () => {
+		for (const [text, leave, latex] of [
+			['5 km', 'ArrowRight', '5\\,\\mathrm{km}'],
+			['2 in in cm', 'ArrowRight', '2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}'],
+			['5 km+3 km', 'ArrowLeft', '5\\,\\mathrm{km}+3\\,\\mathrm{km}'],
+			['5 km->mi', 'Escape', '5\\,\\mathrm{km}\\to\\mathrm{mi}'],
+			['x+pi', 'Home', 'x+\\pi'],
+			['5 km to mi', 'focusout', '5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}'],
+			// A template's word opens no box as the caret leaves: the box would take the caret.
+			['x+sqrt', 'ArrowRight', 'x+sqrt']
+		]) {
+			const field = await fieldWith()
+			await typeInField(field, text)
+			if (leave === 'focusout') field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+			else await keyInField(field, leave)
+			expect([text, leave, field.getValue('latex')]).toEqual([text, leave, latex])
+			field.remove()
+		}
+	})
+
+	test('the focus going and coming back at once (the window, the phone’s system keyboard) ends no word', async () => {
+		// The word goes on after it: `pi`, the focus away and back, then `n` is `pin`, no π.
+		const away = await fieldWith()
+		await typeInField(away, 'x+pi')
+		const doc = away.ownerDocument
+		const hasFocus = doc.hasFocus
+		doc.hasFocus = () => false
+		away.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+		doc.hasFocus = hasFocus
+		await typeInField(away, 'n+')
+		expect(away.getValue('latex')).toBe('x+pin+')
+		away.remove()
+		const refocused = await fieldWith()
+		await typeInField(refocused, 'x+pi')
+		refocusField(refocused, () => refocused.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event))
+		await typeInField(refocused, 'n+')
+		expect(refocused.getValue('latex')).toBe('x+pin+')
+		refocused.remove()
+	})
+
+	test('a one-letter unit after `in` or `to`, ended by a space, leaves no text after it', async () => {
+		expect(await typed('5 km to m ')).toBe('5\\,\\mathrm{km}\\text{ to }\\mathrm{m}')
+		expect(await typed('5 km in s ')).toBe('5\\,\\mathrm{km}\\text{ in }\\mathrm{s}')
+		expect(await typed('5 km to m+1')).toBe('5\\,\\mathrm{km}\\text{ to }\\mathrm{m}+1')
+		// What is typed after that space doesn't join the unit, as after MathLive's own space key.
+		expect(await typed('5 km to m x+')).toBe('5\\,\\mathrm{km}\\text{ to }\\mathrm{m}x+')
 	})
 
 	test('a space that leaves a box (a power, a fraction, a root) is the space before the next word', async () => {

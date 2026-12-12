@@ -110,6 +110,13 @@ const bindings = new WeakMap<MathfieldElement, FieldBinding>()
 /** Fields whose focus is leaving and coming back at once (`refocusField`): that isn't leaving the formula. */
 const refocusing = new WeakSet<MathfieldElement>()
 
+/**
+ * @description Whether a field's focus is leaving only to come back at once (`refocusField`), which isn't
+ * leaving the formula.
+ * @param field - the field
+ */
+export const isRefocusing = (field: MathfieldElement): boolean => refocusing.has(field)
+
 /** The open floating field's popover in each editor (one at a time). */
 const floatingHosts = new WeakMap<EditorView, HTMLElement>()
 
