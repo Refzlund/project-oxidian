@@ -37,6 +37,13 @@ describe('by hand, with Lagrange multipliers', () => {
 		const { x } = found(([a]) => (a - 2) ** 2 + 1, 1, { inequalities: [([a]) => a - 5] })
 		expect(x[0]).toBeCloseTo(2, 9)
 	})
+
+	test('nor does one that passes a hair from the minimum without holding it: its multiplier is 0, not negative', () => {
+		// x + y ≤ 3 + 5E−10 at (1, 2) holds with 5E−10 to spare, close enough to be taken as active; pinned to it
+		// the point would move 2.5E−10 off the minimum.
+		const { fx } = found(([a, b]) => (a - 1) ** 2 + (b - 2) ** 2, 2, { inequalities: [([a, b]) => a + b - 3 - 5e-10] })
+		expect(fx).toBeLessThan(1e-20)
+	})
 })
 
 describe('Hock–Schittkowski', () => {

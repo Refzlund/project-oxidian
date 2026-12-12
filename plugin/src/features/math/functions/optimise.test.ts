@@ -147,6 +147,14 @@ table('MINIMIZE and MAXIMIZE', [
 			[0, 0]
 		]
 	],
+	// The simplest number is taken only inside the bounds: 0 is as low, but not allowed.
+	[
+		'=MINIMIZE(1, $x, $x >= 1E-10)',
+		[
+			['x', 'minimum'],
+			[1e-10, 1]
+		]
+	],
 	// No answer.
 	['=MINIMIZE($x, $x)', error('#NUM!')],
 	['=MAXIMIZE(-$x^2 - $y^2, {$x, $y}, $x^2 + $y^2 == -1)', error('#NUM!')],
@@ -325,8 +333,10 @@ describe('within limits', () => {
 		const answer = withSearchLimits({ now: ticking, timeLimitMs: 1000 }, () => calc(slow))
 		expect(answer).toMatchObject({ error: '#NUM!' })
 		expect((answer as { message: string }).message).toContain('took longer than 1000 ms')
-		// One clock tick per reading: the inner searches together stopped near the outer deadline, not 1000 ms each.
-		expect(clock).toBeLessThan(1100)
+		// One clock tick per reading, and each search reads it every 32 evaluations. The outer deadline is tick
+		// 1000; once one search finds it passed, the others stop at their next evaluation (1004 readings here).
+		// Each search with its own deadline, or the others running on to their next 32nd, read it 1030–1060 times.
+		expect(clock).toBeLessThan(1020)
 	})
 })
 

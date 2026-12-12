@@ -303,10 +303,11 @@ export function minimize1D(f: RealFunction, lo: number, hi: number): Minimum1D |
 		const a = xs[Math.max(0, i - 1)]
 		const b = xs[Math.min(xs.length - 1, i + 1)]
 		let found = brentMin(g, a, b)
-		// Brent never evaluates the bracket's ends; a minimum at a bound (or the sample itself) may be lower.
+		// Brent never evaluates the bracket's ends; a minimum at a bound (or the sample itself) may be lower, or
+		// as low and nearer 0 (a flat stretch, where Brent stops anywhere).
 		for (const x of [xs[i], a, b]) {
 			const fx = g(x)
-			if (fx < found.fx) found = { x, fx }
+			if (fx < found.fx || (fx === found.fx && Math.abs(x) < Math.abs(found.x))) found = { x, fx }
 		}
 		found = sharpen(g, found, lo, hi)
 		if (!winner || lower(found, winner)) winner = found

@@ -103,8 +103,9 @@ export function minimizeConstrained(f: VectorFunction, n: number, box: Box, cons
  * at it: the Lagrangian's gradient is 0 in every variable not pressed against a bound, and every equation and
  * active inequality holds exactly. The multipliers' runs leave the constraints met to about 1E-12 and the
  * point a little off; Levenberg–Marquardt on these conditions (`least-squares.ts`) pins both to rounding.
- * Kept only when it is a small move that meets the constraints at least as well, keeps every inequality's
- * multiplier non-negative and makes the conditions' residual smaller.
+ * Kept only when it stays in the box, meets the constraints at least as well, keeps every inequality's
+ * multiplier non-negative and makes the conditions' residual smaller. (It starts at a point that nearly meets
+ * the conditions, so Levenberg–Marquardt stays near it.)
  * @param lambda - the equations' multipliers from the runs
  * @param mu - the inequalities' multipliers from the runs
  * @returns the sharper point, or `x` as it was
@@ -134,8 +135,10 @@ function sharpenKKT(f: VectorFunction, box: Box, constraints: Constraints, x: nu
 	if (!solved || !(solved.sumOfSquares < before)) return x
 
 	const point = pointOf(solved.p)
-	const small = point.every((v, i) => Math.abs(v - x[i]) <= 1e-4 * Math.max(1, Math.abs(x[i])) && v >= box.lo[i] && v <= box.hi[i])
+	const inside = point.every((v, i) => v >= box.lo[i] && v <= box.hi[i])
+	// An inequality taken as active whose multiplier comes out negative isn't holding the point back: the
+	// minimum is inside it, and pinning the point to it would move it off the minimum.
 	const signed = solved.p.slice(free.length + constraints.equalities.length).every((m) => m >= 0)
 	const met = violation(constraints, point) <= Math.max(violation(constraints, x), tolerance * 1e-3)
-	return small && signed && met ? point : x
+	return inside && signed && met ? point : x
 }

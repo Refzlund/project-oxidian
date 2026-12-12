@@ -144,10 +144,8 @@ export class Search {
  */
 export function runSearch(fn: string, work: (search: Search) => Value): Value {
 	const outer = activeDeadline
-	const now = limits.now()
-	// Nested in a search whose time is already up: stop before evaluating anything.
-	if (outer !== null && now > outer) return timeOut(fn)
-	const deadline = Math.min(outer ?? Number.POSITIVE_INFINITY, now + limits.timeLimitMs)
+	// (Nested in a search whose time is already up, this one stops after its first evaluation: `timedOut`.)
+	const deadline = Math.min(outer ?? Number.POSITIVE_INFINITY, limits.now() + limits.timeLimitMs)
 	activeDeadline = deadline
 	try {
 		return work(new Search(fn, deadline))

@@ -56,7 +56,7 @@ export function sumOfSquares(values: readonly number[]): number {
 export function jacobian(r: Residuals, p: readonly number[], count: number): number[][] {
 	const rows = Array.from({ length: count }, () => new Array<number>(p.length).fill(0))
 	for (let j = 0; j < p.length; j++) {
-		const h = Number.EPSILON ** 0.25 * (p[j] === 0 ? 1 : Math.abs(p[j]))
+		const h = Number.EPSILON ** 0.2 * (p[j] === 0 ? 1 : Math.abs(p[j]))
 		const at = (step: number) => {
 			const moved = [...p]
 			moved[j] += step

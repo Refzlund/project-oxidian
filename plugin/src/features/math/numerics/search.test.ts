@@ -6,8 +6,8 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { brentMin, minimize1D } from './minimize-1d'
-import { halton, minimizeND, unbounded, type Box } from './minimize-nd'
+import { brentMin, minimize1D, noHigher } from './minimize-1d'
+import { halton, minimizeND, sharpenND, unbounded, type Box } from './minimize-nd'
 import { newtonRoot, rootInBracket, searchRoot, secantRoot } from './roots'
 
 /** The root of an outcome, failing the test when there is none. */
@@ -52,6 +52,8 @@ describe('roots', () => {
 
 	test('where there is no root, each method says so rather than giving one', () => {
 		expect(newtonRoot((x) => x * x + 1, 3)).toEqual({ failure: 'no-root' })
+		// EXP slides towards its asymptote: |f| keeps shrinking, each step a whole unit, and never comes to rest.
+		expect(newtonRoot(Math.exp, 0)).toEqual({ failure: 'no-root' })
 		expect(secantRoot((x) => Math.exp(x), 0)).toEqual({ failure: 'no-root' })
 		expect(searchRoot((x) => x * x + 1e-6)).toEqual({ failure: 'no-root' })
 	})
@@ -164,6 +166,20 @@ describe('minimum in several variables: the standard test functions', () => {
 		const pressed = found(([a, b]) => (a + 1) ** 2 + (b - 2) ** 2, 2, { lo: [0, 0], hi: [10, 10] })
 		expect(pressed.x).toEqual([0, 2].map((v) => expect.closeTo(v, 9)))
 		expect(minimizeND(([a, b]) => a + b, 2, all(2))).toEqual({ failure: 'unbounded' })
+	})
+
+	test("sharpening never steps towards a saddle, even one f can't tell from where it is", () => {
+		// x² − y² + 10 at (0.001, 0.001): f is 10 there and at the saddle (0, 0), and Newton's step goes to the
+		// saddle, but it isn't downhill (the Hessian isn't positive definite), so it isn't taken.
+		const saddle = ([a, b]: readonly number[]) => a * a - b * b + 10
+		const from = { x: [0.001, 0.001], fx: saddle([0.001, 0.001]) }
+		expect(sharpenND(saddle, from, unbounded(2)).x).toEqual([0.001, 0.001])
+	})
+
+	test('a value is no higher than another within 1E−10 of their size, so near a minimum of 0 any rise counts', () => {
+		expect(noHigher(3 + 3e-13, 3)).toBe(true)
+		expect(noHigher(3 + 1e-9, 3)).toBe(false)
+		expect(noHigher(1e-17, 0)).toBe(false)
 	})
 
 	test('the Halton starts are fixed: the same points on every run', () => {

@@ -87,6 +87,13 @@ describe('natural cubic spline', () => {
 		for (const t of [-2, 0.5, 2, 3.9, 6]) expect(f(t)).toBeCloseTo(2 * t + 1, 12)
 	})
 
+	test('past the ends it goes on as its end line, not as the end piece’s cubic', () => {
+		// Through (0, 0), (1, 1), (2, 0): the slope at 2 is −1.5, so S(3) = −1.5 (the cubic would give −1).
+		const f = curve([0, 1, 2], [0, 1, 0], 'spline')
+		expect(f(3)).toBeCloseTo(-1.5, 14)
+		expect(f(-1)).toBeCloseTo(-1.5, 14)
+	})
+
 	test('two points make the line between them', () => {
 		expect(curve([0, 2], [0, 4], 'spline')(3)).toBe(6)
 	})
