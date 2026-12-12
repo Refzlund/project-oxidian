@@ -542,8 +542,10 @@ describe('where the button stands in a drawing', () => {
 	}
 
 	test('right above the style button; on top of the text bar, the table bar and the table’s style bar while they show', () => {
-		// Nothing selected or edited (the drawing's own button, `viewPalette`): no text bar.
+		// Nothing selected or edited (the drawing's own button, `viewPalette`): no text bar, no rule, the
+		// stylesheet's own count.
 		expect(drawingWith({ text: false })).toBe(0)
+		expect(paletteCss).toMatch(new RegExp(`\\.oxidian-drawing-editor > \\.oxidian-format-bar\\.${paletteBarClass} \\{[^}]*--oxidian-palette-rows: 0;`))
 		expect(drawingWith({})).toBe(1)
 		expect(drawingWith({ table: true })).toBe(2)
 		expect(drawingWith({ table: true, tableStyle: false })).toBe(2)
