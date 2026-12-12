@@ -13,18 +13,27 @@
 	  from the note's text as saved (not from an open view's unsaved changes).
 	→ GOTCHA: the cell reader is synchronous but reading a note isn't. A note not read yet answers
 	  "Loading…" (as does every workbook built from it meanwhile) until its text arrives. Then every
-	  workbook is built again when next asked for (one of them may have read "Loading…"), Variables is
-	  invalidated, Markdown panes redraw, and other views (the sheet view, embeds, blocks, drawings, charts)
-	  hear `onValuesArrived` and ask again.
+	  workbook is built again when next asked for (one of them may have read "Loading…"), and every note
+	  is refreshed (`variables/refresh.ts`): Markdown panes redraw, and other views (the sheet view,
+	  embeds, blocks, drawings, charts) hear `onValuesArrived` and ask again.
+	→ NOTE: a cell whose answer is still being worked out (`#BUSY!`) reads in a note as a pending result
+	  with its job, so the note is refreshed when the answer arrives; the workbooks waiting for it
+	  calculate those cells again then (`refreshPending`), until none changes: one sheet note's cell may
+	  read another's (`={{Budget:A1}}`), which may only be up to date after it.
+	→ KEY: a spreadsheet note's workbook, and a block's, read RAND and NOW from the note's source, each cell
+	  its own (`VariablesService.volatileAt`, `WorkbookOptions.volatileAt`): the first is built again on
+	  every metadata change (saving its own named cells included), the second calculated again on every
+	  evaluation of its note, each in its own order; with new random numbers, or numbers handed out in
+	  calculation order, either would ask new jobs and save new values for ever.
 	→ GOTCHA: two notes can read each other's cells (see `note-loops.ts`).
 	→ NOTE: a range's error cells stay error values (`{error, message}`), so `SUM({{Budget:A1:A3}})` is
 	  the error, a chart shows a gap, and a note's table shows the reason on hover.
 */
 
-import { MarkdownView, type App, type TFile } from 'obsidian'
+import type { App, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { isRich } from '../math/value'
-import { cellErrorFromText, isCellError, type CellValue, type Spreadsheet } from './model'
+import { busyError, busyIn, cellErrorFromText, isCellError, type CellValue, type Spreadsheet } from './model'
 import { hasSheetFlag, parseSheet, readSheetNote } from './format'
 import { splitInput } from './engine/input'
 import { Workbook, type ExternalResolver } from './engine/workbook'
@@ -37,10 +46,8 @@ import { variablesBefore } from '../variables/brace-suggest'
 import { parseReference } from '../variables/reference'
 import { isSavedVariablesProperty } from '../variables/saved-values'
 import type { VariablesService } from '../variables/service'
-import { refreshVariables } from '../variables/live-preview'
-import type { EditorView } from '@codemirror/view'
-import type { Evaluation } from '../variables/evaluate'
-import { triggerValuesArrived } from '../../shared/values-arrived'
+import type { Scan } from '../variables/scan'
+import { seedOf } from '../variables/volatile'
 
 /** A spreadsheet note's text and its workbook (built when first asked for). */
 interface Entry {
@@ -52,10 +59,24 @@ interface Entry {
 	first: string
 }
 
-/** A calculated value as Variables reads it: errors as their code and reason. */
-function toResult(value: CellValue, from: string): Result {
-	if (isCellError(value)) return { error: value.message ? `${value.error} ${value.message}` : value.error }
+/**
+ * A calculated value as Variables reads it: errors as their code and reason. A value with an answer still
+ * being worked out anywhere in it (a range's cell, a solution) is pending as a whole, with its job: a note
+ * value never holds `#BUSY!`, which saving would write as text.
+ */
+function toResult(value: CellValue | CellValue[][], from: string): Result {
+	const busy = busyIn(value)
+	// (Its own words alone: read back into a cell, `busyError` makes it `#BUSY!` again.)
+	if (busy?.job) return { error: busy.message ?? busy.error, job: busy.job }
+	const error = busy ?? (isCellError(value) ? value : null)
+	if (error) return { error: error.message ? `${error.error} ${error.message}` : error.error }
 	return { value, from }
+}
+
+/** A note variable as a sheet's formulas read it: its value, an answer still being worked out as `#BUSY!`, else unknown. */
+function variableValue(result: Result): CellValue | undefined {
+	if ('error' in result) return result.job ? busyError(result.job, result.error) : undefined
+	return toCellValue(result.value)
 }
 
 /** A value from Variables as a cell reads it: numbers, text, TRUE/FALSE, error and rich values as they are, anything else as text. */
@@ -90,6 +111,7 @@ const namesCells = (spreadsheet: Spreadsheet) =>
 
 /** A `{{…}}` read through Variables as a formula takes it: a value, a range of them, or `#REF!` with the reason. */
 function referenceValue(result: Result): CellValue | CellValue[][] {
+	if ('error' in result && result.job) return busyError(result.job, result.error)
 	if ('error' in result) {
 		// Another sheet's error cell (`toResult` writes `#N/A Not found`) keeps its code, so `IFNA` and
 		// `ERROR.TYPE` see what it is; anything else that can't be read is `#REF!`. (A `#REF!` read through
@@ -110,7 +132,6 @@ export class SheetCells {
 	#entries = new Map<string, Entry>()
 	#loops = new NoteLoops<Workbook>()
 	#loading = new Set<string>()
-	#refresh: number | null = null
 	/** Blocks' workbooks by note path and block text, the one asked for last at the end (`blockCells`). */
 	#blocks = new Map<string, BlockMemo>()
 
@@ -149,6 +170,30 @@ export class SheetCells {
 			})
 		)
 		this.plugin.registerEvent(app.vault.on('delete', (file) => void this.#entries.delete(file.path)))
+		// Maths answers arrived: the workbooks waiting for them recalculate those cells (RAND and NOW kept);
+		// for anything else every workbook is built again.
+		this.plugin.register(
+			this.service.refresh.onRefresh((scope) => {
+				if (scope.all) this.invalidateWorkbooks()
+				else this.#answersArrived(scope.keys)
+			})
+		)
+	}
+
+	/**
+	 * Recalculates the cells waiting for these answers, again and again until nothing changes: a cell may
+	 * read another sheet note's (`={{Budget:A1}}&"!"`), which carries the same job while it waits and may be
+	 * recalculated only after it. Each pass needs a changed workbook, so a chain of notes ends within as
+	 * many passes as there are workbooks.
+	 */
+	#answersArrived(keys: ReadonlySet<string>) {
+		for (let pass = 0; pass <= this.#entries.size; pass++) {
+			let changed = false
+			for (const entry of this.#entries.values()) {
+				if (entry.workbook?.waitsOn(keys) && entry.workbook.refreshPending().size) changed = true
+			}
+			if (!changed) return
+		}
 	}
 
 	#store(file: TFile, text: string) {
@@ -170,7 +215,7 @@ export class SheetCells {
 					// Workbooks built while this note was loading read "Loading…" from it (a chain: a note shows
 					// `{{C:A1}}`, C's A1 reads `{{B:A1}}`): they are built again when next asked for.
 					this.invalidateWorkbooks()
-					this.#valuesArrived()
+					this.service.refresh.all()
 				})
 				.catch((error: unknown) => console.error(`[Oxidian] Spreadsheet: could not read ${file.path}`, error))
 				.finally(() => this.#loading.delete(file.path))
@@ -183,7 +228,7 @@ export class SheetCells {
 		if (entry.workbook) return entry.workbook
 		return this.#loops.workbook(
 			path,
-			() => new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path)),
+			() => new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path), { volatileAt: (place) => this.service.volatileAt(path, `sheet ${place}`) }),
 			(workbook) => (entry.workbook = workbook)
 		)
 	}
@@ -200,8 +245,9 @@ export class SheetCells {
 		const { range } = cells
 		if (range.start.row === range.end.row && range.start.col === range.end.col) return toResult(workbook.value(sheetId, range.start.row, range.start.col), file.path)
 		// Error cells stay error values (with their reason): calculations over the range give the error, a
-		// chart leaves a gap, and a note's table shows the code with the reason on hover.
-		return { value: workbook.range(sheetId, range), from: file.path }
+		// chart leaves a gap, and a note's table shows the code with the reason on hover. A cell still being
+		// worked out makes the whole range pending (`toResult`).
+		return toResult(workbook.range(sheetId, range), file.path)
 	}
 
 	/** A spreadsheet note's named cells as its variables (`total` → its value); empty for other notes. */
@@ -240,7 +286,7 @@ export class SheetCells {
 			memo.resolver = resolver
 			memo.workbook?.refreshExternal()
 		} else {
-			memo = this.#blockMemo(source, resolver)
+			memo = this.#blockMemo(file.path, source, resolver)
 			while (this.#blocks.size >= blockMemoLimit) this.#blocks.delete(this.#blocks.keys().next().value!)
 		}
 		this.#blocks.set(key, memo)
@@ -249,21 +295,25 @@ export class SheetCells {
 	}
 
 	/** A block's workbook, reading through whichever resolver the memo holds at the time (see `blockCells`). */
-	#blockMemo(source: string, resolver: Resolver): BlockMemo {
+	#blockMemo(path: string, source: string, resolver: Resolver): BlockMemo {
 		const memo: BlockMemo = { workbook: null, resolver }
 		const spreadsheet = parseSheet(source)
+		const blockSeed = seedOf(source)
 		if (!namesCells(spreadsheet)) return memo
-		memo.workbook = new Workbook(spreadsheet, {
-			variable: (name) => {
-				const result = memo.resolver.variable(name)
-				return 'error' in result ? undefined : toCellValue(result.value)
+		memo.workbook = new Workbook(
+			spreadsheet,
+			{
+				variable: (name) => variableValue(memo.resolver.variable(name)),
+				reference: (raw) => {
+					const target = parseReference(raw)
+					if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
+					return referenceValue(memo.resolver.reference(target))
+				}
 			},
-			reference: (raw) => {
-				const target = parseReference(raw)
-				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
-				return referenceValue(memo.resolver.reference(target))
-			}
-		})
+			// RAND and NOW from the note's source, each cell its own (see the header): the same until the note's are
+			// drawn afresh. (The block's text tells two blocks of one note apart.)
+			{ volatileAt: (place) => this.service.volatileAt(path, `block ${blockSeed} ${place}`) }
+		)
 		return memo
 	}
 
@@ -297,14 +347,13 @@ export class SheetCells {
 	 * @param position - where the block starts in that text
 	 */
 	resolverAt(path: string, noteText: string, position: number): ExternalResolver {
-		// (Worked out on first use: most blocks read nothing from the note.)
-		let evaluation: Evaluation | null = null
-		const seen = () => (evaluation ??= this.service.evaluate(this.service.scan(noteText, path), path))
+		// (Scanned on first use: most blocks read nothing from the note.) The evaluation is asked for on every
+		// read, never kept: the service keeps it while it is current, and a block recalculating as answers
+		// arrive must read the note's evaluation from after they did, not the one it first read.
+		let noteScan: Scan | null = null
+		const seen = () => this.service.evaluate((noteScan ??= this.service.scan(noteText, path)), path)
 		return {
-			variable: (name) => {
-				const result = seen().valueAt(name, position)
-				return 'error' in result ? undefined : toCellValue(result.value)
-			},
+			variable: (name) => variableValue(seen().valueAt(name, position)),
 			reference: (raw) => {
 				const target = parseReference(raw)
 				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
@@ -318,22 +367,5 @@ export class SheetCells {
 	/** Forgets every workbook (formulas may read values that changed); each is built again when next asked for. */
 	invalidateWorkbooks() {
 		for (const entry of this.#entries.values()) entry.workbook = null
-	}
-
-	/** A note's text arrived after a reference asked for it: Variables evaluates again and open notes redraw. */
-	#valuesArrived() {
-		if (this.#refresh !== null) return
-		this.#refresh = window.setTimeout(() => {
-			this.#refresh = null
-			this.service.invalidate()
-			// Views other than Markdown panes (the sheet view, embeds, blocks, drawings, chart blocks) ask again on this.
-			triggerValuesArrived(this.#app)
-			for (const leaf of this.#app.workspace.getLeavesOfType('markdown')) {
-				if (!(leaf.view instanceof MarkdownView)) continue
-				const cm = (leaf.view.editor as unknown as { cm?: EditorView }).cm
-				cm?.dispatch({ effects: refreshVariables.of(null) })
-				if (leaf.view.getMode() === 'preview') leaf.view.previewMode.rerender(true)
-			}
-		}, 50)
 	}
 }

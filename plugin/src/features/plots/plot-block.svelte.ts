@@ -16,10 +16,14 @@
 import type { Resolver } from '../variables/expression'
 import { chartBlockSize } from '../charts/block-source'
 import { compilePlot, figureKey, plotFigure, plotSliders, type PlotFigure, type PlotSlider } from './plot-model'
+import type { VolatilePlaces } from '../variables/volatile'
 import { parsePlotSource, type PlotProblem } from './plot-source'
 
 /** Builds the note's values as seen at the block's place; null where there are none (Variables off). */
 export type ResolverFor = (noteText: string, position: number) => Resolver | null
+
+/** What RAND and NOW read in a block at a place in its note, by place in the plot (`compilePlot`). */
+export type VolatileFor = (position: number) => VolatilePlaces
 
 /** One plot block's state; see the section note. */
 export class PlotBlockState {
@@ -39,10 +43,16 @@ export class PlotBlockState {
 	overrides = $state.raw<Record<string, number>>({})
 
 	#resolverFor: ResolverFor
+	#volatileFor: VolatileFor
 
-	/** @param resolverFor - the note's values at a place in it (see `noteDataContext`) */
-	constructor(resolverFor: ResolverFor) {
+	/**
+	 * @param resolverFor - the note's values at a place in it (see `noteDataContext`)
+	 * @param volatileFor - what RAND and NOW read there: the note's (`VariablesService.volatileAt`), also with
+	 *   Variables off, or each answer's redraw would ask a new job for ever
+	 */
+	constructor(resolverFor: ResolverFor, volatileFor: VolatileFor) {
 		this.#resolverFor = resolverFor
+		this.#volatileFor = volatileFor
 	}
 
 	/** The block, read. */
@@ -51,7 +61,7 @@ export class PlotBlockState {
 	/** The block, parsed, with the note's values at its place. */
 	readonly compiled = $derived.by(() => {
 		void this.version
-		return compilePlot(this.spec, this.#resolverFor(this.noteText, this.position))
+		return compilePlot(this.spec, this.#resolverFor(this.noteText, this.position), this.#volatileFor(this.position))
 	})
 
 	/** The figure handed to the plot last, and its key (see `figure`). */
@@ -65,7 +75,8 @@ export class PlotBlockState {
 	readonly figure: PlotFigure = $derived.by(() => {
 		const next = plotFigure(this.compiled, this.overrides)
 		const key = figureKey(next)
-		if (this.#last?.key === key) return this.#last.figure
+		// (Not one whose samples met an answer still being worked out: it may have arrived.)
+		if (this.#last?.key === key && !this.#last.figure.jobs.first) return this.#last.figure
 		this.#last = { key, figure: next }
 		return next
 	})

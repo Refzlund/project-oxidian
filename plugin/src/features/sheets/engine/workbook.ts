@@ -36,6 +36,13 @@
 	  of a spill in those columns), so `SUM(A:A)` costs the used rows, not a million.
 	→ NOTE: still decided by calculation order, as in Sheets: two spills crossing each other, and a
 	  cycle that exists only for some spill sizes (A's size reads B's spill and B's size reads A's).
+	→ KEY: a formula that met an answer still being worked out (asked a maths job, or read a `#BUSY!`
+	  value: `math/jobs.ts` `watching`) is `#BUSY!` itself, whatever its functions did with it (COUNT
+	  skips errors, MATCH looks past one), and waits in `busyCells` until the answer arrives:
+	  `refreshPending` calculates those again, with the random numbers and clock their last calculation
+	  drew (a new RAND would ask a new job, for ever). `refreshExternal` draws new ones: by place with
+	  `volatileAt` (each cell its own), so a seeded source gives the same ones whatever order the cells
+	  are calculated in, until it is drawn afresh.
 	→ KEY: a template (text with `{{=…}}`, `{{$x = …}}` or `{{$x}}` in it: `Total: {{=SUM(A1:A3)}}`) is
 	  calculated like a formula whose value is its text with each expression's value joined in, as `&`
 	  joins it ("6", "TRUE", blank as ""; an array or range gives its top-left value). It never spills.
@@ -47,7 +54,8 @@
 */
 
 import { formatCell, maxCols, maxRows, parseCell, parseSheetRangeReference, quoteSheetName, type CellRange } from '../address'
-import { isCellError, type CellError, type CellValue, type Spreadsheet } from '../model'
+import { jobWatch, notePending, watching, workingMessage } from '../../math/jobs'
+import { busyError, busyIn, isCellError, type CellError, type CellValue, type Spreadsheet } from '../model'
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
@@ -77,6 +85,13 @@ export interface WorkbookOptions {
 	now?: () => Date
 	/** A number in [0, 1) (RAND, RANDBETWEEN). Default: `Math.random`. */
 	random?: () => number
+	/**
+	 * RAND and NOW by place, in place of `random` and `now`: a cell's n-th draw reads the source for
+	 * `<sheet>!<row>:<col> <n>`, so its values don't depend on the order cells are calculated in (a load
+	 * and a later `refreshExternal` calculate different cells, in a different order). Seeded sources
+	 * (`VariablesService.volatileAt`) give a cell the same values until they are drawn afresh.
+	 */
+	volatileAt?: (place: string) => { random(): number; now(): Date }
 }
 
 /** One tab's cells and indexes. */
@@ -139,6 +154,12 @@ interface CellNode {
 	/** Calls OFFSET or INDIRECT, so it has dynamic dependencies once calculated. */
 	resolvesReferences: boolean
 	dependencies: Dependencies
+	/** The maths jobs its last calculation waited for (`busyCells`). */
+	waits?: ReadonlySet<string>
+	/** The random numbers its last calculation drew, in order (`refreshPending` gives them again). */
+	draws?: number[]
+	/** The moment its last calculation read (`refreshPending` gives it again). */
+	clock?: Date
 }
 
 /** A piece of a template: text as written, or an expression as parsed (`sets` the cell's name). */
@@ -200,6 +221,15 @@ export class Workbook {
 	private readonly variableReaders = new Map<string, Set<CellNode>>()
 	/** Formulas that read outside values (refreshed by `refreshExternal`). */
 	private readonly externalReaders = new Set<CellNode>()
+	/**
+	 * Formulas waiting for maths answers (see the header): nothing in the sheet changes when an answer
+	 * arrives, so `refreshPending` (and `refreshExternal`) calculates them again.
+	 */
+	private readonly busyCells = new Set<CellNode>()
+	/** Set while `refreshPending` runs: RAND and NOW give what each cell's last calculation drew. */
+	private replaying = false
+	/** How many of the cell being calculated's recorded random numbers were given out. */
+	private drawn = 0
 	/** Positions whose values may change during `setInput`, by key; null outside one. */
 	private touched: Map<string, Touched> | null = null
 	/** The cell being calculated. */
@@ -208,6 +238,7 @@ export class Workbook {
 	private dynamicReads: { sheet: SheetState; range: CellRange }[] = []
 	private readonly now: () => Date
 	private readonly random: () => number
+	private readonly volatileAt: WorkbookOptions['volatileAt']
 	private readonly context: EvalContext
 
 	constructor(
@@ -217,6 +248,7 @@ export class Workbook {
 	) {
 		this.now = options.now ?? (() => new Date())
 		this.random = options.random ?? Math.random
+		this.volatileAt = options.volatileAt
 		this.context = this.createContext()
 		this.load(spreadsheet)
 	}
@@ -237,6 +269,7 @@ export class Workbook {
 		this.owners.clear()
 		this.variableReaders.clear()
 		this.externalReaders.clear()
+		this.busyCells.clear()
 
 		for (const data of [...spreadsheet.sheets].sort((a, b) => a.order - b.order)) {
 			const sheet: SheetState = {
@@ -385,11 +418,36 @@ export class Workbook {
 		return owners.map((node) => ({ name: node.name as string, sheetId: node.sheet.id, row: node.row, col: node.col, value: nameScalar(node) }))
 	}
 
-	/** Recalculate everything that reads outside values (external variables/references, TODAY/NOW/RAND). Returns changed keys. */
+	/**
+	 * Recalculate everything that reads outside values (external variables/references, TODAY/NOW/RAND, with
+	 * new random numbers and time), and every cell waiting for maths answers. Returns changed keys.
+	 */
 	refreshExternal(): Set<string> {
 		this.touched = new Map()
-		this.recalculate(new Set(this.externalReaders))
+		this.recalculate(new Set([...this.externalReaders, ...this.busyCells]))
 		return this.collectChanges()
+	}
+
+	/**
+	 * Recalculate the cells waiting for maths answers (and what reads them), as answers arrived: RAND and
+	 * NOW give what each cell's last calculation drew. Returns changed keys.
+	 */
+	refreshPending(): Set<string> {
+		if (this.busyCells.size === 0) return new Set()
+		this.touched = new Map()
+		this.replaying = true
+		try {
+			this.recalculate(new Set(this.busyCells))
+		} finally {
+			this.replaying = false
+		}
+		return this.collectChanges()
+	}
+
+	/** Whether a cell waits for the answer of any of these jobs (`MathJobs.onChange`'s keys). */
+	waitsOn(keys: ReadonlySet<string>): boolean {
+		for (const node of this.busyCells) for (const key of node.waits ?? []) if (keys.has(key)) return true
+		return false
 	}
 
 	/*
@@ -449,6 +507,7 @@ export class Workbook {
 		const freed = this.clearSpill(node)
 		sheet.anchors.delete(node)
 		this.externalReaders.delete(node)
+		this.busyCells.delete(node)
 		if (node.name !== undefined) {
 			const definers = this.nameDefinitions.get(node.name)
 			definers?.delete(node)
@@ -849,6 +908,7 @@ export class Workbook {
 
 	/** Calculates one cell's formula and stores the result (spilling arrays). */
 	private compute(node: CellNode, pass: Pass): void {
+		this.busyCells.delete(node)
 		if (!node.formula && !node.template) {
 			this.setValue(node, node.parseError ?? null, pass)
 			return
@@ -864,7 +924,8 @@ export class Workbook {
 			}
 		}
 		node.readsExternal = false
-		const { result } = this.evaluateTracked(node)
+		const watch = jobWatch()
+		const { result } = watching(watch, () => this.evaluateTracked(node))
 		if (node.volatile || node.readsExternal) this.externalReaders.add(node)
 		else this.externalReaders.delete(node)
 		// A target not calculated yet in this pass (or this cell itself) was read before it was
@@ -874,7 +935,11 @@ export class Workbook {
 		}
 
 		const matrix = isRange(result) || Array.isArray(result) ? toMatrix(result) : null
-		const simple = matrix ? simplify(matrix) : (result as CellValue)
+		let simple = matrix ? simplify(matrix) : (result as CellValue)
+		// Met a pending answer, but its functions dropped it (COUNT, a lookup): pending all the same.
+		if (watch.first && !busyIn(simple)) simple = busyError(watch.first.job, watch.first.message)
+		node.waits = watch.waiting.size ? watch.waiting : undefined
+		if (node.waits || busyIn(simple)) this.busyCells.add(node)
 		if (Array.isArray(simple)) this.setArray(node, simple, pass)
 		else this.setValue(node, simple, pass)
 	}
@@ -887,6 +952,11 @@ export class Workbook {
 	private evaluateTracked(node: CellNode): { result: Value; moved: boolean } {
 		this.current = node
 		this.dynamicReads = []
+		this.drawn = 0
+		if (!this.replaying) {
+			node.draws = undefined
+			node.clock = undefined
+		}
 		let result: Value
 		try {
 			result = node.template ? this.evaluateTemplate(node, node.template) : evaluate(node.formula as Node, this.context)
@@ -1166,6 +1236,39 @@ export class Workbook {
 	*/
 
 	/** The context formulas are evaluated in; it reads the cell being calculated from `current`. */
+	/**
+	 * A value a formula reads: a pending answer in it is recorded (`notePending`), so the reading cell waits
+	 * for that job too. Cells are only looked through while some cell is waiting; outside values always.
+	 * @param outside - read from outside the sheet (a note's variable, a `{{…}}`)
+	 */
+	private read<T>(value: T, outside = false): T {
+		if (!outside && this.busyCells.size === 0) return value
+		const busy = busyIn(value)
+		if (busy?.job) notePending(busy.job, busy.message ?? workingMessage)
+		return value
+	}
+
+	/** RAND's number for the cell being calculated: drawn and recorded, or the recorded one while replaying (`refreshPending`). */
+	private draw(): number {
+		const node = this.current
+		if (!node) return this.volatileAt ? this.volatileAt('outside a cell').random() : this.random()
+		if (this.replaying && node.draws && this.drawn < node.draws.length) return node.draws[this.drawn++]
+		const value = this.volatileAt ? this.volatileAt(`${placeOf(node)} ${this.drawn}`).random() : this.random()
+		node.draws ??= []
+		node.draws.push(value)
+		this.drawn++
+		return value
+	}
+
+	/** NOW's moment for the cell being calculated: read and recorded, or the recorded one while replaying. */
+	private clock(): Date {
+		const node = this.current
+		if (this.replaying && node?.clock) return node.clock
+		const moment = this.volatileAt ? this.volatileAt(node ? placeOf(node) : 'outside a cell').now() : this.now()
+		if (node) node.clock = moment
+		return moment
+	}
+
 	private createContext(): EvalContext {
 		const book = this
 		const cell = () => book.current as CellNode
@@ -1185,36 +1288,36 @@ export class Workbook {
 			},
 			range: (sheetId, range) => {
 				const sheet = book.sheetsById.get(sheetId) as SheetState
-				return { kind: 'range', sheetId, range, values: book.rangeValues(sheet, range) } satisfies RangeValue
+				return { kind: 'range', sheetId, range, values: book.read(book.rangeValues(sheet, range)) } satisfies RangeValue
 			},
 			dynamicRange: (sheetId, range) => {
 				const sheet = book.sheetsById.get(sheetId) as SheetState
 				book.dynamicReads.push({ sheet, range })
-				return { kind: 'range', sheetId, range, values: book.rangeValues(sheet, range) } satisfies RangeValue
+				return { kind: 'range', sheetId, range, values: book.read(book.rangeValues(sheet, range)) } satisfies RangeValue
 			},
 			isFormula: (sheetId, row, col) => book.sheetsById.get(sheetId)?.cells.get(positionKey(row, col))?.isFormula ?? false,
 			namedRange: (name) => {
 				const named = book.namedRanges.get(name.toLowerCase())
 				if (!named || isCellError(named)) return named
-				return { kind: 'range', sheetId: named.sheet.id, range: named.range, values: book.rangeValues(named.sheet, named.range) }
+				return { kind: 'range', sheetId: named.sheet.id, range: named.range, values: book.read(book.rangeValues(named.sheet, named.range)) }
 			},
 			variable: (name) => {
 				const reader = cell()
 				// A template reading its own name: the value its own `{{$x = …}}` part gave, once that part is reached.
 				if (reader.template && reader.name === name) return reader.nameValue ?? err('#NAME?', `$${name} is read before it is set in this cell.`)
 				const owner = book.ownerOf(name)
-				if (owner) return owner.template ? (owner.nameValue ?? null) : owner.spill && owner.array ? owner.array : owner.value
+				if (owner) return book.read(owner.template ? (owner.nameValue ?? null) : owner.spill && owner.array ? owner.array : owner.value)
 				cell().readsExternal = true
 				const value = book.external?.variable(name)
-				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : value
+				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
 			},
 			reference: (raw) => {
 				cell().readsExternal = true
 				if (!book.external) return err('#REF!', `{{${raw}}} can't be read here.`)
-				return externalValue(book.external.reference(raw))
+				return externalValue(book.read(book.external.reference(raw), true))
 			},
-			now: () => book.now(),
-			random: () => book.random()
+			now: () => book.clock(),
+			random: () => book.draw()
 		}
 	}
 }
@@ -1348,4 +1451,9 @@ function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 	const list = map.get(key)
 	if (list) list.push(value)
 	else map.set(key, [value])
+}
+
+/** A cell's place for `WorkbookOptions.volatileAt`: its sheet, row and column. */
+function placeOf(node: CellNode): string {
+	return `${node.sheet.id}!${node.row}:${node.col}`
 }

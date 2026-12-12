@@ -469,8 +469,7 @@
 		const values = session.values
 		let out = elements
 		if (values) {
-			const result = (expression: string) => bindingResult(expression, values)
-			out = elements.map((el) => (el.bind ? applyBindings(el, result).element : el))
+			out = elements.map((el) => (el.bind ? applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : el))
 		}
 		// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
 		out = layoutMindMaps(out, mindHeld)
@@ -485,7 +484,7 @@
 		const values = session.values
 		const errors = new Map<string, Partial<Record<BindableKey, string>>>()
 		if (!values) return errors
-		for (const el of elements) if (el.bind) errors.set(el.id, applyBindings(el, (e) => bindingResult(e, values)).errors)
+		for (const el of elements) if (el.bind) errors.set(el.id, applyBindings(el, (e) => bindingResult(e, values, el.id)).errors)
 		return errors
 	})
 	const shownById = $derived(new Map(shown.map((el) => [el.id, el])))

@@ -40,7 +40,7 @@ async function save(note: Note, provided: Record<string, Result> = {}, settings 
 			}
 		}
 	}
-	const plugin = { app, settings: { data: { variables: settings } }, registerEvent: () => {} }
+	const plugin = { app, settings: { data: { variables: settings } }, registerEvent: () => {}, register: () => {} }
 	const service = new VariablesService(app as never)
 	service.addValueProvider(() => new Map(Object.entries(provided)))
 	const saveNow = registerFrontmatterSync(plugin as never, service)

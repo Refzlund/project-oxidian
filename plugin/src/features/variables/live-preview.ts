@@ -19,12 +19,16 @@ import { hibernate, wake, wakeNone } from './hibernate'
 import type { Result } from './expression'
 import type { BraceTarget } from './brace'
 import { withSizeOption, type ReferenceSize } from './reference'
+import type { JobRef } from '../math/jobs'
 import {
 	answerClass,
 	answerHover,
 	answerNotice,
+	answerSpacing,
 	answerText,
 	noticeSpan,
+	renderPendingAnswer,
+	shownPending,
 	cellNameWarning,
 	cellNameWarningClass,
 	formulaErrorClass,
@@ -185,6 +189,32 @@ class NoticeWidget extends WidgetType {
 	}
 }
 
+/** In place of an answer still being worked out: "working…", or "gave up" with Try again (`renderPendingAnswer`). Never written into the note. */
+class PendingAnswerWidget extends WidgetType {
+	constructor(
+		private readonly job: JobRef,
+		private readonly spacing: string,
+		private readonly reason: string
+	) {
+		super()
+	}
+
+	eq(other: PendingAnswerWidget) {
+		return other.job.key === this.job.key && other.job.state === this.job.state && other.spacing === this.spacing && other.reason === this.reason
+	}
+
+	toDOM() {
+		const el = renderPendingAnswer(this.job, this.spacing, this.reason)
+		// Not an answer: a press on it mustn't move the cursor or select (Try again handles its own).
+		el.addEventListener('mousedown', (event) => event.preventDefault())
+		return el
+	}
+
+	ignoreEvent() {
+		return true
+	}
+}
+
 /** Writes an answer into the note after its `=`, with `\$` for each `$` outside code (see `writtenAnswer`). */
 function insertAnswer(view: EditorView, answer: Answer) {
 	const shown = answerText(answer)
@@ -292,6 +322,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 					const answers = evaluation.answers.filter((a) => 'value' in a.result && !a.query.written)
 					shownAnswers.set(view, answers)
 					ranges.push(...answerDecorations(view, answers))
+					ranges.push(...pendingAnswerDecorations(view, evaluation.answers))
 					ranges.push(...formulaErrorDecorations(view, evaluation.answers))
 				}
 				return Decoration.set(ranges, true)
@@ -368,11 +399,25 @@ function answerDecorations(view: EditorView, answers: Answer[]): Range<Decoratio
 	return ranges
 }
 
-/** A `=` formula whose answer is an error: its text is marked, with the reason on hover. */
+/** Answers still being worked out, where their answers would go (see `shownPending`). */
+export function pendingAnswerDecorations(view: EditorView, answers: Answer[]): Range<Decoration>[] {
+	const ranges: Range<Decoration>[] = []
+	for (const answer of answers) {
+		const job = shownPending(answer)
+		const { answerAt } = answer.query
+		if (!job || !('error' in answer.result) || !isVisible(view, answerAt, answerAt)) continue
+		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
+		const widget = new PendingAnswerWidget(job, answerSpacing(answer), answer.result.error)
+		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
+	}
+	return ranges
+}
+
+/** A `=` formula whose answer is an error: its text is marked, with the reason on hover. Not one still being worked out. */
 function formulaErrorDecorations(view: EditorView, answers: Answer[]): Range<Decoration>[] {
 	const ranges: Range<Decoration>[] = []
 	for (const { query, result } of answers) {
-		if (!query.formula || !('error' in result) || query.end <= query.start) continue
+		if (!query.formula || !('error' in result) || result.job || query.end <= query.start) continue
 		if (!isVisible(view, query.start, query.end)) continue
 		const attributes = { title: result.error, 'aria-label': result.error }
 		ranges.push(Decoration.mark({ class: formulaErrorClass, attributes }).range(query.start, query.end))

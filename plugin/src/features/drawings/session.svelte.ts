@@ -4,7 +4,7 @@ import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
 import type { DrawingValues } from './values'
 import type { TextEditor, TextEditorOptions } from './markdown-editor'
-import type { DataContext } from '../charts/resolve-data'
+import type { NoteDataContext } from '../charts/note-data'
 import type { PlacedSheetChart } from './chart-element'
 import type { DrawingsSettings } from '../../settings/settings'
 import { mapDefaults, type MapDefaults } from './mindmap'
@@ -157,7 +157,7 @@ export class DrawingSession {
 	 * Where charts read their data (`chart-host.ts`): the note's text, values at the drawing and sheets.
 	 * Replaced whenever the values are, so charts follow their data. Null until the host knows the note.
 	 */
-	chartContext: DataContext | null = $state.raw(null)
+	chartContext: NoteDataContext | null = $state.raw(null)
 	/** A frame to show (fit into view) as soon as the drawing is there: a link to `Drawing#Frame`. */
 	pendingFrame: string | null = $state(null)
 	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */

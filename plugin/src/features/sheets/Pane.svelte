@@ -12,6 +12,8 @@
 	import type { Snippet } from 'svelte'
 	import { fillUiFor } from './fill-ui.svelte'
 	import { openFillMenu } from './fill-menu'
+	import type { JobRef } from '../math/jobs'
+	import { tryAgainButton } from '../variables/render'
 
 	let { view, pane }: { view: GridView; pane: PaneName } = $props()
 
@@ -49,6 +51,11 @@
 	than cell CSS: themes style `strong`/`em`/`mark` (Things colours bold and italic pink), and cells
 	should look like the note's text.
 -->
+<!-- An answer that gave up: the note's own Try again button (`tryAgainButton`), which the grid never takes a press on. -->
+{#snippet tryAgain(job: JobRef)}
+	{#if job.state === 'gave-up'}{' '}<span {@attach (slot) => slot.replaceChildren(tryAgainButton(job))}></span>{/if}
+{/snippet}
+
 {#snippet emphasized(marks: readonly EmphasisMark[], at: number, content: Snippet)}
 	{#if at >= marks.length}{@render content()}{:else if marks[at] === 'highlight'}<mark>{@render emphasized(marks, at + 1, content)}</mark
 		>{:else if marks[at] === 'strike'}<del>{@render emphasized(marks, at + 1, content)}</del
@@ -75,7 +82,7 @@
 						'oxidian-sheet-cell',
 						`is-${cell.align}`,
 						`is-v${cell.valign}`,
-						{ 'is-wrapped': cell.wrap, 'is-number': cell.numeric, 'is-error': !!cell.error, 'is-opaque': cell.opaque, 'has-color': cell.colored }
+						{ 'is-wrapped': cell.wrap, 'is-number': cell.numeric, 'is-error': !!cell.error, 'is-opaque': cell.opaque, 'has-color': cell.colored, 'is-pending': !!cell.pending }
 					]}
 					role="gridcell"
 					aria-colindex={cell.col + 2}
@@ -87,15 +94,19 @@
 					style:width={`${cell.width - 1}px`}
 					style:height={`${cell.height - 1}px`}
 				>
-					{#if cell.markdown}
+					{#if cell.pending && cell.answer === null}
+						<!-- An answer still being worked out: "working…" or "gave up", muted, as in a note. -->
+						<span class="oxidian-sheet-text oxidian-sheet-pending">{cell.text}{@render tryAgain(cell.pending)}</span>
+					{:else if cell.markdown}
 						<!-- (The emphasis goes back round the text, so Obsidian renders it as it would in a note.) -->
 						<span class={['oxidian-sheet-text', 'oxidian-sheet-md']} {@attach cellText(view.markdown, wrapInEmphasis(cell.text, cell.emphasis))}></span>
 					{:else}
 						{#snippet written()}{cell.text}{#if cell.answer !== null}
 								<!-- A named cell's answer after its ` =`, in the colour and weight of a note's answer. -->
-								{' '}<span class="oxidian-sheet-answer" style="color: var(--oxidian-answer-color, var(--color-orange)); font-weight: 600; font-variant-numeric: tabular-nums"
-									>{cell.answer}</span
-								>{/if}{/snippet}
+								{' '}{#if cell.pending}<span class="oxidian-sheet-pending">{cell.answer}{@render tryAgain(cell.pending)}</span
+									>{:else}<span class="oxidian-sheet-answer" style="color: var(--oxidian-answer-color, var(--color-orange)); font-weight: 600; font-variant-numeric: tabular-nums"
+										>{cell.answer}</span
+									>{/if}{/if}{/snippet}
 						<span class="oxidian-sheet-text">{@render emphasized(emphasisLayers(cell.emphasis), 0, written)}</span>
 					{/if}
 					{#if cell.inconsistent}

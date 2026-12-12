@@ -96,9 +96,13 @@ export const isText = (value: Scalar): value is string => typeof value === 'stri
 export function sameValue(a: Scalar, b: Scalar): boolean {
 	if (a === b) return true
 	if (isRich(a) || isRich(b)) return sameAnyValue(a, b)
-	if (isCellError(a) && isCellError(b)) return a.error === b.error && a.message === b.message
+	// (A pending answer's job counts: one that starts showing "working…", or gives up, looks different.)
+	if (isCellError(a) && isCellError(b)) return a.error === b.error && a.message === b.message && sameJob(a.job, b.job)
 	return typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)
 }
+
+/** Whether two errors' jobs (a `#BUSY!` value's, see `math/jobs.ts`) are the same job, shown the same way. */
+const sameJob = (a: CellError['job'], b: CellError['job']) => a?.key === b?.key && a?.state === b?.state && !!a?.quiet === !!b?.quiet
 
 /*
 	──────────────────────────────

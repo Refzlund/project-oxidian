@@ -1,6 +1,7 @@
+import { mathJobs, type JobRef } from '../math/jobs'
 import { isCellError } from '../sheets/model'
 import type { Answer } from './evaluate'
-import { formatValue, type Result } from './expression'
+import { formatValue, pendingJob, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
 import { unitHover } from './unit-hover'
@@ -32,8 +33,12 @@ export const cellNameWarningClass = 'oxidian-assignment--cell-name'
 export function answerText(answer: Answer): string | null {
 	const value = answerValueText(answer)
 	if (value === null || answer.query.written) return null
-	const { needsSpace, withEquals } = answer.query
-	return `${withEquals ? ' = ' : needsSpace ? ' ' : ''}${value}`
+	return `${answerSpacing(answer)}${value}`
+}
+
+/** What goes between a calculation and its answer: ` = ` after a formula without a closing `=`, a space where the `=` has none. */
+export function answerSpacing({ query }: Answer): string {
+	return query.withEquals ? ' = ' : query.needsSpace ? ' ' : ''
 }
 
 /**
@@ -67,6 +72,81 @@ export function answerHover(answer: Answer): string | null {
 /** An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, see `formatValue`). Null for errors. */
 export function answerValueText(answer: Answer): string | null {
 	return 'value' in answer.result ? formatValue(answer.result.value) : null
+}
+
+/*
+	──────────────────────────────
+	   Answers that arrive later
+	──────────────────────────────
+	An answer a maths job is still working out (`math/jobs.ts`) shows nothing for its first moments,
+	then a muted "working…"; past the time limit, "gave up" with a "Try again" button that runs the job
+	again with double the time (the command "Try again maths that gave up" does it for all). Neither is
+	an answer: Tab and a click never write it into the note. A `{{=…}}` still being worked out shows the
+	same in its place.
+*/
+
+/** The pending answer's element, on top of `answerClass` (which gives it the place of the answer it stands for). */
+export const pendingAnswerClass = 'oxidian-answer--pending'
+/** The "Try again" button of an answer that gave up. */
+export const tryAgainClass = 'oxidian-try-again'
+
+/**
+ * @description The job of an answer still being worked out, when something should show for it: past its
+ * quiet first moments, or given up. Null for an answer, an error, a job in its quiet period, and a
+ * calculation whose answer is written into the note.
+ */
+export function shownPending(answer: Answer): JobRef | null {
+	const job = pendingJob(answer.result)
+	return job && !job.quiet && !answer.query.written ? job : null
+}
+
+/**
+ * @description `renderPendingAnswer` for an answer still being worked out, or null when nothing shows for it.
+ * @param spacing - what goes before it; the answer's own (`answerSpacing`) by default
+ */
+export function pendingAnswerElement(answer: Answer, spacing = answerSpacing(answer)): HTMLElement | null {
+	const job = shownPending(answer)
+	return job && 'error' in answer.result ? renderPendingAnswer(job, spacing, answer.result.error) : null
+}
+
+/**
+ * @description What shows in place of an answer still being worked out: "working…", or "gave up" with a
+ * "Try again" button. Side effects: the button runs the job again with double the time (`MathJobs.retry`).
+ * @param job - the pending answer's job (`shownPending`)
+ * @param spacing - what goes before it, as before an answer (`answerSpacing`)
+ * @param reason - the pending result's own words, shown on hover
+ */
+export function renderPendingAnswer(job: JobRef, spacing: string, reason: string): HTMLElement {
+	const working = job.state === 'working'
+	const el = createSpan({ cls: [answerClass, pendingAnswerClass], text: `${spacing}${working ? 'working…' : 'gave up '}` })
+	el.setAttr('aria-label', reason)
+	if (!working) el.append(tryAgainButton(job))
+	return el
+}
+
+/**
+ * @description The "Try again" button of an answer that gave up, in a note, a drawing's text or a
+ * spreadsheet cell (`Pane.svelte`). Side effects: a click (or Enter or Space on it) runs the job again
+ * with double the time (`MathJobs.retry`).
+ */
+export function tryAgainButton(job: JobRef): HTMLButtonElement {
+	const button = createEl('button', { cls: tryAgainClass, text: 'Try again' })
+	button.setAttr('type', 'button')
+	// What is around it would take a press as its own: the editor as a click into the text, a drawing
+	// being edited by capturing the pointer (so the click never reaches the button), a grid as a selection
+	// or, pressed twice, as editing the cell.
+	for (const kind of ['pointerdown', 'mousedown', 'dblclick'] as const) {
+		button.addEventListener(kind, (event) => {
+			if (kind === 'mousedown') event.preventDefault()
+			event.stopPropagation()
+		})
+	}
+	button.addEventListener('click', (event) => {
+		event.preventDefault()
+		event.stopPropagation()
+		mathJobs()?.retry(job.key)
+	})
+	return button
 }
 
 /**
@@ -117,6 +197,13 @@ export function renderReference(
 	onResize?: RenderInfo['onResize'],
 	inCalculation = false
 ): HTMLElement {
+	// A `{{=…}}` (or a value read from a sheet) still being worked out: as a pending answer, not an error.
+	if ('error' in result && result.job) {
+		if (result.job.quiet) return createSpan({ cls: [referenceClass, pendingAnswerClass] })
+		const el = renderPendingAnswer(result.job, '', result.error)
+		el.addClass(referenceClass)
+		return el
+	}
 	if ('error' in result) {
 		const el = createSpan({ cls: [referenceClass, `${referenceClass}--error`], text: `{{${raw}}}` })
 		el.setAttr('aria-label', result.error)

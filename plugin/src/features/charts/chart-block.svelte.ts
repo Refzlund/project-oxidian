@@ -17,10 +17,12 @@ import type { ParsedChartSource } from './block-source'
 import { chartBlockSize } from './block-source'
 import { columnNames, numericColumns } from './editor-model'
 import { findTables, tableIds } from './markdown-table'
-import { resolveData, type DataContext, type DataResult } from './resolve-data'
+import { resolveData, type DataResult } from './resolve-data'
+import type { NoteDataContext } from './note-data'
+import { withVolatile } from '../variables/volatile'
 
 /** Builds what resolving needs, for the note's text and the block's place in it. */
-export type ContextFor = (noteText: string, position: number) => DataContext
+export type ContextFor = (noteText: string, position: number) => NoteDataContext
 
 /** One chart block's state; see the section note. */
 export class ChartBlockState {
@@ -63,7 +65,9 @@ export class ChartBlockState {
 		// (Read so that a change elsewhere works the data out again.)
 		void this.version
 		if (!source) return null
-		return resolveData(source, this.#contextFor(this.noteText, this.position))
+		const context = this.#contextFor(this.noteText, this.position)
+		// (RAND and NOW as the note's own, so each answer's redraw asks for the same jobs: `volatile.ts`.)
+		return withVolatile(context.volatileAt?.(`chart ${JSON.stringify(source)}`), () => resolveData(source, context))
 	})
 
 	/** Whether the shown chart's first data row names the columns. */

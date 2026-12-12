@@ -219,6 +219,11 @@ export class InlineSheet {
 		return this.#session
 	}
 
+	/** Maths answers arrived: the cells waiting for them are calculated again (RAND and NOW kept). */
+	answersArrived() {
+		this.#session.refreshPending()
+	}
+
 	/** Reads the spreadsheet again; while there are unsaved changes here, only the values. */
 	async reload() {
 		const saves = this.#saves
@@ -497,7 +502,13 @@ export class SheetEmbed extends Component {
 				})
 			)
 			this.registerEvent(app.metadataCache.on('changed', () => this.#refresh()))
-			this.registerEvent(onValuesArrived(app, () => this.#refresh()))
+			this.registerEvent(
+				onValuesArrived(app, (answers) => {
+					if (!answers) return this.#refresh()
+					this.#inline?.answersArrived()
+					this.#chart?.session.refreshPending()
+				})
+			)
 		}
 		await this.#reload()
 	}
@@ -692,8 +703,9 @@ export class BlockSheet extends MarkdownRenderChild {
 	onload() {
 		void this.#inline.reload()
 		this.registerEvent(this.plugin.app.metadataCache.on('changed', () => this.#refresh()))
-		// Another spreadsheet read in the background (`{{Budget:A1}}` in a cell): formulas reading it update.
-		this.registerEvent(onValuesArrived(this.plugin.app, () => this.#refresh()))
+		// Another spreadsheet read in the background (`{{Budget:A1}}` in a cell): formulas reading it update;
+		// maths answers that arrived: the cells waiting for them.
+		this.registerEvent(onValuesArrived(this.plugin.app, (answers) => (answers ? this.#inline.answersArrived() : this.#refresh())))
 	}
 
 	onunload() {

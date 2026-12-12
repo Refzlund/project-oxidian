@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { debounce, MarkdownView } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { assignPropertyType, redrawPropertiesOfType, registerPropertyWidget } from '../../shared/property-types'
+import { mathJobs } from '../math/jobs'
 import { argumentSeparator } from './argument-separator'
 import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
@@ -16,10 +17,13 @@ import { variablesProperty, VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
 import { registerHiddenRows } from '../image-properties/hidden-style-rows'
 import { onRatesChanged } from '../math/units/currency'
-import { triggerValuesArrived } from '../../shared/values-arrived'
 
 export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	const service = new VariablesService(plugin.app)
+	plugin.register(() => service.refresh.dispose())
+	// A maths job's answer arrived (or started showing "working…"): the notes waiting for it are refreshed.
+	const jobs = mathJobs()
+	if (jobs) plugin.register(jobs.onChange((keys) => service.refresh.pending(keys)))
 
 	plugin.registerMarkdownPostProcessor(variablesReadingView(plugin, service))
 	const functionSuggest = new FunctionSuggest(plugin)
@@ -59,7 +63,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 		service.invalidate()
 		refresh()
 	}
-	plugin.registerEvent(plugin.app.metadataCache.on('changed', changed))
+	registerNoteChanges(plugin, service, refresh)
 	// A referenced note or image can arrive after the reference was drawn (e.g. through sync).
 	plugin.registerEvent(
 		plugin.app.vault.on('create', () => {
@@ -78,17 +82,26 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 		changed()
 		rerenderReadingViews(plugin)
 	})
-	// Currency rates arrived (`math/units/currency.ts`): answers converting currencies change. Notes aren't
-	// saved for it, so a saved answer keeps the rate it was worked out with until its note is edited.
-	plugin.register(
-		onRatesChanged(() => {
-			changed()
-			rerenderReadingViews(plugin)
-			triggerValuesArrived(plugin.app)
-		})
-	)
+	// Currency rates arrived (`math/units/currency.ts`): answers converting currencies change, anywhere. Notes
+	// aren't saved for it, so a saved answer keeps the rate it was worked out with until its note is edited.
+	plugin.register(onRatesChanged(() => service.refresh.all()))
 
 	return service
+}
+
+/**
+ * @description Any note's metadata changing drops every evaluation (values come from other notes) and
+ * re-checks open editors; RAND and NOW are drawn afresh unless only that note's saved variables changed
+ * (`VariablesService.noteChanged`). Side effects: registers the event on `plugin`.
+ * @param refresh - re-checks the open editors (debounced)
+ */
+export function registerNoteChanges(plugin: OxidianPlugin, service: VariablesService, refresh: () => void) {
+	plugin.registerEvent(
+		plugin.app.metadataCache.on('changed', (file, data, cache) => {
+			service.noteChanged(file, data, cache.frontmatter)
+			refresh()
+		})
+	)
 }
 
 function refreshEditors(plugin: OxidianPlugin) {

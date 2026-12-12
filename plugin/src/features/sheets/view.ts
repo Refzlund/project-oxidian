@@ -128,7 +128,8 @@ export class SheetView extends TextFileView {
 		this.registerEvent(this.app.metadataCache.on('changed', () => this.#refreshValues()))
 		// Another spreadsheet read in the background (`={{Rates:A1}}*2` while Rates was "Loading…"): no
 		// metadata changes for that, so formulas reading it would keep the error.
-		this.registerEvent(onValuesArrived(this.app, () => this.#refreshValues()))
+		// Maths answers that arrived: only the cells waiting for them, keeping RAND and NOW.
+		this.registerEvent(onValuesArrived(this.app, (answers) => (answers ? this.#session.refreshPending() : this.#refreshValues())))
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		this.register(this.plugin.settings.onChange(() => this.#applyOptions()))
 	}
