@@ -195,6 +195,14 @@ describe('in a chart', () => {
 		const resolver: Resolver = { variable: (name) => final.get(name) ?? { error: 'none' }, reference: () => ({ error: 'none' }) }
 		expect(readCell('$v', resolver).value).toBe(2.5)
 	})
+
+	test('a chart cell works the call out itself', () => {
+		const evaluation = evaluateNote(scan(''), context)
+		const atStart = { position: 0, noteText: '', resolverAt: (at: number) => evaluation.resolverAt(at) }
+		const cells = ['INTERPOLATE({0, 1}, {0, 10}, 0.25)', 'INDEX(FFT({1, 0, -1, 0}), 1, 2)', 'INDEX(IFFT({0, 2, 0, 2}), 1, 1)']
+		const result = resolveData({ rows: [cells] }, atStart)
+		expect('table' in result && result.table.rows).toEqual([[2.5, 2, 1]])
+	})
 })
 
 describe('saved for other notes', () => {

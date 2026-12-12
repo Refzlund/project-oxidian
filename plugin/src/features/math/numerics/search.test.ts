@@ -143,7 +143,7 @@ describe('minimum in one variable', () => {
 	})
 
 	test('no minimum where rounding only makes a fall look finished, or a domain edge or pole ends it', () => {
-		const none = { failure: 'unbounded' }
+		const none = { failure: 'unbounded' } as const
 		const finite = (f: (x: number) => number) => (x: number) => {
 			const y = f(x)
 			return Number.isFinite(y) ? y : Number.NaN

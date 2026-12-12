@@ -493,6 +493,22 @@ describe('in a chart', () => {
 		const resolver: Resolver = { variable: (name) => final.get(name) ?? { error: 'none' }, reference: () => ({ error: 'none' }) }
 		expect(readCell('$r', resolver).value).toBe(2)
 	})
+
+	test("a chart cell works the call out itself, with the note's values; a whole table is not one value", () => {
+		const note = '**$a = 4**\n'
+		const evaluation = evaluateNote(scan(note), context)
+		const atEnd = { position: note.length, noteText: note, resolverAt: (at: number) => evaluation.resolverAt(at) }
+		const cells = [
+			'FINDROOT($x^2 - $a, $x, 1)',
+			'INDEX(MINIMIZE(($x - 2)^2 + 1, $x), 2, 2)',
+			'CURVEFIT($b * $x, $x, $b, {1, 2}, {2, 4})',
+			'MINIMIZE(($x - 2)^2 + 1, $x)'
+		]
+		const result = resolveData({ rows: [cells] }, atEnd)
+		if ('error' in result) throw new Error(result.error)
+		expect(result.table.rows).toEqual([[2, 1, 2, null]])
+		expect(result.problems.map((p) => [p.column, p.message])).toEqual([[3, 'Holds a list or object, not one value: x, minimum, 2, 1']])
+	})
 })
 
 describe('saved for other notes', () => {
