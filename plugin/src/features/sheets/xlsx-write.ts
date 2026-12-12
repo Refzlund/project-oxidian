@@ -25,6 +25,7 @@ import { linearFunctions } from '../math/functions/linear'
 import { optimisationFunctions } from '../math/functions/optimise'
 import { differentialFunctions } from '../math/functions/differential'
 import { sampleFunctions } from '../math/functions/samples'
+import { isInfinite } from '../math/infinity'
 import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
@@ -404,7 +405,9 @@ function cellXml(
 	const calculated = context.values.value(sheetId, at.row, at.col)
 	// A rich value goes out as a number with a format to show it in, or as text (`math/export-form.ts`).
 	const rich = isRich(calculated) ? xlsxForm(calculated, effectiveFormat(cell, cellOf)) : null
-	const value = rich === null ? calculated : rich.kind === 'number' ? rich.number : rich.text
+	// ∞ (a LIMIT's answer, rule 22) is no number Excel holds: it goes out as the text Sheets answers, "∞".
+	const finite = isInfinite(calculated) ? (calculated > 0 ? '∞' : '-∞') : calculated
+	const value = rich === null ? finite : rich.kind === 'number' ? rich.number : rich.text
 	// (Markdown emphasis round the input becomes Excel's bold, italic and strikethrough: `**5**` is a bold 5.)
 	const style = context.styles.index(shownStyle(cell), rich?.kind === 'number' ? rich.format : effectiveFormat(cell, cellOf))
 	const input = cell?.input ?? ''

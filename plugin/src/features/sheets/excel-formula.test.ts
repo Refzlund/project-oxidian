@@ -1,14 +1,17 @@
 import { describe, expect, test } from 'bun:test'
+import { strFromU8, unzipSync } from 'fflate'
 import { evaluate as noteEvaluate, type Resolver } from '../variables/expression'
 import { dateValue } from '../math/value'
 import { parseNoteMaths } from '../variables/note-syntax/notations'
 import { evaluate, type EvalContext } from './engine/evaluate'
 import type { Node } from './engine/parse'
+import { emptySpreadsheet } from './model'
 import { parseSheetsFormula } from './engine/sheets-formula'
 import { err, rangeNumber, type Value } from './engine/values'
 import { excelExpression, oneLanguageFormula } from './excel-formula'
 import { importFormula } from './xlsx-input'
-import { excelFormula } from './xlsx-write'
+import { readXlsx } from './xlsx-read'
+import { excelFormula, writeXlsx, type CalculatedValues } from './xlsx-write'
 
 /** Cells for the formulas below: A1 is 100, B1 is 3. */
 const cells: Record<string, number> = { A1: 100, B1: 3 }
@@ -241,6 +244,20 @@ describe('a cell’s formula on its way to an xlsx file', () => {
 
 	test('prefixes and renamed sheets still follow a rebuilt formula', () => {
 		expect(excelFormula(`="a"+'Old'!A1+SEQUENCE(2)`, 1, new Map([['Old', 'New']]))).toBe('("a"&New!A1)+_xlfn.SEQUENCE(2)')
+	})
+
+	test('∞ in a cell (a LIMIT’s answer, rule 22) goes out as the text "∞", never as a number Excel can’t hold', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [
+			{ sheet: 's1', cell: 'A1', input: '1' },
+			{ sheet: 's1', cell: 'A2', input: '2' }
+		]
+		const infinities: CalculatedValues = { value: (_, row) => (row === 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY), spillSource: () => null }
+		const { bytes } = writeXlsx(spreadsheet, infinities)
+		const files = unzipSync(bytes)
+		expect(strFromU8(files['xl/worksheets/sheet1.xml'])).not.toContain('Infinity')
+		const back = readXlsx(bytes).spreadsheet.cells.map((cell) => cell.input)
+		expect(back).toEqual(['∞', '-∞'])
 	})
 
 	test('a formula that doesn’t parse goes out as its value', () => {

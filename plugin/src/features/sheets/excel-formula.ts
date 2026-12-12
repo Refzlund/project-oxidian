@@ -126,9 +126,9 @@ function isDateShaped(run: Token[], formula: string): boolean {
 }
 
 /**
- * The source with its edits made, in one pass. At one offset, closing brackets go in before opening ones: the
- * brackets of nested nodes that share an edge (`((-2)^-2)^2`) are the same character, so only a node ending
- * where another starts needs an order.
+ * The source with its edits made, in one pass.
+ * → NOTE: the brackets inserted at one offset need no order: nested nodes sharing an edge (`((-2)^-2)^2`) get the
+ *   same character, and in a Sheets tree no node ends where another starts (an operator stands between them).
  */
 function applyEdits(text: string, edits: readonly Edit[]): string {
 	const byOffset = new Map<number, Edit[]>()
@@ -139,7 +139,7 @@ function applyEdits(text: string, edits: readonly Edit[]): string {
 		const here = byOffset.get(i) ?? []
 		const inserted = here.filter((edit) => !edit.replaces).map((edit) => edit.text)
 		const replacement = here.find((edit) => edit.replaces)
-		out += inserted.filter((bracket) => bracket === ')').join('') + inserted.filter((bracket) => bracket !== ')').join('')
+		out += inserted.join('')
 		if (i < text.length) out += replacement ? replacement.text : text[i]
 	}
 	return out
