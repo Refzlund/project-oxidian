@@ -222,7 +222,11 @@ export class PageLayer implements DrawingBackground {
 		if (!slot) return null
 		if (!matrix) return { x: slot.x, y: slot.y }
 		const shown = toDisplay(matrix, { x: x ?? 0, y: y ?? 0 })
-		return { x: x === null ? slot.x : slot.x + shown.x, y: y === null ? slot.y : slot.y + shown.y }
+		// Turned a quarter, a user height is a shown left-to-right place: each shown axis comes from the user
+		// coordinate that sets it, and one not given (a height alone) leaves it at the page's edge, never at 0.
+		const across = Math.abs(matrix.a) > 0.5 ? x : y
+		const down = Math.abs(matrix.d) > 0.5 ? y : x
+		return { x: across === null ? slot.x : slot.x + shown.x, y: down === null ? slot.y : slot.y + shown.y }
 	}
 
 	/** A page's text (read once, then kept): for find, and its text layer. */

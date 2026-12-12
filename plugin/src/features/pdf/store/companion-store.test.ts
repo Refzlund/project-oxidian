@@ -27,6 +27,16 @@ function fakeVault() {
 	const files = new Map<string, FakeFile>()
 	const handlers = new Map<string, Set<Handler>>()
 	const writes: string[] = []
+	/** Writes still to fail, as a locked file makes them (OneDrive, a virus scanner). */
+	let failing = 0
+	/** Every write tried, failed or not. */
+	const attempts = { count: 0 }
+	const locked = () => {
+		attempts.count++
+		if (failing <= 0) return
+		failing--
+		throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+	}
 	const emit = (name: string, ...args: unknown[]) => handlers.get(name)?.forEach((h) => h(...args))
 	const vault = {
 		on: (name: string, handler: Handler) => {
@@ -38,6 +48,7 @@ function fakeVault() {
 		getFileByPath: (path: string) => files.get(path) ?? null,
 		read: async (file: FakeFile) => texts.get(file.path) ?? '',
 		create: async (path: string, text: string) => {
+			locked()
 			const file = new FakeFile(path)
 			files.set(path, file)
 			texts.set(path, text)
@@ -46,6 +57,7 @@ function fakeVault() {
 			return file
 		},
 		process: async (file: FakeFile, edit: (text: string) => string) => {
+			locked()
 			const text = edit(texts.get(file.path) ?? '')
 			texts.set(file.path, text)
 			writes.push(file.path)
@@ -76,6 +88,23 @@ function fakeVault() {
 			texts.delete(path)
 			emit('delete', file)
 		},
+		/** A note changed on disk whose event hasn't arrived yet (sync writing while this device saves). */
+		quiet: (path: string, text: string) => void texts.set(path, text),
+		/** Renames a file (the same `TFile`, as Obsidian keeps it). */
+		rename: (path: string, to: string) => {
+			const file = files.get(path)!
+			files.delete(path)
+			const text = texts.get(path)
+			texts.delete(path)
+			file.path = to
+			files.set(to, file)
+			if (text !== undefined) texts.set(to, text)
+			emit('rename', file, path)
+		},
+		/** The next `n` writes fail. */
+		lock: (n: number) => void (failing = n),
+		paths: () => [...files.keys()].sort(),
+		attempts,
 		text: (path: string) => texts.get(path) ?? null,
 		writes
 	}
@@ -272,5 +301,192 @@ describe('the companion store', () => {
 		await store.flush()
 		expect(readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.annotations.map((a) => a.id)).toEqual(['s2'])
 		await store.close(from)
+	})
+
+	describe('changes found on disk while saving', () => {
+		/** The note both devices started from: one highlight, no PDF recorded (so opening hashes nothing). */
+		const base: Companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [stroke('s1', 1)], unplaced: [], broken: [] }
+		/** Another device renumbered pages from the same version, and made a highlight H on its numbering. */
+		const theirs = (): Companion => ({
+			header: { version: 1, pageMap: 1, remaps: [{ id: 'r-theirs', from: 0, to: 1, pages: [1, null], sha256: 'theirs-pdf' }], sha256: 'theirs-pdf' },
+			annotations: [{ ...stroke('s1', 1), map: 1 } as Annotation, { ...stroke('H', 1), map: 1 } as Annotation],
+			unplaced: [],
+			broken: []
+		})
+		/** This device renumbered pages from the same version too (its own page tool). */
+		const ours = (c: Companion): Companion => ({ ...c, header: { ...c.header, pageMap: 1, sha256: 'ours-pdf', remaps: [{ id: 'r-ours', from: 0, to: 1, pages: [2, 1], sha256: 'ours-pdf' }] }, annotations: c.annotations.map((a) => ({ ...a, page: 2, map: 1 }) as Annotation) })
+		const path = 'Paper.pdf.annotations.md'
+		const copies = (vault: ReturnType<typeof fakeVault>) => vault.paths().filter((p) => p.includes('(conflict'))
+
+		test('two renumberings from one version: with OUR PDF here, ours is written and theirs (with H) goes to a conflict copy', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			vault.put(path, writeCompanionNote(null, base, 'Paper.pdf'))
+			const from = source('ours-pdf')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.change(ours)
+			vault.quiet(path, writeCompanionNote(vault.text(path), theirs(), 'Paper.pdf'))
+			await store.flush()
+			await settle()
+			const saved = readCompanionNote(vault.text(path)!).companion
+			expect(saved.header.remaps.map((r) => r.id)).toEqual(['r-ours'])
+			const [copy] = copies(vault)
+			expect(copy).toBeDefined()
+			expect(readCompanionNote(vault.text(copy)!).companion.annotations.map((a) => a.id)).toContain('H')
+			await store.close(from)
+		})
+
+		test("with THEIR PDF here, the note on disk stands, ours goes to the copy, and nothing is left unsaved", async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			vault.put(path, writeCompanionNote(null, base, 'Paper.pdf'))
+			const from = source('theirs-pdf')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.change(ours)
+			const onDisk = writeCompanionNote(vault.text(path), theirs(), 'Paper.pdf')
+			vault.quiet(path, onDisk)
+			await store.flush()
+			await settle()
+			expect(vault.text(path)).toBe(onDisk)
+			expect(store.companion.annotations.map((a) => a.id).sort()).toEqual(['H', 's1'])
+			const [copy] = copies(vault)
+			expect(readCompanionNote(vault.text(copy)!).companion.header.remaps.map((r) => r.id)).toEqual(['r-ours'])
+			const writes = vault.writes.length
+			await store.flush()
+			expect(vault.writes.length).toBe(writes)
+			await store.close(from)
+		})
+
+		test('the same from the change event: with our PDF here, ours is written back over theirs', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			vault.put(path, writeCompanionNote(null, base, 'Paper.pdf'))
+			const from = source('ours-pdf')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.change(ours)
+			vault.put(path, writeCompanionNote(vault.text(path), theirs(), 'Paper.pdf'))
+			await settle()
+			await store.flush()
+			expect(readCompanionNote(vault.text(path)!).companion.header.remaps.map((r) => r.id)).toEqual(['r-ours'])
+			expect(copies(vault)).toHaveLength(1)
+			await store.close(from)
+		})
+	})
+
+	describe('saves that fail', () => {
+		test('a locked note is saved later: the error shows meanwhile, the person is told once', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const said: string[] = []
+			const from = { ...source('abc'), say: (m: string) => void said.push(m) }
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.add(stroke('s1', 1))
+			vault.lock(1)
+			await store.flush()
+			expect(store.error).toContain('EPERM')
+			expect(vault.text('Paper.pdf.annotations.md')).toBeNull()
+			expect(said).toHaveLength(1)
+			// Tried again after the save delay, without another change.
+			await new Promise((resolve) => setTimeout(resolve, 1700))
+			expect(vault.text('Paper.pdf.annotations.md')).toContain('"id":"s1"')
+			expect(store.error).toBeNull()
+			await store.close(from)
+		})
+
+		test('a closed store stops trying, whether its last save failed while closing or after', { timeout: 10_000 }, async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const from = source('abc')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.add(stroke('s1', 1))
+			vault.lock(100)
+			await store.close(from)
+			await store.flush()
+			const tried = vault.attempts.count
+			expect(tried).toBe(2)
+			// (Past the second wait, which doubles: 3 s.)
+			await new Promise((resolve) => setTimeout(resolve, 3200))
+			expect(vault.attempts.count).toBe(tried)
+		})
+	})
+
+	describe('the note moving', () => {
+		test("when the note can't follow its PDF (the name is taken), saves keep going to the note it read", async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const from = source('abc')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.add(stroke('s1', 1))
+			await store.flush()
+			// The PDF is renamed; its note couldn't follow: someone else's note has that name.
+			const other = writeCompanionNote(null, { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [stroke('theirs', 1)], unplaced: [], broken: [] }, 'Renamed.pdf')
+			vault.put('Renamed.pdf.annotations.md', other)
+			vault.rename('Paper.pdf', 'Renamed.pdf')
+			await settle()
+			expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1'])
+			store.add(stroke('s2', 1))
+			await store.flush()
+			expect(vault.text('Renamed.pdf.annotations.md')).toBe(other)
+			expect(readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.annotations.map((a) => a.id)).toEqual(['s1', 's2'])
+			await store.close(from)
+		})
+
+		test('when it follows, saves follow it', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const from = source('abc')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.add(stroke('s1', 1))
+			await store.flush()
+			vault.rename('Paper.pdf', 'Read/Paper.pdf')
+			vault.rename('Paper.pdf.annotations.md', 'Read/Paper.pdf.annotations.md')
+			await settle()
+			store.add(stroke('s2', 1))
+			await store.flush()
+			expect(vault.paths()).toEqual(['Read/Paper.pdf', 'Read/Paper.pdf.annotations.md'])
+			expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1', 's2'])
+			await store.close(from)
+		})
+
+		test('renamed away from a companion name, the note has left: its page numbering stays for new annotations', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const note: Companion = { header: { version: 1, pageMap: 3, remaps: [] }, annotations: [{ ...stroke('s1', 1), map: 3 } as Annotation], unplaced: [], broken: [] }
+			vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, note, 'Paper.pdf'))
+			const from = source('abc')
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			vault.rename('Paper.pdf.annotations.md', 'My reading notes.md')
+			await settle()
+			expect(store.companion.annotations).toEqual([])
+			expect(store.companion.header.pageMap).toBe(3)
+			store.add({ ...stroke('s2', 1), map: store.companion.header.pageMap } as Annotation)
+			await store.flush()
+			expect(readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.header.pageMap).toBe(3)
+			expect(readCompanionNote(vault.text('My reading notes.md')!).companion.annotations.map((a) => a.id)).toEqual(['s1'])
+			await store.close(from)
+		})
+
+		test('a PDF deleted before its first annotation was saved gets no note', async () => {
+			const vault = fakeVault()
+			const pdf = vault.pdf('Paper.pdf')
+			const said: string[] = []
+			const from = { ...source('abc'), say: (m: string) => void said.push(m) }
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			store.add(stroke('s1', 1))
+			vault.remove('Paper.pdf')
+			await store.flush()
+			expect(vault.paths()).toEqual([])
+			expect(said).toHaveLength(1)
+			await store.close(from)
+		})
 	})
 })

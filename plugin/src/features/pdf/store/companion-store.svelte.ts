@@ -1,11 +1,11 @@
 import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
-import { companionPathFor, emptyCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { companionPathFor, emptyCompanion, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { pdfVersionState } from '../core/remap'
 import type { Annotation, Companion } from '../core/types'
 import { matchRects, type PageTexts } from '../render/page-text'
 import type { PdfFingerprint } from './fingerprint'
-import { conflictCopyPath, outsideChange } from './outside'
+import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
 import { placeAgain, problemsOf } from './refind'
 
 /*
@@ -23,10 +23,20 @@ import { placeAgain, problemsOf } from './refind'
 	→ KEY: the local PDF is checked against the note's header (`pdfVersionState`): a PDF the note has moved on
 	  from, or one not downloaded yet, shows the annotations read-only (`status: 'waiting'`); one no version
 	  knows gets its quotes placed again (`refind.ts`), recorded, and written.
-	→ GOTCHA: while a note exists (`exists`), a write never CREATES one at the companion path: a missing file
-	  then means the pair is being moved (`pair.ts` renames the PDF, then its note), so the write waits. A
-	  deleted note (the `delete` event) clears `exists`, and the next change makes it again.
+	→ KEY: the store keeps the note's `TFile`, not its path: when the pair moves (`pair.ts` renames the PDF, then
+	  its note) or the note's move fails (its new name is taken), writes keep going to the note it read, never
+	  to whatever note sits at the PDF's companion path. A note renamed away from a companion's name, or
+	  deleted, has left: its annotations go from the view (unless unsaved here), the header stays (so new
+	  annotations keep the page numbering), and the next change makes a new note.
+	→ KEY: a save that fails (a file locked by a sync client or a virus scanner) is tried again, waiting longer
+	  each time, until it succeeds or the store closes; `error` says why meanwhile, and the person is told once.
+	→ GOTCHA: changes on disk are merged in two places with ONE rule (`#takeOutside`): when the note's change
+	  event arrives, and inside a write that finds the note changed before its event did (the only way in while
+	  the store is still loading). Both keep the conflict copy and the side chosen.
 */
+
+/** The longest wait between attempts at a save that keeps failing (ms). */
+const maxRetryDelay = 60_000
 
 /** Saves wait this long after the last change (ms), as drawing embeds do. */
 export const saveDelay = 1500
@@ -67,7 +77,7 @@ export class CompanionStore {
 	status: CompanionStatus = $state('loading')
 	/** The note exists on disk. */
 	exists = $state(false)
-	/** Why the last write failed (shown by the view); null when it didn't. */
+	/** Why saving fails (it's being tried again); null while saves succeed. */
 	error: string | null = $state(null)
 	/** *Couldn't place* and *Check this*, for the Notes tab. */
 	problems = $derived(problemsOf(this.companion))
@@ -88,6 +98,10 @@ export class CompanionStore {
 	/** The local PDF's SHA-256 once worked out (to pick a side of a conflict); null before, or for a placeholder. */
 	#sha: string | null = null
 	#closed = false
+	/** The note read or written; null while the PDF has none. Its `path` follows renames. */
+	#file: TFile | null = null
+	/** Saves that failed in a row (the next waits longer). */
+	#failures = 0
 
 	private constructor(
 		private app: App,
@@ -98,10 +112,14 @@ export class CompanionStore {
 		this.#events.push(
 			vault.on('modify', (file) => this.#diskChanged(file)),
 			vault.on('create', (file) => this.#diskChanged(file)),
-			vault.on('delete', (file) => this.#deleted(file.path)),
-			vault.on('rename', (file, old) => {
-				if (file.path === this.path) this.#diskChanged(file)
-				else if (old === this.path) this.#deleted(old)
+			vault.on('delete', (file) => {
+				if (file === this.#file) this.#left()
+			}),
+			vault.on('rename', (file) => {
+				// Still a companion's name: the pair is moving (the PDF follows). Any other name: it left its PDF.
+				if (file === this.#file) {
+					if (!pdfPathForCompanion(file.path)) this.#left()
+				} else this.#diskChanged(file)
 			})
 		)
 		this.ready = this.#load()
@@ -121,9 +139,9 @@ export class CompanionStore {
 		return store
 	}
 
-	/** The companion note's path now (it follows the PDF). */
+	/** The companion note's path now: the note's own, else where the PDF's note goes (it follows the PDF). */
 	get path(): string {
-		return companionPathFor(this.pdf.path)
+		return this.#file?.path ?? companionPathFor(this.pdf.path)
 	}
 
 	/** Changes are refused: the annotations wait for their PDF, or are still being read. */
@@ -146,6 +164,8 @@ export class CompanionStore {
 		await this.flush()
 		if (this.#sources.size || this.#closed) return
 		this.#closed = true
+		if (this.#timer !== null) clearTimeout(this.#timer)
+		this.#timer = null
 		if (open.get(this.pdf) === this) open.delete(this.pdf)
 		for (const ref of this.#events) this.app.vault.offref(ref)
 		this.#events = []
@@ -190,16 +210,35 @@ export class CompanionStore {
 		return this.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== id), unplaced: (c.unplaced ?? []).filter((a) => a.id !== id) }), origin)
 	}
 
-	/** Writes unsaved changes now (a pane closing, the plugin unloading). */
+	/** Writes unsaved changes now (a pane closing, the plugin unloading); a failure is tried again later. */
 	flush(): Promise<void> {
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = null
-		this.#queue = this.#queue.then(() => this.#write()).catch((error: unknown) => {
-			// Kept unsaved: the next change, or the next flush, tries again.
-			this.error = error instanceof Error ? error.message : String(error)
-			console.error(`[Oxidian] PDFs: ${this.path} could not be saved`, error)
-		})
+		this.#queue = this.#queue.then(() => this.#write()).then(
+			() => {
+				this.#failures = 0
+				this.error = null
+			},
+			(error: unknown) => this.#failed(error)
+		)
 		return this.#queue
+	}
+
+	/** A save failed: kept unsaved, said once, and tried again, waiting longer each time, while the store is open. */
+	#failed(error: unknown): void {
+		const message = error instanceof Error ? error.message : String(error)
+		this.#failures++
+		this.error = message
+		console.error(`[Oxidian] PDFs: ${this.path} could not be saved (attempt ${this.#failures})`, error)
+		if (this.#failures === 1) this.#say(`The annotations of “${this.pdf.name}” couldn’t be saved: ${message}. Trying again.`)
+		if (this.#closed) return
+		this.#timer = setTimeout(
+			() => {
+				this.#timer = null
+				void this.flush()
+			},
+			Math.min(maxRetryDelay, saveDelay * 2 ** (this.#failures - 1))
+		)
 	}
 
 	/** The PDF file changed (a new version arrived, or a page tool wrote it): check it against the note again. */
@@ -213,6 +252,7 @@ export class CompanionStore {
 		const file = this.app.vault.getFileByPath(this.path)
 		if (file) {
 			const text = await this.app.vault.read(file)
+			this.#file = file
 			this.#onDisk = text
 			this.exists = true
 			this.#set(readCompanionNote(text).companion, null)
@@ -266,11 +306,20 @@ export class CompanionStore {
 
 	/* ── Changes on disk ─────────────────────────────────────────────────── */
 
+	/** Whether a file is this PDF's note: the one read, or (with none yet) one appearing at the companion path. */
+	#isOurs(file: TAbstractFile): boolean {
+		return file === this.#file || (!this.#file && file.path === companionPathFor(this.pdf.path))
+	}
+
 	#diskChanged(file: TAbstractFile): void {
-		if (file.path !== this.path || this.#closed) return
+		if (!this.#isOurs(file) || this.#closed) return
 		void this.ready.then(async () => {
+			if (!this.#isOurs(file)) return
 			const text = await this.app.vault.read(file as TFile)
+			this.#file = file as TFile
 			if (text === this.#onDisk || text === this.#lastWritten) return
+			// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is.)
+			if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 			this.#take(text)
 		})
 	}
@@ -281,26 +330,44 @@ export class CompanionStore {
 		const result = outsideChange(readCompanionNote(this.#onDisk).companion, this.companion, readCompanionNote(text).companion, this.#pending, this.#sha)
 		this.#onDisk = text
 		this.exists = true
-		this.#pending = result.write
-		if (result.conflictCopy) void this.#writeConflictCopy(result.conflictCopy)
-		if (!same(result.companion, this.companion)) this.#set(result.companion, null)
-		if (result.write) this.#schedule()
+		this.#takeOutside(result, this.companion, false)
 		// Another device recorded a new PDF (a page tool, or a replacement): is this one behind now?
 		if (result.companion.header.sha256 !== before.sha256) void this.#checkVersion()
 	}
 
-	#deleted(path: string): void {
-		if (path !== this.path || this.#closed) return
+	/**
+	 * Acts on a change found on disk (`outsideChange`), the same from the change event and from inside a write:
+	 * the side not kept goes to a conflict copy, and what's shown becomes the result.
+	 * @param ours - our side as the result was worked out from
+	 * @param written - the result is on disk already (a write wrote it); otherwise the disk holds theirs
+	 */
+	#takeOutside(result: OutsideChange, ours: Companion, written: boolean): void {
+		// The note on disk stands over ours: our latest (with any change made meanwhile) is the conflict copy.
+		const copy = result.conflictCopy && !result.write ? this.companion : result.conflictCopy
+		if (copy) void this.#writeConflictCopy(copy)
+		const changedMeanwhile = this.companion !== ours
+		const next = changedMeanwhile && result.write ? outsideChange(ours, this.companion, result.companion, true, this.#sha).companion : result.companion
+		this.#pending = result.write && (!written || changedMeanwhile)
+		if (!same(next, this.companion)) this.#set(next, null)
+		if (this.#pending) this.#schedule()
+	}
+
+	/** The note was deleted, or renamed to something that isn't a companion note: it has left the PDF. */
+	#left(): void {
+		if (this.#closed) return
+		this.#file = null
 		this.exists = false
 		this.#onDisk = ''
 		this.#lastWritten = null
-		// Unsaved changes make a new note; without any, the annotations went with the note.
-		if (!this.#pending) this.#set(emptyCompanion(), null)
+		// Unsaved changes make a new note; without any, the annotations went with the note. The header stays, so
+		// new annotations keep the page numbering and the PDF version it records.
+		if (!this.#pending) this.#set({ ...emptyCompanion(), header: this.companion.header }, null)
 	}
 
 	/* ── Writing ─────────────────────────────────────────────────────────── */
 
 	#schedule(): void {
+		if (this.#closed) return
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = setTimeout(() => {
 			this.#timer = null
@@ -312,40 +379,49 @@ export class CompanionStore {
 		if (!this.#pending) return
 		await this.#stamp()
 		const companion = this.companion
-		const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, this.path, false)
-		const file = this.app.vault.getFileByPath(this.path)
-		let written: string
+		// A note that arrived at the companion path before its event did is this PDF's note.
+		const file = this.#file ?? this.app.vault.getFileByPath(this.path)
+		const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, file?.path ?? this.path, false)
 		if (!file) {
-			if (this.exists) {
-				// Being moved with its PDF: try again once it's there.
-				this.#schedule()
-				return
-			}
-			if (isEmpty(companion)) {
-				this.#pending = false
-				return
-			}
-			written = writeCompanionNote(null, companion, linkpath)
-			this.#lastWritten = written
-			await this.app.vault.create(this.path, written)
-		} else {
-			let merged = companion
-			written = await this.app.vault.process(file, (current) => {
-				// Changed elsewhere since it was last read, and that change hasn't reached this store yet: merged now.
-				if (current !== this.#onDisk && current !== this.#lastWritten) merged = outsideChange(readCompanionNote(this.#onDisk).companion, companion, readCompanionNote(current).companion, true, this.#sha).companion
-				const text = writeCompanionNote(current, merged, linkpath)
-				this.#lastWritten = text
-				return text
-			})
-			this.#onDisk = written
-			// What was written is shown, with any change made while it was being written merged onto it.
-			if (merged !== companion) this.#set(this.companion === companion ? merged : outsideChange(companion, this.companion, merged, true, this.#sha).companion, null)
+			await this.#create(companion, linkpath)
+			return
 		}
+		this.#file = file
+		// (Which side of two renumberings goes with this PDF is decided by its SHA-256.)
+		this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
+		let outside: OutsideChange | null = null
+		const written = await this.app.vault.process(file, (current) => {
+			// Changed elsewhere since it was last read, and that change hasn't reached this store yet: decided now.
+			outside = current !== this.#onDisk && current !== this.#lastWritten ? outsideChange(readCompanionNote(this.#onDisk).companion, companion, readCompanionNote(current).companion, true, this.#sha) : null
+			const text = outside && !outside.write ? current : writeCompanionNote(current, outside?.companion ?? companion, linkpath)
+			this.#lastWritten = text
+			return text
+		})
 		this.#onDisk = written
 		this.exists = true
-		this.error = null
+		if (outside) this.#takeOutside(outside, companion, true)
 		// Changes made while the write was under way are still unsaved (and have their own save coming).
-		this.#pending = this.companion !== companion && !same(this.companion, readCompanionNote(written).companion)
+		else this.#pending = this.companion !== companion
+	}
+
+	/** The PDF's first note, made with what there is (nothing, while there are no annotations). */
+	async #create(companion: Companion, linkpath: string): Promise<void> {
+		if (isEmpty(companion)) {
+			this.#pending = false
+			return
+		}
+		// Its PDF was deleted while the change waited to be saved: no note is made for a PDF that isn't there.
+		if (this.app.vault.getFileByPath(this.pdf.path) !== this.pdf) {
+			this.#pending = false
+			this.#say(`The last annotations of “${this.pdf.name}” weren’t saved: the PDF was deleted.`)
+			return
+		}
+		const text = writeCompanionNote(null, companion, linkpath)
+		this.#lastWritten = text
+		this.#file = await this.app.vault.create(this.path, text)
+		this.#onDisk = text
+		this.exists = true
+		this.#pending = this.companion !== companion
 	}
 
 	/** The header records the PDF the annotations are placed against, on the first save. */

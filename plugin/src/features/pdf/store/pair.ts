@@ -43,25 +43,13 @@ export function registerCompanionNotes(plugin: OxidianPlugin, viewType: string, 
 
 	plugin.registerEvent(
 		app.vault.on('rename', (file, oldPath) => {
-			if (!enabled() || !(file instanceof TFile)) return
-			const move = partnerMove(file, oldPath)
-			const partner = move ? app.vault.getFileByPath(move.from) : null
-			if (!move || !partner || move.from === move.to) return
-			if (app.vault.getAbstractFileByPath(move.to)) {
-				new Notice(`“${partner.name}” stayed where it was: “${move.to}” is taken.`)
-				return
-			}
-			void app.fileManager.renameFile(partner, move.to).catch((error: unknown) => {
-				console.error(`[Oxidian] PDFs: ${move.from} could not follow ${file.path}`, error)
-				new Notice(`“${partner.name}” couldn’t be moved with “${file.name}”.`)
-			})
+			if (enabled() && file instanceof TFile) void followRename(app, file, oldPath, (message) => new Notice(message))
 		})
 	)
 
 	plugin.registerEvent(
 		app.vault.on('delete', (file: TAbstractFile) => {
-			if (!enabled() || !(file instanceof TFile) || file.extension.toLowerCase() !== 'pdf') return
-			const note = app.vault.getFileByPath(companionPathFor(file.path))
+			const note = enabled() && file instanceof TFile ? noteOfDeletedPdf(app, file) : null
 			if (note) new DeleteCompanionModal(app, file.name, note).open()
 		})
 	)
@@ -90,6 +78,38 @@ export function registerCompanionNotes(plugin: OxidianPlugin, viewType: string, 
 			for (const path of asMarkdown) if (!shown.has(path)) asMarkdown.delete(path)
 		})
 	)
+}
+
+/** What following a rename needs of Obsidian. */
+type PairApp = Pick<App, 'vault' | 'fileManager'>
+
+/**
+ * Moves a renamed file's partner after it (see the file's notes), or says why it stayed.
+ * @param say - tells the person (a notice)
+ * @returns what happened: `moved`, `taken` (the partner's new name is another file's), `failed`, or `none`
+ *   (no partner, or nothing to move)
+ */
+export async function followRename(app: PairApp, file: { path: string; extension: string; name: string }, oldPath: string, say: (message: string) => void): Promise<'moved' | 'taken' | 'failed' | 'none'> {
+	const move = partnerMove(file, oldPath)
+	const partner = move ? app.vault.getFileByPath(move.from) : null
+	if (!move || !partner || move.from === move.to) return 'none'
+	if (app.vault.getAbstractFileByPath(move.to)) {
+		say(`“${partner.name}” stayed where it was: “${move.to}” is taken.`)
+		return 'taken'
+	}
+	try {
+		await app.fileManager.renameFile(partner, move.to)
+		return 'moved'
+	} catch (error) {
+		console.error(`[Oxidian] PDFs: ${move.from} could not follow ${file.path}`, error)
+		say(`“${partner.name}” couldn’t be moved with “${file.name}”.`)
+		return 'failed'
+	}
+}
+
+/** A deleted PDF's companion note, to ask about; null for other files and PDFs without one. */
+export function noteOfDeletedPdf(app: Pick<App, 'vault'>, file: { path: string; extension: string }): TFile | null {
+	return file.extension.toLowerCase() === 'pdf' ? app.vault.getFileByPath(companionPathFor(file.path)) : null
 }
 
 /** *Open companion note as Markdown*: the PDF's note in a new tab, as text. */
