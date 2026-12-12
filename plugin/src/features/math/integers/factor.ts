@@ -6,9 +6,10 @@
 	variant) on what is left, testing each part with `isPrime`. Also what a factorisation gives at once:
 	Euler's totient and the divisors.
 
-	→ KEY: `factorize` takes a budget of rho steps. While a note is typed it gets a small one and answers
-	  null when that runs out, so the caller hands the number to a job; a job's budget is unlimited, and
-	  the job's time limit ends a number too hard to split.
+	→ KEY: `factorize` takes a budget of rho steps and answers null when it runs out. While a note is typed
+	  the budget is small, so the caller hands the number to a job; a job's (`jobRhoSteps`) is a few seconds'
+	  work. It must be finite: where workers are refused, jobs run on the main thread, and nothing but
+	  the job itself can end it there (`engines/host.ts`).
 	→ NOTE: rho finds a factor in about √p steps for its smallest prime p, so a number whose two smallest
 	  primes both have 25 digits or more is out of reach within any time limit. Such numbers give up.
 */
@@ -25,6 +26,19 @@ const batch = 128
 function gcd(a: bigint, b: bigint): bigint {
 	while (b !== 0n) [a, b] = [b, a % b]
 	return a
+}
+
+/** Rho's work in a job, in steps on a number of up to 64 bits (each about 0.2 µs on a desktop): about 4 s. */
+const jobRhoWork = 2e7
+
+/**
+ * @description The rho budget a job gets for a number: `jobRhoWork`, fewer steps as the number grows,
+ * since a step multiplies numbers of its size (cost about the square of its bits).
+ * @param bits - the number's size in bits
+ */
+export function jobRhoSteps(bits: number): number {
+	const words = Math.max(1, bits / 64)
+	return Math.floor(jobRhoWork / (words * words))
 }
 
 /**
@@ -71,11 +85,11 @@ export function rhoFactor(n: bigint, budget: { left: number }): bigint | null {
 /**
  * @description The prime factorisation of a whole number.
  * @param n - ≥ 1
- * @param steps - the rho budget (see the header); Infinity for a job
+ * @param steps - the rho budget (see the header); a job's is `jobRhoSteps`
  * @returns each prime with its power, in increasing order (empty for 1); or null when the budget ran out
  * @example factorize(360n, 0) // [[2n, 3], [3n, 2], [5n, 1]]
  */
-export function factorize(n: bigint, steps = Number.POSITIVE_INFINITY): PrimePower[] | null {
+export function factorize(n: bigint, steps: number): PrimePower[] | null {
 	const { found, rest } = divideOutSmallPrimes(n)
 	const powers = new Map<bigint, number>(found)
 	const budget = { left: steps }
@@ -119,7 +133,7 @@ function integerRoot(n: bigint, k: number): bigint {
 export function perfectPower(n: bigint): { root: bigint; exponent: number } | null {
 	const limit = Math.floor(n.toString(2).length / 16)
 	for (let k = 2; k <= Math.max(limit, 2); k++) {
-		// Only prime exponents: r^6 is (r^2)^3, found as a cube whose root is then a square.
+		// Not the multiples of 2, 3, 5 and 7: r^6 is (r^2)^3, found as a square whose root is then a cube.
 		if (k > 2 && [2, 3, 5, 7].some((p) => k !== p && k % p === 0)) continue
 		const root = integerRoot(n, k)
 		if (root ** BigInt(k) === n) return { root, exponent: k }

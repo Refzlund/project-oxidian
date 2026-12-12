@@ -36,6 +36,8 @@ describe('isPrime', () => {
 		// The smallest strong pseudoprime to every base up to 37: the deterministic bases still catch it.
 		expect(isPrime(318_665_857_834_031_151_167_461n)).toBe(false)
 		expect(isPrime(3_825_123_056_546_413_051n)).toBe(false)
+		// The smallest that fools all 13 bases, exactly at the deterministic bound: Baillie–PSW decides it.
+		expect(isPrime(3_317_044_064_679_887_385_961_981n)).toBe(false)
 	})
 
 	test('Mersenne numbers: the primes, and composites that are strong pseudoprimes to base 2', () => {
@@ -122,7 +124,7 @@ describe('primeCount', () => {
 	})
 
 	test('its limit stays where its floats are exact and its tables small', () => {
-		expect(maxPrimeCount).toBeLessThanOrEqual(1e13)
+		expect(maxPrimeCount).toBe(1e12)
 		expect(maxPrimeCount).toBeLessThan(2 ** 53)
 	})
 })

@@ -4,7 +4,7 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { divisorCount, divisors, factorize, rhoFactor, totient, type PrimePower } from './factor'
+import { divisorCount, divisors, factorize, jobRhoSteps, rhoFactor, totient, type PrimePower } from './factor'
 
 /** The factorisation by plain trial division: the oracle for small numbers. */
 function slowFactors(n: number): PrimePower[] {
@@ -20,6 +20,9 @@ function slowFactors(n: number): PrimePower[] {
 	if (n > 1) found.push([BigInt(n), 1])
 	return found
 }
+
+/** A factorisation with a job's budget, as the worker factors. */
+const inJob = (n: bigint): PrimePower[] | null => factorize(n, jobRhoSteps(n.toString(2).length))
 
 /** A factorisation written as SymPy prints one, `{p: e, …}`. */
 const powersOf = (record: Record<string, number>): PrimePower[] => Object.entries(record).map(([p, e]) => [BigInt(p), e])
@@ -42,18 +45,18 @@ describe('factorize', () => {
 			[2n ** 53n - 1n, { 6361: 1, 69431: 1, 20394401: 1 }],
 			[9_007_199_254_740_881n, { 9007199254740881: 1 }]
 		]
-		for (const [n, expected] of cases) expect(factorize(n)).toEqual(powersOf(expected))
+		for (const [n, expected] of cases) expect(inJob(n)).toEqual(powersOf(expected))
 	})
 
 	test('powers of primes too large for rho split as powers', () => {
 		const p = 2n ** 61n - 1n
 		const q = 2n ** 31n - 1n
-		expect(factorize(p ** 3n * q)).toEqual([
+		expect(inJob(p ** 3n * q)).toEqual([
 			[q, 1],
 			[p, 3]
 		])
-		expect(factorize(p ** 6n)).toEqual([[p, 6]])
-		expect(factorize((10n ** 24n + 7n) ** 5n)).toEqual([[10n ** 24n + 7n, 5]])
+		expect(inJob(p ** 6n)).toEqual([[p, 6]])
+		expect(inJob((10n ** 24n + 7n) ** 5n)).toEqual([[10n ** 24n + 7n, 5]])
 	})
 
 	test('a small budget answers null rather than run on; trial division alone needs none', () => {
@@ -64,6 +67,14 @@ describe('factorize', () => {
 			[1_000_000_009n, 1]
 		])
 		expect(factorize(2n ** 200n, 0)).toEqual([[2n, 200]])
+	})
+
+	test("a job's budget is finite, shrinking as numbers grow: a number too hard to split answers null", () => {
+		expect(jobRhoSteps(64)).toBe(2e7)
+		expect(jobRhoSteps(128)).toBe(5e6)
+		expect(jobRhoSteps(1024)).toBe(78_125)
+		// Two 62-bit primes: rho would need about 2³¹ steps.
+		expect(inJob((2n ** 61n - 1n) * 4_611_686_018_427_387_847n)).toBeNull()
 	})
 
 	test('rho splits a composite, and spends from the budget it is given', () => {
@@ -79,7 +90,7 @@ describe('totient and divisors', () => {
 	test('agree with counting for 1 … 2000', () => {
 		const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
 		for (let n = 1; n <= 2000; n++) {
-			const powers = factorize(BigInt(n)) as PrimePower[]
+			const powers = inJob(BigInt(n)) as PrimePower[]
 			let coprime = 0
 			const all: bigint[] = []
 			for (let k = 1; k <= n; k++) {
@@ -93,7 +104,7 @@ describe('totient and divisors', () => {
 	})
 
 	test('large numbers, as SymPy counts them', () => {
-		const at = (n: bigint) => factorize(n) as PrimePower[]
+		const at = (n: bigint) => inJob(n) as PrimePower[]
 		expect(totient(at(2n ** 100n - 1n))).toBe(570_767_634_000_000_000_000_000_000_000n)
 		expect(divisorCount(at(2n ** 100n - 1n))).toBe(8192)
 		expect(totient(at(9_007_199_254_740_881n))).toBe(9_007_199_254_740_880n)

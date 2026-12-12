@@ -10,7 +10,7 @@
 	  deterministic that far). Above it, it is the Baillie–PSW test: no number is known that it gets
 	  wrong, and none exists below 2⁶⁴; Mathematica, PARI and SymPy answer the same way.
 	→ GOTCHA: `primeCount` works in floats. Every value it holds is a count or a quotient of `n`, so it is
-	  exact while `n` stays below 2⁵³; `maxPrimeCount` keeps it far below that, for memory.
+	  exact while `n` stays below 2⁵³; `maxPrimeCount` keeps it far below that, for time and memory.
 */
 
 /** Below this, the first 13 primes as Miller–Rabin bases decide primality exactly (Sorenson and Webster, 2015). */
@@ -19,8 +19,12 @@ const deterministicBound = 3_317_044_064_679_887_385_961_981n
 /** The Miller–Rabin bases that are deterministic below `deterministicBound`. */
 const deterministicBases = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n, 41n]
 
-/** The largest bound `primeCount` counts to: its two tables hold about 2·√n floats (50 MB here). */
-export const maxPrimeCount = 1e13
+/**
+ * The largest bound `primeCount` counts to: about 1.5 s on a desktop, and its two tables hold 2·√n floats (16 MB).
+ * Each tenfold costs about five times the time, so 10¹³ would pass a phone's time limit, and on the main-thread
+ * fallback, where nothing interrupts a job, freeze typing for that long.
+ */
+export const maxPrimeCount = 1e12
 
 /**
  * @description The primes below a bound, by the sieve of Eratosthenes.

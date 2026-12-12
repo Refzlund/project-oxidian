@@ -24,7 +24,19 @@ import { factorial } from '../integers/sequences'
 import { mathJobsFixture } from '../jobs-fixture'
 import { exact, isRich } from '../value'
 import { shownInCell } from '../value-text'
-import { mainFactorBits, mainPowerCost, mainPrimeBits, mainPrimeCount, mainSearchBits, maxDivisors } from './number-theory'
+import {
+	mainFactorBits,
+	mainPowerBits,
+	mainPowerCost,
+	mainPrimeBits,
+	mainPrimeCount,
+	mainSearchBits,
+	maxDivisors,
+	maxInverseBits,
+	maxPowerCost,
+	maxPrimeBits,
+	maxSearchBits
+} from './number-theory'
 
 const context: NoteContext = { external: () => ({ error: 'No such note' }), isThisNote: () => false }
 
@@ -152,7 +164,7 @@ describe('errors', () => {
 		expect(code('DIVISORS(0)')).toBe('#NUM!')
 		expect(code('MODINV(6, 9)')).toBe('#NUM!')
 		expect(code('MODPOW(6, -1, 9)')).toBe('#NUM!')
-		expect(code('PRIMEPI(EXACTLY(10^14))')).toBe('#NUM!')
+		expect(code('PRIMEPI(EXACTLY(10^12) + 1)')).toBe('#NUM!')
 	})
 
 	test('a zero modulus is #DIV/0!, as MOD’s', () => {
@@ -176,15 +188,48 @@ describe('errors', () => {
 		expect(isRich((result('EXACTLY(FIBONACCI(250000))') as { value: unknown }).value)).toBe(true)
 		expect(code('EXACTLY(FIBONACCI(300000))')).toBe('#NUM!')
 		expect(shown('FIBONACCI(-8)')).toBe('-21')
-		// 2^8·3^3·5^2·7^2·11·13·17·19·23·29·31 has 41,472 divisors; its square has far more than the limit.
-		expect(maxDivisors).toBe(100_000)
-		expect(code('DIVISORS(EXACTLY(8086598962041600^2))')).toBe('#NUM!')
+		// 2^8·3^3·5^2·7^2·11·13·17·19·23·29·31 has 41,472 divisors, more than the limit.
+		expect(maxDivisors).toBe(10_000)
+		expect(code('DIVISORS(8086598962041600)')).toBe('#NUM!')
+		// 735134400 has 1344 divisors, within the limit.
+		expect((result('DIVISORS(735134400)') as { value: unknown[] }).value).toHaveLength(1344)
 	})
 })
 
 describe('what runs while typing, and what is a job', () => {
 	test('the limits of the main thread', () => {
-		expect([mainPrimeBits, mainSearchBits, mainFactorBits, mainPrimeCount, mainPowerCost]).toEqual([512, 64, 128, 1e7, 2 ** 28])
+		expect([mainPrimeBits, mainSearchBits, mainFactorBits, mainPrimeCount, mainPowerCost, mainPowerBits]).toEqual([512, 64, 128, 1e7, 2 ** 28, 1024])
+	})
+
+	test('a job is bounded too, as on the main-thread fallback nothing interrupts it: past its limit, #NUM! at once', () => {
+		engine = mathJobsFixture()
+		expect([maxPrimeBits, maxSearchBits, maxPowerCost, maxInverseBits]).toEqual([8192, 2048, 2 ** 38, 2 ** 17])
+		expect(code('ISPRIME(EXACTLY(2^8192))')).toBe('#NUM!')
+		expect(code('FACTORINT(EXACTLY(2^8192))')).toBe('#NUM!')
+		expect(code('TOTIENT(EXACTLY(2^8192))')).toBe('#NUM!')
+		expect(code('DIVISORS(EXACTLY(2^8192))')).toBe('#NUM!')
+		expect(code('NEXTPRIME(EXACTLY(2^2048))')).toBe('#NUM!')
+		expect(code('PREVPRIME(EXACTLY(2^2048))')).toBe('#NUM!')
+		expect(code('MODPOW(3, EXACTLY(2^20000), EXACTLY(2^8000 + 1))')).toBe('#NUM!')
+		expect(code('MODINV(3, EXACTLY(2^131072 + 1))')).toBe('#NUM!')
+		expect(engine.sent()).toEqual([])
+		// One below each limit is a job.
+		expect(result('ISPRIME(EXACTLY(2^8191 - 1))')).toMatchObject({ job: { state: 'working' } })
+		expect(result('NEXTPRIME(EXACTLY(2^2047))')).toMatchObject({ job: { state: 'working' } })
+	})
+
+	test('a factorisation the job gives up on, its rho budget spent, is #NUM! saying why', async () => {
+		engine = mathJobsFixture()
+		expect(result('FACTORINT(EXACTLY(2^130 + 3))')).toMatchObject({ job: { state: 'working' } })
+		await (engine as NonNullable<typeof engine>).answer(null)
+		expect(code('FACTORINT(EXACTLY(2^130 + 3))')).toBe('#NUM!')
+		expect(messageOf(result('FACTORINT(EXACTLY(2^130 + 3))'))).toContain('no factor')
+	})
+
+	test('MODPOW with a long exponent is a job even for a small modulus: each bit is a squaring', () => {
+		engine = mathJobsFixture()
+		expect(result('MODPOW(3, EXACTLY(2^1023), 1000003)')).toEqual({ value: exact(534537n) })
+		expect(result('MODPOW(3, EXACTLY(2^1024), 1000003)')).toMatchObject({ job: { state: 'working' } })
 	})
 
 	test('without a maths engine, small numbers still answer and large ones say the engine isn’t running', () => {

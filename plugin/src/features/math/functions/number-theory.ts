@@ -13,9 +13,12 @@
 	→ KEY: an answer is exact when an argument was exact or the call is inside EXACTLY, and a decimal
 	  otherwise, as everywhere (Math Q5). FACTORINT's answer is always exact: a factorisation that showed
 	  a prime near 2⁵³ to 12 digits would name a different number.
-	→ GOTCHA: what runs on the main thread is bounded by size (the `main…` limits below, each a millisecond
-	  or so on a desktop); anything larger is a job, however quick it might turn out. FIBONACCI alone is
+	→ GOTCHA: what runs while typing is bounded by size (the `main…` limits below, each a millisecond or
+	  so on a desktop); anything larger is a job, however quick it might turn out. FIBONACCI alone is
 	  never a job: its answer can't pass `maxExactBits`, and fast doubling reaches that in a few ms.
+	→ GOTCHA: a job is bounded too (the `max…` limits, each a second or two): where workers are refused,
+	  jobs run on the main thread and nothing interrupts them (`engines/host.ts`). Past a limit the answer
+	  is `#NUM!`, saying so.
 */
 
 import { define, type FunctionDefinition } from '../../sheets/engine/functions/definition'
@@ -38,8 +41,8 @@ export const mainSearchBits = 64
 /** Numbers up to this many bits are factored while typing, if rho needs no more than `mainRhoSteps`. */
 export const mainFactorBits = 128
 
-/** Rho steps a factorisation may take while typing (about 1 ms); past them it is a job. */
-export const mainRhoSteps = 5000
+/** Rho steps a factorisation may take while typing (well under 1 ms); past them it is a job. */
+export const mainRhoSteps = 2000
 
 /** PRIMEPI counts up to this bound while typing (about 1.5 ms); above it, up to `maxPrimeCount`, it is a job. */
 export const mainPrimeCount = 1e7
@@ -47,11 +50,26 @@ export const mainPrimeCount = 1e7
 /** MODPOW's cost while typing, as exponent bits × (modulus bits)²; past it it is a job. */
 export const mainPowerCost = 2 ** 28
 
+/** MODPOW's exponent while typing, in bits: each bit costs a squaring however small the modulus. */
+export const mainPowerBits = 1024
+
 /** MODINV and MODPOW's inverse work moduli up to this many bits out while typing. */
 export const mainInverseBits = 4096
 
-/** The most divisors DIVISORS lists. */
-export const maxDivisors = 100_000
+/** The most divisors DIVISORS lists: they are listed again on each evaluation, so a few ms at most. */
+export const maxDivisors = 10_000
+
+/** The largest number ISPRIME tests and FACTORINT, TOTIENT and DIVISORS factor, in bits (a test takes about 1 s). */
+export const maxPrimeBits = 8192
+
+/** The largest number NEXTPRIME and PREVPRIME search near, in bits (a search tests dozens of numbers). */
+export const maxSearchBits = 2048
+
+/** MODPOW's largest cost in a job, as exponent bits × (modulus bits)² (about 1 s). */
+export const maxPowerCost = 2 ** 38
+
+/** The largest modulus MODINV and a negative MODPOW invert in a job, in bits (about 1 s). */
+export const maxInverseBits = 2 ** 17
 
 /** The largest n whose Fibonacci number fits a decimal; above it the decimal answer is `#NUM!`, as FACT(171) is. */
 const maxDecimalFibonacci = 1476
@@ -154,9 +172,21 @@ export function integerJob<T, R extends Value = Scalar>(fn: string, args: unknow
  * @description The factorisation of a whole number ≥ 2, then `finish` on it: worked out at once when it is
  * small and quick, else by a job.
  */
-function withFactors<R extends Value>(n: bigint, finish: (powers: PrimePower[]) => R): R | CellError {
-	const quick = bitLength(n) <= mainFactorBits ? factorize(n, mainRhoSteps) : null
-	return quick ? finish(quick) : integerJob('integers.factorize', [n], finish)
+function withFactors<R extends Value>(n: bigint, name: string, finish: (powers: PrimePower[]) => R): R | CellError {
+	const bits = bitLength(n)
+	if (bits > maxPrimeBits) return tooLarge(name, maxPrimeBits)
+	const quick = bits <= mainFactorBits ? factorize(n, mainRhoSteps) : null
+	if (quick) return finish(quick)
+	return integerJob<PrimePower[] | null, R | CellError>('integers.factorize', [n], (powers) =>
+		powers
+			? finish(powers)
+			: err('#NUM!', `Function ${name}: no factor of this number was found in a few seconds. Rho finds primes of up to about 20 digits; this number's are larger.`)
+	)
+}
+
+/** The error for a number past a job's size limit (see the header). */
+function tooLarge(name: string, bits: number): CellError {
+	return err('#NUM!', `Function ${name} takes numbers of up to ${bits} bits (about ${Math.floor(bits * Math.log10(2))} digits): a larger one would take too long.`)
 }
 
 /** `MOD`'s rule for a remainder: the sign of the modulus (Sheets' MOD(-1, 5) is 4, MOD(1, -5) is -4). */
@@ -201,7 +231,9 @@ function divisorList(powers: readonly PrimePower[], exactly: boolean): Value {
 /** The Oxidian number-theory functions. */
 export const numberTheoryFunctions: FunctionDefinition[] = [
 	wholeFunction('ISPRIME(value)', 'Whether a whole number is prime.', ([n]) => {
-		if (bitLength(n) <= mainPrimeBits) return isPrime(n)
+		const bits = bitLength(n)
+		if (bits <= mainPrimeBits) return isPrime(n)
+		if (bits > maxPrimeBits) return tooLarge('ISPRIME', maxPrimeBits)
 		return integerJob<boolean>('integers.isPrime', [n], (prime) => prime)
 	}),
 
@@ -209,22 +241,26 @@ export const numberTheoryFunctions: FunctionDefinition[] = [
 		if (n === 0n) return err('#NUM!', `Function ${name} parameter 1 cannot be zero: 0 has no factorisation.`)
 		const size = magnitude(n)
 		if (size === 1n) return exact(n)
-		return withFactors(size, (powers) => factorisationValue(n < 0n, powers))
+		return withFactors(size, name, (powers) => factorisationValue(n < 0n, powers))
 	}),
 
 	wholeFunction('NEXTPRIME(value)', 'The smallest prime greater than a number.', ([n], exactly) => {
-		if (bitLength(n) <= mainSearchBits) return answerOf(nextPrime(n), exactly)
+		const bits = bitLength(n)
+		if (bits <= mainSearchBits) return answerOf(nextPrime(n), exactly)
+		if (bits > maxSearchBits) return tooLarge('NEXTPRIME', maxSearchBits)
 		return integerJob<bigint>('integers.nextPrime', [n], (prime) => answerOf(prime, exactly))
 	}),
 
 	wholeFunction('PREVPRIME(value)', 'The largest prime less than a number.', ([n], exactly, name) => {
 		if (n <= 2n) return err('#NUM!', `Function ${name} parameter 1 must be greater than 2: no prime is less than 2.`)
-		if (bitLength(n) <= mainSearchBits) return answerOf(previousPrime(n) as bigint, exactly)
+		const bits = bitLength(n)
+		if (bits <= mainSearchBits) return answerOf(previousPrime(n) as bigint, exactly)
+		if (bits > maxSearchBits) return tooLarge(name, maxSearchBits)
 		return integerJob<bigint>('integers.previousPrime', [n], (prime) => answerOf(prime, exactly))
 	}),
 
 	wholeFunction('PRIMEPI(value)', 'How many primes are less than or equal to a number.', ([n], exactly, name) => {
-		if (n > BigInt(maxPrimeCount)) return err('#NUM!', `Function ${name} counts primes up to 10^13; parameter 1 is larger.`)
+		if (n > BigInt(maxPrimeCount)) return err('#NUM!', `Function ${name} counts primes up to 10^12; parameter 1 is larger.`)
 		const bound = Number(n)
 		if (bound <= mainPrimeCount) return answerOf(BigInt(primeCount(bound)), exactly)
 		return integerJob<number>('integers.primeCount', [bound], (count) => answerOf(BigInt(count), exactly))
@@ -240,9 +276,13 @@ export const numberTheoryFunctions: FunctionDefinition[] = [
 				rest === null
 					? err('#NUM!', `Function ${name}: ${base} has no inverse modulo ${modulus}, so it has no negative power.`)
 					: answerOf(signedAs(rest, modulus), exactly)
-			const modulusBits = Math.max(bitLength(size), 64)
-			const quick = bitLength(power) * modulusBits * modulusBits <= mainPowerCost && bitLength(size) <= mainInverseBits
+			const powerBits = bitLength(power)
+			const modulusBits = bitLength(size)
+			// Squarings cost about the square of the modulus's words, and never less than one word's.
+			const cost = powerBits * Math.max(modulusBits, 64) ** 2
+			const quick = powerBits <= mainPowerBits && cost <= mainPowerCost && modulusBits <= mainInverseBits
 			if (quick) return finish(modularPower(base, power, size))
+			if (cost > maxPowerCost || modulusBits > maxInverseBits) return err('#NUM!', `Function ${name}: an exponent and modulus this large would take too long.`)
 			return integerJob<bigint | null>('integers.modularPower', [base, power, size], finish)
 		}
 	),
@@ -254,14 +294,16 @@ export const numberTheoryFunctions: FunctionDefinition[] = [
 			inverse === null
 				? err('#NUM!', `Function ${name}: ${value} and ${modulus} share a factor, so ${value} has no inverse modulo ${modulus}.`)
 				: answerOf(signedAs(inverse, modulus), exactly)
-		if (bitLength(size) <= mainInverseBits) return finish(modularInverse(value, size))
+		const bits = bitLength(size)
+		if (bits <= mainInverseBits) return finish(modularInverse(value, size))
+		if (bits > maxInverseBits) return tooLarge(name, maxInverseBits)
 		return integerJob<bigint | null>('integers.modularInverse', [value, size], finish)
 	}),
 
 	wholeFunction('TOTIENT(value)', "Euler's totient: how many whole numbers from 1 to a number share no factor with it.", ([n], exactly, name) => {
 		if (n < 1n) return err('#NUM!', `Function ${name} parameter 1 must be at least 1.`)
 		if (n === 1n) return answerOf(1n, exactly)
-		return withFactors(n, (powers) => answerOf(totient(powers), exactly))
+		return withFactors(n, name, (powers) => answerOf(totient(powers), exactly))
 	}),
 
 	divisorsFunction(),
@@ -295,7 +337,7 @@ function divisorsFunction(): FunctionDefinition {
 			const exactly = exactMode || whole.exact
 			const size = magnitude(whole.value)
 			if (size === 1n) return answerOf(1n, exactly)
-			return withFactors(size, (powers) => divisorList(powers, exactly))
+			return withFactors(size, name, (powers) => divisorList(powers, exactly))
 		}
 	return define('Math', 'DIVISORS(value)', 'Every positive divisor of a whole number, smallest first, as a column.', run(false), {
 		exact: run(true),

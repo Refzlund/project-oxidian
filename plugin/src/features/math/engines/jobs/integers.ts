@@ -6,10 +6,13 @@
 
 	→ KEY: arguments and answers are bigints and plain data, which structured clone carries as they are.
 	  Each function in `functions/number-theory.ts` checks its arguments before posting a job, so a job
-	  only ever gets numbers its algorithm takes.
+	  only ever gets numbers its algorithm takes, and none larger than its `max…` limits there.
+	→ GOTCHA: where workers are refused these run on the main thread, and nothing interrupts them
+	  (`engines/host.ts`). So every job here is bounded by those size limits, and factorising by its
+	  rho budget, to a few seconds: never by the time limit alone.
 */
 
-import { factorize } from '../../integers/factor'
+import { factorize, jobRhoSteps } from '../../integers/factor'
 import { isPrime, nextPrime, previousPrime, primeCount } from '../../integers/primes'
 import { binomial, factorial, modularInverse, modularPower } from '../../integers/sequences'
 import type { JobTable } from '../../worker/serve'
@@ -17,8 +20,8 @@ import type { JobTable } from '../../worker/serve'
 export default {
 	/** @returns whether n is prime (`isPrime`) */
 	'integers.isPrime': (n: bigint) => isPrime(n),
-	/** @returns n's primes with their powers, smallest first, for n ≥ 2 (`factorize`) */
-	'integers.factorize': (n: bigint) => factorize(n),
+	/** @returns n's primes with their powers, smallest first, for n ≥ 2; null when rho's budget ran out (`factorize`) */
+	'integers.factorize': (n: bigint) => factorize(n, jobRhoSteps(n.toString(2).length)),
 	/** @returns the smallest prime above n */
 	'integers.nextPrime': (n: bigint) => nextPrime(n),
 	/** @returns the largest prime below n, for n > 2 */
