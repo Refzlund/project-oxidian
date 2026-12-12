@@ -566,6 +566,16 @@ export class SyncController {
 		}
 	}
 
+	/**
+	 * This device's person, as comments write it (`by`, `name`): the sync person id and the name others see on the
+	 * cursor. Null when this device hasn't joined a vault (comments are then written as `local`).
+	 */
+	identity(): { personId: string; name: string } | null {
+		const state = this.device
+		if (!state) return null
+		return { personId: state.device.personId, name: this.plugin.settings.data.sync.displayName || state.deviceName }
+	}
+
 	/** What sync is doing now, or null when it's off. */
 	get progress(): SyncProgress | null {
 		return this.engine?.progress ?? null
