@@ -29,7 +29,7 @@ import type { InlineCalculation } from '../brace'
 import { evaluate, freeVariablesOf, parseStrict, type Resolver, type Result } from '../expression'
 import { answerTrailing } from '../query'
 import type { MathsRegion, Query } from '../scan'
-import { readLatex } from './read'
+import { readLatex, type LatexReading } from './read'
 
 /**
  * The answer of a LaTeX formula: read as note maths and worked out with `resolver`'s variables.
@@ -135,7 +135,8 @@ export interface EqualsInMaths {
  * @example equalsInMaths('$\\frac12=$', region) // { expression: '\\frac12', equals: { from: 8, to: 9 }, answerAt: 10, needsSpace: true }
  */
 export function equalsInMaths(text: string, region: MathsRegion): EqualsInMaths | null {
-	const asking = /^([\s\S]*?)\s*=\s*$/.exec(region.latex)
+	// (The cheap test first: this runs for every formula on every change of the note.)
+	const asking = /=\s*$/.test(region.latex) ? /^([\s\S]*?)\s*=\s*$/.exec(region.latex) : null
 	// `==`, `<=`, `\ge=`, `!=`, `:=` and `\=` compare, define or escape; they ask for nothing.
 	if (!asking || !asking[1].trim() || relationEnd.test(asking[1])) return null
 
@@ -165,7 +166,8 @@ export interface TextChange {
 /**
  * The changes that write an answer into the note, in order: `insert` (what `answerToWrite` or `latexToWrite`
  * gives) at the answer's place, and for a formula asking with an `=` inside it, that `=` moved out after the
- * maths, so `$\frac12=$` becomes `$\frac12$ = 0.5`. Tab, a click and the answer menu all write through this.
+ * maths, so `$\frac12=$` becomes `$\frac12$ = 0.5`. Tab, a click and Alt-click write through this (`live-preview.ts`
+ * `insertAnswer`); anything else that writes an answer must too, or it leaves `$\frac12=$ 0.5`.
  * @param query - the calculation the answer is for
  * @param insert - the answer as it is written, with its spacing
  * @example answerChanges(scan('$\\frac12=$').queries[0], ' 0.5') // [{ 8, 9, '' }, { 10, 10, ' =' }, { 10, 10, ' 0.5' }]
@@ -191,39 +193,50 @@ export function answerChanges(query: Pick<Query, 'answerAt' | 'end' | 'equalsInM
 /** Characters that tell a formula's stand-in variable from the others on its line: one each. */
 const operandMarks = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
+/** A formula in a calculation's text (`operandText`): offsets from its opening `$` to just after its closing one. */
+export interface Operand {
+	from: number
+	to: number
+	/** Its LaTeX, without its own asking `=` when it has one. */
+	latex: string
+	/** It ends in the `=` asking for the calculation's answer (`1 + $\frac12=$`), so its stand-in ends in one too. */
+	asks?: boolean
+}
+
 /**
  * `text` with each inline formula in `regions` written as a variable of the same length (`$_0___`), so note maths
- * reads the calculation around it. A formula right before a name's character (`$a+$b`, whose second `$` is the
- * variable's) stays as it is, as the stand-in would run into that name.
+ * reads the calculation around it; one that `asks` as a variable followed by `=` (`$_0__=`), so the calculation
+ * reads up to it. A formula right before a name's character (`$a+$b`, whose second `$` is the variable's) stays as
+ * it is, as the stand-in would run into that name.
  * @param text - a calculation, or a line holding one
- * @param regions - the formulas, as offsets into `text` (from the opening `$` to just after the closing one), in order
+ * @param regions - the formulas, in order
  * @returns the text, and each stand-in variable's name (without `$`) with its formula's LaTeX
  */
-export function operandText(text: string, regions: readonly { from: number; to: number; latex: string }[]): { text: string; operands: Map<string, string> } {
+export function operandText(text: string, regions: readonly Operand[]): { text: string; operands: Map<string, string> } {
 	const operands = new Map<string, string>()
 	let written = text
 	for (const region of regions) {
-		const width = region.to - region.from
-		if (operands.size === operandMarks.length || width < 3 || /[\p{L}\p{N}_]/u.test(text[region.to] ?? '')) continue
-		const name = `_${operandMarks[operands.size]}${'_'.repeat(width - 3)}`
+		// The name's width: all but the `$`, and the `=` of one that asks.
+		const width = region.to - region.from - 1 - (region.asks ? 1 : 0)
+		if (operands.size === operandMarks.length || width < 2 || /[\p{L}\p{N}_]/u.test(text[region.to] ?? '')) continue
+		const name = `_${operandMarks[operands.size]}${'_'.repeat(width - 2)}`
 		operands.set(name, region.latex)
-		written = `${written.slice(0, region.from)}$${name}${written.slice(region.to)}`
+		written = `${written.slice(0, region.from)}$${name}${region.asks ? '=' : ''}${written.slice(region.to)}`
 	}
 	return { text: written, operands }
 }
 
 /**
  * A query's answer when it holds LaTeX: a maths region's (`$\frac12$ =`, `$\frac12=$`), or a calculation's with
- * formulas inside it (`$\frac12$ + 1 =`). A formula asking with its own `=` that can't be read or uses a letter
+ * formulas inside it (`$\frac12$ + 1 =`). One asking with a formula's own `=` that can't be read or uses a letter
  * nothing assigns is typeset text (`isTypesetText`).
  * @param query - a query with `latex` or `maths` set
  * @param resolver - the note's variables as of the query's place
  */
 export function calculateQuery(query: Query, resolver: Resolver): Result {
-	if (query.maths) return calculateWithFormulas(query, resolver)
-	const result = calculateLatex(query.expression, resolver)
+	const reading = readQuery(query)
+	const result = 'error' in reading ? reading : evaluate(reading.node, withLocals(resolver, reading.locals))
 	if (!query.equalsInMaths || !('error' in result) || result.job) return result
-	const reading = readLatex(query.expression)
 	if ('error' in reading) return { error: typesetTextError }
 	// Free variables only: the calculus' own (a sum's k, a derivative's x) are bound by its function, not the note's.
 	const unassigned = [...freeVariablesOf(reading.node, () => true)].some((name) =>
@@ -232,11 +245,16 @@ export function calculateQuery(query: Query, resolver: Resolver): Result {
 	return unassigned ? { error: typesetTextError } : result
 }
 
-/** A calculation with formulas inside it (see above), worked out as one tree. */
-function calculateWithFormulas(query: Query, resolver: Resolver): Result {
-	const regions = (query.maths ?? []).map((region) => ({ ...region, from: region.from - query.start, to: region.to - query.start }))
+/**
+ * A query holding LaTeX read as one tree: a maths region's LaTeX, or a calculation with each formula's tree in its
+ * stand-in's place (see above), with the variables their calculus works over; or why it can't be read.
+ */
+export function readQuery(query: Query): LatexReading {
+	if (!query.maths) return readLatex(query.expression)
+	const regions = query.maths.map((region) => ({ ...region, from: region.from - query.start, to: region.to - query.start }))
 	const { text, operands } = operandText(query.expression, regions)
-	const node = parseStrict(text)
+	// (An asking formula's stand-in ends in `=`, which is the query's own and no part of the calculation.)
+	const node = parseStrict(text.replace(/=$/, ''))
 	if (!node) return { error: 'Not a calculation' }
 	const read = new Map<string, Node>()
 	const locals = new Set<string>()
@@ -247,5 +265,5 @@ function calculateWithFormulas(query: Query, resolver: Resolver): Result {
 		for (const local of reading.locals) locals.add(local)
 	}
 	const spliced = (part: Node): Node => (part.type === 'variable' && read.has(part.name) ? read.get(part.name)! : mapChildNodes(part, spliced))
-	return evaluate(spliced(node), withLocals(resolver, locals))
+	return { node: spliced(node), locals }
 }

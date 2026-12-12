@@ -8,7 +8,7 @@ import { pageLayout } from './page'
 import { hasComparison, parseStrict, variablesOf } from './expression'
 import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
 import { isFormulaValue } from './spreadsheet-functions'
-import { answerPlaceAfterMaths, equalsInMaths, operandText } from './latex/calculate'
+import { answerPlaceAfterMaths, equalsInMaths, operandText, type Operand } from './latex/calculate'
 import { variableNameSource } from './reference'
 
 /**
@@ -716,18 +716,34 @@ function latexQueries(text: string, maths: MathsRegion[]): Query[] {
  * @param formulas - the inline maths regions within the line, in order
  */
 function formulaCalculation(content: string, lineStart: number, formulas: MathsRegion[]): Query | null {
-	const inLine = formulas.map((region) => ({ ...region, from: region.from - lineStart, to: region.to - lineStart }))
+	const inLine: (MathsRegion & Operand)[] = formulas.map((region) => ({ ...region, from: region.from - lineStart, to: region.to - lineStart }))
+	// The last formula may ask with its own `=` (`1 + $\frac12=$`, as the editor's paired `$` leaves it): the
+	// calculation then reads up to it, and its `=` moves out when the answer is written.
+	const last = inLine[inLine.length - 1]
+	const asking = equalsInMaths(content, last)
+	if (asking) inLine[inLine.length - 1] = { ...last, latex: asking.expression, asks: true }
 	const { text, operands } = operandText(content, inLine)
 	const match = operands.size ? findQuery(text) : null
 	if (!match) return null
 	const start = match.expressionStart
-	const end = start + match.expression.length
+	const end = asking && match.equals === last.to - 1 ? last.to : start + match.expression.length
 	// (A calculation starting or ending inside a formula is no reading of it.)
 	if (inLine.some(({ from, to }) => from < end && to > start && (from < start || to > end))) return null
 	const inside = inLine.filter(({ from, to }) => from >= start && to <= end)
 	if (!inside.length || (inside.length === 1 && inside[0].from === start && inside[0].to === end)) return null
+	// Right after an assignment's `=` (`**$r = $\frac12$ + 1 =**`) the formulas would show a value the variable never gets.
+	if (/\\?\$[\p{L}_][\p{L}\p{N}_]*[ \t]*=[ \t]*$/u.test(content.slice(0, start))) return null
 	const maths = inside.map((region) => ({ ...region, from: region.from + lineStart, to: region.to + lineStart }))
-	return { ...toQuery({ ...match, expression: content.slice(start, end) }, lineStart), maths }
+	const query = { ...toQuery({ ...match, expression: content.slice(start, end) }, lineStart), maths }
+	if (end !== last.to || !asking) return query
+	const at = (offset: number) => lineStart + offset
+	return {
+		...query,
+		end: at(last.to),
+		answerAt: at(asking.answerAt),
+		needsSpace: asking.needsSpace,
+		equalsInMaths: { from: at(asking.equals.from), to: at(asking.equals.to) }
+	}
 }
 
 /** Answers "is anything in [from, to) marked (non-zero)?" in constant time, from prefix sums of `marked`. */

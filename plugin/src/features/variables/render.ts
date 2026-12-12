@@ -8,8 +8,7 @@ import { formatAnswer, formatValue, pendingJob, type Result } from './expression
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
 import { unitHover, unitHoverOf } from './unit-hover'
-import { readLatex } from './latex/read'
-import { isTypesetText } from './latex/calculate'
+import { isTypesetText, readQuery } from './latex/calculate'
 import { answerWorking } from '../math/steps/answer-steps'
 import { workingLines } from '../math/steps/print'
 import { isNoRates } from '../math/units/currency'
@@ -86,11 +85,11 @@ export function answerHover(answer: Answer): string | null {
 	return parts.length > 0 ? parts.join('\n\n') : null
 }
 
-/** How an answer's unit names were read (a LaTeX formula's through its reading), or null. */
+/** How an answer's unit names were read (LaTeX through its reading, a calculation holding formulas too), or null. */
 function unitsHover(answer: Answer): string | null {
 	const { query } = answer
-	if (!query.latex) return unitHover(query.expression)
-	const reading = readLatex(query.expression)
+	if (!query.latex && !query.maths) return unitHover(query.expression)
+	const reading = readQuery(query)
 	return 'node' in reading ? unitHoverOf(reading.node) : null
 }
 

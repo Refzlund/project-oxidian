@@ -166,6 +166,17 @@ describe('a trailing = inside the formula asks for the answer', () => {
 		expect(answers(written('$\\frac12=$'))).toEqual([])
 	})
 
+	test('after a calculation it asks for the whole calculation, as the editor’s paired $ leaves it', () => {
+		expect(answers('1 + $\\frac12=$')).toEqual([['1 + $\\frac12=$', 1.5]])
+		expect(answers('$\\frac12$ + $\\frac14=$')).toEqual([['$\\frac12$ + $\\frac14=$', 0.75]])
+		// `\cdot` outside maths is prose, so only the formula asks, as after `Half:`.
+		expect(answers('2 \\cdot $\\frac12=$')).toEqual([['\\frac12', 0.5]])
+		expect(answers('2 * $\\frac12 =$ ')).toEqual([['2 * $\\frac12 =$', 1]])
+		expect(written('1 + $\\frac12=$')).toBe('1 + $\\frac12$ = 1.5')
+		// Typeset text there too: no marker.
+		expect(notices('1 + $f(x)=$')).toEqual([null])
+	})
+
 	test('only an = that is the last character counts: $E=mc^2$ and comparisons stay text', () => {
 		for (const note of ['$E=mc^2$', '$x==$', '$x<=$', '$x\\ge=$', '$a:=$', '$=$', '$\\frac12=$ and more', '$\\frac12=$ = 0.5', '`$\\frac12=$`']) {
 			expect([note, answers(note)]).toEqual([note, []])
@@ -200,6 +211,8 @@ describe('a formula inside a calculation is the value it works out to', () => {
 		// `$a+$` is maths to Obsidian, but the `$` after it is the variable's: the line stays the calculation it was.
 		expect(answers('**$a = 3** **$b = 4**\n$a+$b =')).toEqual([['$a+$b', 7]])
 		expect(answers('**$a = 3**\n$a$ and $a * 2 =')).toEqual([['$a * 2', 6]])
+		// Right after an assignment's `=` the formula isn't read into the calculation: the variable would never get it.
+		expect(answers('**$r = $\\frac12$ + 1 =**').filter(([expression]) => String(expression).includes('+ 1'))).toEqual([])
 		// A formula's stand-in never runs into a name written straight after it, which would read as another variable.
 		expect(answers('**$b = 3**\n$\\frac12$b + 1 =')).toEqual([])
 	})

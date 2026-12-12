@@ -72,6 +72,14 @@ export function formulaExactToggle(line: string): LineChange | null {
 		.queries.filter((q) => (q.latex || q.maths) && !q.written)
 		.at(-1)
 	if (!query) return null
+	if (query.maths && query.equalsInMaths) {
+		// `1 + $\frac13=$`: wrapping it would shut its `=` inside EXACTLY(…), so the `=` moves out first, as writing
+		// the answer moves it (`1 + $\frac13$ =`), and that line is toggled.
+		const { from, to } = query.equalsInMaths
+		const moved = `${line.slice(0, from)}${line.slice(to, query.end)} =${line.slice(query.end)}`
+		const change = exactToggle(moved)
+		return change && changeBetween(line, moved.slice(0, change.from) + change.insert + moved.slice(change.to))
+	}
 	if (query.maths) {
 		const regions = query.maths.map((region) => ({ ...region, from: region.from - query.start, to: region.to - query.start }))
 		return calculationToggle(query.expression, query.start, parseStrict(operandText(query.expression, regions).text))
@@ -81,6 +89,15 @@ export function formulaExactToggle(line: string): LineChange | null {
 	// (LaTeX running over lines, as in a quote, isn't the line's text as written.)
 	if (line.slice(from, to) !== query.expression) return null
 	return { from, to, insert: toggleExactLatex(query.expression) }
+}
+
+/** The one change that turns `before` into `after`: what lies between their common start and their common end. */
+function changeBetween(before: string, after: string): LineChange {
+	let from = 0
+	while (from < before.length && from < after.length && before[from] === after[from]) from++
+	let end = 0
+	while (end < before.length - from && end < after.length - from && before[before.length - 1 - end] === after[after.length - 1 - end]) end++
+	return { from, to: before.length - end, insert: after.slice(from, after.length - end) }
 }
 
 // A whole `EXACTLY(…)` as LaTeX writes it: the name upright, in capitals, or as an operator, then its bracket.

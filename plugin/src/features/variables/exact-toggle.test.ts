@@ -38,6 +38,8 @@ describe('turning an answer exact and back', () => {
 	test('a calculation with a formula inside is wrapped as a calculation', () => {
 		expect(toggled('$\\frac13$ + 1 =')).toBe('EXACTLY($\\frac13$ + 1) =')
 		expect(toggled('EXACTLY($\\frac12*\\frac13$) =')).toBe('$\\frac12*\\frac13$ =')
+		// One asking with its formula's own `=`: the `=` moves out, as writing the answer moves it.
+		expect(toggled('Total: 1 + $\\frac13=$')).toBe('Total: EXACTLY(1 + $\\frac13$) =')
 		expect(toggled('**$a = 1**')).toBeNull()
 	})
 
