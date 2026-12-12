@@ -12,7 +12,10 @@
 
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
 	  holds an array literal (`{1, 2}`), an equation (`==` in an argument of a function that reads
-	  trees) or an imaginary number (`3i`, the Complex numbers task); and a value, the text read alike,
+	  trees), an imaginary number (`3i`, the Complex numbers task), or the paper notation, percentages and
+	  questions in words (`√16`, `5!`, `2 $x`, `20% of 150`, `half of 10`: the Maths notation and Port Tahoe
+	  Math extras tasks, told apart by how a node was written, `writtenAsNewNotation`); and a value, the text
+	  read alike,
 	  where an arithmetic operator meets a list with no text on the other side (`$list * 2`), which now
 	  works element by element. In a note, a value may also change because a variable it reads did. A
 	  value may also differ where the text calls a function whose answer depends on the dialect
@@ -41,6 +44,9 @@ import { evaluateNote as oldEvaluateNote } from './base/evaluate'
 import * as old from './base/expression'
 import { findQuery as oldFindQuery } from './base/query'
 import { assignedExpression as oldAssignedExpression, parseEquation as oldParseEquation, scan as oldScan } from './base/scan'
+import { notationOperators } from './notation'
+import { noteTokens } from './notations'
+import { percentageOperators } from './percentages'
 
 /*
 	──────────────────────────────
@@ -258,11 +264,45 @@ function withoutSpans(node: unknown): unknown {
 }
 
 /**
- * Whether a tree holds notation the old parser didn't have: an array literal, an equation, or a value written
- * as itself (`3i`; the old parser made no `value` node at all).
+ * Whether a tree holds notation the old parser didn't have: an array literal, an equation, a value written
+ * as itself (`3i`, `∞`; the old parser made no `value` node at all), or the paper notation, percentages and
+ * questions in words (`writtenAsNewNotation`).
+ * @param text - the text the tree was read from, for notation that makes the old node types
  */
-function holdsNewNotation(node: Node): boolean {
-	return node.type === 'array' || node.type === 'equation' || node.type === 'value' || childNodes(node).some(holdsNewNotation)
+function holdsNewNotation(node: Node, text: string): boolean {
+	const own = node.type === 'array' || node.type === 'equation' || node.type === 'value' || writtenAsNewNotation(node, text)
+	return own || childNodes(node).some((child) => holdsNewNotation(child, text))
+}
+
+/**
+ * Whether a node of an old type was written in the new notation (`notation.ts`, `percentages.ts`, `words.ts`):
+ * a prefix or postfix node (`√`, `!`, `20% of`, `+ 20%`, `half of`), a call not written as its name (`π` as
+ * PI(), `e` as EXP(1)), a sign not written `-`/`+` (`−3`), or an operator not written as its symbol (implicit
+ * ×, `·`, `÷`, `≥`, a superscript power). The old parser wrote each node type only from its own symbol.
+ */
+function writtenAsNewNotation(node: Node, text: string): boolean {
+	switch (node.type) {
+		case 'prefix':
+		case 'postfix':
+			return true
+		case 'call':
+			return text.slice(node.start, node.start + node.name.length).toUpperCase() !== node.name
+		case 'unary':
+			return text[node.start] !== node.op
+		case 'binary':
+			return text.slice(node.left.end, node.right.start).trim() !== (node.op === 'mod' ? '%' : node.op)
+		default:
+			return false
+	}
+}
+
+/** Whether text reads with a token only the paper notation, percentages or questions in words read. */
+function hasNotationTokens(text: string): boolean {
+	const tokens = noteTokens(text) ?? []
+	return tokens.some((token) => {
+		if (token.kind === 'superscript' || token.kind === 'constant') return true
+		return token.kind === 'operator' && (notationOperators.has(token.op) || percentageOperators.has(token.op) || token.op.startsWith('words: '))
+	})
 }
 
 /** Whether a tree's positions are sane: each part inside its parent, the root covering the text. */
@@ -314,7 +354,7 @@ function readNew(text: string, parse: (text: string) => Node | null = parseStric
  * (`3i`), or a `{` or `}` that isn't part of a `{{…}}`. Only such text may answer differently at all.
  */
 function hasNewCharacters(text: string): boolean {
-	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text)) return true
+	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text) || hasNotationTokens(text)) return true
 	let rest = text
 	for (let before = ''; before !== rest; ) {
 		before = rest
@@ -333,7 +373,7 @@ function explained(text: string, before: Reading, after: Reading, parse: (text: 
 		const sameReading = before.maths === after.maths && Bun.deepEquals(before.tree, after.tree, true) && Bun.deepEquals(before.facts, after.facts, true)
 		return sameReading && node !== null && (operatesOnList(node, resolver) || callsDialectFunction(node))
 	}
-	if (node) return holdsNewNotation(node)
+	if (node) return holdsNewNotation(node, text)
 	// Not maths either way, but its pieces now read: only the new pieces (`{`, `}`, `==`) can make that so.
 	return !before.maths && hasNewCharacters(text)
 }
@@ -374,7 +414,7 @@ function callsDialectFunction(node: Node): boolean {
 /** Whether text parses as note maths holding the new notation. */
 function holdsNewText(text: string | undefined): boolean {
 	const node = text === undefined ? null : parseStrict(text)
-	return node !== null && holdsNewNotation(node)
+	return node !== null && text !== undefined && holdsNewNotation(node, text)
 }
 
 /** How many inputs differed in a way the new notation explains, for the summary. */
@@ -526,6 +566,15 @@ describe('the old note parser against the new one', () => {
 		const sample = ['1 - 2', '$a - $b', '10 % 3', '2 + 2']
 		expect(unexplainedDifferences(sample, swapped).map((d) => d.text)).toEqual(['1 - 2', '$a - $b'])
 		expect(unexplainedDifferences(sample, noRemainder).map((d) => d.text)).toEqual(['10 % 3'])
+		// The paper notation, percentages and words are told from old notation by how a node was written: every
+		// one of them counts as new, and no tree the old parser could make does (a call in any case, brackets,
+		// signs, the remainder).
+		const paper = ['2 $x', '3($a)', '5!', '√4', '3²', 'π', 'e + 1', '20% of 5', '1 + 2%', 'half of 4', '3 × 2', '6 ÷ 2', '−1', '1 ≥ 2', '1 ± 2']
+		expect(paper.filter((text) => !holdsNewText(text))).toEqual([])
+		const plain = ['2 * $x', '5', '1 - 2', '(1)+(2)', '10 % 3', 'sum(1)', 'Sum(1, 2)', '-1', '+1', '2^3', '$a >= 2', '$a<>1', '"a" + "b"', '{{$a}} * 2']
+		expect(plain.filter((text) => holdsNewText(text))).toEqual([])
+		expect(['5!', '√', 'π π', '3² 3', 'half of 4 4', 'e +'].map(hasNewCharacters)).toEqual([true, true, true, true, true, true])
+		expect(['5 +', '$a + (', 'the e', 'e', '5 ²'].map(hasNewCharacters)).toEqual([false, false, false, false, false])
 	})
 
 	test('every input reads, parses and evaluates as it did, but for the new notation', () => {
@@ -537,7 +586,7 @@ describe('the old note parser against the new one', () => {
 	test('the new notation is all that new text reads as', () => {
 		const accepted = inputs.filter((text) => old.parseStrict(text) === null && parseStrict(text) !== null)
 		expect(accepted.length).toBeGreaterThan(100)
-		expect(accepted.filter((text) => !holdsNewNotation(parseStrict(text)!))).toEqual([])
+		expect(accepted.filter((text) => !holdsNewNotation(parseStrict(text)!, text))).toEqual([])
 	}, 120_000)
 
 	test("every tree's positions nest inside its parent's and cover the text", () => {

@@ -1,0 +1,296 @@
+/*
+	Maths written as on paper (`notation.ts`): the task's examples, each piece of notation, the guards that
+	keep prose and `$variables` as they were, and `=` formulas staying Google Sheets'.
+*/
+
+import { describe, expect, test } from 'bun:test'
+import { combiningOperators, greekLetters, symbolWords } from '../../math/notation-symbols'
+import { evaluateNote } from '../evaluate'
+import { evaluate, formatValue, parseStrict, readsAsNoteMaths, type Result } from '../expression'
+import { parseFormula } from '../../sheets/engine/parse'
+import { findQuery } from '../query'
+import { scan } from '../scan'
+import { evaluateFormula, isFormula } from '../spreadsheet-functions'
+import { noteTokens } from './notations'
+
+const vars: Record<string, unknown> = {
+	x: 3,
+	a: 1,
+	b: 2,
+	c: -3,
+	r: 2,
+	list: [1, 4, 9],
+	'x²': 10,
+	e: 5
+}
+
+/** What a note text shows (`formatValue`), `error …`, or `not maths` when it isn't maths at all. */
+function shown(text: string): string {
+	const node = parseStrict(text)
+	if (!node) return 'not maths'
+	const result = evaluate(node, {
+		variable: (name): Result => (name in vars ? { value: vars[name] } : { error: `$${name} is not assigned` }),
+		reference: () => ({ error: 'none' })
+	})
+	return 'error' in result ? `error ${result.error}` : formatValue(result.value)
+}
+
+describe("the task's examples", () => {
+	test.each([
+		['2 $x + 3($a + $b)', '15'],
+		['√16 + ∛27', '7'],
+		['π * $r ^ 2', '12.5663706144'],
+		['5! + ABS(-5)', '125'],
+		['2·3 × 4 ÷ 8', '3'],
+		['3² + ($a + 1)²', '13']
+	])('%s is %s', (text, answer) => {
+		expect(shown(text)).toBe(answer)
+	})
+
+	test('a line asking for them answers the whole of it', () => {
+		expect(findQuery('2 $x + 3($a + $b) =')?.expression).toBe('2 $x + 3($a + $b)')
+		expect(findQuery('Then 5! + ABS(-5) =')?.expression).toBe('5! + ABS(-5)')
+		expect(findQuery('√16 + ∛27 =')?.expression).toBe('√16 + ∛27')
+	})
+})
+
+describe('operators as on paper', () => {
+	test.each([
+		['6 · 7', '42'],
+		['6 ⋅ 7', '42'],
+		['6×7', '42'],
+		['84 ÷ 2', '42'],
+		['50 − 8', '42'],
+		['−8 + 50', '42'],
+		['$x ≥ 3', 'TRUE'],
+		['$x ≤ 2', 'FALSE'],
+		['$x ≠ 3', 'FALSE'],
+		['5 ± 2', '7, 3'],
+		['±3', '3, -3']
+	])('%s is %s', (text, answer) => {
+		expect(shown(text)).toBe(answer)
+	})
+
+	test('they bind as the operators they stand for', () => {
+		expect(shown('2 + 3 × 4')).toBe('14')
+		expect(shown('12 ÷ 2 · 3')).toBe('18')
+		expect(shown('1 + 2 ≥ 3')).toBe('TRUE')
+		expect(shown('10 − 2 − 3')).toBe('5')
+	})
+
+	test('± gives both answers, and arithmetic works on each: the quadratic formula', () => {
+		// $a = 1, $b = 2… so x² + 2x - 3 has the roots 1 and -3.
+		expect(shown('(-$b ± √(($b)² - 4 $a $c)) / (2 $a)')).toBe('1, -3')
+	})
+
+	test('the symbols are the shared table’s, so a maths region and a calculation agree', () => {
+		const symbol = (typed: string) => [...combiningOperators, ...symbolWords, ...greekLetters].find((entry) => entry.typed === typed)?.symbol
+		expect(shown(`3 ${symbol('>=')} 3`)).toBe('TRUE')
+		expect(shown(`3 ${symbol('<=')} 2`)).toBe('FALSE')
+		expect(shown(`3 ${symbol('!=')} 2`)).toBe('TRUE')
+		expect(shown(`1 ${symbol('+-')} 1`)).toBe('2, 0')
+		expect(shown(`${symbol('sqrt')}9`)).toBe('3')
+		expect(shown(`${symbol('pi')} * 0`)).toBe('0')
+		expect(shown(`1 < ${symbol('inf')}`)).toBe('TRUE')
+	})
+
+	test('the combining operators stay as typed: `>=`, `<>` and `3+-2` mean what they meant', () => {
+		expect(shown('3 >= 3')).toBe('TRUE')
+		expect(shown('3 <> 3')).toBe('FALSE')
+		expect(shown('3+-2')).toBe('1')
+	})
+})
+
+describe('roots, constants and factorial', () => {
+	test.each([
+		['√16', '4'],
+		['√(9 + 16)', '5'],
+		['√$x', '1.73205080757'],
+		['∛27', '3'],
+		['∛-27', '-3'],
+		['∜16', '2'],
+		['√√16', '2'],
+		['√3²', '3'],
+		['2√3', '3.46410161514'],
+		['√{4, 9}', '2, 3'],
+		['√-4', 'error A negative number has no real square root: IMSQRT gives the complex one'],
+		['√"a"', 'error Not a number: a'],
+		['π', '3.14159265359'],
+		['2π', '6.28318530718'],
+		['2 π', '6.28318530718'],
+		['π²', '9.86960440109'],
+		['e ^ 1', '2.71828182846'],
+		['2 * e', '5.43656365692'],
+		['EXP(e - 1)', '5.57494152476'],
+		['1 < ∞', 'TRUE'],
+		['5!', '120'],
+		['0!', '1'],
+		['$x!', '6'],
+		['(1 + 2)!', '6'],
+		['2^3!', '64'],
+		['-3!', '-6'],
+		['3!²', 'not maths'],
+		['5.5!', 'error Factorial needs a whole number of 0 or more: 5.5'],
+		['(-1)!', 'error Factorial needs a whole number of 0 or more: -1'],
+		['171!', 'error 171! is too large for a number: EXACTLY(171!) keeps every digit'],
+		['$list!', '1, 24, 362880']
+	])('%s is %s', (text, answer) => {
+		expect(shown(text)).toBe(answer)
+	})
+
+	test('inside EXACTLY a factorial keeps every digit', () => {
+		expect(shown('EXACTLY(25!)')).toBe('15511210043330985984000000')
+		expect(shown('25!')).toBe('1.55112100433e+25')
+		expect(shown('EXACTLY(5001!)')).toBe('error 5001! is too large to work out exactly')
+	})
+
+	test('π and e are their functions, so symbolic maths keeps them exact', () => {
+		expect(parseStrict('π')).toMatchObject({
+			type: 'call',
+			name: 'PI',
+			args: []
+		})
+		expect(parseStrict('e + 1')).toMatchObject({
+			type: 'binary',
+			left: { type: 'call', name: 'EXP' }
+		})
+	})
+})
+
+describe('superscript powers', () => {
+	test.each([
+		['3²', '9'],
+		['2³', '8'],
+		['2¹⁰', '1024'],
+		['10⁻³', '0.001'],
+		['(1 + 1)³', '8'],
+		['-3²', '-9'],
+		['2^3²', '512'],
+		['2 $x²', '20']
+	])('%s is %s', (text, answer) => {
+		expect(shown(text)).toBe(answer)
+	})
+
+	test('after a variable’s name they stay part of the name, so no variable is renamed', () => {
+		expect(parseStrict('$x²')).toMatchObject({ type: 'variable', name: 'x²' })
+		expect(shown('($x)²')).toBe('9')
+	})
+
+	test('only straight after a number, a `)` or a constant', () => {
+		for (const text of ['3 ²', '3i²', '"a"²', '²', '$x ²']) expect(shown(text)).toBe('not maths')
+	})
+})
+
+describe('implicit multiplication', () => {
+	test.each([
+		['2 $x', '6'],
+		['2$x', '6'],
+		['2 \\$x', '6'],
+		['$a $b', '2'],
+		['3($a + $b)', '9'],
+		['($a + $b)($b + $b)', '12'],
+		['$b($x)', '6'],
+		['2 $x^2', '18'],
+		['1/2 $x', '1.5'],
+		['5 $x / 6', '2.5'],
+		['-3 $x', '-9'],
+		['$x^2 $b', '18'],
+		['5! $a', '120']
+	])('%s is %s', (text, answer) => {
+		expect(shown(text)).toBe(answer)
+	})
+
+	test('it is a plain `*` node, binding as `*` does', () => {
+		expect(parseStrict('2 $x^2')).toMatchObject({
+			type: 'binary',
+			op: '*',
+			left: { type: 'number' },
+			right: { type: 'binary', op: '^' }
+		})
+		expect(parseStrict('1/2 $x')).toMatchObject({
+			type: 'binary',
+			op: '*',
+			left: { type: 'binary', op: '/' }
+		})
+	})
+
+	test('never before a function, a number, `{{…}}` or `e`, nor before a `(` after a space', () => {
+		for (const text of ['2 SQRT(4)', '$x SIN($x)', '2 3', '$x 3', '2 {{$a}}', '{{$a}} $b', '2 ($a + 1)', '($a) ($b)', '2 e']) expect(shown(text)).toBe('not maths')
+	})
+
+	test('a sentence before maths isn’t captured by it', () => {
+		expect(findQuery('Chapter 3 ROUND(2.5) =')?.expression).toBe('ROUND(2.5)')
+		expect(findQuery('Page 2 (see above) 1 + 1 =')?.expression).toBe('1 + 1')
+	})
+})
+
+describe('`e` only beside an operator, never in prose or `$variables`', () => {
+	test('E notation and imaginary numbers keep their letters', () => {
+		expect(shown('1.26765060023e+30')).toBe('1.26765060023e+30')
+		expect(shown('2e3')).toBe('2000')
+		expect(shown('3i')).toBe('3i')
+		for (const text of ['2e', '2e + 1', '1.e + 1', '2.5e * 2']) expect(shown(text)).toBe('not maths')
+	})
+
+	test('alone, in a word or in a name it is no constant', () => {
+		for (const text of ['e', '(e)', 'e e', 'e.g. + 1', 'exp(1) + e2', 'e2 + 1', 'e_x + 1', 'é + 1', 'the + 1']) expect(shown(text)).toBe('not maths')
+		expect(shown('$e + 1')).toBe('6')
+		expect(shown('\\$e * 2')).toBe('10')
+	})
+
+	test('an assignment of `e` stays text; a line asking for it alone asks nothing', () => {
+		const evaluation = evaluateNote(scan('**$grade = e**\n$grade ='), {
+			external: () => ({ error: 'none' }),
+			isThisNote: () => false
+		})
+		expect(evaluation.finalValues.get('grade')).toEqual({ value: 'e' })
+		expect(findQuery('e =')).toBeNull()
+		expect(findQuery('Plan e =')).toBeNull()
+	})
+
+	test('"the e * 2 + 1 =" reads `e * 2 + 1` (Math Q10)', () => {
+		expect(findQuery('the e * 2 + 1 =')?.expression).toBe('e * 2 + 1')
+	})
+})
+
+describe('`!` is a factorial only in note maths', () => {
+	test('it must touch its operand, and `5!=` still asks nothing', () => {
+		for (const text of ['5 !', '5!!', '!5', '"a"!', '{1}!']) expect(shown(text)).toBe('not maths')
+		expect(findQuery('5!=')).toBeNull()
+		expect(findQuery('5! =')?.expression).toBe('5!')
+		expect(readsAsNoteMaths('5 != 3')).toBe(false)
+	})
+
+	test("in a `=` formula it stays Sheets' sheet separator, and no paper notation is read", () => {
+		expect(parseFormula("='Sheet 2'!A1")).toMatchObject({
+			ok: true,
+			node: { type: 'reference' }
+		})
+		expect(isFormula('=SUM(1, 2)')).toBe(true)
+		const resolver = {
+			variable: () => ({ value: 3 }),
+			reference: () => ({ error: 'none' })
+		}
+		for (const formula of ['=5!', '=3 × 4', '=√16', '=2 $x', '=3²', '=π', '=e^2 + 1', '=5 ± 1', '=3 ≥ 2']) expect(evaluateFormula(formula, resolver)).toHaveProperty('error')
+		expect(findQuery('=5! =')).toBeNull()
+	})
+})
+
+describe('answers write back as maths', () => {
+	test('a constant’s and a root’s answers are plain numbers, which read again', () => {
+		for (const text of ['π * 2', '√2', '5!', '10⁻³']) {
+			const answer = shown(text)
+			expect(readsAsNoteMaths(answer)).toBe(true)
+			expect(shown(answer)).toBe(answer)
+		}
+	})
+
+	test('tokens: implicit × is zero-width, so every other token keeps its place', () => {
+		const tokens = noteTokens('2 $x')!
+		expect(tokens.map((token) => [token.kind, token.start, token.end])).toEqual([
+			['number', 0, 1],
+			['operator', 2, 2],
+			['variable', 2, 4]
+		])
+	})
+})

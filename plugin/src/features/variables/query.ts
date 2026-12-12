@@ -1,4 +1,5 @@
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
+import { holdsQuestionInWords } from './note-syntax/words'
 import { isFormula } from './spreadsheet-functions'
 
 /** A calculation asking for its answer: `2 + 2 =`, `$variable + 5 =`, `$x =`. Offsets are within the line. */
@@ -97,7 +98,9 @@ export function findQuery(line: string): QueryMatch | null {
 		const expression = before.slice(i).trimEnd()
 		const node = parseStrict(expression)
 		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths.
-		if (node && isCalculation(node) && !callsUnknownFunction(node)) {
+		// A question in words (`half of 10 =`) is the whole line, never words inside a sentence (`words.ts`).
+		const wordsAllowed = startsLine(before, from, i) || !node || !holdsQuestionInWords(node)
+		if (node && isCalculation(node) && !callsUnknownFunction(node) && wordsAllowed) {
 			const spaces = after[1].length
 			return {
 				expression,
@@ -109,6 +112,15 @@ export function findQuery(line: string): QueryMatch | null {
 		}
 	}
 	return null
+}
+
+/**
+ * Whether only markup or spaces come before offset `at` in its table cell, or in the line from `from` (after
+ * list, quote and heading markers): where a question in words may start.
+ */
+function startsLine(line: string, from: number, at: number): boolean {
+	const lead = line.slice(from, at)
+	return /^[\s*_]*$/.test(lead.slice(lead.lastIndexOf('|') + 1))
 }
 
 /**
