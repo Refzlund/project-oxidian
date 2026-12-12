@@ -30,6 +30,7 @@ import { SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
+import { desktopPorts, removeSetupBackup } from './setup-backup'
 import { OnDemand } from './on-demand'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
@@ -132,6 +133,11 @@ export class SyncController {
 			this.emit()
 		})
 		app.workspace.onLayoutReady(() => {
+			// Before joining: a device record here now was saved in an earlier session, so Obsidian's localStorage
+			// opened whole and setup's copy of it can go (see setup-backup.ts).
+			if (Platform.isDesktopApp && this.device) {
+				removeSetupBackup(desktopPorts()).catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
+			}
 			void this.start()
 			// A ready vault's first start joins by itself; after layout so the settings and notices can open.
 			void this.joinFromFile()
