@@ -11,6 +11,8 @@ import { embedLayers, type EmbedLayer, type PageNumber, type PdfTarget, type Use
 	→ KEY: `writeTarget` puts `page` first, then Obsidian's and PDF++'s parameters in the order they write
 	  them, then Oxidian's, then the unknown ones in the order they were read. A link written by Obsidian or
 	  PDF++ (`page=1&selection=76,15,76,16&color=yellow`) is written back byte for byte.
+	→ GOTCHA: a known parameter with a value this version can't read (`selection=1,2`) is kept as unknown, so
+	  `writeTarget` writes it after the known ones: such a link isn't written back byte for byte.
 	→ GOTCHA: a bare parameter without `=` (`#foo`) is read as `foo` with an empty value and written back as
 	  `foo=`. Link rewriting (`rewrite.ts`) edits parameters in place, so it never re-writes those.
 */

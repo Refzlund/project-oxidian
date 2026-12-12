@@ -126,6 +126,10 @@ describe('rewriteMarkdownLinks', () => {
 		expect(findPdfLinks(result.text)[1].pdf.linkpath).toBe('Papers/Paper (part 2).pdf')
 	})
 
+	test('a Markdown link whose text holds an escaped bracket keeps its closing parenthesis', () => {
+		expect(rewriteMarkdownLinks('[a\\](b](Paper.pdf#page=6) end', 'Paper.pdf', remap).text).toBe('[a\\](b](Paper.pdf#page=1) end')
+	})
+
 	test('a custom test for which links name the PDF', () => {
 		const result = rewriteMarkdownLinks('[[A.pdf#page=6]] [[B.pdf#page=6]]', (path) => path === 'B.pdf', remap)
 		expect(result.text).toBe('[[A.pdf#page=6]] [[B.pdf#page=1]]')
@@ -189,6 +193,11 @@ describe('helpers', () => {
 		const names = linkpathMatcher('Papers/Physics/Paper.pdf')
 		for (const yes of ['Paper.pdf', 'paper.PDF', 'Physics/Paper.pdf', 'Papers/Physics/Paper.pdf', '/Papers/Physics/Paper.pdf', './Paper.pdf', '../Physics/Paper.pdf']) expect(names(yes)).toBe(true)
 		for (const no of ['Other.pdf', 'aper.pdf', 'X/Paper.pdf', '']) expect(names(no)).toBe(false)
+	})
+
+	test('codeRanges: a backtick line with a backtick in its info string is not a fence', () => {
+		const text = '```a`b\n[[Paper.pdf#page=6]]'
+		expect(rewriteMarkdownLinks(text, 'Paper.pdf', remap).text).toBe('```a`b\n[[Paper.pdf#page=1]]')
 	})
 
 	test('codeRanges: fences, inline code, not across paragraphs', () => {

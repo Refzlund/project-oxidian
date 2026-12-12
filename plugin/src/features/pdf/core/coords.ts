@@ -18,6 +18,9 @@ import type { PageGeometry, UserPoint, UserRect } from './types'
 	  stored with the opposite turn in `angle`, and turns with the page when `/Rotate` changes, as the design
 	  asks. (Swapping w/h with an adjusted angle would draw the same outline, but text and pictures inside it
 	  would face the wrong way.)
+	→ NOTE: `/UserUnit` (a page whose unit isn't 1/72 inch, rare outside large-format drawings) isn't modelled:
+	  PDF.js scales such a page's viewport by it, so the view must leave it out of the page's scale too or
+	  annotations won't sit on the rendered page. `PageGeometry` has no field for it yet.
 	→ NOTE: in user space an element's `angle` is clockwise as seen on the page shown WITHOUT rotation, and
 	  (x, y) is its unrotated box's bottom-left corner. An angle that works out to 0 is left out, as the drawing
 	  format leaves it out.

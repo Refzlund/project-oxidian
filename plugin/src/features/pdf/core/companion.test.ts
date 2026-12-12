@@ -78,11 +78,21 @@ describe('the block', () => {
 		expect(c.broken).toEqual(['{"version":1,"pageMap":9,"remaps":[]}'])
 	})
 
-	test('the header keeps only whole remaps, and a usable pageMap', () => {
+	test('the header uses only whole remaps, keeps the others for writing back, and a usable pageMap', () => {
 		const good = { id: 'r1', from: 0, to: 1, pages: [2, 1, null], sha256: 'ab' }
-		const c = parseCompanion(JSON.stringify({ version: 1, pageMap: 'x', remaps: [good, { id: 'r2', from: 1, to: 1, pages: [], sha256: 'cd' }, { id: 'r3' }] }))
+		const newer = { id: 'r2', from: 1, to: 2, pages: [{ page: 1, file: 'x.pdf' }], sha256: 'cd' }
+		const c = parseCompanion(JSON.stringify({ version: 1, pageMap: 'x', remaps: [good, newer, { id: 'r3' }] }))
 		expect(c.header.pageMap).toBe(0)
 		expect(c.header.remaps).toEqual([good])
+		// A newer version's remap isn't erased by the next save.
+		expect(JSON.parse(serializeCompanion(c)).remaps).toEqual([good, newer, { id: 'r3' }])
+		expect(serializeCompanion(parseCompanion(serializeCompanion(c)))).toBe(serializeCompanion(c))
+	})
+
+	test('the header line escapes section markers too', () => {
+		const c = parseCompanion(JSON.stringify({ version: 1, pageMap: 0, remaps: [], note: '<!-- oxidian-pdf-text -->' }))
+		expect(serializeCompanion(c)).not.toContain('<!--')
+		expect(parseCompanion(serializeCompanion(c)).header.note).toBe('<!-- oxidian-pdf-text -->')
 	})
 
 	test('annotations with `unplaced` are read into their own list and written after the placed ones', () => {
@@ -205,6 +215,11 @@ describe('the text section', () => {
 		)
 	})
 
+	test('a code fence in a comment cannot swallow the rest of the section', () => {
+		const fenced = companionTextSection({ ...emptyCompanion(), annotations: [{ id: 'c', type: 'comment', page: 1, map: 0, text: 'Try:\n```js\nx()', time: 't' }] })
+		expect(fenced).toContain('\\```js')
+	})
+
 	test('never lists what a redaction covers', () => {
 		expect(section).not.toContain('SECRET')
 	})
@@ -271,6 +286,21 @@ describe('the note', () => {
 		const text = '````md\n```oxidian-pdf\n{"version":1}\n```\n````\n'
 		expect(findFencedBlocks(text)).toEqual([])
 		expect(readCompanionNote(text).block).toBeNull()
+	})
+
+	test('a block whose closing fence was deleted: the section it swallowed is never taken for the section', () => {
+		const note = writeCompanionNote(null, c, 'Paper.pdf')
+		const lines = note.split('\n')
+		const fence = lines.lastIndexOf('```')
+		const unclosed = [...lines.slice(0, fence), ...lines.slice(fence + 1)].join('\n')
+		const once = writeCompanionNote(unclosed, readCompanionNote(unclosed).companion, 'Paper.pdf')
+		const block = readCompanionNote(once).block!
+		expect(block.closed).toBe(true)
+		// Exactly one section, after the block; the swallowed lines stay inside it, kept.
+		expect(once.slice(block.to).split('<!-- oxidian-pdf-text -->')).toHaveLength(2)
+		expect(readCompanionNote(once).companion.annotations.map((a) => a.id)).toEqual(['h1', 's4', 'c2', 'b1'])
+		expect(writeCompanionNote(once, readCompanionNote(once).companion, 'Paper.pdf')).toBe(once)
+		expect(once.slice(block.to)).toContain('Compare with **chapter 2**')
 	})
 
 	test('an unclosed block keeps what it held', () => {

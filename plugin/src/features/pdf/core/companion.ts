@@ -107,13 +107,21 @@ function isRemap(value: unknown): value is PageRemap {
 }
 
 /**
+ * Where remap entries this version can't read wait in the header (a newer version's, say), so they are written
+ * back rather than erased by the next save. Never applied.
+ */
+export const unreadRemapsKey = 'unreadRemaps'
+
+/**
  * The header from its parsed line, with `pageMap` and `remaps` made usable: a `pageMap` that isn't a whole
- * number counts as 0, and remap entries that aren't whole are left out (a remap can only be applied whole).
+ * number counts as 0, and remap entries that aren't whole are set aside under `unreadRemaps` (a remap can only
+ * be applied whole) and written back after the others.
  */
 function readHeader(value: Record<string, unknown>): CompanionHeader {
 	const pageMap = Number.isInteger(value.pageMap) && (value.pageMap as number) >= 0 ? (value.pageMap as number) : 0
-	const remaps = Array.isArray(value.remaps) ? value.remaps.filter(isRemap) : []
-	return { ...value, version: (value.version ?? 1) as 1, pageMap, remaps }
+	const all = Array.isArray(value.remaps) ? value.remaps : []
+	const unread = all.filter((r) => !isRemap(r))
+	return { ...value, version: (value.version ?? 1) as 1, pageMap, remaps: all.filter(isRemap), ...(unread.length ? { [unreadRemapsKey]: unread } : {}) }
 }
 
 /*
@@ -185,8 +193,9 @@ function annotationLine(annotation: Annotation): string {
 
 /** The block's content: the header line, then the placed annotations, the unplaced ones, then broken lines. */
 export function serializeCompanion(companion: Companion): string {
-	const { version, ...header } = companion.header
-	const lines = [JSON.stringify({ version: version ?? 1, ...header })]
+	const { version, [unreadRemapsKey]: unread, ...header } = companion.header
+	const remaps = Array.isArray(unread) ? [...header.remaps, ...unread] : header.remaps
+	const lines = [JSON.stringify({ version: version ?? 1, ...header, remaps }).replace(/<!--/g, '\\u003c!--')]
 	for (const annotation of companion.annotations) lines.push(annotationLine(annotation))
 	for (const annotation of companion.unplaced ?? []) lines.push(annotationLine(annotation))
 	lines.push(...companion.broken)
@@ -243,13 +252,14 @@ export function findFencedBlocks(text: string, language = companionLanguage): Fe
 */
 
 /**
- * Keeps a line from turning into a heading or a rule, and from holding the section's end marker anywhere in
- * it: `<!--` is written `<\!--`, which shows the same and can't end the section early (an early end would
- * leave the rest behind as if the user wrote it, and repeat it on every save).
+ * Keeps a line from turning into a heading, a rule or a code fence, and from holding the section's end
+ * marker anywhere in it: `<!--` is written `<\!--`, which shows the same and can't end the section early (an
+ * early end would leave the rest behind as if the user wrote it, and repeat it on every save).
  */
 const escapeLine = (line: string) => {
 	const safe = line.replace(/<!--/g, '<\\!--')
-	return /^\s*(#|=+\s*$|-{3,}\s*$)/.test(safe) ? `\\${safe.trimStart()}` : safe
+	// A code fence in a comment would swallow the rest of the section.
+	return /^\s*(#|=+\s*$|-{3,}\s*$|`{3,}|~{3,})/.test(safe) ? `\\${safe.trimStart()}` : safe
 }
 
 /** Where an annotation sits for reading order: page, then top (user space: larger y is higher), then left. */
@@ -387,10 +397,11 @@ export function writeCompanionNote(existingText: string | null, companion: Compa
 		const rest = text.slice(end)
 		out = text.slice(0, end) + block + '\n' + (rest.startsWith('\n') || rest === '' ? '' : '\n') + rest
 	}
-	// Only the first section is this note's (a note could quote another's).
-	if (textSectionPattern.test(out)) return out.replace(textSectionPattern, () => section)
+	// The section is the first one AFTER the block: a note could quote another's earlier, and section lines an
+	// unclosed block swallowed are kept inside it as broken lines, where they must never be taken for it.
 	const at = findFencedBlocks(out)[0]
 	const after = out.slice(at.to)
+	if (textSectionPattern.test(after)) return out.slice(0, at.to) + after.replace(textSectionPattern, () => section)
 	return out.slice(0, at.to) + '\n\n' + section + (after.startsWith('\n') ? after : after ? '\n' + after : '\n')
 }
 

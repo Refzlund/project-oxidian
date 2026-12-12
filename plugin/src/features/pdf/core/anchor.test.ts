@@ -116,6 +116,19 @@ describe('approximate matches', () => {
 		expect(match).toMatchObject({ page: 26, fuzzy: true, errors: 1 })
 	})
 
+	test('a long quote missing from a long PDF gives up in bounded time', () => {
+		const random = seeded(51)
+		const vocabulary = Array.from({ length: 200 }, (_, i) => 'w' + (i * 7919).toString(36).slice(0, 2 + (i % 5)))
+		const pages = preparePages(Array.from({ length: 1000 }, () => Array.from({ length: 400 }, () => vocabulary[Math.floor(random() * 200)]).join(' ')))
+		for (let i = 0; i < 1000; i++) pages.exact(i), pages.folded(i)
+		let quote = ''
+		while (quote.length < 1500) quote += vocabulary[Math.floor(random() * 200)] + ' '
+		const started = performance.now()
+		expect(findQuote({ exact: quote, prefix: '', suffix: '' }, pages, 500)).toBeNull()
+		// About 0.4 s here; one seed scan per 8 characters took over 5 s.
+		expect(performance.now() - started).toBeLessThan(2500)
+	})
+
 	test('property: a quote with a few changed letters is found where it is', () => {
 		const random = seeded(31)
 		for (let round = 0; round < 120; round++) {

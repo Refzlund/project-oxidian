@@ -20,8 +20,10 @@ import type { PageNumber, TextQuote } from './types'
 	→ KEY: `fuzzy` means *Check this*: the text was found only approximately, or exactly but on another page with
 	  context that no longer fits. It never goes in silently, and `pageShift` doesn't trust it.
 	→ NOTE: approximate matching runs in full on the own and nearby pages. Farther pages are only searched
-	  around stretches of the quote that still occur exactly (8-character seeds), which keeps a 1,000-page PDF
-	  fast but can miss a far match whose every seed was changed.
+	  where two stretches of the quote (8-character seeds) still occur exactly and agree on where it starts.
+	  At most 8 seeds per quote, spread along it, since each is a scan of every far page. That can miss a far
+	  match changed in all but one seed. Measured on 1,000 pages of 200-word prose: a missing 1,500-character
+	  quote costs about 0.4 s once the pages are prepared (preparing them costs about 0.5 s per form, once).
 */
 
 /** Where a quote was found. */
@@ -59,6 +61,9 @@ const minFuzzyLength = 8
 
 /** The length of the exact stretches used to find where a far-away approximate match could be. */
 const seedLength = 8
+
+/** The most seeds looked for on each far page. */
+const maxSeeds = 8
 
 /**
  * How well the text around a match agrees with the quote's context: the share of the prefix's last and the
@@ -178,17 +183,34 @@ function anchoredLength(pattern: string, text: string): number {
 	return best
 }
 
-/** The stretches of `text` worth matching approximately: around exact occurrences of the pattern's seeds. */
+/**
+ * The stretches of `text` worth matching approximately: where exact occurrences of the pattern's seeds put
+ * its start. With three seeds or more, two different seeds must agree on a start (within `k`) before a
+ * window opens: in ordinary prose one 8-character seed occurs almost everywhere, two agreeing ones don't.
+ */
 function seedWindows(pattern: string, text: string, k: number): [number, number][] {
-	const windows: [number, number][] = []
-	for (let offset = 0; offset + seedLength <= pattern.length; offset += seedLength) {
+	// Each seed is a scan of the whole page, so a long quote uses at most `maxSeeds`, spread along it.
+	const slots = Math.floor(pattern.length / seedLength)
+	const seeds = Math.min(slots, maxSeeds)
+	const needed = seeds >= 3 ? 2 : 1
+	/** Where each seed occurrence says the pattern would start, and which seed said it. */
+	const starts: { start: number; seed: number }[] = []
+	for (let s = 0; s < seeds; s++) {
+		const offset = Math.floor((s * slots) / seeds) * seedLength
 		const seed = pattern.slice(offset, offset + seedLength)
 		let found = 0
-		for (let at = text.indexOf(seed); at >= 0 && found < 50; at = text.indexOf(seed, at + 1), found++) {
-			windows.push([Math.max(0, at - offset - k), Math.min(text.length, at - offset + pattern.length + k)])
-		}
+		for (let at = text.indexOf(seed); at >= 0 && found < 50; at = text.indexOf(seed, at + 1), found++) starts.push({ start: at - offset, seed: s })
 	}
-	windows.sort((a, b) => a[0] - b[0])
+	starts.sort((a, b) => a.start - b.start)
+
+	const windows: [number, number][] = []
+	for (let i = 0; i < starts.length; ) {
+		let j = i
+		const agreeing = new Set([starts[i].seed])
+		while (j + 1 < starts.length && starts[j + 1].start - starts[j].start <= k) agreeing.add(starts[++j].seed)
+		if (agreeing.size >= needed) windows.push([Math.max(0, starts[i].start - k), Math.min(text.length, starts[j].start + pattern.length + k)])
+		i = j + 1
+	}
 	const merged: [number, number][] = []
 	for (const w of windows) {
 		const last = merged.at(-1)

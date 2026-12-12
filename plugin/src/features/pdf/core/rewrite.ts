@@ -189,7 +189,8 @@ export function codeRanges(markdown: string): [number, number][] {
 			}
 			continue
 		}
-		const open = /^\s{0,3}(`{3,}|~{3,})/.exec(content)
+		// A backtick fence's info string can't hold a backtick (CommonMark), so such a line is no fence.
+		const open = /^\s{0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(content)
 		if (open) fence = { marker: open[1], from: lineStart }
 	}
 	if (fence) ranges.push([fence.from, markdown.length])
@@ -236,7 +237,8 @@ function rewriteLink(link: FoundLink, change: SubpathChange): string {
 		const path = change.file ?? (hash < 0 ? target : target.slice(0, hash))
 		return text.slice(0, open) + path + change.subpath + inside.slice(targetEnd) + ']]'
 	}
-	let start = text.indexOf('](') + 2
+	// The text before the destination is `![alias](`; its alias may hold an escaped `\]`, so count, don't search.
+	let start = (link.embed ? 1 : 0) + 1 + (link.alias?.length ?? 0) + 2
 	const angled = text[start] === '<'
 	if (angled) start++
 	const end = angled ? text.indexOf('>', start) : destinationEnd(text, start)
@@ -271,8 +273,9 @@ export function rewriteMarkdownLinks(text: string, pdf: string | ((linkpath: str
 
 /**
  * Rewrites links to the PDF inside every string of a JSON text (a drawing's or sheet's line, a companion
- * note's comment, a whole `.canvas` file's link fields): each string is read as Markdown. Only changed
- * strings are re-written, so the rest of the JSON stays as it was.
+ * note's comment): each string is read as Markdown. Only changed strings are re-written, so the rest of the
+ * JSON stays as it was. (A `.canvas` file node keeps its `file` and `subpath` apart, with no link text: use
+ * `remapSubpath` on its `subpath` there.)
  * @param pdf - as for `rewriteMarkdownLinks`
  * @returns the new JSON, the edits (each a whole string literal) and the problem links (at their string)
  */
