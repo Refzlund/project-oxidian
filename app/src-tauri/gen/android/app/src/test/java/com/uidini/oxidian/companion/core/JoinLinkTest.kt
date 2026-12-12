@@ -18,6 +18,7 @@ class JoinLinkTest {
         assertEquals(target, parseJoinUrl("  https://sync.example.com/join/home/AbCd1234efGH  "))
         assertNull(parseJoinUrl("https://sync.example.com/api/vaults/home/claim"))
         assertNull(parseJoinUrl("not a url"))
+        assertNull(parseJoinUrl("https://sync.example.com/join/home/%E0%A4%A"))
     }
 
     @Test
@@ -45,6 +46,8 @@ class JoinLinkTest {
         assertEquals("Vault", vaultFolderName("CON"))
         assertEquals("Vault", vaultFolderName("???"))
         assertEquals(80, vaultFolderName("x".repeat(200)).length)
+        // An emoji straddling the cut is dropped whole, never halved (80 characters, 81 UTF-16 units).
+        assertEquals("x".repeat(79) + "😀", vaultFolderName("x".repeat(79) + "😀😀"))
     }
 
     /** Written by join.ts on 2026-12-12 (`bun -e` over `appJoinLink`, `parseJoinUrl`, `vaultFolderName`). */

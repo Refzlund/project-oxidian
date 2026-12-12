@@ -11,9 +11,13 @@ import java.net.URLEncoder
 	──────────────────────────────
 	A join link (Docs/Easy setup (design).md) reaches the app in two shapes: `oxidian://join?s=…&v=…&c=…&n=…`
 	(the join page's "Open in the app"), and the join page's own address `https://<server>/join/<vault>/<code>`
-	(scanned off an admin's screen, or pasted). A port of `packages/protocol/src/join.ts`, so the server, the
-	plugin and the app read them alike; `JoinLinkTest` holds the same cases as `join.test.ts`, plus vectors the
-	TypeScript wrote.
+	(scanned off an admin's screen, or pasted). A port of `packages/protocol/src/join.ts` as of 49beb3d, so the
+	server, the plugin and the app read them alike; `JoinLinkTest` holds `join.test.ts`'s cases for the functions
+	ported here (not the setup program's file names), plus vectors the TypeScript wrote.
+
+	→ NOTE: one known difference. A broken `%` escape in an `oxidian://join` link's query refuses the whole link
+	  here, where join.ts's URLSearchParams keeps it as text. Only the vault name could carry one (the other
+	  fields' checks refuse a `%`), and the join page never writes one.
 
 	→ KEY: a join code is a bearer secret until it is used. Reading a link, and asking the server about it
 	  (`/info`), never uses it up: only the POST to `claim` does.
@@ -154,9 +158,14 @@ private val RESERVED = Regex("^(con|prn|aux|nul|com\\d|lpt\\d)(\\..*)?$", setOf(
  * at most 80 characters. `Vault` when nothing usable is left.
  */
 fun vaultFolderName(name: String): String {
-    val cleaned = jsTrim(name.replace(UNSAFE_NAME, " ").replace(JS_SPACES, " "))
-        .replace(LEADING_DOTS, "")
-        .take(80)
-        .replace(TRAILING_DOTS_SPACES, "")
+    val tidy = jsTrim(name.replace(UNSAFE_NAME, " ").replace(JS_SPACES, " ")).replace(LEADING_DOTS, "")
+    val cleaned = takeCharacters(tidy, 80).replace(TRAILING_DOTS_SPACES, "")
     return if (cleaned.isEmpty() || RESERVED.matches(cleaned)) "Vault" else cleaned
 }
+
+/**
+ * @description The first `count` characters of `text`, counted as code points (as join.ts's `Array.from`), so an
+ * emoji is kept or dropped whole; `String.take` counts UTF-16 units and can halve one.
+ */
+internal fun takeCharacters(text: String, count: Int): String =
+    text.substring(0, text.offsetByCodePoints(0, minOf(count, text.codePointCount(0, text.length))))

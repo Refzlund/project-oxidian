@@ -136,14 +136,15 @@ object VaultInstaller {
         }
         val docs = Tree(resolver, tree)
         val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val here = try {
-            docs.children(rootId).associateBy { it.name.lowercase() }
+        val base = vaultFolderName(plan.folder)
+        // Every listing (the picked folder's, and a same-named folder's to see whether it's empty) may be refused.
+        val (free, here) = try {
+            val here = docs.children(rootId).associateBy { it.name.lowercase() }
+            freeFolderName(base, { n -> here[n.lowercase()]?.let { !it.isFolder || docs.children(it.id).isNotEmpty() } ?: false }) to here
         } catch (e: SecurityException) {
             throw CompanionException("vault-write", "The app may not write into that folder. Pick another one, in Documents say.", e)
         }
-        val base = vaultFolderName(plan.folder)
-        val name = freeFolderName(base, { n -> here[n.lowercase()]?.let { !it.isFolder || docs.children(it.id).isNotEmpty() } ?: false })
-            ?: throw CompanionException("no-room", "Every name like “$base” is taken in that folder. Pick another folder.")
+        val name = free ?: throw CompanionException("no-room", "Every name like “$base” is taken in that folder. Pick another folder.")
         // An empty folder of that name is used as it is (the person may have made it for the vault).
         val reused = here[name.lowercase()]
 

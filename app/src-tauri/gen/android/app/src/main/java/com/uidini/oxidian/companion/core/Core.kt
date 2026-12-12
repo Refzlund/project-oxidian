@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
@@ -509,7 +510,7 @@ object Core {
      * folder's, since that is the vault's name in Obsidian on this phone.
      * @param tree - the folder the person picked
      * @returns the contract's `VaultSetup` afterwards
-     * @throws CompanionException `busy`, `no-vault-code` (none kept, or it ran out), `invite-used` (the server says
+     * @throws CompanionException `busy`, `no-vault-code` (none kept, it ran out, or it can't be read: then it is dropped), `invite-used` (the server says
      *   the code can't be used: shown as expired from now on), or `VaultInstaller.install`'s refusals
      */
     suspend fun installVault(tree: Uri): JSONObject = withContext(Dispatchers.IO) {
@@ -520,12 +521,16 @@ object Core {
             val code = try {
                 String(keys.open(pending.sealedCode), Charsets.UTF_8)
             } catch (e: GeneralSecurityException) {
-                // A backup restored onto another phone: the code can't be read here.
-                updateVault { it.withoutCode() }
-                throw CompanionException("no-vault-code", "The code for the vault can’t be read on this phone. Ask for a new join link.", e)
+                // A backup restored onto another phone: the Keystore key that sealed it isn't here.
+                throw unreadableVaultCode(e)
+            } catch (e: JSONException) {
+                // The stored record lost its `iv` or `data`.
+                throw unreadableVaultCode(e)
+            } catch (e: IllegalArgumentException) {
+                // Its `iv` or `data` isn't base64 any more.
+                throw unreadableVaultCode(e)
             }
-            val link = joinTarget(pending.server, pending.vault, code, pending.vaultName)
-                ?: throw CompanionException("no-vault-code", "The code for the vault is damaged. Ask for a new join link.")
+            val link = joinTarget(pending.server, pending.vault, code, pending.vaultName) ?: throw unreadableVaultCode(null)
             // Asked first, so a used or expired code is said as such rather than as a missing download.
             try {
                 fetchJoinInfo(link)
@@ -546,6 +551,20 @@ object Core {
         } finally {
             installing.set(false)
         }
+    }
+
+    /**
+     * @description A kept vault code that can't be opened or isn't a code: reported, then dropped, so the start
+     * screen stops offering an install that can never work.
+     * @param cause - why it couldn't be opened; null when it opened to something that isn't a code
+     * @returns the refusal for the screen
+     */
+    private fun unreadableVaultCode(cause: Exception?): CompanionException {
+        // REPORT: the person can only ask for a new link; the log keeps why.
+        Log.e(TAG, "[oxidian-companion] the kept vault code can't be used; dropping it", cause)
+        updateVault { it.withoutCode() }
+        statusChanged()
+        return CompanionException("no-vault-code", "The code for the vault can’t be read on this phone. Ask for a new join link.", cause)
     }
 
     /** @description Forgets a kept vault code (the person hid the notice that it ran out). @returns the new status */

@@ -137,8 +137,9 @@
 			</p>
 			{#if preview.plan === 'replace'}
 				<p class="warning">
-					This app is paired with <strong>{app.status?.pairing?.personName || 'someone'}</strong> on {pairedHost}. Joining replaces that pairing: this phone
-					is removed from {app.status?.pairing?.personName || 'that person'}’s devices, and the app forgets its copy of those notes.
+					This app is paired with <strong>{app.status?.pairing?.personName || 'someone'}</strong> on <strong>{pairedHost}</strong>. Joining pairs it with
+					<strong>{preview.info.vaultName}</strong> on <strong>{host}</strong> instead: this phone is removed from
+					{app.status?.pairing?.personName || 'that person'}’s devices, and the app forgets its copy of those notes.
 				</p>
 			{/if}
 		{/if}
@@ -167,7 +168,7 @@
 <ChoiceSheet
 	open={confirmReplace}
 	title="Replace this phone’s pairing?"
-	message="The app forgets the vault it is paired with now and its copy of those notes, then joins {preview?.info.vaultName ?? 'the new vault'}."
+	message="The app forgets the vault it is paired with now and its copy of those notes, then joins {preview?.info.vaultName ?? 'the new vault'} on {host}."
 	choices={[
 		{ value: true, label: 'Join and replace', icon: 'check' },
 		{ value: false, label: 'Keep the pairing', icon: 'close' }

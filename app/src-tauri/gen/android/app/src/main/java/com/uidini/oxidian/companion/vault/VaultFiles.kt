@@ -1,5 +1,7 @@
 package com.uidini.oxidian.companion.vault
 
+import com.uidini.oxidian.companion.core.takeCharacters
+
 /*
 	──────────────────────────────
 	   Writing a ready vault: decisions
@@ -84,7 +86,7 @@ fun freeFolderName(base: String, taken: (String) -> Boolean, tries: Int = 99): S
     if (!taken(base)) return base
     for (n in 2..tries + 1) {
         val suffix = " $n"
-        val name = base.take(80 - suffix.length).trimEnd(' ', '.') + suffix
+        val name = takeCharacters(base, 80 - suffix.length).trimEnd(' ', '.') + suffix
         if (!taken(name)) return name
     }
     return null

@@ -71,6 +71,9 @@ class VaultFilesTest {
         val long = "x".repeat(78) + ". "
         assertEquals("x".repeat(78) + " 2", freeFolderName(long.trimEnd('.', ' '), { it == "x".repeat(78) }))
         assertEquals(80, freeFolderName("y".repeat(80), { it == "y".repeat(80) })!!.length)
+        // An emoji at the cut is kept or dropped whole, never halved.
+        val emoji = "y".repeat(77) + "😀😀"
+        assertEquals("y".repeat(77) + "😀 2", freeFolderName(emoji, { it == emoji }))
         // Everything taken.
         assertNull(freeFolderName("Family", { true }, tries = 3))
     }
