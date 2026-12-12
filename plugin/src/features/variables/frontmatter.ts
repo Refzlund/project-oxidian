@@ -1,4 +1,5 @@
 import { isPlainObject } from '../../shared/frontmatter'
+import { isRich } from '../math/value'
 import { storedValue, type Result } from './expression'
 import { variableKey } from './reference'
 import { exactEntry } from './saved-values'
@@ -48,8 +49,8 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 	for (const [name, result] of finalValues) {
 		const key = variableKey(name)
 		if ('value' in result) {
-			next[key] = storedValue(result.value)
 			const entry = exactEntry(result.value)
+			next[key] = keptOlderText(current[key], currentExact[key], result.value, entry) ? current[key] : storedValue(result.value)
 			if (entry !== undefined) nextExact[key] = entry
 		} else {
 			// The pair is kept together, so the exact entry still matches the plain one it was saved with.
@@ -62,6 +63,18 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 	const exactUnchanged = !exactIsOurs || sameRecord(currentExact, nextExact)
 	if (variablesUnchanged && exactUnchanged) return null
 	return { variables: variablesUnchanged ? null : next, exact: exactUnchanged ? null : nextExact }
+}
+
+/**
+ * Whether a quantity's `variables` entry is left as the text an older Oxidian wrote (`'5 km'`, where this
+ * version writes 5): when the `variables exact` entry already holds this very value, a newer device wrote
+ * both and an older one has since rewritten the plain entry as text. Writing 5 again would start the two
+ * rewriting each other's save on every sync for as long as both run ([[Unit conversions]], mixed plugin
+ * versions). The text stays until the value changes; other notes read it as the text it is, as the older
+ * version does. A first save, with no exact entry yet, still writes the number (Math Q6).
+ */
+function keptOlderText(stored: unknown, storedExact: unknown, value: unknown, entry: string | undefined): boolean {
+	return typeof stored === 'string' && entry !== undefined && storedExact === entry && isRich(value) && value.kind === 'quantity'
 }
 
 function sameRecord(a: Record<string, unknown>, b: Record<string, unknown>) {

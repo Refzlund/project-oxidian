@@ -12,9 +12,20 @@
 	  astronomical unit 1.5e-11 m, its pica and Pica swapped, and "h" both hour and horsepower.
 	→ Results are rounded to 15 significant digits, as Sheets shows them, so
 	  `CONVERT(1, "in", "cm")` is exactly 2.54.
+	→ KEY: a code Sheets doesn't know is looked up in Oxidian's unit table instead (`math/units/`), so
+	  every unit note maths reads converts in formulas and cells too: `CONVERT(1, "bar", "psi")`,
+	  `CONVERT(250, "USD", "DKK")` (by the day's rates). Sheets answers #N/A there, so only an error
+	  becomes an answer; every code Sheets knows keeps Sheets' meaning (`"oz"` is a fluid ounce here,
+	  `"h"` horsepower, `"cal"` the IT calorie), and codes stay case-sensitive. Adopted under the Math
+	  goal ([[Unit conversions]]), reversible.
+	→ NOTE: a quantity as the value (`=CONVERT($d, "km", "mi")` with `$d` 5 km) is first converted to
+	  the start unit; the answer is a plain number, as Sheets' functions answer.
 */
 
-import { isCellError } from '../../model'
+import { convertAmount } from '../../../math/units/convert'
+import { isUnitProblem, parseUnit, type Unit as TableUnit } from '../../../math/units/unit'
+import { isRich } from '../../../math/value'
+import { isCellError, type CellError } from '../../model'
 import { err, toNumber, toText, type Scalar } from '../values'
 import { finite, lifted } from './arguments'
 import { define, type FunctionDefinition } from './definition'
@@ -142,6 +153,14 @@ const unitRows: [codes: string[], quantity: Quantity, factor: number, prefixable
 	[['m/s', 'm/sec'], 'speed', 1, true]
 ]
 
+/** Each code Sheets' CONVERT knows without a prefix, with what it measures and its size, for the tests that compare it with the unit table. */
+export function sheetsUnitCodes(): ReadonlyMap<string, { quantity: string; factor: number }> {
+	const codes = new Map<string, { quantity: string; factor: number }>()
+	for (const [code, unit] of units) codes.set(code, { quantity: unit.quantity, factor: unit.factor })
+	for (const [code, scale] of Object.entries(temperatures)) codes.set(code, { quantity: 'temperature', factor: scale.perDegree })
+	return codes
+}
+
 /** Every unit by each of its codes. */
 const units = new Map<string, Unit>(
 	unitRows.flatMap(([codes, quantity, factor, prefixable = false]) => codes.map((code) => [code, { quantity, factor, prefixable }] as const))
@@ -229,27 +248,63 @@ function convertTemperature(value: number, from: TemperatureScale, to: Temperatu
 /** `#N/A` for a unit code CONVERT doesn't know, or two units that measure different things. */
 const invalidUnits = (from: string, to: string) => err('#N/A', `Function CONVERT parameter 2 and 3 ('${from}', '${to}') are not compatible units.`)
 
+/** A code read by Oxidian's unit table, exactly as written (Sheets' codes are case-sensitive); null when it isn't one. */
+function tableUnit(code: string): TableUnit | null {
+	const unit = parseUnit(code, false)
+	return unit && !isUnitProblem(unit) && unit.parts.length > 0 ? unit : null
+}
+
+/**
+ * CONVERT through Oxidian's unit table, for codes Sheets doesn't know (see the module note).
+ * @returns the answer, or null when the table doesn't know a code either (CONVERT's own #N/A then)
+ */
+function convertByTable(value: number, from: string, to: string): Scalar | null {
+	const fromUnit = tableUnit(from)
+	const toUnit = tableUnit(to)
+	if (!fromUnit || !toUnit) return null
+	const answer = convertAmount(value, fromUnit, toUnit)
+	if (isCellError(answer)) return answer.error === '#N/A' ? answer : invalidUnits(from, to)
+	return finite(Number(answer.toPrecision(15)), 'CONVERT')
+}
+
+/** CONVERT's value: a number, or a quantity converted to the start unit (`CONVERT($d, "km", "mi")`). */
+function startValue(value: Scalar, from: string): number | CellError {
+	if (!isRich(value) || value.kind !== 'quantity' || value.unit === '') return toNumber(value, 'CONVERT', 1)
+	const own = parseUnit(value.unit)
+	const start = tableUnit(from)
+	if (!own || isUnitProblem(own) || !start) return err('#VALUE!', `Function CONVERT parameter 1 is ${value.value} ${value.unit}, which can't be read in ${from}.`)
+	return convertAmount(value.value, own, start)
+}
+
 /** CONVERT for one value: a number between two units of the same quantity. */
 const convert = lifted(([valueArg, fromArg, toArg]): Scalar => {
-	const value = toNumber(valueArg, 'CONVERT', 1)
 	const from = toText(fromArg)
 	const to = toText(toArg)
+	if (isCellError(from)) return startValueError(valueArg) ?? from
+	if (isCellError(to)) return startValueError(valueArg) ?? to
+	const value = startValue(valueArg, from)
 	if (isCellError(value)) return value
-	if (isCellError(from)) return from
-	if (isCellError(to)) return to
 
 	const fromTemperature = temperatureOf(from)
 	const toTemperature = temperatureOf(to)
+	const fromUnit = fromTemperature ? null : unitOf(from)
+	const toUnit = toTemperature ? null : unitOf(to)
+	// Sheets knows neither code, or one of them: Oxidian's table may know both.
+	if ((!fromTemperature && !fromUnit) || (!toTemperature && !toUnit)) return convertByTable(value, from, to) ?? invalidUnits(from, to)
+
 	if (fromTemperature || toTemperature) {
 		if (!fromTemperature || !toTemperature) return invalidUnits(from, to)
 		return finite(Number(convertTemperature(value, fromTemperature, toTemperature).toPrecision(15)), 'CONVERT')
 	}
-
-	const fromUnit = unitOf(from)
-	const toUnit = unitOf(to)
 	if (!fromUnit || !toUnit || fromUnit.quantity !== toUnit.quantity) return invalidUnits(from, to)
 	return finite(Number(((value * fromUnit.factor) / toUnit.factor).toPrecision(15)), 'CONVERT')
 })
+
+/** The value argument's own error, which Sheets reports before a bad unit (`CONVERT("a", 1/0, …)` is #VALUE!). */
+function startValueError(value: Scalar): CellError | null {
+	const number = toNumber(value, 'CONVERT', 1)
+	return isCellError(number) ? number : null
+}
 
 /** CONVERT. */
 export const convertFunctions: FunctionDefinition[] = [

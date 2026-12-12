@@ -69,8 +69,9 @@ export function parseStrict(text: string): Node | null {
 }
 
 /**
- * Whether a node is a calculation (an operator, variable, reference or call), not just a lone number,
- * TRUE/FALSE, text or value; an array literal is one when an element is (`{$a, 2}`, not `{1, 2}`).
+ * Whether a node is a calculation (an operator, variable, reference, call or unit conversion), not just a
+ * lone number, quantity, TRUE/FALSE, text or value; an array literal is one when an element is (`{$a, 2}`,
+ * not `{1, 2}`).
  */
 export function isCalculation(node: Node): boolean {
 	switch (node.type) {
@@ -81,6 +82,9 @@ export function isCalculation(node: Node): boolean {
 			return false
 		case 'array':
 			return node.rows.some((row) => row.some(isCalculation))
+		// A lone quantity (`5 km`) is a value, as a lone number is: "I ran 5 km =" asks for nothing.
+		case 'unit':
+			return isCalculation(node.operand)
 		default:
 			return true
 	}

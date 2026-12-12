@@ -3,6 +3,7 @@ import type { Answer } from './evaluate'
 import { formatValue, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
+import { unitHover } from './unit-hover'
 
 export const referenceClass = 'oxidian-ref'
 export const answerClass = 'oxidian-answer'
@@ -30,6 +31,14 @@ export function answerText(answer: Answer): string | null {
 	if (value === null || answer.query.written) return null
 	const { needsSpace, withEquals } = answer.query
 	return `${withEquals ? ' = ' : needsSpace ? ' ' : ''}${value}`
+}
+
+/**
+ * What hovering an answer says beyond "insert it": how its unit names were read and its currency rates'
+ * date (`unit-hover.ts`). Null when there is nothing to say.
+ */
+export function answerHover(answer: Answer): string | null {
+	return 'value' in answer.result ? unitHover(answer.query.expression) : null
 }
 
 /** An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, see `formatValue`). Null for errors. */

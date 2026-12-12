@@ -21,6 +21,7 @@ import type { BraceTarget } from './brace'
 import { withSizeOption, type ReferenceSize } from './reference'
 import {
 	answerClass,
+	answerHover,
 	answerText,
 	cellNameWarning,
 	cellNameWarningClass,
@@ -151,7 +152,7 @@ class AnswerWidget extends WidgetType {
 
 	toDOM(view: EditorView) {
 		const el = createSpan({ cls: answerClass, text: this.text })
-		el.setAttr('aria-label', 'Click or press Tab to insert')
+		el.setAttr('aria-label', [answerHover(this.answer), 'Click or press Tab to insert'].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
 			insertAnswer(view, this.answer)

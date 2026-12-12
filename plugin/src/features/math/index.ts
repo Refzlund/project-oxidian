@@ -4,6 +4,7 @@ import type OxidianPlugin from '../../main'
 import { browserPlatform } from './engines/browser-platform'
 import { MathHost, type HostLimits } from './engines/host'
 import { measureMathEngine, measurementText } from './measure'
+import { registerCurrencyRates } from './units/currency-service'
 
 /*
 	──────────────────────────────
@@ -23,13 +24,14 @@ function limits(): HostLimits {
 }
 
 /**
- * @description Sets up the maths engine. Side effects: the engine stops when the plugin unloads; development
- * builds gain the command "Measure maths engine".
+ * @description Sets up the maths engine and currency rates (`units/currency-service.ts`). Side effects: the
+ * engine stops when the plugin unloads; development builds gain the command "Measure maths engine".
  * @returns the host every maths job goes through
  */
 export function registerMath(plugin: OxidianPlugin): MathHost {
 	const host = new MathHost(source, browserPlatform(), limits())
 	plugin.register(() => host.dispose())
+	registerCurrencyRates(plugin)
 
 	if (process.env.NODE_ENV === 'development') {
 		plugin.addCommand({

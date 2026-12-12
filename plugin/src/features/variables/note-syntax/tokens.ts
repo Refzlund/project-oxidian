@@ -30,6 +30,14 @@ export type Token = { start: number; end: number } & (
 	| { kind: 'operator'; op: string }
 	/** A bracket or separator: `( ) { } , ;`. */
 	| { kind: 'punctuation'; char: string }
+	/** A unit straight after a number (`km`, `m/s^2`), as written. */
+	| { kind: 'unit'; unit: string }
+	/** `in` or `to` and the unit it converts to, as written (`units.ts`). */
+	| { kind: 'convert'; unit: string }
+	/** A currency written before its amount (`$`, `€`, `USD`): the code. */
+	| { kind: 'currency'; unit: string }
+	/** A date written `2026-12-24`, as its Sheets serial (`dates.ts`). */
+	| { kind: 'date'; serial: number }
 )
 
 /** The text being read, with what its readers share about it. */

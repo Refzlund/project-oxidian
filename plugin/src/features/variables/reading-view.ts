@@ -19,6 +19,7 @@ import { variableNameSource } from './reference'
 import { sectionStart } from './section-anchor'
 import {
 	answerClass,
+	answerHover,
 	answerText,
 	answerValueText,
 	cellNameWarning,
@@ -153,9 +154,15 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
 		const answer = answers[index]
 		const value = answerValueText(answer)
 		if (answerText(answer) === null || value === null) continue
-		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: createSpan({ cls: answerClass, text: ` ${value}` }) })
+		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: answerSpan(answer, ` ${value}`) })
 	}
 	return edits
+}
+
+/** An answer's orange text, saying on hover how its units were read (`answerHover`) when there is anything to say. */
+function answerSpan(answer: Answer, text: string): HTMLElement {
+	const hover = answerHover(answer)
+	return createSpan({ cls: answerClass, text, attr: hover ? { 'aria-label': hover } : {} })
 }
 
 /**
@@ -247,7 +254,7 @@ function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
 		for (const answer of blockAnswers) {
 			const text = answerText(answer)
 			const place = placeIn(blocks[index], answer)
-			if (text !== null && place) edits.push({ ...place, insert: createSpan({ cls: answerClass, text }) })
+			if (text !== null && place) edits.push({ ...place, insert: answerSpan(answer, text) })
 		}
 		applyEdits(blocks[index], edits)
 	}
