@@ -5,7 +5,7 @@ import { busyText, errorReason, shownJob, shownText } from './display'
 import { valueOf, workbookWith } from './engine/workbook-fixture'
 import { busyError, emptySpreadsheet, isBusy } from './model'
 import { writeXlsx } from './xlsx-write'
-import { sheetToCsv } from './import-export-files'
+import { sheetNoteText, sheetToCsv } from './import-export-files'
 import { displayText, sheetValuesSection } from './note-values'
 import type { Workbook } from './engine/workbook'
 
@@ -172,5 +172,14 @@ describe('a spreadsheet note’s values section, and a block turned into a table
 		expect(displayText(spreadsheet, workbook)('s1', 0, 0)).toBe('#N/A')
 		expect(sheetValuesSection(spreadsheet, workbook)).toContain('#N/A')
 		expect(sheetValuesSection(spreadsheet, workbook)).not.toContain('#BUSY!')
+	})
+
+	test('so does a new spreadsheet note made from one (an import), written while its cell waits', () => {
+		engine = mathJobsFixture()
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [{ sheet: 's1', cell: 'A1', input: '=MATHJS.EVALUATE("2+2")' }]
+		const text = sheetNoteText(spreadsheet)
+		expect(text).toContain('#N/A')
+		expect(text).not.toContain('#BUSY!')
 	})
 })
