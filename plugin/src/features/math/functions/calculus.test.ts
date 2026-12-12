@@ -357,9 +357,148 @@ describe('integrals', () => {
 	})
 })
 
+describe('limits', () => {
+	test('a table of limits, each confirmed by values approaching the point', async () => {
+		await expectTable([
+			['LIMIT(SIN($x)/$x, $x, 0)', '1'],
+			['LIMIT((1 - COS($x))/$x^2, $x, 0)', '1/2'],
+			['LIMIT((1 + 1/$x)^$x, $x, ∞)', '2.71828182846'],
+			['EXACTLY(LIMIT((1 + 1/$x)^$x, $x, ∞))', 'EXP(1)'],
+			['LIMIT(ATAN($x), $x, ∞)', '1.57079632679'],
+			['LIMIT($x * LN($x), $x, 0, "+")', '0'],
+			['LIMIT(EXP($x), $x, -∞)', '0'],
+			['LIMIT(SIN($a * $x)/$x, $x, 0)', '$a']
+		])
+	})
+
+	test('one-sided limits and ∞ as an answer', async () => {
+		await expectTable([
+			['LIMIT(1/$x, $x, 0, "+")', '∞'],
+			['LIMIT(1/$x, $x, 0, "-")', '-∞'],
+			['LIMIT(LN($x), $x, 0, "+")', '-∞'],
+			['LIMIT($x^2, $x, -∞)', '∞']
+		])
+	})
+
+	test('no limit: the two sides differ, and the answer says what each tends to', async () => {
+		expect(await answer('LIMIT(1/$x, $x, 0) =')).toBe('error: There is no limit there: it tends to -∞ from the left and to ∞ from the right.')
+		expect(await answer('LIMIT(ABS($x)/$x, $x, 0) =')).toBe('error: There is no limit there: it tends to -1 from the left and to 1 from the right.')
+	})
+
+	test('a limit nerdamer gets wrong is refused, never shown: (1 + a/x)^x at ∞ is e^a, not ∞', async () => {
+		expect(await answer('LIMIT((1 + $a/$x)^$x, $x, ∞) =')).toBe('error: The limit nerdamer found couldn’t be confirmed, so it isn’t shown.')
+		expect(await answer('LIMIT(SIN(1/$x), $x, 0) =')).toBe('error: Oxidian couldn’t find this limit. It may not exist.')
+		expect(await answer('LIMIT(SQRT($x), $x, 0, "-") =')).toBe('error: The limit nerdamer found couldn’t be confirmed, so it isn’t shown.')
+	})
+
+	test('the side is "+" or "-"', async () => {
+		expect(await answer('LIMIT(1/$x, $x, 0, "right") =')).toBe('∞')
+		expect(await answer('LIMIT(1/$x, $x, 0, "up") =')).toBe('error: LIMIT’s side is "+" (from the right, above) or "-" (from the left, below).')
+	})
+
+	test('the task note’s example', async () => {
+		expect(await answer('LIMIT(SIN($x) / $x, $x, 0) =')).toBe('1')
+	})
+
+	test('in a `=` formula and a cell, ∞ as the text "∞"', async () => {
+		expect(await answer('=LIMIT(1/$x, $x, "inf")')).toBe('0')
+		expect(await cellValue({ A1: '=LIMIT(1/$x,$x,0,"+")' }, 'A1')).toBe('∞')
+		expect(await cellValue({ A1: '=LIMIT(1/$x,$x,0,"-")' }, 'A1')).toBe('-∞')
+	})
+})
+
+describe('Taylor polynomials', () => {
+	test('a table of series, in rising powers of ($x − point)', async () => {
+		await expectTable([
+			['TAYLOR(EXP($x), $x, 0, 4)', '1 + $x + $x^2 / 2 + $x^3 / 6 + $x^4 / 24'],
+			['TAYLOR(SIN($x), $x, 0, 7)', '$x - $x^3 / 6 + $x^5 / 120 - $x^7 / 5040'],
+			['TAYLOR(TAN($x), $x, 0, 5)', '$x + $x^3 / 3 + 2 $x^5 / 15'],
+			['TAYLOR(1/(1 - $x), $x, 0, 5)', '1 + $x + $x^2 + $x^3 + $x^4 + $x^5'],
+			['TAYLOR(LN($x), $x, 1, 3)', '-1 + $x - ($x - 1)^2 / 2 + ($x - 1)^3 / 3'],
+			['TAYLOR(COS($x), $x, π, 4)', '-1 + ($x - PI())^2 / 2 - ($x - PI())^4 / 24'],
+			['TAYLOR(EXP($a * $x), $x, 0, 2)', '1 + $a $x + $a^2 $x^2 / 2']
+		])
+	})
+
+	test('none where a derivative has no value at the point', async () => {
+		expect(await answer('TAYLOR(SQRT($x), $x, 0, 2) =')).toBe('error: It has no Taylor polynomial at $x = 0: a derivative has no value there.')
+		expect(await answer('TAYLOR(EXP($x), $x, ∞, 2) =')).toBe('error: TAYLOR needs a point that is a number, not ∞.')
+		expect(await answer('TAYLOR(EXP($x), $x, 0, 31) =')).toBe("error: TAYLOR's degree must be a whole number from 0 to 30.")
+	})
+
+	test('the task note’s example', async () => {
+		expect(await answer('TAYLOR(EXP($x), $x, 0, 4) =')).toBe('1 + $x + $x^2 / 2 + $x^3 / 6 + $x^4 / 24')
+	})
+
+	test('written in, it reads back as the same expression, `\\$` only where Obsidian would pair a `$`; saved as its exact text', async () => {
+		const taylor = await written('TAYLOR(LN(\\$x), \\$x, 1, 3) =')
+		expect(taylor).toBe(' -1 + $x - (\\$x - 1)^2 / 2 + (\\$x - 1)^3 / 3')
+		const { answers: found } = await evaluated('TAYLOR(LN($x), $x, 1, 3) =')
+		expect(readExpression(taylor)?.node).toEqual((found[0].result as { value: Expression }).value.node)
+		await expectSaved('**$t = TAYLOR(LN($x), $x, 1, 3)**', 't', '-1 + $x - ($x - 1)^2 / 2 + ($x - 1)^3 / 3')
+	})
+})
+
+describe('sums and products', () => {
+	test('a table of sums and products', async () => {
+		await expectTable([
+			['SUMOF($k, $k, 1, $n)', '$n($n + 1) / 2'],
+			['SUMOF($k^2, $k, 1, 100)', '338350'],
+			['SUMOF(1/$k, $k, 1, 10)', '7381/2520'],
+			['SUMOF(1/2^$k, $k, 0, ∞)', '2'],
+			['SUMOF(1/$k^4, $k, 1, ∞)', '1.08232323371'],
+			['EXACTLY(SUMOF(1/$k^4, $k, 1, ∞))', 'PI()^4 / 90'],
+			['EXACTLY(SUMOF(3/$k^2, $k, 2, ∞))', '3(-1 + PI()^2 / 6)'],
+			['SUMOF((-1)^($k + 1)/$k, $k, 1, ∞)', '0.69314718056'],
+			['SUMOF($k, $k, 5, 1)', '0'],
+			['PRODUCTOF($k, $k, 1, 5)', '120'],
+			['PRODUCTOF($k, $k, 1, $n)', 'FACT($n)'],
+			['PRODUCTOF($k, $k, 5, 1)', '1'],
+			['PRODUCTOF(1 - 1/$k^2, $k, 2, ∞)', '1/2']
+		])
+	})
+
+	test('an exact sum too long to write is a decimal; one that diverges is #NUM!', async () => {
+		// Σ 1/k to 1000 is a fraction of 433 digits over 432.
+		expect(await answer('SUMOF(1/$k, $k, 1, 1000) =')).toBe('7.48547086055')
+		expect(await answer('SUMOF($k^3, $k, 1, 1000000) =')).toBe('2.500005e+23')
+		expect(await answer('SUMOF(1/$k, $k, 1, ∞) =')).toBe('error: The series diverges.')
+	})
+
+	test('a term nerdamer can’t take is summed numerically on the main thread', async () => {
+		await expectTable([
+			['SUMOF(1/FACT($k), $k, 0, ∞)', String(Number(Math.E.toPrecision(12)))],
+			['SUMOF(ROUND($k/3, 0), $k, 1, 10)', '18']
+		])
+	})
+
+	test('only the last bound may be ∞', async () => {
+		expect(await answer('SUMOF($k, $k, -∞, 0) =')).toBe('error: SUMOF counts up from a number: only its last value may be ∞.')
+	})
+
+	test('the task note’s examples', async () => {
+		expect(await answer('SUMOF(1 / $k^2, $k, 1, ∞) =')).toBe('1.64493406685')
+		expect(await answer('EXACTLY(SUMOF(1 / $k^2, $k, 1, ∞)) =')).toBe('PI()^2 / 6')
+		expect(await answer('PRODUCTOF($k, $k, 1, 5) =')).toBe('120')
+	})
+
+	test('the counter must have no value at the call’s place', async () => {
+		expect(await answer('**$k = 3**\n\nSUMOF($k, $k, 1, 4) =')).toBe('error: SUMOF needs an unknown here, but $k has a value at this place.')
+	})
+
+	test('in a `=` formula and a cell, ∞ as the text "∞" or "inf"', async () => {
+		expect(await answer('=SUMOF(1/$k^2, $k, 1, "∞")')).toBe('1.64493406685')
+		expect(await cellValue({ A1: '=SUMOF(1/$k,$k,1,"inf")' }, 'A1')).toEqual({ error: '#NUM!', message: 'The series diverges.' })
+	})
+
+	test('a closed form is saved as its exact text', async () => {
+		await expectSaved('**$p = PRODUCTOF($k, $k, 1, $n)**', 'p', 'FACT($n)')
+	})
+})
+
 describe('names and export', () => {
 	test('each reads trees and runs in the worker; none is a Google Sheets name (registry-names.test.ts)', () => {
-		expect(calculusFunctions.map((d) => d.name)).toEqual(['D', 'INTEGRAL', 'GRADIENT', 'JACOBIAN', 'HESSIAN'])
+		expect(calculusFunctions.map((d) => d.name)).toEqual(['D', 'INTEGRAL', 'LIMIT', 'TAYLOR', 'SUMOF', 'PRODUCTOF', 'GRADIENT', 'JACOBIAN', 'HESSIAN'])
 		for (const definition of calculusFunctions) {
 			expect(definition.call).toBe('nodes')
 			expect(definition.engine).toBe('worker')

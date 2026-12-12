@@ -117,6 +117,8 @@ interface Term {
 export interface ArrangeOptions {
 	/** FACTOR's answer: keep a sign before a bracket and powers of whole numbers (see the header). */
 	factored?: boolean
+	/** A series' answer (TAYLOR): terms by degree from the lowest up (`1 + $x + $x^2 / 2`), as a series is written. */
+	ascending?: boolean
 }
 
 const isReal = (exponent: Real | SymNode): exponent is Real => 'kind' in exponent && (exponent.kind === 'rational' || exponent.kind === 'float')
@@ -381,9 +383,12 @@ function unknownPowers(term: Term): Map<string, number> {
 	return powers
 }
 
-/** The order of a sum's terms: highest degree first, then by each unknown's power in name order, then by text. */
-function compareTerms(a: Term, b: Term): number {
-	const degrees = termDegree(b) - termDegree(a)
+/**
+ * The order of a sum's terms: highest degree first (lowest first when `ascending`), then by each unknown's
+ * power in name order, then by text.
+ */
+function compareTerms(a: Term, b: Term, ascending = false): number {
+	const degrees = ascending ? termDegree(a) - termDegree(b) : termDegree(b) - termDegree(a)
 	if (degrees !== 0) return degrees
 	const powersA = unknownPowers(a)
 	const powersB = unknownPowers(b)
@@ -543,7 +548,7 @@ const isZero = (term: Term): boolean => sign(term.coefficient.real) === 0
  */
 export function arrange(node: SymNode, options: ArrangeOptions = {}): SymNode {
 	const terms = combined(termsOf(node, options))
-	return sumNode((options.factored ? terms.map(numberAsFactor) : terms).sort(compareTerms))
+	return sumNode((options.factored ? terms.map(numberAsFactor) : terms).sort((a, b) => compareTerms(a, b, options.ascending)))
 }
 
 /**

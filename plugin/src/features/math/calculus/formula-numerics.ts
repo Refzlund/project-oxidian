@@ -2,11 +2,11 @@
 	──────────────────────────────
 	   Numeric calculus on the main thread
 	──────────────────────────────
-	D at a point and a definite INTEGRAL with number bounds, for a formula the maths
+	D at a point, a definite INTEGRAL, and SUMOF or PRODUCTOF with number bounds, for a formula the maths
 	worker can't take: a function no symbolic engine knows stands around the unknown (`GAMMA($x)`,
 	`BESSELJ($x, 1)`, `NORM.DIST($x, 0, 1, FALSE)`). The formula is worked out at numbers by the call's own
 	binder (`formula-points.ts`, within its budget), and the numeric methods are the worker's own
-	(`quadrature.ts`, `numeric-derivative.ts`), so an answer means the same either way.
+	(`quadrature.ts`, `numeric-derivative.ts`, `series.ts`), so an answer means the same either way.
 
 	→ KEY: only the unknown the function takes may be unknown here; another one has no number to put in, so
 	  the answer is the symbolic refusal it came with (`problem`).
@@ -24,9 +24,13 @@ import { maxNumericOrder, numericDerivative } from './numeric-derivative'
 import { trustedDigits } from './port'
 import { integrate, type Tolerance } from './quadrature'
 import { compileReal } from './real-function'
+import { productToInfinity, sumToInfinity } from './series'
 
 /** The quadrature the main thread runs: 12 digits, few enough evaluations for the budget. */
 const mainThreadTolerance: Tolerance = { relative: 1e-12, absolute: 1e-15, maxIntervals: 300, presplit: 4 }
+
+/** The most terms a finite sum or product is worked out with here. */
+const maxTerms = 20_000
 
 /**
  * Why a formula can't be worked out numerically here, or null: another unknown in it, or a function that
@@ -87,5 +91,33 @@ export function formulaPointsIntegral(node: Node, name: string, from: SymNode, t
 			return err('#VALUE!', `The integrand has no value at a point between the bounds${at}${reason}`)
 		}
 		return err('#NUM!', 'The integral doesn’t converge, or converges too slowly to work out.')
+	})
+}
+
+/** @description SUMOF or PRODUCTOF numerically, with whole-number bounds (the last may be ∞). */
+export function formulaPointsSeries(kind: 'sum' | 'product', node: Node, name: string, from: SymNode, to: SymNode, bind: Binder, problem: CellError): Value {
+	const refused = refusal(node, name, bind, problem)
+	if (refused) return refused
+	const fn = kind === 'sum' ? 'SUMOF' : 'PRODUCTOF'
+	const first = boundNumber(from)
+	const last = boundNumber(to)
+	if (!Number.isSafeInteger(first) || !(Number.isSafeInteger(last) || last === Number.POSITIVE_INFINITY)) return err('#VALUE!', `${fn} counts in whole numbers: its bounds must be whole numbers.`)
+	return runPoints(() => {
+		const f = pointFunction(node, name, bind, fn)
+		if (last === Number.POSITIVE_INFINITY) {
+			const result = kind === 'sum' ? sumToInfinity((k) => f.at(k), first) : productToInfinity((k) => f.at(k), first)
+			if (result.ok) return trustedDigits(result.value, result.error)
+			if (result.problem === 'diverges') return err('#NUM!', kind === 'sum' ? 'The series diverges.' : 'The product diverges.')
+			if (result.problem === 'no value') return f.firstError ?? err('#VALUE!', `A term has no value at $${name} = ${result.at}.`)
+			return err('#NUM!', `The ${kind === 'sum' ? 'series' : 'product'} couldn’t be worked out: it converges too slowly, or not at all.`)
+		}
+		if (last - first + 1 > maxTerms) return err('#NUM!', `${fn} works out at most ${maxTerms.toLocaleString('en')} terms one by one here.`)
+		let total = kind === 'sum' ? 0 : 1
+		for (let k = first; k <= last; k++) {
+			const value = f.at(k)
+			if (Number.isNaN(value)) return f.firstError ?? err('#VALUE!', `A term has no value at $${name} = ${k}.`)
+			total = kind === 'sum' ? total + value : total * value
+		}
+		return total
 	})
 }

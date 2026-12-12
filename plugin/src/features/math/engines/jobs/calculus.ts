@@ -1,5 +1,5 @@
 /*
-	Calculus jobs: D, INTEGRAL, GRADIENT, JACOBIAN and HESSIAN, worked out
+	Calculus jobs: D, INTEGRAL, LIMIT, TAYLOR, SUMOF, PRODUCTOF, GRADIENT, JACOBIAN and HESSIAN, worked out
 	in the maths worker. Runs only inside the worker (see `worker/main.ts`); importing this file from plugin
 	code would put nerdamer on the main thread.
 
@@ -12,9 +12,11 @@
 */
 
 import nerdamer from 'nerdamer'
-import { derivative, hessian, jacobian } from '../../calculus/derivatives'
+import { derivative, hessian, jacobian, taylor } from '../../calculus/derivatives'
 import { antiderivative, definiteIntegral } from '../../calculus/integrals'
+import { limit, type Side } from '../../calculus/limits'
 import type { NerdamerPort } from '../../calculus/port'
+import { accumulate } from '../../calculus/sums'
 import type { SymNode } from '../../symbolic/node'
 import type { JobTable } from '../../worker/serve'
 
@@ -50,5 +52,16 @@ export default {
 	 * @description INTEGRAL with bounds. A bound is a tree, ±∞ as a value node holding ±Infinity.
 	 * @returns a number, an expression, or `#NUM!` for an integral that diverges
 	 */
-	'calculus.definite': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => definiteIntegral(nerdamerPort, tree, variable, from, to, exactly)
+	'calculus.definite': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => definiteIntegral(nerdamerPort, tree, variable, from, to, exactly),
+	/**
+	 * @description LIMIT. The point is a tree, ±∞ as a value node holding ±Infinity.
+	 * @returns a number (±Infinity for ∞), an expression, or `#NUM!` when the two sides differ
+	 */
+	'calculus.limit': (tree: SymNode, variable: string, point: SymNode, side: Side, exactly: boolean) => limit(nerdamerPort, tree, variable, point, side, exactly),
+	/** @description TAYLOR: the Taylor polynomial of a degree at a point. */
+	'calculus.taylor': (tree: SymNode, variable: string, point: SymNode, degree: number) => taylor(nerdamerPort, tree, variable, point, degree),
+	/** @description SUMOF. `to` may be ∞ (a value node holding Infinity). */
+	'calculus.sum': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => accumulate(nerdamerPort, 'sum', tree, variable, from, to, exactly),
+	/** @description PRODUCTOF. `to` may be ∞. */
+	'calculus.product': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => accumulate(nerdamerPort, 'product', tree, variable, from, to, exactly)
 } satisfies JobTable

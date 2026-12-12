@@ -1,6 +1,6 @@
 /*
 	──────────────────────────────
-	   D, INTEGRAL, GRADIENT, JACOBIAN, HESSIAN
+	   D, INTEGRAL, LIMIT, TAYLOR, SUMOF, PRODUCTOF, GRADIENT, JACOBIAN, HESSIAN
 	──────────────────────────────
 	The calculus functions. Like SIMPLIFY (`symbolic.ts`) they read their arguments as the trees written
 	(`call: 'nodes'`), so a `$x` nothing assigns is an unknown in them (Math Q1, Q2), and their work runs as
@@ -8,20 +8,21 @@
 	the answer arrives.
 
 	→ KEY: every symbolic answer is checked numerically in the worker before it is shown (`calculus/checks.ts`):
-	  a wrong derivative or integral is refused rather than given.
-	→ KEY: a VALUE (a definite integral, a derivative at a point) is a number: exact while it is a fraction
-	  (`1/3`, `120`), a decimal otherwise (`√π` is 1.77245385091), as everywhere outside EXACTLY (Math Q5);
-	  inside EXACTLY the exact form (`SQRT(PI())`). An answer still holding an unknown (a derivative, an
-	  antiderivative) is an expression.
+	  a wrong integral, limit or sum is refused rather than given.
+	→ KEY: a VALUE (a definite integral, a limit, a sum to ∞, a derivative at a point) is a number: exact
+	  while it is a fraction (`1/3`, `120`), a decimal otherwise (`√π` is 1.77245385091), as everywhere
+	  outside EXACTLY (Math Q5); inside EXACTLY the exact form (`SQRT(PI())`, `PI()^2 / 6`). An answer still
+	  holding an unknown (a derivative, an antiderivative, `$n($n + 1) / 2`) is an expression.
 	→ KEY: ∞ is read and written by `math/infinity.ts`: `∞` in note maths, the text "∞"/"inf" in a `=`
-	  formula; an infinite answer is ±Infinity in note maths (shown `∞`) and the text "∞" in a formula.
+	  formula; an infinite limit answers ±Infinity in note maths (shown `∞`) and the text "∞" in a formula.
 	→ KEY: where a function no symbolic engine knows stands around the unknown (`GAMMA($x)`), a definite
-	  integral and a derivative at a point are worked out numerically on the main thread, within a budget
-	  (`calculus/formula-points.ts`); the rest is refused as SIMPLIFY refuses it.
+	  integral, a derivative at a point and a sum with number bounds are worked out numerically on the main
+	  thread, within a budget (`calculus/formula-points.ts`); the rest is refused as SIMPLIFY refuses it.
 	→ KEY: the unknown each one takes must have no value at its place (as SUBS and COLLECT ask): with
 	  `$x = 3` above, `D($x^2, $x)` says so rather than differentiating the number 9.
-	→ NOTE: none of these names is a Google Sheets or Excel function; `registry-names.test.ts` keeps it so,
-	  and xlsx export writes them as values (`sheets/xlsx-write.ts`).
+	→ NOTE: none of these names is a Google Sheets or Excel function (`SUM` and `PRODUCT` are, with another
+	  meaning, hence SUMOF and PRODUCTOF); `registry-names.test.ts` keeps it so, and xlsx export writes them
+	  as values (`sheets/xlsx-write.ts`).
 	→ GOTCHA: like `symbolic.ts`, this file and the registry import each other, so the registry is only read
 	  when a function runs, never while this module loads.
 */
@@ -32,7 +33,7 @@ import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import type { Node } from '../../sheets/engine/parse'
 import { err, isMulti, toMatrix, toScalar, type Matrix, type Value } from '../../sheets/engine/values'
 import { isCellError, type CellError } from '../../sheets/model'
-import { formulaPointsDerivative, formulaPointsIntegral } from '../calculus/formula-numerics'
+import { formulaPointsDerivative, formulaPointsIntegral, formulaPointsSeries } from '../calculus/formula-numerics'
 import { isKeptIntegral } from '../calculus/port'
 import { infiniteValue, infinityAnswer, infinityOf } from '../infinity'
 import { jobValue } from '../job-function'
@@ -272,6 +273,58 @@ function integral([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: 
 	return errorOf(tree)
 }
 
+/** The sides LIMIT reads from its fourth argument, by their written forms. */
+const sides: Readonly<Record<string, 'both' | 'left' | 'right'>> = { '+': 'right', right: 'right', '-': 'left', left: 'left', both: 'both' }
+
+/** LIMIT: the limit as the unknown approaches a point (or ±∞), from both sides or one ("+", "-"). */
+function limit([node, unknown, pointNode, sideNode]: Node[], bind: Binder, ctx: EvalContext): Value {
+	const name = unknownArgument(unknown, bind, 'LIMIT')
+	if (isCellError(name)) return name
+	const point = boundArgument(pointNode, bind)
+	if (isCellError(point)) return point
+	let side: 'both' | 'left' | 'right' = 'both'
+	if (!leftOut(sideNode)) {
+		const written = toScalar(bind.value(sideNode))
+		if (isCellError(written)) return written
+		const found = typeof written === 'string' ? sides[written.trim().toLowerCase()] : undefined
+		if (!found) return err('#VALUE!', 'LIMIT’s side is "+" (from the right, above) or "-" (from the left, below).')
+		side = found
+	}
+	const tree = treeArgument(node, bind, symbolicCalls)
+	return isTree(tree) ? answered(jobValue('calculus.limit', [tree, name, point, side, Boolean(ctx.exact)]), ctx) : errorOf(tree)
+}
+
+/** TAYLOR: the Taylor polynomial of a degree at a point, in rising powers of ($x - point). */
+function taylor([node, unknown, pointNode, degreeNode]: Node[], bind: Binder): Value {
+	const name = unknownArgument(unknown, bind, 'TAYLOR')
+	if (isCellError(name)) return name
+	const point = boundArgument(pointNode, bind)
+	if (isCellError(point)) return point
+	if (isInfiniteBound(point)) return err('#VALUE!', 'TAYLOR needs a point that is a number, not ∞.')
+	const degree = wholeArgument(degreeNode, bind, 'TAYLOR', 'degree', 30)
+	if (isCellError(degree)) return degree
+	const tree = treeArgument(node, bind, symbolicCalls)
+	return isTree(tree) ? jobValue('calculus.taylor', [tree, name, point, degree]) : errorOf(tree)
+}
+
+/** SUMOF and PRODUCTOF: the terms for each whole value of the counter from `from` to `to` (which may be ∞). */
+function accumulation(kind: 'sum' | 'product') {
+	const fn = kind === 'sum' ? 'SUMOF' : 'PRODUCTOF'
+	return ([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: EvalContext): Value => {
+		const name = unknownArgument(unknown, bind, fn)
+		if (isCellError(name)) return name
+		const from = boundArgument(fromNode, bind)
+		if (isCellError(from)) return from
+		const to = boundArgument(toNode, bind)
+		if (isCellError(to)) return to
+		if (isInfiniteBound(from) || (isInfiniteBound(to) && (to as { value: number }).value < 0)) return err('#VALUE!', `${fn} counts up from a number: only its last value may be ∞.`)
+		const tree = treeArgument(node, bind, symbolicCalls)
+		if (isTree(tree)) return jobValue(`calculus.${kind}`, [tree, name, from, to, Boolean(ctx.exact)])
+		if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsSeries(kind, node, name, from, to, bind, tree.problem)
+		return errorOf(tree)
+	}
+}
+
 /** GRADIENT: the first derivatives of an expression, laid out as its unknowns are. */
 function gradient([node, unknowns]: Node[], bind: Binder): Value {
 	const list = unknownListArgument(unknowns, bind, 'GRADIENT')
@@ -342,6 +395,22 @@ export const calculusFunctions: FunctionDefinition[] = [
 	defineNodes('Math', 'INTEGRAL(expression, unknown, [from], [to])', 'The integral: INTEGRAL($x^2, $x) is $x^3 / 3; INTEGRAL($x^2, $x, 0, 3) is 9. A bound may be ∞.', integral, {
 		engine: 'worker'
 	}),
+	defineNodes('Math', 'LIMIT(expression, unknown, point, [side])', 'The limit as the unknown approaches a point or ∞: LIMIT(SIN($x) / $x, $x, 0) is 1. Side "+" or "-" for one side.', limit, {
+		engine: 'worker'
+	}),
+	defineNodes('Math', 'TAYLOR(expression, unknown, point, degree)', 'The Taylor polynomial at a point: TAYLOR(EXP($x), $x, 0, 2) is 1 + $x + $x^2 / 2.', taylor, { engine: 'worker' }),
+	defineNodes('Math', 'SUMOF(expression, unknown, from, to)', 'The sum of the expression for each whole value of the unknown from one bound to the other (which may be ∞).', accumulation('sum'), {
+		engine: 'worker'
+	}),
+	defineNodes(
+		'Math',
+		'PRODUCTOF(expression, unknown, from, to)',
+		'The product of the expression for each whole value of the unknown from one bound to the other (which may be ∞).',
+		accumulation('product'),
+		{
+			engine: 'worker'
+		}
+	),
 	defineNodes('Math', 'GRADIENT(expression, unknowns)', 'The first derivatives with respect to each unknown: GRADIENT($x^2 * $y, {$x, $y}) is {2 $x $y, $x^2}.', gradient, { engine: 'worker' }),
 	defineNodes('Math', 'JACOBIAN(expressions, unknowns)', 'The first derivatives of each expression with respect to each unknown, a row per expression.', jacobian, { engine: 'worker' }),
 	defineNodes('Math', 'HESSIAN(expression, unknowns)', 'The second derivatives with respect to each pair of unknowns.', hessian, { engine: 'worker' })
