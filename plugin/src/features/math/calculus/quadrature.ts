@@ -106,6 +106,20 @@ export function integrate(f: (x: number) => number, from: number, to: number, to
 	return adapt(pieces(f, from, to), tolerance)
 }
 
+/**
+ * @description Why a trusted result may be a peak the rule stepped over, or null: every value it saw was 0
+ * (`onlyZeros`), or it came out no larger than the tolerance's absolute error, so it can't be told from 0.
+ * The second is a peak whose far tail the rule saw: `e^(-(x - 100)²)` over ℝ comes out 8e-223, not √π. A
+ * caller with no exact answer to compare refuses either.
+ * @param tolerance - the tolerance the result was worked out with
+ */
+export function missedPeakReason(result: Quadrature, tolerance: Tolerance): string | null {
+	if (!result.ok) return null
+	if (result.onlyZeros) return 'The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.'
+	if (Math.abs(result.value) <= tolerance.absolute) return 'The integral came out too small for the numbers to tell from 0, as a narrow peak they stepped over would.'
+	return null
+}
+
 /** The identity piece of [a, b]. */
 const finite = (f: (x: number) => number, a: number, b: number): Piece => ({ g: f, a, b, x: (t) => t })
 

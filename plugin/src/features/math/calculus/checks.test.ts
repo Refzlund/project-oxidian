@@ -41,7 +41,9 @@ describe('a derivative checked against the numbers', () => {
 		expect(agree(54775438.98, 54775442.61)).toBe(true)
 		expect(matches(54775438.98, 54775442.61, 1e-6)).toBe(false)
 		expect(matches(1 / 3, 1 / 3 + 1e-14, 1e-15)).toBe(true)
-		expect(matches(0, 1e-15, 0)).toBe(true)
+		expect(matches(0, 1e-17, 1e-18)).toBe(true)
+		// Small values are compared relatively too: the 12th digit of 2e-11 counts.
+		expect(matches(2.0504999533e-11, 2.0504999534e-11, 1e-25)).toBe(false)
 		expect(matches(2, 2 + 1e-9, 1e-12)).toBe(false)
 	})
 

@@ -190,18 +190,26 @@ function toInfinity(port: NerdamerPort, kind: Accumulation, tree: SymNode, varia
 	if (numeric.problem === 'no value') throw new Refused(`A term has no value at $${variable} = ${numeric.at}.`)
 	if (!numeric.ok) throw new Refused(`The ${kind === 'sum' ? 'series' : 'product'} couldn’t be worked out: it converges too slowly, or not at all.`)
 	if (found) {
-		if (matches(constantNumber(port, found), numeric.value, numeric.error)) return valueAnswer(found, port, exactly)
-		throw new Refused(`The exact ${kind} nerdamer found didn’t match the numbers, so it isn’t shown.`)
+		const claimed = constantNumber(port, found)
+		if (matches(claimed, numeric.value, numeric.error)) return valueAnswer(found, port, exactly)
+		// Within 7 digits but not the numbers' 11: the exact form's own decimal lost digits (ζ(6) less the
+		// terms before k = 100 cancels 11 of nerdamer's 20), and the numbers, checked on their own, are given.
+		if (!agree(claimed, numeric.value, 10 * numeric.error)) throw new Refused(`The exact ${kind} nerdamer found didn’t match the numbers, so it isn’t shown.`)
 	}
 	return trustedDigits(numeric.value, numeric.error)
 }
 
+/** The largest start `evenZeta` writes exactly. */
+const maxZetaStart = 100
+
 /**
- * Σ c/k^(2m) for k from `first` (at least 1) to ∞, exactly: c·ζ(2m) less the terms before `first`; null for
+ * Σ c/k^(2m) for k from `first` (1 to `maxZetaStart`) to ∞, exactly: c·ζ(2m) less the terms before `first`; null for
  * any other series. c is found by multiplying the term by k^(2m) until the counter is gone.
  */
 function evenZeta(port: NerdamerPort, tree: SymNode, variable: string, first: number): SymNode | null {
-	if (first < 1) return null
+	// Past 100 the terms left out make a fraction of thousands of digits, slow to build (from 100,000 it
+	// never finishes), for a value the numbers give as well.
+	if (first < 1 || first > maxZetaStart) return null
 	const names = [variable]
 	const v = nerdamerName(variable, names)
 	for (let power = 2; power <= 40; power += 2) {

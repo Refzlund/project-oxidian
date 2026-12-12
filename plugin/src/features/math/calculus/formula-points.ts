@@ -10,8 +10,9 @@
 
 	→ KEY: it runs on the main thread, as every note calculation does: it reads the note and the cells, which
 	  only the main thread has. So it has a budget, 20,000 evaluations and 150 ms, past which the answer is
-	  `#NUM!` saying so: typing never freezes, and the evaluation count makes the answer the same on every
-	  device (the time limit only stops formulas too slow for the count).
+	  `#NUM!` saying so: typing never freezes. The evaluation count is the same on every device; the time
+	  isn't, so a calculation near the time limit (an infinite PRODUCTOF reads 16,384 factors) can answer
+	  on a fast device and stop on a slow one.
 	→ KEY: a point where the formula has no value (an error) is NaN to the numeric method, as a pole is; the
 	  first such error is kept for the message.
 	→ KEY: a formula that meets an answer still being worked out (`#BUSY!`) stops at once with it, so the

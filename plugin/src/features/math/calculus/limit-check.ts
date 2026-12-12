@@ -9,11 +9,11 @@
 
 	→ KEY: it can only CONFIRM. A limit it can't confirm is refused, even a true one that converges too slowly
 	  to see in floating point (1/ln x → 0): refusing is the cost of never showing a wrong one.
-	→ KEY: a finite limit is confirmed by two successive values within 1e-7 of it (relative past 1), the
-	  FIRST place the values settle. Not the last values: rounding and overflow take over close to the point
-	  or far out (`(1 - cos x)/x²` is 0 at x = 1e-8 in floats; `x/√(x² + 1)` is 0 past x = 1e154, where x²
-	  overflows), and settle on a value nerdamer may wrongly have claimed. Values that settle elsewhere first
-	  refuse the claim, so a limit that only shows itself after a long stretch at another value is refused.
+	→ KEY: a finite limit is confirmed by two successive values within 1e-7 of it (relative past 1), where
+	  the values FIRST settle. Not the last values: rounding and overflow take over close to the point or far
+	  out (`(1 - cos x)/x²` is 0 at x = 1e-8 in floats; `x/√(x² + 1)` is 0 past x = 1e154, where x²
+	  overflows), and settle on a value nerdamer may wrongly have claimed. Values that settle clearly
+	  elsewhere first (more than 1e-6 away) refuse the claim; values a step from it are still approaching.
 	→ KEY: ±∞ is confirmed by values of its sign that keep growing: past 1e15, or reaching the float's end,
 	  or growing per decade at least 0.7 times as fast as the decade before (ln x does; a function settling
 	  at -1000 doesn't).
@@ -59,14 +59,16 @@ export function confirmsLimit(f: (x: number) => number, point: number, side: App
 
 /**
  * Two successive values within 1e-7 of a finite target (relative past 1), before the values have settled
- * anywhere else: two successive values within 1e-7 of each other that are not the target settle it
- * against the target, whatever comes later (see the header).
+ * clearly elsewhere: two successive values within 1e-7 of each other and both more than 1e-6 from the
+ * target settle it against the target, whatever comes later (see the header). Values a step from the
+ * target (e^x at x = 1e-7 is 1 + 1.00000005e-7) are still on their way to it.
  */
 function confirmsFinite(values: readonly number[], target: number): boolean {
-	const near = (value: number, to: number) => Math.abs(value - to) <= 1e-7 * Math.max(1, Math.abs(to))
+	const within = (value: number, to: number, tolerance: number) => Math.abs(value - to) <= tolerance * Math.max(1, Math.abs(to))
+	const away = (value: number) => !within(value, target, 1e-6)
 	for (let i = 1; i < values.length; i++) {
-		if (near(values[i], target) && near(values[i - 1], target)) return true
-		if (near(values[i], values[i - 1])) return false
+		if (within(values[i], target, 1e-7) && within(values[i - 1], target, 1e-7)) return true
+		if (within(values[i], values[i - 1], 1e-7) && away(values[i]) && away(values[i - 1])) return false
 	}
 	return false
 }

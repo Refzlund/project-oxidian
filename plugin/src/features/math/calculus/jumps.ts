@@ -13,7 +13,6 @@
 	  away once a stretch is small enough for the peak to be seen, so it is never counted as a jump.
 */
 
-import { agree } from './checks'
 import { integrate, type Tolerance } from './quadrature'
 
 /** A real function of one number; NaN where it has no value. */
@@ -53,8 +52,9 @@ export function jumpTotal(antiderivative: Real, integrand: Real, a: number, b: n
 const maxStretches = 16
 
 /**
- * How far F's rise over [left, right] is from the integrand's integral there: 0 when they agree, to 7
- * digits or to the rounding of F's own values; null when either has no value.
+ * How far F's rise over [left, right] is from the integrand's integral there: 0 when they agree to the
+ * quadrature's own accuracy and the rounding of F's values; null when either has no value. Not to 7
+ * digits: a jump of 3.6 inside a rise of 10^9 (x^20 + 1/(2 + cos x) near π) must still show.
  */
 function mismatch(antiderivative: Real, integrand: Real, left: number, right: number): number | null {
 	const start = antiderivative(left)
@@ -62,7 +62,8 @@ function mismatch(antiderivative: Real, integrand: Real, left: number, right: nu
 	const integral = integrate(integrand, left, right, pieceTolerance)
 	if (!Number.isFinite(start) || !Number.isFinite(end) || !integral.ok) return null
 	const rounding = 64 * Number.EPSILON * Math.max(Math.abs(start), Math.abs(end))
-	return agree(end - start, integral.value, 10 * integral.error + rounding) ? 0 : end - start - integral.value
+	const tolerance = 100 * integral.error + rounding + 1e-12 * Math.abs(integral.value)
+	return Math.abs(end - start - integral.value) <= tolerance ? 0 : end - start - integral.value
 }
 
 /** A stretch of a piece still holding a difference, and that difference. */

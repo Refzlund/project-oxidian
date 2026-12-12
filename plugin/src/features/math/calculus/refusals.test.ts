@@ -117,6 +117,12 @@ describe('a wrong symbolic answer is refused', () => {
 		expect(() => accumulate(port, 'sum', tree('v0', 'k'), 'k', value(1), unknown('n'), false)).toThrow('The closed form nerdamer found didn’t match the terms')
 	})
 
+	test('a sum 10⁻⁸ out, which agrees to 7 digits, is not shown to 12: refused when finite, the numbers’ value when infinite', () => {
+		const port = lying(/^sum\(/, (truth) => `(${truth})*(1+1/100000000)`)
+		expect(() => accumulate(port, 'sum', tree('v0', 'k'), 'k', value(1), value(10), false)).toThrow('The exact sum didn’t match adding the terms')
+		expect(accumulate(port, 'sum', tree('2^(-v0)', 'k'), 'k', value(0), infinity, false)).toBe(2)
+	})
+
 	test('a series nerdamer calls divergent that the numbers add up, with or without an unknown', () => {
 		const port = lying(/^sum\(/, () => 'Inf')
 		expect(() => accumulate(port, 'sum', tree('2^(-v0)', 'k'), 'k', value(0), infinity, false)).toThrow('the numbers settle on a value')

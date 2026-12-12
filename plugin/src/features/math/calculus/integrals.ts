@@ -13,8 +13,11 @@
 	  just the difference (nerdamer's `2/√3 atan(tan(x/2)/√3)` for 1/(2 + cos x) jumps at π: `jumps.ts`),
 	  the exact one is wrong and the decimal is given; else neither is, as the quadrature may as well have
 	  missed a narrow peak (`e^(-(x - 1000)²)` over ℝ reads as 0 to it).
-	→ KEY: with no exact answer to compare with, a quadrature that saw only zeros is refused (`onlyZeros`):
-	  that is what a missed peak looks like.
+	→ KEY: with no exact answer to compare with, a quadrature that saw only zeros, or came out too small to
+	  tell from 0, is refused (`missedPeakReason`): that is what a missed peak looks like.
+	→ NOTE: a multiple integral whose inner peak moves with the outer unknown (`e^(-(x - 1000 y)²)`) is not
+	  caught: each inner quadrature sees the peak at some y and only zeros at others, as the tails of
+	  `e^(-x² - y²)` do, and nothing tells the two apart.
 	→ KEY: with an unknown in the integrand or a bound (`INTEGRAL($x, $x, 0, $a)`) the answer can only be the
 	  exact one; it is checked against quadrature at sample values of the unknowns and refused if it can't
 	  be confirmed at any.
@@ -31,7 +34,7 @@ import { complex, type Expression, type Scalar } from '../value'
 import { agree, derivativeVerdict, matches, parameterSets, realOrNull } from './checks'
 import { valueAt } from './derivatives'
 import { jumpTotal } from './jumps'
-import { confirmsLimit, type Approach } from './limit-check'
+import { approachingPoints, confirmsLimit, type Approach } from './limit-check'
 import {
 	NerdamerFailed,
 	Refused,
@@ -51,7 +54,7 @@ import {
 	type CalculusAnswer,
 	type NerdamerPort
 } from './port'
-import { integrate, standardTolerance, type Quadrature, type Tolerance } from './quadrature'
+import { integrate, missedPeakReason, standardTolerance, type Quadrature, type Tolerance } from './quadrature'
 import { compileReal, type InnerIntegrals } from './real-function'
 
 /*
@@ -147,7 +150,8 @@ function numericBounds(port: NerdamerPort, tree: SymNode, variable: string, from
 		if (matches(claimed, first.value, first.error)) return valueAnswer(exact.value, port, exactly)
 		return settled(port, exact, claimed, variable, along, a, b, exactly)
 	}
-	if (first.ok && first.onlyZeros) throw new Refused('The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.')
+	const missed = missedPeakReason(first, nested ? outerTolerance : standardTolerance)
+	if (missed) throw new Refused(missed)
 	if (first.ok) return trustedDigits(first.value, nested ? Math.max(first.error, 1e-10 * Math.abs(first.value)) : first.error)
 	return quadratureFailure(first, variable)
 }
@@ -240,6 +244,7 @@ function endValue(port: NerdamerPort, antiderivative: SymNode, variable: string,
 		try {
 			return valueAt(port, antiderivative, variable, bound, names)
 		} catch (error) {
+			// No value there (x ln x at 0), or one that didn't check out: the limit below may still give one.
 			if (!(error instanceof Refused)) throw error
 		}
 	}
@@ -272,7 +277,8 @@ function endValue(port: NerdamerPort, antiderivative: SymNode, variable: string,
 
 /**
  * A check that the antiderivative approaches a value at a bound from inside the interval, at every round of
- * sample values of the other unknowns.
+ * sample values of the other unknowns where it has values there (`SQRT($y)` has none with $y at -5.2); at
+ * least one round must confirm it.
  */
 function confirmedLimit(antiderivative: SymNode, variable: string, bound: Bound, side: Approach, names: readonly string[]) {
 	const f = realOrNull(antiderivative, names)
@@ -281,18 +287,19 @@ function confirmedLimit(antiderivative: SymNode, variable: string, bound: Bound,
 	return (claimed: SymNode | number): boolean => {
 		const target = typeof claimed === 'number' ? () => claimed : realOrNull(claimed, names)
 		if (!f || !target) return false
-		return parameterSets(names, variable).every((values) => {
+		let confirmed = 0
+		for (const values of parameterSets(names, variable)) {
 			const point = [...values]
-			return confirmsLimit(
-				(x) => {
-					point[slot] = x
-					return f(point)
-				},
-				at(values),
-				side,
-				target(values)
-			)
-		})
+			const along = (x: number) => {
+				point[slot] = x
+				return f(point)
+			}
+			const where = at(values)
+			if (!approachingPoints(where, side).some((x) => !Number.isNaN(along(x)))) continue
+			if (!confirmsLimit(along, where, side, target(values))) return false
+			confirmed++
+		}
+		return confirmed > 0
 	}
 }
 
@@ -316,24 +323,25 @@ function checkedExact(port: NerdamerPort, tree: SymNode, variable: string, from:
 	const exact = definite.value
 	const f = compileReal(tree, names)
 	const claimed = realOrNull(exact, names)
+	const antiderivative = realOrNull(definite.antiderivative, names)
 	const lower = boundFunction(from, names)
 	const upper = boundFunction(to, names)
 	const slot = names.indexOf(variable)
 	let confirmed = 0
 	for (const values of parameterSets(names, variable)) {
-		const point = [...values]
-		const result = integrate(
-			(x) => {
-				point[slot] = x
-				return f(point)
-			},
-			lower(values),
-			upper(values)
-		)
+		const at = (fn: (values: readonly number[]) => number) => (x: number) => fn(values.map((each, i) => (i === slot ? x : each)))
+		const [a, b] = [lower(values), upper(values)]
+		const result = integrate(at(f), a, b)
 		const value = claimed ? claimed(values) : Number.NaN
 		if (!result.ok || !Number.isFinite(value)) continue
-		if (!agree(value, result.value, 10 * result.error)) throw new Refused('The exact answer didn’t match the numbers when checked, so it isn’t shown.')
-		confirmed++
+		if (!matches(value, result.value, result.error)) throw new Refused('The exact answer didn’t match the numbers when checked, so it isn’t shown.')
+		// A jump too small beside the rest to show in the match (3.6 in x^20's 10^12) still makes the closed
+		// form wrong at these values: one found refuses it. An infinite bound has nothing to look across; a
+		// round where the jumps can't be told (no value on a piece) confirms nothing.
+		const finite = Number.isFinite(a) && Number.isFinite(b)
+		const jumps = !finite ? 0 : antiderivative ? jumpTotal(at(antiderivative), at(f), a, b) : null
+		if (jumps) throw new Refused('The antiderivative jumps between the bounds at some values of the unknowns, so its closed form isn’t shown.')
+		if (jumps === 0) confirmed++
 	}
 	if (!confirmed) throw new Refused('The exact answer couldn’t be checked at any value of the unknowns, so it isn’t shown.')
 	return exact

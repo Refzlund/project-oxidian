@@ -296,7 +296,7 @@ describe('integrals', () => {
 		expect(await answer('INTEGRAL(SQRT(1 - $x), $x, 0, 2) =')).toStartWith('error: The integrand has no value at a point between the bounds')
 	})
 
-	test('a peak the quadrature steps over is refused, not shown as 0: e^(−(x − 1000)²) over ℝ is √π', async () => {
+	test('a peak the quadrature steps over entirely is refused, not shown as 0: e^(−(x − 1000)²) over ℝ is √π', async () => {
 		const refused = 'error: The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.'
 		expect(await answer('INTEGRAL(EXP(-($x - 1000)^2), $x, -∞, ∞) =')).toBe(refused)
 		// The same on the main thread, ROUND keeping it from nerdamer.
@@ -580,6 +580,66 @@ describe('wrong answers a review found, each now refused or right', () => {
 			['D($x * ACOT($x), $x, 1, 2)', String(Number((Math.atan(1 / 2) - 2 / 5).toPrecision(12)))]
 		])
 	})
+})
+
+describe('what a second review found: right answers kept, wrong ones refused', () => {
+	const unsettled = 'error: The series couldn’t be worked out: it converges too slowly, or not at all.'
+	const tooSmall = 'error: The integral came out too small for the numbers to tell from 0, as a narrow peak they stepped over would.'
+
+	test('limits approached as L + c·h, a step from L, are confirmed: only values settled clearly elsewhere refuse', async () => {
+		await expectTable([
+			['LIMIT(TAN($x), $x, 0)', '0'],
+			['LIMIT(EXP($x), $x, 0)', '1'],
+			['LIMIT(($x + 1)/$x, $x, ∞)', '1'],
+			['LIMIT(SINH($x)/$x, $x, 0)', '1']
+		])
+	})
+
+	test('a sample round where the function has no value at all is skipped, not failed: √$y with $y at -5.2', async () => {
+		await expectTable([
+			['LIMIT(SQRT($y)*SIN($x)/$x, $x, 0)', 'SQRT($y)'],
+			['LIMIT(LN($y)*SIN($x)/$x, $x, 0)', 'LN($y)'],
+			['TAYLOR(SQRT($y)*EXP($x), $x, 0, 2)', 'SQRT($y) + $x * SQRT($y) + $x^2 * SQRT($y) / 2'],
+			['TAYLOR($a*LN($b + $x), $x, 0, 2)', '$a $x / $b - $a $x^2 / (2 $b^2) + $a * LN($b)'],
+			['INTEGRAL(SQRT($y)*EXP(-$x), $x, 0, ∞)', 'SQRT($y)']
+		])
+	})
+
+	test('a closed form whose jump is too small beside the rest to show in a match is still refused', async () => {
+		// The inner integral's exact value misses 3.6 in 5.5·10⁷; refused, it is integrated numerically.
+		expect(await answer('INTEGRAL(INTEGRAL($x^10 + 1/(2 + COS($x)), $x, 0, 2*PI()), $y, 0, 1) =')).toBe('54775442.61')
+		// x^14's 10^9 at the sample values hides the jump at π from the match; the jump finder sees it.
+		expect(await answer('**$I = INTEGRAL($x^14 + 1/(2 + COS($x)), $x, 0, $a)**\n\nSUBS($I, $a, 2*PI()) =')).toStartWith('error: ')
+		// x^20's 10^12 hides it from any match; only looking for the jump finds it.
+		expect(await answer('INTEGRAL($x^20 + 1/(2 + COS($x)), $x, 0, $a) =')).toBe('error: The antiderivative jumps between the bounds at some values of the unknowns, so its closed form isn’t shown.')
+	})
+
+	test('an integral too small to tell from 0 is refused: the quadrature saw only a far peak’s tail', async () => {
+		await expectTable([
+			['INTEGRAL(EXP(-($x-100)^2/2)/SQRT(2*PI()), $x, -∞, ∞)', tooSmall],
+			['INTEGRAL(EXP(-($x - 70)^2), $x, -∞, ∞)', tooSmall],
+			// On the main thread.
+			['INTEGRAL(NORM.DIST($x, 70, 1, FALSE), $x, -∞, ∞)', tooSmall]
+		])
+	})
+
+	test('a nested integral is shown to the 10 digits its inner integrals are trusted with', async () => {
+		// ∫₀¹ e^(−x⁴) dx = 0.84483859475…; the outer integral of a constant has next to no error of its own.
+		expect(await answer('INTEGRAL(INTEGRAL(EXP(-$x^4), $x, 0, 1), $y, 0, 1) =')).toBe('0.8448385948')
+	})
+
+	test('series: one near term read as noise, terms that never reach 0, digits an exact form loses, a start far out', async () => {
+		await expectTable([
+			// sin²(πk/2) is 0 at even k, 10⁻³² of noise at k = 100: a single term there would call it divergent.
+			['SUMOF(SIN(PI()*$k/2)^2/($k+1)^1.5, $k, 0, ∞)', unsettled],
+			// Terms of 10⁻³⁰ for ever: it diverges, though its sum reads 1 for 10¹³ terms.
+			['SUMOF(1/2^$k + 1E-30, $k, 1, ∞)', unsettled],
+			// ζ(6) less the terms before 100 cancels 11 of nerdamer's 20 digits; the numbers' own are shown.
+			['SUMOF(1/$k^6, $k, 100, ∞)', '2.05049995334e-11'],
+			// No exact form from far out (its head would be a fraction of millions of digits): the numbers.
+			['SUMOF(1/$k^2, $k, 100000, ∞)', '0.0000100000500002']
+		])
+	}, 30_000)
 })
 
 describe('names and export', () => {

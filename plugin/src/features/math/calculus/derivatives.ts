@@ -147,8 +147,8 @@ export function taylor(port: NerdamerPort, tree: SymNode, variable: string, poin
 const isZero = (node: SymNode): boolean => node.type === 'value' && node.value === 0
 
 /**
- * A derivative's value at the Taylor point, as a tree free of the variable and finite at the sample values
- * of any other unknown.
+ * A derivative's value at the Taylor point, as a tree free of the variable, never infinite at the sample
+ * values of any other unknown and real at one of them at least.
  * @throws Refused when it has no finite value there
  */
 function coefficientAt(port: NerdamerPort, derivativeTree: SymNode, variable: string, point: SymNode, names: readonly string[]): SymNode {
@@ -161,7 +161,10 @@ function coefficientAt(port: NerdamerPort, derivativeTree: SymNode, variable: st
 		if (error instanceof NoValueThere) throw notSmooth
 		throw error
 	}
+	// A pole (±∞) at any round is no polynomial; no value at some rounds is those values' business (SQRT($y)
+	// with $y at -5.2), and no value at any round is none at all.
 	const real = realOrNull(value, names)
-	if (real && parameterSets(names, null).some((values) => !Number.isFinite(real(values)))) throw notSmooth
+	const sizes = real ? parameterSets(names, null).map((values) => real(values)) : []
+	if (sizes.some((size) => !Number.isNaN(size) && !Number.isFinite(size)) || (sizes.length > 0 && sizes.every(Number.isNaN))) throw notSmooth
 	return value
 }

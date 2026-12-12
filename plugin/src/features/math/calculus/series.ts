@@ -134,11 +134,11 @@ function failure(problem: 'diverges' | 'no value' | 'unknown', at?: number): Ser
  * @param alternating - whether the first terms alternate in sign
  */
 function tendsToZero(term: (k: number) => number, from: number, alternating: boolean): true | SeriesValue {
-	const near = sizeAt(term, from + 100)
+	const near = largestNear(term, from + 100)
 	if (typeof near !== 'number') return near
-	const middle = sizeAt(term, from + 1e7)
+	const middle = largestNear(term, from + 1e7)
 	if (typeof middle !== 'number') return middle
-	const far = sizeAt(term, from + 1e15)
+	const far = largestNear(term, from + 1e15)
 	if (typeof far !== 'number') return far
 	const smallest = Math.min(middle, far)
 	if (near === 0) return smallest === 0 ? true : failure('unknown')
@@ -148,10 +148,35 @@ function tendsToZero(term: (k: number) => number, from: number, alternating: boo
 	return integralDiverges(term, from) ? failure('diverges') : failure('unknown')
 }
 
-/** A term's size at k: ∞ past the largest float, the failure to give where it has no value. */
-function sizeAt(term: (k: number) => number, k: number): number | SeriesValue {
-	const value = term(k)
-	return Number.isNaN(value) ? failure('no value', k) : Math.abs(value)
+/**
+ * The largest size of the 8 terms from k on: ∞ past the largest float, the failure to give where one has
+ * no value. One term alone may be 0 or near it by chance, and read as terms that never shrink:
+ * sin²(πk/2)/(k + 1)^1.5 is float noise (10⁻³²) at k = 100, and larger noise at 10⁷.
+ */
+function largestNear(term: (k: number) => number, k: number): number | SeriesValue {
+	let largest = 0
+	for (let j = k; j < k + 8; j++) {
+		const value = term(j)
+		if (Number.isNaN(value)) return failure('no value', j)
+		largest = Math.max(largest, Math.abs(value))
+	}
+	return largest
+}
+
+/**
+ * Whether the terms 10^7 or 10^15 past the start are under half of those 100 past it, as `tendsToZero`
+ * reads them, where they can be read: terms with no value far out (1/FACT(k), where FACT overflows) can't
+ * say otherwise, and terms 0 100 past the start (a bump before them) leave nothing to compare.
+ */
+function farShrinks(term: (k: number) => number, from: number): boolean {
+	const size = (k: number) => {
+		const largest = largestNear(term, k)
+		return typeof largest === 'number' ? largest : null
+	}
+	const near = size(from + 100)
+	if (near === null || near === 0) return true
+	const far = [size(from + 1e7), size(from + 1e15)].filter((each) => each !== null)
+	return far.length === 0 || Math.min(...far) < near / 2
 }
 
 /** Whether terms alternate in sign, none of them 0. */
@@ -173,8 +198,9 @@ function geometric(term: (k: number) => number, from: number): SeriesValue {
 	let quiet = 0
 	let nonzero = false
 	// Every term read was 0: the series may be 0, or have its terms further on than were read (as a
-	// quadrature that saw only zeros, `Quadrature.onlyZeros`), so it is unknown.
-	const settled = (): SeriesValue => (nonzero ? { value: sum, error: 1e-16 * Math.abs(sum), ok: true } : failure('unknown'))
+	// quadrature that saw only zeros, `Quadrature.onlyZeros`), so it is unknown. So is one whose terms far
+	// out are no smaller than 100 past the start: Σ (2^-k + 10^-30) diverges, though its sum reads 1.
+	const settled = (): SeriesValue => (nonzero && farShrinks(term, from) ? { value: sum, error: 1e-16 * Math.abs(sum), ok: true } : failure('unknown'))
 	for (let k = from; k < from + 200_000; k++) {
 		const value = term(k)
 		if (!Number.isFinite(value)) return quiet >= 20 ? settled() : failure('no value', k)

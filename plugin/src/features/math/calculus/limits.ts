@@ -84,7 +84,9 @@ function nerdamerLimit(port: NerdamerPort, tree: SymNode, variable: string, poin
 
 /**
  * A check of a found limit on given sides, at every round of sample values: `confirmed`, or `unconfirmed`.
- * A side with no real values at all is skipped, unless every side asked for has none.
+ * A side with no real values at all is skipped, and so is a round where no side has any (`SQRT($y)` with
+ * $y at -5.2); at least one round must confirm. A claimed limit with no value where the function has
+ * values is not confirmed.
  */
 function checker(tree: SymNode, variable: string, point: SymNode, infinite: number | null, names: readonly string[]) {
 	const f = realOrNull(tree, names)
@@ -93,6 +95,7 @@ function checker(tree: SymNode, variable: string, point: SymNode, infinite: numb
 	return (found: Exclude<Found, null>, sides: readonly Approach[]): 'confirmed' | 'unconfirmed' => {
 		const target = typeof found === 'number' ? () => found : realOrNull(found, names)
 		if (!f || !at || !target) return 'unconfirmed'
+		let confirmed = 0
 		for (const values of parameterSets(names, variable)) {
 			const point = [...values]
 			const along = (x: number) => {
@@ -101,10 +104,11 @@ function checker(tree: SymNode, variable: string, point: SymNode, infinite: numb
 			}
 			const where = at(values)
 			const withValues = sides.filter((side) => approachingPoints(where, side).some((x) => !Number.isNaN(along(x))))
-			if (!withValues.length) return 'unconfirmed'
+			if (!withValues.length) continue
 			if (!withValues.every((side) => confirmsLimit(along, where, side, target(values)))) return 'unconfirmed'
+			confirmed++
 		}
-		return 'confirmed'
+		return confirmed > 0 ? 'confirmed' : 'unconfirmed'
 	}
 }
 

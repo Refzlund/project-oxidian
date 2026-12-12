@@ -37,11 +37,16 @@ describe('infinite sums', () => {
 		// Too uneven for Euler–Maclaurin, which needs terms smooth between whole numbers.
 		expect(sumToInfinity((k) => Math.sin(k) / k, 1)).toMatchObject({ ok: false, problem: 'unknown' })
 		expect(sumToInfinity((k) => (1 + Math.sin(k)) / (k * k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
-		// The term 100 past the start is near 0 by chance (sin 355) or exactly 0 (every odd term): the far ones tell.
+		// The term 100 past the start is near 0 by chance (sin 355), exactly 0 (every odd term), or float noise
+		// smaller than the noise far out (sin²(50π)): 8 terms are read there, not one.
 		expect(sumToInfinity((k) => Math.sin(k) / k, 255)).toMatchObject({ ok: false, problem: 'unknown' })
 		expect(sumToInfinity((k) => (1 + (-1) ** k) / (k * k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		expect(sumToInfinity((k) => Math.sin((Math.PI * k) / 2) ** 2 / (k + 1) ** 1.5, 0).problem).not.toBe('diverges')
 		// Alternating terms shrinking slowly may tend to 0 (this one) or not ((-1)^k (1 + 1/k)): unknown either way.
 		expect(sumToInfinity((k) => (-1) ** k / k ** 0.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		// The same written with cos(πk), which has values between whole numbers: the integral test, for terms of
+		// one sign, must not be asked.
+		expect(sumToInfinity((k) => Math.cos(Math.PI * k) / k ** 0.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })
 		expect(sumToInfinity((k) => (-1) ** k * (1 + 1 / k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
 	})
 
@@ -61,6 +66,16 @@ describe('infinite sums', () => {
 		expect(sumToInfinity((k) => 1 / (k * k) + 1e-6 * Math.exp(-((k - 2000) ** 2)), 1).ok).toBe(false)
 		// Every term read 0: the series may be 0, or have its terms further on.
 		expect(sumToInfinity(() => 0, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		// Terms of 10⁻³⁰ for ever diverge, though the sum reads 1 for 10¹³ terms: the far terms don't shrink.
+		expect(sumToInfinity((k) => 2 ** -k + 1e-30, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+	})
+
+	test('a geometric series’ term with no value: before the sum settles it is named; after, it ends the sum', () => {
+		expect(sumToInfinity((k) => (k === 10 ? Number.NaN : 2 ** -k), 0)).toMatchObject({ ok: false, problem: 'no value', at: 10 })
+		// 1/k! where k! has no value past 170, as Sheets' FACT has none.
+		const result = sumToInfinity((k) => (k > 170 ? Number.NaN : 1 / factorial(k)), 0)
+		expect(result.ok).toBe(true)
+		expect(result.value).toBeCloseTo(Math.E, 15)
 	})
 
 	test('terms that are 0 from some k on, or 0 only by rounding far out, are not called divergent', () => {
@@ -99,9 +114,9 @@ describe('infinite products', () => {
 	})
 })
 
-/** k! in floats (Infinity past 170). */
+/** k! in floats (Infinity past 170), stopping there as Sheets' FACT does: the series asks for terms 10^15 out. */
 function factorial(k: number): number {
 	let product = 1
-	for (let i = 2; i <= k; i++) product *= i
+	for (let i = 2; i <= k && Number.isFinite(product); i++) product *= i
 	return product
 }

@@ -70,7 +70,7 @@ export const agree = (a: number, b: number, slack = 0): boolean => Math.abs(a - 
  * pass for one the quadrature knows to 13.
  * @param error - the numeric value's estimated error
  */
-export const matches = (claimed: number, numeric: number, error: number): boolean => Math.abs(claimed - numeric) <= Math.max(100 * error, 1e-11 * Math.abs(numeric), 1e-14)
+export const matches = (claimed: number, numeric: number, error: number): boolean => Math.abs(claimed - numeric) <= Math.max(100 * error, 1e-11 * Math.abs(numeric))
 
 /**
  * @description Whether `derivative` is the derivative of `original` with respect to `variable`, at the
