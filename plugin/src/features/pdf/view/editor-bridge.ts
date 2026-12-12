@@ -94,6 +94,12 @@ export class EditorBridge {
 
 	/** The editor changed its elements: back into the companion, in each page's user space. */
 	changed(opened: OpenedPdf, drawing: ParsedDrawing): void {
+		if (opened.measuring) {
+			// The pages' sizes are still being read: the change can't be placed on its page yet.
+			this.show(opened)
+			this.host.refused('measuring')
+			return
+		}
 		const { store } = opened
 		const room = this.host.deviceRoom()
 		const accepted = store.change((companion) => {

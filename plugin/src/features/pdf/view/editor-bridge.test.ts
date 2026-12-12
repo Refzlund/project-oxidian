@@ -138,3 +138,21 @@ test('a change of layout moves the elements with their pages too; a turn gives t
 	bridge.layout(opened, false)
 	expect(editor.given).toBe(2)
 })
+
+test('while the pages’ sizes are still being read, a change is taken back, not stored through a stand-in size', () => {
+	const editor = fakeEditor()
+	const refused: string[] = []
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused: (why) => void refused.push(why) })
+	const opened = openedWith(2, [])
+	bridge.layout(opened)
+	opened.measuring = true
+	const page2 = opened.arrangement.slots[1].page
+	const drawn = bridge.created(opened, { id: 'n1', type: 'stroke', x: page2.x + 10, y: page2.y + 10, w: 20, h: 10, points: [[0, 0, 0.5], [20, 10, 0.5]] } as DrawingElement)
+	bridge.changed(opened, { version: 1, elements: [drawn] })
+	expect(refused).toEqual(['measuring'])
+	expect(opened.store.companion.annotations).toEqual([])
+	expect(editor.elements).toEqual([])
+	opened.measuring = false
+	bridge.changed(opened, { version: 1, elements: [drawn] })
+	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['n1'])
+})

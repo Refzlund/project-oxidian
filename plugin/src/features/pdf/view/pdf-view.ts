@@ -178,7 +178,11 @@ export class PdfView extends FileView implements FallbackView {
 			coversChanged: (has) => (this.#controls.hasCovers = has),
 			layoutOptions: () => ({ rotation: this.#rotation(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite() }),
 			deviceRoom: () => this.#memory?.roomToWrite,
-			refused: () => {
+			refused: (why) => {
+				if (why === 'measuring') {
+					new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
+					return
+				}
 				if (!this.#saidReadOnly) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
 				this.#saidReadOnly = true
 			}
@@ -449,10 +453,14 @@ export class PdfView extends FileView implements FallbackView {
 		const opened: OpenedPdf = { key, file, doc, layer, geometries: [], arrangement: { slots: [], matrices: [] }, stopGeometry: () => {}, texts, store, source, unfollow: () => {}, outline: null, meta: {} }
 		this.#opened.current = opened
 		try {
-			opened.stopGeometry = await readGeometries(doc, (geometries) => {
+			const reading = await readGeometries(doc, (geometries) => {
 				opened.geometries = geometries
 				if (this.#opened.current === opened) this.#layout()
 			})
+			opened.stopGeometry = reading
+			// (Read or failed: either way the sizes known are the ones the pages are shown with from now on.)
+			opened.measuring = true
+			void reading.measured.then(() => (opened.measuring = false))
 			await store.ready
 			// (A store another pane had open read the note before this PDF changed: it checks it again.)
 			await store.pdfChanged()

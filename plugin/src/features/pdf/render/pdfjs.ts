@@ -264,15 +264,22 @@ function sameGeometry(a: PageGeometry, b: PageGeometry): boolean {
 	return a.rotate === b.rotate && a.cropBox.every((n, i) => n === b.cropBox[i])
 }
 
+/** Stops reading pages' geometries; `measured` says when every page has been read. */
+export type GeometryReading = (() => void) & {
+	/** Resolves true once every page's geometry is read and given to `update`; false when stopped or failed first. */
+	measured: Promise<boolean>
+}
+
 /**
  * Every page's geometry, without waiting for a 1,000-page PDF: resolves once page 1 is read, with page 1's
  * geometry standing in for every page; the rest are read in the background, 50 at a time, and `update` hears
  * each time one turns out different.
  *
- * @returns a function that stops the background reading.
+ * @returns a function that stops the background reading, with `measured` (until then, pages after the first
+ *   may stand in with page 1's size: a view that stores positions on them waits for it)
  * @throws whatever PDF.js throws reading page 1.
  */
-export async function readGeometries(doc: PdfDocument, update: (geometries: PageGeometry[]) => void): Promise<() => void> {
+export async function readGeometries(doc: PdfDocument, update: (geometries: PageGeometry[]) => void): Promise<GeometryReading> {
 	let stopped = false
 	const first = pageGeometry(await doc.getPage(1))
 	const all = Array.from({ length: doc.numPages }, () => first)
@@ -289,10 +296,12 @@ export async function readGeometries(doc: PdfDocument, update: (geometries: Page
 			})
 			if (changed && !stopped) update([...all])
 		}
+		return !stopped
 	}
-	readRest().catch((error: unknown) => {
+	const measured = readRest().catch((error: unknown) => {
 		// Pages not read keep page 1's size: the PDF still shows, perhaps with a page drawn in the wrong box.
 		if (!stopped) console.error('[Oxidian] PDFs: some pages’ sizes could not be read', error)
+		return false
 	})
-	return () => (stopped = true)
+	return Object.assign(() => void (stopped = true), { measured })
 }

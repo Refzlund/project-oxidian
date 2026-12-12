@@ -22,6 +22,11 @@ export interface OpenedPdf {
 	/** The view's turn the arrangement's matrices were made for. */
 	rotation?: number
 	stopGeometry: () => void
+	/**
+	 * Pages after the first may still stand in with page 1's size and turn (`readGeometries`): ink drawn now
+	 * would be stored through the wrong page's matrix, so the editor's changes are taken back until it's false.
+	 */
+	measuring?: boolean
 	/** Each page's text, read once (find, links' `selection=`, quotes placed again, highlights). */
 	texts: PageTexts
 	store: CompanionStore
