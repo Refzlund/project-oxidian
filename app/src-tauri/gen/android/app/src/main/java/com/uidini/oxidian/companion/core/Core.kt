@@ -1,6 +1,7 @@
 package com.uidini.oxidian.companion.core
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -11,6 +12,8 @@ import com.uidini.oxidian.calendar.readCalendarSettings
 import com.uidini.oxidian.companion.BuildConfig
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
+import com.uidini.oxidian.companion.vault.Obsidian
+import com.uidini.oxidian.companion.vault.VaultInstaller
 import com.uidini.oxidian.companion.widgets.DailyNote
 import com.uidini.oxidian.companion.widgets.Widgets
 import com.uidini.oxidian.companion.work.Background
@@ -22,12 +25,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A failure the screens show as it is: `code` is a short machine word (`offline`, `invite-used`, …) and
@@ -39,8 +44,9 @@ class CompanionException(val code: String, message: String, cause: Throwable? = 
 	──────────────────────────────
 	        The app's core
 	──────────────────────────────
-	Pairing, signing in, fetching the subscriptions into the local copy, sending edits, and telling
-	the reminders, the widgets and the webview after every change. The plugin, the refresh worker, the
+	Pairing (with a pairing code, or a join link that also brings a code for the phone's own vault), signing
+	in, fetching the subscriptions into the local copy, sending edits, and telling the reminders, the widgets
+	and the webview after every change. The plugin, the refresh worker, the
 	push service and the widgets all go through here, so they always agree.
 
 	→ KEY: every network call runs on Dispatchers.IO, inside `sync` (one refresh or edit at a time): an
@@ -250,6 +256,7 @@ object Core {
             // Beyond the contract: battery optimisation alone isn't "asleep", but settings may want to say it.
             .put("batteryOptimized", DeviceState.batteryOptimized(appContext))
             .put("queued", CommandQueue.fromJson(store.readJson(Store.QUEUE)).items.size)
+            .put("vault", vaultJson())
             .put("flavor", BuildConfig.FLAVOR_NAME)
             .put("version", BuildConfig.VERSION_NAME)
     }
@@ -274,36 +281,51 @@ object Core {
             throw CompanionException("bad-payload", e.message ?: "That isn’t a pairing link.", e)
         }
         val name = deviceName.trim().take(80).ifEmpty { "Phone" }
-        sync.withLock {
-            // The new claim goes first: an expired code or no connection must leave the old pairing intact.
-            val key = DeviceKey.generate()
-            val api = Api(parsed.server, parsed.vaultId)
-            val joined = try {
-                api.call("POST", "claim", JSONObject().put("code", parsed.code).put("deviceName", name).put("publicKey", key.publicKeyBase64))
-            } catch (e: ApiError) {
-                throw CompanionException(e.code, pairingMessage(e), e)
-            }
-            val pairing = Pairing(
-                server = parsed.server,
-                vaultId = parsed.vaultId,
-                vaultName = parsed.vaultName,
-                deviceId = joined.str("deviceId") ?: throw CompanionException("server-error", "The server’s answer was incomplete. Try again."),
-                personId = joined.str("personId").orEmpty(),
-                personName = joined.str("personName").orEmpty(),
-                deviceName = name,
-                folders = joined.strings("folders"),
-            )
-            if (pairing() != null) forget(revoke = true)
-            keys.save(key)
-            store.writeJson(Store.PAIRING, pairing.toStored())
-            store.writeJson(Store.STATE, JSONObject())
-            session = null
+        claimAndPair(parsed.server, parsed.vaultId, parsed.vaultName, JSONObject().put("code", parsed.code).put("deviceName", name), ::pairingMessage)
+        afterPairing()
+    }
+
+    /**
+     * @description Claims a code with a new device key and stores the pairing, replacing any earlier one. Runs
+     * under `sync`.
+     * @param claim - the claim's body (`code`, `deviceName`, …) without the key, which is added here
+     * @param refusal - words for the screen when the server refuses
+     * @returns the server's answer (`personId`, `deviceId`, `folders`, `personName`, and `vaultCode` for a join link)
+     * @throws CompanionException when the server refuses or can't be reached; the old pairing is then untouched
+     */
+    private suspend fun claimAndPair(server: String, vaultId: String, vaultName: String?, claim: JSONObject, refusal: (ApiError) -> String): JSONObject = sync.withLock {
+        // The new claim goes first: an expired code or no connection must leave the old pairing intact.
+        val key = DeviceKey.generate()
+        val joined = try {
+            Api(server, vaultId).call("POST", "claim", claim.put("publicKey", key.publicKeyBase64))
+        } catch (e: ApiError) {
+            throw CompanionException(e.code, refusal(e), e)
         }
+        val pairing = Pairing(
+            server = server,
+            vaultId = vaultId,
+            vaultName = vaultName,
+            deviceId = joined.str("deviceId") ?: throw CompanionException("server-error", "The server’s answer was incomplete. Try again."),
+            personId = joined.str("personId").orEmpty(),
+            personName = joined.str("personName").orEmpty(),
+            deviceName = claim.str("deviceName").orEmpty(),
+            folders = joined.strings("folders"),
+        )
+        if (pairing() != null) forget(revoke = true)
+        keys.save(key)
+        store.writeJson(Store.PAIRING, pairing.toStored())
+        store.writeJson(Store.STATE, JSONObject())
+        session = null
+        joined
+    }
+
+    /** @description After a new pairing: tells the webview, fetches, and registers for pushes. @returns the new status */
+    private suspend fun afterPairing(): JSONObject {
         statusChanged()
         // The pairing stands even if this first fetch fails; the status says why, and the next refresh retries.
         refreshNow()
         Push.register(appContext)
-        status()
+        return status()
     }
 
     /** @description A pairing refusal in words for the pairing screen. */
@@ -342,10 +364,214 @@ object Core {
         }
         session = null
         ReminderPlanner.cancelAll(appContext)
-        // Everything goes but the phone's own preferences (alarm-style calendars, snooze, clock).
+        // Everything goes but the phone's own preferences (alarm-style calendars, snooze, clock) and where the
+        // phone's own vault is (a kept vault code goes: it is a secret of the pairing being forgotten).
         val prefs = store.readJson(Store.PREFS)
+        val vault = vaultSetup().afterForget()
         store.clear()
         prefs?.let { store.writeJson(Store.PREFS, it) }
+        if (vault.installed != null) store.writeJson(Store.VAULT, vault.toStored())
+    }
+
+    // ── Joining with a join link, and the phone's own vault ──
+
+    /** How long a vault code lasts when its own info can't be read (`LIMITS.inviteMs`). */
+    private const val VAULT_CODE_MS = 24 * 60 * 60 * 1000L
+
+    /** One vault install at a time: a second tap must not write a second vault. */
+    private val installing = AtomicBoolean(false)
+
+    /** @description A join link, or a refusal in words for the join screen. */
+    private fun joinLinkOf(link: String): JoinLink = parseJoinLink(link)
+        ?: throw CompanionException("bad-payload", "That isn’t a join link. It starts with oxidian://join, or is an address with /join/ in it.")
+
+    /** @description What the server says a join code is for. Asking never uses the code up. */
+    private fun fetchJoinInfo(link: JoinLink): JoinInfo {
+        val answer = try {
+            Api.request("GET", "${link.server}/join/${link.vault}/${link.code}/info")
+        } catch (e: ApiError) {
+            throw CompanionException(e.code, joinMessage(e), e)
+        }
+        return JoinInfo.fromJson(answer) ?: throw CompanionException("server-error", "The server’s answer about this link was incomplete. Try again.")
+    }
+
+    /** @description A join refusal in words for the join screen. */
+    private fun joinMessage(e: ApiError): String = when (e.code) {
+        "invite-used" -> "This link no longer works: it has been used, it has expired, or it was cancelled. Ask for a new one."
+        // The join routes answer 409 for anything unusable, so a 404 is a server from before join links.
+        "not-found" -> "This server doesn’t take join links yet. Ask whoever runs it to update it."
+        "offline" -> "Couldn’t reach the server. Check the connection and try again."
+        "outdated-client" -> "The server needs a newer version of this app."
+        "rate-limited" -> "The server is busy. Try again in a minute."
+        "bad-request" -> "The server refused this link for the app. Ask for a new join link."
+        else -> "Joining failed (${e.code}). Try again."
+    }
+
+    /**
+     * @description The join screen's look at a link before anything is used: where it goes, what the code is for,
+     * and what joining does to the pairing (contract `JoinPreview`).
+     * @param link - `oxidian://join?…` or `https://<server>/join/<vault>/<code>`
+     * @throws CompanionException `bad-payload` for a link that isn't one, or the server's refusal
+     */
+    suspend fun joinInfo(link: String): JSONObject = withContext(Dispatchers.IO) {
+        val target = joinLinkOf(link)
+        val info = fetchJoinInfo(target)
+        JSONObject()
+            .put("server", target.server)
+            .put("vault", target.vault)
+            .put("info", info.toJson())
+            .put("plan", joinPlan(pairing(), target, info).word)
+    }
+
+    /**
+     * @description Redeems a join link (`joinPlan`): pairs (or, when allowed, replaces the pairing) as a phone app
+     * with a limited key, and keeps the answer's vault code for the phone's own vault; or, already paired as the
+     * link's person in its vault, keeps the pairing and keeps the link's own code for the vault.
+     * @param link - the join link
+     * @param deviceName - this phone's name, as Obsidian will list it
+     * @param personName - the person's name, for a link that invites someone new
+     * @param replace - the person agreed that joining replaces the current pairing
+     * @returns the new status
+     * @throws CompanionException `needs-confirmation` when it would replace the pairing without `replace`,
+     *   `bad-request` without a name for a new person, or the server's refusal
+     */
+    suspend fun join(link: String, deviceName: String, personName: String?, replace: Boolean): JSONObject = withContext(Dispatchers.IO) {
+        val target = joinLinkOf(link)
+        val info = fetchJoinInfo(target)
+        when (joinPlan(pairing(), target, info)) {
+            JoinPlan.KEEP -> {
+                keepVaultCode(target, info)
+                statusChanged()
+                return@withContext status()
+            }
+            JoinPlan.REPLACE -> if (!replace) throw CompanionException("needs-confirmation", "This phone is paired with another vault or person. Joining replaces that; confirm it first.")
+            JoinPlan.PAIR -> Unit
+        }
+        val person = personName?.trim()?.take(80)?.ifEmpty { null }
+        if (info.kind == "person" && person == null) throw CompanionException("bad-request", "Type your name, so the others in the vault can tell who joined.")
+        val claim = JSONObject()
+            .put("code", target.code)
+            .put("deviceName", deviceName.trim().take(80).ifEmpty { "Phone" })
+            .put("phone", true)
+        if (info.kind == "person") claim.put("personName", person)
+        val joined = claimAndPair(target.server, target.vault, info.vaultName, claim, ::joinMessage)
+
+        val vaultCode = joined.str("vaultCode")?.let { joinTarget(target.server, target.vault, it, info.vaultName) }
+        if (vaultCode == null) {
+            // REPORT: an older server pairs the app without a code for the phone's vault; the app works, the start
+            // screen just has no vault to offer.
+            Log.e(TAG, "[oxidian-companion] the server's claim answer had no usable vault code")
+        } else {
+            val expires = try {
+                fetchJoinInfo(vaultCode).expires
+            } catch (e: CompanionException) {
+                // RECOVER: the code was just made, so it lasts a device invite's 24 hours from about now.
+                Log.w(TAG, "[oxidian-companion] couldn't read the vault code's own info (${e.code}); assuming 24 hours", e)
+                System.currentTimeMillis() + VAULT_CODE_MS
+            }
+            // Only the expiry is the vault code's own: its maker is the person themselves for a new person's link,
+            // while "ask … for a new link" means whoever invited them.
+            keepVaultCode(vaultCode, info.copy(kind = "device", expires = expires))
+        }
+        afterPairing()
+    }
+
+    /**
+     * @description Keeps a join code (sealed) for the phone's own vault, replacing any kept before.
+     * → NOTE: a code replaced here stays open on the server until it expires (24 hours) or someone cancels it in
+     *   Obsidian's list of open links: the app's limited key may not cancel invites.
+     */
+    private fun keepVaultCode(link: JoinLink, info: JoinInfo) {
+        val sealed = keys.seal(link.code.toByteArray(Charsets.UTF_8))
+        updateVault { it.keeping(PendingVault(link.server, link.vault, info.vaultName, info.by, info.expires, sealed)) }
+    }
+
+    /** @description The phone's vault, as stored. */
+    fun vaultSetup(): VaultSetup = VaultSetup.fromStored(store.readJson(Store.VAULT))
+
+    /** @description Changes the stored vault record under the store's lock. @returns the record as written */
+    private fun updateVault(change: (VaultSetup) -> VaultSetup): VaultSetup {
+        var next = VaultSetup()
+        store.update(Store.VAULT) { json ->
+            next = change(VaultSetup.fromStored(json))
+            val stored = next.toStored()
+            json.keys().asSequence().toList().forEach(json::remove)
+            stored.keys().forEach { json.put(it, stored.get(it)) }
+        }
+        return next
+    }
+
+    /** @description The contract's `VaultSetup`, read fresh (Obsidian may have been installed meanwhile). */
+    fun vaultJson(): JSONObject = vaultSetup().toJson(System.currentTimeMillis(), Obsidian.installed(appContext))
+
+    /**
+     * @description Installs the phone's vault into a picked folder with the kept code, then forgets the code (it
+     * is in the vault's join file now) and remembers where the vault is. The pairing's vault name becomes the
+     * folder's, since that is the vault's name in Obsidian on this phone.
+     * @param tree - the folder the person picked
+     * @returns the contract's `VaultSetup` afterwards
+     * @throws CompanionException `busy`, `no-vault-code` (none kept, it ran out, or it can't be read: then it is dropped), `invite-used` (the server says
+     *   the code can't be used: shown as expired from now on), or `VaultInstaller.install`'s refusals
+     */
+    suspend fun installVault(tree: Uri): JSONObject = withContext(Dispatchers.IO) {
+        if (!installing.compareAndSet(false, true)) throw CompanionException("busy", "The vault is already being installed.")
+        try {
+            val pending = vaultSetup().pending?.takeIf { System.currentTimeMillis() < it.expires }
+                ?: throw CompanionException("no-vault-code", "There’s no code for a vault on this phone any more. Ask for a new join link.")
+            val code = try {
+                String(keys.open(pending.sealedCode), Charsets.UTF_8)
+            } catch (e: GeneralSecurityException) {
+                // A backup restored onto another phone: the Keystore key that sealed it isn't here.
+                throw unreadableVaultCode(e)
+            } catch (e: JSONException) {
+                // The stored record lost its `iv` or `data`.
+                throw unreadableVaultCode(e)
+            } catch (e: IllegalArgumentException) {
+                // Its `iv` or `data` isn't base64 any more.
+                throw unreadableVaultCode(e)
+            }
+            val link = joinTarget(pending.server, pending.vault, code, pending.vaultName) ?: throw unreadableVaultCode(null)
+            // Asked first, so a used or expired code is said as such rather than as a missing download.
+            try {
+                fetchJoinInfo(link)
+            } catch (e: CompanionException) {
+                if (e.code != "invite-used") throw e
+                updateVault { it.codeSpent(System.currentTimeMillis()) }
+                statusChanged()
+                throw CompanionException("invite-used", "The code for the vault no longer works: it was used, it expired, or it was cancelled. Ask ${pending.by.ifEmpty { "whoever invited you" }} for a new join link.", e)
+            }
+            val written = VaultInstaller.install(appContext, tree, link)
+            updateVault { it.installedAt(InstalledVault(written.folder, written.location, written.path, pending.server, pending.vault, System.currentTimeMillis())) }
+            sync.withLock {
+                val paired = pairing()?.takeIf { serverOrigin(it.server) == pending.server && it.vaultId == pending.vault }
+                if (paired != null) store.writeJson(Store.PAIRING, paired.copy(vaultName = written.folder).toStored())
+            }
+            statusChanged()
+            vaultJson()
+        } finally {
+            installing.set(false)
+        }
+    }
+
+    /**
+     * @description A kept vault code that can't be opened or isn't a code: reported, then dropped, so the start
+     * screen stops offering an install that can never work.
+     * @param cause - why it couldn't be opened; null when it opened to something that isn't a code
+     * @returns the refusal for the screen
+     */
+    private fun unreadableVaultCode(cause: Exception?): CompanionException {
+        // REPORT: the person can only ask for a new link; the log keeps why.
+        Log.e(TAG, "[oxidian-companion] the kept vault code can't be used; dropping it", cause)
+        updateVault { it.withoutCode() }
+        statusChanged()
+        return CompanionException("no-vault-code", "The code for the vault can’t be read on this phone. Ask for a new join link.", cause)
+    }
+
+    /** @description Forgets a kept vault code (the person hid the notice that it ran out). @returns the new status */
+    fun forgetVaultCode(): JSONObject {
+        updateVault { it.withoutCode() }
+        statusChanged()
+        return status()
     }
 
     // ── Signing in ──

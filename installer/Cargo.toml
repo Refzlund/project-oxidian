@@ -1,0 +1,53 @@
+# Oxidian's Windows setup program: joins a vault from a join link. See src/main.rs for the flow, and
+# Docs/Easy setup (design).md → "The desktop installer". Not part of the bun workspaces.
+
+[package]
+name = "oxidian-setup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+# HTTPS through Windows' own TLS (SChannel) and certificate store, so a proxy or company root the
+# computer trusts works too; no async runtime.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json"] }
+url = "2.5"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+# preserve_order: obsidian.json is written back with its keys in Obsidian's order.
+serde_json = { version = "1", features = ["preserve_order"] }
+# Stored entries only: the server writes its ready vault uncompressed (server/src/http/zip.ts).
+zip = { version = "9", default-features = false }
+sha2 = "0.11"
+# The folder picker only; every other dialog is plain Win32 (src/ui.rs).
+rfd = { version = "0.18", default-features = false }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dev-dependencies]
+# Tests build stored zips the way the server does.
+zip = { version = "9", default-features = false }

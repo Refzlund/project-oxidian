@@ -20,6 +20,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- "Install the vault on this phone" checks whether Obsidian is installed; Android 11+ hides other apps
+         from an app unless it names them here (vault/Obsidian.kt). -->
+    <queries>
+        <package android:name="md.obsidian" />
+    </queries>
+
     <application
         android:name=".CompanionApp"
         android:icon="@mipmap/ic_launcher"
@@ -36,6 +42,14 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Join links (the join page's "Open in the app"): oxidian://join?s=…&v=…&c=…&n=…. Opening one only
+                 shows the join screen; nothing is used until the person taps Join (core/Launch.kt `launchOf`). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="oxidian" android:host="join" />
             </intent-filter>
         </activity>
 

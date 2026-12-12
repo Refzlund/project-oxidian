@@ -40,6 +40,22 @@ class LaunchTest {
     }
 
     @Test
+    fun aJoinLinkOpensTheJoinScreenRebuiltFromItsFields() {
+        val link = "oxidian://join?s=https%3A%2F%2Fsync.example.com%2F&v=home&c=AbCd1234efGH&n=Family&evil=1"
+        same(
+            """{"to":"join","link":"oxidian://join?s=https%3A%2F%2Fsync.example.com&v=home&c=AbCd1234efGH&n=Family"}""",
+            launchOf(null, link),
+        )
+        // A tap's own Launch wins over the address.
+        same("""{"to":"day","day":"2026-12-09"}""", launchOf("""{"to":"day","day":"2026-12-09"}""", link))
+        // Anything else at the address is ignored: a pairing link, a broken join link, a web page.
+        assertNull(launchOf(null, "oxidian://pair?s=https%3A%2F%2Fa.b&v=v&c=c"))
+        assertNull(launchOf(null, "oxidian://join?s=javascript%3Aalert(1)&v=home&c=AbCd1234efGH"))
+        assertNull(launchOf(null, "https://sync.example.com/join/home/AbCd1234efGH"))
+        assertNull(launchOf(null, null))
+    }
+
+    @Test
     fun buildersMakeWhatTheParserAccepts() {
         for (launch in listOf(Launches.day("2026-01-02"), Launches.event("f", null), Launches.new(null), Launches.write("2026-01-02"), Launches.pickNote(3), Launches.widgetSettings(3), Launches.note("f"))) {
             same(launch.toString(), parseLaunch(launch.toString()))

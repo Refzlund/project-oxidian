@@ -7,8 +7,9 @@ import org.json.JSONObject
 	──────────────────────────────
 	   Where a tap wants the app to go
 	──────────────────────────────
-	A widget or a notification opens MainActivity with a `Launch` (contract.ts) as a JSON string extra.
-	The webview asks for it once with `takeLaunch`, or gets it as a `launch` event when it's already open.
+	A widget or a notification opens MainActivity with a `Launch` (contract.ts) as a JSON string extra; a
+	join link (`oxidian://join?…`) opens it with the link as its address (`launchOf`). The webview asks for
+	it once with `takeLaunch`, or gets it as a `launch` event when it's already open.
 
 	→ KEY: an extra from an Intent is outside input (any app can start the exported MainActivity), so it
 	  is checked against the contract's shapes and rebuilt field by field before it reaches the webview.
@@ -43,7 +44,22 @@ object Launches {
 
     /** @description Open a note in the app's reader. */
     fun note(fileId: String): JSONObject = JSONObject().put("to", "note").put("fileId", fileId)
+
+    /** @description Open the join screen on a join link, rebuilt from its checked fields. */
+    fun join(link: JoinLink): JSONObject = JSONObject().put("to", "join").put("link", appJoinLink(link))
 }
+
+/**
+ * @description Where an Intent wants the app to go: its Launch extra (a widget or notification), else its
+ * address when that is a join link (`oxidian://join?…`, the join page's "Open in the app").
+ * → KEY: the address is outside input like the extra (any app or web page can open it). Only a link that parses
+ *   reaches the webview, rebuilt; the join screen asks the person before anything is used.
+ * @param extra - the `LAUNCH_EXTRA` text, or null
+ * @param data - the Intent's address (`getDataString()`), or null
+ * @returns the Launch, or null when the Intent carries neither
+ */
+fun launchOf(extra: String?, data: String?): JSONObject? =
+    parseLaunch(extra) ?: data?.let(::parseAppJoinLink)?.let(Launches::join)
 
 /**
  * @description Checks a Launch from an Intent extra and rebuilds it with only the contract's fields.

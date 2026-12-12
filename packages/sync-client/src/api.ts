@@ -7,7 +7,9 @@ import {
 	type CommitResult,
 	type Device,
 	type FileMeta,
+	type InviteKind,
 	type LogEntry,
+	type OpenInvite,
 	type NoteHead,
 	type PathSetting,
 	type Person,
@@ -62,10 +64,10 @@ export async function claimInvite(
 	fetcher: Fetch,
 	server: string,
 	vault: string,
-	body: { code: string; personName?: string; deviceName: string },
+	body: { code: string; personName?: string; deviceName: string; phone?: boolean },
 	keys: Keys
-): Promise<DeviceInfo> {
-	const joined = await request<{ personId: string; deviceId: string }>(fetcher, vaultUrl(server, vault, 'claim'), {
+): Promise<DeviceInfo & { vaultCode?: string; folders?: string[] }> {
+	const joined = await request<{ personId: string; deviceId: string; vaultCode?: string; folders?: string[] }>(fetcher, vaultUrl(server, vault, 'claim'), {
 		method: 'POST',
 		body: JSON.stringify({ ...body, publicKey: await keys.publicKey() })
 	});
@@ -138,9 +140,19 @@ export class Api {
 		return this.url(`socket?ticket=${encodeURIComponent(ticket)}`).replace(/^http/, 'ws');
 	}
 
-	/** `folders`: for a widget, the only folders its key sees and changes. */
-	invite = (kind: 'person' | 'device' | 'widget', admin = false, folders?: string[]) =>
-		this.authed<{ code: string }>('invites', { method: 'POST', body: JSON.stringify({ kind, admin, folders }) }).then((r) => r.code);
+	/**
+	 * `folders`: for a widget, the only folders its key sees and changes. `to.personId`: whose device a 'device' or
+	 * 'widget' code adds (someone else's needs an admin). `to.vaultName`: this vault's folder name, which a join page
+	 * suggests for the new device's vault.
+	 */
+	invite = (kind: InviteKind, admin = false, folders?: string[], to: { personId?: string; vaultName?: string } = {}) =>
+		this.authed<{ code: string }>('invites', { method: 'POST', body: JSON.stringify({ kind, admin, folders, ...to }) }).then((r) => r.code);
+
+	/** Unused invites: all of them for an admin, otherwise the caller's own. */
+	openInvites = () => this.authed<{ invites: OpenInvite[] }>('invites').then((r) => r.invites);
+
+	/** `codeOrId`: an invite's code (its maker) or its `OpenInvite.id` (anyone allowed to cancel it). */
+	cancelInvite = (codeOrId: string) => this.authed('invites/cancel', { method: 'POST', body: JSON.stringify({ code: codeOrId }) });
 
 	people = () => this.authed<{ people: Person[]; devices: Device[] }>('people');
 

@@ -61,6 +61,18 @@ export async function listen<E extends keyof NativeEvents>(event: E, handler: (p
 	}
 }
 
+/**
+ * @description The sentence a failed `call` carries, for the screen. The native side rejects with words for a
+ * person, which arrive as `<method>: [<code>] - <sentence>` (`call` adds the method; Tauri's Android bridge adds
+ * the code); both are taken off here.
+ * @param error - what `call` threw
+ * @example failureText(new Error('join: [invite-used] - This link no longer works.')) → 'This link no longer works.'
+ */
+export function failureText(error: unknown): string {
+	const text = error instanceof Error ? error.message : String(error)
+	return text.replace(/^[A-Za-z]+:\s*/, '').replace(/^\[[\w-]+\]\s*-\s*/, '')
+}
+
 /** @description Sends (or queues offline) one edit; shorthand for `call('command', { cmd })`. */
 export function sendCommand(cmd: Command) {
 	return call('command', { cmd })

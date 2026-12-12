@@ -8,10 +8,14 @@ import {
 	fromBase64,
 	parse,
 	ClientMessage,
+	OXIDIAN_PLUGIN_ID,
 	PROTOCOL_VERSION,
 	SyncError,
 	toBase64,
 	type CommitOp,
+	type InviteKind,
+	type JoinInfo,
+	type OpenInvite,
 	type CommitResult,
 	type FileMeta,
 	type Level,
@@ -42,7 +46,11 @@ import { NoteSegments } from './segments';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { inFolders, People, type Joined } from './people';
-import { getFile, handedFrom, pathKey, type FileRow } from './rows';
+import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
+
+/** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
+export { OXIDIAN_PLUGIN_ID };
+export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
 import { Sharing } from './sharing';
 import type { Rule } from '@oxidian/access';
 import { embedsOf, type WorkerFacts } from './files';
@@ -422,10 +430,10 @@ export class VaultCore {
 		return this.people.setup(personName, deviceName, publicKey);
 	}
 
-	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, vault?: string, recoveryHash?: string): Joined {
+	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, vault?: string, recoveryHash?: string, phone?: boolean): Joined {
 		if (vault) this.rememberVault(vault);
 		const joined = this.sql.tx(() => {
-			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash);
+			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash, phone === true);
 			this.sharing.addPerson(j.personId);
 			return j;
 		});
@@ -540,6 +548,11 @@ export class VaultCore {
 	deviceKey(deviceId: string): { publicKey: string; personId: string } | null {
 		const d = this.people.device(deviceId);
 		return d && !d.revoked ? { publicKey: d.public_key, personId: d.person_id } : null;
+	}
+
+	/** After the Worker checked a session's signature: the device is seen now (shown in settings). */
+	signedIn(deviceId: string): void {
+		this.people.seen(deviceId);
 	}
 
 	/** A widget app's limited key may only use its own calls (see rpc.ts); this refuses it everything else. */
@@ -892,8 +905,34 @@ export class VaultCore {
 		return this.sharing.previewNewcomer();
 	}
 
-	invite(p: Principal, kind: 'person' | 'device' | 'widget', admin?: boolean, folders?: string[]): string {
-		return this.people.invite(this.people.authorize(p), kind, admin, folders);
+	invite(p: Principal, kind: InviteKind, admin?: boolean, folders?: string[], personId?: string, vaultName?: string): string {
+		return this.people.invite(this.people.authorize(p), kind, admin, folders, personId, vaultName);
+	}
+
+	openInvites(p: Principal): OpenInvite[] {
+		return this.people.openInvites(this.people.authorize(p));
+	}
+
+	cancelInvite(p: Principal, code: string): void {
+		this.people.cancelInvite(this.people.authorize(p), code);
+	}
+
+	/** Before sign-in: what a join page may show about a code (null when it can't be used). Never uses it up. */
+	peekInvite(code: string): JoinInfo | null {
+		return typeof code === 'string' ? this.people.peek(code) : null;
+	}
+
+	/**
+	 * Before sign-in, for a join page holding a usable code: the chunks of one of Oxidian's own code files as the
+	 * vault has them, so a new device starts with the version the vault's other devices run. Null when the code
+	 * can't be used or the vault has no such file (no device has synced Oxidian's code yet).
+	 */
+	joinPluginFile(code: string, name: string): { chunks: { hash: string; size: number }[]; size: number } | null {
+		if (!this.peekInvite(code) || !OXIDIAN_CODE_FILES.includes(name)) return null;
+		const path = `${this.configDir}/plugins/${OXIDIAN_PLUGIN_ID}/${name}`;
+		const row = this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0', pathKey(path, 'vault', ''))[0];
+		if (!row || row.kind !== 'blob') return null;
+		return { chunks: chunksOf(this.sql, row.file_id, row.content_version ?? row.version), size: row.size };
 	}
 
 	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */
@@ -921,9 +960,11 @@ export class VaultCore {
 		this.people.cancelRecovery(this.people.authorize(p));
 	}
 
+	/** Everyone in the vault; devices (with when each was last seen) are everyone's for an admin, else the caller's own. */
 	listPeople(p: Principal) {
-		this.people.authorize(p);
-		return this.people.list();
+		const reader = this.people.authorize(p);
+		const all = this.people.list();
+		return reader.admin ? all : { people: all.people, devices: all.devices.filter((d) => d.personId === reader.person) };
 	}
 
 	revokeDevice(p: Principal, deviceId: string): void {
