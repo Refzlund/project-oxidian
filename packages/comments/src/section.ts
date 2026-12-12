@@ -51,7 +51,12 @@ export const commentsOpener = '<!-- oxidian-comments';
 
 const commentsStart = /^ {0,3}<!-- oxidian-comments\s*$/;
 const formatStart = /^ {0,3}<!-- oxidian-format\s*$/;
-const sectionEnd = '-->';
+
+/** The line that closes a section, once trimmed. */
+export const sectionEnd = '-->';
+
+/** Whether a line (its ending allowed) opens a comments section. */
+export const opensCommentsSection = (line: string) => commentsStart.test(line);
 const fenceOpen = /^ {0,3}(`{3,}|~{3,})/;
 
 /** A line of the note's text with its offsets. */
@@ -103,7 +108,7 @@ function oxidianSections(lines: readonly TextLine[]): FoundSection[] {
 			continue;
 		}
 
-		const kind = commentsStart.test(text) ? 'comments' : formatStart.test(text) ? 'format' : null;
+		const kind = opensCommentsSection(text) ? 'comments' : formatStart.test(text) ? 'format' : null;
 		if (!kind) continue;
 		let last = n + 1;
 		while (last < lines.length && lines[last].text.trim() !== sectionEnd) last++;
