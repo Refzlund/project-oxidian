@@ -5,8 +5,10 @@ import { drawingValues } from '../../drawings/values'
 import { evaluateNote, type NoteContext } from '../evaluate'
 import type { Resolver } from '../expression'
 import { findQuery } from '../query'
+import { answerNotice, answerText, answerToWrite } from '../render'
 import { scan } from '../scan'
 import { answerPlaceAfterMaths, calculateLatex } from './calculate'
+import { answerInsertChange } from '../answer-actions'
 
 const context: NoteContext = { external: () => ({ error: 'No such' }), isThisNote: () => false }
 
@@ -106,9 +108,10 @@ describe('maths regions in a note ask for their answers', () => {
 	test('no plain calculation ever ends at the = maths asks with: before it comes the closing $, never note maths', () => {
 		// The premise that lets the scanner add maths' queries without taking any calculation's `=` away.
 		for (const line of ['$x$ =', '3 + $x$ =', '$a * 2$ =', '$$2$$ =', '$2 + $x$ =', '**$a = 3** $a$ =']) expect(findQuery(line)).toBeNull()
+		// Only a calculation holding the maths as a value takes that `=`, and then the maths asks nothing by itself.
 		const note = '**$x = 5**\n3 + $x$ ='
 		expect(scan(note).queries.filter((q) => q.end === note.length)).toHaveLength(1)
-		expect(answers(note)).toEqual([['x', 5]])
+		expect(answers(note)).toEqual([['3 + $x$', 8]])
 	})
 
 	test('maths inside a comment running over lines asks for nothing', () => {
@@ -123,5 +126,123 @@ describe('maths regions in a drawing text box', () => {
 		const noteScan = scan(note)
 		const values = drawingValues(noteScan.drawings![0], evaluateNote(noteScan, context))
 		expect(values.answers.get('a')?.map((a) => a.result)).toEqual([{ value: 1.5 }])
+	})
+})
+
+/** A note's text with its last answer written in, through the change Tab, a click and the answer menu all make. */
+function written(note: string): string {
+	const answer = evaluateNote(scan(note), context).answers.at(-1)!
+	const { from, to, insert } = answerInsertChange(answer, { text: note, query: answer.query, inCode: false }, false)!
+	return note.slice(0, from) + insert + note.slice(to)
+}
+
+/** What shows in a failed answer's place (`answerNotice`), for each answer of a note. */
+function notices(note: string): (string | null)[] {
+	return evaluateNote(scan(note), context).answers.map(answerNotice)
+}
+
+describe('a trailing = inside the formula asks for the answer', () => {
+	test('$1/2=$ and $\\frac12=$ answer as $\\frac12$ = does, after the closing $', () => {
+		expect(answers('$1/2=$')).toEqual([['1/2', 0.5]])
+		expect(answers('$\\frac12=$')).toEqual([['\\frac12', 0.5]])
+		expect(answers('$\\frac12 =$')).toEqual([['\\frac12', 0.5]])
+		expect(answers('$$\\frac12=$$')).toEqual([['\\frac12', 0.5]])
+		expect(answers('**$a = 3**\n$a^2=$')).toEqual([['a^2', 9]])
+		expect(scan('$\\frac12=$').queries).toEqual([
+			{ expression: '\\frac12', start: 0, end: 10, answerAt: 10, needsSpace: true, latex: 'inline', equalsInMaths: { from: 8, to: 9 } }
+		])
+		// In bold, the answer goes before the closing marker, as for `$x$ =`.
+		expect(scan('**$\\frac12=$**').queries[0]).toMatchObject({ end: 12, answerAt: 12, needsSpace: true })
+	})
+
+	test('writing the answer moves the = out: the note holds $\\frac12$ = 0.5', () => {
+		expect(written('$\\frac12=$')).toBe('$\\frac12$ = 0.5')
+		expect(written('$1/2 =$ ')).toBe('$1/2$ = 0.5')
+		expect(written('$\\frac12$ =')).toBe('$\\frac12$ = 0.5')
+		expect(written('2 + 2 =')).toBe('2 + 2 = 4')
+		// Written, it asks for nothing more.
+		expect(answers(written('$\\frac12=$'))).toEqual([])
+	})
+
+	test('after a calculation it asks for the whole calculation, as the editor’s paired $ leaves it', () => {
+		expect(answers('1 + $\\frac12=$')).toEqual([['1 + $\\frac12=$', 1.5]])
+		expect(answers('$\\frac12$ + $\\frac14=$')).toEqual([['$\\frac12$ + $\\frac14=$', 0.75]])
+		// `\cdot` outside maths is prose, so only the formula asks, as after `Half:`.
+		expect(answers('2 \\cdot $\\frac12=$')).toEqual([['\\frac12', 0.5]])
+		expect(answers('2 * $\\frac12 =$ ')).toEqual([['2 * $\\frac12 =$', 1]])
+		expect(written('1 + $\\frac12=$')).toBe('1 + $\\frac12$ = 1.5')
+		// Typeset text there too: no marker.
+		expect(notices('1 + $f(x)=$')).toEqual([null])
+	})
+
+	test('only an = that is the last character counts: $E=mc^2$ and comparisons stay text', () => {
+		for (const note of ['$E=mc^2$', '$x==$', '$x<=$', '$x\\ge=$', '$a:=$', '$=$', '$\\frac12=$ and more', '$\\frac12=$ = 0.5', '`$\\frac12=$`']) {
+			expect([note, answers(note)]).toEqual([note, []])
+		}
+	})
+
+	test('a formula that doesn’t calculate is typeset text: no answer and no marker', () => {
+		expect(notices('$f(x)=$')).toEqual([null])
+		expect(notices('**$x = 2**\n$f(x)=$')).toEqual([null])
+		expect(notices('$\\frac{1}{=$')).toEqual([null])
+		expect(notices('$a^2+b^2=$')).toEqual([null])
+		// Its letters assigned, a real failure says why.
+		expect(notices('**$a = 0**\n$1/a=$')).toEqual([' ?'])
+		expect(notices('$1/0=$')).toEqual([' ?'])
+	})
+})
+
+describe('a formula inside a calculation is the value it works out to', () => {
+	test('EXACTLY($\\frac12*\\frac13$) = is 1/6 exact, and $\\frac12$ + 1 = is 1.5', () => {
+		const [[, sixth]] = answers('EXACTLY($\\frac12*\\frac13$) =')
+		expect(sixth).toMatchObject({ kind: 'exact', num: 1n, den: 6n })
+		expect(answers('$\\frac12$ + 1 =')).toEqual([['$\\frac12$ + 1', 1.5]])
+		expect(answers('Total: 2 * $\\sqrt{9}$ - $1/2$ =')).toEqual([['2 * $\\sqrt{9}$ - $1/2$', 5.5]])
+		expect(answers('**$x = 5**\n3 + $x$ =')).toEqual([['3 + $x$', 8]])
+		expect(answers('**$a = 3**\n$\\frac12$ + $a =')).toEqual([['$\\frac12$ + $a', 3.5]])
+		expect(scan('$\\frac12$ + 1 =').queries).toEqual([
+			{ expression: '$\\frac12$ + 1', start: 0, end: 15, answerAt: 15, needsSpace: true, maths: [{ from: 0, to: 9, latex: '\\frac12', display: false }] }
+		])
+	})
+
+	test('a variable $a Obsidian reads as maths is still the variable', () => {
+		// `$a+$` is maths to Obsidian, but the `$` after it is the variable's: the line stays the calculation it was.
+		expect(answers('**$a = 3** **$b = 4**\n$a+$b =')).toEqual([['$a+$b', 7]])
+		expect(answers('**$a = 3**\n$a$ and $a * 2 =')).toEqual([['$a * 2', 6]])
+		// Right after an assignment's `=` the formula isn't read into the calculation: the variable would never get it.
+		expect(answers('**$r = $\\frac12$ + 1 =**').filter(([expression]) => String(expression).includes('+ 1'))).toEqual([])
+		// A formula's stand-in never runs into a name written straight after it, which would read as another variable.
+		expect(answers('**$b = 3**\n$\\frac12$b + 1 =')).toEqual([])
+	})
+
+	test('a formula in the calculation that can’t be read is its error, and the calculation shows why', () => {
+		expect(answers('$\\frac{1}{$ + 1 =')).toEqual([['$\\frac{1}{$ + 1', 'A { is never closed']])
+		expect(notices('$\\frac{1}{$ + 1 =')).toEqual([' ?'])
+	})
+})
+
+describe('a calculation that asked and failed shows why, quietly', () => {
+	test('a muted ? in the answer’s place, its reason on hover, never written', () => {
+		const [answer] = evaluateNote(scan('2 * $E ='), context).answers
+		expect(answerNotice(answer)).toBe(' ?')
+		expect(answer.result).toEqual({ error: '$E is not assigned above this line' })
+		expect(answerText(answer)).toBeNull()
+		expect(answerToWrite(answer, '', '', false)).toBeNull()
+		expect(notices('$E$ =')).toEqual([' ?'])
+		expect(notices('$\\frac{1}{$ =')).toEqual([' ?'])
+		expect(notices('$E$=')).toEqual([' ?'])
+	})
+
+	test('no marker for prose ending in =, a = formula (its text is marked), an answer, or one written', () => {
+		expect(notices('The meeting is at noon =')).toEqual([])
+		expect(notices('Is this right? =')).toEqual([])
+		expect(notices('=SUM(1, "a") =')).toEqual([null])
+		expect(notices('2 + 2 =')).toEqual([null])
+		expect(notices('$\\frac12$ = 0.5')).toEqual([])
+	})
+
+	test('no marker while an answer is still being worked out', () => {
+		const answer = { query: scan('1 + 1 =').queries[0], result: { error: 'Working', job: { key: 'k', state: 'working', quiet: false } } }
+		expect(answerNotice(answer as never)).toBeNull()
 	})
 })

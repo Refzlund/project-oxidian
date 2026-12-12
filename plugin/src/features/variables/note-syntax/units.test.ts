@@ -65,7 +65,8 @@ describe("the task note's examples", () => {
 		expect(answerText(answer)).toBeNull()
 		expect(answerNotice(answer)).toBe(' no rates yet')
 		const [other] = evaluateNote(scan('5 m + 2 s ='), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
-		expect(answerNotice(other)).toBeNull()
+		// Any other failure shows the muted "?", its reason on hover (`answerNotice`).
+		expect(answerNotice(other)).toBe(' ?')
 	})
 
 	test('a variable keeps its unit through later lines', () => {

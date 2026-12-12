@@ -264,5 +264,7 @@ describe('inside EXACTLY against outside', () => {
 		expect(corpus.formulas.length).toBeGreaterThan(5000)
 		expect(corpus.texts.length).toBeGreaterThan(1000)
 		expect(differences(corpus.formulas, corpus.texts).slice(0, 20)).toEqual([])
-	})
+		// → NOTE: over 5000 formulas, each worked out twice, so it grows with the registry: about 5 s
+		// on a busy machine, past bun's 5 s default. The budget is for that, not for a hang.
+	}, 30_000)
 })
