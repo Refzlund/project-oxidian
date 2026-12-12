@@ -105,7 +105,8 @@
 	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { paperClass, paperOf } from './paper'
-	import { isPdfPart, linkLabel } from './pdf-element'
+	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
+	import DrawingPdf from './DrawingPdf.svelte'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -1584,7 +1585,13 @@
 				enterChart(hit)
 				return
 			}
-			if (isImage(hit) || isIcon(hit) || isPdfPart(hit)) return
+			// A PDF part opens its PDF at the region or passage it shows.
+			if (isPdfPart(hit)) {
+				const target = pdfPartTarget(hit.link)
+				if (target) host.openLink(target, e.ctrlKey || e.metaKey)
+				return
+			}
+			if (isImage(hit) || isIcon(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -3460,6 +3467,12 @@
 			selected = into && tops.length ? new Set(tops) : madeIds
 			return
 		}
+		// A PDF region or page embed, or a quote callout with its source: a `pdf` or `quote` element.
+		const part = pdfPartFromPaste(text)
+		if (part) {
+			pastePdfPart(part, point)
+			return
+		}
 		if (into && text.trim() && !parseChartEmbed(text)) {
 			pasteAsIdeas(into, text)
 			return
@@ -3495,6 +3508,17 @@
 		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - 120, y: at.y, w: 240, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke })
 		commit([...elements, el])
 		selected = new Set([el.id])
+	}
+
+	/** A pasted PDF part, centred where asked (`point`, world) or in the middle of the view, and picked. */
+	function pastePdfPart(part: PastedPdfPart, point?: Point) {
+		if (!svg) return
+		const at = point ?? viewCentre()
+		const box = { id: newId(), x: at.x - part.w / 2, y: at.y - part.h / 2, w: part.w, h: part.h }
+		const el: DrawingElement = hostCreated(part.type === 'pdf' ? { ...box, type: 'pdf', link: part.link } : { ...box, type: 'quote', text: part.text, link: part.link, fontSize: 16 })
+		commit([...elements, el])
+		selected = new Set([el.id])
+		tool = 'select'
 	}
 
 	/**
@@ -4813,12 +4837,8 @@
 		{:else if isPlot(el)}
 			<DrawingPlot element={el} context={session.chartContext} version={session.valuesVersion} overrides={plotOverrides[el.id] ?? {}} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
 		{:else if isPdf(el)}
-			<!-- A region of a PDF's page. → TODO(PDFs epic, "Rectangles, pages and page ranges"): drawn from the
-			     PDF; until then, a place showing what it links to. -->
-			<g transform={transformOf(el)} class="oxidian-drawing-pdf">
-				<rect x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} rx="4" />
-				<text x={el.x + el.w / 2} y={el.y + el.h / 2} text-anchor="middle" dominant-baseline="middle">{linkLabel(el.link)}</text>
-			</g>
+			<!-- A region or page of a PDF, drawn from the PDF at the density it's shown at. -->
+			<DrawingPdf element={el} sourcePath={session.path ?? ''} zoom={mode === 'edit' ? camera.zoom : 1} transform={transformOf(el)} />
 		{:else if isQuote(el)}
 			<!-- A quote: its words as a text box shows them, and its source in a muted line under them. -->
 			<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>

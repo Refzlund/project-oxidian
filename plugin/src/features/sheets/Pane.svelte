@@ -109,6 +109,10 @@
 									>{/if}{/if}{/snippet}
 						<span class="oxidian-sheet-text">{@render emphasized(emphasisLayers(cell.emphasis), 0, written)}</span>
 					{/if}
+					{#if cell.source}
+						<!-- A quote cell's source (`pdf-parts.ts`): small in the corner, named on hover, opened by a click (`GridInput.onClick`). -->
+						<a class="internal-link oxidian-sheet-quote-source" data-href={cell.source.href} href={cell.source.href} aria-label={cell.source.label} data-tooltip-position="top">{cell.source.label}</a>
+					{/if}
 					{#if cell.inconsistent}
 						<!-- Excel's green corner mark for a formula breaking its neighbours' pattern; the reason shows on hover. -->
 						<span

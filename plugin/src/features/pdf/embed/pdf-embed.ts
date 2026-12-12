@@ -1,0 +1,413 @@
+import { EditorView } from '@codemirror/view'
+import { Component, Menu, Notice, setIcon, type TFile } from 'obsidian'
+import type { EmbedContext } from '../../../shared/embeds'
+import { parseTarget } from '../core/link'
+import type { Annotation, EmbedLayer, PdfTarget } from '../core/types'
+import { readGeometries, PdfPasswordCancelled } from '../render/pdfjs'
+import { displaySize } from '../core/coords'
+import { pageMarks } from './layers'
+import { lookFilter, type EmbedLook } from './look'
+import { isCancelled, PagePicture } from './picture'
+import { embedPlan, locateEmbed, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPlan } from './plan'
+import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
+
+/*
+	──────────────────────────────
+	     `![[Paper.pdf#…]]` embeds
+	──────────────────────────────
+	Oxidian's embed of a PDF (design → Rectangles, pages and page ranges), drawn for Reading view, Live Preview,
+	hover previews and Canvas file cards through the wrapped `pdf` embed creator (`shared/embeds.ts`):
+	- a region (`#page=3&rect=…`): exactly that part of the page, at its actual size (or `|N` wide), sharp;
+	- one page (`#page=3`): the page, as wide as the note (or `|N`);
+	- a range or list (`#page=3-5`, `#page=3,5,9-11`) or the whole PDF: a box scrolling through its pages,
+	  `&height=` tall or one page tall, drawing only the pages near its view.
+	Annotations are drawn over the pages by layer (`&annotations=`, else the `embedLayers` setting), follow the
+	companion note live, and the right-click menu switches layers by rewriting the link in the note.
+
+	→ KEY: the pencil opens the PDF view at the target. Editing in place (the drawing embed's way) isn't built:
+	  the view's editor needs the companion store, which is the PDF view's; this embed only reads the note.
+	→ GOTCHA: the embed's link is found in its note by Live Preview's position, or by Reading view's section
+	  line (tagged on the embed by `register.ts`), never guessed between identical links. In Canvas, layer
+	  changes last until the card is drawn again: the card's subpath is the canvas's own to save.
+*/
+
+/** How each layer is named in the menu. */
+const layerNames: Record<EmbedLayer, string> = {
+	highlights: 'Highlights',
+	ink: 'Ink',
+	shapes: 'Shapes',
+	text: 'Text and snippets',
+	comments: 'Comments',
+	bookmarks: 'Bookmarks',
+	covers: 'Cleared areas'
+}
+
+/** Points to CSS pixels at actual size (96 dpi; a point is 1/72 inch). */
+const actualSize = 96 / 72
+
+/** What Obsidian passes an embed creator, beyond the container (see `shared/embeds.ts`). */
+type Context = EmbedContext & { sourcePath?: string; linktext?: string }
+
+export class PdfEmbed extends Component {
+	readonly containerEl: HTMLElement
+	#box: HTMLDivElement
+	#status: HTMLDivElement
+	#target: PdfTarget
+	/** Layers shown now: the link's, or toggled here when the link couldn't be rewritten. */
+	#layers: Set<EmbedLayer>
+	#opened: OpenedPdf | null = null
+	#plan: EmbedPlan | null = null
+	#annotations: Annotation[] = []
+	#look: EmbedLook
+	#filter: ReturnType<typeof lookFilter>
+	/** The pictures shown, by their page's index in the plan. */
+	#pictures = new Map<number, PagePicture>()
+	#teardown: (() => void)[] = []
+	#loads = 0
+	#started = false
+	/** Between `onload` and `onunload`. */
+	#alive = false
+	#resizeTimer: number | null = null
+
+	constructor(
+		private embeds: PdfEmbeds,
+		private ctx: Context,
+		private file: TFile,
+		private subpath: string
+	) {
+		super()
+		this.containerEl = ctx.containerEl
+		this.containerEl.addClass('oxidian-pdf-embed')
+		this.#target = parseTarget(subpath)
+		this.#layers = shownLayers(this.#target, embeds.layersSetting)
+		this.#filter = lookFilter(this.containerEl.ownerDocument)
+		this.#look = embeds.look(this.containerEl)
+		this.#filter.update(this.#look)
+		this.#box = this.containerEl.createDiv({ cls: 'oxidian-pdf-embed-box' })
+		this.#box.appendChild(this.#filter.el)
+		this.#status = this.containerEl.createDiv({ cls: 'oxidian-pdf-embed-status' })
+		this.#addActions()
+	}
+
+	onload(): void {
+		this.#alive = true
+		this.register(this.embeds.watch(this.file.path, (change) => this.#changed(change)))
+		this.register(
+			this.embeds.onLook(() => {
+				this.#look = this.embeds.look(this.containerEl)
+				this.#filter.update(this.#look)
+				for (const picture of this.#pictures.values()) picture.setLook(this.#look)
+			})
+		)
+		this.registerDomEvent(this.containerEl, 'contextmenu', (e) => this.#menu(e))
+		const resize = new ResizeObserver(() => this.#resized())
+		resize.observe(this.#box)
+		this.register(() => resize.disconnect())
+	}
+
+	/** Obsidian asks for the file to be drawn (again, after a change Obsidian noticed itself). */
+	async loadFile(): Promise<void> {
+		if (this.#started) return
+		this.#started = true
+		await this.#open()
+	}
+
+	onunload(): void {
+		this.#alive = false
+		this.#close()
+		if (this.#resizeTimer !== null) window.clearTimeout(this.#resizeTimer)
+	}
+
+	/* ── Opening ─────────────────────────────────────────────────────────── */
+
+	async #open(): Promise<void> {
+		const load = ++this.#loads
+		const current = () => load === this.#loads && this.#alive
+		this.#close()
+		if (this.embeds.waitingForDownload(this.file)) {
+			this.#say('This PDF isn’t on this device yet. It’s downloading…')
+			return
+		}
+		let opened: OpenedPdf
+		try {
+			opened = await this.embeds.open(this.file)
+		} catch (error) {
+			if (!current()) return
+			if (error instanceof PdfPasswordCancelled) this.#say('This PDF is protected by a password.', ['Open it to unlock', () => this.#openHere(false)])
+			else {
+				console.error(`[Oxidian] PDFs: ${this.file.path} could not be opened for its embed`, error)
+				this.#say(`This PDF couldn’t be shown: ${error instanceof Error ? error.message : String(error)}`)
+			}
+			return
+		}
+		if (!current()) {
+			opened.release()
+			return
+		}
+		this.#opened = opened
+		this.#annotations = await this.#readAnnotations()
+		if (!current()) return
+		// `|N`: Live Preview sets the size only after making the embed, so it's read now, not when made.
+		const width = Number(this.containerEl.getAttribute('width'))
+		this.#box.style.width = width > 0 ? `${width}px` : ''
+		const plan = embedPlan(this.#target, opened.doc.numPages)
+		this.#plan = plan
+		this.#say(null)
+		if (plan.kind === 'region') void this.#showOne(plan.page, plan.rect, true)
+		else if (!plan.pages.length) this.#say(`This PDF has ${opened.doc.numPages} pages: the page this embed shows isn’t in it.`)
+		else if (!plan.scroll) void this.#showOne(plan.pages[0], null, false)
+		else this.#showPages(plan.pages)
+	}
+
+	/** Lets go of the document and everything drawn from it. */
+	#close(): void {
+		for (const picture of this.#pictures.values()) picture.destroy()
+		this.#pictures.clear()
+		for (const stop of this.#teardown.splice(0)) stop()
+		this.#box.querySelectorAll(':scope > :not(svg)').forEach((el) => el.remove())
+		this.#opened?.release()
+		this.#opened = null
+		this.#plan = null
+	}
+
+	async #readAnnotations(): Promise<Annotation[]> {
+		try {
+			return await this.embeds.annotations(this.file)
+		} catch (error) {
+			// (Recovered: the pages show without their annotations, and the next change of the note tries again.)
+			console.error(`[Oxidian] PDFs: the annotations of ${this.file.path} could not be read for its embed`, error)
+			return []
+		}
+	}
+
+	#changed(change: PdfChange): void {
+		if (!this.#started) return
+		if (change === 'pdf') {
+			void this.#open()
+			return
+		}
+		void this.#readAnnotations().then((annotations) => {
+			this.#annotations = annotations
+			this.#redrawMarks()
+		})
+	}
+
+	/* ── Drawing ─────────────────────────────────────────────────────────── */
+
+	/** A region, or one page: a single picture, as wide as the note (a region at its actual size), or `|N`. */
+	async #showOne(page: number, rect: [number, number, number, number] | null, region: boolean): Promise<void> {
+		const opened = this.#opened
+		if (!opened) return
+		const holder = this.#box.createDiv({ cls: ['oxidian-pdf-embed-single', region ? 'is-region' : 'is-page'] })
+		const picture = this.#picture(holder, 0, page, rect)
+		const size = await this.#load(picture)
+		if (!size || this.#opened !== opened) {
+			if (this.#opened === opened && !size) this.#say(`The region this embed shows isn’t on page ${page}.`)
+			return
+		}
+		holder.style.aspectRatio = `${size.w} / ${size.h}`
+		if (region && !this.#box.style.width) holder.style.width = `${size.w * actualSize}px`
+		this.#drawMarks(0, page)
+		this.#render(0)
+	}
+
+	/** Several pages: a scrolling box, one page tall unless the link gives `&height=`; pages near its view drawn. */
+	#showPages(pages: number[]): void {
+		const opened = this.#opened
+		if (!opened) return
+		const scroller = this.#box.createDiv({ cls: 'oxidian-pdf-embed-scroller', attr: { tabindex: '0', 'aria-label': `${this.file.basename}, ${pages.length} pages` } })
+		if (this.#target.height) scroller.style.height = `${this.#target.height}px`
+		const list = scroller.createDiv({ cls: 'oxidian-pdf-embed-pages' })
+		const slots = pages.map((page) => list.createDiv({ cls: 'oxidian-pdf-embed-slot', attr: { 'data-page': String(page) } }))
+
+		// Every page's shape, page 1's standing in until each is read (a 1,000-page PDF opens at once).
+		void readGeometries(opened.doc, (geometries) => {
+			if (this.#opened !== opened) return
+			pages.forEach((page, i) => {
+				const size = displaySize(geometries[page - 1] ?? geometries[0])
+				slots[i].style.aspectRatio = `${size.w} / ${size.h}`
+				if (i === 0 && !this.#target.height) scroller.style.aspectRatio = `${size.w} / ${size.h}`
+			})
+		}).then(
+			(stop) => this.#teardown.push(stop),
+			(error: unknown) => console.error(`[Oxidian] PDFs: the pages of ${this.file.path} could not be measured`, error)
+		)
+
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					const index = slots.indexOf(entry.target as HTMLDivElement)
+					if (index < 0) continue
+					if (entry.isIntersecting) void this.#showSlot(index, pages[index], slots[index])
+					else this.#pictures.get(index)?.clear()
+				}
+			},
+			{ root: scroller, rootMargin: '100% 0px' }
+		)
+		for (const slot of slots) observer.observe(slot)
+		this.#teardown.push(() => observer.disconnect())
+	}
+
+	/** A page of the scrolling box came near its view: drawn (made the first time). */
+	async #showSlot(index: number, page: number, slot: HTMLDivElement): Promise<void> {
+		const held = this.#pictures.get(index)
+		if (held) {
+			this.#render(index)
+			return
+		}
+		const picture = this.#picture(slot, index, page, null)
+		if (!(await this.#load(picture))) return
+		this.#drawMarks(index, page)
+		this.#render(index)
+	}
+
+	#picture(parent: HTMLElement, index: number, page: number, rect: [number, number, number, number] | null): PagePicture {
+		const { lib, doc } = this.#opened!
+		const picture = new PagePicture(parent, lib, doc, {
+			page,
+			region: rect,
+			maxPixels: this.embeds.maxPixels,
+			filter: this.#filter.css,
+			imageUrl: (src) => this.embeds.imageUrl(src)
+		})
+		picture.setLook(this.#look)
+		this.#pictures.set(index, picture)
+		return picture
+	}
+
+	async #load(picture: PagePicture): Promise<{ w: number; h: number } | null> {
+		try {
+			return await picture.load()
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: a page of ${this.file.path} could not be read for its embed`, error)
+			this.#say('A page of this PDF couldn’t be read.')
+			return null
+		}
+	}
+
+	/** Draws a picture at the density it's shown at now. */
+	#render(index: number): void {
+		const picture = this.#pictures.get(index)
+		const box = picture?.box
+		if (!picture || !box) return
+		const ratio = this.containerEl.ownerDocument.defaultView?.devicePixelRatio ?? 1
+		const width = picture.el.clientWidth
+		if (!width) return
+		picture.render((width / box.w) * ratio, this.#look).catch((error: unknown) => {
+			if (isCancelled(error)) return
+			console.error(`[Oxidian] PDFs: a page of ${this.file.path} could not be drawn in its embed`, error)
+		})
+	}
+
+	#resized(): void {
+		if (this.#resizeTimer !== null) window.clearTimeout(this.#resizeTimer)
+		this.#resizeTimer = window.setTimeout(() => {
+			this.#resizeTimer = null
+			for (const index of this.#pictures.keys()) this.#render(index)
+		}, 150)
+	}
+
+	#drawMarks(index: number, page: number): void {
+		const picture = this.#pictures.get(index)
+		const geometry = picture?.geometry
+		if (!picture || !geometry) return
+		picture.setMarks(pageMarks(this.#annotations, page, geometry, this.#layers), this.#look)
+	}
+
+	#redrawMarks(): void {
+		const plan = this.#plan
+		if (!plan) return
+		for (const index of this.#pictures.keys()) this.#drawMarks(index, plan.kind === 'region' ? plan.page : plan.pages[index])
+	}
+
+	/** Says why nothing (or not everything) is shown; null hides the message. */
+	#say(text: string | null, action?: [string, () => void]): void {
+		this.#status.empty()
+		this.containerEl.toggleClass('is-waiting', !!text)
+		if (!text) return
+		this.#status.createEl('p', { text })
+		if (action) this.#status.createEl('button', { text: action[0] }).addEventListener('click', action[1])
+	}
+
+	/* ── Actions ─────────────────────────────────────────────────────────── */
+
+	#addActions(): void {
+		const actions = this.containerEl.createDiv({ cls: 'oxidian-pdf-embed-actions' })
+		const pencil = actions.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': 'Open in the PDF view' } })
+		setIcon(pencil, 'lucide-pencil')
+		// (Live Preview would put the cursor into the embed's line on a press.)
+		pencil.addEventListener('mousedown', (e) => e.stopPropagation())
+		pencil.addEventListener('click', (e) => {
+			e.preventDefault()
+			e.stopPropagation()
+			this.#openHere(e.ctrlKey || e.metaKey)
+		})
+	}
+
+	/** Opens the PDF in the view at this embed's target. */
+	#openHere(newTab: boolean): void {
+		void this.embeds.app.workspace.openLinkText(`${this.file.path}${this.subpath}`, this.ctx.sourcePath ?? '', newTab)
+	}
+
+	#menu(e: MouseEvent): void {
+		e.preventDefault()
+		e.stopPropagation()
+		const menu = new Menu()
+		menu.addItem((item) => item.setTitle('Open in the PDF view').setIcon('lucide-pencil').setSection('open').onClick(() => this.#openHere(false)))
+		for (const layer of Object.keys(layerNames) as EmbedLayer[]) {
+			menu.addItem((item) =>
+				item
+					.setTitle(layerNames[layer])
+					.setChecked(this.#layers.has(layer))
+					.setSection('layers')
+					.onClick(() => void this.#toggle(layer))
+			)
+		}
+		menu.showAtMouseEvent(e)
+	}
+
+	/** Shows or hides a layer, writing `annotations=` into the link in the note (only here, where it can't). */
+	async #toggle(layer: EmbedLayer): Promise<void> {
+		const layers = toggledLayers(this.#layers, layer)
+		this.#layers = new Set(layers)
+		this.#redrawMarks()
+		const subpath = withLayers(this.subpath, layers, this.embeds.layersSetting)
+		const { app } = this.embeds
+		const source = this.ctx.sourcePath ? app.vault.getFileByPath(this.ctx.sourcePath) : null
+		if (!source || source.extension !== 'md') {
+			new Notice('Oxidian: these layers show until this is drawn again. Only an embed in a note can keep them.')
+			return
+		}
+		const src = (this.ctx.linktext ?? this.containerEl.getAttribute('src') ?? '').trim()
+		const hint = this.#hint()
+		let found = false
+		try {
+			await app.vault.process(source, (text) => {
+				const at = locateEmbed(text, src, hint)
+				found = !!at
+				return at ? replaceEmbedSubpath(text, at, subpath) : text
+			})
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: the embed's layers could not be saved in ${source.path}`, error)
+			new Notice('Oxidian: the layers couldn’t be saved in the note.')
+			return
+		}
+		if (!found) new Notice('Oxidian: this embed couldn’t be told apart from another like it in the note, so its layers weren’t saved.')
+	}
+
+	/** Where this embed's link is in its note, as far as the view it's in can tell. */
+	#hint(): EmbedHint {
+		const editor = EditorView.findFromDOM(this.containerEl)
+		if (editor) {
+			try {
+				return { pos: editor.posAtDOM(this.containerEl) }
+			} catch (error) {
+				// (Recovered: the widget left the editor meanwhile; the section's line, if any, is used instead.)
+				console.warn('[Oxidian] PDFs: the embed’s place in the editor could not be read', error)
+			}
+		}
+		const line = Number(this.containerEl.dataset.oxidianLine)
+		const ordinal = Number(this.containerEl.dataset.oxidianOrdinal)
+		return Number.isInteger(line) && this.containerEl.dataset.oxidianLine !== undefined ? { line, ordinal: Number.isInteger(ordinal) ? ordinal : 0 } : {}
+	}
+}

@@ -24,8 +24,9 @@
 
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
 import { escapeTableCell } from './clipboard'
-import { chartDefinitionOf, emptySpreadsheet, isSheetPlot, plotDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
+import { linkLabel } from '../drawings/pdf-element'
 
 export const sheetLanguage = 'oxidian-sheet'
 export const sheetProperty = 'oxidian-sheet'
@@ -134,7 +135,7 @@ export function replaceSheetBlock(text: string, block: Pick<SheetBlock, 'from' |
 type Json = Record<string, unknown>
 
 /** What a block line holds, decided by its keys. */
-type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart' | 'plot'
+type LineKind = 'header' | 'sheet' | 'cell' | 'name' | 'chart' | 'plot' | 'pdfPart'
 
 /** Whether a value is a plain JSON object. */
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -145,7 +146,7 @@ const isRecord = (value: unknown): value is Json => typeof value === 'object' &&
  * written back unchanged.
  *
  * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`).
- * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
+ * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`), with `pdfPart` a PDF part (held as a chart too, `isSheetPdfPart`; see `pdfPartLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
  *   `name` + `range`, a named range.
  * - Duplicates keep the first: sheets by id, cells by sheet + address, named ranges by name
  *   (case-insensitively, as formulas read them), charts by id.
@@ -204,6 +205,14 @@ export function parseSheet(source: string): Spreadsheet {
 			else broken.push(line)
 			continue
 		}
+		if (kind === 'pdfPart') {
+			// A PDF part is held as a chart too, read and kept whole on a clash as a plot is.
+			const { pdfPart, link, on, ...rest } = value
+			const clashes = 'chart' in rest || 'sheet' in rest || 'definition' in rest
+			if (!clashes && firstOf(seen, `chart:${pdfPart}`)) charts.push({ line, chart: { ...rest, chart: pdfPart as string, sheet: on as string, definition: pdfPartDefinition(link as string) } as SheetChartData })
+			else broken.push(line)
+			continue
+		}
 		if (firstOf(seen, `chart:${value.chart}`)) charts.push({ line, chart: value as SheetChartData })
 		else broken.push(line)
 	}
@@ -244,7 +253,7 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 	for (const name of names) lines.push(line(name, nameKeys))
 
 	const charts = [...spreadsheet.charts].sort((a, b) => sheetRank(a.sheet) - sheetRank(b.sheet) || compareText(a.sheet, b.sheet) || compareText(a.chart, b.chart))
-	for (const chart of charts) lines.push(isSheetPlot(chart) ? plotLine(chart) : line(chart, chartKeys))
+	for (const chart of charts) lines.push(isSheetPlot(chart) ? plotLine(chart) : isSheetPdfPart(chart) ? pdfPartLine(chart) : line(chart, chartKeys))
 
 	const cells = spreadsheet.cells
 		.filter(hasContent)
@@ -282,6 +291,13 @@ function plotLine(chart: SheetChartData & { definition: SheetPlotDefinition }): 
 	const { chart: id, sheet, definition, ...rest } = chart
 	return line({ plot: id, on: sheet, ...rest, source: definition.plot }, plotKeys)
 }
+const pdfPartKeys = ['pdfPart', 'on', 'anchor', 'link']
+
+/** A PDF part's line: its own kind, `{"pdfPart": id, "on": sheet, "anchor", "link"}`, for the reasons `plotLine` gives. */
+function pdfPartLine(chart: SheetChartData & { definition: SheetPdfDefinition }): string {
+	const { chart: id, sheet, definition, ...rest } = chart
+	return line({ pdfPart: id, on: sheet, ...rest, link: definition.link }, pdfPartKeys)
+}
 const cellKeys = ['sheet', 'cell', 'input', 'format', 'style']
 
 /** One block line: the object as JSON with its known keys first, in `keys` order. */
@@ -309,6 +325,7 @@ function lineKind(value: unknown): LineKind | null {
 	if (value.type === 'oxidian-sheet') return 'header'
 	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
 	if (typeof value.plot === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.source === 'string' ? 'plot' : null
+	if (typeof value.pdfPart === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.link === 'string' ? 'pdfPart' : null
 	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
 	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
 	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
@@ -426,6 +443,7 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
  * differs from its title says both, `Chart Spending: Money out (A1:C12)`, so search finds either.
  */
 function chartLine(chart: SheetChartData): string {
+	if (isSheetPdfPart(chart)) return `PDF part: ${escapeTableCell(linkLabel(chart.definition.link))}`
 	if (isSheetPlot(chart)) {
 		const name = chart.name?.trim()
 		return `Plot: ${escapeTableCell(name || 'Untitled')}`

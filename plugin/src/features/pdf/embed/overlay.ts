@@ -1,0 +1,155 @@
+import type { DrawingElement } from '@oxidian/drawing/model'
+import { isPath, isStroke } from '@oxidian/drawing/model'
+import { fillCss, strokeCss } from '../../../shared/colors'
+import { strokePath } from '../../drawings/pen'
+import type { DisplayBox } from '../core/coords'
+import type { PageMarks } from './layers'
+
+/*
+	──────────────────────────────
+	   A page's marks, as an SVG
+	──────────────────────────────
+	Draws `PageMarks` (`layers.ts`) over an embedded page: one SVG whose viewBox is the part of the page shown
+	(display points), stretched over the picture, so marks stay sharp at any size.
+
+	→ KEY: the SVG carries the paper's theme class (`oxidian-on-paper theme-light|dark`), so named colours and
+	  the highlighter's blend follow the page's paper, as they do over the view's pages.
+	→ KEY: covers are drawn in the colour of the paper they were made on, under the page's own filter, so in
+	  Theme mode a white cover becomes the themed paper exactly as the page around it does.
+	→ NOTE: an embed draws drawing elements simply: shapes and lines without routing, line ends as arrows,
+	  text boxes as plain text (no Markdown or values). The view draws them in full.
+*/
+
+const svgNs = 'http://www.w3.org/2000/svg'
+
+/** What the overlay needs besides the marks. */
+export interface OverlayOptions {
+	/** The part of the page shown (display points): the SVG's viewBox. */
+	view: DisplayBox
+	/** The page's size as shown (bookmark flags sit at its right edge). */
+	page: { w: number; h: number }
+	/** `oxidian-on-paper theme-light` or `… theme-dark`. */
+	paperClass: string
+	/** The page's own filter (`url(#…)` or `none`), for covers. */
+	filter: string
+	/** Where an image element's vault file is shown from; null when it isn't in the vault. */
+	imageUrl(src: string): string | null
+}
+
+/** Sets SVG attributes, skipping undefined ones. */
+function make<K extends keyof SVGElementTagNameMap>(doc: Document, tag: K, attrs: Record<string, string | number | undefined>, parent?: Element): SVGElementTagNameMap[K] {
+	const el = doc.createElementNS(svgNs, tag)
+	for (const [key, value] of Object.entries(attrs)) if (value !== undefined) el.setAttribute(key, String(value))
+	parent?.appendChild(el)
+	return el
+}
+
+/** The turn about an element's centre, as the editor draws it. */
+const turn = (el: DrawingElement) => (el.angle ? `rotate(${el.angle} ${el.x + el.w / 2} ${el.y + el.h / 2})` : undefined)
+
+/** A gentle wave along a line, for squiggly underlines. */
+function wave(x: number, y: number, w: number, amplitude: number): string {
+	const step = Math.max(2, amplitude * 2)
+	let d = `M ${x} ${y}`
+	for (let at = x, up = true; at < x + w; at += step, up = !up) d += ` Q ${at + step / 2} ${y + (up ? -amplitude : amplitude)} ${Math.min(at + step, x + w)} ${y}`
+	return d
+}
+
+/** One drawing element (display space). */
+function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, options: OverlayOptions): void {
+	const g = make(doc, 'g', { transform: turn(el), opacity: (el.opacity as number | undefined) ?? undefined }, parent)
+	const stroke = strokeCss(el.stroke)
+	const width = el.strokeWidth ?? 2
+	if (isStroke(el)) {
+		const points = el.points.map((p) => [el.x + p[0], el.y + p[1], ...p.slice(2)] as typeof p)
+		make(doc, 'path', { d: strokePath({ ...el, points }), fill: stroke, class: el.highlighter ? 'is-highlighter' : undefined }, g)
+		return
+	}
+	if (isPath(el)) {
+		const points = el.points.map((p) => `${el.x + p[0]},${el.y + p[1]}`).join(' ')
+		make(doc, 'polyline', { points, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		if (el.type === 'arrow' && el.points.length > 1 && (el.endHead ?? 'arrow') !== 'none') {
+			const [a, b] = el.points.slice(-2)
+			const angle = Math.atan2(b[1] - a[1], b[0] - a[0])
+			const size = 8 + width * 2
+			const tip = { x: el.x + b[0], y: el.y + b[1] }
+			const side = (s: number) => `${tip.x - size * Math.cos(angle + s)},${tip.y - size * Math.sin(angle + s)}`
+			make(doc, 'polyline', { points: `${side(0.5)} ${tip.x},${tip.y} ${side(-0.5)}`, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g)
+		}
+		return
+	}
+	const box = { x: el.x, y: el.y, width: Math.max(0, el.w), height: Math.max(0, el.h) }
+	const paint = { fill: fillCss(el.fill), stroke, 'stroke-width': width }
+	switch (el.type) {
+		case 'rectangle': {
+			const corner = Math.min(Number(el.radius ?? 0), box.width / 2, box.height / 2)
+			make(doc, 'rect', { ...box, rx: corner, ry: corner, ...paint }, g)
+			break
+		}
+		case 'ellipse':
+			make(doc, 'ellipse', { cx: el.x + el.w / 2, cy: el.y + el.h / 2, rx: box.width / 2, ry: box.height / 2, ...paint }, g)
+			break
+		case 'diamond':
+			make(doc, 'polygon', { points: `${el.x + el.w / 2},${el.y} ${el.x + el.w},${el.y + el.h / 2} ${el.x + el.w / 2},${el.y + el.h} ${el.x},${el.y + el.h / 2}`, ...paint, 'stroke-linejoin': 'round' }, g)
+			break
+		case 'image': {
+			const url = typeof el.src === 'string' ? options.imageUrl(el.src) : null
+			if (url) make(doc, 'image', { href: url, ...box, preserveAspectRatio: 'none' }, g)
+			break
+		}
+		default:
+			if (el.type !== 'text' && !el.text) {
+				make(doc, 'rect', { ...box, ...paint }, g)
+				break
+			}
+	}
+	if (typeof el.text === 'string' && el.text.trim()) {
+		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height) }, g)
+		const div = doc.createElement('div')
+		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}`
+		div.style.fontSize = `${el.fontSize ?? (el.type === 'text' ? 20 : 16)}px`
+		div.style.color = el.type === 'text' ? stroke : strokeCss(el.textColor ?? el.stroke)
+		div.textContent = el.text
+		object.appendChild(div)
+	}
+}
+
+/**
+ * Draws a page's marks into a new SVG laid over the picture (absolutely placed by CSS).
+ * @returns the SVG, or null when there's nothing to draw
+ */
+export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptions): SVGSVGElement | null {
+	if (!marks.highlights.length && !marks.covers.length && !marks.elements.length && !marks.bookmarks.length) return null
+	const { view } = options
+	const svg = make(doc, 'svg', { class: `oxidian-pdf-embed-marks ${options.paperClass}`, viewBox: `${view.x} ${view.y} ${view.w} ${view.h}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' })
+
+	if (marks.covers.length) {
+		const covers = make(doc, 'g', { class: 'oxidian-pdf-embed-covers' }, svg)
+		covers.style.filter = options.filter
+		for (const cover of marks.covers) make(doc, 'rect', { x: cover.box.x, y: cover.box.y, width: cover.box.w, height: cover.box.h, fill: cover.paper }, covers)
+	}
+
+	for (const mark of marks.highlights) {
+		const { x, y, w, h } = mark.box
+		const colour = strokeCss(mark.color)
+		const thick = Math.max(0.75, h * 0.08)
+		if (mark.style === 'highlight') make(doc, 'rect', { x, y, width: w, height: h, fill: colour, class: 'oxidian-pdf-embed-highlight' }, svg)
+		else if (mark.style === 'underline') make(doc, 'line', { x1: x, y1: y + h, x2: x + w, y2: y + h, stroke: colour, 'stroke-width': thick }, svg)
+		else if (mark.style === 'strike') make(doc, 'line', { x1: x, y1: y + h / 2, x2: x + w, y2: y + h / 2, stroke: colour, 'stroke-width': thick }, svg)
+		else make(doc, 'path', { d: wave(x, y + h, w, Math.max(1, h * 0.12)), fill: 'none', stroke: colour, 'stroke-width': thick }, svg)
+	}
+
+	if (marks.elements.length) {
+		const elements = make(doc, 'g', { class: 'oxidian-pdf-embed-elements' }, svg)
+		for (const el of marks.elements) drawElement(doc, el, elements, options)
+	}
+
+	// A bookmark is a small flag hanging inside the page's right edge at its height, named on hover.
+	for (const bookmark of marks.bookmarks) {
+		const size = Math.max(8, Math.min(options.page.w, options.page.h) * 0.03)
+		const right = Math.min(options.page.w, view.x + view.w)
+		const flag = make(doc, 'path', { class: 'oxidian-pdf-embed-bookmark', d: `M ${right} ${bookmark.y} h ${-size} v ${size * 1.4} l ${size / 2} ${-size * 0.4} l ${size / 2} ${size * 0.4} z` }, svg)
+		make(doc, 'title', {}, flag).textContent = bookmark.name
+	}
+	return svg
+}
