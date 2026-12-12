@@ -1,0 +1,140 @@
+import { describe, expect, test } from 'bun:test'
+import { calc, resultOf, workbookWith } from '../../sheets/engine/workbook-fixture'
+import { isCellError } from '../../sheets/model'
+import { noteText } from '../value-text'
+import { isRich } from '../value'
+import { withSearchLimits } from './formula-of'
+
+/** A formula's value in a cell (a table as the rows it spills), beside these cells. */
+const cell = (formula: string, more: Record<string, string> = {}) => calc(formula, more)
+/** A table's rows below its header, as numbers. */
+const rows = (value: unknown) => (value as unknown[][]).slice(1) as number[][]
+/** An answer as a note writes it. */
+const shown = (value: unknown) => (isRich(value as never) ? noteText(value as never) : String(value))
+
+describe('ODE', () => {
+	test("a table of t and y: y' = y from y(0) = 1 is e^t", () => {
+		const table = cell('=ODE(D($y, $t) == $y, $y, $t, 0, 1, 2, 4)') as unknown[][]
+		expect(table[0]).toEqual(['t', 'y'])
+		expect(rows(table).map(([t]) => t)).toEqual([0, 0.5, 1, 1.5, 2])
+		for (const [t, y] of rows(table)) expect(y).toBeCloseTo(Math.exp(t), 8)
+	})
+
+	test("the task's example: D($y, $t) == SIN($t) - $y from y(0) = 1, ten steps to 10", () => {
+		// y = 1.5 e^(−t) + (sin t − cos t) / 2
+		const table = rows(cell('=ODE(D($y, $t) == SIN($t) - $y, $y, $t, 0, 1, 10)'))
+		expect(table).toHaveLength(11)
+		for (const [t, y] of table) expect(y).toBeCloseTo(1.5 * Math.exp(-t) + (Math.sin(t) - Math.cos(t)) / 2, 8)
+	})
+
+	test('a right-hand side alone means D(unknown, variable) == it', () => {
+		expect(cell('=ODE(SIN($t) - $y, $y, $t, 0, 1, 10)')).toEqual(cell('=ODE(D($y, $t) == SIN($t) - $y, $y, $t, 0, 1, 10)'))
+	})
+
+	test('an equation not solved for the derivative is solved for it, if it is linear in it', () => {
+		const solved = rows(cell('=ODE(2 * D($y, $t) + $y == 0, $y, $t, 0, 1, 2)'))
+		for (const [t, y] of solved) expect(y).toBeCloseTo(Math.exp(-t / 2), 8)
+		const refused = cell('=ODE(D($y, $t)^2 == $y, $y, $t, 0, 1, 2)')
+		expect(refused).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('solved for D($y, $t)') })
+	})
+
+	test('a system, its right-hand sides as a list, its unknowns as columns: the circle x = cos t, y = −sin t', () => {
+		const table = cell('=ODE({$y; -$x}, {$x, $y}, $t, 0, {1, 0}, 2*PI(), 8)') as unknown[][]
+		expect(table[0]).toEqual(['t', 'x', 'y'])
+		for (const [t, x, y] of rows(table)) {
+			expect(x).toBeCloseTo(Math.cos(t), 8)
+			expect(y).toBeCloseTo(-Math.sin(t), 8)
+		}
+	})
+
+	test("a second-order equation: y'' = −y from y(0) = 1, y'(0) = 0 is cos t", () => {
+		for (const [t, y] of rows(cell('=ODE(D($y, $t, 2) == -$y, $y, $t, 0, {1, 0}, 6, 6)'))) expect(y).toBeCloseTo(Math.cos(t), 8)
+	})
+
+	test("a forced, damped oscillator, written as people write it: y'' + 2y' + 5y = 10", () => {
+		const exact = (t: number) => 2 - Math.exp(-t) * (2 * Math.cos(2 * t) + Math.sin(2 * t))
+		for (const [t, y] of rows(cell('=ODE(D($y, $t, 2) + 2 * D($y, $t) + 5 * $y == 10, $y, $t, 0, {0, 0}, 4, 8)'))) expect(y).toBeCloseTo(exact(t), 8)
+	})
+
+	test("solves backwards, reads cells and the sheet's values in the equations", () => {
+		const table = rows(cell('=ODE(D($y, $t) == B1 * $y, $y, $t, 0, B2, -1, 2)', { B1: '3', B2: '2' }))
+		for (const [t, y] of table) expect(y).toBeCloseTo(2 * Math.exp(3 * t), 8)
+	})
+
+	test("the unknowns and the variable are the call's own: a cell named $t or a note's $y doesn't fix them", () => {
+		const outside = { t: 5, y: 7 }
+		const book = workbookWith(
+			{ A1: '=ODE(D($y, $t) == $t, $y, $t, 0, 0, 2, 2)' },
+			{ external: { variable: (name) => outside[name as 't' | 'y'] as never, reference: () => null } }
+		)
+		for (const [t, y] of rows(resultOf(book, 'A1'))) expect(y).toBeCloseTo((t * t) / 2, 12)
+	})
+
+	test('a solution that blows up, or loses its value, is #NUM! saying where', () => {
+		expect(cell('=ODE(D($y, $t) == $y^2, $y, $t, 0, 1, 2)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining("can't be followed past 1") })
+		expect(cell('=ODE(D($y, $t) == -1 / (2 * SQRT($y)), $y, $t, 0, 1, 2)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('no value at') })
+	})
+
+	test('arguments that are wrong say which and why', () => {
+		const message = (formula: string) => {
+			const value = cell(formula)
+			return isCellError(value) ? value.message : value
+		}
+		expect(message('=ODE(D($y, $t) == $y, $y, $t, 0, {1, 2}, 1)')).toContain('must give 1 initial value: $y at the start')
+		expect(message('=ODE(D($y, $t, 2) == $y, $y, $t, 0, 1, 1)')).toContain('2 initial values: $y, D($y, $t) at the start')
+		expect(message('=ODE({$y; $x}, {$x, $y}, $t, 0, {1, 2, 3}, 1)')).toContain('2 initial values')
+		expect(message('=ODE(D($y, $x) == $y, $y, $t, 0, 1, 1)')).toContain('taken along $x')
+		expect(message('=ODE(D($z, $t) == $y, $y, $t, 0, 1, 1)')).toContain("isn't one of the unknowns")
+		expect(message('=ODE(D($y, $t) == $y, $y, $y, 0, 1, 1)')).toContain("can't be both")
+		expect(message('=ODE(D($y, $t) == $y, $y, $t, 0, 1, 0)')).toContain('end must differ')
+		expect(message('=ODE(D($y, $t) == $y, $y, $t, 0, 1, 1, 0)')).toContain('whole number of steps')
+		expect(message('=ODE({$y; $x}, $y, $t, 0, 1, 1)')).toContain('one equation per unknown')
+		expect(message('=ODE({D($y, $t); $x}, {$x, $y}, $t, 0, {1, 1}, 1)')).toContain('highest derivative of $y')
+	})
+
+	test('a solution needing more work than the limits allow is #NUM! saying so, not a different table', () => {
+		const answer = withSearchLimits({ maxEvaluations: 200 }, () => cell('=ODE(D($y, $t) == SIN(50 * $t) * $y, $y, $t, 0, 1, 20)'))
+		expect(answer).toMatchObject({ error: '#NUM!', message: expect.stringContaining('evaluations') })
+	})
+})
+
+describe('DSOLVE', () => {
+	test("the task's examples: the general solution, and from y(0) = 3", () => {
+		expect(shown(cell('=DSOLVE(D($y, $t) == 2 * $y, $y, $t)'))).toBe('$C * EXP(2 $t)')
+		expect(shown(cell('=DSOLVE(D($y, $t) == 2 * $y, $y, $t, 0, 3)'))).toBe('3 * EXP(2 $t)')
+	})
+
+	test('first order with a constant right side, written any way round', () => {
+		expect(shown(cell('=DSOLVE(D($y, $t) == -$y + 1, $y, $t, 0, 0)'))).toBe('-EXP(-$t) + 1')
+		expect(shown(cell('=DSOLVE(2 * D($y, $t) + 2 * $y == 2, $y, $t, 0, 0)'))).toBe('-EXP(-$t) + 1')
+		expect(shown(cell('=DSOLVE(D($y, $t) == 3, $y, $t)'))).toBe('$C + 3 $t')
+		// (A start other than 0 keeps the constant simple: e^(k (t − t0)).)
+		expect(shown(cell('=DSOLVE(D($y, $t) == $y / 3, $y, $t, 1, 2)'))).toBe('2 * EXP(($t - 1) / 3)')
+	})
+
+	test('second order: distinct, repeated and complex roots, and a constant right side', () => {
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) == $y, $y, $t)'))).toBe('$C1 * EXP($t) + $C2 * EXP(-$t)')
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) + 2 * D($y, $t) + $y == 0, $y, $t)'))).toBe('$C2 $t * EXP(-$t) + $C1 * EXP(-$t)')
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) == -$y, $y, $t, 0, {1, 0})'))).toBe('COS($t)')
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) + 2 * D($y, $t) + 5 * $y == 10, $y, $t, 0, {0, 0})'))).toBe(
+			'-2 * COS(2 $t) * EXP(-$t) - EXP(-$t) * SIN(2 $t) + 2'
+		)
+	})
+
+	test('roots that are square roots stay exact', () => {
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) + D($y, $t) + $y == 0, $y, $t)'))).toBe('$C1 * COS(SQRT(3) $t / 2) * EXP(-$t / 2) + $C2 * EXP(-$t / 2) * SIN(SQRT(3) $t / 2)')
+		expect(shown(cell('=DSOLVE(D($y, $t, 2) == 2 * $y, $y, $t)'))).toBe('$C1 * EXP(SQRT(2) $t) + $C2 * EXP(-SQRT(2) $t)')
+	})
+
+	test('coefficients from a cell; constants named clear of the unknown and variable', () => {
+		expect(shown(cell('=DSOLVE(D($y, $t) == B1 * $y, $y, $t)', { B1: '-4' }))).toBe('$C * EXP(-4 $t)')
+		expect(shown(cell('=DSOLVE(D($C, $t) == $C, $C, $t)'))).toBe('$K * EXP($t)')
+	})
+
+	test('an equation outside these forms is refused, pointing to ODE', () => {
+		for (const formula of ['=DSOLVE(D($y, $t) == $t * $y, $y, $t)', '=DSOLVE(D($y, $t) == $y^2, $y, $t)', '=DSOLVE(D($y, $t) == SIN($t), $y, $t)']) {
+			expect(cell(formula)).toMatchObject({ error: '#NUM!', message: expect.stringContaining('ODE solves this one numerically') })
+		}
+		expect(cell('=DSOLVE(D($y, $t, 3) == $y, $y, $t)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('first and second order') })
+	})
+})

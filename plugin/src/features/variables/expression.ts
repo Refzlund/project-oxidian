@@ -1,4 +1,5 @@
 import { isArithmeticOperator, operate } from '../math/arithmetic'
+import { derivativeNotation } from '../math/functions/ode-system'
 import type { JobRef } from '../math/jobs'
 import { chartNumber, plainForm } from '../math/coerce'
 import { eitherRich, isRich } from '../math/value'
@@ -115,10 +116,20 @@ export function hasComparison(node: Node): boolean {
 	}
 }
 
-/** Whether an expression calls a function that doesn't exist (`Smith(2020)`): in a sentence, that is prose. */
+/**
+ * Whether an expression calls a function that doesn't exist (`Smith(2020)`): in a sentence, that is prose. A
+ * `D(…)` in the equations of ODE or DSOLVE is notation they read, not a call (`derivativeNotation`).
+ */
 export function callsUnknownFunction(node: Node): boolean {
-	if (node.type === 'call' && !isFunction(node.name)) return true
-	return childNodes(node).some(callsUnknownFunction)
+	return callsUnknown(node, false)
+}
+
+/** `callsUnknownFunction`, inside equations that write derivatives as `D(…)` when `inEquations` holds. */
+function callsUnknown(node: Node, inEquations: boolean): boolean {
+	if (node.type !== 'call') return childNodes(node).some((child) => callsUnknown(child, inEquations))
+	if (!isFunction(node.name) && !(inEquations && node.name === 'D')) return true
+	const equations = derivativeNotation.get(node.name)
+	return node.args.some((arg, index) => callsUnknown(arg, inEquations || index === equations))
 }
 
 /** The variables an expression reads: `$x`, and `{{$x}}` / `{{ThisNote$x}}` references for which `isOwn` is true. */

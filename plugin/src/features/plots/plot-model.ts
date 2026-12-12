@@ -24,6 +24,9 @@
 	→ KEY: a plot is 2D or 3D, by its first curve: a surface (`z = …`) or a 3D curve makes it 3D, and a
 	  line of the other kind is a problem (`space.ts` draws 3D). Contour plots, heat maps, vector and slope
 	  fields are 2D, over `$x` and `$y` like implicit curves.
+	→ KEY: a `y = …` line that doesn't use `$x` and whose value is a TABLE (an ODE's answer, a row of names
+	  over rows of numbers) is drawn as that table: x from its first column, y from each other one
+	  (`tableLines`). It is worked out once per figure, not per sample.
 	→ KEY: each evaluation reads RAND and NOW from its place's source (`volatileAt`: the curve, the
 	  expression and the sample), so drawing again asks for the same jobs. With the real ones, every
 	  drawing would ask a new job, and each answer would cause another drawing, for ever.
@@ -340,6 +343,11 @@ export interface PlotCurve {
 	vector: ((x: number, y: number) => PlanePoint | null) | null
 	/** For a slope field: the points its solution curves go through (empty for the others). */
 	through: PlanePoint[]
+	/**
+	 * For a `y = …` line whose value is a table (see the header): its lines through the table's points, x
+	 * from the first column and y from each other one, broken where a value is missing; null for the others.
+	 */
+	table: PlanePoint[][] | null
 	/** For a 3D curve: its point at a value of `$t` (over `range`); null for the others. */
 	point3: ((t: number) => SpacePoint | null) | null
 	/**
@@ -528,6 +536,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 			levels: null,
 			vector: null,
 			through: [],
+			table: null,
 			point3: null,
 			surface: null,
 			domain: null
@@ -611,6 +620,15 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		}
 		if (kind === 'explicit') {
 			const [node] = curve.nodes
+			if (!variablesOf(node, () => false).has('x')) {
+				const result = evaluated(node, fixed, `curve ${index} table`)
+				const table = 'error' in result ? null : tableLines(result.value)
+				if (table) {
+					const xs = table.flat().map((p) => p.x)
+					const range: [number, number] = [xs.reduce((m, v) => Math.min(m, v)), xs.reduce((m, v) => Math.max(m, v))]
+					return { ...base, table, range }
+				}
+			}
 			const y: RealFunction = (x) => valueOf(node, x)
 			// (`x from …` without `$x from …` sets the curves' range too.)
 			const range = rangeOf(plot.spec.ranges.x ?? null, viewX ?? defaultRanges.x)!
@@ -646,6 +664,32 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		return true
 	})
 	return { title: plot.spec.title, curves, space: plot.space, view, marks: plot.spec.marks, problems: unique, values: Object.fromEntries(values), references: braces, jobs }
+}
+
+/**
+ * @description A table's lines (see the header): rows whose first cell is a number (a header row of names is
+ * skipped), x from that cell and y from each later column, a line broken where a value isn't a number.
+ * @returns at least one line of two points, or null when the value isn't such a table
+ */
+export function tableLines(value: unknown): PlanePoint[][] | null {
+	if (!Array.isArray(value) || !value.every(Array.isArray)) return null
+	const rows = (value as unknown[][]).filter((row) => typeof row[0] === 'number' && Number.isFinite(row[0]))
+	const columns = Math.min(...rows.map((row) => row.length))
+	if (rows.length < 2 || !(columns >= 2)) return null
+	const lines: PlanePoint[][] = []
+	for (let k = 1; k < columns; k++) {
+		let line: PlanePoint[] = []
+		for (const row of rows) {
+			const y = row[k]
+			if (typeof y === 'number' && Number.isFinite(y)) line.push({ x: row[0] as number, y })
+			else {
+				if (line.length > 1) lines.push(line)
+				line = []
+			}
+		}
+		if (line.length > 1) lines.push(line)
+	}
+	return lines.length ? lines : null
 }
 
 /** A result as a finite number, or null. */

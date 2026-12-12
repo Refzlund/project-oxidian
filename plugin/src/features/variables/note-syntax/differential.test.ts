@@ -21,7 +21,8 @@
 	  In a note, a value may also change because a variable it reads did. A value may also differ where the
 	  text calls a function whose answer depends on the dialect (`sheetsForm`, as the IM functions) or that
 	  reads trees (`call: 'nodes'`, as EXACTLY): the old copy calls every function in Sheets' dialect through
-	  placeholders, so it can't give note maths' answer.
+	  placeholders, so it can't give note maths' answer. And a `=` formula reading a cell or bare word inside an
+	  `==` equation is prose now, where the old copy's prose check didn't look inside the equation.
 	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
@@ -503,6 +504,13 @@ function callsTreeReader(node: Node): boolean {
 	return childNodes(node).some(callsTreeReader)
 }
 
+/** Whether text is a `=` formula (Sheets' rules) holding an `==` equation, new notation the old copy can't see into. */
+function formulaHoldsEquation(text: string): boolean {
+	const holdsEquation = (node: Node): boolean => node.type === 'equation' || childNodes(node).some(holdsEquation)
+	const formula = text.startsWith('=') ? parseFormula(text) : null
+	return formula?.ok === true && holdsEquation(formula.node)
+}
+
 /** Whether text parses as note maths holding the new notation. */
 function holdsNewText(text: string | undefined): boolean {
 	const node = text === undefined ? null : parseStrict(text)
@@ -581,6 +589,9 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			// A calculation is the longest stretch of maths before its `=` (Math Q10): new notation before it
 			// (`(2 + 3i) * $z =`) makes it start earlier, so the old one is gone from its place but covered.
 			if (was && !is && grownOver(was, now.values())) continue
+			// The old copy's prose check (`readsProse`) doesn't look inside an `==` equation, so it took
+			// `=DSOLVE(D($y, $t) == B1 * $y, …)` for a formula; a note has no cells, and now it is prose.
+			if (was && !is && itemText(was).some(formulaHoldsEquation)) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
 		}
 	}
@@ -770,6 +781,11 @@ describe('the old note parser against the new one', () => {
 		// is one that is simply gone.
 		expect(noteDifferences(oldRun('Then x 1 + 2 ='), newRun('Then 0 + 1 + 2 ='))).toHaveLength(2)
 		expect(noteDifferences(oldRun('Then 1 + 2 ='), newRun('Then 1 + 2'))).toHaveLength(1)
+		// A formula gone because the cell it reads sits inside an equation is explained; one gone without one isn't.
+		const hidden = '=DSOLVE(D($y, $t) == B1 * $y, $y, $t)'
+		expect([oldRun(hidden).scan.queries.length, newRun(hidden).scan.queries.length]).toEqual([1, 0])
+		expect(noteDifferences(oldRun(hidden), newRun(hidden))).toEqual([])
+		expect(noteDifferences(oldRun('=SUM(1, 2)'), newRun('=SUM(1, B2)'))).toHaveLength(1)
 	})
 
 	test('whole notes scan and evaluate as they did, but where the new notation explains a difference', () => {

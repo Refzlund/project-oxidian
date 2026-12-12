@@ -23,6 +23,7 @@ import { strToU8, zipSync } from 'fflate'
 import { xlsxForm } from '../math/export-form'
 import { linearFunctions } from '../math/functions/linear'
 import { optimisationFunctions } from '../math/functions/optimise'
+import { differentialFunctions } from '../math/functions/differential'
 import { sampleFunctions } from '../math/functions/samples'
 import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
@@ -109,7 +110,7 @@ const notInExcel = new Set([
 	'IMTANH',
 	'IMCOTH',
 	'EXACTLY',
-	...[...linearFunctions, ...optimisationFunctions, ...sampleFunctions].map(({ name }) => name)
+	...[...linearFunctions, ...optimisationFunctions, ...sampleFunctions, ...differentialFunctions].map(({ name }) => name)
 ])
 // The symbolic functions (`math/functions/symbolic.ts`, which can't be imported here: see its header;
 // a test there checks every one is listed). Excel's EXPAND is another function: it pads an array.
