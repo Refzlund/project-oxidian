@@ -107,7 +107,7 @@ pub fn download_installer(agent: &Agent, asset: &Asset, dir: &Path, progress: &P
     let mut sink = HashingWriter { inner: BufWriter::new(file), hash: Sha256::new() };
     let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
 
-    progress.set_cancellable(true);
+    progress.open_cancel();
     let ended = http::download(agent, &asset.browser_download_url, "Obsidian", &mut sink, MAX_INSTALLER, |done, total| {
         let total = total.unwrap_or(asset.size).max(1);
         progress.update(&format!("Downloading Obsidian: {:.0} of {:.0} MB", mb(done), mb(total)), Some(done as f64 / total as f64));
@@ -138,7 +138,8 @@ pub fn download_installer(agent: &Agent, asset: &Asset, dir: &Path, progress: &P
 pub fn run_installer(installer: &Path, progress: &Progress) -> Result<()> {
     progress.update("Checking Obsidian's signature", None);
     check_signature(installer, crate::win::authenticode_signer(installer))?;
-    progress.set_cancellable(false);
+    // A Cancel that came in while the download or the signature check ran still counts: nothing is installed yet.
+    progress.close_cancel()?;
     progress.update("Installing Obsidian. This takes a minute or two.", None);
     // Command starts the installer directly (CreateProcessW): no shell parses these arguments.
     let status = Command::new(installer).args(["/S", "/currentuser"]).status().context("Couldn't start Obsidian's installer.")?;

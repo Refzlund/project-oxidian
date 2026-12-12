@@ -14,6 +14,7 @@ use ureq::Agent;
 use crate::failure::{Result, fail};
 use crate::http::{self, Downloaded, JsonReply};
 use crate::join::JoinTarget;
+use crate::ui::Progress;
 
 /** What a join code is for (`JoinInfo` in packages/protocol/src/types.ts). */
 #[derive(Debug, Clone, Deserialize)]
@@ -59,7 +60,7 @@ const MAX_LABEL: usize = 60;
  *     they decide whether to trust it.
  */
 pub fn label(text: &str, fallback: &str) -> String {
-    let bidi = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let bidi = crate::ui::is_bidi_control;
     let mut clean = String::new();
     for c in text.chars() {
         if c.is_whitespace() {
@@ -103,10 +104,19 @@ pub fn code_state(agent: &Agent, target: &JoinTarget) -> Result<CodeState> {
 /**
  * @description `GET <server>/join/<vault>/<code>/vault.zip`: the ready vault's bytes.
  * @param by - who made the link (a dialog-safe label), named in the "no plugin files yet" message
+ * @param progress - shows how far the download is; Cancel stops it (`Failure::Cancelled`)
  */
-pub fn ready_vault(agent: &Agent, target: &JoinTarget, by: &str) -> Result<Vec<u8>> {
+pub fn ready_vault(agent: &Agent, target: &JoinTarget, by: &str, progress: &Progress) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    match http::download(agent, &format!("{}/vault.zip", target.page_url()), "the vault", &mut bytes, MAX_VAULT_ZIP, |_, _| true)? {
+    let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
+    progress.update(&format!("Downloading the vault from {}", target.server), None);
+    let report = |done: u64, total: Option<u64>| {
+        if let Some(total) = total.filter(|&total| total > 0) {
+            progress.update(&format!("Downloading the vault: {:.1} of {:.1} MB", mb(done), mb(total)), Some(done as f64 / total as f64));
+        }
+        !progress.cancelled()
+    };
+    match http::download(agent, &format!("{}/vault.zip", target.page_url()), "the vault", &mut bytes, MAX_VAULT_ZIP, report)? {
         Downloaded::Bytes(_) => Ok(bytes),
         // The server answers 404 both for a code used up since `info` and for a vault without Oxidian's files.
         Downloaded::Status(404) => Err(fail(format!(
