@@ -25,6 +25,7 @@ describe('join links', () => {
 		expect(parseJoinUrl('  ' + joinUrl(target) + '  ')).toEqual(target);
 		expect(parseJoinUrl('https://sync.example.com/api/vaults/home/claim')).toBeNull();
 		expect(parseJoinUrl('not a url')).toBeNull();
+		expect(parseJoinUrl('https://sync.example.com/join/home/%E0%A4%A')).toBeNull();
 	});
 
 	test('a target keeps only the origin, and refuses anything else', () => {
@@ -60,5 +61,7 @@ describe('join links', () => {
 		expect(vaultFolderName('CON')).toBe('Vault');
 		expect(vaultFolderName('???')).toBe('Vault');
 		expect(vaultFolderName('x'.repeat(200))).toHaveLength(80);
+		// An emoji straddling the cut is dropped whole, never halved.
+		expect(vaultFolderName('x'.repeat(79) + '😀😀')).toBe('x'.repeat(79) + '😀');
 	});
 });

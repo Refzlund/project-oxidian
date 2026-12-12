@@ -8,6 +8,7 @@ import {
 	fromBase64,
 	parse,
 	ClientMessage,
+	OXIDIAN_PLUGIN_ID,
 	PROTOCOL_VERSION,
 	SyncError,
 	toBase64,
@@ -47,7 +48,7 @@ import { inFolders, People, type Joined } from './people';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
-export const OXIDIAN_PLUGIN_ID = 'project-oxidian';
+export { OXIDIAN_PLUGIN_ID };
 export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
 import { Sharing } from './sharing';
 import type { Rule } from '@oxidian/access';
@@ -943,9 +944,11 @@ export class VaultCore {
 		this.people.cancelRecovery(this.people.authorize(p));
 	}
 
+	/** Everyone in the vault; devices (with when each was last seen) are everyone's for an admin, else the caller's own. */
 	listPeople(p: Principal) {
-		this.people.authorize(p);
-		return this.people.list();
+		const reader = this.people.authorize(p);
+		const all = this.people.list();
+		return reader.admin ? all : { people: all.people, devices: all.devices.filter((d) => d.personId === reader.person) };
 	}
 
 	revokeDevice(p: Principal, deviceId: string): void {

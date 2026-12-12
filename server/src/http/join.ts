@@ -121,12 +121,14 @@ export function joinPage(target: JoinTarget, info: JoinInfo | null, family: Devi
 		other: offers.vault ? `<h2>On this device</h2>${zipStep}` : ''
 	};
 
-	const others = (['windows', 'mac', 'android', 'ios'] as const)
+	// Windows and Android have steps of their own; every other device uses the ready vault, offered once.
+	const others = (['windows', 'android'] as const)
 		.filter((f) => f !== family)
 		.map((f) => steps[f])
 		.filter(Boolean)
 		.map((s) => s.replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>'));
-	const anywhere = `${offers.vault && family !== 'mac' && family !== 'ios' && family !== 'other' ? `<h3>A ready vault, for any device</h3>${zipStep}` : ''}
+	const zipLeads = family === 'mac' || family === 'ios' || family === 'other';
+	const anywhere = `${offers.vault && !zipLeads ? `<h3>A ready vault, for any device (Mac, iPhone, Linux…)</h3>${zipStep}<p class="small">On an iPhone or iPad, unzip it in the Files app, under <b>On My iPhone → Obsidian</b>.</p>` : ''}
 		<h3>Already using Oxidian on this device?</h3>
 		<p><a href="${escape(obsidianLink)}">Open in Obsidian</a></p>
 		<p class="small">Or in Obsidian, under <b>Settings → Oxidian → Sync</b>, paste: <code>${escape(base)}</code></p>`;

@@ -186,7 +186,13 @@ export type InviteKind = 'person' | 'device' | 'widget';
 
 /** An invite that hasn't been used and hasn't expired, as listed in settings (to its maker, or to any admin). */
 export interface OpenInvite {
-	code: string;
+	/** Names the invite to `cancelInvite`; can't be used to join. */
+	id: string;
+	/**
+	 * The code, only for whoever made the invite. An admin listing someone else's invite gets no code: with a
+	 * person's own link an admin could join as them, and the person wouldn't be told.
+	 */
+	code?: string;
 	kind: InviteKind;
 	/** Who it adds a device to; null for a new person. */
 	personId: PersonId | null;
@@ -204,6 +210,8 @@ export interface JoinInfo {
 	kind: 'person' | 'device';
 	/** The person a device joins as; absent for a new person. */
 	personName?: string;
+	/** That person's id, so an already-paired phone can tell whether a link is for the person it's paired as. */
+	personId?: string;
 	/** Who made the link. */
 	by: string;
 	/** The vault's folder name on the device that made the link: the suggested folder name on the new device. */

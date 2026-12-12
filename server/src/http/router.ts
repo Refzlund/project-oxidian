@@ -453,15 +453,18 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 	const family = deviceFamily(request.headers.get('user-agent') ?? '');
 	if (!target || !info) return html(joinPage({ server: origin, vault: vaultId, code }, null, family, { vault: false }), 404);
 
+	// The page only asks whether the vault has Oxidian's code (link previews open it too); the zip reads it.
 	const files: Record<string, Uint8Array> = {};
-	if (what !== 'setup.exe') {
-		for (const name of what === 'vault.zip' ? OXIDIAN_CODE_FILES : ['main.js']) {
+	let hasVault = what === 'setup.exe';
+	if (what === '') hasVault = !!(await ask('joinPluginFile', code, 'main.js'));
+	if (what === 'vault.zip') {
+		for (const name of OXIDIAN_CODE_FILES) {
 			const file = await ask<{ chunks: { hash: string; size: number }[] }>('joinPluginFile', code, name);
 			const bytes = file && (await readChunks(platform, vaultId, file.chunks));
 			if (bytes) files[name] = bytes;
 		}
+		hasVault = !!files['main.js'];
 	}
-	const hasVault = what === 'setup.exe' || !!files['main.js'];
 	if (what === '' || !hasVault) return html(joinPage(target, info, family, { vault: hasVault }), hasVault ? 200 : 404);
 
 	if (what === 'vault.zip') {
@@ -472,8 +475,9 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		});
 	}
 
-	// The setup program is the same file for every invite; its download name carries the link (join.ts).
-	const repo = platform.repo && /^[\w.-]+\/[\w.-]+$/.test(platform.repo) ? platform.repo : SERVER_REPO;
+	// The setup program is the same file for every invite; its download name carries the link (join.ts). It is
+	// released on the upstream server repository only: `platform.repo` is this server's own copy, which has none.
+	const repo = SERVER_REPO;
 	const fetchOut = platform.fetchOut ?? ((u: string) => fetch(u, { redirect: 'follow' }));
 	const upstream = await fetchOut(`https://github.com/${repo}/releases/latest/download/${INSTALLER_ASSET}`).catch((e: unknown) => {
 		// REPORT: GitHub unreachable; the page below offers the ready vault instead.

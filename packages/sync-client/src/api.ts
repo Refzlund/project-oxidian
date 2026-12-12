@@ -150,7 +150,8 @@ export class Api {
 	/** Unused invites: all of them for an admin, otherwise the caller's own. */
 	openInvites = () => this.authed<{ invites: OpenInvite[] }>('invites').then((r) => r.invites);
 
-	cancelInvite = (code: string) => this.authed('invites/cancel', { method: 'POST', body: JSON.stringify({ code }) });
+	/** `codeOrId`: an invite's code (its maker) or its `OpenInvite.id` (anyone allowed to cancel it). */
+	cancelInvite = (codeOrId: string) => this.authed('invites/cancel', { method: 'POST', body: JSON.stringify({ code: codeOrId }) });
 
 	people = () => this.authed<{ people: Person[]; devices: Device[] }>('people');
 

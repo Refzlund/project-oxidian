@@ -64,7 +64,13 @@ export function parseJoinUrl(link: string): JoinTarget | null {
 		return null;
 	}
 	const m = /^\/join\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
-	return m ? joinTarget(url.origin, decodeURIComponent(m[1]), decodeURIComponent(m[2])) : null;
+	if (!m) return null;
+	try {
+		return joinTarget(url.origin, decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+	} catch {
+		// RECOVER: a malformed %-escape (`%E0%A4%A`) makes it not a join link, like any other bad input.
+		return null;
+	}
 }
 
 /**
@@ -112,12 +118,12 @@ export function parseAppJoinLink(link: string): (JoinTarget & { vaultName: strin
  *   nothing usable is left.
  */
 export function vaultFolderName(name: string): string {
-	const cleaned = name
+	const tidy = name
 		.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim()
-		.replace(/^\.+/, '')
-		.slice(0, 80)
-		.replace(/[. ]+$/, '');
+		.replace(/^\.+/, '');
+	// Whole characters (code points), so an emoji isn't cut in half; the setup program cuts the same way.
+	const cleaned = Array.from(tidy).slice(0, 80).join('').replace(/[. ]+$/, '');
 	return !cleaned || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(cleaned) ? 'Vault' : cleaned;
 }
