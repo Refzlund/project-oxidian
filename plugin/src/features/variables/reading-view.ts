@@ -80,7 +80,6 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		if (showAnswers) {
 			// Formulas without a closing `=` are found by their text; everything else ends in `=`. Both are found
 			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
-			const holdsMaths = ({ query }: Answer) => !!query.latex || !!query.maths
 			const inText = sectionAnswers.filter((answer) => !answer.query.inCode && !holdsMaths(answer))
 			// First: their answers are then left out of the rendered lines read next (`skipSelector`).
 			const sectionMaths = (noteScan.maths ?? []).filter((region) => region.from >= from && region.from < to)
@@ -143,7 +142,7 @@ function showWithoutPlace(
 			const mathsFrom = anchor ?? (rendering ? mathsRunEnds.get(rendering) : undefined) ?? null
 			const mode = math.typesetAnswers
 			const regions = sectionRegions(drawn, noteScan, mathsFrom)
-			const mathsEnd = regions && showAnswers ? embedMathsAnswers(drawn, regions, evaluation, mode) : null
+			const mathsEnd = regions && showAnswers ? embedMathsAnswers(drawn, regions, evaluation.answers.filter(holdsMaths), mode, text) : null
 			const end = showAnswers ? embedAnswers(el, evaluation, text, from, mode) : null
 			if (rendering) {
 				const textLeftOff = Math.max(from ?? -1, end ?? -1, mathsEnd ?? -1)
@@ -217,7 +216,7 @@ function movedOn(rendering: object, text: number | null, maths: number | null) {
  * @returns where in the note the last answer shown here ends, or null when none was shown
  */
 function embedAnswers(el: HTMLElement, evaluation: Evaluation, text: string, from: number | null, mode: TypesetMode): number | null {
-	const after = evaluation.answers.filter(({ query }) => query.start >= (from ?? 0) && !query.latex)
+	const after = evaluation.answers.filter((answer) => answer.query.start >= (from ?? 0) && !holdsMaths(answer))
 	if (!after.length) return null
 	const same = from === null ? new Set(sameEverywhere(after)) : null
 	const trusted = (answer: Answer) => !same || same.has(answer)
@@ -294,23 +293,20 @@ function sectionRegions(drawn: Element[], noteScan: Scan, from: number | null): 
 }
 
 /**
- * Answers to a section's drawn maths with no place in its note: each drawn maths asking for one (an `=` after
- * it, nothing more on its line) gets the answer to its own region (`sectionRegions`), as `mathsAnswers` does.
+ * Answers to a section's drawn maths with no place in its note: each drawn maths gets the answers that belong to
+ * its own region (`sectionRegions`), placed as `mathsAnswers` places them (`placeMathsAnswer`).
  * @param regions - the regions the drawn maths are, one each
+ * @param answers - the note's answers to maths regions and to calculations holding formulas
+ * @param noteText - the note's text, which the regions' and answers' places are in
  * @returns where in the note the last answer shown ends, or null when none was shown
  */
-function embedMathsAnswers(drawn: Element[], regions: MathsRegion[], evaluation: Evaluation, mode: TypesetMode): number | null {
+function embedMathsAnswers(drawn: Element[], regions: MathsRegion[], answers: Answer[], mode: TypesetMode, noteText: string): number | null {
 	let end: number | null = null
 	drawn.forEach((maths, i) => {
-		const after = maths.nextSibling
-		if (after?.nodeType !== 3 || !asksAfterMaths.test((after as Text).data)) return
-		const answer = evaluation.answers.find(({ query }) => query.latex && !query.written && query.start === regions[i].from)
-		if (!answer) return
-		const node = after as Text
-		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
-		const at = node.data.indexOf('=') + 1
-		applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
-		end = Math.max(end ?? 0, answer.query.end)
+		for (const answer of answers) {
+			if (mathsRegionStart(answer.query) !== regions[i].from) continue
+			if (placeMathsAnswer(maths, regions[i], answer, mode, noteText)) end = Math.max(end ?? 0, answer.query.end)
+		}
 	})
 	return end
 }
@@ -386,26 +382,42 @@ function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[]
 	if (drawn.length !== regions.length) return
 
 	for (const answer of answers) {
-		const { query } = answer
-		const index = regions.findIndex(({ from }) => from === (query.maths?.at(-1)?.from ?? query.start))
-		const region = regions[index]
-		const maths = drawn[index]
-		if (!region || !maths) continue
-		const wanted = squeezed(noteText.slice(region.to, query.end))
-		const after = maths.nextSibling
-		// A text node (`Node.TEXT_NODE`) holding what comes up to the `=`, and nothing more on its line; or, for a
-		// formula with its own `=`, nothing at all after the maths.
-		if (after?.nodeType !== 3) {
-			if (wanted === '') maths.after(...answerAfterEquals(answer, mode))
-			continue
-		}
-		const node = after as Text
-		const lineText = node.data.split('\n')[0]
-		if (squeezed(lineText) !== wanted) continue
-		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
-		const at = wanted === '' ? 0 : lineText.lastIndexOf('=') + 1
-		applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
+		const index = regions.findIndex(({ from }) => from === mathsRegionStart(answer.query))
+		if (index !== -1 && drawn[index]) placeMathsAnswer(drawn[index], regions[index], answer, mode, noteText)
 	}
+}
+
+/** Where the maths region an answer to maths belongs to starts: its formula's, or a calculation's last formula's. */
+const mathsRegionStart = (query: Query): number => query.maths?.at(-1)?.from ?? query.start
+
+/** Whether an answer goes beside drawn maths: a formula's (`$\frac12$ =`), or a calculation's holding one (`$\frac12$ + 1 =`). */
+const holdsMaths = ({ query }: Answer): boolean => !!query.latex || !!query.maths
+
+/**
+ * @description Puts an answer to maths after its `=`, found after the drawn maths of its region: where the
+ * rendered text there up to the line's end is what the note holds between that maths and the `=`; for a
+ * formula with its own `=` (`$\frac12=$`), right after the maths when nothing follows it.
+ * @param maths - the drawn maths of the answer's region
+ * @param noteText - the note's text, which the region's and answer's places are in
+ * @returns whether the answer was placed
+ */
+function placeMathsAnswer(maths: Element, region: MathsRegion, answer: Answer, mode: TypesetMode, noteText: string): boolean {
+	const wanted = squeezed(noteText.slice(region.to, answer.query.end))
+	const after = maths.nextSibling
+	// A text node (`Node.TEXT_NODE`) holding what comes up to the `=`, and nothing more on its line; or, for a
+	// formula with its own `=`, nothing at all after the maths.
+	if (after?.nodeType !== 3) {
+		if (wanted !== '') return false
+		maths.after(...answerAfterEquals(answer, mode))
+		return true
+	}
+	const node = after as Text
+	const lineText = node.data.split('\n')[0]
+	if (squeezed(lineText) !== wanted) return false
+	const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
+	const at = wanted === '' ? 0 : lineText.lastIndexOf('=') + 1
+	applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
+	return true
 }
 
 /**
