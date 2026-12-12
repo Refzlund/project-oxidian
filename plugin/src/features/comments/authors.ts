@@ -110,3 +110,23 @@ export function luminance([r, g, b]: readonly number[]): number {
 	const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
 	return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 }
+
+/** This device's sync person (`SyncController.identity()`), or null without sync. */
+export interface SyncIdentity {
+	personId: string
+	/** The name others see on the cursor. */
+	name: string
+}
+
+/**
+ * @description Who new comments are written as: the sync person, named as the people list names them (the
+ *   cursor name until the list is known), or `local` with the display name when this device hasn't joined a vault.
+ * @param identity - `SyncController.identity()`
+ * @param people - the vault's people, as the server lists them; empty without sync or before they load
+ * @param local - this device's display name and colour setting
+ */
+export function commentAuthor(identity: SyncIdentity | null, people: readonly Person[], local: LocalAuthor): StoredAuthor {
+	if (!identity) return { by: LOCAL_AUTHOR, name: local.displayName }
+	const listed = people.find((p) => p.personId === identity.personId)?.name
+	return { by: identity.personId, name: listed || identity.name }
+}

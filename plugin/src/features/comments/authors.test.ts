@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Person } from '@oxidian/protocol'
-import { authorLook, colorFromId, LOCAL_AUTHOR, luminance } from './authors'
+import { authorLook, colorFromId, commentAuthor, LOCAL_AUTHOR, luminance } from './authors'
 
 const person = (personId: string, name: string, extra: Partial<Person> = {}): Person => ({ personId, name, admin: false, removed: false, ...extra })
 const people = [person('p-arthur', 'Arthur', { color: '#FF0000' }), person('p-basia', 'Basia'), person('p-gone', 'Carl', { removed: true, color: '#00aa00' })]
@@ -67,4 +67,10 @@ test('every worked-out colour reads on a white page and on the dark theme', () =
 		expect(contrast(color, WHITE)).toBeGreaterThanOrEqual(4.5)
 		expect(contrast(color, DARK)).toBeGreaterThanOrEqual(3)
 	}
+})
+
+test("new comments are written as the sync person, named as the people list names them, or as local", () => {
+	expect(commentAuthor(null, people, me)).toEqual({ by: LOCAL_AUTHOR, name: 'Arthur' })
+	expect(commentAuthor({ personId: 'p-basia', name: 'Basia laptop' }, people, me)).toEqual({ by: 'p-basia', name: 'Basia' })
+	expect(commentAuthor({ personId: 'p-new', name: 'Laptop' }, people, me)).toEqual({ by: 'p-new', name: 'Laptop' })
 })

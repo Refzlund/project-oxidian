@@ -2,6 +2,7 @@ import { Plugin } from 'obsidian'
 import { registerAutoScroll } from './features/auto-scroll'
 import { registerCalendar } from './features/calendar'
 import { registerCharts } from './features/charts'
+import { registerComments, type CommentsUI } from './features/comments'
 import { registerDrawings } from './features/drawings'
 import { registerFormatting } from './features/formatting'
 import { registerImageBar } from './features/image-bar'
@@ -26,6 +27,8 @@ export default class OxidianPlugin extends Plugin {
 	settings = new SettingsStore(this)
 	sync!: SyncController
 	updates!: Updates
+	/** What comment hosts (notes, drawings, sheets, PDFs) call: `features/comments`. */
+	comments!: CommentsUI
 	/** Runs mathjs and nerdamer jobs off the main thread (`features/math`). */
 	maths!: MathHost
 
@@ -51,6 +54,7 @@ export default class OxidianPlugin extends Plugin {
 		registerSheets(this, variables)
 		registerAutoScroll(this)
 		this.sync = registerSync(this)
+		this.comments = registerComments(this)
 		this.updates = registerUpdates(this)
 		this.registerInterval(window.setInterval(sweepPropertyEditors, 2 * 60 * 1000))
 

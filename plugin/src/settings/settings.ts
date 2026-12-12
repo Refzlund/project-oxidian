@@ -144,6 +144,22 @@ export interface SpreadsheetsSettings {
 	flashFillPreview: boolean
 }
 
+/** Which side of a note's text the comments gutter is on. */
+export const commentSides = ['right', 'left'] as const
+export type CommentSide = (typeof commentSides)[number]
+
+/** Comments (`features/comments`). Which panes hide them is per device, in local storage. */
+export interface CommentsSettings {
+	/** Off: no comment UI anywhere and no highlight; comments in files are left untouched (and stay hidden). */
+	enabled: boolean
+	/** Where the gutter of cards sits beside a note's text. */
+	side: CommentSide
+	/** Commented text in notes is tinted. */
+	highlight: boolean
+	/** Resolved threads show as faded pins and cards, not only in the comments panel. */
+	showResolved: boolean
+}
+
 export interface AutoScrollSettings {
 	/** The middle mouse button scrolls like in a web browser, instead of selecting text in the editor. */
 	enabled: boolean
@@ -207,6 +223,7 @@ export interface OxidianSettings {
 	drawings: DrawingsSettings
 	spreadsheets: SpreadsheetsSettings
 	autoScroll: AutoScrollSettings
+	comments: CommentsSettings
 	integrations: IntegrationsSettings
 	calendar: CalendarPluginSettings
 	/** Property names (lowercase) the plugin has given a type once; it never sets them again. Not shown in settings. */
@@ -310,6 +327,7 @@ export const defaultSettings: OxidianSettings = {
 		flashFillPreview: true
 	},
 	autoScroll: { enabled: true },
+	comments: { enabled: true, side: 'right', highlight: true, showResolved: false },
 	integrations: {
 		notebookNavigator: true
 	},
@@ -356,6 +374,7 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),
 		autoScroll: section(data.autoScroll, defaultSettings.autoScroll),
+		comments: section(data.comments, defaultSettings.comments, { side: oneOf(commentSides) }),
 		integrations: section(data.integrations, defaultSettings.integrations),
 		calendar: section(data.calendar, defaultSettings.calendar, {
 			remindOnThisDevice: oneOf(remindModes),
