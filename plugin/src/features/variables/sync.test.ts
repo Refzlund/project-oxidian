@@ -80,6 +80,14 @@ describe('saving a note’s variables into its frontmatter', () => {
 		expect(await save(note, {}, undefined, { upgradeOlderSaves: true })).toEqual([{ variables: { $d: 5 }, 'variables exact': { $d: '5 km' } }])
 	})
 
+	test("an older version's wrong number for date arithmetic stays, unless a provider gives the variable", async () => {
+		// The older version read the dates as subtractions: 2026 - 12 - 24 - 2026 - 12 - 1.
+		const note = { text: '**$d = 2026-12-24 - 2026-12-01**', frontmatter: { variables: { $d: -49 } } }
+		expect(await save(note)).toEqual([])
+		expect(await save(note, { d: { value: 7 } })).toEqual([{ variables: { $d: 7 } }])
+		expect(await save(note, {}, undefined, { upgradeOlderSaves: true })).toEqual([{ variables: { $d: 23 } }])
+	})
+
 	test('a note with no assignments and nothing saved is never written', async () => {
 		expect(await save({ text: 'No maths here.', frontmatter: { title: 'T' } })).toEqual([])
 	})

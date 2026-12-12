@@ -1,6 +1,7 @@
 import { debounce, type CachedMetadata, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { getProperty, isPlainObject, keyInNote } from '../../shared/frontmatter'
+import type { EvaluatedAssignment } from './evaluate'
 import { pendingJob } from './expression'
 import { nextVariables, type SaveOptions } from './frontmatter'
 import { exactVariablesProperty } from './saved-values'
@@ -55,7 +56,7 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 			if (job) waits.add(job.key)
 		}
 		if (waits.size) awaiting.set(file.path, waits)
-		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues, options)
+		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues, options, writtenAs(evaluation.assignments, provided))
 		if (!next) return
 
 		// The change this write causes is only the saved variables: it mustn't draw RAND and NOW afresh.
@@ -115,6 +116,18 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 	 */
 	return (file: TFile, options: SaveOptions = {}): Promise<void> =>
 		plugin.app.vault.cachedRead(file).then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file), options))
+}
+
+/**
+ * Each variable's text as its last assignment writes it (`**$d = 2026-12-24 - 2026-12-01**` gives `d` its
+ * expression), so saving can tell an older version's answer to the same text (`older-saves.ts`). One a provider
+ * gives (a spreadsheet's named cell) has none: its value isn't the text's.
+ */
+function writtenAs(assignments: readonly EvaluatedAssignment[], provided: ReadonlyMap<string, unknown>): Map<string, string> {
+	const written = new Map<string, string>()
+	for (const assignment of assignments) written.set(assignment.name, assignment.expression)
+	for (const name of provided.keys()) written.delete(name)
+	return written
 }
 
 /**

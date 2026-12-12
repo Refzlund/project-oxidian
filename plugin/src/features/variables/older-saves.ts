@@ -12,7 +12,7 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	──────────────────────────────
 	Two devices of one vault can save the same note differently, and each saves again when the other's
 	save arrives, so a difference between them rewrites the note on every sync for as long as both run.
-	Two differences units bring ([[Unit conversions]]), and one the paper notation brings ([[Maths notation in
+	Three differences units and dates bring ([[Unit conversions]]), and one the paper notation brings ([[Maths notation in
 	calculations]], [[Port Tahoe Math extras]]), each kept off here by leaving the other device's
 	save alone where it means the same thing (`frontmatter.ts` `nextVariables`):
 
@@ -20,6 +20,10 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	  `10 km / 2 km` as that text, and of `TODAY()` as its serial number. Those stay as they are: other
 	  notes read them as that older version does, and they are rewritten once the value changes. Likewise
 	  `3²`, `2 · 3`, `20% of 150`, `5!` or `half of 10`, which an older version saves as their text.
+	- An older Oxidian, which reads no ISO dates, answers an assignment of date arithmetic wrongly as a number:
+	  `2026-12-24 - 2026-12-01` as 2026 - 12 - 24 - 2026 - 12 - 1, that is -49, where this version saves 23.
+	  That number is told by working the assignment's text out the older way (`olderDateReading`: each date
+	  as the three numbers it read), and stays as it is like the others.
 	- Two devices whose currency rates are of different days work out different amounts. A money value's
 	  `variables exact` entry is stamped with its rates' day (`1776.19 DKK @2026-12-11`), and a device
 	  whose rates are older than the stamp leaves the entry to the device that has newer ones, and asks
@@ -30,9 +34,8 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	  edit of the note, never on the change to the saved variables alone (`sync.ts`), and this version keeps
 	  that text, so nothing goes back and forth. Saves of newer devices (rates of another day) stay left alone.
 	→ NOTE: a saved text is worked out on its own, with no variables, so an assignment reading one (`2 $y`,
-	  `$d * 2 km`) can't be told to mean the same value, and two such devices still rewrite each other.
-	→ NOTE: an assignment of ISO-date arithmetic (`2026-12-24 - 2026-12-01`), which an older version
-	  answered wrongly as a number, still differs between the two until the older one is updated.
+	  `$d * 2 km`, `$start - 2026-12-01`) can't be told to mean the same value, and two such devices still
+	  rewrite each other.
 */
 
 /** A resolver with no variables and no references: an older version's saved text is read on its own. */
@@ -56,12 +59,37 @@ function holdsUnitNotation(node: Node): boolean {
 }
 
 /**
+ * An ISO date's digits. No boundaries are asked for: spacing out the dashes of any such run (`12026-12-24`,
+ * `2026-12-245`) leaves the older parser's numbers and minuses as they were, since it read no dates at all.
+ */
+const isoDate = /(\d{4})-(\d{2})-(\d{2})/g
+
+/**
+ * The value an older Oxidian, which reads no ISO dates, saved for an assignment's text: the text worked out with
+ * each date read as it read it, three numbers subtracted (`2026-12-24` as `2026 - 12 - 24`). Undefined when the
+ * text holds no date, or has no value that way (it reads a `$variable`: the text is worked out on its own, see the
+ * note above).
+ */
+function olderDateReading(written: string): unknown {
+	if (!isoDate.test(written)) return undefined
+	const node = parseStrict(written.replace(isoDate, '$1 - $2 - $3'))
+	const read = node && evaluate(node, nothing)
+	return read && 'value' in read ? storedValue(read.value) : undefined
+}
+
+/**
  * Whether a variable's `variables` entry is what an older Oxidian saves for the value this version worked
  * out: the assignment's text, when that text reads (with units or the paper notation) as the very same value
- * (`"5 km"` for 5 km, `"10 km / 2 km"` for 5, `"3²"` for 9), or a date function's serial for its date. A hand edit (`banana`) isn't one.
+ * (`"5 km"` for 5 km, `"10 km / 2 km"` for 5, `"3²"` for 9), a date function's serial for its date, or its wrong
+ * number for date arithmetic (`olderDateReading`). A hand edit (`banana`) isn't one.
+ * @param written - the assignment's text, when the caller has it; without it an older version's date arithmetic
+ *   can't be told
  */
-export function savedByOlderVersion(stored: unknown, value: unknown): boolean {
-	if (typeof stored === 'number') return isRich(value) && value.kind === 'date' && stored === storedValue(value.serial)
+export function savedByOlderVersion(stored: unknown, value: unknown, written?: string): boolean {
+	if (typeof stored === 'number') {
+		if (isRich(value) && value.kind === 'date' && stored === storedValue(value.serial)) return true
+		return written !== undefined && olderDateReading(written) === stored
+	}
 	if (typeof stored !== 'string') return false
 	const node = parseStrict(stored)
 	if (!node || !holdsNewerNotation(node, stored)) return false

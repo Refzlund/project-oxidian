@@ -48,10 +48,17 @@ export interface SavedVariables {
  * @param stored - both properties as the note has them now
  * @param finalValues - each variable's result at the end of the note
  * @param options - whether an older version's saves are replaced too (`SaveOptions`)
+ * @param written - each variable's assignment text, by name, so an older version's answer to the same text can be
+ *   told (`older-saves.ts` `savedByOlderVersion`); a variable with none is judged by its value alone
  * @returns null when nothing needs to change, or when `variables` holds something other than a map (the
  *   user's; neither property is touched then)
  */
-export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<string, Result>, options: SaveOptions = {}): SavedVariables | null {
+export function nextVariables(
+	stored: StoredVariables,
+	finalValues: ReadonlyMap<string, Result>,
+	options: SaveOptions = {},
+	written: ReadonlyMap<string, string> = new Map()
+): SavedVariables | null {
 	const { variables: existing, exact: existingExact } = stored
 	if (existing !== undefined && existing !== null && !isPlainObject(existing)) return null
 	const current = isPlainObject(existing) ? existing : {}
@@ -65,7 +72,7 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 		const entry = 'value' in result ? stampRates(exactEntry(result.value), result.value) : undefined
 		const otherDevice =
 			'value' in result &&
-			((!options.upgradeOlderSaves && savedByOlderVersion(current[key], result.value)) ||
+			((!options.upgradeOlderSaves && savedByOlderVersion(current[key], result.value, written.get(name))) ||
 				yieldsToNewerRates(currentExact[key], result.value) ||
 				differsOnlyByStamp(currentExact[key], entry))
 		if ('value' in result && !otherDevice) {
