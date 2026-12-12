@@ -15,7 +15,8 @@
 	| solutions            | the column of its items         | the column of its items                | its list             |
 
 	→ KEY: a list of solutions reaches every function as the array it is, a solution a row (`engine/values.ts`
-	  `asArgument`), and a cell spills it. Only an operator (`math/arithmetic.ts`) and a function that works out
+	  `asArgument`), and a cell spills it; a numeric aggregate refuses one with a complex solution rather than skip
+	  it (`complexSolutions`). Only an operator (`math/arithmetic.ts`) and a function that works out
 	  its own arguments (IF's condition, here) still take it as one value: its one item, or `#VALUE!` saying to
 	  pick one with INDEX.
 
