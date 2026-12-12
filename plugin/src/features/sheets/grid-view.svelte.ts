@@ -34,6 +34,7 @@ import { Axis, defaultColumnWidth, defaultRowHeight, gridExtent, headerHeight, r
 import type { MarkdownCells } from './markdown-cells.svelte'
 import { emphasisOf, shownStyle, type Emphasis } from './emphasis'
 import { isCellError } from './model'
+import { cellSteps } from '../math/steps/cell-steps'
 import type { SheetSession } from './session.svelte'
 import { filterRange } from './filter'
 import { FloatingCharts } from './floating-charts.svelte'
@@ -69,6 +70,8 @@ export interface CellView {
 	inconsistent: string | null
 	/** An error's code and reason, for hovering. */
 	error: string | null
+	/** Its formula's step-by-step working as hover text (`math/steps`), null when it has none. */
+	steps: string | null
 	/** An answer still being worked out, shown muted (`text` is "working…" or "gave up", see `busyText`); null otherwise. */
 	pending: JobRef | null
 	/** Inline CSS for its look (`display.ts`), Markdown emphasis round its input included. */
@@ -478,6 +481,7 @@ export class GridView {
 			wrap,
 			numeric: typeof value === 'number' && !shown.written,
 			error: errorReason(value),
+			steps: cellSteps(session.workbook.jobs(session.sheetId, row, col), value),
 			pending: shownJob(value),
 			// (Worked out here, once per drawn cell, and cached by its inputs: see `formula-consistency.ts`.)
 			inconsistent: cell?.input && !this.readonly ? (formulaInconsistency((r, c) => session.cellAt(r, c)?.input, row, col)?.reason ?? null) : null,

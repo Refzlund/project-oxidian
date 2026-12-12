@@ -7,6 +7,7 @@ import { argumentSeparator } from './argument-separator'
 import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { registerExactToggle } from './exact-toggle'
+import { registerStepsCommand } from './steps-command'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
 import { insertAnswerAsLatex, refreshVariables, variablesLivePreview } from './live-preview'
 import { variablesWidget } from './property-widget'
@@ -40,6 +41,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEditorSuggest(functionSuggest)
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
 	registerExactToggle(plugin)
+	registerStepsCommand(plugin, service)
 	plugin.addCommand({
 		id: 'insert-answer-as-latex',
 		name: 'Insert answer as LaTeX',

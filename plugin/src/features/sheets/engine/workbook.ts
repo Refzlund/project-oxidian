@@ -54,6 +54,7 @@
 */
 
 import { formatCell, maxCols, maxRows, parseCell, parseSheetRangeReference, quoteSheetName, type CellRange } from '../address'
+import { recordingJobs, type RecordedJob } from '../../math/job-record'
 import { jobWatch, notePending, watching, workingMessage } from '../../math/jobs'
 import { busyError, busyIn, isCellError, type CellError, type CellValue, type Spreadsheet } from '../model'
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
@@ -159,6 +160,8 @@ interface CellNode {
 	nameValue?: Scalar | Matrix
 	/** The value shown in this cell (an array result's top-left value, or the spill error). */
 	value: CellValue
+	/** The maths jobs whose answers its last calculation used, for its step-by-step working (`math/steps`). */
+	jobs?: RecordedJob[]
 	/** An array result (2 or more cells), spilled or blocked. */
 	array?: Matrix
 	/** The cells the array covers, anchor included, while it is spilled. */
@@ -375,6 +378,11 @@ export class Workbook {
 	value(sheetId: string, row: number, col: number): CellValue {
 		const sheet = this.sheetsById.get(sheetId)
 		return sheet ? this.valueAt(sheet, row, col) : null
+	}
+
+	/** The maths jobs a cell's own formula used when it was last calculated (none for a spilled or literal cell). */
+	jobs(sheetId: string, row: number, col: number): readonly RecordedJob[] {
+		return this.sheetsById.get(sheetId)?.cells.get(positionKey(row, col))?.jobs ?? []
 	}
 
 	/** For a spilled cell, the anchor that produced it (null for the anchor itself and every other cell). */
@@ -975,7 +983,9 @@ export class Workbook {
 		}
 		let result: Value
 		try {
-			result = node.template ? this.evaluateTemplate(node, node.template) : evaluate(node.formula as Node, this.context)
+			const recorded = recordingJobs(() => (node.template ? this.evaluateTemplate(node, node.template) : evaluate(node.formula as Node, this.context)))
+			result = recorded.value
+			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
 		} finally {
 			this.current = null
 		}
