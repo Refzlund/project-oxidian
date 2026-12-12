@@ -4,6 +4,7 @@ import type { Drawing } from '../../drawings/model'
 import { drawingValues } from '../../drawings/values'
 import { valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
 import { evaluateNote, type Evaluation, type NoteContext } from '../../variables/evaluate'
+import { AnswerWidget } from '../../variables/live-preview'
 import { answerHover } from '../../variables/render'
 import { scan } from '../../variables/scan'
 import { blockEnd, lineWorking, stepsInsert } from '../../variables/steps-command'
@@ -142,6 +143,16 @@ describe('in a note', () => {
 	test('inside a function another worked out first: the outer one’s steps, from its worked-out argument', async () => {
 		const { answers } = await evaluated('FACTOR(EXPAND(($x + 1)($x - 1))) =')
 		expect(answerHover(answers[0])?.split('\n').slice(1)).toEqual(['$x^2 - 1', '= ($x - 1)($x + 1)   (Difference of two squares: a² - b² = (a - b)(a + b))'])
+	})
+})
+
+describe('in Live Preview', () => {
+	test('an answer is drawn again when the same answer comes from other inputs, so its hover follows', async () => {
+		const answerIn = async (a: number) => (await evaluated(`**$a = ${a}**\n\nSIMPLIFY($x + $a - $a) =`)).answers[0]
+		const [one, two, oneAgain] = [await answerIn(1), await answerIn(2), await answerIn(1)]
+		expect(answerHover(one)).not.toBe(answerHover(two))
+		expect(new AnswerWidget(one, '$x').eq(new AnswerWidget(two, '$x'))).toBe(false)
+		expect(new AnswerWidget(one, '$x').eq(new AnswerWidget(oneAgain, '$x'))).toBe(true)
 	})
 })
 

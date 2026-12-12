@@ -144,8 +144,8 @@ function resizeReference(view: EditorView, el: HTMLElement, raw: string, size: R
 	})
 }
 
-/** The orange answer after `=`. Clicking it writes it into the note. */
-class AnswerWidget extends WidgetType {
+/** The orange answer after `=`. Clicking it writes it into the note. (Exported for tests.) */
+export class AnswerWidget extends WidgetType {
 	constructor(
 		private readonly answer: Answer,
 		private readonly text: string

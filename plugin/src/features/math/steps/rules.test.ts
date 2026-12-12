@@ -80,6 +80,9 @@ describe('multiplying out (EXPAND)', () => {
 		expect(working('nerdamer.simplify', tree('$x^0 + 1'))).toBeNull()
 		expect(working('nerdamer.simplify', tree('1 / $x - 1 / $x + $y'))).toBeNull()
 		expect(working('nerdamer.cancel', tree('($x^3 / $x - 1) / ($x - 1)'))).toBeNull()
+		// (1/$x)^-1 is $x except at 0; 0 times 1/$x is 0 except at 0.
+		expect(working('nerdamer.expand', tree('(1 / $x)^(-1) + $y'))).toBeNull()
+		expect(working('nerdamer.expand', tree('0 * (1 / $x) + $y'))).toBeNull()
 		// A denominator that stays one is kept: no point is lost.
 		expect(working('nerdamer.expand', tree('($x + 1) / ($x - 1)'))).not.toBeNull()
 		expect(working('nerdamer.expand', tree('$x^2 / $x^3 + 1'))).not.toBeNull()
