@@ -11,8 +11,9 @@
 	  formula. So the formula may use every function, `{{…}}`, a note's variables and a sheet's cells, as a
 	  plot's curve does (`plots/plot-model.ts`), and nothing is worked out twice in two ways.
 	→ KEY: the function binds its variables: a note's `$x = 3` above doesn't fix `$x` in `MINIMIZE(… $x …, $x)`
-	  (Math Q3: "except where the maths binds it"), and a cell's named `$x` doesn't either. A nested search
-	  that binds the same name binds its own: the outer one's value doesn't reach into it.
+	  (Math Q3: "except where the maths binds it"), and a cell's named `$x` doesn't either. A nested search (or
+	  SUBS) that binds the same name binds its own where it is its own (`Scope`): the outer value doesn't reach
+	  into its formula, but does reach its start.
 	→ KEY: a point where the formula has no value (LN of a negative, an error) is a point the search can't use
 	  (NaN), not the answer; the first such error is kept, and is the answer if no point had a value.
 	→ KEY: every search runs within a limit (`searchLimits`): a number of evaluations, which makes the answer
@@ -291,34 +292,53 @@ export function constraintsArgument(
 	──────────────────────────────
 */
 
-/** The functions that bind variables, by name, with the 0-based positions of their variables arguments. */
-const binders: Readonly<Record<string, readonly number[]>> = {
-	MINIMIZE: [1],
-	MAXIMIZE: [1],
-	FINDROOT: [1],
-	CURVEFIT: [1, 2]
+/**
+ * Where a function binds names of its own: which arguments name them (`names`), and in which other arguments
+ * those names are its own (`scoped`). In every other argument they are the caller's: FINDROOT's start is
+ * worked out where FINDROOT is written, so in `MINIMIZE(FINDROOT($x^2 - 4, $x, $x), $x)` the start is the
+ * outer $x and the equation's $x the root's own. SUBS binds its unknowns in its expression only, as its
+ * values are worked out outside it (`SUBS($x - $y, $x, $y, $y, $x)` swaps them).
+ */
+interface Scope {
+	names: (index: number) => boolean
+	scoped: (index: number) => boolean
 }
 
-/** The names a call of a binding function binds itself, which an outer substitution must not reach. */
-function ownNames(node: Node & { type: 'call' }): string[] {
-	const positions = binders[node.name]
-	if (!positions) return []
-	return positions.flatMap((i) => {
-		const arg = node.args[i]
-		if (!arg) return []
+/** The functions that bind names, by name (see `Scope`). */
+const scopes: Readonly<Record<string, Scope>> = {
+	MINIMIZE: { names: (i) => i === 1, scoped: (i) => i !== 1 },
+	MAXIMIZE: { names: (i) => i === 1, scoped: (i) => i !== 1 },
+	FINDROOT: { names: (i) => i === 1, scoped: (i) => i === 0 },
+	CURVEFIT: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 },
+	SUBS: { names: (i) => i % 2 === 1, scoped: (i) => i === 0 }
+}
+
+/** The names written in a call's name arguments (`$x`, `{$x, $y}`). */
+function ownNames(node: Node & { type: 'call' }, scope: Scope): string[] {
+	return node.args.flatMap((arg, i) => {
+		if (!scope.names(i)) return []
 		if (arg.type === 'variable') return [arg.name]
 		if (arg.type === 'array') return arg.rows.flat().flatMap((cell) => (cell.type === 'variable' ? [cell.name] : []))
 		return []
 	})
 }
 
-/** A tree with each bound variable replaced by its slot, a value node whose value the search sets. */
-function substitute(node: Node, slots: ReadonlyMap<string, Node & { type: 'value' }>): Node {
+/**
+ * @description A tree with each bound variable replaced by its slot, a value node whose value the search sets;
+ * a call that binds a name of its own keeps it where it is its own (see `Scope`).
+ * @param slots - the slot of each bound variable, by name
+ */
+export function substitute(node: Node, slots: ReadonlyMap<string, Node & { type: 'value' }>): Node {
 	if (node.type === 'variable') return slots.get(node.name) ?? node
 	if (node.type === 'call') {
-		const own = ownNames(node)
+		const scope = scopes[node.name]
+		const own = scope ? ownNames(node, scope) : []
 		const inner = own.length === 0 ? slots : new Map([...slots].filter(([name]) => !own.includes(name)))
-		return inner.size === 0 ? node : { ...node, args: node.args.map((arg) => substitute(arg, inner)) }
+		const args = node.args.map((arg, i) => {
+			const visible = scope && (scope.names(i) || scope.scoped(i)) ? inner : slots
+			return visible.size === 0 ? arg : substitute(arg, visible)
+		})
+		return { ...node, args }
 	}
 	switch (node.type) {
 		case 'array':

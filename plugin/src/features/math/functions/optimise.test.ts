@@ -20,7 +20,8 @@ import { nextVariables } from '../../variables/frontmatter'
 import { answerText } from '../../variables/render'
 import { scan } from '../../variables/scan'
 import { installFunction } from '../job-function'
-import { withSearchLimits } from './formula-of'
+import { parseFormula } from '../../sheets/engine/parse'
+import { substitute, withSearchLimits } from './formula-of'
 
 const halfPi = Math.PI / 2
 
@@ -120,6 +121,15 @@ table('MINIMIZE and MAXIMIZE', [
 		[
 			['a', 'b', 'c', 'minimum'],
 			[near(4 / 3, 1e-10), near(7 / 9, 1e-10), near(4 / 9, 1e-10), near(1 / 9, 1e-10)]
+		]
+	],
+	// FINDROOT's start is worked out where FINDROOT is written: here the outer $x (≤ −1), so the root is −2
+	// for every $x, and ABS(−2 + 2) is 0 everywhere; the point nearest 0 is −1.
+	[
+		'=MINIMIZE(ABS(FINDROOT($x^2 - 4, $x, $x) + 2), $x, $x <= -1)',
+		[
+			['x', 'minimum'],
+			[-1, 0]
 		]
 	],
 	// A formula reading cells: (2x − 6)² is lowest at 3.
@@ -307,6 +317,28 @@ describe('in a note', () => {
 			['x', 'minimum'],
 			[2, 1]
 		])
+	})
+})
+
+describe('which names a nested call binds', () => {
+	const slot = { type: 'value' as const, value: 7, start: 0, end: 0 }
+	const args = (formula: string) => {
+		const parsed = parseFormula(formula)
+		if (!parsed.ok || parsed.node.type !== 'call') throw new Error(formula)
+		const replaced = substitute(parsed.node, new Map([['x', slot]]))
+		return replaced.type === 'call' ? replaced.args.map((arg) => JSON.stringify(arg).includes('"value":7')) : []
+	}
+
+	test("SUBS binds its unknowns in its expression only; its values are the caller's", () => {
+		expect(args('=SUBS($x^2, $x, $x + 1)')).toEqual([false, false, true])
+	})
+
+	test('a search binds its variables in its formula and constraints; FINDROOT and CURVEFIT not in their other arguments', () => {
+		expect(args('=MINIMIZE($x^2, $x, $x >= 1)')).toEqual([false, false, false])
+		expect(args('=FINDROOT($x^2 - 4, $x, $x)')).toEqual([false, false, true])
+		expect(args('=CURVEFIT($a * $x, $x, $a, {$x}, {1})')).toEqual([false, false, false, true, false])
+		// A call that binds nothing named $x lets the value in everywhere.
+		expect(args('=FINDROOT($x^2 - $t, $t, $x)')).toEqual([true, false, true])
 	})
 })
 
