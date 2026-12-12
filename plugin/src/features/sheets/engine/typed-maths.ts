@@ -26,7 +26,7 @@
 	  a comparison, a complex number, an exact fraction asked for with EXACTLY, an error. A typed input has
 	  no dependencies in the workbook, so it reads no variables; `=` formulas do that.
 	→ KEY: the variable calculus works over (`\int … dx`, `\sum_{k=…}`, `\lim_{x \to …}`, `\frac{d}{dx}`) is
-	  local to it (`calculusVariables`), as in a note. Any other letter has a value as far as functions can
+	  local to it (`calculateLatex`), as in a note. Any other letter has a value as far as functions can
 	  tell, so `\sum_{i=1}^{n} i` or a SIMPLIFY of free letters asks no job and stays text at once.
 	→ KEY: maths a job answers (calculus, mostly) is `#BUSY!` with the job while it runs (`busyError`), then
 	  its answer. The workbook reads typed maths as the cell's own calculation (`workbook.ts` `typedValue`):
@@ -45,7 +45,6 @@ import { isRich } from '../../math/value'
 import { pendingJob, type Resolver } from '../../variables/expression'
 import { wholeMaths } from '../../variables/inline'
 import { calculateLatex } from '../../variables/latex/calculate'
-import { calculusVariables } from '../../variables/latex/read'
 import { busyError, type BusyError } from '../model'
 import { readLiteral, unwrapEmphasis } from './input'
 import { parseLiteral, type Literal } from './literal'
@@ -105,15 +104,12 @@ function parseTyped(text: string | undefined, budget: number): Literal {
 
 /**
  * What typed maths may read: nothing, so a formula reading a variable or a `{{…}}` has no answer and stays
- * text. The variables its calculus works over are its own (`local`), so they are unknowns there.
- * @param local - the variables the formula's calculus works over (`calculusVariables`)
+ * text. The variables its calculus works over are its own (`calculateLatex` sees to that), so they are
+ * unknowns there; every other name counts as assigned, so it never becomes an unknown.
  */
-function nothingToRead(local: ReadonlySet<string>): Resolver {
-	return {
-		variable: (name) => ({ error: `${name} has no value in typed maths` }),
-		reference: () => ({ error: 'Typed maths reads no references' }),
-		isAssigned: (name) => !local.has(name)
-	}
+const nothingToRead: Resolver = {
+	variable: (name) => ({ error: `${name} has no value in typed maths` }),
+	reference: () => ({ error: 'Typed maths reads no references' })
 }
 
 /**
@@ -131,7 +127,7 @@ function typedMathsValue(text: string, budget: number): number | BusyError | nul
 	const latex = wholeMaths(text)
 	if (latex === null) return null
 	const watch = jobWatch(budget)
-	const result = watching(watch, () => calculateLatex(latex, nothingToRead(calculusVariables(latex))))
+	const result = watching(watch, () => calculateLatex(latex, nothingToRead))
 	const job = pendingJob(result)
 	if (job) return busyError(job, 'error' in result ? result.error : '')
 	if (!('value' in result)) return null

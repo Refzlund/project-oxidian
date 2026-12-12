@@ -41,8 +41,15 @@ const questionWords: readonly { words: string; by: number }[] = [
 /**
  * The prefix operator's name for a question in words: the words in lower case with single spaces, after
  * `words: `, which every question's operator starts with (here and in `questions.ts`).
+ *
+ * → GOTCHA: a function declaration, not a `const`: `questions.ts` calls it while its own tables are built,
+ * and when a run imports this file first, the import cycle (words → parse → registry → notations →
+ * questions → words) runs `questions.ts` before this file's body. A declaration is there from the start;
+ * a `const` isn't yet ("before initialization"). `registry-load-order.test.ts` imports this file first.
  */
-export const opName = (words: string) => `words: ${words}`
+export function opName(words: string): string {
+	return `words: ${words}`
+}
 
 // Longest first, so `a half of` isn't read as `a` and then nothing.
 const wordsPattern = new RegExp(
