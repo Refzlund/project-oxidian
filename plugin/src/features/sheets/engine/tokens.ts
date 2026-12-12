@@ -265,3 +265,19 @@ export const validCol = (col: number) => col >= 0 && col < maxCols
 
 /** Whether a row index is inside the grid. */
 export const validRow = (row: number) => row >= 0 && row < maxRows
+
+/** The zeros (and point) before a literal's first significant digit. */
+const leadingZeros = /^[0.]*/
+
+/**
+ * A number node's `text`, for a literal with more than 15 significant digits (more than every float can
+ * hold), else nothing: `98765432109876543210` keeps its digits for EXACTLY, `0.1` needs none (its float
+ * writes back as `0.1`).
+ * @param literal - the literal as written, without a sign
+ */
+export function literalText(literal: string): { text?: string } {
+	// Most literals are short, and this runs on every number note maths reads while looking for calculations.
+	if (literal.length <= 15) return {}
+	const mantissa = literal.replace(/[eE].*$/, '').replace(leadingZeros, '').replace('.', '')
+	return mantissa.replace(/0+$/, '').length > 15 ? { text: literal } : {}
+}

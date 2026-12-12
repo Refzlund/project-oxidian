@@ -25,7 +25,7 @@ import { childNodes, parseFormula, type Node as FormulaNode } from '../sheets/en
 import { tokenize } from '../sheets/engine/tokens'
 import { err, isRange, mapScalars, simplify, toMatrix, type Scalar, type Value } from '../sheets/engine/values'
 import { evaluate as evaluateNoteNode, resolveBrace, type Resolver, type Result } from './expression'
-import { braceTarget } from './brace'
+import { braceTarget, type InlineCalculation } from './brace'
 import { variableNameSource } from './reference'
 
 const variableName = new RegExp(`^${variableNameSource}$`, 'u')
@@ -50,7 +50,8 @@ export function callFunction(name: string, args: FormulaNode[], resolver: Resolv
 			variable: () => err('#NAME?', 'A function argument has no variables of its own.'),
 			reference: () => err('#REF!', 'A function argument has no references of its own.')
 		},
-		'note'
+		'note',
+		resolver.exact
 	)
 	return fromEngineValue(callDefinition(definition, args, noteBinder(resolver), context))
 }
@@ -59,7 +60,25 @@ export function callFunction(name: string, args: FormulaNode[], resolver: Resolv
 function noteBinder(resolver: Resolver): Binder {
 	return {
 		variable: (name) => (resolver.isAssigned?.(name) === false ? undefined : toEngineValue(resolver.variable(name), '#NAME?')),
-		value: (node) => toEngineValue(evaluateNoteNode(node, resolver))
+		value: (node) => toEngineValue(evaluateNoteNode(node, resolver)),
+		exactly: (node) => toEngineValue(evaluateNoteNode(node, exactResolver(resolver)))
+	}
+}
+
+/**
+ * The same resolver in exact mode (inside EXACTLY): the note's values as they are, and each function the
+ * calculation calls answers through its `exact` implementation. Built member by member, as a resolver may
+ * be a class whose methods read its own fields.
+ */
+function exactResolver(resolver: Resolver): Resolver {
+	if (resolver.exact) return resolver
+	const { calculation, isAssigned } = resolver
+	return {
+		variable: (name) => resolver.variable(name),
+		reference: (target) => resolver.reference(target),
+		...(calculation && { calculation: (target: InlineCalculation) => calculation.call(resolver, target) }),
+		...(isAssigned && { isAssigned: (name: string) => isAssigned.call(resolver, name) }),
+		exact: true
 	}
 }
 
@@ -169,11 +188,13 @@ function cellShapedVariable(formula: string): string | null {
 /**
  * Where a note's formula reads outside values: only variables and references; it has no cells, sheets or names.
  * @param dialect - `note` for a function called from note maths; absent for a `=` formula, Sheets' dialect
+ * @param exact - the call is inside EXACTLY (`Resolver.exact`), so it answers through its `exact` implementation
  */
-function noteContext(values: Pick<EvalContext, 'variable' | 'reference' | 'isUnknown'>, dialect?: 'note'): EvalContext {
+function noteContext(values: Pick<EvalContext, 'variable' | 'reference' | 'isUnknown'>, dialect?: 'note', exact?: boolean): EvalContext {
 	const noCells = 'A note has no cells to refer to.'
 	return {
 		...(dialect && { dialect }),
+		...(exact && { exact }),
 		...(values.isUnknown && { isUnknown: values.isUnknown }),
 		sheetId: null,
 		row: 0,

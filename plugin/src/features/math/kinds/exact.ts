@@ -83,6 +83,37 @@ export function readExactFraction(text: string): Exact | null {
 	return den === 0n ? null : exact(BigInt(match[1]), den)
 }
 
+/** A decimal as written: sign, whole digits, fraction digits, and an E-notation exponent (`-1.5e+20`). */
+const decimalPattern = /^([-+]?)(\d*)(?:\.(\d*))?(?:[eE]([-+]?\d+))?$/
+
+/**
+ * The exact value of a decimal as written: `0.1` is 1/10, `1.5e3` is 1500, `98765432109876543210` keeps
+ * every digit. This is what a literal means inside EXACTLY, where `0.1 + 0.2` must be exactly 3/10.
+ * @returns null for text that isn't a decimal, and for one whose exponent would make an exact value past
+ *   `maxExactBits` (`1e999999`): the caller keeps the float, as an exact power that large does
+ * @example exactFromDecimal('0.25') // 1/4
+ */
+export function exactFromDecimal(text: string): Exact | null {
+	const match = decimalPattern.exec(text.trim())
+	if (!match || (match[2] === '' && (match[3] ?? '') === '')) return null
+	const fraction = match[3] ?? ''
+	const shift = Number(match[4] ?? 0) - fraction.length
+	const digits = BigInt(`${match[2]}${fraction}` || '0')
+	// A power of ten has about 3.33 bits per digit; past the cap it is a float, never a frozen tab.
+	if (Math.abs(shift) * 3.33 > maxExactBits) return null
+	const scale = 10n ** BigInt(Math.abs(shift))
+	const signed = match[1] === '-' ? -digits : digits
+	return shift >= 0 ? exact(signed * scale) : exact(signed, scale)
+}
+
+/**
+ * A float as the decimal it is written as (`String(n)`, the shortest text that reads back as it): 0.1 is
+ * 1/10, not the binary fraction 3602879701896397/36028797018963968. Null for Infinity and NaN.
+ */
+export function exactFromNumber(value: number): Exact | null {
+	return Number.isFinite(value) ? exactFromDecimal(String(value)) : null
+}
+
 /** Whether two exact values are equal; both are reduced, so the parts are compared directly. */
 export function exactEquals(a: Exact, b: Exact): boolean {
 	return a.num === b.num && a.den === b.den

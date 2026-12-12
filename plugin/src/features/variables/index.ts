@@ -5,6 +5,7 @@ import { assignPropertyType, redrawPropertiesOfType, registerPropertyWidget } fr
 import { argumentSeparator } from './argument-separator'
 import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
+import { registerExactToggle } from './exact-toggle'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
 import { refreshVariables, variablesLivePreview } from './live-preview'
 import { variablesWidget } from './property-widget'
@@ -31,6 +32,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	// Both follow the Inline maths setting themselves; the `{{` list follows the Variables setting.
 	plugin.registerEditorSuggest(functionSuggest)
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
+	registerExactToggle(plugin)
 	registerSaveAgain(plugin, {
 		app: plugin.app,
 		saveNow: registerFrontmatterSync(plugin, service),
