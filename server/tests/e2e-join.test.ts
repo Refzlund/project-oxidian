@@ -150,6 +150,8 @@ describe('the join page', () => {
 		expect(windows).toContain('Family &#60;i&#62;');
 		expect(windows).not.toContain('<b>Basia <b>');
 		expect(windows.indexOf('setup.exe')).toBeLessThan(windows.indexOf('Other devices'));
+		// The ready vault is offered once, not once per other platform.
+		expect(windows.split('/vault.zip').length - 1).toBe(1);
 		const android = await (await page(code, '', 'Mozilla/5.0 (Linux; Android 15; SM-S921B)')).text();
 		expect(android.indexOf('oxidian://join?')).toBeLessThan(android.indexOf('Other devices'));
 		expect(android).toContain('oxidian-companion.apk');
