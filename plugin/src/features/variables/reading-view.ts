@@ -38,6 +38,7 @@ import { lineRange, type MathsRegion, type Query, type Reference, type Scan } fr
 import { setAnswerContent, typesetLatex } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 import type { VariablesService } from './service'
+import { bindAnswerMenu } from './answer-menu'
 
 /**
  * Elements of a section whose text holds nothing to work on: code, maths, embeds (their own sections), values
@@ -219,6 +220,7 @@ function answerSpan(answer: Answer, text: string, spacing = '', latex: string | 
 	const hover = answerHover(answer)
 	const span = createSpan({ cls: answerClass, attr: hover ? { 'aria-label': hover } : {} })
 	setAnswerContent(span, text, spacing, latex)
+	bindAnswerMenu(span, answer)
 	return span
 }
 
@@ -273,6 +275,7 @@ function formulaAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetM
 		if (text === null) continue
 		const insert = createSpan({ cls: answerClass })
 		setAnswerContent(insert, text, answerSpacing(answer), typesetLatex(answer, mode))
+		bindAnswerMenu(insert, answer)
 		edits.push({ line, at: end, insert })
 	}
 	return edits

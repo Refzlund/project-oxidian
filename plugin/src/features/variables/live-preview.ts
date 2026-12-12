@@ -35,11 +35,11 @@ import {
 	interactiveClass,
 	keepRenderedAttr,
 	renderReference,
-	resizeHandleClass,
-	answerToWrite
+	resizeHandleClass
 } from './render'
-import { paragraphAbove } from './escape'
 import { latexToWrite, setAnswerContent, typesetLatex } from './typeset'
+import { answerInsertChange } from './answer-actions'
+import { bindAnswerMenu, editorSite } from './answer-menu'
 import type { TypesetMode } from './typeset-modes'
 import { scan, type Scan } from './scan'
 import type { VariablesService } from './service'
@@ -191,12 +191,23 @@ export class AnswerWidget extends WidgetType {
 		const el = view.dom.ownerDocument.createElement('span')
 		el.className = answerClass
 		setAnswerContent(el, this.text, answerSpacing(this.answer), this.latex)
-		const help = this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'
+		const help = `${this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'}; right-click for more`
 		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
-			insertAnswer(view, this.answer, event.altKey)
+			// The right button opens the answer's menu instead (`answer-menu.ts`).
+			if (event.button === 0) insertAnswer(view, this.answer, event.altKey)
 		})
+		const { answer, writesLatex } = this
+		bindAnswerMenu(el, answer, () =>
+			editorSite(view, answer, {
+				evaluation: drawnEvaluations.get(view),
+				inCode: !!answer.query.inCode || isInsideSkippedNode(view.state, answer.query.answerAt),
+				writesLatex,
+				sourcePath: notePath(view.state),
+				insert: (asLatex) => insertAnswer(view, answer, asLatex)
+			})
+		)
 		return el
 	}
 
@@ -249,26 +260,20 @@ class PendingAnswerWidget extends WidgetType {
 	}
 }
 
-/** How many lines above an answer's are read for its paragraph, as auto-escape reads them. */
-const paragraphLookBack = 50
-
 /**
  * Writes an answer into the note after its `=`: as note text, with `\$` where the note would read a `$` as
- * maths (see `answerToWrite`), or as LaTeX, `$\frac{1}{2}$` (`latexToWrite`), which in code it never is.
+ * maths, or as LaTeX, `$\frac{1}{2}$`, which in code it never is (`answerInsertChange`). The answer menu's
+ * "Insert the answer" writes it this way too (`answer-menu.ts`).
  */
-function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
+export function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
 	const { answerAt } = answer.query
-	const line = view.state.doc.lineAt(answerAt)
-	const linesAbove: string[] = []
-	for (let n = Math.max(1, line.number - paragraphLookBack); n < line.number; n++) linesAbove.push(view.state.doc.line(n).text)
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
 	const inCode = !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt)
-	const latex = asLatex && !inCode ? latexToWrite(answer) : null
-	const insert = latex ?? answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
-	if (insert === null) return
+	const change = answerInsertChange(answer, { text: view.state.doc.toString(), query: answer.query, inCode }, asLatex)
+	if (change === null) return
 	view.dispatch({
-		changes: { from: answerAt, insert },
-		selection: { anchor: answerAt + insert.length },
+		changes: change,
+		selection: { anchor: answerAt + change.insert.length },
 		userEvent: 'input'
 	})
 	view.focus()

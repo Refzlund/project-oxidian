@@ -4707,3 +4707,35 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 .oxidian-drawing-table-style-host {
 	display: contents;
 }
+
+/* The ⋯ beside an answer the mouse is over: opens its menu (`variables/answer-menu.ts`). Placed by its script. */
+.oxidian-answer-more {
+	position: fixed;
+	z-index: var(--layer-tooltip);
+	display: none;
+	height: auto;
+	padding: 0 var(--size-2-2);
+	transform: translateY(-50%);
+	border: none;
+	border-radius: var(--radius-s);
+	background-color: var(--background-modifier-hover);
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.oxidian-answer-more.is-shown {
+	display: inline-block;
+}
+
+.oxidian-answer-more:hover {
+	color: var(--text-normal);
+	background-color: var(--background-modifier-active-hover);
+}
+
+/* A press and hold on an answer opens its menu, not the system's text callout. */
+.oxidian-answer {
+	-webkit-touch-callout: none;
+}

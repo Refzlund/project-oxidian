@@ -3,7 +3,9 @@
 	   Where a function is typed
 	──────────────────────────────
 	Decides, from the text of a line before the cursor, whether a function name is being typed
-	(for autocomplete) and which function call the cursor is inside (for the argument hint).
+	(for autocomplete) and which function call the cursor is inside (for the argument hint). The hint
+	also shows for a call written in capitals that starts a calculation (`EXACTLY(` at a line's start),
+	where the name list never opens.
 	Pure, so it is tested without an editor; `function-suggest.ts` wires it into Obsidian.
 
 	→ GOTCHA: prose is full of `x = word`, and code of `done = True`. A word only counts as a
@@ -96,13 +98,36 @@ function isInOpenReference(lead: string): boolean {
 	return !openCalculation.test(lead.slice(open + 2).trimStart())
 }
 
+// A function's name in capitals, then its `(`: `EXACTLY(`, `NORM.DIST(`.
+const capitalsCall = /[A-Z][A-Z\d_]*(?:\.[A-Z\d_]+)*(?=\()/y
+// Where a calculation can start with a call: the line's start (after list, quote, heading and task markers,
+// and a bold marker), after a label's `:` or a table cell's `|`, or after an operator that follows a
+// variable, a reference or a `)`, as `calculation` reads one.
+// (The line's start last: it matches nothing at all at offset 0, which would pass over `$a * ` there.)
+const callCanStart = new RegExp(String.raw`(?:\$[\p{L}_][\p{L}\p{N}_]*|\}\}|\))\s*[-+*/^%&<>]\s*|[:|]\s*|^${linePrefixSource}(?:\*\*|__)?`, 'gu')
+
+/**
+ * Where the first call to a known function written in capitals starts a calculation in `before`
+ * (`EXACTLY(1/3 + `, `- SOLVE(`, `Half: EXACTLY(`), or null. Capitals and the `(` together are unambiguous:
+ * prose writes "see IF(clause" mid-sentence, never at the start of a line, a label or a cell.
+ */
+function capitalsCallStart(before: string): number | null {
+	for (const match of before.matchAll(callCanStart)) {
+		const at = match.index + match[0].length
+		capitalsCall.lastIndex = at
+		const name = capitalsCall.exec(before)?.[0]
+		if (name && functionDefinitions.has(name)) return at
+	}
+	return null
+}
+
 /**
  * The known function call around the cursor and the argument it is in, for `before` (the line up to
- * the cursor): `**$v = ROUND($a, ` gives ROUND, argument 1. Null outside a call, and on lines without
- * a formula or assignment (prose like "see IF(clause, ").
+ * the cursor): `**$v = ROUND($a, ` gives ROUND, argument 1, and so does `ROUND($a, ` starting a line
+ * (see `capitalsCallStart`). Null outside a call, and in prose like "see the IF(clause, ".
  */
 export function functionCallAt(before: string): FunctionContext | null {
-	const begin = mathsStart(before)
+	const begin = mathsStart(before) ?? capitalsCallStart(before)
 	if (begin === null) return null
 	const formula = `=${before.slice(begin)}`
 	const call = functionAt(formula, formula.length)
