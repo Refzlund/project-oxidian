@@ -8,6 +8,7 @@ import { pageLayout } from './page'
 import { hasComparison, parseStrict, variablesOf } from './expression'
 import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
 import { isFormulaValue } from './spreadsheet-functions'
+import { answerPlaceAfterMaths } from './latex/calculate'
 import { variableNameSource } from './reference'
 
 /**
@@ -72,6 +73,11 @@ export interface Query {
 	withEquals?: boolean
 	/** A formula whose answer is already written after it (`=SUM(1, 2) = 3`): evaluated, but nothing is shown. */
 	written?: boolean
+	/**
+	 * A maths region asking for its answer (`$\frac12$ =`): `expression` is its LaTeX, without the `$` or `$$`
+	 * around it (`display` for `$$…$$`), and `start` is its opening `$` ([[Calculate LaTeX formulas]]).
+	 */
+	latex?: 'inline' | 'display'
 	/**
 	 * In a line of a plain code block: Reading view shows the code as written, so the answer goes into the
 	 * rendered code, at this line of the block, and an answer written into the note there needs no `\`
@@ -271,11 +277,16 @@ export function scan(text: string): Scan {
 	// Where the code span covering each position ends (0 for none): a comment or maths can't start inside one.
 	const codeEnd = new Int32Array(text.length + 1)
 	for (const { from, to } of codeSpans) codeEnd.fill(to, from, to)
+	// `$$…$$` maths, inline or a block, which can ask for its answer like `$…$` maths (`latexQueries`).
+	const displayMaths: Span[] = []
 	for (const pattern of inlineSkipPatterns) {
 		pattern.lastIndex = 0
 		for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
 			if (codeEnd[m.index]) pattern.lastIndex = codeEnd[m.index]
-			else if (!skipped[m.index]) skip({ from: m.index, to: m.index + m[0].length })
+			else if (!skipped[m.index]) {
+				skip({ from: m.index, to: m.index + m[0].length })
+				if (m[0].startsWith('$$')) displayMaths.push({ from: m.index, to: m.index + m[0].length })
+			}
 		}
 	}
 	// After the patterns: a drawing's text section and a spreadsheet's values section start with a `<!--`
@@ -379,6 +390,10 @@ export function scan(text: string): Scan {
 	// shows it, as after any formula. Its answer isn't shown without the asking `=`, as for any assignment.
 	const formulaValues = new Set(assignments.filter((a) => a.source !== 'brace').map(formulaValueStart(text)))
 	const isShownFormula = (formula: Query) => !formula.withEquals && formulaValues.has(formula.start)
+
+	// Maths regions followed by `=`. No plain calculation ever takes the same `=`: what comes before it ends
+	// with the maths' closing `$`, which note maths never reads (`latex/calculate.test.ts` holds to that).
+	queries.push(...latexQueries(text, inline.maths, displayMaths, isSkipped))
 
 	// Calculations ending a line with `=`, and `=` formulas, outside code.
 	let offset = 0
@@ -554,6 +569,8 @@ interface InlineCover {
 	touches(from: number, to: number): boolean
 	/** Whether one span covers all of [from, to). */
 	isInside(from: number, to: number): boolean
+	/** The inline maths spans, each from its opening `$` to just after its closing one, in order. */
+	readonly maths: Span[]
 }
 
 /** Inline maths and code spans in the note, each paragraph read across its lines (see `InlineCover`). */
@@ -561,6 +578,7 @@ function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
 	const at = new Int32Array(text.length + 1)
 	// By span number: whether it is maths.
 	const maths: boolean[] = [false]
+	const mathsSpans: Span[] = []
 	for (const segments of paragraphs) {
 		const joined = segments.map((s) => text.slice(s.from, s.to)).join('\n')
 		const spans = inlineSpans(joined)
@@ -575,12 +593,19 @@ function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
 		// Spans come in order, so the segment index only ever moves forward.
 		let k = 0
 		for (const span of spans) {
-			const number = maths.push(joined[span.from] === '$') - 1
+			const isMaths = joined[span.from] === '$'
+			const number = maths.push(isMaths) - 1
+			let first = -1
+			let last = -1
 			for (let i = span.from; i < span.to; i++) {
 				while (k + 1 < starts.length && starts[k + 1] <= i) k++
 				const position = segments[k].from + (i - starts[k])
-				if (position < segments[k].to) at[position] = number
+				if (position >= segments[k].to) continue
+				at[position] = number
+				if (first === -1) first = position
+				last = position
 			}
+			if (isMaths) mathsSpans.push({ from: first, to: last + 1 })
 		}
 	}
 	const touches = anyIn(at)
@@ -588,8 +613,41 @@ function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
 		at,
 		isMaths: (position) => maths[at[position]],
 		touches,
-		isInside: (from, to) => to > from && at[from] !== 0 && at[from] === at[to - 1]
+		isInside: (from, to) => to > from && at[from] !== 0 && at[from] === at[to - 1],
+		maths: mathsSpans
 	}
+}
+
+/**
+ * Maths regions asking for their answer (`$\frac12$ =`, `$$\sqrt{2}$$ =`; see `answerPlaceAfterMaths`), as
+ * queries whose expression is the region's LaTeX ([[Calculate LaTeX formulas]]). Maths that is hidden (in a
+ * comment, say) or holds nothing asks for nothing.
+ * @param inlineMaths - `$…$` spans, read as Obsidian reads them (`inlineSpans`)
+ * @param displayMaths - `$$…$$` spans outside code
+ */
+function latexQueries(text: string, inlineMaths: Span[], displayMaths: Span[], isSkipped: (from: number, to: number) => boolean): Query[] {
+	const queries: Query[] = []
+	const regions = [
+		...inlineMaths.filter(({ from, to }) => !isSkipped(from, to)).map((span) => ({ ...span, display: false })),
+		...displayMaths.map((span) => ({ ...span, display: true }))
+	]
+	for (const { from, to, display } of regions) {
+		// Only spaces come between the maths and its `=`, so what hides the `=` hides the maths too.
+		const place = answerPlaceAfterMaths(text, to)
+		if (!place) continue
+		const delimiter = display ? 2 : 1
+		const expression = text.slice(from + delimiter, to - delimiter)
+		if (!expression.trim()) continue
+		queries.push({
+			expression,
+			start: from,
+			end: place.equals + 1,
+			answerAt: place.answerAt,
+			needsSpace: place.needsSpace,
+			latex: display ? 'display' : 'inline'
+		})
+	}
+	return queries
 }
 
 /** Answers "is anything in [from, to) marked (non-zero)?" in constant time, from prefix sums of `marked`. */

@@ -74,8 +74,10 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		if (showAnswers) {
 			// Formulas without a closing `=` are found by their text; everything else ends in `=`. Both are found
 			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
+			const inText = sectionAnswers.filter(({ query }) => !query.inCode && !query.latex)
+			// First: their answers are then left out of the rendered lines read next (`skipSelector`).
+			mathsAnswers(el, sectionAnswers.filter(({ query }) => query.latex))
 			const lines = renderedLines(el, skipSelector)
-			const inText = sectionAnswers.filter(({ query }) => !query.inCode)
 			applyEdits(lines, [
 				...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals)),
 				...formulaAnswers(lines, inText.filter(({ query }) => query.formula))
@@ -155,19 +157,61 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
 		const index = answers.findIndex((a, i) => i >= next && renderedEndsWith(line.text, a.query.expression))
 		if (index === -1) continue
 		next = index + 1
-		const answer = answers[index]
-		const pending = pendingAnswerElement(answer, ' ')
-		if (pending) {
-			edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: pending })
-			continue
-		}
-		const value = answerValueText(answer)
-		const notice = answerNotice(answer)
-		if (notice !== null) edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: noticeSpan(answer, notice) })
-		if (answerText(answer) === null || value === null) continue
-		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: answerSpan(answer, ` ${value}`) })
+		const at = line.text.lastIndexOf('=') + 1
+		for (const insert of answerAfterEquals(answers[index])) edits.push({ line, at, insert })
 	}
 	return edits
+}
+
+/**
+ * What goes after a calculation's `=` in rendered text: the answer, spaced from the `=` (rendering trims
+ * spaces), its notice, or the muted "working…" of one still being worked out. Inserted at one place in
+ * this order (see `applyEdits`).
+ */
+function answerAfterEquals(answer: Answer): HTMLElement[] {
+	const pending = pendingAnswerElement(answer, ' ')
+	if (pending) return [pending]
+	const elements: HTMLElement[] = []
+	const value = answerValueText(answer)
+	const notice = answerNotice(answer)
+	if (notice !== null) elements.push(noticeSpan(answer, notice))
+	if (answerText(answer) !== null && value !== null) elements.push(answerSpan(answer, ` ${value}`))
+	return elements
+}
+
+// Rendered text right after maths asking for its answer: an `=`, then nothing more on its line.
+const asksAfterMaths = /^[^\S\n]*=[^\S\n]*(?:\n|$)/
+
+/**
+ * Answers to maths regions (`$\frac12$ =`, [[Calculate LaTeX formulas]]): each goes after the `=` that
+ * follows its rendered maths. Reading view keeps no LaTeX to match them by, so the section's maths followed
+ * by an `=` and nothing else on its line are paired with its answers in order, and only when there are as
+ * many of each: a wrong answer beside a formula is worse than none.
+ * @param answers - the section's answers to maths regions, in order
+ */
+function mathsAnswers(el: HTMLElement, answers: Answer[]) {
+	if (!answers.length) return
+	const places: Text[] = []
+	for (const maths of el.querySelectorAll('.math')) {
+		// Maths inside maths is part of it; an embed's maths is its own sections'.
+		if (maths.parentElement?.closest('.math, .internal-embed, .markdown-embed')) continue
+		const after = maths.nextSibling
+		// A text node (`Node.TEXT_NODE`).
+		if (after?.nodeType !== 3) continue
+		const text = after as Text
+		if (!asksAfterMaths.test(text.data)) continue
+		// The text ends the line only when nothing but a line break follows it.
+		const following = text.nextSibling
+		if (!text.data.includes('\n') && following && following.nodeName !== 'BR') continue
+		places.push(text)
+	}
+	if (places.length !== answers.length) return
+
+	places.forEach((node, i) => {
+		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
+		const at = node.data.indexOf('=') + 1
+		applyEdits([line], answerAfterEquals(answers[i]).map((insert) => ({ line, at, insert })))
+	})
 }
 
 /** An answer's orange text, saying on hover how its units were read (`answerHover`) when there is anything to say. */
