@@ -11,14 +11,14 @@
       draws through OpenGL, which a virtual machine or a remote desktop session often lacks, and adds ~3 MB;
       Slint adds a runtime and licence terms; WebView2 isn't on every Windows 10. Real Win32 controls
       (owner-drawn for the look) give Tab order, Enter/Esc, focus rings and screen-reader names from
-      Windows itself, and cost ~70 KB.
+      Windows itself.
     → KEY: one thread owns the window (this one, the program's first); `Shell` posts screens to it with
       PostMessageW and waits on a channel for the person's answer. Every answer carries the number of the
       question it answers, so a double click can't answer the next question too.
     → GOTCHA: window state lives in a thread-local RefCell, and many Win32 calls send messages straight
       back into `window_proc` (creating, destroying, focusing, resizing a control). So no borrow is ever
       held across such a call: work out what to do under the borrow, drop it, then call Windows.
-    → GOTCHA: only steps that may be cut short honour Cancel (`Progress::set_cancellable`); while one that
+    → GOTCHA: only steps that may be cut short honour Cancel (`Progress::open_cancel` / `close_cancel`); while one that
       mustn't (Obsidian's own installer, writing the vault) runs, Cancel and the close box do nothing.
 */
 
@@ -263,7 +263,11 @@ pub fn pump() {
         if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) {
             let key = message.wParam as u16;
             if key == VK_RETURN || key == VK_ESCAPE {
-                press_key(main, key == VK_RETURN);
+                // Bit 30: the key was already down. A held key acts once, on its first press: a long Enter on
+                // one screen must not also answer the next.
+                if message.lParam & (1 << 30) == 0 {
+                    press_key(main, key == VK_RETURN);
+                }
                 continue;
             }
         }
@@ -700,14 +704,41 @@ fn rebuild_controls(hwnd: HWND) {
         // SAFETY: our own child controls.
         unsafe { DestroyWindow(control.hwnd()) };
     }
+    let (controls, focus) = create_controls(hwnd, &view);
+    let (dpi, width) = with(|state| {
+        state.controls = controls;
+        (state.dpi, state.px(screens::WIDTH))
+    })
+    .unwrap_or((96, 560));
+
+    fit_window(hwnd, width, view.height, dpi);
+    // SAFETY: our own window and controls.
+    unsafe {
+        RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        if IsWindowVisible(hwnd) == 0 {
+            show_first_time(hwnd);
+        }
+        SetFocus(focus);
+    }
+    tick(hwnd);
+    #[cfg(feature = "screenshots")]
+    crate::shots::screen_shown(hwnd);
+}
+
+/**
+ * @description Creates `view`'s labels and buttons in `parent` (buttons last, in Tab order), with their fonts.
+ * @returns the controls, and what takes the keyboard focus: the primary button, or `parent` itself on a
+ *   screen without one (see `screens::initial_focus`), so Enter there can never reach Cancel
+ */
+fn create_controls(parent: HWND, view: &View) -> (Vec<Control>, HWND) {
     let mut controls = Vec::new();
     for label in &view.labels {
         let id = FIRST_ID + controls.len();
-        controls.push(Control::Label { hwnd: create_label(hwnd, label, id), ink: label.ink, surface: label.surface, live: label.live });
+        controls.push(Control::Label { hwnd: create_label(parent, label, id), ink: label.ink, surface: label.surface, live: label.live });
     }
     for button in &view.buttons {
         let id = FIRST_ID + controls.len();
-        let child = create_child(hwnd, "BUTTON", &button.label, WS_TABSTOP | BS_OWNERDRAW as u32, button.rect, id);
+        let child = create_child(parent, "BUTTON", &button.label, WS_TABSTOP | BS_OWNERDRAW as u32, button.rect, id);
         // SAFETY: a subclass of our own button, removed when it is destroyed.
         unsafe { SetWindowSubclass(child, Some(button_proc), 1, 0) };
         controls.push(Control::Button { hwnd: child, action: button.action, label: button.label.clone(), primary: button.primary, surface: button.surface });
@@ -722,31 +753,13 @@ fn rebuild_controls(hwnd: HWND) {
         // SAFETY: our own controls and fonts (the fonts outlive them: replaced only after a rebuild).
         unsafe { SendMessageW(child, WM_SETFONT, font as WPARAM, 0) };
     }
-    let focus = screens::initial_focus(&view).and_then(|action| {
+    let focus = screens::initial_focus(view).and_then(|action| {
         controls.iter().find_map(|control| match control {
             Control::Button { hwnd, action: a, .. } if *a == action => Some(*hwnd),
             _ => None,
         })
     });
-    let (dpi, width) = with(|state| {
-        state.controls = controls;
-        (state.dpi, state.px(screens::WIDTH))
-    })
-    .unwrap_or((96, 560));
-
-    fit_window(hwnd, width, view.height, dpi);
-    // SAFETY: our own window and controls.
-    unsafe {
-        RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
-        if IsWindowVisible(hwnd) == 0 {
-            show_first_time(hwnd);
-        }
-        // No button to start on: the window itself takes the keys (see `screens::initial_focus`).
-        SetFocus(focus.unwrap_or(hwnd));
-    }
-    tick(hwnd);
-    #[cfg(feature = "screenshots")]
-    crate::shots::screen_shown(hwnd);
+    (controls, focus.unwrap_or(parent))
 }
 
 /// Shows the window in front: the person just started setup and is waiting for it.
@@ -876,7 +889,7 @@ fn tick(hwnd: HWND) {
     // SAFETY: our own window and controls.
     unsafe {
         if let Some((label, text)) = text {
-            SetWindowTextW(label, wide(&text).as_ptr());
+            SetWindowTextW(label, wide(crate::ui::shown(&text)).as_ptr());
         }
         if let Some((Some(cancel), enabled)) = enable {
             EnableWindow(cancel, enabled.into());
@@ -1372,4 +1385,37 @@ pub fn showing() -> Option<(String, Option<HWND>)> {
         Some((kind, primary))
     })
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::Offer;
+
+    /// The controls rebuild_controls makes for `screen` in a window that is never shown (so it takes neither
+    /// the screen nor the foreground), and which of them would get the focus.
+    fn focus_on(screen: Screen) -> Option<Action> {
+        let (replies, _) = channel();
+        let hwnd = open(replies, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        let view = with(|state| screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts })).expect("the window's state");
+        let (controls, focus) = create_controls(hwnd, &view);
+        assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0, "the test window stays hidden");
+        let action = controls.iter().find_map(|control| match control {
+            Control::Button { hwnd, action, .. } if *hwnd == focus => Some(*action),
+            _ => None,
+        });
+        assert!(action.is_some() || focus == hwnd, "the focus goes to a button of this screen or to the window");
+        // SAFETY: our own hidden window (its children go with it).
+        unsafe { DestroyWindow(hwnd) };
+        action
+    }
+
+    #[test]
+    fn the_steps_and_the_link_check_give_the_focus_to_the_window_not_to_cancel() {
+        let working = Screen::Working { vault: "V".into(), steps: [StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting], cancelling: false };
+        assert_eq!(focus_on(working), None);
+        assert_eq!(focus_on(Screen::Checking { server: "https://sync.example.com".into() }), None);
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new() };
+        assert_eq!(focus_on(Screen::Welcome(offer)), Some(Action::SetUp));
+    }
 }

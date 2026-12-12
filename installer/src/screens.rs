@@ -14,7 +14,7 @@
 */
 
 use crate::paint::Rect;
-use crate::ui::{CLOSE_OBSIDIAN, CLOSE_OBSIDIAN_WHY, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
+use crate::ui::{shown, CLOSE_OBSIDIAN, CLOSE_OBSIDIAN_WHY, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
 
 /** The window's client size at 100%; it only grows taller when a screen's text needs it. */
 pub const WIDTH: f32 = 560.0;
@@ -285,9 +285,10 @@ impl Builder<'_> {
     /// Adds a label at (x, y), `width` wide; returns its bottom edge.
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, text: &str, font: Font, ink: Ink, surface: Surface, x: i32, y: i32, width: i32, fit: Fit) -> i32 {
-        let (_, height) = self.measure.size(text, font, (fit == Fit::Wrap).then_some(width));
+        let text = shown(text);
+        let (_, height) = self.measure.size(&text, font, (fit == Fit::Wrap).then_some(width));
         let rect = Rect::at(x, y, width, height);
-        self.view.labels.push(Label { text: text.to_string(), font, ink, surface, rect, fit, selectable: false, scrolls: false, live: false });
+        self.view.labels.push(Label { text, font, ink, surface, rect, fit, selectable: false, scrolls: false, live: false });
         rect.bottom
     }
 
@@ -488,9 +489,11 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let y = b.header("Setup couldn't finish");
             let most = b.px(200.0);
             let y = b.panel(y, Surface::Danger, Some(Stripe::Danger), |b, x, y, width| {
-                let (_, height) = b.measure.size(message, Font::Body, Some(width));
+                // It may name a folder or quote the system: made safe like every other label.
+                let message = shown(message);
+                let (_, height) = b.measure.size(&message, Font::Body, Some(width));
                 let rect = Rect::at(x, y, width, height.min(most));
-                b.view.labels.push(Label { text: message.clone(), font: Font::Body, ink: Ink::Text, surface: Surface::Danger, rect, fit: Fit::Wrap, selectable: true, scrolls: height > most, live: false });
+                b.view.labels.push(Label { text: message, font: Font::Body, ink: Ink::Text, surface: Surface::Danger, rect, fit: Fit::Wrap, selectable: true, scrolls: height > most, live: false });
                 rect.bottom
             });
             b.footer(y, &[(Action::Close, "Close", true)]);
@@ -623,6 +626,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_screen_offers_exactly_the_buttons_its_decisions_know() {
+        for screen in every_screen() {
+            let view = layout(&screen, 1.0, &Fixed(1.0));
+            let buttons: Vec<Action> = view.buttons.iter().map(|b| b.action).collect();
+            assert_eq!(buttons, actions(&screen), "{screen:?}: its buttons, in Tab order");
+            for key in [view.primary, view.escape].into_iter().flatten() {
+                assert!(actions(&screen).contains(&key), "{screen:?}: Enter/Esc does {key:?}, which is not a button");
+            }
+        }
+    }
+
+    /// A folder is named by the vault's name rule (join.rs, shared with the other apps), which keeps a
+    /// bidirectional override and a C1 control; neither may reach the screen, nor through an error.
+    #[test]
+    fn a_hostile_folder_or_message_is_shown_without_its_control_characters() {
+        let name = crate::join::vault_folder_name("\u{202E}evil\u{85}name");
+        assert!(name.contains('\u{202E}') && name.contains('\u{85}'), "premise: the name rule keeps them ({name:?})");
+        let folder = PathBuf::from(r"C:\Docs").join(&name);
+        let mut offer = offer("Family", "Arthur invited you.");
+        offer.folder = folder.clone();
+        let screens = [
+            Screen::Welcome(offer),
+            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())) }),
+            Screen::Failed { message: format!("Couldn't create the folder {}.\n\nDetails: \u{2066}x\0", folder.display()) },
+        ];
+        for screen in &screens {
+            let view = layout(screen, 1.0, &Fixed(1.0));
+            for label in &view.labels {
+                let bad = label.text.chars().find(|&c| (c.is_control() && c != '\n') || crate::ui::is_bidi_control(c));
+                assert_eq!(bad, None, "{screen:?}: {:?}", label.text);
+            }
+        }
+        let welcome = layout(&screens[0], 1.0, &Fixed(1.0));
+        assert!(welcome.labels.iter().any(|l| l.fit == Fit::Path && l.text == "C:\\Docs\\\u{FFFD}evil\u{FFFD}name"), "shown, marked");
     }
 
     #[test]

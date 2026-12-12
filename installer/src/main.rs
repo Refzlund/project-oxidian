@@ -101,7 +101,7 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     let (chosen, parent) = choose_vault_folder(ui, places, &info, &target, &name)?;
 
     let progress = ui.progress();
-    progress.set_cancellable(true);
+    progress.open_cancel();
     ui.step(Step::Link, StepState::Done);
 
     // Fetched before anything is installed, so a vault the server can't hand out stops setup at once.
@@ -115,8 +115,7 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     wait_for_obsidian_to_close(ui, places)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
-    progress.set_cancellable(false);
-    progress.stop_if_cancelled()?;
+    progress.close_cancel()?;
     ui.step(Step::List, StepState::Running);
     // Minutes may have passed since the offer: take the next free name if the chosen folder filled up.
     let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(&parent, &name) };
@@ -277,8 +276,8 @@ mod tests {
         assert!(welcome(&info("person", "", "Family", None), &target).contains("Someone invited you"));
     }
 
-    /// Every line of the window comes from these two: each field the person reads must be dialog-safe, and
-    /// the server shown must be the link's own address.
+    /// Every name the window shows comes from these two (folders and messages are made safe as they are laid
+    /// out: screens.rs's tests): each must be dialog-safe, and the server shown must be the link's own address.
     #[test]
     fn every_field_the_window_shows_is_safe_and_the_server_is_the_links() {
         let target = JoinTarget { server: "https://sync.example.com".into(), vault: "home".into(), code: "AbCd1234efGH".into() };

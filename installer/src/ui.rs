@@ -15,10 +15,25 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::failure::{Result, fail};
+
+/** @description A bidirectional override, isolate or mark: it can reorder the text around it. */
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/**
+ * @description `text` fit to show on screen: every control character but a line break, and every
+ *   bidirectional control, becomes U+FFFD (�), so the text can't hide, end early or reorder what is
+ *   around it. For text that may hold them in its own right, e.g. a folder named after the vault (its name
+ *   rule, shared with the other apps, keeps them) or an error naming that folder.
+ */
+pub fn shown(text: &str) -> String {
+    text.chars().map(|c| if (c.is_control() && c != '\n') || is_bidi_control(c) { '\u{FFFD}' } else { c }).collect()
+}
 
 /** The steps setup works through after the person clicks Set up, in the order it runs them. */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +117,7 @@ impl Finished {
     /** @description The finish screen's words as one plain text (what unattended mode logs). */
     pub fn plain(&self) -> String {
         let trust = format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}");
-        let ready = format!("{}\n{}", self.ready(), self.folder.display());
+        let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
         match self.unlisted_text() {
             None => format!("{ready}\n\n{trust}"),
             Some(unlisted) => format!("{ready}\n\n{unlisted}\n\n{trust}"),
@@ -164,10 +179,8 @@ pub trait Ui: Sync {
 /** What a long step reports to the screen, and how it hears about Cancel. */
 #[derive(Default)]
 pub struct Progress {
-    /** The person clicked Cancel while it was allowed. */
-    cancel: AtomicBool,
-    /** Whether Cancel may stop the step now (not while Obsidian's own installer runs). */
-    cancellable: AtomicBool,
+    /** `CANCEL_CLOSED`, `CANCEL_OPEN` or `CANCELLED`: one value, so taking a Cancel and closing to it can't race. */
+    cancel: AtomicU8,
     /** 0–100, or `MARQUEE` for "busy, no measure". */
     percent: AtomicU32,
     /** What the step is doing; `text_version` moves on each change so the screen only redraws then. */
@@ -177,6 +190,13 @@ pub struct Progress {
 
 /** `Progress::percent` for a busy bar with no measure. */
 const MARQUEE: u32 = u32::MAX;
+
+/** Cancel is refused now (before the steps, and while something that mustn't be cut runs). */
+const CANCEL_CLOSED: u8 = 0;
+/** Cancel is taken now. */
+const CANCEL_OPEN: u8 = 1;
+/** Cancel was taken: the running step stops at its next chance, and setup with it. Final. */
+const CANCELLED: u8 = 2;
 
 impl Progress {
     /**
@@ -195,7 +215,7 @@ impl Progress {
 
     /** @description Whether the person asked to stop. */
     pub fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.load(Ordering::Acquire) == CANCELLED
     }
 
     /** @description `Failure::Cancelled` once the person asked to stop: for the flow, between steps. */
@@ -203,23 +223,32 @@ impl Progress {
         if self.cancelled() { Err(crate::failure::Failure::Cancelled) } else { Ok(()) }
     }
 
-    /** @description Whether Cancel is honoured from now on (off while something that mustn't be cut runs). */
-    pub fn set_cancellable(&self, yes: bool) {
-        self.cancellable.store(yes, Ordering::Relaxed);
+    /** @description Cancel is honoured from now on (a Cancel already taken stays taken). */
+    pub fn open_cancel(&self) {
+        // RECOVER: fails only when Cancel was taken already, which must stay so.
+        let _ = self.cancel.compare_exchange(CANCEL_CLOSED, CANCEL_OPEN, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    /**
+     * @description Cancel is refused from now on, because something that mustn't be cut is about to run; in
+     *   the same atomic step, a Cancel taken before is reported, so it is never taken and then ignored.
+     * @throws `Failure::Cancelled` when the person cancelled before this
+     */
+    pub fn close_cancel(&self) -> Result<()> {
+        match self.cancel.compare_exchange(CANCEL_OPEN, CANCEL_CLOSED, Ordering::AcqRel, Ordering::Acquire) {
+            Err(CANCELLED) => Err(crate::failure::Failure::Cancelled),
+            Ok(_) | Err(_) => Ok(()),
+        }
     }
 
     /** @description Whether Cancel would be honoured now (the screen enables its Cancel button by it). */
     pub fn cancellable(&self) -> bool {
-        self.cancellable.load(Ordering::Relaxed)
+        self.cancel.load(Ordering::Acquire) == CANCEL_OPEN
     }
 
-    /** @description The person clicked Cancel: honoured only while cancellable. @returns whether it was */
+    /** @description The person clicked Cancel: taken only while it is open. @returns whether it was */
     pub fn request_cancel(&self) -> bool {
-        let honoured = self.cancellable();
-        if honoured {
-            self.cancel.store(true, Ordering::Relaxed);
-        }
-        honoured
+        self.cancel.compare_exchange(CANCEL_OPEN, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     /** @description How far along, 0.0–1.0, or None for "busy, no measure". */
@@ -262,7 +291,7 @@ impl Ui for Unattended {
 
     fn welcome(&self, offer: &Offer) -> Choice {
         self.log("confirm → OK", &offer.plain);
-        self.log("folder", &offer.folder.display().to_string());
+        self.log("folder", &shown(&offer.folder.display().to_string()));
         Choice::SetUp
     }
 
@@ -320,9 +349,31 @@ mod tests {
         let progress = Progress::default();
         assert!(!progress.request_cancel());
         assert!(!progress.cancelled() && progress.stop_if_cancelled().is_ok());
-        progress.set_cancellable(true);
+        progress.open_cancel();
+        assert!(progress.close_cancel().is_ok(), "nothing was taken");
+        assert!(!progress.request_cancel(), "closed again");
+        progress.open_cancel();
         assert!(progress.request_cancel());
         assert!(matches!(progress.stop_if_cancelled(), Err(crate::failure::Failure::Cancelled)));
+        progress.open_cancel();
+        assert!(progress.cancelled(), "a taken Cancel stays taken");
+        assert!(matches!(progress.close_cancel(), Err(crate::failure::Failure::Cancelled)), "and closing reports it");
+    }
+
+    /// A Cancel clicked at the very moment the flow closes Cancel is either reported by `close_cancel` or
+    /// refused (so the window keeps its Cancel disabled), never taken and then ignored.
+    #[test]
+    fn a_cancel_racing_the_close_is_reported_or_refused() {
+        for _ in 0..2000 {
+            let progress = Progress::default();
+            progress.open_cancel();
+            let (taken, closed) = std::thread::scope(|scope| {
+                let clicker = scope.spawn(|| progress.request_cancel());
+                let closed = progress.close_cancel();
+                (clicker.join().expect("no panic"), closed)
+            });
+            assert_eq!(taken, closed.is_err(), "taken {taken}, close reported {}", closed.is_err());
+        }
     }
 
     #[test]

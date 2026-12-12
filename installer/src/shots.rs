@@ -74,7 +74,7 @@ fn sample_all(dir: &Path) -> std::io::Result<usize> {
                 continue;
             }
             if let Some((text, fraction)) = step_text {
-                progress.set_cancellable(true);
+                progress.open_cancel();
                 progress.update(text, fraction);
             }
             for update in updates {

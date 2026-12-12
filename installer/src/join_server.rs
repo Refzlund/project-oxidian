@@ -60,7 +60,7 @@ const MAX_LABEL: usize = 60;
  *     they decide whether to trust it.
  */
 pub fn label(text: &str, fallback: &str) -> String {
-    let bidi = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let bidi = crate::ui::is_bidi_control;
     let mut clean = String::new();
     for c in text.chars() {
         if c.is_whitespace() {
