@@ -305,11 +305,18 @@ export function constraintsArgument(
  * worked out where FINDROOT is written, so in `MINIMIZE(FINDROOT($x^2 - 4, $x, $x), $x)` the start is the
  * outer $x and the equation's $x the root's own. SUBS binds its unknowns in its expression only, as its
  * values are worked out outside it (`SUBS($x - $y, $x, $y, $y, $x)` swaps them).
+ *
+ * → KEY: the one table of which functions bind which names: a search's `substitute` reads it, and so does
+ *   a plot, which gives no slider to a name a function binds (`variables/expression.ts` `freeVariablesOf`).
+ *   A function that takes an unknown or variable of its own belongs here.
  */
 interface Scope {
 	names: (index: number) => boolean
 	scoped: (index: number) => boolean
 }
+
+/** A function whose second argument names its unknowns, its own in the first (D, INTEGRAL, SUMOF, SOLVE…). */
+const ownInExpression: Scope = { names: (i) => i === 1, scoped: (i) => i === 0 }
 
 /** The functions that bind names, by name (see `Scope`). */
 const scopes: Readonly<Record<string, Scope>> = {
@@ -320,7 +327,28 @@ const scopes: Readonly<Record<string, Scope>> = {
 	SUBS: { names: (i) => i % 2 === 1, scoped: (i) => i === 0 },
 	// (Their unknowns and variable are their own in the equations; the start, values and end are the caller's.)
 	ODE: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 },
-	DSOLVE: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 }
+	DSOLVE: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 },
+	// (The unknown is its own in the expression; a bound, point, order, side or degree is the caller's.)
+	D: ownInExpression,
+	INTEGRAL: ownInExpression,
+	LIMIT: ownInExpression,
+	TAYLOR: ownInExpression,
+	SUMOF: ownInExpression,
+	PRODUCTOF: ownInExpression,
+	GRADIENT: ownInExpression,
+	JACOBIAN: ownInExpression,
+	HESSIAN: ownInExpression,
+	SOLVE: ownInExpression,
+	COLLECT: ownInExpression
+}
+
+/**
+ * @description The names a call binds of its own, and which arguments name them and in which they are its own
+ * (see `Scope`); null for a call that binds none.
+ */
+export function bindingOf(node: Node & { type: 'call' }): (Scope & { own: string[] }) | null {
+	const scope = scopes[node.name]
+	return scope ? { ...scope, own: ownNames(node, scope) } : null
 }
 
 /** The names written in a call's name arguments (`$x`, `{$x, $y}`). */

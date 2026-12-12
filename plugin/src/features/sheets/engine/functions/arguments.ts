@@ -12,7 +12,7 @@
 import { isCellError, type CellError } from '../../model'
 import type { EvalContext } from '../evaluate'
 import { isRich } from '../../../math/value'
-import { err, isMatrix, isRange, mapScalars, rangeNumber, toBoolean, toNumber, toScalar, toText, unitConflict, unitOf, type Scalar, type Value } from '../values'
+import { complexSolutions, err, isMatrix, isRange, mapScalars, rangeNumber, toBoolean, toNumber, toScalar, toText, unitConflict, unitOf, type Scalar, type Value } from '../values'
 
 /** A per-cell function lifted to take arrays: it runs on every cell, broadcasting smaller arguments. */
 export function lifted(fn: (scalars: Scalar[], ctx: EvalContext) => Scalar): (args: Value[], ctx: EvalContext) => Value {
@@ -48,13 +48,16 @@ export function finite(value: Scalar, name: string): Scalar {
  * numbers count and errors propagate; direct arguments are coerced (`SUM("5", TRUE)` is 6), and
  * text that isn't a number is `#VALUE!`. Omitted arguments (`SUM(1,)`) are skipped. A rich value counts
  * by `rangeNumber` (an exact fraction as its float, a quantity as its amount; a complex number in a
- * reference is skipped, as text is), and quantities in two units are `#VALUE!` (`unitConflict`).
+ * reference is skipped, as text is), and quantities in two units are `#VALUE!` (`unitConflict`). A list of
+ * solutions with a complex one among them is refused, not read without it (`complexSolutions`).
  */
 export function collectNumbers(args: readonly Value[], name: string): number[] | CellError {
 	const numbers: number[] = []
 	const units = new Set<string>()
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]
+		const refused = complexSolutions(arg, name, i + 1)
+		if (refused) return refused
 		if (isRange(arg) || isMatrix(arg)) {
 			const rows = isRange(arg) ? arg.values : arg
 			for (const row of rows) {

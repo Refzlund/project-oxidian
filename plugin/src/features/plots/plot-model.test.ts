@@ -26,6 +26,51 @@ describe('compilePlot', () => {
 		expect(plot.variables.map((v) => v.name)).toEqual(['k'])
 	})
 
+	describe('a name a function binds of its own is no slider; what it reads from outside is', () => {
+		/** The sliders of a one-line plot. */
+		const sliders = (line: string) => compiled(line).variables.map((v) => v.name)
+
+		test('ODE and DSOLVE: the unknowns and variable, not the start, initial values or end', () => {
+			expect(sliders('y = ODE(-$k * $y, $y, $t, 0, $a, $e)')).toEqual(['k', 'a', 'e'])
+			expect(sliders('y = ODE({$v; -$u}, {$u, $v}, $t, 0, {1, 0}, $e)')).toEqual(['e'])
+			expect(sliders('y = DSOLVE($k * $y, $y, $t, 0, $a)')).toEqual(['k', 'a'])
+		})
+
+		test('the searches: their variables, not a start or what a constraint compares them with', () => {
+			expect(sliders('y = MINIMIZE(($u - $a)^2 + $x, $u, $u >= $b)')).toEqual(['a', 'b'])
+			expect(sliders('y = MAXIMIZE(-($u - $a)^2, $u) * $x')).toEqual(['a'])
+			expect(sliders('y = FINDROOT($u^2 - $x, $u, $c)')).toEqual(['c'])
+			expect(sliders('y = CURVEFIT($p * $u, $u, $p, {1, 2}, {2, 4}) * $x')).toEqual([])
+			expect(sliders('y = SUBS($u * $x, $u, $a)')).toEqual(['a'])
+		})
+
+		test('the calculus functions: the unknown, not a bound, point, order or degree', () => {
+			expect(sliders('y = INTEGRAL($t^2 * $k, $t, 0, $x)')).toEqual(['k'])
+			expect(sliders('y = SUMOF($x^$n / $f, $n, 0, $m)')).toEqual(['f', 'm'])
+			expect(sliders('y = PRODUCTOF(1 + $x / $n, $n, 1, $m)')).toEqual(['m'])
+			expect(sliders('y = D($t^3, $t, 1, $x)')).toEqual([])
+			expect(sliders('y = LIMIT(SIN($h * $x) / $h, $h, $p)')).toEqual(['p'])
+			expect(sliders('y = TAYLOR(EXP($t * $w), $t, 0, $g) * $x')).toEqual(['w', 'g'])
+		})
+
+		test('the unknowns SOLVE, COLLECT and the gradients take', () => {
+			expect(sliders('y = SOLVE($u^2 == $a, $u) * $x')).toEqual(['a'])
+			expect(sliders('y = COLLECT($u * $x + $u * $b, $u)')).toEqual(['b'])
+			expect(sliders('y = INDEX(GRADIENT($u * $v * $a, {$u, $v}), 1, 1) * $x')).toEqual(['a'])
+			expect(sliders('y = INDEX(JACOBIAN({$u * $b; $v}, {$u, $v}), 1, 1) * $x')).toEqual(['b'])
+			expect(sliders('y = INDEX(HESSIAN($u^2 * $c, $u), 1, 1) * $x')).toEqual(['c'])
+		})
+
+		test('nested, and the same name outside the function that binds it', () => {
+			expect(sliders('y = MINIMIZE(INTEGRAL($t * $u, $t, 0, 1) - $a * $u, $u) * $x')).toEqual(['a'])
+			// Outside the INTEGRAL, $t is the note's: a slider. So is it in a bound, a start or a value, which the
+			// function works out where it is written (FINDROOT($u^2 - 2, $u, $u) starts at the note's $u).
+			expect(sliders('y = INTEGRAL($t, $t, 0, $x) + $t')).toEqual(['t'])
+			expect(sliders('y = INTEGRAL($t, $t, 0, $t) * $x')).toEqual(['t'])
+			expect(sliders('y = FINDROOT($u^2 - $x, $u, $u)')).toEqual(['u'])
+		})
+	})
+
 	test('variables in ranges, and slider ranges, are found too', () => {
 		const plot = compiled('y = $x\n$x from -$w to $w\n$c from 0 to 5', { w: 4 })
 		expect(plot.variables.map((v) => [v.name, v.range?.to ?? null])).toEqual([
