@@ -29,6 +29,7 @@ import { describe } from './status-text'
 import { SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
+import { offerSelfUpdates } from './self-update'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
 
@@ -177,6 +178,7 @@ export class SyncController {
 			})()
 		})
 		this.offEngine = [
+			offerSelfUpdates(engine, this.plugin),
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
 			engine.on('status', ({ state }) => this.setState(state)),
 			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
