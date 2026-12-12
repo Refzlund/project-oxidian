@@ -2,7 +2,7 @@ import { isolateHistory } from '@codemirror/commands'
 import { RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { foldThreads } from '@oxidian/comments/fold'
-import { readLines } from '@oxidian/comments/section'
+import { endsInsideCodeFence, readLines } from '@oxidian/comments/section'
 import type { CommentsSettings } from '../../../settings/settings'
 import { commentThreadAction } from '../../formatting/format-bar'
 import { commentsEvent } from '../../formatting/format-section'
@@ -52,6 +52,9 @@ const spotOf = (draft: Draft): NoteSpot | null => {
 	const spot = draft.spot as Partial<NoteSpot> | null
 	return spot && typeof spot.from === 'number' && typeof spot.to === 'number' ? (spot as NoteSpot) : null
 }
+
+/** Why nothing is written while the note ends inside a code block: a section there would be part of the code. */
+export const unclosedFence = 'This note ends inside a code block that is never closed: close it to add comments.'
 
 /** Space between the text and the gutter column, and between the column and the pane's edge. */
 const COLUMN_GAP = 24
@@ -375,8 +378,14 @@ export class NoteHost implements CommentHost {
 		return this.view.lineBlockAt(pos).top + this.view.documentTop - S.top + scroller.scrollTop
 	}
 
+	/** The text `#unclosedFence` was last worked out for, and its answer (pane reads this on every layout event). */
+	#fenceChecked: { doc: unknown; open: boolean } | null = null
+
 	cannotWrite(): string | null {
 		if (this.view.state.readOnly) return 'This note is read-only.'
+		const { doc } = this.view.state
+		if (this.#fenceChecked?.doc !== doc) this.#fenceChecked = { doc, open: endsInsideCodeFence(doc.toString()) }
+		if (this.#fenceChecked.open) return unclosedFence
 		return this.#ports.gate(this.path)
 	}
 

@@ -238,3 +238,17 @@ describe('deleting the commented text', () => {
 		view.destroy()
 	})
 })
+
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses every write (a section there would be code), and allows them again once it is closed', async () => {
+		const { view } = noteEditor('Some words\n```\ncode')
+		const host = await hostOf(view)
+		const { unclosedFence } = await import('./note-host')
+		expect(host.cannotWrite()).toBe(unclosedFence)
+		await expect(host.write(replyWrite('k3a9x2m1', 'hi'))).rejects.toThrow(unclosedFence)
+		expect(view.state.doc.toString()).toBe('Some words\n```\ncode')
+		view.dispatch({ changes: { from: view.state.doc.length, insert: '\n```' } })
+		expect(host.cannotWrite()).toBeNull()
+		view.destroy()
+	})
+})

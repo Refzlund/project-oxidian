@@ -1,11 +1,11 @@
 import type { EditorView } from '@codemirror/view'
 import { foldThreads } from '@oxidian/comments/fold'
-import { applyEdits, readLines } from '@oxidian/comments/section'
+import { applyEdits, endsInsideCodeFence, readLines } from '@oxidian/comments/section'
 import { MarkdownView, type App, type Plugin, type TFile, type WorkspaceLeaf } from 'obsidian'
 import { threadOf } from '../../formatting/mark-tags'
 import { isAnchorElement } from '../../formatting/reading-view'
 import type { AnchorView, CommentHost, CommentWrite, Point, Rect } from '../host'
-import { noteHostOf, writeToEditor, type NoteHostPorts } from './note-host'
+import { noteHostOf, unclosedFence, writeToEditor, type NoteHostPorts } from './note-host'
 
 /*
 	──────────────────────────────
@@ -218,7 +218,12 @@ export class ReadingHost implements CommentHost {
 		})
 	}
 
+	#fenceChecked: { text: string; open: boolean } | null = null
+
 	cannotWrite(): string | null {
+		const text = this.view.data
+		if (this.#fenceChecked?.text !== text) this.#fenceChecked = { text, open: endsInsideCodeFence(text) }
+		if (this.#fenceChecked.open) return unclosedFence
 		return this.#ports.gate(this.path)
 	}
 
