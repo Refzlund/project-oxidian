@@ -21,7 +21,8 @@
 	  with the reader's `locals`): `\frac{d}{dx} x^3` differentiates in x below `**$x = 2**` (Math Q3), as a
 	  definite integral, a sum or a limit, whose variable the reader renames, always did. The name is
 	  unassigned for the whole formula: a function reading trees next to it (SIMPLIFY) takes it as an unknown
-	  too. One the formula also writes as `\$x` is the note's, and isn't local.
+	  too. One the formula also writes as `\$x` is the note's, and isn't local; but inside a derivative or an
+	  antiderivative in x, D and INTEGRAL take every x as their own unknown (`formula-of.ts` `argumentBinder`).
 */
 
 import { mapChildNodes, type Node } from '../../sheets/engine/parse'

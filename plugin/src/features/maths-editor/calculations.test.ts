@@ -244,6 +244,18 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(summed).toEqual({ note: '$\\operatorname{SUMOF}\\left(k,k,1,4\\right)$ =', answer: '10' })
 	}, 20_000)
 
+	test('a function written by name answers in its own unknown below an assignment of that letter, as the templates do', async () => {
+		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
+		const latexOf = (name: string) => functions.find((entry) => entry.name === name)!.latex
+		const above = '$x = 2\n\n'
+		const solved = await typed(['x^2', 'ArrowRight', '=9', 'Tab', 'x'], latexOf('Solve'), above)
+		expect(solved).toEqual({ note: `${above}$\\operatorname{SOLVE}\\left(x^2=9,x\\right)$ =`, answer: '-3, 3' })
+		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('Derivative of'), above)
+		expect(derived).toEqual({ note: `${above}$\\operatorname{D}\\left(x^3,x\\right)$ =`, answer: '3 \\cdot x^{2}' })
+		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('Antiderivative'), above)
+		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\frac{x^{3}}{3}' })
+	}, 20_000)
+
 	// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
 	// Escape leaves the formula; a one-letter unit after the keyword ended by a space leaves no text after it.
 	// One test each, so a failure names its case. (Each waits for its answer: a wrong one takes over 5 s.)

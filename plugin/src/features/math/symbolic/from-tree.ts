@@ -21,6 +21,7 @@ import { isCellError, type CellError } from '../../sheets/model'
 import type { Binder } from '../../sheets/engine/functions/definition'
 import { childNodes, type Node } from '../../sheets/engine/parse'
 import { err, isRange, toMatrix, type Value } from '../../sheets/engine/values'
+import { argumentBinder } from '../functions/formula-of'
 import { isRich } from '../value'
 import type { SymBinaryOperator, SymNode } from './node'
 
@@ -95,8 +96,9 @@ export function symbolic(node: Node, bind: Binder, calls?: CallRule): SymNode | 
 				return fromValue(bind.value(node))
 			}
 			const args: SymNode[] = []
-			for (const arg of node.args) {
-				const converted = symbolic(arg, bind, calls)
+			for (const [index, arg] of node.args.entries()) {
+				// A kept call that binds names (an inner INTEGRAL) has them as its own where they are (`argumentBinder`).
+				const converted = symbolic(arg, argumentBinder(node, index, bind), calls)
 				if (isCellError(converted)) return converted
 				args.push(converted)
 			}

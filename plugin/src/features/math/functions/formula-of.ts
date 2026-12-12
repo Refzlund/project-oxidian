@@ -13,7 +13,8 @@
 	→ KEY: the function binds its variables: a note's `$x = 3` above doesn't fix `$x` in `MINIMIZE(… $x …, $x)`
 	  (Math Q3: "except where the maths binds it"), and a cell's named `$x` doesn't either. A nested search (or
 	  SUBS) that binds the same name binds its own where it is its own (`Scope`): the outer value doesn't reach
-	  into its formula, but does reach its start.
+	  into its formula, but does reach its start. The symbolic and calculus functions (D, SOLVE, SUBS…) follow
+	  the same table through `argumentBinder`, so there is one rule for every function that binds a name.
 	→ KEY: a point where the formula has no value (LN of a negative, an error) is a point the search can't use
 	  (NaN), not the answer; the first such error is kept, and is the answer if no point had a value.
 	→ KEY: every search runs within a limit (`searchLimits`): a number of evaluations, the same on every
@@ -306,9 +307,11 @@ export function constraintsArgument(
  * outer $x and the equation's $x the root's own. SUBS binds its unknowns in its expression only, as its
  * values are worked out outside it (`SUBS($x - $y, $x, $y, $y, $x)` swaps them).
  *
- * → KEY: the one table of which functions bind which names: a search's `substitute` reads it, and so does
- *   a plot, which gives no slider to a name a function binds (`variables/expression.ts` `freeVariablesOf`).
- *   A function that takes an unknown or variable of its own belongs here.
+ * → KEY: the one table of which functions bind which names: a search's `substitute` reads it, a symbolic or
+ *   calculus function reads its arguments through it (`argumentBinder`: `D($x^3, $x)` below `**$x = 2**` is
+ *   `3 $x^2`, its point still the note's), and so does a plot, which gives no slider to a name a function
+ *   binds (`variables/expression.ts` `freeVariablesOf`). A function that takes an unknown or variable of its
+ *   own belongs here.
  */
 interface Scope {
 	names: (index: number) => boolean
@@ -351,8 +354,39 @@ export function bindingOf(node: Node & { type: 'call' }): (Scope & { own: string
 	return scope ? { ...scope, own: ownNames(node, scope) } : null
 }
 
+/**
+ * @description The binder a function that binds names reads argument `index` with: where its names are its
+ * own (the name arguments themselves and the `scoped` ones), they are unknowns whatever the caller assigns,
+ * so `D($x^3, $x)` below `**$x = 2**` differentiates in x (Math Q3: "except where the maths binds it"); in
+ * every other argument (a bound, a point, a start, a value) the caller's binder, so `D($x^3, $x, 1, $x)`
+ * takes its value at the note's $x. A function that binds no names reads every argument with `bind`.
+ * @param call - the function's name and argument trees, as written
+ * @param index - the 0-based argument
+ * @example argumentBinder({ name: 'INTEGRAL', args }, 0, bind) // the integrand's binder: $x an unknown
+ */
+export function argumentBinder(call: { name: string; args: readonly Node[] }, index: number, bind: Binder): Binder {
+	const scope = scopes[call.name]
+	if (!scope || !(scope.names(index) || scope.scoped(index))) return bind
+	return ownBinder(bind, ownNames(call, scope))
+}
+
+/**
+ * @description `bind` with `names` as unknowns nothing assigns (`Binder.withUnknowns`); a binder without that
+ * hides them from `variable` only.
+ */
+export function ownBinder(bind: Binder, names: readonly string[]): Binder {
+	if (names.length === 0) return bind
+	if (bind.withUnknowns) return bind.withUnknowns(names)
+	return {
+		variable: (name) => (names.includes(name) ? undefined : bind.variable(name)),
+		value: (node) => bind.value(node),
+		exactly: (node) => bind.exactly(node),
+		withUnknowns: (more) => ownBinder(bind, [...names, ...more])
+	}
+}
+
 /** The names written in a call's name arguments (`$x`, `{$x, $y}`). */
-function ownNames(node: Node & { type: 'call' }, scope: Scope): string[] {
+function ownNames(node: { args: readonly Node[] }, scope: Scope): string[] {
 	return node.args.flatMap((arg, i) => {
 		if (!scope.names(i)) return []
 		if (arg.type === 'variable') return [arg.name]
