@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
-import { registerShortcuts } from '../../drawings/session.svelte'
-import { clashingKeys, tools } from '../../drawings/tools'
+import { registerShortcuts, type DrawingCamera } from '../../drawings/session.svelte'
+import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
+import { selectTextTool, ZoomArea } from './host-tools'
 import { pdfKeys } from './keys'
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
@@ -11,6 +12,9 @@ function shortcutKeys(): string[] {
 	return taken
 }
 
+/** The view's host tools, as the view gives them to the editor. */
+const hostTools = () => [selectTextTool, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool]
+
 test("the editor's keys are where the test looks for them", () => {
 	// Lists read wrongly would make the checks below pass on nothing.
 	expect(tools.map((t) => t.key)).toContain('v')
@@ -18,10 +22,15 @@ test("the editor's keys are where the test looks for them", () => {
 	expect(clashingKeys([{ id: 'probe', icon: '', label: 'Probe', key: 'p' }])).toEqual(['p'])
 })
 
-test("no bare PDF key picks one of the drawing editor's tools", () => {
+test("no bare PDF key or tool key picks one of the drawing editor's tools, or another PDF key", () => {
 	const bare = pdfKeys.filter((k) => !k.modifiers.length).map((k) => ({ id: k.does, icon: '', label: k.does, key: k.key }))
 	expect(bare.length).toBeGreaterThan(0)
-	expect(clashingKeys(bare)).toEqual([])
+	expect(clashingKeys([...bare, ...hostTools()])).toEqual([])
+	expect(clashingIds(hostTools())).toEqual([])
+})
+
+test('Q stays free for the comment tool the comments system adds', () => {
+	expect([...pdfKeys.map((k) => k.key), ...hostTools().map((t) => t.key)]).not.toContain('q')
 })
 
 test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts", () => {
@@ -29,4 +38,30 @@ test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts", () => {
 	for (const { modifiers, key, does } of pdfKeys.filter((k) => k.modifiers.length)) {
 		expect({ does, clash: shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`) }).toEqual({ does, clash: false })
 	}
+})
+
+test('zoom to area fits the dragged rectangle, and Back returns to the zoom before it', () => {
+	let camera: DrawingCamera = { x: 10, y: 20, zoom: 1 }
+	const fitted: unknown[] = []
+	const marquees: unknown[] = []
+	let canGoBack = false
+	const zoom = new ZoomArea({ marquee: (b) => marquees.push(b), fit: (b) => fitted.push(b), camera: () => camera, setCamera: (c) => (camera = c), canGoBack: (can) => (canGoBack = can) })
+	const pointer = {} as PointerEvent
+	zoom.tool.down!({ x: 100, y: 200 }, pointer)
+	zoom.tool.move!({ x: 50, y: 260 }, pointer)
+	zoom.tool.up!({ x: 40, y: 300 }, pointer)
+	expect(marquees).toEqual([{ x: 50, y: 200, w: 50, h: 60 }, null])
+	expect(fitted).toEqual([{ x: 40, y: 200, w: 60, h: 100 }])
+	expect(canGoBack).toBe(true)
+	camera = { x: -500, y: -900, zoom: 6 }
+	expect(zoom.back()).toBe(true)
+	expect(camera).toEqual({ x: 10, y: 20, zoom: 1 })
+	expect(canGoBack).toBe(false)
+	expect(zoom.back()).toBe(false)
+
+	// A click is not an area: nothing to go back to.
+	zoom.tool.down!({ x: 100, y: 100 }, pointer)
+	zoom.tool.up!({ x: 102, y: 101 }, pointer)
+	expect(fitted).toHaveLength(1)
+	expect(zoom.canGoBack).toBe(false)
 })

@@ -11,6 +11,7 @@
 	  whole column bolds the column's cells that hold something.
 */
 
+import { sheetPdfPaste, withPdfPart, withQuoteCell } from './pdf-parts'
 import { formatCell, formatRange, maxCols, maxRows, parseSheetRangeReference, quoteSheetName, rangeOf, type CellPosition, type CellRange } from './address'
 import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv, type CopiedCell } from './clipboard'
 import { numberFormatCode } from './xlsx-styles'
@@ -523,6 +524,14 @@ export function pasteData(session: SheetSession, data: { text: string; html: str
 		const single = area.start.row === area.end.row && area.start.col === area.end.col
 		const target = single ? { start: at, end: { row: at.row + height, col: at.col + width } } : area
 		session.apply((s) => pasteCopied(s, own.cells, sheetId, at, mode, single ? undefined : area), { selection: selectionOf(target), keepCopied: true })
+		return null
+	}
+
+	// A PDF region or page embed floats as a PDF part; a quote callout with its source becomes a quote cell.
+	const pdf = mode === 'all' ? sheetPdfPaste(data.text) : null
+	if (pdf) {
+		if (pdf.kind === 'part') session.apply((s) => withPdfPart(s, sheetId, at, pdf))
+		else session.apply((s) => withQuoteCell(s, sheetId, at, pdf), { selection: selectionOf({ start: at, end: at }) })
 		return null
 	}
 

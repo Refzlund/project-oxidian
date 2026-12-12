@@ -19,11 +19,11 @@
 	  caller's call (`load.ts` `isSigned`, `hasXfa`). These functions always return new bytes.
 */
 
-import { degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
+import { degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObjectCopier, PDFRef, PDFString, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
-import { reencryptLike, type Passwords } from './encrypt'
+import { addPassword, applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type PasswordOptions } from './encrypt'
 import { openForWrite } from './load'
-import { drawAppearanceIntoPage, dropUnreferenced, pageIndexByRef, pointAt, pointsInside, readOutline, remapOutline, targetOf, writeOutline, type OutlineToWrite } from './objects'
+import { cutPagesOutsideTree, drawAppearanceIntoPage, dropUnreferenced, materializeInherited, pageIndexByRef, pointAt, pointsInside, pruneResources, pruneStructTree, readOutline, remapOutline, targetOf, writeOutline, type OutlineToWrite } from './objects'
 
 /** For each old page (index 0 = page 1), its new page number, or null when it is gone. */
 export type PageMap = (PageNumber | null)[]
@@ -32,14 +32,28 @@ export type PageMap = (PageNumber | null)[]
 export interface PagesResult {
 	bytes: Uint8Array
 	map: PageMap
+	/**
+	 * What the tool couldn't do fully, in words for the person (a kept page whose content can't be read
+	 * keeps all its resources, so a picture only a removed page drew may still be in the file).
+	 */
+	notes: string[]
 }
 
-/** How to open the input and protect the output. */
-export interface WriteOptions {
+/**
+ * How to open the input and protect the output. An encrypted input needs `keepPassword` or
+ * `dropPassword` (`encrypt.ts` `PasswordChoice`): without one the tool refuses rather than write an
+ * open copy of a protected file.
+ */
+export interface WriteOptions extends PasswordChoice {
 	/** The input's password, when it has one. */
 	password?: string
-	/** Encrypt the output like the input (`encrypt.ts` `reencryptLike`); without it the output is open. */
-	keepPassword?: Passwords
+}
+
+/** Opens the input for a tool, refusing an encrypted one that comes without a password choice. */
+async function openInput(bytes: Uint8Array, options: WriteOptions) {
+	const opened = await openForWrite(bytes, options.password)
+	requirePasswordChoice(opened.encryption, options)
+	return opened
 }
 
 /** Pages 1 to `count`. */
@@ -48,11 +62,11 @@ const allPages = (count: number): PageNumber[] => Array.from({ length: count }, 
 /** A page map that changes nothing. */
 export const identityMap = (count: number): PageMap => allPages(count)
 
-/** Saves a document, encrypted like the original when asked. */
-async function finish(doc: PDFDocument, original: Uint8Array, options: WriteOptions): Promise<Uint8Array> {
+/** Saves a document, without what no page in it uses, encrypted like the original when that was the choice. */
+async function finish(doc: PDFDocument, original: Uint8Array, options: WriteOptions, encryption: { encrypted: boolean }): Promise<Uint8Array> {
+	cutPagesOutsideTree(doc)
 	dropUnreferenced(doc)
-	const bytes = await doc.save()
-	return options.keepPassword ? reencryptLike(original, bytes, options.keepPassword) : bytes
+	return applyPasswordChoice(original, await doc.save(), encryption, options)
 }
 
 /*
@@ -198,21 +212,27 @@ function dropDeadNamedDestinations(doc: PDFDocument) {
  * Copies pages from `source` into `target`, with their links parked and their form fields pruned to
  * those pages. The copies aren't added to `target`'s pages yet.
  */
-async function copyPagesCleanly(target: PDFDocument, source: PDFDocument, indices: number[]): Promise<PDFPage[]> {
+async function copyPagesCleanly(target: PDFDocument, source: PDFDocument, indices: number[], name: string): Promise<{ pages: PDFPage[]; notes: string[] }> {
 	const wanted = new Set(indices.map((i) => source.getPage(i).ref.tag))
+	// A shared /Resources can name pictures only other pages draw; copyPages would copy them too.
+	const unreadable = indices.flatMap((index) => pruneResources(source, source.getPage(index), `Page ${index + 1} of ${name}`))
+	const notes = wanted.size < source.getPageCount() ? unreadable.map(keptAllResources) : []
 	pruneFields(source, (tag) => wanted.has(tag))
 	parkLinks(source, indices)
 	dropPageBackRefs(source, indices)
 	const copies = await target.copyPages(source, indices)
 	setPageBackRefs(target, copies)
-	return copies
+	return { pages: copies, notes }
 }
+
+/** The note for a page whose resources couldn't be pruned (`pruneResources` returned a problem). */
+const keptAllResources = (problem: string) => `${problem}, so it keeps all its resources: a picture or font only a removed page used may still be in the file`
 
 /**
  * Adds the root fields of the widgets on `pages` to `target`'s AcroForm, so copied fields still work.
  * A field whose name is taken by another file's field gets ` (2)`, ` (3)`… (same name = same field).
  */
-function adoptFields(target: PDFDocument, pages: PDFPage[], sourceForm: PDFDict | undefined) {
+function adoptFields(target: PDFDocument, source: PDFDocument, pages: PDFPage[], sourceForm: PDFDict | undefined) {
 	const roots: PDFRef[] = []
 	for (const page of pages) {
 		for (const item of page.node.Annots()?.asArray() ?? []) {
@@ -232,9 +252,12 @@ function adoptFields(target: PDFDocument, pages: PDFPage[], sourceForm: PDFDict 
 	let acroForm = target.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
 	if (!acroForm) {
 		acroForm = target.context.obj({ Fields: [] }) as PDFDict
+		// Copied through pdf-lib's copier: a cloned /DR would keep the SOURCE's object numbers, which mean
+		// other objects (a widget, a page) in the target.
+		const copier = PDFObjectCopier.for(source.context, target.context)
 		for (const key of ['DA', 'DR', 'Q', 'NeedAppearances']) {
 			const value = sourceForm?.get(PDFName.of(key))
-			if (value) acroForm.set(PDFName.of(key), value instanceof PDFDict ? value.clone(target.context) : value)
+			if (value) acroForm.set(PDFName.of(key), copier.copy(value))
 		}
 		target.catalog.set(PDFName.of('AcroForm'), acroForm)
 	}
@@ -273,7 +296,7 @@ export type OrganiseStep =
 	/** Blank pages; the size of the page before them (or after, at the start) unless given. */
 	| { kind: 'insertBlank'; before: PageNumber | null; count?: number; size?: [width: number, height: number] }
 	/** Pages from another PDF (all of them unless `pages` lists some). */
-	| { kind: 'insertFrom'; before: PageNumber | null; source: Uint8Array; password?: string; pages?: PageNumber[] }
+	| { kind: 'insertFrom'; before: PageNumber | null; source: Uint8Array; password?: string; pages?: PageNumber[]; dropPassword?: boolean }
 
 /** Where each page of the organised document comes from. */
 export type Slot =
@@ -351,18 +374,27 @@ export function organiseMap(pageCount: number, slots: Slot[]): PageMap {
  * @example const { bytes: out, map } = await organisePages(bytes, [{ kind: 'delete', pages: [4] }])
  */
 export async function organisePages(bytes: Uint8Array, steps: OrganiseStep[], options: WriteOptions = {}): Promise<PagesResult> {
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openInput(bytes, options)
 	const originals = doc.getPages()
 	const outline = readOutline(doc)
 
-	// Sources of inserted pages, opened once each.
+	// Sources of inserted pages, opened once each. Their pages end up under the result's protection, which
+	// only a protected input kept protected has: an open result needs the person's say-so.
 	const sources = new Map<number, PDFDocument>()
-	for (const [i, step] of steps.entries()) if (step.kind === 'insertFrom') sources.set(i, (await openForWrite(step.source, step.password)).doc)
+	// A kept EMPTY open password protects nothing (a file with limits only opens without one).
+	const resultProtected = encryption.encrypted && Boolean(options.keepPassword?.user)
+	for (const [i, step] of steps.entries()) {
+		if (step.kind !== 'insertFrom') continue
+		const source = await openForWrite(step.source, step.password)
+		if (!resultProtected) requirePasswordChoice(source.encryption, { dropPassword: step.dropPassword }, 'A PDF to insert')
+		sources.set(i, source.doc)
+	}
 	const counts = Object.fromEntries([...sources].map(([i, source]) => [i, source.getPageCount()]))
 	const slots = planOrganise(originals.length, steps, counts)
 	const map = organiseMap(originals.length, slots)
 
 	// Copies: duplicates of originals (widgets drawn in), and pages from other files (fields adopted).
+	const notes: string[] = []
 	const duplicates = new Map<Slot, PDFPage>()
 	for (const slot of slots) {
 		if (slot.kind !== 'original' || !slot.copy) continue
@@ -373,10 +405,11 @@ export async function organisePages(bytes: Uint8Array, steps: OrganiseStep[], op
 		const wanted = slots.filter((s): s is Extract<Slot, { kind: 'inserted' }> => s.kind === 'inserted' && s.step === stepIndex)
 		const indices = [...new Set(wanted.map((s) => s.index))]
 		const sourceForm = source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
-		const copies = await copyPagesCleanly(doc, source, indices)
+		const { pages: copies, notes: copyNotes } = await copyPagesCleanly(doc, source, indices, 'an inserted PDF')
+		notes.push(...copyNotes)
 		const byIndex = new Map(indices.map((index, k) => [index, copies[k]]))
 		landLinks(doc, copies, (index) => byIndex.get(index)?.ref)
-		adoptFields(doc, copies, sourceForm)
+		adoptFields(doc, source, copies, sourceForm)
 		for (const slot of wanted) inserted.set(slot, byIndex.get(slot.index)!)
 	}
 
@@ -394,17 +427,18 @@ export async function organisePages(bytes: Uint8Array, steps: OrganiseStep[], op
 	})
 	const organised = await reopenWithPages(doc, wantedPages)
 
-	// What pointed at deleted pages goes with them.
+	// What pointed at deleted pages goes with them, and so does whatever only they drew.
 	const kept = new Set(organised.getPages().map((p) => p.ref.tag))
 	pruneFields(organised, (tag) => kept.has(tag))
 	dropDeadLinks(organised)
 	dropDeadNamedDestinations(organised)
+	pruneStructTree(organised)
+	// A page whose content can't be read keeps its resources as they are (pruning them could break it).
+	const unreadable = organised.getPages().flatMap((page, i) => pruneResources(organised, page, `Page ${i + 1}`))
+	if (map.includes(null)) notes.push(...unreadable.map(keptAllResources))
 	writeOutline(organised, remapOutline(outline, (index) => (map[index] ? map[index] - 1 : undefined)))
-	return { bytes: await finish(organised, bytes, options), map }
+	return { bytes: await finish(organised, bytes, options, encryption), map, notes }
 }
-
-/** Attributes a page may inherit from the page-tree nodes above it (ISO 32000-2 §7.7.3.4). */
-const inheritable = ['Resources', 'MediaBox', 'CropBox', 'Rotate'].map((key) => PDFName.of(key))
 
 /**
  * Makes `pages` the document's page tree, in that order, and reopens it so pdf-lib sees the new tree.
@@ -414,12 +448,7 @@ const inheritable = ['Resources', 'MediaBox', 'CropBox', 'Rotate'].map((key) => 
  *   written here as one flat node, each page's inherited attributes copied onto it first.
  */
 async function reopenWithPages(doc: PDFDocument, pages: PDFPage[]): Promise<PDFDocument> {
-	for (const page of pages) {
-		for (const key of inheritable) {
-			const value = page.node.getInheritableAttribute(key)
-			if (value && !page.node.get(key)) page.node.set(key, value)
-		}
-	}
+	for (const page of pages) materializeInherited(page)
 	const rootRef = doc.catalog.get(PDFName.of('Pages'))
 	const root = doc.catalog.lookup(PDFName.of('Pages'), PDFDict)
 	root.set(PDFName.of('Kids'), doc.context.obj(pages.map((page) => page.ref)))
@@ -488,17 +517,30 @@ export interface MergeInput {
 }
 
 /**
+ * What a merge does with passwords: protect the result, or let protected inputs go into an open one.
+ * A protected input with neither is refused.
+ */
+export interface MergeOptions {
+	/** Encrypt the merged file (AES-256). */
+	protect?: PasswordOptions
+	/** The person chose an open merged file although some inputs are protected. */
+	dropPasswords?: boolean
+}
+
+/**
  * Joins PDFs in order. The merged outline has one entry per file, holding that file's own outline;
  * links between pages of one file still work; form fields keep working (renamed on a name clash).
  *
  * @returns the merged PDF and, per input, its page map into the merged file
  */
-export async function mergePdfs(inputs: MergeInput[]): Promise<{ bytes: Uint8Array; maps: PageMap[] }> {
+export async function mergePdfs(inputs: MergeInput[], options: MergeOptions = {}): Promise<{ bytes: Uint8Array; maps: PageMap[]; notes: string[] }> {
 	const target = await PDFDocument.create({ updateMetadata: false })
 	const outline: OutlineToWrite[] = []
 	const maps: PageMap[] = []
+	const notes: string[] = []
 	for (const input of inputs) {
-		const { doc: source } = await openForWrite(input.bytes, input.password)
+		const { doc: source, encryption } = await openForWrite(input.bytes, input.password)
+		if (!options.protect) requirePasswordChoice(encryption, { dropPassword: options.dropPasswords }, input.title || 'An input')
 		const count = source.getPageCount()
 		const indices = (input.pages ?? allPages(count)).map((p) => {
 			if (p < 1 || p > count) throw new Error(`${input.title} has no page ${p}`)
@@ -508,7 +550,8 @@ export async function mergePdfs(inputs: MergeInput[]): Promise<{ bytes: Uint8Arr
 		const sourceOutline = readOutline(source)
 		const sourceForm = source.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
 		const unique = [...new Set(indices)]
-		const copies = await copyPagesCleanly(target, source, unique)
+		const { pages: copies, notes: copyNotes } = await copyPagesCleanly(target, source, unique, input.title || 'a PDF')
+		notes.push(...copyNotes)
 		const copyOf = new Map(unique.map((index, k) => [index, copies[k]]))
 		// A page listed twice is copied twice: the second time as a fresh copy of the first.
 		const placed: PDFPage[] = []
@@ -520,15 +563,18 @@ export async function mergePdfs(inputs: MergeInput[]): Promise<{ bytes: Uint8Arr
 			placed.push(page)
 		}
 		landLinks(target, placed, (index) => copyOf.get(index)?.ref)
-		adoptFields(target, copies, sourceForm)
+		adoptFields(target, source, copies, sourceForm)
 		const map: PageMap = Array.from({ length: count }, () => null)
 		indices.forEach((index, k) => (map[index] ??= first + k + 1))
 		maps.push(map)
 		outline.push({ title: input.title, page: first, view: [PDFName.of('Fit')], children: remapOutline(sourceOutline, (index) => (map[index] ? map[index] - 1 : undefined)), open: false })
 	}
 	writeOutline(target, outline)
+	// A copied page drags along every page it refers to (/SeparationInfo, thread beads), as loose pages.
+	cutPagesOutsideTree(target)
 	dropUnreferenced(target)
-	return { bytes: await target.save(), maps }
+	const bytes = await target.save()
+	return { bytes: options.protect ? await addPassword(bytes, options.protect) : bytes, maps, notes }
 }
 
 /** How to split a PDF. */
@@ -573,24 +619,25 @@ export function planSplit(count: number, plan: SplitPlan, headings: { title: str
  * @returns the parts in order, each with its page map from the original
  */
 export async function splitPdf(bytes: Uint8Array, plan: SplitPlan, options: WriteOptions = {}): Promise<SplitPart[]> {
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openInput(bytes, options)
 	const headings = readOutline(doc).flatMap((item) => (item.target ? [{ title: item.title, page: item.target.page + 1 }] : []))
 	const parts: SplitPart[] = []
 	for (const part of planSplit(doc.getPageCount(), plan, headings)) {
-		const { bytes: out, maps } = await mergeWithoutWrapper(bytes, part.pages, options.password)
-		parts.push({ bytes: options.keepPassword ? await reencryptLike(bytes, out, options.keepPassword) : out, map: maps, pages: part.pages, title: part.title })
+		const { bytes: out, maps, notes } = await mergeWithoutWrapper(bytes, part.pages, options.password)
+		parts.push({ bytes: await applyPasswordChoice(bytes, out, encryption, options), map: maps, notes, pages: part.pages, title: part.title })
 	}
 	return parts
 }
 
 /** One file's pages as a new file, its outline kept as it is (not wrapped in an entry). */
-async function mergeWithoutWrapper(bytes: Uint8Array, pages: PageNumber[], password?: string): Promise<{ bytes: Uint8Array; maps: PageMap }> {
-	const merged = await mergePdfs([{ bytes, password, pages, title: '' }])
+async function mergeWithoutWrapper(bytes: Uint8Array, pages: PageNumber[], password?: string): Promise<{ bytes: Uint8Array; maps: PageMap; notes: string[] }> {
+	// The split decides about the password itself (splitPdf), so the merge may write the part open.
+	const merged = await mergePdfs([{ bytes, password, pages, title: '' }], { dropPasswords: true })
 	const doc = await PDFDocument.load(merged.bytes, { updateMetadata: false })
 	const [wrapper] = readOutline(doc)
 	writeOutline(doc, remapOutline(wrapper?.children ?? [], (index) => index))
 	dropUnreferenced(doc)
-	return { bytes: await doc.save(), maps: merged.maps[0] }
+	return { bytes: await doc.save(), maps: merged.maps[0], notes: merged.notes }
 }
 
 /*
@@ -622,7 +669,7 @@ const rectOf = ({ x, y, width, height }: { x: number; y: number; width: number; 
  * @returns the PDF, and each changed page's previous crop box (for the companion note's `crops`)
  */
 export async function cropPages(bytes: Uint8Array, pages: PageChoice, box: UserRect, options: WriteOptions = {}): Promise<PagesResult & { previous: Record<PageNumber, UserRect> }> {
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openInput(bytes, options)
 	const previous: Record<PageNumber, UserRect> = {}
 	for (const number of choosePages(pages, doc.getPageCount())) {
 		const page = doc.getPage(number - 1)
@@ -632,14 +679,14 @@ export async function cropPages(bytes: Uint8Array, pages: PageChoice, box: UserR
 		previous[number] = rectOf(page.getCropBox())
 		page.setCropBox(clamped[0], clamped[1], clamped[2] - clamped[0], clamped[3] - clamped[1])
 	}
-	return { bytes: await finish(doc, bytes, options), map: identityMap(doc.getPageCount()), previous }
+	return { bytes: await finish(doc, bytes, options, encryption), map: identityMap(doc.getPageCount()), notes: [], previous }
 }
 
 /** Puts crop boxes back (*Remove crop*), from what `cropPages` returned. */
 export async function restoreCrops(bytes: Uint8Array, previous: Record<PageNumber, UserRect>, options: WriteOptions = {}): Promise<PagesResult> {
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openInput(bytes, options)
 	for (const [number, [l, b, r, t]] of Object.entries(previous)) doc.getPage(Number(number) - 1).setCropBox(l, b, r - l, t - b)
-	return { bytes: await finish(doc, bytes, options), map: identityMap(doc.getPageCount()) }
+	return { bytes: await finish(doc, bytes, options, encryption), map: identityMap(doc.getPageCount()), notes: [] }
 }
 
 /**
@@ -733,7 +780,7 @@ function drawUpright(page: PDFPage, text: string, font: PDFFont, size: number, a
  * @example await addPageNumbers(bytes, { position: 'bottom-center', format: 'page-of' })
  */
 export async function addPageNumbers(bytes: Uint8Array, numbering: PageNumberOptions = {}, options: WriteOptions = {}): Promise<PagesResult> {
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openInput(bytes, options)
 	const font = await doc.embedFont(StandardFonts.Helvetica)
 	const count = doc.getPageCount()
 	const from = Math.max(1, numbering.from ?? 1)
@@ -749,7 +796,7 @@ export async function addPageNumbers(bytes: Uint8Array, numbering: PageNumberOpt
 		const at = placeAt(numbering.position ?? 'bottom-center', frame, font.widthOfTextAtSize(label, size), font.heightAtSize(size, { descender: false }), margin)
 		drawUpright(target, label, font, size, at, { color: colorOf(numbering.color) })
 	}
-	return { bytes: await finish(doc, bytes, options), map: identityMap(count) }
+	return { bytes: await finish(doc, bytes, options, encryption), map: identityMap(count), notes: [] }
 }
 
 /** What *Watermark* draws. */
@@ -777,7 +824,7 @@ export interface WatermarkOptions {
  */
 export async function addWatermark(bytes: Uint8Array, mark: WatermarkOptions, options: WriteOptions = {}): Promise<PagesResult> {
 	if (!mark.text && !mark.image) throw new Error('A watermark needs text or a picture')
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openInput(bytes, options)
 	const font = await doc.embedFont(StandardFonts.HelveticaBold)
 	let image: PDFImage | undefined
 	if (mark.image) image = mark.image.bytes[0] === 0x89 ? await doc.embedPng(mark.image.bytes) : await doc.embedJpg(mark.image.bytes)
@@ -810,7 +857,7 @@ export async function addWatermark(bytes: Uint8Array, mark: WatermarkOptions, op
 		}
 		if (mark.layer === 'under') moveNewContentFirst(page)
 	}
-	return { bytes: await finish(doc, bytes, options), map: identityMap(doc.getPageCount()) }
+	return { bytes: await finish(doc, bytes, options, encryption), map: identityMap(doc.getPageCount()), notes: [] }
 }
 
 /**

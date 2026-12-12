@@ -1,0 +1,153 @@
+import { describe, expect, test } from 'bun:test'
+import { parseCell, parseRange } from './address'
+import { pasteData } from './commands'
+import { cellAt, clearRanges } from './edit'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import { parseSheet, serializeSheet, valuesSection } from './format'
+import { mergeSheets } from './merge'
+import { chartDefinitionOf, isSheetPdfPart, type Spreadsheet } from './model'
+import { quoteSourceOf, sheetPdfPaste, withPdfPart, withQuoteCell } from './pdf-parts'
+import { withRewrittenRanges } from './relocate'
+import { insertLines } from './structure'
+
+const region = '![[Paper.pdf#page=3&rect=72,300,410,460]]'
+const quote = '> [!quote]\n> Energy is conserved\n> in every closed system.\n> — [[Physics.pdf#page=3&id=q7|Halliday, p. 3]]'
+const fixedId = () => 0.5
+const at = (cell: string) => parseCell(cell)!
+
+describe('what pasting PDF things into a sheet makes', () => {
+	test('a region or page embed floats as a PDF part; a quote callout becomes a quote cell', () => {
+		expect(sheetPdfPaste(region)).toEqual({ kind: 'part', link: '[[Paper.pdf#page=3&rect=72,300,410,460]]', width: 451, height: 213 })
+		expect(sheetPdfPaste(quote)).toEqual({ kind: 'quote', text: 'Energy is conserved in every closed system.', source: '[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]' })
+		expect(sheetPdfPaste('a\tb\nc\td')).toBeNull()
+		expect(sheetPdfPaste('![[Budget#Spending]]')).toBeNull()
+	})
+})
+
+describe('a floating PDF part', () => {
+	const sheet = withPdfPart(spreadsheetWith({ A1: '1' }), 's1', at('C2'), { link: '[[Paper.pdf#page=3&rect=1,2,3,4]]', width: 300.4, height: 120 }, fixedId)
+	const [part] = sheet.charts
+
+	test('is one of the charts, anchored at the cell, and isn’t a chart definition anyone draws as a chart', () => {
+		expect(part).toMatchObject({ sheet: 's1', anchor: { cell: 'C2', dx: 0, dy: 0, width: 300, height: 120 }, definition: { type: 'pdf', link: '[[Paper.pdf#page=3&rect=1,2,3,4]]' } })
+		expect(part.name).toBeUndefined()
+		expect(isSheetPdfPart(part)).toBe(true)
+		expect(chartDefinitionOf(part)).toBeNull()
+		expect(withRewrittenRanges(part, () => '=#REF!')).toBe(part)
+	})
+
+	test('is written as its own line kind and read back the same', () => {
+		const text = serializeSheet(sheet)
+		const line = text.split('\n').find((l) => l.includes('pdfPart'))!
+		expect(line).toBe(`{"pdfPart":"${part.chart}","on":"s1","anchor":{"cell":"C2","dx":0,"dy":0,"width":300,"height":120},"link":"[[Paper.pdf#page=3&rect=1,2,3,4]]"}`)
+		const back = parseSheet(text)
+		expect(back.charts).toEqual(sheet.charts)
+		expect(back.broken).toEqual([])
+		expect(serializeSheet(back)).toBe(text)
+	})
+
+	test('a version without PDF parts keeps its line whole (never a tab, a name or a chart)', () => {
+		const line = serializeSheet(sheet)
+			.split('\n')
+			.find((l) => l.includes('pdfPart'))!
+		expect(lineKindBeforePdfParts(JSON.parse(line))).toBeNull()
+	})
+
+	test('a line clashing with the chart it would become stays whole in broken', () => {
+		const text = `${serializeSheet(spreadsheetWith({}))}\n{"pdfPart":"p1","on":"s1","sheet":"s9","anchor":{"cell":"A1","dx":0,"dy":0,"width":10,"height":10},"link":"[[a.pdf]]"}`
+		const back = parseSheet(text)
+		expect(back.charts).toEqual([])
+		expect(back.broken).toHaveLength(1)
+	})
+
+	test('moves down with an inserted row, as charts do', () => {
+		const moved = insertLines(sheet, 's1', 'row', 0, 2)
+		expect(moved.charts[0].anchor.cell).toBe('C4')
+		expect(moved.charts[0].definition).toEqual(part.definition)
+	})
+
+	test('merges field by field: one side moving it and the other changing its link keeps both', () => {
+		const moved = { ...sheet, charts: [{ ...part, anchor: { ...part.anchor, cell: 'D5' } }] }
+		const relinked = { ...sheet, charts: [{ ...part, definition: { type: 'pdf' as const, link: '[[Paper.pdf#page=4]]' } }] }
+		const merged = mergeSheets(sheet, moved, relinked).spreadsheet
+		expect(merged.charts[0]).toMatchObject({ anchor: { cell: 'D5' }, definition: { type: 'pdf', link: '[[Paper.pdf#page=4]]' } })
+	})
+
+	test('the values section names it by its source, for search', () => {
+		const section = valuesSection(sheet, () => '', () => null)
+		expect(section).toContain('PDF part: Paper, page 3')
+	})
+})
+
+describe('a quote cell', () => {
+	const sheet = withQuoteCell(spreadsheetWith({ B2: 'old' }), 's1', at('B2'), { text: 'Energy is conserved.', source: '[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]' })
+	const cell = cellAt(sheet, 's1', at('B2'))
+
+	test('holds the words as its input and the source beside them, which survives saving', () => {
+		expect(cell).toEqual({ sheet: 's1', cell: 'B2', input: 'Energy is conserved.', source: '[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]' })
+		expect(parseSheet(serializeSheet(sheet)).cells).toEqual(sheet.cells)
+	})
+
+	test('shows its source as the link’s alias, opened at the passage', () => {
+		expect(quoteSourceOf(cell)).toEqual({ href: 'Physics.pdf#page=3&id=q7', label: 'Halliday, p. 3' })
+		expect(quoteSourceOf({ input: 'x', source: '[[Note]]' })).toBeNull()
+		expect(quoteSourceOf({ input: undefined, source: '[[Physics.pdf#page=3]]' })).toBeNull()
+		expect(quoteSourceOf({ input: 'plain' })).toBeNull()
+	})
+
+	test('clearing its contents takes the source with the words', () => {
+		const cleared = clearRanges(sheet, 's1', [parseRange('B2')!], 'contents')
+		expect(cellAt(cleared, 's1', at('B2'))).toBeUndefined()
+	})
+})
+
+describe('pasting into the grid', () => {
+	/** Just what `pasteData` reads of a session to paste outside text. */
+	function fakeSession(spreadsheet: Spreadsheet, cell: string) {
+		const range = parseRange(cell)!
+		return {
+			sheetId: 's1',
+			range,
+			copied: null,
+			spreadsheet,
+			apply(change: (s: Spreadsheet) => Spreadsheet) {
+				this.spreadsheet = change(this.spreadsheet)
+				return true
+			}
+		}
+	}
+
+	test('a region embed floats at the selected cell; a quote fills it', () => {
+		const one = fakeSession(spreadsheetWith({}), 'B3')
+		expect(pasteData(one as never, { text: region, html: null })).toBeNull()
+		expect(one.spreadsheet.charts[0]).toMatchObject({ anchor: { cell: 'B3' }, definition: { type: 'pdf' } })
+		expect(one.spreadsheet.cells).toEqual([])
+
+		const two = fakeSession(spreadsheetWith({}), 'A1')
+		pasteData(two as never, { text: quote, html: null })
+		expect(cellAt(two.spreadsheet, 's1', at('A1'))?.source).toBe('[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]')
+	})
+
+	test('pasting values or formats only pastes the text as cells', () => {
+		const session = fakeSession(spreadsheetWith({}), 'A1')
+		pasteData(session as never, { text: region, html: null }, 'values')
+		expect(session.spreadsheet.charts).toEqual([])
+		expect(cellAt(session.spreadsheet, 's1', at('A1'))?.input).toBe(region)
+	})
+})
+
+/**
+ * FROZEN copy of `format.ts`'s `lineKind` as it was before PDF parts (with plots), for checking what a
+ * version without them makes of a PDF part line. Never update it: it stands for code already on devices.
+ */
+function lineKindBeforePdfParts(value: unknown): string | null {
+	const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+	if (!isRecord(value)) return null
+	if (value.type === 'oxidian-sheet') return 'header'
+	if (typeof value.chart === 'string') return typeof value.sheet === 'string' && isRecord(value.anchor) && isRecord(value.definition) ? 'chart' : null
+	if (typeof value.plot === 'string') return typeof value.on === 'string' && isRecord(value.anchor) && typeof value.source === 'string' ? 'plot' : null
+	if (typeof value.sheet === 'string' && typeof value.cell === 'string') return parseCell(value.cell) ? 'cell' : null
+	if (typeof value.sheet === 'string' && typeof value.name === 'string') return 'sheet'
+	if (typeof value.name === 'string' && typeof value.range === 'string') return 'name'
+	return null
+}

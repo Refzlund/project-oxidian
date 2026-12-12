@@ -1,7 +1,8 @@
 <!--
 	The PDF view's controls in the editor's top centre, before its zoom: the page field (`3 / 24`, type a page
-	number and press Enter) and find (Ctrl/Cmd+F), whose bar opens below them. State lives in
-	`controls.svelte.ts`; this is markup and wiring only.
+	number and press Enter), find (Ctrl/Cmd+F), whose bar opens below them, *Back* after a zoom to area, *Show
+	originals* when a page has cleared areas, and the read-only notice. State lives in `controls.svelte.ts`;
+	this is markup and wiring only.
 -->
 <script lang="ts">
 	import { setIcon } from 'obsidian'
@@ -76,7 +77,17 @@
 		<span class="oxidian-pdf-page-count" aria-hidden="true">/ {controls.pages}</span>
 	</label>
 	<button type="button" class={['clickable-icon', { 'is-active': controls.findOpen }]} aria-label="Find (Ctrl/Cmd+F)" aria-expanded={controls.findOpen} onclick={() => (controls.findOpen ? controls.closeFind() : controls.openFind())} {@attach icon('lucide-search')}></button>
+	{#if controls.canGoBack}
+		<button type="button" class="clickable-icon" aria-label="Back to the zoom before (Z)" onclick={() => controls.actions.back()} {@attach icon('lucide-undo-2')}></button>
+	{/if}
+	{#if controls.hasCovers}
+		<button type="button" class={['clickable-icon', { 'is-active': controls.uncovered }]} aria-label="Show originals of cleared areas (hold U)" aria-pressed={controls.uncovered} onclick={() => controls.actions.showOriginals(!controls.uncovered)} {@attach icon('lucide-eye')}></button>
+	{/if}
 </div>
+
+{#if controls.waiting}
+	<p class="oxidian-pdf-waiting" role="status">Waiting for the new version of this PDF. Until it’s here, annotations can’t be changed.</p>
+{/if}
 
 {#if controls.findOpen}
 	<div class="oxidian-pdf-find" role="search">

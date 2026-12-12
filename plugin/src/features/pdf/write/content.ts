@@ -251,6 +251,35 @@ export function parseContent(bytes: Uint8Array): Operation[] {
 	return operations
 }
 
+/** Colour spaces content names without a resource (the device spaces and their inline-image short names). */
+const builtInSpaces = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern', 'G', 'RGB', 'CMYK', 'I', 'Indexed'])
+
+/**
+ * The resource names content uses, by resource group (`Font`, `XObject`, `ExtGState`, `ColorSpace`,
+ * `Pattern`, `Shading`, `Properties`).
+ */
+export function usedNames(operations: Operation[]): Map<string, Set<string>> {
+	const used = new Map<string, Set<string>>()
+	const add = (group: string, operand: Operand | undefined) => {
+		if (!isName(operand)) return
+		if (group === 'ColorSpace' && builtInSpaces.has(operand.name)) return
+		let names = used.get(group)
+		if (!names) used.set(group, (names = new Set()))
+		names.add(operand.name)
+	}
+	for (const { op, operands } of operations) {
+		if (op === 'Tf') add('Font', operands[0])
+		else if (op === 'Do') add('XObject', operands[0])
+		else if (op === 'gs') add('ExtGState', operands[0])
+		else if (op === 'cs' || op === 'CS') add('ColorSpace', operands[0])
+		else if (op === 'scn' || op === 'SCN') add('Pattern', operands[operands.length - 1])
+		else if (op === 'sh') add('Shading', operands[0])
+		else if (op === 'BDC' || op === 'DP') add('Properties', operands[1])
+		else if (op === 'BI' && isDict(operands[0])) add('ColorSpace', operands[0].dict.get('ColorSpace') ?? operands[0].dict.get('CS'))
+	}
+	return used
+}
+
 /*
 	──────────────────────────────
 	           Geometry
@@ -576,7 +605,7 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 }
 
 /** Decodes a stream, or undefined when it can't be read. */
-function safeDecode(stream: PDFObject): Uint8Array | undefined {
+export function safeDecode(stream: PDFObject): Uint8Array | undefined {
 	try {
 		return decodeStream(stream)
 	} catch {
@@ -622,6 +651,8 @@ export type ContentEvent =
 			stroke: boolean
 			/** Set when the path is one axis-aligned rectangle that is filled (a background or a box). */
 			rectangle?: UserRect
+			/** Filled with a pattern, which can draw anything (text, pictures) inside the path. */
+			pattern: boolean
 	  }
 	| { kind: 'shading'; box: UserRect | null }
 	| {
@@ -632,13 +663,23 @@ export type ContentEvent =
 			texts: string[]
 	  }
 	| { kind: 'text'; text: string }
-	| { kind: 'problem'; message: string }
+	| {
+			kind: 'problem'
+			message: string
+			/**
+			 * Only a font's glyphs can't be measured (code lengths or widths unknown, as with a predefined
+			 * CJK CMap): what is drawn is still read, but glyph boxes are guesses.
+			 */
+			measuring?: true
+	  }
 
 /** The graphics state the walker tracks (§8.4). */
 interface GraphicsState {
 	ctm: Matrix
 	lineWidth: number
 	lineJoin: number
+	/** The fill colour is a pattern (`/Pattern cs … scn`). */
+	fillPattern: boolean
 	miterLimit: number
 	clip: UserRect | null
 	font?: FontInfo
@@ -688,7 +729,7 @@ const textOf = (bytes: Uint8Array) => {
 export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDict: PDFDict | undefined, matrix: Matrix, visit: (event: ContentEvent) => void, seen = new Set<PDFObject>(), clip: UserRect | null = null) {
 	const fonts = new Map<PDFObject, FontInfo>()
 	const resources = resourcesOf(doc, resourcesDict)
-	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, miterLimit: 10, clip, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
+	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
 	const saved: GraphicsState[] = []
 	let textMatrix: Matrix = identity
 	let lineMatrix: Matrix = identity
@@ -711,7 +752,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		if (!info) {
 			info = readFont(doc, font, name)
 			fonts.set(font, info)
-			if (info.uncertain) visit({ kind: 'problem', message: info.uncertain })
+			if (info.uncertain) visit({ kind: 'problem', message: info.uncertain, measuring: true })
 		}
 		return info
 	}
@@ -757,7 +798,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				box = [box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow]
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
-			visit({ kind: 'path', box, fill, stroke, rectangle })
+			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern })
 		}
 		if (pendingClip && path.length) {
 			const box = boxOf(path)
@@ -844,6 +885,20 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				break
 			case 'M':
 				gs.miterLimit = num(a)
+				break
+			case 'cs': {
+				// A pattern colour space, named directly or through a resource ([/Pattern base]).
+				const space = isName(a) && a.name !== 'Pattern' ? resources.get('ColorSpace', a.name) : undefined
+				gs.fillPattern = isName(a) && (a.name === 'Pattern' || (space instanceof PDFArray && space.lookup(0) === PDFName.of('Pattern')))
+				break
+			}
+			case 'scn':
+				if (isName(operands[operands.length - 1])) gs.fillPattern = true
+				break
+			case 'g':
+			case 'rg':
+			case 'k':
+				gs.fillPattern = false
 				break
 			case 'gs': {
 				const state = isName(a) ? resources.get('ExtGState', a.name) : undefined
@@ -984,11 +1039,10 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 }
 
 /**
- * Walks every content stream of a page (concatenated, as a reader draws them).
- *
- * @param visit - called with each event, in drawing order
+ * A page's content streams decoded and joined, as a reader draws them; `undefined` when one of them
+ * can't be decoded (callers report that rather than read part of a page).
  */
-export function walkPage(page: PDFPage, visit: (event: ContentEvent) => void) {
+export function pageContentBytes(page: PDFPage): Uint8Array | undefined {
 	const doc = page.doc
 	const contents = page.node.Contents()
 	const streams: PDFObject[] = []
@@ -997,10 +1051,7 @@ export function walkPage(page: PDFPage, visit: (event: ContentEvent) => void) {
 	const parts: Uint8Array[] = []
 	for (const stream of streams) {
 		const decoded = stream instanceof PDFStream || stream instanceof PDFRawStream ? safeDecode(stream) : undefined
-		if (!decoded) {
-			visit({ kind: 'problem', message: 'a content stream of the page can\'t be decoded' })
-			continue
-		}
+		if (!decoded) return undefined
 		parts.push(decoded, new Uint8Array([10]))
 	}
 	const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
@@ -1009,5 +1060,19 @@ export function walkPage(page: PDFPage, visit: (event: ContentEvent) => void) {
 		all.set(part, at)
 		at += part.length
 	}
-	walkContent(doc, all, page.node.Resources(), identity, visit)
+	return all
+}
+
+/**
+ * Walks every content stream of a page (concatenated, as a reader draws them).
+ *
+ * @param visit - called with each event, in drawing order
+ */
+export function walkPage(page: PDFPage, visit: (event: ContentEvent) => void) {
+	const contents = pageContentBytes(page)
+	if (!contents) {
+		visit({ kind: 'problem', message: "a content stream of the page can't be decoded" })
+		return
+	}
+	walkContent(page.doc, contents, page.node.Resources(), identity, visit)
 }

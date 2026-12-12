@@ -86,6 +86,17 @@ describe('editable', () => {
 })
 
 describe('flatten', () => {
+	test('a second flattened export leaves the first one’s look alone', async () => {
+		// Review, 2026-12-12: every export named its page resources Ox0…, so the second one's opacity replaced the first's.
+		const { bytes } = await corpusFile('text')
+		const faint: ExportItem = { kind: 'shape', id: 'a', page: 1, shape: 'rectangle', rect: [100, 100, 200, 160], fill: '#0000ff', width: 1, opacity: 0.2 }
+		const area: UserRect = [120, 110, 180, 150]
+		const once = await exportAnnotations(bytes, [faint], { mode: 'flatten' })
+		const before = await meanColour(once.bytes, area)
+		const twice = await exportAnnotations(once.bytes, [{ ...faint, id: 'b', rect: [300, 100, 400, 160], opacity: 0.9 }], { mode: 'flatten' })
+		expect(await meanColour(twice.bytes, area)).toEqual(before)
+	})
+
 	test('everything is drawn into the page and no annotation is left', async () => {
 		const { bytes } = await corpusFile('text')
 		const result = await exportAnnotations(bytes, everything, { mode: 'flatten' })
@@ -196,19 +207,23 @@ describe('the rest', () => {
 		expect(result.leftOut).toEqual(['h1'])
 	})
 
-	test('companion annotations resolve: a comment on a highlight sits at its first line', () => {
+	test('companion annotations and comment threads resolve: a thread on a highlight sits at its first line', () => {
 		const items = companionToExport(
 			[
 				{ id: 'h', type: 'highlight', page: 2, map: 0, color: 'yellow', quads: [[10, 20, 30, 40]], quote: { exact: 'x', prefix: '', suffix: '' } },
-				{ id: 'c', type: 'comment', page: 2, map: 0, anchor: 'h', text: 'Note', time: '2026-12-12T00:00:00Z' },
 				{ id: 'k', type: 'cover', page: 1, map: 0, rect: [0, 0, 5, 5], paper: '#fefefe' }
+			],
+			[
+				{ id: 'c', page: 2, anchorQuads: [[10, 20, 30, 40]], text: 'Note', time: '2026-12-12T00:00:00Z' },
+				{ id: 'd', page: 1, at: { x: 5, y: 6 }, text: 'Here', time: '2026-12-12T00:00:00Z', author: 'Ada' }
 			],
 			(stored) => (stored === 'yellow' ? '#ffd400' : stored)
 		)
 		expect(items).toEqual([
 			{ kind: 'markup', id: 'h', page: 2, style: 'highlight', color: '#ffd400', quads: [[10, 20, 30, 40]] },
-			{ kind: 'comment', id: 'c', page: 2, at: { x: 10, y: 40 }, text: 'Note', time: '2026-12-12T00:00:00Z', replies: undefined, resolved: undefined },
-			{ kind: 'cover', id: 'k', page: 1, rect: [0, 0, 5, 5], color: '#fefefe' }
+			{ kind: 'cover', id: 'k', page: 1, rect: [0, 0, 5, 5], color: '#fefefe' },
+			{ kind: 'comment', id: 'c', page: 2, at: { x: 10, y: 40 }, text: 'Note', time: '2026-12-12T00:00:00Z', author: undefined, replies: undefined, resolved: undefined, color: undefined },
+			{ kind: 'comment', id: 'd', page: 1, at: { x: 5, y: 6 }, text: 'Here', time: '2026-12-12T00:00:00Z', author: 'Ada', replies: undefined, resolved: undefined, color: undefined }
 		])
 	})
 

@@ -83,12 +83,15 @@ export async function keepsPermissions(original: Uint8Array, passwords: Password
  * @param bytes - the tool's unencrypted output
  * @returns `bytes` encrypted; `bytes` unchanged when the original wasn't encrypted
  * @throws when the original uses certificate (public-key) security, which a password can't recreate
+ * @throws {OwnerPasswordNeededError} when the original has no open password and the owner password
+ *   given doesn't open it: there would be nothing to protect the copy with
  */
 export async function reencryptLike(original: Uint8Array, bytes: Uint8Array, passwords: Passwords): Promise<Uint8Array> {
 	const encryption = await readEncryption(original)
 	if (!encryption.encrypted) return bytes
 	if (encryption.cipher === 'unknown') throw new Error('The original is protected by certificates, not a password; it can only be saved as a new, unprotected PDF')
 	const ownerKnown = await keepsPermissions(original, passwords)
+	if (!passwords.user && !ownerKnown) throw new OwnerPasswordNeededError()
 	const doc = await PDFDocument.load(bytes, { updateMetadata: false, preserveXFA: true })
 	doc.encrypt({
 		userPassword: passwords.user,
@@ -97,4 +100,54 @@ export async function reencryptLike(original: Uint8Array, bytes: Uint8Array, pas
 		algorithm: copyCipher(encryption.cipher)
 	})
 	return doc.save()
+}
+
+/**
+ * What happens to an encrypted input's password on the output. One of the two must be said: a tool
+ * never decides on its own that a protected file's copy goes out open (Docs/PDFs (design).md →
+ * Changing the original).
+ */
+export interface PasswordChoice {
+	/** Encrypt the output like the input (`reencryptLike`). */
+	keepPassword?: Passwords
+	/** The person chose an output without the password. */
+	dropPassword?: boolean
+}
+
+/** Thrown when an encrypted input comes without a choice of what happens to its password. */
+export class PasswordChoiceError extends Error {
+	constructor(what = 'This PDF') {
+		super(`${what} is protected by a password: say whether the result keeps it (keepPassword) or not (dropPassword)`)
+		this.name = 'PasswordChoiceError'
+	}
+}
+
+/**
+ * Thrown when a file that opens without a password (it only limits printing, copying…) is to keep its
+ * protection, but its owner password isn't known: the limits can only be set again with it.
+ */
+export class OwnerPasswordNeededError extends Error {
+	constructor() {
+		super('This PDF opens without a password and only limits what can be done with it; those limits can only be kept with its owner password')
+		this.name = 'OwnerPasswordNeededError'
+	}
+}
+
+/**
+ * Refuses to go on with an encrypted input when nothing says what becomes of its password, or when the
+ * password to keep is no password at all (checked again, against the file, by `reencryptLike`).
+ *
+ * @throws {PasswordChoiceError}
+ * @throws {OwnerPasswordNeededError}
+ */
+export function requirePasswordChoice(encryption: { encrypted: boolean }, choice: PasswordChoice, what?: string) {
+	if (!encryption.encrypted) return
+	if (!choice.keepPassword && !choice.dropPassword) throw new PasswordChoiceError(what)
+	if (choice.keepPassword && !choice.keepPassword.user && !choice.keepPassword.owner) throw new OwnerPasswordNeededError()
+}
+
+/** The output as the choice says: encrypted like the original, or as it is. */
+export async function applyPasswordChoice(original: Uint8Array, bytes: Uint8Array, encryption: { encrypted: boolean }, choice: PasswordChoice): Promise<Uint8Array> {
+	requirePasswordChoice(encryption, choice)
+	return encryption.encrypted && choice.keepPassword ? reencryptLike(original, bytes, choice.keepPassword) : bytes
 }

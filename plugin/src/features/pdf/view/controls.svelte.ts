@@ -8,16 +8,27 @@ export interface PdfControlActions {
 	step(by: 1 | -1): void
 	/** The find bar closed: matches are cleared. */
 	findClosed(): void
+	/** Zooms to actual size (100%: 96 dpi, a point being 1/72 inch). */
+	actualSize(): void
+	/** Opens the zoom menu (fits and steps) at a pointer event, or under the zoom label from the keyboard. */
+	zoomMenu(e: MouseEvent): void
+	/** Back to the zoom before the last zoom to area. */
+	back(): void
+	/** Shows or hides what cleared areas cover. */
+	showOriginals(on: boolean): void
 }
 
 /**
- * The state of the PDF view's controls at the top of the editor: the page field (`3 / 24`) and find. The
- * view updates it; `PdfControls.svelte` shows it.
+ * The state of the PDF view's controls at the top of the editor: the page field (`3 / 24`), the zoom, find,
+ * *Back* after zoom to area, *Show originals*, and the read-only notice. The view updates it;
+ * `PdfControls.svelte` and `PdfZoomLabel.svelte` show it.
  */
 export class PdfControls {
 	/** The page in view, 1-based. */
 	page = $state(1)
 	pages = $state(0)
+	/** The zoom as people count it: 1 is actual size. */
+	zoom = $state(1)
 	findOpen = $state(false)
 	query = $state('')
 	/** Matches found so far. */
@@ -28,8 +39,16 @@ export class PdfControls {
 	searching = $state(false)
 	/** Bumped to move the focus into the find field. */
 	focusFind = $state(0)
-	/** Bumped when the pages' paper may have changed (mode, theme, layout): elements re-read `paperAt` then. */
+	/** Bumped when the pages' paper or places may have changed (mode, theme, layout): elements re-read `paperAt` then. */
 	paper = $state(0)
+	/** A zoom to area can be gone back from (the *Back* button shows). */
+	canGoBack = $state(false)
+	/** Some page has cleared areas (the *Show originals* button shows). */
+	hasCovers = $state(false)
+	/** What cleared areas cover is shown. */
+	uncovered = $state(false)
+	/** The annotations wait for the PDF they belong to, and can't be changed. */
+	waiting = $state(false)
 
 	constructor(public actions: PdfControlActions) {}
 

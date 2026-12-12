@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDocument, PDFName, rgb } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString, rgb } from '@cantoo/pdf-lib'
 import { appendContent, corpusFile, rgbImage, type CorpusMark } from '../testing/corpus'
 import type { UserRect } from '../core/types'
 import { testRenderer } from './pdfjs-in-tests'
@@ -36,6 +36,12 @@ async function markOf(name: Parameters<typeof corpusFile>[0], what: string): Pro
 /** Draws a black box over a rectangle: the classic cover-up that isn't a redaction. */
 function coverUp(doc: PDFDocument, page: number, [l, b, r, t]: UserRect) {
 	doc.getPage(page - 1).drawRectangle({ x: l, y: b, width: r - l, height: t - b, color: rgb(0, 0, 0) })
+}
+
+/** Saves a test document without the empty `/Annots` pdf-lib gives pages it draws on (on the strip list). */
+async function savedPlain(doc: PDFDocument): Promise<Uint8Array> {
+	for (const page of doc.getPages()) page.node.delete(PDFName.of('Annots'))
+	return doc.save()
 }
 
 const check = (bytes: Uint8Array, marks: RedactMark[], phrases: string[] = []) => checkRedaction(bytes, { marks, phrases, renderArea: renderer.renderArea })
@@ -84,6 +90,67 @@ describe('the check fails on bad copies', () => {
 		expect(statuses(result)).toMatchObject({ 'nothing-visible': 'passed', 'nothing-hidden': 'passed', 'nothing-left-behind': 'failed' })
 		expect(problems(result)).toContain('object(s) nothing uses are still in the file')
 		expect(problems(result)).toContain('"1234-5678-9012" is still in stream')
+	})
+
+	test('a photo nothing draws, kept in the resources of a page that stays', async () => {
+		// Review, 2026-12-12: everything reachable counted as used, so a photo a kept page merely LISTS passed.
+		const file = await corpusFile('sharedResources')
+		const mark = file.marks[0]
+		const { checked } = await prepareRedaction(file.bytes, { areas: [mark], engine: pictureEngine(renderer.renderPage) })
+		expect((await check(checked, [mark], [mark.text!])).passed).toBe(true)
+		const doc = await PDFDocument.load(checked, { updateMetadata: false })
+		const photo = rgbImage(doc, 32, 32, (x, y) => [(x * 7) % 256, (y * 7) % 256, 128])
+		doc.getPage(1).node.Resources()!.set(PDFName.of('XObject'), doc.context.obj({ Im1: photo }))
+		const result = await check(await doc.save(), [mark], [mark.text!])
+		expect(statuses(result)['nothing-left-behind']).toBe('failed')
+		expect(problems(result)).toContain('XObject /Im1 is still in the file but nothing draws it')
+	})
+
+	test('a page outside the page tree, named by a page that stays, with the redacted words on it', async () => {
+		// Review, 2026-12-12: such a page counted as used, and its hex text, read without its fonts, was never searched.
+		const file = await corpusFile('separationInfo')
+		const mark = file.marks[0]
+		const { checked } = await prepareRedaction(file.bytes, { areas: [mark], engine: pictureEngine(renderer.renderPage) })
+		const doc = await PDFDocument.load(checked, { updateMetadata: false })
+		// The original page 1, as the old rewrite kept it: out of the tree, reached through page 2.
+		const [loose] = await doc.copyPages(await PDFDocument.load(file.bytes, { updateMetadata: false }), [0])
+		const second = doc.getPage(1)
+		second.node.set(PDFName.of('SeparationInfo'), doc.context.obj({ Pages: [loose.ref, second.ref], DeviceColorant: 'Cyan' }))
+		const result = await check(await doc.save(), [mark], [mark.text!])
+		expect(statuses(result)['nothing-left-behind']).toBe('failed')
+		expect(problems(result)).toContain("A page that isn't in the document")
+		expect(problems(result)).toContain('"Salary 98765 USD" is still in')
+	})
+
+	test('a rectangle filled with a pattern over a mark: the pattern can draw anything', async () => {
+		// Review, 2026-12-12: every filled rectangle covering a mark counted as a plain background.
+		const doc = await strippedCopy('offsetBoxes')
+		const { context } = doc
+		const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }))
+		const tile = context.register(context.flateStream('BT /F1 6 Tf 2 20 Td (secret) Tj ET', { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, 50, 50], XStep: 50, YStep: 50, Resources: { Font: { F1: font } } }))
+		doc.getPage(0).node.Resources()!.set(PDFName.of('Pattern'), context.obj({ P0: tile }))
+		appendContent(doc.getPage(0), 'q /Pattern cs /P0 scn 0 0 400 400 re f Q')
+		const result = await check(await doc.save(), [{ page: 1, rect: [100, 100, 150, 150] }])
+		expect(statuses(result)['nothing-hidden']).toBe('failed')
+	})
+
+	test('a picture plain under the mark whose soft mask is not', async () => {
+		// Review, 2026-12-12: only the colour samples were read; a mask can carry a shape on its own.
+		const build = async (shaped: boolean) => {
+			const doc = await strippedCopy('offsetBoxes')
+			const mask = doc.context.register(
+				doc.context.flateStream(Uint8Array.from({ length: 100 }, (_, i) => (shaped && i === 55 ? 0 : 255)), { Type: 'XObject', Subtype: 'Image', Width: 10, Height: 10, ColorSpace: 'DeviceGray', BitsPerComponent: 8 })
+			)
+			const image = rgbImage(doc, 10, 10, () => [255, 255, 255])
+			const imageStream = doc.context.lookup(image) as PDFRawStream
+			imageStream.dict.set(PDFName.of('SMask'), mask)
+			doc.getPage(0).node.Resources()!.set(PDFName.of('XObject'), doc.context.obj({ P: image }))
+			appendContent(doc.getPage(0), 'q 100 0 0 100 100 100 cm /P Do Q')
+			// The mark covers the image's right-hand columns, rows 3–7.
+			return check(await doc.save(), [{ page: 1, rect: [150, 120, 200, 170] }])
+		}
+		expect(statuses(await build(false))['nothing-hidden']).toBe('passed')
+		expect(statuses(await build(true))['nothing-hidden']).toBe('failed')
 	})
 
 	test('an older revision kept by an incremental update', async () => {
@@ -151,6 +218,36 @@ describe('the check fails on bad copies', () => {
 })
 
 describe('the check passes a correct copy', () => {
+	test('a form without resources of its own, read with its page’s', async () => {
+		// Review, 2026-12-13: check 3 walked forms on their own, so this one failed ("XObject Im0 missing").
+		const doc = await strippedCopy('offsetBoxes')
+		const { context } = doc
+		const page = doc.getPage(0)
+		const bare = context.register(context.flateStream('q 20 0 0 20 0 0 cm /OxIm Do Q', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 20, 20] }))
+		const xobjects = page.node.Resources()!.lookupMaybe(PDFName.of('XObject'), PDFDict) ?? context.obj({})
+		xobjects.set(PDFName.of('OxFm'), bare)
+		xobjects.set(PDFName.of('OxIm'), rgbImage(doc, 2, 2, () => [200, 0, 0]))
+		page.node.Resources()!.set(PDFName.of('XObject'), xobjects)
+		appendContent(page, 'q 1 0 0 1 300 600 cm /OxFm Do Q')
+		const result = await check(await savedPlain(doc), [{ page: 1, rect: [100, 100, 150, 150] }], ['Nothing like this'])
+		expect(result.checks.find((c) => c.name === 'nothing-left-behind')?.problems).toEqual([])
+	})
+
+	test('a font whose glyphs can’t be measured, on a page without marks: searched as raw bytes, and said', async () => {
+		// Review, 2026-12-13: any font problem anywhere failed check 3; only a mark's fonts must be measured.
+		const doc = await strippedCopy('offsetBoxes')
+		const { context } = doc
+		const page = doc.addPage([612, 792])
+		const descendant = context.obj({ Type: 'Font', Subtype: 'CIDFontType0', BaseFont: 'HeiseiMin-W3', CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Japan1'), Supplement: 2 } })
+		const cjk = context.register(context.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: 'HeiseiMin-W3', Encoding: '90ms-RKSJ-H', DescendantFonts: [descendant] }))
+		page.node.set(PDFName.of('Resources'), context.obj({ Font: { F9: cjk } }))
+		appendContent(page, 'BT /F9 12 Tf 72 700 Td <82a082a2> Tj ET')
+		const result = await check(await savedPlain(doc), [{ page: 1, rect: [100, 100, 150, 150] }], ['Nothing like this'])
+		expect(result.checks.find((c) => c.name === 'nothing-left-behind')?.problems).toEqual([])
+		expect(result.notes).toEqual([expect.stringContaining('Page 2: font F9 uses an encoding (90ms-RKSJ-H)')])
+		expect(result.notes[0]).toContain('searched for the phrases as raw bytes only')
+	})
+
 	test('a labelled copy: checked before its boxes, and the boxes change nothing outside the marks', async () => {
 		const file = await corpusFile('mixed')
 		const areas = file.marks.map((m, i) => ({ page: m.page, rect: m.rect, label: i === 0 ? 'Account' : undefined }))
@@ -189,6 +286,12 @@ describe('helpers', () => {
 		const doc = await PDFDocument.load(checked)
 		doc.getPage(0).drawRectangle({ x: 400, y: 400, width: 20, height: 20, color: rgb(0, 0, 0) })
 		expect(await differsOnlyInside(checked, await doc.save(), [{ page: 1, rect: [72, 690, 300, 720] }])).toEqual(['Page 1: something new was drawn outside the marks'])
+	})
+
+	test('a phrase too short to search the file for is said, not skipped silently', async () => {
+		const result = await check((await corpusFile('text')).bytes, [], ['ab', 'long enough'])
+		expect(result.notes).toHaveLength(1)
+		expect(result.notes[0]).toContain('"ab" is too short')
 	})
 
 	test('phrases are compared by their letters and digits only', () => {

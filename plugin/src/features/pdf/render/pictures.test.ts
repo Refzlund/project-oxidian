@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { isScannedPage, pictureRects, sizeOf } from './pictures'
+import { isScannedPage } from '../core/paper'
+import { pictureRects, sizeOf } from './pictures'
 
 /** PDF.js's operator numbers, as `pdfjsLib.OPS` gives them. */
 const OPS = { save: 10, restore: 11, transform: 12, paintFormXObjectBegin: 74, paintFormXObjectEnd: 75, paintImageMaskXObject: 83, paintImageXObject: 85, paintInlineImageXObject: 86, paintInlineImageXObjectGroup: 87, paintImageXObjectRepeat: 88 }

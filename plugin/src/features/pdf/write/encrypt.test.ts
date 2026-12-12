@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { corpusFile } from '../testing/corpus'
-import { addPassword, keepsPermissions, reencryptLike, removePassword } from './encrypt'
+import { addPassword, keepsPermissions, OwnerPasswordNeededError, reencryptLike, removePassword, requirePasswordChoice } from './encrypt'
 import { openForWrite, PasswordError, readEncryption } from './load'
 import { readWithPdfjs } from './pdfjs-in-tests'
 
@@ -88,6 +88,21 @@ describe('reencryptLike', () => {
 		expect(await keepsPermissions(bytes, { user: password!.user, owner: 'guess' })).toBe(false)
 	})
 
+	test('a file that only limits what can be done keeps its limits only with the owner password', async () => {
+		// Review, 2026-12-13: with no open password and no owner password, pdf-lib refused with its own error.
+		const doc = await PDFDocument.load((await corpusFile('text')).bytes)
+		doc.encrypt({ userPassword: '', ownerPassword: 'owner', permissions: { printing: false } })
+		const original = await doc.save({ useObjectStreams: false })
+		const output = await (await openForWrite(original)).doc.save()
+		await expect(reencryptLike(original, output, { user: '' })).rejects.toThrow(OwnerPasswordNeededError)
+		await expect(reencryptLike(original, output, { user: '', owner: 'wrong' })).rejects.toThrow(OwnerPasswordNeededError)
+		const kept = await reencryptLike(original, output, { user: '', owner: 'owner' })
+		expect((await readWithPdfjs(kept)).numPages).toBeGreaterThan(0)
+		expect((await readEncryption(kept)).permissions?.printing).toBe(false)
+		// Every tool says so before doing any work.
+		expect(() => requirePasswordChoice({ encrypted: true }, { keepPassword: { user: '' } })).toThrow(OwnerPasswordNeededError)
+	})
+
 	test('an unencrypted original leaves the output as it is', async () => {
 		const { bytes } = await corpusFile('text')
 		const output = await (await PDFDocument.load(bytes)).save()
@@ -101,7 +116,7 @@ describe('reencryptLike', () => {
 		] as const) {
 			const doc = await PDFDocument.load((await corpusFile('text')).bytes)
 			doc.encrypt({ userPassword: 'pw', ownerPassword: 'owner', algorithm, allowWeakCryptography: true })
-			// Without object streams: with them pdf-lib trips over its own decrypted output (the skipped test below).
+			// Without object streams, so only the cipher is tested here: the object-stream case has its own test below.
 			const original = await doc.save({ useObjectStreams: false })
 			const output = await (await openForWrite(original, 'pw')).doc.save()
 			expect((await readEncryption(await reencryptLike(original, output, { user: 'pw', owner: 'owner' }))).cipher).toBe(expected)

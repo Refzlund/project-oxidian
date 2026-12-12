@@ -263,7 +263,11 @@ export function clearRanges(spreadsheet: Spreadsheet, sheetId: string, ranges: r
 		changed = true
 		if (what === 'all') continue
 		const next: CellData = { ...cell }
-		if (what === 'contents') delete next.input
+		if (what === 'contents') {
+			delete next.input
+			// A quote cell's source goes with its words (`pdf-parts.ts`).
+			delete next.source
+		}
 		else {
 			delete next.style
 			delete next.format
