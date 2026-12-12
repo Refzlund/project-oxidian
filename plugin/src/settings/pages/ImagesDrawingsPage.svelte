@@ -42,6 +42,17 @@
 		settings.data.drawings[key] = value
 		settings.changed()
 	}
+
+	/** Renames a saved brush (a blank name keeps the old one). */
+	function renameBrush(id: string, name: string) {
+		if (!name.trim()) return
+		setDrawings('brushes', drawings.brushes.map((b) => (b.id === id ? { ...b, name: name.trim() } : b)))
+	}
+
+	/** Deletes a saved brush (strokes drawn with it keep their look). */
+	function deleteBrush(id: string) {
+		setDrawings('brushes', drawings.brushes.filter((b) => b.id !== id))
+	}
 </script>
 
 <SettingItem name="Image properties" heading>
@@ -170,6 +181,20 @@
 			<Dropdown label="Mind map line opacity" options={lineOpacityChoices} value={String(drawings.mindLineOpacity)} onchange={(v) => setDrawings('mindLineOpacity', Number(v))} />
 		</SettingItem>
 	{/if}
+
+	<SettingItem
+		name="Brushes"
+		description="Your own brushes. Set the pen up (its look, what its width follows, its size and colour), then choose “Save this pen…” in its Pen style menu; pick them there again in any drawing."
+		heading
+	/>
+	{#each drawings.brushes as brush (brush.id)}
+		<SettingItem name={brush.name}>
+			<TextInput label={`Name of the brush ${brush.name}`} value={brush.name} onchange={(v) => renameBrush(brush.id, v)} />
+			<button type="button" class="mod-warning" onclick={() => deleteBrush(brush.id)}>Delete</button>
+		</SettingItem>
+	{:else}
+		<SettingItem name="No brushes yet" description="Saved brushes show here, to rename or delete." />
+	{/each}
 {/if}
 
 <HideStatusBarSetting {settings} />

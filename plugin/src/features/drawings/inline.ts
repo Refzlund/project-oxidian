@@ -14,7 +14,8 @@ import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } f
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
 import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
-import { draggedImages, imageUrl, pickImage, saveImage } from './media'
+import { draggedImages, draggedNotes, imageUrl, pickImage, saveImage } from './media'
+import { askMermaid, askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from './embed-host'
 import { pickIcon } from './icon-picker'
 import { drawingViewType } from './view'
 import { isModifierAlone } from '../../shared/modifier-keys'
@@ -102,6 +103,16 @@ export class InlineDrawing {
 			pickImage: () => pickImage(plugin.app),
 			pickIcon: () => pickIcon(plugin.app),
 			draggedImages: () => draggedImages(plugin.app),
+			draggedNotes: () => draggedNotes(plugin.app, source.path),
+			renderEmbed: (el, link) => renderVaultEmbed(plugin.app, el, link, source.path),
+			pickEmbed: () => pickEmbedTarget(plugin.app, source.path),
+			askWebAddress: (initial) => askWebAddress(plugin.app, initial),
+			askMermaid: (initial) => askMermaid(plugin.app, initial),
+			askName: (title, initial, options) => askName(plugin.app, title, initial, options),
+			saveBrushes: (brushes) => {
+				plugin.settings.data.drawings.brushes = brushes
+				plugin.settings.changed()
+			},
 			sheetChart: (note, name) => findSheetChart(plugin.app, note, name, source.path),
 			openLink: (href, newTab) => openLink(plugin.app, href, source.path, newTab),
 			embedLink: (path) => embedLink(plugin.app, path, source.path),
