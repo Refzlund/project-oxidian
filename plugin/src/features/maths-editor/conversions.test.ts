@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
 import { settle, useTestDom, window } from './test-dom'
 
@@ -23,6 +23,15 @@ async function fieldWith(off: string[] = [], names: string[] = []): Promise<Fiel
 	await settle()
 	field.focus()
 	return field
+}
+
+/**
+ * A press that puts the caret at `at`, as a click or a tap does: the pointer goes down first, then MathLive
+ * places the caret.
+ */
+function pressAt(field: Field, at: number) {
+	field.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, composed: true }) as unknown as Event)
+	field.position = at
 }
 
 /** What typing `text` into a new field gives (its LaTeX), the variables named `names` assigned above it. */
@@ -335,6 +344,221 @@ describe('typing in a field', () => {
 		}
 	})
 
+	test('the variable after a differential’s d is not upright, in an integral or a derivative', async () => {
+		const field = await fieldWith()
+		for (const step of ['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x']) {
+			if (step === 'Tab') await keyInField(field, step)
+			else await typeInField(field, step)
+		}
+		expect(field.getValue('latex')).toBe('\\int_0^1x^2\\,\\mathrm{d}x')
+		field.value = ''
+		field.insert('\\frac{\\mathrm{d}}{\\mathrm{d}{#?}}{#?}', { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+		await typeInField(field, 'xy')
+		await keyInField(field, 'Tab')
+		await typeInField(field, 'x^3')
+		expect(field.getValue('latex')).toBe('\\frac{\\mathrm{d}}{\\mathrm{d}xy}x^3')
+		field.remove()
+	})
+
+	test('a function’s name, in any case, typed and then `(`: the function, its arguments typed as usual', async () => {
+		expect(await typed('solve(x^2')).toBe('\\operatorname{SOLVE}\\left(x^2\\right)')
+		expect(await typed('Solve(x')).toBe('\\operatorname{SOLVE}\\left(x\\right)')
+		expect(await typed('max(1,2')).toBe('\\operatorname{MAX}\\left(1,2\\right)')
+		expect(await typed('2+D(x')).toBe('2+\\operatorname{D}\\left(x\\right)')
+		// A template whose first box is a bound gives way (`sum(`), one whose box is the bracket's doesn't.
+		expect(await typed('sum(1')).toBe('\\operatorname{SUM}\\left(1\\right)')
+		expect(await typed('int(2')).toBe('\\operatorname{INT}\\left(2\\right)')
+		// A Greek letter stays the letter, which may be the note's variable; its function is typed in capitals.
+		expect(await typed('Gamma(5')).toBe('\\Gamma\\left(5\\right)')
+		expect(await typed('GAMMA(5')).toBe('\\operatorname{GAMMA}\\left(5\\right)')
+		// One taking no arguments too.
+		expect(await typed('today()')).toBe('\\operatorname{TODAY}\\left(\\right)')
+		expect(await typed('sqrt(2')).toBe('\\sqrt{\\left(2\\right)}')
+	})
+
+	test('not a name the calculations read as typed, a one-letter variable, a symbol, or a name not before `(`', async () => {
+		expect(await typed('sin(x')).toBe('sin\\left(x\\right)')
+		expect(await typed('ln(2')).toBe('ln\\left(2\\right)')
+		expect(await typed('d(x')).toBe('d\\left(x\\right)')
+		// The sheets' one-letter functions are variables here: `N(t+1)` is N times the bracket.
+		expect(await typed('N(t+1')).toBe('N\\left(t+1\\right)')
+		expect(await typed('T(2')).toBe('T\\left(2\\right)')
+		expect(await typed('pi(x')).toBe('\\pi\\left(x\\right)')
+		expect(await typed('solve x+')).toBe('solvex+')
+		expect(await typed('max+')).toBe('max+')
+	})
+
+	test('a unit after a number or a bracket, ended by a space or an operator; a one-letter unit after a space only', async () => {
+		expect(await typed('5 km ')).toBe('5\\,\\mathrm{km}')
+		expect(await typed('5km+')).toBe('5\\,\\mathrm{km}+')
+		expect(await typed('(2+3) km ')).toBe('\\left(2+3\\right)\\,\\mathrm{km}')
+		expect(await typed('2 m ')).toBe('2\\,\\mathrm{m}')
+		expect(await typed('2m+')).toBe('2m+')
+		// Glued to a bracket, or to a number typed after a space: still no space before the letter itself.
+		expect(await typed('(2+3)m+')).toBe('\\left(2+3\\right)m+')
+		expect(await typed('1+ 2m+')).toBe('1+2m+')
+		// A unit the reader doesn't read as one stays letters: `\mathrm{d}` is its differential, not the day.
+		expect(await typed('5 d ')).toBe('5d')
+		expect(await typed('5 day ')).toBe('5\\,\\mathrm{day}')
+		expect(await typed('x km ')).toBe('xkm')
+		expect(await typed('5 km->mi ')).toBe('5\\,\\mathrm{km}\\to\\mathrm{mi}')
+	})
+
+	test('`in` or `to` between a quantity and a unit is the keyword, after a plain number `in` is the inch', async () => {
+		expect(await typed('5 km in mi ')).toBe('5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}')
+		expect(await typed('5 km to mi ')).toBe('5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}')
+		expect(await typed('2 in in cm ')).toBe('2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}')
+		expect(await typed('2 in ')).toBe('2\\,\\mathrm{in}')
+	})
+
+	test('a variable assigned above wins over a function, a unit or the keyword of its name', async () => {
+		expect(await typed('rate(1+n', [], ['rate'])).toBe('\\oxidianName{rate}\\left(1+n\\right)')
+		expect(await typed('5 km+', [], ['km'])).toBe('5\\oxidianName{km}+')
+		expect(await typed('rate(1+n')).toBe('\\operatorname{RATE}\\left(1+n\\right)')
+	})
+
+	test('a word whose caret was moved without a key (a press) is no word: it converts nothing there', async () => {
+		const field = await fieldWith()
+		await typeInField(field, '3m+2 m')
+		// The caret put right after `3m`, as a press puts it.
+		pressAt(field, 2)
+		await typeInField(field, '+')
+		expect(field.getValue('latex')).toBe('3m++2m')
+		field.remove()
+		// Typed at the new place, a word is what typing straight on there would make: `5km`, which is 5 km;
+		// and a letter there after a space typed elsewhere is no spaced unit (`3`, a press, `m`: 3 times m).
+		const moved = await fieldWith()
+		await typeInField(moved, '5k+2 k')
+		pressAt(moved, 2)
+		await typeInField(moved, 'm+')
+		expect(moved.getValue('latex')).toBe('5\\,\\mathrm{km}++2k')
+		moved.remove()
+		const spaced = await fieldWith()
+		await typeInField(spaced, '3+2 ')
+		pressAt(spaced, 1)
+		await typeInField(spaced, 'm+')
+		expect(spaced.getValue('latex')).toBe('3m++2')
+		spaced.remove()
+		// And letters before the place are part of the word: `x`, a press after it, `pi` is `xpi`, as typed straight.
+		const glued = await fieldWith()
+		await typeInField(glued, 'x+y')
+		pressAt(glued, 1)
+		await typeInField(glued, 'pi ')
+		expect(glued.getValue('latex')).toBe('xpi+y')
+		glued.remove()
+		const digits = await fieldWith()
+		await typeInField(digits, 'x2+y')
+		pressAt(digits, 2)
+		await typeInField(digits, 'pi ')
+		expect(digits.getValue('latex')).toBe('x2pi+y')
+		digits.remove()
+		// A press outside the field (the maths keyboard), then its arrows: the caret is moved all the same.
+		const keyboard = await fieldWith()
+		await typeInField(keyboard, '3+2 ')
+		window.document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, composed: true }))
+		keyboard.executeCommand('moveToPreviousChar')
+		keyboard.executeCommand('moveToPreviousChar')
+		await typeInField(keyboard, 'm+')
+		expect(keyboard.getValue('latex')).toBe('3m++2')
+		keyboard.remove()
+		// A space typed elsewhere: after a bracket a press put the caret by, `m` is no spaced unit.
+		const bracket = await fieldWith()
+		await typeInField(bracket, '(2)+3 ')
+		pressAt(bracket, [...Array(bracket.lastOffset + 1).keys()].find((at) => bracket.getValue(0, at, 'latex') === '\\left(2\\right)')!)
+		await typeInField(bracket, 'm+')
+		expect(bracket.getValue('latex')).toBe('\\left(2\\right)m++3')
+		bracket.remove()
+		// The first key in a field opened on a formula: the letters before the caret begin its word too.
+		const opened = await fieldWith()
+		opened.value = 'x'
+		opened.position = opened.lastOffset
+		await typeInField(opened, 'pi ')
+		expect(opened.getValue('latex')).toBe('xpi')
+		opened.remove()
+	})
+
+	test('a field left and entered again elsewhere (an arrow from the note) keeps no space from before', async () => {
+		const field = await fieldWith()
+		await typeInField(field, '3+2 ')
+		field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+		field.position = 1
+		await typeInField(field, 'm+')
+		expect(field.getValue('latex')).toBe('3m++2')
+		field.remove()
+	})
+
+	test('a field taken off the page stops listening for presses in its window', async () => {
+		const doc = window.document as unknown as Document
+		const added = spyOn(doc, 'addEventListener')
+		const removed = spyOn(doc, 'removeEventListener')
+		const field = await fieldWith()
+		/** The press listeners (capturing `pointerdown`) a spy saw. */
+		const presses = (spy: typeof added) => spy.mock.calls.filter(([type, , capture]) => type === 'pointerdown' && capture === true).map(([, listener]) => listener)
+		const ours = presses(added)
+		expect(ours.length).toBeGreaterThan(0)
+		field.remove()
+		await settle()
+		// The very listener added, not some other: else every field ever opened stays on the document.
+		for (const listener of ours) expect(presses(removed)).toContain(listener)
+		added.mockRestore()
+		removed.mockRestore()
+	})
+
+	test('a space that leaves a box (a power, a fraction, a root) is the space before the next word', async () => {
+		// MathLive's space moves the caret out of the box and adds nothing: a key's move, not a press.
+		expect(await typed('2^3 m+')).toBe('2^3\\,\\mathrm{m}+')
+		expect(await typed('1/2 m+')).toBe('\\frac12\\,\\mathrm{m}+')
+		expect(await typed('sqrt 4 m+')).toBe('\\sqrt4\\,\\mathrm{m}+')
+		expect(await typed('5 km^2 in m^2 ')).toBe('5\\,\\mathrm{km}^2\\text{ in }\\mathrm{m}^2')
+	})
+
+	test('a word typed into a box after a press (the caret after the box) converts as one typed straight', async () => {
+		for (const [typedThere, latex] of [
+			['beta ', '\\frac{\\beta}{2}'],
+			['pi ', '\\frac{\\pi}{2}'],
+			['solve(x', '\\frac{\\operatorname{SOLVE}\\left(x\\right)}{2}']
+		]) {
+			const field = await fieldWith()
+			field.value = '\\frac{\\placeholder{}}{2}'
+			// Where a press on the box puts the caret (MathLive's `getOffsetFromPoint`): right after it.
+			const afterBox = [...Array(field.lastOffset + 1).keys()].find((at) => at > 0 && field.getValue(at - 1, at, 'latex') === '\\placeholder{}')!
+			pressAt(field, afterBox)
+			await typeInField(field, typedThere)
+			expect([typedThere, field.getValue('latex')]).toEqual([typedThere, latex])
+			field.remove()
+		}
+		// Backspace in the word takes a letter back from it; after one elsewhere, the word converts nothing.
+		const backed = await fieldWith()
+		await typeInField(backed, '5 kmx')
+		await keyInField(backed, 'Backspace')
+		await typeInField(backed, ' ')
+		expect(backed.getValue('latex')).toBe('5\\,\\mathrm{km}')
+		await typeInField(backed, '+3 km')
+		pressAt(backed, 1)
+		await keyInField(backed, 'Backspace')
+		pressAt(backed, backed.lastOffset)
+		await typeInField(backed, '+')
+		expect(backed.getValue('latex')).toBe('\\,\\mathrm{km}+3km+')
+		backed.remove()
+	})
+
+	test('the pause converts no function, unit or keyword, and the key after it still can', async () => {
+		for (const [before, paused, after, latex] of [
+			['5 km', '5km', ' ', '5\\,\\mathrm{km}'],
+			['max', 'max', '(1', '\\operatorname{MAX}\\left(1\\right)'],
+			['5 km in', '5\\,\\mathrm{km}in', ' mi ', '5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}'],
+			['5 d', '5d', 'ay ', '5\\,\\mathrm{day}']
+		]) {
+			const field = await fieldWith()
+			await typeInField(field, before)
+			await settle(wordPause + 50)
+			const afterPause = field.getValue('latex')
+			await typeInField(field, after)
+			expect([before, afterPause, field.getValue('latex')]).toEqual([before, paused, latex])
+			field.remove()
+		}
+	}, 20_000)
+
 	test('each conversion can be turned off', async () => {
 		expect(await typed('a>=b', ['>='])).toBe('a>=b')
 		expect(await typed('pi ', ['pi'])).toBe('pi')
@@ -383,6 +607,17 @@ describe('a keyboard that names no key (Android’s: `Unidentified`, an IME’s:
 		await typedUnnamed(field, '+')
 		expect(field.getValue('latex')).toBe('2\\pi+')
 		field.remove()
+		// A finished word after a space is spaced, as a typed one is: a unit, and then the keyword.
+		const unit = await fieldWith()
+		await typedUnnamed(unit, '5 ')
+		await typedChunk(unit, 'km')
+		await typedUnnamed(unit, ' ')
+		await typedChunk(unit, 'in')
+		await typedUnnamed(unit, ' ')
+		await typedChunk(unit, 'mi')
+		await typedUnnamed(unit, ' ')
+		expect(unit.getValue('latex')).toBe('5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}')
+		unit.remove()
 		const ended = await fieldWith()
 		await typedChunk(ended, 'p, ')
 		await typedUnnamed(ended, 'i ')

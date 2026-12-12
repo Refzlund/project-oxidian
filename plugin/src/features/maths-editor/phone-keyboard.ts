@@ -65,7 +65,7 @@ export const mayShowMathsKeyboard = (device: InputDevice): boolean => device.mob
 const keysPerRow = 8
 
 /** The palette's groups that become layouts of their own (Greek has MathLive's own). */
-const groupLayouts = ['Calculus', 'Operators', 'Relations', 'Sets', 'Logic']
+const groupLayouts = ['Calculus', 'Functions', 'Operators', 'Relations', 'Sets', 'Logic']
 
 /** The last row of every palette layout: moving, deleting, and the system keyboard. */
 const controlRow: (string | Partial<VirtualKeyboardKeycap>)[] = [

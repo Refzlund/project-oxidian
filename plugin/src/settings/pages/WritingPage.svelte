@@ -173,7 +173,7 @@
 {#if math.editor}
 	<SettingItem
 		name="Maths palette"
-		description="A button above the formatting button, with templates and symbols to insert into maths: fractions, integrals, relations, sets, logic and Greek."
+		description="A button above the formatting button, with templates and symbols to insert into maths: fractions, integrals, functions such as SOLVE, relations, sets, logic and Greek. Also in drawings and the spreadsheet view while maths is edited there."
 	>
 		<Toggle label="Maths palette" checked={math.palette} onchange={(v) => setMath('palette', v)} />
 	</SettingItem>

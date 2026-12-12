@@ -10,7 +10,7 @@ import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
 import { loadMathRuntime, undrawnClass, type MathRuntime } from './mathlive-runtime'
-import { mathsPalette, type PaletteConfig } from './palette/palette-button'
+import { mathsPalette, type PaletteConfig, type PaletteSource } from './palette/palette-button'
 import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type InputDevice } from './phone-keyboard'
 import { drawRenderedMaths, readingViewOrder } from './reading-view'
 import { setStartedMathsEditor, type StartedMathsEditor } from './started-editor'
@@ -106,7 +106,7 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 		try {
 			const { runtime, openPopover } = await load()
 			plugin.register(() => runtime.dispose())
-			const editor = { runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()) }
+			const editor: StartedMathsEditor = { runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), palette: paletteSource(plugin, runtime, openPopover) }
 			return { extensions: startMathsEditor(plugin, runtime, openPopover), editor }
 		} catch (error) {
 			console.error('Oxidian: the maths editor could not start; notes keep Obsidian’s own maths.', error)
@@ -210,14 +210,20 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	return [
 		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, scope, isLivePreview }),
 		dollarDollar(),
-		mathsPalette({
-			runtime,
-			enabled: () => settings.data.math.palette,
-			onSettingsChange: (listener) => settings.onChange(listener),
-			isLivePreview: (view) => isLivePreview(view.state),
-			openPopover
-		})
+		mathsPalette({ ...paletteSource(plugin, runtime, openPopover), isLivePreview: (view) => isLivePreview(view.state) })
 	]
+}
+
+/**
+ * @description The maths palette as notes, drawings and sheets show it: opt-in ("Maths palette"), followed
+ * as the settings change.
+ * @param plugin - the plugin, whose setting `math.palette` it reads
+ * @param runtime - MathLive, loaded (the items' previews)
+ * @param openPopover - draws the palette's popover (`openPalettePopover`)
+ */
+function paletteSource(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): PaletteSource {
+	const { settings } = plugin
+	return { runtime, enabled: () => settings.data.math.palette, onSettingsChange: (listener) => settings.onChange(listener), openPopover }
 }
 
 /**

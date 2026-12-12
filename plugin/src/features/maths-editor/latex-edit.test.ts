@@ -133,6 +133,13 @@ describe('what a field writes into the note', () => {
 		expect(withoutPlaceholders('\\begin{pmatrix}\\placeholder{} & 2\\\\ 3 & \\placeholder{}\\end{pmatrix}')).toBe('\\begin{pmatrix} & 2\\\\ 3 & \\end{pmatrix}')
 	})
 
+	test('a function’s name MathLive gives back upright twice (a palette item’s) is written as the calculations read it', () => {
+		expect(writtenLatex('\\operatorname{\\mathrm{SOLVE}}\\left(x^2=4,x\\right)', false)).toBe('\\operatorname{SOLVE}\\left(x^2=4,x\\right)')
+		expect(writtenLatex('\\operatorname{\\mathrm{D}}\\left(x,\\placeholder{}\\right)+\\operatorname{\\mathrm{MAX}}\\left(1\\right)', true)).toBe('\\operatorname{D}\\left(x,{}\\right)+\\operatorname{MAX}\\left(1\\right)')
+		// Upright inside a name with more in it, or upright alone: as written.
+		for (const kept of ['\\operatorname{\\mathrm{d}x}', '\\mathrm{SOLVE}', '\\operatorname{SOLVE}']) expect(writtenLatex(kept, false)).toBe(kept)
+	})
+
 	test('a box MathLive writes without its group (after an edit of the top level) stays a box: an empty group', () => {
 		expect(withoutPlaceholders('\\placeholder{}^{14}C1')).toBe('{}^{14}C1')
 		expect(withoutPlaceholders('\\int_{\\placeholder{}}^{\\placeholder{}}\\placeholder{}\\,\\mathrm{d}\\placeholder{}')).toBe('\\int_{}^{}{}\\,\\mathrm{d}{}')
@@ -151,7 +158,16 @@ describe('what a field writes into the note', () => {
 
 	test('inline maths never starts or ends with a space, which would undo Obsidian’s pairing of its `$`', () => {
 		expect(writtenLatex(' x + 1 ', false)).toBe('x + 1')
-		expect(writtenLatex('x\\ ', false)).toBe('x\\ {}')
+		// A control space at the end goes whole (never `\ {}`, which the "No more flickering inline math"
+		// plugin takes for its own padding); a line break before a space keeps both its backslashes.
+		expect(writtenLatex('x\\ ', false)).toBe('x')
+		expect(writtenLatex('x\\ \\ ', false)).toBe('x')
+		// Control spaces alone are an empty formula, never `$$` (a display block's start).
+		expect(writtenLatex('\\ ', false)).toBe(emptyInline)
+		expect(writtenLatex(' \\ \\  ', false)).toBe(emptyInline)
+		expect(writtenLatex('x\\\\\\ ', false)).toBe('x\\\\')
+		expect(writtenLatex('x\\\\ ', false)).toBe('x\\\\')
+		expect(writtenLatex('x\\ y', false)).toBe('x\\ y')
 		expect(writtenLatex(' x ', true)).toBe(' x ')
 	})
 
