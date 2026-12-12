@@ -448,7 +448,8 @@ export function excelFormula(input: string, start: number, renames: ReadonlyMap<
 	const expression = excelExpression(parsed.node, input, { valueIsText: typeof value === 'string' })
 	if (expression === null) return null
 
-	const formula = `=${expression}`
+	// (The spaces round the expression stay as written, as they always have.)
+	const formula = `=${input.slice(start, parsed.node.start)}${expression}${input.slice(parsed.node.end)}`
 	for (const token of tokenize(formula, 1)) {
 		if (token.kind === 'variable' || token.kind === 'external' || token.kind === 'invalid') return null
 		if (token.kind === 'function' && notInExcel.has(token.name)) return null
