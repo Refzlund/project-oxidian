@@ -26,7 +26,7 @@ const svgNs = 'http://www.w3.org/2000/svg'
 export interface OverlayOptions {
 	/** The part of the page shown (display points): the SVG's viewBox. */
 	view: DisplayBox
-	/** The page's size as shown (bookmark flags sit at its right edge). */
+	/** The page's size as shown (bookmark flags sit at its edge). */
 	page: { w: number; h: number }
 	/** `oxidian-on-paper theme-light` or `… theme-dark`. */
 	paperClass: string
@@ -34,6 +34,8 @@ export interface OverlayOptions {
 	filter: string
 	/** Where an image element's vault file is shown from; null when it isn't in the vault. */
 	imageUrl(src: string): string | null
+	/** Whether a group for the comments system's pins is wanted (then the SVG is made even with no marks). */
+	comments?: boolean
 }
 
 /** Sets SVG attributes, skipping undefined ones. */
@@ -119,7 +121,7 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
  * @returns the SVG, or null when there's nothing to draw
  */
 export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptions): SVGSVGElement | null {
-	if (!marks.highlights.length && !marks.covers.length && !marks.elements.length && !marks.bookmarks.length) return null
+	if (!options.comments && !marks.highlights.length && !marks.covers.length && !marks.elements.length && !marks.bookmarks.length) return null
 	const { view } = options
 	const svg = make(doc, 'svg', { class: `oxidian-pdf-embed-marks ${options.paperClass}`, viewBox: `${view.x} ${view.y} ${view.w} ${view.h}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' })
 
@@ -144,12 +146,15 @@ export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptio
 		for (const el of marks.elements) drawElement(doc, el, elements, options)
 	}
 
-	// A bookmark is a small flag hanging inside the page's right edge at its height, named on hover.
+	// A bookmark is a small flag inside the page's edge at its height (`BookmarkMark`), named on hover.
 	for (const bookmark of marks.bookmarks) {
 		const size = Math.max(8, Math.min(options.page.w, options.page.h) * 0.03)
-		const right = Math.min(options.page.w, view.x + view.w)
-		const flag = make(doc, 'path', { class: 'oxidian-pdf-embed-bookmark', d: `M ${right} ${bookmark.y} h ${-size} v ${size * 1.4} l ${size / 2} ${-size * 0.4} l ${size / 2} ${size * 0.4} z` }, svg)
+		// Its top right corner, then a ribbon hanging down from it with a notch cut into its foot.
+		const corner = bookmark.edge === 'right' ? { x: Math.min(options.page.w, view.x + view.w), y: bookmark.at } : { x: bookmark.at + size / 2, y: Math.max(0, view.y) }
+		const d = `M ${corner.x} ${corner.y} h ${-size} v ${size * 1.4} l ${size / 2} ${-size * 0.4} l ${size / 2} ${size * 0.4} z`
+		const flag = make(doc, 'path', { class: 'oxidian-pdf-embed-bookmark', d }, svg)
 		make(doc, 'title', {}, flag).textContent = bookmark.name
 	}
+	if (options.comments) make(doc, 'g', { class: 'oxidian-pdf-embed-comments' }, svg)
 	return svg
 }

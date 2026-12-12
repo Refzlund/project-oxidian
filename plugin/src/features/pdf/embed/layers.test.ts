@@ -48,7 +48,15 @@ describe("a page's marks as shown", () => {
 	test('covers keep their paper; bookmarks become a height on the page', () => {
 		const marks = pageMarks([cover, bookmark], 3, letter, all)
 		expect(marks.covers).toEqual([{ id: 'c1', box: { x: 0, y: 742, w: 100, h: 50 }, paper: '#ffffff' }])
-		expect(marks.bookmarks).toEqual([{ id: 'b1', name: 'Method', y: 100 }])
+		expect(marks.bookmarks).toEqual([{ id: 'b1', name: 'Method', edge: 'right', at: 100 }])
+	})
+
+	test('on a page turned a quarter, a bookmark’s height runs up the screen: flagged at the top edge', () => {
+		const turned: PageGeometry = { ...letter, rotate: 90 }
+		// User (x, y) → display (y, x): height 692 is 692 across.
+		expect(pageMarks([bookmark], 3, turned, all).bookmarks).toEqual([{ id: 'b1', name: 'Method', edge: 'top', at: 692 }])
+		expect(pageMarks([bookmark], 3, { ...letter, rotate: 270 }, all).bookmarks).toEqual([{ id: 'b1', name: 'Method', edge: 'top', at: 100 }])
+		expect(pageMarks([bookmark], 3, { ...letter, rotate: 180 }, all).bookmarks).toEqual([{ id: 'b1', name: 'Method', edge: 'right', at: 692 }])
 	})
 
 	test('only the shown layers, only this page', () => {

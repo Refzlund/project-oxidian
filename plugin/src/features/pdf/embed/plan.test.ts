@@ -133,4 +133,25 @@ describe('finding an embed in its note to rewrite it', () => {
 		const at = locateEmbed(text, 'Paper.pdf#page=2')!
 		expect(replaceEmbedSubpath(text, at, '#page=2&annotations=ink')).toBe('see ![shot](Paper.pdf#page=2&annotations=ink)')
 	})
+
+	test('a Markdown embed without a subpath gets one at the end of its path, never inside it', () => {
+		const add = (text: string, src: string) => replaceEmbedSubpath(text, locateEmbed(text, src)!, '#annotations=ink')
+		expect(add('![](Paper%20(1).pdf)', 'Paper (1).pdf')).toBe('![](Paper%20(1).pdf#annotations=ink)')
+		expect(add('![](Paper.pdf "Fig")', 'Paper.pdf')).toBe('![](Paper.pdf#annotations=ink "Fig")')
+		expect(add('![](<My Paper.pdf>)', 'My Paper.pdf')).toBe('![](<My Paper.pdf#annotations=ink>)')
+		expect(add('![](<My Paper.pdf#page=2>)', 'My Paper.pdf#page=2').includes('<My Paper.pdf#annotations=ink>')).toBe(true)
+	})
+
+	test('never a link inside code, which Reading view draws as text', () => {
+		const text = 'Use `![[P.pdf#page=3]]` like this: ![[P.pdf#page=3]]'
+		const at = locateEmbed(text, 'P.pdf#page=3', { line: 0, ordinal: 0 })!
+		expect(at.from).toBe(text.lastIndexOf('![['))
+		expect(locateEmbed('```\n![[P.pdf]]\n```\n![[P.pdf]]', 'P.pdf')?.from).toBe(19)
+	})
+
+	test('two identical embeds written back to back: the position is the second’s start', () => {
+		const text = '![[P.pdf]]![[P.pdf]]'
+		expect(locateEmbed(text, 'P.pdf', { pos: 10 })?.from).toBe(10)
+		expect(locateEmbed(text, 'P.pdf', { pos: 9 })?.from).toBe(0)
+	})
 })

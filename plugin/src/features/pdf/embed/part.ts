@@ -57,10 +57,10 @@ export function mountPdfPart(el: HTMLElement, link: string, sourcePath: string, 
 	const embeds = service
 	const parsed = parseLinkText(link)
 	const file = embeds && parsed ? embeds.app.metadataCache.getFirstLinkpathDest(parsed.linkpath, sourcePath) : null
-	if (!embeds || !embeds.enabled || !parsed) return { update() {}, destroy: () => el.empty() }
+	if (!embeds || !embeds.enabled || !parsed) return { update() {}, destroy: () => el.replaceChildren() }
 	if (!(file instanceof TFile)) {
 		label.setText(`Missing PDF: ${parsed.linkpath}`)
-		return { update() {}, destroy: () => el.empty() }
+		return { update() {}, destroy: () => el.replaceChildren() }
 	}
 	return new LivePart(embeds, el, label, file, parsed.target, options)
 }
@@ -113,7 +113,7 @@ class LivePart implements PdfPart {
 		this.#destroyed = true
 		this.#close()
 		for (const stop of this.#stops.splice(0)) stop()
-		this.el.empty()
+		this.el.replaceChildren()
 	}
 
 	#close(): void {

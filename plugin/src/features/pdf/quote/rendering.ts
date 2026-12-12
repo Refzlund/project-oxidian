@@ -28,7 +28,6 @@ export const sourceClass = 'oxidian-quote-source'
  */
 export function drawQuoteFooters(el: HTMLElement, open: OpenLink): void {
 	const callouts = [...(el.matches('.callout') ? [el] : []), ...el.querySelectorAll<HTMLElement>('.callout')]
-	const editing = !!el.closest('.markdown-source-view')
 	for (const callout of callouts) {
 		if (callout.classList.contains(quoteClass) || !isQuoteCallout(callout.getAttribute('data-callout'))) continue
 		const content = callout.querySelector<HTMLElement>(':scope > .callout-content')
@@ -50,9 +49,11 @@ export function drawQuoteFooters(el: HTMLElement, open: OpenLink): void {
 		callout.classList.add(quoteClass)
 
 		const link = cite.querySelector('a.internal-link')?.getAttribute('data-href') ?? cite.querySelector('a')?.getAttribute('href')
-		if (!link || editing) continue
+		if (!link) continue
 		content.classList.add('is-clickable')
 		content.addEventListener('click', (e) => {
+			// (Asked at the click: Live Preview may draw the callout before putting it in the editor.)
+			if (content.closest('.markdown-source-view')) return
 			const target = e.target as Element | null
 			// Links, checkboxes and a selection being made are the person's own.
 			if (target?.closest('a, input, button') || !!el.ownerDocument.getSelection()?.toString()) return

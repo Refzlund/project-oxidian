@@ -8,7 +8,7 @@ import type { PdfTarget } from '../core/types'
 	──────────────────────────────
 	What *Copy quote*, *Copy as footnote* and the custom *Link and quote formats* put on the clipboard (design
 	→ Quotes; Arthur's choice 6: the callout first, the footnote second), as pure functions over the selection,
-	the PDF's place and its metadata. The selection pop-up (the PDF view's) calls these; nothing here touches
+	the PDF's place and its metadata, for the selection pop-up (the PDF view's) to call. Nothing here touches
 	the clipboard or the vault.
 
 	→ KEY: every copy names the passage the same way: the PDF's link path and the target's subpath (`page`,

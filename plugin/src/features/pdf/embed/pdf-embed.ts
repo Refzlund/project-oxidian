@@ -9,6 +9,7 @@ import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
 import { embedPlan, locateEmbed, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPlan } from './plan'
+import { sectionHint } from './section-tags'
 import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 
 /*
@@ -62,6 +63,8 @@ export class PdfEmbed extends Component {
 	#filter: ReturnType<typeof lookFilter>
 	/** The pictures shown, by their page's index in the plan. */
 	#pictures = new Map<number, PagePicture>()
+	/** In a scrolling box, the pages near its view (the only ones holding canvases). */
+	#near = new Set<number>()
 	#teardown: (() => void)[] = []
 	#loads = 0
 	#started = false
@@ -103,13 +106,15 @@ export class PdfEmbed extends Component {
 		const resize = new ResizeObserver(() => this.#resized())
 		resize.observe(this.#box)
 		this.register(() => resize.disconnect())
+		// Asked for the file before it was loaded (no host does that today): drawn now.
+		if (this.#started && !this.#opened) void this.#open()
 	}
 
 	/** Obsidian asks for the file to be drawn (again, after a change Obsidian noticed itself). */
 	async loadFile(): Promise<void> {
 		if (this.#started) return
 		this.#started = true
-		await this.#open()
+		if (this.#alive) await this.#open()
 	}
 
 	onunload(): void {
@@ -147,8 +152,10 @@ export class PdfEmbed extends Component {
 		this.#opened = opened
 		this.#annotations = await this.#readAnnotations()
 		if (!current()) return
-		// `|N`: Live Preview sets the size only after making the embed, so it's read now, not when made.
-		const width = Number(this.containerEl.getAttribute('width'))
+		// `|N`: Live Preview sets the size only after making the embed, so it's read now, not when made. Obsidian
+		// passes it as the embed's `width`, or only as its `alt` text (as the drawing and sheet embeds read it).
+		const size = /^\s*(\d+)(?:\s*x\s*\d+)?\s*$/.exec(this.containerEl.getAttribute('alt') ?? '')
+		const width = Number(this.containerEl.getAttribute('width')) || (size ? Number(size[1]) : 0)
 		this.#box.style.width = width > 0 ? `${width}px` : ''
 		const plan = embedPlan(this.#target, opened.doc.numPages)
 		this.#plan = plan
@@ -163,6 +170,7 @@ export class PdfEmbed extends Component {
 	#close(): void {
 		for (const picture of this.#pictures.values()) picture.destroy()
 		this.#pictures.clear()
+		this.#near.clear()
 		for (const stop of this.#teardown.splice(0)) stop()
 		this.#box.querySelectorAll(':scope > :not(svg)').forEach((el) => el.remove())
 		this.#opened?.release()
@@ -200,9 +208,10 @@ export class PdfEmbed extends Component {
 		if (!opened) return
 		const holder = this.#box.createDiv({ cls: ['oxidian-pdf-embed-single', region ? 'is-region' : 'is-page'] })
 		const picture = this.#picture(holder, 0, page, rect)
-		const size = await this.#load(picture)
-		if (!size || this.#opened !== opened) {
-			if (this.#opened === opened && !size) this.#say(`The region this embed shows isn’t on page ${page}.`)
+		const size = await this.#load(picture, holder)
+		if (this.#opened !== opened || size === 'failed') return
+		if (!size) {
+			this.#say(`The region this embed shows isn’t on page ${page}.`)
 			return
 		}
 		holder.style.aspectRatio = `${size.w} / ${size.h}`
@@ -216,7 +225,8 @@ export class PdfEmbed extends Component {
 		const opened = this.#opened
 		if (!opened) return
 		const scroller = this.#box.createDiv({ cls: 'oxidian-pdf-embed-scroller', attr: { tabindex: '0', 'aria-label': `${this.file.basename}, ${pages.length} pages` } })
-		if (this.#target.height) scroller.style.height = `${this.#target.height}px`
+		// (A set height, or one page tall: CSS stands in a letter page until the PDF's first page is read.)
+		if (this.#target.height) Object.assign(scroller.style, { height: `${this.#target.height}px`, aspectRatio: 'auto' })
 		const list = scroller.createDiv({ cls: 'oxidian-pdf-embed-pages' })
 		const slots = pages.map((page) => list.createDiv({ cls: 'oxidian-pdf-embed-slot', attr: { 'data-page': String(page) } }))
 
@@ -238,8 +248,13 @@ export class PdfEmbed extends Component {
 				for (const entry of entries) {
 					const index = slots.indexOf(entry.target as HTMLDivElement)
 					if (index < 0) continue
-					if (entry.isIntersecting) void this.#showSlot(index, pages[index], slots[index])
-					else this.#pictures.get(index)?.clear()
+					if (entry.isIntersecting) {
+						this.#near.add(index)
+						void this.#showSlot(index, pages[index], slots[index])
+					} else {
+						this.#near.delete(index)
+						this.#pictures.get(index)?.clear()
+					}
 				}
 			},
 			{ root: scroller, rootMargin: '100% 0px' }
@@ -256,9 +271,11 @@ export class PdfEmbed extends Component {
 			return
 		}
 		const picture = this.#picture(slot, index, page, null)
-		if (!(await this.#load(picture))) return
+		const size = await this.#load(picture, slot)
+		if (!size || size === 'failed') return
 		this.#drawMarks(index, page)
-		this.#render(index)
+		// (It may have scrolled away while its page was read.)
+		if (this.#near.has(index)) this.#render(index)
 	}
 
 	#picture(parent: HTMLElement, index: number, page: number, rect: [number, number, number, number] | null): PagePicture {
@@ -268,20 +285,30 @@ export class PdfEmbed extends Component {
 			region: rect,
 			maxPixels: this.embeds.maxPixels,
 			filter: this.#filter.css,
-			imageUrl: (src) => this.embeds.imageUrl(src)
+			imageUrl: (src) => this.embeds.imageUrl(src),
+			// The comments system draws its pins here once it registers a layer; until then, nothing.
+			comments: (group) => {
+				const layer = this.embeds.commentLayer
+				return layer && this.#layers.has('comments') ? layer(this.file.path, page, group) : null
+			}
 		})
 		picture.setLook(this.#look)
 		this.#pictures.set(index, picture)
 		return picture
 	}
 
-	async #load(picture: PagePicture): Promise<{ w: number; h: number } | null> {
+	/**
+	 * Reads a picture's page; a page that can't be read says so in its own place (`where`), leaving the rest of
+	 * the embed as it is.
+	 * @returns the shown part's size, null when a region misses its page, or `failed`
+	 */
+	async #load(picture: PagePicture, where: HTMLElement): Promise<{ w: number; h: number } | null | 'failed'> {
 		try {
 			return await picture.load()
 		} catch (error) {
-			console.error(`[Oxidian] PDFs: a page of ${this.file.path} could not be read for its embed`, error)
-			this.#say('A page of this PDF couldn’t be read.')
-			return null
+			console.error(`[Oxidian] PDFs: page ${picture.page} of ${this.file.path} could not be read for its embed`, error)
+			where.createDiv({ cls: 'oxidian-pdf-embed-page-problem', text: `Page ${picture.page} couldn’t be read.` })
+			return 'failed'
 		}
 	}
 
@@ -303,7 +330,9 @@ export class PdfEmbed extends Component {
 		if (this.#resizeTimer !== null) window.clearTimeout(this.#resizeTimer)
 		this.#resizeTimer = window.setTimeout(() => {
 			this.#resizeTimer = null
-			for (const index of this.#pictures.keys()) this.#render(index)
+			// A scrolling box draws only the pages near its view; a single picture is always shown.
+			const scrolling = this.#plan?.kind === 'pages' && this.#plan.scroll
+			for (const index of this.#pictures.keys()) if (!scrolling || this.#near.has(index)) this.#render(index)
 		}, 150)
 	}
 
@@ -322,7 +351,7 @@ export class PdfEmbed extends Component {
 
 	/** Says why nothing (or not everything) is shown; null hides the message. */
 	#say(text: string | null, action?: [string, () => void]): void {
-		this.#status.empty()
+		this.#status.replaceChildren()
 		this.containerEl.toggleClass('is-waiting', !!text)
 		if (!text) return
 		this.#status.createEl('p', { text })
@@ -406,8 +435,6 @@ export class PdfEmbed extends Component {
 				console.warn('[Oxidian] PDFs: the embed’s place in the editor could not be read', error)
 			}
 		}
-		const line = Number(this.containerEl.dataset.oxidianLine)
-		const ordinal = Number(this.containerEl.dataset.oxidianOrdinal)
-		return Number.isInteger(line) && this.containerEl.dataset.oxidianLine !== undefined ? { line, ordinal: Number.isInteger(ordinal) ? ordinal : 0 } : {}
+		return sectionHint(this.containerEl)
 	}
 }

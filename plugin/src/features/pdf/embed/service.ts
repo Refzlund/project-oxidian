@@ -18,7 +18,8 @@ import { canvasBudget } from './plan'
 	through one set of vault and workspace listeners however many embeds there are.
 
 	→ KEY: a document is shared under the view's own key (path, size, mtime), so a PDF open in the view and
-	  embedded in a note is parsed once, and a protected PDF the view unlocked opens in its embeds too.
+	  embedded in a note is parsed once, and a protected PDF the view unlocked opens in its embeds while the
+	  cache still holds it.
 	→ GOTCHA: an embed can't ask for a password: a protected PDF the view hasn't opened says so, with a
 	  button that opens it in the view.
 */

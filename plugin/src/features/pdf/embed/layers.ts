@@ -35,12 +35,17 @@ export interface CoverMark {
 	paper: string
 }
 
-/** A bookmark's flag: where its height meets the page's edge as shown. */
+/**
+ * A bookmark's flag: where its height on the page meets the page's edge as shown. On an upright (or upside
+ * down) page that height is a line across, flagged at the right edge; on a page turned a quarter it runs up
+ * and down the screen, flagged at the top edge.
+ */
 export interface BookmarkMark {
 	id: string
 	name: string
-	/** Display space. */
-	y: number
+	edge: 'right' | 'top'
+	/** Display space: the flag's y at the right edge, or its x at the top edge. */
+	at: number
 }
 
 /** What one page of an embed draws over the page, by layer. */
@@ -103,7 +108,7 @@ export function pageMarks(annotations: readonly Annotation[], page: PageNumber, 
 	const marks: PageMarks = { highlights: [], covers: [], elements: [], bookmarks: [] }
 	if (!layers.size) return marks
 	const matrix = displayMatrix(geometry, viewRotate)
-	const [left] = visibleBox(geometry)
+	const [left, , right] = visibleBox(geometry)
 	for (const annotation of annotations) {
 		if (annotation.page !== page) continue
 		const layer = layerOf(annotation)
@@ -119,9 +124,13 @@ export function pageMarks(annotations: readonly Annotation[], page: PageNumber, 
 			case 'cover':
 				marks.covers.push({ id: annotation.id, box: rectToDisplay(matrix, annotation.rect), paper: annotation.paper })
 				break
-			case 'bookmark':
-				marks.bookmarks.push({ id: annotation.id, name: annotation.name, y: toDisplay(matrix, { x: left, y: annotation.y }).y })
+			case 'bookmark': {
+				const start = toDisplay(matrix, { x: left, y: annotation.y })
+				const end = toDisplay(matrix, { x: right, y: annotation.y })
+				const across = Math.abs(start.y - end.y) < 1e-6
+				marks.bookmarks.push({ id: annotation.id, name: annotation.name, edge: across ? 'right' : 'top', at: across ? start.y : start.x })
 				break
+			}
 		}
 	}
 	return marks

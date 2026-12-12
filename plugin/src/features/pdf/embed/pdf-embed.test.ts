@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
 
 /*
@@ -66,16 +66,44 @@ mock.module('obsidian', () => ({
 }))
 const { PdfEmbed } = await import('./pdf-embed')
 
-// bun has no ResizeObserver; the embed only watches its size with one. Put back after these tests.
-const hadResizeObserver = 'ResizeObserver' in globalThis
-const ownResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver
-;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+/** The box's resize listeners, called by `resize()` as a size change would. */
+const resizeListeners: (() => void)[] = []
+/** The scrolling boxes' visibility observers: what they watch, and how to report pages coming near or leaving. */
+const observers: { targets: Element[]; report(near: Element[], away: Element[]): void }[] = []
+
+// bun has neither observer, nor `window` (the embed's timers are the window's): stand-ins the tests drive.
+// Put back after these tests.
+const globals = globalThis as Record<string, unknown>
+const before = { ResizeObserver: globals.ResizeObserver, IntersectionObserver: globals.IntersectionObserver, window: globals.window }
+globals.window ??= globalThis
+globals.ResizeObserver = class {
+	constructor(listener: () => void) {
+		resizeListeners.push(listener)
+	}
 	observe() {}
 	disconnect() {}
 }
+globals.IntersectionObserver = class {
+	targets: Element[] = []
+	constructor(private listener: (entries: { target: Element; isIntersecting: boolean }[]) => void) {
+		const self = this
+		observers.push({
+			targets: this.targets,
+			report(near, away) {
+				self.listener([...near.map((target) => ({ target, isIntersecting: true })), ...away.map((target) => ({ target, isIntersecting: false }))])
+			}
+		})
+	}
+	observe(target: Element) {
+		this.targets.push(target)
+	}
+	disconnect() {}
+}
 afterAll(() => {
-	if (hadResizeObserver) (globalThis as { ResizeObserver?: unknown }).ResizeObserver = ownResizeObserver
-	else delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver
+	for (const [name, value] of Object.entries(before)) {
+		if (value === undefined) delete globals[name]
+		else globals[name] = value
+	}
 })
 
 const all = 'highlights,ink,shapes,text,comments,bookmarks,covers'
@@ -170,5 +198,107 @@ describe("an embed's layer menu", () => {
 		const next = await embedIn({ note, src: 'Paper.pdf#page=3', sourcePath: 'Board.canvas' }).choose('Ink')
 		expect(next).toBe(note)
 		expect(notices[0]).toContain('Only an embed in a note can keep them')
+	})
+})
+
+describe('a scrolling box of pages', () => {
+	/** `page.render` calls, by page. */
+	let renders: number[] = []
+	/** Pages whose reading waits until released (`hold`). */
+	let held = new Map<number, () => void>()
+	let hold = new Set<number>()
+	const page = (n: number) => ({
+		pageNumber: n,
+		rotate: 0,
+		view: [0, 0, 612, 792],
+		getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale, convertToViewportRectangle: (r: number[]) => r }),
+		render: () => {
+			renders.push(n)
+			return { promise: Promise.resolve(), cancel() {} }
+		}
+	})
+	const doc10 = {
+		numPages: 10,
+		getPage: (n: number) => (hold.has(n) ? new Promise((resolve) => held.set(n, () => resolve(page(n)))) : Promise.resolve(page(n)))
+	}
+	const canvasProto = (doc.defaultView as unknown as { HTMLCanvasElement: { prototype: Record<string, unknown> } }).HTMLCanvasElement.prototype
+	const elementProto = (doc.defaultView as unknown as { HTMLElement: { prototype: object } }).HTMLElement.prototype
+	const ownGetContext = canvasProto.getContext
+	const ownWidth = Object.getOwnPropertyDescriptor(elementProto, 'clientWidth')
+
+	beforeEach(() => {
+		renders = []
+		held = new Map()
+		hold = new Set()
+		observers.length = 0
+		resizeListeners.length = 0
+		// Layout and drawing a page doesn't have: every box 600 wide, every canvas a context.
+		canvasProto.getContext = () => ({})
+		Object.defineProperty(elementProto, 'clientWidth', { configurable: true, get: () => 600 })
+	})
+	afterEach(() => {
+		canvasProto.getContext = ownGetContext
+		if (ownWidth) Object.defineProperty(elementProto, 'clientWidth', ownWidth)
+		else delete (elementProto as Record<string, unknown>).clientWidth
+	})
+
+	/** `![[Paper.pdf]]`, opened and laid out; its slots and observer. */
+	async function scrolling() {
+		const containerEl = doc.createElement('div')
+		doc.body.appendChild(containerEl)
+		const embeds = {
+			app: { vault: { getFileByPath: () => null }, workspace: {} },
+			layersSetting: all,
+			maxPixels: 16_777_216,
+			look: () => ({ mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false }),
+			watch: () => () => {},
+			onLook: () => () => {},
+			waitingForDownload: () => false,
+			open: async () => ({ lib: { OPS: {} }, doc: doc10, key: 'k', release() {} }),
+			annotations: async () => [],
+			imageUrl: () => null,
+			commentLayer: null
+		}
+		const embed = new PdfEmbed(embeds as never, { containerEl, sourcePath: 'Note.md', linktext: 'Paper.pdf' }, { path: 'Paper.pdf', basename: 'Paper' } as never, '')
+		embed.onload()
+		await embed.loadFile()
+		await Bun.sleep(0)
+		const slots = [...containerEl.querySelectorAll('.oxidian-pdf-embed-slot')]
+		return { slots, observer: observers[0] }
+	}
+
+	/** Lets the reading and drawing promises settle. */
+	const settle = () => Bun.sleep(5)
+
+	test('draws only the pages near its view, and a resize draws only those again', async () => {
+		const { slots, observer } = await scrolling()
+		expect(slots).toHaveLength(10)
+		observer.report(slots.slice(0, 3), slots.slice(3))
+		await settle()
+		expect(renders.sort((a, b) => a - b)).toEqual([1, 2, 3])
+
+		// Scrolled to the end: the first three give their canvases back, the last three are drawn.
+		renders = []
+		observer.report(slots.slice(7), slots.slice(0, 3))
+		await settle()
+		expect(renders.sort((a, b) => a - b)).toEqual([8, 9, 10])
+
+		// A new width (the box resized): only the pages in view are drawn again.
+		renders = []
+		Object.defineProperty(elementProto, 'clientWidth', { configurable: true, get: () => 900 })
+		for (const listener of resizeListeners) listener()
+		await Bun.sleep(200)
+		expect(renders.sort((a, b) => a - b)).toEqual([8, 9, 10])
+	})
+
+	test('a page that leaves while it is being read is not drawn', async () => {
+		hold.add(5)
+		const { slots, observer } = await scrolling()
+		observer.report([slots[4]], [])
+		await settle()
+		observer.report([], [slots[4]])
+		held.get(5)?.()
+		await settle()
+		expect(renders).toEqual([])
 	})
 })

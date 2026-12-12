@@ -36,6 +36,11 @@ export interface PictureOptions {
 	filter: (look: EmbedLook) => string
 	/** Where an image annotation's vault file is shown from. */
 	imageUrl(src: string): string | null
+	/**
+	 * The comments system's pins (`layers.ts` `CommentLayer`), asked each time the marks are drawn: given the
+	 * group over the page (display points) to draw into, it returns a cleanup; null while comments aren't shown.
+	 */
+	comments?(group: SVGGElement): (() => void) | null
 }
 
 /** Whether an error is PDF.js saying a render was cancelled (expected). */
@@ -87,6 +92,11 @@ export class PagePicture {
 		private options: PictureOptions
 	) {
 		this.el = parent.createDiv({ cls: 'oxidian-pdf-picture' })
+	}
+
+	/** The page it shows (1-based). */
+	get page(): PageNumber {
+		return this.options.page
 	}
 
 	/** The part of the page shown (display points); null until `load`, or when a region misses its page. */
@@ -206,17 +216,30 @@ export class PagePicture {
 
 	/** Draws the page's annotations over it (replacing what was there). */
 	setMarks(marks: PageMarks, look: EmbedLook): void {
-		this.#marks?.remove()
-		this.#marks = null
+		this.#removeMarks()
 		if (!this.#box || this.#destroyed) return
+		const comments = !!this.options.comments
 		this.#marks = drawMarks(this.el.ownerDocument, marks, {
 			view: this.#box,
 			page: this.#pageSize,
 			paperClass: `oxidian-on-paper theme-${paperOfLook(look)}`,
 			filter: this.options.filter(look),
-			imageUrl: (src) => this.options.imageUrl(src)
+			imageUrl: (src) => this.options.imageUrl(src),
+			comments
 		})
-		if (this.#marks) this.el.appendChild(this.#marks)
+		if (!this.#marks) return
+		this.el.appendChild(this.#marks)
+		const group = this.#marks.querySelector<SVGGElement>('.oxidian-pdf-embed-comments')
+		if (group) this.#commentsCleanup = this.options.comments?.(group) ?? null
+	}
+
+	#commentsCleanup: (() => void) | null = null
+
+	#removeMarks(): void {
+		this.#commentsCleanup?.()
+		this.#commentsCleanup = null
+		this.#marks?.remove()
+		this.#marks = null
 	}
 
 	/** Gives the canvases back (the page left the view); `render` draws them again. */
@@ -232,7 +255,7 @@ export class PagePicture {
 	destroy(): void {
 		this.#destroyed = true
 		this.clear()
-		this.#marks?.remove()
+		this.#removeMarks()
 		this.el.remove()
 	}
 }

@@ -5482,6 +5482,8 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 
 /* Several pages: a box scrolling through them, one page tall unless the link gives `&height=`. */
 .oxidian-pdf-embed-scroller {
+	/* One letter page tall until the PDF's first page is read (or `&height=`, set on the element). */
+	aspect-ratio: 8.5 / 11;
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	border-radius: var(--radius-s);
@@ -5530,6 +5532,13 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	.oxidian-pdf-embed-actions {
 		opacity: 1;
 	}
+}
+
+/* A page that couldn't be read says so in its own place; the rest of the embed stays. */
+.oxidian-pdf-embed-page-problem {
+	padding: var(--size-4-2);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
 }
 
 .oxidian-pdf-embed-status:empty {

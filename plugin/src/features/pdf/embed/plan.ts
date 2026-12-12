@@ -1,5 +1,6 @@
 import { displayMatrix, displaySize, rectToDisplay, type DisplayBox } from '../core/coords'
 import { scanLinks } from '../core/link'
+import { codeRanges } from '../core/rewrite'
 import { embedLayers, type EmbedLayer, type PageGeometry, type PageNumber, type PdfTarget, type UserRect } from '../core/types'
 
 /*
@@ -145,9 +146,9 @@ export interface EmbedHint {
 export interface LocatedEmbed {
 	from: number
 	to: number
-	/** The subpath as written, with its `#`. */
+	/** The subpath as written, with its `#` (`''` when the link has none). */
 	subpath: string
-	/** Where the subpath starts in the note; -1 when the link has none. */
+	/** Where the subpath starts in the note, or where one would go when there's none: right after the path. */
 	subpathFrom: number
 	form: 'wiki' | 'markdown'
 }
@@ -160,39 +161,57 @@ function lineStarts(text: string): number[] {
 }
 
 /**
+ * Where a found link's path ends inside its text (where its subpath starts, or would): after a wikilink's
+ * path; at the end of a Markdown link's destination path, which may hold balanced brackets
+ * (`Paper (1).pdf`) or be written `<in angle brackets>`, and is followed by an optional title.
+ */
+function pathEnd(link: { text: string; form: 'wiki' | 'markdown' }): number {
+	const { text } = link
+	if (link.form === 'wiki') return text.search(/#|\\?\||\]\]/)
+	const start = text.indexOf('](') + 2
+	if (text[start] === '<') return start + 1 + text.slice(start + 1).search(/[#>]/)
+	let depth = 0
+	for (let i = start; i < text.length; i++) {
+		const ch = text[i]
+		if (ch === '\\') i++
+		else if (ch === '#' || /\s/.test(ch)) return i
+		else if (ch === '(') depth++
+		else if (ch === ')') {
+			if (!depth) return i
+			depth--
+		}
+	}
+	return text.length - 1
+}
+
+/**
  * Finds the embed `![[src]]` (or `![…](src)`) in a note: the one at `hint.pos`, else the `ordinal`-th from
- * `hint.line`, else the only one. Null when it can't be told apart from another of the same text.
+ * `hint.line`, else the only one. Links inside code are never it (Reading view draws them as text). Null when
+ * it can't be told apart from another of the same text.
  * @param src - the embed's link text as Obsidian gives it (`Papers/Paper.pdf#page=3`), compared without alias
  */
 export function locateEmbed(text: string, src: string, hint: EmbedHint = {}): LocatedEmbed | null {
 	const wanted = src.trim()
-	const same = scanLinks(text).filter((link) => link.embed && `${link.linkpath}${link.subpath}` === wanted)
+	const code = codeRanges(text)
+	const same = scanLinks(text).filter((link) => link.embed && `${link.linkpath}${link.subpath}` === wanted && !code.some(([from, to]) => link.from >= from && link.from < to))
 	if (!same.length) return null
 	let found = null as (typeof same)[number] | null
-	if (hint.pos !== undefined) found = same.find((link) => hint.pos! >= link.from && hint.pos! <= link.to) ?? null
+	// (A position at a link's very end is the next one's start when two are written back to back.)
+	if (hint.pos !== undefined) found = same.find((link) => hint.pos! >= link.from && hint.pos! < link.to) ?? null
 	if (!found && hint.line !== undefined) {
 		const start = lineStarts(text)[hint.line] ?? Infinity
 		found = same.filter((link) => link.from >= start)[hint.ordinal ?? 0] ?? null
 	}
 	if (!found && same.length === 1) found = same[0]
 	if (!found) return null
-	const at = found.text.indexOf('#', found.form === 'wiki' ? 3 : found.text.indexOf('](') + 2)
-	const subpathFrom = found.subpath ? found.from + at : -1
-	return { from: found.from, to: found.to, subpath: found.subpath, subpathFrom, form: found.form }
+	return { from: found.from, to: found.to, subpath: found.subpath, subpathFrom: found.from + pathEnd(found), form: found.form }
 }
 
 /**
- * The note with one embed's subpath replaced (its alias, size and everything else kept); null when the
- * embed isn't there. A Markdown link's destination is written percent-encoded where it needs to be.
+ * The note with one embed's subpath replaced, or added right after its path (its alias, size, title and
+ * everything else kept as written). In a Markdown link's destination, spaces are written `%20`.
  */
 export function replaceEmbedSubpath(text: string, embed: LocatedEmbed, subpath: string): string {
 	const written = embed.form === 'markdown' ? subpath.replace(/ /g, '%20') : subpath
-	if (embed.subpathFrom < 0) {
-		// No subpath yet: it goes right after the path, before any alias (`|`, or `\|` in a table) or the end.
-		const link = text.slice(embed.from, embed.to)
-		const end = embed.form === 'wiki' ? link.search(/\\?\||\]\]/) : link.indexOf(')', link.indexOf(']('))
-		const at = embed.from + (end < 0 ? link.length : end)
-		return text.slice(0, at) + written + text.slice(at)
-	}
 	return text.slice(0, embed.subpathFrom) + written + text.slice(embed.subpathFrom + embed.subpath.length)
 }

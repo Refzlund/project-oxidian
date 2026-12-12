@@ -3,10 +3,8 @@ import { registerEmbedHandler } from '../../../shared/embeds'
 import { registerQuoteRendering } from '../quote/register'
 import { setPdfPartService } from './part'
 import { PdfEmbed } from './pdf-embed'
+import { tagPdfEmbeds } from './section-tags'
 import { PdfEmbeds } from './service'
-
-/** Whether an embed's link text names a PDF (`Paper.pdf`, `Paper.pdf#page=3`). */
-const pdfSrc = /\.pdf(?:#|$)/i
 
 /**
  * Using PDFs elsewhere (design → Links, quotes and embeds): `![[Paper.pdf#…]]` embeds in notes, hover
@@ -27,20 +25,10 @@ export function registerPdfEmbeds(plugin: OxidianPlugin): PdfEmbeds {
 		'pdf'
 	)
 
-	// Reading view gives an embed no place in its note; each section tags its PDF embeds with the section's
-	// first line and their order in it, so the embed's menu can rewrite its own link (`PdfEmbed.#hint`).
+	// Reading view: each section tags its PDF embeds, so an embed's menu can rewrite its own link (`section-tags.ts`).
 	plugin.registerMarkdownPostProcessor((el, ctx) => {
 		const info = ctx.getSectionInfo(el)
-		if (!info) return
-		const seen = new Map<string, number>()
-		for (const embed of el.querySelectorAll<HTMLElement>('.internal-embed[src]')) {
-			const src = embed.getAttribute('src')?.trim() ?? ''
-			if (!pdfSrc.test(src)) continue
-			const ordinal = seen.get(src) ?? 0
-			seen.set(src, ordinal + 1)
-			embed.dataset.oxidianLine = String(info.lineStart)
-			embed.dataset.oxidianOrdinal = String(ordinal)
-		}
+		if (info) tagPdfEmbeds(el, info.lineStart)
 	})
 
 	setPdfPartService(embeds)

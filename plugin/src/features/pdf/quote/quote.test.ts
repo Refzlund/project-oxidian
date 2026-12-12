@@ -121,6 +121,17 @@ describe('drawing the footer', () => {
 		}
 	})
 
+	test('a callout drawn before Live Preview puts it in the editor still leaves its words to editing', () => {
+		const section = callout('quote', `<p>Words<br>— ${link}</p>`)
+		const opened: string[] = []
+		drawQuoteFooters(section, (linktext) => opened.push(linktext))
+		const view = doc.createElement('div')
+		view.className = 'markdown-source-view'
+		view.appendChild(section)
+		;(section.querySelector('p') as HTMLElement).click()
+		expect(opened).toEqual([])
+	})
+
 	test('in Live Preview the words are left to start editing', () => {
 		const view = doc.createElement('div')
 		view.className = 'markdown-source-view'
