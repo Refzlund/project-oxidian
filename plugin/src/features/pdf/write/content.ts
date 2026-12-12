@@ -16,8 +16,7 @@
 	→ NOTE: ISO 32000-2 §8–9 is the reference for every operator here; tokenising follows §7.2–7.3.
 */
 
-import { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, type PDFDocument, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
-import { Encodings, Font, FontNames } from '@cantoo/pdf-lib/standard-fonts'
+import { PDFArray, PDFDict, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, StandardFontEmbedder, StandardFonts, type PDFDocument, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
 import type { UserPoint, UserRect } from '../core/types'
 import { decodeStream, latin1 } from './streams'
 
@@ -342,16 +341,22 @@ interface FontInfo {
 	uncertain?: string
 }
 
-/** Code → glyph name for WinAnsi (pdf-lib's table, turned around). */
-const winAnsiNames = (() => {
-	const names = new Map<number, string>()
-	const table = (Encodings.WinAnsi as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
-	for (const [code, name] of Object.values(table)) names.set(code, name)
-	return names
-})()
+/** A standard-14 font's metrics, as pdf-lib keeps them (its `@cantoo/pdf-lib/standard-fonts` export would
+ * bundle a second copy of the same 140 KB of metrics). */
+type StandardMetrics = ReturnType<typeof StandardFontEmbedder.for>['font']
+
+/** Code → glyph name for WinAnsi (pdf-lib's table, turned around), built on first use. */
+let winAnsi: Map<number, string> | undefined
+const winAnsiNames = () => {
+	if (winAnsi) return winAnsi
+	winAnsi = new Map()
+	const table = (StandardFontEmbedder.for(StandardFonts.Helvetica).encoding as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
+	for (const [code, name] of Object.values(table)) winAnsi.set(code, name)
+	return winAnsi
+}
 
 /** Standard-14 metrics by base font name (subset prefix and common aliases removed). */
-function standardFont(baseFont: string): Font | undefined {
+function standardFont(baseFont: string): StandardMetrics | undefined {
 	const bare = baseFont.replace(/^[A-Z]{6}\+/, '')
 	const aliases: Record<string, string> = {
 		Arial: 'Helvetica',
@@ -363,7 +368,7 @@ function standardFont(baseFont: string): Font | undefined {
 		CourierNew: 'Courier'
 	}
 	const name = aliases[bare] ?? bare
-	return (Object.values(FontNames) as string[]).includes(name) ? Font.load(name as FontNames) : undefined
+	return (Object.values(StandardFonts) as string[]).includes(name) ? StandardFontEmbedder.for(name as StandardFonts).font : undefined
 }
 
 /** Reads a ToUnicode CMap's single and range mappings (§9.10.3). */
@@ -514,7 +519,7 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		if (item instanceof PDFNumber) code = item.asNumber()
 		else if (item instanceof PDFName) differences.set(code++, item.decodeText())
 	}
-	const glyphName = (c: number) => differences.get(c) ?? winAnsiNames.get(c)
+	const glyphName = (c: number) => differences.get(c) ?? winAnsiNames().get(c)
 
 	if (subtype === 'Type3') {
 		const matrix = numbers(font, 'FontMatrix') ?? [0.001, 0, 0, 0.001, 0, 0]
