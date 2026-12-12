@@ -9,6 +9,8 @@
 	→ KEY: operators and per-cell functions work on arrays cell by cell (`=A1:A3*2` gives three
 	  values), as if every formula were wrapped in Sheets' ARRAYFORMULA.
 	→ NOTE: errors propagate left to right: in `=1/0 + #N/A` the `#DIV/0!` wins.
+	→ KEY: every function call, from a `=` formula or from note maths, goes through `callDefinition`,
+	  which hands the arguments over as the function's calling convention asks (`definition.ts`).
 */
 
 import { isArithmeticOperator, operate, type ArithmeticOperator } from '../../math/arithmetic'
@@ -16,8 +18,9 @@ import { compareValues as compareRichValues, equalValues } from '../../math/comp
 import { eitherRich, isRich } from '../../math/value'
 import type { CellRange } from '../address'
 import { isCellError, type CellError } from '../model'
+import type { Binder, FunctionDefinition } from './functions/definition'
 import { functionDefinitions } from './functions/registry'
-import type { Node } from './parse'
+import { childNodes, type Node } from './parse'
 import { referenceRange } from './reference-text'
 import {
 	compareValues,
@@ -64,6 +67,19 @@ export interface EvalContext {
 	now(): Date
 	/** A random number in [0, 1), for RAND. */
 	random(): number
+	/**
+	 * Whether `$name` has no value at all at this place, so a function that reads trees (`call: 'nodes'`)
+	 * takes it as an unknown (Math Q1). Absent: every `$name` is read through `variable`, so one assigned
+	 * nowhere is its error there too.
+	 */
+	isUnknown?(name: string): boolean
+	/**
+	 * `note` while note maths calls a function (`ROUND($a, 2) =`), whose answer may be a rich value; absent
+	 * in a `=` formula, Sheets' dialect, where a function's `sheetsForm` answers in Sheets' terms.
+	 */
+	readonly dialect?: 'note'
+	/** Exact mode (inside EXACTLY): a function answers through its `exact` implementation where it has one. */
+	readonly exact?: boolean
 }
 
 /** Sheets' internal operator names, used in its error messages. */
@@ -115,6 +131,16 @@ export function evaluate(node: Node, ctx: EvalContext): Value {
 			const right = evaluate(node.right, ctx)
 			return mapScalars([left, right], ([a, b]) => binary(node.op, a, b))
 		}
+		case 'equation':
+			return err('#VALUE!', 'An equation (==) can only be given to a function that solves it.')
+		case 'value':
+			return node.value
+		case 'unit':
+		case 'prefix':
+		case 'postfix':
+		case 'convert':
+			// Only note maths writes these; a formula that holds one was built by hand, not parsed.
+			return err('#ERROR!', 'This notation is read only in note maths, not in formulas.')
 	}
 }
 
@@ -135,34 +161,61 @@ function rangeBetween(left: Value, right: Value, ctx: EvalContext, dynamic: bool
 
 /** Whether a formula part calls a function whose reference is known only while calculating (OFFSET, INDIRECT). */
 function readsDynamicReference(node: Node): boolean {
-	switch (node.type) {
-		case 'call':
-			return functionDefinitions.get(node.name)?.dynamicReference === true || node.args.some(readsDynamicReference)
-		case 'array':
-			return node.rows.some((row) => row.some(readsDynamicReference))
-		case 'unary':
-		case 'percent':
-			return readsDynamicReference(node.operand)
-		case 'range':
-		case 'binary':
-			return readsDynamicReference(node.left) || readsDynamicReference(node.right)
-		default:
-			return false
-	}
+	if (node.type === 'call' && functionDefinitions.get(node.name)?.dynamicReference === true) return true
+	return childNodes(node).some(readsDynamicReference)
 }
 
-/** Calls a function by name, checking its argument count. */
+/** Calls a function by name in a formula. */
 function call(name: string, args: Node[], ctx: EvalContext): Value {
 	const definition = functionDefinitions.get(name)
 	if (!definition) return err('#NAME?', `Unknown function: '${name}'.`)
-	if (args.length < definition.minArgs || args.length > definition.maxArgs) {
-		return err('#N/A', `Wrong number of arguments to ${name}. Expected ${expectedCount(definition.minArgs, definition.maxArgs)} arguments, but got ${args.length} arguments.`)
+	return callDefinition(definition, args, formulaBinder(ctx), ctx)
+}
+
+/** Each context's binder, made once: a formula with many calls shares it. */
+const binders = new WeakMap<EvalContext, Binder>()
+
+/** How a `=` formula works out a call's arguments: by Sheets' rules, in its context. */
+function formulaBinder(ctx: EvalContext): Binder {
+	let binder = binders.get(ctx)
+	if (!binder) {
+		binder = {
+			variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)),
+			value: (node) => evaluate(node, ctx)
+		}
+		binders.set(ctx, binder)
 	}
-	if (definition.lazy) return definition.impl(args.map((arg) => () => evaluate(arg, ctx)), ctx)
-	return definition.impl(
-		args.map((arg) => evaluate(arg, ctx)),
-		ctx
-	)
+	return binder
+}
+
+/**
+ * Calls a function with its argument trees, handing them over as its calling convention asks: values
+ * worked out left to right, thunks, or the trees themselves with the binder. Note maths calls this too
+ * (`variables/spreadsheet-functions.ts`), with a binder that works arguments out by note rules.
+ * @param bind - works out an argument's value and a `$name`'s, in the caller's dialect
+ * @returns the function's value, or `#N/A` naming the expected count when there are too few or too many arguments
+ */
+export function callDefinition(definition: FunctionDefinition, args: Node[], bind: Binder, ctx: EvalContext): Value {
+	const { name, minArgs, maxArgs } = definition
+	if (args.length < minArgs || args.length > maxArgs) {
+		return err('#N/A', `Wrong number of arguments to ${name}. Expected ${expectedCount(minArgs, maxArgs)} arguments, but got ${args.length} arguments.`)
+	}
+	switch (definition.call) {
+		case 'values': {
+			const impl = (ctx.exact && definition.exact) || (ctx.dialect !== 'note' && definition.sheetsForm) || definition.impl
+			return impl(
+				args.map((arg) => bind.value(arg)),
+				ctx
+			)
+		}
+		case 'thunks':
+			return definition.impl(
+				args.map((arg) => () => bind.value(arg)),
+				ctx
+			)
+		case 'nodes':
+			return definition.impl(args, bind, ctx)
+	}
 }
 
 /** "1", "between 1 and 3" or "at least 1", for argument-count messages. */
@@ -271,9 +324,18 @@ function compare(op: string, order: number): boolean {
  * (they must be equally wide). Elements may be arrays or ranges, as in `{A1:A3, B1:B3}`.
  */
 function arrayLiteral(rows: Node[][], ctx: EvalContext): Value {
+	return stackArray(rows, (element) => evaluate(element, ctx))
+}
+
+/**
+ * An array literal's value from its element trees (see `arrayLiteral`), each worked out by `valueOf` as it
+ * is reached: a row that doesn't fit stops before the rows after it are worked out. Note maths' `{…}`
+ * uses it with note rules, so both dialects stack alike.
+ */
+export function stackArray(rows: Node[][], valueOf: (element: Node) => Value): Value {
 	const stacked: Matrix = []
 	for (const row of rows) {
-		const parts = row.map((element) => toMatrix(evaluate(element, ctx)))
+		const parts = row.map((element) => toMatrix(valueOf(element)))
 		const height = parts[0].length
 		if (parts.some((part) => part.length !== height)) {
 			return err('#VALUE!', `Function ARRAY_ROW parameter 2 has mismatched row size. Expected: ${height}. Actual: ${parts.find((part) => part.length !== height)?.length}.`)

@@ -3,6 +3,9 @@ import { maxCols, maxRows } from '../address'
 import { splitInput } from './input'
 import { parseFormula, type Node } from './parse'
 import { tokenize } from './tokens'
+import { useTreeFunctions } from '../../math/symbolic/tree-functions-fixture'
+
+useTreeFunctions()
 
 /** A parse tree printed as nested prefix notation, for checking precedence. */
 function shape(node: Node): string {
@@ -36,6 +39,16 @@ function shape(node: Node): string {
 			return `(${shape(node.left)} : ${shape(node.right)})`
 		case 'empty':
 			return '_'
+		case 'equation':
+			return `(${shape(node.left)} == ${shape(node.right)})`
+		case 'value':
+			return `value(${String(node.value)})`
+		case 'unit':
+		case 'convert':
+			return `${node.type}(${shape(node.operand)} ${node.unit})`
+		case 'prefix':
+		case 'postfix':
+			return `${node.type}(${node.op} ${shape(node.operand)})`
 	}
 }
 
@@ -83,6 +96,22 @@ describe('values and calls', () => {
 
 	test('array literals: `,` between columns, `;` between rows', () => {
 		expect(parsed('={1,2;3,-4}')).toBe('{1 2 ; 3 (-4)}')
+	})
+
+	test('`==` directly in an argument of a function that reads trees is an equation, looser than every operator', () => {
+		expect(parsed('=QUOTE($x^2 + 1 == 0)')).toBe('QUOTE(((($x ^ 2) + 1) == 0))')
+		expect(parsed('=QUOTE(A1 = 1 == TRUE)')).toContain('QUOTE(((ref(')
+		expect(parsed('=QUOTE(A1 = 1 == TRUE)')).toContain(' = 1) == true))')
+		expect(parsed('=UNKNOWNS(1 == 2; )')).toBe('UNKNOWNS((1 == 2) _)')
+	})
+
+	test('`==` anywhere else stays the parse error Sheets gives, so IFERROR still meets #ERROR!', () => {
+		const formulas = ['=1 == 1', '=(1 == 1)', '=QUOTE((1 == 1))', '=QUOTE(1 == 2 == 3)', '={1 == 1}', '=QUOTE(1 = = 1)', '=QUOTE(1 === 1)', '=QUOTE(1 ==)']
+		for (const formula of [...formulas, '=IFERROR(IF(A1==5,1,2),0)', '=ISERROR(SUM(A1==5))', '=ERROR.TYPE(SUM(1==1))', '=QUOTE(SUM(1 == 1))']) {
+			expect([formula, parseFormula(formula)]).toMatchObject([formula, { ok: false, error: { error: '#ERROR!' } }])
+		}
+		// Where it fails is where it always did: at the second `=`.
+		expect(parseFormula('=IF(A1==5,1,2)')).toMatchObject({ ok: false, at: 7 })
 	})
 
 	test('parse errors carry a position', () => {

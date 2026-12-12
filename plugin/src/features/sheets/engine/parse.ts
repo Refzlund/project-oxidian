@@ -16,15 +16,27 @@
 
 	→ NOTE: a formula that doesn't parse gives `#ERROR!` "Formula parse error.", as in Sheets.
 	  Unknown functions and names are not parse errors; they are `#NAME?` when evaluated.
+	→ NOTE: `==` directly in an argument of a function that reads its arguments as trees (`call:
+	  'nodes'`, looked up by name as the formula is parsed) makes an `equation`: `SOLVE($x^2 == 4, $x)`
+	  (Math Q9). Anywhere else it stays the parse error it is in Sheets, so `=IFERROR(IF(A1==5,1,2),0)`
+	  is still `#ERROR!` and no formula changes meaning (decision 2).
+	→ KEY: note maths (`variables/note-syntax/`) builds this same tree, so both dialects share one
+	  evaluator for functions. The node types only note maths writes (`unit`, `prefix`, `postfix`,
+	  `convert`, and op `mod`, the note `%`) are never produced here.
 */
 
+import type { BraceTarget } from '../../variables/brace'
 import type { CellError } from '../model'
+import { functionDefinitions } from './functions/registry'
 import type { ReferenceText } from './reference-text'
 import { tokenize, type Operator, type Token } from './tokens'
-import { err } from './values'
+import { err, type Scalar } from './values'
 
-/** The operators between two operands. */
-export type BinaryOperator = Exclude<Operator, '%' | ':'>
+/**
+ * The operators between two operands. `mod` is note maths' `%`, the remainder (`10 % 3` is 1); in
+ * formulas `%` is percent and never comes between two operands.
+ */
+export type BinaryOperator = Exclude<Operator, '%' | ':'> | 'mod'
 
 /** A position in the formula text: `start` inclusive, `end` exclusive. */
 export interface Span {
@@ -44,8 +56,11 @@ export type Node = Span &
 		| { type: 'name'; name: string }
 		/** `$name`: a named cell of this spreadsheet, else an outside variable. */
 		| { type: 'variable'; name: string }
-		/** `{{…}}`: passed as `raw` to the external resolver. */
-		| { type: 'external'; raw: string }
+		/**
+		 * `{{…}}`: passed as `raw` to the external resolver. Note maths also gives its `target`, read once
+		 * when parsed, since a note works the brace out itself (`resolveBrace`).
+		 */
+		| { type: 'external'; raw: string; target?: BraceTarget }
 		/** A function call; `name` is upper case. */
 		| { type: 'call'; name: string; args: Node[] }
 		/** `{1,2;3,4}`: rows of elements. */
@@ -57,7 +72,49 @@ export type Node = Span &
 		| { type: 'binary'; op: BinaryOperator; left: Node; right: Node }
 		/** An omitted argument, as in `IF(A1,,"no")`: reads as blank. */
 		| { type: 'empty' }
+		/**
+		 * `left == right`, only directly inside a function's argument: an equation for a function that reads
+		 * its arguments as trees (`call: 'nodes'`, such as SOLVE). Anywhere else it has no value.
+		 */
+		| { type: 'equation'; left: Node; right: Node }
+		/** A value no other node can hold, written as itself in note maths (a complex `3i`, `π`). */
+		| { type: 'value'; value: Scalar }
+		/** A number with a unit, `5 km` (note maths). `unit` is its canonical text. */
+		| { type: 'unit'; operand: Node; unit: string }
+		/** An operator written before its operand other than a sign (`√16`; note maths). */
+		| { type: 'prefix'; op: string; operand: Node }
+		/** An operator written after its operand other than `%` (`5!`; note maths). */
+		| { type: 'postfix'; op: string; operand: Node }
+		/** A value converted to a unit, `5 km to mi` (note maths). `unit` is its canonical text. */
+		| { type: 'convert'; operand: Node; unit: string }
 	)
+
+/**
+ * A node's direct parts, in written order: what a walk over the whole tree visits. A walk that must see
+ * every part (the variables a formula reads, an unknown function anywhere) goes through this, so a new
+ * node type is added here once rather than in every walk.
+ */
+export function childNodes(node: Node): readonly Node[] {
+	switch (node.type) {
+		case 'call':
+			return node.args
+		case 'array':
+			return node.rows.flat()
+		case 'unary':
+		case 'percent':
+		case 'unit':
+		case 'prefix':
+		case 'postfix':
+		case 'convert':
+			return [node.operand]
+		case 'range':
+		case 'binary':
+		case 'equation':
+			return [node.left, node.right]
+		default:
+			return []
+	}
+}
 
 /** A parsed formula, or where and why it failed. */
 export type ParseResult = { ok: true; node: Node } | { ok: false; error: CellError; at: number }
@@ -113,10 +170,13 @@ class Parser {
 		return this.tokens[this.i]?.start ?? this.length
 	}
 
-	/** A whole expression: the loosest level, comparisons. */
-	expression(): Node {
+	/**
+	 * A whole expression: the loosest level, comparisons.
+	 * @param beforeEquation - stop before an `==`, which joins two of them into an equation (see `treeArgument`)
+	 */
+	expression(beforeEquation = false): Node {
 		let left = this.join()
-		for (let op = this.operatorIn(comparisonOps); op; op = this.operatorIn(comparisonOps)) {
+		for (let op = this.comparison(beforeEquation); op; op = this.comparison(beforeEquation)) {
 			const right = this.join()
 			left = { type: 'binary', op: op as BinaryOperator, left, right, start: left.start, end: right.end }
 		}
@@ -237,12 +297,13 @@ class Parser {
 		this.expect('(')
 		const args: Node[] = []
 		if (this.peekPunctuation(')')) return { type: 'call', name, args, start, end: this.expect(')').end }
+		const readsTrees = functionDefinitions.get(name)?.call === 'nodes'
 		for (;;) {
 			const token = this.peek()
 			if (token?.kind === 'punctuation' && (token.char === ',' || token.char === ';' || token.char === ')')) {
 				args.push({ type: 'empty', start: token.start, end: token.start })
 			} else {
-				args.push(this.expression())
+				args.push(readsTrees ? this.treeArgument() : this.expression())
 			}
 			const separator = this.tokens[this.i++]
 			if (separator?.kind === 'punctuation' && separator.char === ')') return { type: 'call', name, args, start, end: separator.end }
@@ -250,6 +311,31 @@ class Parser {
 				throw new ParseFailure(separator?.start ?? this.length)
 			}
 		}
+	}
+
+	/** One argument of a function that reads trees: an expression, or two joined by `==` into an equation. */
+	private treeArgument(): Node {
+		const left = this.expression(true)
+		if (!this.atEquationMark()) return left
+		this.i += 2
+		const right = this.expression(true)
+		return { type: 'equation', left, right, start: left.start, end: right.end }
+	}
+
+	/** Whether the next two tokens are `=` written together (`==`). */
+	private atEquationMark(): boolean {
+		const first = this.peek()
+		const second = this.tokens[this.i + 1]
+		return first?.kind === 'operator' && first.op === '=' && second?.kind === 'operator' && second.op === '=' && second.start === first.end
+	}
+
+	/**
+	 * Reads and returns a comparison operator.
+	 * @param beforeEquation - not the first `=` of an `==`: in a tree argument that `==` makes an equation;
+	 *   anywhere else it is read as `=` and the second `=` fails, as in Sheets
+	 */
+	private comparison(beforeEquation: boolean): Operator | null {
+		return beforeEquation && this.atEquationMark() ? null : this.operatorIn(comparisonOps)
 	}
 
 	/** An array literal after its `{`: `,` separates columns, `;` rows. */

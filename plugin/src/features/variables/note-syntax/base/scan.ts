@@ -1,0 +1,682 @@
+// Verbatim from daf41e4de5e1ed338d46559200d741081d585a93:plugin/src/features/variables/scan.ts except import paths (scripts/note-syntax-base.ts).
+import { drawingLanguage, findDrawingBlocks, orderedTexts, parseDrawing, textSectionPattern } from '../../../drawings/format'
+import { findSheetBlocks, sheetLanguage, valuesSectionPattern } from '../../../sheets/format'
+import { readBlocks, type Span } from '../../blocks'
+import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceTarget } from '../../brace'
+import { hasEmphasis, stringEnd } from '../../emphasis'
+import { inlineSpans, lineCodeSpans } from '../../inline'
+import { pageLayout } from '../../page'
+import { hasComparison, parseStrict, variablesOf } from './expression'
+import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
+import { isFormulaValue } from './spreadsheet-functions'
+import { variableNameSource } from '../../reference'
+
+/**
+ * How an assignment is written: `**$x = 3**` (bold), `` `$x = 3` `` (inline code), a line of a plain
+ * code block (block), `$x = 3` filling a line of text (plain), or `{{$x = 3}}`, shown as its value (brace).
+ */
+export type AssignmentSource = 'bold' | 'code' | 'block' | 'plain' | 'brace'
+
+export interface Assignment {
+	name: string
+	/** The expression text after `=` (without a trailing `=` asking for the answer). */
+	expression: string
+	/** Range of the whole assignment, e.g. `**$x = 3**`; for a plain one, from its `$` to the line's end. */
+	start: number
+	end: number
+	source: AssignmentSource
+}
+
+/** An equation like `**$x + 2 = 3**`; it defines the one variable not assigned above it. */
+export interface Equation {
+	left: string
+	right: string
+	start: number
+	end: number
+	source: AssignmentSource
+}
+
+/** A `{{...}}`: a reference (`{{$x}}`), or a calculation shown as its value (`{{=SUM(1, 2)}}`, `{{$x = 3}}`). */
+export interface Reference {
+	/** The text between `{{` and `}}`. */
+	raw: string
+	target: BraceTarget
+	start: number
+	end: number
+	/**
+	 * Reading view shows nothing of it where it sits (a link's destination, an image, inline maths or code,
+	 * …; see page.ts), so no `{{…}}` on the page is its pair. It still counts as Live Preview shows it.
+	 */
+	hidden?: true
+	/** Reading view shows it among the page's footnotes, in the one numbered this (1 first), not where it sits. */
+	footnote?: number
+}
+
+/**
+ * A calculation ending in `=` whose answer is shown after it, e.g. `$variable + 5 =`, or a `=` formula
+ * (`=SUM(123+24)`), which follows Sheets' rules.
+ */
+export interface Query {
+	/** The maths, or for a formula its text with the leading `=`. */
+	expression: string
+	/** Start of the expression. */
+	start: number
+	/** Just after the `=`; for a formula without a closing `=`, just after the formula. */
+	end: number
+	/** Where the answer goes: after the `=` and the spaces following it. */
+	answerAt: number
+	/** No space after the `=`, so inserting the answer adds one. */
+	needsSpace: boolean
+	/** A `=` formula, evaluated by Sheets' rules (`%` is percent, `&` joins text). */
+	formula?: boolean
+	/** A formula without a closing `=`: its answer is shown and written as ` = 147`. */
+	withEquals?: boolean
+	/** A formula whose answer is already written after it (`=SUM(1, 2) = 3`): evaluated, but nothing is shown. */
+	written?: boolean
+	/**
+	 * In a line of a plain code block: Reading view shows the code as written, so the answer goes into the
+	 * rendered code, at this line of the block, and an answer written into the note there needs no `\`
+	 * before a `$`.
+	 */
+	inCode?: CodeLine
+}
+
+/** A line of a plain code block. */
+export interface CodeLine {
+	/** Where the block's first line (after its opening fence) starts in the note: the same for all its lines. */
+	block: number
+	/** The line's number in the block, 0 for the first: the rendered code shows its lines in the same order. */
+	line: number
+}
+
+export interface Scan {
+	assignments: Assignment[]
+	equations: Equation[]
+	references: Reference[]
+	queries: Query[]
+	/**
+	 * `{{…}}` Reading view shows as text and that work nothing out: calculations written after `\{{`, and
+	 * every `{{…}}` in a raw HTML block. Reading view pairs the page's `{{…}}` with these too, so they stay text.
+	 */
+	escaped?: Reference[]
+	/** `oxidian-drawing` blocks and their texts (see `drawingScans`). */
+	drawings?: DrawingScan[]
+	/**
+	 * `oxidian-sheet` blocks, in order. Their named cells (`$total =SUM(…)`) are worked out by the
+	 * spreadsheet feature when the note is evaluated (`NoteContext.sheetBlock`), as assignments at the
+	 * block's place: text below a block sees them, text above doesn't.
+	 */
+	sheets?: SheetBlockScan[]
+}
+
+/** Where an `oxidian-sheet` block sits in a note, and its text. */
+export interface SheetBlockScan {
+	/** Start of the opening fence: values assigned above it are what its formulas see. */
+	start: number
+	/** End of the closing fence: its named cells count from here. */
+	end: number
+	/** The block's text (the spreadsheet's lines). */
+	source: string
+}
+
+/**
+ * The texts of one drawing block, each scanned on its own. Their items get positions inside the block,
+ * one apart, in reading order, so the note's evaluation sees them in that order. The texts' assignments
+ * and equations also go into the note's scan; references and calculations stay here, because only the
+ * drawing shows them.
+ */
+export interface DrawingScan {
+	/** The block's start and end in the note. */
+	from: number
+	to: number
+	texts: { id: string; scan: Scan }[]
+}
+
+// `\$` is accepted too, for when a plain `$` would be read as the start of inline maths. The expression
+// keeps the spaces after `=`: they tell `$x = =10%` (a formula value) from `$x ==10%` (see `formulaValue`).
+const assignmentLine = new RegExp(`^\\s*\\\\?\\$(${variableNameSource})\\s*=(.*?)\\s*$`, 'u')
+// Spacing is `[ \t]`, never `\s`: an assignment must stay on one line (a `\s` here once matched from one
+// line's closing `**` across `$x =` on the next line to a later `**`). And like Markdown, an opening
+// marker is directly followed by the text (`**$x`), so a closing `**` followed by a space
+// (`**Total:** $y = 5, see **notes**`) can't start one.
+// Its head, up to the spaces after `=`: the marker, and the name. The rest is `boldAssignments`'.
+const boldAssignmentHead = new RegExp(`(\\*\\*|__)\\\\?\\$(${variableNameSource})[ \\t]*=[ \\t]*`, 'gu')
+// A plain assignment starts its line (after list, quote, task and heading markers, as calculations do)
+// and runs to the line's end, so a `$` mid-sentence (`Price: $x = 3`) stays prose. Groups: the markers,
+// the assignment, its name, its expression (with the spaces after `=`, as `assignmentLine`'s). `$a => b`
+// points; it doesn't assign. (`$a == $b` doesn't either: its expression starts with `=`, which
+// `assignedExpression` reads as empty.)
+const plainAssignment = new RegExp(
+	`^(${linePrefixSource})(\\\\?\\$(${variableNameSource})[ \\t]*=(?!>)(.*?))[ \\t]*$`,
+	'u'
+)
+const boldSpan = /(\*\*|__)(?=[^\s*_])((?:(?!\1)[^\n])+?)\1/g
+// A drawing note's text section only repeats the drawing's texts for search; the drawing block is what counts.
+const sectionPatterns = [textSectionPattern, valuesSectionPattern]
+// A `%%` comment starting a line is a block (blocks.ts). One starting later is closed by the next `%%`,
+// even on a later line: Obsidian shows such a pair's text, but reading more as a comment only assigns less.
+// None of these starts inside a code span (`` `%%` `` is code): the search goes on after the span.
+const inlineSkipPatterns = [/%%[\s\S]*?%%/g, /<!--[\s\S]*?-->/g, /\$\$[\s\S]*?\$\$/g]
+
+/**
+ * An assignment's expression. When it is maths followed by another `=` (outside quotes and `{{…}}`), only the
+ * maths counts: in `**$r = $a + 5 = **` or, once the answer is inserted, `**$r = $a + 5 = 8**`, that is
+ * `$a + 5`, and what follows the second `=` is just the answer. Anything else is kept whole, so text
+ * like `https://youtube.com/watch?v=abc` or `E = mc^2` stays intact. Empty means no assignment.
+ *
+ * A value that is a formula with its own `=` (`**$tax = =10%**`) keeps that `=`, and follows the formula
+ * rules (see `formulaValue`).
+ */
+export function assignedExpression(expression: string): string {
+	const formula = formulaValue(expression)
+	if (formula !== null) return formula
+	let quote: string | null = null
+	let braces = 0
+	for (let i = 0; i < expression.length; i++) {
+		const c = expression[i]
+		if (quote) {
+			if (c === '\\') i++
+			else if (c === quote) quote = null
+		} else if (c === '"' || c === "'") {
+			quote = c
+		} else if (c === '{' && expression[i + 1] === '{') {
+			braces++
+			i++
+		} else if (c === '}' && expression[i + 1] === '}' && braces > 0) {
+			braces--
+			i++
+		} else if (c === '=' && braces === 0) {
+			// The `=` of `<=` and `>=` compares: `**$ok = $a >= 3 = **` asks for TRUE or FALSE.
+			if (expression[i - 1] === '<' || expression[i - 1] === '>') continue
+			const before = expression.slice(0, i).trim()
+			const isAnswer = expression[i + 1] !== '=' && expression[i - 1] !== '='
+			if (isAnswer && (before === '' || parseStrict(before) !== null)) return before
+			return expression.trim()
+		}
+	}
+	return expression.trim()
+}
+
+/**
+ * An assignment's value written as a formula with its own `=`: `=10%`, `=SUM(1, 2) =` asking for its answer,
+ * or `=SUM(1, 2) = 3` with the answer written after its last ` = `. Returns the formula with its `=` and
+ * without what follows it, or null when the value isn't a formula. As in note text, a space comes before the
+ * formula's `=` and the formula follows straight after it: `$a ==3` and `$a == $b` compare, they don't assign.
+ * @param expression - the assignment's text after its `=`, with the spaces there
+ */
+export function formulaValue(expression: string): string | null {
+	if (!/^\s+=[^\s=]/.test(expression)) return null
+	const text = expression.trim()
+	if (/\s=$/.test(text)) {
+		const asking = text.slice(0, -1).trimEnd()
+		return isFormulaValue(asking) ? asking : null
+	}
+	const split = lastAnswerSplit(text)
+	if (split !== -1 && text.slice(split + 1).trim() !== '') {
+		const formula = text.slice(0, split).trimEnd()
+		if (isFormulaValue(formula)) return formula
+	}
+	return isFormulaValue(text) ? text : null
+}
+
+/**
+ * `$x + 2 = 3`: exactly one `=`, maths on both sides, at least one variable, and not an assignment. A side
+ * that compares (`$a < $b = 3`) is TRUE or FALSE, so the line is no equation.
+ */
+export function parseEquation(text: string): { left: string; right: string } | null {
+	const content = text.trim()
+	if (assignmentLine.test(content)) return null
+	const parts = content.split('=')
+	if (parts.length !== 2) return null
+	const [left, right] = parts.map((p) => p.trim())
+	if (!left || !right || /[!<>]$/.test(left)) return null
+	const l = parseStrict(left)
+	const r = parseStrict(right)
+	if (!l || !r || hasComparison(l) || hasComparison(r)) return null
+	const all = () => true
+	const used = variablesOf(r, all, variablesOf(l, all))
+	return used.size > 0 ? { left, right } : null
+}
+
+/** Finds assignments, equations, `{{...}}` references and `... =` calculations in a Markdown note, in order. */
+export function scan(text: string): Scan {
+	const assignments: Assignment[] = []
+	const equations: Equation[] = []
+	const queries: Query[] = []
+
+	// One byte per character: 1 where the text is code, a comment, maths or frontmatter.
+	const skipped = new Uint8Array(text.length + 1)
+	const skip = ({ from, to }: Span) => skipped.fill(1, from, to)
+
+	const blocks = readBlocks(text)
+	blocks.code.forEach(skip)
+
+	for (const pattern of sectionPatterns) {
+		for (const m of text.matchAll(pattern)) {
+			if (!skipped[m.index]) skip({ from: m.index, to: m.index + m[0].length })
+		}
+	}
+	const codeSpans = lineCodeSpans(text).filter(({ from }) => !skipped[from])
+	// Where the code span covering each position ends (0 for none): a comment or maths can't start inside one.
+	const codeEnd = new Int32Array(text.length + 1)
+	for (const { from, to } of codeSpans) codeEnd.fill(to, from, to)
+	for (const pattern of inlineSkipPatterns) {
+		pattern.lastIndex = 0
+		for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+			if (codeEnd[m.index]) pattern.lastIndex = codeEnd[m.index]
+			else if (!skipped[m.index]) skip({ from: m.index, to: m.index + m[0].length })
+		}
+	}
+	// After the patterns: a drawing's text section and a spreadsheet's values section start with a `<!--`
+	// comment, which must not be skipped yet when their patterns look for them.
+	blocks.commentsAndMaths.forEach(skip)
+
+	// Inline maths and code spans read across each paragraph's (and table cell's) lines, as Reading view reads them.
+	const paragraphs = [...blocks.paragraphs, ...tableCells(text, blocks.tableRows)]
+	const inline = inlineMathsAndCode(text, paragraphs)
+
+	for (const { from, to, content } of codeSpans) {
+		if (skipped[from]) continue
+		skip({ from, to })
+		// Backticks inside inline maths (`$y + `$x = 3`$`) are maths there, not code.
+		if (inline.isMaths(from)) continue
+		const assignment = assignmentLine.exec(content)
+		const expression = assignment ? assignedExpression(assignment[2]) : ''
+		if (assignment && expression) {
+			assignments.push({ name: assignment[1], expression, start: from, end: to, source: 'code' })
+		}
+	}
+
+	const isSkipped = anyIn(skipped)
+
+	for (const { from, to, name, assigned } of boldAssignments(text)) {
+		const expression = assignedExpression(assigned)
+		// Emphasis inside it (`**$c = ~~1~~**`) shows formatted text, which assigns nothing (as a cell reads it too).
+		if (!expression || hasEmphasis(assigned) || isSkipped(from, to)) continue
+		assignments.push({ name, expression, start: from, end: to, source: 'bold' })
+	}
+
+	for (const m of text.matchAll(boldSpan)) {
+		const from = m.index
+		const to = from + m[0].length
+		if (isSkipped(from, to)) continue
+		const equation = parseEquation(m[2])
+		if (equation) equations.push({ ...equation, start: from, end: to, source: 'bold' })
+	}
+
+	// Obsidian shows a raw HTML block's text as is: `**` there isn't bold, and nothing in it assigns.
+	const inHtml = anyIn(spanMask(text.length, blocks.html))
+	const inTable = anyIn(spanMask(text.length, blocks.tableRows))
+	// Inline maths or code is not Markdown: a bold assignment or equation inside it (`see $y + **\$x = 3**$`)
+	// shows as maths. In a table cell, one maths merely touches does too (`| **$x = 3** and $y$ |`).
+	const notBold = ({ start, end, source }: { start: number; end: number; source: AssignmentSource }) =>
+		inHtml(start, end) ||
+		(source === 'bold' && (inline.isInside(start, end) || (inTable(start, end) && inline.touches(start, end))))
+	removeWhere(assignments, notBold)
+	removeWhere(equations, notBold)
+
+	// A line holding code, a comment or a bold assignment or equation is prose around them, not a plain
+	// assignment; a raw HTML line or a table row is neither.
+	const inBold = anyIn(spanMask(text.length, [...assignments, ...equations].map((s) => ({ from: s.start, to: s.end }))))
+	const isTaken = (from: number, to: number) =>
+		isSkipped(from, to) || inBold(from, to) || inHtml(from, to) || inTable(from, to)
+	assignments.push(...plainAssignments(text, isTaken, inline))
+
+	// A `{{…}}` calculation touching inline maths or code read across a paragraph's lines (as Reading view
+	// reads them, and as plain assignments are judged) is shown as that, so it assigns nothing:
+	// `{{$a = 3}} and {{$b = 4}}` unescaped is maths from the first `$` to the second. And so does one the
+	// page shows nowhere (a link's title, an HTML attribute, an image's alt text, a footnote nothing refers
+	// to; see page.ts): what the page doesn't show assigns nothing, as in a raw HTML block. A reference there
+	// keeps showing where Live Preview shows it (it doesn't read maths across lines); Reading view hides it.
+	const braces = findBraces(text)
+	const layout = braces.length ? pageLayout(text, paragraphs, inline.at) : null
+	const references: Reference[] = []
+	const escaped: Reference[] = []
+	for (const { raw, from, to } of braces) {
+		if (isSkipped(from, to)) continue
+		const target = braceTarget(raw)
+		if (!target) continue
+		const hidden = !!layout?.hidden[from] || inline.touches(from, to)
+		if (isInlineCalculation(target) && hidden) continue
+		const brace: Reference = { raw, target, start: from, end: to }
+		if (hidden) brace.hidden = true
+		const footnote = layout?.footnoteAt?.[from]
+		if (footnote) brace.footnote = footnote
+		// `\{{` is text (as auto-escape reads it), and so is any `{{…}}` in a raw HTML block (as Obsidian
+		// shows it): it works nothing out. Reading view shows it as `{{…}}`.
+		if (inHtml(from, to) || (isInlineCalculation(target) && text[from - 1] === '\\')) {
+			escaped.push(brace)
+			continue
+		}
+		references.push(brace)
+		// `{{$x = 3}}` assigns at its place. After the plain assignments: a line it sits in can still be one.
+		// One with a `|` shows an error and assigns nothing (see `calculationOptionsError`).
+		if (target.kind === 'assignment' && !hasOptionBar(target.expression)) {
+			assignments.push({ name: target.name, expression: target.expression, start: from, end: to, source: 'brace' })
+		}
+	}
+	const calculations = references.filter((r) => isInlineCalculation(r.target))
+
+	// An assignment's or equation's `=` (`**$v =AVERAGE($a, $b)**`) never starts a formula, nor does one
+	// inside a `{{…}}` calculation (`{{$x =SUM(1, 2)}}`, which shows its own value). A formula holding a
+	// `{{$x = 2}}` is still one.
+	const statements = [...assignments.filter((a) => a.source !== 'brace'), ...equations]
+	const inStatement = anyIn(spanMask(text.length, statements.map((s) => ({ from: s.start, to: s.end }))))
+	const insideCalculation = anyIn(spanMask(text.length, calculations.map((c) => ({ from: c.start + 1, to: c.end }))))
+	const isStatement = (from: number, to: number) => inStatement(from, to) || insideCalculation(from, from + 1)
+	// But an assignment's value written as a formula (`**$tax = =10% =**`) is one: asking for its answer
+	// shows it, as after any formula. Its answer isn't shown without the asking `=`, as for any assignment.
+	const formulaValues = new Set(assignments.filter((a) => a.source !== 'brace').map(formulaValueStart(text)))
+	const isShownFormula = (formula: Query) => !formula.withEquals && formulaValues.has(formula.start)
+
+	// Calculations ending a line with `=`, and `=` formulas, outside code.
+	let offset = 0
+	for (const line of text.split('\n')) {
+		const lineStart = offset
+		offset += line.length + 1
+		if (!line.includes('=')) continue
+		const content = line.replace(/\r$/, '')
+		const formulas = findFormulas(content)
+			.map((match) => toFormulaQuery(match, lineStart))
+			.filter((f) => !isSkipped(f.start, f.end) && (!isStatement(f.start, f.end) || isShownFormula(f)))
+		queries.push(...formulas)
+		const query = findQuery(content)
+		if (!query || isSkipped(lineStart + query.expressionStart, lineStart + query.equals + 1)) continue
+		queries.push(toQuery(query, lineStart))
+	}
+
+	// Plain code blocks: one assignment, equation or calculation per line. Each block's lines come one note
+	// line after another (blank ones too), so a gap starts the next block.
+	let codeLine: CodeLine = { block: -1, line: 0 }
+	let previousNoteLine = -1
+	for (const { start: lineStart, content } of blocks.plainLines) {
+		const noteLine = text.lastIndexOf('\n', lineStart - 1) + 1
+		const follows = previousNoteLine !== -1 && text.indexOf('\n', previousNoteLine) + 1 === noteLine
+		codeLine = follows ? { block: codeLine.block, line: codeLine.line + 1 } : { block: lineStart, line: 0 }
+		previousNoteLine = noteLine
+		const indent = content.search(/\S/)
+		const start = lineStart + Math.max(0, indent)
+		const end = lineStart + content.trimEnd().length
+		const assignment = assignmentLine.exec(content)
+		const expression = assignment ? assignedExpression(assignment[2]) : ''
+		let isStatementLine = false
+		// Where a value written as a formula starts (`$tax = =10% =`): its formula still asks for its answer.
+		let formulaValueAt = -1
+		if (assignment && expression) {
+			const statement: Assignment = { name: assignment[1], expression, start, end, source: 'block' }
+			assignments.push(statement)
+			isStatementLine = true
+			formulaValueAt = formulaValueStart(text)(statement)
+		} else {
+			const equation = parseEquation(content)
+			if (equation) equations.push({ ...equation, start, end, source: 'block' })
+			isStatementLine = !!equation
+		}
+		const formulas = findFormulas(content)
+			.map((match) => toFormulaQuery(match, lineStart))
+			.filter((f) => !isStatementLine || (f.start === formulaValueAt && !f.withEquals))
+		// Reading view shows these answers inside the rendered code (see `Query.inCode`).
+		queries.push(...formulas.map((f): Query => ({ ...f, inCode: codeLine })))
+		const query = findQuery(content)
+		if (query) queries.push({ ...toQuery(query, lineStart), inCode: codeLine })
+	}
+
+	const drawings = text.includes(drawingLanguage) ? drawingScans(text) : []
+	for (const drawing of drawings) {
+		for (const { scan: s } of drawing.texts) {
+			assignments.push(...s.assignments)
+			equations.push(...s.equations)
+		}
+	}
+
+	const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start
+	assignments.sort(byStart)
+	equations.sort(byStart)
+	queries.sort(byStart)
+	const result: Scan = { assignments, equations, references, queries }
+	if (escaped.length) result.escaped = escaped
+	if (drawings.length) result.drawings = drawings
+	if (text.includes(sheetLanguage)) {
+		const sheets = findSheetBlocks(text).map((block) => ({ start: block.from, end: block.to, source: block.source }))
+		if (sheets.length) result.sheets = sheets
+	}
+	return result
+}
+
+/**
+ * Bold assignments (`**$x = 3**`, `__\$x = 3__`), each from its marker to the same marker closing it on its
+ * line, with something between. A closed string literal is one token, so `**$x = "**"&A1&"**"**` closes at its
+ * last `**`, as a spreadsheet cell reads it (see `hasEmphasis`); an unclosed quote is a plain character.
+ * @returns each one's range, name, and its text after `=` (with the spaces after `=`, without those before
+ *   the closing marker)
+ */
+function boldAssignments(text: string): { from: number; to: number; name: string; assigned: string }[] {
+	const found: { from: number; to: number; name: string; assigned: string }[] = []
+	boldAssignmentHead.lastIndex = 0
+	for (let m = boldAssignmentHead.exec(text); m; m = boldAssignmentHead.exec(text)) {
+		const marker = m[1]
+		const start = m.index + m[0].length
+		let close = -1
+		for (let i = start; i < text.length && text[i] !== '\n'; ) {
+			if (text.startsWith(marker, i)) {
+				// Nothing between (`**$x = **`) is no assignment.
+				if (i > start) close = i
+				break
+			}
+			const string = text[i] === '"' ? stringEnd(text, i) : -1
+			i = string === -1 ? i + 1 : string
+		}
+		if (close === -1) {
+			boldAssignmentHead.lastIndex = m.index + 1
+			continue
+		}
+		// From just after the `=`, with the spaces there (see `assignmentLine`).
+		const equalsEnd = m.index + m[0].trimEnd().length
+		found.push({ from: m.index, to: close + marker.length, name: m[2], assigned: text.slice(equalsEnd, close).trimEnd() })
+		boldAssignmentHead.lastIndex = close + marker.length
+	}
+	return found
+}
+
+/**
+ * Plain assignments (`$x = 3`, `- [ ] \$total = $a + $b`): each fills a line of text, after its list,
+ * quote, task or heading markers.
+ * @param isTaken - whether the range [from, to) of `text` touches code, a comment, maths, frontmatter, raw
+ *   HTML, a table row or a bold assignment or equation, which makes the line something other than a plain assignment
+ * @param inline - inline maths and code spans, read across each paragraph's lines: a line whose `$` starts,
+ *   ends or sits inside maths shows as maths, not as an assignment
+ */
+function plainAssignments(text: string, isTaken: (from: number, to: number) => boolean, inline: InlineCover): Assignment[] {
+	const found: Assignment[] = []
+	let offset = 0
+	for (const line of text.split('\n')) {
+		const lineStart = offset
+		offset += line.length + 1
+		if (!line.includes('$')) continue
+
+		const m = plainAssignment.exec(line.replace(/\r$/, ''))
+		if (!m) continue
+		const [, markers, statement, name, assigned] = m
+		const start = lineStart + markers.length
+		const end = start + statement.length
+		const expression = assignedExpression(assigned)
+		// `$c = **1+2+3** =` shows `1+2+3` in bold: formatted text, which assigns nothing (as a cell reads it too).
+		if (!expression || hasEmphasis(assigned) || isTaken(start, end) || inline.at[start]) continue
+		found.push({ name, expression, start, end, source: 'plain' })
+	}
+	return found
+}
+
+/**
+ * Each table row's cells, as one-line paragraphs: Obsidian reads inline maths and code within a cell,
+ * never across its `|` borders (an escaped `\|` is no border).
+ */
+function tableCells(text: string, rows: Span[]): Span[][] {
+	const cells: Span[][] = []
+	for (const row of rows) {
+		let from = row.from
+		for (let i = row.from; i < row.to; i++) {
+			if (text[i] === '\\') i++
+			else if (text[i] === '|') {
+				if (i > from) cells.push([{ from, to: i }])
+				from = i + 1
+			}
+		}
+		if (row.to > from) cells.push([{ from, to: row.to }])
+	}
+	return cells
+}
+
+/** Removes the items matching `test` from `items`, in place. */
+function removeWhere<T>(items: T[], test: (item: T) => boolean) {
+	const kept = items.filter((item) => !test(item))
+	items.splice(0, items.length, ...kept)
+}
+
+/** Inline maths and code spans read across each paragraph's lines (see `inlineSpans`), by position in the note. */
+interface InlineCover {
+	/** Each position's span: 0 for none, else the span's number (1 first). */
+	readonly at: Int32Array
+	/** Whether inline maths (not code) covers the position. */
+	isMaths(position: number): boolean
+	/** Whether a span covers any of [from, to). */
+	touches(from: number, to: number): boolean
+	/** Whether one span covers all of [from, to). */
+	isInside(from: number, to: number): boolean
+}
+
+/** Inline maths and code spans in the note, each paragraph read across its lines (see `InlineCover`). */
+function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
+	const at = new Int32Array(text.length + 1)
+	// By span number: whether it is maths.
+	const maths: boolean[] = [false]
+	for (const segments of paragraphs) {
+		const joined = segments.map((s) => text.slice(s.from, s.to)).join('\n')
+		const spans = inlineSpans(joined)
+		if (!spans.length) continue
+		// Each joined position back to the note: segment k starts at starts[k] in `joined`.
+		const starts: number[] = []
+		let offset = 0
+		for (const s of segments) {
+			starts.push(offset)
+			offset += s.to - s.from + 1
+		}
+		// Spans come in order, so the segment index only ever moves forward.
+		let k = 0
+		for (const span of spans) {
+			const number = maths.push(joined[span.from] === '$') - 1
+			for (let i = span.from; i < span.to; i++) {
+				while (k + 1 < starts.length && starts[k + 1] <= i) k++
+				const position = segments[k].from + (i - starts[k])
+				if (position < segments[k].to) at[position] = number
+			}
+		}
+	}
+	const touches = anyIn(at)
+	return {
+		at,
+		isMaths: (position) => maths[at[position]],
+		touches,
+		isInside: (from, to) => to > from && at[from] !== 0 && at[from] === at[to - 1]
+	}
+}
+
+/** Answers "is anything in [from, to) marked (non-zero)?" in constant time, from prefix sums of `marked`. */
+function anyIn(marked: ArrayLike<number>): (from: number, to: number) => boolean {
+	const before = new Uint32Array(marked.length + 1)
+	for (let i = 0; i < marked.length; i++) before[i + 1] = before[i] + (marked[i] ? 1 : 0)
+	return (from, to) => before[Math.min(to, marked.length)] - before[Math.min(from, marked.length)] > 0
+}
+
+/** A mask of a text of `length` characters, 1 inside the spans. */
+function spanMask(length: number, spans: Span[]): Uint8Array {
+	const mask = new Uint8Array(length + 1)
+	for (const { from, to } of spans) mask.fill(1, from, to)
+	return mask
+}
+
+/** Scans the texts of each `oxidian-drawing` block, placed inside the block in reading order. */
+export function drawingScans(text: string): DrawingScan[] {
+	return findDrawingBlocks(text).map((block) => {
+		let next = block.contentFrom + 1
+		const last = Math.max(block.contentFrom + 1, block.to - 1)
+		const place = () => Math.min(next++, last)
+		const texts = orderedTexts(parseDrawing(block.source)).map((el) => {
+			const local = scan(el.text as string)
+			type Item = { start: number; end: number }
+			const items: Item[] = [...local.assignments, ...local.equations, ...local.references, ...local.queries]
+			// Ties: an assignment comes before a calculation at the same place (`**$r = 2 = **`), and a
+			// `{{$x = …}}` shows its value before it assigns, so `{{$x = $x + 1}}` reads the `$x` above it.
+			const shownFirst = new Set<Item>(local.references.filter((r) => r.target.kind === 'assignment'))
+			const rank = (item: Item) => (shownFirst.has(item) ? -1 : local.queries.includes(item as Query) ? 1 : 0)
+			items.sort((a, b) => a.start - b.start || rank(a) - rank(b))
+			const at = new Map<Item, number>()
+			for (const item of items) at.set(item, place())
+			const move = <T extends Item>(item: T): T => {
+				const p = at.get(item)!
+				return { ...item, start: p, end: p }
+			}
+			const placed: Scan = {
+				assignments: local.assignments.map(move),
+				equations: local.equations.map(move),
+				references: local.references.map(move),
+				queries: local.queries.map((q) => {
+					const p = at.get(q)!
+					return { ...q, start: p, end: p, answerAt: p }
+				})
+			}
+			return { id: el.id, scan: placed }
+		})
+		return { from: block.from, to: block.to, texts }
+	})
+}
+
+/**
+ * Where in `text` the value of an assignment written as a formula starts (its `=`), for a formula query
+ * found there; -1 for any other assignment.
+ */
+function formulaValueStart(text: string): (assignment: Assignment) => number {
+	return ({ expression, start, end }) => {
+		if (!expression.startsWith('=')) return -1
+		const at = text.indexOf(expression, start)
+		return at !== -1 && at < end ? at : -1
+	}
+}
+
+/** A calculation found in a line, placed in the note. */
+function toQuery(match: NonNullable<ReturnType<typeof findQuery>>, lineStart: number): Query {
+	return {
+		expression: match.expression,
+		start: lineStart + match.expressionStart,
+		end: lineStart + match.equals + 1,
+		answerAt: lineStart + match.answerAt,
+		needsSpace: match.needsSpace
+	}
+}
+
+/** A `=` formula found in a line, placed in the note. */
+function toFormulaQuery(match: FormulaMatch, lineStart: number): Query {
+	return {
+		expression: match.expression,
+		start: lineStart + match.expressionStart,
+		end: lineStart + match.end,
+		answerAt: lineStart + match.answerAt,
+		needsSpace: match.needsSpace,
+		formula: true,
+		withEquals: match.withEquals,
+		written: match.written
+	}
+}
+
+/** Character offsets [from, to) of lines `lineStart` to `lineEnd` (inclusive, 0-based), including the last newline. */
+export function lineRange(text: string, lineStart: number, lineEnd: number): [number, number] {
+	let line = 0
+	let from = lineStart === 0 ? 0 : -1
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] !== '\n') continue
+		if (line === lineEnd) return [from, i + 1]
+		line++
+		if (line === lineStart) from = i + 1
+	}
+	return [from === -1 ? text.length : from, text.length]
+}

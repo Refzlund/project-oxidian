@@ -23,7 +23,8 @@
 	  (`values-arrived`); one needing more answers than the cache keeps gets gaps past that, and ends.
 */
 
-import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from '../variables/expression'
+import { childNodes, type Node } from '../sheets/engine/parse'
+import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Resolver, type Result } from '../variables/expression'
 import { angleNames, curveParameter, parsePlotSource, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
 import type { CurveFunction } from './sampling'
 import type { RealFunction } from './marks'
@@ -157,7 +158,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null): Comp
 		const own = parameterNames[spec_.kind]
 		for (const name of own) parameters.add(name)
 		// (After its variables are known: `$x in A2` for this curve is still checked as its own.)
-		const wrong = (nodes as Node[]).flatMap((n) => bracesOf(n)).map((brace) => (brace.type === 'reference' ? resolver?.checkReference?.(brace.target) : null)).find((p) => p)
+		const wrong = (nodes as Node[]).flatMap((n) => bracesOf(n)).map((brace) => (brace.type === 'external' && brace.target ? resolver?.checkReference?.(brace.target) : null)).find((p) => p)
 		if (wrong) {
 			problems.push({ line: spec_.line, message: wrong })
 			continue
@@ -274,12 +275,8 @@ export function figureKey(figure: PlotFigure): string {
 
 /** The `{{…}}` an expression uses, each once. */
 function bracesOf(node: Node, into: Node[] = []): Node[] {
-	if (node.type === 'reference') into.push(node)
-	else if (node.type === 'unary') bracesOf(node.operand, into)
-	else if (node.type === 'binary') {
-		bracesOf(node.left, into)
-		bracesOf(node.right, into)
-	} else if (node.type === 'call') for (const arg of node.args) bracesOf(arg, into)
+	if (node.type === 'external') into.push(node)
+	else for (const child of childNodes(node)) bracesOf(child, into)
 	return into
 }
 

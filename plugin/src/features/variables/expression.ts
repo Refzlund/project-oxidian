@@ -4,11 +4,14 @@ import { chartNumber, plainForm } from '../math/coerce'
 import { eitherRich, isRich } from '../math/value'
 import { noteNumber, noteText } from '../math/value-text'
 import { binary as engineBinary } from '../sheets/engine/evaluate'
+import { childNodes, type Node } from '../sheets/engine/parse'
 import type { Scalar } from '../sheets/engine/values'
 import { isCellError } from '../sheets/model'
-import { braceTarget, findBraces, isInlineCalculation, type BraceMatch, type BraceTarget, type InlineCalculation } from './brace'
-import { variableNameSource, type ReferenceTarget } from './reference'
-import { callFunction, isFunction } from './spreadsheet-functions'
+import { braceTarget, isInlineCalculation, type BraceTarget, type InlineCalculation } from './brace'
+import type { NotationNode } from './note-syntax/grammar'
+import { noteEvaluator, noteTokens, parseNoteMaths } from './note-syntax/notations'
+import type { ReferenceTarget } from './reference'
+import { callFunction, elementwise, isFunction, noteArray, readsTrees } from './spreadsheet-functions'
 
 /**
  * A value, or why there isn't one. `from` is the note a value was read from, and
@@ -30,93 +33,18 @@ export interface Resolver {
 	 * expression's place. Without it (a resolver that has no place in a note), one is an error.
 	 */
 	calculation?(target: InlineCalculation): Result
+	/**
+	 * Whether `$name` has a value here (an error counts as one). A function that reads trees (SIMPLIFY,
+	 * SOLVE) takes a `$name` without one as an unknown (Math Q1). Without it, every name counts as assigned.
+	 */
+	isAssigned?(name: string): boolean
 }
-
-export type Node =
-	| { type: 'number'; value: number }
-	| { type: 'string'; value: string }
-	/** `TRUE` or `FALSE`, in any case, as in Sheets. */
-	| { type: 'boolean'; value: boolean }
-	| { type: 'variable'; name: string }
-	| { type: 'reference'; target: BraceTarget; raw: string }
-	| { type: 'unary'; op: '-' | '+'; operand: Node }
-	/** Arithmetic (`+ - * / % ^`), or a comparison (`< <= > >= <>`), whose value is TRUE or FALSE. */
-	| { type: 'binary'; op: string; left: Node; right: Node }
-	/** A spreadsheet function: `ROUND($total, 2)`. `name` is upper case. */
-	| { type: 'call'; name: string; args: Node[] }
 
 /** Values that parse as maths but are meant as text: dates (2026-12-08, 08/12/2026) and numbers with leading zeros (01234). */
 const looksLikeText = [/^\d{4}-\d{1,2}-\d{1,2}$/, /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/, /^0\d+$/]
 
-type Token =
-	| { type: 'number'; value: number }
-	| { type: 'string'; value: string }
-	| { type: 'boolean'; value: boolean }
-	| { type: 'variable'; name: string }
-	| { type: 'reference'; raw: string }
-	/** A function name with its opening `(`. */
-	| { type: 'function'; name: string }
-	| { type: 'op'; value: string }
-
 /** The comparison operators, as in Sheets (`=` is not one here: in a note it asks for the answer). */
 const comparisons = new Set(['<', '<=', '>', '>=', '<>'])
-
-const tokenPattern = new RegExp(
-	[
-		'\\s*(?:',
-		// E notation too (`1.26765060023e+30`), as cells read it: answers are written that way.
-		'((?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[eE][-+]?\\d+)?)', // 1 number
-		`|\\\\?\\$(${variableNameSource})`, // 2 variable
-		// `{{…}}` is found before this pattern runs (see `tokenize`), as it can hold nested `{{…}}`.
-		`|"((?:[^"\\\\]|\\\\.)*)"|'((?:[^'\\\\]|\\\\.)*)'`, // 3, 4 string
-		// A word directly followed by `(` is a function, dotted names included (`NORM.DIST`); `;` separates
-		// arguments like `,`.
-		'|([\\p{L}_][\\p{L}\\p{N}_]*(?:\\.[\\p{L}\\p{N}_]+)*)\\(', // 5 function
-		// TRUE and FALSE in any case, as Sheets reads them; not part of a longer word (`Trueman`).
-		'|([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])(?![\\p{L}\\p{N}_.])', // 6 boolean
-		'|(<=|>=|<>|[-+*/%^(),;<>])', // 7 operator
-		')'
-	].join(''),
-	'uy'
-)
-
-const leadingSpace = /\s*/y
-
-function tokenize(text: string): Token[] | null {
-	const tokens: Token[] = []
-	tokenPattern.lastIndex = 0
-	// The text's `{{…}}` by where they start, found once: looking for each one's end from where it starts
-	// made a line full of them quadratic.
-	let braces: Map<number, BraceMatch> | null = null
-	while (tokenPattern.lastIndex < text.length) {
-		const start = tokenPattern.lastIndex
-		leadingSpace.lastIndex = start
-		leadingSpace.exec(text)
-		const at = leadingSpace.lastIndex
-		if (text.startsWith('{{', at)) braces ??= new Map(findBraces(text).map((match) => [match.from, match]))
-		const brace = braces?.get(at)
-		if (brace) {
-			tokens.push({ type: 'reference', raw: brace.raw })
-			tokenPattern.lastIndex = brace.to
-			continue
-		}
-		const m = tokenPattern.exec(text)
-		if (!m || tokenPattern.lastIndex === start) {
-			if (text.slice(start).trim() === '') break
-			return null
-		}
-		if (m[1] !== undefined) tokens.push({ type: 'number', value: Number(m[1]) })
-		else if (m[2] !== undefined) tokens.push({ type: 'variable', name: m[2] })
-		else if (m[3] !== undefined) tokens.push({ type: 'string', value: m[3].replace(/\\(.)/g, '$1') })
-		else if (m[4] !== undefined) tokens.push({ type: 'string', value: m[4].replace(/\\(.)/g, '$1') })
-		else if (m[5] !== undefined) tokens.push({ type: 'function', name: m[5].toUpperCase() })
-		else if (m[6] !== undefined) tokens.push({ type: 'boolean', value: m[6].toUpperCase() === 'TRUE' })
-		else if (m[7] !== undefined) tokens.push({ type: 'op', value: m[7] === ';' ? ',' : m[7] })
-		else if (text.slice(start).trim() === '') break
-		else return null
-	}
-	return tokens
-}
 
 /**
  * Whether text is made only of note maths' pieces (numbers, variables, references, quoted text, TRUE and
@@ -124,7 +52,7 @@ function tokenize(text: string): Token[] | null {
  * `$a +` or `SUM(`, passes; LaTeX (`f(x)`, `\mathbb{R}`) and words don't.
  */
 export function readsAsNoteMaths(text: string): boolean {
-	return tokenize(text) !== null
+	return noteTokens(text) !== null
 }
 
 /**
@@ -132,125 +60,35 @@ export function readsAsNoteMaths(text: string): boolean {
  * (e.g. `Arthur`, `Hello world`) is plain text.
  */
 export function parseExpression(text: string): Node {
-	return parseStrict(text) ?? { type: 'string', value: text.trim() }
+	return parseStrict(text) ?? { type: 'string', value: text.trim(), start: 0, end: text.length }
 }
 
 /**
  * Parses text that must be maths: returns null for anything else (words, dates, `01234`).
- * Used to find calculations inside ordinary sentences.
+ * Used to find calculations inside ordinary sentences. The tree is the spreadsheet engine's, with note
+ * maths' own `%` as op `mod` (see `note-syntax/`).
  */
 export function parseStrict(text: string): Node | null {
 	if (looksLikeText.some((pattern) => pattern.test(text.trim()))) return null
-	const tokenized = tokenize(text)
-	if (!tokenized || tokenized.length === 0) return null
-	const tokens: Token[] = tokenized
-
-	let i = 0
-	const peek = () => tokens[i]
-	const isOp = (value: string) => peek()?.type === 'op' && (peek() as { value: string }).value === value
-
-	// Comparisons bind loosest, as in Sheets: `$a < $b + 1` compares $a with $b + 1.
-	function comparison(): Node | null {
-		let left = additive()
-		while (left && peek()?.type === 'op' && comparisons.has((peek() as { value: string }).value)) {
-			const op = (tokens[i++] as { value: string }).value
-			const right = additive()
-			if (!right) return null
-			left = { type: 'binary', op, left, right }
-		}
-		return left
-	}
-	function additive(): Node | null {
-		let left = multiplicative()
-		while (left && (isOp('+') || isOp('-'))) {
-			const op = (tokens[i++] as { value: string }).value
-			const right = multiplicative()
-			if (!right) return null
-			left = { type: 'binary', op, left, right }
-		}
-		return left
-	}
-	function multiplicative(): Node | null {
-		let left = unary()
-		while (left && (isOp('*') || isOp('/') || isOp('%'))) {
-			const op = (tokens[i++] as { value: string }).value
-			const right = unary()
-			if (!right) return null
-			left = { type: 'binary', op, left, right }
-		}
-		return left
-	}
-	// A sign binds looser than ^, so -2^2 is -(2^2) = -4, as in maths.
-	function unary(): Node | null {
-		if (isOp('-') || isOp('+')) {
-			const op = (tokens[i++] as { value: '-' | '+' }).value
-			const operand = unary()
-			return operand ? { type: 'unary', op, operand } : null
-		}
-		return power()
-	}
-	function power(): Node | null {
-		const base = primary()
-		if (base && isOp('^')) {
-			i++
-			const exponent = unary()
-			return exponent ? { type: 'binary', op: '^', left: base, right: exponent } : null
-		}
-		return base
-	}
-	function primary(): Node | null {
-		const token = tokens[i++]
-		if (!token) return null
-		switch (token.type) {
-			case 'number':
-				return { type: 'number', value: token.value }
-			case 'string':
-				return { type: 'string', value: token.value }
-			case 'boolean':
-				return { type: 'boolean', value: token.value }
-			case 'variable':
-				return { type: 'variable', name: token.name }
-			case 'reference': {
-				const target = braceTarget(token.raw)
-				return target ? { type: 'reference', target, raw: token.raw } : null
-			}
-			case 'function':
-				return call(token.name)
-			case 'op':
-				if (token.value !== '(') return null
-				const inner = comparison()
-				if (!inner || !isOp(')')) return null
-				i++
-				return inner
-		}
-	}
-	// The arguments after `NAME(`, up to and including the closing `)`.
-	function call(name: string): Node | null {
-		const args: Node[] = []
-		if (isOp(')')) {
-			i++
-			return { type: 'call', name, args }
-		}
-		for (;;) {
-			const arg = comparison()
-			if (!arg) return null
-			args.push(arg)
-			if (isOp(')')) {
-				i++
-				return { type: 'call', name, args }
-			}
-			if (!isOp(',')) return null
-			i++
-		}
-	}
-
-	const node = comparison()
-	return node && i === tokens.length ? node : null
+	return parseNoteMaths(text, readsTrees)
 }
 
-/** Whether a node is a calculation (an operator, variable or reference), not just a lone number, TRUE/FALSE or text. */
+/**
+ * Whether a node is a calculation (an operator, variable, reference or call), not just a lone number,
+ * TRUE/FALSE, text or value; an array literal is one when an element is (`{$a, 2}`, not `{1, 2}`).
+ */
 export function isCalculation(node: Node): boolean {
-	return node.type !== 'number' && node.type !== 'string' && node.type !== 'boolean'
+	switch (node.type) {
+		case 'number':
+		case 'string':
+		case 'boolean':
+		case 'value':
+			return false
+		case 'array':
+			return node.rows.some((row) => row.some(isCalculation))
+		default:
+			return true
+	}
 }
 
 /**
@@ -270,85 +108,129 @@ export function hasComparison(node: Node): boolean {
 
 /** Whether an expression calls a function that doesn't exist (`Smith(2020)`): in a sentence, that is prose. */
 export function callsUnknownFunction(node: Node): boolean {
-	switch (node.type) {
-		case 'call':
-			return !isFunction(node.name) || node.args.some(callsUnknownFunction)
-		case 'unary':
-			return callsUnknownFunction(node.operand)
-		case 'binary':
-			return callsUnknownFunction(node.left) || callsUnknownFunction(node.right)
-		default:
-			return false
-	}
+	if (node.type === 'call' && !isFunction(node.name)) return true
+	return childNodes(node).some(callsUnknownFunction)
 }
 
 /** The variables an expression reads: `$x`, and `{{$x}}` / `{{ThisNote$x}}` references for which `isOwn` is true. */
 export function variablesOf(node: Node, isOwn: (target: ReferenceTarget) => boolean, into = new Set<string>()): Set<string> {
-	switch (node.type) {
-		case 'variable':
-			into.add(node.name)
-			break
-		case 'reference':
-			if (node.target.kind === 'variable' && isOwn(node.target)) into.add(node.target.name)
-			break
-		case 'unary':
-			variablesOf(node.operand, isOwn, into)
-			break
-		case 'binary':
-			variablesOf(node.left, isOwn, into)
-			variablesOf(node.right, isOwn, into)
-			break
-		case 'call':
-			for (const arg of node.args) variablesOf(arg, isOwn, into)
-			break
-	}
+	if (node.type === 'variable') into.add(node.name)
+	else if (node.type === 'external') {
+		if (node.target?.kind === 'variable' && isOwn(node.target)) into.add(node.target.name)
+	} else for (const child of childNodes(node)) variablesOf(child, isOwn, into)
 	return into
 }
 
-/** An expression's value by note rules (`%` is the remainder, `+` joins text); functions run in the spreadsheet engine. */
+/**
+ * An expression's value by note rules (`%` is the remainder, `+` joins text); functions run in the
+ * spreadsheet engine, which hands each its arguments as it asks (values, thunks or trees).
+ */
 export function evaluate(node: Node, resolver: Resolver): Result {
 	switch (node.type) {
 		case 'number':
 		case 'string':
 		case 'boolean':
+		case 'value':
 			return { value: node.value }
 		case 'variable':
 			return resolver.variable(node.name)
-		case 'reference':
-			return resolveBrace(node.target, resolver)
+		case 'external': {
+			const target = node.target ?? braceTarget(node.raw)
+			return target ? resolveBrace(target, resolver) : { error: `Not a reference: {{${node.raw}}}` }
+		}
 		case 'call':
-			return callFunction(
-				node.name,
-				node.args.map((arg) => () => evaluate(arg, resolver))
-			)
+			return callFunction(node.name, node.args, resolver)
+		case 'array':
+			return noteArray(node.rows, resolver)
+		case 'equation':
+			return { error: 'An equation (==) can only be given to a function that solves it, such as SOLVE' }
+		case 'unit':
+		case 'prefix':
+		case 'postfix':
+		case 'convert': {
+			const operand = evaluate(node.operand, resolver)
+			if ('error' in operand) return operand
+			const evaluator = noteEvaluator(node)
+			return evaluator ? evaluator.value(operand.value, node) : { error: `Note maths can't work out ${notationName(node)} yet` }
+		}
+		case 'error':
+		case 'reference':
+		case 'name':
+		case 'range':
+		case 'percent':
+		case 'empty':
+			// Formula notation the note parser never makes (a cell, a named range, `50%`).
+			return { error: 'Not note maths' }
 		case 'unary': {
 			const operand = evaluate(node.operand, resolver)
 			if ('error' in operand) return operand
-			if (isRich(operand.value)) return node.op === '-' ? richResult(operate('*', -1, operand.value)) : operand
-			const n = arithmeticNumber(operand.value)
-			if (n === null) return { error: `Not a number: ${formatValue(operand.value)}` }
-			return { value: node.op === '-' ? -n : n }
+			if (Array.isArray(operand.value)) return elementwise([operand.value], ([value]) => unaryValue(node.op, value))
+			return unaryValue(node.op, operand.value)
 		}
 		case 'binary': {
 			const left = evaluate(node.left, resolver)
 			if ('error' in left) return left
 			const right = evaluate(node.right, resolver)
 			if ('error' in right) return right
-			if (comparisons.has(node.op)) return compareValues(node.op, left.value, right.value)
-			if (eitherRich(left.value, right.value)) return richBinary(node.op, left.value, right.value)
-
-			const a = arithmeticNumber(left.value)
-			const b = arithmeticNumber(right.value)
-			if (node.op === '+' && (a === null || b === null)) {
-				return { value: formatValue(left.value) + formatValue(right.value) }
+			// Arithmetic on a list or array works element by element, as in Sheets (`{1, 2} + 1` is `{2, 3}`;
+			// Math Q8), never on the text of the whole list: `{1, 2} + 1` once joined into `1, 21`. Two cases
+			// keep what they meant before F4, as only a wrong old answer may change (Math Q10): with text on
+			// either side, `+` joins the whole list as text (`"Scores: " + $list` is `Scores: 1, 2, 3`) and any
+			// other operator is the error it was; and a comparison is an error, as a list has no order.
+			if (elementByElement(node.op, left.value, right.value)) {
+				return elementwise([left.value, right.value], ([a, b]) => binaryValue(node.op, a, b))
 			}
-			if (a === null) return { error: `Not a number: ${formatValue(left.value)}` }
-			if (b === null) return { error: `Not a number: ${formatValue(right.value)}` }
-			if ((node.op === '/' || node.op === '%') && b === 0) return { error: 'Division by zero' }
-			const value = arithmetic(node.op, a, b)
-			if (value === null) return { error: `Unknown operator ${node.op}` }
-			return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
+			return binaryValue(node.op, left.value, right.value)
 		}
+	}
+}
+
+/**
+ * Whether a binary operator works on its operands element by element: one is a list or array, neither is
+ * text, and the operator is arithmetic, not a comparison. A list's own text elements still join in their
+ * place (`{1, "a"} + 1` is `2, a1`), as `+` joins a text and a number.
+ */
+function elementByElement(op: string, left: unknown, right: unknown): boolean {
+	if (comparisons.has(op) || typeof left === 'string' || typeof right === 'string') return false
+	return Array.isArray(left) || Array.isArray(right)
+}
+
+/** `-value` or `+value` by note rules, for one value (`elementwise` hands over a list's elements one by one). */
+function unaryValue(op: '-' | '+', value: unknown): Result {
+	if (isRich(value)) return op === '-' ? richResult(operate('*', -1, value)) : { value }
+	const n = arithmeticNumber(value)
+	if (n === null) return { error: `Not a number: ${formatValue(value)}` }
+	return { value: op === '-' ? -n : n }
+}
+
+/** A binary operator by note rules (`%` the remainder, `+` joining text), for one value on each side. */
+function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
+	if (comparisons.has(nodeOp)) return compareValues(nodeOp, left, right)
+	// The value core and the messages call the remainder by its symbol.
+	const op = nodeOp === 'mod' ? '%' : nodeOp
+	if (eitherRich(left, right)) return richBinary(op, left, right)
+
+	const a = arithmeticNumber(left)
+	const b = arithmeticNumber(right)
+	if (op === '+' && (a === null || b === null)) return { value: formatValue(left) + formatValue(right) }
+	if (a === null) return { error: `Not a number: ${formatValue(left)}` }
+	if (b === null) return { error: `Not a number: ${formatValue(right)}` }
+	if ((op === '/' || op === '%') && b === 0) return { error: 'Division by zero' }
+	const value = arithmetic(op, a, b)
+	if (value === null) return { error: `Unknown operator ${op}` }
+	return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
+}
+
+/** A note-only node's notation, for the message when no notation works it out: `the postfix !`, `units`. */
+function notationName(node: NotationNode): string {
+	switch (node.type) {
+		case 'prefix':
+		case 'postfix':
+			return `the ${node.type} ${node.op}`
+		case 'unit':
+			return 'units'
+		case 'convert':
+			return 'unit conversion'
 	}
 }
 
