@@ -12,6 +12,10 @@ import { workerOnlyModules } from '../../../scripts/math-worker'
 
 const srcDir = join(import.meta.dirname, '../..')
 
+// → NOTE: both censuses read every source file, so their cost grows with the repo, not with a change. About
+// 0.5 s alone, but over the 5 s default under a loaded full-suite run, so they get their own budget.
+const censusTimeoutMs = 30_000
+
 /** A static, dynamic or CommonJS import of either library (or a path inside it). */
 const libraryImport = /\bfrom\s+['"](mathjs|nerdamer)(\/[^'"]*)?['"]|\bimport\(\s*['"](mathjs|nerdamer)\b|\brequire\(\s*['"](mathjs|nerdamer)\b/
 
@@ -33,12 +37,12 @@ async function filesMatching(pattern: RegExp): Promise<string[]> {
 test('only engines/jobs imports mathjs or nerdamer', async () => {
 	// The job files are listed rather than skipped, so the check is shown to see an import when there is one.
 	expect(await filesMatching(libraryImport)).toEqual(['features/math/engines/jobs/calculus.ts', 'features/math/engines/jobs/mathjs.ts', 'features/math/engines/jobs/nerdamer.ts'])
-})
+}, censusTimeoutMs)
 
 test('only the worker imports job files or the worker code by value', async () => {
 	const importers = await filesMatching(workerCodeImport)
 	expect(importers.filter((file) => !/^features\/math\/(worker|engines\/jobs)\//.test(file))).toEqual([])
-})
+}, censusTimeoutMs)
 
 test('the source check tells a value import from a type import', () => {
 	const fires = (text: string) => workerCodeImport.test(text)
