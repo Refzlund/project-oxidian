@@ -8,7 +8,7 @@ import { cellAt, mergeCells, setFormat, setStyle } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { findSheetBlocks, parseSheet, sheetBlock } from './format'
-import type { CellStyle, NumberFormat, Spreadsheet } from './model'
+import type { CellComment, CellStyle, NumberFormat, Spreadsheet } from './model'
 import { tableToBlockEdit } from './sheet-blocks'
 import { applyEdits, type MarkersFor, noteStyles, sheetReading, spreadsheetToMarkdown, styledTableEdits, tableToSpreadsheet, turnIntoTableQuestion } from './table-convert'
 
@@ -376,7 +376,7 @@ describe('comments on table cells and sheet cells', () => {
 
 	test('sheet → table: a comment-only cell outside the values is in the table; a malformed thread id is left out', () => {
 		const s = spreadsheetWith({ A1: 'Item', A2: 'x' })
-		const commented: Spreadsheet = { ...s, cells: [...s.cells, { sheet: 's1', cell: 'B3', comments: [{ thread: B }, { thread: 'nope' }, 'junk'] }] }
+		const commented: Spreadsheet = { ...s, cells: [...s.cells, { sheet: 's1', cell: 'B3', comments: [{ thread: B }, { thread: 'nope' }, 'junk' as unknown as CellComment] }] }
 		const markdown = spreadsheetToMarkdown(commented, sheetReading(commented, new Workbook(commented)))
 		expect(markdown.split('\n')[3]).toBe(`|  | <oc-${B}></oc-${B}> |`)
 	})
