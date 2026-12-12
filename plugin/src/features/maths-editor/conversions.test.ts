@@ -358,6 +358,7 @@ describe('typing in a field', () => {
 		expect(await typed('2+D(x')).toBe('2+\\operatorname{D}\\left(x\\right)')
 		// A template whose first box is a bound gives way (`sum(`), one whose box is the bracket's doesn't.
 		expect(await typed('sum(1')).toBe('\\operatorname{SUM}\\left(1\\right)')
+		expect(await typed('int(2')).toBe('\\operatorname{INT}\\left(2\\right)')
 		expect(await typed('sqrt(2')).toBe('\\sqrt{\\left(2\\right)}')
 	})
 
@@ -376,6 +377,9 @@ describe('typing in a field', () => {
 		expect(await typed('(2+3) km ')).toBe('\\left(2+3\\right)\\,\\mathrm{km}')
 		expect(await typed('2 m ')).toBe('2\\,\\mathrm{m}')
 		expect(await typed('2m+')).toBe('2m+')
+		// Glued to a bracket, or to a number typed after a space: still no space before the letter itself.
+		expect(await typed('(2+3)m+')).toBe('\\left(2+3\\right)m+')
+		expect(await typed('1+ 2m+')).toBe('1+2m+')
 		expect(await typed('x km ')).toBe('xkm')
 		expect(await typed('5 km->mi ')).toBe('5\\,\\mathrm{km}\\to\\mathrm{mi}')
 	})
