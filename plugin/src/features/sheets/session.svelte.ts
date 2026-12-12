@@ -27,7 +27,7 @@ import { editText } from './number-format'
 import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
-import { effectiveFormat, shownText } from './display'
+import { effectiveFormat, shownText, shownValue } from './display'
 import { seededSource, seedOf, type VolatileSource } from '../variables/volatile'
 import { selectionStats, statusText } from './stats'
 import { savedRanges, type SavedSheetView } from './view-store'
@@ -40,7 +40,6 @@ import type { SeriesSettings } from './fill'
 import type { LinkTarget } from './link-suggest'
 import type { BraceSource } from '../variables/brace-suggest'
 import { filterHiddenRows } from './filter'
-import { shownInCell } from '../math/value-text'
 import { enteredInput, typedText, typeIntoList, typeIntoSelection } from './typed-entry'
 
 /** A rendered cell text, kept for as long as it is cached. */
@@ -399,10 +398,10 @@ export class SheetSession {
 		return this.workbook.value(sheetId, row, col)
 	}
 
-	/** The text a cell shows on a sheet (the tab shown by default): its value in its number format. */
+	/** The text a cell shows on a sheet (the tab shown by default): its value in its number format, typed maths as written. */
 	shown(row: number, col: number, sheetId = this.sheetId): string {
 		const cell = this.cellAt(row, col, sheetId)
-		return shownInCell(this.value(row, col, sheetId), effectiveFormat(cell, (r, c) => this.cellAt(r, c, sheetId))).text
+		return shownValue(cell?.input, this.value(row, col, sheetId), effectiveFormat(cell, (r, c) => this.cellAt(r, c, sheetId))).text
 	}
 
 	/**

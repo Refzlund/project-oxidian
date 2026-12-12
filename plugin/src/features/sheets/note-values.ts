@@ -11,13 +11,12 @@
 
 import { formatCell } from './address'
 import { cellMap } from './edit'
-import { effectiveFormat } from './display'
+import { effectiveFormat, shownValue } from './display'
 import type { Workbook } from './engine/workbook'
 import { valuesSection, writeSheetNote, type DisplayText } from './format'
 import { isBusy, type CellData, type Spreadsheet } from './model'
-import { shownInCell } from '../math/value-text'
 
-/** The text each cell shows (its value in its number format; `#N/A` while it waits for an answer), for a spreadsheet and its calculated workbook. */
+/** The text each cell shows (its value in its number format, typed maths as written; `#N/A` while it waits for an answer), for a spreadsheet and its calculated workbook. */
 export function displayText(spreadsheet: Spreadsheet, workbook: Workbook): DisplayText {
 	const sheets = new Map<string, Map<string, CellData>>()
 	const cellsOf = (sheetId: string) => {
@@ -29,7 +28,8 @@ export function displayText(spreadsheet: Spreadsheet, workbook: Workbook): Displ
 	return (sheetId, row, col) => {
 		const value = workbook.value(sheetId, row, col)
 		if (isBusy(value)) return '#N/A'
-		return shownInCell(value, effectiveFormat(cellAt(sheetId, row, col), (r, c) => cellAt(sheetId, r, c))).text
+		const cell = cellAt(sheetId, row, col)
+		return shownValue(cell?.input, value, effectiveFormat(cell, (r, c) => cellAt(sheetId, r, c))).text
 	}
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cellCss, effectiveFormat, errorReason, fillHandleRect, hasMarkdown, holdsMaths, horizontalAlign, indexBorders, insetRect, outlineInsets, shownAsMarkdown } from './display'
+import { cellCss, effectiveFormat, errorReason, fillHandleRect, hasMarkdown, holdsMaths, horizontalAlign, indexBorders, insetRect, outlineInsets, shownAsMarkdown, shownText } from './display'
 import { valueOf, workbookWith } from './engine/workbook-fixture'
 import { Axis, gridExtent } from './layout'
 import type { CellData } from './model'
@@ -67,11 +67,13 @@ describe('alignment, errors, Markdown and looks', () => {
 	test('maths, as Obsidian reads it in a note, is drawn too (by Markdown); prices are not maths', () => {
 		const shown = (input: string) => {
 			const value = valueOf(workbookWith({ A1: input }), 'A1')
-			return { value, markdown: shownAsMarkdown(input, String(value)) }
+			return { value, markdown: shownAsMarkdown(input, shownText(input, value, undefined).text) }
 		}
 		expect(shown('$x^2$')).toEqual({ value: '$x^2$', markdown: true })
 		expect(shown('area $\\pi r^2$ here')).toEqual({ value: 'area $\\pi r^2$ here', markdown: true })
-		expect(shown('$$\\frac{1}{2}$$')).toEqual({ value: '$$\\frac{1}{2}$$', markdown: true })
+		// Typed maths is the number it works out to, and is still drawn as maths.
+		expect(shown('$$\\frac{1}{2}$$')).toEqual({ value: 0.5, markdown: true })
+		expect(shown('$\\frac{1}{2}$')).toEqual({ value: 0.5, markdown: true })
 		// A price is a number; prices in a sentence aren't maths: a `$` before a space or a digit doesn't close.
 		expect(shown('$5')).toEqual({ value: 5, markdown: false })
 		expect(shown('from $5 to $6')).toEqual({ value: 'from $5 to $6', markdown: false })
