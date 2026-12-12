@@ -226,6 +226,23 @@ describe('eigenvalues and eigenvectors', () => {
 		])
 	})
 
+	test("a real matrix's eigenvalues keep its structure: exact conjugate pairs, and an odd one out real", () => {
+		// P · J₃(2) · P⁻¹: a triple eigenvalue 2 with one eigenvector, which complex steps split into three values.
+		const found = eigen(
+			pairs([
+				[0, 1, 0],
+				[3, 1, 1],
+				[23, -10, 5]
+			])
+		)!
+		const complexOnes = found.values.filter((value) => value.im !== 0)
+		expect(complexOnes.length).toBe(2)
+		expect(complexOnes[0]).toEqual(pair(complexOnes[1].re, -complexOnes[1].im))
+		const [low, high] = found.values.flatMap((value, i) => (value.im !== 0 ? [i] : []))
+		expect(found.vectors[high]).toEqual(found.vectors[low].map((entry) => pair(entry.re, -entry.im + 0)))
+		for (const value of found.values) expect(Math.hypot(value.re - 2, value.im)).toBeLessThan(1e-4)
+	})
+
 	test('a defective complex matrix: its one eigenvector twice, with no division by zero', () => {
 		const found = eigen([
 			[pair(1, 1), pair(1)],

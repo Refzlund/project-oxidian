@@ -246,7 +246,15 @@ table('EIGENVALUES and EIGENVECTORS', [
 		]
 	],
 	['=EIGENVALUES({1,2,3})', error('#VALUE!')],
-	[`=EIGENVALUES(SEQUENCE(${maxIterativeSize + 1},${maxIterativeSize + 1}))`, error('#NUM!')]
+	[`=EIGENVALUES(SEQUENCE(${maxIterativeSize + 1},${maxIterativeSize + 1}))`, error('#NUM!')],
+	// The cap is 50 (measured: about 70 ms there), pinned by number so a change to it is a decision.
+	['=ROWS(EIGENVALUES(SEQUENCE(50,50)))', 50],
+	['=EIGENVALUES(SEQUENCE(51,51))', error('#NUM!')],
+	['=EIGENVALUES({1E308,-1E308;1E308,1E308})', error('#NUM!')], // past a float's range: no size to measure rounding against
+	// A real matrix's genuine complex pair, 1 ± 1E-7i, far above rounding: not a repeated real 1.
+	['=IMAGINARY(INDEX(EIGENVALUES({1E6,0,0;0,1,-1E-7;0,1E-7,1}), 2, 1))', near(1e-7, 1e-9)],
+	['=INDEX(EIGENVALUES({1E8,0;0,1E-7}), 1, 1)', 1e-7],
+	['=INDEX(EIGENVALUES({1E13,0;0,0.1}), 1, 1)', 0.1]
 ])
 
 describe('exact and complex matrices', () => {
@@ -271,8 +279,8 @@ describe('exact and complex matrices', () => {
 	})
 
 	test('an exact pivot too small for a float still counts: it is not 0', () => {
-		const book = workbookWith({ A1: '=EXACTLY(DET({0, 1; 10^-400, 0}))', A2: '=EXACTLY(MRANK({0, 1; 10^-400, 0}))' })
-		expect(valueOf(book, 'A1')).toEqual(exact(-1n, 10n ** 400n))
+		const book = workbookWith({ A1: '=EXACTLY(DET({0, 1; 10^-330, 0}))', A2: '=EXACTLY(MRANK({0, 1; 10^-330, 0}))' })
+		expect(valueOf(book, 'A1')).toEqual(exact(-1n, 10n ** 330n))
 		expect(valueOf(book, 'A2')).toBe(2)
 	})
 
@@ -356,9 +364,24 @@ describe('exact and complex matrices', () => {
 		expect(valueOf(book, 'C1')).toMatchObject({ kind: 'exact' })
 	})
 
+	test('exact work past the bound is done in decimals: elimination, and the inverse a negative power raises first', () => {
+		// The identity times an exact 1: exact entries of one word. 20 × 20 is under the bound, 25 × 25 over it.
+		const book = workbookWith({
+			A1: '=INDEX(INV(MUNIT(20)*EXACTLY(1)), 1, 1)',
+			A2: '=INDEX(INV(MUNIT(25)*EXACTLY(1)), 1, 1)',
+			A3: '=INDEX(MPOWER(MUNIT(25)*EXACTLY(1), -1), 1, 1)',
+			A4: '=INDEX(MPOWER(MUNIT(25)*EXACTLY(1), 1), 1, 1)'
+		})
+		expect(valueOf(book, 'A1')).toEqual(exact(1n))
+		expect(valueOf(book, 'A2')).toBe(1)
+		// Its inverse would be cheap to power, but inverting it exactly is past the bound.
+		expect(valueOf(book, 'A3')).toBe(1)
+		expect(valueOf(book, 'A4')).toEqual(exact(1n))
+	})
+
 	test('an exact negative power is bounded on the inverse it powers, whose denominators hold the determinant', () => {
 		const m = '{1,-2,3,0,1;2,1,-3,1,0;0,3,1,-2,2;-1,0,2,3,-3;3,1,0,-1,2}'
-		const book = workbookWith({ A1: `=EXACTLY(MPOWER(${m}, -60))`, G1: `=EXACTLY(MPOWER(${m}, -200))` })
+		const book = workbookWith({ A1: `=EXACTLY(MPOWER(${m}, -8))`, G1: `=EXACTLY(MPOWER(${m}, -200))` })
 		expect(valueOf(book, 'A1')).toMatchObject({ kind: 'exact' })
 		// Past the bound: worked out in decimals (once 19 seconds of typing at −6000).
 		expect(typeof valueOf(book, 'G1')).toBe('number')
@@ -407,7 +430,7 @@ describe('in a note', () => {
 			' 0, 0, 1',
 			' {1, 3; 2, 4}',
 			' {-2, 1; 3/2, -1/2}',
-			' {-4; 4.5}',
+			' -4, 4.5',
 			' = {7, 10; 15, 22}',
 			' = {7, 10; 15, 22}'
 		])
@@ -423,7 +446,7 @@ describe('in a note', () => {
 		].join('\n')
 		// The last two: complex steps leave the real eigenvalue 1 with a rounding imaginary part, which is
 		// dropped; in the last its real part comes out 0.9999999999999998, which doesn't move it before 1 − i.
-		expect(answers(note)).toEqual([' -2 + 4i', ' {2; 3}', ' {-1i; 1i}', ' {1 - 1i; 1; 1 + 1i}', ' {1 - 1i; 1; 1 + 1i}'])
+		expect(answers(note)).toEqual([' -2 + 4i', ' 2, 3', ' -1i, 1i', ' 1 - 1i, 1, 1 + 1i', ' 1 - 1i, 1, 1 + 1i'])
 	})
 
 	test('a matrix answer written into the note reads back as the same matrix', () => {
@@ -442,6 +465,14 @@ describe('in a note', () => {
 			['a\\b', 3]
 		]
 		expect(formatAnswer(texts)).toBe('{"say \\"hi\\"", 1; "a\\\\b", 3}')
+		// A list keeps its flat form, a column too (Math Q10), and so do rows of different lengths, which no literal holds.
+		expect(formatAnswer([[1], [2], [3]])).toBe('1, 2, 3')
+		expect(
+			formatAnswer([
+				[1, 2],
+				[3, 4, 5]
+			])
+		).toBe('1, 2, 3, 4, 5')
 		expect(final(formatAnswer(texts))).toEqual(texts)
 	})
 })

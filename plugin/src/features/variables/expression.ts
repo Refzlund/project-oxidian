@@ -345,14 +345,16 @@ export function formatValue(value: unknown): string {
 
 /**
  * How a value shows as a calculation's answer (after its `=`, in a note or a drawing): as `formatValue` shows it,
- * except a matrix of more than one row, which shows as the array literal that reads back as the same matrix
- * (`{1, 2; 3, 4}`, a column as `{1; 2; 3}`), so its shape isn't lost. A list of one row keeps its familiar
- * `1, 2, 3` (Math Q10: an answer changes only where the old one was wrong, and only a flattened matrix was).
+ * except a matrix of more than one row and more than one column, which shows as the array literal that reads back
+ * as the same matrix (`{1, 2; 3, 4}`), as flattening it into `1, 2, 3, 4` loses its shape. A list, one row or one
+ * column, keeps its familiar `1, 2, 3` (Math Q10: an answer changes only where the old one was wrong), and so
+ * does a list of lists of different lengths, which no literal can hold.
  * @example formatAnswer([[1, 2], [3, 4]]) // '{1, 2; 3, 4}'
  */
 export function formatAnswer(value: unknown): string {
-	const rows = Array.isArray(value) && value.length > 1 && value.every(Array.isArray) ? (value as unknown[][]) : null
-	if (!rows) return formatValue(value)
+	const isGrid = Array.isArray(value) && value.length > 1 && value.every((row) => Array.isArray(row) && row.length > 1 && row.length === value[0].length)
+	if (!isGrid) return formatValue(value)
+	const rows = value as unknown[][]
 	// Text is quoted (its `"` and `\` escaped, as note maths reads them) so the literal reads back with it as text.
 	const element = (cell: unknown) => (typeof cell === 'string' ? `"${cell.replace(/["\\]/g, '\\$&')}"` : formatValue(cell))
 	return `{${rows.map((row) => row.map(element).join(', ')).join('; ')}}`

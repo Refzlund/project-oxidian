@@ -16,14 +16,16 @@
 	  fractions); SVD takes real matrices only.
 	→ NOTE: no name here is Google Sheets' (`registry-names.test.ts`): Sheets' RANK and NORM.DIST are why the
 	  rank is MRANK; NORM is free, as Sheets has only NORM.DIST and its family.
-	→ GOTCHA: everything here runs while a note is typed. Elimination is O(n³) like Sheets' MMULT; the
-	  iterative decompositions stop at `maxIterativeSize` rows or columns rather than freeze typing.
+	→ GOTCHA: everything here runs while a note is typed. In decimals, elimination is O(n³) like Sheets'
+	  MMULT and MPOWER is bounded by `maxPowerWork`; exact work grows with its fractions, so it is costed
+	  first and past `maxExactWork` done in decimals; the iterative decompositions stop at
+	  `maxIterativeSize` rows or columns.
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
 import { define, type FunctionDefinition } from '../../sheets/engine/functions/definition'
 import { err, simplify, toMatrix, toNumber, toScalar, type Scalar, type Value } from '../../sheets/engine/values'
-import { bitLength, exactToNumber, maxExactBits } from '../kinds/exact'
+import { bitLength, exactToNumber } from '../kinds/exact'
 import { determinant, factor, identity, inverse, multiply, rank, solveFactored, transpose } from '../linear/elimination'
 import { eigen } from '../linear/eigen'
 import { complexField, entryOf, fieldFor, inField, matrixAnswer, realField, type Entries, type Entry, type Field } from '../linear/field'
@@ -124,13 +126,81 @@ function tooLarge(matrix: Entries, fn: string): CellError | null {
 */
 
 /**
- * Runs a calculation in the field its matrices call for (`fieldFor`), with each matrix read into it.
+ * Runs a calculation in the field its matrices call for (`fieldFor`), with each matrix read into it; an exact
+ * calculation whose work (`work`) is past `maxExactWork` runs in decimals instead.
  * @param run - the calculation, written once for every field
+ * @param work - its exact work, from the widest number's bits and whether every number is whole (`exactWork`)
  */
-function inItsField<R>(matrices: readonly Entries[], run: <T>(field: Field<T>, ...read: T[][][]) => R): R {
-	const field = fieldFor(matrices) as Field<unknown>
+function inItsField<R>(matrices: readonly Entries[], run: <T>(field: Field<T>, ...read: T[][][]) => R, work: ExactWork): R {
+	let field = fieldFor(matrices) as Field<unknown>
+	if (field.kind === 'exact' && exactWork(matrices, work) > maxExactWork) field = realField as Field<unknown>
 	return run(field, ...matrices.map((matrix) => inField(field, matrix)))
 }
+
+/*
+	──────────────────────────────
+	          Exact work
+	──────────────────────────────
+	Exact fractions grow as they are worked with, and each operation reduces one by a gcd, so an exact answer
+	can cost far more than the same answer in decimals: a 40 × 40 exact inverse once took a second. Every exact
+	calculation is costed before it runs; past `maxExactWork` it is worked out in decimals instead, as any
+	other answer is (Math Q5).
+*/
+
+/**
+ * The most exact work done while a note is typed, in units of one exact product of small whole numbers, about
+ * 0.5 µs: so about 25 ms. Measured on a desktop: an exact 20 × 20 inverse (78,000 units) took 49 ms, a 15 × 15
+ * one (18,500) 14 ms, a 50 × 50 product (125,000) 57 ms.
+ */
+const maxExactWork = 50_000
+
+/** A calculation's exact work from its numbers' widest bits and whether all of them are whole. */
+type ExactWork = (bits: number, whole: boolean) => number
+
+/**
+ * The cost of one exact operation on numbers of so many bits, in `maxExactWork`'s units: a whole number's
+ * product grows with its words; a fraction's, with their square, as its gcd does.
+ */
+function exactOperation(bits: number, whole: boolean): number {
+	const words = Math.max(1, bits / 64)
+	return whole ? words : words ** 2
+}
+
+/** The exact work of a calculation over matrices (`ExactWork`), from their widest number. */
+function exactWork(matrices: readonly Entries[], work: ExactWork): number {
+	let bits = 1
+	let whole = true
+	for (const matrix of matrices) {
+		for (const row of matrix) {
+			for (const entry of row) {
+				// Only exact values and whole floats reach an exact field (`fieldFor`).
+				const value = typeof entry === 'number' ? { num: BigInt(entry), den: 1n } : (entry as Exact)
+				bits = Math.max(bits, bitLength(value.num) + bitLength(value.den))
+				whole &&= value.den === 1n
+			}
+		}
+	}
+	return work(bits, whole)
+}
+
+/**
+ * Elimination's exact work on an n × n matrix: n³ operations on numbers that grow to about n times the
+ * entries' bits (Hadamard's bound on a determinant), fractions all once anything is divided. Each costs about
+ * four products of whole numbers, as measured (a sum of fractions is three products and a gcd).
+ */
+const eliminationWork =
+	(size: number): ExactWork =>
+	(bits) =>
+		4 * size ** 3 * exactOperation(size * bits, false)
+
+/** A product's exact work: rows × inner × columns operations on numbers twice the entries' bits. */
+const productWork =
+	(rows: number, inner: number, cols: number): ExactWork =>
+	(bits, whole) =>
+		rows * inner * cols * exactOperation(2 * bits + Math.log2(inner), whole)
+
+/** Work too small to cost: a handful of operations (a trace, a dot or a cross product). */
+const littleWork: ExactWork = () => 0
 
 /** A matrix as an answer: 1×1 as its one value, and an element that isn't finite as `#NUM!`. */
 function answer<T>(field: Field<T>, matrix: T[][]): Value {
@@ -192,11 +262,17 @@ function matmul(args: Value[]): Value {
 			return err('#VALUE!', `Function MATMUL ${left} has ${columns} columns but parameter ${i + 1} has ${rows} rows. They must be equal.`)
 		}
 	}
-	return inItsField(matrices, (field, first, ...rest) =>
-		answer(
-			field,
-			rest.reduce((product, next) => multiply(field, product, next), first)
-		)
+	// Each product of the chain, on numbers widening as it goes.
+	const work: ExactWork = (bits, whole) =>
+		matrices.slice(1).reduce((total, next, i) => total + productWork(matrices[0].length, next.length, next[0].length)((i + 1) * bits, whole), 0)
+	return inItsField(
+		matrices,
+		(field, first, ...rest) =>
+			answer(
+				field,
+				rest.reduce((product, next) => multiply(field, product, next), first)
+			),
+		work
 	)
 }
 
@@ -206,13 +282,6 @@ function matmul(args: Value[]): Value {
  * answer is `#NUM!`.
  */
 const maxPowerWork = 8_000_000
-
-/**
- * How much work an exact MPOWER does (`exactPowerWork`), about 25 ms at most as measured; past it, or past
- * `maxExactBits` in its answer's numbers, the power is worked out in decimals instead, as any other answer is
- * (Math Q5).
- */
-const maxExactPowerWork = 5_000_000
 
 /** MPOWER: a square matrix to a whole power, by repeated squaring; a negative power is of the inverse. */
 function mpower(args: Value[]): Value {
@@ -227,35 +296,36 @@ function mpower(args: Value[]): Value {
 		return err('#NUM!', `Function MPOWER: a ${size} × ${size} matrix to the power ${power} is too much work to do while a note is typed.`)
 	}
 
-	return inItsField([matrix], (field, read) => {
-		const base = power < 0 ? inverse(field, read) : read
-		if (!base) return err('#NUM!', 'Function MPOWER: the matrix is singular, so it has no negative powers.')
-		// Measured on the matrix actually powered: an inverse's fractions carry the determinant in their denominators.
-		if (field.kind === 'exact' && exactPowerWork(base as unknown as Exact[][], Math.abs(power), steps) > maxExactPowerWork) {
-			return powerOf(
-				realField,
-				(base as unknown as Exact[][]).map((row) => row.map(exactToNumber)),
-				Math.abs(power)
-			)
-		}
-		return powerOf(field, base, Math.abs(power))
-	})
+	// A negative power first inverts, which is elimination's work; the power's own is costed on the inverse below.
+	return inItsField(
+		[matrix],
+		(field, read) => {
+			const base = power < 0 ? inverse(field, read) : read
+			if (!base) return err('#NUM!', 'Function MPOWER: the matrix is singular, so it has no negative powers.')
+			// Measured on the matrix actually powered: an inverse's fractions carry the determinant in their denominators.
+			if (field.kind === 'exact' && exactPowerWork(base as unknown as Exact[][], Math.abs(power), steps) > maxExactWork) {
+				return powerOf(
+					realField,
+					(base as unknown as Exact[][]).map((row) => row.map(exactToNumber)),
+					Math.abs(power)
+				)
+			}
+			return powerOf(field, base, Math.abs(power))
+		},
+		power < 0 ? eliminationWork(size) : littleWork
+	)
 }
 
 /**
- * The work of an exact power (`maxExactPowerWork`'s measure), or Infinity when its numbers would pass
- * `maxExactBits`. Written as M / d, d the lcm of its denominators and M whole, the matrix to the power p is
- * Mᵖ / dᵖ, whose numbers have at most p · (log₂ n + bits of M's largest + bits of d) bits. Each of the n³
- * products per step costs about their 64-bit words; with fractions, about their square, as every step
- * reduces them by a gcd (the cost the inverse's denominators brought: 19 s for a 5 × 5 to the power −6000).
+ * The exact work of a whole power of a matrix of exact values (`maxExactWork`'s units). Written as M / d, d the lcm of its denominators and M whole, the matrix to the power
+ * p is Mᵖ / dᵖ, whose numbers have at most p · (log₂ n + bits of M's largest + bits of d) bits; each step is n³
+ * operations on them (the inverse's denominators once made a 5 × 5 to the power −6000 take 19 s).
  */
 function exactPowerWork(matrix: Exact[][], power: number, steps: number): number {
 	const common = matrix.flat().reduce((lcm, value) => (lcm / gcd(lcm, value.den)) * value.den, 1n)
 	const widest = Math.max(...matrix.flat().map((value) => bitLength((value.num * common) / value.den)))
 	const bits = power * (Math.log2(matrix.length) + widest + bitLength(common))
-	if (bits > maxExactBits) return Number.POSITIVE_INFINITY
-	const words = bits / 64
-	return matrix.length ** 3 * steps * (common === 1n ? words : words ** 2)
+	return matrix.length ** 3 * steps * exactOperation(bits, common === 1n)
 }
 
 /** A square matrix to a whole power of at least 0 in a field, by repeated squaring, as an answer. */
@@ -279,31 +349,35 @@ function powerOf<T>(field: Field<T>, matrix: T[][], power: number): Value {
 function det(args: Value[]): Value {
 	const matrix = squareArgument(args[0], 'DET')
 	if (isCellError(matrix)) return matrix
-	return inItsField([matrix], (field, read) => field.scalar(determinant(field, read)))
+	return inItsField([matrix], (field, read) => field.scalar(determinant(field, read)), eliminationWork(matrix.length))
 }
 
 /** INV: the inverse of a square matrix, or `#NUM!` when it is singular. */
 function inv(args: Value[]): Value {
 	const matrix = squareArgument(args[0], 'INV')
 	if (isCellError(matrix)) return matrix
-	return inItsField([matrix], (field, read) => {
-		const inverted = inverse(field, read)
-		return inverted ? answer(field, inverted) : err('#NUM!', 'Function INV: the matrix is singular, so it has no inverse.')
-	})
+	return inItsField(
+		[matrix],
+		(field, read) => {
+			const inverted = inverse(field, read)
+			return inverted ? answer(field, inverted) : err('#NUM!', 'Function INV: the matrix is singular, so it has no inverse.')
+		},
+		eliminationWork(matrix.length)
+	)
 }
 
 /** TRACE: the sum of a square matrix's diagonal. */
 function trace(args: Value[]): Value {
 	const matrix = squareArgument(args[0], 'TRACE')
 	if (isCellError(matrix)) return matrix
-	return inItsField([matrix], (field, read) => field.scalar(read.reduce((total, row, i) => field.add(total, row[i]), field.zero)))
+	return inItsField([matrix], (field, read) => field.scalar(read.reduce((total, row, i) => field.add(total, row[i]), field.zero)), littleWork)
 }
 
 /** MRANK: how many rows (or columns) of a matrix are independent. */
 function mrank(args: Value[]): Value {
 	const matrix = matrixArgument(args[0], 'MRANK', 1)
 	if (isCellError(matrix)) return matrix
-	return inItsField([matrix], (field, read) => rank(field, read))
+	return inItsField([matrix], (field, read) => rank(field, read), eliminationWork(Math.max(matrix.length, matrix[0].length)))
 }
 
 /** LINSOLVE: the x that solves Ax = b for a square A that isn't singular; b may hold several right-hand sides. */
@@ -318,12 +392,16 @@ function linsolve(args: Value[]): Value {
 	if (rhs.length !== matrix.length) {
 		return err('#VALUE!', `Function LINSOLVE parameter 1 has ${matrix.length} rows but parameter 2 has ${rhs.length}. They must be equal.`)
 	}
-	return inItsField([matrix, rhs], (field, a, b) => {
-		const factored = factor(field, a)
-		if (factored.singular) return err('#NUM!', 'Function LINSOLVE: the matrix is singular, so the system has no single solution.')
-		const solution = solveFactored(field, factored, b)
-		return answer(field, across ? transpose(field, solution) : solution)
-	})
+	return inItsField(
+		[matrix, rhs],
+		(field, a, b) => {
+			const factored = factor(field, a)
+			if (factored.singular) return err('#NUM!', 'Function LINSOLVE: the matrix is singular, so the system has no single solution.')
+			const solution = solveFactored(field, factored, b)
+			return answer(field, across ? transpose(field, solution) : solution)
+		},
+		eliminationWork(Math.max(matrix.length, rhs[0].length))
+	)
 }
 
 /*
@@ -344,8 +422,10 @@ function dot(args: Value[]): Value {
 	if (left.entries.length !== right.entries.length) {
 		return err('#VALUE!', `Function DOT parameter 1 has ${left.entries.length} values but parameter 2 has ${right.entries.length}. They must be equal.`)
 	}
-	return inItsField([[left.entries], [right.entries]], (field, [a], [b]) =>
-		field.scalar(a.reduce((total, value, i) => field.add(total, field.mul(field.conj(value), b[i])), field.zero))
+	return inItsField(
+		[[left.entries], [right.entries]],
+		(field, [a], [b]) => field.scalar(a.reduce((total, value, i) => field.add(total, field.mul(field.conj(value), b[i])), field.zero)),
+		productWork(1, left.entries.length, 1)
 	)
 }
 
@@ -358,11 +438,15 @@ function cross(args: Value[]): Value {
 	for (const [position, vector] of [left, right].entries()) {
 		if (vector.entries.length !== 3) return err('#VALUE!', `Function CROSS parameter ${position + 1} must have 3 values. It has ${vector.entries.length}.`)
 	}
-	return inItsField([[left.entries], [right.entries]], (field, [a], [b]) => {
-		const part = (i: number, j: number) => field.sub(field.mul(a[i], b[j]), field.mul(a[j], b[i]))
-		const product = [part(1, 2), part(2, 0), part(0, 1)]
-		return answer(field, left.column ? product.map((value) => [value]) : [product])
-	})
+	return inItsField(
+		[[left.entries], [right.entries]],
+		(field, [a], [b]) => {
+			const part = (i: number, j: number) => field.sub(field.mul(a[i], b[j]), field.mul(a[j], b[i]))
+			const product = [part(1, 2), part(2, 0), part(0, 1)]
+			return answer(field, left.column ? product.map((value) => [value]) : [product])
+		},
+		littleWork
+	)
 }
 
 /*
@@ -465,21 +549,25 @@ function lu(args: Value[]): Value {
 	if (isCellError(matrix)) return matrix
 	const part = partArgument(args, 1, 'LU', ['L', 'U', 'P'])
 	if (isCellError(part)) return part
-	return inItsField([matrix], (field, read) => {
-		const { lu: combined, order } = factor(field, read)
-		const rows = read.length
-		const steps = Math.min(rows, read[0].length)
-		if (part === 'P') return simplify(order.map((from) => order.map((_, col) => (col === from ? 1 : 0))))
-		if (part === 'L')
+	return inItsField(
+		[matrix],
+		(field, read) => {
+			const { lu: combined, order } = factor(field, read)
+			const rows = read.length
+			const steps = Math.min(rows, read[0].length)
+			if (part === 'P') return simplify(order.map((from) => order.map((_, col) => (col === from ? 1 : 0))))
+			if (part === 'L')
+				return answer(
+					field,
+					combined.map((row, i) => row.slice(0, steps).map((value, j) => (j < i ? value : j === i ? field.one : field.zero)))
+				)
 			return answer(
 				field,
-				combined.map((row, i) => row.slice(0, steps).map((value, j) => (j < i ? value : j === i ? field.one : field.zero)))
+				combined.slice(0, steps).map((row, i) => row.map((value, j) => (j >= i ? value : field.zero)))
 			)
-		return answer(
-			field,
-			combined.slice(0, steps).map((row, i) => row.map((value, j) => (j >= i ? value : field.zero)))
-		)
-	})
+		},
+		eliminationWork(Math.max(matrix.length, matrix[0].length))
+	)
 }
 
 /** QR: one part of A = QR, "Q" (orthonormal columns) or "R" (upper triangular, diagonal ≥ 0), reduced as NumPy's. */

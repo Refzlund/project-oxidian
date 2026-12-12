@@ -10,14 +10,14 @@
 	  where an eigenvalue repeats (the identity's are the unit vectors).
 	- **Any other**, complex ones included: the Schur form A = QTQᴴ, T upper triangular, by Hessenberg
 	  reduction and shifted QR steps in complex arithmetic; T's diagonal holds the eigenvalues, and each
-	  eigenvector is found by back substitution in T (as LAPACK's ZTREVC does). A real matrix's complex
-	  eigenvalues come in conjugate pairs.
+	  eigenvector is found by back substitution in T (as LAPACK's ZTREVC does).
 
-	→ KEY: a part that is rounding is 0: below 64 machine epsilons of the matrix's size, which no backward-
-	  stable method resolves (so `EIGENVALUES({1, 2, 3; 4, 5, 6; 7, 8, 9})` has 0, not 1.6E-16, while
-	  `{1E6, 0; 0, 1E-7}` keeps its 1E-7), and for a real matrix's eigenvalue an imaginary part below 1E-12 of
-	  it, which complex QR steps leave in real eigenvalues.
-	→ KEY: a real matrix's real eigenvalue has a real eigenvector (`realEigenvectors`), as NumPy gives.
+	→ KEY: a part below n machine epsilons of the matrix's size (its backward error, what any stable method
+	  leaves) is 0: `EIGENVALUES({1, 2, 3; 4, 5, 6; 7, 8, 9})` has 0, not 1.6E-16, while `{1E8, 0; 0, 1E-7}`
+	  keeps its 1E-7.
+	→ KEY: a real matrix's answers keep a real matrix's structure, which complex steps only approximate: its
+	  non-real eigenvalues come as exact conjugate pairs (`conjugatePairs`; one left over is real), and its
+	  real eigenvalues have real eigenvectors (`realEigenvectors`), as NumPy gives.
 	→ GOTCHA: a matrix without enough independent eigenvectors (`{1, 1; 0, 1}`, "defective") gives columns
 	  that repeat, as LAPACK and NumPy do: there is no eigenvector to give.
 	→ NOTE: each vector's sign (its phase, for complex ones) is chosen so its largest entry is real and
@@ -58,14 +58,17 @@ const stepsPerValue = 60
 
 /**
  * The eigenvalues and eigenvectors of a square matrix (the header says how).
- * @returns null when the QR steps don't converge, which no matrix met in testing does
+ * @returns null when the QR steps don't converge (no matrix met in testing), or an entry is too large to measure
  */
 export function eigen(matrix: Pair[][]): Eigen | null {
 	const real = matrix.every((row) => row.every((value) => value.im === 0))
 	const symmetric = real && matrix.every((row, i) => row.every((value, j) => value.re === matrix[j][i].re))
+	const size = frobenius(matrix)
+	// Entries past a float's range (1E308) leave no size to measure rounding against.
+	if (!Number.isFinite(size)) return null
 	const found = symmetric ? jacobi(matrix.map((row) => row.map((value) => value.re))) : schur(matrix)
 	if (!found) return null
-	return tidy(found, frobenius(matrix), real)
+	return tidy(found, size, real)
 }
 
 /*
@@ -255,15 +258,6 @@ function schurVector(t: Pair[][], q: Pair[][], k: number): Pair[] {
 	──────────────────────────────
 */
 
-/** How far rounding reaches, in machine epsilons of the matrix's size: a part below it is 0, as no backward-stable method resolves less. */
-const noiseEpsilons = 64
-
-/**
- * How large an imaginary part complex QR steps may leave in a real matrix's real eigenvalue, next to the matrix's
- * size: more than `noiseEpsilons` allows, as an eigenvalue's own conditioning magnifies its rounding.
- */
-const imaginaryRounding = 1e-12
-
 /** How close two real parts may be, relative to themselves (plus rounding), and still count as the same. */
 const sameRealPart = 1e-9
 
@@ -283,12 +277,9 @@ interface EigenPair {
  * @param real - whether the matrix is real
  */
 function tidy({ values, vectors }: Eigen, size: number, real: boolean): Eigen {
-	const scale = size || 1
-	const noise = noiseEpsilons * epsilon * scale
-	const pairs: EigenPair[] = values.map((value, i) => ({
-		value: pair(rounding(value.re, noise), rounding(value.im, imaginaryRounding * scale)),
-		vector: vectors[i]
-	}))
+	const noise = values.length * epsilon * (size || 1)
+	const pairs: EigenPair[] = values.map((value, i) => ({ value: pair(rounding(value.re, noise), rounding(value.im, noise)), vector: vectors[i] }))
+	if (real) conjugatePairs(pairs)
 	// Real parts within rounding of each other count as equal, so 1 − i, 1 and 1 + i keep that order: rounding can
 	// leave the real one at 0.9999999999999998, which would otherwise seat it before 1 − i.
 	pairs.sort((a, b) => (sameReal(a.value.re, b.value.re, noise) ? a.value.im - b.value.im : a.value.re - b.value.re))
@@ -298,6 +289,33 @@ function tidy({ values, vectors }: Eigen, size: number, real: boolean): Eigen {
 
 /** A part that is rounding next to a tolerance, as 0. */
 const rounding = (part: number, tolerance: number): number => (Math.abs(part) <= tolerance ? 0 : part)
+
+/**
+ * Makes a real matrix's non-real eigenvalues exact conjugate pairs: each, the most clearly complex first, is
+ * matched with the remaining value nearest its conjugate, and both take their mean (the second's eigenvector
+ * the conjugate of the first's, as Av̄ = λ̄v̄). One left without a partner is real: a real matrix can't have an
+ * odd number of non-real eigenvalues, so its imaginary part was rounding (a repeated eigenvalue's, as
+ * `{0, 1, 0; 3, 1, 1; 23, -10, 5}`'s triple 2 comes out). Changes the pairs.
+ */
+function conjugatePairs(pairs: EigenPair[]): void {
+	const open = pairs.filter((entry) => entry.value.im !== 0).sort((a, b) => Math.abs(b.value.im) - Math.abs(a.value.im))
+	while (open.length > 0) {
+		const first = open.shift() as EigenPair
+		const distance = (other: EigenPair) => modulus(minus(other.value, conjugate(first.value)))
+		const nearest = open.reduce<EigenPair | null>((best, other) => (best === null || distance(other) < distance(best) ? other : best), null)
+		if (!nearest) {
+			first.value = pair(first.value.re)
+			continue
+		}
+		open.splice(open.indexOf(nearest), 1)
+		const re = (first.value.re + nearest.value.re) / 2
+		const im = (Math.abs(first.value.im) + Math.abs(nearest.value.im)) / 2
+		const sign = first.value.im > 0 ? 1 : -1
+		first.value = pair(re, sign * im)
+		nearest.value = pair(re, -sign * im)
+		nearest.vector = first.vector.map(conjugate)
+	}
+}
 
 /** Whether two real parts count as the same: within `sameRealPart` of the larger, plus rounding. */
 const sameReal = (a: number, b: number, noise: number): boolean => Math.abs(a - b) <= sameRealPart * Math.max(Math.abs(a), Math.abs(b)) + noise
@@ -359,6 +377,8 @@ function unitVector(vector: Pair[]): Pair[] {
 	const phase = scaled(conjugate(lead), 1 / (modulus(lead) || 1))
 	const turned = vector.map((value) => times(value, phase))
 	const length = Math.hypot(...turned.map(modulus)) || 1
-	const noise = noiseEpsilons * epsilon
+	// Wider than an eigenvalue's: a defective eigenvalue's back substitution divides by eps·‖T‖ (`schurVector`),
+	// which leaves a few epsilons, not one, beside the vector's 1.
+	const noise = 64 * epsilon
 	return turned.map((value) => pair(rounding(value.re / length, noise), rounding(value.im / length, noise)))
 }

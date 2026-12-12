@@ -17,7 +17,6 @@
 
 import { determinant, identity, inverse } from '../../../math/linear/elimination'
 import { realField } from '../../../math/linear/field'
-import { maxCols, maxRows } from '../../address'
 import { isCellError, type CellError } from '../../model'
 import { err, rangeNumber, toMatrix, toNumber, toScalar, toText, type Matrix, type Value } from '../values'
 import { maxArrayCells } from './array'
@@ -105,7 +104,10 @@ function munit(args: Value[]): Value {
 	const whole = Math.trunc(size)
 	if (whole < 1) return err('#VALUE!', `Function MUNIT parameter 1 value is ${size}. It should be greater than or equal to 1.`)
 	// Checked before building it, as SEQUENCE does: a matrix past the grid can't spill, and would only use up memory.
-	if (whole > maxRows || whole > maxCols || whole * whole > maxArrayCells) return err('#NUM!', `MUNIT would return ${whole} × ${whole} cells, more than a sheet can hold.`)
+	// (The cell limit is the one that binds: √10,000,000 is far inside a sheet's rows and columns.)
+	if (whole * whole > maxArrayCells) {
+		return err('#NUM!', `Function MUNIT parameter 1 value is ${whole}: a ${whole} × ${whole} matrix is more cells than a sheet can hold.`)
+	}
 	return whole === 1 ? 1 : identity(realField, whole)
 }
 
