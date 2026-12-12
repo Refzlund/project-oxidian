@@ -52,6 +52,16 @@ export interface PageRemap {
 	pages: (PageNumber | null)[]
 	/** SHA-256 (hex) of the PDF this remap produced. */
 	sha256: string
+	/**
+	 * SHA-256 (hex) of the PDF it was applied to, when known. A device still holding that PDF (the note synced
+	 * first) then waits for the new one instead of taking it for a changed PDF and re-placing by quote.
+	 */
+	fromSha256?: string
+	/**
+	 * Set when no page tool made it: the PDF itself changed and annotations were re-placed by their quotes, the
+	 * table being the page shift they revealed. Recorded so every device knows the old PDF is behind.
+	 */
+	replaced?: true
 }
 
 /** The first line of an `oxidian-pdf` block. */
@@ -75,6 +85,12 @@ export interface CompanionHeader {
 	[key: string]: unknown
 }
 
+/**
+ * Why an annotation couldn't be placed on a page: its page was deleted by a page tool (`page-deleted`), or its
+ * quote wasn't found again in a changed PDF (`not-found`). Listed under *Couldn't place*; never drawn on a page.
+ */
+export type UnplacedReason = 'page-deleted' | 'not-found'
+
 /** What every stored annotation has. */
 export interface AnnotationBase {
 	id: string
@@ -82,6 +98,11 @@ export interface AnnotationBase {
 	page: PageNumber
 	/** The `pageMap` version `page` is counted in. `page` and `map` always merge as one field. */
 	map: number
+	/**
+	 * Set when it couldn't be placed. `page` and `map` then stay as they were when it was last placed, and the
+	 * annotation lives in `Companion.unplaced`, not `Companion.annotations`. (Drawing elements carry it too.)
+	 */
+	unplaced?: UnplacedReason
 	/** Unknown fields from newer versions are kept. */
 	[key: string]: unknown
 }
@@ -117,21 +138,6 @@ export interface QuoteAnnotation extends AnnotationBase {
 	quote: TextQuote
 	selection?: [number, number, number, number]
 	unverified?: boolean
-}
-
-/** A comment card in the gutter, with its replies. */
-export interface CommentAnnotation extends AnnotationBase {
-	type: 'comment'
-	/** What it is about: a highlight's or element's id; missing for a point on the page. */
-	anchor?: string
-	/** Where it points when it has no anchor (user space). */
-	at?: UserPoint
-	/** Markdown. */
-	text: string
-	/** ISO time it was written. */
-	time: string
-	replies?: { text: string; time: string }[]
-	resolved?: boolean
 }
 
 /** A bookmark at a height on a page. */
@@ -179,15 +185,18 @@ export type InkAnnotation = DrawingElement & { page: PageNumber; map: number }
 export type Annotation =
 	| HighlightAnnotation
 	| QuoteAnnotation
-	| CommentAnnotation
 	| BookmarkAnnotation
 	| CoverAnnotation
 	| RedactionAnnotation
 	| FieldAnnotation
 	| InkAnnotation
 
-/** The annotation kinds that are the PDF feature's own (everything else is a drawing element). */
-export const pdfKinds = ['highlight', 'quote', 'comment', 'bookmark', 'cover', 'redaction', 'field'] as const
+/**
+ * The annotation kinds that are the PDF feature's own (everything else is a drawing element).
+ * → NOTE: comments aren't stored here: they belong to the shared comments system, which keeps its own
+ *   `<!-- oxidian-comments -->` section in the note. A `comment` line left from before is kept as a broken line.
+ */
+export const pdfKinds = ['highlight', 'quote', 'bookmark', 'cover', 'redaction', 'field'] as const
 export type PdfKind = (typeof pdfKinds)[number]
 
 /** Whether an annotation is one of the PDF feature's own kinds rather than a drawing element. */
@@ -196,7 +205,13 @@ export const isPdfKind = (a: { type: unknown }): a is Exclude<Annotation, InkAnn
 /** A parsed companion note block. */
 export interface Companion {
 	header: CompanionHeader
+	/** The annotations placed on pages: everything the view draws. */
 	annotations: Annotation[]
+	/**
+	 * *Couldn't place*: annotations whose page was deleted or whose quote is gone, each with `unplaced` set.
+	 * Kept in the note (one line each, like the rest) so nothing is ever dropped; the Notes tab lists them.
+	 */
+	unplaced?: Annotation[]
 	/** Lines that didn't parse, written back as they were. */
 	broken: string[]
 }
