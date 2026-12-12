@@ -146,6 +146,12 @@ describe('answers in an embed or hover preview', () => {
 		const note = '$\\frac12$ = ^half\n\n$\\frac13$ ='
 		const sections = [`<p>${maths('½')} =</p>`, `<p>${maths('⅓')} =</p>`]
 		expect(await renderEmbed(note, sections)).toEqual([sections[0], `<p>${maths('⅓')} =${answer('0.333333333333')}</p>`])
+		// The same rules as a section's own maths: an `=` inside the formula, and a calculation holding one.
+		const formulas = '$\\frac12=$\n\n$\\frac12$ + 1 ='
+		expect(await renderEmbed(formulas, [`<p>${maths('½=')}</p>`, `<p>${maths('½')} + 1 =</p>`])).toEqual([
+			`<p>${maths('½=')}${answer('0.5')}</p>`,
+			`<p>${maths('½')} + 1 =${answer('1.5')}</p>`
+		])
 		// With no place known, no maths is answered.
 		expect(await renderEmbed(note, sections, { src: null })).toEqual(sections)
 		// A section of maths asking nothing still counts: the next one's maths follow on from it.
