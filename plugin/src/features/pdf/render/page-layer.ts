@@ -1,4 +1,5 @@
 import type { PdfThemeMode } from '../../../settings/settings'
+import type { DrawingBackground } from '../../drawings/session.svelte'
 import type { UserRect } from '../core/types'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
@@ -23,14 +24,6 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	→ GOTCHA: a render waits until the camera has been still for a moment; meanwhile the last drawing is
 	  stretched. Rendering on every frame of a pinch would queue hundreds of renders.
 */
-
-/** The drawing editor's background contract (pdf-editor's `DrawingHost.background`). */
-export interface BackgroundLayer {
-	mount(el: HTMLElement): void
-	/** The camera moved or the editor resized: screen = world · zoom + (x, y). */
-	view(camera: Camera, size: { width: number; height: number }): void
-	unmount(): void
-}
 
 /** How the pages look and how much they may cost. */
 export interface PageLayerOptions {
@@ -84,7 +77,7 @@ interface Job {
 	distance: number
 }
 
-export class PageLayer implements BackgroundLayer {
+export class PageLayer implements DrawingBackground {
 	#root: HTMLDivElement | null = null
 	#world: HTMLDivElement | null = null
 	#filter: SVGFilterElement | null = null

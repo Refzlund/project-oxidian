@@ -28,6 +28,8 @@ export class PdfControls {
 	searching = $state(false)
 	/** Bumped to move the focus into the find field. */
 	focusFind = $state(0)
+	/** Bumped when the pages' paper may have changed (mode, theme, layout): elements re-read `paperAt` then. */
+	paper = $state(0)
 
 	constructor(public actions: PdfControlActions) {}
 

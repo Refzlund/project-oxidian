@@ -5007,14 +5007,3 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	pointer-events: none;
 }
 
-/* → TODO(pdf-integration): the stand-in for the editor's background (`pdf-view.ts` `#standInBackground`), under its canvas. */
-.oxidian-pdf-view .oxidian-drawing-editor {
-	isolation: isolate;
-}
-
-.oxidian-pdf-stand-in {
-	position: absolute;
-	inset: 0;
-	z-index: -1;
-	pointer-events: none;
-}

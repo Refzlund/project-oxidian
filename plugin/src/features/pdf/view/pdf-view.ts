@@ -6,13 +6,13 @@ import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import { mountDrawing } from '../../drawings/mount'
-import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } from '../../drawings/session.svelte'
+import { DrawingSession, drawingOptions, registerShortcuts, type DrawingBackground, type DrawingCamera, type DrawingHost } from '../../drawings/session.svelte'
+import type { Tool } from '../../drawings/tools'
 import type { PageGeometry, UserRect } from '../core/types'
-import { PageLayer, type BackgroundLayer } from '../render/page-layer'
-import { parseColour, type Paper, type ThemeColours } from '../render/paper'
+import { PageLayer } from '../render/page-layer'
+import { parseColour, type ThemeColours } from '../render/paper'
 import { acquireDocument, displaySize, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, releaseDocument, resolveDestination } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
-import type { Box, Camera } from '../render/visible'
 import { PdfControls } from './controls.svelte'
 import PdfControlsView from './PdfControls.svelte'
 import { findInPages, matchRects, pageText, type PageText } from './temp-find'
@@ -27,29 +27,14 @@ import { loadMemory, pageOfSubpath, saveMemory, type PdfFit, type PdfViewMemory 
 	(`render/page-layer.ts`), the page field and find at the top, and a display menu (layout, fit, the page
 	look, the view's turn). Opening a PDF never writes anything.
 
-	→ KEY: written against pdf-editor's additions to the drawing editor (`DrawingHost.background`,
-	  `hiddenTools`, `paperAt`; the session's `setCamera` and `fitBox`), typed here until they land. Without
-	  them the editor shows no pages and the view can't move its camera.
+	→ KEY: the editor's host contract (`DrawingHost.background`, `hiddenTools`, `paperAt`; the session's
+	  `setCamera` and `activeTool`) is what puts the pages under it and lets the view move its camera.
 	→ GOTCHA: annotations aren't saved yet (that's the companion note's task): a notice says so on the first change.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
 	  class), as the editor has no slot for a host's controls yet.
 */
 
 export const pdfViewType = 'oxidian-pdf'
-
-/** The parts of pdf-editor's `DrawingHost` contract this view provides (until they're in `session.svelte.ts`). */
-interface PdfDrawingHost extends DrawingHost {
-	background?: BackgroundLayer
-	hiddenTools?: string[]
-	paperAt?(x: number, y: number): Paper | null
-}
-
-/** The parts of pdf-editor's session contract this view calls; missing until they land. */
-interface CameraControl {
-	fitBox?(box: Box, padding?: number): void
-	setCamera?(camera: Camera): void
-	activeTool?: string
-}
 
 /** What the view needs from the view switch. */
 export interface PdfViewModes {
@@ -58,7 +43,7 @@ export interface PdfViewModes {
 }
 
 /** Drawing tools that have no place on a PDF (charts, plots, mind maps, tables, pictures, icons, frames). */
-const hiddenTools = ['chart', 'plot', 'mindmap', 'table', 'image', 'icon', 'frame']
+const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'table', 'image', 'icon', 'frame']
 
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
@@ -97,7 +82,7 @@ export class PdfView extends FileView implements FallbackView {
 	/** A page asked for by a link before the pages were there. */
 	#pendingPage: number | null = null
 	#backgroundEl: HTMLElement | null = null
-	#camera: Camera = { x: 0, y: 0, zoom: 1 }
+	#camera: DrawingCamera = { x: 0, y: 0, zoom: 1 }
 	#size = { width: 0, height: 0 }
 	/** The zoom the current fit set; a different zoom means the person zoomed by hand. */
 	#fitZoom: number | null = null
@@ -108,8 +93,6 @@ export class PdfView extends FileView implements FallbackView {
 	#press: { x: number; y: number } | null = null
 	#warnedUnsaved = false
 
-	/** What the editor is given as its background: the open document's pages, whichever that is. */
-	#background: BackgroundLayer
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -117,7 +100,8 @@ export class PdfView extends FileView implements FallbackView {
 		private modes: PdfViewModes
 	) {
 		super(leaf)
-		const background: BackgroundLayer = (this.#background = {
+		// The editor's background: the open document's pages, whichever that is (a pane shows one PDF after another).
+		const background: DrawingBackground = {
 			mount: (el) => {
 				this.#backgroundEl = el
 				this.#opened?.layer.mount(el)
@@ -127,15 +111,19 @@ export class PdfView extends FileView implements FallbackView {
 				this.#opened?.layer.unmount()
 				this.#backgroundEl = null
 			}
-		})
-		const host: PdfDrawingHost = {
+		}
+		const host: DrawingHost = {
 			renderText: (el, text) => this.#renderText(el, text),
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 			loadView: () => this.#savedView(),
 			saveView: (view) => this.#remember(view),
 			background,
 			hiddenTools,
-			paperAt: (x, y) => this.#opened?.layer.paperAt(x, y) ?? null
+			// (Reads `controls.paper`, so the elements take their colours again when the pages' paper changes.)
+			paperAt: (x, y) => {
+				void this.#controls.paper
+				return this.#opened?.layer.paperAt(x, y) ?? null
+			}
 		}
 		this.#session = new DrawingSession(host, () => this.#changed())
 		this.#session.options = this.#options()
@@ -175,7 +163,6 @@ export class PdfView extends FileView implements FallbackView {
 		// (The drawing view's class too: the same editor, so the same pane layout and phone spacing.)
 		this.contentEl.addClass('oxidian-drawing-view', 'oxidian-pdf-view')
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit')
-		this.#standInBackground()
 		this.#placeControls()
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		this.registerEvent(
@@ -330,15 +317,28 @@ export class PdfView extends FileView implements FallbackView {
 		this.#controls.pages = doc.numPages
 		this.#controls.page = 1
 		if (this.#backgroundEl) layer.mount(this.#backgroundEl)
+		this.#controls.paper++
 		// Shown to the editor only now that the pages are placed: it restores the view (`#savedView`) when the
 		// file changes, and a new file starts its own undo history.
 		const path = this.file?.path ?? null
 		this.#session.drawing = { version: 1, elements: [] }
 		this.#session.file = path
 		this.#session.path = path
-		this.#fitPending = !this.#memory || (this.#memory.fit ?? 'width') !== 'free'
 		this.#hideStatus()
-		if (this.#size.width) layer.view(this.#camera, this.#size)
+		// The fit (when this device has no view of the PDF, or keeps one) and a link's page, now when the editor
+		// has its size, else on its first `view()`.
+		this.#fitPending = !this.#memory || (this.#memory.fit ?? 'width') !== 'free'
+		if (!this.#size.width) return
+		layer.view(this.#camera, this.#size)
+		this.#settle()
+	}
+
+	/** Applies a fit and a link's page still waiting. */
+	#settle(): void {
+		if (this.#fitPending) {
+			this.#fitPending = false
+			this.#applyFit()
+		}
 		this.#applyPending()
 	}
 
@@ -423,6 +423,7 @@ export class PdfView extends FileView implements FallbackView {
 
 	#applyLook(): void {
 		this.#opened?.layer.setLook(this.#mode(), this.#theme())
+		this.#controls.paper++
 	}
 
 	/** Places the pages for the layout and the view's turn. */
@@ -438,6 +439,7 @@ export class PdfView extends FileView implements FallbackView {
 			opened.slots.map((s) => s.page),
 			opened.geometries.map(() => rotation)
 		)
+		this.#controls.paper++
 	}
 
 	/** Changes how this device shows this PDF, and remembers it. */
@@ -454,26 +456,24 @@ export class PdfView extends FileView implements FallbackView {
 
 	/* ── The camera ──────────────────────────────────────────────────────── */
 
-	#controlsOf(): CameraControl {
-		return this.#session as unknown as CameraControl
-	}
-
-	/** The editor's camera moved (or it resized): the pages follow, and a fit is kept up. */
-	#cameraMoved(camera: Camera, size: { width: number; height: number }): void {
+	/**
+	 * The editor's camera moved (or it resized): the pages follow, and a fit is kept up.
+	 * → GOTCHA: the camera is moved from here only when the size changed: moving it calls this again.
+	 */
+	#cameraMoved(camera: DrawingCamera, size: { width: number; height: number }): void {
 		const resized = size.width !== this.#size.width || size.height !== this.#size.height
 		this.#camera = { ...camera }
 		this.#size = { ...size }
 		this.#opened?.layer.view(camera, size)
 		if (!this.#opened || !size.width) return
-		if (this.#fitPending || (resized && this.#fit() !== 'free')) {
-			this.#fitPending = false
-			this.#applyFit()
+		if (resized) {
+			if (this.#fit() !== 'free') this.#fitPending = true
+			this.#settle()
 		} else if (this.#fitZoom !== null && Math.abs(camera.zoom - this.#fitZoom) > 1e-6) {
 			// Zoomed by hand: the fit lets go until it's chosen again.
 			this.#fitZoom = null
 			this.#set({ fit: 'free' })
 		}
-		this.#applyPending()
 	}
 
 	/** Moves the view to a page (its top, or a height on it in user space), keeping the zoom. */
@@ -487,10 +487,8 @@ export class PdfView extends FileView implements FallbackView {
 		this.#setCamera({ zoom, x: this.#size.width / 2 - (slot.x + slot.w / 2) * zoom, y: fitPadding - y * zoom })
 	}
 
-	#setCamera(camera: Camera): void {
-		const control = this.#controlsOf()
-		if (control.setCamera) control.setCamera(camera)
-		else control.fitBox?.({ x: (0 - camera.x) / camera.zoom, y: (0 - camera.y) / camera.zoom, w: this.#size.width / camera.zoom, h: this.#size.height / camera.zoom }, 0)
+	#setCamera(camera: DrawingCamera): void {
+		this.#session.setCamera?.(camera)
 	}
 
 	/** Applies the fit to the page in view. */
@@ -520,14 +518,10 @@ export class PdfView extends FileView implements FallbackView {
 		this.#setCamera({ x, y, zoom })
 	}
 
-	/**
-	 * Goes to the page a link asked for, once the pages, the editor's size and its camera are there. Without the
-	 * camera (until pdf-editor's `setCamera` lands) it waits for the editor to restore the view (`#savedView`).
-	 */
+	/** Goes to the page a link asked for, once the pages, the editor's size and its camera are there. */
 	#applyPending(): void {
 		const page = this.#pendingPage
-		const control = this.#controlsOf()
-		if (page === null || !this.#opened?.slots.length || !this.#size.width || !(control.setCamera || control.fitBox)) return
+		if (page === null || !this.#opened?.slots.length || !this.#size.width || !this.#session.setCamera) return
 		this.#pendingPage = null
 		this.#goTo(page, null)
 	}
@@ -559,7 +553,7 @@ export class PdfView extends FileView implements FallbackView {
 
 	/** The PDF link under the pointer, when the pointer tools are in use and it's over the pages themselves. */
 	#linkUnder(e: MouseEvent) {
-		const tool = this.#controlsOf().activeTool ?? 'select'
+		const tool = this.#session.activeTool
 		const target = e.target as HTMLElement | null
 		if ((tool !== 'select' && tool !== 'hand') || target?.closest('button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find')) return null
 		const world = this.#worldAt(e)
@@ -721,35 +715,6 @@ export class PdfView extends FileView implements FallbackView {
 	#refit(): void {
 		if (this.#fit() !== 'free') this.#applyFit()
 		else this.#goTo(this.#controls.page, null)
-	}
-
-	/**
-	 * → TODO(pdf-integration): remove once the drawing editor mounts `DrawingHost.background` itself (pdf-editor).
-	 *   Until then the pages are put under its canvas here, and follow the camera it writes on its world group.
-	 *   Does nothing when the editor has mounted the background already.
-	 */
-	#standInBackground(): void {
-		const root = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-editor')
-		const world = root?.querySelector('svg.oxidian-drawing-canvas > g[transform^="translate("]')
-		if (this.#backgroundEl || !root || !world) return
-		const el = root.createDiv({ cls: 'oxidian-pdf-stand-in' })
-		root.prepend(el)
-		this.#background.mount(el)
-		const follow = () => {
-			const camera = /translate\(([-\d.e]+)[ ,]+([-\d.e]+)\)\s*scale\(([-\d.e]+)\)/.exec(world.getAttribute('transform') ?? '')
-			if (camera) this.#background.view({ x: Number(camera[1]), y: Number(camera[2]), zoom: Number(camera[3]) }, { width: el.clientWidth, height: el.clientHeight })
-		}
-		const moves = new MutationObserver(follow)
-		moves.observe(world, { attributes: true, attributeFilter: ['transform'] })
-		const resizes = new ResizeObserver(follow)
-		resizes.observe(el)
-		follow()
-		this.register(() => {
-			moves.disconnect()
-			resizes.disconnect()
-			this.#background.unmount()
-			el.remove()
-		})
 	}
 
 	/* ── The editor's host ───────────────────────────────────────────────── */

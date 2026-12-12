@@ -1,13 +1,7 @@
 import { expect, test } from 'bun:test'
 import { registerShortcuts } from '../../drawings/session.svelte'
+import { clashingKeys, tools } from '../../drawings/tools'
 import { pdfKeys } from './keys'
-
-/** The drawing editor's tool keys, read from its `tools` list. */
-async function toolKeys(): Promise<string[]> {
-	const source = await Bun.file(new URL('../../drawings/Drawing.svelte', import.meta.url)).text()
-	const list = /const tools: [^=]*= \[([\s\S]*?)\n\t\]/.exec(source)?.[1] ?? ''
-	return [...list.matchAll(/key: '([^']+)'/g)].map((m) => m[1].toLowerCase())
-}
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
 function shortcutKeys(): string[] {
@@ -17,20 +11,22 @@ function shortcutKeys(): string[] {
 	return taken
 }
 
-test("the editor's keys are where the test looks for them", async () => {
-	// A list read wrongly would make the checks below pass on nothing.
-	const tools = await toolKeys()
-	expect(tools).toContain('v')
-	expect(tools).toContain('p')
-	expect(tools.length).toBeGreaterThan(10)
+test("the editor's keys are where the test looks for them", () => {
+	// Lists read wrongly would make the checks below pass on nothing.
+	expect(tools.map((t) => t.key)).toContain('v')
 	expect(shortcutKeys()).toContain('Mod+z')
+	expect(clashingKeys([{ id: 'probe', icon: '', label: 'Probe', key: 'p' }])).toEqual(['p'])
 })
 
-test("no PDF key takes one of the drawing editor's", async () => {
-	const tools = new Set(await toolKeys())
+test("no bare PDF key picks one of the drawing editor's tools", () => {
+	const bare = pdfKeys.filter((k) => !k.modifiers.length).map((k) => ({ id: k.does, icon: '', label: k.does, key: k.key }))
+	expect(bare.length).toBeGreaterThan(0)
+	expect(clashingKeys(bare)).toEqual([])
+})
+
+test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts", () => {
 	const shortcuts = new Set(shortcutKeys())
-	for (const { modifiers, key, does } of pdfKeys) {
-		const combo = `${[...modifiers].sort().join('+')}+${key}`
-		expect({ does, clash: modifiers.length ? shortcuts.has(combo) : tools.has(key) }).toEqual({ does, clash: false })
+	for (const { modifiers, key, does } of pdfKeys.filter((k) => k.modifiers.length)) {
+		expect({ does, clash: shortcuts.has(`${[...modifiers].sort().join('+')}+${key}`) }).toEqual({ does, clash: false })
 	}
 })
