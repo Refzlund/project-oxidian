@@ -191,8 +191,18 @@ describe('SIMPLIFY, CANCEL and COLLECT', () => {
 		expect(lines('nerdamer.simplify', 'LN(EXP($x))')).toBeNull()
 	})
 
-	test('every job with rules is one of the symbolic functions', () => {
-		expect(Object.keys(stepRules).sort()).toEqual(['nerdamer.cancel', 'nerdamer.collect', 'nerdamer.expand', 'nerdamer.factor', 'nerdamer.simplify'])
+	test('every job with rules: the symbolic functions, D, INTEGRAL and SOLVE', () => {
+		expect(Object.keys(stepRules).sort()).toEqual([
+			'calculus.antiderivative',
+			'calculus.derivative',
+			'nerdamer.cancel',
+			'nerdamer.collect',
+			'nerdamer.expand',
+			'nerdamer.factor',
+			'nerdamer.simplify',
+			'nerdamer.solve',
+			'nerdamer.solveSystem'
+		])
 	})
 })
 
@@ -248,7 +258,7 @@ describe('checking a step with numbers', () => {
 	})
 
 	test('a tree a step can’t be checked on makes the working go', () => {
-		const start = tree('COT($x) * ($x + 1)')
+		const start = tree('ACOT($x) * ($x + 1)')
 		expect(working('nerdamer.expand', start)).toBeNull()
 	})
 })

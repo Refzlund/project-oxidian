@@ -10,7 +10,9 @@ import { scan } from '../../variables/scan'
 import { blockEnd, lineWorking, stepsInsert } from '../../variables/steps-command'
 import { cellSteps } from './cell-steps'
 import { MathHost, type EngineThread, type HostPlatform } from '../engines/host'
+import calculusJobs from '../engines/jobs/calculus'
 import nerdamerJobs from '../engines/jobs/nerdamer'
+import solveJobs from '../engines/jobs/nerdamer-solve'
 import { installMathJobs, MathJobs } from '../jobs'
 import type { JobRequest, JobScope, WorkerMessage } from '../worker/protocol'
 import { jobTable, serve } from '../worker/serve'
@@ -40,7 +42,7 @@ class InProcessWorker implements EngineThread {
 	}
 
 	constructor() {
-		serve(this.#scope, jobTable([nerdamerJobs]))
+		serve(this.#scope, jobTable([nerdamerJobs, calculusJobs, solveJobs]))
 	}
 
 	postMessage(request: JobRequest) {
@@ -143,6 +145,31 @@ describe('in a note', () => {
 	test('inside a function another worked out first: the outer one’s steps, from its worked-out argument', async () => {
 		const { answers } = await evaluated('FACTOR(EXPAND(($x + 1)($x - 1))) =')
 		expect(answerHover(answers[0])?.split('\n').slice(1)).toEqual(['$x^2 - 1', '= ($x - 1)($x + 1)   (Difference of two squares: a² - b² = (a - b)(a + b))'])
+	})
+})
+
+describe('D, INTEGRAL and SOLVE in a note', () => {
+	test('each answer’s hover lists its steps', async () => {
+		const { answers } = await evaluated(
+			'D($x * SIN($x), $x) =\n\nINTEGRAL(COS($x), $x) =\n\nSOLVE($x^2 - 5 * $x + 6 == 0, $x) =\n\nSOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b}) ='
+		)
+		const hovers = answers.map((answer) => answerHover(answer)?.split('\n') ?? null)
+		expect(hovers[0]?.slice(0, 3)).toEqual(['Steps:', 'D($x * SIN($x), $x)', '= D($x, $x) * SIN($x) + $x * D(SIN($x), $x)   (Product rule)'])
+		expect(hovers[1]).toEqual(['Steps:', 'INTEGRAL(COS($x), $x)', '= SIN($x)   (Standard integral of COS)'])
+		expect(hovers[2]?.at(-1)).toBe('$x = 2 or $x = 3   (Solve each)')
+		expect(hovers[3]?.at(-1)).toBe('$a = 6, $b = 4   (Put the values found into equation 1)')
+	})
+
+	test('the written steps of a SOLVE hold equations, and still nothing calculates or assigns', async () => {
+		const note = 'SOLVE($x^2 - 5 * $x + 6 == 0, $x) =\n\nD($x^3, $x) ='
+		const before = await evaluated(note)
+		const callouts = before.answers.map((answer) => workingCallout(lineWorking(before, answer.query.start, answer.query.end)!))
+		expect(callouts[0]).toContain('x = 2 \\text{ or } x = 3')
+		const written = `${note}\n\n${callouts.join('\n\n')}`
+		const after = await evaluated(written)
+		expect(after.answers.map((answer) => answer.query.expression)).toEqual(before.answers.map((answer) => answer.query.expression))
+		expect(after.assignments).toEqual(before.assignments)
+		expect(scan(written).equations).toEqual(scan(note).equations)
 	})
 })
 
