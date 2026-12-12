@@ -1,6 +1,7 @@
 import { isArithmeticOperator, operate } from '../math/arithmetic'
 import type { JobRef } from '../math/jobs'
 import { chartNumber, plainForm } from '../math/coerce'
+import { infinityOf, isInfinite } from '../math/infinity'
 import { eitherRich, isRich } from '../math/value'
 import { noteNumber, noteText } from '../math/value-text'
 import { binary as engineBinary } from '../sheets/engine/evaluate'
@@ -236,25 +237,11 @@ function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
 	return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
 }
 
-/** Whether a value is ∞ or -∞ (`∞` in a comparison, or a function's answer past the largest float). */
-const isInfinite = (value: unknown): value is number => value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY
-
 /**
  * Why ∞ has no answer outside a comparison. Without it, `∞ + 1` joined the two as text, as `+` does with any
  * value that isn't a number, and `SUM(∞, -∞)` answered NaN.
  */
 const infinityHasNoArithmetic = '∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'
-
-/**
- * `∞`, `-∞` or `+∞` as written (`note-syntax/notation.ts` reads `∞` as a value node), or null for any other
- * node: what may stand on one side of a comparison with ∞.
- */
-function infinityOf(node: Node): number | null {
-	if (node.type === 'value') return isInfinite(node.value) ? node.value : null
-	if (node.type !== 'unary') return null
-	const operand = infinityOf(node.operand)
-	return operand === null ? null : node.op === '-' ? -operand : operand
-}
 
 /**
  * A comparison with `∞` on a side (`$x < ∞`, `-∞ <= $d`), or null when neither side is one. The other side is
