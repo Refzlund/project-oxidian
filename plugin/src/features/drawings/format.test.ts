@@ -4,6 +4,9 @@ import {
 	drawingBlock,
 	findDrawingBlocks,
 	hasDrawingFlag,
+	splitOwnRules,
+	hasWords,
+	withoutFormatting,
 	lineOffset,
 	locateBlock,
 	newDrawingNote,
@@ -15,6 +18,7 @@ import {
 	textSection,
 	writeDrawingNote
 } from './format'
+import { textsOf } from './model'
 import type { Drawing, DrawingElement } from './model'
 
 const box = (id: string, x: number, y: number, text?: string): DrawingElement => ({
@@ -144,6 +148,34 @@ describe('drawing notes', () => {
 	test('the text section keeps texts from becoming headings or rules', () => {
 		const section = textSection({ version: 1, elements: [box('a', 0, 0, '# Title\n---\nbody')] })
 		expect(section).toContain('\\# Title\n\\---\nbody')
+	})
+
+	test("the text section leaves out a text box's formatting: its marks and its rules", () => {
+		const text = '| A | B |\n| --- | --- |\n| <o-1>1</o-1> | \\<o-2> |\n\n<!-- oxidian-format\no-1: fill red\n-->'
+		const section = textSection({ version: 1, elements: [box('a', 0, 0, text)] })
+		expect(section).toContain('| 1 | \\<o-2> |\n\n<!-- /oxidian-drawing-text -->')
+		expect(section).not.toContain('oxidian-format')
+		expect(section).not.toContain('fill red')
+	})
+
+	test("a text's own rules: only the section ending it, after its words", () => {
+		const rules = '\n\n<!-- oxidian-format\no-1: fill red\n-->'
+		expect(splitOwnRules('| <o-1>1</o-1> |' + rules)).toEqual({ body: '| <o-1>1</o-1> |', rules })
+		expect(splitOwnRules('words')).toEqual({ body: 'words', rules: '' })
+		// An example of a section earlier on (in a code block) isn't it; the real one at the end is.
+		const example = '```\n<!-- oxidian-format\no-9: red\n-->\n```\nmore'
+		expect(splitOwnRules(example + rules)).toEqual({ body: example, rules })
+		expect(splitOwnRules(example).rules).toBe('')
+		// Not one with text after it, and with \r\n line breaks too.
+		expect(splitOwnRules('a' + rules + '\nafter').rules).toBe('')
+		expect(withoutFormatting('| <o-1>1</o-1> |\r\n\r\n<!-- oxidian-format\r\no-1: fill red\r\n-->\r\n')).toBe('| 1 |')
+	})
+
+	test('a text with nothing but its rules left has no words, and no place in the text section', () => {
+		const rulesOnly = '\n\n<!-- oxidian-format\no-1: fill red\n-->'
+		expect(hasWords(rulesOnly)).toBe(false)
+		expect(hasWords('a' + rulesOnly)).toBe(true)
+		expect(textsOf({ version: 1, elements: [box('a', 0, 0, rulesOnly), box('b', 0, 50, 'b')] }).map((el) => el.id)).toEqual(['b'])
 	})
 
 	test('the flag', () => {

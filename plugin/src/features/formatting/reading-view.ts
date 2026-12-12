@@ -1,3 +1,4 @@
+import { styleRenderedCells } from './cell-render'
 import { findStyledSpans, styleAttributes, type StyledSpan, type TextStyle } from './extended'
 
 /** Where markers don't count: code, maths and embeds keep their text. */
@@ -129,6 +130,8 @@ export function styleRenderedMarks(marks: readonly HTMLElement[], styleOf: (id: 
 		el.className = cls.join(' ')
 		for (const [key, value] of Object.entries(css)) el.style.setProperty(key, value)
 	}
+	// (After the marks' own looks: a number's `[Red]` colour goes over its mark's.)
+	styleRenderedCells(marks, (id) => styleOf(id)?.cell)
 }
 
 /** What `allowMarkTags` needs of DOMPurify (Obsidian's instance, `window.DOMPurify`). */

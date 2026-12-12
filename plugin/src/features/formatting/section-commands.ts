@@ -15,10 +15,13 @@ import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../sheets/confirm-modal'
 import type { TextStyle } from './extended'
 import { convertToMarks, findSection, stringLines, type Conversion } from './marks'
+import { stopWatchingTables } from './cell-render'
 import { allowMarkTags, renderedMarks, styleRenderedMarks, type Purifier } from './reading-view'
 import { knownStyles, sectionField } from './section-state'
 import { formattingOf } from './spans'
 import { ownEdit } from './live-preview'
+import { ownRulesEditor } from './format-section'
+import { hasDrawingFlag } from '../drawings/format'
 
 /** A note's rules by number, read from its text. */
 function rulesOf(text: string): Map<number, TextStyle> {
@@ -28,6 +31,67 @@ function rulesOf(text: string): Map<number, TextStyle> {
 
 /** Marks rendered from each note carry its path here, so they can be restyled when its rules change. */
 const sourceAttribute = 'data-oxidian-source'
+/** Marks styled from the rules of the text they were rendered from (a drawing's text box), not their note's. */
+const ownRulesAttribute = 'data-oxidian-own-rules'
+
+/**
+ * Styles the marks rendered from `markdown` into `root` by that text's own rules: a drawing's text box keeps
+ * its rules at the end of its own Markdown, which the drawing note's rules know nothing of. From then on
+ * restyling the note leaves those marks alone.
+ */
+export function styleMarksByOwnRules(root: HTMLElement, markdown: string) {
+	const marks = outsideEmbeds(renderedMarks(root), root)
+	if (!marks.length) return
+	for (const mark of marks) mark.setAttribute(ownRulesAttribute, '')
+	const rules = rulesOf(markdown)
+	styleRenderedMarks(marks, (id) => rules.get(id))
+}
+
+/**
+ * Styles `marks` by their drawing text box's own rules when `el` is inside that box's editor: Obsidian
+ * renders a table being edited there as it renders a note's, by the note's rules. Says whether it styled
+ * them now; an `el` not in the page yet (as Obsidian renders) is checked again for a few frames, and its
+ * marks restyled if it turns out to be in a drawing.
+ */
+export function whenInDrawing(el: HTMLElement, marks: readonly HTMLElement[], waited = 0): boolean {
+	if (!el.isConnected) {
+		if (waited < 10) (el.ownerDocument.defaultView ?? window).requestAnimationFrame(() => whenInDrawing(el, marks, waited + 1))
+		return false
+	}
+	const editor = ownRulesEditor(el)
+	if (!editor) return false
+	// (A note embedded in the box keeps its own note's rules.)
+	const embed = el.closest(embedSelector)
+	if (embed && editor.dom.contains(embed)) return false
+	const own = outsideEmbeds(marks, el)
+	for (const mark of own) mark.setAttribute(ownRulesAttribute, '')
+	const rules = knownStyles(editor.state)
+	styleRenderedMarks(own, (id) => rules.get(id))
+	// (Marks inside an embed are styled when the embed is rendered, by its note's rules.)
+	return true
+}
+
+/** Where Obsidian shows another note inside rendered Markdown (`![[Note]]`): its marks are that note's. */
+const embedSelector = '.internal-embed, .markdown-embed'
+
+/** The marks not inside a note embedded within `root`. */
+const outsideEmbeds = (marks: readonly HTMLElement[], root: Element) =>
+	marks.filter((mark) => {
+		const embed = mark.closest(embedSelector)
+		return !embed || !root.contains(embed)
+	})
+
+/** Where a drawing's text box is rendered when not being edited (`drawings/text.ts`), in the page or not yet. */
+const boxRenderSelector = '.oxidian-drawing-md-inner'
+
+/** Whether `path` is a drawing note (whose text boxes keep their tables' rules in their own text). */
+function isDrawingNote(app: App, path: string): boolean {
+	const file = app.vault.getFileByPath(path)
+	return !!file && hasDrawingFlag(app.metadataCache.getFileCache(file)?.frontmatter)
+}
+
+/** The marks styled by their note's rules (not by their own text's: see `styleMarksByOwnRules`). */
+const byNote = (marks: readonly HTMLElement[]) => marks.filter((mark) => !mark.hasAttribute(ownRulesAttribute))
 
 /**
  * Marks in rendered Markdown: lets `<o-N>` through Obsidian's sanitiser, styles them from their note's
@@ -37,6 +101,8 @@ export function registerRenderedMarks(plugin: OxidianPlugin, enabled: () => bool
 	const purifier = (window as unknown as { DOMPurify?: Purifier }).DOMPurify
 	if (purifier?.addHook) plugin.register(allowMarkTags(purifier))
 	else console.error('[Oxidian] Formatting: Obsidian’s HTML sanitiser wasn’t found, so marks (<o-1>) won’t be styled in Reading view.')
+	// (Its watchers would otherwise keep putting cells' looks back after the plugin is gone.)
+	plugin.register(stopWatchingTables)
 
 	/** Each note's rules, as last read. */
 	const rules = new Map<string, Map<number, TextStyle>>()
@@ -47,9 +113,18 @@ export function registerRenderedMarks(plugin: OxidianPlugin, enabled: () => bool
 		if (!marks.length) return
 		const path = ctx.sourcePath
 		for (const mark of marks) mark.setAttribute(sourceAttribute, path)
-		const text = ctx.getSectionInfo(el)?.text
-		if (text !== undefined) rules.set(path, rulesOf(text))
+		// The note's open editor knows its rules before the file is saved (a table pasted just now renders
+		// at once, its rules not yet on disk); otherwise the text the section info carries.
+		const live = editorRules(plugin.app, path)
+		// (Not from a drawing's text box, in a drawing note or a drawing shown in a note: its section info is the
+		// box's text, whose rules aren't the note's.)
+		const fromBox = !!el.closest(boxRenderSelector) || isDrawingNote(plugin.app, path)
+		const text = live || fromBox ? undefined : ctx.getSectionInfo(el)?.text
+		if (live) rules.set(path, new Map(live))
+		else if (text !== undefined) rules.set(path, rulesOf(text))
 		const known = rules.get(path)
+		// (In a drawing text box's editor, its own rules win: see `whenInDrawing`.)
+		if (whenInDrawing(el, marks)) return
 		if (known) {
 			styleRenderedMarks(marks, (id) => known.get(id))
 			return
@@ -60,7 +135,8 @@ export function registerRenderedMarks(plugin: OxidianPlugin, enabled: () => bool
 		void plugin.app.vault.cachedRead(file).then((content) => {
 			const read = rulesOf(content)
 			rules.set(path, read)
-			styleRenderedMarks(marks, (id) => read.get(id))
+			// (Not marks a drawing has styled by their text box's own rules meanwhile.)
+			styleRenderedMarks(byNote(marks), (id) => read.get(id))
 		})
 	})
 
@@ -77,13 +153,23 @@ export function registerRenderedMarks(plugin: OxidianPlugin, enabled: () => bool
 	plugin.registerEvent(plugin.app.vault.on('rename', (file, oldPath) => rules.delete(oldPath)))
 }
 
+/** The rules of `path` as an open editor of it knows them (saved or not), or null when none has it open. */
+function editorRules(app: App, path: string): ReadonlyMap<number, TextStyle> | null {
+	for (const leaf of app.workspace.getLeavesOfType('markdown')) {
+		const view = leaf.view as { file?: TFile | null; editor?: { cm?: EditorView } }
+		const cm = view.file?.path === path ? view.editor?.cm : undefined
+		if (cm) return knownStyles(cm.state)
+	}
+	return null
+}
+
 /** Restyles every rendered mark from `path`, in every window. */
 function restyleNote(app: App, path: string, rules: Map<number, TextStyle>) {
 	const docs = new Set<Document>([document])
 	app.workspace.iterateAllLeaves((leaf) => docs.add(leaf.view.containerEl.ownerDocument))
 	for (const doc of docs) {
 		const marks = [...doc.querySelectorAll<HTMLElement>(`[${sourceAttribute}="${CSS.escape(path)}"]`)]
-		styleRenderedMarks(marks, (id) => rules.get(id))
+		styleRenderedMarks(byNote(marks), (id) => rules.get(id))
 	}
 }
 

@@ -2,6 +2,7 @@ import { chartBlock } from '../charts/block-source'
 import { plotBlock } from '../plots/plot-source'
 import { fromClipboard, insideFrame, toClipboard } from './edit'
 import { boundsOf, contains } from './geometry'
+import { withoutFormatting } from './format'
 import { isEmoji } from './icon-search'
 import { mindOf, mindTrees, type MindTree } from './mindmap'
 import { isChart, isPath, isPlot, isStroke, type BoxElement, type DrawingElement } from './model'
@@ -93,9 +94,9 @@ function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
 	if (el.type === 'icon') return typeof el.icon === 'string' && isEmoji(el.icon) ? el.icon : ''
 	// A frame here wasn't embedded (no name, or no note to embed it from): its contents are written instead.
 	if (el.type === 'frame') return ''
-	// Texts, shapes' labels and lines' labels (a table is a text holding a Markdown table).
-	const text = (isPath(el) ? el.text : (el as BoxElement).text) ?? ''
-	return text.trim() ? text.trim() : ''
+	// Texts, shapes' labels and lines' labels (a table is a text holding a Markdown table). Without a table's
+	// marks and rules: in a note, the note's own rules would decide what its `<o-N>` look like.
+	return withoutFormatting((isPath(el) ? el.text : (el as BoxElement).text) ?? '').trim()
 }
 
 /** A mind map as a nested list, its root first and each idea under its parent. */
@@ -112,7 +113,7 @@ function mindMapList(tree: MindTree): string {
 
 /** An idea's text on one line, as a list item holds it (its own lines joined by spaces). */
 function oneLine(text: string): string {
-	return text
+	return withoutFormatting(text)
 		.split('\n')
 		.map((line) => line.trim())
 		.filter(Boolean)

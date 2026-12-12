@@ -1,4 +1,7 @@
-import { drawingVersion, emptyDrawing, isChart, isElement, textsOf, type Drawing, type DrawingElement } from './model';
+import { drawingVersion, emptyDrawing, hasWords, isChart, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
+
+// (Where they were first: the plugin's imports of them from here still work.)
+export { hasWords, splitOwnRules, withoutFormatting } from './model';
 
 /**
  * How drawings are saved in Markdown.
@@ -180,13 +183,13 @@ export function chartWords(el: DrawingElement): string {
  */
 export function sectionTexts(drawing: Drawing): string[] {
 	const words = new Map(drawing.elements.filter(isChart).map((el) => [el.id, chartWords(el)]));
-	const entries = drawing.elements.filter((el) => (isChart(el) ? words.get(el.id) !== '' : typeof el.text === 'string' && el.text.trim() !== ''));
+	const entries = drawing.elements.filter((el) => (isChart(el) ? words.get(el.id) !== '' : hasWords(el.text)));
 	return readingOrder(entries).map((el) => (isChart(el) ? words.get(el.id)! : (el.text as string)));
 }
 
 export function textSection(drawing: Drawing): string {
 	const texts = sectionTexts(drawing).map((text) =>
-		text
+		withoutFormatting(text)
 			.split('\n')
 			.map(escapeLine)
 			.join('\n')

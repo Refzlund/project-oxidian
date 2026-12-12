@@ -29,6 +29,7 @@ import { isFunction } from '../variables/spreadsheet-functions'
 import { formatCell, parseSheetRangeReference, quoteSheetName, type SheetRangeReference } from '../sheets/address'
 import type { ChartCell, ChartDataSource, ChartTable } from './definition'
 import { findTables, readLooseNumber } from './markdown-table'
+import { withoutMarkTags } from '../formatting/marks'
 
 /** A sheet range named in a chart: the note and the cells. */
 export interface RangeTarget {
@@ -213,7 +214,8 @@ export function readCell(cell: unknown, resolver: Resolver | undefined): { value
 	if (typeof cell === 'number') return { value: Number.isFinite(cell) ? cell : null }
 	if (typeof cell === 'boolean') return { value: cell }
 	if (typeof cell !== 'string') return { value: null, problem: 'Not a number or text' }
-	const text = cell.trim()
+	// (A styled table cell's marks are its look, not its value: `<o-3>1234.5</o-3>` is 1234.5.)
+	const text = withoutMarkTags(cell).trim()
 	if (text === '') return { value: null }
 
 	if (resolver) {

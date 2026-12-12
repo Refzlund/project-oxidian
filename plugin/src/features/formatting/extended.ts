@@ -5,6 +5,7 @@
  */
 import { applyEdits, clearSpans, formatSpan, mapPos, type Edit, type Span } from './toggle'
 import { imageAttributes, type ImageStyleFields } from '../image-bar/image-look'
+import type { CellStyleFields } from './cell-look'
 
 /** The theme's colours (Obsidian's `--color-<name>` variables); Fast Text Color's built-in set. */
 export const themeColors = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'] as const
@@ -13,8 +14,11 @@ export type ThemeColor = (typeof themeColors)[number]
 export const underlines = ['underline', 'double-underline'] as const
 export type Underline = (typeof underlines)[number]
 
-/** A mark's look; the image fields (`image`, `caption`) are the image bar's (see `image-bar/image-look.ts`). */
-export interface TextStyle extends ImageStyleFields {
+/**
+ * A mark's look; the image fields (`image`, `caption`) are the image bar's (see `image-bar/image-look.ts`),
+ * and `cell` a table cell's (see `cell-look.ts`).
+ */
+export interface TextStyle extends ImageStyleFields, CellStyleFields {
 	/** A theme colour's name, or a `#hex` colour. */
 	color?: string
 	underline?: Underline
@@ -172,7 +176,9 @@ export const obsidianHighlightColors = ['red', 'orange', 'yellow', 'green', 'blu
 
 /** A colour as CSS: theme colours as their variables (so themes can restyle them), `#hex` as written. */
 export function cssColor(color: string): string {
-	return color.startsWith('#') ? color : `var(--color-${color})`
+	const [base, alpha] = color.split('/')
+	const css = base.startsWith('#') ? base : `var(--color-${base})`
+	return alpha === undefined ? css : `color-mix(in srgb, ${css} ${Number(alpha)}%, transparent)`
 }
 
 /** The CSS classes and inline style for a style (theme colours use classes, so themes can restyle them). */
@@ -180,7 +186,7 @@ export function styleAttributes(style: TextStyle): { cls: string[]; css: Record<
 	const cls = ['oxidian-styled']
 	const css: Record<string, string> = {}
 	if (style.color) {
-		if (style.color.startsWith('#')) css.color = style.color
+		if (style.color.startsWith('#') || style.color.includes('/')) css.color = cssColor(style.color)
 		else cls.push(`oxidian-color-${style.color}`)
 	}
 	if (style.underline) cls.push(`oxidian-${style.underline}`)

@@ -34,6 +34,7 @@ import {
 	type Underline
 } from './extended'
 import { imageStyleParts, readImagePart } from '../image-bar/image-look'
+import { cellStyleParts, readCellPart, splitRuleParts } from './cell-look'
 
 /** A mark's opening tag. */
 export const markOpen = (id: number) => `<o-${id}>`
@@ -45,6 +46,12 @@ export function markId(tag: string): number | null {
 	const m = /^<\/?o-(\d{1,6})>$/.exec(tag)
 	return m ? Number(m[1]) : null
 }
+
+/**
+ * Text with its marks' tags taken out (an escaped `\<o-1>` is text and stays): what a styled table cell's
+ * value is to anything reading it as data (a chart, say), `<o-3>1234.5</o-3>` being 1234.5.
+ */
+export const withoutMarkTags = (text: string) => text.replace(/(?<!\\)<\/?o-\d{1,6}>/g, '')
 
 /** A mark in a line: a styled span whose look comes from the formatting section. */
 export interface MarkSpan extends StyledSpan {
@@ -397,23 +404,24 @@ export function markerPairs(text: string, marker: string, skip: (i: number) => b
 
 const hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
 
-/** A colour as written: a theme colour, one of Obsidian's highlight colours, or `#rgb` / `#rrggbb`. */
+/** A colour as written: a theme colour, one of Obsidian's highlight colours, or `#rgb` / `#rrggbb`, with an optional opacity (`red/50`). */
 function parseColor(word: string): string | null {
-	const w = word.toLowerCase()
-	if ((themeColors as readonly string[]).includes(w) || (obsidianHighlightColors as readonly string[]).includes(w)) return w
-	return hex.test(w) ? w : null
+	// (An opacity may follow, as the style bars' colour pickers write it: `red/50`.)
+	const [w, alpha, ...extra] = word.toLowerCase().split('/')
+	if (extra.length || (alpha !== undefined && !/^(?:[1-9]\d?)$/.test(alpha))) return null
+	const known = (themeColors as readonly string[]).includes(w) || (obsidianHighlightColors as readonly string[]).includes(w) || hex.test(w)
+	return known ? word.toLowerCase() : null
 }
 
 /** A rule's styles, and the parts that aren't a known style (they're kept as written, but do nothing). */
 export function parseStyleText(text: string): { style: TextStyle; unknown: string[] } {
 	const style: TextStyle = {}
 	const unknown: string[] = []
-	for (const raw of text.split(';')) {
-		const part = raw.trim()
-		if (!part) continue
+	for (const part of splitRuleParts(text)) {
 		const [word, ...rest] = part.split(/\s+/)
 		const key = word.toLowerCase()
-		const arg = rest.join(' ')
+		// (A quoted number code keeps its spaces as written; elsewhere runs of spaces are one.)
+		const arg = key === 'number' ? part.slice(word.length).trim() : rest.join(' ')
 		const color = !arg ? parseColor(key) : null
 		if (color) style.color = color
 		else if ((underlines as readonly string[]).includes(key) && !arg) style.underline = key as Underline
@@ -429,7 +437,7 @@ export function parseStyleText(text: string): { style: TextStyle; unknown: strin
 			} else unknown.push(part)
 		} else if (key === 'font' && (fonts as readonly string[]).includes(arg.toLowerCase())) style.font = arg.toLowerCase() as Font
 		else if (key === 'size' && (sizes as readonly string[]).includes(arg.toLowerCase())) style.size = arg.toLowerCase() as Size
-		else if (!readImagePart(style, key, arg)) unknown.push(part)
+		else if (!readImagePart(style, key, arg) && !readCellPart(style, key, arg)) unknown.push(part)
 	}
 	return { style, unknown }
 }
@@ -444,6 +452,7 @@ export function styleText(style: TextStyle): string {
 	if (style.font) parts.push(`font ${style.font}`)
 	if (style.size) parts.push(`size ${style.size}`)
 	parts.push(...imageStyleParts(style))
+	parts.push(...cellStyleParts(style))
 	return parts.join('; ')
 }
 

@@ -33,6 +33,9 @@ describe('copied elements as Markdown', () => {
 	test('shapes and ink without text have no Markdown', () => {
 		const ink: StrokeElement = { id: 'k', type: 'stroke', x: 0, y: 0, w: 10, h: 10, points: [[0, 0, 1]], size: 2 }
 		expect(elementsAsMarkdown([box('r', {}), box('blank', { text: '  ' }), ink], links)).toBe('')
+		// A styled table's marks and rules stay behind: in a note, the note's rules would decide its looks.
+		const styled = '| A |\n| - |\n| <o-1>1</o-1> |\n\n<!-- oxidian-format\no-1: fill red\n-->'
+		expect(elementsAsMarkdown([box('st', { type: 'text', text: styled })], links)).toBe('| A |\n| - |\n| 1 |')
 	})
 
 	test('a chart is a chart block', () => {
@@ -75,6 +78,11 @@ describe('copied elements as Markdown', () => {
 		const text = copyText(els, links)
 		expect(text).toBe('Label')
 		expect(pastedFrom(text)?.map((el) => el.id)).toEqual(['r', 's'])
+	})
+
+	test("an idea's table loses its marks and rules in the list", () => {
+		const els = [box('r', { text: 'Root <o-1>1</o-1>\n\n<!-- oxidian-format\no-1: fill red\n-->', mind: {} })]
+		expect(elementsAsMarkdown(els, links)).toBe('- Root 1')
 	})
 
 	test('collapsed ideas are part of the list', () => {

@@ -2,6 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import { allFormatted, toggleWholeTexts } from './whole-text-format'
 
 describe('bold or italic on several whole texts', () => {
+	test("a text's own rules section (its table cells' looks) is left as it is", () => {
+		const rules = '\n\n<!-- oxidian-format\no-1: fill red\n-->'
+		const table = '| A |\n| - |\n| <o-1>1</o-1> |'
+		expect(toggleWholeTexts([table + rules, 'hello'], 'bold')).toEqual([table + rules, '**hello**'])
+		expect(toggleWholeTexts(['Note' + rules, 'hello'], 'bold')).toEqual(['**Note**' + rules, '**hello**'])
+		expect(allFormatted(['**Note**' + rules], 'bold')).toBe(true)
+	})
+
 	test('wraps each text in Markdown, and unwraps when all already are', () => {
 		const bold = toggleWholeTexts(['One', 'Two words'], 'bold')
 		expect(bold).toEqual(['**One**', '**Two words**'])

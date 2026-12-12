@@ -178,6 +178,7 @@ describe('sizes', () => {
 
 	test('Markdown is measured as it reads', () => {
 		expect(plainText('**Bold** [[Note|alias]] and [link](http://x) `code`')).toBe('Bold alias and link code')
+		expect(plainText('<o-1>1</o-1>\n\n<!-- oxidian-format\no-1: fill red\n-->')).toBe('1')
 	})
 
 	test('settling sizes every idea to its text, then lays the map out', () => {

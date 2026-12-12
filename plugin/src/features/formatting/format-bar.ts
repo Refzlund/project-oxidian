@@ -9,6 +9,7 @@ import { styleOfMarker } from './section-state'
 import { ownEdit, pendingFormat, refreshFormatting, type FormattingOptions } from './live-preview'
 import { formattingOf, nativeMarkers, type NativeKind } from './spans'
 import { runTableOption, tableCellOf, tableOptions, tableOptionState, type TableOption } from './table-options'
+import { TableStyleBar } from './table-style-bar'
 import type { Span } from './toggle'
 
 /** Obsidian's highlight colours, and the emoji its `==🔴text==` starts with for each. */
@@ -321,6 +322,8 @@ class FormatBar {
 	 */
 	readonly tableDom: HTMLElement
 	readonly tableButtons = new Map<TableOption, HTMLElement>()
+	/** The table style bar (fill, borders, numbers, merge, …): a third bar, one row above the table bar. */
+	readonly styleBar: TableStyleBar
 	/** Obsidian's workspace, which says when table cells are selected. */
 	workspace: Events | undefined
 	selectionRef: ReturnType<Events['on']> | undefined
@@ -347,6 +350,12 @@ class FormatBar {
 			this.buttons.set(item.id, button)
 		}
 		this.tableDom = this.createTableBar(doc)
+		this.styleBar = new TableStyleBar(doc, {
+			view: () => (this.styleShown ? this.view : null),
+			cell: () => tableCellIn(this.view),
+			hover: () => this.options.wysiwyg().formatBarHover,
+			showActive: () => this.options.wysiwyg().formatBarActive
+		})
 		const main = this.dom.createEl('button', { cls: ['oxidian-format-toggle', 'clickable-icon'], attr: { 'aria-label': 'Formatting', 'data-tooltip-position': 'top' } })
 		setIcon(main, 'type')
 		this.press(main, () => setOpen(!open))
@@ -358,6 +367,7 @@ class FormatBar {
 		this.selectionRef = this.workspace?.on('editor-formatting-target-change', this.onFocusMoved)
 		view.dom.appendChild(this.dom)
 		view.dom.appendChild(this.tableDom)
+		view.dom.appendChild(this.styleBar.dom)
 		bars.add(this)
 		this.refresh()
 	}
@@ -388,8 +398,13 @@ class FormatBar {
 		return bar
 	}
 
-	/** Shows the table bar while a table cell is being edited, with each option's state for that cell. */
+	/** Whether the table style bar may show (the formatting bar does, and text styles are on). */
+	styleShown = false
+
+	/** Shows the table bars while a table cell is being edited, with each option's state for that cell. */
 	refreshTable(shown: boolean, showActive: boolean) {
+		this.styleShown = shown && this.options.textStyles().enabled
+		this.styleBar.refresh()
 		const cell = shown ? tableCellIn(this.view) : null
 		this.tableDom.toggleClass('is-hidden', !cell)
 		this.tableDom.toggleClass('is-open', tableOpen)
@@ -635,6 +650,7 @@ class FormatBar {
 		this.view.dom.removeEventListener('keydown', this.onKeyDown)
 		this.dom.remove()
 		this.tableDom.remove()
+		this.styleBar.destroy()
 	}
 }
 

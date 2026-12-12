@@ -152,17 +152,27 @@ export function hiddenSection(state: EditorState): [number, number] | null {
 }
 
 const hiddenDecoration = Decoration.replace({})
+const hiddenLines = Decoration.replace({ block: true })
 
 const hideSection = StateField.define<DecorationSet>({
-	create: (state) => decorate(state),
+	create: (state) => sectionDecorations(state),
 	update: (set, tr) =>
-		tr.docChanged || tr.selection || tr.effects.length || isLivePreview(tr.startState) !== isLivePreview(tr.state) ? decorate(tr.state) : set,
+		tr.docChanged || tr.selection || tr.effects.length || isLivePreview(tr.startState) !== isLivePreview(tr.state) ? sectionDecorations(tr.state) : set,
 	provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))]
 })
 
-function decorate(state: EditorState): DecorationSet {
+/**
+ * Hides the section. From a line's end, the line break stays and the lines after it are hidden as a block:
+ * hidden inline, they'd still show as one empty line, which a table drawn as a block above them can't take
+ * in (below a table at a drawing text box's end, the box grew by a line while edited).
+ */
+export function sectionDecorations(state: EditorState): DecorationSet {
 	const hidden = hiddenSection(state)
-	return hidden && hidden[1] > hidden[0] ? Decoration.set([hiddenDecoration.range(...hidden)]) : Decoration.none
+	if (!hidden || hidden[1] <= hidden[0]) return Decoration.none
+	const [from, to] = hidden
+	const line = state.doc.lineAt(from)
+	if (from === line.to && line.number < state.doc.lines) return Decoration.set([hiddenLines.range(from + 1, to)])
+	return Decoration.set([hiddenDecoration.range(from, to)])
 }
 
 /**
@@ -351,6 +361,19 @@ export function hostOf(view: EditorView): EditorView | null {
 }
 
 /**
+ * The editor of the drawing text box around `dom`, which keeps its table cells' rules at the end of its own
+ * text (see `StyleWriter`'s `ownSection`); null outside a drawing. It's the outermost editor inside the
+ * drawing: those inside it are its table cells'. (A drawing shown in a note sits inside the note's editor.)
+ */
+export function ownRulesEditor(dom: Element): EditorView | null {
+	const drawing = dom.closest(drawingSelector)
+	if (!drawing) return null
+	let outer: Element | null = null
+	for (let el = dom.closest('.cm-editor'); el && drawing.contains(el); el = el.parentElement?.closest('.cm-editor') ?? null) outer = el
+	return outer ? EditorView.findFromDOM(outer as HTMLElement) : null
+}
+
+/**
  * What an editor is, from where it sits on the page and what Obsidian says it edits: a whole note's text, a
  * table cell in a note, or something else (a drawing's text, a canvas card, a plugin's own editor).
  */
@@ -373,9 +396,14 @@ export class StyleWriter {
 	constructor(
 		readonly view: EditorView,
 		/** False: always the older syntax (Oxidian's text styles turned off). */
-		marksAllowed = true
+		marksAllowed = true,
+		/**
+		 * True: the editor's text keeps its own rules, whatever editor it is (a drawing's text box: its section
+		 * is at the end of the box's own Markdown, which drawings otherwise write in the older syntax).
+		 */
+		ownSection = false
 	) {
-		this.host = marksAllowed ? hostOf(view) : null
+		this.host = marksAllowed ? (ownSection ? view : hostOf(view)) : null
 		if (!this.host) {
 			this.allocator = null
 			return
@@ -432,12 +460,12 @@ export class StyleWriter {
 	}
 }
 
-/** Keeps a table cell's editor showing its note's rules. */
+/** Keeps a table cell's editor showing its note's rules (or its drawing text box's own). */
 const borrowFromHost = ViewPlugin.define((view) => {
 	let last: ReadonlyMap<number, TextStyle> | null = null
 	let alive = true
 	const sync = () => {
-		const host = hostOf(view)
+		const host = hostOf(view) ?? ownRulesEditor(view.dom)
 		if (!host || host === view) return
 		const rules = knownStyles(host.state)
 		if (rules === last) return

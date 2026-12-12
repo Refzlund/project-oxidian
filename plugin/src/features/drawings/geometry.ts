@@ -1,4 +1,4 @@
-import { isAttachable, isBox, isPath, isStroke, type DrawingElement, type PathElement } from './model'
+import { hasWords, isAttachable, isBox, isPath, isStroke, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
 	x: number
@@ -159,7 +159,7 @@ export function hits(el: DrawingElement, p: Point, tolerance = 6): boolean {
 		return onLabel || nearOutline(el, p, tolerance)
 	}
 	const filled = !!el.fill && el.fill !== 'none'
-	if ((filled || (el.text ?? '').trim()) && insideShape(el, p)) return true
+	if ((filled || hasWords(el.text)) && insideShape(el, p)) return true
 	return nearOutline(el, p, tolerance)
 }
 
