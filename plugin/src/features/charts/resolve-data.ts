@@ -12,7 +12,8 @@
 	  capitals, as formulas write them (`SUM(1, 2)`, `DET($A)`, `EXACTLY(1/3)`); plain `10 - 2` or `3/4`
 	  stays as written, since in a table it is as likely a score or a date as a sum. So do a name no
 	  function has (`Smith(2020)`) and one not in capitals: a cell has no `=` saying it is maths, and
-	  `Year(2026)` as a label is likelier than YEAR of the serial 2026.
+	  `Year(2026)` as a label is likelier than YEAR of the serial 2026. A one-letter name is always in
+	  capitals, so Sheets' `T` and `N` never count by themselves: `T(10)` is a temperature's label.
 	→ NOTE: RAND and NOW in a cell read the note's seeded source, which the chart's host sets around
 	  `resolveData` (`withVolatile`), so each redraw an arriving answer causes asks for the same jobs.
 	→ GOTCHA: a cell that can't be worked out becomes a gap (`null`) and is listed in `problems`, so the
@@ -183,12 +184,14 @@ function sheetCell(value: unknown): ChartCell {
 
 /**
  * Whether a parsed cell is worth working out: it reads a variable or a reference, or calls a function that
- * exists, written in capitals, anywhere in it (see the header). Any other call doesn't count by itself.
+ * exists, written in capitals and longer than one letter, anywhere in it (see the header). Any other call
+ * doesn't count by itself, though a variable or reference in its arguments still does.
  * @param text - the cell as parsed: the parser upper-cases a call's name, so its spelling is read from here
+ * @returns true when the cell is to be worked out, false when it stays as written
  */
 function usesValues(node: Node, text: string): boolean {
 	if (node.type === 'variable' || node.type === 'external') return true
-	if (node.type === 'call' && isFunction(node.name)) {
+	if (node.type === 'call' && node.name.length > 1 && isFunction(node.name)) {
 		const written = text.slice(node.start, node.start + node.name.length)
 		if (written === node.name) return true
 	}

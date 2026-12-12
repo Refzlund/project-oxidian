@@ -20,13 +20,19 @@ function noteContext(note: string): DataContext {
 	return { position: note.length, noteText: note, resolverAt: (at) => evaluation.resolverAt(at) }
 }
 
-/** The rows of a result, failing the test on an error. */
+/**
+ * @description The rows of a result, failing the test on an error.
+ * @returns the table's rows
+ */
 function rowsOf(result: DataResult) {
 	if ('error' in result) throw new Error(result.error)
 	return result.table.rows
 }
 
-/** The problems of a result, as [row, column, message]. */
+/**
+ * @description The problems of a result.
+ * @returns each as [row, column, message]
+ */
 function problemsOf(result: DataResult) {
 	if ('error' in result) throw new Error(result.error)
 	return result.problems.map((p) => [p.row, p.column, p.message])
@@ -71,9 +77,10 @@ describe('a cell that calls a function is worked out', () => {
 	})
 
 	test('a name no function has, or one not in capitals, is prose; plain arithmetic of literals stays as written', () => {
-		const labels = ['Smith(2020)', 'QTR(1)', 'Q1 (est.)', '10 - 2', '3/4', 'Year(2026)', 'sum(1, 2)']
+		// T and N are Sheets functions with one-letter names, always "in capitals": still labels.
+		const labels = ['Smith(2020)', 'QTR(1)', 'Q1 (est.)', '10 - 2', '3/4', 'Year(2026)', 'sum(1, 2)', 'T(10)', 'N(0)']
 		expect(rowsOf(resolveData({ rows: [labels] }, values))).toEqual([labels])
-		// Reading a value, any spelling is worked out, as a cell reading a variable always was.
+		// Reading a value, any spelling is worked out, as a cell reading a variable is.
 		expect(rowsOf(resolveData({ rows: [['round($rent / 7, 1)']] }, values))).toEqual([[135.7]])
 	})
 
@@ -99,7 +106,8 @@ describe('a cell that calls a function is worked out', () => {
 		const problems = problemsOf(result)
 		// Without a maths engine the symbolic function says so: it got as far as asking for its job.
 		expect(problems[0][2]).toBe('The maths engine isn’t running.')
-		expect(problems[1][2]).toContain('x')
+		expect(problems[1][2]).toContain('$x')
+		expect(problems[1][2]).toContain('not assigned')
 		expect(problems[1][2]).not.toBe(problems[0][2])
 	})
 })
@@ -122,7 +130,8 @@ describe('RAND in a cell', () => {
 describe('a call whose answer is a maths job', () => {
 	test('shows the chart’s pending state, not #BUSY! text, and later calls wait for it', async () => {
 		engine = mathJobsFixture()
-		const rows = [['MATHJS.EVALUATE("2")', 'SUM(1, 2)', 'MATHJS.EVALUATE("3")', '7']]
+		// (A typed cell may carry spaces around it; it waits all the same.)
+		const rows = [['MATHJS.EVALUATE("2")', ' SUM(1, 2)', 'MATHJS.EVALUATE("3")', '7']]
 		const first = resolveData({ rows }, values)
 		expect(rowsOf(first)).toEqual([[null, null, null, 7]])
 		expect(problemsOf(first)).toEqual([0, 1, 2].map((column) => [0, column, 'Working on the answer…']))
