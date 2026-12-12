@@ -52,6 +52,11 @@ export interface PageRemap {
 	pages: (PageNumber | null)[]
 	/** SHA-256 (hex) of the PDF this remap produced. */
 	sha256: string
+	/**
+	 * SHA-256 (hex) of the PDF it was applied to, when known. A device still holding that PDF (the note synced
+	 * first) then waits for the new one instead of taking it for a changed PDF and re-placing by quote.
+	 */
+	fromSha256?: string
 }
 
 /** The first line of an `oxidian-pdf` block. */
