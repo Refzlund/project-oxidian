@@ -4,8 +4,8 @@
     ──────────────────────────────
     `Oxidian setup ~https~host~vault~code.exe`: joins a vault from a join link with no other step. It finds
     the link (its own file name), checks it with the vault's server, asks once (join this vault, into this
-    folder?), fetches the ready vault, installs Obsidian if missing, adds the vault to Obsidian's vault list
-    and opens it. The Oxidian plugin inside the vault then joins by itself on its first start (it reads
+    folder?), fetches the ready vault, installs Obsidian if missing or updates it if older than the newest
+    (obsidian_version.rs), adds the vault to Obsidian's vault list and opens it. The Oxidian plugin inside the vault then joins by itself on its first start (it reads
     `.oxidian/join.json`). See Docs/Easy setup (design).md → "The desktop installer".
 
     The flow below is the engine: it speaks to the person only through `ui::Ui`, so it runs the same behind
@@ -27,6 +27,7 @@ mod join_server;
 mod join_source;
 mod obsidian_app;
 mod obsidian_release;
+mod obsidian_version;
 mod paint;
 mod places;
 mod screens;
@@ -44,6 +45,8 @@ use std::time::Duration;
 use failure::{Context, Failure, Result, fail};
 use join::JoinTarget;
 use join_server::{CodeState, JoinInfo};
+use obsidian_release::{Asset, Scope};
+use obsidian_version::Version;
 use places::Places;
 use ui::{Choice, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, Ui, Unattended};
 
@@ -112,7 +115,7 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
 
     let obsidian = ensure_obsidian(ui, places, &agent)?;
     progress.stop_if_cancelled()?;
-    wait_for_obsidian_to_close(ui, places)?;
+    wait_for_obsidian_to_close(ui, places, false)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
     progress.close_cancel()?;
@@ -125,6 +128,13 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     ui.step(Step::List, StepState::Done);
 
     finish(ui, places, &obsidian, &vault, &info, listed)
+}
+
+/** The Obsidian the vault opens in, and what the finish screen says about it. */
+struct Obsidian {
+    exe: PathBuf,
+    /** Why it may be too old for the vault, when setup couldn't check or update it (`Finished::old_obsidian`). */
+    old: Option<String>,
 }
 
 /// Who made the link and for whom, from the server's words made dialog-safe (by `join_server::label`).
@@ -154,8 +164,8 @@ fn offer(info: &JoinInfo, target: &JoinTarget, folder: PathBuf) -> Offer {
 }
 
 /// What the finish screen shows; `listed` is how adding the vault to Obsidian's list went.
-fn finished(info: &JoinInfo, vault: &Path, listed: &Result<String>) -> Finished {
-    Finished { vault: info.vault_label(), folder: vault.to_path_buf(), unlisted: listed.as_ref().err().map(ToString::to_string) }
+fn finished(info: &JoinInfo, vault: &Path, listed: &Result<String>, obsidian: &Obsidian) -> Finished {
+    Finished { vault: info.vault_label(), folder: vault.to_path_buf(), unlisted: listed.as_ref().err().map(ToString::to_string), old_obsidian: obsidian.old.clone() }
 }
 
 /// The first question, until it is answered: `Documents\<name>` (or a free variant), or a free folder under
@@ -173,13 +183,73 @@ fn choose_vault_folder(ui: &dyn Ui, places: &Places, info: &JoinInfo, target: &J
     }
 }
 
-/// The installed Obsidian.exe, installing Obsidian first when there is none.
-fn ensure_obsidian(ui: &dyn Ui, places: &Places, agent: &ureq::Agent) -> Result<PathBuf> {
-    if let Some(exe) = obsidian_app::find_installed(places) {
+/**
+ * @description Makes sure Obsidian is installed and not older than the newest release: installs it when
+ *   there is none, updates it when its installer version is older (obsidian_version.rs), and keeps it as it
+ *   is when it is current.
+ *
+ * → KEY (decided 2026-12-12, the owner may change it): when setup can't CHECK (GitHub unreachable or rate
+ *   limited) or the UPDATE fails (download, signature, installer, a No to Windows' administrator question),
+ *   setup goes on with the Obsidian that is there and says so on the finish screen. The vault is fetched by
+ *   then and may well work (the old Obsidian may be new enough), and a failed join keeps its join file, so
+ *   installing Obsidian by hand later finishes the job. Only Cancel stops setup, and a failed update that
+ *   leaves no Obsidian at all.
+ */
+fn ensure_obsidian(ui: &dyn Ui, places: &Places, agent: &ureq::Agent) -> Result<Obsidian> {
+    let Some(exe) = obsidian_app::find_installed(places) else {
+        let exe = install_obsidian(ui, places, agent)?;
+        return Ok(Obsidian { exe, old: None });
+    };
+
+    let installed = obsidian_version::installed(&exe);
+    ui.step(Step::Obsidian, StepState::Running);
+    let progress = ui.progress();
+    progress.update("Checking whether this computer's Obsidian is the newest", None);
+    let newest = match obsidian_release::find_installer(agent) {
+        Ok(asset) => asset,
+        Err(e) => {
+            // RECOVER: the Obsidian that is there may be new enough; the finish screen says it wasn't checked.
+            eprintln!("[oxidian-setup] couldn't check for a newer Obsidian: {e}");
+            ui.step(Step::Obsidian, StepState::Skipped);
+            let which = installed.map_or_else(|| "this computer's Obsidian".to_string(), |v| format!("this computer's Obsidian {v}"));
+            return Ok(Obsidian { exe, old: Some(format!("Setup couldn't check whether {which} is the newest ({}).", short(&e))) });
+        }
+    };
+    let newest_version = obsidian_release::installer_version(&newest.name).expect("pick_installer only picks a versioned installer");
+    if !obsidian_version::needs_update(installed, newest_version) {
         ui.step(Step::Obsidian, StepState::Skipped);
-        return Ok(exe);
+        return Ok(Obsidian { exe, old: None });
     }
 
+    ui.step(Step::Obsidian, StepState::Updating);
+    match update_obsidian(ui, places, agent, &exe, installed, &newest, newest_version) {
+        Ok(Obsidian { exe, old }) => {
+            ui.step(Step::Obsidian, StepState::Updated);
+            Ok(Obsidian { exe, old })
+        }
+        Err(Failure::Cancelled) => Err(Failure::Cancelled),
+        Err(e) => {
+            // RECOVER (see KEY above): go on with the old Obsidian, unless the failed installer took it away.
+            eprintln!("[oxidian-setup] couldn't update Obsidian: {e}");
+            let Some(exe) = obsidian_app::find_installed(places) else { return Err(e) };
+            ui.step(Step::Obsidian, StepState::Skipped);
+            let from = installed.map_or_else(|| "this computer's Obsidian".to_string(), |v| format!("this computer's Obsidian {v}"));
+            Ok(Obsidian { exe, old: Some(format!("Setup couldn't update {from} to the newest, {newest_version} ({}), so the vault opens in the one it has.", short(&e))) })
+        }
+    }
+}
+
+/// A failure's first sentence, for a note in parentheses: what went wrong, without its advice ("…, or install
+/// Obsidian from obsidian.md first", which the note gives in its own words) or its "Details".
+fn short(failure: &Failure) -> String {
+    let text = failure.to_string();
+    let paragraph = text.split("\n\n").next().unwrap_or_default();
+    let sentence = paragraph.split(". ").next().unwrap_or_default();
+    sentence.trim_end_matches('.').to_string()
+}
+
+/// Installs the newest Obsidian on a computer that has none. @returns the installed Obsidian.exe
+fn install_obsidian(ui: &dyn Ui, places: &Places, agent: &ureq::Agent) -> Result<PathBuf> {
     ui.step(Step::Obsidian, StepState::Running);
     let progress = ui.progress();
     progress.update("Looking for the newest Obsidian", None);
@@ -190,26 +260,71 @@ fn ensure_obsidian(ui: &dyn Ui, places: &Places, agent: &ureq::Agent) -> Result<
         return Ok(places.per_user_obsidian());
     }
 
-    // A folder of our own: Obsidian's installer runs from it, and nothing else is in it.
-    let dir = places.temp.join(format!("oxidian-setup-{}", win::random_bytes::<6>().iter().map(|b| format!("{b:02x}")).collect::<String>()));
-    std::fs::create_dir_all(&dir).context("Couldn't create a temp folder for Obsidian's installer.")?;
-    let installed = obsidian_release::download_installer(agent, &asset, &dir, progress).and_then(|installer| obsidian_release::run_installer(&installer, progress));
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        // RECOVER: a leftover installer in the temp folder harms nothing; Windows' disk clean-up removes it.
-        eprintln!("[oxidian-setup] couldn't remove {}: {e}", dir.display());
-    }
-    installed?;
-
+    download_and_run(ui, places, agent, &asset, Scope::ThisUser, "Installing Obsidian.", None)?;
     let exe = obsidian_app::find_installed(places).ok_or_else(|| fail("Obsidian's installer finished, but setup can't find Obsidian. Install it from obsidian.md, then run this setup again."))?;
     ui.step(Step::Obsidian, StepState::Done);
     Ok(exe)
 }
 
-/// Obsidian rewrites its vault list when it quits, so it must be closed before setup adds the vault. Looks
-/// again every second, so setup goes on by itself once the person has closed it.
-fn wait_for_obsidian_to_close(ui: &dyn Ui, places: &Places) -> Result<()> {
+/**
+ * @description Runs `newest`'s installer over the older Obsidian at `exe`, for whoever it was installed for
+ *   (`obsidian_release::scope_of`), once Obsidian is closed.
+ * @returns the Obsidian to open, with a note when the installer ran but Obsidian still reports an older
+ *   version (so the finish screen doesn't claim an update that didn't take)
+ */
+fn update_obsidian(ui: &dyn Ui, places: &Places, agent: &ureq::Agent, exe: &Path, installed: Option<Version>, newest: &Asset, version: Version) -> Result<Obsidian> {
+    let from = installed.map_or_else(|| "Setup can't tell which Obsidian this is, so it installs the newest over it".to_string(), |v| format!("Obsidian {v} is older than the newest, {version}"));
+    if places.dry_run {
+        ui.note(&format!("Dry run: {from}. Would download and run {} ({} bytes, {}) from {} over {}.", newest.name, newest.size, newest.digest.as_deref().unwrap_or("no digest"), newest.browser_download_url, exe.display()));
+        return Ok(Obsidian { exe: exe.to_path_buf(), old: None });
+    }
+
+    let scope = obsidian_release::scope_of(exe, &places.program_files);
+    download_and_run(ui, places, agent, newest, scope, &format!("Updating Obsidian to {version}."), Some(&from))?;
+    let exe = obsidian_app::find_installed(places).ok_or_else(|| fail("Obsidian's installer finished, but setup can't find Obsidian. Install it from obsidian.md, then run this setup again."))?;
+    let now = obsidian_version::installed(&exe);
+    eprintln!("[oxidian-setup] updated Obsidian at {}: {} -> {}", exe.display(), installed.map_or("unknown".into(), |v| v.to_string()), now.map_or("unknown".into(), |v| v.to_string()));
+    let old = obsidian_version::needs_update(now, version).then(|| match now {
+        Some(now) => format!("Obsidian's installer finished, but this computer's Obsidian still says it is {now}, older than the newest, {version}."),
+        None => format!("Obsidian's installer finished, but setup can't tell whether this computer's Obsidian is now the newest, {version}."),
+    });
+    Ok(Obsidian { exe, old })
+}
+
+/**
+ * @description Downloads `asset` into a temp folder of its own, then runs it silently for `scope`, and
+ *   removes the folder again.
+ * @param doing - what the screen says while the installer runs
+ * @param updating - for an update, why (the download line leads with it); setup then also waits for
+ *   Obsidian to close before the installer runs, as the installer would close it unasked
+ */
+fn download_and_run(ui: &dyn Ui, places: &Places, agent: &ureq::Agent, asset: &Asset, scope: Scope, doing: &str, updating: Option<&str>) -> Result<()> {
+    let progress = ui.progress();
+    // A folder of our own: Obsidian's installer runs from it, and nothing else is in it.
+    let dir = places.temp.join(format!("oxidian-setup-{}", win::random_bytes::<6>().iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    std::fs::create_dir_all(&dir).context("Couldn't create a temp folder for Obsidian's installer.")?;
+    let installed = obsidian_release::download_installer(agent, asset, &dir, updating, progress).and_then(|installer| {
+        if updating.is_some() {
+            wait_for_obsidian_to_close(ui, places, true)?;
+            // Back from the close screen (if it showed) to the steps.
+            ui.step(Step::Obsidian, StepState::Updating);
+        }
+        obsidian_release::run_installer(&installer, scope, doing, progress)
+    });
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        // RECOVER: a leftover installer in the temp folder harms nothing; Windows' disk clean-up removes it.
+        eprintln!("[oxidian-setup] couldn't remove {}: {e}", dir.display());
+    }
+    installed
+}
+
+/// Obsidian rewrites its vault list when it quits, so it must be closed before setup adds the vault; and
+/// Obsidian's installer closes it unasked (unsaved work and all), so it must be closed before an update.
+/// Never closed by setup itself. Looks again every second, so setup goes on by itself once the person has
+/// closed it. `updating`: it must close for an update (the screen says so).
+fn wait_for_obsidian_to_close(ui: &dyn Ui, places: &Places, updating: bool) -> Result<()> {
     while obsidian_app::is_running(places) {
-        if ui.obsidian_is_open(Duration::from_secs(1)) == Some(false) {
+        if ui.obsidian_is_open(updating, Duration::from_secs(1)) == Some(false) {
             return Err(Failure::Cancelled);
         }
     }
@@ -231,8 +346,9 @@ fn write_vault(ready_vault: &[u8], vault: &Path) -> Result<()> {
 
 /// Tells the person what happens next (what to choose in Obsidian's trust question), then opens the vault
 /// when they ask for it (or only Obsidian, when the vault list couldn't be written).
-fn finish(ui: &dyn Ui, places: &Places, obsidian: &Path, vault: &Path, info: &JoinInfo, listed: Result<String>) -> Result<()> {
-    let open = ui.done(&finished(info, vault, &listed));
+fn finish(ui: &dyn Ui, places: &Places, obsidian: &Obsidian, vault: &Path, info: &JoinInfo, listed: Result<String>) -> Result<()> {
+    let open = ui.done(&finished(info, vault, &listed, obsidian));
+    let obsidian = obsidian.exe.as_path();
     let launch = listed.as_ref().ok().map(|_| obsidian_app::open_url(vault));
 
     if places.unattended {
@@ -292,10 +408,20 @@ mod tests {
         assert_eq!(shown.vault, "ylimaF x");
         assert!(shown.who.starts_with("Eve The vault's server: https://safe.example.com made this link to add this computer for Mallory to"), "{}", shown.who);
 
-        let done = finished(&hostile, Path::new(r"C:\Docs\Family"), &Err(fail("access denied")));
+        let current = Obsidian { exe: PathBuf::from(r"C:\Obsidian.exe"), old: None };
+        let done = finished(&hostile, Path::new(r"C:\Docs\Family"), &Err(fail("access denied")), &current);
         assert!(!done.vault.chars().any(unsafe_char) && !done.ready().chars().any(unsafe_char), "{:?}", done.vault);
         assert_eq!(done.vault, shown.vault);
         assert_eq!(done.unlisted.as_deref(), Some("access denied"));
-        assert_eq!(finished(&hostile, Path::new("C:\\x"), &Ok("0123".into())).unlisted, None);
+        assert_eq!(finished(&hostile, Path::new("C:\\x"), &Ok("0123".into()), &current).unlisted, None);
+        assert_eq!(done.old_obsidian, None);
+    }
+
+    #[test]
+    fn a_note_quotes_only_what_went_wrong() {
+        let advice = fail("Obsidian's download list (GitHub) answered 403. Try again in a little while, or install Obsidian from obsidian.md first.");
+        assert_eq!(short(&advice), "Obsidian's download list (GitHub) answered 403");
+        let detailed = fail("Couldn't download Obsidian: GitHub answered 503.\n\nDetails: connection reset");
+        assert_eq!(short(&detailed), "Couldn't download Obsidian: GitHub answered 503");
     }
 }

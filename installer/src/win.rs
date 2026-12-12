@@ -4,8 +4,8 @@
     ──────────────────────────────
     The few Win32 calls setup needs beyond std, each wrapped once so the rest of the program never
     touches a raw pointer: known folders, random bytes, the process list, the clipboard, the registry's
-    uninstall entries and light/dark setting, and opening a URL through the shell. (The setup window's own
-    calls live in window.rs.)
+    uninstall entries and light/dark setting, a program's version, opening a URL through the shell, and
+    running a program as administrator. (The setup window's own calls live in window.rs.)
 
     → GOTCHA: opening a URL goes through ShellExecuteW, never `cmd /c start`: cmd re-parses its command line,
       so a URL carrying `&` or `^` could run something else.
@@ -22,18 +22,19 @@ use windows_sys::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
     WTD_UI_NONE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
+use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
-use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, ShellExecuteW};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 /** @description `s` as a NUL-terminated UTF-16 string for a W API. */
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -198,6 +199,83 @@ pub fn shell_open(url: &str) -> std::io::Result<()> {
     let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
     // ShellExecuteW reports success as a value above 32 (a historical HINSTANCE).
     if result as isize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/**
+ * @description The file version in `file`'s version resource (what Explorer's Details tab shows as "File
+ *   version"), as its four numbers.
+ * @returns None when the file has no version resource or can't be read
+ */
+pub fn file_version(file: &std::path::Path) -> Option<[u16; 4]> {
+    let path = wide(file);
+    let mut ignored = 0u32;
+    // SAFETY: a NUL-terminated path; the size is all this call reports.
+    let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &mut ignored) };
+    if size == 0 {
+        return None;
+    }
+    let mut block = vec![0u8; size as usize];
+    // SAFETY: `block` holds the `size` bytes Windows asked for.
+    if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, block.as_mut_ptr() as *mut c_void) } == 0 {
+        return None;
+    }
+    let mut fixed: *mut c_void = null_mut();
+    let mut len = 0u32;
+    // SAFETY: `\` (the root) names the fixed part, which VerQueryValueW points at inside `block` (alive until return).
+    if unsafe { VerQueryValueW(block.as_ptr() as *const c_void, wide("\\").as_ptr(), &mut fixed, &mut len) } == 0
+        || fixed.is_null()
+        || (len as usize) < size_of::<VS_FIXEDFILEINFO>()
+    {
+        return None;
+    }
+    // SAFETY: checked above to be a whole VS_FIXEDFILEINFO; read unaligned, as `block` is a byte buffer.
+    let info = unsafe { std::ptr::read_unaligned(fixed as *const VS_FIXEDFILEINFO) };
+    // The structure's signature, so a corrupt resource isn't read as a version.
+    if info.dwSignature != 0xFEEF04BD {
+        return None;
+    }
+    let (high, low) = (info.dwFileVersionMS, info.dwFileVersionLS);
+    Some([(high >> 16) as u16, high as u16, (low >> 16) as u16, low as u16])
+}
+
+/**
+ * @description Runs `file` as administrator (Windows asks the person, or an administrator, first: the UAC
+ *   question) and waits for it to end. For installing into Program Files, which only an administrator may
+ *   change. `parameters` is the program's whole command line after its name, so it must be a constant.
+ * @returns the program's exit code; an error when it couldn't start, `ERROR_CANCELLED` (1223) among them
+ *   when the person said No to Windows' question
+ */
+pub fn run_elevated(file: &std::path::Path, parameters: &str) -> std::io::Result<u32> {
+    let (verb, file, parameters) = (wide("runas"), wide(file), wide(parameters));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOCLOSEPROCESS: hand back the process to wait for; NOASYNC: this thread has no message loop to finish on.
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: parameters.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: every string is NUL-terminated and outlives the call; `info` is sized as Windows expects.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if info.hProcess.is_null() {
+        return Err(std::io::Error::other("Windows started the program but gave no handle to wait for"));
+    }
+    let mut code = 0u32;
+    // SAFETY: the process handle ShellExecuteExW handed over, waited on, read and closed once.
+    let read = unsafe {
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let read = GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        read
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(code)
 }
 
 /** One program's entry under `…\CurrentVersion\Uninstall`, as much of it as setup reads. */

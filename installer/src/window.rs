@@ -200,10 +200,10 @@ impl Ui for Shell {
         &self.progress
     }
 
-    fn obsidian_is_open(&self, wait: Duration) -> Option<bool> {
+    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> Option<bool> {
         let mut ask = self.close_ask.load(Ordering::Relaxed);
         if ask == 0 {
-            ask = self.show_question(Screen::CloseObsidian { still_open: false });
+            ask = self.show_question(Screen::CloseObsidian { still_open: false, updating });
             self.close_ask.store(ask, Ordering::Relaxed);
         } else if self.retried.swap(false, Ordering::Relaxed) {
             self.post(Update::StillOpen);
@@ -668,7 +668,8 @@ pub fn apply(update: Update) {
         }
         Update::StillOpen => {
             state.answered = false;
-            state.screen = Some(Screen::CloseObsidian { still_open: true });
+            let updating = matches!(state.screen, Some(Screen::CloseObsidian { updating: true, .. }));
+            state.screen = Some(Screen::CloseObsidian { still_open: true, updating });
             true
         }
         Update::Finished(code) => {
@@ -877,7 +878,8 @@ fn tick(hwnd: HWND) {
             .shapes
             .iter()
             .filter_map(|shape| match shape {
-                Shape::Bar(rect) | Shape::Mark { rect, state: StepState::Running } => Some(*rect),
+                Shape::Bar(rect) => Some(*rect),
+                Shape::Mark { rect, state } if state.is_running() => Some(*rect),
                 _ => None,
             })
             .collect();
@@ -1127,11 +1129,11 @@ fn draw_shape(canvas: &mut Canvas, shape: &Shape, area: Rect, palette: &Palette,
             let stroke = 2.0 * scale;
             match state {
                 StepState::Waiting => canvas.ring(cx, cy, radius - stroke / 2.0, stroke * 0.75, palette.track),
-                StepState::Running => {
+                StepState::Running | StepState::Updating => {
                     canvas.ring(cx, cy, radius - stroke / 2.0, stroke, blend(palette.window, palette.accent, 0.25));
                     canvas.arc(cx, cy, radius - stroke / 2.0, stroke, seconds * std::f32::consts::TAU * 1.2, 1.6, palette.accent);
                 }
-                StepState::Done | StepState::Skipped => {
+                StepState::Done | StepState::Skipped | StepState::Updated => {
                     canvas.disc(cx, cy, radius, palette.accent);
                     let d = radius * 2.0;
                     let (x0, y0) = (cx - radius, cy - radius);

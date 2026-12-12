@@ -42,7 +42,7 @@ pub enum Step {
     Link,
     /** Downloading the ready vault (before anything is installed, so a bad vault stops setup at once). */
     Vault,
-    /** Installing Obsidian, when this computer has none. */
+    /** Installing Obsidian when this computer has none, or updating it when it is older than the newest. */
     Obsidian,
     /** Writing the vault's files and adding it to Obsidian's vault list. */
     List,
@@ -59,8 +59,24 @@ pub enum StepState {
     Waiting,
     Running,
     Done,
-    /** Nothing to do: Obsidian was already installed. */
+    /** Nothing to do: Obsidian was already installed (and up to date, or setup couldn't update it). */
     Skipped,
+    /** Obsidian only: running, and what runs is an update of an older Obsidian (it is named so). */
+    Updating,
+    /** Obsidian only: done updating. */
+    Updated,
+}
+
+impl StepState {
+    /** @description Whether the step is under way (a spinner, a bold name, a progress line and bar). */
+    pub fn is_running(self) -> bool {
+        matches!(self, StepState::Running | StepState::Updating)
+    }
+
+    /** @description Whether the step is over (a tick). */
+    pub fn is_over(self) -> bool {
+        matches!(self, StepState::Done | StepState::Skipped | StepState::Updated)
+    }
 }
 
 /** What the first question shows: who invites the person to what, from where, and where it would go. */
@@ -97,12 +113,14 @@ pub struct Finished {
     pub folder: PathBuf,
     /** Why it isn't in Obsidian's vault list, when setup couldn't add it (the person opens it by hand). */
     pub unlisted: Option<String>,
+    /** Why this computer's Obsidian may be too old, when setup couldn't check or update it (`obsidian_text`). */
+    pub old_obsidian: Option<String>,
 }
 
 /** The caption over the server's address, the one line the server can't word. */
 pub const SERVER_CAPTION: &str = "The vault's server";
 /** What Set up will do, under the first question. */
-pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, puts the vault in the folder you choose, and opens it in Obsidian, ready to sync.";
+pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose, and opens it in Obsidian, ready to sync.";
 
 /** Obsidian's trust question, what to choose in it, and why: shown on the finish screen and logged unattended. */
 pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";
@@ -111,17 +129,32 @@ pub const TRUST_WHY: &str = "That turns on Oxidian, which then joins the vault b
 
 /** Why setup waits for Obsidian to close, and what to do. */
 pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one).";
-pub const CLOSE_OBSIDIAN_WHY: &str = "Setup needs it closed to add the new vault to Obsidian's list. It goes on by itself once Obsidian has closed.";
+
+/**
+ * @description Why setup needs Obsidian closed.
+ * @param updating - setup is about to update Obsidian (whose installer would otherwise close it, unsaved work and all)
+ */
+pub fn close_obsidian_why(updating: bool) -> &'static str {
+    if updating {
+        "Setup needs it closed to update Obsidian to the newest version, which this vault needs, and then to add the vault to Obsidian's list. It goes on by itself once Obsidian has closed."
+    } else {
+        "Setup needs it closed to add the new vault to Obsidian's list. It goes on by itself once Obsidian has closed."
+    }
+}
 
 impl Finished {
     /** @description The finish screen's words as one plain text (what unattended mode logs). */
     pub fn plain(&self) -> String {
         let trust = format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}");
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        match self.unlisted_text() {
-            None => format!("{ready}\n\n{trust}"),
-            Some(unlisted) => format!("{ready}\n\n{unlisted}\n\n{trust}"),
-        }
+        let warnings = [self.unlisted_text(), self.obsidian_text()];
+        let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(warnings.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
+        parts.join("\n\n")
+    }
+
+    /** @description Whether the finish screen carries a warning (unattended mode logs it as one). */
+    pub fn warns(&self) -> bool {
+        self.unlisted.is_some() || self.old_obsidian.is_some()
     }
 
     /** @description "«Family» is in this folder:", the line over the vault's folder. */
@@ -133,6 +166,15 @@ impl Finished {
     pub fn unlisted_text(&self) -> Option<String> {
         let why = self.unlisted.as_ref()?;
         Some(format!("Setup couldn't add it to Obsidian's list of vaults ({why}). When Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder."))
+    }
+
+    /**
+     * @description What to do when setup couldn't check or update Obsidian; None when it could. A failed join
+     *   keeps the vault's join file, so Oxidian tries again on Obsidian's next start (plugin: join-file.ts).
+     */
+    pub fn obsidian_text(&self) -> Option<String> {
+        let why = self.old_obsidian.as_ref()?;
+        Some(format!("{why} If Oxidian can't join the vault, install the newest Obsidian from obsidian.md, then start Obsidian again: Oxidian tries again by itself."))
     }
 }
 
@@ -161,10 +203,11 @@ pub trait Ui: Sync {
     /**
      * @description Obsidian is running and must close. Shows that (or keeps showing it) and waits up to
      *   `wait` for the person.
+     * @param updating - it must close for an update (the screen says why; `close_obsidian_why`)
      * @returns Some(true) for Retry, Some(false) for Cancel, None when `wait` passed with no answer (the flow
      *   then looks again by itself)
      */
-    fn obsidian_is_open(&self, wait: Duration) -> Option<bool>;
+    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> Option<bool>;
 
     /** @description A remark for whoever runs a test build (dry runs); not a question. */
     fn note(&self, text: &str);
@@ -296,8 +339,8 @@ impl Ui for Unattended {
     }
 
     fn step(&self, step: Step, state: StepState) {
-        if state == StepState::Running {
-            self.log("progress", &format!("{step:?}"));
+        if state.is_running() {
+            self.log("progress", &format!("{step:?} ({state:?})"));
         }
     }
 
@@ -305,8 +348,8 @@ impl Ui for Unattended {
         &self.progress
     }
 
-    fn obsidian_is_open(&self, _wait: Duration) -> Option<bool> {
-        self.log("retry → Cancel", &format!("{CLOSE_OBSIDIAN}\n\n{CLOSE_OBSIDIAN_WHY}"));
+    fn obsidian_is_open(&self, updating: bool, _wait: Duration) -> Option<bool> {
+        self.log("retry → Cancel", &format!("{CLOSE_OBSIDIAN}\n\n{}", close_obsidian_why(updating)));
         Some(false)
     }
 
@@ -315,7 +358,7 @@ impl Ui for Unattended {
     }
 
     fn done(&self, finished: &Finished) -> bool {
-        let kind = if finished.unlisted.is_some() { "warning" } else { "info" };
+        let kind = if finished.warns() { "warning" } else { "info" };
         self.log(kind, &finished.plain());
         true
     }
@@ -395,16 +438,26 @@ mod tests {
         let ui = Unattended::default();
         assert!(ui.link_text(false).is_ok());
         assert!(ui.link_text(true).unwrap_err().to_string().contains("No join link"));
-        assert_eq!(ui.obsidian_is_open(Duration::ZERO), Some(false));
+        assert_eq!(ui.obsidian_is_open(false, Duration::ZERO), Some(false));
+        assert_eq!(ui.obsidian_is_open(true, Duration::ZERO), Some(false), "an update never closes Obsidian unattended either");
     }
 
     #[test]
     fn the_finish_text_names_the_trust_choice_either_way() {
-        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None };
+        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None };
         assert!(finished.plain().starts_with("\u{ab}Family\u{bb} is in this folder:\nC:\\Docs\\Family\n\n"));
         assert!(finished.plain().contains("\u{ab}Trust author and enable plugins\u{bb}"));
+        assert!(!finished.warns() && !finished.plain().contains("obsidian.md"));
         finished.unlisted = Some("access denied".into());
         assert!(finished.plain().contains("(access denied)") && finished.plain().contains("Open folder as vault"));
         assert!(finished.plain().contains(TRUST_CHOICE));
+        assert!(finished.warns());
+
+        finished.unlisted = None;
+        finished.old_obsidian = Some("Setup couldn't update Obsidian 1.7.6.".into());
+        let plain = finished.plain();
+        assert!(finished.warns());
+        assert!(plain.contains("Setup couldn't update Obsidian 1.7.6. If Oxidian can't join the vault, install the newest Obsidian from obsidian.md"), "{plain}");
+        assert!(plain.ends_with(TRUST_WHY), "the trust choice stays last: {plain}");
     }
 }

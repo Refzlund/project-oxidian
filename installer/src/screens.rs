@@ -14,7 +14,7 @@
 */
 
 use crate::paint::Rect;
-use crate::ui::{shown, CLOSE_OBSIDIAN, CLOSE_OBSIDIAN_WHY, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
+use crate::ui::{shown, close_obsidian_why, CLOSE_OBSIDIAN, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
 
 /** The window's client size at 100%; it only grows taller when a screen's text needs it. */
 pub const WIDTH: f32 = 560.0;
@@ -41,8 +41,11 @@ pub enum Screen {
     Welcome(Offer),
     /** The steps, ticking off. `cancelling`: Cancel was clicked and the running step is stopping. */
     Working { vault: String, steps: [StepState; 4], cancelling: bool },
-    /** Obsidian must close first. `still_open`: Retry was clicked while it still ran. */
-    CloseObsidian { still_open: bool },
+    /**
+     * Obsidian must close first. `still_open`: Retry was clicked while it still ran. `updating`: it must
+     * close to be updated (the screen says so).
+     */
+    CloseObsidian { still_open: bool, updating: bool },
     Done(Finished),
     /** Why setup stopped, in the flow's own words. */
     Failed { message: String },
@@ -262,8 +265,9 @@ pub fn step_label(step: Step, state: StepState) -> &'static str {
     match (step, state) {
         (Step::Link, _) => "Checking the link",
         (Step::Vault, _) => "Getting your vault",
-        (Step::Obsidian, StepState::Waiting) => "Getting Obsidian, if needed",
+        (Step::Obsidian, StepState::Waiting) => "Getting or updating Obsidian, if needed",
         (Step::Obsidian, StepState::Skipped) => "Obsidian is already installed",
+        (Step::Obsidian, StepState::Updating | StepState::Updated) => "Updating Obsidian",
         (Step::Obsidian, _) => "Getting Obsidian",
         (Step::List, _) => "Adding it to Obsidian",
     }
@@ -435,11 +439,13 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let label_x = x + mark + gap;
             for (step, state) in Step::ALL.into_iter().zip(*steps) {
                 b.view.shapes.push(Shape::Mark { rect: Rect::at(x, y, mark, mark), state });
-                let running = state == StepState::Running;
-                let (font, ink) = match state {
-                    StepState::Running => (Font::Strong, Ink::Text),
-                    StepState::Waiting => (Font::Body, Ink::Muted),
-                    StepState::Done | StepState::Skipped => (Font::Body, Ink::Text),
+                let running = state.is_running();
+                let (font, ink) = if running {
+                    (Font::Strong, Ink::Text)
+                } else if state.is_over() {
+                    (Font::Body, Ink::Text)
+                } else {
+                    (Font::Body, Ink::Muted)
                 };
                 let line = b.measure.size("C:", font, None).1;
                 let mut bottom = b.text(step_label(step, state), font, ink, Surface::Window, label_x, y + (mark - line) / 2, width - mark - gap, Fit::End).max(y + mark);
@@ -457,11 +463,11 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             b.footer(y - b.px(16.0), &[(Action::Cancel, cancel, false)]);
             b.view.escape = Some(Action::Cancel);
         }
-        Screen::CloseObsidian { still_open } => {
+        Screen::CloseObsidian { still_open, updating } => {
             let y = b.header("Close Obsidian to go on");
             let y = b.panel(y, Surface::Card, Some(Stripe::Accent), |b, x, y, width| {
                 let below = b.text(CLOSE_OBSIDIAN, Font::Body, Ink::Text, Surface::Card, x, y, width, Fit::Wrap);
-                b.text(CLOSE_OBSIDIAN_WHY, Font::Small, Ink::Muted, Surface::Card, x, below + b.px(8.0), width, Fit::Wrap)
+                b.text(close_obsidian_why(*updating), Font::Small, Ink::Muted, Surface::Card, x, below + b.px(8.0), width, Fit::Wrap)
             });
             let y = if *still_open { b.text("Obsidian is still open.", Font::Strong, Ink::Danger, Surface::Window, x, y + b.px(16.0), width, Fit::End) } else { y };
             b.footer(y, &[(Action::Retry, "Retry", true), (Action::Cancel, "Cancel", false)]);
@@ -472,7 +478,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let y = b.text(&finished.ready(), Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
             let y = b.panel(y + b.px(8.0), Surface::Card, None, |b, x, y, width| b.text(&finished.folder.display().to_string(), Font::Strong, Ink::Text, Surface::Card, x, y - b.px(4.0), width, Fit::Path) - b.px(4.0));
             let mut y = y + b.px(16.0);
-            if let Some(text) = finished.unlisted_text() {
+            for text in [finished.unlisted_text(), finished.obsidian_text()].into_iter().flatten() {
                 y = b.panel(y, Surface::Danger, Some(Stripe::Danger), |b, x, y, width| {
                     b.text(&text, Font::Body, Ink::Text, Surface::Danger, x, y, width, Fit::Wrap)
                 }) + b.px(12.0);
@@ -534,9 +540,18 @@ mod tests {
             Screen::Welcome(offer("Family", "Arthur invited you to the Obsidian vault \u{ab}Family\u{bb}.")),
             Screen::Welcome(offer(&long, &format!("{long} made this link to add this computer for {long} to the Obsidian vault \u{ab}{long}\u{bb}."))),
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Running, StepState::Waiting], cancelling: false },
-            Screen::CloseObsidian { still_open: true },
-            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()) }),
+            Screen::CloseObsidian { still_open: true, updating: false },
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None }),
             Screen::Failed { message: "Couldn't download the vault. Check the internet connection.\n\nDetails: ".to_string() + &"x".repeat(2000) },
+            // Updating an older Obsidian: its step, why it must close, and both warnings at once (the tallest finish).
+            Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Updating, StepState::Waiting], cancelling: false },
+            Screen::CloseObsidian { still_open: true, updating: true },
+            Screen::Done(Finished {
+                vault: "Family".into(),
+                folder: PathBuf::from(r"C:\Docs\Family"),
+                unlisted: Some("access denied".into()),
+                old_obsidian: Some(format!("Setup couldn't update this computer's Obsidian 1.7.6 to 1.15.1. Details: {}", "x".repeat(300))),
+            }),
         ]
     }
 
@@ -586,7 +601,7 @@ mod tests {
         let focus: Vec<Option<Action>> = every_screen().iter().map(|screen| initial_focus(&layout(screen, 1.0, &Fixed(1.0)))).collect();
         assert_eq!(
             focus,
-            [None, Some(Action::Continue), Some(Action::SetUp), Some(Action::SetUp), None, Some(Action::Retry), Some(Action::Open), Some(Action::Close)],
+            [None, Some(Action::Continue), Some(Action::SetUp), Some(Action::SetUp), None, Some(Action::Retry), Some(Action::Open), Some(Action::Close), None, Some(Action::Retry), Some(Action::Open)],
             "the link check and the steps focus no button: Enter there must never reach Cancel"
         );
     }
@@ -651,7 +666,7 @@ mod tests {
         offer.folder = folder.clone();
         let screens = [
             Screen::Welcome(offer),
-            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())) }),
+            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())) }),
             Screen::Failed { message: format!("Couldn't create the folder {}.\n\nDetails: \u{2066}x\0", folder.display()) },
         ];
         for screen in &screens {
@@ -674,6 +689,29 @@ mod tests {
         assert!(view.labels.iter().any(|l| l.text == "Getting Obsidian" && l.font == Font::Strong));
         assert!(view.labels.iter().any(|l| l.text == "Adding it to Obsidian" && l.ink == Ink::Muted));
         assert_eq!(view.primary, None, "Enter never cancels a running setup");
+    }
+
+    /// An update names itself (bold, with the live line and bar a running step has), and the close screen
+    /// says Obsidian must close to be updated.
+    #[test]
+    fn an_update_is_shown_as_one() {
+        let screens = every_screen();
+        let working = layout(&screens[8], 1.0, &Fixed(1.0));
+        assert!(working.labels.iter().any(|l| l.text == "Updating Obsidian" && l.font == Font::Strong));
+        assert_eq!(working.labels.iter().filter(|l| l.live).count(), 1);
+        assert_eq!(working.shapes.iter().filter(|s| matches!(s, Shape::Bar(_))).count(), 1);
+
+        let close = layout(&screens[9], 1.0, &Fixed(1.0));
+        assert!(close.labels.iter().any(|l| l.text == close_obsidian_why(true) && l.text.contains("update")));
+        let plain_close = layout(&screens[5], 1.0, &Fixed(1.0));
+        assert!(!plain_close.labels.iter().any(|l| l.text.contains("update")), "no update, no word of one");
+
+        let done = layout(&screens[10], 1.0, &Fixed(1.0));
+        assert!(done.labels.iter().any(|l| l.text.contains("Obsidian 1.7.6") && l.text.contains("obsidian.md") && l.surface == Surface::Danger));
+        assert!(done.labels.iter().any(|l| l.text.contains("access denied")), "both warnings show");
+
+        assert_eq!(step_label(Step::Obsidian, StepState::Updated), "Updating Obsidian", "the name stays when its tick comes");
+        assert_eq!(step_label(Step::Obsidian, StepState::Done), "Getting Obsidian");
     }
 
     #[test]

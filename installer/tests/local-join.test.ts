@@ -11,9 +11,12 @@
 
 	→ KEY: OXIDIAN_SETUP_SANDBOX keeps the program away from the real AppData, Documents, registry and running
 	  Obsidian; OXIDIAN_SETUP_DRY_RUN launches nothing; OXIDIAN_SETUP_UNATTENDED shows no dialog (src/places.rs).
-	→ NOTE: the "Obsidian missing" case asks GitHub's API for Obsidian's newest release (one GET, nothing
-	  downloaded), so it needs the internet. It is skipped in CI, where a shared runner address often has
-	  used up GitHub's 60 unauthenticated requests an hour; the unit tests cover picking the installer.
+	→ NOTE: setup asks GitHub's API for Obsidian's newest release (one GET, nothing downloaded) whenever it
+	  must install Obsidian or check whether the installed one is older. The "Obsidian installed" stand-in
+	  carries no version, so it counts as older and every case asks; when GitHub can't answer, setup goes on
+	  with the Obsidian it has and a warning, so those cases pass offline too. The two cases that assert what
+	  GitHub answered need the internet and are skipped in CI, where a shared runner address often has used up
+	  GitHub's 60 unauthenticated requests an hour; the unit tests cover picking the installer and the versions.
 */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -164,5 +167,20 @@ describe('the setup program, against a local server', () => {
 		expect(run.exitCode).toBe(0);
 		expect(run.stderr).toMatch(/would download and run Obsidian-\d+(\.\d+)+\.exe \(\d+ bytes, sha256:[0-9a-f]{64}\) from https:\/\/github\.com\/obsidianmd\/obsidian-releases\/releases\/download\//);
 		expect(await Bun.file(box.at('Documents', 'Fresh', JOIN_FILE)).exists()).toBe(true);
+	}, 60_000);
+
+	test.skipIf(!!process.env.CI)("with an Obsidian whose version can't be read, it updates it with the newest installer (and, in a dry run, stops there)", async () => {
+		const code = await invite('Stale');
+		const box = sandbox({ obsidian: true });
+		await prepare(box);
+		const run = await runSetup(box, installerFileName(target(code)));
+		expect(run.exitCode).toBe(0);
+		const obsidian = box.at('AppData', 'Local', 'Programs', 'Obsidian', 'Obsidian.exe');
+		expect(run.stderr).toContain('progress: Obsidian (Updating)');
+		expect(run.stderr).toContain("Dry run: Setup can't tell which Obsidian this is, so it installs the newest over it.");
+		expect(run.stderr).toMatch(/Would download and run Obsidian-\d+(\.\d+)+\.exe \(\d+ bytes, sha256:[0-9a-f]{64}\) from https:\/\/github\.com\/obsidianmd\/obsidian-releases\/releases\/download\//);
+		expect(run.stderr).toContain(`over ${obsidian}.`);
+		expect(run.stderr).not.toContain('warning:');
+		expect(await Bun.file(box.at('Documents', 'Stale', JOIN_FILE)).exists()).toBe(true);
 	}, 60_000);
 });

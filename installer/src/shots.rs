@@ -102,7 +102,11 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
         folder: PathBuf::from(r"C:\Users\Basia\Documents\Family Home"),
         plain: String::new(),
     };
-    let finished = Finished { vault: "Family Home".into(), folder: offer.folder.clone(), unlisted: None };
+    let finished = Finished { vault: "Family Home".into(), folder: offer.folder.clone(), unlisted: None, old_obsidian: None };
+    let kept_old = Finished {
+        old_obsidian: Some("Setup couldn't update this computer's Obsidian 1.7.6 to the newest, 1.15.1 (Couldn't download Obsidian: GitHub answered 503), so the vault opens in the one it has.".into()),
+        ..finished.clone()
+    };
     vec![
         ("checking", vec![Update::Show { ask: 0, screen: Screen::Checking { server: server.into() } }], None),
         ("welcome", vec![Update::Show { ask: 1, screen: Screen::Welcome(offer) }], None),
@@ -111,7 +115,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
             vec![Update::Step(Step::Link, StepState::Done), Update::Step(Step::Vault, StepState::Done), Update::Step(Step::Obsidian, StepState::Running)],
             Some(("Downloading Obsidian: 41 of 98 MB", Some(0.42))),
         ),
-        ("close-obsidian", vec![Update::Show { ask: 2, screen: Screen::CloseObsidian { still_open: true } }], None),
+        ("close-obsidian", vec![Update::Show { ask: 2, screen: Screen::CloseObsidian { still_open: true, updating: false } }], None),
         ("done", vec![Update::Show { ask: 3, screen: Screen::Done(finished) }], None),
         (
             "error",
@@ -119,6 +123,18 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
             None,
         ),
         ("ask-link", vec![Update::Show { ask: 5, screen: Screen::AskLink { again: true } }], None),
+        (
+            "working-update",
+            vec![Update::Step(Step::Link, StepState::Done), Update::Step(Step::Vault, StepState::Done), Update::Step(Step::Obsidian, StepState::Updating)],
+            Some(("Obsidian 1.7.6 is older than the newest, 1.15.1. Downloading it: 141 of 324 MB", Some(0.44))),
+        ),
+        ("close-obsidian-update", vec![Update::Show { ask: 6, screen: Screen::CloseObsidian { still_open: false, updating: true } }], None),
+        (
+            "working-updated",
+            vec![Update::Step(Step::Obsidian, StepState::Updated), Update::Step(Step::List, StepState::Running)],
+            Some(("Writing the vault into C:\\Users\\Basia\\Documents\\Family Home", None)),
+        ),
+        ("done-old-obsidian", vec![Update::Show { ask: 7, screen: Screen::Done(kept_old) }], None),
     ]
 }
 
