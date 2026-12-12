@@ -5,7 +5,7 @@ import { formatAnswer, parseStrict } from '../../../variables/expression'
 import { exactLiterals } from '../../functions/exactly'
 import { symbolic } from '../../symbolic/from-tree'
 import type { SymNode } from '../../symbolic/node'
-import { isRich, type Interval } from '../../value'
+import { isRich, type Interval, type Solutions } from '../../value'
 import { noteText } from '../../value-text'
 import jobs, { checkedRoots } from './nerdamer-solve'
 
@@ -196,9 +196,10 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 	test('a list nerdamer leaves short is filled with the top’s numeric roots, refined and checked', () => {
 		// nerdamer gives only -SQRT(10000000000001) (pinned below); x^20 = 1.0000001 has 20 roots its decimals miss.
 		expect(roots('$x^2 - 10000000000001')).toBe('-SQRT(10000000000001), 3162277.66017')
-		const twenty = roots('(1 + $x)^20', '1.0000001').split(', ')
-		expect(twenty).toHaveLength(20)
-		expect(twenty[0]).toBe('-2.000000005')
+		const twenty = jobs['nerdamer.solve'](tree('(1 + $x)^20'), tree('1.0000001'), 'x') as Solutions
+		expect(twenty.items).toHaveLength(20)
+		// Real roots as plain numbers, each to the digits floats fix: 1 + x rounds to 1e-16, so 5e-9, not 4.99999981801e-9.
+		expect(twenty.items.filter((root) => typeof root === 'number')).toEqual([-2.000000005, 5e-9])
 	})
 
 	test('a sample value is no number a reader types: the roots of ($x - $a)($x - 1.37) are two', () => {
@@ -270,6 +271,10 @@ describe('where an inequality holds', () => {
 		// A root and a pole are two ends however close; 1e-10 apart, the sign between them is lost in rounding.
 		expect(where('($x - 1) / ($x - 1.001)', '<')).toBe('INTERVAL(1, 1001/1000, TRUE, TRUE)')
 		expect(() => where('($x - 1) / ($x - 1.0000000001)', '<')).toThrow("SOLVE can't tell where this inequality holds")
+	})
+
+	test('two poles 1e-8 apart are two ends', () => {
+		expect(where('1 / (($x - 1) * ($x - 1.00000001))', '<')).toBe('INTERVAL(1, 100000001/100000000, TRUE, TRUE)')
 	})
 
 	test('two ends close together are two ends: the sliver between them is kept', () => {

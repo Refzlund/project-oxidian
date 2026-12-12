@@ -309,8 +309,8 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 		const ends = [x, ...here.map((run) => run.x), ...along.map((run) => run.x)]
 		if (ends.length < 2) return 'unplaced'
 		const plains = ends.map((end) => plainest(end, solvesClosely))
-		const agree = plains.every((plain) => plain.every((value, i) => value === plains[0][i]))
-		return agree && solvesClosely(plains[0]) ? plains[0] : 'unplaced'
+		// Each plain point solves the system closely, or is its end unrounded; x's does, as x does.
+		return plains.every((plain) => plain.every((value, i) => value === plains[0][i])) ? plains[0] : 'unplaced'
 	}
 
 	let unplaced = false

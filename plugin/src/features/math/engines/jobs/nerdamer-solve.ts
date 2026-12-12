@@ -291,7 +291,8 @@ export function checkedRoots(candidates: readonly string[], names: readonly stri
 			continue
 		}
 		if (roots.some((root) => same(root.at, here.root))) continue
-		roots.push({ at: here.root, shown: here.faithful ? shownRoot(tree, here.root) : numberOf(here.root) })
+		const numeric = !here.faithful || (unknownsOf(tree).size === 0 && holdsDecimal(tree))
+		roots.push({ at: here.root, shown: numeric ? numberOf(tidied(here.root, sides, name, parameters)) : shownRoot(tree, here.root) })
 	}
 	return { roots, unwritten, conditional, atPoles }
 }
@@ -504,15 +505,34 @@ function substituted(tree: SymNode, values: ReadonlyMap<string, Parts>): SymNode
 
 /**
  * A refined numeric root with its float noise taken off, where the equation still holds without it: a part
- * that is noise beside the other (`1e-17 + 2i`, never beside 1, so a root of 1e-15 stays), and digits past 12.
+ * that is noise beside the other (`1e-17 + 2i`, never beside 1, so a root of 1e-15 stays), and the digits
+ * past those floats can place (`uncertaintyOf`), or past 12. `(1 + $x)^20 == 1.0000001` has a root of
+ * 4.9999999525e-9 that floats place to about 1e-16, as 1 + x rounds: 5e-9, not 4.99999981801e-9.
  */
 function tidied(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): Parts {
 	const holdsAt = (z: Parts) => holds(sides, withRoot(parameters, name, z))
 	let z = root
 	if (z.im !== 0 && Math.abs(z.im) <= 1e-9 * Math.abs(z.re) && holdsAt({ re: z.re, im: 0 })) z = { re: z.re, im: 0 }
 	if (z.re !== 0 && Math.abs(z.re) <= 1e-9 * Math.abs(z.im) && holdsAt({ re: 0, im: z.im })) z = { re: 0, im: z.im }
-	const rounded = { re: Number(z.re.toPrecision(12)), im: Number(z.im.toPrecision(12)) }
+	const uncertainty = uncertaintyOf(z, sides, name, parameters)
+	const placed = (part: number) => (uncertainty > 0 ? Math.round(part / uncertainty) * uncertainty : part)
+	const rounded = { re: Number(placed(z.re).toPrecision(12)), im: Number(placed(z.im).toPrecision(12)) }
 	return holdsAt(rounded) ? rounded : z
+}
+
+/**
+ * The place (a power of 10) up to which floats fix a root: the rounding its sides carry there (`numericScale`,
+ * a few float precisions of it) over their slope. 0 where the slope can't be read.
+ */
+function uncertaintyOf(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): number {
+	const at = withRoot(parameters, name, root)
+	const bound = (numericScale(sides.left, at) ?? 0) + (numericScale(sides.right, at) ?? 0)
+	const h = 1e-7 * Math.max(1, size(root))
+	const ahead = differenceAt(sides, withRoot(parameters, name, { re: root.re + h, im: root.im }))
+	const behind = differenceAt(sides, withRoot(parameters, name, { re: root.re - h, im: root.im }))
+	const slope = ahead && behind ? size(minus(ahead, behind)) / (2 * h) : 0
+	if (!(slope > 0) || bound === 0) return 0
+	return 10 ** Math.ceil(Math.log10((divisorRounding * bound) / slope))
 }
 
 /** A numeric root as an answer holds it: a number, or a complex number. */
@@ -751,8 +771,11 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
 	// within rounding: an ill-conditioned one is placed a little apart from each (`SIN($x) + $y == 1` with
 	// `$x + $y == 1.00000001` gave three rows differing in the 9th digit). Two exact rows are two solutions.
 	const between = (a: Row, b: Row) => a.values.map((value, k) => (value.re + b.values[k].re) / 2)
+	// Within 7 digits, as `solveSystem` places a point: further apart, two rows stay two however flat the way
+	// between them (the circle and y = 0.99999999999999 cross 2.8e-7 apart).
+	const close = (a: Row, b: Row) => a.values.every((value, k) => Math.abs(value.re - b.values[k].re) <= 1e-7 * Math.max(1, Math.abs(value.re)))
 	const placedTwice = (a: Row, b: Row) =>
-		square && (a.placed || b.placed) && [a, b].every((row) => row.values.every((value) => value.im === 0)) && solvesWithinRounding(differences, names.length, between(a, b))
+		square && (a.placed || b.placed) && [a, b].every((row) => row.values.every((value) => value.im === 0)) && close(a, b) && solvesWithinRounding(differences, names.length, between(a, b))
 	// How far apart each unknown was placed, for each row placed more than once: its digits past that aren't known.
 	const spreads = new Map<Row, number[]>()
 	for (const trees of nerdamerSystemSolutions(equations, names, order)) {
@@ -833,8 +856,9 @@ function checkedRow(trees: SymNode[], equations: readonly Sides[], names: readon
 			return { values: found.map((re) => ({ re, im: 0 })), shown: found, placed: true }
 		}
 		const allowed = (k: number) => 1e-8 * Math.max(Math.abs(start[k]), Math.abs(found![k])) + noise * (numericScale(trees[k], samples) ?? 0)
+		// The row keeps its own values: refined, two exact rows closer than floats place a point can land on one.
 		if (found && found.every((value, k) => Math.abs(value - start[k]) <= allowed(k))) {
-			return { values: found.map((re) => ({ re, im: 0 })), shown: trees.map((tree, k) => shownRoot(tree, { re: found[k], im: 0 })), placed: false }
+			return { values: parts, shown: trees.map((tree, k) => shownRoot(tree, parts[k])), placed: false }
 		}
 	}
 	const holdsAt = (values: ReadonlyMap<string, Parts>) => {
