@@ -180,6 +180,11 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 
 	test('a pole nerdamer’s root makes exactly 0 is no root, decided rather than refused', () => {
 		expect(roots('(49 $x - 1) / (49 $x - 1) + $x', '1 + 1/49')).toBe('{}')
+		// nerdamer leaves cbrt(2)^3 - 2 as it is; a polynomial's top shares the divisor's roots, which decides it.
+		expect(roots('($x^3 - 2) / ($x^3 - 2) * ($x^3 - 2)')).toBe('{}')
+		// nerdamer puts the root in for the unknown solved for, not another (here $x is its v1).
+		const atZero = checkedRoots(['0'], ['a', 'x'], { left: tree('SIN($x) / $x + $a'), right: tree('$a') }, 'x', new Map([['a', { re: 1.3719, im: 0 }]]))
+		expect(atZero !== 'all' && { atPoles: atZero.atPoles.length, roots: atZero.roots.length }).toEqual({ atPoles: 0, roots: 0 })
 	})
 
 	test('a candidate stands within 8 digits of the root it refines to, and no further', () => {
@@ -193,15 +198,36 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 		expect(found('2.000001')).toEqual([])
 	})
 
-	test('a root whose text floats can’t check is not shown in terms of another unknown, where a number would fit one value of it', () => {
-		expect(() => roots('$x^2 - 200000 $x + $a')).toThrow("SOLVE can't check every solution for $x written in terms of $a: floats lose its digits.")
+	test('a root in terms of another unknown whose digits floats lose stands where nerdamer works the equation out to 0 with it', () => {
+		// At $a = 1.3719 the small root's text loses most of its digits: a number would fit that value alone.
+		expect(roots('$x^2 - 200000 $x + $a')).toBe('(-SQRT(-4 $a + 40000000000) + 200000) / 2, (SQRT(-4 $a + 40000000000) + 200000) / 2')
+		// At the other sample value, $a = -2.1767, the root is 0, beside which no text keeps 8 digits.
+		expect(roots('$x / 3 - $a', '2.1767')).toBe('(30000 $a + 65301) / 10000')
 	})
 
-	test('a numeric root has the digits floats fix, and none is given where floats fix none', () => {
-		// 1000000 + x rounds at about 1e-10.
+	test('…and is refused where it doesn’t, as its number would fit one value of the other alone', () => {
+		const sides = { left: tree('$x^2 - 200000 $x + $a'), right: tree('0') }
+		const small = '(1/2)*(200000-(40000000000-4*v0)^(1/2))'
+		// 10⁻²⁰ off: within what floats can tell of the text, but no root.
+		const checked = checkedRoots([`${small}+1/100000000000000000000`, small], ['a', 'x'], sides, 'x', new Map([['a', { re: 1.3719, im: 0 }]]))
+		expect(checked !== 'all' && { unchecked: checked.unchecked, roots: checked.roots.map((root) => shown(root.shown)) }).toEqual({ unchecked: 1, roots: ['(-SQRT(-4 $a + 40000000000) + 200000) / 2'] })
+		const offered = spyOn(nerdamer as unknown as { solve(): unknown }, 'solve').mockImplementation(() => ({ elements: [{ toString: () => `${small}+1/100000000000000000000` }] }))
+		try {
+			expect(() => roots('$x^2 - 200000 $x + $a')).toThrow("SOLVE can't check every solution for $x written in terms of $a: floats lose its digits.")
+		} finally {
+			offered.mockRestore()
+		}
+	})
+
+	test('a numeric root has the digits floats fix, at least two, and none is given where floats fix none', () => {
+		// 1000000 + x rounds there: the root is placed to about 2e-9.
 		expect(roots('$x^5 + $x + 1000000', '1000000.0000012345').split(', ')).toContain('0.000001235')
-		// 1 + x loses a root of 5.55e-17 altogether.
+		// Placed to about 5e-7, a root near 1e-5 keeps two digits.
+		expect(roots('$x^5 + $x + 300000000', '300000000.0000095').split(', ')).toContain('0.0000095')
+		// 1 + x loses a root of 5e-17 altogether.
 		expect(() => roots('(1 + $x)^20', '1.000000000000001')).toThrow("SOLVE couldn't find every solution for $x: floats can't place one.")
+		// A root of exactly 0, with no rounding to carry, stands beside one floats place roughly.
+		expect(roots('$x * ($x^5 + $x + 1000000 - 1000000.0000012345)').split(', ')).toContain('0')
 	})
 
 	test('a whole number past 12 digits is shown in full, so the root shown is the root checked', () => {
@@ -272,6 +298,11 @@ describe('where an inequality holds', () => {
 	test('a repeated root is one end, not two near floats with a sliver between', () => {
 		expect(where('($x - 1)^3', '<=')).toBe('INTERVAL(-∞, 1, TRUE, FALSE)')
 		expect(where('($x - 1)^2 * ($x - 3)', '>=')).toBe('INTERVAL(1, 1), INTERVAL(3, ∞, FALSE, TRUE)')
+	})
+
+	test('an unbounded piece is tested well past its end, as a point 1 past an end of 10¹³ is beside it', () => {
+		expect(where('$x / ($x + 1) - 0.9999999999999', '<')).toBe('INTERVAL(-1, 9999999999999, TRUE, TRUE)')
+		expect(where('$x / ($x - 1) - 0.9999999999999', '<')).toBe('INTERVAL(-9999999999999, 1, TRUE, TRUE)')
 	})
 
 	test('poles however written: POWER with a negative exponent is a divisor too', () => {
@@ -365,12 +396,71 @@ describe('a system', () => {
 		expect(system(['SIN($x) + $y - 1', '$x + $y - 1.0000000001'], ['x', 'y'])).toBe('0.000843433, 0.999156567')
 	})
 
-	test('a row nerdamer leaves out is found with its signs flipped, or the answer refused where it can’t be placed', () => {
-		// nerdamer's solve drops a root of x^2 = 10000000000001 (pinned below), and with it a row.
-		expect(system(['$x^2 - 10000000000001', '$x + $y'], ['x', 'y'])).toBe('{-3162277.66017, 3162277.66017; SQRT(10000000000001), -SQRT(10000000000001)}')
+	test('a solution nerdamer leaves out is seen, and the answer refused rather than given without it', () => {
+		const refused = "SOLVE couldn't find every solution of this system for "
+		// nerdamer's solve drops a root of x^2 = 10000000000001 (pinned below), and with it a row, however the system is written.
+		expect(() => system(['$x^2 - 10000000000001', '$x + $y'], ['x', 'y'])).toThrow(`${refused}$x, $y.`)
+		expect(() => system(['$x + $y', '$x * $y + 10000000000001'], ['x', 'y'])).toThrow(`${refused}$x, $y.`)
+		expect(() => system(['$x^2 - 1000000007', '$y^2 - 1000000007', '$z - 1'], ['x', 'y', 'z'])).toThrow(`${refused}$x, $y, $z.`)
+		expect(() => system(['$x^2 - 10000000000001', '$x + $y', '$y^2 - 10000000000001'], ['x', 'y'])).toThrow(`${refused}$x, $y.`)
+		// Two solutions 2.8e-6 apart, which floats don't place apart: nerdamer gave one.
+		expect(() => system(['$x^2 + $y^2 - 1', '$y - 0.999999999999'], ['x', 'y'])).toThrow(`${refused}$x, $y.`)
+		// Every value each unknown takes has a row: complex ones, and every pairing.
 		expect(system(['$x^2 - 4', '$y^2 - 9'], ['x', 'y'])).toBe('{-2, -3; -2, 3; 2, -3; 2, 3}')
-		// Its row's mirror solves the system, but floats can't place it apart from the other (2.8e-6 away).
-		expect(() => system(['$x^2 + $y^2 - 1', '$y - 0.999999999999'], ['x', 'y'])).toThrow("SOLVE can't place every solution of this system for $x, $y.")
+		expect(system(['$x^2 + 1', '$y - $x'], ['x', 'y'])).toBe('{-1i, -1i; 1i, 1i}')
+		// A row's mirror solves the system within the rounding at 5e7, but is no solution (x - y is -1e-8 there).
+		expect(system(['$x^2 - $y^2 - 1', '$x - $y - 0.00000001'], ['x', 'y'])).toBe('10000000000000001/200000000, 9999999999999999/200000000')
+	})
+
+	test('where a value an unknown takes can’t all be found, nor can every solution', () => {
+		// Its roots beside 1 are 1e-11 apart, which floats can't place, as for the equation alone.
+		expect(() => roots('($x - 1)^2 * ($x^3 + $x + 7) - 0.0000000000000000000001')).toThrow("SOLVE couldn't find every solution for $x.")
+		expect(() => system(['($x - 1)^2 * ($x^3 + $x + 7) - 0.0000000000000000000001', '$y - $x'], ['x', 'y'])).toThrow("SOLVE couldn't find every solution of this system for $x, $y.")
+	})
+
+	test('a system that isn’t polynomial gives the solutions nerdamer finds, which may not be every one', () => {
+		// sin x = 1/2 has two families; nerdamer's search lands on four points, π/6 among them but not 5π/6.
+		expect(system(['SIN($x) - $y', '$y - 1/2'], ['x', 'y'])).toContain('0.523598775598, 0.5')
+	})
+
+	test('a row nerdamer gives that is no solution is left out, not taken for a solution at a pole', () => {
+		const wrongRow = {
+			elements: [
+				{
+					_entries: new Map([
+						['v0', { toString: () => '5' }],
+						['v1', { toString: () => '2' }]
+					])
+				}
+			]
+		}
+		const offered = spyOn(nerdamer as unknown as { solveEquations(): unknown }, 'solveEquations').mockImplementation(() => wrongRow)
+		try {
+			expect(system(['$x - 3', '$y - 2'], ['x', 'y'])).toBe('3, 2')
+		} finally {
+			offered.mockRestore()
+		}
+	})
+
+	test('a polynomial system’s one solution the search found is refused where it has others', () => {
+		const noMethod = spyOn(nerdamer as unknown as { solveEquations(): unknown }, 'solveEquations').mockImplementation(() => {
+			throw new Error('no method')
+		})
+		try {
+			expect(() => system(['$x^2 + $y^2 - 25', '$x + $y - 7'], ['x', 'y'])).toThrow("SOLVE couldn't find every solution of this system for $x, $y.")
+		} finally {
+			noMethod.mockRestore()
+		}
+	})
+
+	test('a solution too close to a pole to tell is refused, not left out; one at a pole exactly is none', () => {
+		const tooClose = "SOLVE couldn't find every solution of this system for $x, $y: one is too close to where a divisor is 0 to tell."
+		// As `1 / ($x - 1) == 10^12` alone is refused; its other solution, 5, isn't the list.
+		expect(() => system(['(1 / ($x - 1) - 10^12) * ($x - 5)', '$y - 2'], ['x', 'y'])).toThrow(tooClose)
+		expect(() => system(['(1 / ($x - 1000000) - 100000) * ($x - 5)', '$y^2 + 1'], ['x', 'y'])).toThrow(tooClose)
+		// At 1/49 the divisor is 0 exactly, though floats give 1 for 0/0 there: no solution, and none to list.
+		expect(() => system(['(49 $x - 1) / (49 $x - 1) + $x - 1 - 1/49', '$y - 2'], ['y', 'x'])).toThrow("SOLVE couldn't find a solution of this system for $y, $x.")
+		expect(system(['($x - 1) / ($x - 1) * ($x^2 - 1)', '$y - $x - 5'], ['y', 'x'])).toBe('4, -1')
 	})
 
 	test('equations that just miss each other have no solution, not a near miss', () => {
@@ -400,8 +490,19 @@ describe('nerdamer 2.1.0’s answers SOLVE relies on, pinned', () => {
 		expect(solved('abs(x)-x')).toBe('{all, 0}')
 	})
 
-	test('a defect: one root of x^2 = 10000000000001 only, the negative one', () => {
+	test('a defect: one root of x^2 = 10000000000001 only, the negative one, and in a system one row', () => {
 		expect(solved('x^2-10000000000001')).toBe('{-10000000000001^(1/2)}')
+		const rows = (nerdamer as unknown as { solveEquations(e: string[], v: string[]): { toString(): string } }).solveEquations(['x+y=0', 'x*y=-10000000000001'], ['x', 'y'])
+		expect(rows.toString()).toBe('[{x => 10000000000001^(1/2), y => -10000000000001^(1/2)}]')
+	})
+
+	test('groebner, lexicographic with the last variable last, ends in a polynomial in it alone', () => {
+		const basis = (nerdamer as unknown as { groebner(p: string[], v: string[]): { toString(): string } }).groebner(['x+y', 'x*y+10000000000001'], ['y', 'x'])
+		expect(basis.toString()).toBe('[y+x, -10000000000001+x^2]')
+	})
+
+	test('cbrt(2)^3 - 2 stays as it is when multiplied out', () => {
+		expect((nerdamer('x^3-2') as unknown as { sub(a: string, b: string): { expand(): { toString(): string } } }).sub('x', '(cbrt(2))').expand().toString()).toBe('-2+cbrt(2)^3')
 	})
 
 	test('only decimals for a quintic, and gcd left unworked for what isn’t a polynomial', () => {
