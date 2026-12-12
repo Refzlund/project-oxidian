@@ -115,6 +115,19 @@ export class SyncController {
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
+		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
+		// settles, not for each step of a drag; the engine skips a colour it already has.
+		let colorTimer: number | null = null
+		plugin.register(
+			plugin.settings.onChange(() => {
+				if (colorTimer !== null) window.clearTimeout(colorTimer)
+				colorTimer = window.setTimeout(() => {
+					colorTimer = null
+					this.engine?.setColor(plugin.settings.data.sync.color)
+				}, 1000)
+			})
+		)
+		plugin.register(() => colorTimer !== null && window.clearTimeout(colorTimer))
 		plugin.registerObsidianProtocolHandler('oxidian-invite', (params) => {
 			openSettings(this.plugin)
 			new Notice(`Oxidian invite for vault "${params.vault}": finish joining in Oxidian's settings → Sync.`)
@@ -160,7 +173,8 @@ export class SyncController {
 			exclusions: settings.exclusions.split('\n').map((l) => l.trim()).filter(Boolean),
 			deviceFiles: settings.deviceFiles.split('\n').map((l) => l.trim()).filter(Boolean),
 			adoptConfig: state.joined === true,
-			presence: { name: settings.displayName || state.deviceName, color: settings.color }
+			presence: { name: settings.displayName || state.deviceName, color: settings.color },
+			build: this.plugin.manifest.version
 		})
 		this.engine = engine
 		const pluginSync = new PluginSync(app, this.plugin.manifest.id, () => engine.progress.state === 'syncing', {

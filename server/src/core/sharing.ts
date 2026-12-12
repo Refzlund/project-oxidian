@@ -65,6 +65,22 @@ export class Sharing {
 		return levelFor(reader, row, this.configDir, stored);
 	}
 
+	/**
+	 * Who may read a file now, or will once a sharing wait ends (a pending looser level): its owner, and everyone
+	 * `access` gives more than hidden. A personal file is its owner's alone. Read from the same rows as `level`.
+	 */
+	readers(row: FileRow): string[] {
+		if (row.scope === 'person') return [row.owner];
+		const others = this.sql
+			.all<{ person_id: string }>(
+				"SELECT person_id FROM access WHERE file_id = ? AND person_id != ? AND (level != 'hidden' OR COALESCE(pending, 'hidden') != 'hidden')",
+				row.file_id,
+				row.owner
+			)
+			.map((r) => r.person_id);
+		return [row.owner, ...others];
+	}
+
 	// ── Rules ──
 
 	rules(owner: string): (CompiledRule & { from?: string })[] {
