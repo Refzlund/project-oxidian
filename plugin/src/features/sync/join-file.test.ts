@@ -8,6 +8,7 @@ import {
 	askJoinMessage,
 	checkJoinCode,
 	joinChoicesFor,
+	joinedNotStartedMessage,
 	joinFormNames,
 	joinWith,
 	planJoinFile,
@@ -111,6 +112,8 @@ function world(opts: {
 	paired?: { server: string; vault: string } | null
 	answer?: Response
 	joinFails?: unknown
+	/** The join claims and keeps the pairing, then fails (syncing couldn't start). */
+	pairedThenFails?: unknown
 	yaos?: boolean
 }) {
 	const files = new Map<string, string>()
@@ -142,6 +145,7 @@ function world(opts: {
 			did.joined.push(`${link} as ${deviceName}${personName ? ` by ${personName}` : ''}`)
 			if (opts.joinFails) throw opts.joinFails
 			stored = { device: { server: file.server, vault: file.vault, personId: 'p', deviceId: 'new' }, keys: { publicKey: 'k' }, deviceName }
+			if (opts.pairedThenFails) throw opts.pairedThenFails
 			await tidyJoinFile(ports)
 		},
 		ask: (_link, message, names) => {
@@ -216,6 +220,20 @@ describe('the join file at startup, through the steps the plugin runs', () => {
 		expect(did.asked).toHaveLength(1)
 		expect(did.asked[0]).toContain("couldn't join this vault by itself")
 		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test("joined, but sync couldn't start: says so, and doesn't offer the join form (there's nothing to join)", async () => {
+		const { ports, did } = world({ pairedThenFails: new Error('disk full') })
+		const quiet = console.error
+		console.error = () => {}
+		try {
+			await runJoinFile(ports)
+		} finally {
+			console.error = quiet
+		}
+		expect(did.asked).toEqual([])
+		expect(did.told).toEqual([joinedNotStartedMessage('New laptop', 'disk full', 'Family')])
+		expect(did.told[0]).toContain('tries again when Obsidian next starts')
 	})
 
 	test('an unreadable file is reported and left alone, without asking any server', async () => {

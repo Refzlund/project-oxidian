@@ -136,6 +136,11 @@ export function unusableJoinMessage(by?: string): string {
 	return `This vault's join link has been used or has expired. Ask ${by ? by : 'whoever invited you'} for a new one, and open it on this device.`
 }
 
+/** @description What the person reads when this device joined, but syncing couldn't start (`why`). */
+export function joinedNotStartedMessage(deviceName: string, why: string, vaultName?: string): string {
+	return `Oxidian: this device ("${deviceName}") joined the vault${vaultName ? ` "${vaultName}"` : ''}, but sync couldn't start (${why}). It tries again when Obsidian next starts.`
+}
+
 /**
  * @description What the person reads when the join form opens from a join file.
  * @param why - from `afterCheck`
@@ -207,9 +212,14 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 	} catch (e) {
 		// Used up between the check and the join (by another device, or cancelled): say who to ask.
 		if (e instanceof SyncError && e.code === 'invite-used') return ports.notify(unusableJoinMessage(action.by), true)
+		const why = e instanceof Error ? e.message : String(e)
+		// The code was claimed and the pairing kept, but syncing couldn't start: joining again can't help.
+		if (pairedVault(ports)) {
+			console.error('Oxidian: joined with the join file, but sync could not start', e)
+			return ports.notify(joinedNotStartedMessage(deviceName, why, file.vaultName), true)
+		}
 		// RECOVER: the form, filled in, lets the person retry; the file stays for the next start too.
 		console.error('Oxidian: joining with the join file failed', e)
-		const why = e instanceof Error ? e.message : String(e)
 		return ports.ask(link, `Oxidian couldn't join this vault by itself (${why}). Press Join in Oxidian's settings → Sync to try again.`, names)
 	}
 	const welcome = action.personName ? `Welcome, ${action.personName}! This` : 'Oxidian: this'

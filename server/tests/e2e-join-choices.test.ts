@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, SyncEngine, type Ports, type SocketLike } from '@oxidian/sync-client';
+import { claimInvite, generateKeys, keysFrom, localStoreName, MemoryFs, MemoryStore, SyncEngine, type DeviceInfo, type Ports, type SocketLike } from '@oxidian/sync-client';
 import { online, sentText, World, type TestDevice } from './harness';
 
 /**
@@ -167,6 +167,30 @@ describe('the choices hold whatever happens around the first start', () => {
 		await engine.stop();
 	});
 
+	test('stopped while loading, it stays stopped: no connection, nothing comes down', async () => {
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Gus', deviceName: "Gus's laptop" }, keys);
+		const fs = new MemoryFs(undefined, true);
+		const engine = new SyncEngine({ fs, store: new SlowChoicesStore(), keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Gus', color: '#ff0' } });
+		const starting = engine.start();
+		await engine.stop();
+		await starting;
+		await Bun.sleep(300);
+		expect(engine.connected).toBe(false);
+		expect([...fs.files.keys()]).toEqual([]);
+	});
+
+	test("the done-mark is this device's: a store marked for another device still gets this one's choices", async () => {
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Hal', deviceName: "Hal's laptop" }, keys);
+		const store = new MemoryStore();
+		await store.set('join-choices-applied', 'another-device');
+		const engine = new SyncEngine({ fs: new MemoryFs(undefined, true), store, keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Hal', color: '#f0f' }, joinChoices: { folders: [{ path: 'Archive', mode: 'skip' }] } });
+		await engine.start();
+		expect(engine.deviceModes()).toEqual([{ path: 'Archive', mode: 'skip' }]);
+		await engine.stop();
+	});
+
 	test('the same engine can be started again after a failed start', async () => {
 		const keys = keysFrom(await generateKeys());
 		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Eve', deviceName: "Eve's laptop" }, keys);
@@ -202,3 +226,33 @@ class SlowChoicesStore extends MemoryStore {
 		return super.get<T>(key);
 	}
 }
+
+describe('joining again on the same computer', () => {
+	test("the same person re-installing the vault in a new folder starts from an empty store, so nothing is deleted", async () => {
+		// One computer: every vault folder shares its local stores (IndexedDB is one per origin), found by name.
+		const computer = new Map<string, MemoryStore>();
+		const storeFor = (info: DeviceInfo) => {
+			const name = localStoreName(info);
+			if (!computer.has(name)) computer.set(name, new MemoryStore());
+			return computer.get(name)!;
+		};
+		for (let i = 0; i < 5; i++) laptop.fs.put(`Shared/Note ${i}.md`, `note ${i}\n`);
+		await world.settle();
+		const ida = await world.join(await laptop.engine.api.invite('person'), 'Ida', "Ida's PC", 'Ida', { storeFor });
+		await online(ida);
+		await world.settle();
+		expect(ida.fs.text('Shared/Note 3.md')).toBe('note 3\n');
+		// Her folder is deleted without unpairing; she installs the vault again with a link for her own device.
+		await ida.engine.stop();
+		ida.online = false;
+		const again = await world.join(await laptop.engine.api.invite('device', false, undefined, { personId: ida.info.personId }), 'Ida', "Ida's PC", undefined, { storeFor });
+		await online(again);
+		await world.settle();
+
+		expect(again.engine.progress.state).not.toBe('paused');
+		const live = (await laptop.engine.api.snapshot()).files.filter((f) => !f.deleted && f.path.startsWith('Shared/'));
+		expect(live).toHaveLength(5);
+		expect(laptop.fs.text('Shared/Note 3.md')).toBe('note 3\n');
+		expect(again.fs.text('Shared/Note 3.md')).toBe('note 3\n');
+	});
+});

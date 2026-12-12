@@ -1,5 +1,5 @@
 import type { App } from 'obsidian'
-import type { DeviceInfo, Ports, StoredKeys } from '@oxidian/sync-client'
+import { localStoreName, type DeviceInfo, type Ports, type StoredKeys } from '@oxidian/sync-client'
 import type { SyncSettings } from '../../settings/settings'
 
 /** What only this device knows: its key pair and which vault it's paired with. Never in data.json, which syncs. */
@@ -15,6 +15,29 @@ export interface DeviceState {
 	 * failed start, never lets a left-out folder come down.
 	 */
 	joinChoices?: Ports['joinChoices']
+	/**
+	 * The engine's IndexedDB database for this pairing (`localStoreName`, set when it was made). Absent on devices
+	 * paired before it existed: they keep their old one, named by vault and person only (`storeOf`).
+	 */
+	store?: string
+}
+
+/**
+ * @description A new pairing as it is saved: with a database of its own (`localStoreName`). IndexedDB is shared by
+ *   every vault folder on the computer, so a name made of the vault and person alone was found again by the same
+ *   person joining the same vault in a new folder (the setup program makes that easy), whose first scan then read
+ *   the old file list's every file as deleted.
+ */
+export function newPairing(state: DeviceState): DeviceState {
+	return { ...state, store: localStoreName(state.device) }
+}
+
+/**
+ * @description The engine's database for a pairing: its own, or, for a device paired before pairings had one, the old
+ *   name by vault and person, so an upgrade keeps its synced state rather than syncing again from nothing.
+ */
+export function storeOf(state: DeviceState): string {
+	return state.store ?? `oxidian-sync/${state.device.vault}/${state.device.personId}`
 }
 
 const KEY = 'oxidian-sync-device'

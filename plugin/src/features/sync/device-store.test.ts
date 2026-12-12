@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { engineOptions, type DeviceState } from './device-store'
+import { engineOptions, newPairing, storeOf, type DeviceState } from './device-store'
 
 const state: DeviceState = {
 	device: { server: 'https://sync.example.com', vault: 'family', personId: 'p', deviceId: 'd' },
@@ -30,5 +30,18 @@ describe("what the engine gets from this device's pairing", () => {
 			adoptConfig: false,
 			presence: { name: 'Arthur' }
 		})
+	})
+})
+
+describe("the engine's database", () => {
+	test('a new pairing gets its own: the same person joining the same vault again never finds the old one', () => {
+		const first = newPairing(state)
+		const again = newPairing({ ...state, device: { ...state.device, deviceId: 'd2' } })
+		expect(storeOf(first)).toBe('oxidian-sync/family/p/d')
+		expect(storeOf(again)).toBe('oxidian-sync/family/p/d2')
+	})
+
+	test('a device paired before pairings had one keeps its old database, so an upgrade resyncs nothing', () => {
+		expect(storeOf(state)).toBe('oxidian-sync/family/p')
 	})
 })

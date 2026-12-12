@@ -52,8 +52,9 @@ export interface JoinTarget {
  *   depth (the setup program offers the top-level ones: GET `/join/<vault>/<code>/folders`, `JoinFolders`); a
  *   parent's choice is applied before its subfolders', in any order here. At most `LIMITS.joinFoldersMax` entries.
  * → KEY: the vault's OWN synced copy of the plugin reads this file (the ready vault ships it), so the choices work
- *   only when that copy is `JOIN_CHOICES_PLUGIN` or newer; an older one asks the name and keeps every folder. The
- *   server's `/folders` answers `plugin-too-old` then, and the setup program writes no choices.
+ *   only when that copy is `JOIN_CHOICES_PLUGIN` or newer; an older one ignores them (0.1.0, released before join
+ *   files existed, doesn't read the file at all). The server's `/folders` answers `plugin-too-old` then, and the
+ *   setup program writes no choices.
  * → GOTCHA: a bad optional field is IGNORED, never the whole file: the join itself still works, and what was
  *   ignored falls back to today's behaviour (the name is asked, a folder is kept, the quiet period is the default).
  *   A bad `folders` entry drops only that entry.

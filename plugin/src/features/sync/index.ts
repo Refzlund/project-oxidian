@@ -13,7 +13,7 @@ import { joinUrl, olderVersion, SERVER_VERSION, type Device } from '@oxidian/pro
 import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
 import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
-import { engineOptions, loadDevice, saveDevice, type DeviceState } from './device-store'
+import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
@@ -160,7 +160,7 @@ export class SyncController {
 		if (!state || this.engine) return
 		const { app } = this.plugin
 		const settings = this.plugin.settings.data.sync
-		this.store = new IndexedDbStore(`oxidian-sync/${state.device.vault}/${state.device.personId}`)
+		this.store = new IndexedDbStore(storeOf(state))
 		const engine = new SyncEngine({
 			...engineOptions(state, settings, app.vault.configDir),
 			fs: new ObsidianVaultFs(app),
@@ -241,8 +241,9 @@ export class SyncController {
 		try {
 			await engine.start()
 		} catch (e) {
-			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine.
-			await this.stop()
+			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine. Only
+			// this one: an unpair or a restart meanwhile may have replaced it.
+			if (this.engine === engine) await this.stop()
 			throw e
 		}
 		await this.bindings.refresh()
@@ -387,14 +388,7 @@ export class SyncController {
 			removeFolder: (p) => adapter.rmdir(p, true),
 			plugins: ((app as unknown as { plugins?: YaosDeps['plugins'] }).plugins ?? null) as YaosDeps['plugins'],
 			databases: typeof indexedDB !== 'undefined' && 'databases' in indexedDB ? () => indexedDB.databases() : undefined,
-			deleteDatabase: (name) =>
-				new Promise<void>((resolve, reject) => {
-					const req = indexedDB.deleteDatabase(name)
-					req.onsuccess = () => resolve()
-					req.onerror = () => reject(req.error)
-					// Another tab holding it open: it goes when that closes.
-					req.onblocked = () => resolve()
-				})
+			deleteDatabase
 		}
 	}
 
@@ -545,9 +539,19 @@ export class SyncController {
 		return Promise.all(vault.getMarkdownFiles().map(async (f) => ({ path: f.path, text: await vault.cachedRead(f) })))
 	}
 
+	/**
+	 * Leaves the vault on this device: stops syncing, forgets the pairing, and deletes the engine's database when it
+	 * is this pairing's own (an older shared one may still serve another vault folder of the same person).
+	 */
 	async unpair(): Promise<void> {
+		const state = this.device
 		await this.stop()
 		saveDevice(this.plugin.app, null)
+		if (state?.store)
+			await deleteDatabase(state.store).catch((e: unknown) => {
+				// RECOVER: the name is this pairing's alone, so a leftover is never found again; it only takes space.
+				console.error('Oxidian: could not delete the sync database after unpairing', e)
+			})
 		this.emit()
 	}
 
@@ -626,7 +630,7 @@ export class SyncController {
 	}
 
 	private async paired(state: DeviceState): Promise<void> {
-		saveDevice(this.plugin.app, state)
+		saveDevice(this.plugin.app, newPairing(state))
 		await this.start()
 	}
 
@@ -649,6 +653,16 @@ export function registerSync(plugin: OxidianPlugin): SyncController {
 	controller.sharing = registerSharing(plugin, controller)
 	plugin.register(() => void controller.stop())
 	return controller
+}
+
+/** Deletes an IndexedDB database (when another window still has it open, it goes once that closes). */
+function deleteDatabase(name: string): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const req = indexedDB.deleteDatabase(name)
+		req.onsuccess = () => resolve()
+		req.onerror = () => reject(req.error)
+		req.onblocked = () => resolve()
+	})
 }
 
 /** Obsidian has no public call for this; the settings modal is pp.setting. */

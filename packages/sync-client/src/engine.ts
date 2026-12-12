@@ -239,6 +239,8 @@ export class SyncEngine {
 			this.started = false;
 			throw e;
 		}
+		// Stopped while loading: stays stopped.
+		if (!this.started) return;
 		this.conn.start();
 		this.queuePass();
 	}
@@ -791,7 +793,11 @@ export class SyncEngine {
 		return this.applyDeviceModeNow(path, mode);
 	}
 
-	/** `applyDeviceMode` on a loaded engine (or from loading itself, for the join choices). */
+	/**
+	 * `applyDeviceMode` on a loaded engine (or from loading itself, for the join choices).
+	 * → GOTCHA: loading calls this, so nothing it reaches may wait for loading (`this.ready`, `loaded()`) or for the
+	 *   queue: it would wait for itself, and `start` would never finish.
+	 */
 	private async applyDeviceModeNow(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
 		const folder = path.replace(/\/+$/, '');
 		if (!folder) throw new Error('Choose a file or folder, not the whole vault.');

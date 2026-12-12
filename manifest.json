@@ -1,7 +1,7 @@
 {
 	"id": "project-oxidian",
 	"name": "Project Oxidian",
-	"version": "0.1.1",
+	"version": "0.1.0",
 	"minAppVersion": "1.14.0",
 	"description": "Fills the gaps in Obsidian, starting with pictures next to links to notes.",
 	"author": "Arthur Refslund",

@@ -31,6 +31,8 @@ export interface JoinOptions {
 	joinChoices?: Ports['joinChoices'];
 	/** Its local store (default: a fresh `MemoryStore`), for a test that needs a slow or pre-filled one. */
 	store?: MemoryStore;
+	/** Its local store chosen once its pairing is known (as the plugin names it by the pairing). Wins over `store`. */
+	storeFor?: (info: DeviceInfo) => MemoryStore;
 }
 
 export class World {
@@ -57,7 +59,7 @@ export class World {
 
 	private async boot(name: string, info: DeviceInfo, keys: ReturnType<typeof keysFrom>, joined = false, options: JoinOptions = {}): Promise<TestDevice> {
 		const fs = new MemoryFs(undefined, this.caseInsensitive);
-		const store = options.store ?? new MemoryStore();
+		const store = options.storeFor?.(info) ?? options.store ?? new MemoryStore();
 		const joinChoices = options.joinChoices;
 		const engine = new SyncEngine({
 			fs,

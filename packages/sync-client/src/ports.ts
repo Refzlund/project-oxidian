@@ -31,6 +31,17 @@ export interface VaultFs {
 	removeEmptyFolders?(path: string): Promise<void>;
 }
 
+/**
+ * @description The name of a device's own local store (`LocalStore`): one per PAIRING. A store kept somewhere shared
+ *   by several vault folders (a browser's IndexedDB is one per origin, and every Obsidian vault on a computer has
+ *   the same one) must never be found again by a later pairing: a stale file list would make the first scan of a
+ *   new, empty folder read every file as deleted. The device id is new at every join, so the name is too.
+ * @example localStoreName({ server: 'https://s', vault: 'family', personId: 'p1', deviceId: 'd9' }) → 'oxidian-sync/family/p1/d9'
+ */
+export function localStoreName(device: DeviceInfo): string {
+	return `oxidian-sync/${device.vault}/${device.personId}/${device.deviceId}`;
+}
+
 /** Per vault and person: the synced tree, note states, the log position. */
 export interface LocalStore {
 	get<T>(key: string): Promise<T | undefined>;
