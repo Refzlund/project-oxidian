@@ -8,7 +8,9 @@ import { installMathJobs, MathJobs } from '../math/jobs'
 import type { JobRequest, JobScope, WorkerMessage } from '../math/worker/protocol'
 import { jobTable, serve } from '../math/worker/serve'
 import { shownText, shownValue } from './display'
-import type { Workbook } from './engine/workbook'
+import { Workbook } from './engine/workbook'
+import { sheetBlock } from './format'
+import { turnBlockIntoTable } from './sheet-blocks'
 import { spreadsheetWith, valueOf, workbookWith } from './engine/workbook-fixture'
 import { sheetToCsv } from './import-export-files'
 import { isBusy, type CellValue } from './model'
@@ -96,6 +98,9 @@ describe('calculus typed into a cell, worked out by the engine', () => {
 		await settled(book, ['A1', 'B1'])
 		expect(valueOf(book, 'A1') as number).toBeCloseTo(1 / 3, 12)
 		expect(valueOf(book, 'B1') as number).toBeCloseTo(1, 12)
+		// Its job is its step-by-step working, as an `=INTEGRAL(…)`'s is.
+		expect(book.jobs('s1', 0, 0).length).toBeGreaterThan(0)
+		expect(book.waiting).toBe(false)
 	})
 
 	test('sums, products, limits and derivatives with a number for an answer; one answering an expression stays text', async () => {
@@ -151,6 +156,53 @@ describe('calculus typed into a cell, worked out by the engine', () => {
 describe('a typed cell waiting for a job, against an engine answered by hand', () => {
 	let engine: ReturnType<typeof mathJobsFixture>
 	afterEach(() => engine?.dispose())
+
+	test('only the variable calculus works over is local: other letters keep it from asking a job, and it is text at once', () => {
+		engine = mathJobsFixture()
+		const cells = {
+			A1: '$\\sum_{i=1}^{n} i$',
+			A2: '$\\int_a^b x^2\\,dx$',
+			A3: '$\\operatorname{SIMPLIFY}(x + x)$',
+			// An exact answer no job gave stays text, as it always did.
+			A4: '$\\operatorname{FACTORINT}(7)$'
+		}
+		const book = workbookWith(cells)
+		expect(Object.keys(cells).map((cell) => valueOf(book, cell))).toEqual(Object.values(cells))
+		expect(engine.jobs.size).toBe(0)
+		expect(book.waiting).toBe(false)
+	})
+
+	test('Turn into Markdown table refuses while a cell waits, so the table never keeps #N/A in place of its formula', () => {
+		engine = mathJobsFixture()
+		const text = `${sheetBlock(spreadsheetWith({ A1: '$\\int_0^1 x\\,dx$' }))}\n`
+		const edits: string[] = []
+		const editor = {
+			getValue: () => text,
+			getCursor: () => ({ line: 1, ch: 0 }),
+			transaction: (tx: { changes: { text: string }[] }) => void edits.push(...tx.changes.map((change) => change.text)),
+			offsetToPos: (offset: number) => offset
+		}
+		expect(
+			turnBlockIntoTable(
+				editor as never,
+				false,
+				(spreadsheet) => new Workbook(spreadsheet),
+				() => '| table |'
+			)
+		).toBe('waiting')
+		expect(edits).toEqual([])
+		// With nothing waiting, it turns.
+		const plain = `${sheetBlock(spreadsheetWith({ A1: '$\\frac12$' }))}\n`
+		expect(
+			turnBlockIntoTable(
+				{ ...editor, getValue: () => plain } as never,
+				false,
+				(spreadsheet) => new Workbook(spreadsheet),
+				() => '| table |'
+			)
+		).toBeUndefined()
+		expect(edits).toEqual(['| table |'])
+	})
 
 	test('its jobs count against the budget a formula has: 16 new ones for the whole cell', () => {
 		engine = mathJobsFixture()

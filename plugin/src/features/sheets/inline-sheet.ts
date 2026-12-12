@@ -46,7 +46,7 @@ import { appLocale, sheetOptionsFrom } from './sheet-options'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { openLink } from '../../shared/open-link'
 import { anchorCell } from './sheet-charts'
-import { isNotesOwnSheet } from './sheet-blocks'
+import { answersStillWorking, isNotesOwnSheet } from './sheet-blocks'
 import { applyEdits, sheetReading, spreadsheetToMarkdown, styledTableEdits, turnIntoTableQuestion, type MarkersFor } from './table-convert'
 import { marksOn } from '../formatting/commands'
 import { confirmChoice } from '../../shared/confirm-choice'
@@ -800,6 +800,11 @@ export class BlockSheet extends MarkdownRenderChild {
 	}
 
 	async #toTable(spreadsheet: Spreadsheet, workbook: Workbook) {
+		// (A cell still waiting would be `#N/A` in the table for good: `turnBlockIntoTable`.)
+		if (workbook.waiting) {
+			new Notice(answersStillWorking)
+			return
+		}
 		// The looks go as marks, their rules into the note's formatting section, in the same write. An
 		// unclosed block is left alone, as #write leaves it: where it ends isn't known.
 		const ok = await this.#replace((text, block) => {

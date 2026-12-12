@@ -15,26 +15,30 @@
 	  condition, and so a CSV import. Never where a formula turns text into a number (VALUE, text in
 	  arithmetic, criteria): those follow Google Sheets, where `VALUE("$\frac12$")` is #VALUE! (decision 2).
 	  So `literal.ts`, which formulas read text with, doesn't import this module.
-	→ NOTE: maths with no plain number for an answer stays text: one naming a variable or a `{{…}}`, a unit,
+	→ NOTE: maths with no plain number for an answer stays text: one reading a variable or a `{{…}}`, a unit,
 	  a comparison, a complex number, an exact fraction asked for with EXACTLY, an error. A typed input has
 	  no dependencies in the workbook, so it reads no variables; `=` formulas do that.
-	→ KEY: calculus (`\int`, `\sum`, `\prod`, `\lim`, a derivative) and any other maths a job answers is
-	  `#BUSY!` while the job runs (`busyError`, with the job), then its number. No variable has a value here
-	  (`nothingToRead`), so the variable it works over is its unknown, as in a note with nothing assigned
-	  above. The workbook reads typed maths as the cell's own calculation (`workbook.ts` `typedValue`): in a
-	  job watch, with the cell's RAND and NOW, waiting in `busyCells` as a formula does. That keeps its value
-	  the same on every load: never text while the job runs and a number once its answer is cached.
-	→ NOTE: an exact answer nobody asked for is its number (∫₀¹ x² dx is 1/3, as the calculus functions
-	  answer, so the cell is 0.333…), as an answer is decimal unless EXACTLY asks (Math Q5).
+	→ KEY: the variable calculus works over (`\int … dx`, `\sum_{k=…}`, `\lim_{x \to …}`, `\frac{d}{dx}`) is
+	  local to it (`calculusVariables`), as in a note. Any other letter has a value as far as functions can
+	  tell, so `\sum_{i=1}^{n} i` or a SIMPLIFY of free letters asks no job and stays text at once.
+	→ KEY: maths a job answers (calculus, mostly) is `#BUSY!` with the job while it runs (`busyError`), then
+	  its answer. The workbook reads typed maths as the cell's own calculation (`workbook.ts` `typedValue`):
+	  in a job watch, with the cell's RAND and NOW, waiting in `busyCells` as a formula does. That keeps its
+	  value the same on every load: never text while the job runs and a number once its answer is cached.
+	→ NOTE: an exact answer from a job, not asked for with EXACTLY, is its number (∫₀¹ x² dx is 1/3, as the
+	  calculus functions answer, so the cell is 0.333…), as an answer is decimal unless EXACTLY asks (Math
+	  Q5). One that asked no job (FACTORINT's) stays text, as it always did.
 	→ GOTCHA: a cell's input is read again on every load, so a text cell that held exactly such a formula
 	  loads as its number.
 */
 
+import { jobWatch, watching } from '../../math/jobs'
 import { exactToNumber } from '../../math/kinds/exact'
 import { isRich } from '../../math/value'
 import { pendingJob, type Resolver } from '../../variables/expression'
 import { wholeMaths } from '../../variables/inline'
 import { calculateLatex } from '../../variables/latex/calculate'
+import { calculusVariables } from '../../variables/latex/read'
 import { busyError, type BusyError } from '../model'
 import { readLiteral, unwrapEmphasis } from './input'
 import { parseLiteral, type Literal } from './literal'
@@ -64,13 +68,16 @@ export function parseTypedInput(text: string | undefined): Literal {
 }
 
 /**
- * What typed maths may read: nothing, so a formula naming a variable or a `{{…}}` has no answer and stays
- * text. Nothing has a value either, so calculus takes the variable it works over as its unknown.
+ * What typed maths may read: nothing, so a formula reading a variable or a `{{…}}` has no answer and stays
+ * text. The variables its calculus works over are its own (`local`), so they are unknowns there.
+ * @param local - the variables the formula's calculus works over (`calculusVariables`)
  */
-const nothingToRead: Resolver = {
-	variable: (name) => ({ error: `${name} has no value in typed maths` }),
-	reference: () => ({ error: 'Typed maths reads no references' }),
-	isAssigned: () => false
+function nothingToRead(local: ReadonlySet<string>): Resolver {
+	return {
+		variable: (name) => ({ error: `${name} has no value in typed maths` }),
+		reference: () => ({ error: 'Typed maths reads no references' }),
+		isAssigned: (name) => !local.has(name)
+	}
 }
 
 /**
@@ -86,12 +93,14 @@ export const canBeTypedMaths = (input: string): boolean => input.includes('$')
 function typedMathsValue(text: string): number | BusyError | null {
 	const latex = wholeMaths(text)
 	if (latex === null) return null
-	const result = calculateLatex(latex, nothingToRead)
+	const watch = jobWatch()
+	const result = watching(watch, () => calculateLatex(latex, nothingToRead(calculusVariables(latex))))
 	const job = pendingJob(result)
 	if (job) return busyError(job, 'error' in result ? result.error : '')
 	if (!('value' in result)) return null
 	// (Note maths never answers with an infinite number: it says "Not a finite number" instead.)
 	if (typeof result.value === 'number') return result.value
-	// An exact answer asked for stays text (a cell's number can't hold it); one nobody asked for is its number.
-	return isRich(result.value) && result.value.kind === 'exact' && !/EXACTLY/i.test(latex) ? exactToNumber(result.value) : null
+	// An exact answer a job gave, not asked for, is its number; one asked for stays text (a cell's number can't hold it).
+	const unasked = watch.asked.size > 0 && !/EXACTLY/i.test(latex)
+	return isRich(result.value) && result.value.kind === 'exact' && unasked ? exactToNumber(result.value) : null
 }

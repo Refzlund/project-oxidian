@@ -477,6 +477,14 @@ export class Workbook {
 		return this.collectChanges()
 	}
 
+	/**
+	 * Whether any cell waits for a maths answer: what it shows now (`#BUSY!`) isn't its value yet, so nothing
+	 * written from it may be kept for good (Turn into Markdown table refuses: `sheet-blocks.ts`).
+	 */
+	get waiting(): boolean {
+		return this.busyCells.size > 0
+	}
+
 	/** Whether a cell waits for the answer of any of these jobs (`MathJobs.onChange`'s keys). */
 	waitsOn(keys: ReadonlySet<string>): boolean {
 		for (const node of this.busyCells) for (const key of node.waits ?? []) if (keys.has(key)) return true
@@ -960,7 +968,10 @@ export class Workbook {
 		let value: CellValue
 		try {
 			// (Pending whatever its functions did with an answer still working: note maths sees to that, per call.)
-			value = watching(watch, () => withVolatile(this.cellVolatile, () => readTypedInput(node.input).value))
+			// The jobs it used are its step-by-step working, as a formula's are.
+			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => readTypedInput(node.input).value)))
+			value = recorded.value
+			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
 		} finally {
 			this.current = null
 		}
