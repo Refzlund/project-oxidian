@@ -115,6 +115,22 @@ describe('solveSystem', () => {
 		expect(solveSystem(([x, y]) => [x * x + y * y - 1, y - 1], 2)).toEqual([0, 1])
 	})
 
+	test('two close crossings are no contact: the one found stands, though the runs from beside it reach the other', () => {
+		// The circle and y = 0.9999999999 cross at x = ±0.0000141; rounded as a contact, 0, 1 misses the line by 1e-10.
+		const nearlyTangent = solveSystem(([x, y]) => [x * x + y * y - 1, y - 0.9999999999], 2)
+		expect(Array.isArray(nearlyTangent) && [Math.abs(nearlyTangent[0]), nearlyTangent[1]]).toEqual([0.0000141421381023, 0.9999999999])
+		expect(solveSystem(([x, y]) => [x * y - 1, x + y - 2.0000000001], 2)).toEqual([1.00001000004, 0.999990000059])
+		expect(solveSystem(([x, y]) => [(x + y - 2000040) * (x + y - 2000140), x - y], 2)).toEqual([1000020, 1000020])
+	})
+
+	test('equations that just miss each other have no solution, and a contact as a square does is not placed roughly', () => {
+		// e^x + y = 2 and x + y = 1.0000000001 come within 1e-10 at their closest: Newton's method ends there.
+		expect(solveSystem(([x, y]) => [Math.exp(x) + y - 2, x + y - 1.0000000001], 2)).toBeNull()
+		// e^u = 1 + u touches at u = 0: floats place it to about 8 digits, and the runs end exactly on 0 beside it.
+		expect(solveSystem(([x, y]) => [Math.exp(x - 1 / 3) + y - 2, x + y - 4 / 3], 2)).toBe('unplaced')
+		expect(solveSystem(([x, y]) => [Math.sin(x - 0.25) + y - 1, x + y - 1.25], 2)).toEqual([0.25, 1])
+	})
+
 	test('a tiny value is kept: only a value whose 0 solves the system strictly is made 0', () => {
 		// x·y = 1e-20 with x + y = 1: x is 1e-20, which 0 doesn't solve, though it is noise beside 1.
 		expect(solveSystem(([x, y]) => [x * y - 1e-20, x + y - 1], 2)).toEqual([1e-20, 1])

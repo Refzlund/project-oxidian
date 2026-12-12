@@ -71,8 +71,11 @@ export function solveBoldSystem(differences: readonly Node[], names: readonly st
 	return { kind: 'none', problem: problem ?? `No solution found for ${listed(names)}` }
 }
 
-/** The unknowns as a message names them: `$a and $b`. */
-const listed = (names: readonly string[]): string => names.map((name) => `$${name}`).join(' and ')
+/** The unknowns as a message names them: `$a and $b`, `$a, $b and $c`. */
+const listed = (names: readonly string[]): string => {
+	const named = names.map((name) => `$${name}`)
+	return named.length < 2 ? named.join('') : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
+}
 
 /** The linear system's single solution, `not linear` when the equations aren't linear (or can't be read so). */
 function linearSolution(differences: readonly Node[], names: readonly string[], evaluateAt: EvaluateAt): SystemOutcome | { kind: 'not linear' } {
@@ -97,7 +100,7 @@ function linearSolution(differences: readonly Node[], names: readonly string[], 
 		case 'none':
 			return { kind: 'none', problem: `No solution for ${listed(names)}` }
 		case 'many':
-			return { kind: 'none', problem: `No single solution for ${listed(names)}: the equations leave one free` }
+			return { kind: 'none', problem: `No single solution for ${listed(names)}: they have many` }
 		default:
 			return { kind: 'not linear' }
 	}

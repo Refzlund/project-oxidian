@@ -8,10 +8,10 @@
 	→ KEY: nothing nerdamer answers is shown unchecked. Each root is found again by Newton's method on the
 	  equation as written, in complex floating point (`symbolic/numeric.ts`), other unknowns at fixed values
 	  and then at other ones, and kept only where nerdamer's root is that root (see *Checking a root*).
-	→ KEY: a polynomial's roots can be counted, so its list is known complete: nerdamer's checked roots stand
-	  only when they make the count of its top's distinct roots, those of a written divisor left out. A root
-	  nerdamer writes with `cbrt` counts as its number (x³ + x + 1 comes out as three numbers). A list short
-	  of the count is refused.
+	→ KEY: a polynomial's roots can be counted, so its list is known complete: nerdamer's checked roots when
+	  they make the count of its top's distinct roots (those of a written divisor left out), else its top's
+	  numeric roots, refined, fill it. A root nerdamer writes with `cbrt` counts as its number (x³ + x + 1
+	  comes out as three numbers). A list that can't be made complete is refused.
 	→ NOTE: a periodic equation's family of roots (nerdamer's `_n`, `π/6 + 2nπ`) is given by its n = 0
 	  member, one root per family nerdamer writes (`SOLVE(COS($x) == 0, $x)` is π/2 alone).
 	→ GOTCHA: nerdamer's own `{all}` (every value solves it) and `{}` (none does) are read before anything
@@ -19,13 +19,13 @@
 */
 
 import nerdamer from 'nerdamer'
-import { solve as numericRoot, solveSystem as numericSystem } from '../../../variables/solve'
+import { solve as numericRoot, solveSystem as numericSystem, solvesWithinRounding } from '../../../variables/solve'
 import { answerOf, arrange, overOneDenominator } from '../../symbolic/arrange'
 import { readNerdamer, unknownsOf, writeWithNames } from '../../symbolic/nerdamer-syntax'
 import type { SymNode } from '../../symbolic/node'
 import { numericScale, numericValue, size, type Parts } from '../../symbolic/numeric'
 import { coefficientsIn, polynomialRoots, type Coefficients } from '../../symbolic/polynomial'
-import { complex, interval, isRich, reviveNode, solutions, type Interval, type Scalar, type Solutions } from '../../value'
+import { complex, exact, interval, isRich, reviveNode, solutions, type Interval, type Scalar, type Solutions } from '../../value'
 import type { JobTable } from '../../worker/serve'
 
 /** nerdamer's text for its answer to `text`. */
@@ -57,7 +57,7 @@ export type InequalityOperator = '<' | '<=' | '>' | '>='
  * Fixed values the other unknowns take while a root is checked (`SOLVE($a $x + $b == 0, $x)`): unlikely to
  * make anything vanish by chance, and real, so a real function stays in its domain where it can.
  */
-const sampleValues = [1.37, -0.83, 2.29, 0.61, -1.74, 3.11, 0.47, -2.53]
+const sampleValues = [1.3719, -0.8317, 2.2943, 0.6121, -1.7459, 3.1187, 0.4721, -2.5347]
 
 /** Each unknown but the solved ones at its fixed value (`sampleValues`). */
 function parameterValues(names: Iterable<string>, solved: readonly string[]): Map<string, Parts> {
@@ -70,7 +70,7 @@ function parameterValues(names: Iterable<string>, solved: readonly string[]): Ma
 }
 
 /** Other fixed values, unrelated to `sampleValues`: a root holding another unknown is checked at both. */
-const otherSampleValues = [-2.17, 0.73, 1.93, -0.41, 2.71, -1.29, 0.89, 3.47]
+const otherSampleValues = [-2.1767, 0.7309, 1.9381, -0.4157, 2.7143, -1.2923, 0.8951, 3.4729]
 
 /**
  * The same unknowns at other fixed values (`otherSampleValues`). A wrong root could hold at one point by
@@ -99,13 +99,20 @@ function holds(sides: Sides, values: ReadonlyMap<string, Parts>): boolean {
 	return size(minus(a, b)) <= noise * bound
 }
 
-/** Whether a divisor written in the sides (`divisorsOf`) is 0 here, within the rounding it can carry. */
+/**
+ * Whether a divisor written in the sides (`divisorsOf`) is 0 here, within the rounding it can carry: a few
+ * float precisions of its bound, not `noise` of it, as a root may sit far closer to a pole than `holds`
+ * allows its sides to differ (`1 / ($x - 1) == 10^12` at 1 + 10⁻¹²).
+ */
 function dividesByZero({ left, right }: Sides, values: ReadonlyMap<string, Parts>): boolean {
 	return [...divisorsOf(left), ...divisorsOf(right)].some((divisor) => {
 		const value = numericValue(divisor, values)
-		return !value || size(value) <= noise * (numericScale(divisor, values) ?? 0)
+		return !value || size(value) <= divisorRounding * (numericScale(divisor, values) ?? 0)
 	})
 }
+
+/** How much of its rounding bound (`numericScale`) a divisor may be and still count as 0: its own rounding, 8 times over. */
+const divisorRounding = 4 * Number.EPSILON
 
 /** a − b. */
 const minus = (a: Parts, b: Parts): Parts => ({ re: a.re - b.re, im: a.im - b.im })
@@ -154,17 +161,31 @@ function refined(sides: Sides, name: string, parameters: ReadonlyMap<string, Par
 	return value && holds(sides, withRoot(parameters, name, z)) ? z : null
 }
 
+/** A candidate's root where it checked out, and whether its text can be shown for it. */
+interface CheckedRoot {
+	/** The root, refined. */
+	readonly root: Parts
+	/**
+	 * Whether the candidate's value lies within 8 digits of the root. One that stands only on its own rounding
+	 * (its text loses digits when worked out in floats) can't be told from a text a little off, so the root is
+	 * shown as its number: `(100000000 - SQRT(9999999999999996)) / 2` works out to 0, not 1e-8.
+	 */
+	readonly faithful: boolean
+}
+
 /**
  * A candidate's root, checked: refined from the candidate's value (`refined`), and standing only where the
  * candidate lies within its own rounding of that root (8 digits, or more where working its text out loses
  * them, `numericScale` of the candidate). Null where it is no root at these values of the others.
  */
-function checkedAt(tree: SymNode, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): Parts | null {
+function checkedAt(tree: SymNode, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): CheckedRoot | null {
 	const start = numericValue(tree, parameters)
 	const root = start && refined(sides, name, parameters, start)
 	if (!start || !root) return null
-	const allowed = 1e-8 * Math.max(size(start), size(root)) + noise * (numericScale(tree, parameters) ?? 0)
-	return size(minus(start, root)) <= allowed ? root : null
+	const close = 1e-8 * Math.max(size(start), size(root))
+	const off = size(minus(start, root))
+	if (off > close + noise * (numericScale(tree, parameters) ?? 0)) return null
+	return { root, faithful: off <= close }
 }
 
 /*
@@ -214,7 +235,7 @@ function nerdamerRoots(text: string, variable: string): string[] | null {
 }
 
 /** Fixed points where nerdamer's "every value solves it" is put to the test. */
-const everyValueSamples = [0.37, -1.91, 2.63, -0.58]
+const everyValueSamples = [0.3719, -1.9127, 2.6351, -0.5843]
 
 /** The candidates that check out, what couldn't be written, and how many hold for some values of the others only. */
 interface Checked {
@@ -224,6 +245,12 @@ interface Checked {
 	readonly unwritten: string[]
 	/** How many held at one set of values of the others but not at the other (`otherValues`). */
 	readonly conditional: number
+	/**
+	 * Candidates that failed only where a divisor written in the sides is 0 within its rounding (`dividesByZero`),
+	 * at the sample values: a root there can't be told from a pole unless the divisor is 0 there exactly
+	 * (`CountedTop.excluded`), so `rootList` refuses rather than leave it out.
+	 */
+	readonly atPoles: Parts[]
 }
 
 /**
@@ -242,6 +269,7 @@ export function checkedRoots(candidates: readonly string[], names: readonly stri
 	}
 	const roots: Root[] = []
 	const unwritten: string[] = []
+	const atPoles: Parts[] = []
 	let conditional = 0
 	for (const candidate of candidates) {
 		// A periodic family `π/6 + 2nπ` by its n = 0 member.
@@ -253,15 +281,19 @@ export function checkedRoots(candidates: readonly string[], names: readonly stri
 		}
 		const here = checkedAt(tree, sides, name, parameters)
 		const elsewhere = parameters.size > 0 ? checkedAt(tree, sides, name, otherValues(parameters)) : here
-		if (!here && !elsewhere) continue
+		if (!here && !elsewhere) {
+			const start = numericValue(tree, parameters)
+			if (start && dividesByZero(sides, withRoot(parameters, name, start))) atPoles.push(start)
+			continue
+		}
 		if (!here || !elsewhere) {
 			conditional++
 			continue
 		}
-		if (roots.some((root) => same(root.at, here))) continue
-		roots.push({ at: here, shown: shownRoot(tree, here) })
+		if (roots.some((root) => same(root.at, here.root))) continue
+		roots.push({ at: here.root, shown: here.faithful ? shownRoot(tree, here.root) : numberOf(here.root) })
 	}
-	return { roots, unwritten, conditional }
+	return { roots, unwritten, conditional, atPoles }
 }
 
 /** nerdamer's text read as a tree Oxidian writes; null when it holds what Oxidian has no function for (`cbrt`). */
@@ -288,10 +320,31 @@ function numberTree(text: string, names: readonly string[]): SymNode | null {
  * What a root nerdamer gave shows as: a number where it is one, an expression otherwise (`SQRT(2)`,
  * `1 - $y`). A root nerdamer only had decimals for (a quintic's) is no exact root, so it shows as the
  * number it is, a complex one included, rather than as a sum of decimals.
+ * → GOTCHA: a whole number past 12 digits is held exactly (`wholeNumbersExact`), as a note shows a plain
+ *   number to 12 significant digits: `2499999999999999` under a root would show, and be inserted, as
+ *   `2500000000000000`, which works out to another root.
  * @param at - its value, with any other unknowns at their fixed values
  */
 function shownRoot(tree: SymNode, at: Parts): Scalar {
-	return unknownsOf(tree).size === 0 && holdsDecimal(tree) ? numberOf(at) : answerOf(tree)
+	return unknownsOf(tree).size === 0 && holdsDecimal(tree) ? numberOf(at) : answerOf(wholeNumbersExact(tree))
+}
+
+/** A tree with each whole number too long for a note's 12 significant digits held as an exact value, which shows in full. */
+function wholeNumbersExact(tree: SymNode): SymNode {
+	switch (tree.type) {
+		case 'value': {
+			const long = typeof tree.value === 'number' && Number.isSafeInteger(tree.value) && Math.abs(tree.value) >= 1e12
+			return long ? { type: 'value', value: exact(BigInt(tree.value as number)) } : tree
+		}
+		case 'symbol':
+			return tree
+		case 'unary':
+			return { ...tree, operand: wholeNumbersExact(tree.operand) }
+		case 'binary':
+			return { ...tree, left: wholeNumbersExact(tree.left), right: wholeNumbersExact(tree.right) }
+		case 'call':
+			return { ...tree, args: tree.args.map(wholeNumbersExact) }
+	}
 }
 
 /** Whether a tree holds a number that isn't whole: a decimal nerdamer wrote, which is no exact value. */
@@ -320,16 +373,20 @@ const same = (a: Parts, b: Parts): boolean => size(minus(a, b)) <= 1e-9 * Math.m
 /**
  * @description Every root, where the list can be known complete. A polynomial (over one denominator, the
  * others at their values) has as many as its top has distinct roots where no written divisor is 0
- * (`countedTop`): nerdamer's checked roots are the list only when they make that count. Anything else is
- * nerdamer's checked roots, or one real root found numerically when nerdamer has none, which may not be
- * every one.
- * → NOTE: a root of the top that a check left out (too near a pole for floats to tell it from one, or one
- *   nerdamer got wrong) makes the list short, so it is refused, not given without that root.
+ * (`countedTop`): nerdamer's checked roots are the list when they make that count; with no other unknown,
+ * the top's numeric roots, refined on the equation as written, fill it, each shown as a number
+ * (`(1 + $x)^20 == 1.0000001`, whose roots nerdamer's decimals miss). Anything else is nerdamer's checked
+ * roots, or one real root found numerically when nerdamer has none, which may not be every one.
+ * → NOTE: a candidate that failed only where a divisor is 0 within its rounding (`Checked.atPoles`) refuses
+ *   the list, unless the divisor is 0 there exactly: left out, a list that can't be counted would go out
+ *   without a root.
  * @param exact - nerdamer's candidates, checked (`checkedRoots`)
  * @throws Error when the list can't be made complete, or nothing is found
  */
 function rootList(sides: Sides, names: readonly string[], name: string, parameters: Map<string, Parts>, exact: Checked): Root[] {
 	const counted = countedTop(sides, names, name, parameters)
+	const undecided = exact.atPoles.filter((point) => !counted?.excluded.some((pole) => same(pole, point)))
+	if (undecided.length > 0) throw new Error(`SOLVE couldn't find every solution for $${name}: one is too close to where a divisor is 0 to tell.`)
 	if (!counted) {
 		if (exact.unwritten.length > 0) throw new Error(`SOLVE can't write every solution for $${name}: nerdamer gave ${exact.unwritten.join(', ')}.`)
 		if (exact.roots.length > 0) return exact.roots
@@ -341,7 +398,16 @@ function rootList(sides: Sides, names: readonly string[], name: string, paramete
 
 	// The top's roots, but where a written divisor is 0 exactly too: there the sides have no value.
 	const tops = polynomialRoots(counted.top).filter((root) => !counted.excluded.some((point) => same(point, root)))
-	if (exact.roots.length === tops.length) return exact.roots
+	const roots = [...exact.roots]
+	if (roots.length !== tops.length && parameters.size === 0) {
+		for (const start of tops) {
+			const root = refined(sides, name, parameters, start)
+			if (!root || roots.some((other) => same(other.at, root))) continue
+			const at = tidied(root, sides, name, parameters)
+			roots.push({ at, shown: numberOf(at) })
+		}
+	}
+	if (roots.length === tops.length) return roots
 	const others = [...parameters.keys()].map((other) => `$${other}`).join(', ')
 	if (parameters.size > 0) throw new Error(`SOLVE can't write every solution for $${name} in terms of ${others}.`)
 	if (exact.unwritten.length > 0) throw new Error(`SOLVE can't write every solution for $${name}: nerdamer gave ${exact.unwritten.join(', ')}.`)
@@ -436,6 +502,19 @@ function substituted(tree: SymNode, values: ReadonlyMap<string, Parts>): SymNode
 	}
 }
 
+/**
+ * A refined numeric root with its float noise taken off, where the equation still holds without it: a part
+ * that is noise beside the other (`1e-17 + 2i`, never beside 1, so a root of 1e-15 stays), and digits past 12.
+ */
+function tidied(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): Parts {
+	const holdsAt = (z: Parts) => holds(sides, withRoot(parameters, name, z))
+	let z = root
+	if (z.im !== 0 && Math.abs(z.im) <= 1e-9 * Math.abs(z.re) && holdsAt({ re: z.re, im: 0 })) z = { re: z.re, im: 0 }
+	if (z.re !== 0 && Math.abs(z.re) <= 1e-9 * Math.abs(z.im) && holdsAt({ re: 0, im: z.im })) z = { re: 0, im: z.im }
+	const rounded = { re: Number(z.re.toPrecision(12)), im: Number(z.im.toPrecision(12)) }
+	return holdsAt(rounded) ? rounded : z
+}
+
 /** A numeric root as an answer holds it: a number, or a complex number. */
 const numberOf = (value: Parts): Scalar => (value.im === 0 ? value.re : complex(value.re, value.im))
 
@@ -467,10 +546,14 @@ function numericRealRoot(sides: Sides, name: string): number | null {
  * Both sides' difference must be a polynomial or a fraction of two.
  *
  * → KEY: the ends are where the sign can change: the real roots of the sides, checked and complete as an
- *   equation's are (`rootList`, so a repeated root is one end and a cluster stays apart), and the real
- *   roots of every divisor written in the sides, where they have no value, though nerdamer cancelled it
- *   (`$x / $x`). The sign is tested between the ends, on the whole top and bottom.
- * @throws Error when it isn't one, holds another unknown, or its ends can't all be found
+ *   equation's are (`rootList`, so a repeated root is one end and a cluster stays apart), and the poles:
+ *   the real roots of the bottom over one denominator (`POWER($x, -1)`) and of every divisor written in the
+ *   sides, where they have no value, though nerdamer cancelled it (`$x / $x`).
+ * → KEY: the sign between two ends is the sides' difference as written, at a point between them, and only
+ *   where it is clear of the rounding it can carry (`numericScale`): expanded, `($x - 1000) * ($x - 1000.001)`
+ *   would be lost in the rounding of its coefficients.
+ * @throws Error when it isn't one, holds another unknown, its ends can't all be found, or the sign between
+ *   two of them is lost in rounding
  */
 export function intervalsOf(sides: Sides, op: InequalityOperator, name: string): Interval | Solutions {
 	const names = [...unknownsOf(sides.right, unknownsOf(sides.left, new Set([name])))].sort()
@@ -481,16 +564,21 @@ export function intervalsOf(sides: Sides, op: InequalityOperator, name: string):
 				.map((other) => `$${other}`)
 				.join(', ')}.`
 		)
-	const parts = fractionCoefficients(difference(sides), names, name)
-	if (!parts) throw new Error('SOLVE solves an inequality only where both sides are polynomials or fractions of them.')
+	const fraction = fractionOf(difference(sides), names, name)
+	if (!fraction) throw new Error('SOLVE solves an inequality only where both sides are polynomials or fractions of them.')
+	const { bottom, flat } = fraction
 
 	const roots = realRootsOf(sides, names, name)
-	const poles = divisorsOf(difference(sides)).flatMap((divisor) => realRootsOf({ left: divisor, right: zero }, names, name))
-	const isPole = (x: number) => poles.some((pole) => near(pole.at.re, x))
-	const ends = distinct([...roots, ...poles].map((root) => root.at.re))
+	const poles = [bottom, ...divisorsOf(difference(sides))].flatMap((divisor) => realRootsOf({ left: divisor, right: zero }, names, name))
+	// A root and a pole are never one end, however close: (1, 1.0000000001) is where `($x - 1) / ($x - 1.0000000001) < 0`.
+	const poleEnds = distinct(poles.map((pole) => pole.at.re))
+	const isPole = (x: number) => poleEnds.includes(x)
+	const ends = [...new Set([...roots.map((root) => root.at.re), ...poleEnds])].sort((a, b) => a - b)
 	const holdsAt = (x: number) => {
-		const sign = signAt(parts, x)
-		return sign !== null && compare(op, sign)
+		// Sides equal wherever they have a value (`$x / $x >= 1`) are 0 apart, not lost in rounding.
+		const sign = flat ? 0 : signOf(sides, name, x)
+		if (sign === null) throw new Error(`SOLVE can't tell where this inequality holds: the sign of its sides is lost in rounding near $${name} = ${x}.`)
+		return compare(op, sign)
 	}
 	const pieces: { lo: number; hi: number; loOpen: boolean; hiOpen: boolean }[] = []
 	const add = (lo: number, hi: number, loOpen: boolean, hiOpen: boolean) => {
@@ -516,7 +604,7 @@ export function intervalsOf(sides: Sides, op: InequalityOperator, name: string):
 	// An end nerdamer has as an exact number is one (`1/3`); any other end is its float.
 	const endOf = (value: number): Scalar => {
 		if (!Number.isFinite(value)) return value
-		const match = [...roots, ...poles].find((root) => near(root.at.re, value))?.shown
+		const match = [...roots, ...poles].find((root) => root.at.re === value)?.shown
 		return match !== undefined && (typeof match === 'number' || (isRich(match) && match.kind === 'exact')) ? match : value
 	}
 	const intervals = pieces.map((piece) => interval(endOf(piece.lo), endOf(piece.hi), piece.loOpen, piece.hiOpen))
@@ -537,10 +625,13 @@ function realRootsOf(sides: Sides, names: readonly string[], name: string): Root
 	return rootList(sides, names, name, new Map(), exact).filter((root) => root.at.im === 0)
 }
 
-/** Whether two ends are one: within 9 digits of each other, beside their own size (never beside 1). */
+/**
+ * Whether two poles are one: within 9 digits of each other, beside their own size (never beside 1). The same
+ * pole comes from the bottom and from a divisor written in the sides, each found apart, so their floats differ.
+ */
 const near = (a: number, b: number): boolean => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b))
 
-/** Ends sorted, each once. */
+/** Poles sorted, each once. */
 function distinct(ends: readonly number[]): number[] {
 	const found: number[] = []
 	for (const end of [...ends].sort((a, b) => a - b)) if (!found.some((other) => near(other, end))) found.push(end)
@@ -579,41 +670,46 @@ function compare(op: InequalityOperator, sign: number): boolean {
 	}
 }
 
-/** A fraction's top and bottom, each a polynomial with real coefficients. */
-interface Fraction {
-	/** The top's coefficients. */
-	readonly top: number[]
-	/** The bottom's coefficients (`[1]` for a polynomial). */
-	readonly bottom: number[]
+/** The difference of an inequality's sides as a fraction of polynomials. */
+interface FractionParts {
+	/** The bottom over one denominator (`1` for a polynomial). */
+	readonly bottom: SymNode
+	/** Whether the top is 0: the sides are equal wherever they have a value. */
+	readonly flat: boolean
 }
 
-/** The difference as a fraction of two polynomials with real coefficients, or null. */
-function fractionCoefficients(tree: SymNode, names: readonly string[], name: string): Fraction | null {
+/**
+ * The difference as a fraction of polynomials in `name` with real coefficients, over one denominator; null
+ * when it isn't one.
+ */
+function fractionOf(tree: SymNode, names: readonly string[], name: string): FractionParts | null {
 	try {
 		const { numerator, denominator } = overOneDenominator(readNerdamer(run(writeWithNames(tree, names)), names))
-		const top = realCoefficients(run(`expand(${writeWithNames(numerator, names)})`), names, name)
-		const bottom = realCoefficients(run(`expand(${writeWithNames(denominator, names)})`), names, name)
-		return top && bottom && bottom.length > 0 ? { top, bottom } : null
+		const realCoefficients = (node: SymNode) => {
+			const tree = polynomialTree(run(`expand(${writeWithNames(node, names)})`), names)
+			const coefficients = tree && coefficientsIn(tree, name)
+			return coefficients && coefficients.every((c) => c.im === 0) ? coefficients : null
+		}
+		// A top of 0 has no coefficients (`$x / $x - 1`); a bottom always has one.
+		const top = realCoefficients(numerator)
+		const bottom = realCoefficients(denominator)
+		return top && bottom && bottom.length > 0 ? { bottom: denominator, flat: top.every((c) => c.re === 0) } : null
 	} catch {
 		// nerdamer can't work with it: not a fraction of polynomials (`intervalsOf` says so).
 		return null
 	}
 }
 
-/** A polynomial's real coefficients in `name`, from nerdamer's text; null when it isn't one, or has a complex one. */
-function realCoefficients(text: string, names: readonly string[], name: string): number[] | null {
-	const tree = polynomialTree(text, names)
-	const coefficients = tree && coefficientsIn(tree, name)
-	if (!coefficients || coefficients.some((c) => c.im !== 0)) return null
-	return coefficients.map((c) => c.re)
-}
-
-/** The sign of top / bottom at x; null where the bottom is 0 there. */
-function signAt({ top, bottom }: Fraction, x: number): number | null {
-	const value = (coefficients: number[]) => coefficients.reduceRight((total, c) => total * x + c, 0)
-	const below = value(bottom)
-	if (below === 0) return null
-	return Math.sign(value(top) * below)
+/**
+ * The sign of the sides' difference at x, as written; null where it has no value there, or where it is
+ * within the rounding it can carry (`noise` of `numericScale`, as `holds` would call it 0).
+ */
+function signOf(sides: Sides, name: string, x: number): number | null {
+	const at = new Map([[name, { re: x, im: 0 }]])
+	const value = differenceAt(sides, at)
+	if (!value || value.im !== 0) return null
+	const bound = (numericScale(sides.left, at) ?? 0) + (numericScale(sides.right, at) ?? 0)
+	return Math.abs(value.re) > noise * bound ? Math.sign(value.re) : null
 }
 
 /*
@@ -650,15 +746,36 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
 		return values
 	}
 
-	const rows: { values: Parts[]; shown: Scalar[] }[] = []
+	const rows: Row[] = []
+	// Two rows placed from nerdamer's decimals are one solution where the point between them solves the system
+	// within rounding: an ill-conditioned one is placed a little apart from each (`SIN($x) + $y == 1` with
+	// `$x + $y == 1.00000001` gave three rows differing in the 9th digit). Two exact rows are two solutions.
+	const between = (a: Row, b: Row) => a.values.map((value, k) => (value.re + b.values[k].re) / 2)
+	const placedTwice = (a: Row, b: Row) =>
+		square && (a.placed || b.placed) && [a, b].every((row) => row.values.every((value) => value.im === 0)) && solvesWithinRounding(differences, names.length, between(a, b))
+	// How far apart each unknown was placed, for each row placed more than once: its digits past that aren't known.
+	const spreads = new Map<Row, number[]>()
 	for (const trees of nerdamerSystemSolutions(equations, names, order)) {
 		const row = checkedRow(trees, equations, names, samples, square ? differences : null)
 		if (!row || rows.some((other) => other.values.every((value, k) => same(value, row.values[k])))) continue
+		const twin = rows.find((other) => placedTwice(other, row))
+		if (twin) {
+			const spread = spreads.get(twin) ?? twin.values.map(() => 0)
+			spreads.set(
+				twin,
+				spread.map((apart, k) => Math.max(apart, Math.abs(twin.values[k].re - row.values[k].re)))
+			)
+			continue
+		}
 		rows.push(row)
+	}
+	const known = (row: Row): Scalar[] => {
+		const spread = spreads.get(row)
+		return spread ? row.shown.map((shown, k) => (typeof shown === 'number' && spread[k] > 0 ? roundedTo(shown, spread[k]) : shown)) : row.shown
 	}
 	// In order of the first unknown's value, then the next (real parts, then imaginary).
 	const compared = (a: Parts[], b: Parts[]) => a.reduce((order, value, k) => order || value.re - b[k].re || value.im - b[k].im, 0)
-	if (rows.length > 0) return rows.sort((a, b) => compared(a.values, b.values)).map((row) => row.shown)
+	if (rows.length > 0) return rows.sort((a, b) => compared(a.values, b.values)).map(known)
 
 	if (!square) throw new Error(`SOLVE couldn't solve this system for ${names.map((name) => `$${name}`).join(', ')}.`)
 	if (contradicts(differences, names.length)) return []
@@ -667,6 +784,22 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
 	if (found === 'unplaced') throw new Error(`SOLVE can't place every solution of this system for ${unknowns}.`)
 	if (found) return [found]
 	throw new Error(`SOLVE couldn't find a solution of this system for ${unknowns}.`)
+}
+
+/** A value rounded to the decimal place its uncertainty reaches: 0.000843432818855 placed 1.2e-10 apart is 0.000843433. */
+function roundedTo(value: number, uncertainty: number): number {
+	const step = 10 ** Math.ceil(Math.log10(uncertainty))
+	return Number((Math.round(value / step) * step).toPrecision(12))
+}
+
+/** One solution of a system: each unknown's value, what the answer shows for it, and where it came from. */
+interface Row {
+	/** Each unknown's value, with any free unknown at its sample value. */
+	readonly values: Parts[]
+	/** What the answer holds for each unknown. */
+	readonly shown: Scalar[]
+	/** Whether it is a point Newton's method placed from nerdamer's decimals, not an exact row. */
+	readonly placed: boolean
 }
 
 /**
@@ -684,13 +817,7 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
  * @throws Error when a decimal row can't be placed, or a row holds for some values of a free unknown only: left
  *   out, the list would claim to be every solution without it
  */
-function checkedRow(
-	trees: SymNode[],
-	equations: readonly Sides[],
-	names: readonly string[],
-	samples: Map<string, Parts>,
-	refine: ((x: number[]) => number[] | null) | null
-): { values: Parts[]; shown: Scalar[] } | null {
+function checkedRow(trees: SymNode[], equations: readonly Sides[], names: readonly string[], samples: Map<string, Parts>, refine: ((x: number[]) => number[] | null) | null): Row | null {
 	const values = trees.map((tree) => numericValue(tree, samples))
 	if (values.some((value) => !value)) return null
 	const parts = values as Parts[]
@@ -703,11 +830,11 @@ function checkedRow(
 		const found = Array.isArray(search) ? search : null
 		if (decimal) {
 			if (!found) throw new Error(`SOLVE can't place every solution of this system for ${unknowns}.`)
-			return { values: found.map((re) => ({ re, im: 0 })), shown: found }
+			return { values: found.map((re) => ({ re, im: 0 })), shown: found, placed: true }
 		}
 		const allowed = (k: number) => 1e-8 * Math.max(Math.abs(start[k]), Math.abs(found![k])) + noise * (numericScale(trees[k], samples) ?? 0)
 		if (found && found.every((value, k) => Math.abs(value - start[k]) <= allowed(k))) {
-			return { values: found.map((re) => ({ re, im: 0 })), shown: trees.map((tree, k) => shownRoot(tree, { re: found[k], im: 0 })) }
+			return { values: found.map((re) => ({ re, im: 0 })), shown: trees.map((tree, k) => shownRoot(tree, { re: found[k], im: 0 })), placed: false }
 		}
 	}
 	const holdsAt = (values: ReadonlyMap<string, Parts>) => {
@@ -724,7 +851,7 @@ function checkedRow(
 		const others = [...free.keys()].map((name) => `$${name}`).join(', ')
 		throw new Error(`SOLVE's solutions for ${unknowns} hold only for some values of ${others}, so none is given.`)
 	}
-	return { values: parts, shown: trees.map((tree, k) => shownRoot(tree, parts[k])) }
+	return { values: parts, shown: trees.map((tree, k) => shownRoot(tree, parts[k])), placed: false }
 }
 
 /** nerdamer's solutions of a system, each as one tree per unknown in `names`; none when it has none or fails. */

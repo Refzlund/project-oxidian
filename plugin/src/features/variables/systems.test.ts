@@ -38,7 +38,9 @@ describe('a run of bold equations is one system', () => {
 
 	test('a linear system without a single solution says so for each unknown', () => {
 		expect(answers('**$a + $b = 10**\n**$a + $b = 2**\n$a =\n$b =')).toEqual(['error: No solution for $a and $b', 'error: No solution for $a and $b'])
-		expect(answers('**$a + $b = 10**\n**2 $a + 2 $b = 20**\n$a =')).toEqual(['error: No single solution for $a and $b: the equations leave one free'])
+		expect(answers('**$a + $b = 10**\n**2 $a + 2 $b = 20**\n$a =')).toEqual(['error: No single solution for $a and $b: they have many'])
+		// Two left free of three: many, not one.
+		expect(answers('**$a + $b + $c = 1**\n**2 $a + 2 $b + 2 $c = 2**\n**3 $a + 3 $b + 3 $c = 3**\n$a =')).toEqual(['error: No single solution for $a, $b and $c: they have many'])
 	})
 
 	test('a non-linear system with no real solution has none found, not a near miss', () => {
@@ -51,6 +53,13 @@ describe('a run of bold equations is one system', () => {
 		expect(answers('**SIN($x) + $y = 1.5**\n**$x + $y = 1.5**\n$x =\n$y =')).toEqual(['0', '1.5'])
 		// Touching at x = 1/3, which floats place only to about 5 digits: no rough number passed off as the solution.
 		expect(answers('**SIN($x - 1/3) + $y = 1**\n**$x + $y = 4/3**\n$x =')).toEqual(["error: Can't place the solution for $x and $y precisely: the equations only touch there"])
+	})
+
+	test('two close crossings are no contact: each is a solution, and the one found is given in full', () => {
+		// $x $y = 1 and $x + $y = 2.0000000001 cross twice, 0.00002 apart; rounded as a contact, they would give 1 and 1.
+		expect(answers('**$x * $y = 1**\n**$x + $y = 2.0000000001**\n$x =\n$y =')).toEqual(['1.00001000004', '0.999990000059'])
+		// From beside one solution the search reaches the other, 50 away: no flat stretch either.
+		expect(answers('**($x + $y - 2000040) * ($x + $y - 2000140) = 0**\n**$x - $y = 0**\n$x =')).toEqual(['1000020'])
 	})
 
 	test('a complex solution is no bold value (Math Q5): none, rather than a number that isn’t one', () => {

@@ -45,12 +45,12 @@ export const size = (value: Parts): number => Math.hypot(value.re, value.im)
  * @description How much rounding a tree's value can carry at these values: a first-order bound, in units of
  * the float precision (a running error bound, after Wilkinson). Each input and each result rounds in
  * proportion to its own size, and a part's rounding reaches the whole through the slope of what is done to
- * it: |b|·e(a) + |a|·e(b) for a product, |f′(u)|·e(u) for a function. A value that should be 0 is compared
- * with a few float precisions of this, so a root among large terms that cancel (`$x^2 - 100000 $x + 7`
- * near 100000) counts, while a product of small factors (`($x - 1000)($x - 1000.001)`) is held to its
- * own small size.
+ * it: |b|·e(a) + |a|·e(b) for a product, |f′(u)|·e(u) for a function. SOLVE takes a value within 1e-10 of
+ * this as 0 (about 450,000 times the rounding it bounds), so a root among large terms that cancel
+ * (`$x^2 - 100000 $x + 7` near 100000) counts, while a product of small factors (`($x - 1000)($x - 1000.001)`)
+ * is held to its own small size.
  * @returns the bound, or null where the tree has no value there
- * @example numericScale(tree of `$x - 1`, new Map([['x', { re: 1, im: 0 }]])) // 2, though the value is 0
+ * @example numericScale(tree of `$x - 1`, new Map([['x', { re: 1, im: 0 }]])) // 1, x's own rounding, though the value is 0
  */
 export function numericScale(node: SymNode, values: ReadonlyMap<string, Parts>): number | null {
 	return bounded(node, values)?.error ?? null

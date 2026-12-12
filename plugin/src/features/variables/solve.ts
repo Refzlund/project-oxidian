@@ -159,6 +159,56 @@ const systemTolerance = 1e-9
 const settledStep = 1e-15
 
 /**
+ * `systemTolerance` for a point given as a solution (`placed`): about 4500 float precisions. Newton's method
+ * stops within `systemTolerance`, where a point beside a contact, or beside equations that just miss each
+ * other, can solve them too (y = 1 against y = 0.9999999999 leaves 1e-10).
+ */
+const closeTolerance = 1e-12
+
+/** The equations where they have a value at a finite point, one per unknown; null elsewhere. */
+function defined(f: (x: number[]) => number[] | null, size: number): (x: number[]) => number[] | null {
+	return (x) => {
+		if (x.some((value) => !Number.isFinite(value))) return null
+		const y = f(x)
+		return y && y.length === size && y.every(Number.isFinite) ? y : null
+	}
+}
+
+/**
+ * Whether x solves the equations: each within `tolerance` of the size of its terms at the point, read as
+ * Σ |∂fᵢ/∂xⱼ · xⱼ| (`x² + y² = 25e6` can't come within 1e-9 of 0 in floats, but within 1e-9 of 5e7), plus
+ * what a step of `floor` in each unknown moves it, as the search stops there (so a solution at 0, where the
+ * terms vanish, is reachable). Never the size where the search started: from a far start that let two
+ * circles that don't meet pass. `floor` 0 is the strict form: whether 0 itself, rather than a value near it,
+ * solves the system.
+ */
+function solvedAt(g: (x: number[]) => number[] | null, x: number[], floor: number, tolerance: number): boolean {
+	const y = g(x)
+	const jacobian = y && jacobianAt(g, x, y)
+	if (!y || !jacobian) return false
+	const allowed = (row: number[]) => row.reduce((total, slope, j) => total + Math.abs(slope) * (tolerance * Math.abs(x[j]) + floor), 0)
+	return y.every((value, i) => Math.abs(value) <= allowed(jacobian[i]))
+}
+
+/**
+ * @description Whether a point solves n equations in n unknowns as closely as a solution `solveSystem` gives
+ * must (`closeTolerance`). SOLVE asks it of the point between two rows found apart: where it does, they are
+ * one solution placed twice, not two.
+ * @param f - the equations' values at a point, as for `solveSystem`
+ */
+export function solvesWithinRounding(f: (x: number[]) => number[] | null, size: number, x: readonly number[]): boolean {
+	return solvedAt(defined(f, size), [...x], settledStep, closeTolerance)
+}
+
+/** Where one run of Newton's method ended. */
+interface Run {
+	/** The point, which solves the system (`systemTolerance`). */
+	readonly x: number[]
+	/** Whether it touched rather than crossed (`touches`): undefined where too few steps tell. */
+	readonly touching: boolean | undefined
+}
+
+/**
  * @description One solution of n equations in n unknowns: Newton's method with a numerical Jacobian and a
  * halved step whenever a full one doesn't bring the equations closer to 0, from several starting points.
  * Each equation is `f(x)[i] = 0`; `f` returns null where the equations aren't defined.
@@ -169,38 +219,26 @@ const settledStep = 1e-15
  * @returns the unknowns' values, each with float noise rounded off where the rounded point fits as well;
  *   `unplaced` when a start found a solution but floats can't place it (an irrational point where the
  *   equations touch, `placed`) and no other start found one that can be; null when no start leads to a point
- *   where every equation is 0
+ *   where every equation is 0 within float rounding (`closeTolerance`)
  * @example solveSystem(([a, b]) => [a + b - 10, a * b - 21], 2) // [3, 7] or [7, 3]
  */
 export function solveSystem(f: (x: number[]) => number[] | null, size: number, starts: readonly (readonly number[])[] = defaultStarts(size)): number[] | 'unplaced' | null {
-	const g = (x: number[]): number[] | null => {
-		if (x.some((value) => !Number.isFinite(value))) return null
-		const y = f(x)
-		return y && y.length === size && y.every(Number.isFinite) ? y : null
-	}
+	const g = defined(f, size)
 	const norm = (y: number[]) => Math.hypot(...y)
-	// Each equation within 1e-9 of the size of its terms at the point, read as Σ |∂fᵢ/∂xⱼ · xⱼ| (`x² + y² = 25e6`
-	// can't come within 1e-9 of 0 in floats, but within 1e-9 of 5e7), plus what a step of `settledStep` in each
-	// unknown moves it, as the search stops there (so a solution at 0, where the terms vanish, is reachable).
-	// Never the size where the search started: from a far start that let two circles that don't meet pass.
-	// `floor` 0 is the strict form: whether 0 itself, rather than a value near it, solves the system.
-	const solves = (x: number[], floor = settledStep) => {
-		const y = g(x)
-		const jacobian = y && jacobianAt(g, x, y)
-		if (!y || !jacobian) return false
-		const allowed = (row: number[]) => row.reduce((total, slope, j) => total + Math.abs(slope) * (systemTolerance * Math.abs(x[j]) + floor), 0)
-		return y.every((value, i) => Math.abs(value) <= allowed(jacobian[i]))
-	}
+	const solves = (x: number[], floor = settledStep, tolerance = systemTolerance) => solvedAt(g, x, floor, tolerance)
+	// What a point given as a solution must meet (`closeTolerance`).
+	const solvesClosely = (x: number[], floor = settledStep) => solves(x, floor, closeTolerance)
 
-	// Where it ends, and whether it ended where the equations touch (`touches`).
-	const newton = (start: number[]): { x: number[]; touching: boolean } | null => {
+	// Where it ends, and whether it ended where the equations touch (`touches`; undefined when too few steps tell).
+	const newton = (start: number[]): Run | null => {
 		let x = start
 		let y = g(x)
 		if (!y) return null
 		const steps: number[] = []
-		const ended = (singular: boolean) => (solves(x) ? { x, touching: singular || touches(steps) } : null)
+		const ended = (singular: boolean): Run | null => (solves(x) ? { x, touching: singular || touches(steps) } : null)
 		for (let iteration = 0; iteration < 100; iteration++) {
-			if (norm(y) === 0) return { x, touching: false }
+			// Exactly 0 can be a point beside a contact too, where the equations are flatter than floats.
+			if (norm(y) === 0) return { x, touching: touches(steps) }
 			const jacobian = jacobianAt(g, x, y)
 			const step = jacobian && linearSolve(jacobian, y.map((value) => -value))
 			// No step from a singular Jacobian, which is where a solution where the equations touch is reached
@@ -235,30 +273,44 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 		const largest = Math.max(1, ...x.map(Math.abs))
 		const zeroed = x.map((value) => (Math.abs(value) <= 1e-12 * largest ? 0 : value))
 		const base = solves(zeroed, 0) ? zeroed : x
+		// Rounded to 12 digits, as a note shows it, where it still solves the system to `systemTolerance`.
 		return base.map((_, i) => cleanAt(base, i, solves))
 	}
 
 	/**
-	 * A solution, placed where floats can place it. Newton's method is run again from either side of it: where the
-	 * equations cross, it ends at the same point (within what their angle allows, far inside 7 digits), which
-	 * stands with its noise taken off (`cleaned`). Where they touch (`touches`, or the ends spread past 7
-	 * digits), each run ends somewhere else along the flat stretch, so the solution is given at its plainest, only
-	 * when every end (this one and at least one other) rounds to the same point (`plainest`). Null when they
-	 * don't, as at an irrational point of contact, whose digits past the stretch aren't known, and when no other
-	 * run ends anywhere.
+	 * A solution, placed where floats can place it; `unplaced` where they can't, and null where Newton's method
+	 * stopped short of one (equations that just miss each other leave more than float rounding,
+	 * `solvesClosely`). It is run again from either side of the point. Where the equations cross, a run ends at
+	 * this point (within what their angle allows, far inside 7 digits) or at another solution, the way to which
+	 * leaves the system (two close crossings); then the point stands with its noise taken off (`cleaned`). Where
+	 * they touch — this run's last steps say so (`touches`), a run ending at this point touched, or a run ends
+	 * more than 7 digits away along a stretch that still solves the system — each run ends somewhere else on that
+	 * flat stretch, so the solution is given at its plainest (`plainest`), only when every end on the stretch
+	 * (this one and at least one other) rounds to the same point. Unplaced when they don't, as at an irrational
+	 * point of contact, whose digits past the stretch aren't known, and when no other run ends anywhere.
+	 * → GOTCHA: neither the steps alone (damped steps at a contact can end as unevenly as at a crossing, or on an
+	 *   exact 0 beside it) nor the spread of the ends alone (from beside two close crossings the runs end at
+	 *   both) tells a contact.
 	 */
-	const placed = (found: { x: number[]; touching: boolean }): number[] | null => {
+	const placed = (found: Run): number[] | 'unplaced' | null => {
 		const { x } = found
-		const others = [1, -1].map((side) => newton(x.map((value) => value + side * 1e-4 * Math.max(1, Math.abs(value))))?.x ?? null)
-		const ends = [x, ...others.filter((end): end is number[] => end !== null)]
-		const spread = ends.some((end) => end.some((value, i) => Math.abs(value - x[i]) > 1e-7 * Math.max(1, Math.abs(x[i]))))
+		if (!solvesClosely(x)) return null
+		const others = [1, -1].map((side) => newton(x.map((value) => value + side * 1e-4 * Math.max(1, Math.abs(value))))).filter((run): run is Run => run !== null)
 		// With no other end there is nothing to place it by: on a flat stretch a point can solve the system without
 		// being its solution (sin x + y = 1, x + y = 1 at 0.000005, 0.999995, where Newton's method takes no step).
+		if (others.length === 0) return 'unplaced'
+		const apart = (end: number[]) => end.some((value, i) => Math.abs(value - x[i]) > 1e-7 * Math.max(1, Math.abs(x[i])))
+		const onStretch = (end: number[]) => solvesClosely(end.map((value, i) => (value + x[i]) / 2))
+		const here = others.filter((run) => !apart(run.x))
+		const along = others.filter((run) => apart(run.x) && onStretch(run.x))
+		const touching = found.touching === true || here.some((run) => run.touching === true) || along.length > 0
+		if (!touching) return cleaned(x)
 		// At a contact a run from beside it can stall (the Jacobian is nearly singular there); one other end is enough.
-		if (ends.length < 2) return null
-		if (!found.touching && !spread) return cleaned(x)
-		const plains = ends.map((end) => plainest(end, solves))
-		return plains.every((plain) => plain.every((value, i) => value === plains[0][i])) ? plains[0] : null
+		const ends = [x, ...here.map((run) => run.x), ...along.map((run) => run.x)]
+		if (ends.length < 2) return 'unplaced'
+		const plains = ends.map((end) => plainest(end, solvesClosely))
+		const agree = plains.every((plain) => plain.every((value, i) => value === plains[0][i]))
+		return agree && solvesClosely(plains[0]) ? plains[0] : 'unplaced'
 	}
 
 	let unplaced = false
@@ -267,8 +319,8 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 		if (!found) continue
 		// One that can't be placed is no answer; another start may find a solution that can.
 		const solution = placed(found)
-		if (solution) return solution
-		unplaced = true
+		if (Array.isArray(solution)) return solution
+		if (solution === 'unplaced') unplaced = true
 	}
 	// Said apart from none found: the caller must not report a solution it found as none existing.
 	return unplaced ? 'unplaced' : null
@@ -277,13 +329,13 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number, s
 /**
  * Whether Newton's method ended where the equations touch rather than cross: its last steps shrank by a steady
  * factor (about ½ where they touch as a square does, ⅔ as a cube does), not each by the square of the last, as
- * at any crossing, however narrow its angle.
+ * at any crossing, however narrow its angle. Undefined with fewer than four steps, which can't tell.
  * → GOTCHA: this, never the Jacobian's condition, decides it: at a crossing of narrow angle the Jacobian is
  *   nearly singular too, and rounding such a point to its plainest can land 0.01 off on a point every start
  *   agrees on, as the residual barely changes along the crossing.
  */
-function touches(steps: readonly number[]): boolean {
-	if (steps.length < 4) return false
+function touches(steps: readonly number[]): boolean | undefined {
+	if (steps.length < 4) return undefined
 	const last = steps.slice(-4)
 	return last.slice(1).every((step, k) => last[k] > 0 && step / last[k] >= 0.25 && step / last[k] <= 0.95)
 }
@@ -292,8 +344,8 @@ function touches(steps: readonly number[]): boolean {
  * A solution reached at a singular Jacobian, where the equations touch (sin x + y = 1 and x + y = 1 at 0, 1):
  * the equations are so flat there that floats place it only to about the cube root of their precision, and
  * each start ends somewhere else in that flat stretch. It is given at the fewest decimals, of its largest
- * coordinate's size, at which it still solves the system: 0, 1 rather than 0.0000434, 0.9999566. Whether
- * that rounding can be trusted is for the caller to find out (`placed`).
+ * coordinate's size, at which it still solves the system (`solves`, which `placed` holds to float rounding):
+ * 0, 1 rather than 0.0000434, 0.9999566. Whether that rounding can be trusted is for the caller to find out.
  */
 function plainest(x: number[], solves: (x: number[]) => boolean): number[] {
 	const unit = 10 ** Math.floor(Math.log10(Math.max(Number.MIN_VALUE, ...x.map(Math.abs))))

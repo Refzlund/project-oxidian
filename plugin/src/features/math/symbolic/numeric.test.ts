@@ -125,6 +125,15 @@ describe('the rounding a value can carry (what a root is checked against)', () =
 		expect(boundAt(product, 1000.0005)).toBeGreaterThan(1)
 	})
 
+	test('a power carries its base’s rounding through its slope, and its exponent’s through ln of the base', () => {
+		// x³ at 2: 3·8/2 times x's rounding (2), plus its own 8.
+		expect(boundAt(bin('^', x, exactNode(3n)), 2)).toBeCloseTo(32, 9)
+		// 2^x at 3: ln 2 · 8 times x's rounding (3), plus its own 8.
+		expect(boundAt(bin('^', exactNode(2n), x), 3)).toBeCloseTo(Math.LN2 * 24 + 8, 9)
+		// x² at 0 has no slope to pass on, nor a logarithm.
+		expect(boundAt(bin('^', x, exactNode(2n)), 0)).toBe(0)
+	})
+
 	test('a function passes on its argument’s rounding through its slope', () => {
 		expect(boundAt(call('SIN', quadratic), 99999.99993)).toBeGreaterThan(1e10)
 		expect(boundAt(call('EXP', x), 10)).toBeCloseTo(11 * Math.exp(10), -2)

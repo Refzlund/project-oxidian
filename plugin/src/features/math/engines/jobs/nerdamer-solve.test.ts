@@ -94,12 +94,13 @@ describe('every root of one equation', () => {
 	})
 
 	test('a root that holds for some values of another unknown only is refused, not listed or dropped', () => {
-		// $a^2 solves SQRT($x) = $a only where $a >= 0: at $a = 1.37 it holds, at -2.17 it doesn't.
+		// $a^2 solves SQRT($x) = $a only where $a >= 0: at $a = 1.3719 it holds, at -2.1767 it doesn't.
 		expect(() => roots('SQRT($x)', '$a')).toThrow("SOLVE's solutions for $x hold only for some values of $a, so none is given.")
 	})
 
 	test('a root among large terms that cancel still counts: each is checked beside the size of its terms', () => {
-		expect(roots('$x^2 - 100000 $x + 7')).toBe('(100000 - 6 * SQRT(277777777)) / 2, (100000 + 6 * SQRT(277777777)) / 2')
+		// The small root's text loses its digits worked out in floats, so it is shown as the number that was checked.
+		expect(roots('$x^2 - 100000 $x + 7')).toBe('0.000070000000049, (100000 + 6 * SQRT(277777777)) / 2')
 		expect(roots('$x^4 - 10000 $x^2 + 1').split(', ')).toHaveLength(4)
 		expect(roots('$x^5 - 1000 $x^4 + 2').split(', ')).toHaveLength(5)
 		// …and the same equation written the other way round gives the same roots.
@@ -108,7 +109,7 @@ describe('every root of one equation', () => {
 
 	test('a tiny equation is held to its own size: 0.000000001 |x| = 0.000000001 x is not true for every x', () => {
 		expect(() => roots('0.000000001 * ABS($x) - 0.000000001 * $x')).toThrow("SOLVE can't list the solutions for $x")
-		// Its sides differ by 4e-12 at x = -2.17: never beside 1, where that would pass for 0.
+		// Its sides differ by 4e-12 at x = -1.9127: never beside 1, where that would pass for 0.
 		expect(() => roots('0.000000000001 * ABS($x) - 0.000000000001 * $x')).toThrow("SOLVE can't list the solutions for $x")
 	})
 
@@ -161,10 +162,47 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 		expect(roots('$x / $x + $x', '1')).toBe('{}')
 	})
 
-	test('near a pole: a root floats can tell apart from it stands, one they can’t is refused rather than listed or lost', () => {
+	test('near a pole: a root beyond its divisor’s rounding stands; one within it is refused rather than listed or lost', () => {
 		expect(roots('1 / ($x - 1)', '10000000000')).toBe('10000000001/10000000000')
-		expect(() => roots('1 / ($x - 1)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x.")
+		expect(roots('1 / ($x - 1)', '1000000000000')).toBe('1000000000001/1000000000000')
+		// 1 + 1e-16 is 1 in floats: the divisor is 0 there within its rounding.
+		expect(() => roots('1 / ($x - 1)', '10000000000000000')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
 		expect(() => roots('1 / ($x^2 - 100000 $x + 7)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x.")
+	})
+
+	test('…and so where the equation is no polynomial, whose roots can’t be counted: none is left out unsaid', () => {
+		// ln 2 is 6e-11 from the pole, far beyond its rounding: a root.
+		expect(roots('(EXP($x) - 2) * ($x - 5) / ($x - 0.6931471805)')).toBe('0.69314718056, 5')
+		// The pole is the float of ln 2: undecidable, and with no count to fall short of, refused.
+		expect(() => roots('(EXP($x) - 2) * ($x - 5) / ($x - 0.6931471805599453)')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
+	})
+
+	test('a candidate stands within 8 digits of the root it refines to, and no further', () => {
+		const check = (candidate: string) => checkedRoots([candidate], ['x'], { left: tree('$x^2'), right: tree('4') }, 'x', new Map())
+		const found = (candidate: string) => {
+			const checked = check(candidate)
+			return checked === 'all' ? 'all' : checked.roots.map((root) => root.shown)
+		}
+		expect(found('2.00000001')).toEqual([2])
+		expect(found('2.0000001')).toEqual([])
+		expect(found('2.000001')).toEqual([])
+	})
+
+	test('a whole number past 12 digits is shown in full, so the root shown is the root checked', () => {
+		expect(roots('$x - 10000000000001')).toBe('10000000000001')
+		expect(roots('$x^2 - 100000000 $x + 1')).toBe('1e-8, (100000000 + 2 * SQRT(2499999999999999)) / 2')
+	})
+
+	test('a list nerdamer leaves short is filled with the top’s numeric roots, refined and checked', () => {
+		// nerdamer gives only -SQRT(10000000000001) (pinned below); x^20 = 1.0000001 has 20 roots its decimals miss.
+		expect(roots('$x^2 - 10000000000001')).toBe('-SQRT(10000000000001), 3162277.66017')
+		const twenty = roots('(1 + $x)^20', '1.0000001').split(', ')
+		expect(twenty).toHaveLength(20)
+		expect(twenty[0]).toBe('-2.000000005')
+	})
+
+	test('a sample value is no number a reader types: the roots of ($x - $a)($x - 1.37) are two', () => {
+		expect(roots('($x - $a) * ($x - 1.37)').split(', ')).toHaveLength(2)
 	})
 
 	test('where a divisor is 0 within the rounding of a float, there is no value, though floats give 1 for 0/0', () => {
@@ -217,6 +255,21 @@ describe('where an inequality holds', () => {
 	test('a repeated root is one end, not two near floats with a sliver between', () => {
 		expect(where('($x - 1)^3', '<=')).toBe('INTERVAL(-∞, 1, TRUE, FALSE)')
 		expect(where('($x - 1)^2 * ($x - 3)', '>=')).toBe('INTERVAL(1, 1), INTERVAL(3, ∞, FALSE, TRUE)')
+	})
+
+	test('poles however written: POWER with a negative exponent is a divisor too', () => {
+		expect(where('POWER($x, -1)', '>')).toBe('INTERVAL(0, ∞, TRUE, TRUE)')
+		expect(where('POWER($x - 2, -1)', '<')).toBe('INTERVAL(-∞, 2, TRUE, TRUE)')
+		expect(shown(jobs['nerdamer.solveInequality'](tree('$x + POWER($x, -1)'), '>', tree('2'), 'x'))).toBe('INTERVAL(0, 1, TRUE, TRUE), INTERVAL(1, ∞, TRUE, TRUE)')
+	})
+
+	test('the sign between two ends is the sides as written, where it is clear of their rounding', () => {
+		// Expanded, these products' coefficients round past the values between their roots.
+		expect(where('($x - 1000) * ($x - 1000.001) * ($x - 999.999)', '<')).toBe('INTERVAL(-∞, 999999/1000, TRUE, TRUE), INTERVAL(1000, 1000001/1000, TRUE, TRUE)')
+		expect(where('($x - 10) * ($x - 10.0001) * ($x - 10.0002) * ($x - 10.0003)', '<')).toBe('INTERVAL(10, 100001/10000, TRUE, TRUE), INTERVAL(50001/5000, 100003/10000, TRUE, TRUE)')
+		// A root and a pole are two ends however close; 1e-10 apart, the sign between them is lost in rounding.
+		expect(where('($x - 1) / ($x - 1.001)', '<')).toBe('INTERVAL(1, 1001/1000, TRUE, TRUE)')
+		expect(() => where('($x - 1) / ($x - 1.0000000001)', '<')).toThrow("SOLVE can't tell where this inequality holds")
 	})
 
 	test('two ends close together are two ends: the sliver between them is kept', () => {
@@ -281,6 +334,17 @@ describe('a system', () => {
 		}
 	})
 
+	test('two close crossings are two rows; one solution placed apart from nerdamer’s decimals is one row, to the digits they agree on', () => {
+		expect(system(['$x^2 + $y^2 - 1', '$y - 0.9999999999'], ['x', 'y'])).toBe('{-0.0000141421356234, 0.9999999999; 0.0000141421356234, 0.9999999999}')
+		// sin x = x - 1e-10 at one point only, where the equations are nearly flat: nerdamer gave three decimal rows.
+		expect(system(['SIN($x) + $y - 1', '$x + $y - 1.0000000001'], ['x', 'y'])).toBe('0.000843433, 0.999156567')
+	})
+
+	test('equations that just miss each other have no solution, not a near miss', () => {
+		// e^x - x reaches 1 at its lowest, so e^x + y = 2 and x + y = 1.0000000001 never meet.
+		expect(() => system(['EXP($x) + $y - 2', '$x + $y - 1.0000000001'], ['x', 'y'])).toThrow("SOLVE couldn't find a solution of this system for $x, $y.")
+	})
+
 	test('an exact row with a tiny value stands, its exact form not flattened to 0', () => {
 		const rows = system(['$x * $y - 0.00000000000000000001', '$x + $y - 1'], ['x', 'y'])
 		expect(rows).toStartWith('{1/2 - SQRT(24999999999999999999) / 10000000000, ')
@@ -299,6 +363,10 @@ describe('nerdamer 2.1.0’s answers SOLVE relies on, pinned', () => {
 
 	test('a defect: `all` beside a root where only some values solve it (|x| = x holds for x ≥ 0 alone)', () => {
 		expect(solved('abs(x)-x')).toBe('{all, 0}')
+	})
+
+	test('a defect: one root of x^2 = 10000000000001 only, the negative one', () => {
+		expect(solved('x^2-10000000000001')).toBe('{-10000000000001^(1/2)}')
 	})
 
 	test('only decimals for a quintic, and gcd left unworked for what isn’t a polynomial', () => {
