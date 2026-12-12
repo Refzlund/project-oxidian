@@ -86,16 +86,17 @@ describe('cells', () => {
 		expect(cellDisplay(complex(5, 1), { kind: 'number', decimals: 2 }, 'en-US').text).toBe('5+1i')
 	})
 
-	test('an expression with Markdown in it escapes its `$`, so the cell doesn’t render inline maths', () => {
+	test('an expression with Markdown in it escapes what Markdown would read, so the cell shows it as written', () => {
 		const plain = expression(bin('*', x, x))
 		expect(cellDisplay(plain, undefined).text).toBe('$x * $x')
+		// `$` would start inline maths, and `_` emphasis (`$_a + $b_`); escaped, each shows as itself.
 		const marked = expression(bin('*', { type: 'symbol', name: 'my_rate' }, x))
-		expect(cellDisplay(marked, undefined).text).toBe('\\$my_rate * \\$x')
+		expect(cellDisplay(marked, undefined).text).toBe('\\$my\\_rate \\* \\$x')
 	})
 })
 
 describe('reading the exact form back', () => {
-	test('every kind but expressions reads back as the same value', () => {
+	test('every kind reads back as the same value', () => {
 		const values = [
 			exact(1n, 3n),
 			exact(-7n, 2n),
@@ -109,7 +110,9 @@ describe('reading the exact form back', () => {
 			dateValue(0.5625, 'time'),
 			solutions([exact(1n, 2n), complex(0, 1)]),
 			interval(exact(-2n), exact(2n)),
-			interval(quantity(0, 'm'), quantity(1, 'm'), true, false)
+			interval(quantity(0, 'm'), quantity(1, 'm'), true, false),
+			expression(bin('+', bin('^', x, num(3)), bin('*', num(exact(1n, 3n)), x))),
+			solutions([expression(bin('-', x, num(1))), exact(2n)])
 		]
 		for (const value of values) expect(sameValue(readExact(exactText(value)) ?? null, value)).toBe(true)
 	})
@@ -123,7 +126,7 @@ describe('reading the exact form back', () => {
 	})
 
 	test('anything else is unreadable, so the plain `variables` value wins', () => {
-		for (const text of ['', 'hello', '1/0', '$x^2 + 1', 'SUM(1, 2)', '{1, 2; 3, 4}', '{{Budget:A1}}', '25:00', '2026-02-30', 'INTERVAL(1)']) {
+		for (const text of ['', 'hello', '1/0', 'SUM(1, 2)', '{1, 2; 3, 4}', '{{Budget:A1}}', '25:00', '2026-02-30', 'INTERVAL(1)', '$x + {{$a}}', '$x % 2', '$x < 1', '$x +']) {
 			expect(readExact(text)).toBeUndefined()
 		}
 	})

@@ -77,7 +77,7 @@ describe.each(Object.keys(rows))('%s', (name) => {
 	})
 })
 
-describe('an expression, until the note parser reads one back (F4)', () => {
+describe('an expression, read back through the note parser (F4)', () => {
 	const value = expression({ type: 'binary', op: '+', left: { type: 'binary', op: '^', left: x, right: { type: 'value', value: 2 } }, right: { type: 'value', value: 1 } })
 
 	test('saves its text in both properties, with its constants as the note wrote them', () => {
@@ -85,8 +85,10 @@ describe('an expression, until the note parser reads one back (F4)', () => {
 		expect(roundTrip(value).plain).toBe('$x^2 + 1')
 	})
 
-	test('reads back as its text, as it did before', () => {
-		expect(roundTrip(value).read).toBe('$x^2 + 1')
+	test('reads back as the expression, through the YAML text and the consistency check', () => {
+		const { read } = roundTrip(value)
+		expect(sameValue(read, value)).toBe(true)
+		expect(read).not.toBe('$x^2 + 1')
 	})
 })
 

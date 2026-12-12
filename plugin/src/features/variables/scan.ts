@@ -165,12 +165,18 @@ const inlineSkipPatterns = [/%%[\s\S]*?%%/g, /<!--[\s\S]*?-->/g, /\$\$[\s\S]*?\$
  *
  * A value that is a formula with its own `=` (`**$tax = =10%**`) keeps that `=`, and follows the formula
  * rules (see `formulaValue`).
+ *
+ * An `=` inside brackets never ends the maths, an equation's `==` included: `**$r = SOLVE($x^2 == 4, $x) =**`
+ * asks for the answer of `SOLVE($x^2 == 4, $x)` (Math Q9). The maths before such an `=` never parsed (its
+ * brackets were open), so skipping it changes no older assignment.
  */
 export function assignedExpression(expression: string): string {
 	const formula = formulaValue(expression)
 	if (formula !== null) return formula
 	let quote: string | null = null
 	let braces = 0
+	// Open `(` and `{` (an array literal's), outside `{{…}}`.
+	let depth = 0
 	for (let i = 0; i < expression.length; i++) {
 		const c = expression[i]
 		if (quote) {
@@ -184,7 +190,13 @@ export function assignedExpression(expression: string): string {
 		} else if (c === '}' && expression[i + 1] === '}' && braces > 0) {
 			braces--
 			i++
-		} else if (c === '=' && braces === 0) {
+		} else if (braces > 0) {
+			continue
+		} else if (c === '(' || c === '{') {
+			depth++
+		} else if (c === ')' || c === '}') {
+			depth--
+		} else if (c === '=' && depth === 0) {
 			// The `=` of `<=` and `>=` compares: `**$ok = $a >= 3 = **` asks for TRUE or FALSE.
 			if (expression[i - 1] === '<' || expression[i - 1] === '>') continue
 			const before = expression.slice(0, i).trim()

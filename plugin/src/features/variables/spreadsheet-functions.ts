@@ -8,6 +8,9 @@
 
 	→ KEY: a note has no cells. A function's arguments, `$variables` and `{{references}}` all come
 	  from the note's resolver, as of the formula's place in the note.
+	→ KEY: a function in note maths gets its arguments through `callDefinition` (the engine's one call
+	  path), with a binder that works each argument out by note rules: as values, thunks or trees, as the
+	  function asks. A `$x` nothing assigns is an unknown to a function that reads trees (Math Q1).
 	→ NOTE: a note value that is a list becomes one row, and a 2D list (a range from
 	  `{{Budget:A1:C4}}`) stays a range, so `SUM({{scores}})` and `SUM({{Budget:A4:A6}})` both add up.
 */
@@ -15,38 +18,76 @@
 import { isRich } from '../math/value'
 import { isCellShaped } from '../sheets/address'
 import { cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
-import { evaluate as evaluateFormulaNode, type EvalContext } from '../sheets/engine/evaluate'
+import { callDefinition, evaluate as evaluateFormulaNode, stackArray, type EvalContext } from '../sheets/engine/evaluate'
+import type { Binder } from '../sheets/engine/functions/definition'
 import { functionDefinitions } from '../sheets/engine/functions/registry'
-import { parseFormula, type Node as FormulaNode } from '../sheets/engine/parse'
+import { childNodes, parseFormula, type Node as FormulaNode } from '../sheets/engine/parse'
 import { tokenize } from '../sheets/engine/tokens'
-import { err, isRange, simplify, toMatrix, type Value } from '../sheets/engine/values'
-import { resolveBrace, type Resolver, type Result } from './expression'
+import { err, isRange, mapScalars, simplify, toMatrix, type Scalar, type Value } from '../sheets/engine/values'
+import { evaluate as evaluateNoteNode, resolveBrace, type Resolver, type Result } from './expression'
 import { braceTarget } from './brace'
 import { variableNameSource } from './reference'
 
 const variableName = new RegExp(`^${variableNameSource}$`, 'u')
 
 /**
- * Calls a spreadsheet function with arguments evaluated by note rules. Arguments are evaluated
- * only when the function reads them, so `IFERROR(1 / 0, 0)` is 0.
+ * Calls a spreadsheet function from note maths, its arguments worked out by note rules as the function
+ * asks: all before the call, only those it reads (`IFERROR(1 / 0, 0)` is 0), or not at all for a
+ * function that reads the trees (`call: 'nodes'`).
  * @param name - the function's name, any case
- * @param args - each argument's value, computed on demand
+ * @param args - the argument trees as written
+ * @param resolver - the note's values at the calculation's place
  * @returns the function's value, or an error: "No function FOO", a wrong argument count, or the
  *   function's own error (an argument's error passes through, as in Sheets)
  */
-export function callFunction(name: string, args: (() => Result)[]): Result {
+export function callFunction(name: string, args: FormulaNode[], resolver: Resolver): Result {
 	const upper = name.toUpperCase()
-	if (!functionDefinitions.has(upper)) return { error: `No function ${upper}` }
+	const definition = functionDefinitions.get(upper)
+	if (!definition) return { error: `No function ${upper}` }
 
-	// Each argument is an outside value to the engine, numbered by position, so the engine's own
-	// argument count check and lazy arguments (IF, IFERROR) apply unchanged.
-	const placeholder = (index: number): FormulaNode => ({ type: 'external', raw: String(index), start: 0, end: 0 })
-	const call: FormulaNode = { type: 'call', name: upper, args: args.map((_, i) => placeholder(i)), start: 0, end: 0 }
-	const context = noteContext({
-		variable: () => err('#NAME?', 'A function argument has no variables of its own.'),
-		reference: (raw) => toEngineValue(args[Number(raw)]())
-	})
-	return fromEngineValue(evaluateFormulaNode(call, context))
+	const context = noteContext(
+		{
+			variable: () => err('#NAME?', 'A function argument has no variables of its own.'),
+			reference: () => err('#REF!', 'A function argument has no references of its own.')
+		},
+		'note'
+	)
+	return fromEngineValue(callDefinition(definition, args, noteBinder(resolver), context))
+}
+
+/** How note maths works out a function's arguments: by note rules, through the note's resolver. */
+function noteBinder(resolver: Resolver): Binder {
+	return {
+		variable: (name) => (resolver.isAssigned?.(name) === false ? undefined : toEngineValue(resolver.variable(name), '#NAME?')),
+		value: (node) => toEngineValue(evaluateNoteNode(node, resolver))
+	}
+}
+
+/**
+ * An operator over lists or arrays by note rules, element by element as Sheets works them, the smaller
+ * stretched over the larger (`{1, 2} * 2` is `{2, 4}`, `{1, 2} + {3; 4}` a 2×2). An element's error stays
+ * in its place, as in an array literal.
+ * @param operands - the operator's values, at least one a list or array
+ * @param operate - the operator on one element of each, by note rules
+ */
+export function elementwise(operands: unknown[], operate: (elements: Scalar[]) => Result): Result {
+	const values = operands.map((value) => toEngineValue({ value }))
+	return fromEngineValue(
+		mapScalars(values, (elements) => {
+			const error = elements.find(isCellError)
+			if (error) return error
+			const result = operate(elements)
+			return 'error' in result ? (toEngineValue(result) as CellError) : toScalar(result.value)
+		})
+	)
+}
+
+/**
+ * The value of a `{…}` array literal in note maths: its elements worked out by note rules, then stacked
+ * as a formula's are (`stackArray`), so `{1, 2; 3, 4}` is the same 2×2 in both dialects.
+ */
+export function noteArray(rows: FormulaNode[][], resolver: Resolver): Result {
+	return fromEngineValue(stackArray(rows, (element) => toEngineValue(evaluateNoteNode(element, resolver))))
 }
 
 /**
@@ -69,7 +110,8 @@ export function evaluateFormula(formula: string, resolver: Resolver): Result {
 			const target = braceTarget(raw)
 			if (!target) return err('#REF!', `Not a reference: {{${raw}}}`)
 			return toEngineValue(resolveBrace(target, resolver))
-		}
+		},
+		isUnknown: (name) => resolver.isAssigned?.(name) === false
 	})
 	return fromEngineValue(evaluateFormulaNode(parsed.node, context))
 }
@@ -98,26 +140,17 @@ export function isFormulaValue(formula: string): boolean {
 /** Whether a function of this name exists, in any case. */
 export const isFunction = (name: string) => functionDefinitions.has(name.toUpperCase())
 
-/** Whether a formula's tree holds a bare word (a named range) or a cell written without `$` (`B2`, `10:30`). */
+/** Whether the function of this upper-case name reads its arguments as trees (`call: 'nodes'`), so `==` may stand in them. */
+export const readsTrees = (name: string) => functionDefinitions.get(name)?.call === 'nodes'
+
+/**
+ * Whether a formula's tree holds a bare word (a named range) or a cell written without `$` (`B2`, `10:30`),
+ * anywhere in it: an equation's sides (`=QUOTE(total == 3)`) included.
+ */
 function readsProse(node: FormulaNode): boolean {
-	switch (node.type) {
-		case 'name':
-			return true
-		case 'reference':
-			return !node.ref.start.absCol
-		case 'call':
-			return node.args.some(readsProse)
-		case 'array':
-			return node.rows.some((row) => row.some(readsProse))
-		case 'unary':
-		case 'percent':
-			return readsProse(node.operand)
-		case 'range':
-		case 'binary':
-			return readsProse(node.left) || readsProse(node.right)
-		default:
-			return false
-	}
+	if (node.type === 'name') return true
+	if (node.type === 'reference') return !node.ref.start.absCol
+	return childNodes(node).some(readsProse)
 }
 
 /**
@@ -133,10 +166,15 @@ function cellShapedVariable(formula: string): string | null {
 	return null
 }
 
-/** Where a note's formula reads outside values: only variables and references; it has no cells, sheets or names. */
-function noteContext(values: Pick<EvalContext, 'variable' | 'reference'>): EvalContext {
+/**
+ * Where a note's formula reads outside values: only variables and references; it has no cells, sheets or names.
+ * @param dialect - `note` for a function called from note maths; absent for a `=` formula, Sheets' dialect
+ */
+function noteContext(values: Pick<EvalContext, 'variable' | 'reference' | 'isUnknown'>, dialect?: 'note'): EvalContext {
 	const noCells = 'A note has no cells to refer to.'
 	return {
+		...(dialect && { dialect }),
+		...(values.isUnknown && { isUnknown: values.isUnknown }),
 		sheetId: null,
 		row: 0,
 		col: 0,

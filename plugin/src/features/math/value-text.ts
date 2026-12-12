@@ -14,8 +14,8 @@
 
 	→ KEY: `exactText` and `savedText` are the ONLY ways a rich value is serialised. `JSON.stringify`
 	  throws on the bigints of an exact value, so nothing may stringify one directly.
-	→ NOTE: `readExact` reads every kind's exact text except expressions: their text needs the note
-	  parser, which the parser task (F4) turns into one that yields expression trees.
+	→ NOTE: `readExact` reads an expression's exact text through the note parser (`symbolic/read.ts`),
+	  which runs nothing: a `$name` there is always an unknown.
 	→ NOTE: in exact text a whole number without a decimal point (`7`) reads back as an EXACT integer,
 	  so `EXACTLY(6)` saved as `6` stays exact. A plain float inside a list (`{-7, 7}`) therefore
 	  reads back as exact integers; they calculate and show the same. `savedText` writes such a float
@@ -30,6 +30,8 @@ import { complexText, readComplex } from './kinds/complex'
 import { dateText, readDate } from './kinds/date'
 import { exactText as fractionText, exactToNumber, readExactFraction } from './kinds/exact'
 import { expressionText } from './kinds/expression'
+import { markdownSyntax, noteSyntax } from './symbolic/print'
+import { readExpression } from './symbolic/read'
 import { intervalText, readInterval } from './kinds/interval'
 import { quantityText, readQuantity, unitSuffix } from './kinds/quantity'
 import { readSolutions, solutionsExactText, solutionsText } from './kinds/solutions'
@@ -103,6 +105,8 @@ export function noteText(value: Rich): string {
  *   joins the line's text before the answer and asks `shouldEscapeDollar` (`variables/escape.ts`)
  */
 export function insertText(value: Rich, escapeDollar: (before: string) => boolean): string {
+	// An expression knows which `$` are its unknowns'; a `$` in one of its texts (`"$5"`) stays as it is.
+	if (value.kind === 'expression') return noteSyntax(value.node, noteStyle, escapeDollar)
 	const shown = noteText(value)
 	let written = ''
 	let from = 0
@@ -176,8 +180,12 @@ export function cellDisplay(value: Rich, format: NumberFormat | undefined, local
 		}
 		case 'date':
 			return formatCellDisplay(value.serial, isAutomatic(format) ? { kind: value.part } : format, locale)
-		case 'expression':
-			return { text: markdownSafe(richText(value, cellStyle(format, locale), false)) }
+		case 'expression': {
+			// A cell renders text with Markdown in it, where `$x … $y` would turn into inline maths.
+			const style = cellStyle(format, locale)
+			const text = richText(value, style, false)
+			return { text: hasMarkdown(text) ? markdownSyntax(value.node, style) : text }
+		}
 		default:
 			return { text: richText(value, cellStyle(format, locale), false) }
 	}
@@ -209,14 +217,6 @@ function cellStyle(format: NumberFormat | undefined, locale: string | undefined)
 	return style
 }
 
-/**
- * Cell text that stays itself when the cell renders it as Markdown: a cell with Markdown in it is
- * rendered, and there `$x … $y` would turn into inline maths, so its `$` are escaped. Text without
- * Markdown is shown as it is, where a `\` would show.
- */
-function markdownSafe(text: string): string {
-	return hasMarkdown(text) ? text.replace(/\$/g, '\\$') : text
-}
 
 /*
 	──────────────────────────────
@@ -235,8 +235,8 @@ const quotedPattern = /^"((?:[^"\\]|\\.)*)"$/
 
 /**
  * Exact text back as the value it was written from.
- * @returns the value, or undefined when the text isn't one this reader knows (an expression, until the
- *   parser task; anything typed by hand that isn't exact text), so the caller keeps the plain `variables` value
+ * @returns the value, or undefined when the text isn't one this reader knows (anything typed by hand that
+ *   isn't exact text), so the caller keeps the plain `variables` value
  * @example readExact('1/3') // the exact fraction 1/3
  * @example readExact('{-7, 7}') // solutions -7 and 7
  */
@@ -255,6 +255,8 @@ export function readExact(text: string): Scalar | undefined {
 		readExactFraction(trimmed) ??
 		readComplex(trimmed) ??
 		readQuantity(trimmed) ??
+		// An expression has an unknown, so a `$`: other text never goes through the parser.
+		(trimmed.includes('$') ? readExpression(trimmed) : null) ??
 		undefined
 	)
 }

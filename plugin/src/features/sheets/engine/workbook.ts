@@ -52,7 +52,7 @@ import { DependentIndex, intersects, positionKey, type RangeDependency } from '.
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
 import { expressionText, readLiteral, splitInput, type InputShape } from './input'
-import { parseExpression, parseFormula, type Node, type ParseResult } from './parse'
+import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
 import { err, isRange, sameValue, simplify, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
@@ -593,6 +593,9 @@ export class Workbook {
 					visit(part.left)
 					visit(part.right)
 					return
+				default:
+					// An equation's sides (`SOLVE(A1 == 0, …)`) and any other part with parts read what they read.
+					childNodes(part).forEach(visit)
 			}
 		}
 		visit(formula)

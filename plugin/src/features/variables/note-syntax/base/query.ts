@@ -1,0 +1,258 @@
+// Verbatim from daf41e4de5e1ed338d46559200d741081d585a93:plugin/src/features/variables/query.ts except import paths (scripts/note-syntax-base.ts).
+import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
+import { isFormula } from './spreadsheet-functions'
+
+/** A calculation asking for its answer: `2 + 2 =`, `$variable + 5 =`, `$x =`. Offsets are within the line. */
+export interface QueryMatch {
+	expression: string
+	expressionStart: number
+	/** Offset of the `=`. */
+	equals: number
+	/** Where the answer is shown/inserted: after the `=` and any spaces following it. */
+	answerAt: number
+	/** No space after the `=`, so one is added before the answer. */
+	needsSpace: boolean
+}
+
+// What may follow the `=`: spaces, a closing bold/italic marker, a table cell border.
+const trailing = /^(\s*)(?:\*\*|__|\*|_)?\s*\|?\s*$/
+/**
+ * List, quote, heading and task markers at the start of a line (without the `^`): not part of a
+ * calculation, and what may come before a plain assignment (`- $x = 3`, see `scan.ts`).
+ */
+export const linePrefixSource = String.raw`\s*(?:>\s*)*(?:[-*+]\s+(?:\[.\]\s+)?|\d+[.)]\s+|#{1,6}\s+)?`
+const linePrefix = new RegExp(`^${linePrefixSource}`)
+// A calculation starts at the line's start or after a space, markup or punctuation, never mid-word
+// (so `2026-12-08 =` is not read as `12-08`).
+const canPrecede = /[\s*_|>:,;(["'“‘]/
+const maxLineLength = 1000
+/** Text ending in an assignment's name (`**$a `, `\$total`): the `=` after it assigns, it doesn't start a formula. */
+const assignmentEquals = /\\?\$[\p{L}_][\p{L}\p{N}_]*\s*$/u
+/** What follows a formula's `=`: a number, a sign, a bracket, a quote, `$`, `{{`, or a function call; not a bare word (`=yes`). */
+const formulaShaped = /^\s*(?:[\d.(+\-"{$]|\\\$|[\p{L}_][\p{L}\p{N}_.]*\s*\()/u
+
+// What rendering may drop or add around maths: spacing, and the `*` and `_` that Markdown turns into italics
+// or bold (`=2*3*4` renders as `=2<em>3</em>4`). Comparing without them finds a calculation either way.
+const unrendered = /[\s*_]/
+
+/**
+ * Whether rendered text (Reading view) ends with `expression =`. Rendering drops `\` before `$`,
+ * may change spacing, and turns `*` and `_` into formatting, so all of those are ignored.
+ */
+export function renderedEndsWith(rendered: string, expression: string): boolean {
+	const normalize = (s: string) => s.replace(/\\\$/g, '$').replace(/[\s*_]+/g, '')
+	return normalize(rendered).endsWith(`${normalize(expression)}=`)
+}
+
+/**
+ * Where `expression` appears in rendered text (Reading view), from offset `from` on, as [start, end)
+ * offsets into `rendered`. Like `renderedEndsWith`, spacing, `*`, `_` and the `\` before `$` are ignored.
+ * Null when it isn't there.
+ */
+export function findRendered(rendered: string, expression: string, from = 0): [number, number] | null {
+	const wanted = expression.replace(/\\\$/g, '$').replace(/[\s*_]+/g, '')
+	if (!wanted) return null
+	// The rendered text without what rendering changes, and where each of its characters came from.
+	const offsets: number[] = []
+	let squeezed = ''
+	for (let i = from; i < rendered.length; i++) {
+		if (unrendered.test(rendered[i])) continue
+		offsets.push(i)
+		squeezed += rendered[i]
+	}
+	const at = squeezed.indexOf(wanted)
+	if (at === -1) return null
+	return [offsets[at], offsets[at + wanted.length - 1] + 1]
+}
+
+/**
+ * Finds a calculation that ends the line with `=`. The calculation is the longest stretch of text
+ * before the `=` that is valid maths (with an operator, variable or reference), so in
+ * "I had 3 apples and 2 + 2 =" it is `2 + 2`.
+ */
+export function findQuery(line: string): QueryMatch | null {
+	if (line.length > maxLineLength) return null
+	const equals = line.lastIndexOf('=')
+	if (equals <= 0) return null
+	if ('=!<>'.includes(line[equals - 1])) return null
+	const after = trailing.exec(line.slice(equals + 1))
+	if (!after) return null
+
+	const before = line.slice(0, equals)
+	const from = linePrefix.exec(before)?.[0].length ?? 0
+	// A line with a formula's `=` in it follows Sheets' rules from there on (see `findFormulas`), so
+	// `=$a % 3 + $b =` never answers `3 + $b` by note rules, whether or not the formula is valid.
+	// An assignment's `=` (`**$a =5** so $a * 2 =`) and words like `=yes` don't count; anything shaped like a
+	// formula does, valid or not (`=$a % 3 + $b =` must not answer `3 + $b` by note rules).
+	for (let at = before.indexOf('=', from); at !== -1; at = before.indexOf('=', at + 1)) {
+		if (assignmentEquals.test(before.slice(from, at))) continue
+		if (startsFormula(before, at, from) && formulaShaped.test(before.slice(at + 1))) return null
+	}
+	for (let i = from; i < before.length; i++) {
+		if (/\s/.test(before[i])) continue
+		// Straight after an assignment's `=` counts too: `**$value =SUM(1,2,3) =**` answers like `= SUM(…)`.
+		const afterAssignment = before[i - 1] === '=' && assignmentEquals.test(before.slice(from, i - 1))
+		if (i > from && !canPrecede.test(before[i - 1]) && !afterAssignment) continue
+		// Not a dangling operator from the text before ("abc + 3 =", "x - 3 ="); a negative number is fine.
+		if (/[+*/%^]/.test(before[i]) || (before[i] === '-' && /\s/.test(before[i + 1] ?? ' '))) continue
+		const expression = before.slice(i).trimEnd()
+		const node = parseStrict(expression)
+		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths.
+		if (node && isCalculation(node) && !callsUnknownFunction(node)) {
+			const spaces = after[1].length
+			return {
+				expression,
+				expressionStart: i,
+				equals,
+				answerAt: equals + 1 + spaces,
+				needsSpace: spaces === 0
+			}
+		}
+	}
+	return null
+}
+
+/**
+ * A `=` formula in note text (Sheets rules), e.g. `=SUM(123+24)`. Offsets are within the line.
+ * `expression` is the formula with its `=`; the answer goes after it.
+ */
+export interface FormulaMatch extends QueryMatch {
+	/** End of the formula's text (before ` =` or a written answer). */
+	expressionEnd: number
+	/** Where the formula's text ends in the line, a written answer or asking `=` included. */
+	end: number
+	/** The formula doesn't end in `=`, so its answer is shown and written as ` = 147`. */
+	withEquals: boolean
+	/** Its answer is already written after the last ` = ` (`=SUM(123+24) = 147`): nothing to show. */
+	written: boolean
+}
+
+// A formula's `=` comes at the start of the line (after list, quote and heading markers), or after a
+// space, bold/italic markup or a table border, and is directly followed by the formula.
+const canPrecedeFormula = /[\s*_|]/
+const boldMarkers = ['**', '__']
+
+/**
+ * Finds `=` formulas in a line, left to right ("One formula language", point 3). A formula runs to the
+ * end of the line, to the closing marker when bold starts right before its `=` (`**=SUM(1, 2)**`), or
+ * to the cell's end in a table row. It ends in one of three ways:
+ * - nothing: `=SUM(123+24)` shows ` = 147` after it;
+ * - ` =`: `=SUM(123+24) =` shows `147` after the `=`, like a calculation;
+ * - a written answer after the last ` = `: `=SUM(123+24) = 147` (nothing is shown).
+ * Text that doesn't parse as a Sheets formula, or is just a number or text (`=4`), is not a formula.
+ */
+export function findFormulas(line: string): FormulaMatch[] {
+	if (line.length > maxLineLength || !line.includes('=')) return []
+	const formulas: FormulaMatch[] = []
+	const from = linePrefix.exec(line)?.[0].length ?? 0
+	const isTableRow = line.trimStart().startsWith('|')
+	for (let at = line.indexOf('=', from); at !== -1; at = line.indexOf('=', at + 1)) {
+		if (!startsFormula(line, at, from)) continue
+		const formula = formulaAt(line, at, segmentEnd(line, at, isTableRow))
+		if (!formula) continue
+		formulas.push(formula)
+		at = formula.end - 1
+	}
+	return formulas
+}
+
+/**
+ * Whether the `=` at `at` can start a formula: it comes at `from` (the start of the line's text) or after
+ * a space, markup or a table border, and the formula follows straight after it (`a = 5` is no formula).
+ */
+function startsFormula(line: string, at: number, from: number): boolean {
+	const next = line[at + 1]
+	if (next === undefined || /[\s=]/.test(next)) return false
+	return at === from || canPrecedeFormula.test(line[at - 1])
+}
+
+/** Where the text a formula starting at `at` may use ends: a closing bold marker, a table cell's border, or the line's end. */
+function segmentEnd(line: string, at: number, isTableRow: boolean): number {
+	const marker = boldMarkers.find((m) => line.slice(at - m.length, at) === m)
+	if (marker) {
+		const close = line.indexOf(marker, at + 1)
+		return close === -1 ? line.length : close
+	}
+	if (isTableRow) {
+		for (let i = at + 1; i < line.length; i++) if (line[i] === '|' && line[i - 1] !== '\\') return i
+	}
+	return line.length
+}
+
+/** The formula starting with the `=` at `at` and using the text up to `limit`, or null when it isn't one. */
+function formulaAt(line: string, at: number, limit: number): FormulaMatch | null {
+	// Closing markup at the end isn't part of the formula (`**Total: =SUM(1, 2)**`).
+	const text = line.slice(at, limit).replace(/\s*(?:\*\*|__|\*|_)?\s*$/, '')
+	const textEnd = at + text.length
+
+	// `=SUM(1, 2) =`: asking for the answer, like a calculation.
+	const asking = /\s=$/.test(text)
+	if (asking) {
+		const expression = text.slice(0, -1).trimEnd()
+		if (!isFormula(expression)) return null
+		const spaces = /^\s*/.exec(line.slice(textEnd))?.[0].length ?? 0
+		const answerAt = textEnd + spaces
+		return {
+			expression,
+			expressionStart: at,
+			expressionEnd: at + expression.length,
+			equals: textEnd - 1,
+			answerAt,
+			needsSpace: spaces === 0,
+			end: textEnd,
+			withEquals: false,
+			written: false
+		}
+	}
+
+	// `=SUM(1, 2) = 3`: the formula and its written answer.
+	const split = lastAnswerSplit(text)
+	if (split !== -1 && text.slice(split + 1).trim() !== '') {
+		const expression = text.slice(0, split).trimEnd()
+		if (isFormula(expression)) {
+			return {
+				expression,
+				expressionStart: at,
+				expressionEnd: at + expression.length,
+				equals: at + split,
+				answerAt: textEnd,
+				needsSpace: false,
+				end: textEnd,
+				withEquals: false,
+				written: true
+			}
+		}
+	}
+
+	if (!isFormula(text)) return null
+	return {
+		expression: text,
+		expressionStart: at,
+		expressionEnd: textEnd,
+		equals: at,
+		answerAt: textEnd,
+		needsSpace: false,
+		end: textEnd,
+		withEquals: true,
+		written: false
+	}
+}
+
+/** The offset of the last ` = ` (spaces around it) outside quotes, `{{…}}` and brackets; -1 when there is none. */
+export function lastAnswerSplit(text: string): number {
+	let found = -1
+	let depth = 0
+	let quoted = false
+	for (let i = 1; i < text.length; i++) {
+		const c = text[i]
+		if (quoted) {
+			if (c === '"') quoted = false
+			continue
+		}
+		if (c === '"') quoted = true
+		else if ('({['.includes(c)) depth++
+		else if (')}]'.includes(c)) depth--
+		else if (c === '=' && depth === 0 && /\s/.test(text[i - 1]) && /\s/.test(text[i + 1] ?? '')) found = i
+	}
+	return found
+}

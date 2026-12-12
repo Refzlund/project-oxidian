@@ -1,4 +1,5 @@
-import { callsUnknownFunction, evaluate, parseExpression, parseStrict, toNumber, variablesOf, type Node, type Resolver, type Result } from './expression'
+import type { Node } from '../sheets/engine/parse'
+import { callsUnknownFunction, evaluate, parseExpression, parseStrict, toNumber, variablesOf, type Resolver, type Result } from './expression'
 import { calculationOptionsError, hasOptionBar, type BraceTarget } from './brace'
 import type { ReferenceTarget } from './reference'
 import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
@@ -94,7 +95,8 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	const resolverAt = (position: number): Resolver => ({
 		variable: (name) => valueAt(name, position),
 		reference: (target) => resolve(target, position),
-		calculation: (target) => resolve(target, position)
+		calculation: (target) => resolve(target, position),
+		isAssigned: (name) => assignedBefore(name, position) !== null
 	})
 
 	const definingResolver = (position: number, unknown?: { name: string; value: number }): Resolver => {
@@ -104,7 +106,8 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 			variable,
 			// `{{$x}}` and `{{ThisNote$x}}` are both this note's variable.
 			reference: (target) => (isOwnVariable(target) ? variable(target.name) : resolve(target, position)),
-			calculation: (target) => resolve(target, position)
+			calculation: (target) => resolve(target, position),
+			isAssigned: (name) => (unknown !== undefined && name === unknown.name) || assignedBefore(name, position) !== null
 		}
 	}
 
@@ -152,7 +155,8 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		const left = parseStrict(equation.left)
 		const right = parseStrict(equation.right)
 		if (!left || !right) return null
-		const difference: Node = { type: 'binary', op: '-', left, right }
+		// Built, not written: its sides come from two texts, so it has no place in either.
+		const difference: Node = { type: 'binary', op: '-', left, right, start: 0, end: 0 }
 
 		// The unknown is the one variable in the equation that isn't assigned above it.
 		const used = variablesOf(difference, isOwnVariable)

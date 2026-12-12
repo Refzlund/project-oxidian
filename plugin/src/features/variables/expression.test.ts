@@ -38,7 +38,7 @@ describe('E notation', () => {
 	test('an `e` without digits after it is no number: `2e` stays text', () => {
 		expect(parseStrict('2e')).toBeNull()
 		expect(parseStrict('2e + 3')).toBeNull()
-		expect(parseExpression('3e4x')).toEqual({ type: 'string', value: '3e4x' })
+		expect(parseExpression('3e4x')).toEqual({ type: 'string', value: '3e4x', start: 0, end: 4 })
 	})
 })
 

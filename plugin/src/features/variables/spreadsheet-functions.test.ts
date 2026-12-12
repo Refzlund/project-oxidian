@@ -72,10 +72,18 @@ describe('functions in note maths', () => {
 })
 
 describe('callFunction', () => {
+	/** Argument trees, each read from note maths. */
+	const args = (...texts: string[]) => texts.map((text) => parseStrict(text)!)
+
 	test('values pass through both ways', () => {
-		expect(callFunction('concatenate', [() => ({ value: 'a' }), () => ({ value: 2 })])).toEqual({ value: 'a2' })
-		expect(callFunction('SEQUENCE', [() => ({ value: 2 })])).toEqual({ value: [[1], [2]] })
-		expect(callFunction('AND', [() => ({ value: true }), () => ({ value: false })])).toEqual({ value: false })
+		expect(callFunction('concatenate', args('$a', '2'), resolver({ a: 'a' }))).toEqual({ value: 'a2' })
+		expect(callFunction('SEQUENCE', args('2'), resolver())).toEqual({ value: [[1], [2]] })
+		expect(callFunction('AND', args('TRUE', 'FALSE'), resolver())).toEqual({ value: false })
+	})
+
+	test('an unknown name, and a wrong argument count, say so', () => {
+		expect(callFunction('nope', args('1'), resolver())).toEqual({ error: 'No function NOPE' })
+		expect(callFunction('ABS', [], resolver())).toEqual({ error: 'Wrong number of arguments to ABS. Expected 1 arguments, but got 0 arguments.' })
 	})
 })
 
