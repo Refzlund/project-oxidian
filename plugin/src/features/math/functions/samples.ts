@@ -15,7 +15,7 @@
 	  real answer is a plain number.
 	→ NOTE: they run while a note is typed, so FFT takes at most `maxTransformLength` values. Measured here,
 	  the transform of 65,536 takes about 6 ms (a power of two) to 40 ms (the slowest other lengths), and the
-	  whole formula, reading and answering 65,536 cells, 70–100 ms. A maths job wouldn't help: the job cache
+	  whole formula, reading and answering 65,536 cells, 70–200 ms (two measurements, under different loads). A maths job wouldn't help: the job cache
 	  keeps an answer of at most 1 MB (`math/jobs.ts`), and its estimate counts 118 bytes per complex value, so
 	  about 8,500 of them.
 */
@@ -83,6 +83,12 @@ function interpolate(args: Value[]): Value {
 		const at = numberOf(x, 'INTERPOLATE', 3)
 		if (isCellError(at)) return at
 		const y = curve(at)
+		if (Number.isNaN(y)) {
+			return err(
+				'#NUM!',
+				`Function INTERPOLATE: the polynomial through these points can't be read accurately at ${at}: rounding in the data grows too much there. Use "spline".`
+			)
+		}
 		return Number.isFinite(y) ? y + 0 : err('#NUM!', `Function INTERPOLATE has no finite value at ${at}.`)
 	})
 }
@@ -92,6 +98,7 @@ function curveThrough(xs: number[], ys: number[], method: InterpolationMethod): 
 	const made = interpolant(xs, ys, method)
 	if (typeof made === 'function') return made
 	if (made.problem === 'too-few') return err('#N/A', `Function INTERPOLATE needs at least ${made.needed} known points with numbers on both sides.`)
+	if (made.problem === 'too-many') return err('#NUM!', `Function INTERPOLATE takes up to ${made.most} points for "polynomial". Use "spline".`)
 	return err('#VALUE!', `Function INTERPOLATE: two known points have the same x, ${made.x}, so no curve goes through both.`)
 }
 
@@ -143,6 +150,7 @@ function discreteFourier(inverse: boolean) {
 	──────────────────────────────
 */
 
+/** INTERPOLATE, FFT and IFFT, for the registry. */
 export const sampleFunctions: FunctionDefinition[] = [
 	define(
 		'Statistical',

@@ -46,7 +46,11 @@ table('INTERPOLATE', [
 	['=INTERPOLATE({1}, {1}, 1)', error('#N/A')],
 	['=INTERPOLATE({1, 2}, {1, 2, 3}, 1)', error('#N/A')],
 	['=INTERPOLATE({1, 2}, {1, 2}, 1.5, "cubic")', error('#VALUE!')],
-	['=INTERPOLATE({1, 2}, {1, 2}, "a")', error('#VALUE!')]
+	['=INTERPOLATE({1, 2}, {1, 2}, "a")', error('#VALUE!')],
+	// The polynomial through 50 points on y = x can't be read near the ends; the spline can.
+	['=INTERPOLATE(SEQUENCE(50), SEQUENCE(50), 1.5, "polynomial")', error('#NUM!')],
+	['=INTERPOLATE(SEQUENCE(50), SEQUENCE(50), 1.5, "spline")', 1.5],
+	['=INTERPOLATE(SEQUENCE(1001), SEQUENCE(1001), 1.5, "polynomial")', error('#NUM!')]
 ])
 
 /** A spilled answer's cells as [re, im] pairs (a real number with im 0). */

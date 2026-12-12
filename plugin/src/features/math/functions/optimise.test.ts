@@ -167,6 +167,48 @@ table('MINIMIZE and MAXIMIZE', [
 	],
 	// No answer.
 	['=MINIMIZE($x, $x)', error('#NUM!')],
+	// Falling (or rising) towards a value never reached, which rounding makes look reached: EXP(−x) underflows
+	// to 0 past 745, TANH and the logistic curve round to 1, ATAN steps to −π/2 an ulp at a time. And past a
+	// domain edge or into a pole while falling: LN at 0, −1/x² at 0, the logistic curve where EXP overflows.
+	['=MINIMIZE(EXP(-$x), $x)', error('#NUM!')],
+	['=MAXIMIZE(TANH($x), $x)', error('#NUM!')],
+	['=MAXIMIZE(1 / (1 + EXP(-$x)), $x)', error('#NUM!')],
+	['=MINIMIZE(1 / (1 + EXP(-$x)), $x)', error('#NUM!')],
+	['=MINIMIZE(ATAN($x), $x)', error('#NUM!')],
+	['=MINIMIZE(LN($x), $x)', error('#NUM!')],
+	['=MINIMIZE(-1 / $x^2, $x)', error('#NUM!')],
+	['=MINIMIZE(EXP(-$x - $y), {$x, $y})', error('#NUM!')],
+	['=MAXIMIZE(TANH($x) + TANH($y), {$x, $y})', error('#NUM!')],
+	// Against them, true flat stretches and true edges: every point of MAX's flat part is a minimum, SQRT is
+	// lowest at its domain's edge (pinned exactly, 100 not 100.0000002).
+	[
+		'=MINIMIZE(MAX(5 - $x, 0), $x)',
+		[
+			['x', 'minimum'],
+			[5, 0]
+		]
+	],
+	[
+		'=MINIMIZE(MAX($x + $y, 0), {$x, $y})',
+		[
+			['x', 'y', 'minimum'],
+			[0, 0, 0]
+		]
+	],
+	[
+		'=MINIMIZE(SQRT($x - 100), $x)',
+		[
+			['x', 'minimum'],
+			[100, 0]
+		]
+	],
+	[
+		'=MINIMIZE(ACOS($x), $x)',
+		[
+			['x', 'minimum'],
+			[1, 0]
+		]
+	],
 	['=MAXIMIZE(-$x^2 - $y^2, {$x, $y}, $x^2 + $y^2 == -1)', error('#NUM!')],
 	['=MINIMIZE($x^2, $x, $x > 3, $x < 1)', error('#NUM!')],
 	['=MINIMIZE(1, 2)', error('#VALUE!')],
@@ -246,6 +288,15 @@ table('CURVEFIT', [
 	['=CURVEFIT($a * $x, $x, $x, {1, 2}, {1, 2})', error('#VALUE!')],
 	['=CURVEFIT($a * $x, $x, $a, {1, NA()}, {1, 2})', error('#N/A')]
 ])
+
+describe("FINDROOT's answer when there is none", () => {
+	test('is "no root", not an error the formula gave at some point, while other points had values', () => {
+		expect(calc('=FINDROOT(EXP(-$x), $x)')).toMatchObject({ error: '#NUM!', message: 'Function FINDROOT found no root.' })
+		expect(calc('=FINDROOT(1 / $x, $x)')).toMatchObject({ error: '#NUM!', message: 'Function FINDROOT found no root.' })
+		// No point with a value: the formula's own error is the answer.
+		expect(calc('=FINDROOT(1 / 0 + $x, $x)')).toMatchObject({ error: '#DIV/0!' })
+	})
+})
 
 describe('CURVEFIT against LINEST', () => {
 	// LINEST solves the normal equations directly; CURVEFIT iterates, its Jacobian a five-point difference,

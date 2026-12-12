@@ -57,6 +57,22 @@ describe('polynomial', () => {
 		)
 		expect(f(1e6 + 0.0305)).toBeCloseTo(5.061, 6)
 	})
+
+	test('where rounding in the data would swamp the reading (many equal steps, near the ends) it has no value', () => {
+		// 50 points on y = x: read at 1.5 the true polynomial is 1.5; unguarded, the barycentric sum gave 1.49902.
+		const xs = Array.from({ length: 50 }, (_, i) => i + 1)
+		const f = curve(xs, xs, 'polynomial')
+		expect(f(1.5)).toBeNaN()
+		expect(f(25.5)).toBeCloseTo(25.5, 6)
+		// Few points read anywhere, ends included, keep their value.
+		const few = curve([0, 1, 2, 3, 4], [0, 1, 4, 9, 16], 'polynomial')
+		for (const t of [0.01, 3.99, 5]) expect(few(t)).toBeCloseTo(t * t, 10)
+	})
+
+	test('more points than the polynomial takes are refused', () => {
+		const xs = Array.from({ length: 1001 }, (_, i) => i)
+		expect(interpolant(xs, xs, 'polynomial')).toEqual({ problem: 'too-many', most: 1000 })
+	})
 })
 
 describe('natural cubic spline', () => {

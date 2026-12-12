@@ -14,8 +14,8 @@
 	  exactly; any other constraint goes through the augmented Lagrangian (`numerics/constrained.ts`).
 	→ KEY: an answer is the simplest number where the search can't tell it from what it found
 	  (`numerics/nice.ts`): MINIMIZE(($x − 2)^2 + 1, $x) is 2, not 2.00000000003.
-	→ NOTE: no name here is Google Sheets' or Excel's (`registry-names.test.ts`); Excel's Solver is a
-	  dialog, not a function, so these export to xlsx as their values.
+	→ NOTE: no name here is Google Sheets' (`registry-names.test.ts`), and Excel has none of them either (its
+	  Solver is a dialog, not a function), so these export to xlsx as their values.
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
@@ -104,7 +104,10 @@ function optimum(sense: Sense, fn: string) {
 /** The answer when a search found no optimum. */
 function noOptimum(failure: string, sense: Sense, fn: string, search: Search): CellError {
 	if (failure === 'unbounded')
-		return err('#NUM!', `Function ${fn} found no ${sense}: the expression keeps ${sense === 'minimum' ? 'falling' : 'rising'} without end.`)
+		return err(
+			'#NUM!',
+			`Function ${fn} found no ${sense}: the expression keeps ${sense === 'minimum' ? 'falling' : 'rising'} without end, or towards a value it never reaches.`
+		)
 	if (failure === 'infeasible') return err('#NUM!', `Function ${fn} found no point that meets every constraint.`)
 	return search.firstError ?? err('#NUM!', `Function ${fn} found no point where the expression has a value.`)
 }
@@ -180,7 +183,7 @@ function rootOfOne(
 	}
 
 	if ('failure' in outcome) {
-		if (search.firstError && outcome.failure === 'no-root') return search.firstError
+		if (search.firstError && !search.anyValue) return search.firstError
 		switch (outcome.failure) {
 			case 'same-sign':
 				return err('#NUM!', `Function ${fn}: the expression has the same sign at both ends of {${start![0]}, ${start![1]}}, so they don't bracket a root.`)
@@ -223,7 +226,8 @@ function rootOfSystem(
 			variables
 		)
 	}
-	return search.firstError ?? err('#NUM!', `Function ${fn} found no root${start ? ` from {${start.join(', ')}}` : ''}.`)
+	if (search.firstError && !search.anyValue) return search.firstError
+	return err('#NUM!', `Function ${fn} found no root${start ? ` from {${start.join(', ')}}` : ''}.`)
 }
 
 /*
@@ -310,6 +314,7 @@ function curveFit(args: Node[], bind: Binder): Value {
 	──────────────────────────────
 */
 
+/** MINIMIZE, MAXIMIZE, FINDROOT and CURVEFIT, for the registry. */
 export const optimisationFunctions: FunctionDefinition[] = [
 	defineNodes(
 		'Math',

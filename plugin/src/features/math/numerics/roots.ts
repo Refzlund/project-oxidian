@@ -16,8 +16,9 @@
 
 import { brentMin, brentRoot, comparable, type RealFunction } from './minimize-1d'
 
-/** The ways a root is sought. */
+/** The ways a root is sought, as FINDROOT's method argument names them. */
 export const rootMethods = ['newton', 'secant', 'bisection', 'brent'] as const
+/** One way a root is sought. */
 export type RootMethod = (typeof rootMethods)[number]
 
 /** A root, or why none was found. */

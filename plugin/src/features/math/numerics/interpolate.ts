@@ -10,17 +10,30 @@
 	→ KEY: past the first and last x, each method carries on as it is: linear and the spline continue their
 	  end lines (a natural spline's second derivative is 0 at its ends, so the line joins it smoothly), the
 	  polynomial is simply evaluated. Extrapolating is the caller's to warn about, not this file's to refuse.
-	→ NOTE: the polynomial is evaluated in barycentric form (Berrut & Trefethen 2004), which is stable
-	  where the textbook Lagrange or Newton forms are not; it still wiggles between equally spaced points
-	  of many (Runge's phenomenon), which is the polynomial's nature, not rounding.
+	→ KEY: the polynomial is evaluated in barycentric form (Berrut & Trefethen 2004), which is as accurate as
+	  the points allow, and no more: rounding in the data is multiplied by the Lebesgue function there,
+	  which between many equally spaced points grows like 2ⁿ near the ends (50 points on y = x read at 1.5
+	  gave 1.49902; 60 gave −4.42). So a reading where it passes `maxLebesgue` is NaN (no value), not a number
+	  that looks like an answer, and more than `maxPolynomialPoints` points are refused outright (the weights
+	  cost n² while typing). The spline has neither problem.
 */
 
-/** The kinds of curve. */
+/** The kinds of curve, as INTERPOLATE's method argument names them. */
 export const interpolationMethods = ['linear', 'polynomial', 'spline'] as const
+/** One kind of curve. */
 export type InterpolationMethod = (typeof interpolationMethods)[number]
 
 /** A curve through the points: its height at any x. */
 export type Interpolant = (x: number) => number
+
+/**
+ * The largest Lebesgue function (Σ|ℓⱼ(t)|, how much rounding in the data can grow) a polynomial reading may
+ * have: its error is then at most about n·1E6·ε of the largest |y|, under 1E-8 of it for any n allowed.
+ */
+export const maxLebesgue = 1e6
+
+/** The most points a polynomial is put through. */
+export const maxPolynomialPoints = 1000
 
 /** Why no curve could be made. */
 export type InterpolationProblem =
@@ -28,6 +41,8 @@ export type InterpolationProblem =
 	| { problem: 'too-few'; needed: number }
 	/** Two points share an x. */
 	| { problem: 'repeated-x'; x: number }
+	/** More points than the method takes (`maxPolynomialPoints`). */
+	| { problem: 'too-many'; most: number }
 
 /**
  * @description The curve of a method through points.
@@ -38,6 +53,7 @@ export type InterpolationProblem =
  */
 export function interpolant(xs: readonly number[], ys: readonly number[], method: InterpolationMethod): Interpolant | InterpolationProblem {
 	if (xs.length < 2) return { problem: 'too-few', needed: 2 }
+	if (method === 'polynomial' && xs.length > maxPolynomialPoints) return { problem: 'too-many', most: maxPolynomialPoints }
 	const order = xs.map((_, i) => i).sort((a, b) => xs[a] - xs[b])
 	const x = order.map((i) => xs[i])
 	const y = order.map((i) => ys[i])
@@ -79,7 +95,8 @@ function linear(x: readonly number[], y: readonly number[]): Interpolant {
 
 /**
  * The polynomial of degree n − 1 through n points, as the second (true) barycentric formula
- * p(t) = Σ wⱼyⱼ/(t − xⱼ) / Σ wⱼ/(t − xⱼ), with wⱼ = 1/Πₖ≠ⱼ(xⱼ − xₖ).
+ * p(t) = Σ wⱼyⱼ/(t − xⱼ) / Σ wⱼ/(t − xⱼ), with wⱼ = 1/Πₖ≠ⱼ(xⱼ − xₖ); NaN where its Lebesgue function
+ * Σ|wⱼ/(t − xⱼ)| / |Σ wⱼ/(t − xⱼ)| passes `maxLebesgue` (see the header).
  */
 function polynomial(x: readonly number[], y: readonly number[]): Interpolant {
 	const n = x.length
@@ -95,13 +112,15 @@ function polynomial(x: readonly number[], y: readonly number[]): Interpolant {
 	return (t) => {
 		let top = 0
 		let bottom = 0
+		let size = 0
 		for (let j = 0; j < n; j++) {
 			if (t === x[j]) return y[j]
 			const term = w[j] / (t - x[j])
 			top += term * y[j]
 			bottom += term
+			size += Math.abs(term)
 		}
-		return top / bottom
+		return size / Math.abs(bottom) > maxLebesgue ? Number.NaN : top / bottom
 	}
 }
 

@@ -167,6 +167,8 @@ export function sharpen(f: RealFunction, found: Minimum1D, lo: number, hi: numbe
  * 0 (a sum of squares) f's noise near it is tiny too, and any rise is real.
  */
 export function noHigher(value: number, than: number): boolean {
+	// (An infinite value would make any allowance infinite: no value is never "no higher".)
+	if (!Number.isFinite(value)) return value === than
 	return value <= than + 1e-10 * Math.max(Math.abs(value), Math.abs(than))
 }
 
@@ -249,23 +251,29 @@ export function brentRoot(f: RealFunction, a: number, b: number, fa: number, fb:
 export function minimize1D(f: RealFunction, lo: number, hi: number): Minimum1D | NoMinimum {
 	const g = (x: number) => comparable(f(x))
 	const window = firstWindow(lo, hi)
-	const xs: number[] = []
-	const ys: number[] = []
+	if (window[0] === window[1]) {
+		const only = g(window[0])
+		return only < Number.POSITIVE_INFINITY ? { x: window[0], fx: only } : { failure: 'undefined' }
+	}
 	const sample = (from: number, to: number, first: boolean) => {
 		const points: number[] = []
 		for (let i = first ? 0 : 1; i <= scanSteps; i++) points.push(i === scanSteps ? to : from + ((to - from) * i) / scanSteps)
 		return points.map((x) => ({ x, y: g(x) }))
 	}
 	const all = sample(window[0], window[1], true)
+	// Which sides the scan was widened towards because f was still falling there.
+	const fell = { left: false, right: false }
 
-	// Widen towards an edge where the lowest sample sits, unless that edge is a bound; while f has no value
-	// anywhere yet, towards both.
+	// Widen towards an edge where f is lowest (see `stillFalling`), unless that edge is a bound; while f has
+	// no value anywhere yet, towards both.
 	for (;;) {
 		const best = lowest(all)
 		if (best.y === Number.NEGATIVE_INFINITY) return { failure: 'unbounded' }
 		const nowhere = best.y === Number.POSITIVE_INFINITY
-		const atLeft = (nowhere || best.x === all[0].x) && all[0].x > lo
-		const atRight = (nowhere || best.x === all[all.length - 1].x) && all[all.length - 1].x < hi
+		const free = { left: all[0].x > lo, right: all[all.length - 1].x < hi }
+		const falling = nowhere ? null : stillFalling(all, best.y, g)
+		const atLeft = free.left && (nowhere || falling!.left)
+		const atRight = free.right && (nowhere || falling!.right)
 		if (nowhere && !atLeft && !atRight) return { failure: 'undefined' }
 		if (!atLeft && !atRight) break
 		const width = all[all.length - 1].x - all[0].x
@@ -275,19 +283,18 @@ export function minimize1D(f: RealFunction, lo: number, hi: number): Minimum1D |
 			if (edge <= -farthest) return { failure: outcome }
 			const next = Math.max(lo, edge - 4 * width)
 			all.unshift(...sample(edge, next, false).reverse())
+			fell.left ||= !nowhere
 		}
 		if (atRight) {
 			const edge = all[all.length - 1].x
 			if (edge >= farthest) return { failure: outcome }
 			const next = Math.min(hi, edge + 4 * width)
 			all.push(...sample(edge, next, false))
+			fell.right ||= !nowhere
 		}
 	}
-	for (const point of all) {
-		xs.push(point.x)
-		ys.push(point.y)
-	}
-	if (ys.every((y) => y === Number.POSITIVE_INFINITY)) return { failure: 'undefined' }
+	const xs = all.map((point) => point.x)
+	const ys = all.map((point) => point.y)
 
 	// The dips: samples no higher than their neighbours, lowest first.
 	const dips: number[] = []
@@ -299,6 +306,8 @@ export function minimize1D(f: RealFunction, lo: number, hi: number): Minimum1D |
 	dips.sort((i, j) => ys[i] - ys[j] || Math.abs(xs[i]) - Math.abs(xs[j]))
 
 	let winner: Minimum1D | null = null
+	// The winner's scan bracket: an end where f has no value may hide a domain edge or a pole (`atDomainEdge`).
+	let bracket: [number, number] = [0, 0]
 	for (const i of dips.slice(0, dipsRefined)) {
 		const a = xs[Math.max(0, i - 1)]
 		const b = xs[Math.min(xs.length - 1, i + 1)]
@@ -310,9 +319,113 @@ export function minimize1D(f: RealFunction, lo: number, hi: number): Minimum1D |
 			if (fx < found.fx || (fx === found.fx && Math.abs(x) < Math.abs(found.x))) found = { x, fx }
 		}
 		found = sharpen(g, found, lo, hi)
-		if (!winner || lower(found, winner)) winner = found
+		if (!winner || lower(found, winner)) {
+			winner = found
+			bracket = [a, b]
+		}
 	}
-	return winner ?? { failure: 'undefined' }
+	if (!winner) return { failure: 'undefined' }
+	// A pole falling to −∞ (−1/x² at 0): f's last values before it overflows are below any minimum.
+	if (winner.fx < -1e300) return { failure: 'unbounded' }
+	return atDomainEdge(g, winner, bracket, lo, hi, fell)
+}
+
+/** Whether two values differ by no more than rounding: a few ulps of the larger (an underflow's last step included). */
+export function roundingApart(a: number, b: number): boolean {
+	return Math.abs(a - b) <= 4 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b)) + 4 * Number.MIN_VALUE
+}
+
+/** The furthest out a flat run's far probes look (`stillFalling`), in powers of ten. */
+const probeReach = Math.log10(farthest)
+
+/**
+ * @description Whether the scan must widen on each side because f is still falling there. Plainly so when the
+ * lowest sample is at that edge. When a run of samples all equal to the lowest value reaches the edge, it
+ * depends why they are equal:
+ * - f stepped into the run by rounding (its last step a few ulps, or into an underflowed 0): f is still
+ *   approaching a limit, as EXP(−x) does to 0 and TANH to 1, and only rounding makes it look flat. Widen.
+ * - f stepped into it by a real amount: a true flat stretch, such as MAX(x, 0) on x ≤ 0, whose points are all
+ *   minima. Stop.
+ * - The run is the whole scan: a constant, or a formula whose rounding flattens it near 0 ((x − 1E16)²).
+ *   Probes at ±10ᵏ out to 1E15 tell them apart: one lower than the run means it isn't flat out there.
+ * @param points - the scan, in order
+ * @param lowestValue - the lowest value among them
+ */
+function stillFalling(points: readonly { x: number; y: number }[], lowestValue: number, g: RealFunction): { left: boolean; right: boolean } {
+	const last = points.length - 1
+	const equal = (i: number) => points[i].y === lowestValue
+	const leftRun = equal(0)
+	const rightRun = equal(last)
+	if (!leftRun && !rightRun) return { left: false, right: false }
+	let first = 0
+	while (first < last && equal(first + 1)) first++
+	let end = last
+	while (end > 0 && equal(end - 1)) end--
+	const whole = leftRun && first === last
+	const probeLower = (side: -1 | 1) => {
+		for (let k = 1; k <= probeReach; k++) {
+			const x = side * 10 ** k
+			if ((side < 0 ? x < points[0].x : x > points[last].x) && g(x) < lowestValue) return true
+		}
+		return false
+	}
+	if (whole) return { left: probeLower(-1), right: probeLower(1) }
+	// A lone lowest sample at an edge: f falls towards it. A longer run is entered from its inner end.
+	const left = leftRun && (first === 0 || roundingApart(points[first + 1].y, lowestValue))
+	const right = rightRun && (end === last || roundingApart(points[end - 1].y, lowestValue))
+	return { left, right }
+}
+
+/**
+ * @description A minimum against the edge of f's domain (f has no value just past it) checked and pinned:
+ * - Reached by widening the scan while f fell: f stops having values before it stops falling (EXP overflows
+ *   past 709 in 1/(1 + EXP(−x))), so there is no minimum. `unbounded`.
+ * - Found inside the first scan: the edge is found to the last float, and f's values approaching it are
+ *   checked to settle (SQRT(x − 100) settles to 0 at 100) rather than run on (LN x falls by the same 2.3 for
+ *   every tenth nearer 0: no minimum). Settling, the edge is the minimum, exactly.
+ * A minimum away from any edge, or at a bound, is returned as it is.
+ * @param fell - the sides the scan was widened towards because f was falling there
+ */
+function atDomainEdge(
+	g: RealFunction,
+	found: Minimum1D,
+	bracket: [number, number],
+	lo: number,
+	hi: number,
+	fell: { left: boolean; right: boolean }
+): Minimum1D | NoMinimum {
+	// Brent stops within √ε of the point; an edge is looked for a little past that, or at the scan bracket's end
+	// where f has no value (a pole is a single point without one: −1/x² at 0).
+	const hair = 1e-6 * Math.max(1, Math.abs(found.x))
+	for (const side of [-1, 1] as const) {
+		const end = side < 0 ? bracket[0] : bracket[1]
+		const near = found.x + side * hair
+		const beyond = end !== found.x && g(end) === Number.POSITIVE_INFINITY ? end : near
+		if (side < 0 ? beyond < lo : beyond > hi) continue
+		if (g(beyond) < Number.POSITIVE_INFINITY) continue
+
+		// The last float with a value, between `found.x` (a value) and `beyond` (none).
+		let inside = found.x
+		let outside = beyond
+		for (let step = 0; step < 1100; step++) {
+			const mid = inside + (outside - inside) / 2
+			if (mid === inside || mid === outside) break
+			if (g(mid) < Number.POSITIVE_INFINITY) inside = mid
+			else outside = mid
+		}
+		const edge = inside
+		const fx = g(edge)
+		// f higher at the edge than at the minimum: the minimum is inside, near the edge but not at it.
+		if (!(fx <= found.fx)) return found
+		if (side < 0 ? fell.left : fell.right) return { failure: 'unbounded' }
+		// f approaching the edge from a hundredth of the scale away, a tenth nearer each time.
+		const reach = 1e-2 * Math.max(1, Math.abs(edge))
+		const values = Array.from({ length: 9 }, (_, k) => g(edge - side * reach * 10 ** -k))
+		const first = Math.abs(values[1] - values[0])
+		const lastStep = Math.abs(values[8] - values[7])
+		return lastStep <= 1e-2 * first ? { x: edge, fx } : { failure: 'unbounded' }
+	}
+	return found
 }
 
 /** Whether a is a better minimum than b: lower, or equally low (within 1E-12) and nearer 0. */

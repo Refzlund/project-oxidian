@@ -189,7 +189,7 @@ describe('against the definition', () => {
 	})
 
 	test("snapping noise leaves a genuine small part alone: it isn't below the transform's accuracy", () => {
-		// The bound here is about 5E−15; a part of 1E−12 is real.
+		// The bound here is about 1.1E−14; a part of 1E−12 is real.
 		const out = transform(vec([1, 1e-12, 0, 0]), false)
 		expect(out.im[1]).toBe(-1e-12)
 	})

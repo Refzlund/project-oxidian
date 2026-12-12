@@ -16,9 +16,12 @@
 	  into its formula, but does reach its start.
 	→ KEY: a point where the formula has no value (LN of a negative, an error) is a point the search can't use
 	  (NaN), not the answer; the first such error is kept, and is the answer if no point had a value.
-	→ KEY: every search runs within a limit (`searchLimits`): a number of evaluations, which makes the answer
-	  the same on every device, and a time, shared with any search nested inside it, which keeps typing from
-	  freezing on a slow formula. Past either the answer is `#NUM!` saying so, never a different number.
+	→ KEY: every search runs within a limit (`searchLimits`): a number of evaluations, the same on every
+	  device, and a time, shared with any search nested inside it, which keeps typing from freezing on a slow
+	  formula. Past either the answer is `#NUM!` saying so, never a different number. The time is not the
+	  same on every device: a search that needs most of it (a constrained one in four variables, 40–130 ms
+	  here, 324 ms once under load) can answer `#NUM!` on a slower phone or a busy moment, and a note with
+	  several such searches spends that time on each, per recalculation.
 	→ KEY: a formula that meets an answer still being worked out (`#BUSY!`, a maths job) ends the search at
 	  once with that answer, so the calculation shows as pending and runs again when the job is done.
 	→ NOTE: the formula runs on the main thread, as every note calculation does: it reads the note, cells and
@@ -52,7 +55,8 @@ export interface SearchLimits {
 /**
  * The limits every search runs within. Measured: a minimum in one variable takes about 450 evaluations, a
  * root about 800, Rosenbrock's valley about 1,800 and a constrained search in four variables (Hock–Schittkowski
- * 71) 38,237, which 100,000 holds with room. The note evaluator takes 1–5 µs per evaluation of a typical
+ * 71) 37–38,000, which 100,000 holds with room; but that search takes 40–130 ms, so on a slow device the
+ * time limit, not the count, is what stops it. The note evaluator takes 1–5 µs per evaluation of a typical
  * formula; 300 ms is a plot's time to draw (`plots/plot-view.svelte.ts`), and stops slower formulas sooner.
  */
 const defaultLimits: SearchLimits = { maxEvaluations: 100_000, timeLimitMs: 300, now: () => performance.now() }
@@ -95,6 +99,8 @@ export class Search {
 	evaluations = 0
 	/** The first error a formula gave at some point, the answer when no point had a value. */
 	firstError: CellError | null = null
+	/** Whether some point had a value: then a failure is the search's (no root), not the formula's error. */
+	anyValue = false
 	readonly #deadline: number
 
 	/**
@@ -201,8 +207,9 @@ export function readsAny(node: Node, names: readonly string[]): boolean {
 
 /** The constraints read from arguments: bounds on single variables, and every other one as a formula. */
 export interface ConstraintTrees {
-	/** Each variable's bounds, ±∞ where it has none. */
+	/** Each variable's lower bound, −∞ where it has none. */
 	lo: number[]
+	/** Each variable's upper bound, +∞ where it has none. */
 	hi: number[]
 	/** Formulas h with h = 0. */
 	equalities: Node[]
@@ -402,6 +409,7 @@ export function formulaOf(node: Node, names: readonly string[], bind: Binder, se
 			search.firstError ??= number
 			return Number.NaN
 		}
+		search.anyValue = true
 		return number
 	}
 }

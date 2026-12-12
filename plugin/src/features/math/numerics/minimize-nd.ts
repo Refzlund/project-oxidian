@@ -17,7 +17,7 @@
 	  none is lower.
 */
 
-import { comparable, noHigher } from './minimize-1d'
+import { comparable, noHigher, roundingApart } from './minimize-1d'
 import { solveLinear } from './solve-linear'
 
 /** A function of a point; NaN where it has no value. */
@@ -160,7 +160,36 @@ export function minimizeND(f: VectorFunction, n: number, box: Box, options: Sear
 		if (!best || lowerND(found, best)) best = found
 	}
 	const sharp = sharpen ? sharpenND(g, best!, box) : best!
-	return ranOff(sharp) ? { failure: 'unbounded' } : sharp
+	return ranOff(sharp) || approached(g, sharp, box) ? { failure: 'unbounded' } : sharp
+}
+
+/**
+ * @description Whether a minimum is only where rounding stopped a fall: EXP(−x − y) underflows to exactly 0 past
+ * x + y ≈ 745, and a search ends somewhere on that flat stretch, though EXP never reaches 0. Looked at along
+ * the line from the start nearest 0 through the minimum: f no higher twice as far out, and the step into the
+ * flat stretch along that line a rounding step (`minimize-1d.ts` `roundingApart`). A true flat stretch (MAX(x +
+ * y, 0)) is entered by a real step, or reaches the start; a true minimum rises again beyond it.
+ */
+function approached(f: VectorFunction, found: MinimumND, box: Box): boolean {
+	const start = clamp(new Array(found.x.length).fill(0), box)
+	const along = (t: number) =>
+		clamp(
+			start.map((s, i) => s + t * (found.x[i] - s)),
+			box
+		)
+	if (found.x.every((v, i) => v === start[i])) return false
+	const beyond = f(along(2))
+	if (beyond > found.fx || (beyond < found.fx && !roundingApart(beyond, found.fx))) return false
+	if (f(start) === found.fx) return false
+	// The last point on the line before f equals the minimum's value.
+	let before = 0
+	let at = 1
+	for (let step = 0; step < 80; step++) {
+		const mid = (before + at) / 2
+		if (f(along(mid)) === found.fx) at = mid
+		else before = mid
+	}
+	return roundingApart(f(along(before)), found.fx)
 }
 
 /**

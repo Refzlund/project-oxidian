@@ -142,6 +142,44 @@ describe('minimum in one variable', () => {
 		expect(minimize1D(() => Number.NaN, -Infinity, Infinity)).toEqual({ failure: 'undefined' })
 	})
 
+	test('no minimum where rounding only makes a fall look finished, or a domain edge or pole ends it', () => {
+		const none = { failure: 'unbounded' }
+		const finite = (f: (x: number) => number) => (x: number) => {
+			const y = f(x)
+			return Number.isFinite(y) ? y : Number.NaN
+		}
+		expect(minimize1D((x) => Math.exp(-x), -Infinity, Infinity)).toEqual(none)
+		expect(minimize1D((x) => -Math.tanh(x), -Infinity, Infinity)).toEqual(none)
+		expect(minimize1D(Math.atan, -Infinity, Infinity)).toEqual(none)
+		expect(minimize1D(finite(Math.log), -Infinity, Infinity)).toEqual(none)
+		expect(
+			minimize1D(
+				finite((x) => -1 / (x * x)),
+				-Infinity,
+				Infinity
+			)
+		).toEqual(none)
+		// EXP overflows past 709: the logistic curve stops having values while still falling.
+		expect(
+			minimize1D(
+				finite((x) => 1 / (1 + Math.exp(-x) * (Math.exp(-x) < 1.7e308 ? 1 : Number.NaN))),
+				-Infinity,
+				Infinity
+			)
+		).toEqual(none)
+		// (x − 1E16)² is flat to rounding near 0; far probes see it fall, and its minimum is past the 1E15 the search reaches.
+		expect(minimize1D((x) => (x - 1e16) ** 2, -Infinity, Infinity)).toEqual(none)
+	})
+
+	test('true flat stretches and true domain edges are minima', () => {
+		expect(found((x) => Math.max(5 - x, 0))).toEqual({ x: 5, fx: 0 })
+		expect(found(() => 7)).toEqual({ x: 0, fx: 7 })
+		expect(found((x) => Math.sqrt(x - 100))).toEqual({ x: 100, fx: 0 })
+		expect(found((x) => Math.acos(x)).x).toBe(1)
+		// A minimum near an edge but not at it stays where it is: x·ln x at 1/e.
+		expect(found((x) => x * Math.log(x)).x).toBeCloseTo(1 / Math.E, 9)
+	})
+
 	test("Brent's method on its own, to √ε", () => {
 		expect(brentMin((x) => Math.cos(x), 3, 4).x).toBeCloseTo(Math.PI, 7)
 	})
@@ -204,6 +242,11 @@ describe('minimum in several variables: the standard test functions', () => {
 		expect(Math.hypot(...camel.x)).toBeLessThan(1e-8)
 		const rastrigin = found((v) => 10 * v.length + v.reduce((s, a) => s + a * a - 10 * Math.cos(2 * Math.PI * a), 0), 3, square(-5.12, 5.12, 3))
 		expect(Math.hypot(...rastrigin.x)).toBeLessThan(1e-8)
+	})
+
+	test('no minimum where a fall only looks finished because of rounding; a true flat stretch is one', () => {
+		expect(minimizeND(([a, b]) => Math.exp(-a - b), 2, all(2))).toEqual({ failure: 'unbounded' })
+		expect(minimizeND(([a, b]) => Math.max(a + b, 0), 2, all(2))).toEqual({ x: [0, 0], fx: 0 })
 	})
 
 	test('a minimum pressed against a bound, and no minimum at all', () => {
