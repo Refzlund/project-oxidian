@@ -17,11 +17,12 @@
 */
 
 import { dateParts, timeParts } from './engine/dates'
-import { readLiteral, splitInput } from './engine/input'
+import { splitInput } from './engine/input'
 import { parseLiteral } from './engine/literal'
 import { parseFormula } from './engine/parse'
 import { formatReference } from './engine/reference-text'
 import { tokenize, type Token } from './engine/tokens'
+import { readTypedInput } from './engine/typed-maths'
 import { functionDefinitions } from './engine/functions/registry'
 import { formatCodeShows } from './format-code'
 import { isRich } from '../math/value'
@@ -85,7 +86,7 @@ function customTyping(format: NumberFormat, value: number): NumberFormat | undef
 /** Text as an input that reads back as exactly that text: with a leading `'` when it would read as anything else. */
 export function textInput(text: string): string {
 	if (text === '') return ''
-	const plain = !text.startsWith("'") && splitInput(text).kind === 'literal' && readLiteral(text).value === text
+	const plain = !text.startsWith("'") && splitInput(text).kind === 'literal' && readTypedInput(text).value === text
 	return plain ? text : `'${text}`
 }
 

@@ -4,8 +4,10 @@
 	──────────────────────────────
 	The one table of what typed characters and words stand for in maths: `>=` is `≥`, `alpha` is `α`,
 	`sqrt` is `√` with a box. The maths editor converts from it as you type
-	(`features/maths-editor/conversions.ts`). Maths notation in calculations is to read the same symbols
-	in calculations from this table, so that `≥` means the same in a maths region and in a calculation.
+	(`features/maths-editor/conversions.ts`). Maths notation in calculations reads the same symbols from
+	this table (`variables/note-syntax/notation.ts`), so that `≥` means the same in a maths region and in a
+	calculation. It reads from here too the symbols nothing typed becomes (`×`, `∛`, `²`), which are at
+	the end.
 
 	→ KEY: an entry's `typed` form is its conversion's id: the settings store the ids of the conversions
 	  turned off. Renaming one turns it back on for whoever had turned it off.
@@ -97,3 +99,44 @@ export const symbolWords: readonly NotationSymbol[] = [
 	{ typed: 'elem', symbol: '∈', latex: '\\in' },
 	...greekLetters
 ]
+
+/*
+	──────────────────────────────
+	   Symbols nothing typed becomes
+	──────────────────────────────
+	Written on paper, and read by calculations, but no conversion makes them: they come from a keyboard that
+	has them, a paste or the palette. With no typed form, there is no conversion to turn off.
+*/
+
+/** A symbol nothing typed becomes. */
+export interface PaperSymbol {
+	/** The character, as calculations read it. */
+	symbol: string
+	/** What the maths editor writes for it. */
+	latex: string
+}
+
+/** The times signs, each read as `*`: the cross, the middle dot, and the dot operator Word and MathML use. */
+export const timesSigns = {
+	cross: { symbol: '×', latex: '\\times' },
+	dot: { symbol: '·', latex: '\\cdot' },
+	dotOperator: { symbol: '⋅', latex: '\\cdot' }
+} as const satisfies Record<string, PaperSymbol>
+
+/** The division sign, read as `/`. */
+export const divideSign: PaperSymbol = { symbol: '÷', latex: '\\div' }
+
+/** The minus sign, which is not the hyphen `-`: read as `-`, between two operands and as a sign. */
+export const minusSign: PaperSymbol = { symbol: '−', latex: '-' }
+
+/** The cube and fourth roots, written before their operand as `√` is (`∛27`). */
+export const rootSigns = { cube: '∛', fourth: '∜' } as const
+
+/** A power written in superscript straight after a number (`3²`, `10⁻³`). */
+export const superscripts = {
+	/** The digits, each at its own value's index (`²` at 2). */
+	digits: '⁰¹²³⁴⁵⁶⁷⁸⁹',
+	/** The signs, before the digits only. */
+	minus: '⁻',
+	plus: '⁺'
+} as const

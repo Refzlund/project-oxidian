@@ -51,6 +51,13 @@ describe('withDefaults', () => {
 		expect(withDefaults({ typesSetOnce: 'picture' }).typesSetOnce).toEqual([])
 	})
 
+	test('the maths editor’s conversions turned off: a list of ids, else none; the palette is opt-in', () => {
+		expect(withDefaults({ math: { conversionsOff: ['>=', 'pi'] } }).math.conversionsOff).toEqual(['>=', 'pi'])
+		expect(withDefaults({ math: { conversionsOff: '>=' } }).math.conversionsOff).toEqual([])
+		expect(withDefaults({ math: { conversionsOff: ['>=', 3] } }).math.conversionsOff).toEqual([])
+		expect(defaultSettings.math.palette).toBe(false)
+	})
+
 	test('keeps unknown top-level sections for future features', () => {
 		expect(withDefaults({ later: { a: 1 } })).toMatchObject({ later: { a: 1 } })
 	})
@@ -81,5 +88,14 @@ describe('calendar settings', () => {
 	test('saved choices are kept; anything else falls back to the default', () => {
 		expect(withDefaults({ calendar: { remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h' } }).calendar).toEqual({ remindOnThisDevice: 'never', snoozeMinutes: 10, clock: '12h' })
 		expect(withDefaults({ calendar: { remindOnThisDevice: 'sometimes', snoozeMinutes: 0, clock: 12 } }).calendar).toEqual(defaultSettings.calendar)
+	})
+})
+
+describe('typeset answers', () => {
+	test('only when it reads better by default; a saved choice is kept, anything else falls back', () => {
+		expect(defaultSettings.math.typesetAnswers).toBe('needed')
+		expect(withDefaults({ math: { typesetAnswers: 'always' } }).math.typesetAnswers).toBe('always')
+		expect(withDefaults({ math: { typesetAnswers: 'never' } }).math.typesetAnswers).toBe('never')
+		expect(withDefaults({ math: { typesetAnswers: 'sometimes' } }).math.typesetAnswers).toBe('needed')
 	})
 })

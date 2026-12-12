@@ -21,7 +21,9 @@
 	  In a note, a value may also change because a variable it reads did. A value may also differ where the
 	  text calls a function whose answer depends on the dialect (`sheetsForm`, as the IM functions) or that
 	  reads trees (`call: 'nodes'`, as EXACTLY): the old copy calls every function in Sheets' dialect through
-	  placeholders, so it can't give note maths' answer.
+	  placeholders, so it can't give note maths' answer. And a `=` formula reading a cell or bare word inside an
+	  `==` equation is prose now, where the old copy's prose check didn't look inside the equation; and a
+	  `D(…)` in the equations of ODE or DSOLVE is notation they read, not a call of an unknown function.
 	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
@@ -31,6 +33,7 @@
 
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { join } from 'node:path'
+import { derivativeNotation } from '../../math/functions/ode-system'
 import { complex, exact, isRich } from '../../math/value'
 import { valueKey } from '../../math/value-key'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
@@ -272,8 +275,20 @@ function withoutSpans(node: unknown): unknown {
  */
 function holdsNewNotation(node: Node, text: string): boolean {
 	const units = node.type === 'unit' || node.type === 'convert'
-	const own = units || node.type === 'array' || node.type === 'equation' || node.type === 'value' || writtenAsNewNotation(node, text)
+	const own = units || node.type === 'array' || node.type === 'equation' || node.type === 'value' || writtenAsNewNotation(node, text) || writesDerivatives(node)
 	return own || childNodes(node).some((child) => holdsNewNotation(child, text))
+}
+
+/** Whether a tree holds an ODE or DSOLVE whose equations write a derivative as `D(…)` (`writesDerivatives`). */
+function holdsDerivativeNotation(node: Node): boolean {
+	return writesDerivatives(node) || childNodes(node).some(holdsDerivativeNotation)
+}
+
+/** Whether a node is an ODE or DSOLVE whose equations write a derivative as `D(…)`, notation they read (`derivativeNotation`). */
+function writesDerivatives(node: Node): boolean {
+	const callsD = (inner: Node): boolean => (inner.type === 'call' && inner.name === 'D') || childNodes(inner).some(callsD)
+	const equations = node.type === 'call' ? derivativeNotation.get(node.name) : undefined
+	return equations !== undefined && node.type === 'call' && node.args[equations] !== undefined && callsD(node.args[equations])
 }
 
 /**
@@ -450,6 +465,9 @@ function explained(text: string, before: Reading, after: Reading, parse: (text: 
 		// answer the dates notation changes, as the task note says (Math Q10).
 		// Only where the rest of the tree is the old one: the date takes the place of the old subtractions.
 		if (node !== null && holdsDateLiteral(node) && sameBesideDates(before.tree, after.tree)) return true
+		// The same tree, with a `D(…)` in an ODE's or DSOLVE's equations: notation now, where the old copy took it
+		// for an unknown function, so the text calculates (and its value differs).
+		if (node !== null && Bun.deepEquals(before.tree, after.tree, true) && holdsDerivativeNotation(node)) return true
 		// The same text, read alike: only its value may differ, and only where an arithmetic operator meets a
 		// list or array and no text, which now works element by element (`$list * 2`) instead of failing or
 		// joining text.
@@ -501,6 +519,17 @@ function callsDialectFunction(node: Node): boolean {
 function callsTreeReader(node: Node): boolean {
 	if (node.type === 'call' && functionDefinitions.get(node.name)?.call === 'nodes') return true
 	return childNodes(node).some(callsTreeReader)
+}
+
+/**
+ * Whether text is a `=` formula (Sheets' rules) whose `==` equation reads a cell or a bare word, which a note
+ * can't have: new notation the old copy's prose check doesn't look inside.
+ */
+function formulaHidesProseInEquation(text: string): boolean {
+	const readsProse = (node: Node): boolean => node.type === 'name' || (node.type === 'reference' && !node.ref.start.absCol) || childNodes(node).some(readsProse)
+	const hides = (node: Node): boolean => (node.type === 'equation' ? readsProse(node) : childNodes(node).some(hides))
+	const formula = text.startsWith('=') ? parseFormula(text) : null
+	return formula?.ok === true && hides(formula.node)
 }
 
 /** Whether text parses as note maths holding the new notation. */
@@ -578,9 +607,15 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			const is = now.get(place)
 			if (Bun.deepEquals(was, is, true)) continue
 			if (is && itemText(is).some(holdsNewText)) continue
+			// A maths region asking for its answer (`$\frac12$ =`) is a new kind of calculation ([[Calculate LaTeX
+			// formulas]]), where the old scanner found none. One taking a calculation's place stays a difference.
+			if (kind === 'queries' && !was && is && 'latex' in is && is.latex) continue
 			// A calculation is the longest stretch of maths before its `=` (Math Q10): new notation before it
 			// (`(2 + 3i) * $z =`) makes it start earlier, so the old one is gone from its place but covered.
 			if (was && !is && grownOver(was, now.values())) continue
+			// The old copy's prose check (`readsProse`) doesn't look inside an `==` equation, so it took
+			// `=DSOLVE(D($y, $t) == B1 * $y, …)` for a formula; a note has no cells, and now it is prose.
+			if (was && !is && itemText(was).some(formulaHidesProseInEquation)) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
 		}
 	}
@@ -770,6 +805,17 @@ describe('the old note parser against the new one', () => {
 		// is one that is simply gone.
 		expect(noteDifferences(oldRun('Then x 1 + 2 ='), newRun('Then 0 + 1 + 2 ='))).toHaveLength(2)
 		expect(noteDifferences(oldRun('Then 1 + 2 ='), newRun('Then 1 + 2'))).toHaveLength(1)
+		// A formula gone because the cell it reads sits inside an equation is explained; one gone without one
+		// isn't, nor is one with an equation that reads no cell.
+		const hidden = '=DSOLVE(D($y, $t) == B1 * $y, $y, $t)'
+		expect([oldRun(hidden).scan.queries.length, newRun(hidden).scan.queries.length]).toEqual([1, 0])
+		expect(noteDifferences(oldRun(hidden), newRun(hidden))).toEqual([])
+		expect(noteDifferences(oldRun('=SUM(1, 2)'), newRun('=SUM(1, B2)'))).toHaveLength(1)
+		expect(noteDifferences(oldRun('=FINDROOT($x == 2, $x)'), newRun('Then'))).toHaveLength(1)
+		// D(…) is notation only in the equations of ODE and DSOLVE, not in their other arguments or anywhere else.
+		const derivatives = (text: string) => holdsDerivativeNotation(parseStrict(text)!)
+		expect(['ODE(D($y, $t) + 1, $y, $t, 0, 0, 1, 1)', '2 * DSOLVE(D($y, $t) == $y, $y, $t)'].map(derivatives)).toEqual([true, true])
+		expect(['ODE(-$y, $y, $t, 0, D(1), 1)', 'D($y, $t) + 1', 'SUM(D($y, $t))'].map(derivatives)).toEqual([false, false, false])
 	})
 
 	test('whole notes scan and evaluate as they did, but where the new notation explains a difference', () => {

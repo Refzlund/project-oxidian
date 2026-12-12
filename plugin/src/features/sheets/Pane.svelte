@@ -87,8 +87,8 @@
 					role="gridcell"
 					aria-colindex={cell.col + 2}
 					aria-selected={cell.selected}
-					aria-label={cell.error ?? undefined}
-					data-tooltip-position={cell.error ? 'top' : undefined}
+					aria-label={cell.error ?? cell.steps ?? undefined}
+					data-tooltip-position={cell.error || cell.steps ? 'top' : undefined}
 					style={cell.css}
 					style:left={`${cell.left}px`}
 					style:width={`${cell.width - 1}px`}

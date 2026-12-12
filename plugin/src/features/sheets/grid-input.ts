@@ -57,6 +57,7 @@ import type { BraceEdit } from '../variables/brace-pairing'
 import { completeBrace as braceCompleted, type BraceSuggestion } from '../variables/brace-suggest'
 import { applyTextareaEdit, pairBraceOnInput, textChange } from './textarea-edit'
 import { startsTyping } from './typed-key'
+import { heldInMathsField } from './math-cell'
 import { offerSplitAfterPaste, openFindReplace, paintSelection, stopFormatPainter } from './cleanup-commands'
 import { dragFill } from './fill-options'
 import { fillUiFor, type FillUi } from './fill-ui.svelte'
@@ -657,6 +658,7 @@ export class GridInput {
 		// F2 on a tab renames the sheet, not the note.
 		if (key === 'F2' && session.renameFocusedTab()) return true
 		if (!session.hasFocus()) return false
+		if (heldInMathsField(session.editing, key, alt)) return true
 		const editing = !!session.editing
 		const info = () => session.gridInfo()
 		switch (key) {

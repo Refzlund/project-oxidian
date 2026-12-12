@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { importMathLive, settle, useTestDom, window } from './test-dom'
 
 /*
@@ -9,111 +9,22 @@ import { importMathLive, settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { Decoration, EditorView, keymap, runScopeHandlers, ViewPlugin, WidgetType } = await import('@codemirror/view')
-const { Compartment, EditorSelection, EditorState, Prec, StateField } = await import('@codemirror/state')
+const { Decoration, EditorView, keymap, ViewPlugin, WidgetType } = await import('@codemirror/view')
+const { EditorSelection, EditorState, Prec, StateField } = await import('@codemirror/state')
 type Extension = import('@codemirror/state').Extension
-const { StreamLanguage } = await import('@codemirror/language')
-const { history, historyKeymap, undo, redo } = await import('@codemirror/commands')
-const { Tag } = await import('@lezer/highlight')
-const { mathsEditorExtension } = await import('./live-preview')
+const { historyKeymap, undo, redo } = await import('@codemirror/commands')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
+const { escapeLeavesField } = await import('./escape-leaves-field')
 const { formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
-const { dollarDollar, insertMaths, insertMathsChange } = await import('./insert-maths')
-const { mathsEditorCss } = await import('./maths-css')
+const { insertMaths, insertMathsChange } = await import('./insert-maths')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
-
-type View = InstanceType<typeof EditorView>
-type Field = NonNullable<ReturnType<typeof fieldIn>>
-
-interface MathsState {
-	/** The delimiter of the formula being read, or null outside maths. */
-	math: '$' | '$$' | null
-	code: boolean
-}
-
-const classNames = ['formatting', 'formatting-math', 'formatting-math-begin', 'formatting-math-end', 'math', 'math-block', 'hmd-codeblock', 'inline-code']
-const classes = (...list: string[]) => list.sort().join(' ')
-
-/** Obsidian's maths tokens, simplified: `$…$` closes on its line, `$$…$$` may span lines, fences and backticks are code. */
-const obsidianMaths = StreamLanguage.define<MathsState>({
-	startState: () => ({ math: null, code: false }),
-	copyState: (s) => ({ ...s }),
-	tokenTable: Object.fromEntries(classNames.map((c) => [c, Tag.define()])),
-	token(stream, state) {
-		if (stream.sol() && stream.match('```')) {
-			state.code = !state.code
-			stream.skipToEnd()
-			return 'hmd-codeblock'
-		}
-		if (state.code) {
-			stream.skipToEnd()
-			return 'hmd-codeblock'
-		}
-		if (state.math) {
-			if (stream.match(state.math)) {
-				state.math = null
-				return classes('formatting', 'formatting-math', 'formatting-math-end', 'math')
-			}
-			// An escaped `\$` doesn't close maths.
-			while (!stream.eol() && !stream.match(state.math, false)) if (stream.next() === '\\') stream.next()
-			return 'math'
-		}
-		if (stream.match(/^`[^`]*`/)) return 'inline-code'
-		if (stream.match('\\$')) return null
-		if (stream.match('$$')) {
-			state.math = '$$'
-			return classes('formatting', 'formatting-math', 'formatting-math-begin', 'math', 'math-block')
-		}
-		if (stream.peek() === '$' && /^\$[^\s$](?:[^$\\]|\\.)*\$/.test(stream.string.slice(stream.pos))) {
-			stream.next()
-			state.math = '$'
-			return classes('formatting', 'formatting-math', 'formatting-math-begin', 'math')
-		}
-		stream.next()
-		return null
-	}
-})
-
-const styles = { fontCss: '@font-face{font-family:KaTeX_Main;src:url(data:font/woff2;base64,AA==)}', staticCss: '.ML__latex{}', editorCss: mathsEditorCss }
-let runtime: Awaited<ReturnType<typeof loadMathRuntime>>
-
-beforeAll(async () => {
-	useTestDom()
-	runtime = await loadMathRuntime(importMathLive, styles)
-})
-
-/** How an editor is set up. */
-interface EditorOptions {
-	/** Extensions before the maths editor's (stand-ins for Obsidian's and sync's). */
-	before?: Extension[]
-	readOnly?: boolean
-	livePreview?: boolean
-}
-
-const readOnlySwitch = new Compartment()
-
-/** An editor holding `marked`, the cursor at `|` (at the end without one). */
-function editor(marked: string, options: EditorOptions = {}): View {
-	useTestDom()
-	const at = marked.indexOf('|')
-	const doc = marked.replace('|', '')
-	const isLivePreview = () => options.livePreview ?? true
-	const state = EditorState.create({
-		doc,
-		selection: EditorSelection.cursor(at === -1 ? doc.length : at),
-		extensions: [
-			...(options.before ?? []),
-			EditorState.allowMultipleSelections.of(true),
-			readOnlySwitch.of(EditorState.readOnly.of(!!options.readOnly)),
-			history(),
-			obsidianMaths,
-			mathsEditorExtension({ runtime, phone: false, mac: false, isLivePreview }),
-			dollarDollar()
-		]
-	})
-	return new EditorView({ state, parent: window.document.body as unknown as HTMLElement })
-}
+const harness = await import('./test-editor')
+const { body, editor, fieldsOf, focusLeaves, focusLeavesFieldsForNote, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
+const styles = harness.testStyles
+type View = import('./test-editor').View
+type Field = import('./test-editor').Field
+type EditorOptions = import('./test-editor').EditorOptions
 
 /** A stand-in for one of Obsidian's widgets: another extension replacing a range, registered first. */
 class StandIn extends WidgetType {
@@ -137,86 +48,6 @@ const obsidianLivePreview = (precedence: (e: Extension) => Extension) =>
 			{ decorations: (plugin) => plugin.decorations }
 		)
 	)
-
-/** The test document's body, typed as the DOM's. */
-const body = () => window.document.body as unknown as HTMLElement
-
-/** The formulas Oxidian draws in an editor, in order. */
-const hostsOf = (view: View): HTMLElement[] => [...view.contentDOM.querySelectorAll<HTMLElement>(`.${mathsClass}`)]
-
-/** The fields open in an editor, in order. */
-const fieldsOf = (view: View): Field[] => hostsOf(view).map((host) => fieldIn(host)!).filter(Boolean)
-
-/** MathLive's keyboard sink: where a real keystroke in the field lands. */
-const sinkOf = (field: Field) => field.shadowRoot!.querySelector('.ML__keyboard-sink') as unknown as HTMLElement
-
-/**
- * Types into a focused field as a browser would: `keydown` on its keyboard sink, then, unless that was
- * handled (a conversion, a fraction), `keypress` and `input` with the character. Waits for MathLive's
- * deferred notifications only at the end, or after each key with `settleEach`.
- */
-async function typeInField(field: Field, text: string, settleEach = false) {
-	for (const key of text) {
-		const sink = sinkOf(field)
-		const down = new window.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true })
-		sink.dispatchEvent(down as unknown as Event)
-		if (!down.defaultPrevented) {
-			sink.dispatchEvent(new window.KeyboardEvent('keypress', { key, bubbles: true, composed: true, cancelable: true }) as unknown as Event)
-			sink.textContent = key
-			sink.dispatchEvent(new window.InputEvent('input', { data: key, inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
-		}
-		if (settleEach) await settle()
-	}
-	await settle()
-}
-
-/** A key on a focused field's sink (arrows, Backspace, shortcuts), without waiting for anything. */
-const pressInField = (field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) =>
-	sinkOf(field).dispatchEvent(new window.KeyboardEvent('keydown', { key, code: key, bubbles: true, composed: true, cancelable: true, ...modifiers }) as unknown as Event)
-
-/** A key on a focused field's sink, then MathLive's deferred notifications. */
-async function keyInField(field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) {
-	pressInField(field, key, modifiers)
-	await settle()
-}
-
-/**
- * The `focusout` a browser sends when the focus leaves a field for the note. happy-dom never moves the
- * focus out of a shadow root (`field.focus()` doesn't even change `activeElement`), so it sends none.
- */
-async function focusLeaves(view: View, field: Field) {
-	view.focus()
-	const host = field.closest(`.${mathsClass}`)!
-	host.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
-	await settle()
-}
-
-/** A key through the note editor's keymap; whether a binding took it. */
-const keyInNote = (view: View, key: string) =>
-	runScopeHandlers(view, new window.KeyboardEvent('keydown', { key }) as unknown as KeyboardEvent, 'editor')
-
-/** Types `text` at the note's cursor as CodeMirror does: its input handlers first, then plain insertion. */
-function typeInNote(view: View, text: string) {
-	const { from, to } = view.state.selection.main
-	const insert = () => view.state.update({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } })
-	for (const handler of view.state.facet(EditorView.inputHandler)) if (handler(view, from, to, text, insert)) return
-	view.dispatch(insert())
-}
-
-/** The note's text with `|` at the cursor. */
-const shown = (view: View) => {
-	const text = view.state.doc.toString()
-	const at = view.state.selection.main.head
-	return `${text.slice(0, at)}|${text.slice(at)}`
-}
-
-/** A field on its own on the page, mounted, for what MathLive does by itself. */
-async function looseField(): Promise<Field> {
-	const field = runtime.createField(window.document as unknown as Document, { display: false, phone: false })
-	body().appendChild(field)
-	await settle()
-	return field
-}
 
 describe('MathLive in this runtime', () => {
 	test('a field mounts; a placeholder is drawn as a box, but an empty group as nothing', async () => {
@@ -248,6 +79,26 @@ describe('MathLive in this runtime', () => {
 		// `runtime` added them first; this runtime added none, and its dispose takes nothing of the other's.
 		own.dispose()
 		expect(doc.head.querySelectorAll(`style.${fontStyleClass}`).length).toBe(1)
+	})
+
+	test('static maths’s stylesheets, for drawing it outside a page, hold its rules and its fonts', () => {
+		expect(runtime.staticStyles).toContain(styles.fontCss)
+		expect(runtime.staticStyles).toContain(styles.staticCss)
+		// Not the editor's own look: an image of a formula isn't a field.
+		expect(runtime.staticStyles).not.toContain(styles.editorCss)
+	})
+
+	test('steps added with `configureField` run on every field made from then on, until taken away', () => {
+		const doc = window.document as unknown as Document
+		const configured: unknown[] = []
+		const remove = runtime.configureField((field) => configured.push(field))
+		const field = runtime.createField(doc, { display: false, phone: false })
+		// (Not `toEqual([field])`: a failing diff of an element takes minutes to print.)
+		expect(configured.length).toBe(1)
+		expect(configured[0] === field).toBe(true)
+		remove()
+		runtime.createField(doc, { display: false, phone: false })
+		expect(configured.length).toBe(1)
 	})
 
 	test('the field has no undo keys of its own, also after being taken out and put back (CodeMirror redraws)', async () => {
@@ -355,6 +206,8 @@ describe('MathLive in this runtime', () => {
 			'\\emph{a}',
 			// Only an edit at the top level drops it (the model keeps it).
 			'\\tiny{x}',
+			// …or moves it: an edit writes `{x}\tiny+12`, sizing the `+` where it sized the x.
+			'\\tiny{x}+1',
 			// Quotes in text become `''`.
 			'\\text{"a"}'
 		]) {
@@ -373,6 +226,10 @@ describe('MathLive in this runtime', () => {
 			'5\\,\\mathrm{kg}',
 			'\\int_0^1 x\\,\\mathrm{d}x',
 			'\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}',
+			// Augmented matrices: the column rules (`|`) survive an edit.
+			'\\begin{array}{c|c}1 & 2\\end{array}',
+			'\\left[\\begin{array}{cc|c}1 & 2 & 3\\\\ 4 & 5 & 6\\end{array}\\right]',
+			'\\begin{array}{|l|r|}a & b\\end{array}',
 			'\\begin{align} a &= b \\\\ c &= d \\end{align}',
 			'\\text{if } x > 0',
 			'50\\%',
@@ -406,6 +263,16 @@ describe('MathLive in this runtime', () => {
 			own.dispose()
 		}
 		expect(calls).toBe(0)
+	})
+
+	test('static maths in a sentence is drawn in text style, a display formula in display style', () => {
+		const doc = window.document as unknown as Document
+		const sum = '\\sum_{i=1}^{n} i'
+		const markup = (latex: string) => runtime.mathlive.convertLatexToMarkup(latex)
+		// MathLive's own `inline-math` mode draws it in display style (see `renderStatic`).
+		expect(runtime.mathlive.convertLatexToMarkup(sum, { defaultMode: 'inline-math' })).toBe(markup(`\\displaystyle ${sum}`))
+		expect(runtime.renderStatic(doc, sum, false).innerHTML).toBe(markup(`\\textstyle ${sum}`))
+		expect(runtime.renderStatic(doc, sum, true).innerHTML).toBe(markup(`\\displaystyle ${sum}`))
 	})
 
 	test('a formula MathLive can’t draw shows its LaTeX, and is reported once', async () => {
@@ -487,10 +354,11 @@ describe('formulas in Live Preview', () => {
 		view.destroy()
 	})
 
-	test('formulas inside a table or a callout are left to Obsidian, which draws those blocks as widgets of their own', () => {
+	test('formulas inside a table are left to Obsidian, which draws it as a widget of its own; a callout’s are drawn', () => {
 		const view = editor('| a | $x$ |\n| --- | --- |\n| $y$ | b |\n\n> [!note] $t$\n> $u$\n\nAfter $z$')
 		expect(formulasOf(view.state).length).toBe(5)
-		expect(hostsOf(view).length).toBe(1)
+		// The callout's two (edited in a floating field: `floating-field.test.ts`) and the last one.
+		expect(hostsOf(view).length).toBe(3)
 		view.destroy()
 	})
 
@@ -571,6 +439,85 @@ describe('entering and leaving a formula', () => {
 		view.destroy()
 	})
 
+	test('Escape in a note’s field is MathLive’s (it starts LaTeX entry); where the editor asks, it leaves the field', async () => {
+		const note = editor('Area $x$| now')
+		keyInNote(note, 'ArrowLeft')
+		const [inNote] = fieldsOf(note)
+		await keyInField(inNote, 'Escape')
+		// (While a field is open the note's cursor is at its formula's start: `cursorToFormula`.)
+		expect(shown(note)).toBe('Area |$x$ now')
+		expect(inNote.mode).toBe('latex')
+		note.destroy()
+
+		const drawing = editor('Area $x$| now', { before: [escapeLeavesField.of(true)] })
+		keyInNote(drawing, 'ArrowLeft')
+		const [field] = fieldsOf(drawing)
+		await typeInField(field, '+1')
+		await keyInField(field, 'Escape')
+		expect(shown(drawing)).toBe('Area $x+1$| now')
+		// In LaTeX entry, Escape stays MathLive's: it ends the entry, and the field stays open.
+		keyInNote(drawing, 'ArrowLeft')
+		const [again] = fieldsOf(drawing)
+		again.mode = 'latex'
+		await keyInField(again, 'Escape')
+		expect(shown(drawing)).toBe('Area |$x+1$ now')
+		// (Read past TypeScript's narrowing: the key changed it.)
+		expect(again.mode as string).toBe('math')
+		drawing.destroy()
+	})
+
+	test('Escape leaves a field in an editor inside one that asks for it (a table’s cell in a drawing’s text)', async () => {
+		const drawing = editor('Text|', { before: [escapeLeavesField.of(true)] })
+		const note = editor('Text|')
+		for (const [outer, leaves] of [[drawing, true], [note, false]] as const) {
+			// Obsidian's editor for one table cell, inside the text's editor, with only the plugins' extensions.
+			// (In a widget there, which the outer editor leaves alone; here beside its content, for the same reason.)
+			const cell = editor('Area $x$| now', { parent: outer.scrollDOM })
+			keyInNote(cell, 'ArrowLeft')
+			const [field] = fieldsOf(cell)
+			await keyInField(field, 'Escape')
+			// Left, the cursor after the formula; or MathLive's, which starts LaTeX entry.
+			expect([shown(cell), field.mode]).toEqual(leaves ? ['Area $x$| now', 'math'] : ['Area |$x$ now', 'latex'])
+			cell.destroy()
+		}
+		drawing.destroy()
+		note.destroy()
+	})
+
+	test('→ out of an emptied formula deletes it and leaves the cursor where it was, also at the note’s end', async () => {
+		for (const [marked, left] of [
+			['Area | now', 'Area | now'],
+			['Area |', 'Area |']
+		]) {
+			const view = editor(marked)
+			// (As a browser does: focusing the note first closes the field, which deletes the emptied formula.)
+			focusLeavesFieldsForNote(view)
+			typeInNote(view, '$')
+			typeInNote(view, '$')
+			const [field] = fieldsOf(view)
+			await keyInField(field, 'ArrowRight')
+			expect([marked, shown(view)]).toEqual([marked, left])
+			view.destroy()
+		}
+	})
+
+	test('← out of a formula whose field changed it lands before it; → after it', async () => {
+		for (const [key, left] of [
+			['ArrowLeft', 'Area |$x+1$ now'],
+			['ArrowRight', 'Area $x+1$| now']
+		]) {
+			const view = editor('Area $x$| now')
+			focusLeavesFieldsForNote(view)
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, '+1')
+			field.position = key === 'ArrowLeft' ? 0 : field.lastOffset
+			await keyInField(field, key)
+			expect([key, shown(view)]).toEqual([key, left])
+			view.destroy()
+		}
+	})
+
 	test('a press on static maths opens its field', () => {
 		const view = editor('Area $x$ now|')
 		const [host] = hostsOf(view)
@@ -639,6 +586,42 @@ describe('editing in a field', () => {
 		expect(fieldsOf(view)[0]).toBe(field)
 		expect(field.isConnected).toBe(true)
 		expect(field.position).toBe(field.lastOffset)
+		view.destroy()
+	})
+
+	test('an edit in an augmented matrix keeps its column rule', async () => {
+		const view = editor('Area |')
+		// Dispatched: the `|` in it would be taken for the cursor (`editor`).
+		view.dispatch({ changes: { from: 5, insert: '$\\begin{array}{c|c}1 & 2\\end{array}$' }, selection: { anchor: 5 } })
+		keyInNote(view, 'ArrowRight')
+		const [field] = fieldsOf(view)
+		field.position = 1
+		await typeInField(field, '9')
+		expect(view.state.doc.toString()).toBe('Area $\\begin{array}{c|c}91 & 2\\end{array}$')
+		view.destroy()
+	})
+
+	test('Backspace after a key of MathLive’s own keyboard deletes what it typed, not the letters typed before', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+ab')
+		// What a keycap does: one of MathLive's commands, with no key of the field's.
+		field.executeCommand(['insert', '\\alpha'])
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $x+ab\\alpha$ now')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+ab$ now')
+		view.destroy()
+	})
+
+	test('Backspace after ordinary typing deletes one character (it isn’t a conversion to undo)', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+ab')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+a$ now')
 		view.destroy()
 	})
 
@@ -916,6 +899,19 @@ describe('the note’s value replacing an open field’s', () => {
 		view.destroy()
 	})
 
+	test('the new field asks again whether the maths keyboard shows (a tablet’s keyboard may be off now)', () => {
+		let touch = false
+		const view = editor('Before\n$$\n\\begin{gather} a \\\\ b \\end{gather}\n$$\n|After', { mathsKeyboard: () => touch })
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('$$') } })
+		keyInNote(view, 'ArrowRight')
+		expect(fieldsOf(view)[0].mathVirtualKeyboardPolicy).toBe('manual')
+		touch = true
+		const from = view.state.doc.toString().indexOf('\\begin')
+		view.dispatch({ changes: { from, to: view.state.doc.toString().indexOf('\n$$\nAfter'), insert: 'q' } })
+		expect(fieldsOf(view)[0].mathVirtualKeyboardPolicy).toBe('auto')
+		view.destroy()
+	})
+
 	test('in LaTeX entry: through undo and from elsewhere, the field isn’t emptied', async () => {
 		const view = editor('Note $x$|')
 		keyInNote(view, 'ArrowLeft')
@@ -927,6 +923,47 @@ describe('the note’s value replacing an open field’s', () => {
 		expect(field.getValue('latex')).toBe('x')
 		await focusLeaves(view, field)
 		expect(view.state.doc.toString()).toBe('Note $x$')
+		view.destroy()
+	})
+})
+
+describe('a pop-out window', () => {
+	/** A note's editor in a window of its own, as a pop-out window has it (MathLive was loaded in the main one). */
+	function popOut(marked: string) {
+		const other = new (window.constructor as unknown as new () => typeof window)()
+		expect(runtime.editsIn(other.document as unknown as Document)).toBe(false)
+		expect(runtime.editsIn(window.document as unknown as Document)).toBe(true)
+		return editor(marked, { parent: other.document.body as unknown as HTMLElement })
+	}
+
+	test('its formulas are drawn, and entered as LaTeX text: no field, the note’s cursor in the LaTeX', () => {
+		const view = popOut('Area |$x^2$ now')
+		expect(hostsOf(view).length).toBe(1)
+		expect(keyInNote(view, 'ArrowRight')).toBe(true)
+		expect(fieldsOf(view)).toEqual([])
+		expect(shown(view)).toBe('Area $|x^2$ now')
+		// The formula shows its text while the cursor is in it, as Obsidian's own does.
+		expect(hostsOf(view).length).toBe(0)
+		view.dispatch({ selection: { anchor: 0 } })
+		expect(hostsOf(view).length).toBe(1)
+		expect(keyInNote(view, 'ArrowRight')).toBe(false)
+		view.dispatch({ selection: { anchor: 14 } })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(false)
+		view.dispatch({ selection: { anchor: 10 } })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(true)
+		expect(shown(view)).toBe('Area $x^2|$ now')
+		view.destroy()
+	})
+
+	test('a new formula from `$$` has its empty group selected, to be typed over', () => {
+		const view = popOut('Area |')
+		typeInNote(view, '$')
+		typeInNote(view, '$')
+		expect(view.state.doc.toString()).toBe('Area ${}$')
+		const { from, to } = view.state.selection.main
+		expect(view.state.sliceDoc(from, to)).toBe('{}')
+		typeInNote(view, 'x')
+		expect(view.state.doc.toString()).toBe('Area $x$')
 		view.destroy()
 	})
 })
@@ -1005,7 +1042,7 @@ describe('starting a formula', () => {
 		}
 	})
 
-	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a callout or a table', () => {
+	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a table', () => {
 		for (const [before, typed] of [
 			['Before\n', '$$E=mc^2$$'],
 			['', '$$\nx+y\n$$'],
@@ -1014,7 +1051,6 @@ describe('starting a formula', () => {
 			['> ', '$$x$$'],
 			['1. ', '$$x$$'],
 			['> - [ ] ', '$$x$$'],
-			['> [!note]\n> text ', '$$x'],
 			['| a | b |\n| --- | --- |\n| c ', '$$x'],
 			['Area ', '$x+y$ and $z$']
 		]) {
@@ -1033,7 +1069,6 @@ describe('starting a formula', () => {
 			['```\n|\n```', {}],
 			['Area | now', { livePreview: false }],
 			['Area | now', { readOnly: true }],
-			['> [!note]\n> text |', {}],
 			// Inside the source of a formula a field would damage (shown as text, as Obsidian's).
 			['Area $x % c$ now|', {}, (view) => view.dispatch({ selection: EditorSelection.range(6, 7) })],
 			// The selected text would be a formula a field would damage.
@@ -1084,5 +1119,24 @@ describe('starting a formula', () => {
 		view = editor('Area | now', { readOnly: true })
 		expect(insertMaths(view)).toBe(false)
 		view.destroy()
+	})
+
+	test('“Insert maths” on an empty line in a list or a quote writes the block inside it', async () => {
+		for (const [marked, written] of [
+			['- Item\n  |', '- Item\n  $$\n  \n  $$'],
+			['- a\n  - b\n    |', '- a\n  - b\n    $$\n    \n    $$'],
+			['- Item\n\t|', '- Item\n\t$$\n\t\n\t$$'],
+			['- |', '- $$\n  \n  $$'],
+			['> |', '> $$\n> \n> $$']
+		]) {
+			const view = editor(marked)
+			expect([marked, insertMaths(view)]).toEqual([marked, true])
+			expect(view.state.doc.toString()).toBe(written)
+			const [field] = fieldsOf(view)
+			await typeInField(field, 'y')
+			// What is typed goes on the block's middle line, after its marks.
+			expect(view.state.doc.toString()).toBe(written.replace(/\$\$\n([^\n]*)\n/, (_, start: string) => `$$\n${start}y\n`))
+			view.destroy()
+		}
 	})
 })

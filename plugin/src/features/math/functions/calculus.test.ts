@@ -655,6 +655,15 @@ describe('names and export', () => {
 		}
 	})
 
+	test('D beside ODE and DSOLVE: notation in their equations, the calculus D everywhere else', async () => {
+		const note = ['DSOLVE(D($y, $t) == 2 * $y, $y, $t, 0, 3) =', 'D($y, $t) + 1 =', '**$s = DSOLVE(D($y, $t) == 2 * $y, $y, $t, 0, 3)**', 'D($s, $t) =', 'ODE(-$y, $y, $t, 0, D(1), 1) ='].join('\n')
+		const { answers } = await evaluated(note)
+		const shownAnswers = answers.map(({ result }) => ('error' in result ? `error: ${result.error}` : formatAnswer(result.value)))
+		// DSOLVE reads its equation's D as y′; outside it, D($y, $t) is the derivative of an unknown that doesn't
+		// depend on $t, 0, and the derivative of DSOLVE's answer is 2y, as the equation says.
+		expect(shownAnswers).toEqual(['3 * EXP(2 $t)', '1', '6 * EXP(2 $t)', 'error: Wrong number of arguments to D. Expected between 2 and 4 arguments, but got 1 arguments.'])
+	})
+
 	test('an xlsx export writes their formulas as values: Excel has none of them', () => {
 		for (const { name } of calculusFunctions) expect(excelFormula(`=${name}(2)`, 1, new Map())).toBeNull()
 	})

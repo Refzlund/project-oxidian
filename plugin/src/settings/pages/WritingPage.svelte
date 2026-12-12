@@ -1,6 +1,9 @@
 <script lang="ts">
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
+	import MathsConversionsSetting from './MathsConversionsSetting.svelte'
+	import Dropdown from '../../ui/Dropdown.svelte'
+	import { typesetChoices } from '../../features/variables/typeset-modes'
 	import type { HideableFormatting, MathSettings, TextStylesSettings, VariablesSettings, WysiwygSettings } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
 
@@ -146,6 +149,13 @@
 	</SettingItem>
 
 	<SettingItem
+		name="Typeset answers"
+		description="Draw answers as maths, so fractions stack, powers rise and matrices show as grids. When it reads better: only answers like those. Tab or a click still writes the answer as text; Alt-click writes it as maths."
+	>
+		<Dropdown label="Typeset answers" options={typesetChoices} value={math.typesetAnswers} onchange={(v) => setMath('typesetAnswers', v)} />
+	</SettingItem>
+
+	<SettingItem
 		name="Currency rates"
 		description="Fetch exchange rates from the European Central Bank for conversions like 250 USD in DKK: the first time a note converts a currency, then once a day while you use them. The request holds nothing about you or your notes, but like any request it shows the European Central Bank your IP address and the time. Off: nothing is fetched, and rates already fetched on this device are still used."
 	>
@@ -154,11 +164,22 @@
 {/if}
 
 <SettingItem
-	name="Maths editor (prototype)"
-	description="Formulas in Live Preview become editable typeset maths. A design prototype: turn Oxidian off and on after changing this."
+	name="Maths editor"
+	description="Formulas are drawn as typeset maths, and edited as maths where they are: click one, or move the cursor into it. Notes keep their maths as LaTeX between dollar signs, so other apps read it as before."
 >
-	<Toggle label="Maths editor (prototype)" checked={math.editor} onchange={(v) => setMath('editor', v)} />
+	<Toggle label="Maths editor" checked={math.editor} onchange={(v) => setMath('editor', v)} />
 </SettingItem>
+
+{#if math.editor}
+	<SettingItem
+		name="Maths palette"
+		description="A button above the formatting button, with templates and symbols to insert into maths: fractions, integrals, relations, sets, logic and Greek."
+	>
+		<Toggle label="Maths palette" checked={math.palette} onchange={(v) => setMath('palette', v)} />
+	</SettingItem>
+
+	<MathsConversionsSetting {settings} />
+{/if}
 
 <SettingItem name="Variables" heading>
 	<Toggle label="Enable variables" checked={variables.enabled} onchange={(v) => setVariables('enabled', v)} />

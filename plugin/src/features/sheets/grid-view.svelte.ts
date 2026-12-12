@@ -27,13 +27,14 @@
 
 import { columnName, formatCell, inRange, maxCols, maxRows, type CellPosition, type CellRange } from './address'
 import { mergesOf } from './edit'
-import { cellCss, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownAsMarkdown, shownJob, shownText, type BorderIndex, type Rect } from './display'
+import { cellCss, drawnAsMarkdown, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
 import type { JobRef } from '../math/jobs'
 import { coloredRanges } from './formula-editing'
 import { Axis, defaultColumnWidth, defaultRowHeight, gridExtent, headerHeight, rowHeaderWidth } from './layout'
 import type { MarkdownCells } from './markdown-cells.svelte'
 import { emphasisOf, shownStyle, type Emphasis } from './emphasis'
 import { isCellError } from './model'
+import { cellSteps } from '../math/steps/cell-steps'
 import type { SheetSession } from './session.svelte'
 import { filterRange } from './filter'
 import { FloatingCharts } from './floating-charts.svelte'
@@ -69,6 +70,8 @@ export interface CellView {
 	inconsistent: string | null
 	/** An error's code and reason, for hovering. */
 	error: string | null
+	/** Its formula's step-by-step working as hover text (`math/steps`), null when it has none. */
+	steps: string | null
 	/** An answer still being worked out, shown muted (`text` is "working…" or "gave up", see `busyText`); null otherwise. */
 	pending: JobRef | null
 	/** Inline CSS for its look (`display.ts`), Markdown emphasis round its input included. */
@@ -472,13 +475,13 @@ export class GridView {
 			overflowRight,
 			text,
 			answer,
-			// (Never a named cell's written input: `$x =` would read as a note's assignment.)
-			markdown: typeof value === 'string' && !shown.written && this.markdown.enabled && shownAsMarkdown(cell?.input, text),
+			markdown: this.markdown.enabled && drawnAsMarkdown(cell?.input, value, shown),
 			align,
 			valign: style?.valign ?? 'bottom',
 			wrap,
 			numeric: typeof value === 'number' && !shown.written,
 			error: errorReason(value),
+			steps: cellSteps(session.workbook.jobs(session.sheetId, row, col), value),
 			pending: shownJob(value),
 			// (Worked out here, once per drawn cell, and cached by its inputs: see `formula-consistency.ts`.)
 			inconsistent: cell?.input && !this.readonly ? (formulaInconsistency((r, c) => session.cellAt(r, c)?.input, row, col)?.reason ?? null) : null,

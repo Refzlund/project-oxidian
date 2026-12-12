@@ -13,8 +13,8 @@
 	  superscripts  `3²`, `(…)³`, `10⁻³` straight after a number, a `)` or `π`: a power, as `^` binds
 	  implicit ×    `2 $x`, `$a $b`, `3($a + $b)`, `($a)($b)`, `2π`, `2√3`: a `*` node, as `*` binds
 
-	`≥ ≤ ≠ ± √ ∞ π` come from the one symbol table the maths editor converts with
-	(`math/notation-symbols.ts`), so a symbol means the same in a maths region and in a calculation.
+	Every symbol comes from the one symbol table the maths editor converts with (`math/notation-symbols.ts`),
+	so a symbol means the same in a maths region and in a calculation.
 
 	→ KEY: only note maths reads any of this. `=` formulas follow Google Sheets exactly (decision 2 of
 	  [[One formula language for notes and sheets]]): there `!` is the sheet separator, `>=` the comparison,
@@ -39,11 +39,19 @@
 	  EXACTLY, `n!` is exact up to 5000! and an error beyond (FACT's exact form has its own limit).
 	→ NOTE: `|x|` isn't read (`|` splits table cells): absolute value stays ABS(x). Functions keep their
 	  brackets: `sin π/2` is no maths.
-	→ GOTCHA: `∛ ∜ · ⋅ × ÷ −` and the superscripts aren't in the shared table yet (`ownSymbols` below); they
-	  belong there, and move once the maths editor's branch takes them.
 */
 
-import { combiningOperators, greekLetters, symbolWords, type NotationSymbol } from '../../math/notation-symbols'
+import {
+	combiningOperators,
+	divideSign,
+	greekLetters,
+	minusSign,
+	rootSigns,
+	superscripts,
+	symbolWords,
+	timesSigns,
+	type NotationSymbol
+} from '../../math/notation-symbols'
 import { exact, isRich } from '../../math/value'
 import { childNodes, type Node } from '../../sheets/engine/parse'
 import { variableNameSource } from '../reference'
@@ -69,30 +77,18 @@ const squareRoot = sharedSymbol('sqrt', symbolWords)
 const infinity = sharedSymbol('inf', symbolWords)
 const pi = sharedSymbol('pi', greekLetters)
 
-/** Symbols calculations read that the shared table doesn't hold yet (see the GOTCHA above). */
-export const ownSymbols = {
-	cubeRoot: '∛',
-	fourthRoot: '∜',
-	times: ['·', '⋅', '×'],
-	divide: '÷',
-	minus: '−',
-	superscripts: '⁰¹²³⁴⁵⁶⁷⁸⁹',
-	superscriptMinus: '⁻',
-	superscriptPlus: '⁺'
-} as const
-
 /** The root symbols and the root each takes. */
 const roots = new Map<string, number>([
 	[squareRoot, 2],
-	[ownSymbols.cubeRoot, 3],
-	[ownSymbols.fourthRoot, 4]
+	[rootSigns.cube, 3],
+	[rootSigns.fourth, 4]
 ])
 
 /** Symbols that stand for an operator note maths already has, with that operator and how tightly it binds. */
 const operatorSymbols: readonly InfixRule[] = [
-	...ownSymbols.times.map((symbol) => binaryOperator(symbol, 30, '*')),
-	binaryOperator(ownSymbols.divide, 30, '/'),
-	binaryOperator(ownSymbols.minus, 20, '-'),
+	...Object.values(timesSigns).map((sign) => binaryOperator(sign.symbol, 30, '*')),
+	binaryOperator(divideSign.symbol, 30, '/'),
+	binaryOperator(minusSign.symbol, 20, '-'),
 	binaryOperator(atLeast, 10, '>='),
 	binaryOperator(atMost, 10, '<='),
 	binaryOperator(notEqual, 10, '<>')
@@ -160,9 +156,9 @@ const implicitReader: TokenReader = {
 }
 
 /** Every character of a superscript power. */
-const superscriptCharacters = `${ownSymbols.superscripts}${ownSymbols.superscriptMinus}${ownSymbols.superscriptPlus}`
+const superscriptCharacters = `${superscripts.digits}${superscripts.minus}${superscripts.plus}`
 
-const superscriptPattern = new RegExp(`[${ownSymbols.superscriptMinus}${ownSymbols.superscriptPlus}]?[${ownSymbols.superscripts}]+`, 'uy')
+const superscriptPattern = new RegExp(`[${superscripts.minus}${superscripts.plus}]?[${superscripts.digits}]+`, 'uy')
 
 /** `²`, `⁻³`: a power straight after a number, a `)` or a constant (never after a `$variable`'s name). */
 const superscriptReader: TokenReader = {
@@ -175,8 +171,10 @@ const superscriptReader: TokenReader = {
 		const match = superscriptPattern.exec(text)
 		if (!match) return null
 		let digits = ''
-		for (const char of match[0].replace(/^[⁻⁺]/, '')) digits += ownSymbols.superscripts.indexOf(char)
-		const value = (match[0].startsWith(ownSymbols.superscriptMinus) ? -1 : 1) * Number(digits)
+		const sign = match[0][0]
+		const signed = sign === superscripts.minus || sign === superscripts.plus
+		for (const char of signed ? match[0].slice(1) : match[0]) digits += superscripts.digits.indexOf(char)
+		const value = (sign === superscripts.minus ? -1 : 1) * Number(digits)
 		return {
 			kind: 'superscript',
 			value,
@@ -312,7 +310,7 @@ const prefix: PrefixRule[] = [
 			end: operand.end
 		}))
 	),
-	prefixOperator(ownSymbols.minus, (operand, token) => ({
+	prefixOperator(minusSign.symbol, (operand, token) => ({
 		type: 'unary',
 		op: '-',
 		operand,

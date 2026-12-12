@@ -14,6 +14,7 @@
 import { calculusFunctions } from '../../../math/functions/calculus'
 import { complexFunctions } from '../../../math/functions/complex'
 import { constantFunctions } from '../../../math/functions/constants'
+import { differentialFunctions } from '../../../math/functions/differential'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
 import { linearFunctions } from '../../../math/functions/linear'
@@ -165,7 +166,8 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = lazy
 		...numberTheoryFunctions,
 		...constantFunctions,
 		...optimisationFunctions,
-		...sampleFunctions
+		...sampleFunctions,
+		...differentialFunctions
 	])
 ))
 

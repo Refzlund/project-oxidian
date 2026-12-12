@@ -17,11 +17,15 @@
 	  values section all use that. To show the result in the cell, write `{{$test = SUM(B4:B6)}}`.
 	→ NOTE: a named cell whose result is an error shows what is written with the error mark in the
 	  corner (the reason on hover), as any error cell has; ending in ` =`, the answer is the error's code.
+	→ KEY: typed maths (`$\frac12$`) is the number it works out to (`engine/typed-maths.ts`) but shows as
+	  written, drawn typeset: in the grid, copied as text, in CSV and in the values section (`shownValue`).
+	  Its number is what references, sorting, filters, raw CSV and xlsx use.
 */
 
 import { fillCss, strokeCss } from '../../shared/colors'
 import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
+import { wholeMaths } from '../variables/inline'
 import { tokenize } from './engine/tokens'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'
@@ -29,6 +33,8 @@ import { hasMarkdown } from './markdown-text'
 import { plainNumber } from '../math/coerce'
 import { isRich } from '../math/value'
 import { shownInCell } from '../math/value-text'
+import type { CellDisplay } from './number-format'
+import { inlineSpans } from '../variables/inline'
 
 /** Re-exported where it always lived, for its importers; it moved so the value core can use it without this module. */
 export { hasMarkdown }
@@ -106,7 +112,7 @@ export interface ShownText {
 export function shownText(input: string | undefined, value: CellValue, format: NumberFormat | undefined): ShownText {
 	const shape = splitInput(input)
 	if (!input || shape.kind !== 'formula' || (shape.name === undefined && !shape.query) || shape.braced) {
-		const { text, color } = isBusy(value) ? { text: busyText(value), color: undefined } : shownInCell(value, format)
+		const { text, color } = isBusy(value) ? { text: busyText(value), color: undefined } : shownValue(input, value, format)
 		return color ? { text, color, written: false } : { text, written: false }
 	}
 	const { start, end } = unwrapEmphasis(input)
@@ -114,6 +120,29 @@ export function shownText(input: string | undefined, value: CellValue, format: N
 	const text = input.slice(start, end).replace(/^\\(?=\$)/, '')
 	const answer = isBusy(value) ? busyText(value) : shownInCell(value, format).text
 	return shape.asks ? { text, answer, written: true } : { text, written: true }
+}
+
+/**
+ * A cell's value as the text it shows: typed maths that works out to a number as written (`$\frac12$`,
+ * drawn typeset), anything else in its number format.
+ * @param input - the cell's input as written
+ * @param format - the format the cell shows its value in (`effectiveFormat`)
+ * @param locale - a BCP 47 tag for separators and date order; default the device's
+ */
+export function shownValue(input: string | undefined, value: CellValue, format: NumberFormat | undefined, locale?: string): CellDisplay {
+	const maths = typeof value === 'number' ? typedMaths(input) : null
+	return maths === null ? shownInCell(value, format, locale) : { text: maths }
+}
+
+/**
+ * The formula a cell's input is wholly made of (`$\frac12$`, `**$$x^2$$**`), as written inside any emphasis
+ * round it; null for any other input, a formula kept as text by a leading `'` included.
+ */
+export function typedMaths(input: string | undefined): string | null {
+	if (!input || splitInput(input).kind !== 'literal') return null
+	const { start, end } = unwrapEmphasis(input)
+	const written = input.slice(start, end).trim()
+	return wholeMaths(written) === null ? null : written
 }
 
 /**
@@ -152,14 +181,39 @@ export function errorReason(value: CellValue): string | null {
 }
 
 /**
- * Whether a cell's text goes through Markdown: when it holds some (`hasMarkdown`) and its input isn't kept as
- * text by a leading `'` (`'__init__`, `'**x**` show exactly that; emphasis round the whole input still
- * draws, `**'x**`). The `'` is the one way to have a cell show its text as written, so its value stays exact.
+ * Whether a cell's text goes through Markdown: when it holds some (`hasMarkdown`) or maths (`holdsMaths`), and
+ * its input isn't kept as text by a leading `'` (`'__init__`, `'**x**` show exactly that; emphasis round the
+ * whole input still draws, `**'x**`). The `'` is the one way to have a cell show its text as written, so its
+ * value stays exact.
  * @param input - the cell's input as written
  * @param text - what the cell shows
  */
 export function shownAsMarkdown(input: string | undefined, text: string): boolean {
-	return !keptAsText(input) && hasMarkdown(text)
+	return !keptAsText(input) && (hasMarkdown(text) || holdsMaths(text))
+}
+
+/**
+ * Whether the grid draws a cell's text as Markdown (`shownAsMarkdown`): text, or typed maths shown as written
+ * whatever its number. Never a named cell's written input: `$x =` would read as a note's assignment.
+ * @param input - the cell's input as written
+ * @param shown - what the cell shows (`shownText`)
+ */
+export function drawnAsMarkdown(input: string | undefined, value: CellValue, shown: ShownText): boolean {
+	if (shown.written) return false
+	const isText = typeof value === 'string' || (typeof value === 'number' && typedMaths(input) !== null)
+	return isText && shownAsMarkdown(input, shown.text)
+}
+
+/**
+ * Whether cell text holds maths where Obsidian reads it: `$…$` as in a note's line (`inlineSpans`, so prices
+ * such as `$5 and $6` aren't), or `$$…$$`. Markdown draws it: the maths editor's static drawing while that is
+ * on, Obsidian's own otherwise. (Not in `hasMarkdown`, which also decides what the value core and Flash Fill
+ * treat as Markdown.)
+ * @param text - what the cell shows
+ */
+export function holdsMaths(text: string): boolean {
+	if (!text.includes('$')) return false
+	return /\$\$[^$]+\$\$/.test(text) || inlineSpans(text).some((span) => text[span.from] === '$')
 }
 
 /** Pixels of each border style. */

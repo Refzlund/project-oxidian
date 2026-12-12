@@ -11,17 +11,19 @@
 	→ KEY: both write a formula only where it would be drawn as a field (`opensField`): the note as the
 	  change would leave it must hold a formula exactly over what was written, which Live Preview draws
 	  (`drawsFormula`). That one test covers what each special case would: code, a `$` inside other maths
-	  (the closing `$$` of display maths typed by hand), `\$`, tables and callouts, Source mode, and a
-	  formula a field would damage.
+	  (the closing `$$` of display maths typed by hand), `\$`, tables, Source mode, and a formula a field
+	  would damage. (In a callout, the new formula's field floats under it: `floating-field.ts`.)
 	→ GOTCHA: Obsidian doesn't pair `$` as it types (its auto-pairing covers `( [ { ' "` and `* _ \``,
 	  Obsidian 1.15.1's app.js), so the second `$` is a key Oxidian sees.
 */
 
 import { EditorSelection, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { hostOfFormula, openField } from './field-widget'
+import type { MathfieldElement } from 'mathlive'
+import { blockMarks } from './contexts'
+import { fieldTarget, hostOfFormula, openField, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
-import { emptyInline, type TextChange } from './latex-edit'
+import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
 import { drawsFormula, mathsEditorConfig } from './live-preview'
 
 /** The user event of starting a formula: its own undo step. */
@@ -96,40 +98,88 @@ export function dollarDollar(): Extension {
 	})
 }
 
-/** What "Insert maths" writes: the change, where the new formula starts, and where its caret goes. */
+/** What "Insert maths" or a palette pick writes: the change, where the new formula starts, and where its caret goes. */
 export interface MathsInsertion {
 	change: TextChange
 	formulaFrom: number
-	caret: 'start' | 'end'
+	/** The field's start, its end, or its first box (a template from the palette). */
+	caret: 'start' | 'end' | 'box'
 }
 
 /**
- * @description What "Insert maths" writes at the main selection: on an empty line a display block, with
- * text selected on one line that text as a formula, otherwise an empty inline formula at the cursor;
- * each only where it would be drawn as a field (`opensField`).
+ * @description What "Insert maths" writes at the main selection: on an empty line (nothing but its quotes'
+ * and list items' marks) a display block inside them, with text selected on one line that text as a
+ * formula, otherwise an empty inline formula at the cursor;
+ * with `content` (a palette pick), a formula of it in place of the selection. Each only where it would
+ * be drawn as a field (`opensField`).
  * @param state - the editor's state
+ * @param content - the new formula's LaTeX, `#?` for each empty box; none for "Insert maths"
  * @returns the insertion; null where nothing can be inserted (several lines selected, code, maths,
- *   a table or callout, Source mode, a read-only note, a formula a field would damage)
+ *   a table, Source mode, a read-only note, a formula a field would damage)
  */
-export function insertMathsChange(state: EditorState): MathsInsertion | null {
+export function insertMathsChange(state: EditorState, content?: string): MathsInsertion | null {
 	const range = state.selection.main
 	const line = state.doc.lineAt(range.head)
+	const selected = state.doc.sliceString(range.from, range.to)
+	if (selected.includes('\n')) return null
+	const marks = blockMarks(line.text)
 	let insertion: MathsInsertion
-	if (range.empty && line.text.trim() === '') {
-		// As Obsidian's own "Insert math block" writes it.
-		insertion = { change: { from: line.from, to: line.to, insert: '$$\n\n$$' }, formulaFrom: line.from, caret: 'start' }
+	if (content !== undefined) {
+		// A box is an empty group in the note, as a field writes it (`latex-edit.ts`).
+		const latex = withoutPlaceholders(content.replaceAll('#?', '\\placeholder{}'))
+		const caret = content.includes('#?') ? 'box' : 'end'
+		insertion = { change: { from: range.from, to: range.to, insert: `$${latex}$` }, formulaFrom: range.from, caret }
+	} else if (range.empty && marks.after.trim() === '') {
+		// As Obsidian's own "Insert math block" writes it, inside the line's quotes and list items: their
+		// marks stay on the `$$` line, and its other lines start as a field writes them (`blockMarks`).
+		const opening = line.text.slice(0, line.text.length - marks.after.length)
+		const insert = `${opening}$$\n${marks.lineStart}\n${marks.lineStart}$$`
+		insertion = { change: { from: line.from, to: line.to, insert }, formulaFrom: line.from + opening.length, caret: 'start' }
 	} else if (range.empty) {
 		insertion = { change: { from: range.head, to: range.head, insert: `$${emptyInline}$` }, formulaFrom: range.head, caret: 'start' }
 	} else {
-		const selected = state.doc.sliceString(range.from, range.to)
-		if (selected.includes('\n')) return null
 		// Inline maths can't start or end with a space (Obsidian wouldn't read it as maths).
 		const from = range.from + selected.length - selected.trimStart().length
 		const latex = selected.trim() || emptyInline
 		insertion = { change: { from, to: from + selected.trim().length, insert: `$${latex}$` }, formulaFrom: from, caret: 'end' }
 	}
 	const { change, formulaFrom } = insertion
-	return opensField(state, change, { from: formulaFrom, to: formulaFrom + change.insert.length }) ? insertion : null
+	// The formula ends where the insertion does (a block's opening line may keep marks before it).
+	return opensField(state, change, { from: formulaFrom, to: change.from + change.insert.length }) ? insertion : null
+}
+
+/**
+ * @description Opens again the floating field of a formula whose field closed after the choice began (the
+ * palette's search took the focus, and the callout closed over the formula): the note gets the focus and
+ * its cursor goes to the formula, which opens the callout for it, so the formula's element is there to open
+ * the field from. Side effects: the focus, the selection, the floating field.
+ * @param view - the editor
+ * @param target - the field that had the focus when the choice began
+ * @returns the new field's target, the caret where it was; null when the target was no floating field, or
+ *   its formula is gone
+ */
+function reopenedFloating(view: EditorView, target: FieldTarget | null): FieldTarget | null {
+	if (!target || target.anchor === null) return null
+	const { anchor } = target
+	view.focus()
+	view.dispatch({ selection: EditorSelection.cursor(anchor), userEvent: 'select.maths' })
+	const formula = formulasOf(view.state).find((candidate) => candidate.from === anchor)
+	const host = formula && hostOfFormula(view, formula)
+	return host && openField(host, target.position) ? fieldTarget(view) : null
+}
+
+/**
+ * @description Writes an insertion and opens the new formula's field, in its first box for a template.
+ * Side effects: the note, and the field takes the focus (at once, or in the next frame once drawn).
+ */
+function applyInsertion(view: EditorView, { change, formulaFrom, caret }: MathsInsertion) {
+	view.dispatch({ changes: change, selection: EditorSelection.cursor(formulaFrom), userEvent: startUserEvent, scrollIntoView: true })
+	const open = () => {
+		if (!focusFormulaAt(view, formulaFrom, caret === 'end' ? 'end' : 'start')) return false
+		if (caret === 'box') fieldTarget(view)?.host.querySelector<MathfieldElement>('math-field')?.executeCommand('moveToNextPlaceholder')
+		return true
+	}
+	if (!open()) requestAnimationFrame(open)
 }
 
 /**
@@ -139,9 +189,40 @@ export function insertMathsChange(state: EditorState): MathsInsertion | null {
  */
 export function insertMaths(view: EditorView): boolean {
 	const insertion = insertMathsChange(view.state)
-	if (!insertion) return false
-	const { change, formulaFrom, caret } = insertion
-	view.dispatch({ changes: change, selection: EditorSelection.cursor(formulaFrom), userEvent: startUserEvent, scrollIntoView: true })
-	if (!focusFormulaAt(view, formulaFrom, caret)) requestAnimationFrame(() => focusFormulaAt(view, formulaFrom, caret))
-	return true
+	if (insertion) applyInsertion(view, insertion)
+	return !!insertion
+}
+
+/**
+ * @description Inserts maths into a field at its caret, the first new box selected, and gives the field the
+ * focus. Side effect: the field's value (its own listeners pass it on: a note's, a cell's).
+ * @param field - the field, on the page
+ * @param latex - the maths, `#?` for each empty box
+ * @returns whether MathLive inserted it
+ */
+export function insertIntoField(field: MathfieldElement, latex: string): boolean {
+	field.focus()
+	// As maths even with the caret in `\text{}` (MathLive inserts in the caret's mode otherwise).
+	return field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex', mode: 'math' })
+}
+
+/**
+ * @description Inserts maths (a palette pick) where the user is writing maths: at the caret of the field
+ * being edited, or of `target` (the field that was, opened again at its caret), the first new box
+ * selected; else as a new formula at the note's cursor (`insertMathsChange`), its field open in its
+ * first box. Side effects: the note, and the field has the focus.
+ * @param view - the editor
+ * @param latex - the maths, `#?` for each empty box
+ * @param target - the field that had the focus when the choice began, if any (`fieldTarget`)
+ * @returns whether it was inserted (not where no field can open: see `insertMathsChange`)
+ */
+export function insertLatex(view: EditorView, latex: string, target: FieldTarget | null = null): boolean {
+	const into = target?.host.isConnected ? target : (reopenedFloating(view, target) ?? fieldTarget(view))
+	if (into && openField(into.host, into.position)) {
+		const field = into.host.querySelector<MathfieldElement>('math-field')
+		if (field && insertIntoField(field, latex)) return true
+	}
+	const insertion = insertMathsChange(view.state, latex)
+	if (insertion) applyInsertion(view, insertion)
+	return !!insertion
 }

@@ -2,6 +2,7 @@ import { define, type FunctionDefinition } from '../sheets/engine/functions/defi
 import { functionDefinitions } from '../sheets/engine/functions/registry'
 import { err, toScalar, toText, type Matrix, type Scalar, type Value } from '../sheets/engine/values'
 import { busyError, isCellError } from '../sheets/model'
+import { noteJobAnswer } from './job-record'
 import { mathJobs } from './jobs'
 import { isRich } from './value'
 
@@ -29,7 +30,10 @@ export function jobValue(fn: string, args: unknown[]): Value {
 	const jobs = mathJobs()
 	if (!jobs) return err('#N/A', 'The maths engine isn’t running.')
 	const answer = jobs.result(fn, args)
-	if (answer.state === 'done') return formulaValue(answer.value)
+	if (answer.state === 'done') {
+		noteJobAnswer({ fn, args, answer: answer.value })
+		return formulaValue(answer.value)
+	}
 	if (answer.state === 'failed') return err('#VALUE!', answer.error)
 	return busyError(answer.job, answer.message)
 }

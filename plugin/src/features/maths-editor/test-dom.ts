@@ -40,6 +40,9 @@ export function useTestDom() {
 		FocusEvent: window.FocusEvent,
 		KeyboardEvent: window.KeyboardEvent,
 		InputEvent: window.InputEvent,
+		// MathLive makes both when it hands a paste on (`ModeEditor.onPaste`).
+		ClipboardEvent: window.ClipboardEvent,
+		DataTransfer: window.DataTransfer,
 		MutationObserver: window.MutationObserver,
 		ResizeObserver: window.ResizeObserver,
 		DocumentFragment: window.DocumentFragment,

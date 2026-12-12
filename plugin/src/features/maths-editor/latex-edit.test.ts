@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { blockRanges, formulaAt, formulasIn, latexRange, type TokenNode } from './formulas'
-import { emptyInline, fieldLatex, isRefused, lostTokens, minimalChange, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
+import { emptyInline, fieldLatex, isRefused, keepsTokens, minimalChange, withoutPlaceholders, withPlaceholders, writtenLatex } from './latex-edit'
 
 /** Token nodes as Obsidian's parser names them (classes joined by `_`). */
 const node = (name: string, from: number, to: number): TokenNode => ({ name, from, to })
@@ -67,20 +67,36 @@ describe('what a field can carry', () => {
 		for (const latex of ['50\\%', '\\definite', '\\left( x \\right)', '\\delta']) expect(isRefused(latex)).toBe(false)
 	})
 
-	test('lost tokens: commands, empty groups and characters a rewrite dropped; spaces and braces don’t count', () => {
-		expect(lostTokens('x^2 % c', 'x^2')).toEqual(['%', 'c'])
-		expect(lostTokens('\\newcommand{\\R}{\\mathbb{R}} \\R', '\\newcommand{\\mathbb{R}}\\R')).toEqual(['\\R'])
-		expect(lostTokens('\\color{red}{x}', '{x}')).toEqual(['\\color', 'r', 'e', 'd'])
-		expect(lostTokens('a{}b', 'ab')).toEqual(['{}'])
-		expect(lostTokens('x^2 + \\frac12', 'x^{2}+\\frac{1}{2}')).toEqual([])
-		expect(lostTokens('\\operatorname{tr}A', '\\operatorname{\\mathrm{tr}}A')).toEqual([])
+	test('kept tokens: a rewrite that drops a command, an empty group or a character loses it; spaces and braces don’t count', () => {
+		expect(keepsTokens('x^2 % c', 'x^2')).toBe(false)
+		expect(keepsTokens('\\newcommand{\\R}{\\mathbb{R}} \\R', '\\newcommand{\\mathbb{R}}\\R')).toBe(false)
+		expect(keepsTokens('\\color{red}{x}', '{x}')).toBe(false)
+		expect(keepsTokens('a{}b', 'ab')).toBe(false)
+		expect(keepsTokens('x^2 + \\frac12', 'x^{2}+\\frac{1}{2}')).toBe(true)
+		expect(keepsTokens('\\operatorname{tr}A', '\\operatorname{\\mathrm{tr}}A')).toBe(true)
+	})
+
+	test('kept tokens keep their order: a command moved is lost from its place', () => {
+		// (MathLive writes `\\tiny{x}+1` so after an edit at its end: `\\tiny` then sizes the `+`, not the x.)
+		expect(keepsTokens('\\tiny{x}+12', '{x}\\tiny+12')).toBe(false)
+		expect(keepsTokens('\\color{red}x+1', 'x\\color{red}+1')).toBe(false)
+		expect(keepsTokens('ab', 'ba')).toBe(false)
+		// Tokens added between the kept ones are fine.
+		expect(keepsTokens('(x)', '\\left(x\\right)')).toBe(true)
+		// A power and a subscript on one base, in either order: MathLive writes the subscript first.
+		expect(keepsTokens('x^2_1', 'x_1^2')).toBe(true)
+		expect(keepsTokens('\\int^{b}_{a} f', '\\int_{a}^{b}f')).toBe(true)
+		expect(keepsTokens('x^{2}_{1}+y', 'x_{1}^{2}+y')).toBe(true)
+		// …but only those two: a power after something else isn't moved.
+		expect(keepsTokens('x^2 y_1', 'x_1 y^2')).toBe(false)
 	})
 
 	test('primes count as MathLive writes them, so respelling them loses nothing, but dropping them does', () => {
-		expect(lostTokens("f'(x)", 'f^{\\prime}(x)')).toEqual([])
-		expect(lostTokens("f''+g'''", 'f^{\\doubleprime}+g^{\\doubleprime\\prime}')).toEqual([])
-		expect(lostTokens("f'", 'f')).toEqual(['^', '\\prime'])
-		expect(lostTokens("f''", "f'")).toEqual(['\\doubleprime'])
+		expect(keepsTokens("f'(x)", 'f^{\\prime}(x)')).toBe(true)
+		expect(keepsTokens("f''+g'''", 'f^{\\doubleprime}+g^{\\doubleprime\\prime}')).toBe(true)
+		expect(keepsTokens("f'", 'f')).toBe(false)
+		expect(keepsTokens("f''", "f'")).toBe(false)
+		expect(keepsTokens("f'_1", 'f_1^{\\prime}')).toBe(true)
 	})
 })
 
