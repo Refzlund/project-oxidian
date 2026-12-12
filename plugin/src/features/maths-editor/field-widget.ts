@@ -33,9 +33,10 @@ import { redo, undo } from '@codemirror/commands'
 import { EditorSelection } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
+import { noteLatex, withLineStarts, writtenIn } from './contexts'
 import { drawnRange, formulasOf } from './formula-state'
-import { formulaAt, latexRange, type Formula } from './formulas'
-import { fieldLatex, minimalChange, withoutPlaceholders, writtenLatex } from './latex-edit'
+import { formulaAt, type Formula } from './formulas'
+import { fieldLatex, minimalChange, withoutPlaceholders } from './latex-edit'
 import type { MathRuntime } from './mathlive-runtime'
 
 /** The class of a formula's element in the editor. */
@@ -91,7 +92,7 @@ const isEmpty = (field: MathfieldElement) => withoutPlaceholders(field.getValue(
 /** One formula, drawn as maths: static, or a field while edited. */
 export class MathsWidget extends WidgetType {
 	/**
-	 * @param latex - the formula's LaTeX as the note holds it (`latexRange`)
+	 * @param latex - the formula's LaTeX as the note holds it (`noteLatex`)
 	 * @param display - opened with `$$`
 	 * @param block - a display formula with its lines to itself, drawn as a block
 	 * @param selected - a selection in the note covers the whole formula
@@ -141,7 +142,7 @@ export class MathsWidget extends WidgetType {
 		const binding = state.binding
 		if (binding) {
 			binding.field.readOnly = this.readOnly
-			if (writtenLatex(binding.field.getValue('latex'), this.display) !== this.latex) giveNoteValue(dom, state, binding)
+			if (writtenIn(view, binding.field.getValue('latex'), this.display) !== this.latex) giveNoteValue(dom, state, binding)
 		} else if (changed) {
 			dom.replaceChildren(this.context.runtime.renderStatic(dom.ownerDocument, this.latex, this.display))
 		}
@@ -299,9 +300,10 @@ export function commitField(view: EditorView, host: HTMLElement, field: Mathfiel
 	const formula = formulaOfHost(view, host)
 	if (!formula) return false
 	const { doc } = view.state
-	const range = latexRange(formula, doc.sliceString(formula.innerFrom, formula.innerTo))
+	const range = noteLatex(doc, formula)
 	const before = doc.sliceString(range.from, range.to)
-	const change = minimalChange(before, writtenLatex(field.getValue('latex'), formula.display), range.from)
+	const written = withLineStarts(writtenIn(view, field.getValue('latex'), formula.display), range.lineStart)
+	const change = minimalChange(before, written, range.from)
 	if (!change) return false
 	view.dispatch({ changes: change, userEvent: fieldUserEvent })
 	return true

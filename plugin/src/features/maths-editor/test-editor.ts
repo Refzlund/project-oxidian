@@ -93,6 +93,8 @@ export interface EditorOptions {
 	before?: Extension[]
 	readOnly?: boolean
 	livePreview?: boolean
+	/** Where the editor goes (the page's body by default): a table cell's wrapper, say. */
+	parent?: HTMLElement
 }
 
 /** Switches a test editor's read-only state. */
@@ -120,7 +122,7 @@ export function editor(marked: string, options: EditorOptions = {}): View {
 			dollarDollar()
 		]
 	})
-	return new EditorView({ state, parent: window.document.body as unknown as HTMLElement })
+	return new EditorView({ state, parent: options.parent ?? (window.document.body as unknown as HTMLElement) })
 }
 
 /** The test document's body, typed as the DOM's. */

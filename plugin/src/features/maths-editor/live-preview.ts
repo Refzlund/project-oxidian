@@ -31,7 +31,8 @@ import { Facet, Prec, StateField, type EditorState, type Extension, type Range }
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import { hostOfFormula, MathsWidget, openField, type MathsWidgetContext } from './field-widget'
 import { blockField, blocksOf, drawnRange, formulaField, formulasOf } from './formula-state'
-import { formulaAt, latexRange, type BlockRange, type Formula } from './formulas'
+import { noteLatex } from './contexts'
+import { formulaAt, type BlockRange, type Formula } from './formulas'
 
 /** What the maths editor needs from its host. */
 export interface MathsEditorConfig extends MathsWidgetContext {
@@ -59,11 +60,8 @@ function blockOf(blocks: readonly BlockRange[], formula: Formula): BlockRange | 
 	return blocks.find((block) => block.from <= formula.from && formula.to <= block.to) ?? null
 }
 
-/** A formula's LaTeX as the note holds it (`latexRange`). */
-function latexOf(state: EditorState, formula: Formula): string {
-	const range = latexRange(formula, state.doc.sliceString(formula.innerFrom, formula.innerTo))
-	return state.doc.sliceString(range.from, range.to)
-}
+/** A formula's LaTeX as the note holds it, without a quote's or a list's marks (`noteLatex`). */
+const latexOf = (state: EditorState, formula: Formula): string => noteLatex(state.doc, formula).latex
 
 /**
  * @description Whether Oxidian draws a formula as its own maths (when the selection doesn't make it show
