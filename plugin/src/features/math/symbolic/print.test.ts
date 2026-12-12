@@ -4,10 +4,9 @@ import type { SymNode } from './node'
 import { noteSyntax, productSeparator, writesImplicitProducts } from './print'
 
 /*
-	Products written as the Maths notation task reads them (`6 $x^2`, `($x - 2)($x - 3)`), ready for when
-	that task's implicit products are on `next`. Until then `writesImplicitProducts` is off and every product
-	keeps its `*`: the round-trip tests (`arrange.test.ts`, `functions/symbolic.test.ts`) hold the printer to
-	what the parser reads today.
+	Products written as the Maths notation task reads them (`6 $x^2`, `($x - 2)($x - 3)`). The round-trip
+	tests (`arrange.test.ts`, `symbolic.test.ts`, `functions/symbolic.test.ts`) hold the printer to what the
+	parser reads.
 */
 
 const num = (value: number): SymNode => ({ type: 'value', value })
@@ -48,9 +47,15 @@ describe('implicit products, as Maths notation reads them', () => {
 		expect(between({ type: 'value', value: complex(0, 2) }, sym('x'))).toBe(' * ')
 	})
 
-	test('off, every product keeps its `*`; and it is off until Maths notation lands', () => {
+	test('on, as Maths notation is on `next`; off, every product would keep its `*`', () => {
+		expect(writesImplicitProducts).toBe(true)
+		expect(noteSyntax(bin('*', num(6), bin('^', sym('x'), num(2))), style)).toBe('6 $x^2')
 		expect(productSeparator(num(6), '6', sym('x'), '$x', false)).toBe(' * ')
-		expect(writesImplicitProducts).toBe(false)
-		expect(noteSyntax(bin('*', num(6), bin('^', sym('x'), num(2))), style)).toBe('6 * $x^2')
+	})
+
+	test('a sign joins as its number does: `-2.5($x + 1)`, as the parser reads it back', () => {
+		const negated = { type: 'unary', op: '-', operand: num(2.5) } as const
+		expect(noteSyntax(bin('*', negated, bin('+', sym('x'), num(1))), style)).toBe('-2.5($x + 1)')
+		expect(noteSyntax(bin('*', negated, sym('x')), style)).toBe('-2.5 $x')
 	})
 })

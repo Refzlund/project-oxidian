@@ -240,7 +240,7 @@ function tokens(text: string): Token[] {
  * numbers stay exact past 2^53; a decimal is a float; `5/6` stays a division (`arrange.ts` folds it).
  * @param names - the names `writeNerdamer` gave for `v0`, `v1`…
  * @throws Error when the answer holds something Oxidian can't read (a vector, an unknown function, `Infinity`)
- * @example readNerdamer('(-3+v0)*(-2+v0)', ['x']) // the tree of ($x - 3) * ($x - 2), as nerdamer orders it
+ * @example readNerdamer('(-3+v0)*(-2+v0)', ['x']) // the tree of ($x - 3)($x - 2), as nerdamer orders it
  */
 export function readNerdamer(text: string, names: readonly string[]): SymNode {
 	const list = tokens(text)

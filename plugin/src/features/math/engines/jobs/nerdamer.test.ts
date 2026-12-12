@@ -43,11 +43,11 @@ function run(job: keyof typeof jobs, text: string, ...more: string[]): string {
 }
 
 describe('the task’s examples', () => {
-	test('SIMPLIFY, EXPAND, FACTOR and SUBS answer as the task note shows (with `*` until Maths notation lands)', () => {
+	test('SIMPLIFY, EXPAND, FACTOR and SUBS answer as the task note shows', () => {
 		expect(run('nerdamer.simplify', '($x^2 - 1) / ($x - 1)')).toBe('$x + 1')
-		expect(run('nerdamer.simplify', '$x/2 + $x/3')).toBe('5 * $x / 6')
-		expect(run('nerdamer.expand', '($x + 2)^3')).toBe('$x^3 + 6 * $x^2 + 12 * $x + 8')
-		expect(run('nerdamer.factor', '$x^2 - 5 * $x + 6')).toBe('($x - 2) * ($x - 3)')
+		expect(run('nerdamer.simplify', '$x/2 + $x/3')).toBe('5 $x / 6')
+		expect(run('nerdamer.expand', '($x + 2)^3')).toBe('$x^3 + 6 $x^2 + 12 $x + 8')
+		expect(run('nerdamer.factor', '$x^2 - 5 * $x + 6')).toBe('($x - 2)($x - 3)')
 		expect(run('nerdamer.subs', '3^2 + 1')).toBe('10')
 	})
 })
@@ -58,40 +58,40 @@ describe('each job', () => {
 		expect(run('nerdamer.simplify', 'SQRT(8)')).toBe('2 * SQRT(2)')
 		expect(run('nerdamer.simplify', 'SQRT($x^2)')).toBe('ABS($x)')
 		expect(run('nerdamer.simplify', '-$x + 1')).toBe('-$x + 1')
-		expect(run('nerdamer.simplify', '1/$x + 1/$y')).toBe('($x + $y) / ($x * $y)')
-		expect(run('nerdamer.simplify', '($x^3 - $y^3) / ($x - $y)')).toBe('$x^2 + $x * $y + $y^2')
+		expect(run('nerdamer.simplify', '1/$x + 1/$y')).toBe('($x + $y) / ($x $y)')
+		expect(run('nerdamer.simplify', '($x^3 - $y^3) / ($x - $y)')).toBe('$x^2 + $x $y + $y^2')
 		expect(run('nerdamer.simplify', 'PI() / 4 * 2')).toBe('PI() / 2')
 		expect(run('nerdamer.simplify', 'SQRT(-4)')).toBe('2i')
 	})
 
 	test('a written decimal is exact: 0.5 is 1/2, as EXACTLY reads it', () => {
-		expect(run('nerdamer.simplify', '0.5 * $x + $x')).toBe('3 * $x / 2')
-		expect(run('nerdamer.factor', '0.5 * $x^2 - 0.5')).toBe('($x - 1) * ($x + 1) / 2')
+		expect(run('nerdamer.simplify', '0.5 * $x + $x')).toBe('3 $x / 2')
+		expect(run('nerdamer.factor', '0.5 * $x^2 - 0.5')).toBe('($x - 1)($x + 1) / 2')
 	})
 
 	test('EXPAND: products, powers, fractions term by term, complex numbers', () => {
-		expect(run('nerdamer.expand', '($x + $y)^2')).toBe('$x^2 + 2 * $x * $y + $y^2')
+		expect(run('nerdamer.expand', '($x + $y)^2')).toBe('$x^2 + 2 $x $y + $y^2')
 		expect(run('nerdamer.expand', '($a - $b) * ($a + $b)')).toBe('$a^2 - $b^2')
-		expect(run('nerdamer.expand', '-($x - 1)^2')).toBe('-$x^2 + 2 * $x - 1')
-		expect(run('nerdamer.expand', '3 * ($x - 1) / 4')).toBe('3 * $x / 4 - 3/4')
+		expect(run('nerdamer.expand', '-($x - 1)^2')).toBe('-$x^2 + 2 $x - 1')
+		expect(run('nerdamer.expand', '3 * ($x - 1) / 4')).toBe('3 $x / 4 - 3/4')
 		expect(run('nerdamer.expand', '($x + 1) / ($x - 1)')).toBe('$x / ($x - 1) + 1 / ($x - 1)')
 		expect(run('nerdamer.expand', '($x + 3i)^2')).toBe('$x^2 + 6i * $x - 9')
 	})
 
 	test('FACTOR: brackets in order, a common factor first, a minus kept before a bracket', () => {
-		expect(run('nerdamer.factor', '2 * $x^2 - 2')).toBe('2 * ($x - 1) * ($x + 1)')
-		expect(run('nerdamer.factor', '$x^3 - 1')).toBe('($x - 1) * ($x^2 + $x + 1)')
-		expect(run('nerdamer.factor', '1 - $x^2')).toBe('-($x - 1) * ($x + 1)')
-		expect(run('nerdamer.factor', '$a * $x^2 + 2 * $a * $x + $a')).toBe('$a * ($x + 1)^2')
+		expect(run('nerdamer.factor', '2 * $x^2 - 2')).toBe('2($x - 1)($x + 1)')
+		expect(run('nerdamer.factor', '$x^3 - 1')).toBe('($x - 1)($x^2 + $x + 1)')
+		expect(run('nerdamer.factor', '1 - $x^2')).toBe('-($x - 1)($x + 1)')
+		expect(run('nerdamer.factor', '$a * $x^2 + 2 * $a * $x + $a')).toBe('$a($x + 1)^2')
 		expect(run('nerdamer.factor', '$x^2 + 1')).toBe('$x^2 + 1')
 		expect(run('nerdamer.factor', '12')).toBe('2^2 * 3')
 	})
 
 	test('CANCEL: one fraction, what top and bottom share cancelled, the bottom’s leading term positive', () => {
 		expect(run('nerdamer.cancel', '($x^2 + 2 * $x + 1) / ($x^2 - 1)')).toBe('($x + 1) / ($x - 1)')
-		expect(run('nerdamer.cancel', '1/$x + 1/$y')).toBe('($x + $y) / ($x * $y)')
-		expect(run('nerdamer.cancel', '($x / 2 + 1) / $x')).toBe('($x + 2) / (2 * $x)')
-		expect(run('nerdamer.cancel', '(6 * $x + 6) / (4 * $x)')).toBe('(3 * $x + 3) / (2 * $x)')
+		expect(run('nerdamer.cancel', '1/$x + 1/$y')).toBe('($x + $y) / ($x $y)')
+		expect(run('nerdamer.cancel', '($x / 2 + 1) / $x')).toBe('($x + 2) / (2 $x)')
+		expect(run('nerdamer.cancel', '(6 * $x + 6) / (4 * $x)')).toBe('(3 $x + 3) / (2 $x)')
 		expect(run('nerdamer.cancel', '(1 - $x) / ($x^2 - 1)')).toBe('-1 / ($x + 1)')
 		expect(run('nerdamer.cancel', '1 / (1 - $x)')).toBe('-1 / ($x - 1)')
 		expect(run('nerdamer.cancel', '(2 * $x + 2) / (-4 * $x - 4)')).toBe('-1/2')
@@ -110,11 +110,11 @@ describe('each job', () => {
 	})
 
 	test('COLLECT: terms grouped by the unknown’s power, a negative power kept (nerdamer’s coeffs would drop it)', () => {
-		expect(run('nerdamer.collect', '$a * $x + $b * $x + $x^2 + $c', 'x')).toBe('$x^2 + ($a + $b) * $x + $c')
-		expect(run('nerdamer.collect', '($x + $a)^2', 'x')).toBe('$x^2 + 2 * $a * $x + $a^2')
+		expect(run('nerdamer.collect', '$a * $x + $b * $x + $x^2 + $c', 'x')).toBe('$x^2 + ($a + $b) $x + $c')
+		expect(run('nerdamer.collect', '($x + $a)^2', 'x')).toBe('$x^2 + 2 $a $x + $a^2')
 		expect(run('nerdamer.collect', '1/$x + $x', 'x')).toBe('$x + 1 / $x')
 		expect(run('nerdamer.collect', 'SIN($x) + $x', 'x')).toBe('$x + SIN($x)')
-		expect(run('nerdamer.collect', '$a * $y + $b', 'x')).toBe('$a * $y + $b')
+		expect(run('nerdamer.collect', '$a * $y + $b', 'x')).toBe('$a $y + $b')
 	})
 
 	test('an answer without an unknown is a number where it is one: a float, an exact fraction, i', () => {

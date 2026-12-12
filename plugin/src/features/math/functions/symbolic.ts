@@ -9,8 +9,8 @@
 
 	→ KEY: only these functions see unknowns (Math Q2). Anywhere else `$totl * 2 =` with `$totl` unassigned
 	  still says it isn't assigned, so a typo stays visible.
-	→ KEY: a written decimal is read exactly, as EXACTLY reads it: `SIMPLIFY(0.5 * $x + $x)` is `3 * $x / 2`,
-	  not `1.5 * $x`. A variable keeps its own value (a float stays a float), as in EXACTLY.
+	→ KEY: a written decimal is read exactly, as EXACTLY reads it: `SIMPLIFY(0.5 $x + $x)` is `3 $x / 2`,
+	  not `1.5 $x`. A variable keeps its own value (a float stays a float), as in EXACTLY.
 	→ KEY: none of these names is a Google Sheets function (`SUBSTITUTE` is Sheets' text function, hence
 	  SUBS); `registry-names.test.ts` keeps it so. EXPAND is an Excel function, so formulas using any of
 	  them export to xlsx as their values (`sheets/xlsx-write.ts`).
@@ -129,10 +129,10 @@ export const symbolicFunctions: FunctionDefinition[] = [
 		([node], bind) => treeJob('nerdamer.simplify', node, bind),
 		{ engine: 'worker' }
 	),
-	defineNodes('Math', 'EXPAND(expression)', 'The expression multiplied out: EXPAND(($x + 2)^2) is $x^2 + 4 * $x + 4.', ([node], bind) => treeJob('nerdamer.expand', node, bind), {
+	defineNodes('Math', 'EXPAND(expression)', 'The expression multiplied out: EXPAND(($x + 2)^2) is $x^2 + 4 $x + 4.', ([node], bind) => treeJob('nerdamer.expand', node, bind), {
 		engine: 'worker'
 	}),
-	defineNodes('Math', 'FACTOR(expression)', 'The expression as a product of factors: FACTOR($x^2 - 5 * $x + 6) is ($x - 2) * ($x - 3).', ([node], bind) => treeJob('nerdamer.factor', node, bind), {
+	defineNodes('Math', 'FACTOR(expression)', 'The expression as a product of factors: FACTOR($x^2 - 5 $x + 6) is ($x - 2)($x - 3).', ([node], bind) => treeJob('nerdamer.factor', node, bind), {
 		engine: 'worker'
 	}),
 	defineNodes('Math', 'COLLECT(expression, unknown)', 'The expression multiplied out, its terms grouped by their power of the unknown.', collect, { engine: 'worker' }),

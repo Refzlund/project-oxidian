@@ -4,16 +4,16 @@
 	──────────────────────────────
 	Three ways to write a `SymNode`:
 
-	| printer          | where                              | `$x^3 + 6 * $x^2` writes        |
+	| printer          | where                              | `$x^3 + 6 $x^2` writes          |
 	|------------------|------------------------------------|---------------------------------|
-	| `noteSyntax`     | a note's answer, the exact form    | `$x^3 + 6 * $x^2`, `\$` as Q4 asks |
-	| `markdownSyntax` | a cell that renders Markdown       | `\$x^3 + 6 \* \$x^2`            |
+	| `noteSyntax`     | a note's answer, the exact form    | `$x^3 + 6 $x^2`, `\$` as Q4 asks   |
+	| `markdownSyntax` | a cell that renders Markdown       | `\$x^3 + 6 \$x^2`               |
 	| `latexSyntax`    | rendered maths                     | `x^{3} + 6 \cdot x^{2}`          |
 
 	→ KEY: `noteSyntax` reads back as the same tree (`read.ts`), which is what makes it an expression's
 	  canonical text: two expressions are equal when it is (`math/compare.ts`).
-	→ NOTE: multiplication is written with an explicit `*` until the Maths notation task makes `6 $x^2`
-	  read as a product, so an inserted answer always calculates again; `writesImplicitProducts` switches.
+	→ NOTE: products are written as the Maths notation task reads them (`6 $x^2`, `($x - 2)($x - 3)`), with
+	  `*` only where it must stay (`2 * SQRT($x)`); `writesImplicitProducts` switches back to `*` everywhere.
 	→ GOTCHA: a part is bracketed exactly when the parser would otherwise read a different tree. Both
 	  sides of `-` and `/` matter (`a - (b - c)`), and `-$x^2` is `-($x^2)`, so `(-$x)^2` keeps its brackets.
 */
@@ -48,7 +48,7 @@ interface Printed {
 const dollarMark = '\u0000'
 
 /**
- * A tree as note maths: `$x^3 + 6 * $x^2`, in a style (a note's 12 digits, the exact form's every digit).
+ * A tree as note maths: `$x^3 + 6 $x^2`, in a style (a note's 12 digits, the exact form's every digit).
  * @param escapeDollar - for text written into a note: whether a `$` placed after this much of the text
  *   must be written `\$` (Math Q4); the caller joins the line before the answer and asks
  *   `shouldEscapeDollar` (`variables/escape.ts`). Without it every `$` stays as it is.
@@ -96,11 +96,11 @@ function nodeText(node: SymNode, style: TextStyle): Printed {
 
 /**
  * → KEY: whether products are written as the Maths notation task reads them (`6 $x^2`, `($x - 2)($x - 3)`)
- *   rather than with `*`. Off until that task's implicit products are on `next`: an answer must calculate
- *   again where it is inserted. Turning it on is this one line; the round-trip tests then hold the parser
+ *   rather than with `*`. On since that task's implicit products are on `next`: an answer must calculate
+ *   again where it is inserted, and the round-trip tests hold the parser
  *   to it.
  */
-export const writesImplicitProducts = false
+export const writesImplicitProducts = true
 
 /**
  * @description What goes between a product's two parts. With implicit products, Maths notation's rules
@@ -126,6 +126,8 @@ function operandEnding(node: SymNode, text: string): 'bracket' | 'unknown' | 'nu
 	if (text.endsWith(')')) return 'bracket'
 	if (node.type === 'symbol') return 'unknown'
 	if (node.type === 'value') return typeof node.value === 'number' ? 'number' : null
+	// A sign ends as its operand does: `-2.5` must join as the number `-2.5` it reads back as.
+	if (node.type === 'unary') return operandEnding(node.operand, text)
 	if (node.type === 'binary' && node.op === '*') return operandEnding(node.right, text)
 	if (node.type === 'binary' && node.op === '^') return 'power'
 	return null

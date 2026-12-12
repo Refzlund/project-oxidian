@@ -28,6 +28,16 @@ import type { SymBinaryOperator, SymNode } from './node'
 const symbolicOperators = new Set<string>(['+', '-', '*', '/', '^'])
 
 /**
+ * Note maths' written operators that are a function's call (`√$x` is `SQRT($x)`, `5!` is `FACT(5)`), by
+ * node type and operator. `∛` and `∜` aren't: they are real roots (`∛-8` is -2), which `^(1/3)` is not for
+ * a negative number, so like any other notation they are worked out, and refused around an unknown.
+ */
+const notationCalls = new Map([
+	['prefix √', 'SQRT'],
+	['postfix !', 'FACT']
+])
+
+/**
  * Which calls a tree keeps as calls, for a caller whose engine knows only some functions (the symbolic
  * functions, `math/functions/symbolic.ts`). A call it doesn't keep is worked out to its value where that
  * can be done: when it reads no unknown (`ROUND(2.567, 2)`), or when the function reads trees itself
@@ -91,6 +101,12 @@ export function symbolic(node: Node, bind: Binder, calls?: CallRule): SymNode | 
 				args.push(converted)
 			}
 			return { type: 'call', name: node.name, args }
+		}
+		case 'prefix':
+		case 'postfix': {
+			const name = notationCalls.get(`${node.type} ${node.op}`)
+			if (!name) return worked(node, bind)
+			return symbolic({ type: 'call', name, args: [node.operand], start: node.start, end: node.end }, bind, calls)
 		}
 		case 'equation':
 			return err('#VALUE!', 'An equation (==) is read by the function it is given to; it is not part of an expression.')

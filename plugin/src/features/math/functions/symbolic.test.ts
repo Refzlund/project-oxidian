@@ -108,27 +108,27 @@ async function answer(note: string): Promise<string> {
 }
 
 describe('in a note', () => {
-	test('the task’s examples (with `*` until Maths notation lands)', async () => {
+	test('the task’s examples', async () => {
 		expect(await answer('SIMPLIFY(($x^2 - 1) / ($x - 1)) =')).toBe('$x + 1')
-		expect(await answer('SIMPLIFY($x/2 + $x/3) =')).toBe('5 * $x / 6')
-		expect(await answer('EXPAND(($x + 2)^3) =')).toBe('$x^3 + 6 * $x^2 + 12 * $x + 8')
-		expect(await answer('FACTOR($x^2 - 5 * $x + 6) =')).toBe('($x - 2) * ($x - 3)')
+		expect(await answer('SIMPLIFY($x/2 + $x/3) =')).toBe('5 $x / 6')
+		expect(await answer('EXPAND(($x + 2)^3) =')).toBe('$x^3 + 6 $x^2 + 12 $x + 8')
+		expect(await answer('FACTOR($x^2 - 5 * $x + 6) =')).toBe('($x - 2)($x - 3)')
 		expect(await answer('SUBS($x^2 + 1, $x, 3) =')).toBe('10')
 	})
 
 	test('COLLECT and CANCEL', async () => {
-		expect(await answer('COLLECT($a * $x + $b * $x + $x^2 + $c, $x) =')).toBe('$x^2 + ($a + $b) * $x + $c')
+		expect(await answer('COLLECT($a * $x + $b * $x + $x^2 + $c, $x) =')).toBe('$x^2 + ($a + $b) $x + $c')
 		expect(await answer('CANCEL(($x^2 + 2 * $x + 1) / ($x^2 - 1)) =')).toBe('($x + 1) / ($x - 1)')
 	})
 
 	test('a variable assigned above is its value; one assigned nothing is an unknown (Math Q1)', async () => {
-		expect(await answer('**$a = 3**\n\nSIMPLIFY($a * $x + $x) =')).toBe('4 * $x')
-		expect(await answer('SIMPLIFY($a * $x + $x) =\n\n**$a = 3**')).toBe('$x * ($a + 1)')
+		expect(await answer('**$a = 3**\n\nSIMPLIFY($a * $x + $x) =')).toBe('4 $x')
+		expect(await answer('SIMPLIFY($a * $x + $x) =\n\n**$a = 3**')).toBe('$x($a + 1)')
 	})
 
 	test('a variable holding an expression is its tree, so answers build on each other', async () => {
 		expect(await answer('**$e = EXPAND(($x + 1)^2)**\n\nFACTOR($e) =')).toBe('($x + 1)^2')
-		expect(await answer('SIMPLIFY(EXPAND(($x + 1)^2) - $x^2) =')).toBe('2 * $x + 1')
+		expect(await answer('SIMPLIFY(EXPAND(($x + 1)^2) - $x^2) =')).toBe('2 $x + 1')
 	})
 
 	test('SUBS puts values in at once: they may be expressions, and may swap unknowns', async () => {
@@ -149,7 +149,7 @@ describe('in a note', () => {
 	})
 
 	test('a call nerdamer can’t take is worked out first where it can be, and refused around an unknown', async () => {
-		expect(await answer('SIMPLIFY(ROUND(2.567, 2) * $x) =')).toBe('2.57 * $x')
+		expect(await answer('SIMPLIFY(ROUND(2.567, 2) * $x) =')).toBe('2.57 $x')
 		expect(await answer('SIMPLIFY(ROUND($x, 2)) =')).toStartWith("error: ROUND can't be worked with symbolically around an unknown.")
 	})
 
@@ -160,6 +160,19 @@ describe('in a note', () => {
 		expect(await answer('SIMPLIFY(SQRT(8)) =')).toBe('2 * SQRT(2)')
 		// An unknown's value put in by SUBS is worked with as algebra does, past where Sheets' SQRT stops.
 		expect(await answer('SUBS(SQRT($x), $x, -4) =')).toBe('2i')
+	})
+
+	test('Maths notation inside: `√` is SQRT and `!` is FACT; `∛`, `∜`, π, e and implicit products as the parser reads them', async () => {
+		expect(await answer('SIMPLIFY(√$x * √$x) =')).toBe('$x')
+		expect(await answer('SIMPLIFY(2√8) =')).toBe('4 * SQRT(2)')
+		expect(await answer('SIMPLIFY(√-4 * $x) =')).toStartWith('error: Function SQRT parameter 1 value is negative')
+		expect(await answer('SIMPLIFY(5! $x) =')).toBe('120 $x')
+		expect(await answer('SIMPLIFY($x!) =')).toStartWith("error: FACT can't be worked with symbolically around an unknown.")
+		// Real roots (`∛-8` is -2) are worked out, and refused around an unknown.
+		expect(await answer('SIMPLIFY(∛-8 $x) =')).toBe('-2 $x')
+		expect(await answer('SIMPLIFY(∛$x) =')).toStartWith("error: This can't be part of an expression with an unknown in it")
+		expect(await answer('EXPAND(2($x + 1)($x - 1)) =')).toBe('2 $x^2 - 2')
+		expect(await answer('SIMPLIFY(e^$x * e^$x) =')).toBe('EXP(2 $x)')
 	})
 
 	test('a tree nerdamer can’t take is refused on the spot, before any job is asked', () => {
@@ -192,7 +205,7 @@ describe('in a note', () => {
 	test('an assignment holds the expression, saved in its exact text', async () => {
 		const { finalValues } = await evaluated('**$e = EXPAND(($x - 1)^2)**')
 		const value = (finalValues.get('e') as { value: Expression }).value
-		expect(noteText(value)).toBe('$x^2 - 2 * $x + 1')
+		expect(noteText(value)).toBe('$x^2 - 2 $x + 1')
 		expect(readExpression(exactText(value))?.node).toEqual(value.node)
 	})
 })
@@ -215,7 +228,7 @@ describe('Math Q2: only symbolic functions see unknowns, so a typo stays visible
 			},
 			(cell) => typeof cell === 'object' && cell !== null && 'error' in cell && cell.error === '#BUSY!'
 		)
-		expect(isRich(value) && noteText(value)).toBe('2 * $totl')
+		expect(isRich(value) && noteText(value)).toBe('2 $totl')
 	})
 })
 
@@ -233,16 +246,16 @@ describe('in `=` formulas, cells, drawings and charts', () => {
 	}
 
 	test('a `=` formula in a note reads unknowns as note maths does', async () => {
-		expect(await answer('=SIMPLIFY($x + $x)')).toBe('2 * $x')
-		expect(await answer('**$a = 5**\n\n=EXPAND(($x + $a)^2)')).toBe('$x^2 + 10 * $x + 25')
+		expect(await answer('=SIMPLIFY($x + $x)')).toBe('2 $x')
+		expect(await answer('**$a = 5**\n\n=EXPAND(($x + $a)^2)')).toBe('$x^2 + 10 $x + 25')
 	})
 
 	test('a cell: an unknown, a named cell’s value, and a note value read from outside', async () => {
 		const shown = (value: unknown) => (isRich(value) ? noteText(value) : value)
-		expect(shown(await cellValue({ A1: '=FACTOR($x^2-1)' }, 'A1'))).toBe('($x - 1) * ($x + 1)')
-		expect(shown(await cellValue({ A1: '$a =3', A2: '=SIMPLIFY($a*$x)' }, 'A2'))).toBe('3 * $x')
+		expect(shown(await cellValue({ A1: '=FACTOR($x^2-1)' }, 'A1'))).toBe('($x - 1)($x + 1)')
+		expect(shown(await cellValue({ A1: '$a =3', A2: '=SIMPLIFY($a*$x)' }, 'A2'))).toBe('3 $x')
 		const outside: ExternalResolver = { variable: (name) => (name === 'b' ? 4 : undefined), reference: () => null }
-		expect(shown(await cellValue({ A1: '=SIMPLIFY($b*$x)' }, 'A1', outside))).toBe('4 * $x')
+		expect(shown(await cellValue({ A1: '=SIMPLIFY($b*$x)' }, 'A1', outside))).toBe('4 $x')
 		expect(await cellValue({ A1: '=SUBS($x^2,$x,3)' }, 'A1')).toBe(9)
 		expect(await cellValue({ A1: '=SUBS($x/3,$x,1)' }, 'A1')).toEqual(exact(1n, 3n))
 	})
@@ -259,15 +272,15 @@ describe('in `=` formulas, cells, drawings and charts', () => {
 				},
 				(cell) => typeof cell === 'object' && cell !== null && 'error' in cell && cell.error === '#BUSY!'
 			)
-		expect(noteText((await read()) as Expression)).toBe('$b * $x')
+		expect(noteText((await read()) as Expression)).toBe('$b $x')
 		values.set('b', 3)
 		book.refreshExternal()
-		expect(noteText((await read()) as Expression)).toBe('3 * $x')
+		expect(noteText((await read()) as Expression)).toBe('3 $x')
 	})
 
 	test('a template cell reading its own name, and a named cell, are never unknowns', async () => {
 		const shown = (value: unknown) => (isRich(value) ? noteText(value) : value)
-		expect(shown(await cellValue({ A1: '{{$t = 2}} and {{=SIMPLIFY($t*$x)}}' }, 'A1'))).toBe('2 and 2 * $x')
+		expect(shown(await cellValue({ A1: '{{$t = 2}} and {{=SIMPLIFY($t*$x)}}' }, 'A1'))).toBe('2 and 2 $x')
 	})
 
 	test('a cell whose outside variable is an error stays that error, not an unknown', async () => {
@@ -303,13 +316,13 @@ describe('writing an answer into the note', () => {
 
 	test('`\\$` goes only where Obsidian would pair a `$` as maths (Math Q4), so the line holds no maths', async () => {
 		const { inserted, result } = await written('FACTOR(\\$x^2 - 1) =')
-		expect(inserted).toBe(' ($x - 1) * (\\$x + 1)')
+		expect(inserted).toBe(' ($x - 1)(\\$x + 1)')
 		expect(inlineSpans(result)).toEqual([])
 		// Unescaped, the two would pair into maths.
 		expect(inlineSpans(result.replace('(\\$x + 1)', '($x + 1)'))).not.toEqual([])
-		// Where nothing would pair (Obsidian's emphasis rules end the maths first), nothing is escaped.
-		const plain = await written('FACTOR(\\$x^2 - 5 * \\$x + 6) =')
-		expect(plain.inserted).toBe(' ($x - 2) * ($x - 3)')
+		// Where nothing would pair (one `$` in the answer, every one before it escaped), nothing is escaped.
+		const plain = await written('SIMPLIFY(\\$x + \\$x) =')
+		expect(plain.inserted).toBe(' 2 $x')
 		expect(inlineSpans(plain.result)).toEqual([])
 	})
 
@@ -319,7 +332,7 @@ describe('writing an answer into the note', () => {
 		const { answers } = await evaluated(`${above}\n${line}`)
 		const found = answers.at(-1)!
 		const inserted = answerToWrite(found, line, paragraphAbove([above], line), false)!
-		expect(inserted).toBe(' (\\$x - 1) * (\\$x + 1)')
+		expect(inserted).toBe(' (\\$x - 1)(\\$x + 1)')
 		expect(inlineSpans(`${above}\n${line}${inserted}`)).toEqual([])
 		// Without the line above, the first `$x` would pair with the `$a` into maths.
 		expect(inlineSpans(`${above}\n${line} ($x - 1) * (\\$x + 1)`)).not.toEqual([])
@@ -330,12 +343,12 @@ describe('writing an answer into the note', () => {
 		const { answers } = await evaluated('EXPAND(($x + 2)^3) =')
 		const shown = (answers[0].result as { value: Expression }).value
 		expect(readExpression(inserted)?.node).toEqual(shown.node)
-		expect(await answer(`EXPAND(${inserted.trim()}) =`)).toBe('$x^3 + 6 * $x^2 + 12 * $x + 8')
+		expect(await answer(`EXPAND(${inserted.trim()}) =`)).toBe('$x^3 + 6 $x^2 + 12 $x + 8')
 	})
 
 	test('in code nothing is escaped; a plain answer escapes every `$`, as before', async () => {
 		const { answers } = await evaluated('SIMPLIFY($x + $x) =')
-		expect(answerToWrite(answers[0], 'SIMPLIFY($x + $x) =', '', true)).toBe(' 2 * $x')
+		expect(answerToWrite(answers[0], 'SIMPLIFY($x + $x) =', '', true)).toBe(' 2 $x')
 		const plain = { query: answers[0].query, result: { value: '$5 or $6' } }
 		expect(answerToWrite(plain, '', '', false)).toBe(' \\$5 or \\$6')
 	})

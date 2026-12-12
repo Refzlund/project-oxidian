@@ -167,7 +167,7 @@ export function writtenAnswer(text: string, inCode = false): string {
 /**
  * @description What Tab or a click writes after a calculation's `=`: its spacing and its value. A rich value
  * (an expression `$x + 1`, a fraction) is written by `insertText`, which writes an unknown's `$` as `\$` only
- * where the note would read it as maths (Math Q4: `($x - 2) * (\$x - 3)`), so the answer reads as it shows;
+ * where the note would read it as maths (Math Q4: `($x - 2)(\$x - 3)`), so the answer reads as it shows;
  * any other value by `writtenAnswer`, every `$` escaped (text like `$5 or $6`).
  * @param lineBefore - the line's text before the answer
  * @param above - the lines above in its paragraph (`escape.ts` `paragraphAbove`), where an open `$` may be

@@ -21,8 +21,8 @@ function shown(nerdamerText: string, names: string[] = ['x'], factored = false):
 
 describe('the order and shape a person writes', () => {
 	test('a sum from the highest power down, constants last; several unknowns by total degree, then by name', () => {
-		expect(shown('8+12*v0+6*v0^2+v0^3')).toBe('$x^3 + 6 * $x^2 + 12 * $x + 8')
-		expect(shown('v0^2+2*v0*v1+v1^2', ['x', 'y'])).toBe('$x^2 + 2 * $x * $y + $y^2')
+		expect(shown('8+12*v0+6*v0^2+v0^3')).toBe('$x^3 + 6 $x^2 + 12 $x + 8')
+		expect(shown('v0^2+2*v0*v1+v1^2', ['x', 'y'])).toBe('$x^2 + 2 $x $y + $y^2')
 		expect(shown('v1^2+v0', ['x', 'y'])).toBe('$y^2 + $x')
 		expect(shown('2+v0+v0^-1')).toBe('$x + 2 + 1 / $x')
 		expect(shown('sin(v0)+v0*sin(v0)')).toBe('$x * SIN($x) + SIN($x)')
@@ -30,43 +30,43 @@ describe('the order and shape a person writes', () => {
 
 	test('like terms added up, as nerdamer does, so arranging what `arrange` wrote changes nothing', () => {
 		const arranged = (text: string) => noteSyntax(arrange(readExpression(text)!.node), plainStyle)
-		expect(arranged('$x + $x + 1 + 2')).toBe('2 * $x + 3')
+		expect(arranged('$x + $x + 1 + 2')).toBe('2 $x + 3')
 		expect(arranged('0.5 - PI() + PI()')).toBe('0.5')
 		expect(arranged('3 / (2 * (0.5 - PI() + PI()))')).toBe('3')
 		expect(arranged('$x * $y - $y * $x')).toBe('0')
 	})
 
 	test('a fraction’s coefficient split round its term, signs as subtraction or on the first part', () => {
-		expect(shown('(5/6)*v0')).toBe('5 * $x / 6')
-		expect(shown('-3/4+(3/4)*v0')).toBe('3 * $x / 4 - 3/4')
+		expect(shown('(5/6)*v0')).toBe('5 $x / 6')
+		expect(shown('-3/4+(3/4)*v0')).toBe('3 $x / 4 - 3/4')
 		expect(shown('-(-1+v0)')).toBe('-$x + 1')
 		expect(shown('-v0^2-v0')).toBe('-$x^2 - $x')
-		expect(shown('(-5/6)*v0+1')).toBe('-5 * $x / 6 + 1')
+		expect(shown('(-5/6)*v0+1')).toBe('-5 $x / 6 + 1')
 		expect(shown('1/2')).toBe('1/2')
 		expect(shown('-1/2')).toBe('-1/2')
 	})
 
 	test('negative powers in the denominator, x^(1/2) as SQRT, e^x as EXP, pi as PI()', () => {
-		expect(shown('(v1*v0)^-1*(v0+v1)', ['x', 'y'])).toBe('($x + $y) / ($x * $y)')
-		expect(shown('((1+v0)*(2+v0))^-1')).toBe('1 / (($x + 1) * ($x + 2))')
+		expect(shown('(v1*v0)^-1*(v0+v1)', ['x', 'y'])).toBe('($x + $y) / ($x $y)')
+		expect(shown('((1+v0)*(2+v0))^-1')).toBe('1 / (($x + 1)($x + 2))')
 		expect(shown('2*2^(1/2)')).toBe('2 * SQRT(2)')
 		expect(shown('v0^(-1/2)')).toBe('1 / SQRT($x)')
 		expect(shown('v0^(1/3)')).toBe('$x^(1/3)')
-		expect(shown('e^(2*v0)')).toBe('EXP(2 * $x)')
+		expect(shown('e^(2*v0)')).toBe('EXP(2 $x)')
 		expect(shown('e')).toBe('EXP(1)')
 		expect(shown('(1/2)*pi')).toBe('PI() / 2')
 		expect(shown('2^(-v0)')).toBe('2^-$x')
 	})
 
 	test('FACTOR’s shape: brackets in order, a minus kept before them, whole numbers’ powers kept', () => {
-		expect(shown('(-3+v0)*(-2+v0)', ['x'], true)).toBe('($x - 2) * ($x - 3)')
-		expect(shown('(1+v0)*(-1+v0)*(1+v0+v0^2)*(1-v0+v0^2)', ['x'], true)).toBe('($x - 1) * ($x + 1) * ($x^2 - $x + 1) * ($x^2 + $x + 1)')
+		expect(shown('(-3+v0)*(-2+v0)', ['x'], true)).toBe('($x - 2)($x - 3)')
+		expect(shown('(1+v0)*(-1+v0)*(1+v0+v0^2)*(1-v0+v0^2)', ['x'], true)).toBe('($x - 1)($x + 1)($x^2 - $x + 1)($x^2 + $x + 1)')
 		expect(shown('-(-1+v0)', ['x'], true)).toBe('-($x - 1)')
-		expect(shown('-(1+v0)*(-1+v0)', ['x'], true)).toBe('-($x - 1) * ($x + 1)')
+		expect(shown('-(1+v0)*(-1+v0)', ['x'], true)).toBe('-($x - 1)($x + 1)')
 		expect(shown('2^2*3', [], true)).toBe('2^2 * 3')
 		expect(shown('2^2*3', [])).toBe('12')
-		expect(shown('(1/4)*(-2+v0)*(2+v0)', ['x'], true)).toBe('($x - 2) * ($x + 2) / 4')
-		expect(shown('a*((1+x)^2)'.replaceAll('a', 'v0').replaceAll('x', 'v1'), ['a', 'x'], true)).toBe('$a * ($x + 1)^2')
+		expect(shown('(1/4)*(-2+v0)*(2+v0)', ['x'], true)).toBe('($x - 2)($x + 2) / 4')
+		expect(shown('a*((1+x)^2)'.replaceAll('a', 'v0').replaceAll('x', 'v1'), ['a', 'x'], true)).toBe('$a($x + 1)^2')
 	})
 
 	test('i: a multiple of i is written with its number (`1i`), its sign on the term', () => {
@@ -96,10 +96,10 @@ describe('the order and shape a person writes', () => {
 describe('COLLECT and CANCEL’s parts', () => {
 	test('collected by one unknown’s power, its coefficients bracketed, the rest left as terms', () => {
 		const tree = readNerdamer('v2+v0*v3+v1*v3+v3^2', ['a', 'b', 'c', 'x'])
-		expect(noteSyntax(collected(tree, 'x'), plainStyle)).toBe('$x^2 + ($a + $b) * $x + $c')
-		expect(noteSyntax(collected(readNerdamer('-v0*v1-v1+2', ['a', 'x']), 'x'), plainStyle)).toBe('(-$a - 1) * $x + 2')
+		expect(noteSyntax(collected(tree, 'x'), plainStyle)).toBe('$x^2 + ($a + $b) $x + $c')
+		expect(noteSyntax(collected(readNerdamer('-v0*v1-v1+2', ['a', 'x']), 'x'), plainStyle)).toBe('(-$a - 1) $x + 2')
 		expect(noteSyntax(collected(readNerdamer('v0^-1+v0+sin(v0)', ['x']), 'x'), plainStyle)).toBe('$x + SIN($x) + 1 / $x')
-		expect(noteSyntax(collected(readNerdamer('3*v0-v1', ['x', 'y']), 'x'), plainStyle)).toBe('3 * $x - $y')
+		expect(noteSyntax(collected(readNerdamer('3*v0-v1', ['x', 'y']), 'x'), plainStyle)).toBe('3 $x - $y')
 		expect(noteSyntax(collected(readNerdamer('0', []), 'x'), plainStyle)).toBe('0')
 	})
 
@@ -108,8 +108,8 @@ describe('COLLECT and CANCEL’s parts', () => {
 			const { numerator, denominator } = overOneDenominator(readNerdamer(text, names))
 			return `${noteSyntax(numerator, plainStyle)} | ${noteSyntax(denominator, plainStyle)}`
 		}
-		expect(parts('v0^-1+v1^-1', ['x', 'y'])).toBe('$x + $y | $x * $y')
-		expect(parts('(1/2)*v0^-1', ['x'])).toBe('1 | 2 * $x')
+		expect(parts('v0^-1+v1^-1', ['x', 'y'])).toBe('$x + $y | $x $y')
+		expect(parts('(1/2)*v0^-1', ['x'])).toBe('1 | 2 $x')
 		expect(parts('v0', ['x'])).toBe('$x | 1')
 	})
 
@@ -286,9 +286,9 @@ describe('properties of every arranged tree', () => {
 		const tree = readNerdamer('-(-1+v0)', ['x'])
 		const wrong: SymNode = { type: 'binary', op: '-', left: { type: 'symbol', name: 'x' }, right: { type: 'value', value: 1 } }
 		expect(agree(valueAt(tree, { x: 0.7 }), valueAt(wrong, { x: 0.7 }))).toBe(false)
-		// A sign on a number prints `-3 * $x`, which the reader reads as the number -3: a different tree.
+		// A sign on a number prints `-3 $x`, which the reader reads as the number -3: a different tree.
 		const signOnNumber: SymNode = { type: 'binary', op: '*', left: { type: 'unary', op: '-', operand: { type: 'value', value: 3 } }, right: { type: 'symbol', name: 'x' } }
-		expect(noteSyntax(signOnNumber, plainStyle)).toBe('-3 * $x')
+		expect(noteSyntax(signOnNumber, plainStyle)).toBe('-3 $x')
 		expect(Bun.deepEquals(readExpression('-3 * $x')?.node, signOnNumber, true)).toBe(false)
 	})
 })

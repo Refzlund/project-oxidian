@@ -5,17 +5,17 @@
 	nerdamer's answers come in its own order and shape (`8+12*x+6*x^2+x^3`, `(-3+x)*(-2+x)`,
 	`(y*x)^-1*(x+y)`, `(5/6)*x`). `arrange` turns one into the tree a person writes:
 
-	- a sum's terms from the highest power down, constants last (`$x^3 + 6 * $x^2 + 12 * $x + 8`); with
-	  several unknowns, by total degree and then by name (`$x^2 + 2 * $x * $y + $y^2`);
+	- a sum's terms from the highest power down, constants last (`$x^3 + 6 $x^2 + 12 $x + 8`); with
+	  several unknowns, by total degree and then by name (`$x^2 + 2 $x $y + $y^2`);
 	- a term as coefficient, then unknowns by name, then functions, then brackets; a fraction's coefficient
-	  split round the term (`5 * $x / 6`, not `5/6 * $x`); a negative power in the denominator
-	  (`($x + $y) / ($x * $y)`); `x^(1/2)` as `SQRT(x)`, `e^x` as `EXP(x)`;
+	  split round the term (`5 $x / 6`, not `5/6 * $x`); a negative power in the denominator
+	  (`($x + $y) / ($x $y)`); `x^(1/2)` as `SQRT(x)`, `e^x` as `EXP(x)`;
 	- a sign written as a subtraction (`$x - 3`), or on a leading term's first part (`-$x^2 + 1`).
 
 	→ KEY: the tree is the one the note parser reads back from its own printed text (`symbolic/read.ts`):
 	  a negative constant is a negative value, a fraction with no unknown is one exact value (`5/6`), a
-	  whole number past 2^53 is exact, and a sign sits on a product's first part (`-$x * $y` is
-	  `(-$x) * $y` to the parser). The round-trip tests hold it to that.
+	  whole number past 2^53 is exact, and a sign sits on a product's first part (`-$x $y` is
+	  `(-$x) $y` to the parser). The round-trip tests hold it to that.
 	→ NOTE: `factored` keeps the shape FACTOR asked for: a minus before a bracket stays there
 	  (`-($x - 1)`) and powers of whole numbers stay powers (`2^2 * 3`), where a sum would distribute
 	  and work them out.
@@ -329,7 +329,7 @@ const keyOf = (node: SymNode): string => noteSyntax(node, keyStyle)
 /** Plain string order, the same on every device (no locale). */
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
-/** How many unknowns' powers a tree holds: `$x^2 * $y` is 3; a number is 0, `1/$x` is -1. */
+/** How many unknowns' powers a tree holds: `$x^2 $y` is 3; a number is 0, `1/$x` is -1. */
 function degreeOf(node: SymNode): number {
 	switch (node.type) {
 		case 'symbol':
@@ -372,7 +372,7 @@ const factorDegree = (factor: Factor): number => (isReal(factor.exponent) ? asFl
 
 const termDegree = (term: Term): number => term.factors.reduce((total, factor) => total + factorDegree(factor), 0)
 
-/** The power of each unknown standing alone as a factor (`$x^2 * $y` → x 2, y 1). */
+/** The power of each unknown standing alone as a factor (`$x^2 $y` → x 2, y 1). */
 function unknownPowers(term: Term): Map<string, number> {
 	const powers = new Map<string, number>()
 	for (const factor of term.factors) {
@@ -405,7 +405,7 @@ function factorRank(base: SymNode): number {
 	return 3
 }
 
-/** The order of a term's factors (see `factorRank`); brackets by degree, then term by term (`($x - 2) * ($x - 3)`). */
+/** The order of a term's factors (see `factorRank`); brackets by degree, then term by term (`($x - 2)($x - 3)`). */
 function compareFactors(a: Factor, b: Factor): number {
 	const ranks = factorRank(a.base) - factorRank(b.base)
 	if (ranks !== 0) return ranks
@@ -539,7 +539,7 @@ const isZero = (term: Term): boolean => sign(term.coefficient.real) === 0
 /**
  * @description An answer's tree as a person writes it (see the header).
  * @param node - a tree as `readNerdamer` reads nerdamer's answer, or any tree of the same node types
- * @example arrange(readNerdamer('8+12*v0+6*v0^2+v0^3', ['x'])) // $x^3 + 6 * $x^2 + 12 * $x + 8
+ * @example arrange(readNerdamer('8+12*v0+6*v0^2+v0^3', ['x'])) // $x^3 + 6 $x^2 + 12 $x + 8
  */
 export function arrange(node: SymNode, options: ArrangeOptions = {}): SymNode {
 	const terms = combined(termsOf(node, options))
@@ -579,7 +579,7 @@ export function leadsNegative(node: SymNode): boolean {
 
 /**
  * @description COLLECT's answer: an expanded tree's terms grouped by their power of one unknown, highest
- * first, each power's coefficients summed in brackets: `($a + $b) * $x^2 + 3 * $x + $c`. Terms without that
+ * first, each power's coefficients summed in brackets: `($a + $b) $x^2 + 3 $x + $c`. Terms without that
  * unknown standing alone (`$c`, `SIN($x)`) stay terms of their own, where a power of 0 would go.
  * @param name - the unknown's name, without `$`
  */
@@ -631,12 +631,12 @@ export function collected(node: SymNode, name: string): SymNode {
 
 /**
  * @description The tree's numerator and denominator, each a tree, for CANCEL: a sum of fractions is put over
- * the product of its terms' denominators (`1/$x + 1/$y` is `($y + $x) / ($x * $y)`; CANCEL then cancels
+ * the product of its terms' denominators (`1/$x + 1/$y` is `($y + $x) / ($x $y)`; CANCEL then cancels
  * what they share).
  */
 export function overOneDenominator(node: SymNode): { numerator: SymNode; denominator: SymNode } {
 	const terms = combined(termsOf(node, {}))
-	// Each term as top over bottom; a fraction's denominator goes to the bottom too (`(1/2) * $x^-1` is 1 over 2 * $x).
+	// Each term as top over bottom; a fraction's denominator goes to the bottom too (`(1/2) * $x^-1` is 1 over 2 $x).
 	const split = terms.map(({ coefficient, factors }): { up: Term; down: Term } => {
 		const { real, imaginary } = coefficient
 		const [top, bottom] = real.kind === 'rational' ? [rational(real.num), rational(real.den)] : [real, one]
