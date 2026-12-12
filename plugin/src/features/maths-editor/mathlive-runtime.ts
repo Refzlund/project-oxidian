@@ -94,6 +94,12 @@ export interface MathRuntime {
 	renderStatic(doc: Document, latex: string, display: boolean): HTMLElement
 	/** Whether a field may take over the formula: nothing in it would be lost on the field's first edit. */
 	carries(latex: string): boolean
+	/**
+	 * Whether fields work in a document: only in the window MathLive was loaded in. A field is styled with
+	 * stylesheets MathLive constructs once, in that window, and a browser won't let another document's
+	 * elements adopt them (a pop-out window: open question 5). Static maths works everywhere.
+	 */
+	editsIn(doc: Document): boolean
 	/** The value (MathLive's `latex` format) a new field holds after `setValue(latex)`, to check one that had another value. */
 	fieldValue(latex: string): string
 	/**
@@ -149,6 +155,8 @@ export function ensureStyle(doc: Document, className: string, css: string): HTML
  */
 export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModule>, styles: RuntimeStyles): Promise<MathRuntime> {
 	const mathlive = await importMathLive()
+	// The document MathLive was loaded in, whose window holds its constructed stylesheets (`editsIn`).
+	const home = document
 	const { MathfieldElement: Field } = mathlive
 	Field.fontsDirectory = null
 	Field.soundsDirectory = null
@@ -281,6 +289,7 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			}
 			return known
 		},
+		editsIn: (doc) => doc === home,
 		configureField(configure) {
 			configurators.add(configure)
 			return () => configurators.delete(configure)

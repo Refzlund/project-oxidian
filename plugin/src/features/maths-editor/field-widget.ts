@@ -39,7 +39,7 @@ import type { FieldScope } from './field-scope'
 import { floatingPopover } from './floating-field'
 import { drawnRange, formulasOf } from './formula-state'
 import { formulaAt, type Formula } from './formulas'
-import { fieldLatex, minimalChange, withoutPlaceholders } from './latex-edit'
+import { emptyInline, fieldLatex, minimalChange, withoutPlaceholders } from './latex-edit'
 import type { MathRuntime } from './mathlive-runtime'
 
 /** The class of a formula's element in the editor. */
@@ -273,15 +273,18 @@ export function hostOfFormula(view: EditorView, formula: Formula): HTMLElement |
 }
 
 /**
- * @description Makes a formula's element a field (if it isn't one) and puts the focus in it.
+ * @description Makes a formula's element a field (if it isn't one) and puts the focus in it; in a window
+ * where fields don't work (`MathRuntime.editsIn`), shows its LaTeX for editing as text instead.
  * @param host - the widget's element
  * @param at - where the caret goes: the start, the end, an offset in the field (clamped to it), or the
  *   point pressed (viewport coordinates)
- * @returns whether a field took the focus (not in a read-only note)
+ * @returns whether the formula is now being edited: a field took the focus, or its LaTeX shows with the
+ *   note's cursor in it (never in a read-only note)
  */
 export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x: number; y: number }): boolean {
 	const state = hostStates.get(host)
 	if (!state || state.view.state.readOnly) return false
+	if (!state.context.runtime.editsIn(host.ownerDocument)) return editAsText(state.view, host, at === 'end' ? 'end' : 'start')
 	if (state.floating) return openFloatingField(host, state, typeof at === 'object' ? 'end' : at)
 	let field = state.binding?.field
 	if (!field) {
@@ -297,6 +300,25 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 	else if (typeof at === 'number') field.position = Math.min(at, field.lastOffset)
 	else field.position = field.getOffsetFromPoint(at.x, at.y)
 	cursorToFormula(state.view, host)
+	return true
+}
+
+/**
+ * @description Shows a formula's LaTeX for editing as text, as Obsidian's own Live Preview does: the note's
+ * cursor goes into it, which makes it step aside (`live-preview.ts`), and the note gets the focus. A new
+ * inline formula's `{}` is selected, to be typed over. Side effects: the selection, the focus.
+ * @param view - the editor
+ * @param host - the formula's element
+ * @param edge - which end of the LaTeX the cursor goes to
+ * @returns whether the formula was found
+ */
+function editAsText(view: EditorView, host: HTMLElement, edge: 'start' | 'end'): boolean {
+	const formula = formulaOfHost(view, host)
+	if (!formula) return false
+	const { from, to, latex } = noteLatex(view.state.doc, formula)
+	const selection = latex === emptyInline ? EditorSelection.range(from, to) : EditorSelection.cursor(edge === 'end' ? to : from)
+	view.dispatch({ selection, scrollIntoView: true, userEvent: 'select.maths' })
+	view.focus()
 	return true
 }
 

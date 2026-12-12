@@ -811,6 +811,47 @@ describe('the note’s value replacing an open field’s', () => {
 	})
 })
 
+describe('a pop-out window', () => {
+	/** A note's editor in a window of its own, as a pop-out window has it (MathLive was loaded in the main one). */
+	function popOut(marked: string) {
+		const other = new (window.constructor as unknown as new () => typeof window)()
+		expect(runtime.editsIn(other.document as unknown as Document)).toBe(false)
+		expect(runtime.editsIn(window.document as unknown as Document)).toBe(true)
+		return editor(marked, { parent: other.document.body as unknown as HTMLElement })
+	}
+
+	test('its formulas are drawn, and entered as LaTeX text: no field, the note’s cursor in the LaTeX', () => {
+		const view = popOut('Area |$x^2$ now')
+		expect(hostsOf(view).length).toBe(1)
+		expect(keyInNote(view, 'ArrowRight')).toBe(true)
+		expect(fieldsOf(view)).toEqual([])
+		expect(shown(view)).toBe('Area $|x^2$ now')
+		// The formula shows its text while the cursor is in it, as Obsidian's own does.
+		expect(hostsOf(view).length).toBe(0)
+		view.dispatch({ selection: { anchor: 0 } })
+		expect(hostsOf(view).length).toBe(1)
+		expect(keyInNote(view, 'ArrowRight')).toBe(false)
+		view.dispatch({ selection: { anchor: 14 } })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(false)
+		view.dispatch({ selection: { anchor: 10 } })
+		expect(keyInNote(view, 'ArrowLeft')).toBe(true)
+		expect(shown(view)).toBe('Area $x^2|$ now')
+		view.destroy()
+	})
+
+	test('a new formula from `$$` has its empty group selected, to be typed over', () => {
+		const view = popOut('Area |')
+		typeInNote(view, '$')
+		typeInNote(view, '$')
+		expect(view.state.doc.toString()).toBe('Area ${}$')
+		const { from, to } = view.state.selection.main
+		expect(view.state.sliceDoc(from, to)).toBe('{}')
+		typeInNote(view, 'x')
+		expect(view.state.doc.toString()).toBe('Area $x$')
+		view.destroy()
+	})
+})
+
 describe('a read-only note', () => {
 	test('no field opens: not by the arrow keys, not by a press', () => {
 		const view = editor('Area |$x$ now', { readOnly: true })
