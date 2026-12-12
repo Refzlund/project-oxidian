@@ -245,9 +245,9 @@ export class InlineSheet {
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments
-		const detach = ui.attach(comments, owner)
+		const stop = comments.showIn(owner)
 		this.#detachComments = () => {
-			detach()
+			stop()
 			pane.remove()
 			this.#session.host.comments = undefined
 			this.#comments = null

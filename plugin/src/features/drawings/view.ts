@@ -134,12 +134,13 @@ export class DrawingView extends TextFileView {
 
 	setViewData(data: string, _clear: boolean): void {
 		this.data = data
-		this.#textChanged()
 		this.#onDisk = data
 		this.#pending = false
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
+		// (Once the note is known: its comments follow the path, `comment-host.ts`.)
+		this.#textChanged()
 		this.#computeValues()
 	}
 
@@ -154,15 +155,18 @@ export class DrawingView extends TextFileView {
 		await super.onRename(file)
 		// Same drawing (undo history kept); only what shows its properties follows the new name.
 		// Obsidian calls this for every rename in the vault.
-		if (file === this.file) this.#session.path = file.path
+		if (file !== this.file) return
+		this.#session.path = file.path
+		// Its comments are the renamed note's (`comment-host.ts`).
+		this.#textChanged()
 	}
 
 	clear(): void {
 		this.data = ''
-		this.#textChanged()
 		this.#session.file = null
 		this.#session.path = null
 		this.#session.drawing = { version: 1, elements: [] }
+		this.#textChanged()
 	}
 
 	async save(clear?: boolean) {
@@ -219,7 +223,8 @@ export class DrawingView extends TextFileView {
 		const comments = new DrawingCommentHost({
 			ui,
 			owner: this.leaf,
-			path: () => this.file?.path ?? '',
+			// The note shown (none before Obsidian has read it, or after it is let go), following renames.
+			path: () => this.#session.path ?? '',
 			session: () => this.#session,
 			confirm: (message, action) => confirmChoice(this.app, { title: 'Delete comment pin', message, confirm: action }),
 			notify: (message) => new Notice(`Oxidian: ${message}`),
@@ -236,7 +241,7 @@ export class DrawingView extends TextFileView {
 		return { overlay: comments, comments }
 	}
 
-	/** `data` changed: what follows its comments section reads it again. */
+	/** `data` changed, or the note it is (another one, or renamed): what follows its comments section reads it again. */
 	#textChanged() {
 		for (const changed of [...this.#textListeners]) changed()
 	}

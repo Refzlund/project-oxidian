@@ -1,5 +1,8 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { join } from 'node:path'
 import type { TFile } from 'obsidian'
+import { compileRunes } from '../../testing/rune-modules'
+import type { CommentsStore as Store } from '../comments/store.svelte'
 import { parseCell } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -463,3 +466,68 @@ function applyAppend(text: string, line: CommentLine): string {
 	const edit = appendLines(text, [line])
 	return text.slice(0, edit.from) + edit.insert + text.slice(edit.to)
 }
+
+/*
+	The comments store keys a host by its path when it attaches (`CommentsStore.attach`), and Obsidian opens a
+	view before it reads the note into it: these use the REAL store, so a host attached under '' (or under the
+	old name after a rename) shows and saves nothing.
+*/
+
+const runes = await compileRunes(join(import.meta.dir, '../comments'), ['store'])
+const { CommentsStore } = await runes.load<{ CommentsStore: typeof Store }>('store')
+afterAll(() => runes.remove())
+
+/** A spreadsheet view opened with comments set up (before its note is read, as Obsidian does), over the real store. */
+async function openWithStore(notes: Record<string, string>, name: string) {
+	const store = new CommentsStore({ author: () => ({ by: 'p1', name: 'Ann' }), gate: () => null })
+	const attached: string[] = []
+	const ui = {
+		attach: (host: { path: string }) => {
+			attached.push(host.path)
+			return store.attach(host as never)
+		},
+		gate: () => null
+	}
+	const vault = fakeApp(notes)
+	const plugin = { settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true } }, onChange: () => () => {} }, comments: ui }
+	const view = new SheetView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} }) as InstanceType<typeof SheetView> & LoadsFiles
+	// (The comment layers are made in the view's own element.)
+	const element = () => ({ className: '', remove() {} })
+	Object.assign(view.contentEl, { ownerDocument: { createElement: element }, appendChild() {} })
+	await view.onOpen()
+	vault.watch(view)
+	await view.loadFile(vault.file(name))
+	/** The ids of the threads the store holds for `path`, or null when it holds nothing there. */
+	const threadsAt = (path: string) => store.fileFor(path)?.threads.map((t) => t.id) ?? null
+	return { vault, view, store, attached, threadsAt }
+}
+
+describe('the comments of the note shown (mutant: the host attached under the path it had when the view opened)', () => {
+	const withThread = (id: string) => `${noteText({ A1: '1' })}\n<!-- oxidian-comments\n{"type":"thread","id":"${id}","by":"p1","name":"Ann","at":"2026-12-01T10:00:00Z"}\n-->\n`
+
+	test('a thread is found under the note’s path once it is read, and nothing is kept under no path', async () => {
+		const { threadsAt, attached } = await openWithStore({ Budget: withThread('t0000001') }, 'Budget')
+		expect(threadsAt('Budget.md')).toEqual(['t0000001'])
+		expect(threadsAt('')).toBeNull()
+		expect(attached).toEqual(['Budget.md'])
+	})
+
+	test('renamed, its threads follow it to the new path', async () => {
+		const { vault, view, threadsAt } = await openWithStore({ Budget: withThread('t0000001') }, 'Budget')
+		const file = vault.file('Budget') as unknown as { path: string; basename: string }
+		file.path = 'Money/Budget 2026.md'
+		file.basename = 'Budget 2026'
+		await view.onRename(file as never)
+		expect(threadsAt('Money/Budget 2026.md')).toEqual(['t0000001'])
+		expect(threadsAt('Budget.md')).toBeNull()
+	})
+
+	test('another note opened in the same tab shows its own threads, and the first note’s are let go untouched', async () => {
+		const { vault, view, store, threadsAt } = await openWithStore({ Budget: withThread('t0000001'), Costs: withThread('t0000009') }, 'Budget')
+		const first = store.fileFor('Budget.md')!
+		await view.loadFile(vault.file('Costs'))
+		expect(threadsAt('Costs.md')).toEqual(['t0000009'])
+		expect(threadsAt('Budget.md')).toBeNull()
+		expect(first.threads.map((t) => t.id)).toEqual(['t0000001'])
+	})
+})

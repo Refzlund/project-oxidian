@@ -12,6 +12,9 @@
 	  which read the live `Axis` sizes: resizing a row or column moves the pins with it.
 	→ KEY: the anchors read the session's and the grid's runes, so a pane reading them (in a `$derived`) follows
 	  cell edits, tabs, resizes and scrolling without any event; `'text'` events say the note's text changed.
+	→ KEY: the UI is attached under the path of the note shown, only once one is (the view opens before
+	  Obsidian has read its note), and attached again under the new path when the view shows another note
+	  or its note is renamed (`showIn`, `textChanged`): the store knows a host by the path it attached with.
 	→ GOTCHA: copies of comments (paste, duplicating a tab) need their thread lines written too. `copyThread`
 	  answers at once with the new id, so the cells can carry it, and writes the lines a moment later, all
 	  copies of one change in one save. It refuses (null: the copy goes without the comment) when comments
@@ -65,7 +68,7 @@ export interface SheetCommentsDeps {
 	session: SheetSession
 	/** The content layer (put into the grid's sizer) and the pane layer (over the view's content). */
 	layers: { content: HTMLElement; pane: HTMLElement }
-	/** The note's path now (follows renames). */
+	/** The note's path now (follows renames); '' while no note is shown (nothing is attached then). */
 	path(): string
 	/** The note's text now. */
 	text(): string
@@ -97,14 +100,51 @@ export class SheetComments implements CommentHost, CellCommenting {
 	#copies: { from: string; to: string }[] = []
 	/** The thread ids in the note's text, read once per text. */
 	#threadIds: { text: string; ids: Set<string> } | null = null
+	/** Who the UI is attached for (`showIn`), and the path it is attached under now (null: not attached). */
+	#owner: object | null = null
+	#attached: string | null = null
+	#detach: (() => void) | null = null
 
 	constructor(deps: SheetCommentsDeps) {
 		this.#deps = deps
 		this.layers = deps.layers
 	}
 
+	/** The path the store knows this host by while attached (`#follow`); the note's path now otherwise. */
 	get path(): string {
-		return this.#deps.path()
+		return this.#attached ?? this.#deps.path()
+	}
+
+	/**
+	 * @description Shows comments for `owner` (the view's leaf, an embed's or block's component): the UI is
+	 *   attached under the note's path once there is one, and again whenever it changes (`textChanged`).
+	 * @returns what stops it, detaching the UI
+	 */
+	showIn(owner: object): () => void {
+		this.#owner = owner
+		this.#follow()
+		return () => {
+			this.#owner = null
+			this.#release()
+		}
+	}
+
+	/** Keeps the UI attached under the path of the note shown now (see `showIn`). */
+	#follow(): void {
+		const path = this.#deps.path()
+		if (!this.#owner || path === this.#attached) return
+		// (Detached under the path it was attached by, which `path` still answers until it's let go.)
+		this.#release()
+		if (!path) return
+		this.#attached = path
+		this.#detach = this.#deps.ui.attach(this, this.#owner)
+	}
+
+	/** Detaches the UI, if attached. */
+	#release(): void {
+		this.#detach?.()
+		this.#detach = null
+		this.#attached = null
 	}
 
 	get #session(): SheetSession {
@@ -154,8 +194,10 @@ export class SheetComments implements CommentHost, CellCommenting {
 		return () => this.#listeners.delete(changed)
 	}
 
-	/** The note's text changed (read, saved, or changed elsewhere). */
+	/** The note's text changed (read, saved, or changed elsewhere), or the note did (another one shown, or renamed). */
 	textChanged(): void {
+		// (Before the text is heard: the store would read the new note's text into the old path's threads.)
+		this.#follow()
 		for (const listener of [...this.#listeners]) listener('text')
 	}
 
