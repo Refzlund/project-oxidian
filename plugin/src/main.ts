@@ -34,7 +34,7 @@ export default class OxidianPlugin extends Plugin {
 	async onload() {
 		const needed = this.manifest.minAppVersion
 		if (needed && !requireApiVersion(needed)) {
-			new Notice(obsidianTooOld(apiVersion, needed), 0)
+			new Notice(obsidianTooOld(this.manifest.name, apiVersion, needed), 0)
 			return
 		}
 		const { startOxidian } = await import('./start')
@@ -51,14 +51,16 @@ export default class OxidianPlugin extends Plugin {
 }
 
 /**
- * @description What to tell someone whose Obsidian is older than Oxidian needs. Restarting is the usual fix: an
- *   Obsidian that hasn't been opened for a while has already downloaded its update and runs it from the next start.
+ * @description What to tell someone whose Obsidian is older than the plugin needs, in words that fit a computer and
+ *   a phone. Restarting often fixes it: on a computer, an Obsidian that hasn't been opened for a while may already
+ *   have downloaded its update, which it runs from the next start.
+ * @param plugin - the plugin's name as the plugin list shows it (the manifest's `name`)
  * @param running - the running Obsidian's version (`apiVersion`)
  * @param needed - the manifest's `minAppVersion`
  */
-function obsidianTooOld(running: string, needed: string): string {
+function obsidianTooOld(plugin: string, running: string, needed: string): string {
 	return (
-		`Oxidian needs Obsidian ${needed} or newer, and this is Obsidian ${running}, so Oxidian hasn't started. ` +
-		'Obsidian updates itself: quit Obsidian and open it again. If this message comes back, install the newest Obsidian from obsidian.md.'
+		`${plugin} needs Obsidian ${needed} or newer, and this is Obsidian ${running}, so it hasn't started. ` +
+		'Quit Obsidian and open it again, in case it has already downloaded an update. If this message comes back, install the newest Obsidian.'
 	)
 }

@@ -51,11 +51,11 @@ export function installIntoVault(options: InstallOptions): Plugin {
 			if (strays.length) {
 				this.error(`Not installed: the build must be main.js alone, but it also wrote ${strays.join(', ')}.`)
 			}
-			// A plugin that throws while loading isn't installed (Obsidian would only say "Failed to load"), in an
-			// Obsidian new enough nor in one older than its minAppVersion, which Obsidian loads it in all the same.
+			// A plugin that fails to load isn't installed (Obsidian would only say "Failed to load"): not in an Obsidian
+			// new enough, and not in one older than its minAppVersion, which Obsidian loads it in all the same.
 			const modes = manifest.minAppVersion ? [[], ['--older']] : [[]]
 			for (const mode of modes) {
-				const check = Bun.spawnSync([process.execPath, join(import.meta.dirname, 'load-check.ts'), mainJs, ...mode], {
+				const check = Bun.spawnSync([process.execPath, join(import.meta.dirname, 'load-check.ts'), mainJs, join(root, 'manifest.json'), ...mode], {
 					cwd: root,
 					stdout: 'pipe',
 					stderr: 'pipe'
