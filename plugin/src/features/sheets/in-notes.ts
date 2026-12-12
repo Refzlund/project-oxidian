@@ -1,4 +1,4 @@
-import type { Editor, Menu, TFile } from 'obsidian'
+import { Notice, type Editor, type Menu, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { registerEmbedHandler } from '../../shared/embeds'
 import type { VariablesService } from '../variables/service'
@@ -7,7 +7,7 @@ import { confirmChoice } from '../../shared/confirm-choice'
 import { Workbook } from './engine/workbook'
 import { hasSheetFlag, sheetLanguage } from './format'
 import { blockAsMarkdown, BlockSheet, SheetEmbed } from './inline-sheet'
-import { blockUnderCursor, insertSpreadsheet, tableUnderCursor, turnBlockIntoTable, turnTableIntoSpreadsheet } from './sheet-blocks'
+import { answersStillWorking, blockUnderCursor, insertSpreadsheet, tableUnderCursor, turnBlockIntoTable, turnTableIntoSpreadsheet } from './sheet-blocks'
 import { turnIntoTableQuestion } from './table-convert'
 import { marksOn } from '../formatting/commands'
 
@@ -50,7 +50,7 @@ export function registerSheetsInNotes(plugin: OxidianPlugin, cells: SheetCells, 
 	const blockToTable = async (editor: Editor, file: TFile | null | undefined) => {
 		const marks = marksOn()
 		const ok = await confirmChoice(app, turnIntoTableQuestion(marks))
-		if (ok) turnBlockIntoTable(editor, isSheetNote(file), calculate(file?.path ?? ''), blockAsMarkdown, marks)
+		if (ok && turnBlockIntoTable(editor, isSheetNote(file), calculate(file?.path ?? ''), blockAsMarkdown, marks) === 'waiting') new Notice(answersStillWorking)
 	}
 
 	plugin.addCommand({
