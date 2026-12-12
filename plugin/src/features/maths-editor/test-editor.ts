@@ -97,6 +97,8 @@ export interface EditorOptions {
 	parent?: HTMLElement
 	/** Whether a field shows the maths keyboard (`MathsWidgetContext.mathsKeyboard`); never by default. */
 	mathsKeyboard?: () => boolean
+	/** The fields' hold on Obsidian's hotkeys (`MathsWidgetContext.scope`); none by default. */
+	scope?: import('./field-scope').FieldScope
 }
 
 /** Switches a test editor's read-only state. */
@@ -122,7 +124,7 @@ export function editor(marked: string, options: EditorOptions = {}): View {
 			readOnlySwitch.of(EditorState.readOnly.of(!!options.readOnly)),
 			history(),
 			obsidianMaths,
-			mathsEditorExtension({ runtime, mathsKeyboard: options.mathsKeyboard ?? (() => false), mac: false, isLivePreview }),
+			mathsEditorExtension({ runtime, mathsKeyboard: options.mathsKeyboard ?? (() => false), mac: false, scope: options.scope, isLivePreview }),
 			dollarDollar()
 		]
 	})

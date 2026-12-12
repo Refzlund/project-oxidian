@@ -8,7 +8,18 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { Platform } = await import('obsidian')
+const obsidian = await import('obsidian')
+const { Platform } = obsidian
+
+/** Obsidian's `Scope`, as far as the fields' hold on hotkeys uses it: its parent and its keys. */
+class StandInScope {
+	keys: string[] = []
+	constructor(readonly parent?: unknown) {}
+	register(_modifiers: string[], key: string) {
+		this.keys.push(key)
+	}
+}
+mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope }))
 const { EditorState } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
 const { startMathsEditor } = await import('./index')
@@ -42,7 +53,8 @@ function fakePlugin() {
 		},
 		register: mock((disposer: () => void) => disposers.push(disposer)),
 		registerEditorExtension: mock((_extension: Extension) => {}),
-		registerMarkdownPostProcessor: mock((_processor: (el: HTMLElement) => void, _sortOrder?: number) => {})
+		registerMarkdownPostProcessor: mock((_processor: (el: HTMLElement) => void, _sortOrder?: number) => {}),
+		app: { scope: { app: true }, keymap: { scopes: [] as StandInScope[], pushScope(scope: StandInScope) { this.scopes.push(scope) }, popScope(scope: StandInScope) { this.scopes.splice(this.scopes.indexOf(scope), 1) } } }
 	}
 	started.push({ dispose: () => disposers.forEach((disposer) => disposer()) })
 	return { plugin, listeners }
@@ -96,6 +108,19 @@ describe('starting the maths editor', () => {
 		expect(listeners.size).toBe(1)
 		view.destroy()
 		expect(listeners.size).toBe(0)
+	})
+
+	test('a field holds the hotkeys that would change the note, in a scope under the app’s, given back on unload', async () => {
+		const { plugin } = await start()
+		const [[extensions]] = plugin.registerEditorExtension.mock.calls
+		const config = EditorState.create({ extensions }).facet(mathsEditorConfig)!
+		const { keymap } = plugin.app
+		config.scope!.enter()
+		expect(keymap.scopes.length).toBe(1)
+		expect(keymap.scopes[0].parent).toBe(plugin.app.scope)
+		expect(keymap.scopes[0].keys).toContain('b')
+		for (const [disposer] of plugin.register.mock.calls) disposer()
+		expect(keymap.scopes.length).toBe(0)
 	})
 
 	test('rendered Markdown’s maths (Reading view, embeds) is drawn by Oxidian, before Obsidian’s own', async () => {

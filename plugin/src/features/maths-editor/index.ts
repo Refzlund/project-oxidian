@@ -1,9 +1,10 @@
-import { editorLivePreviewField, Notice, Platform, type Editor } from 'obsidian'
+import { editorLivePreviewField, Notice, Platform, Scope, type Editor } from 'obsidian'
 import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type OxidianPlugin from '../../main'
 import { configureClipboard } from './clipboard'
 import { configureTyping } from './conversions'
+import { fieldScope } from './field-scope'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
@@ -74,14 +75,15 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 /**
  * @description Starts each part of the maths editor on a loaded runtime: typing conversions and copy and
  * paste in every field, the maths keyboard where it may show, maths drawn in rendered Markdown, and the
- * Live Preview editor, `$$` and the palette in every editor. Side effects: the runtime's field steps,
- * the keyboard's set-up (undone on unload), a Markdown post-processor, and the plugin's editor extensions.
+ * Live Preview editor, `$$`, the palette and the fields' hold on Obsidian's hotkeys in every editor. Side
+ * effects: the runtime's field steps, the keyboard's set-up (undone on unload), a Markdown
+ * post-processor, and the plugin's editor extensions.
  * @param plugin - the plugin (its settings are read as each field is made, and as they change)
  * @param runtime - MathLive, loaded
  * @param openPopover - draws the palette's popover (`openPalettePopover`)
  */
 export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']) {
-	const { settings } = plugin
+	const { settings, app } = plugin
 	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff)))
 	runtime.configureField(configureClipboard)
 	if (mayShowMathsKeyboard(inputDevice())) {
@@ -93,8 +95,15 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	// table's cells): all go through Obsidian's Markdown renderer.
 	plugin.registerMarkdownPostProcessor((el) => drawRenderedMaths(el, runtime), readingViewOrder)
 	const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
+	// Obsidian's hotkeys that would change the note, held while a field has the focus (and given back on unload).
+	const scope = fieldScope({
+		newScope: () => new Scope(app.scope),
+		pushScope: (held) => app.keymap.pushScope(held),
+		popScope: (held) => app.keymap.popScope(held)
+	})
+	plugin.register(() => scope.leave())
 	plugin.registerEditorExtension([
-		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, isLivePreview }),
+		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, scope, isLivePreview }),
 		dollarDollar(),
 		mathsPalette({
 			runtime,

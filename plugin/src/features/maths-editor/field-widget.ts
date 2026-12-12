@@ -35,6 +35,7 @@ import { EditorSelection, MapMode, type ChangeDesc } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
 import type { InsertOptions, MathfieldElement } from 'mathlive'
 import { noteLatex, withLineStarts, writtenIn } from './contexts'
+import type { FieldScope } from './field-scope'
 import { floatingPopover } from './floating-field'
 import { drawnRange, formulasOf } from './formula-state'
 import { formulaAt, type Formula } from './formulas'
@@ -54,6 +55,8 @@ export interface MathsWidgetContext {
 	mathsKeyboard: () => boolean
 	/** On macOS: Cmd, not Ctrl, is the undo key. */
 	mac: boolean
+	/** Holds Obsidian's hotkeys that would change the note while a field has the focus (`field-scope.ts`). */
+	scope?: FieldScope
 }
 
 /** The user event of a field's edits: joinable like typing (`input.type`), so a run of typing is one undo step. */
@@ -200,10 +203,15 @@ export class MathsWidget extends WidgetType {
 		return this.block ? 48 : -1
 	}
 
-	/** Undo or a deletion removed the formula while its field had the focus: the note gets it back. */
+	/**
+	 * Undo or a deletion removed the formula while its field had the focus: the note gets it back, and
+	 * Obsidian its hotkeys (a browser sends no `focusout` for a removed element).
+	 */
 	destroy(dom: HTMLElement): void {
-		const view = hostStates.get(dom)?.view
-		if (view && dom.contains(dom.ownerDocument.activeElement)) queueMicrotask(() => view.focus())
+		const state = hostStates.get(dom)
+		if (!state || !dom.contains(dom.ownerDocument.activeElement)) return
+		state.context.scope?.leave()
+		queueMicrotask(() => state.view.focus())
 	}
 }
 
@@ -597,13 +605,17 @@ function listenToHost(host: HTMLElement) {
 		{ capture: true }
 	)
 
-	// The field focused some other way (MathLive's own click handling, Tab from elsewhere).
+	// The field focused (also some other way: MathLive's own click handling, Tab from elsewhere): the note's
+	// cursor goes to the formula, and the field's keys are its own.
 	host.addEventListener('focusin', () => {
-		if (hostState().binding) cursorToFormula(hostState().view, host)
+		const { binding, view, context } = hostState()
+		if (!binding) return
+		cursorToFormula(view, host)
+		context.scope?.enter()
 	})
 
 	host.addEventListener('focusout', (event) => {
-		const { binding, view: editor } = hostState()
+		const { binding, view: editor, context } = hostState()
 		if (!binding) return
 		// A field replaced by a new one (see `giveNoteValue`) losing the focus isn't the formula being left.
 		if (event.target instanceof Element && event.target.localName === 'math-field' && event.target !== binding.field) return
@@ -611,6 +623,7 @@ function listenToHost(host: HTMLElement) {
 		// its system keyboard, which blurs the field to focus it again (`refocusField`).
 		if (!host.ownerDocument.hasFocus() || refocusing.has(binding.field)) return
 		if (event.relatedTarget instanceof Node && host.contains(event.relatedTarget)) return
+		context.scope?.leave()
 		commitField(editor, host, binding.field)
 		const formula = formulaOfHost(editor, host)
 		if (formula && !formula.display && isEmpty(binding.field) && !editor.state.readOnly) {
