@@ -203,7 +203,7 @@ function randomElement(random: () => number, i: number): DrawingElement {
 	if (kind === 'line') return { ...base, type: 'line', points: [[0, 0], [base.w, base.h], [base.w / 2, random() * base.h]] } as DrawingElement
 	if (kind === 'stroke') {
 		const points = Array.from({ length: 6 }, (_, k) => (k === 3 ? [random() * base.w, random() * base.h, random(), 1] : [random() * base.w, random() * base.h, random()]))
-		return { ...base, type: 'stroke', size: 2, points } as DrawingElement
+		return { ...base, type: 'stroke', size: 2, points } as unknown as DrawingElement
 	}
 	return { ...base, type: kind, ...(kind === 'text' ? { text: 'Note' } : {}) } as DrawingElement
 }
