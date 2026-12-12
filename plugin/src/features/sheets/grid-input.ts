@@ -578,9 +578,11 @@ export class GridInput {
 				clearSelection(session, 'contents')
 				return
 			case 'Escape':
+				// (One thing at a time: the armed Comment tool first.)
 				if (session.commentTool) {
 					e.preventDefault()
 					this.cancelComment()
+					return
 				}
 				if (stopFormatPainter(session)) e.preventDefault()
 				if (session.copied) {

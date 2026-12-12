@@ -1,0 +1,194 @@
+/*
+	`SheetComments` against stand-ins: a grid of 100×24 cells whose column widths can change, a session
+	holding a spreadsheet, the comments UI recording what it was asked, and a write that applies the change
+	to an in-memory note the way `SheetView.writeComments` does.
+*/
+
+import { describe, expect, test } from 'bun:test'
+import { applyEdits, readLines } from '@oxidian/comments/section'
+import { parseRange, type CellPosition, type CellRange } from './address'
+import { SheetComments, type SheetCommentWrite } from './comment-host'
+import { spreadsheetWith } from './engine/workbook-fixture'
+import type { Draft } from '../comments/host'
+import type { CellComment, Spreadsheet } from './model'
+
+/** A note's comments section holding one thread with one message. */
+const section = (thread: string) =>
+	[
+		'<!-- oxidian-comments',
+		`{"type":"thread","id":"${thread}","by":"p1","name":"Ann","at":"2026-12-01T10:00:00Z"}`,
+		`{"type":"message","id":"m${thread.slice(1)}","thread":"${thread}","by":"p1","name":"Ann","at":"2026-12-01T10:00:00Z","text":"Look"}`,
+		'-->'
+	].join('\n')
+
+/** A host over a stand-in grid and view; `widths` are the columns' widths (default 100). */
+function setUp(options: { comments?: Record<string, CellComment[]>; text?: string; refusal?: string | null; gate?: string | null } = {}) {
+	const widths: Record<number, number> = {}
+	const merges: CellRange[] = []
+	const width = (c: number) => widths[c] ?? 100
+	const start = (c: number) => Array.from({ length: c }, (_, i) => width(i)).reduce((a, b) => a + b, 0)
+	const s = spreadsheetWith({ A1: '1' })
+	for (const [cell, list] of Object.entries(options.comments ?? {})) s.cells.push({ sheet: 's1', cell, comments: list })
+	const session = { spreadsheet: s as Spreadsheet, sheetId: 's1', commentTool: false, showSheet(id: string) { this.sheetId = id } }
+	const grid = {
+		scroll: { top: 0, left: 0 },
+		scroller: null,
+		revealed: [] as CellPosition[],
+		get layout() {
+			const mergeAt = new Map<string, CellRange>()
+			for (const m of merges) for (let r = m.start.row; r <= m.end.row; r++) for (let c = m.start.col; c <= m.end.col; c++) mergeAt.set(`${r},${c}`, m)
+			return { mergeAt }
+		},
+		rectOf: (range: CellRange) => ({ x: 46 + start(range.start.col), y: 24 + range.start.row * 24, width: start(range.end.col + 1) - start(range.start.col), height: (range.end.row - range.start.row + 1) * 24 }),
+		reveal(at: CellPosition) {
+			this.revealed.push(at)
+		}
+	}
+	const asked = { drafts: [] as Draft[], toggles: 0 }
+	const ui = {
+		draft: (_host: unknown, draft: Draft) => void asked.drafts.push(draft),
+		toggle: () => void asked.toggles++,
+		shown: () => true,
+		gate: () => options.gate ?? null
+	}
+	const note = { text: options.text ?? '', writes: [] as SheetCommentWrite[] }
+	const later: (() => void)[] = []
+	let ids = 0
+	const host = new SheetComments({
+		ui: ui as never,
+		session: session as never,
+		layers: { content: {} as HTMLElement, pane: {} as HTMLElement },
+		path: () => 'Budget.md',
+		text: () => note.text,
+		cannotWrite: () => options.refusal ?? null,
+		write: async (change) => {
+			note.writes.push(change)
+			if (change.cells) session.spreadsheet = change.cells(session.spreadsheet)
+			note.text = applyEdits(note.text, change.section(note.text))
+		},
+		makeId: () => `n${String(++ids).padStart(7, '0')}`,
+		later: (task) => void later.push(task)
+	})
+	host.connect(grid as never)
+	return { host, session, grid, widths, merges, asked, note, runLater: async () => { for (const task of later.splice(0)) task(); await Bun.sleep(0) } }
+}
+
+describe('anchors through resizes (mutant: anchors not read from the grid’s live sizes)', () => {
+	test('a pin near the right edge stays that far from it as the column is widened, and is held inside as it shrinks', () => {
+		const { host, widths } = setUp({ comments: { B2: [{ thread: 't1', x: ['right', -14], y: ['top', 6] }] } })
+		expect(host.anchors()[0].at).toEqual({ x: 46 + 100 + 86, y: 54 })
+		widths[1] = 250
+		expect(host.anchors()[0].at).toEqual({ x: 46 + 100 + 236, y: 54 })
+		widths[1] = 10
+		expect(host.anchors()[0].at).toEqual({ x: 46 + 100, y: 54 })
+		// A column to its left widened: the pin moves with its cell.
+		widths[0] = 200
+		widths[1] = 100
+		expect(host.anchors()[0].at).toEqual({ x: 46 + 200 + 86, y: 54 })
+	})
+
+	test('a hidden column makes its comments offscreen', () => {
+		const { host, widths } = setUp({ comments: { B2: [{ thread: 't1' }] } })
+		widths[1] = 0
+		expect(host.anchors()[0].offscreen).toBe(true)
+	})
+})
+
+describe('placing a comment (mutant: the point stored from the wrong corner, or merged cells not anchored to their top-left)', () => {
+	test('a point in a cell opens a draft holding its nearest edges; nothing is written yet', () => {
+		const { host, asked, note } = setUp()
+		host.commentAt({ row: 1, col: 1 }, { x: 90, y: 4 })
+		expect(asked.drafts).toHaveLength(1)
+		expect(asked.drafts[0].spot).toEqual({ sheet: 's1', cell: 'B2', x: ['right', -10], y: ['top', 4] })
+		expect(asked.drafts[0].at).toEqual({ x: 46 + 190, y: 52 })
+		expect(note.writes).toEqual([])
+	})
+
+	test('on the whole cell: no edges, pointed at the top-right corner', () => {
+		const { host, asked } = setUp()
+		host.commentAt({ row: 0, col: 0 }, null)
+		expect(asked.drafts[0].spot).toEqual({ sheet: 's1', cell: 'A1' })
+		expect(asked.drafts[0].at).toEqual({ x: 146, y: 24 })
+	})
+
+	test('a covered cell of a merge places it on the merge’s top-left cell, measured on the whole merge', () => {
+		const { host, merges, asked } = setUp()
+		merges.push(parseRange('A1:B2')!)
+		host.commentAt({ row: 1, col: 1 }, { x: 150, y: 40 })
+		expect(asked.drafts[0].spot).toEqual({ sheet: 's1', cell: 'A1', x: ['right', -50], y: ['bottom', -8] })
+	})
+
+	test('sending it writes the thread’s lines and its anchor on the cell together', async () => {
+		const { host, asked, note, session } = setUp()
+		host.commentAt({ row: 1, col: 1 }, { x: 90, y: 4 })
+		await host.write({ section: () => [], anchor: { kind: 'add', thread: 'tnew0001', draft: asked.drafts[0] }, undoable: true })
+		expect(note.writes).toHaveLength(1)
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'B2')?.comments).toEqual([{ thread: 'tnew0001', x: ['right', -10], y: ['top', 4] }])
+	})
+
+	test('"Place again" takes the next pick instead of opening a draft, and moves the thread there', async () => {
+		const { host, asked, session } = setUp({ comments: { A1: [{ thread: 'told0001' }] } })
+		const picked = host.pick()
+		expect(session.commentTool).toBe(true)
+		host.commentAt({ row: 2, col: 2 }, null)
+		const draft = (await picked)!
+		expect(asked.drafts).toEqual([])
+		expect(session.commentTool).toBe(false)
+		await host.write({ section: () => [], anchor: { kind: 'add', thread: 'told0001', draft }, undoable: true })
+		const placed = session.spreadsheet.cells.filter((c) => c.comments?.length).map((c) => [c.cell, c.comments!.map((x) => x.thread)])
+		expect(placed).toEqual([['C3', ['told0001']]])
+	})
+
+	test('cancelling "Place again" answers null', async () => {
+		const { host } = setUp()
+		const picked = host.pick()
+		host.cancelPick()
+		expect(await picked).toBeNull()
+	})
+
+	test('deleting a thread takes its anchor off the cell', async () => {
+		const { host, session } = setUp({ comments: { B2: [{ thread: 'tdel0001' }] } })
+		await host.write({ section: () => [], anchor: { kind: 'remove', thread: 'tdel0001' }, undoable: true })
+		expect(session.spreadsheet.cells.some((c) => c.comments?.length)).toBe(false)
+	})
+})
+
+describe('copying threads for pasted cells (mutant: lines not written, written per copy, or copies made when comments can’t be written)', () => {
+	test('answers new ids at once and writes all their lines in one later write', async () => {
+		const { host, note, runLater } = setUp({ text: `Note\n\n${section('t0000001')}\n` })
+		const first = host.copyThread('t0000001')
+		const second = host.copyThread('t0000001')
+		expect(first).not.toBeNull()
+		expect(second).not.toBe(first)
+		expect(note.writes).toHaveLength(0)
+		await runLater()
+		expect(note.writes).toHaveLength(1)
+		expect(note.writes[0].cells).toBeUndefined()
+		const threads = readLines(note.text).filter((line) => line.type === 'thread').map((line) => line.id)
+		expect(threads).toEqual(['t0000001', first, second])
+		const messages = readLines(note.text).filter((line) => line.type === 'message')
+		expect(messages.map((m) => (m as { thread: string }).thread)).toEqual(['t0000001', first, second])
+		expect(new Set(messages.map((m) => m.id)).size).toBe(3)
+	})
+
+	test('refuses a thread whose lines the note doesn’t hold', () => {
+		const { host } = setUp({ text: section('t0000001') })
+		expect(host.copyThread('tmissing')).toBeNull()
+	})
+
+	test('refuses while the note can’t take comments, or the build gate holds them back', () => {
+		expect(setUp({ text: section('t0000001'), refusal: 'unclosed' }).host.copyThread('t0000001')).toBeNull()
+		expect(setUp({ text: section('t0000001'), gate: 'Waiting for 1 device to update' }).host.copyThread('t0000001')).toBeNull()
+	})
+})
+
+describe('revealing a thread', () => {
+	test('shows its tab and scrolls to its cell; a thread on no cell is not revealed', async () => {
+		const { host, session, grid } = setUp()
+		session.spreadsheet = { ...session.spreadsheet, cells: [...session.spreadsheet.cells, { sheet: 's2', cell: 'C4', comments: [{ thread: 'there001' }] }] }
+		expect(await host.reveal('there001')).toBe(true)
+		expect(session.sheetId).toBe('s2')
+		expect(grid.revealed).toEqual([{ row: 3, col: 2 }])
+		expect(await host.reveal('nowhere1')).toBe(false)
+	})
+})

@@ -96,7 +96,7 @@ export function cellOfThread(spreadsheet: Spreadsheet, thread: string): { sheet:
 	for (const cell of spreadsheet.cells) {
 		if (!cell.comments?.some((comment) => comment.thread === thread)) continue
 		const at = parseCell(cell.cell)
-		if (at) return { sheet: cell.sheet, at }
+		if (at) return { sheet: cell.sheet, at: { row: at.row, col: at.col } }
 	}
 	return null
 }
