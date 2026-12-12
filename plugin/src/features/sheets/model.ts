@@ -81,7 +81,44 @@ export interface CellData {
 	input?: string
 	style?: CellStyle
 	format?: NumberFormat
+	/**
+	 * The comment threads placed on the cell; each thread's conversation lives in the note's comments
+	 * section. An empty list says nothing and is never written (`withoutEmptyComments`).
+	 */
+	comments?: CellComment[]
 	[key: string]: unknown
+}
+
+/**
+ * One comment thread placed on a cell. Without `x` and `y` it is on the whole cell (a corner
+ * triangle); with them it is a pin at a point, each axis naming the cell edge it was nearest when
+ * placed and the distance from it in pixels, so it hugs that edge as the cell is resized.
+ *
+ * → NOTE: unknown keys are kept, so a newer version's fields survive an older one's edits.
+ */
+export interface CellComment {
+	/** The thread's id in the comments section. */
+	thread: string
+	x?: ['left' | 'right', number]
+	y?: ['top' | 'bottom', number]
+	[key: string]: unknown
+}
+
+/** A cell line without an empty `comments` list, which says nothing (the same line when there is none to drop). */
+export function withoutEmptyComments(cell: CellData): CellData {
+	if (!Array.isArray(cell.comments) || cell.comments.length) return cell
+	const { comments: _empty, ...rest } = cell
+	return rest as CellData
+}
+
+/**
+ * Two cells' comments as one list: all of `own`, then those of `added` on a thread `own` doesn't
+ * already place. Undefined when both are empty, so the field can be left out.
+ */
+export function unionComments(own: readonly CellComment[] | undefined, added: readonly CellComment[] | undefined): CellComment[] | undefined {
+	const threads = new Set((own ?? []).map((comment) => comment.thread))
+	const union = [...(own ?? []), ...(added ?? []).filter((comment) => !threads.has(comment.thread))]
+	return union.length ? union : undefined
 }
 
 /** A filter on one column, part of a sheet's filter. */
