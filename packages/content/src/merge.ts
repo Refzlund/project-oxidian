@@ -137,7 +137,7 @@ function mergeLines(base: string, ours: string, theirs: string): { text: string;
 		if (same(aC, baseC)) out.push(...bC);
 		else if (same(bC, baseC) || same(aC, bC)) out.push(...aC);
 		else {
-			const kept = baseC.length === 0 ? keepBothInsertions(aC, bC) : (keepCommentsAround(baseC, aC, bC) ?? keepCommentsAround(baseC, bC, aC));
+			const kept = baseC.length === 0 ? keepBothInsertions(aC, bC) : (keepCommentsAround(baseC, aC, bC) ?? keepCommentsAround(baseC, bC, aC) ?? keepBothCommentChanges(baseC, aC, bC));
 			if (!kept) return null;
 			out.push(...kept);
 			commentRule = true;
@@ -159,6 +159,20 @@ function keepBothInsertions(ours: string[], theirs: string[]): string[] | null {
 	if (oursComments && !isCommentInsertion(theirs)) return [...theirs, ...ours];
 	if (oursComments || isCommentInsertion(theirs)) return [...ours, ...theirs];
 	return null;
+}
+
+/**
+ * When both sides changed only comment lines in one place (one message edited on two offline devices, or edited
+ * on one and its thread deleted on the other): every changed line from both sides, ours first, each once.
+ * Folding keeps the later of two lines with one id, and a reply whose thread is gone brings the thread back, so
+ * nothing either side wrote is lost and no conflict copy is made. Null when anything but comment lines changed.
+ */
+function keepBothCommentChanges(base: string[], ours: string[], theirs: string[]): string[] | null {
+	const commentsOnly = (lines: string[]) => lines.length === 0 || isCommentInsertion(lines);
+	if (!isCommentInsertion(base) || !commentsOnly(ours) || !commentsOnly(theirs)) return null;
+	const kept: string[] = [];
+	for (const line of [...ours, ...theirs]) if (!kept.includes(line)) kept.push(line);
+	return kept;
 }
 
 /**

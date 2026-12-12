@@ -163,6 +163,16 @@ describe('merge3 comments rule', () => {
 		expect(merge3('a\nb\n', `a\n${T1}b\n`, 'a\nB\n')).toEqual({ text: `a\n${T1}B\n` });
 	});
 
+	test('one message edited on two offline devices keeps both lines; an edit racing a deleted thread keeps the edit', () => {
+		const ours = M1.replace('"hi"', '"hi from ours"');
+		const theirs = M1.replace('"hi"', '"hi from theirs"');
+		expect(merge3(section(T1, M1), section(T1, ours), section(T1, theirs))).toEqual({ text: section(T1, ours, theirs) });
+		// The thread was deleted on one side (every line of it gone) while the message was edited on the other:
+		// no conflict copy, and the edited message survives (folding brings its thread back).
+		const merged = merge3(section(T1, M1, R1), section(), section(T1, ours, R1));
+		expect('text' in merged && merged.text.includes(ours)).toBe(true);
+	});
+
 	test('the line-ending retry is used only for comments: other merges are unchanged', () =>
 		expect(merge3('a\nb', 'a\nbX', 'a\nb\nc')).toEqual({ conflict: true }));
 });
