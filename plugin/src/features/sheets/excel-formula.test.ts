@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { evaluate as noteEvaluate, type Resolver } from '../variables/expression'
+import { dateValue } from '../math/value'
 import { parseNoteMaths } from '../variables/note-syntax/notations'
 import { evaluate, type EvalContext } from './engine/evaluate'
 import type { Node } from './engine/parse'
@@ -203,7 +204,7 @@ describe('a one-language formula going out is written so Excel reads the same', 
 	})
 
 	test('note-only maths has no Excel formula, so the formula goes out as its value', () => {
-		for (const text of ['5 km', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', '1 % 3', 'what is 2 km in m', 'half of 2 km']) {
+		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', '1 % 3', 'what is 2 km in m', 'half of 2 km']) {
 			expect([text, toExcel(text)]).toEqual([text, null])
 		}
 	})
@@ -221,6 +222,13 @@ describe('a one-language formula going out is written so Excel reads the same', 
 			end: 10
 		}
 		expect(excelExpression(tree, text)).toBe('20%*150')
+	})
+
+	test('only a calendar date is a DATE: a time or a moment goes out as its value, even on a whole day', () => {
+		const valueNode = (value: Node & { type: 'value' }) => value
+		expect(excelExpression(valueNode({ type: 'value', value: dateValue(46380, 'date'), start: 0, end: 10 }), '2026-12-24')).toBe('DATE(2026,12,24)')
+		expect(excelExpression(valueNode({ type: 'value', value: dateValue(0, 'time'), start: 0, end: 5 }), '00:00')).toBeNull()
+		expect(excelExpression(valueNode({ type: 'value', value: dateValue(46380, 'datetime'), start: 0, end: 16 }), '2026-12-24 00:00')).toBeNull()
 	})
 })
 

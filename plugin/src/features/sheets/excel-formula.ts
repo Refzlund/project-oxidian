@@ -46,11 +46,6 @@ interface Edit {
 	text: string
 	/** Whether the character at `at` is replaced by `text` (else `text` goes in before it). */
 	replaces: boolean
-	/**
-	 * Orders edits at one offset: closing brackets first (innermost first), then opening ones (outermost
-	 * first), then a replacement, so brackets round nested nodes that share an edge compose.
-	 */
-	rank: number
 }
 
 /**
@@ -78,8 +73,8 @@ function bracketEdits(root: Node, text: string): Edit[] {
 	}
 	visit(root)
 	return bracketed.flatMap((node) => [
-		{ at: node.start, text: '(', replaces: false, rank: 1_000_000 - (node.end - node.start) },
-		{ at: node.end, text: ')', replaces: false, rank: -1_000_000 + (node.end - node.start) }
+		{ at: node.start, text: '(', replaces: false },
+		{ at: node.end, text: ')', replaces: false }
 	])
 }
 
@@ -115,7 +110,7 @@ function dateEdits(formula: string): Edit[] {
 	for (let i = 0; i + 4 < tokens.length; i++) {
 		const run = tokens.slice(i, i + 5)
 		if (!isDateShaped(run, formula)) continue
-		edits.push({ at: run[1].start, text: ' - ', replaces: true, rank: 0 }, { at: run[3].start, text: ' - ', replaces: true, rank: 0 })
+		edits.push({ at: run[1].start, text: ' - ', replaces: true }, { at: run[3].start, text: ' - ', replaces: true })
 		i += 4
 	}
 	return edits
@@ -130,16 +125,21 @@ function isDateShaped(run: Token[], formula: string): boolean {
 	return together && digits(year, 4) && minus(dash) && digits(month, 2) && minus(dash2) && digits(day, 2) && readDate(formula.slice(year.start, day.end)) !== null
 }
 
-/** The source with its edits made, in one pass. */
+/**
+ * The source with its edits made, in one pass. At one offset, closing brackets go in before opening ones: the
+ * brackets of nested nodes that share an edge (`((-2)^-2)^2`) are the same character, so only a node ending
+ * where another starts needs an order.
+ */
 function applyEdits(text: string, edits: readonly Edit[]): string {
 	const byOffset = new Map<number, Edit[]>()
 	for (const edit of edits) byOffset.set(edit.at, [...(byOffset.get(edit.at) ?? []), edit])
 
 	let out = ''
 	for (let i = 0; i <= text.length; i++) {
-		const here = (byOffset.get(i) ?? []).sort((a, b) => a.rank - b.rank)
+		const here = byOffset.get(i) ?? []
+		const inserted = here.filter((edit) => !edit.replaces).map((edit) => edit.text)
 		const replacement = here.find((edit) => edit.replaces)
-		for (const edit of here) if (!edit.replaces) out += edit.text
+		out += inserted.filter((bracket) => bracket === ')').join('') + inserted.filter((bracket) => bracket !== ')').join('')
 		if (i < text.length) out += replacement ? replacement.text : text[i]
 	}
 	return out
