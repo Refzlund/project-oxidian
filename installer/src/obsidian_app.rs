@@ -38,9 +38,26 @@ fn icon_path(icon: &str) -> Option<PathBuf> {
     Path::new(file).file_name().is_some_and(|n| n.eq_ignore_ascii_case("Obsidian.exe")).then(|| PathBuf::from(file))
 }
 
-/** @description Whether Obsidian is running (in a sandbox: never, as a running Obsidian can't touch it). */
+/**
+ * @description Whether Obsidian is running in THIS Windows session (in a sandbox: never, as a running
+ *   Obsidian can't touch it). Another signed-in user's Obsidian writes their own vault list, not this
+ *   user's, so it doesn't count. When Windows won't list processes, the answer is "running", so setup asks
+ *   rather than risk Obsidian overwriting the list.
+ */
 pub fn is_running(places: &Places) -> bool {
-    !places.sandboxed && win::process_running("Obsidian.exe")
+    if places.sandboxed {
+        return false;
+    }
+    match (win::processes(), win::current_session()) {
+        (Some(list), Some(session)) => obsidian_in_session(&list, session),
+        _ => true,
+    }
+}
+
+/// Whether `list` holds an Obsidian.exe in `session`. A process whose session Windows won't tell can't be
+/// this user's own (their processes always answer), so it doesn't count.
+fn obsidian_in_session(list: &[win::ProcessEntry], session: u32) -> bool {
+    list.iter().any(|p| p.exe_name.eq_ignore_ascii_case("Obsidian.exe") && p.session == Some(session))
 }
 
 /**
@@ -83,6 +100,14 @@ pub fn start(obsidian: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_obsidian_in_this_session_counts() {
+        let process = |name: &str, session: Option<u32>| win::ProcessEntry { exe_name: name.into(), session };
+        assert!(obsidian_in_session(&[process("explorer.exe", Some(1)), process("obsidian.EXE", Some(1))], 1));
+        assert!(!obsidian_in_session(&[process("Obsidian.exe", Some(2)), process("Obsidian.exe", None)], 1));
+        assert!(!obsidian_in_session(&[process("Obsidian Helper.exe", Some(1))], 1));
+    }
 
     #[test]
     fn the_executable_in_an_uninstall_icon() {

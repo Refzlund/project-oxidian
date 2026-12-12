@@ -91,6 +91,8 @@ describe('the setup program, against a local server', () => {
 
 		const run = await runSetup(box, installerFileName(target(code)));
 		expect(run.stderr).toContain('done:');
+		// The first question leads with the server's address, the one line the server can't word.
+		expect(run.stderr).toContain(`confirm → OK: The vault's server: ${world.server.url}  Arthur invited you to the Obsidian vault «Family: Home».`);
 		expect(run.exitCode).toBe(0);
 
 		const vault = box.at('Documents', 'Family Home 2');
@@ -105,7 +107,8 @@ describe('the setup program, against a local server', () => {
 
 		const list = await Bun.file(box.at('AppData', 'Roaming', 'obsidian', 'obsidian.json')).json();
 		expect(list.frame).toBe('hidden');
-		expect(list.vaults['0123456789abcdef']).toEqual({ path: 'C:\\Notes', ts: 1 });
+		// The person's own vault is kept exactly, still open: Obsidian reopens it beside the new one.
+		expect(list.vaults['0123456789abcdef']).toEqual({ path: 'C:\\Notes', ts: 1, open: true });
 		const added = Object.entries(list.vaults as Record<string, { path: string; open?: boolean }>).filter(([id]) => id !== '0123456789abcdef');
 		expect(added).toHaveLength(1);
 		expect(added[0][0]).toMatch(/^[0-9a-f]{16}$/);

@@ -16,11 +16,17 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
+use windows_sys::Win32::Security::WinTrust::{
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
+    WTD_UI_NONE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
@@ -71,26 +77,95 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
-/** @description Whether a process with this executable name (e.g. "Obsidian.exe") is running, for any user. */
-pub fn process_running(exe_name: &str) -> bool {
+/** A running process, as much of it as setup reads. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessEntry {
+    /** The executable's file name, e.g. "Obsidian.exe". */
+    pub exe_name: String,
+    /** The Windows session it runs in; None when Windows won't say (another user's protected process). */
+    pub session: Option<u32>,
+}
+
+/** @description The Windows session this program runs in (each signed-in user has their own). */
+pub fn current_session() -> Option<u32> {
+    session_of(unsafe { GetCurrentProcessId() })
+}
+
+fn session_of(pid: u32) -> Option<u32> {
+    let mut session = 0u32;
+    // SAFETY: a plain query into a local.
+    (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
+}
+
+/** @description Every running process, for every user; None when Windows won't list them. */
+pub fn processes() -> Option<Vec<ProcessEntry>> {
     // SAFETY: a process snapshot; the handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
-        // Can't tell: answer "running", so setup asks rather than risk Obsidian overwriting its vault list.
-        return true;
+        return None;
     }
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut found = false;
+    let mut list = Vec::new();
     // SAFETY: `entry` is a properly sized PROCESSENTRY32W for the snapshot's whole walk.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    while more && !found {
+    while more {
         let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-        found = OsString::from_wide(&entry.szExeFile[..len]).to_string_lossy().eq_ignore_ascii_case(exe_name);
+        let exe_name = OsString::from_wide(&entry.szExeFile[..len]).to_string_lossy().into_owned();
+        list.push(ProcessEntry { exe_name, session: session_of(entry.th32ProcessID) });
         more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
     }
     unsafe { CloseHandle(snapshot) };
-    found
+    Some(list)
+}
+
+/**
+ * @description The display name (the certificate's common name, e.g. "Dynalist Inc") of whoever signed
+ *   `file`, when Windows trusts its Authenticode signature: an unbroken file, a chain to a trusted root, and
+ *   a certificate that was valid when it signed (a timestamped signature outlives its certificate).
+ * @returns the signer's name, or the WinVerifyTrust error (e.g. TRUST_E_NOSIGNATURE, TRUST_E_BAD_DIGEST)
+ *
+ * → NOTE: revocation is not checked (WTD_REVOKE_NONE): a certificate authority that can't be reached would
+ *   otherwise stop setup. The signer's name is what this program relies on.
+ */
+pub fn authenticode_signer(file: &std::path::Path) -> std::result::Result<String, i32> {
+    let path = wide(file);
+    let mut file_info = WINTRUST_FILE_INFO { cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: path.as_ptr(), ..Default::default() };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        ..Default::default()
+    };
+    data.Anonymous.pFile = &mut file_info;
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+
+    // SAFETY: `data`, `file_info` and `path` outlive both calls; the state WinVerifyTrust keeps is released
+    // by the WTD_STATEACTION_CLOSE call below on every path.
+    let status = unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE as _, &mut action, &mut data as *mut WINTRUST_DATA as *mut c_void) };
+    let signer = if status != 0 {
+        Err(status)
+    } else {
+        // SAFETY: on success the state holds the provider data; signer 0's chain starts with its own certificate.
+        unsafe {
+            let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+            let signer = if provider.is_null() { null_mut() } else { WTHelperGetProvSignerFromChain(provider, 0, 0, 0) };
+            if signer.is_null() || (*signer).csCertChain == 0 || (*signer).pasCertChain.is_null() {
+                Err(-1)
+            } else {
+                let cert = (*(*signer).pasCertChain).pCert;
+                let mut name = [0u16; 512];
+                let len = CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, null(), name.as_mut_ptr(), name.len() as u32);
+                // `len` counts the terminating NUL; 1 means an empty name.
+                if len <= 1 { Err(-1) } else { Ok(String::from_utf16_lossy(&name[..len as usize - 1])) }
+            }
+        }
+    };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE as _, &mut action, &mut data as *mut WINTRUST_DATA as *mut c_void) };
+    signer
 }
 
 /** @description The clipboard's text, or None when it holds no text or another program has it open. */
@@ -185,4 +260,40 @@ fn registry_string(parent: HKEY, sub: &[u16], value: &str) -> Option<String> {
     }
     let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..len])).filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_test_runs_in_a_session_and_is_listed_in_it() {
+        let session = current_session().expect("a process knows its own session");
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let list = processes().expect("Windows lists processes");
+        assert!(list.iter().any(|p| p.exe_name.eq_ignore_ascii_case(&me) && p.session == Some(session)));
+    }
+
+    #[test]
+    fn an_unsigned_file_has_no_signer() {
+        // This test binary is not signed.
+        assert!(authenticode_signer(&std::env::current_exe().unwrap()).is_err());
+        let text = std::env::temp_dir().join(format!("oxidian-setup-unsigned-{}.exe", std::process::id()));
+        std::fs::write(&text, b"MZ not really a program").unwrap();
+        assert!(authenticode_signer(&text).is_err());
+        std::fs::remove_file(&text).unwrap();
+    }
+
+    /// Reads signatures only; nothing is run. Each file is skipped where it isn't installed.
+    #[test]
+    fn a_signed_file_names_its_signer() {
+        let git = std::path::Path::new(r"C:\Program Files\Git\bin\git.exe");
+        if git.is_file() {
+            assert_eq!(authenticode_signer(git).as_deref(), Ok("Johannes Schindelin"));
+        }
+        let obsidian = std::path::Path::new(r"C:\Program Files\Obsidian\Obsidian.exe");
+        if obsidian.is_file() {
+            assert_eq!(authenticode_signer(obsidian).as_deref(), Ok("Dynalist Inc"));
+        }
+    }
 }

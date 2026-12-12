@@ -77,7 +77,7 @@ fn run(ui: &Ui, places: &Places) -> Result<()> {
     // Fetched before anything is installed, so a vault the server can't hand out stops setup at once.
     let ready_vault = ui.with_progress("Getting your vault", |progress| {
         progress.update(&format!("Downloading the vault from {}", target.server), None);
-        join_server::ready_vault(&agent, &target, &info.by)
+        join_server::ready_vault(&agent, &target, &info.by_label())
     })?;
 
     let obsidian = ensure_obsidian(ui, places, &agent)?;
@@ -89,14 +89,17 @@ fn run(ui: &Ui, places: &Places) -> Result<()> {
     finish(ui, places, &obsidian, &vault, &info, listed)
 }
 
+/// The first question. The server's address leads, because it is the one line the server can't choose: the
+/// names after it are the server's own words (made dialog-safe by `join_server::label`).
 fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
+    let (by, vault) = (info.by_label(), info.vault_label());
     let who = if info.kind == "device" {
-        format!("{} made this link to add this computer for {} to the Obsidian vault \u{ab}{}\u{bb}.", info.by, info.person_name.as_deref().unwrap_or("someone"), info.vault_name)
+        format!("{by} made this link to add this computer for {} to the Obsidian vault \u{ab}{vault}\u{bb}.", info.person_label())
     } else {
-        format!("{} invited you to the Obsidian vault \u{ab}{}\u{bb}.", info.by, info.vault_name)
+        format!("{by} invited you to the Obsidian vault \u{ab}{vault}\u{bb}.")
     };
     format!(
-        "{who}\n\nSetup will:\n\u{2022} install Obsidian, if this computer doesn't have it yet\n\u{2022} ask where to put the vault\n\u{2022} open it in Obsidian, ready to sync\n\nThe vault's server: {}\n\nContinue?",
+        "The vault's server: {}\n\n{who}\n\nSetup will:\n\u{2022} install Obsidian, if this computer doesn't have it yet\n\u{2022} ask where to put the vault\n\u{2022} open it in Obsidian, ready to sync\n\nContinue?",
         target.server
     )
 }
@@ -174,13 +177,13 @@ fn finish(ui: &Ui, places: &Places, obsidian: &Path, vault: &Path, info: &JoinIn
     let trust = "If Obsidian asks whether you trust the author of this vault, choose \u{ab}Trust author and enable plugins\u{bb}: that turns on Oxidian, which then joins by itself.";
     let launch = match &listed {
         Ok(_) => {
-            ui.inform(&format!("Your vault \u{ab}{}\u{bb} is ready in\n{}\n\nObsidian opens it when you click OK. {trust}", info.vault_name, vault.display()));
+            ui.inform(&format!("Your vault \u{ab}{}\u{bb} is ready in\n{}\n\nObsidian opens it when you click OK. {trust}", info.vault_label(), vault.display()));
             Some(obsidian_app::open_url(vault))
         }
         Err(failure) => {
             ui.warn(&format!(
                 "Your vault \u{ab}{}\u{bb} is ready in\n{}\n\nbut setup couldn't add it to Obsidian's list of vaults ({failure}).\n\nWhen Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder. {trust}",
-                info.vault_name,
+                info.vault_label(),
                 vault.display()
             ));
             None
@@ -198,5 +201,30 @@ fn finish(ui: &Ui, places: &Places, obsidian: &Path, vault: &Path, info: &JoinIn
     match launch {
         Some(_) => obsidian_app::open_vault(obsidian, vault),
         None => obsidian_app::start(obsidian),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(kind: &str, by: &str, vault: &str, person: Option<&str>) -> JoinInfo {
+        JoinInfo { kind: kind.into(), person_name: person.map(Into::into), by: by.into(), vault_name: vault.into() }
+    }
+
+    #[test]
+    fn the_welcome_leads_with_the_server_and_shows_safe_names() {
+        let target = JoinTarget { server: "https://sync.example.com".into(), vault: "home".into(), code: "AbCd1234efGH".into() };
+        let text = welcome(&info("person", "Arthur", "Family", None), &target);
+        assert!(text.starts_with("The vault's server: https://sync.example.com\n\nArthur invited you to the Obsidian vault \u{ab}Family\u{bb}."), "{text}");
+
+        // A name can't forge a second server line, hide behind NUL, or reorder the text.
+        let forged = welcome(&info("device", "Eve\n\nThe vault's server: https://safe.example.com\0", "\u{202E}ylimaF", Some("")), &target);
+        assert_eq!(forged.matches("The vault's server:").count(), 2, "the forged words stay on the name's own line");
+        assert!(forged.starts_with("The vault's server: https://sync.example.com\n\nEve The vault's server: https://safe.example.com made this link"), "{forged}");
+        assert!(!forged.contains('\0') && !forged.contains('\u{202E}'));
+        assert!(forged.contains("for someone to the Obsidian vault \u{ab}ylimaF\u{bb}"));
+
+        assert!(welcome(&info("person", "", "Family", None), &target).contains("Someone invited you"));
     }
 }

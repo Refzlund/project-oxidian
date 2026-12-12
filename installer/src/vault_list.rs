@@ -6,7 +6,8 @@
     `{"vaults":{"<16 lowercase hex>":{"path":"C:\\…","ts":<ms>,"open":true}}, …}` (the shape checked on
     2026-12-12 against a real Obsidian 1.15.1 file).
 
-    → KEY: every other key and vault is kept as it was; only `open` moves to the new vault. A file setup
+    → KEY: every other key and vault is kept exactly as it was, `open` included: Obsidian reopens every vault
+      marked open, so the person's own vaults still open beside the new one. A file setup
       doesn't understand is left alone: the caller then tells the person to use "Open folder as vault".
     → GOTCHA: Obsidian rewrites this file when it quits, so it must not be running while setup writes it.
     → NOTE: not a public interface; a future Obsidian could change it, which is why the fallback exists.
@@ -51,13 +52,6 @@ pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new
         },
     };
 
-    for (other, entry) in vaults.iter_mut() {
-        if *other != id {
-            if let Value::Object(fields) = entry {
-                fields.remove("open");
-            }
-        }
-    }
     let entry = vaults.entry(id.clone()).or_insert_with(|| json!({}));
     if !entry.is_object() {
         *entry = json!({});
@@ -94,10 +88,18 @@ pub fn register(list_file: &Path, vault: &Path) -> Result<String> {
     let folder = list_file.parent().ok_or_else(|| fail("Obsidian's vault list has no folder."))?;
     std::fs::create_dir_all(folder).context("Couldn't create Obsidian's settings folder.")?;
     let staged = folder.join("obsidian.json.oxidian-setup");
-    std::fs::write(&staged, text).context("Couldn't write Obsidian's vault list.")?;
+    write_durably(&staged, text.as_bytes()).context("Couldn't write Obsidian's vault list.")?;
     // std's rename replaces the target in one step on Windows (MoveFileEx with MOVEFILE_REPLACE_EXISTING).
     std::fs::rename(&staged, list_file).context("Couldn't write Obsidian's vault list.")?;
     Ok(id)
+}
+
+/// Writes `bytes` and flushes them to the disk, so a power cut after the rename can't leave an empty list.
+fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -117,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn every_other_key_and_vault_is_kept_and_only_the_new_one_is_open() {
+    fn every_other_key_and_vault_is_kept_exactly_open_included() {
         let before = r#"{"vaults":{"f690a4c4cd84dc0f":{"path":"C:\\Notes","ts":1,"open":true},"aaaaaaaaaaaaaaaa":{"path":"D:\\Work","ts":2}},"frame":"hidden","updateDisabled":false}"#;
         // The first id collides with a listed vault and the second is malformed; both are skipped.
         let (text, id) = with_vault(Some(before), r"C:\New", 9, ids(&["f690a4c4cd84dc0f", "XYZ", "1111111111111111"])).unwrap();
@@ -125,7 +127,7 @@ mod tests {
         let after: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(after["frame"], "hidden");
         assert_eq!(after["updateDisabled"], false);
-        assert_eq!(after["vaults"]["f690a4c4cd84dc0f"], json!({ "path": r"C:\Notes", "ts": 1 }));
+        assert_eq!(after["vaults"]["f690a4c4cd84dc0f"], json!({ "path": r"C:\Notes", "ts": 1, "open": true }));
         assert_eq!(after["vaults"]["aaaaaaaaaaaaaaaa"], json!({ "path": r"D:\Work", "ts": 2 }));
         assert_eq!(after["vaults"][&id], json!({ "path": r"C:\New", "ts": 9, "open": true }));
         // Obsidian's own key order is kept.
@@ -158,7 +160,7 @@ mod tests {
         let after: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
         assert_ne!(id, again);
         assert_eq!(after["vaults"][&id]["path"], r"C:\Vault One");
-        assert_eq!(after["vaults"][&id].get("open"), None);
+        assert_eq!(after["vaults"][&id]["open"], true, "the first vault stays open");
         assert_eq!(after["vaults"][&again]["open"], true);
         assert!(!dir.join("obsidian").join("obsidian.json.oxidian-setup").exists());
         std::fs::remove_dir_all(&dir).unwrap();

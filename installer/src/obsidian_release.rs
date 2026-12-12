@@ -14,6 +14,12 @@
       `QuietUninstallString … /S`, electron-builder's layout). So `/S` is NSIS's silent switch, and
       `/currentuser` is electron-builder's per-user switch (nsisScriptGenerator.ts → isForCurrentUser):
       a per-user install in %LOCALAPPDATA%\Programs\Obsidian, with no administrator prompt.
+    → KEY: before it runs, the installer's Authenticode signature must be valid and its signer Obsidian's
+      company, "Dynalist Inc" (read 2026-12-12 with Get-AuthenticodeSignature from the published
+      Obsidian-1.15.1.exe: CN=Dynalist Inc, O=Dynalist Inc, issued by "Microsoft ID Verified CS EOC CA 03";
+      the installed Obsidian.exe is signed by the same name). The certificate itself is short-lived and
+      changes, so the NAME is checked, not a thumbprint. A new signer name means setup refuses and points at
+      obsidian.md, which fails safe.
 */
 
 use std::fs::File;
@@ -30,6 +36,9 @@ use crate::http::{self, Downloaded, JsonReply};
 use crate::ui::Progress;
 
 const RELEASES: &str = "https://api.github.com/repos/obsidianmd/obsidian-releases/releases";
+/** Whose Authenticode signature Obsidian's installer carries (Obsidian's company). */
+const OBSIDIAN_SIGNER: &str = "Dynalist Inc";
+
 /** Every Obsidian download must come from here (GitHub then redirects to its file storage). */
 const DOWNLOAD_PREFIX: &str = "https://github.com/obsidianmd/obsidian-releases/releases/download/";
 const MAX_INSTALLER: u64 = 1 << 30;
@@ -127,6 +136,8 @@ pub fn download_installer(agent: &Agent, asset: &Asset, dir: &Path, progress: &P
  *   installer stopped halfway leaves a broken Obsidian.
  */
 pub fn run_installer(installer: &Path, progress: &Progress) -> Result<()> {
+    progress.update("Checking Obsidian's signature", None);
+    check_signature(installer, crate::win::authenticode_signer(installer))?;
     progress.set_cancellable(false);
     progress.update("Installing Obsidian. This takes a minute or two.", None);
     // Command starts the installer directly (CreateProcessW): no shell parses these arguments.
@@ -135,6 +146,24 @@ pub fn run_installer(installer: &Path, progress: &Progress) -> Result<()> {
         return Err(fail(format!("Obsidian's installer stopped with code {}. Try installing Obsidian from obsidian.md, then run this setup again.", status.code().unwrap_or(-1))));
     }
     Ok(())
+}
+
+/**
+ * @description Accepts an installer only when Windows trusts its signature and the signer is Obsidian's.
+ * @param signer - what `win::authenticode_signer` said about `installer`
+ */
+fn check_signature(installer: &Path, signer: std::result::Result<String, i32>) -> Result<()> {
+    let refuse = |why: String| fail(format!("{why} so setup won't run it. Install Obsidian from obsidian.md, then run this setup again.\n\n({})", installer.display()));
+    match signer {
+        Ok(name) if is_obsidian_signer(&name) => Ok(()),
+        Ok(name) => Err(refuse(format!("Obsidian's installer is signed by \u{ab}{name}\u{bb}, not by Obsidian's maker ({OBSIDIAN_SIGNER}),"))),
+        Err(code) => Err(refuse(format!("Windows doesn't trust the signature on Obsidian's installer (error {code:#010x}),"))),
+    }
+}
+
+/// The signer's name as Obsidian's (case and a final "." aside: "Dynalist Inc." is the same company).
+fn is_obsidian_signer(name: &str) -> bool {
+    name.trim().trim_end_matches('.').eq_ignore_ascii_case(OBSIDIAN_SIGNER)
 }
 
 /// Writes through to a file while hashing what passes.
@@ -226,6 +255,36 @@ mod tests {
         let picked = pick_installer(std::slice::from_ref(&parsed)).unwrap();
         assert_eq!(picked.size, 339406872);
         assert!(picked.digest.as_deref().unwrap().starts_with("sha256:"));
+    }
+
+    #[test]
+    fn only_obsidians_signature_is_accepted() {
+        let file = Path::new(r"C:\Temp\Obsidian-1.15.1.exe");
+        assert!(check_signature(file, Ok("Dynalist Inc".into())).is_ok());
+        assert!(check_signature(file, Ok("Dynalist Inc.".into())).is_ok());
+        assert!(check_signature(file, Ok("DYNALIST INC".into())).is_ok());
+        for other in ["Dynalist Incorporated", "Obsidian", "Dynalist Inc Evil", ""] {
+            assert!(check_signature(file, Ok(other.into())).is_err(), "{other:?}");
+        }
+        // TRUST_E_NOSIGNATURE: an unsigned file.
+        let unsigned = check_signature(file, Err(0x800B0100u32 as i32)).unwrap_err().to_string();
+        assert!(unsigned.contains("0x800b0100"), "{unsigned}");
+    }
+
+    /// Windows' own check on real files (read only, nothing runs): an unsigned file and a file signed by
+    /// someone else are refused; the installed Obsidian, where there is one, carries the accepted signer.
+    #[test]
+    fn the_signature_check_on_real_files() {
+        let me = std::env::current_exe().unwrap();
+        assert!(check_signature(&me, crate::win::authenticode_signer(&me)).is_err());
+        let git = Path::new(r"C:\Program Files\Git\bin\git.exe");
+        if git.is_file() {
+            assert!(check_signature(git, crate::win::authenticode_signer(git)).is_err());
+        }
+        let obsidian = Path::new(r"C:\Program Files\Obsidian\Obsidian.exe");
+        if obsidian.is_file() {
+            assert!(check_signature(obsidian, crate::win::authenticode_signer(obsidian)).is_ok());
+        }
     }
 
     #[test]
