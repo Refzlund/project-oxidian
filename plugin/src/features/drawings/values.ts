@@ -1,5 +1,5 @@
 import type { Answer, Evaluation } from '../variables/evaluate'
-import { evaluate, formatValue, parseExpression, toNumber, type Resolver, type Result } from '../variables/expression'
+import { evaluate, formatValue, parseExpression, toNumber, type Result } from '../variables/expression'
 import { withVolatile, type VolatilePlaces } from '../variables/volatile'
 import type { DrawingScan, Scan } from '../variables/scan'
 import { isColor } from '../../shared/colors'
@@ -41,12 +41,9 @@ export function drawingValues(drawing: DrawingScan, evaluation: Evaluation, vola
  * @param element - the shape's id: two shapes with the same expression read RAND apart
  */
 export function bindingResult(expression: string, values: Pick<DrawingValues, 'at' | 'evaluation' | 'volatileAt'>, element = ''): Result {
-	const resolver: Resolver = {
-		variable: (name) => values.evaluation.valueAt(name, values.at),
-		reference: (target) => values.evaluation.resolve(target, values.at),
-		// `{{=…}}` and `{{$x = …}}` in a setting: worked out as the note works them out at that place.
-		calculation: (target) => values.evaluation.resolve(target, values.at)
-	}
+	// As a calculation at the drawing's end reads the note: `{{=…}}` worked out there, and a `$x` nothing
+	// assigns an unknown to a symbolic function (`SUBS($x^2, $x, 3)`).
+	const resolver = values.evaluation.resolverAt(values.at)
 	return withVolatile(values.volatileAt?.(`${element} ${expression}`), () => evaluate(parseExpression(expression), resolver))
 }
 

@@ -22,8 +22,11 @@ import { withSizeOption, type ReferenceSize } from './reference'
 import type { JobRef } from '../math/jobs'
 import {
 	answerClass,
+	answerHover,
+	answerNotice,
 	answerSpacing,
 	answerText,
+	noticeSpan,
 	renderPendingAnswer,
 	shownPending,
 	cellNameWarning,
@@ -33,8 +36,9 @@ import {
 	keepRenderedAttr,
 	renderReference,
 	resizeHandleClass,
-	writtenAnswer
+	answerToWrite
 } from './render'
+import { paragraphAbove } from './escape'
 import { scan, type Scan } from './scan'
 import type { VariablesService } from './service'
 
@@ -155,7 +159,7 @@ class AnswerWidget extends WidgetType {
 
 	toDOM(view: EditorView) {
 		const el = createSpan({ cls: answerClass, text: this.text })
-		el.setAttr('aria-label', 'Click or press Tab to insert')
+		el.setAttr('aria-label', [answerHover(this.answer), 'Click or press Tab to insert'].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
 			insertAnswer(view, this.answer)
@@ -165,6 +169,24 @@ class AnswerWidget extends WidgetType {
 
 	ignoreEvent() {
 		return true
+	}
+}
+
+/** What shows instead of an answer that can't be given yet ("no rates yet", `answerNotice`): muted, not insertable. */
+class NoticeWidget extends WidgetType {
+	constructor(
+		private readonly answer: Answer,
+		private readonly text: string
+	) {
+		super()
+	}
+
+	eq(other: NoticeWidget) {
+		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt
+	}
+
+	toDOM() {
+		return noticeSpan(this.answer, this.text)
 	}
 }
 
@@ -194,15 +216,19 @@ class PendingAnswerWidget extends WidgetType {
 	}
 }
 
-/** Writes an answer into the note after its `=`, with `\$` for each `$` outside code (see `writtenAnswer`). */
+/** How many lines above an answer's are read for its paragraph, as auto-escape reads them. */
+const paragraphLookBack = 50
+
+/** Writes an answer into the note after its `=`, with `\$` where the note would read a `$` as maths (see `answerToWrite`). */
 function insertAnswer(view: EditorView, answer: Answer) {
-	const shown = answerText(answer)
-	if (shown === null) return
 	const { answerAt } = answer.query
+	const line = view.state.doc.lineAt(answerAt)
+	const linesAbove: string[] = []
+	for (let n = Math.max(1, line.number - paragraphLookBack); n < line.number; n++) linesAbove.push(view.state.doc.line(n).text)
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
-	// → NOTE: the symbolic task, whose expression answers are the first to hold `$`, switches this to
-	//   `math/value-text.ts` `insertText` (it escapes only where the note would read maths).
-	const insert = writtenAnswer(shown, !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt))
+	const inCode = !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt)
+	const insert = answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
+	if (insert === null) return
 	view.dispatch({
 		changes: { from: answerAt, insert },
 		selection: { anchor: answerAt + insert.length },
@@ -368,10 +394,12 @@ function answerDecorations(view: EditorView, answers: Answer[]): Range<Decoratio
 		const { answerAt } = answer.query
 		if (!isVisible(view, answerAt, answerAt)) continue
 		const text = answerText(answer)
-		if (text === null) continue
+		const notice = text === null ? answerNotice(answer) : null
+		if (text === null && notice === null) continue
 		// At the end of the line the answer follows the cursor; before closing markup (`**`) it stays in front of it.
 		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
-		ranges.push(Decoration.widget({ widget: new AnswerWidget(answer, text), side: atLineEnd ? 1 : -1 }).range(answerAt))
+		const widget = text !== null ? new AnswerWidget(answer, text) : new NoticeWidget(answer, notice as string)
+		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
 	}
 	return ranges
 }

@@ -40,6 +40,11 @@ export interface MathSettings {
 	conversionsOff: string[]
 	/** The maths palette: a button above the formatting button, with templates and symbols. Opt-in. */
 	palette: boolean
+	/**
+	 * Fetch currency rates from the European Central Bank when a note first converts a currency, and daily after
+	 * (`math/units/currency-service.ts`). Off: no request is ever made; rates already on the device still apply.
+	 */
+	currencyRates: boolean
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -222,7 +227,9 @@ export const defaultSettings: OxidianSettings = {
 		editor: false,
 		conversionsOff: [],
 		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".
-		palette: false
+		palette: false,
+		// Nothing is fetched until a note converts a currency.
+		currencyRates: true
 	},
 	variables: {
 		enabled: true,

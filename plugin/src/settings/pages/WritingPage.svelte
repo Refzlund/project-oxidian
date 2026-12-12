@@ -145,6 +145,13 @@
 	<SettingItem name="Show answers in Reading view">
 		<Toggle label="Show answers in Reading view" checked={math.readingView} onchange={(v) => setMath('readingView', v)} />
 	</SettingItem>
+
+	<SettingItem
+		name="Currency rates"
+		description="Fetch exchange rates from the European Central Bank for conversions like 250 USD in DKK: the first time a note converts a currency, then once a day while you use them. The request holds nothing about you or your notes, but like any request it shows the European Central Bank your IP address and the time. Off: nothing is fetched, and rates already fetched on this device are still used."
+	>
+		<Toggle label="Currency rates" checked={math.currencyRates} onchange={(v) => setMath('currencyRates', v)} />
+	</SettingItem>
 {/if}
 
 <SettingItem

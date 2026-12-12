@@ -212,35 +212,36 @@ describe('equations', () => {
 
 describe('adding a notation', () => {
 	/**
-	 * `!` after an operand, and `3i` read before the number `3` and before the real imaginary notation (order
-	 * 150, `imaginary.ts`): what a later task's module looks like.
+	 * `‰` after an operand, and `3i` read before the number `3` and before the real imaginary notation (order
+	 * 150, `imaginary.ts`): what a later task's module looks like. (`!` was the example until the paper
+	 * notation made it the real factorial, `notation.ts`.)
 	 */
-	const factorial: Notation = {
-		name: 'test factorial',
+	const perMille: Notation = {
+		name: 'test per mille',
 		readers: [
 			{ order: 140, read: ({ text }, at) => (/^\d+i(?![\p{L}\p{N}_])/u.test(text.slice(at)) ? { kind: 'string', value: 'imaginary', start: at, end: at + text.slice(at).search(/i/) + 1 } : null) },
-			{ order: 770, read: ({ text }, at) => (text[at] === '!' ? { kind: 'operator', op: '!', start: at, end: at + 1 } : null) }
+			{ order: 770, read: ({ text }, at) => (text[at] === '‰' ? { kind: 'operator', op: '‰', start: at, end: at + 1 } : null) }
 		],
-		infix: [{ symbol: '!', power: 50, parse: (left, token) => ({ type: 'postfix', op: '!', operand: left, start: left.start, end: token.end }) }],
-		evaluators: [{ type: 'postfix', op: '!', value: (operand) => ({ value: operand === 5 ? 120 : null }) }]
+		infix: [{ symbol: '‰', power: 50, parse: (left, token) => ({ type: 'postfix', op: '‰', operand: left, start: left.start, end: token.end }) }],
+		evaluators: [{ type: 'postfix', op: '‰', value: (operand) => ({ value: operand === 5 ? 0.005 : null }) }]
 	}
-	const extended = grammar([...notations, factorial])
+	const extended = grammar([...notations, perMille])
 	const read = (text: string) => {
 		const tokens = tokenize(text, extended.readers)
 		return tokens && parseTokens(tokens, extended)
 	}
 
 	test('its module plus one line in the list: readers slot in by order, rules join the tables', () => {
-		expect(shape(read('2 * 5! + 1')!)).toBe('((2 * (5!)) + 1)')
+		expect(shape(read('2 * 5‰ + 1')!)).toBe('((2 * (5‰)) + 1)')
 		expect(read('3i')).toMatchObject({ type: 'string', value: 'imaginary' })
-		expect(extended.evaluators.get('postfix !')?.value(5, read('5!') as never)).toEqual({ value: 120 })
-		// Without it, nothing reads `!`.
-		expect(parseStrict('5!')).toBeNull()
+		expect(extended.evaluators.get('postfix ‰')?.value(5, read('5‰') as never)).toEqual({ value: 0.005 })
+		// Without it, nothing reads `‰`.
+		expect(parseStrict('5‰')).toBeNull()
 	})
 
 	test('a node only a missing notation works out says so', () => {
-		const postfix: Node = { type: 'postfix', op: '!', operand: { type: 'number', value: 5, start: 0, end: 1 }, start: 0, end: 2 }
-		expect(evaluate(postfix, { variable: missing, reference: () => ({ error: 'none' }) })).toEqual({ error: "Note maths can't work out the postfix ! yet" })
+		const postfix: Node = { type: 'postfix', op: '‰', operand: { type: 'number', value: 5, start: 0, end: 1 }, start: 0, end: 2 }
+		expect(evaluate(postfix, { variable: missing, reference: () => ({ error: 'none' }) })).toEqual({ error: "Note maths can't work out the postfix ‰ yet" })
 	})
 
 	test('a notation may not take a symbol another already reads', () => {

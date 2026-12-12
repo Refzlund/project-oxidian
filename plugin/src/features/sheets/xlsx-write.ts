@@ -21,6 +21,7 @@
 
 import { strToU8, zipSync } from 'fflate'
 import { xlsxForm } from '../math/export-form'
+import { linearFunctions } from '../math/functions/linear'
 import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
@@ -80,14 +81,22 @@ const prefixedFunctions = new Set([
 	'IMSEC',
 	'IMSECH',
 	'IMSINH',
-	'IMTAN'
+	'IMTAN',
+	// Excel 2013's identity matrix.
+	'MUNIT'
 ])
 
 /** Functions Excel stores with `_xlfn._xlws.`. */
 const worksheetFunctions = new Set(['SORT', 'FILTER'])
 
-/** Google Sheets' and Oxidian's functions Excel doesn't have: formulas using them go out as values. */
-const notInExcel = new Set(['COUNTUNIQUE', 'SPLIT', 'JOIN', 'REGEXMATCH', 'REGEXEXTRACT', 'REGEXREPLACE', 'ARRAYFORMULA', 'FLATTEN', 'IMLOG', 'IMTANH', 'IMCOTH', 'EXACTLY'])
+/**
+ * Google Sheets' and Oxidian's functions Excel doesn't have: formulas using them go out as values. The linear
+ * algebra functions (MATMUL, DET, EIGENVALUES…) are all Oxidian's, so their list is read from their definitions.
+ */
+const notInExcel = new Set(['COUNTUNIQUE', 'SPLIT', 'JOIN', 'REGEXMATCH', 'REGEXEXTRACT', 'REGEXREPLACE', 'ARRAYFORMULA', 'FLATTEN', 'IMLOG', 'IMTANH', 'IMCOTH', 'EXACTLY', ...linearFunctions.map(({ name }) => name)])
+// The symbolic functions (`math/functions/symbolic.ts`, which can't be imported here: see its header;
+// a test there checks every one is listed). Excel's EXPAND is another function: it pads an array.
+for (const name of ['SIMPLIFY', 'EXPAND', 'FACTOR', 'COLLECT', 'CANCEL', 'SUBS']) notInExcel.add(name)
 
 /**
  * Our error codes Excel doesn't know, and the one written instead. An answer still being worked out

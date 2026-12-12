@@ -6,6 +6,7 @@ import { MathHost, type HostLimits } from './engines/host'
 import { installFunction, mathjsEvaluate } from './job-function'
 import { installMathJobs, MathJobs } from './jobs'
 import { measureMathEngine, measurementText } from './measure'
+import { registerCurrencyRates } from './units/currency-service'
 
 /*
 	──────────────────────────────
@@ -26,8 +27,8 @@ function limits(): HostLimits {
 }
 
 /**
- * @description Sets up the maths engine and installs its job cache (`mathJobs()`). Side effects: both stop
- * when the plugin unloads; adds the command "Try again maths that gave up"; development builds gain the
+ * @description Sets up the maths engine, installs its job cache (`mathJobs()`) and currency rates
+ * (`units/currency-service.ts`). Side effects: all stop when the plugin unloads; adds the command "Try again maths that gave up"; development builds gain the
  * command "Measure maths engine" and the formula function `MATHJS.EVALUATE`.
  * @returns the host every maths job goes through
  */
@@ -42,6 +43,7 @@ export function registerMath(plugin: OxidianPlugin): MathHost {
 		jobs.dispose()
 		host.dispose()
 	})
+	registerCurrencyRates(plugin)
 	// Try again for every answer that gave up, for whoever can't reach (or click) the buttons.
 	plugin.addCommand({
 		id: 'retry-maths-that-gave-up',

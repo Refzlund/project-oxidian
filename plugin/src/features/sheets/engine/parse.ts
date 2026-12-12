@@ -83,13 +83,13 @@ export type Node = Span &
 		| { type: 'equation'; left: Node; right: Node }
 		/** A value no other node can hold, written as itself in note maths (a complex `3i`, `π`). */
 		| { type: 'value'; value: Scalar }
-		/** A number with a unit, `5 km` (note maths). `unit` is its canonical text. */
+		/** A number with a unit, `5 km` (note maths). `unit` is as written; `math/units/unit.ts` reads it. */
 		| { type: 'unit'; operand: Node; unit: string }
 		/** An operator written before its operand other than a sign (`√16`; note maths). */
 		| { type: 'prefix'; op: string; operand: Node }
 		/** An operator written after its operand other than `%` (`5!`; note maths). */
 		| { type: 'postfix'; op: string; operand: Node }
-		/** A value converted to a unit, `5 km to mi` (note maths). `unit` is its canonical text. */
+		/** A value converted to a unit, `5 km to mi` (note maths). `unit` is as written, as for `unit`. */
 		| { type: 'convert'; operand: Node; unit: string }
 	)
 

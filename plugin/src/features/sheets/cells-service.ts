@@ -304,6 +304,8 @@ export class SheetCells {
 			spreadsheet,
 			{
 				variable: (name) => variableValue(memo.resolver.variable(name)),
+				// Nothing assigns it above the block: an unknown to a symbolic function (an assigned error stays that error).
+				isUnknown: (name) => memo.resolver.isAssigned?.(name) === false,
 				reference: (raw) => {
 					const target = parseReference(raw)
 					if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }
@@ -354,6 +356,7 @@ export class SheetCells {
 		const seen = () => this.service.evaluate((noteScan ??= this.service.scan(noteText, path)), path)
 		return {
 			variable: (name) => variableValue(seen().valueAt(name, position)),
+			isUnknown: (name) => seen().resolverAt(position).isAssigned?.(name) === false,
 			reference: (raw) => {
 				const target = parseReference(raw)
 				if (!target) return { error: '#REF!', message: `{{${raw}}} isn’t a reference.` }

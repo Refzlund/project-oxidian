@@ -38,7 +38,7 @@ const answers = (note: string) =>
 describe('a function that reads trees (`call: nodes`)', () => {
 	test('gets an unassigned `$x` as an unknown and an assigned `$a` as its value (Math Q1)', () => {
 		expect(answers('**$a = 3**\nQUOTE($x^2 + $a) =')).toEqual(['$x^2 + 3'])
-		expect(answers('QUOTE(2 * $x + {{rate}}) =')).toEqual(['2 * $x + 10'])
+		expect(answers('QUOTE(2 * $x + {{rate}}) =')).toEqual(['2 $x + 10'])
 	})
 
 	test('anywhere else an unassigned `$x` is still the error it was (Math Q2)', () => {
@@ -77,7 +77,7 @@ describe('a function that reads trees (`call: nodes`)', () => {
 	})
 
 	test('keeps what was written: a call stays a call, `%` without an unknown is worked out, with one it is an error', () => {
-		expect(answers('QUOTE(SQRT(8) * $x) =')).toEqual(['SQRT(8) * $x'])
+		expect(answers('QUOTE(SQRT(8) * $x) =')).toEqual(['SQRT(8) $x'])
 		expect(answers('QUOTE(10 % 3 + $x) =')).toEqual(['1 + $x'])
 		expect(answers('QUOTE($x % 3) =')).toEqual(["error: This can't be part of an expression with an unknown in it: only + - * / ^ and functions can."])
 	})
@@ -169,13 +169,14 @@ describe('the calling conventions', () => {
 		expect(callDefinition(quote, [], binderOf(formulaContext()), formulaContext())).toEqual(err('#N/A', 'Wrong number of arguments to QUOTE. Expected 1 arguments, but got 0 arguments.'))
 	})
 
-	test('the functions that took thunks still do, EXACTLY reads trees, and every other one takes values', () => {
+	test('the functions that took thunks still do, EXACTLY and the symbolic functions read trees, and every other one takes values', () => {
 		const shipped = [...functionDefinitions.values()].filter((d) => d.name !== 'QUOTE' && d.name !== 'UNKNOWNS')
 		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
-		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`).
-		expect(byCall('nodes')).toEqual(['EXACTLY'])
-		expect(byCall('values').length).toBe(shipped.length - 7)
+		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`); the
+		// symbolic functions read unknowns (`math/functions/symbolic.ts`).
+		expect(byCall('nodes')).toEqual(['CANCEL', 'COLLECT', 'EXACTLY', 'EXPAND', 'FACTOR', 'SIMPLIFY', 'SUBS'])
+		expect(byCall('values').length).toBe(shipped.length - 13)
 	})
 })
 
@@ -184,17 +185,17 @@ describe('printing', () => {
 
 	test('note syntax writes `\\$` only before the unknowns Q4 asks it to', () => {
 		const product = bin('*', x, { type: 'symbol', name: 'y' })
-		expect(noteSyntax(product, plain)).toBe('$x * $y')
-		expect(noteSyntax(product, plain, (before) => before.length > 0)).toBe('$x * \\$y')
+		expect(noteSyntax(product, plain)).toBe('$x $y')
+		expect(noteSyntax(product, plain, (before) => before.length > 0)).toBe('$x \\$y')
 		// A text constant's `$` isn't an unknown's, so it is left alone.
 		expect(noteSyntax(bin('+', num('$5'), x), plain, () => true)).toBe('$5 + \\$x')
-		expect(insertText(expression(product), (before) => before.endsWith('* '))).toBe('$x * \\$y')
+		expect(insertText(expression(product), (before) => before.endsWith(' '))).toBe('$x \\$y')
 	})
 
 	test('the Markdown form shows as the note syntax once Markdown has read its escapes', () => {
 		const tree = bin('*', { type: 'symbol', name: '_a' }, bin('+', { type: 'symbol', name: 'b_' }, num(1)))
 		const markdown = markdownSyntax(tree, plain)
-		expect(markdown).toBe('\\$\\_a \\* (\\$b\\_ + 1)')
+		expect(markdown).toBe('\\$\\_a(\\$b\\_ + 1)')
 		expect(markdown.replace(/\\(.)/g, '$1')).toBe(noteSyntax(tree, plain))
 	})
 

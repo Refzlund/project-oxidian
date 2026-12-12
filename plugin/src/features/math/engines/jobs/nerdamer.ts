@@ -3,11 +3,87 @@
 	plugin code would put nerdamer on the main thread.
 
 	→ NOTE: nerdamer keeps global state (variables, functions). nerdamer 2.1.0 has no `flush`; it has
-	  `clearVars` and `clearFunctions`. A job that sets either must clear it before returning.
+	  `clearVars` and `clearFunctions`. A job that sets either must clear it before returning. The
+	  symbolic jobs below set neither: they only parse text.
+	→ KEY: the symbolic jobs take an expression tree (`SymNode`, plain data) and answer a value: a number,
+	  an exact fraction or an expression, in the shape `arrange` gives (`symbolic/arrange.ts`). The text
+	  crossing into nerdamer and back is `symbolic/nerdamer-syntax.ts`'s.
+	→ GOTCHA: nerdamer's own defects are worked around here and pinned in `nerdamer.test.ts`: `gcd` of
+	  coprime polynomials can answer the decimal `1.0`, and `gcd` of anything other than polynomials
+	  stays `gcd(…)`, so CANCEL reads both as nothing shared.
 */
 
 import nerdamer from 'nerdamer'
+import { answerOf, arrange, collected, fractionsCleared, leadsNegative, overOneDenominator } from '../../symbolic/arrange'
+import { gcd } from '../../value'
+import { readNerdamer, writeNerdamer, writeWithNames, type NerdamerText } from '../../symbolic/nerdamer-syntax'
+import type { SymNode } from '../../symbolic/node'
 import type { JobTable } from '../../worker/serve'
+
+/** nerdamer's text for its answer to `text`. */
+const run = (text: string): string => nerdamer(text).toString()
+
+/** A nerdamer function applied to a tree, read back and arranged as the answer. */
+function applied(fn: string, tree: SymNode, factored = false) {
+	const written = writeNerdamer(tree)
+	return answerOf(arrange(readNerdamer(run(`${fn}(${written.text})`), written.names), { factored }))
+}
+
+/** CANCEL's answer: see `cancelled`. */
+function cancelAnswer(tree: SymNode) {
+	const written = writeNerdamer(tree)
+	return answerOf(cancelled(written))
+}
+
+/**
+ * @description A rational expression over one denominator, with what the top and bottom share cancelled,
+ * each multiplied out, and the bottom's leading term positive: `(x^2 + 2x + 1) / (x^2 - 1)` is
+ * `(x + 1) / (x - 1)`. A bottom that ends up a number stays below the top (`($x + 1) / 2`). Only
+ * polynomials cancel: with a root or EXP in the top or bottom, the fraction is given back uncancelled.
+ */
+function cancelled({ text, names }: NerdamerText): SymNode {
+	const tree = readNerdamer(run(text), names)
+	const { numerator, denominator } = overOneDenominator(tree)
+	let top = run(`expand(${writeWithNames(numerator, names)})`)
+	let bottom = run(`expand(${writeWithNames(denominator, names)})`)
+	// Fractions inside the top or bottom (`($x/2 + 1) / $x`) cleared, so the two are compared in whole numbers.
+	const clearing = [top, bottom].map((part) => fractionsCleared(readNerdamer(part, names))).reduce((a, b) => (a * b) / gcd(a, b))
+	if (clearing !== 1n) {
+		top = run(`expand(${clearing}*(${top}))`)
+		bottom = run(`expand(${clearing}*(${bottom}))`)
+	}
+
+	const shared = run(`gcd(${top},${bottom})`)
+	// Nothing to cancel: `1`, the decimal `1.0` nerdamer answers for some coprime pairs (a defect), or
+	// `gcd(…)` left unworked, as nerdamer does when the top or bottom isn't a polynomial (a root, EXP).
+	const sharesNothing = /^-?1(\.0*)?$/.test(shared) || shared.includes('gcd(')
+	if (!sharesNothing) {
+		top = run(`expand(divide(${top},${shared}))`)
+		bottom = run(`expand(divide(${bottom},${shared}))`)
+	}
+
+	let upper = readNerdamer(top, names)
+	let lower = readNerdamer(bottom, names)
+	if (leadsNegative(lower)) {
+		upper = readNerdamer(run(`expand(-(${top}))`), names)
+		lower = readNerdamer(run(`expand(-(${bottom}))`), names)
+	}
+	const arrangedLower = arrange(lower)
+	if (arrangedLower.type === 'value') return arrange({ type: 'binary', op: '/', left: upper, right: arrangedLower })
+	return { type: 'binary', op: '/', left: arrange(upper), right: arrangedLower }
+}
+
+/** SUBS's answer: the tree with its values already in place, worked out as nerdamer works out any text. */
+function substitutedAnswer(tree: SymNode) {
+	const written = writeNerdamer(tree)
+	return answerOf(arrange(readNerdamer(run(written.text), written.names)))
+}
+
+/** COLLECT's answer: the tree multiplied out, its terms grouped by their power of `name`. */
+function collectedAnswer(tree: SymNode, name: string) {
+	const written = writeNerdamer(tree)
+	return answerOf(collected(readNerdamer(run(`expand(${written.text})`), written.names), name))
+}
 
 export default {
 	/**
@@ -16,5 +92,25 @@ export default {
 	 * @returns nerdamer's text for the answer, e.g. `sin(x)-x*cos(x)`
 	 * @throws nerdamer's parse or evaluation error
 	 */
-	'nerdamer.evaluate': (expression: string) => nerdamer(expression).toString()
+	'nerdamer.evaluate': (expression: string) => nerdamer(expression).toString(),
+	/**
+	 * @description SIMPLIFY: nerdamer's `simplify`.
+	 * @param tree - the expression, values bound (`functions/symbolic.ts`)
+	 * @returns a number or an expression (see the header)
+	 * @throws nerdamer's error (a division by zero), or why the tree or the answer can't cross
+	 */
+	'nerdamer.simplify': (tree: SymNode) => applied('simplify', tree),
+	/** @description EXPAND: nerdamer's `expand`. Same contract as `nerdamer.simplify`. */
+	'nerdamer.expand': (tree: SymNode) => applied('expand', tree),
+	/** @description FACTOR: nerdamer's `factor`, arranged keeping its factors. Same contract as `nerdamer.simplify`. */
+	'nerdamer.factor': (tree: SymNode) => applied('factor', tree, true),
+	/** @description CANCEL: see `cancelled`. Same contract as `nerdamer.simplify`. */
+	'nerdamer.cancel': (tree: SymNode) => cancelAnswer(tree),
+	/**
+	 * @description COLLECT: see `collectedAnswer`. Same contract as `nerdamer.simplify`.
+	 * @param name - the unknown to collect by, its name without `$`
+	 */
+	'nerdamer.collect': (tree: SymNode, name: string) => collectedAnswer(tree, name),
+	/** @description SUBS: the tree with the values already put in for its unknowns (`functions/symbolic.ts`), worked out. */
+	'nerdamer.subs': (tree: SymNode) => substitutedAnswer(tree)
 } satisfies JobTable

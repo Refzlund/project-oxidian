@@ -26,12 +26,8 @@ export function chartContextFor(app: App, service: VariablesService, path: strin
 	const context = noteDataContext(app, service, path, noteText, values?.at ?? blockFrom ?? 0, false)
 	if (values) {
 		const { evaluation } = values
-		context.resolverAt = (at) => ({
-			variable: (name) => evaluation.valueAt(name, at),
-			reference: (target) => evaluation.resolve(target, at),
-			// `{{=…}}` in a chart's data: worked out as the note works it out at that place.
-			calculation: (target) => evaluation.resolve(target, at)
-		})
+		// As a calculation at that place reads the note: `{{=…}}` worked out there, an unassigned `$x` an unknown.
+		context.resolverAt = (at) => evaluation.resolverAt(at)
 	}
 	return context
 }

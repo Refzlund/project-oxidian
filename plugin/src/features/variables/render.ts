@@ -1,12 +1,19 @@
 import { mathJobs, type JobRef } from '../math/jobs'
+import { isRich } from '../math/value'
+import { insertText } from '../math/value-text'
 import { isCellError } from '../sheets/model'
+import { shouldEscapeDollar } from './escape'
 import type { Answer } from './evaluate'
-import { formatValue, pendingJob, type Result } from './expression'
+import { formatAnswer, formatValue, pendingJob, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
+import { unitHover } from './unit-hover'
+import { isNoRates } from '../math/units/currency'
 
 export const referenceClass = 'oxidian-ref'
 export const answerClass = 'oxidian-answer'
+/** An answer that can't be given yet and says why instead (`answerNotice`): muted, never written into the note. */
+export const answerNoticeClass = 'oxidian-answer--notice'
 /** The corner a rendered value (e.g. a picture) is resized by. */
 export const resizeHandleClass = 'oxidian-resize-handle'
 /** Parts of a rendered value that handle clicks themselves (e.g. an address link), instead of revealing the reference. */
@@ -37,9 +44,40 @@ export function answerSpacing({ query }: Answer): string {
 	return query.withEquals ? ' = ' : query.needsSpace ? ' ' : ''
 }
 
-/** An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, see `formatValue`). Null for errors. */
+/**
+ * What an answer that can't be given yet shows instead, muted and never written into the note: "no rates
+ * yet" for a currency conversion before any rates are on the device ([[Unit conversions]]), spaced as
+ * `answerText` spaces an answer. Null for any other answer; its reason is the error, for the hover.
+ */
+export function answerNotice(answer: Answer): string | null {
+	if (!('error' in answer.result) || !isNoRates(answer.result.error) || answer.query.written) return null
+	const { needsSpace, withEquals } = answer.query
+	return `${withEquals ? ' = ' : needsSpace ? ' ' : ''}no rates yet`
+}
+
+/** The muted span showing an answer's notice (`answerNotice`), its reason on hover. */
+export function noticeSpan(answer: Answer, text: string): HTMLElement {
+	const reason = 'error' in answer.result ? answer.result.error : ''
+	const span = createSpan({ cls: [answerClass, answerNoticeClass], text, attr: { 'aria-label': reason } })
+	// → NOTE: styles.css is edited by another session; once it is free, this belongs there under the class.
+	span.style.opacity = '0.6'
+	return span
+}
+
+/**
+ * What hovering an answer says beyond "insert it": how its unit names were read and its currency rates'
+ * date (`unit-hover.ts`). Null when there is nothing to say.
+ */
+export function answerHover(answer: Answer): string | null {
+	return 'value' in answer.result ? unitHover(answer.query.expression) : null
+}
+
+/**
+ * An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, a matrix as `{1, 2; 3, 4}`; see
+ * `formatAnswer`). Null for errors.
+ */
 export function answerValueText(answer: Answer): string | null {
-	return 'value' in answer.result ? formatValue(answer.result.value) : null
+	return 'value' in answer.result ? formatAnswer(answer.result.value) : null
 }
 
 /*
@@ -124,6 +162,24 @@ export function tryAgainButton(job: JobRef): HTMLButtonElement {
  */
 export function writtenAnswer(text: string, inCode = false): string {
 	return inCode ? text : text.replace(/(?<!\\)\$/g, () => '\\$')
+}
+
+/**
+ * @description What Tab or a click writes after a calculation's `=`: its spacing and its value. A rich value
+ * (an expression `$x + 1`, a fraction) is written by `insertText`, which writes an unknown's `$` as `\$` only
+ * where the note would read it as maths (Math Q4: `($x - 2)(\$x - 3)`), so the answer reads as it shows;
+ * any other value by `writtenAnswer`, every `$` escaped (text like `$5 or $6`).
+ * @param lineBefore - the line's text before the answer
+ * @param above - the lines above in its paragraph (`escape.ts` `paragraphAbove`), where an open `$` may be
+ * @param inCode - inside code, where nothing is maths and a `\` would show: written as shown
+ * @returns the text to write, or null where nothing is written (an error, an answer already written)
+ */
+export function answerToWrite(answer: Answer, lineBefore: string, above: string, inCode: boolean): string | null {
+	const shown = answerText(answer)
+	if (shown === null) return null
+	if (inCode || !('value' in answer.result) || !isRich(answer.result.value)) return writtenAnswer(shown, inCode)
+	const spacing = answerSpacing(answer)
+	return spacing + insertText(answer.result.value, (written) => shouldEscapeDollar(lineBefore + spacing + written, above))
 }
 
 /** The hover text for an assignment of a variable named like a cell (`$Q1`). */

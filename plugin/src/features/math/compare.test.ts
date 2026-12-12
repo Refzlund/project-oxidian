@@ -49,11 +49,14 @@ describe('`=` and `<`', () => {
 		expect(outcome(compareValues(complex(3, 4), 1))).toBe('#VALUE!')
 	})
 
-	test('quantities compare in one unit, and two units wait for conversion', () => {
+	test('quantities compare converted to one unit, and units of different kinds are refused', () => {
 		expect(compareValues(quantity(5, 'km'), quantity(2, 'km'))).toBe(1)
 		expect(equalValues(quantity(5, 'km'), quantity(5, 'km'))).toBe(true)
-		expect(outcome(compareValues(quantity(5, 'km'), quantity(2, 'mi')))).toBe('#VALUE!')
-		expect(outcome(equalValues(quantity(5, 'km'), quantity(2, 'mi')))).toBe('#VALUE!')
+		expect(compareValues(quantity(5, 'km'), quantity(2, 'mi'))).toBe(1)
+		expect(compareValues(quantity(1, 'km'), quantity(1, 'mi'))).toBe(-1)
+		expect(equalValues(quantity(1, 'in'), quantity(2.54, 'cm'))).toBe(true)
+		expect(outcome(compareValues(quantity(5, 'km'), quantity(2, 's')))).toBe('#VALUE!')
+		expect(outcome(equalValues(quantity(5, 'km'), quantity(2, 'kg')))).toBe('#VALUE!')
 	})
 
 	test('a dimensionless quantity is a number to = and < alike', () => {
@@ -80,9 +83,10 @@ describe('`=` and `<`', () => {
 
 describe('the total order (sort functions, MATCH, SWITCH)', () => {
 	test('never fails: number-like kinds by amount, the others as their text', () => {
-		const values = [complex(1, 1), 'b', quantity(2, 'km'), exact(1n, 3n), true, dateValue(5, 'date'), 0.5]
+		// A quantity orders by its amount in base units: 2 km as 2000 (metres), 300 cm as 3.
+		const values = [complex(1, 1), 'b', quantity(2, 'km'), exact(1n, 3n), true, dateValue(5, 'date'), 0.5, quantity(300, 'cm')]
 		const sorted = [...values].sort(orderValues)
-		expect(sorted).toEqual([exact(1n, 3n), 0.5, quantity(2, 'km'), dateValue(5, 'date'), complex(1, 1), 'b', true])
+		expect(sorted).toEqual([exact(1n, 3n), 0.5, quantity(300, 'cm'), dateValue(5, 'date'), quantity(2, 'km'), complex(1, 1), 'b', true])
 	})
 
 	test('equal amounts in different units are not the same place in the order', () => {
