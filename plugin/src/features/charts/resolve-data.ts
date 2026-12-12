@@ -8,9 +8,11 @@
 
 	→ KEY: expressions are worked out as a calculation at the chart's place sees them: `$x` is the value
 	  assigned ABOVE the block (for a table, above the cell's row), never one further down.
-	→ KEY: a cell is worked out only when it uses a variable or a `{{…}}`, or calls a function (`SUM(1, 2)`,
-	  `DET($A)`, `EXACTLY(1/3)`); plain `10 - 2` or `3/4` stays as written, since in a table it is as likely
-	  a score or a date as a sum. A name no function has (`Smith(2020)`) is prose, as in a note.
+	→ KEY: a cell is worked out only when it uses a variable or a `{{…}}`, or calls a function written in
+	  capitals, as formulas write them (`SUM(1, 2)`, `DET($A)`, `EXACTLY(1/3)`); plain `10 - 2` or `3/4`
+	  stays as written, since in a table it is as likely a score or a date as a sum. So do a name no
+	  function has (`Smith(2020)`) and one not in capitals: a cell has no `=` saying it is maths, and
+	  `Year(2026)` as a label is likelier than YEAR of the serial 2026.
 	→ NOTE: RAND and NOW in a cell read the note's seeded source, which the chart's host sets around
 	  `resolveData` (`withVolatile`), so each redraw an arriving answer causes asks for the same jobs.
 	→ GOTCHA: a cell that can't be worked out becomes a gap (`null`) and is listed in `problems`, so the
@@ -97,7 +99,7 @@ function cellReader(): (cell: unknown, resolver: Resolver | undefined) => { valu
 	return (cell, resolver) => {
 		if (waiting !== null && typeof cell === 'string' && cell.trim() && resolver) {
 			const node = parseStrict(cell.trim())
-			if ((node && usesValues(node)) || cell.includes('{{')) return { value: null, problem: waiting }
+			if ((node && usesValues(node, cell.trim())) || cell.includes('{{')) return { value: null, problem: waiting }
 		}
 		const read = readCell(cell, resolver)
 		if (read.pending) waiting = read.problem ?? waiting
@@ -181,12 +183,16 @@ function sheetCell(value: unknown): ChartCell {
 
 /**
  * Whether a parsed cell is worth working out: it reads a variable or a reference, or calls a function that
- * exists, anywhere in it. A call to an unknown name (`Smith(2020)`) is prose and doesn't count by itself.
+ * exists, written in capitals, anywhere in it (see the header). Any other call doesn't count by itself.
+ * @param text - the cell as parsed: the parser upper-cases a call's name, so its spelling is read from here
  */
-function usesValues(node: Node): boolean {
+function usesValues(node: Node, text: string): boolean {
 	if (node.type === 'variable' || node.type === 'external') return true
-	if (node.type === 'call' && isFunction(node.name)) return true
-	return childNodes(node).some(usesValues)
+	if (node.type === 'call' && isFunction(node.name)) {
+		const written = text.slice(node.start, node.start + node.name.length)
+		if (written === node.name) return true
+	}
+	return childNodes(node).some((child) => usesValues(child, text))
 }
 
 /** A `{{…}}` written anywhere in a text, outside an expression (`About {{$n}} people`). */
@@ -209,7 +215,7 @@ export function readCell(cell: unknown, resolver: Resolver | undefined): { value
 
 	if (resolver) {
 		const node = parseStrict(text)
-		if (node && usesValues(node)) {
+		if (node && usesValues(node, text)) {
 			const result = evaluate(node, resolver)
 			if ('error' in result) return result.job ? { value: null, problem: result.error, pending: true } : { value: null, problem: result.error }
 			return valueCell(result.value)

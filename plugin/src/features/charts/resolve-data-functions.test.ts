@@ -42,8 +42,8 @@ afterEach(() => {
 
 describe('a cell that calls a function is worked out', () => {
 	test('with and without the note’s values, nested and inside arithmetic', () => {
-		const cells = ['SUM(1, 2)', 'DET($A)', 'NEXTPRIME($n)', 'EXACTLY(1/3)', 'ROUND($rent / 7, 1)', '2 * SUM(1, 2)', 'sum(1, 2)', 'MAX({4, 9, 2})']
-		expect(rowsOf(resolveData({ rows: [cells] }, values))).toEqual([[3, -2, 101, 1 / 3, 135.7, 6, 3, 9]])
+		const cells = ['SUM(1, 2)', 'DET($A)', 'NEXTPRIME($n)', 'EXACTLY(1/3)', 'ROUND($rent / 7, 1)', '2 * SUM(1, 2)', 'MAX({4, 9, 2})', 'NORM.S.DIST(0)']
+		expect(rowsOf(resolveData({ rows: [cells] }, values))).toEqual([[3, -2, 101, 1 / 3, 135.7, 6, 9, 0.5]])
 	})
 
 	test('a variable under maths notation is worked out too: a factorial, a root, a conversion', () => {
@@ -70,8 +70,11 @@ describe('a cell that calls a function is worked out', () => {
 		])
 	})
 
-	test('a name no function has is prose; plain arithmetic of literals stays as written', () => {
-		expect(rowsOf(resolveData({ rows: [['Smith(2020)', 'Q1 (est.)', '10 - 2', '3/4']] }, values))).toEqual([['Smith(2020)', 'Q1 (est.)', '10 - 2', '3/4']])
+	test('a name no function has, or one not in capitals, is prose; plain arithmetic of literals stays as written', () => {
+		const labels = ['Smith(2020)', 'QTR(1)', 'Q1 (est.)', '10 - 2', '3/4', 'Year(2026)', 'sum(1, 2)']
+		expect(rowsOf(resolveData({ rows: [labels] }, values))).toEqual([labels])
+		// Reading a value, any spelling is worked out, as a cell reading a variable always was.
+		expect(rowsOf(resolveData({ rows: [['round($rent / 7, 1)']] }, values))).toEqual([[135.7]])
 	})
 
 	test('without values (Variables off) a call stays as written, as every expression does', () => {
