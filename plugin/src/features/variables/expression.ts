@@ -139,8 +139,10 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 		case 'number':
 		case 'string':
 		case 'boolean':
-		case 'value':
 			return { value: node.value }
+		case 'value':
+			// `∞` stands only in a comparison (`comparedWithInfinity`); anywhere else it is no number to work with.
+			return isInfinite(node.value) ? { error: infinityHasNoArithmetic } : { value: node.value }
 		case 'variable':
 			return resolver.variable(node.name)
 		case 'external': {
@@ -177,6 +179,8 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 			return unaryValue(node.op, operand.value)
 		}
 		case 'binary': {
+			const withInfinity = comparisons.has(node.op) ? comparedWithInfinity(node.op, node.left, node.right, resolver) : null
+			if (withInfinity) return withInfinity
 			const left = evaluate(node.left, resolver)
 			if ('error' in left) return left
 			const right = evaluate(node.right, resolver)
@@ -232,17 +236,51 @@ function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
 	return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
 }
 
-/**
- * Whether a value is ∞ or -∞, which only `∞` (`note-syntax/notation.ts`) makes: every other answer is checked
- * to be finite. It compares (`$x < ∞`) but takes part in no arithmetic.
- */
+/** Whether a value is ∞ or -∞ (`∞` in a comparison, or a function's answer past the largest float). */
 const isInfinite = (value: unknown): value is number => value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY
 
 /**
- * Why arithmetic with ∞ has no answer. Without this, `∞ + 1` joined the two as text, as `+` does with any
- * value that isn't a number.
+ * Why ∞ has no answer outside a comparison. Without it, `∞ + 1` joined the two as text, as `+` does with any
+ * value that isn't a number, and `SUM(∞, -∞)` answered NaN.
  */
 const infinityHasNoArithmetic = '∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'
+
+/**
+ * `∞`, `-∞` or `+∞` as written (`note-syntax/notation.ts` reads `∞` as a value node), or null for any other
+ * node: what may stand on one side of a comparison with ∞.
+ */
+function infinityOf(node: Node): number | null {
+	if (node.type === 'value') return isInfinite(node.value) ? node.value : null
+	if (node.type !== 'unary') return null
+	const operand = infinityOf(node.operand)
+	return operand === null ? null : node.op === '-' ? -operand : operand
+}
+
+/**
+ * A comparison with `∞` on a side (`$x < ∞`, `-∞ <= $d`), or null when neither side is one. The other side is
+ * compared by the number it stands for, so a quantity compares by its amount and a date by its serial; text,
+ * TRUE/FALSE and lists have no place beside ∞.
+ */
+function comparedWithInfinity(op: string, leftNode: Node, rightNode: Node, resolver: Resolver): Result | null {
+	const infinite = [infinityOf(leftNode), infinityOf(rightNode)]
+	if (infinite[0] === null && infinite[1] === null) return null
+	const sides: number[] = []
+	for (const [i, node] of [leftNode, rightNode].entries()) {
+		const known = infinite[i]
+		if (known !== null) {
+			sides.push(known)
+			continue
+		}
+		const result = evaluate(node, resolver)
+		if ('error' in result) return result
+		const number = typeof result.value === 'boolean' ? null : toNumber(result.value)
+		if (number === null) return { error: `∞ compares only with a number: ${formatValue(result.value)}` }
+		sides.push(number)
+	}
+	const [a, b] = sides
+	const answers: Record<string, boolean> = { '<': a < b, '<=': a <= b, '>': a > b, '>=': a >= b, '<>': a !== b }
+	return { value: answers[op] }
+}
 
 /** A note-only node's notation, for the message when no notation works it out: `the postfix !`, `units`. */
 function notationName(node: NotationNode): string {

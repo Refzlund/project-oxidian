@@ -5,7 +5,9 @@
 
 import { describe, expect, test } from 'bun:test'
 import { combiningOperators, greekLetters, symbolWords } from '../../math/notation-symbols'
+import { quantity } from '../../math/value'
 import { evaluateNote } from '../evaluate'
+import { nextVariables } from '../frontmatter'
 import { evaluate, formatValue, parseStrict, readsAsNoteMaths, type Result } from '../expression'
 import { parseFormula } from '../../sheets/engine/parse'
 import { findQuery } from '../query'
@@ -21,7 +23,8 @@ const vars: Record<string, unknown> = {
 	r: 2,
 	list: [1, 4, 9],
 	'x²': 10,
-	e: 5
+	e: 5,
+	d: quantity(5, 'km')
 }
 
 /** What a note text shows (`formatValue`), `error …`, or `not maths` when it isn't maths at all. */
@@ -151,11 +154,24 @@ describe('roots, constants and factorial', () => {
 		['EXP(e - 1)', '5.57494152476'],
 		['1 < ∞', 'TRUE'],
 		['-∞ < -1e300', 'TRUE'],
-		['-∞', '-∞'],
+		['$x > -∞', 'TRUE'],
+		['$d < ∞', 'TRUE'],
+		['∞ <> ∞', 'FALSE'],
 		['∞ + 1', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
 		['1/∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
 		['2 * ∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
 		['"a" + ∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['-∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['SUM(∞, -∞)', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['MAX(∞, 1)', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['2 ± ∞', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		// An answer past the largest float is ∞ too: compared it works, and arithmetic with it is no longer text (`∞1`).
+		['SUM(1e308, 1e308) > 5', 'TRUE'],
+		['SUM(1e308, 1e308) + 1', 'error ∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'],
+		['"a" < ∞', 'error ∞ compares only with a number: a'],
+		['$list < ∞', 'error ∞ compares only with a number: 1, 4, 9'],
+		['e² + 1', '8.38905609893'],
+		['e⁻¹ * 2', '0.735758882343'],
 		['π(2)', '6.28318530718'],
 		['2π($r + 1)', '18.8495559215'],
 		['2 * e²', '14.7781121979'],
@@ -335,6 +351,31 @@ describe('`!` is a factorial only in note maths', () => {
 		}
 		for (const formula of ['=5!', '=3 × 4', '=√16', '=2 $x', '=3²', '=π', '=e^2 + 1', '=5 ± 1', '=3 ≥ 2']) expect(evaluateFormula(formula, resolver)).toHaveProperty('error')
 		expect(findQuery('=5! =')).toBeNull()
+	})
+})
+
+describe('saving beside an older Oxidian, which read this notation as text', () => {
+	test("what it saved for the same value is left as it is, so two devices don't rewrite each other's save", () => {
+		const same = (stored: unknown, value: unknown) => nextVariables({ variables: { $v: stored }, exact: undefined }, new Map([['v', { value }]]))
+		for (const [stored, value] of [
+			['3²', 9],
+			['2 · 3', 6],
+			['20% of 150', 30],
+			['150 + 20%', 180],
+			['5!', 120],
+			['√16', 4],
+			['half of 10', 5],
+			['2(3)', 6],
+			['6 ÷ 2', 3],
+			['−3', -3],
+			['1 ± 1', [[2, 0]]]
+		] as const)
+			expect([stored, same(stored, value)]).toEqual([stored, null])
+	})
+
+	test('a value that changed is written, and so is text with no new notation in it', () => {
+		expect(nextVariables({ variables: { $v: '3²' }, exact: undefined }, new Map([['v', { value: 10 }]]))).toEqual({ variables: { $v: 10 }, exact: null })
+		expect(nextVariables({ variables: { $v: '9' }, exact: undefined }, new Map([['v', { value: 9 }]]))).toEqual({ variables: { $v: 9 }, exact: null })
 	})
 })
 

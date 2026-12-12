@@ -5,7 +5,8 @@
 	Maths written the way it is on paper calculates (the Maths notation in calculations task):
 
 	  operators     `·` `⋅` `×` (times), `÷`, `−` (minus and sign), `≥` `≤` `≠`, `±` (both answers, a list:
-	                `a ± b` is `a + b * {1, -1}`, so each side is read and worked out once)
+	                `a ± b` is `a + b * {1, -1}`, so each side is read and worked out once; `±3` works in a
+	                calculation, but `±3 =` asks nothing, as a line's calculation never starts with an operator)
 	  roots         `√16`, `∛27`, `∜16` (prefix; the operand binds as a sign's does, so `√3²` is √9)
 	  constants     `π`, `∞` (compares only: `$x < ∞`), and `e` where an operator stands beside it (`e^2`, `2 * e`)
 	  factorial     `5!` (postfix, tighter than `^`: `2^3!` is 2⁶)
@@ -157,6 +158,9 @@ const implicitReader: TokenReader = {
 	}
 }
 
+/** Every character of a superscript power. */
+const superscriptCharacters = `${ownSymbols.superscripts}${ownSymbols.superscriptMinus}${ownSymbols.superscriptPlus}`
+
 const superscriptPattern = new RegExp(`[${ownSymbols.superscriptMinus}${ownSymbols.superscriptPlus}]?[${ownSymbols.superscripts}]+`, 'uy')
 
 /** `²`, `⁻³`: a power straight after a number, a `)` or a constant (never after a `$variable`'s name). */
@@ -221,9 +225,11 @@ const eReader: TokenReader = {
 			(last.kind === 'function' ||
 				(last.kind === 'operator' && last.op !== '!' && last.op !== implicitTimes) ||
 				(last.kind === 'punctuation' && (last.char === ',' || last.char === ';')))
-		// The next character after any spaces, found by hand: slicing the rest of the line at every `e` would make
-		// a line full of them quadratic (`findQuery` tokenizes from every place a calculation could start).
+		// The next character after a superscript power (`e² + 1`) and any spaces, found by hand: slicing the rest
+		// of the line at every `e` would make a line full of them quadratic (`findQuery` tokenizes from every
+		// place a calculation could start).
 		let next = at + 1
+		while (superscriptCharacters.includes(text[next] ?? ' ')) next++
 		while (text[next] === ' ' || text[next] === '\t') next++
 		const operatorAfter = operatorStart.test(text[next] ?? '')
 		return operatorBefore || operatorAfter ? { kind: 'constant', name: 'e', start: at, end: at + 1 } : null
@@ -462,6 +468,39 @@ export function holdsImplicitProduct(node: Node, text: string): boolean {
 	const between = node.type === 'binary' && node.left.end <= node.right.start ? text.slice(node.left.end, node.right.start) : null
 	if (node.type === 'binary' && node.op === '*' && between?.trim() === '') return true
 	return childNodes(node).some((child) => holdsImplicitProduct(child, text))
+}
+
+/**
+ * Whether a tree holds the paper notation, a percentage or a question in words, read from the text it came
+ * from: a prefix or postfix node (`√`, `!`, `20% of`, `+ 20%`, `half of`), a call not written as its name (`π`,
+ * `e`), a sign not written `-`/`+` (`−3`), an operator not written as its symbol (implicit ×, `·`, `÷`, `≥`, a
+ * superscript power, `±`), or ∞. A version of Oxidian from before them read such text as no maths at all, so
+ * its saves of it are text (`older-saves.ts`).
+ * @param text - the text the tree was parsed from (its positions index it)
+ */
+export function holdsPaperNotation(node: Node, text: string): boolean {
+	return writtenAsPaperNotation(node, text) || childNodes(node).some((child) => holdsPaperNotation(child, text))
+}
+
+/** Whether one node (not its parts) was written in the notation `holdsPaperNotation` looks for. */
+function writtenAsPaperNotation(node: Node, text: string): boolean {
+	// From the node's first symbol: a bracketed node's span starts at its `(`.
+	const written = () => text.slice(node.start, node.end).replace(/^[\s(]+/, '')
+	switch (node.type) {
+		case 'prefix':
+		case 'postfix':
+			return true
+		case 'call':
+			return written().slice(0, node.name.length).toUpperCase() !== node.name
+		case 'unary':
+			return written()[0] !== node.op
+		case 'binary':
+			return node.left.end > node.right.start || text.slice(node.left.end, node.right.start).trim() !== (node.op === 'mod' ? '%' : node.op)
+		case 'value':
+			return node.value === Number.POSITIVE_INFINITY
+		default:
+			return false
+	}
 }
 
 /** The operator token symbols this notation reads, for telling its text apart (tests). */
