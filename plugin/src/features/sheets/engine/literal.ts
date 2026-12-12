@@ -19,17 +19,8 @@
 	  meant that amount, and now sums and sorts as one (a label like `KR 250` is the rare exception).
 	→ NOTE: `kr` and `kr.` read as Danish kroner (DKK), the owner's currency; Swedish and Norwegian
 	  kroner are written with their codes (`SEK 100`, `NOK 100`) only once someone needs them.
-	→ NOTE: typed maths, an input that is wholly one `$…$` or `$$…$$` formula as a note draws it, is the
-	  number it works out to (`$\frac12$` is 0.5), worked out by the note's own LaTeX reading
-	  (`calculateLatex`). The cell still shows the formula (`display.ts`'s `typedMaths`) and keeps it as its
-	  input. Maths that has no plain number for an answer stays text: one naming a variable (a typed literal
-	  reads none), a unit, a comparison, a complex number. So an old text cell holding exactly `$\frac12$`
-	  loads as 0.5, like the currencies above ([[Maths editor in notes]], Part 9).
 */
 
-import type { Resolver } from '../../variables/expression'
-import { inlineSpans } from '../../variables/inline'
-import { calculateLatex } from '../../variables/latex/calculate'
 import type { CellValue, NumberFormat } from '../model'
 import { parseDateTime } from './dates'
 
@@ -111,39 +102,7 @@ export function parseLiteral(input: string | undefined): Literal {
 	const date = parseDateTime(text)
 	if (date) return { value: date.serial, format: { kind: date.kind } }
 
-	const maths = typedMathsValue(text)
-	if (maths !== null) return { value: maths }
-
 	return { value: input }
-}
-
-/**
- * The LaTeX inside text that is wholly one formula: `$$…$$`, or `$…$` as a note's line reads it
- * (`inlineSpans`, so `$5 and $6` and `$ 5 $` are none). Null for any other text.
- * @param text - typed input, already trimmed
- * @example wholeMaths('$\\frac12$') // '\\frac12'
- */
-export function wholeMaths(text: string): string | null {
-	// (Only a quick way out for the text most cells hold: `inlineSpans` decides.)
-	if (text[0] !== '$' || text[text.length - 1] !== '$') return null
-	if (/^\$\$[^$]+\$\$$/.test(text)) return text.slice(2, -2)
-	const spans = inlineSpans(text)
-	return spans[0]?.from === 0 && spans[0].to === text.length ? text.slice(1, -1) : null
-}
-
-/** What typed maths may read: nothing, so a formula naming a variable or a `{{…}}` has no answer and stays text. */
-const nothingToRead: Resolver = {
-	variable: (name) => ({ error: `${name} has no value in typed maths` }),
-	reference: () => ({ error: 'Typed maths reads no references' })
-}
-
-/** The number typed maths works out to, or null when the text isn't wholly maths or has no plain number for an answer. */
-function typedMathsValue(text: string): number | null {
-	const latex = wholeMaths(text)
-	if (latex === null) return null
-	const result = calculateLatex(latex, nothingToRead)
-	// (Note maths never answers with an infinite number: it says "Not a finite number" instead.)
-	return 'value' in result && typeof result.value === 'number' ? result.value : null
 }
 
 /**

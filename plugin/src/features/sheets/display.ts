@@ -17,7 +17,7 @@
 	  values section all use that. To show the result in the cell, write `{{$test = SUM(B4:B6)}}`.
 	→ NOTE: a named cell whose result is an error shows what is written with the error mark in the
 	  corner (the reason on hover), as any error cell has; ending in ` =`, the answer is the error's code.
-	→ KEY: typed maths (`$\frac12$`) is the number it works out to (`engine/literal.ts`) but shows as
+	→ KEY: typed maths (`$\frac12$`) is the number it works out to (`engine/typed-maths.ts`) but shows as
 	  written, drawn typeset: in the grid, copied as text, in CSV and in the values section (`shownValue`).
 	  Its number is what references, sorting, filters, raw CSV and xlsx use.
 */
@@ -25,7 +25,7 @@
 import { fillCss, strokeCss } from '../../shared/colors'
 import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
-import { wholeMaths } from './engine/literal'
+import { wholeMaths } from './engine/typed-maths'
 import { tokenize } from './engine/tokens'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'

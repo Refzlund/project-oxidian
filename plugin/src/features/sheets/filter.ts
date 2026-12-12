@@ -20,7 +20,7 @@ import { isRich } from '../math/value'
 import { exactText } from '../math/value-text'
 import { formatRange, parseCell, parseRange, type CellPosition, type CellRange } from './address'
 import { cellMap, updateSheet } from './edit'
-import { parseLiteral } from './engine/literal'
+import { parseTypedInput } from './engine/typed-maths'
 import { compareText } from './engine/values'
 import type { CopiedCells } from './copy'
 import { isCellError, type CellData, type CellValue, type ColumnFilter, type SheetData, type Spreadsheet } from './model'
@@ -73,7 +73,7 @@ export function conditionMatches(condition: FilterCondition, value: CellValue, s
 		case 'not-contains':
 			return !text.includes(needle)
 	}
-	const target = parseLiteral(wanted.trim()).value
+	const target = parseTypedInput(wanted.trim()).value
 	// A rich value compares as the number it stands for (an exact fraction, a date…), else as its exact text.
 	const number = typeof value === 'number' ? value : isRich(value) ? plainNumber(value) : null
 	const asText = typeof value === 'string' ? value : isRich(value) && number === null ? exactText(value) : null

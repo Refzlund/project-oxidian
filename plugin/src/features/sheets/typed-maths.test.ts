@@ -1,8 +1,8 @@
 /*
 	Typed maths in a spreadsheet: a cell whose whole input is one `$…$` formula is the number it works out
-	to (`engine/literal.ts`), shown as the formula (`display.ts`'s `shownValue`). These follow the cell
+	to (`engine/typed-maths.ts`), shown as the formula (`display.ts`'s `shownValue`). These follow the cell
 	through what reads its value (formulas, ISTEXT, sorting, filters, xlsx) and what reads its shown text
-	(CSV, the values section).
+	(CSV, the values section), and check that formulas turning text into a number never read it.
 */
 
 import { describe, expect, test } from 'bun:test'
@@ -60,6 +60,41 @@ describe('typed maths is its number to formulas', () => {
 		expect(valueOf(book, 'B1')).toBe(10)
 		expect(valueOf(book, 'A2')).toBe('from $5 to $6')
 		expect(shownText('$5', 5, { kind: 'currency', currency: 'USD', decimals: 2 }).text).toBe('$5.00')
+	})
+})
+
+describe('formulas read text as Google Sheets does, never as typed maths', () => {
+	test('VALUE, text in arithmetic and SPLIT give what Sheets gives', () => {
+		const book = workbookWith({
+			A1: '=VALUE("$\\frac12$")',
+			A2: '="$\\frac12$"*2',
+			A3: '=N("$\\frac12$")',
+			A4: '=SPLIT("$\\frac12$;3", ";")',
+			B1: "'$\\frac12$",
+			B2: '=B1*2',
+			B3: '=VALUE(B1)'
+		})
+		expect(valueOf(book, 'A1')).toMatchObject({ error: '#VALUE!' })
+		expect(valueOf(book, 'A2')).toMatchObject({ error: '#VALUE!' })
+		expect(valueOf(book, 'A3')).toBe(0)
+		expect([valueOf(book, 'A4'), valueOf(book, 'B4')]).toEqual(['$\\frac12$', 3])
+		// A cell kept as text by its quote is text to every formula.
+		expect(valueOf(book, 'B2')).toMatchObject({ error: '#VALUE!' })
+		expect(valueOf(book, 'B3')).toMatchObject({ error: '#VALUE!' })
+	})
+
+	test('a criterion of that text matches the text, not the number', () => {
+		const book = workbookWith({
+			A1: '$\\frac12$',
+			A2: "'$\\frac12$",
+			A3: '0.5',
+			B1: '=COUNTIF(A1:A3, "$\\frac12$")',
+			B2: '=COUNTIF(A1:A3, 0.5)',
+			B3: '=SUMIF(A1:A3, ">0.4")'
+		})
+		expect(valueOf(book, 'B1')).toBe(1)
+		expect(valueOf(book, 'B2')).toBe(2)
+		expect(valueOf(book, 'B3')).toBe(1)
 	})
 })
 
@@ -130,5 +165,13 @@ describe('sorting and filters take typed maths as its number', () => {
 		const filtered = setColumnFilter(base, 's1', 0, { condition: { op: 'gt', value: '0.4' } })
 		expect([...filterHiddenRows(filtered.sheets[0], reader(filtered))]).toEqual([2])
 		expect(columnValues(base.sheets[0], 0, reader(base)).map((value) => value.text)).toEqual(['0.25', '$\\frac12$', '1'])
+	})
+
+	test('a condition typed as maths in the filter is read as its number', () => {
+		const base = createFilter(spreadsheetWith({ A1: 'Share', A2: '0.75', A3: '0.25', A4: '$\\frac12$' }), 's1', range('A1:A4'))
+		const above = setColumnFilter(base, 's1', 0, { condition: { op: 'gt', value: '$\\frac13$' } })
+		expect([...filterHiddenRows(above.sheets[0], reader(above))]).toEqual([2])
+		const equal = setColumnFilter(base, 's1', 0, { condition: { op: 'equals', value: ' $\\frac12$ ' } })
+		expect([...filterHiddenRows(equal.sheets[0], reader(equal))].sort()).toEqual([1, 2])
 	})
 })
