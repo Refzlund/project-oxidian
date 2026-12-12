@@ -254,7 +254,7 @@ export function writeTarget(target: PdfTarget, options: WriteOptions = {}): stri
  * An alias made safe inside `[[…]]`: one line, with square brackets written as parentheses. (Spacing out `]]`
  * isn't enough: an alias ending in `]` still meets the link's own `]]`.)
  */
-const safeAlias = (alias: string) =>
+export const safeAlias = (alias: string) =>
 	alias
 		.replace(/\s*\r?\n\s*/g, ' ')
 		.replace(/\[/g, '(')
