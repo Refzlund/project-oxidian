@@ -4,7 +4,7 @@ import { erf as sheetsErf } from '../../sheets/engine/functions/special-math'
 import { crossingNames } from '../symbolic/nerdamer-syntax'
 import type { SymNode } from '../symbolic/node'
 import { exact } from '../value'
-import { NotReal, compileReal, erf, exactFloat } from './real-function'
+import { NotReal, compileReal, erf, exactFloat, type InnerIntegrals } from './real-function'
 
 /*
 	The real functions the checks evaluate must mean what the spreadsheet's functions mean, or a check would
@@ -90,6 +90,30 @@ describe('compiling', () => {
 		// ∫₀^y x dx = y²/2
 		const inner = call('INTEGRAL', x, { type: 'symbol', name: 'x' }, { type: 'value', value: 0 }, { type: 'symbol', name: 'y' })
 		expect(compileReal(inner, ['y'])([3])).toBeCloseTo(4.5, 12)
+	})
+
+	test('each kept inner integral records whether it ever saw a value other than 0', () => {
+		const y: SymNode = { type: 'symbol', name: 'y' }
+		const zero: SymNode = { type: 'value', value: 0 }
+		const infinite: SymNode = { type: 'value', value: Number.POSITIVE_INFINITY }
+		// ∫₀^∞ e^(−(x − 1000)²) dx: every point the quadrature looks at is 0, wherever y is.
+		const far = call(
+			'INTEGRAL',
+			call('EXP', {
+				type: 'unary',
+				op: '-',
+				operand: { type: 'binary', op: '^', left: { type: 'binary', op: '-', left: x, right: { type: 'value', value: 1000 } }, right: { type: 'value', value: 2 } }
+			}),
+			x,
+			zero,
+			infinite
+		)
+		// ∫₀^y x dx sees values for any y but 0.
+		const near = call('INTEGRAL', x, x, zero, y)
+		const inner: InnerIntegrals = []
+		const f = compileReal({ type: 'binary', op: '+', left: far, right: near }, ['y'], inner)
+		expect(f([2])).toBeCloseTo(2, 12)
+		expect(inner.map((integral) => integral.sawValue)).toEqual([false, true])
 	})
 
 	test('a fraction too big for floats is still the nearest float', () => {

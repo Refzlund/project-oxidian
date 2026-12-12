@@ -8,8 +8,8 @@
 
 	→ KEY: every exact answer is checked: a finite one against the terms added in floats, an infinite one
 	  against the numeric series (`series.ts`), a closed form in an unknown bound at several whole values
-	  of it. A series the numbers say diverges is `#NUM!`, whatever nerdamer answered; nerdamer's own
-	  "diverges" (∞) stands only where the numbers don't settle on a value.
+	  of it. "Diverges" (`#NUM!`) from the numbers or from nerdamer (∞) stands only where the other doesn't
+	  disagree: a value from one and "diverges" from the other is refused.
 	→ KEY: Σ c/k^(2m) from k ≥ 1 to ∞ is written exactly, c·ζ(2m) from Bernoulli numbers (π²/6 for m = 1):
 	  nerdamer 2.1.0 leaves every p-series undone. Odd powers have no such form; they are decimals.
 	→ NOTE: a finite range is given to nerdamer only when it is short (2,000 terms) or the term is a
@@ -19,8 +19,23 @@
 
 import type { SymNode } from '../symbolic/node'
 import { exact } from '../value'
-import { agree, parameterSets, realOrNull } from './checks'
-import { Refused, constantNumber, freeUnknowns, kindOf, mathsFailure, namesOf, nerdamerName, readAnswer, textOf, trustedDigits, valueAnswer, type CalculusAnswer, type NerdamerPort } from './port'
+import { agree, matches, parameterSets, realOrNull } from './checks'
+import {
+	NerdamerFailed,
+	Refused,
+	constantNumber,
+	freeUnknowns,
+	kindOf,
+	mathsFailure,
+	namesOf,
+	nerdamerName,
+	readAnswer,
+	textOf,
+	trustedDigits,
+	valueAnswer,
+	type CalculusAnswer,
+	type NerdamerPort
+} from './port'
 import { compileReal, type RealFunction } from './real-function'
 import { productToInfinity, sumToInfinity, type SeriesValue } from './series'
 
@@ -68,8 +83,10 @@ function nerdamerAccumulation(port: NerdamerPort, kind: Accumulation, tree: SymN
 	let text: string
 	try {
 		text = port.run(`${kind}(${textOf(tree, names)},${nerdamerName(variable, names)},${from},${to})`)
-	} catch {
-		return null
+	} catch (error) {
+		// nerdamer fails on some sums (a term it can't expand): it found none, and the numbers are left.
+		if (error instanceof NerdamerFailed) return null
+		throw error
 	}
 	if (text === 'Inf' || text === '-Inf') return 'infinite'
 	return readAnswer(text, names, kind)
@@ -92,7 +109,7 @@ function finite(port: NerdamerPort, kind: Accumulation, tree: SymNode, variable:
 			const direct = floatAccumulation(kind, term, first, last)
 			const claimed = constantNumber(port, found)
 			if (!Number.isFinite(direct.value)) throw new Refused(`A term has no value at $${variable} = ${direct.missing}.`)
-			if (!agree(claimed, direct.value, direct.slack)) throw new Refused(`The exact ${kind} didn’t match adding the terms, so it isn’t shown.`)
+			if (!matches(claimed, direct.value, direct.slack)) throw new Refused(`The exact ${kind} didn’t match adding the terms, so it isn’t shown.`)
 		}
 		return valueAnswer(found, port, exactly)
 	}
@@ -166,13 +183,14 @@ function toInfinity(port: NerdamerPort, kind: Accumulation, tree: SymNode, varia
 	const numeric: SeriesValue = kind === 'sum' ? sumToInfinity(along, first) : productToInfinity(along, first)
 	let found = nerdamerAccumulation(port, kind, tree, variable, String(first), 'Infinity', [variable])
 	if (found === null && kind === 'sum') found = evenZeta(port, tree, variable, first)
-	// nerdamer's ∞ is believed unless the numbers add up to a value; the numbers' "diverges" whatever nerdamer says.
+	// "Diverges" from either side stands only where the other side doesn't say otherwise.
 	if (found === 'infinite' && numeric.ok) throw new Refused(`nerdamer found that the ${kind} diverges, but the numbers settle on a value, so neither is shown.`)
+	if (found && found !== 'infinite' && numeric.problem === 'diverges') throw new Refused(`nerdamer found a value for the ${kind}, but the numbers say it diverges, so neither is shown.`)
 	if (found === 'infinite' || numeric.problem === 'diverges') return mathsFailure(kind === 'sum' ? 'The series diverges.' : 'The product diverges.')
 	if (numeric.problem === 'no value') throw new Refused(`A term has no value at $${variable} = ${numeric.at}.`)
 	if (!numeric.ok) throw new Refused(`The ${kind === 'sum' ? 'series' : 'product'} couldn’t be worked out: it converges too slowly, or not at all.`)
 	if (found) {
-		if (agree(constantNumber(port, found), numeric.value, 10 * numeric.error)) return valueAnswer(found, port, exactly)
+		if (matches(constantNumber(port, found), numeric.value, numeric.error)) return valueAnswer(found, port, exactly)
 		throw new Refused(`The exact ${kind} nerdamer found didn’t match the numbers, so it isn’t shown.`)
 	}
 	return trustedDigits(numeric.value, numeric.error)

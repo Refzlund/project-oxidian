@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readNerdamer } from '../symbolic/nerdamer-syntax'
-import { agree, derivativeVerdict, parameterSets } from './checks'
+import { agree, derivativeVerdict, matches, parameterSets } from './checks'
 
 /** A tree from nerdamer's text, `v0` standing for `x` and `v1` for `a`. */
 const tree = (text: string) => readNerdamer(text, ['a', 'x'].sort())
@@ -36,10 +36,29 @@ describe('a derivative checked against the numbers', () => {
 		expect(agree(0, 1e-6, 1e-5)).toBe(true)
 	})
 
+	test('a shown value matches the numbers to their accuracy, not to 7 digits', () => {
+		// A jump of 3.6 missed in 5.5·10⁷ agrees to 7 digits; it doesn't match a quadrature good to 10⁻¹³.
+		expect(agree(54775438.98, 54775442.61)).toBe(true)
+		expect(matches(54775438.98, 54775442.61, 1e-6)).toBe(false)
+		expect(matches(1 / 3, 1 / 3 + 1e-14, 1e-15)).toBe(true)
+		expect(matches(0, 1e-15, 0)).toBe(true)
+		expect(matches(2, 2 + 1e-9, 1e-12)).toBe(false)
+	})
+
 	test('the rounds give each other unknown a value, and leave the variable’s slot for the point', () => {
-		const [first, second] = parameterSets(['a', 'b', 'x'], 'x')
+		const [first, second, third] = parameterSets(['a', 'b', 'x'], 'x')
 		expect(first.slice(0, 2)).toEqual([0.7, 1.3])
 		expect(second.slice(0, 2)).toEqual([1.6, 0.35])
 		expect(first[2]).toBeNaN()
+		// The third round puts every unknown past π, of either sign, whichever slot it has.
+		for (const slots of [
+			['a', 'x'],
+			['x', 'a'],
+			['a', 'b', 'c', 'x']
+		]) {
+			const values = parameterSets(slots, 'x')[2].filter((each) => !Number.isNaN(each))
+			expect(values.every((each) => Math.abs(each) > Math.PI)).toBe(true)
+		}
+		expect(third.slice(0, 2)).toEqual([4.6, -5.2])
 	})
 })

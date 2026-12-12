@@ -15,20 +15,28 @@
 */
 
 import { answerOf, arrange } from '../symbolic/arrange'
-import { readNerdamer, writeWithNames } from '../symbolic/nerdamer-syntax'
+import { readNerdamer, UnreadableAnswer, writeWithNames } from '../symbolic/nerdamer-syntax'
 import type { SymNode } from '../symbolic/node'
 import { noteSyntax } from '../symbolic/print'
 import type { TextStyle } from '../text-style'
 import type { Expression, Scalar } from '../value'
+import { realOrNull } from './checks'
 import { compileReal, exactFloat } from './real-function'
 
 /** nerdamer, as the calculus jobs use it. */
 export interface NerdamerPort {
-	/** nerdamer's text for its answer to `text`. @throws nerdamer's error (a division by zero) */
+	/** nerdamer's text for its answer to `text`. @throws NerdamerFailed when nerdamer fails (a division by zero) */
 	run(text: string): string
-	/** A constant expression's value to about 20 digits, as a float (NaN when it isn't real). */
+	/** A constant expression's value to about 20 digits, as a float (NaN when it isn't real). @throws NerdamerFailed */
 	decimal(text: string): number
 }
+
+/**
+ * nerdamer failed on a command: a port wraps whatever nerdamer throws in this (its message, the original
+ * as `cause`), so the calculus code can take "nerdamer has no answer" as an answer while an error of its
+ * own (a TypeError) still propagates.
+ */
+export class NerdamerFailed extends Error {}
 
 /** An answer a job gives: a number, an exact fraction, an expression, a matrix of them, or a `#NUM!` with its reason. */
 export type CalculusAnswer = Scalar | Expression | Scalar[][] | MathsFailure
@@ -119,9 +127,10 @@ export function readAnswer(text: string, names: readonly string[], undone: strin
 	if (text.includes(`${undone}(`)) return null
 	try {
 		return readNerdamer(text, names)
-	} catch {
+	} catch (error) {
 		// An answer Oxidian has no function for (Si, Ci, Ei, a Fresnel integral): no answer it can write.
-		return null
+		if (error instanceof UnreadableAnswer) return null
+		throw error
 	}
 }
 
@@ -191,6 +200,10 @@ export function valueAnswer(tree: SymNode, port: NerdamerPort, exactly: boolean)
 		if (freeUnknowns(arranged).size > 0) return answer
 		const value = port.decimal(textOf(arranged, []))
 		if (!Number.isFinite(value)) throw new Refused('That answer has no real value.')
+		// nerdamer evaluates with its own meaning of a function where it differs from Sheets' (ACOT): its digits
+		// are given only where they are the tree's own, worked out in floats.
+		const own = realOrNull(arranged, [])?.([]) ?? Number.NaN
+		if (!(Math.abs(value - own) <= 1e-9 * Math.max(1, Math.abs(value)))) throw new Refused('nerdamer’s value of the answer didn’t match the numbers, so it isn’t shown.')
 		return value
 	}
 	if (kindOf(answer) === 'exact') {
@@ -226,8 +239,9 @@ export function constantNumber(port: NerdamerPort, tree: SymNode): number {
 	try {
 		const value = port.decimal(textOf(arranged, []))
 		if (Number.isFinite(value)) return value
-	} catch {
+	} catch (error) {
 		// nerdamer can't evaluate it (a function it keeps symbolic): floats below.
+		if (!(error instanceof NerdamerFailed)) throw error
 	}
 	return compileReal(arranged, [])([])
 }

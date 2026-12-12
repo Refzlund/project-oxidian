@@ -15,16 +15,29 @@ import nerdamer from 'nerdamer'
 import { derivative, hessian, jacobian, taylor } from '../../calculus/derivatives'
 import { antiderivative, definiteIntegral } from '../../calculus/integrals'
 import { limit, type Side } from '../../calculus/limits'
-import type { NerdamerPort } from '../../calculus/port'
+import { NerdamerFailed, type NerdamerPort } from '../../calculus/port'
 import { accumulate } from '../../calculus/sums'
 import type { SymNode } from '../../symbolic/node'
 import type { JobTable } from '../../worker/serve'
 
+/**
+ * @description `work` with whatever nerdamer throws wrapped as `NerdamerFailed`: the boundary where its
+ * errors (a division by zero, a command it can't do) become "nerdamer has no answer" for `math/calculus/`.
+ * @throws NerdamerFailed with nerdamer's message, its error as the cause
+ */
+function guarded<T>(work: () => T): T {
+	try {
+		return work()
+	} catch (error) {
+		throw new NerdamerFailed(error instanceof Error ? error.message : String(error), { cause: error })
+	}
+}
+
 /** nerdamer as the calculus code uses it. */
 export const nerdamerPort: NerdamerPort = {
-	run: (text) => nerdamer(text).toString(),
+	run: (text) => guarded(() => nerdamer(text).toString()),
 	decimal: (text) => {
-		const written = nerdamer(text).evaluate().text({ decimal: true })
+		const written = guarded(() => nerdamer(text).evaluate().text({ decimal: true }))
 		// A complex value (`1.5+2*i`) or anything unevaluated is no real number.
 		return /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(written) ? Number(written) : Number.NaN
 	}

@@ -21,6 +21,15 @@ describe('confirming a limit from values approaching the point', () => {
 		expect(confirmsLimit((x) => (x === passing ? 3 : 4), 0, 'right', 3)).toBe(false)
 	})
 
+	test('the first place the values settle decides: overflow far out settles them again, on 0', () => {
+		// x² is ∞ past 1e154, so x/√(x² + 1) is 0 at 1e160 and 1e300: nerdamer's wrong limit, there.
+		const ratio = (x: number) => x / Math.sqrt(x * x + 1)
+		expect(confirmsLimit(ratio, Number.POSITIVE_INFINITY, 'left', 0)).toBe(false)
+		expect(confirmsLimit(ratio, Number.POSITIVE_INFINITY, 'left', 1)).toBe(true)
+		// And rounding near the point, settling on 0 after the true 1/2.
+		expect(confirmsLimit((x) => (1 - Math.cos(x)) / (x * x), 0, 'right', 0)).toBe(false)
+	})
+
 	test('±∞: fast growth, overflow, and growth as slow as a logarithm; not a function settling at a large value', () => {
 		expect(confirmsLimit((x) => 1 / (x * x), 0, 'left', Number.POSITIVE_INFINITY)).toBe(true)
 		expect(confirmsLimit((x) => x * x, Number.NEGATIVE_INFINITY, 'left', Number.POSITIVE_INFINITY)).toBe(true)

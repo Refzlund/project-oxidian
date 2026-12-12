@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { complex, dateValue, exact, quantity } from '../value'
 import type { SymNode } from './node'
-import { crossesToNerdamer, readNerdamer, writeNerdamer, writeProblem, writeWithNames } from './nerdamer-syntax'
+import { crossesToNerdamer, readNerdamer, UnreadableAnswer, writeNerdamer, writeProblem, writeWithNames } from './nerdamer-syntax'
 
 /*
 	Writing a tree as nerdamer's text and reading nerdamer's answers back, without nerdamer: what nerdamer
@@ -111,6 +111,8 @@ describe('reading', () => {
 		expect(() => readNerdamer('[1, 2]', [])).toThrow("nerdamer answered [1, 2], which Oxidian can't read.")
 		// The sine integral nerdamer answers for ∫ sin(x)/x: Sheets has no Si.
 		expect(() => readNerdamer('Si(v0)', ['x'])).toThrow('nerdamer answered with Si(…), which Oxidian has no function for.')
+		// As its own error type, so a caller can take it as no answer and still see a bug of its own.
+		expect(() => readNerdamer('Si(v0)', ['x'])).toThrow(UnreadableAnswer)
 		expect(() => readNerdamer('Infinity', [])).toThrow('with Infinity')
 		expect(() => readNerdamer('v3', ['x'])).toThrow('with v3')
 		expect(() => readNerdamer('(v0', ['x'])).toThrow("can't read")

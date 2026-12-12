@@ -52,6 +52,24 @@ describe('infinite sums', () => {
 		expect(bumped).toMatchObject({ ok: false, problem: 'unknown' })
 	})
 
+	test('the first 4,096 terms are all read: a bump among them is summed, whatever the first ones suggest', () => {
+		// Σ over every whole number of e^(−n²) is 1.7726372048266521; a head of zeros, or of a geometric series.
+		const theta = 1.7726372048266521
+		expect(sumToInfinity((k) => Math.exp(-((k - 1000) ** 2)), 1).value).toBeCloseTo(theta, 13)
+		expect(sumToInfinity((k) => 2 ** -k + Math.exp(-((k - 500) ** 2)), 1).value).toBeCloseTo(1 + theta, 13)
+		// Alternating, and slow of one sign: the same with the first 4,096 terms added must agree.
+		expect(sumToInfinity((k) => (-1) ** k / k + 0.01 * Math.exp(-((k - 2000) ** 2)), 1).ok).toBe(false)
+		expect(sumToInfinity((k) => 1 / (k * k) + 1e-6 * Math.exp(-((k - 2000) ** 2)), 1).ok).toBe(false)
+		// Every term read 0: the series may be 0, or have its terms further on.
+		expect(sumToInfinity(() => 0, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+	})
+
+	test('terms that are 0 from some k on, or 0 only by rounding far out, are not called divergent', () => {
+		expect(sumToInfinity((k) => (1 + Math.sign(100 - k)) / (k * k), 1).problem).not.toBe('diverges')
+		expect(sumToInfinity((k) => 1 / (k * k) + Math.sin(Math.PI * k), 1).problem).not.toBe('diverges')
+		expect(sumToInfinity((k) => Math.exp(-k / 1e18), 0)).toMatchObject({ ok: false, problem: 'unknown' })
+	})
+
 	test('terms that hold their size up to 10^7 and only then shrink still converge', () => {
 		// 1/(k² + 10^16) is about 10^-16 until k nears 10^8; the sum is (π·10^8 − 1)/(2·10^16).
 		const result = sumToInfinity((k) => 1 / (k * k + 1e16), 1)
@@ -75,6 +93,10 @@ describe('infinite products', () => {
 		expect(productToInfinity((k) => k - 3, 1)).toEqual({ value: 0, error: 0, ok: true })
 		expect(productToInfinity(() => 2, 1)).toMatchObject({ ok: false, problem: 'diverges' })
 		expect(productToInfinity((k) => 1 + 1 / k, 1).ok).toBe(false)
+	})
+
+	test('a factor out of line past the 8,192 extrapolated from is caught by the next 8,192', () => {
+		expect(productToInfinity((k) => 1 + Math.exp(-((k - 10_000) ** 2)), 1)).toMatchObject({ ok: false, problem: 'unknown' })
 	})
 })
 

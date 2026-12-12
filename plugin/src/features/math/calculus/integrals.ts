@@ -28,11 +28,12 @@
 import { arrange, answerOf } from '../symbolic/arrange'
 import type { SymNode } from '../symbolic/node'
 import { complex, type Expression, type Scalar } from '../value'
-import { agree, derivativeVerdict, parameterSets, realOrNull } from './checks'
+import { agree, derivativeVerdict, matches, parameterSets, realOrNull } from './checks'
 import { valueAt } from './derivatives'
 import { jumpTotal } from './jumps'
 import { confirmsLimit, type Approach } from './limit-check'
 import {
+	NerdamerFailed,
 	Refused,
 	constantNumber,
 	freeUnknowns,
@@ -51,7 +52,7 @@ import {
 	type NerdamerPort
 } from './port'
 import { integrate, standardTolerance, type Quadrature, type Tolerance } from './quadrature'
-import { compileReal } from './real-function'
+import { compileReal, type InnerIntegrals } from './real-function'
 
 /*
 	──────────────────────────────
@@ -133,15 +134,17 @@ export function definiteIntegral(port: NerdamerPort, tree: SymNode, variable: st
 function numericBounds(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, exactly: boolean): CalculusAnswer {
 	const a = boundNumber(from)
 	const b = boundNumber(to)
-	const f = compileReal(tree, [variable])
+	const inner: InnerIntegrals = []
+	const f = compileReal(tree, [variable], inner)
 	const along = (x: number) => f([x])
 	const nested = holdsKeptIntegral(tree)
 	const first = integrate(along, a, b, nested ? outerTolerance : standardTolerance)
+	if (inner.some((integral) => !integral.sawValue)) throw new Refused('An integral inside it was 0 at every point the numbers looked at, so a narrow peak can’t be ruled out.')
 
 	const exact = nested ? null : exactOrNull(port, tree, variable, from, to, [variable])
 	if (exact && !('failure' in exact) && first.ok) {
 		const claimed = constantNumber(port, exact.value)
-		if (agree(claimed, first.value, 10 * first.error)) return valueAnswer(exact.value, port, exactly)
+		if (matches(claimed, first.value, first.error)) return valueAnswer(exact.value, port, exactly)
 		return settled(port, exact, claimed, variable, along, a, b, exactly)
 	}
 	if (first.ok && first.onlyZeros) throw new Refused('The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.')
@@ -158,7 +161,7 @@ function numericBounds(port: NerdamerPort, tree: SymNode, variable: string, from
  */
 function settled(port: NerdamerPort, exact: Definite, claimed: number, variable: string, along: (x: number) => number, a: number, b: number, exactly: boolean): CalculusAnswer {
 	const fine = integrate(along, a, b, fineTolerance)
-	if (fine.ok && agree(claimed, fine.value, 10 * fine.error)) return valueAnswer(exact.value, port, exactly)
+	if (fine.ok && matches(claimed, fine.value, fine.error)) return valueAnswer(exact.value, port, exactly)
 	const antiderivative = compileReal(exact.antiderivative, [variable])
 	const jumps = fine.ok ? jumpTotal((x) => antiderivative([x]), along, a, b) : null
 	if (jumps) {
@@ -252,8 +255,10 @@ function endValue(port: NerdamerPort, antiderivative: SymNode, variable: string,
 		let text: string
 		try {
 			text = port.run(attempt)
-		} catch {
-			continue
+		} catch (error) {
+			// This way of finding the value failed in nerdamer; the next one may not.
+			if (error instanceof NerdamerFailed) continue
+			throw error
 		}
 		if (text === 'Inf' || text === '-Inf') {
 			if (confirmed(text === 'Inf' ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY)) return 'infinite'

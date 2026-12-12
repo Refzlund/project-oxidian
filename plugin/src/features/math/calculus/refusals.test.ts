@@ -2,10 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import { nerdamerPort } from '../engines/jobs/calculus'
 import { readNerdamer } from '../symbolic/nerdamer-syntax'
 import type { SymNode } from '../symbolic/node'
-import { derivative } from './derivatives'
+import { derivative, taylor } from './derivatives'
 import { antiderivative, definiteIntegral } from './integrals'
 import { limit } from './limits'
-import type { NerdamerPort } from './port'
+import { NerdamerFailed, type NerdamerPort } from './port'
 import { accumulate } from './sums'
 
 /*
@@ -36,6 +36,39 @@ const infinity = value(Number.POSITIVE_INFINITY)
 
 /** The difference of the antiderivative's values at the bounds, as `exactDefinite` asks for it. */
 const boundsDifference = /^\(.*\)-\(.*\)$/
+
+/** A command with no unknown in it: nerdamer working out a value (`3*(2)^2`, a tree with a point put in). */
+const aValue = /^[^v]*$/
+
+describe('a wrong value at a point, or a wrong decimal, is refused', () => {
+	test('D and TAYLOR at a point, when nerdamer’s value there is wrong', () => {
+		const port = lying(aValue, doubled)
+		expect(() => derivative(port, tree('v0^3', 'x'), 'x', 1, value(2), false)).toThrow('didn’t match the numbers when checked')
+		expect(() => taylor(port, tree('exp(v0)', 'x'), 'x', value(0), 2)).toThrow('didn’t match the numbers when checked')
+	})
+
+	test('a value whose decimal nerdamer gets wrong', () => {
+		const port: NerdamerPort = { run: nerdamerPort.run, decimal: (text) => 2 * nerdamerPort.decimal(text) }
+		expect(() => derivative(port, tree('sin(v0)', 'x'), 'x', 1, value(1), false)).toThrow('nerdamer’s value of the answer didn’t match the numbers')
+	})
+})
+
+describe('only nerdamer’s own failures are taken as "no answer"', () => {
+	/** A port whose limits fail with `error`, as nerdamer's or as a bug of ours would. */
+	const failing = (error: Error): NerdamerPort => ({
+		run: (text) => {
+			if (text.startsWith('limit(')) throw error
+			return nerdamerPort.run(text)
+		},
+		decimal: nerdamerPort.decimal
+	})
+
+	test('nerdamer failing is no limit found; any other error propagates, never reads as a refusal', () => {
+		const sinc = tree('sin(v0)/v0', 'x')
+		expect(() => limit(failing(new NerdamerFailed('division by zero')), sinc, 'x', value(0), 'both', false)).toThrow('couldn’t find this limit')
+		expect(() => limit(failing(new TypeError('a bug')), sinc, 'x', value(0), 'both', false)).toThrow(TypeError)
+	})
+})
 
 describe('a wrong symbolic answer is refused', () => {
 	test('a derivative', () => {

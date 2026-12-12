@@ -13,7 +13,8 @@
 	  means no sample point could decide (none where both sides have a value); each caller says what that
 	  means for it (an antiderivative is refused, a derivative from nerdamer's rule-based `diff` is given).
 	→ KEY: other unknowns take fixed sample values (`parameterSets`), so `INTEGRAL($a $x, $x)` is checked as
-	  `$a` 0.7, then as `$a` 1.3: a wrong answer can't agree at both by chance.
+	  `$a` 0.7, then 1.6, then 4.6: a wrong answer can't agree at all by chance. A closed form wrong only
+	  outside the values tried (past 11.4, say) can still pass.
 */
 
 import { NotReal, compileReal, type RealFunction } from './real-function'
@@ -26,10 +27,15 @@ export type Verdict = 'agrees' | 'disagrees' | 'unknown'
 /** Points a variable is tried at: both signs, small and large, none of the usual special values (0, ±1, π…). */
 export const samplePoints = [0.37, -0.53, 0.81, -1.27, 1.63, -2.19, 2.71, 3.39, -3.83, 4.57, -6.29, 9.41, 0.11, -0.07, 0.0093, -0.0041, 17.3, -31.7, 88.9, 0.61]
 
-/** Values the other unknowns take in each round of a check. */
+/**
+ * Values the other unknowns take in each round of a check. Every value of the third round is past π, of
+ * either sign, whichever unknown takes it: a closed form true only on part of the line (∫₀^a 1/(2 + cos x)
+ * dx through an antiderivative that jumps at ±π) agrees at small positive values and is caught there.
+ */
 const parameterValues = [
 	[0.7, 1.3, 0.45, 1.9, 0.55, 1.15, 2.3, 0.85],
-	[1.6, 0.35, 2.2, 0.8, 1.45, 0.6, 1.05, 2.7]
+	[1.6, 0.35, 2.2, 0.8, 1.45, 0.6, 1.05, 2.7],
+	[4.6, -5.2, 7.9, -3.7, 11.4, -6.4, 9.1, -4.35]
 ]
 
 /**
@@ -57,6 +63,14 @@ export function realOrNull(tree: SymNode, names: readonly string[]): RealFunctio
 
 /** Whether two numbers agree to about 7 digits (relative past 1). */
 export const agree = (a: number, b: number, slack = 0): boolean => Math.abs(a - b) <= 1e-7 * Math.max(1, Math.abs(a), Math.abs(b)) + slack
+
+/**
+ * @description Whether an exact answer's number is the numbers' own, to their accuracy rather than to 7
+ * digits: a VALUE is shown to 12 digits, so an exact answer 1e-8 out (it missed a small jump) must not
+ * pass for one the quadrature knows to 13.
+ * @param error - the numeric value's estimated error
+ */
+export const matches = (claimed: number, numeric: number, error: number): boolean => Math.abs(claimed - numeric) <= Math.max(100 * error, 1e-11 * Math.abs(numeric), 1e-14)
 
 /**
  * @description Whether `derivative` is the derivative of `original` with respect to `variable`, at the

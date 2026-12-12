@@ -25,6 +25,14 @@ import { integrate } from './quadrature'
 /** A compiled expression: its value at the values of its variables, in the order the compile named them. */
 export type RealFunction = (values: readonly number[]) => number
 
+/**
+ * What each definite integral kept inside a compiled tree saw, one entry per integral: whether any of its
+ * quadratures saw a value other than 0. One that only ever saw zeros may have stepped over a peak at every
+ * point it was asked for (`Quadrature.onlyZeros`), which its caller refuses; one that saw values somewhere
+ * is taken to be 0 where it saw only zeros (the far tails of e^(-x² - y²)).
+ */
+export type InnerIntegrals = { sawValue: boolean }[]
+
 /** Thrown for a tree holding something no real function can be made of; its message is for the person. */
 export class NotReal extends Error {}
 
@@ -32,17 +40,18 @@ export class NotReal extends Error {}
  * @description An expression as a function of numbers.
  * @param node - the expression; its unknowns must all be among `names`
  * @param names - the unknowns' names (without `$`), in the order the function takes their values
+ * @param inner - filled with what each kept inner integral saw as the function runs (see `InnerIntegrals`)
  * @returns the function; it returns NaN where the expression has no real value
  * @throws NotReal for a call that can't be compiled or an unknown not in `names`
  * @example compileReal(tree of `SIN($x) + $a`, ['x', 'a'])([0, 2]) // 2
  */
-export function compileReal(node: SymNode, names: readonly string[]): RealFunction {
+export function compileReal(node: SymNode, names: readonly string[], inner?: InnerIntegrals): RealFunction {
 	const index = new Map(names.map((name, i) => [name, i]))
-	return compiled(node, index)
+	return compiled(node, index, inner)
 }
 
 /** A tree's function, its unknowns read from the slots `index` gives. */
-function compiled(node: SymNode, index: ReadonlyMap<string, number>): RealFunction {
+function compiled(node: SymNode, index: ReadonlyMap<string, number>, inner: InnerIntegrals | undefined): RealFunction {
 	switch (node.type) {
 		case 'value': {
 			const value = constantValue(node.value)
@@ -54,12 +63,12 @@ function compiled(node: SymNode, index: ReadonlyMap<string, number>): RealFuncti
 			return (values) => values[slot]
 		}
 		case 'unary': {
-			const operand = compiled(node.operand, index)
+			const operand = compiled(node.operand, index, inner)
 			return (values) => -operand(values)
 		}
 		case 'binary': {
-			const left = compiled(node.left, index)
-			const right = compiled(node.right, index)
+			const left = compiled(node.left, index, inner)
+			const right = compiled(node.right, index, inner)
 			switch (node.op) {
 				case '+':
 					return (values) => left(values) + right(values)
@@ -75,7 +84,7 @@ function compiled(node: SymNode, index: ReadonlyMap<string, number>): RealFuncti
 			break
 		}
 		case 'call':
-			return compiledCall(node, index)
+			return compiledCall(node, index, inner)
 	}
 	throw new NotReal('That expression has no real value.')
 }
@@ -154,26 +163,26 @@ function factorial(x: number): number {
 }
 
 /** A call's function. */
-function compiledCall(node: Extract<SymNode, { type: 'call' }>, index: ReadonlyMap<string, number>): RealFunction {
+function compiledCall(node: Extract<SymNode, { type: 'call' }>, index: ReadonlyMap<string, number>, inner: InnerIntegrals | undefined): RealFunction {
 	const unary = unaryFunctions[node.name]
 	if (unary && node.args.length === 1) {
-		const arg = compiled(node.args[0], index)
+		const arg = compiled(node.args[0], index, inner)
 		return (values) => unary(arg(values))
 	}
 	switch (node.name) {
 		case 'PI':
 			return () => Math.PI
 		case 'POWER': {
-			const [base, exponent] = node.args.map((arg) => compiled(arg, index))
+			const [base, exponent] = node.args.map((arg) => compiled(arg, index, inner))
 			return (values) => power(base(values), exponent(values))
 		}
 		case 'LOG': {
-			const value = compiled(node.args[0], index)
-			const base = node.args[1] ? compiled(node.args[1], index) : () => 10
+			const value = compiled(node.args[0], index, inner)
+			const base = node.args[1] ? compiled(node.args[1], index, inner) : () => 10
 			return (values) => logarithm(value(values), base(values))
 		}
 		case 'INTEGRAL':
-			return compiledIntegral(node, index)
+			return compiledIntegral(node, index, inner)
 	}
 	throw new NotReal(`${node.name} can't be worked out numerically here.`)
 }
@@ -189,25 +198,28 @@ function logarithm(value: number, base: number): number {
  * numerically each time a value is asked for: its own variable takes one more slot, and its bounds may
  * read the outer variables (`INTEGRAL(f, $x, 0, $y)`).
  */
-function compiledIntegral(node: Extract<SymNode, { type: 'call' }>, index: ReadonlyMap<string, number>): RealFunction {
+function compiledIntegral(node: Extract<SymNode, { type: 'call' }>, index: ReadonlyMap<string, number>, inner: InnerIntegrals | undefined): RealFunction {
 	const [integrand, variable, from, to] = node.args
 	if (node.args.length !== 4 || variable.type !== 'symbol') throw new NotReal('INTEGRAL needs a function, its unknown and two bounds here.')
 	const slot = index.size
-	const inner = compiled(integrand, new Map([...index, [variable.name, slot]]))
-	const lower = compiled(from, index)
-	const upper = compiled(to, index)
+	const body = compiled(integrand, new Map([...index, [variable.name, slot]]), inner)
+	const lower = compiled(from, index, inner)
+	const upper = compiled(to, index, inner)
+	const seen = { sawValue: false }
+	inner?.push(seen)
 	return (values) => {
 		const point = [...values]
 		while (point.length < slot) point.push(Number.NaN)
 		const result = integrate(
 			(x) => {
 				point[slot] = x
-				return inner(point)
+				return body(point)
 			},
 			lower(values),
 			upper(values),
 			nestedTolerance
 		)
+		if (result.ok && !result.onlyZeros) seen.sawValue = true
 		return result.ok ? result.value : Number.NaN
 	}
 }

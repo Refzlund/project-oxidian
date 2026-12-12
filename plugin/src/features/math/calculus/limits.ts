@@ -22,7 +22,7 @@ import type { Expression, Scalar } from '../value'
 import { valueKey } from '../value-key'
 import { parameterSets, realOrNull } from './checks'
 import { approachingPoints, confirmsLimit, type Approach } from './limit-check'
-import { Refused, freeUnknowns, kindOf, mathsFailure, messageText, namesOf, nerdamerName, readAnswer, textOf, valueAnswer, type CalculusAnswer, type NerdamerPort } from './port'
+import { NerdamerFailed, Refused, freeUnknowns, kindOf, mathsFailure, messageText, namesOf, nerdamerName, readAnswer, textOf, valueAnswer, type CalculusAnswer, type NerdamerPort } from './port'
 
 /** Which side LIMIT approaches from: both, or one. */
 export type Side = 'both' | Approach
@@ -71,8 +71,10 @@ function nerdamerLimit(port: NerdamerPort, tree: SymNode, variable: string, poin
 	let text: string
 	try {
 		text = port.run(`limit(${textOf(tree, names)},${nerdamerName(variable, names)},${where},${side})`)
-	} catch {
-		return null
+	} catch (error) {
+		// nerdamer fails on some limits (a division by zero on the way): it found none.
+		if (error instanceof NerdamerFailed) return null
+		throw error
 	}
 	if (text === 'Inf') return Number.POSITIVE_INFINITY
 	if (text === '-Inf') return Number.NEGATIVE_INFINITY

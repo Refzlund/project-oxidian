@@ -516,6 +516,72 @@ describe('sums and products', () => {
 	})
 })
 
+describe('wrong answers a review found, each now refused or right', () => {
+	const unconfirmed = 'error: The limit nerdamer found couldn’t be confirmed, so it isn’t shown.'
+	const unsettled = 'error: The series couldn’t be worked out: it converges too slowly, or not at all.'
+
+	test('a limit "confirmed" only by overflow: past x = 1e154, x² is ∞ and x/√(x² + 1) reads 0, nerdamer’s answer', async () => {
+		await expectTable([
+			['LIMIT($x / SQRT($x^2 + 1), $x, ∞)', unconfirmed],
+			['LIMIT($x / SQRT($x^2 + 1), $x, -∞)', unconfirmed],
+			['LIMIT((2*$x + 1) / SQRT($x^2 + 1), $x, -∞)', unconfirmed],
+			// Rounding near the point still doesn't overrule the first place the values settle.
+			['LIMIT((1 - COS($x)) / $x^2, $x, 0)', '1/2'],
+			['LIMIT((1 + 1/$x)^$x, $x, ∞)', String(Number(Math.E.toPrecision(12)))]
+		])
+		expect(await cellValue({ A1: '=LIMIT($x/SQRT($x^2+1), $x, "inf")' }, 'A1')).toMatchObject({ error: '#VALUE!' })
+	})
+
+	test('an inner integral that only ever saw zeros is refused, not taken as 0', async () => {
+		expect(await answer('INTEGRAL(INTEGRAL(EXP(-($x - 1000)^2), $x, -∞, ∞) + $y, $y, 0, 1) =')).toBe(
+			'error: An integral inside it was 0 at every point the numbers looked at, so a narrow peak can’t be ruled out.'
+		)
+	})
+
+	test('a closed form true only on part of the line is caught at values past π: ∫₀^y 1/(2 + cos x) jumps at ±π', async () => {
+		// 2π²/√3: the inner closed form is refused, so the double integral is numeric throughout.
+		expect(await answer('INTEGRAL(INTEGRAL(1 / (2 + COS($x)), $x, 0, $y), $y, 0, 2 * PI()) =')).toBe(String(Number(((2 * Math.PI ** 2) / Math.sqrt(3)).toPrecision(10))))
+		expect(await answer('**$I = INTEGRAL(1/(2+COS($x)),$x,0,$a)**\n\nSUBS($I, $a, 2*PI()) =')).toBe('error: The exact answer didn’t match the numbers when checked, so it isn’t shown.')
+	})
+
+	test('an exact answer 7 digits right is not shown to 12: a jump of 3.6 in 5.5·10⁷ goes to the numbers', async () => {
+		// ∫ x¹⁰ over [0, 2π] plus 2π/√3.
+		const expected = (2 * Math.PI) ** 11 / 11 + (2 * Math.PI) / Math.sqrt(3)
+		expect(await answer('INTEGRAL($x^10 + 1/(2 + COS($x)), $x, 0, 2*PI()) =')).toBe(String(Number(expected.toPrecision(12))))
+	})
+
+	test('a bump among the terms is summed, not guessed from the first ones', async () => {
+		// Σ over every whole number of e^(−n²) is 1.7726372048…
+		const theta = 1.7726372048266521
+		await expectTable([
+			['SUMOF(EXP(-($k - 1000)^2), $k, 1, ∞)', String(Number(theta.toPrecision(12)))],
+			['SUMOF(2^(-$k) + EXP(-($k - 500)^2), $k, 1, ∞)', String(Number((1 + theta).toPrecision(12)))],
+			// On the main thread: Σ φ(k − 1000) is 1 + 2e^(−2π²) + …
+			['SUMOF(NORM.DIST($k, 1000, 1, FALSE), $k, 0, ∞)', '1.00000000535'],
+			['PRODUCTOF(1 + EXP(-($k - 10000)^2), $k, 1, ∞)', 'error: The product couldn’t be worked out: it converges too slowly, or not at all.']
+		])
+	}, 30_000)
+
+	test('convergent series are never called divergent: terms that stop, noise far out, terms that shrink too slowly to see', async () => {
+		await expectTable([
+			['SUMOF((1 + SIGN(100 - $k)) / $k^2, $k, 1, ∞)', unsettled],
+			['SUMOF((1 - TANH($k - 80)) / (2*$k^2), $k, 1, ∞)', unsettled],
+			['SUMOF((-1)^$k*(1 + SIGN(100 - $k))/$k, $k, 1, ∞)', unsettled],
+			['SUMOF(1/$k^2 + SIN(PI()*$k), $k, 1, ∞)', unsettled],
+			['SUMOF(EXP(-$k/1E18), $k, 0, ∞)', unsettled]
+		])
+	}, 30_000)
+
+	test('a value at a point nerdamer works out with its own meaning of ACOT is refused', async () => {
+		await expectTable([
+			['D($x * ACOT($x), $x, 1, -2)', 'error: nerdamer’s value of the answer didn’t match the numbers, so it isn’t shown.'],
+			['TAYLOR(ACOT($x), $x, -1, 2)', 'error: Its value at $x = -1 didn’t match the numbers when checked, so it isn’t shown.'],
+			// Where the meanings agree, as everywhere they do, the value is given.
+			['D($x * ACOT($x), $x, 1, 2)', String(Number((Math.atan(1 / 2) - 2 / 5).toPrecision(12)))]
+		])
+	})
+})
+
 describe('names and export', () => {
 	test('each reads trees and runs in the worker; none is a Google Sheets name (registry-names.test.ts)', () => {
 		expect(calculusFunctions.map((d) => d.name)).toEqual(['D', 'INTEGRAL', 'LIMIT', 'TAYLOR', 'SUMOF', 'PRODUCTOF', 'GRADIENT', 'JACOBIAN', 'HESSIAN'])

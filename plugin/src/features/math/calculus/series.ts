@@ -66,7 +66,8 @@ export function sumToInfinity(term: (k: number) => number, from: number): Series
 /**
  * @description Π term(k) for k = from, from + 1, … ∞: the partial products of 64, 128 … 8192 factors,
  * extrapolated to infinitely many by Richardson's method in powers of 1/N (a convergent product's partial
- * products approach it so: Π (1 - 1/k²) to N is (N + 1)/(2N)). Trusted when the extrapolation settles.
+ * products approach it so: Π (1 - 1/k²) to N is (N + 1)/(2N)). Trusted when the extrapolation settles and
+ * the product of 16,384 factors is no further from it than that of 8,192.
  * → NOTE: not as the exponential of Σ ln term(k): far out the factors are 1 to within rounding, and
  *   `ln(1 - 1/k²)` there is noise that no tail integral can settle.
  * @example productToInfinity((k) => 1 - 1 / (k * k), 2).value // 0.5
@@ -101,7 +102,17 @@ export function productToInfinity(term: (k: number) => number, from: number): Se
 		}
 		previous = current
 	}
-	return best.ok && best.error <= agreement * Math.max(1, Math.abs(best.value)) ? best : failure('unknown')
+	if (!best.ok || best.error > agreement * Math.max(1, Math.abs(best.value))) return failure('unknown')
+
+	// As many factors again must bring the partial product no further from the value than it was: a factor
+	// out of line past the ones extrapolated from (1 + e^(-(k - 10000)²)) would move it away.
+	for (const end = from + 64 * 2 ** levels; k < end; k++) {
+		const value = term(k)
+		if (!Number.isFinite(value)) return failure('no value', k)
+		product *= value
+	}
+	const before = Math.abs(partial[levels - 1] - best.value)
+	return Math.abs(product - best.value) <= before + agreement * Math.max(1, Math.abs(best.value)) ? best : failure('unknown')
 }
 
 /** An answer that isn't ok. */
@@ -110,20 +121,31 @@ function failure(problem: 'diverges' | 'no value' | 'unknown', at?: number): Ser
 }
 
 /**
- * Whether the terms may tend to 0, comparing them 10^2 and 10^15 past the start: true, or the failure to
- * give. Terms that shrink by half or more are left to the method that sums them. Terms that grow or hold
- * their size diverge (Σ 1/k^0.01, Σ (-1)^k); but alternating terms that shrink by less than half may
- * still tend to 0 (Σ (-1)^k / k^0.01 converges), or may not (Σ (-1)^k (1 + 1/k)), which the numbers can't
- * tell: that is `unknown`.
+ * Whether the terms may tend to 0, comparing them 10^2 past the start with 10^7 and 10^15 past it: true,
+ * or the failure to give.
+ * - Terms that shrink by half or more by either far point are left to the method that sums them. Two far
+ *   points, as one may be noise: sin(πk) is 10^-9 at k = 10^7 but anything at 10^15, where πk has no
+ *   digits left after the point.
+ * - Terms that are 0 near the start and far out are left to it too (they may stop at some k).
+ * - Terms as large far out as near the start diverge (Σ 1, Σ (-1)^k, Σ k).
+ * - Terms that shrink, but by less than half, may tend to 0 or not: alternating (Σ (-1)^k / k^0.01
+ *   converges, Σ (-1)^k (1 + 1/k) doesn't), they are unknown; of one sign, they diverge only where the
+ *   integral test shows it (Σ 1/k^0.01 does; Σ e^(-k/10^18) converges, to 10^18).
  * @param alternating - whether the first terms alternate in sign
  */
 function tendsToZero(term: (k: number) => number, from: number, alternating: boolean): true | SeriesValue {
 	const near = largestNear(term, from + 100)
 	if (typeof near !== 'number') return near
+	const middle = largestNear(term, from + 1e7)
+	if (typeof middle !== 'number') return middle
 	const far = largestNear(term, from + 1e15)
 	if (typeof far !== 'number') return far
-	if (far < near / 2) return true
-	return alternating && far < near ? failure('unknown') : failure('diverges')
+	const smallest = Math.min(middle, far)
+	if (near === 0) return smallest === 0 ? true : failure('unknown')
+	if (smallest < near / 2) return true
+	if (smallest >= near) return failure('diverges')
+	if (alternating) return failure('unknown')
+	return integralDiverges(term, from) ? failure('diverges') : failure('unknown')
 }
 
 /**
@@ -145,27 +167,52 @@ function alternates(terms: readonly number[]): boolean {
 	return terms.every((value, i) => value !== 0 && (i === 0 || Math.sign(value) === -Math.sign(terms[i - 1])))
 }
 
-/** A series whose terms shrink at least geometrically: added until a whole run of them doesn't change the sum. */
+/** How many terms are always added one by one: a bump among them (e^(-(k - 1000)²)) is summed, not guessed. */
+const termsRead = 4096
+
+/**
+ * A series whose first terms shrink at least geometrically: every term added up to `termsRead`, then on
+ * until a whole run of them doesn't change the sum. Twenty quiet terms early on settle nothing: a term
+ * further on may be a bump the first ones gave no sign of. A term with no value once the sum is quiet ends
+ * it there (1/FACT(k) past k = 170, where FACT overflows), as nothing past it can be read.
+ */
 function geometric(term: (k: number) => number, from: number): SeriesValue {
 	let sum = 0
 	let quiet = 0
+	let nonzero = false
+	// Every term read was 0: the series may be 0, or have its terms further on than were read (as a
+	// quadrature that saw only zeros, `Quadrature.onlyZeros`), so it is unknown.
+	const settled = (): SeriesValue => (nonzero ? { value: sum, error: 1e-16 * Math.abs(sum), ok: true } : failure('unknown'))
 	for (let k = from; k < from + 200_000; k++) {
 		const value = term(k)
-		if (!Number.isFinite(value)) return failure('no value', k)
+		if (!Number.isFinite(value)) return quiet >= 20 ? settled() : failure('no value', k)
+		if (value !== 0) nonzero = true
 		const next = sum + value
 		quiet = Math.abs(value) <= 1e-17 * Math.abs(next) || value === 0 ? quiet + 1 : 0
 		sum = next
-		if (quiet >= 20) return { value: sum, error: 1e-16 * Math.abs(sum), ok: true }
+		if (quiet >= 20 && k >= from + termsRead) return settled()
 	}
 	return failure('unknown')
 }
 
 /**
- * An alternating series: the first terms added, the tail by Cohen–Villegas–Zagier's algorithm 1, done with
- * 24 and with 34 terms; trusted when the two agree.
+ * An alternating series: the first 32 terms added and the tail accelerated (`acceleratedFrom`); trusted
+ * when the same with the first `termsRead` terms added agrees, so a term out of line among those (a bump)
+ * is caught rather than smoothed over by the acceleration.
  */
 function alternating(term: (k: number) => number, from: number): SeriesValue {
-	const start = from + 32
+	const near = acceleratedFrom(term, from, from + 32)
+	if (!near.ok) return near
+	const far = acceleratedFrom(term, from, from + termsRead)
+	const agreeing = far.ok && Math.abs(far.value - near.value) <= agreement * Math.max(1, Math.abs(near.value))
+	return agreeing ? near : failure('unknown')
+}
+
+/**
+ * An alternating series as its terms up to `start` added, and the rest by Cohen–Villegas–Zagier's
+ * algorithm 1, done with 24 and with 34 terms; trusted when the two agree.
+ */
+function acceleratedFrom(term: (k: number) => number, from: number, start: number): SeriesValue {
 	let head = 0
 	for (let k = from; k < start; k++) head += term(k)
 	const sign = Math.sign(term(start))
@@ -195,7 +242,8 @@ const tailTolerance: Tolerance = { relative: 1e-14, absolute: 1e-300, maxInterva
 
 /**
  * A slowly shrinking series of one sign: Σ_{k<N} a(k) + ∫_N^∞ a(x) dx + a(N)/2 − a′(N)/12 + a‴(N)/720, done
- * with N 64 and 128 past the start; trusted when the two agree. A tail integral that won't settle is a
+ * with N 64, 128 and `termsRead` past the start; trusted when all three agree (the last adds a bump among
+ * the first terms one by one, where the others integrate it). A tail integral that won't settle is a
  * diverging series only when `integralDiverges` shows it.
  */
 function eulerMaclaurin(term: (k: number) => number, from: number): SeriesValue {
@@ -213,7 +261,10 @@ function eulerMaclaurin(term: (k: number) => number, from: number): SeriesValue 
 	const fine = withCut(from + 128)
 	if (typeof fine !== 'number') return fine
 	const error = Math.abs(fine - coarse)
-	return Number.isFinite(fine) && error <= agreement * Math.max(1, Math.abs(fine)) ? { value: fine, error, ok: true } : failure('unknown')
+	if (!Number.isFinite(fine) || error > agreement * Math.max(1, Math.abs(fine))) return failure('unknown')
+	const read = withCut(from + termsRead)
+	if (typeof read !== 'number' || !(Math.abs(read - fine) <= agreement * Math.max(1, Math.abs(fine)))) return failure('unknown')
+	return { value: fine, error, ok: true }
 }
 
 /** The decades `integralDiverges` integrates over, as powers of 10 past the start. */

@@ -9,8 +9,11 @@
 
 	→ KEY: it can only CONFIRM. A limit it can't confirm is refused, even a true one that converges too slowly
 	  to see in floating point (1/ln x → 0): refusing is the cost of never showing a wrong one.
-	→ KEY: a finite limit is confirmed by two successive values within 1e-7 of it (relative past 1). Not the
-	  last values: rounding takes over close to the point (`(1 - cos x)/x²` is 0 at x = 1e-8 in floats).
+	→ KEY: a finite limit is confirmed by two successive values within 1e-7 of it (relative past 1), the
+	  FIRST place the values settle. Not the last values: rounding and overflow take over close to the point
+	  or far out (`(1 - cos x)/x²` is 0 at x = 1e-8 in floats; `x/√(x² + 1)` is 0 past x = 1e154, where x²
+	  overflows), and settle on a value nerdamer may wrongly have claimed. Values that settle elsewhere first
+	  refuse the claim, so a limit that only shows itself after a long stretch at another value is refused.
 	→ KEY: ±∞ is confirmed by values of its sign that keep growing: past 1e15, or reaching the float's end,
 	  or growing per decade at least 0.7 times as fast as the decade before (ln x does; a function settling
 	  at -1000 doesn't).
@@ -54,10 +57,18 @@ export function confirmsLimit(f: (x: number) => number, point: number, side: App
 	return confirmsInfinite(values, target)
 }
 
-/** Two successive values within 1e-7 of a finite target (relative past 1). */
+/**
+ * Two successive values within 1e-7 of a finite target (relative past 1), before the values have settled
+ * anywhere else: two successive values within 1e-7 of each other that are not the target settle it
+ * against the target, whatever comes later (see the header).
+ */
 function confirmsFinite(values: readonly number[], target: number): boolean {
-	const near = (value: number) => Math.abs(value - target) <= 1e-7 * Math.max(1, Math.abs(target))
-	return values.some((value, i) => i > 0 && near(value) && near(values[i - 1]))
+	const near = (value: number, to: number) => Math.abs(value - to) <= 1e-7 * Math.max(1, Math.abs(to))
+	for (let i = 1; i < values.length; i++) {
+		if (near(values[i], target) && near(values[i - 1], target)) return true
+		if (near(values[i], values[i - 1])) return false
+	}
+	return false
 }
 
 /** Values of the target's sign that keep growing in size (see the header). */
