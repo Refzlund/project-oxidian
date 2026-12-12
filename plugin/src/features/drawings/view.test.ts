@@ -200,10 +200,10 @@ function fakeApp(notes: Record<string, string>) {
 type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
 
 /** A drawing view in the stand-in vault, with the note `name` open. */
-async function openView(notes: Record<string, string>, name: string) {
+async function openView(notes: Record<string, string>, name: string, extra: Record<string, unknown> = {}) {
 	const vault = fakeApp(notes)
 	const settings = { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }
-	const plugin = { settings: { data: settings, onChange: () => () => {} } }
+	const plugin = { settings: { data: settings, onChange: () => () => {} }, ...extra }
 	const view = new DrawingView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} })
 	await view.onOpen()
 	vault.watch(view)
@@ -246,5 +246,135 @@ describe('saving while a change arrives from elsewhere', () => {
 		vault.outside('Sketch', noteText([rect, pin]))
 		await settle()
 		expect(session.drawing.elements).toEqual([rect, pin])
+	})
+})
+
+/*
+	Comments through the view's own save path (U6, impl-plan §1 "Drawing view"): `writeComments` runs in
+	turn with saves and outside changes, saves a pending drawing change on its own first, and refuses an
+	unclosed block.
+*/
+
+const thread = (id: string, by = 'a') => `{"id":"${id}","type":"thread","by":"${by}","name":"${by}","at":"2026-01-01T00:00:00.000Z"}`
+const reply = (id: string, of: string, by: string) => `{"id":"${id}","type":"message","thread":"${of}","by":"${by}","name":"${by}","at":"2026-01-01T00:01:00.000Z","text":"hi"}`
+const comments = (...lines: string[]) => `\n<!-- oxidian-comments\n${lines.join('\n')}\n-->\n`
+/** A section edit appending `line` before the first comments section's closing line. */
+const appending = (line: string) => (text: string) => {
+	const at = text.lastIndexOf('-->\n')
+	return [{ from: at, to: at, insert: `${line}\n` }]
+}
+
+/** A drawing view over the stand-in vault, with every write it makes recorded. */
+async function openRecording(notes: Record<string, string>, name: string) {
+	const opened = await openView(notes, name)
+	const writes: string[] = []
+	const modify = opened.vault.app.vault.modify
+	opened.vault.app.vault.modify = async (file: TFile, text: string) => {
+		writes.push(text)
+		await modify(file, text)
+	}
+	return { ...opened, writes }
+}
+
+describe('writing comments through the drawing view', () => {
+	test('a reply with a drawing change pending: the drawing is saved on its own first, then the reply', async () => {
+		const { vault, view, session, writes } = await openRecording({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => (el.id === 'r1' ? { ...el, x: 40 } : el)))
+		await view.writeComments(appending(reply('m1aaaaaa', 'k3a9x2m1', 'a')))
+		expect(writes).toHaveLength(2)
+		expect(elementsIn(writes[0])[0]).toMatchObject({ x: 40 })
+		expect(writes[0]).not.toContain('m1aaaaaa')
+		expect(writes[1]).toContain('m1aaaaaa')
+		expect(vault.disk('Sketch')).toBe(writes[1])
+	})
+
+	test('a new pin and its thread’s first lines go out in one save', async () => {
+		const { view, session, writes } = await openRecording({ Sketch: noteText([rect]) }, 'Sketch')
+		await view.writeComments(
+			(text) => [{ from: text.length, to: text.length, insert: comments(thread('k3a9x2m1')) }],
+			() => session.edit((elements) => [...elements, pin])
+		)
+		expect(writes).toHaveLength(1)
+		expect(elementsIn(writes[0])).toEqual([rect, pin])
+		expect(writes[0]).toContain(thread('k3a9x2m1'))
+	})
+
+	test('an unclosed block refuses, and nothing is written', async () => {
+		const unclosed = `---\noxidian-drawing: true\n---\n\`\`\`oxidian-drawing\n{"version":1}\n${JSON.stringify(rect)}\n`
+		const { view, session, writes } = await openRecording({ Sketch: unclosed }, 'Sketch')
+		expect(view.cannotWriteComments()).toContain("isn't closed")
+		let blockRan = false
+		await expect(view.writeComments(appending(thread('k3a9x2m1')), () => (blockRan = true))).rejects.toThrow("isn't closed")
+		expect(blockRan).toBe(false)
+		expect(writes).toEqual([])
+		expect(session.drawing.elements).toEqual([rect])
+	})
+
+	test('two devices replying, each through its own view: both replies end up on both', async () => {
+		const start = noteText([rect, pin], comments(thread('k3a9x2m1')))
+		const a = await openRecording({ Sketch: start }, 'Sketch')
+		const b = await openRecording({ Sketch: start }, 'Sketch')
+		// Each replies on its own device; B also moves a shape, not yet saved.
+		b.session.edit((elements) => elements.map((el) => (el.id === 'r1' ? { ...el, y: 90 } : el)))
+		await a.view.writeComments(appending(reply('maaaaaaa', 'k3a9x2m1', 'a')))
+		await b.view.writeComments(appending(reply('mbbbbbbb', 'k3a9x2m1', 'b')))
+		// Sync brings each device the other's file, merged as sync merges comment lines (both kept, in order).
+		const merged = b.vault.disk('Sketch').replace('-->\n', `${reply('maaaaaaa', 'k3a9x2m1', 'a')}\n-->\n`)
+		a.vault.outside('Sketch', merged)
+		b.vault.outside('Sketch', merged)
+		await settle()
+		for (const device of [a, b]) {
+			const text = device.view.getViewData()
+			expect(text).toContain('maaaaaaa')
+			expect(text).toContain('mbbbbbbb')
+			expect(elementsIn(text)[0]).toMatchObject({ y: 90 })
+		}
+		// And a third reply on A builds on what it now has.
+		await a.view.writeComments(appending(reply('mccccccc', 'k3a9x2m1', 'a')))
+		for (const id of ['maaaaaaa', 'mbbbbbbb', 'mccccccc']) expect(a.vault.disk('Sketch')).toContain(id)
+	})
+
+	test('a reply landing from elsewhere during our comment save is taken in once the save is done', async () => {
+		const { vault, view } = await openRecording({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		vault.state.duringWrite = async () => vault.outside('Sketch', noteText([rect, pin], comments(thread('k3a9x2m1'), reply('mours000', 'k3a9x2m1', 'a'), reply('mtheirs0', 'k3a9x2m1', 'b'))))
+		await view.writeComments(appending(reply('mours000', 'k3a9x2m1', 'a')))
+		await settle()
+		expect(view.getViewData()).toContain('mtheirs0')
+	})
+})
+
+describe("the view's drawing and comments", () => {
+	test('without the comments UI the drawing gets no overlay and no comments (the editor as it was)', async () => {
+		const { session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		const host = session.host as { overlay?: unknown; comments?: unknown }
+		expect(host.overlay).toBeUndefined()
+		expect(host.comments).toBeUndefined()
+	})
+
+	test('with it, one comments host is both, reading the note’s text and hearing it change', async () => {
+		const attached: unknown[] = []
+		const ui = { attach: (host: unknown) => (attached.push(host), () => {}), gate: () => null }
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch', { comments: ui })
+		const host = session.host as { overlay?: { mount(el: unknown): void }; comments?: { text(): string; subscribe(f: (what: string) => void): () => void } }
+		expect(host.overlay).toBe(host.comments as never)
+		host.overlay!.mount({ clientWidth: 100, clientHeight: 100 })
+		expect(attached).toEqual([host.comments])
+		const heard: string[] = []
+		host.comments!.subscribe((what) => heard.push(what))
+		const changed = noteText([rect], comments(thread('k3a9x2m1')))
+		vault.outside('Sketch', changed)
+		await settle()
+		expect(host.comments!.text()).toBe(view.getViewData())
+		expect(host.comments!.text()).toContain('k3a9x2m1')
+		expect(heard).toContain('text')
+	})
+})
+
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses comments even though the drawing block is closed', async () => {
+		const { view, writes } = await openRecording({ Sketch: noteText([rect], '\n```js\nlet a = 1\n') }, 'Sketch')
+		expect(view.cannotWriteComments()).toContain('code block')
+		await expect(view.writeComments(appending(thread('k3a9x2m1')))).rejects.toThrow('code block')
+		expect(writes).toEqual([])
 	})
 })

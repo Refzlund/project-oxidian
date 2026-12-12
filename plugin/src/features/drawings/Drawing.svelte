@@ -27,10 +27,16 @@
 	import {
 		boundsOfAll,
 		bringToFront,
-		canvasElements,
+		copiedElements,
 		copies,
+		drawnElements,
+		eraseElements,
+		moveSnapping,
+		selectableIds,
+		copiesWithPins,
 		frameNamed,
 		toClipboard,
+		type ClipboardComments,
 		group,
 		History,
 		moveBy as moveElements,
@@ -43,7 +49,8 @@
 		update as updateElements,
 		type AttachTargets
 	} from './edit'
-	import { copyText, drawingClipboardType, pastedFrom, type MarkdownLinks } from './clipboard'
+	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
+	import { followTargets, movedPin, pinFor, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -103,7 +110,7 @@
 	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
-	import type { DrawingSession, HostTool } from './session.svelte'
+	import type { DrawingSession, HostTool, PinEditing } from './session.svelte'
 	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { paperClass, paperOf } from './paper'
@@ -127,7 +134,6 @@
 		siblingsInOrder,
 		outdent,
 		folds,
-		hiddenIdeas,
 		outwardPoints,
 		setCollapsed,
 		ideaToward,
@@ -207,7 +213,8 @@
 		if (keys.length) console.error(`[Oxidian] Drawing: host tool keys taken by the editor's tools (or each other): ${keys.join(', ')}`)
 		return all.filter((t) => !taken.includes(t.id))
 	})()
-	const hiddenTools: readonly string[] = host.hiddenTools ?? []
+	/** The tools the host leaves out; the Comment tool too where the host shows no comments (`DrawingHost.comments`). */
+	const hiddenTools: readonly string[] = [...(host.hiddenTools ?? []), ...(host.comments ? [] : ['comment'])]
 	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
 	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
 	/** The bottom bar (`toolbarWith`). */
@@ -382,7 +389,8 @@
 		// A canvas change between two chart-panel edits ends the panel's undo step, so one undo never takes both.
 		chartEditRemembered = false
 		remember(before)
-		elements = settled(next)
+		// (Pins follow what they're on: gone with it, or their saved `x`/`y` kept up to date: `comment-pins.ts`.)
+		elements = followTargets(settled(next), before)
 		save()
 	}
 
@@ -505,17 +513,13 @@
 	const shown: DrawingElement[] = $derived.by(() => {
 		void session.valuesVersion
 		const values = session.values
-		let out = canvasElements(elements)
-		if (values) {
-			out = out.map((el) => (el.bind ? applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : el))
-		}
-		// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
-		out = layoutMindMaps(out, mindHeld)
-		// Ideas under collapsed ideas aren't drawn (nor picked, nor in a marquee).
-		const hidden = hiddenIdeas(out)
-		if (hidden.size) out = out.filter((el) => !hidden.has(el.id))
-		// Arrows follow their shapes as shown, including shapes moved by values.
-		return out.some((el) => isPath(el) && (el.start || el.end)) ? reroute(out) : out
+		return drawnElements(elements, {
+			bind: values ? (el) => applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : undefined,
+			// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
+			layout: (out) => layoutMindMaps(out, mindHeld),
+			// Arrows follow their shapes as shown, including shapes moved by values.
+			route: reroute
+		})
 	})
 	const bindErrors = $derived.by(() => {
 		void session.valuesVersion
@@ -742,6 +746,63 @@
 		untrack(() => background.view(view, area))
 	})
 
+	// ── The host's overlay and comments (`DrawingHost.overlay`, `.comments`): pins above everything ─────
+
+	const overlay = host.overlay ?? null
+	let overlayEl: HTMLDivElement | undefined = $state()
+
+	// Its layer, given once, and taken back with the editor (as the background's).
+	$effect(() => {
+		const el = overlayEl
+		if (!el || !overlay) return
+		untrack(() => overlay.mount(el))
+		return () => overlay.unmount()
+	})
+
+	/** The comment pins, placed on what's drawn now (live through a drag): `comment-pins.ts`. */
+	const placedPins = $derived.by(() => {
+		if (!host.comments) return []
+		// (A pin on a routed line is placed along its route, known once routes are worked out.)
+		void routes
+		return placePins(elements, shownById)
+	})
+	// The pins and the camera, each time either changes, from when the editor knows its size.
+	$effect(() => {
+		const comments = host.comments
+		if (!comments || mode !== 'edit' || !fitted) return
+		const pins = placedPins
+		const view = { x: camera.x, y: camera.y, zoom: camera.zoom }
+		untrack(() => comments.view(pins, view))
+	})
+
+	/** A point in the overlay (pixels from the canvas's top-left), in the drawing. */
+	const overlayToWorld = (p: Point): Point => ({ x: (p.x - camera.x) / camera.zoom, y: (p.y - camera.y) / camera.zoom })
+
+	/** What the host's comments change pins with: each change one undo step, as any other edit. */
+	const pinEditing: PinEditing = {
+		spotAt: (screenPoint, canvas) => pinSpotAt(shown, overlayToWorld(screenPoint), canvas),
+		add(pin) {
+			// (Its element deleted while the first message was typed: on the canvas where it was.)
+			const kept = !pin.on || elements.some((el) => el.id === pin.on!.id) ? pin : movedPin(pin, { x: pin.x, y: pin.y })
+			commit([...elements, hostCreated(kept)])
+		},
+		move(thread, spot: PinSpot) {
+			if (!elements.some((el) => isComment(el) && el.thread === thread)) return
+			commit(elements.map((el) => (isComment(el) && el.thread === thread ? movedPin(el, spot) : el)))
+		},
+		remove(thread) {
+			if (!elements.some((el) => isComment(el) && el.thread === thread)) return
+			commit(elements.filter((el) => !(isComment(el) && el.thread === thread)))
+		}
+	}
+	$effect(() => {
+		if (mode !== 'edit' || !host.comments) return
+		session.pins = pinEditing
+		return () => {
+			if (session.pins === pinEditing) session.pins = null
+		}
+	})
+
 	const gridSize = $derived(session.options.gridSize)
 	const snapping = (e: { altKey: boolean }) => session.options.grid && !e.altKey
 	const snapPoint = (p: Point, e: { altKey: boolean }): Point => (snapping(e) ? { x: snap(p.x, gridSize), y: snap(p.y, gridSize) } : p)
@@ -895,6 +956,14 @@
 		}
 
 		switch (tool) {
+			case 'comment': {
+				// A new thread on what's under the press (Alt: on the canvas); nothing is written until its first
+				// message is sent. The tool stays, as Figma's does.
+				if (e.button !== 0 || !host.comments) return
+				const r = svg!.getBoundingClientRect()
+				host.comments.place(pinSpotAt(shown, world, e.altKey), { x: e.clientX - r.left, y: e.clientY - r.top })
+				return
+			}
 			case 'icon': {
 				// (Right-click picks another icon: `onContextMenu`.)
 				if (e.button !== 0) return
@@ -1167,13 +1236,12 @@
 				// (A finger wobbles more than a mouse: a tap on a link, say, shouldn't become a tiny move.)
 				if (!gesture.moved && Math.hypot(dx, dy) * camera.zoom < (coarse ? 8 : 3)) return
 				gesture.moved = true
-				// (Shapes only, both moving and lined up with: a pin carried in a frame, or one standing still, is no edge to snap to.)
-				const shapesBefore = canvasElements(gesture.before)
-				const movingBefore = shapesBefore.filter((el) => gesture!.kind === 'move' && gesture!.ids.has(el.id))
-				const box = boundsOfAll(movingBefore)
+				// (Shapes only, both moving and lined up with: `moveSnapping`.)
+				const snapping = moveSnapping(gesture.before, gesture.ids)
+				const box = boundsOfAll(snapping.moving)
 				if (box && !e.altKey && gesture.snaps) {
 					const target = { ...box, x: box.x + dx, y: box.y + dy }
-					const others = shapesBefore.filter((el) => !(gesture as { ids: Set<string> }).ids.has(el.id)).map(boundsOf)
+					const others = snapping.others
 					const s = snapToOthers(target, others, 6 / camera.zoom)
 					if (s.guides.length) {
 						dx += s.dx
@@ -1533,30 +1601,14 @@
 		const radius = eraserRadius / camera.zoom
 		const from = gesture.last
 		gesture.last = world
-		let changed = false
-		const next: DrawingElement[] = []
-		for (const el of elements) {
-			// A comment pin is never erased: it isn't drawn here, and as a 0×0 box it would be hit wherever it sits.
-			if (isComment(el)) {
-				next.push(el)
-				continue
-			}
+		// (Never a comment pin: `eraseElements`.)
+		const next = eraseElements(elements, (el) => {
 			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
 			// `eraseFromStroke` can't see.
-			if (isStroke(el) && !el.bind) {
-				const pieces = eraseFromStroke(el, world, radius, from)
-				if (pieces) {
-					changed = true
-					next.push(...pieces)
-					continue
-				}
-			} else if (elementAt([shownById.get(el.id) ?? el], world, radius)) {
-				changed = true
-				continue
-			}
-			next.push(el)
-		}
-		if (!changed) return
+			if (isStroke(el) && !el.bind) return eraseFromStroke(el, world, radius, from)
+			return elementAt([shownById.get(el.id) ?? el], world, radius) ? [] : null
+		})
+		if (!next) return
 		gesture.changed = true
 		elements = reroute(next)
 	}
@@ -2475,17 +2527,22 @@
 
 	/** What copying, cutting or duplicating the selection takes: it, and the ideas branching from its ideas. */
 	function selectionWithIdeas(): DrawingElement[] {
-		const ids = withIdeas(elements, selected)
-		// (Never a comment pin, so copy, cut and duplicate leave them where they are.)
-		return canvasElements(elements).filter((el) => ids.has(el.id))
+		// (Never a comment pin: those on copied shapes come along through `copiesWithPins`.)
+		return copiedElements(elements, withIdeas(elements, selected))
 	}
 
 	function duplicateSelected() {
 		if (!selected.size) return
-		const made = copies(selectionWithIdeas(), 20, 20).map(hostCreated)
+		const source = selectionWithIdeas()
+		// The pins on what's duplicated come along under new threads, whose lines the host's comments copy
+		// (after the shapes, so `made[i]` is still the copy of `source[i]`).
+		const comments = host.comments?.writable() ? host.comments : null
+		const copied = comments ? copiesWithPins([...source, ...pinsOn(elements, new Set(source.map((el) => el.id)))], 20, 20) : null
+		const made = (copied?.elements ?? copies(source, 20, 20)).map(hostCreated)
 		commit([...elements, ...made])
+		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept })
 		// (The copies of what was selected; ideas copied along with them aren't.)
-		const copyOf = new Map(selectionWithIdeas().map((el, i) => [el.id, made[i].id]))
+		const copyOf = new Map(source.map((el, i) => [el.id, made[i].id]))
 		selected = new Set([...selected].map((id) => copyOf.get(id)!).filter(Boolean))
 	}
 
@@ -2855,7 +2912,7 @@
 			case 'a':
 				// (While a host's tool passes presses through, select all is the background's: a page's text.)
 				if (hostTool?.passThrough) return false
-				selected = new Set(canvasElements(elements).map((el) => el.id))
+				selected = selectableIds(elements)
 				return true
 			case 'd':
 				duplicateSelected()
@@ -2897,6 +2954,8 @@
 			e.preventDefault()
 			// Inside an entered chart these keys mean nothing to the drawing: leave the chart rather than delete it.
 			if (enteredChart) leaveChart()
+			// (With nothing selected, a hovered comment pin: pins are never selected.)
+			else if (!selected.size && host.comments?.deleteHovered()) return void e.stopPropagation()
 			else deleteSelected()
 		} else if (e.key === 'Escape') {
 			// First a tool pop-up, the selection, then the style row (as Escape closes the formatting bar), then
@@ -2947,6 +3006,10 @@
 			const before = elements
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
+		} else if (!mod && !e.altKey && e.shiftKey && key === 'c' && host.comments) {
+			// Shift+C hides or shows comments in this pane, as in Figma (C alone is the Chart tool).
+			e.preventDefault()
+			host.comments.toggle()
 		} else if (!mod && !e.altKey) {
 			const match = toolForKey(key, hostTools, hiddenTools)
 			if (match) {
@@ -2991,7 +3054,13 @@
 		const menu = new Menu()
 		menu.addItem((i) =>
 			i.setTitle('Cut').setIcon('lucide-scissors').setDisabled(!has).onClick(() => {
-				copySelection()
+				// (The copy records that it's a cut, so its first paste moves the pins' threads.)
+				cutting = true
+				try {
+					copySelection()
+				} finally {
+					cutting = false
+				}
 				deleteSelected()
 			})
 		)
@@ -3055,8 +3124,8 @@
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
 		}
 		menu.addSeparator()
-		const selectable = canvasElements(elements)
-		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.length).onClick(() => (selected = new Set(selectable.map((el) => el.id)))))
+		const selectable = selectableIds(elements)
+		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.size).onClick(() => (selected = selectable)))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
 	}
@@ -3087,22 +3156,42 @@
 		try {
 			root?.ownerDocument.execCommand('copy')
 		} finally {
-			if (!copiedByEvent) void navigator.clipboard.writeText(copyText(selectionWithIdeas(), markdownLinks))
+			if (!copiedByEvent) {
+				const copied = selectionWithIdeas()
+				void navigator.clipboard.writeText(copyText(copied, markdownLinks, commentsOf(copied, cutting)))
+			}
 		}
 	}
 
-	function onCopy(e: ClipboardEvent) {
+	/** Set while the menu's Cut copies, so the copy records the cut. */
+	let cutting = false
+
+	/**
+	 * The comments a copy of `copied` carries (Docs/Comments (design).md → Cut and copy): the pins on them and
+	 * their threads' lines, and for a cut, which cut it is and where from. Undefined without comments here.
+	 */
+	function commentsOf(copied: readonly DrawingElement[], cut: boolean): ClipboardComments | undefined {
+		const comments = host.comments
+		if (!comments) return undefined
+		const pins = pinsOn(elements, new Set(copied.map((el) => el.id)))
+		if (!pins.length) return undefined
+		const lines = comments.linesOf([...new Set(pins.map((pin) => pin.thread))])
+		return cut ? { pins, lines, cut: { token: newId() + newId(), from: comments.path } } : { pins, lines }
+	}
+
+	function onCopy(e: ClipboardEvent, cut = false) {
 		if (mode !== 'edit' || editing || !selected.size || inField(e.target)) return
 		e.preventDefault()
 		const copied = selectionWithIdeas()
-		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks))
-		e.clipboardData?.setData(drawingClipboardType, toClipboard(copied))
+		const comments = commentsOf(copied, cut || cutting)
+		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks, comments))
+		e.clipboardData?.setData(drawingClipboardType, toClipboard(copied, comments))
 		copiedByEvent = true
 	}
 
 	function onCut(e: ClipboardEvent) {
 		if (mode !== 'edit' || editing || !selected.size || inField(e.target)) return
-		onCopy(e)
+		onCopy(e, true)
 		deleteSelected()
 	}
 
@@ -3464,12 +3553,23 @@
 		const into = singleIdea?.id ?? null
 		if (pasted) {
 			const box = boundsOfAll(pasted)
-			const made = (point && box ? copies(pasted, point.x - box.x, point.y - box.y) : copies(pasted, 20, 20)).map(hostCreated)
-			const madeIds = new Set(made.map((el) => el.id))
+			const [dx, dy] = point && box ? [point.x - box.x, point.y - box.y] : [20, 20]
+			const comments = host.comments?.writable() ? host.comments : null
+			const carried = comments ? pastedComments(text, own) : null
+			let copied: ReturnType<typeof copiesWithPins> | null = null
+			if (comments && carried?.pins.length) {
+				// A cut's first paste keeps its pins' threads, unless the thread is already anchored here; any
+				// other paste copies them under new ids (`keptByPaste`).
+				copied = copiesWithPins([...pasted, ...carried.pins], dx, dy, { keep: keptByPaste(carried, comments.anchored()) })
+			}
+			const made = (copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated)
+			const madeIds = new Set(made.filter((el) => !isComment(el)).map((el) => el.id))
 			const tops = made.filter((el) => mindOf(el) && !madeIds.has(mindOf(el)!.parent ?? '')).map((el) => el.id)
 			const next = [...elements, ...made]
 			commit(into && tops.length ? attach(next, tops, into, measureIdea) : next)
 			selected = into && tops.length ? new Set(tops) : madeIds
+			// (Lines of a thread moved within this file are already here; the host adds only what's missing.)
+			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines })
 			return
 		}
 		if (into && text.trim() && !parseChartEmbed(text)) {
@@ -5068,6 +5168,12 @@
 					{@render element(el)}
 				{/each}
 				{@render foldButtonsOf(foldButtons)}
+				{#if session.commentTarget && shownById.get(session.commentTarget)}
+					{@const target = shownById.get(session.commentTarget)!}
+					{@const box = boundsOf(target)}
+					<!-- The element a hovered or open comment is on. -->
+					<rect class="oxidian-drawing-comment-target" x={box.x - 4} y={box.y - 4} width={box.w + 8} height={box.h + 8} rx="4" />
+				{/if}
 				{#if mindDrop && shownById.get(mindDrop.id)}
 					{@const target = shownById.get(mindDrop.id)!}
 					<!-- Where what's dragged would branch from, dropped now: outlined, and (dropped near it) the
@@ -5176,6 +5282,10 @@
 				</g>
 			{/each}
 		</svg>
+		{#if overlay}
+			<!-- The host's layer above the canvas (comment pins and cards), fixed to the editor's box. -->
+			<div class="oxidian-drawing-overlay" bind:this={overlayEl}></div>
+		{/if}
 
 		{#if editingElement}
 			{@const el = editingElement}

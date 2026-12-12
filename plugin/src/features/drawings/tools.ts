@@ -12,7 +12,7 @@ import type { HostTool } from './session.svelte'
 	  `clashingKeys` checks a host's keys against it.
 */
 
-export type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame'
+export type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame' | 'comment'
 
 /** What a tool's button shows: built-in or a host's. */
 export interface ToolInfo {
@@ -43,7 +43,9 @@ export const tools: readonly (ToolInfo & { id: Tool; key: string })[] = [
 	{ id: 'pen', icon: 'lucide-pen-tool', label: 'Pen', key: 'p' },
 	{ id: 'highlighter', icon: 'lucide-highlighter', label: 'Highlighter', key: 'm' },
 	{ id: 'eraser', icon: 'lucide-eraser', label: 'Eraser', key: 'e' },
-	{ id: 'frame', icon: 'lucide-frame', label: 'Frame', key: 'f' }
+	{ id: 'frame', icon: 'lucide-frame', label: 'Frame', key: 'f' },
+	// (Q as in the PDF view; Figma's C is the Chart tool here. Only where the host shows comments: `DrawingHost.comments`.)
+	{ id: 'comment', icon: 'lucide-message-circle-plus', label: 'Comment', key: 'q' }
 ]
 
 /**
@@ -61,7 +63,8 @@ export const toolbar: readonly ToolSlot[] = [
 	{ tool: 'mindmap' },
 	{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
 	{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-	{ tool: 'frame' }
+	{ tool: 'frame' },
+	{ tool: 'comment' }
 ]
 
 const builtInIds = new Set<string>(tools.map((t) => t.id))

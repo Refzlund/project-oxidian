@@ -5274,6 +5274,17 @@ button.oxidian-comments-card:hover {
 	position: absolute;
 	inset: 0;
 	z-index: 20;
+}
+
+/* ──────────────────────────────
+   Comments in drawings (features/drawings/comment-host.ts)
+   ────────────────────────────── */
+
+/* The host's layer above the canvas (`DrawingHost.overlay`): fixed to the editor's box, taking no presses
+   itself; the pins and cards in it take their own. */
+.oxidian-drawing-overlay {
+	position: absolute;
+	inset: 0;
 	overflow: hidden;
 	pointer-events: none;
 }
@@ -5285,4 +5296,27 @@ button.oxidian-comments-card:hover {
 /* In a note, a card may reach past a small embed's edges. */
 .oxidian-sheet-comments-pane.is-inline {
 	overflow: visible;
+}
+
+.oxidian-drawing-overlay .oxidian-comments-pin {
+	pointer-events: auto;
+	touch-action: none;
+}
+
+.oxidian-drawing-overlay .oxidian-comments-pin.is-dragging {
+	cursor: grabbing;
+	opacity: 0.8;
+}
+
+/* The element a hovered or open comment is on. */
+.oxidian-drawing-comment-target {
+	fill: none;
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+	vector-effect: non-scaling-stroke;
+	pointer-events: none;
+}
+
+.oxidian-drawing-editor.is-tool-comment .oxidian-drawing-canvas {
+	cursor: crosshair;
 }

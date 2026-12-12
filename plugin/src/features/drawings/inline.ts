@@ -19,6 +19,10 @@ import { pickIcon } from './icon-picker'
 import { drawingViewType } from './view'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { chartContextFor, findSheetChart } from './chart-host'
+import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
+import { confirmChoice } from '../../shared/confirm-choice'
+import { DrawingCommentHost } from './comment-host'
 
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
@@ -37,6 +41,26 @@ interface Source {
 	moveToNote?(drawing: ParsedDrawing): Promise<void>
 	/** The drawing is a note of its own (embeds), whose properties can be edited on it. */
 	ownNote?: boolean
+	/**
+	 * Where the drawing's comment threads are written (the note holding the comments section: the drawing
+	 * note of an embed, the note around a block). Without it, the editor here shows no comments.
+	 */
+	comments?: InlineComments
+	/** What the comments pane is remembered by (the embed's or block's `Component`). */
+	owner?: object
+}
+
+/** How an in-place drawing writes its comments into the note holding them. */
+interface InlineComments {
+	/** That note's text, as last read or written. */
+	text(): string
+	/** Why comments can't be written there now, or null. */
+	cannotWrite(): string | null
+	/**
+	 * Applies section edits to the note, worked out against its text then.
+	 * @throws when the note can't be written
+	 */
+	write(section: (text: string) => readonly Edit[]): Promise<void>
 }
 
 /**
@@ -59,6 +83,8 @@ export class InlineDrawing {
 	#toolbar: HTMLElement
 	#scope: Scope
 	#scopePushed = false
+	/** Who follows the note's text for its comments section (`comment-host.ts`). */
+	#textListeners = new Set<() => void>()
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -111,6 +137,12 @@ export class InlineDrawing {
 			done: () => void this.done()
 		}
 		if (source.moveToNote) host.moveToNote = () => void this.#moveToNote()
+		// Comments show while editing in place (a picture embed shows no pins: the overlay is the editor's).
+		if (plugin.comments && source.comments) {
+			const comments = this.#commentsHost(source.comments, source.owner ?? this)
+			host.overlay = comments
+			host.comments = comments
+		}
 		if (source.ownNote) {
 			const app = plugin.app
 			host.renderProperties = (el) => renderProperties(app, el, source.path, [drawingProperty])
@@ -179,6 +211,7 @@ export class InlineDrawing {
 			this.#session.drawing = loaded.drawing
 		}
 		if (settled) this.#base = loaded.drawing
+		this.#textChanged()
 		const values = valuesFor(this.plugin, this.service, loaded.noteText, this.source.path, loaded.blockFrom)
 		this.#session.values = values
 		this.#session.chartContext = chartContextFor(this.plugin.app, this.service, this.source.path, loaded.noteText, values, loaded.blockFrom)
@@ -218,6 +251,46 @@ export class InlineDrawing {
 		if (this.#dirty) void this.#save(true)
 		this.#unmount?.()
 		this.#unmount = null
+	}
+
+	/** This drawing's comments host, writing through `comments` (`comment-host.ts`). */
+	#commentsHost(comments: InlineComments, owner: object): DrawingCommentHost {
+		const app = this.plugin.app
+		return new DrawingCommentHost({
+			ui: this.plugin.comments,
+			owner,
+			path: () => this.source.path,
+			session: () => this.#session,
+			confirm: (message, action) => confirmChoice(app, { title: 'Delete comment pin', message, confirm: action }),
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			writer: {
+				text: () => comments.text(),
+				cannotWrite: () => comments.cannotWrite(),
+				write: async (section, block) => {
+					const reason = comments.cannotWrite()
+					if (reason) throw new Error(reason)
+					// The pin (an undo step in the editor). An embed saves its drawing now, before the lines; a
+					// block in a note goes out with Done, as every change to it does.
+					block?.()
+					if (this.source.saveWhileEditing && this.#dirty) {
+						this.#saveSoon.cancel()
+						await this.#save(false)
+						if (this.#dirty) throw new Error('the drawing could not be saved')
+					}
+					await comments.write(section)
+					this.#textChanged()
+				},
+				onText: (changed) => {
+					this.#textListeners.add(changed)
+					return () => this.#textListeners.delete(changed)
+				}
+			}
+		})
+	}
+
+	/** The note's text changed: what follows its comments section reads it again. */
+	#textChanged() {
+		for (const changed of [...this.#textListeners]) changed()
 	}
 
 	#pushScope() {
@@ -291,6 +364,8 @@ export class DrawingEmbed extends Component {
 	containerEl: HTMLElement
 	#inline: InlineDrawing | null = null
 	#written: string | null = null
+	/** The drawing note's text as last read or written, for its comments. */
+	#text = ''
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -322,14 +397,24 @@ export class DrawingEmbed extends Component {
 					load: async () => {
 						if (!app.vault.getFileByPath(this.file.path)) return null
 						const text = await app.vault.cachedRead(this.file)
+						this.#text = text
 						return { drawing: readDrawingNote(text).drawing, noteText: text }
+					},
+					owner: this,
+					comments: {
+						text: () => this.#text,
+						// (`writeDrawingNote` drops everything after an unclosed block, the comments section with it.)
+						cannotWrite: () => (findDrawingBlocks(this.#text)[0]?.closed === false ? unclosedBlockReason('drawing') : endsInsideCodeFence(this.#text) ? unclosedFenceReason : null),
+						write: async (section) => {
+							await app.vault.process(this.file, (text) => (this.#text = this.#written = applyEdits(text, section(text))))
+						}
 					},
 					// Merged with what's on disk now, so a change made elsewhere meanwhile (sync, another pane) stays.
 					save: async (drawing, base) => {
 						let saved: ParsedDrawing = drawing
 						await app.vault.process(this.file, (text) => {
 							saved = mergeDrawings(base, drawing, readDrawingNote(text).drawing).drawing
-							return (this.#written = writeDrawingNote(text, saved))
+							return (this.#text = this.#written = writeDrawingNote(text, saved))
 						})
 						return serializeDrawing(saved) === serializeDrawing(drawing) ? drawing : saved
 					}
@@ -365,6 +450,8 @@ export class DrawingEmbed extends Component {
 export class BlockDrawing extends MarkdownRenderChild {
 	#inline: InlineDrawing
 	#source: string
+	/** The note's text as last read or written, for its comments (a block's threads are the note's). */
+	#text = ''
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -381,6 +468,7 @@ export class BlockDrawing extends MarkdownRenderChild {
 			load: async () => {
 				const text = await this.#noteText()
 				const drawing = parseDrawing(this.#source)
+				this.#text = text ?? ''
 				if (text === null) return { drawing, noteText: drawingBlock(drawing) }
 				const block = this.#locate(text)
 				return { drawing, noteText: text, blockFrom: block?.from }
@@ -391,7 +479,20 @@ export class BlockDrawing extends MarkdownRenderChild {
 				if (text !== null && this.#locate(text)) return null
 				return 'this drawing is inside a callout, quote or list, so it can\u2019t be saved back here. Move it out of there (or into a drawing note) to edit it.'
 			},
-			moveToNote: (drawing) => this.#moveToNote(drawing)
+			moveToNote: (drawing) => this.#moveToNote(drawing),
+			owner: this,
+			comments: {
+				text: () => this.#text,
+				cannotWrite: () => {
+					if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
+					return this.#locate(this.#text) ? null : 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
+				},
+				write: async (section) => {
+					// Through the note's open editor, or on disk (as the block itself is saved).
+					const ok = await this.#replaceText((text) => applyEdits(text, section(text)))
+					if (!ok) throw new Error('the note could not be written')
+				}
+			}
 		})
 	}
 
@@ -456,6 +557,23 @@ export class BlockDrawing extends MarkdownRenderChild {
 			return next ?? text
 		})
 		return done
+	}
+
+	/** Changes the whole note (its comments section): through its open editor, or on disk. */
+	async #replaceText(transform: (text: string) => string): Promise<boolean> {
+		const view = this.#editorView()
+		if (view) {
+			const text = view.editor.getValue()
+			const next = transform(text)
+			const { from, to, insert } = changedRange(text, next)
+			if (from !== to || insert) view.editor.replaceRange(insert, view.editor.offsetToPos(from), view.editor.offsetToPos(to))
+			this.#text = next
+			return true
+		}
+		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
+		if (!file) return false
+		await this.plugin.app.vault.process(file, (text) => (this.#text = transform(text)))
+		return true
 	}
 
 	async #write(drawing: ParsedDrawing, final: boolean) {

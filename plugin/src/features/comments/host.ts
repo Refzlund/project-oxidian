@@ -69,4 +69,9 @@ export interface CommentHost {
 	write(change: CommentWrite): Promise<void>
 	/** The host's own emphasis: notes deepen the tint, drawings outline the target. */
 	emphasize?(thread: string | null, how: 'hover' | 'open'): void
+	/**
+	 * Pins mode: a thread's pin was dragged and dropped with its tip at `at` (content coordinates). Drawings
+	 * pin it again to what's there. Pins can't be dragged where this is missing.
+	 */
+	movePin?(thread: string, at: Point): void
 }
