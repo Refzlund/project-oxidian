@@ -5118,6 +5118,11 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	text-align: center;
 }
 
+/* The companion note couldn't be saved: shown until a save works (the store tries again). */
+.oxidian-pdf-save-error {
+	color: var(--text-error);
+}
+
 .oxidian-pdf-view.is-read-only :is(.oxidian-drawing-toolbar, .oxidian-drawing-style-bar) {
 	display: none;
 }

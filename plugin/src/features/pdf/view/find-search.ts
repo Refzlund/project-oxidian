@@ -1,0 +1,88 @@
+import { findInPages } from '../core/find'
+import type { UserRect } from '../core/types'
+import { matchRects } from '../render/page-text'
+import type { CameraNav } from './camera-nav'
+import type { PdfControls } from './controls.svelte'
+import type { OpenedPdf } from './opened-pdf.svelte'
+
+/*
+	Find (Ctrl/Cmd+F, design → Find): every page's text searched page by page from the page in view, matches
+	marked on the pages as they're found, next and previous bringing each into view.
+*/
+
+/** What find needs from the view. */
+export interface FindHost {
+	opened(): OpenedPdf | null
+	controls: PdfControls
+	nav: CameraNav
+}
+
+export class FindSearch {
+	#matches: { page: number; rects: UserRect[] }[] = []
+	#searches = 0
+
+	constructor(private host: FindHost) {}
+
+	/** Searches every page, page by page, showing matches as they're found (an empty query clears them). */
+	async search(query: string): Promise<void> {
+		const { controls } = this.host
+		const search = ++this.#searches
+		const opened = this.host.opened()
+		controls.query = query
+		this.#matches = []
+		controls.matches = 0
+		controls.current = -1
+		opened?.layer.setMarks([])
+		if (!opened || !query.trim()) {
+			controls.searching = false
+			return
+		}
+		controls.searching = true
+		// Start at the page in view, so the first match is the nearest one ahead.
+		const start = controls.page
+		const count = opened.doc.numPages
+		for (let k = 0; k < count; k++) {
+			const page = ((start - 1 + k) % count) + 1
+			// (Each page's text and its prepared forms are kept, so typing on searches them again cheaply.)
+			const [text, prepared] = await Promise.all([opened.texts.text(page), opened.texts.prepared(page)])
+			if (search !== this.#searches || this.host.opened() !== opened) return
+			for (const match of findInPages(prepared, query)) this.#matches.push({ page, rects: matchRects(text, match.start, match.end) })
+			controls.matches = this.#matches.length
+			if (controls.current < 0 && this.#matches.length) this.#select(0)
+		}
+		controls.searching = false
+		this.#mark()
+	}
+
+	/** The next (1) or previous (-1) match. */
+	step(by: 1 | -1): void {
+		if (!this.#matches.length) return
+		this.#select((this.host.controls.current + by + this.#matches.length) % this.#matches.length)
+	}
+
+	/** The PDF closed: its matches go. */
+	clear(): void {
+		this.#matches = []
+		this.host.controls.matches = 0
+		this.host.controls.current = -1
+	}
+
+	/** Makes a match current, and brings it into view. */
+	#select(index: number): void {
+		const match = this.#matches[index]
+		const opened = this.host.opened()
+		if (!match || !opened) return
+		this.host.controls.current = index
+		this.#mark()
+		const [left, , , top] = match.rects[0] ?? [0, 0, 0, 0]
+		const spot = opened.layer.worldPoint(match.page, left, top)
+		const slot = opened.arrangement.slots[match.page - 1]?.page
+		if (!spot || !slot) return
+		// Already on screen: the view stays.
+		this.host.nav.reveal(spot)
+	}
+
+	#mark(): void {
+		this.host.opened()?.layer.setMarks(this.#matches.map((m, i) => ({ page: m.page, rects: m.rects, current: i === this.host.controls.current })))
+	}
+}

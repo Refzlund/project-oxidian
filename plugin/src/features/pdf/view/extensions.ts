@@ -1,0 +1,220 @@
+import type { App, TFile } from 'obsidian'
+import type OxidianPlugin from '../../../main'
+import type { DrawingSession, HostTool } from '../../drawings/session.svelte'
+import type { DisplayBox, DisplayPoint } from '../core/coords'
+import type { UserPoint, UserRect } from '../core/types'
+import type { OpenedPdf } from './opened-pdf.svelte'
+import type { PagePointerHandler } from './page-pointer'
+import type { PdfTextSelection } from './text-selection'
+
+/*
+	──────────────────────────────
+	   Extending the PDF view
+	──────────────────────────────
+	How later features add to the PDF view without editing `pdf-view.ts`: tools in the editor's toolbar, items
+	in the selection pop-up, the pane's more menu and the display menu, and anything else through `mount`.
+	Clear area, redact, snippets, save a copy, the comments adapter and the PDF tools menu use it; so do the
+	view's own highlights and quotes (`highlights.ts`, `quotes.ts`).
+
+	@example
+	// In a feature's register function (called from `main.ts` while the plugin loads):
+	plugin.register(registerPdfViewExtension({
+		id: 'clear-area',
+		hostTools: (ctx) => [clearAreaTool(ctx)],
+		displayMenu: [{ id: 'show-originals', section: 'covers', title: 'Show originals', checked: (ctx) => …, run: (ctx) => … }],
+		mount: (ctx) => {
+			const off = ctx.onKey((e, down) => …)
+			return off
+		}
+	}))
+
+	→ KEY: register while the plugin loads (a feature's `register…(plugin)`), before Obsidian's layout is ready
+	  and PDF panes open. `mount` also runs for views already open when an extension is registered, but
+	  `hostTools` are read once, when a view is made: a view open before then gets them when reopened.
+	→ KEY: everything an extension adds is undone by the function `registerPdfViewExtension` returns: give it
+	  to `plugin.register`. Each `mount`'s cleanup runs when its view closes or the extension goes.
+	→ NOTE: an extension registered again under the same `id` replaces the old one.
+*/
+
+/** A key heard before the editor (capture phase): `down` for keydown, false for keyup. Return true to take it. */
+export type PdfKeyHandler = (e: KeyboardEvent, down: boolean) => boolean
+
+/** What a PDF view gives an extension. */
+export interface PdfViewContext {
+	readonly app: App
+	readonly plugin: OxidianPlugin
+	/** The PDF shown; null before one is. */
+	readonly file: TFile | null
+	/**
+	 * *Reactive* (`$state`): the PDF open in the view, with its pages, text and companion note (`store`); null
+	 * while none is open (opening, between PDFs, closed). Follow it with `watch(() => ctx.pdf, …)`.
+	 */
+	readonly pdf: OpenedPdf | null
+	/** The drawing editor's session: its camera, tool in use (`activeTool`, `setTool`), `fitBox`, … */
+	readonly session: DrawingSession
+	/** The element the editor is mounted in: an extension's own overlays go in it (it's positioned). */
+	readonly el: HTMLElement
+	/** The world point (the editor's canvas, PDF points) under client coordinates; null before the pages show. */
+	worldAt(clientX: number, clientY: number): DisplayPoint | null
+	/** The page whose box holds a world point, and the point in that page's user space; null beside the pages. */
+	pageAt(world: DisplayPoint): { page: number; point: UserPoint } | null
+	/** A user-space rectangle on a page as a world box; null when the page isn't placed. */
+	worldBox(page: number, rect: UserRect): DisplayBox | null
+	/** Moves the view to a page, and to a user-space height on it when given. */
+	goTo(page: number, top?: number): void
+	/** The text selected on the pages now, or the highlight clicked; null when there's none. */
+	selection(): PdfTextSelection | null
+	/** Hears keys before the editor, which stops every key that reaches it. Returns a function that stops it. */
+	onKey(handler: PdfKeyHandler): () => void
+	/** Hears hovers and clicks on the pages before the editor (for what the page layer draws). Returns a remover. */
+	onPagePointer(handler: PagePointerHandler): () => void
+	/** Puts text on the clipboard and says so (`what` names it: "Quote copied"). */
+	copy(text: string, what: string): void
+}
+
+/** An item of the selection pop-up, shown over text selected on the pages (and over a highlight clicked). */
+export interface PdfSelectionItem {
+	/** Unique among items. */
+	id: string
+	label: string
+	/** Obsidian icon id. */
+	icon: string
+	/**
+	 * Where it goes among the pop-up's actions, smallest first. The view's own: comment 10, copy quote 20,
+	 * copy link 30, copy as footnote 40, custom copy formats 45, copy region 50, redact 60, search vault 70.
+	 */
+	order?: number
+	/** Whether it's offered for this selection; absent → always. */
+	when?(selection: PdfTextSelection, ctx: PdfViewContext): boolean
+	run(selection: PdfTextSelection, ctx: PdfViewContext): void | Promise<void>
+}
+
+/** An item of the pane's more menu or of the display menu. */
+export interface PdfMenuItem {
+	/** Unique among items. */
+	id: string
+	title: string
+	/** Obsidian icon id. */
+	icon?: string
+	/** Items of one section are grouped and divided from the rest (Obsidian's menu sections). */
+	section?: string
+	/** A display-menu option that's on now shows a check mark. */
+	checked?(ctx: PdfViewContext): boolean
+	/** Whether it's offered now; absent → always. */
+	when?(ctx: PdfViewContext): boolean
+	run(ctx: PdfViewContext): void | Promise<void>
+}
+
+/** What a feature adds to every PDF view. */
+export interface PdfViewExtension {
+	/** Unique among extensions: registering one again under its id replaces it. */
+	id: string
+	/** Tools for the editor's toolbar (`HostTool`), made once per view (see the file's notes). */
+	hostTools?(ctx: PdfViewContext): HostTool[]
+	/** Items of the selection pop-up. */
+	selectionItems?: readonly PdfSelectionItem[]
+	/** Items of the pane's more menu (the view's ⋯ menu). */
+	moreMenu?: readonly PdfMenuItem[]
+	/** Items of the display menu (top right). */
+	displayMenu?: readonly PdfMenuItem[]
+	/**
+	 * The selection pop-up's *Comment*: the comments adapter fills it in. Without one, *Comment* isn't
+	 * offered (as the pop-up leaves out every item whose feature isn't there yet).
+	 */
+	onComment?(selection: PdfTextSelection, ctx: PdfViewContext): void
+	/**
+	 * Runs when a view opens (and for views already open when the extension is registered): listeners,
+	 * overlays, keys. Returns its cleanup, run when the view closes or the extension is unregistered.
+	 */
+	mount?(ctx: PdfViewContext): void | (() => void)
+}
+
+/** One open view, and the cleanups of what extensions mounted in it. */
+interface LiveView {
+	ctx: PdfViewContext
+	mounted: Map<PdfViewExtension, () => void>
+}
+
+let extensions: PdfViewExtension[] = []
+const live = new Set<LiveView>()
+
+/** Mounts an extension in a view, keeping its cleanup; a mount that throws is reported, and the view goes on. */
+function mountIn(view: LiveView, extension: PdfViewExtension): void {
+	if (!extension.mount) return
+	try {
+		const cleanup = extension.mount(view.ctx)
+		view.mounted.set(extension, typeof cleanup === 'function' ? cleanup : () => {})
+	} catch (error) {
+		console.error(`[Oxidian] PDFs: the view extension “${extension.id}” could not be mounted`, error)
+	}
+}
+
+/** Runs an extension's cleanup in a view; one that throws is reported. */
+function unmountIn(view: LiveView, extension: PdfViewExtension): void {
+	const cleanup = view.mounted.get(extension)
+	view.mounted.delete(extension)
+	try {
+		cleanup?.()
+	} catch (error) {
+		console.error(`[Oxidian] PDFs: the view extension “${extension.id}” could not be cleaned up`, error)
+	}
+}
+
+/**
+ * Adds an extension to every PDF view (see the file's notes and `PdfViewExtension`).
+ * @returns a function that takes it out again, cleaning up what it mounted (give it to `plugin.register`)
+ */
+export function registerPdfViewExtension(extension: PdfViewExtension): () => void {
+	const replaced = extensions.find((e) => e.id === extension.id)
+	if (replaced) for (const view of live) unmountIn(view, replaced)
+	extensions = [...extensions.filter((e) => e.id !== extension.id), extension]
+	for (const view of live) mountIn(view, extension)
+	return () => {
+		if (!extensions.includes(extension)) return
+		extensions = extensions.filter((e) => e !== extension)
+		for (const view of live) unmountIn(view, extension)
+	}
+}
+
+/** The extensions registered now, in the order registered. */
+export const pdfViewExtensions = (): readonly PdfViewExtension[] => extensions
+
+/**
+ * A view opened: every extension is mounted in it.
+ * @returns the function the view calls when it closes (every mount's cleanup runs)
+ */
+export function attachView(ctx: PdfViewContext): () => void {
+	const view: LiveView = { ctx, mounted: new Map() }
+	live.add(view)
+	for (const extension of extensions) mountIn(view, extension)
+	return () => {
+		live.delete(view)
+		for (const extension of [...view.mounted.keys()]) unmountIn(view, extension)
+	}
+}
+
+/** Every extension's tools, made for one view. */
+export function extensionTools(ctx: PdfViewContext): HostTool[] {
+	return extensions.flatMap((e) => {
+		try {
+			return e.hostTools?.(ctx) ?? []
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: the view extension “${e.id}” could not make its tools`, error)
+			return []
+		}
+	})
+}
+
+/** The selection pop-up's items offered for a selection, in their order (`order`, then as registered). */
+export function selectionItemsFor(selection: PdfTextSelection, ctx: PdfViewContext): PdfSelectionItem[] {
+	const items = extensions.flatMap((e) => e.selectionItems ?? [])
+	return items.filter((item) => !item.when || item.when(selection, ctx)).sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+}
+
+/** The menu items of one kind offered now. */
+export function menuItemsFor(kind: 'moreMenu' | 'displayMenu', ctx: PdfViewContext): PdfMenuItem[] {
+	return extensions.flatMap((e) => e[kind] ?? []).filter((item) => !item.when || item.when(ctx))
+}
+
+/** The comment hooks registered (the comments adapter's); *Comment* is offered when there's one. */
+export const commentHooks = (): ((selection: PdfTextSelection, ctx: PdfViewContext) => void)[] => extensions.flatMap((e) => (e.onComment ? [e.onComment.bind(e)] : []))

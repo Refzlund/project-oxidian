@@ -1,7 +1,7 @@
 <!--
 	The PDF view's controls in the editor's top centre, before its zoom: the page field (`3 / 24`, type a page
 	number and press Enter), find (Ctrl/Cmd+F), whose bar opens below them, *Back* after a zoom to area, *Show
-	originals* when a page has cleared areas, and the read-only notice. State lives in `controls.svelte.ts`;
+	originals* when a page has cleared areas, the read-only notice and a failed save's notice. State lives in `controls.svelte.ts`;
 	this is markup and wiring only.
 -->
 <script lang="ts">
@@ -87,6 +87,10 @@
 
 {#if controls.waiting}
 	<p class="oxidian-pdf-waiting" role="status">Waiting for the new version of this PDF. Until it’s here, annotations can’t be changed.</p>
+{/if}
+
+{#if controls.saveError}
+	<p class="oxidian-pdf-waiting oxidian-pdf-save-error" role="alert">Couldn’t save annotations: {controls.saveError}. Retrying…</p>
 {/if}
 
 {#if controls.findOpen}
