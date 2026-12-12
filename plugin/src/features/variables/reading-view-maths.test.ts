@@ -2,7 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import type { App, MarkdownPostProcessorContext } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { doc } from '../../testing/obsidian-dom'
+import { evaluateNote } from './evaluate'
 import { variablesReadingView } from './reading-view'
+import { answerHover } from './render'
+import { scan } from './scan'
 import { VariablesService } from './service'
 
 /*
@@ -70,6 +73,25 @@ describe('Reading view: answers to maths regions', () => {
 		const note = '$2$ = *one* and $3$ ='
 		const html = `<p>${maths('2')} = <em>one</em> and ${maths('3')} =</p>`
 		expect(render(note, html)).toBe(`<p>${maths('2')} = <em>one</em> and ${maths('3')} =<span class="oxidian-answer"> 3</span></p>`)
+	})
+
+	test('drawn maths that only looks like it asks (its comment hidden) never takes another formula’s answer', () => {
+		// The first line's `=` is followed by a comment, so it asks for nothing, though it draws as just ` =`.
+		const note = '$x$ = %%note%%\n$2$ ='
+		const html = `<p>${maths('x')} = <br>${maths('2')} =</p>`
+		expect(render(note, html, 0, 1)).toBe(`<p>${maths('x')} = <br>${maths('2')} =<span class="oxidian-answer"> 2</span></p>`)
+	})
+
+	test('a calculation ending as a formula does is answered as itself, never with the formula’s answer', () => {
+		const note = '$2$ =\n1 + 2 ='
+		const html = `<p>${maths('2')} =<br>1 + 2 =</p>`
+		expect(render(note, html, 0, 1)).toBe(`<p>${maths('2')} =<span class="oxidian-answer"> 2</span><br>1 + 2 =<span class="oxidian-answer"> 3</span></p>`)
+	})
+
+	test('a unit in a formula says on hover how it was read, from its LaTeX', () => {
+		// (The test DOM's `createSpan` drops `attr`, so the hover is read from `answerHover`, which the answer's span shows.)
+		const [answer] = evaluateNote(scan('$5\\,\\mathrm{gal}$ ='), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
+		expect(answerHover(answer)).toBe('gal is the US gallon; write gal_UK for the UK one')
 	})
 
 	test("an embed's maths is its own section's", () => {

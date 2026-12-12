@@ -33,7 +33,7 @@ import {
 } from './render'
 import { plainBlockLanguages } from './blocks'
 import { applyEdits, codeAnswerPlace, renderedLines, type LineEdit, type RenderedLine } from './rendered-lines'
-import { lineRange, type Query, type Reference, type Scan } from './scan'
+import { lineRange, type MathsRegion, type Query, type Reference, type Scan } from './scan'
 import type { VariablesService } from './service'
 
 /**
@@ -76,7 +76,8 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
 			const inText = sectionAnswers.filter(({ query }) => !query.inCode && !query.latex)
 			// First: their answers are then left out of the rendered lines read next (`skipSelector`).
-			mathsAnswers(el, sectionAnswers.filter(({ query }) => query.latex))
+			const sectionMaths = (noteScan.maths ?? []).filter((region) => region.from >= from && region.from < to)
+			mathsAnswers(el, sectionMaths, sectionAnswers.filter(({ query }) => query.latex))
 			const lines = renderedLines(el, skipSelector)
 			applyEdits(lines, [
 				...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals)),
@@ -184,34 +185,27 @@ const asksAfterMaths = /^[^\S\n]*=[^\S\n]*(?:\n|$)/
 
 /**
  * Answers to maths regions (`$\frac12$ =`, [[Calculate LaTeX formulas]]): each goes after the `=` that
- * follows its rendered maths. Reading view keeps no LaTeX to match them by, so the section's maths followed
- * by an `=` and nothing else on its line are paired with its answers in order, and only when there are as
- * many of each: a wrong answer beside a formula is worse than none.
- * @param answers - the section's answers to maths regions, in order
+ * follows its drawn maths. Reading view keeps no LaTeX to match them by, so the section's drawn maths are
+ * paired in order with its maths regions, and only when there are as many of each: a wrong answer beside a
+ * formula is worse than none.
+ * @param regions - the section's maths regions (`Scan.maths`), in order
+ * @param answers - the section's answers to maths regions
  */
-function mathsAnswers(el: HTMLElement, answers: Answer[]) {
+function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[]) {
 	if (!answers.length) return
-	const places: Text[] = []
-	for (const maths of el.querySelectorAll('.math')) {
-		// Maths inside maths is part of it; an embed's maths is its own sections'.
-		if (maths.parentElement?.closest('.math, .internal-embed, .markdown-embed')) continue
-		const after = maths.nextSibling
-		// A text node (`Node.TEXT_NODE`).
-		if (after?.nodeType !== 3) continue
-		const text = after as Text
-		if (!asksAfterMaths.test(text.data)) continue
-		// The text ends the line only when nothing but a line break follows it.
-		const following = text.nextSibling
-		if (!text.data.includes('\n') && following && following.nodeName !== 'BR') continue
-		places.push(text)
-	}
-	if (places.length !== answers.length) return
+	// Maths inside maths is part of it; an embed's maths is its own sections'.
+	const drawn = [...el.querySelectorAll('.math')].filter((maths) => !maths.parentElement?.closest('.math, .internal-embed, .markdown-embed'))
+	if (drawn.length !== regions.length) return
 
-	places.forEach((node, i) => {
+	for (const answer of answers) {
+		const after = drawn[regions.findIndex((region) => region.from === answer.query.start)]?.nextSibling
+		// A text node (`Node.TEXT_NODE`) with the `=` and nothing more on its line.
+		if (after?.nodeType !== 3 || !asksAfterMaths.test((after as Text).data)) continue
+		const node = after as Text
 		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
 		const at = node.data.indexOf('=') + 1
-		applyEdits([line], answerAfterEquals(answers[i]).map((insert) => ({ line, at, insert })))
-	})
+		applyEdits([line], answerAfterEquals(answer).map((insert) => ({ line, at, insert })))
+	}
 }
 
 /** An answer's orange text, saying on hover how its units were read (`answerHover`) when there is anything to say. */

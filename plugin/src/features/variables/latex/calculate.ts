@@ -50,7 +50,7 @@ export interface MathsAnswerPlace {
  * answer already written after the `=` (`$\frac12$ = 0.5`) is text and nothing more is shown.
  * @param text - the note, or a drawing text box's or cell's text
  * @param mathsEnd - just after the maths' closing `$` or `$$`
- * @example answerPlaceAfterMaths('$\\frac12$ =', 9) // { equals: 10, answerAt: 11, needsSpace: false }
+ * @example answerPlaceAfterMaths('$\\frac12$ =', 9) // { equals: 10, answerAt: 11, needsSpace: true }
  */
 export function answerPlaceAfterMaths(text: string, mathsEnd: number): MathsAnswerPlace | null {
 	const lineEnd = text.indexOf('\n', mathsEnd)

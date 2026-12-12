@@ -44,11 +44,13 @@ describe('LaTeX formulas calculate as note maths', () => {
 		expect(answer('x^-1')).toBe(0.5)
 	})
 
-	test('products: explicit, side by side, and implicit binding tighter than / (as on paper)', () => {
+	test('products: explicit and side by side at one level, left to right, as note maths reads them (Math Q16)', () => {
 		expect(answer(String.raw`a \cdot b`)).toBe(12)
 		expect(answer(String.raw`a \times b \div 2`)).toBe(6)
 		close(String.raw`2\pi r`, 2 * Math.PI)
-		expect(answer('1/2x')).toBe(0.25)
+		// As note maths reads `1/2 $x`: half of $x.
+		expect(answer('1/2x')).toBe(1)
+		expect(answer('8/2x y')).toBe(80)
 		expect(answer('2(3+4)')).toBe(14)
 		expect(answer(String.raw`\frac{x}{2}y`)).toBe(10)
 		expect(answer('ab')).toBe(12)
@@ -81,6 +83,8 @@ describe('LaTeX formulas calculate as note maths', () => {
 		expect(answer(String.raw`\max(1, 5, 3)`)).toBe(5)
 		expect(answer(String.raw`\operatorname{round}(2.567, 2)`)).toBe(2.57)
 		expect(answer(String.raw`\operatorname{nosuch}(1)`)).toEqual({ error: 'There is no function nosuch' })
+		expect(answer(String.raw`\operatorname{PI}()`)).toBe(Math.PI)
+		expect(answer(String.raw`\operatorname{PI}\left(\right)`)).toBe(Math.PI)
 	})
 
 	test('a function name written without its backslash is one only as a whole word', () => {
@@ -98,8 +102,10 @@ describe('LaTeX formulas calculate as note maths', () => {
 		expect(answer(String.raw`\mathit{budget} \times 2`)).toBe(200)
 		expect(answer(String.raw`\$budget / 4`)).toBe(25)
 		close('e^{2}', Math.exp(2))
-		// `e^{x}` is EXP(x), so symbolic functions keep it exact.
-		expect(readLatex('e^{x}')).toMatchObject({ node: { type: 'call', name: 'EXP', args: [{ type: 'variable', name: 'x' }] } })
+		// `e^{i\pi}` is -1: `e` is EXP(1), raised as note maths raises `e^x`.
+		const euler = answer(String.raw`e^{i\pi}`) as { re: number; im: number }
+		expect(euler.re).toBeCloseTo(-1, 12)
+		expect(euler.im).toBeCloseTo(0, 12)
 		close(String.raw`\mathrm{e}`, Math.E)
 		expect(answer('i^2')).toMatchObject({ kind: 'complex', re: -1, im: 0 })
 		close(String.raw`\pi`, Math.PI)
@@ -116,6 +122,13 @@ describe('LaTeX formulas calculate as note maths', () => {
 		expect(answer(String.raw`2\,\text{in}`)).toMatchObject({ kind: 'quantity', value: 2, unit: 'in' })
 		expect(answer(String.raw`3\,\mathrm{m}^2`)).toMatchObject({ kind: 'quantity', value: 3, unit: 'm^2' })
 		close(String.raw`\sin 30^{\circ}`, 0.5)
+		// A function without brackets takes each factor with its unit: the sine of 30°, not 30 radians in degrees.
+		// (Plain strings: Bun's transpiler turns a non-ASCII character in a String.raw template into `\u00B0`.)
+		close('\\sin 30°', 0.5)
+		close('2\\sin 30°', 1)
+		close(String.raw`\cos 2\,\mathrm{rad}`, Math.cos(2))
+		// A unit's one-digit power leaves the rest of the number: m² and then 3.
+		expect(answer(String.raw`5\,\mathrm{m}^23`)).toMatchObject({ kind: 'quantity', value: 15, unit: 'm^2' })
 		expect(answer('30°')).toMatchObject({ kind: 'quantity', value: 30, unit: '°' })
 	})
 
@@ -166,5 +179,6 @@ describe('LaTeX formulas calculate as note maths', () => {
 		expect(answer('|x')).toEqual({ error: '|x is never closed with |' })
 		expect(answer(String.raw`\foo`)).toEqual({ error: "\\foo isn't calculated" })
 		expect(answer('  ')).toEqual({ error: 'The formula is empty' })
+		expect(answer('x^.5')).toEqual({ error: 'Write {.5} in braces' })
 	})
 })

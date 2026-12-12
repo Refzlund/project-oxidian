@@ -86,6 +86,15 @@ export interface Query {
 	inCode?: CodeLine
 }
 
+/** A maths region: `$…$`, or `$$…$$` (`display`), from its opening `$` to just after its closing one. */
+export interface MathsRegion {
+	from: number
+	to: number
+	/** Its LaTeX, without the `$` around it, nor the quote markers before its later lines. */
+	latex: string
+	display: boolean
+}
+
 /** A line of a plain code block. */
 export interface CodeLine {
 	/** Where the block's first line (after its opening fence) starts in the note: the same for all its lines. */
@@ -104,6 +113,11 @@ export interface Scan {
 	 * every `{{…}}` in a raw HTML block. Reading view pairs the page's `{{…}}` with these too, so they stay text.
 	 */
 	escaped?: Reference[]
+	/**
+	 * The maths regions outside code and comments (`$…$` read as Obsidian reads it, and `$$…$$`), in order;
+	 * absent when there are none. Reading view pairs them with the maths it draws ([[Calculate LaTeX formulas]]).
+	 */
+	maths?: MathsRegion[]
 	/** `oxidian-drawing` blocks and their texts (see `drawingScans`). */
 	drawings?: DrawingScan[]
 	/**
@@ -278,14 +292,15 @@ export function scan(text: string): Scan {
 	const codeEnd = new Int32Array(text.length + 1)
 	for (const { from, to } of codeSpans) codeEnd.fill(to, from, to)
 	// `$$…$$` maths, inline or a block, which can ask for its answer like `$…$` maths (`latexQueries`).
-	const displayMaths: Span[] = []
+	const displayMaths: MathsRegion[] = []
 	for (const pattern of inlineSkipPatterns) {
 		pattern.lastIndex = 0
 		for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
 			if (codeEnd[m.index]) pattern.lastIndex = codeEnd[m.index]
 			else if (!skipped[m.index]) {
 				skip({ from: m.index, to: m.index + m[0].length })
-				if (m[0].startsWith('$$')) displayMaths.push({ from: m.index, to: m.index + m[0].length })
+				// `\$$` is an escaped `$` and then one more, which Obsidian draws as no maths.
+				if (m[0].startsWith('$$') && text[m.index - 1] !== '\\') displayMaths.push(displayRegion(text, m.index, m.index + m[0].length))
 			}
 		}
 	}
@@ -391,9 +406,10 @@ export function scan(text: string): Scan {
 	const formulaValues = new Set(assignments.filter((a) => a.source !== 'brace').map(formulaValueStart(text)))
 	const isShownFormula = (formula: Query) => !formula.withEquals && formulaValues.has(formula.start)
 
-	// Maths regions followed by `=`. No plain calculation ever takes the same `=`: what comes before it ends
-	// with the maths' closing `$`, which note maths never reads (`latex/calculate.test.ts` holds to that).
-	queries.push(...latexQueries(text, inline.maths, displayMaths, isSkipped))
+	// Maths regions, and those followed by `=`. No plain calculation ever takes the same `=`: what comes
+	// before it ends with the maths' closing `$`, which note maths never reads (`latex/calculate.test.ts`).
+	const maths = [...inline.maths.filter(({ from, to }) => !isSkipped(from, to)), ...displayMaths].sort((a, b) => a.from - b.from)
+	queries.push(...latexQueries(text, maths))
 
 	// Calculations ending a line with `=`, and `=` formulas, outside code.
 	let offset = 0
@@ -461,6 +477,7 @@ export function scan(text: string): Scan {
 	queries.sort(byStart)
 	const result: Scan = { assignments, equations, references, queries }
 	if (escaped.length) result.escaped = escaped
+	if (maths.length) result.maths = maths
 	if (drawings.length) result.drawings = drawings
 	if (text.includes(sheetLanguage)) {
 		const sheets = findSheetBlocks(text).map((block) => ({ start: block.from, end: block.to, source: block.source }))
@@ -569,8 +586,8 @@ interface InlineCover {
 	touches(from: number, to: number): boolean
 	/** Whether one span covers all of [from, to). */
 	isInside(from: number, to: number): boolean
-	/** The inline maths spans, each from its opening `$` to just after its closing one, in order. */
-	readonly maths: Span[]
+	/** The inline maths spans, in order. */
+	readonly maths: MathsRegion[]
 }
 
 /** Inline maths and code spans in the note, each paragraph read across its lines (see `InlineCover`). */
@@ -578,7 +595,7 @@ function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
 	const at = new Int32Array(text.length + 1)
 	// By span number: whether it is maths.
 	const maths: boolean[] = [false]
-	const mathsSpans: Span[] = []
+	const mathsSpans: MathsRegion[] = []
 	for (const segments of paragraphs) {
 		const joined = segments.map((s) => text.slice(s.from, s.to)).join('\n')
 		const spans = inlineSpans(joined)
@@ -605,7 +622,8 @@ function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
 				if (first === -1) first = position
 				last = position
 			}
-			if (isMaths) mathsSpans.push({ from: first, to: last + 1 })
+			// Its LaTeX from the joined lines, so a quote's `>` on a later line isn't part of it.
+			if (isMaths) mathsSpans.push({ from: first, to: last + 1, latex: joined.slice(span.from + 1, span.to - 1), display: false })
 		}
 	}
 	const touches = anyIn(at)
@@ -619,27 +637,31 @@ function inlineMathsAndCode(text: string, paragraphs: Span[][]): InlineCover {
 }
 
 /**
- * Maths regions asking for their answer (`$\frac12$ =`, `$$\sqrt{2}$$ =`; see `answerPlaceAfterMaths`), as
- * queries whose expression is the region's LaTeX ([[Calculate LaTeX formulas]]). Maths that is hidden (in a
- * comment, say) or holds nothing asks for nothing.
- * @param inlineMaths - `$…$` spans, read as Obsidian reads them (`inlineSpans`)
- * @param displayMaths - `$$…$$` spans outside code
+ * A `$$…$$` region from `from` to `to`, its LaTeX without the quote markers (`> `) that continue a quote or
+ * callout on its later lines, as Obsidian reads it.
  */
-function latexQueries(text: string, inlineMaths: Span[], displayMaths: Span[], isSkipped: (from: number, to: number) => boolean): Query[] {
+function displayRegion(text: string, from: number, to: number): MathsRegion {
+	const lineStart = text.lastIndexOf('\n', from - 1) + 1
+	const inQuote = /^[ \t]*>/.test(text.slice(lineStart, from))
+	const inner = text.slice(from + 2, to - 2)
+	const latex = inQuote ? inner.replace(/\n[ \t]*(?:>[ \t]?)+/g, '\n') : inner
+	return { from, to, latex, display: true }
+}
+
+/**
+ * Maths regions asking for their answer (`$\frac12$ =`, `$$\sqrt{2}$$ =`; see `answerPlaceAfterMaths`), as
+ * queries whose expression is the region's LaTeX ([[Calculate LaTeX formulas]]). Maths that holds nothing
+ * asks for nothing.
+ * @param maths - the note's maths regions outside code and comments
+ */
+function latexQueries(text: string, maths: MathsRegion[]): Query[] {
 	const queries: Query[] = []
-	const regions = [
-		...inlineMaths.filter(({ from, to }) => !isSkipped(from, to)).map((span) => ({ ...span, display: false })),
-		...displayMaths.map((span) => ({ ...span, display: true }))
-	]
-	for (const { from, to, display } of regions) {
+	for (const { from, to, latex, display } of maths) {
 		// Only spaces come between the maths and its `=`, so what hides the `=` hides the maths too.
 		const place = answerPlaceAfterMaths(text, to)
-		if (!place) continue
-		const delimiter = display ? 2 : 1
-		const expression = text.slice(from + delimiter, to - delimiter)
-		if (!expression.trim()) continue
+		if (!place || !latex.trim()) continue
 		queries.push({
-			expression,
+			expression: latex,
 			start: from,
 			end: place.equals + 1,
 			answerAt: place.answerAt,

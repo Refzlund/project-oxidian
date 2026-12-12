@@ -81,12 +81,19 @@ describe('maths regions in a note ask for their answers', () => {
 		expect(answers('- $2^3$ =')).toEqual([['2^3', 8]])
 	})
 
+	test('in a callout or quote, the quote markers of later lines are no part of the maths', () => {
+		expect(answers('> [!note]\n> $$\n> \\frac12\n> $$ =')).toEqual([['\n\\frac12\n', 0.5]])
+		expect(answers('> $\\frac12 +\n> \\frac12$ =')).toEqual([['\\frac12 +\n\\frac12', 1]])
+	})
+
 	test('no answer where one is written, in code, in a comment, or for empty maths', () => {
 		expect(answers('$\\frac12$ = 0.5')).toEqual([])
 		expect(answers('`$\\frac12$ =`')).toEqual([])
 		expect(answers('```\n$\\frac12$ =\n```')).toEqual([])
 		expect(answers('%% $\\frac12$ = %%')).toEqual([])
 		expect(answers('$$ $$ =')).toEqual([])
+		// `\\$$` is an escaped `$` and another, no maths.
+		expect(answers('\\$$2$$ =')).toEqual([])
 	})
 
 	test('plain calculations around maths keep their answers, and maths never takes theirs', () => {

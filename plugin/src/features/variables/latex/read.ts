@@ -10,9 +10,10 @@
 	  note's variable of that name; a word variable is `\mathit{budget}` ([[Maths editor (design)]]), or
 	  `\$budget`, the note's own spelling with the `\` that keeps `$` from closing the maths. `e`, `i` and
 	  `\pi` are always the constants.
-	→ KEY: implicit multiplication binds tighter than `\cdot` and `/`, as on paper and in note maths:
-	  `1/2x` is 1/(2x). A function without brackets takes the factors that follow it, up to the next
-	  operator or function: `\sin 2x \cos x` is sin(2x)·cos(x).
+	→ KEY: factors side by side multiply at the same level as `\cdot` and `/`, left to right, as note maths
+	  reads `1/2 $x` (Math Q16: both calculate the same way), so `1/2x` is x/2. A function without
+	  brackets takes the factors that follow it, each with its unit, up to the next operator or function:
+	  `\sin 2x \cos x` is sin(2x)·cos(x), `\sin 30°` the sine of 30°.
 	→ NOTE: sums, products, integrals, limits and derivatives bind a variable (`\sum_{k=1}`, `dx`) that never
 	  takes the note's value. They need the calculus functions ([[Integrals]], [[Derivatives]], [[Limits,
 	  series and sums]]), which aren't there yet, so each says so as its answer's error for now.
@@ -63,6 +64,7 @@ const functionCommands = new Map<string, string>([
 ])
 /** Function names also read without their `\` (`sin(x)`), as a whole run of letters only (see the GOTCHA). */
 const plainFunctionNames = new Set(['sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh', 'arcsin', 'arccos', 'arctan', 'ln', 'log', 'exp'])
+const longestFunctionName = Math.max(...[...plainFunctionNames].map((name) => name.length))
 /** What `^{-1}` after a function makes of it: its inverse (`\sin^{-1} x` is arcsin x, not 1/sin x). */
 const inverses = new Map([
 	['SIN', 'ASIN'],
@@ -170,6 +172,14 @@ export function readLatex(source: string): LatexReading {
 	}
 }
 
+/** A unit found after a factor (`LatexReader.unitAhead`): its text, the token after it, and what is left of a number its power split. */
+interface UnitAhead {
+	text: string
+	next: number
+	/** The rest of the number token at `next` once its first digit went to the power (`\mathrm{m}^23`), if any. */
+	rest?: LatexToken | null
+}
+
 /** A recursive-descent reader over one formula's tokens. Each method reads one level of precedence. */
 class LatexReader {
 	private at = 0
@@ -203,7 +213,7 @@ class LatexReader {
 			else this.at = this.groupText(this.at + 1).next
 			const unit = this.unitAhead()
 			if (!unit) throw new LatexError('A conversion needs the unit to convert to, as in \\to \\mathrm{mi}')
-			this.at = unit.next
+			this.takeUnit(unit)
 			node = { type: 'convert', operand: node, unit: unit.text, start: node.start, end: this.lastEnd() }
 		}
 		return node
@@ -242,41 +252,47 @@ class LatexReader {
 		}
 	}
 
-	/** `\cdot`, `\times`, `*`, `/`, `\div`. */
+	/**
+	 * Products: `\cdot`, `\times`, `*`, `/`, `\div`, and factors written side by side (`2\pi r`), all at one
+	 * level, left to right, as note maths reads `1/2 $x` (half of $x): `1/2x` is x/2.
+	 */
 	private product(): Node {
-		let left = this.implicitProduct()
-		for (;;) {
-			const token = this.peek()
-			const op = token && products.get(this.spelling(token))
-			if (!op) return left
-			this.at++
-			const right = this.implicitProduct()
-			left = { type: 'binary', op, left, right, start: left.start, end: right.end }
-		}
-	}
-
-	/** Factors written side by side (`2\pi r`), and a unit after a factor (`5\,\mathrm{km}`, `30°`). */
-	private implicitProduct(): Node {
-		let left = this.signed()
+		let left = this.withUnits(this.signed())
 		for (;;) {
 			const token = this.peek()
 			if (!token || this.conversionAhead()) return left
-			const unit = left.type !== 'unit' ? this.unitAhead() : null
-			if (unit) {
-				this.at = unit.next
-				left = { type: 'unit', operand: left, unit: unit.text, start: left.start, end: this.lastEnd() }
-				continue
-			}
-			if (token.kind === 'symbol' && token.text === '°') {
+			const op = products.get(this.spelling(token))
+			if (op) {
 				this.at++
-				left = { type: 'unit', operand: left, unit: '°', start: left.start, end: token.end }
+				const right = this.withUnits(this.signed())
+				left = { type: 'binary', op, left, right, start: left.start, end: right.end }
 				continue
 			}
 			if (!this.startsFactor(token)) return left
-			if (token.kind === 'number' && this.followsNumber()) throw new LatexError(`Two numbers in a row: ${this.describe(this.tokens[this.at - 1])} and ${this.describe(token)}`)
-			const right = this.power()
+			const right = this.nextFactor()
 			left = { type: 'binary', op: '*', left, right, start: left.start, end: right.end }
 		}
+	}
+
+	/** The factor written straight after another, which multiplies it, with its unit. */
+	private nextFactor(): Node {
+		const token = this.peek()!
+		if (token.kind === 'number' && this.followsNumber()) throw new LatexError(`Two numbers in a row: ${this.describe(this.tokens[this.at - 1])} and ${this.describe(token)}`)
+		return this.withUnits(this.power())
+	}
+
+	/** A factor with the unit written after it, if any: `5\,\mathrm{km}`, `30°` (not a conversion's unit). */
+	private withUnits(node: Node): Node {
+		if (this.conversionAhead()) return node
+		const token = this.peek()
+		if (token?.kind === 'symbol' && token.text === '°') {
+			this.at++
+			return { type: 'unit', operand: node, unit: '°', start: node.start, end: token.end }
+		}
+		const unit = this.unitAhead()
+		if (!unit) return node
+		this.takeUnit(unit)
+		return { type: 'unit', operand: node, unit: unit.text, start: node.start, end: this.lastEnd() }
 	}
 
 	/** A sign before a factor: `-x^2` is -(x²). */
@@ -301,11 +317,9 @@ class LatexReader {
 					node = { type: 'unit', operand: node, unit: '°', start: node.start, end: this.lastEnd() }
 					continue
 				}
+				// `e^{x}` stays EXP(1)^x, as note maths reads `e^x`: EXP takes no complex number, and `e^{i\pi}` is -1.
 				const exponent = this.argument()
-				// `e^{x}` is EXP(x), which keeps symbolic maths exact.
-				node = isEulerNumber(node)
-					? { type: 'call', name: 'EXP', args: [exponent], start: node.start, end: exponent.end }
-					: { type: 'binary', op: '^', left: node, right: exponent, start: node.start, end: exponent.end }
+				node = { type: 'binary', op: '^', left: node, right: exponent, start: node.start, end: exponent.end }
 			} else if (token?.kind === 'symbol' && token.text === '!') {
 				this.at++
 				node = { type: 'postfix', op: '!', operand: node, start: node.start, end: token.end }
@@ -487,8 +501,11 @@ class LatexReader {
 		if (this.isSymbol(open, '(') || (this.isCommand(open, 'left') && this.isSymbol(this.tokens[this.at + 1], '('))) {
 			const sized = this.isCommand(open, 'left')
 			this.at += sized ? 2 : 1
-			const args = [this.conversion()]
-			while (this.isSymbol(this.peek(), ',')) {
+			const args: Node[] = []
+			// `\operatorname{NOW}()`: a function of nothing.
+			const empty = sized ? this.isCommand(this.peek(), 'right') : this.isSymbol(this.peek(), ')')
+			if (!empty) args.push(this.conversion())
+			while (!empty && this.isSymbol(this.peek(), ',')) {
 				this.at++
 				args.push(this.conversion())
 			}
@@ -496,10 +513,11 @@ class LatexReader {
 			this.expectSymbol(')')
 			return args
 		}
-		if (!open || !this.startsFactor(open) || this.startsFunction(open)) throw new LatexError('A function needs something to work on')
-		let operand = this.signed()
-		for (let token = this.peek(); token && this.startsFactor(token) && !this.startsFunction(token) && !this.unitAhead(); token = this.peek()) {
-			const right = this.power()
+		if (!open || !this.startsFactor(open) || this.startsFunction()) throw new LatexError('A function needs something to work on')
+		// Each factor takes its own unit: `\sin 30°` is the sine of 30°.
+		let operand = this.withUnits(this.signed())
+		for (let token = this.peek(); token && !this.conversionAhead() && this.startsFactor(token) && !this.startsFunction(); token = this.peek()) {
+			const right = this.nextFactor()
 			operand = { type: 'binary', op: '*', left: operand, right, start: operand.start, end: right.end }
 		}
 		return [operand]
@@ -628,6 +646,8 @@ class LatexReader {
 			const close = this.expectSymbol('}')
 			return { ...inner, start: token.start, end: close.end }
 		}
+		// `x^.5` sets only the point as the power; braces make it `x^{.5}`.
+		if (token.kind === 'number' && token.text.startsWith('.')) throw new LatexError(`Write {${token.text}} in braces`)
 		if (token.kind === 'number' && token.text.length > 1) {
 			// Only the first digit: the rest stays for what follows.
 			this.tokens[this.at] = { ...token, text: token.text.slice(1), start: token.start + 1 }
@@ -679,7 +699,9 @@ class LatexReader {
 	private letterRun(token: LatexToken): { text: string; next: number } {
 		let text = ''
 		let index = this.at - 1
-		for (let end = token.start; index < this.tokens.length; index++) {
+		// A run longer than every function name is none, however long it goes on: reading on would make a
+		// long run of letters quadratic, as each of its letters asks again.
+		for (let end = token.start; index < this.tokens.length && text.length <= longestFunctionName; index++) {
 			const t = this.tokens[index]
 			if (t.kind !== 'letter' || !/^[a-z]$/.test(t.text) || t.start !== end) break
 			text += t.text
@@ -692,7 +714,7 @@ class LatexReader {
 	 * A unit after a factor, `\mathrm{km}` or `\text{km}` (with its power, `\mathrm{m}^2`), and the token
 	 * after it; null when no unit follows. `e`, `i` and `d` are the constants and the differential, never units.
 	 */
-	private unitAhead(): { text: string; next: number } | null {
+	private unitAhead(): UnitAhead | null {
 		const token = this.peek()
 		if (!token || token.kind !== 'command' || !textCommands.has(token.name) || token.name === 'operatorname') return null
 		if (!this.isSymbol(this.tokens[this.at + 1], '{')) return null
@@ -700,12 +722,24 @@ class LatexReader {
 		const unit = text.trim()
 		if (['e', 'i', 'd'].includes(unit) || !readsAsUnit(unit)) return null
 		// `\mathrm{m}^2` and `\mathrm{m}^{-1}`: the power is the unit's.
-		const power = /^\^\s*(?:\{\s*(-?\d+)\s*\}|(\d))/.exec(this.source.slice(this.tokens[next - 1].end))
-		if (!power) return { text: unit, next }
-		const end = this.tokens[next - 1].end + power[0].length
-		let after = next
-		while (after < this.tokens.length && this.tokens[after].start < end) after++
-		return { text: `${unit}^${power[1] ?? power[2]}`, next: after }
+		if (!this.isSymbol(this.tokens[next], '^')) return { text: unit, next }
+		const exponent = this.tokens[next + 1]
+		if (this.isSymbol(exponent, '{')) {
+			const group = this.groupText(next + 1)
+			const power = /^\s*(-?\d+)\s*$/.exec(group.text)
+			return power ? { text: `${unit}^${power[1]}`, next: group.next } : { text: unit, next }
+		}
+		if (exponent?.kind !== 'number' || !/^\d/.test(exponent.text)) return { text: unit, next }
+		// One digit, as LaTeX takes it: `\mathrm{m}^23` is m² and then 3, as it is typeset.
+		const digit = exponent.text[0]
+		const rest = exponent.text.length > 1 ? { ...exponent, text: exponent.text.slice(1), start: exponent.start + 1 } : null
+		return { text: `${unit}^${digit}`, next: rest ? next + 1 : next + 2, rest }
+	}
+
+	/** Takes a unit `unitAhead` found, leaving what is left of a number its power took a digit from. */
+	private takeUnit(unit: UnitAhead) {
+		if (unit.rest) this.tokens[unit.next] = unit.rest
+		this.at = unit.next
 	}
 
 	/**
@@ -790,19 +824,15 @@ class LatexReader {
 		return this.tokens[this.at - 1]?.kind === 'number' && !this.isSymbol(before, '^') && !this.isSymbol(before, '_')
 	}
 
-	/** Whether a token starts a function, which ends the factors a function without brackets takes. */
-	private startsFunction(token: LatexToken): boolean {
-		if (token.kind === 'command') return functionCommands.has(token.name) || token.name === 'operatorname'
-		return token.kind === 'letter' && plainFunctionNames.has(this.letterRunAt(this.tokens.indexOf(token)))
-	}
-
-	/** The word of adjacent Latin letters starting at token `index`. */
-	private letterRunAt(index: number): string {
-		const saved = this.at
-		this.at = index + 1
-		const run = this.letterRun(this.tokens[index]).text
-		this.at = saved
-		return run
+	/** Whether the next token starts a function, which ends the factors a function without brackets takes. */
+	private startsFunction(): boolean {
+		const token = this.peek()
+		if (token?.kind === 'command') return functionCommands.has(token.name) || token.name === 'operatorname'
+		if (token?.kind !== 'letter') return false
+		this.at++
+		const run = this.letterRun(token).text
+		this.at--
+		return plainFunctionNames.has(run)
 	}
 
 	/*
@@ -885,11 +915,6 @@ class LatexReader {
 function constant(name: 'PI' | 'EXP', token: LatexToken): Node {
 	const span = { start: token.start, end: token.end }
 	return { type: 'call', name, args: name === 'EXP' ? [{ type: 'number', value: 1, ...span }] : [], ...span }
-}
-
-/** Whether a node is `e` (EXP(1)), whose power `e^x` is EXP(x). */
-function isEulerNumber(node: Node): boolean {
-	return node.type === 'call' && node.name === 'EXP' && node.args.length === 1 && node.args[0].type === 'number' && node.args[0].value === 1 && node.start === node.args[0].start
 }
 
 /** Whether a node is `-1` as written. */
