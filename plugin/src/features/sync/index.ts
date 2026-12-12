@@ -9,14 +9,14 @@ import {
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
-import { JOIN_FILE, joinUrl, olderVersion, SERVER_VERSION, SyncError, type Device } from '@oxidian/protocol'
+import { joinUrl, olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
 import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
 import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
 import { loadDevice, saveDevice, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { afterCheck, askJoinMessage, checkJoinCode, planJoinFile, readJoinFile, unusableJoinMessage } from './join-file'
+import { runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
 import { personNoticeText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -301,45 +301,30 @@ export class SyncController {
 	}
 
 	private async useJoinFile(): Promise<void> {
-		const adapter = this.plugin.app.vault.adapter
-		if (!(await adapter.exists(JOIN_FILE))) return
-		const file = readJoinFile(await adapter.read(JOIN_FILE))
-		const plan = planJoinFile(this.device?.device ?? null, file)
-		if (plan === 'none') return
-		if (plan === 'remove') return adapter.remove(JOIN_FILE)
-		if (plan === 'invalid' || !file) {
-			new Notice(`Oxidian: this vault's join file (${JOIN_FILE}) can't be read, so the vault can't join by itself. Ask for a new join link.`, 0)
-			return
-		}
+		await runJoinFile(this.joinFilePorts())
+	}
 
-		const action = afterCheck(await checkJoinCode((url) => fetch(url, { cache: 'no-store' }), file), this.yaosEnabled())
-		// Joined by hand while the server was being asked: nothing left to do.
-		if (this.device) return
-		const link = inviteLink(file.server, file.vault, file.code)
-		if (action.do === 'unusable') {
-			new Notice(unusableJoinMessage(), 0)
-			return
-		}
-		if (action.do === 'ask') {
-			this.askToJoin(link, askJoinMessage(action.why, file.vaultName))
-			return
-		}
+	/** After joining: deletes this vault's join file if it was for the vault just joined. */
+	private async tidyJoinFile(): Promise<void> {
+		await tidyJoinFile(this.joinFilePorts())
+	}
 
-		const deviceName = this.defaultDeviceName()
-		try {
-			await this.join(link, deviceName)
-		} catch (e) {
-			// Used up between the check and the join (by another device, or cancelled): say who to ask.
-			if (e instanceof SyncError && e.code === 'invite-used') {
-				new Notice(unusableJoinMessage(action.by), 0)
-				return
-			}
-			// RECOVER: the form, filled in, lets the person retry; the file stays for the next start too.
-			console.error('Oxidian: joining with the join file failed', e)
-			this.askToJoin(link, `Oxidian couldn't join this vault by itself (${e instanceof Error ? e.message : String(e)}). Press Join in Oxidian's settings → Sync to try again.`)
-			return
+	/**
+	 * What the join file's steps may do here. Whether this device has joined is read from the device store by the
+	 * steps themselves (`ports.app`), so this call site has no pairing of its own to get wrong.
+	 */
+	private joinFilePorts(): JoinFilePorts {
+		const { app } = this.plugin
+		return {
+			app,
+			adapter: app.vault.adapter,
+			fetch: (url) => fetch(url, { cache: 'no-store' }),
+			yaosEnabled: () => this.yaosEnabled(),
+			deviceName: () => this.defaultDeviceName(),
+			join: (link, deviceName) => this.join(link, deviceName),
+			ask: (link, message) => this.askToJoin(link, message),
+			notify: (message, sticky) => void new Notice(message, sticky ? 0 : undefined)
 		}
-		new Notice(`Oxidian: this device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
 	}
 
 	/** Opens the join form with `link` filled in, and tells the person what's left to do. */
@@ -348,18 +333,6 @@ export class SyncController {
 		openSettings(this.plugin)
 		new Notice(message, 0)
 		this.emit()
-	}
-
-	/** After joining: deletes this vault's join file if it was for the vault just joined. */
-	private async tidyJoinFile(): Promise<void> {
-		const adapter = this.plugin.app.vault.adapter
-		try {
-			if (!(await adapter.exists(JOIN_FILE))) return
-			if (planJoinFile(this.device?.device ?? null, readJoinFile(await adapter.read(JOIN_FILE))) === 'remove') await adapter.remove(JOIN_FILE)
-		} catch (e) {
-			// RECOVER: the join itself worked; the next start deletes the leftover file instead.
-			console.error('Oxidian: could not delete the join file after joining', e)
-		}
 	}
 
 	/** YAOS is switched on in this vault (Obsidian has no public call for this). */
@@ -452,10 +425,10 @@ export class SyncController {
 		return joinUrl({ server: state.device.server, vault: state.device.vault, code })
 	}
 
-	/** Cancels an unused link: its maker or an admin may. */
-	async cancelInvite(code: string): Promise<void> {
+	/** Cancels an unused link, named by its id (`OpenInvite.id`) or its code: its maker or an admin may. */
+	async cancelInvite(idOrCode: string): Promise<void> {
 		if (!this.engine) throw new Error('Sync is not set up on this device.')
-		await this.engine.api.cancelInvite(code)
+		await this.engine.api.cancelInvite(idOrCode)
 	}
 
 	/** Settings' People list: everyone, their devices and their unused links, as this device's person may see them. */

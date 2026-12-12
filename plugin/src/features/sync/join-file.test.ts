@@ -1,6 +1,18 @@
 import { describe, expect, test } from 'bun:test'
-import type { JoinInfo } from '@oxidian/protocol'
-import { afterCheck, askJoinMessage, checkJoinCode, planJoinFile, readJoinFile, unusableJoinMessage, type InfoFetch } from './join-file'
+import { JOIN_FILE, SyncError, type JoinInfo } from '@oxidian/protocol'
+import { inviteLink } from './invite'
+import {
+	afterCheck,
+	askJoinMessage,
+	checkJoinCode,
+	planJoinFile,
+	readJoinFile,
+	runJoinFile,
+	tidyJoinFile,
+	unusableJoinMessage,
+	type InfoFetch,
+	type JoinFilePorts
+} from './join-file'
 
 const file = { server: 'https://sync.example.com', vault: 'family', code: 'AbCd1234_x', vaultName: 'Family' }
 const info = (kind: JoinInfo['kind']): JoinInfo => ({ kind, by: 'Arthur', vaultName: 'Family', expires: 0, ...(kind === 'device' ? { personName: 'Basia' } : {}) })
@@ -85,5 +97,122 @@ describe('asking the server about the code', () => {
 		expect((await checkJoinCode(async () => new Response('<html>', { status: 200 }), file)).state).toBe('unknown')
 		const offline = await checkJoinCode(async () => Promise.reject(new TypeError('Failed to fetch')), file)
 		expect(offline).toEqual({ state: 'unknown', reason: 'Failed to fetch' })
+	})
+})
+
+describe('the join file at startup, through the steps the plugin runs', () => {
+	/** A vault with (or without) a join file, a device store, and a record of everything the steps did. */
+	function world(opts: { joinFile?: string | null; paired?: { server: string; vault: string } | null; answer?: Response; joinFails?: unknown }) {
+		const files = new Map<string, string>()
+		if (opts.joinFile !== null) files.set(JOIN_FILE, opts.joinFile ?? JSON.stringify(file))
+		let stored: unknown = opts.paired
+			? { device: { ...opts.paired, personId: 'p', deviceId: 'd' }, keys: { publicKey: 'k' }, deviceName: 'Old laptop' }
+			: null
+		const did = { asked: [] as string[], fetched: [] as string[], joined: [] as string[], told: [] as string[], removed: [] as string[] }
+		const ports: JoinFilePorts = {
+			app: { loadLocalStorage: () => stored },
+			adapter: {
+				exists: async (p) => files.has(p),
+				read: async (p) => files.get(p) ?? Promise.reject(new Error('missing')),
+				remove: async (p) => {
+					did.removed.push(p)
+					files.delete(p)
+				}
+			},
+			fetch: async (url) => {
+				did.fetched.push(url)
+				return opts.answer ?? new Response(JSON.stringify(info('device')))
+			},
+			yaosEnabled: () => false,
+			deviceName: () => 'New laptop',
+			// As SyncController.join does: claim, save the pairing, then tidy the join file.
+			join: async (link, deviceName) => {
+				did.joined.push(`${link} as ${deviceName}`)
+				if (opts.joinFails) throw opts.joinFails
+				stored = { device: { server: file.server, vault: file.vault, personId: 'p', deviceId: 'new' }, keys: { publicKey: 'k' }, deviceName }
+				await tidyJoinFile(ports)
+			},
+			ask: (_link, message) => void did.asked.push(message),
+			notify: (message) => void did.told.push(message)
+		}
+		return { ports, files, did }
+	}
+
+	test('a joined device never uses the file: it asks no server and joins nothing', async () => {
+		const { ports, files, did } = world({ paired: { server: file.server, vault: 'another' } })
+		await runJoinFile(ports)
+		expect(did).toEqual({ asked: [], fetched: [], joined: [], told: [], removed: [] })
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test("a joined device deletes its own leftover file, and still asks no server", async () => {
+		const { ports, files, did } = world({ paired: { server: file.server, vault: file.vault } })
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual([])
+		expect(did.joined).toEqual([])
+		expect(files.has(JOIN_FILE)).toBe(false)
+	})
+
+	test('a new device with a device code joins by itself under its default name, and the file is gone afterwards', async () => {
+		const { ports, files, did } = world({})
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual(['https://sync.example.com/join/family/AbCd1234_x/info'])
+		expect(did.joined).toEqual([`${inviteLink(file.server, file.vault, file.code)} as New laptop`])
+		expect(files.has(JOIN_FILE)).toBe(false)
+		expect(did.told.at(-1)).toContain('joined the vault "Family"')
+		// And the next start does nothing more.
+		const again = { ...did, fetched: [...did.fetched] }
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual(again.fetched)
+	})
+
+	test('a new person is asked their name; the file stays until they join', async () => {
+		const { ports, files, did } = world({ answer: new Response(JSON.stringify(info('person'))) })
+		await runJoinFile(ports)
+		expect(did.joined).toEqual([])
+		expect(did.asked).toHaveLength(1)
+		expect(did.asked[0]).toContain('type your name')
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('a used code is reported and the file kept; a code used up during the join names who made it', async () => {
+		const used = world({ answer: new Response('{"error":"invite-used"}', { status: 409 }) })
+		await runJoinFile(used.ports)
+		expect(used.did.joined).toEqual([])
+		expect(used.did.told).toEqual([unusableJoinMessage()])
+		expect(used.files.has(JOIN_FILE)).toBe(true)
+
+		const raced = world({ joinFails: new SyncError('invite-used') })
+		await runJoinFile(raced.ports)
+		expect(raced.did.told).toEqual([unusableJoinMessage('Arthur')])
+		expect(raced.files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('any other failure opens the form to retry, and keeps the file', async () => {
+		const { ports, files, did } = world({ joinFails: new SyncError('network', 0) })
+		const quiet = console.error
+		console.error = () => {}
+		try {
+			await runJoinFile(ports)
+		} finally {
+			console.error = quiet
+		}
+		expect(did.asked).toHaveLength(1)
+		expect(did.asked[0]).toContain("couldn't join this vault by itself")
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('an unreadable file is reported and left alone, without asking any server', async () => {
+		const { ports, files, did } = world({ joinFile: '{"server":"javascript:x"}' })
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual([])
+		expect(did.told[0]).toContain("can't be read")
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('no join file, nothing happens', async () => {
+		const { ports, did } = world({ joinFile: null })
+		await runJoinFile(ports)
+		expect(did).toEqual({ asked: [], fetched: [], joined: [], told: [], removed: [] })
 	})
 })

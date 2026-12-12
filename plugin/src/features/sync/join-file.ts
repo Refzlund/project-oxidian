@@ -4,8 +4,8 @@
 	──────────────────────────────
 	A vault made by the join page, the setup program or the phone app holds `.oxidian/join.json` (`JOIN_FILE`):
 	the server, the vault and a one-time code. On its first start the plugin joins with it exactly as an
-	`obsidian://oxidian-invite` link would, then deletes it. The decisions live here, free of Obsidian, so they
-	can be tested; `SyncController.joinFromFile` carries them out.
+	`obsidian://oxidian-invite` link would, then deletes it. The decisions and their steps live here, behind small
+	ports (`JoinFilePorts`), so they can be tested; `SyncController` only supplies the ports.
 
 	→ KEY: it never runs on a device that is already paired. A paired device only tidies a join file left over
 	  from its own join (same server and vault), and leaves any other one alone.
@@ -13,8 +13,10 @@
 	  code the server says is used up or expired is reported as such, and the file stays for the person to see.
 */
 
-import { joinTarget, type JoinFile, type JoinInfo } from '@oxidian/protocol'
-import type { Invite } from './invite'
+import type { App, DataAdapter } from 'obsidian'
+import { JOIN_FILE, joinTarget, SyncError, type JoinFile, type JoinInfo } from '@oxidian/protocol'
+import { loadDevice } from './device-store'
+import { inviteLink, type Invite } from './invite'
 
 /**
  * @description Reads the join file's text. Null when it isn't JSON or its server, vault or code can't be used (the
@@ -129,4 +131,84 @@ export function askJoinMessage(why: 'name' | 'yaos' | 'unknown', vaultName?: str
 	if (why === 'name') return `Welcome! To join the vault${vault}, type your name in Oxidian's settings → Sync, and press Join.`
 	if (why === 'yaos') return `This vault is ready to join${vault}, but YAOS is switched on. See Oxidian's settings → Sync to switch from YAOS, then press Join.`
 	return `Oxidian couldn't reach this vault's server to join${vault}. Check the connection, then press Join in Oxidian's settings → Sync (it also tries again when Obsidian next starts).`
+}
+
+/** What the join file's steps may do: the plugin's own pieces in Obsidian, stand-ins in tests. */
+export interface JoinFilePorts {
+	/**
+	 * Where this device's pairing is kept. Read at every decision (never passed in as a value), so a device that
+	 * joined meanwhile, by hand or by this file, is always seen as joined.
+	 */
+	app: Pick<App, 'loadLocalStorage'>
+	/** The vault's own files (the join file lives in `.oxidian/`, outside Obsidian's file list). */
+	adapter: Pick<DataAdapter, 'exists' | 'read' | 'remove'>
+	/** Asks the server about the code (`checkJoinCode`). */
+	fetch: InfoFetch
+	yaosEnabled: () => boolean
+	/** The name a device joining by itself gets. */
+	deviceName: () => string
+	/** Joins with an invite link, as the join form does; throws what claiming throws. */
+	join: (link: string, deviceName: string) => Promise<void>
+	/** Opens the join form with the link filled in, telling the person what's left. */
+	ask: (link: string, message: string) => void
+	/** Tells the person something; `sticky` stays until dismissed. */
+	notify: (message: string, sticky?: boolean) => void
+}
+
+/** This device's server and vault, or null when it hasn't joined one. */
+const pairedVault = (ports: Pick<JoinFilePorts, 'app'>) => loadDevice(ports.app)?.device ?? null
+
+/**
+ * @description Startup's use of the join file: does nothing without one or on a joined device (except delete its
+ *   own leftover), otherwise checks the code and joins by itself, asks, or reports it unusable. The file is
+ *   deleted only by a successful join (`ports.join` ends in `tidyJoinFile`); every failure leaves it.
+ * @throws what reading or deleting the file throws (the caller is a boundary that reports it)
+ */
+export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
+	const { adapter } = ports
+	if (!(await adapter.exists(JOIN_FILE))) return
+	const file = readJoinFile(await adapter.read(JOIN_FILE))
+	const plan = planJoinFile(pairedVault(ports), file)
+	if (plan === 'none') return
+	if (plan === 'remove') return adapter.remove(JOIN_FILE)
+	if (plan === 'invalid' || !file) {
+		ports.notify(`Oxidian: this vault's join file (${JOIN_FILE}) can't be read, so the vault can't join by itself. Ask for a new join link.`, true)
+		return
+	}
+
+	const action = afterCheck(await checkJoinCode(ports.fetch, file), ports.yaosEnabled())
+	// Joined by hand while the server was being asked: nothing left to do.
+	if (pairedVault(ports)) return
+	const link = inviteLink(file.server, file.vault, file.code)
+	if (action.do === 'unusable') return ports.notify(unusableJoinMessage(), true)
+	if (action.do === 'ask') return ports.ask(link, askJoinMessage(action.why, file.vaultName))
+
+	const deviceName = ports.deviceName()
+	try {
+		await ports.join(link, deviceName)
+	} catch (e) {
+		// Used up between the check and the join (by another device, or cancelled): say who to ask.
+		if (e instanceof SyncError && e.code === 'invite-used') return ports.notify(unusableJoinMessage(action.by), true)
+		// RECOVER: the form, filled in, lets the person retry; the file stays for the next start too.
+		console.error('Oxidian: joining with the join file failed', e)
+		const why = e instanceof Error ? e.message : String(e)
+		return ports.ask(link, `Oxidian couldn't join this vault by itself (${why}). Press Join in Oxidian's settings → Sync to try again.`)
+	}
+	ports.notify(`Oxidian: this device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
+}
+
+/**
+ * @description After any join (the form's, or the join file's own): deletes the join file if it was for the vault
+ *   this device has just joined. Never throws: the join itself worked, and the next start deletes a leftover.
+ */
+export async function tidyJoinFile(ports: Pick<JoinFilePorts, 'app' | 'adapter'>): Promise<void> {
+	const { adapter } = ports
+	try {
+		if (!(await adapter.exists(JOIN_FILE))) return
+		const file = readJoinFile(await adapter.read(JOIN_FILE))
+		if (planJoinFile(pairedVault(ports), file) === 'remove') await adapter.remove(JOIN_FILE)
+	} catch (e) {
+		// RECOVER: the join itself worked; the next start deletes the leftover file instead.
+		console.error('Oxidian: could not delete the join file after joining', e)
+	}
 }
