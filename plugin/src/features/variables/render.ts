@@ -1,7 +1,7 @@
 import { mathJobs, type JobRef } from '../math/jobs'
 import { isCellError } from '../sheets/model'
 import type { Answer } from './evaluate'
-import { formatValue, pendingJob, type Result } from './expression'
+import { formatAnswer, formatValue, pendingJob, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
 
@@ -37,9 +37,12 @@ export function answerSpacing({ query }: Answer): string {
 	return query.withEquals ? ' = ' : query.needsSpace ? ' ' : ''
 }
 
-/** An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, see `formatValue`). Null for errors. */
+/**
+ * An answer's value as shown, without spacing (TRUE and FALSE as in Sheets, a matrix as `{1, 2; 3, 4}`; see
+ * `formatAnswer`). Null for errors.
+ */
 export function answerValueText(answer: Answer): string | null {
-	return 'value' in answer.result ? formatValue(answer.result.value) : null
+	return 'value' in answer.result ? formatAnswer(answer.result.value) : null
 }
 
 /*
