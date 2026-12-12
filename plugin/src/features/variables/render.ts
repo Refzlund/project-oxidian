@@ -61,10 +61,8 @@ export function answerNotice(answer: Answer): string | null {
 /** The muted span showing an answer's notice (`answerNotice`), its reason on hover. */
 export function noticeSpan(answer: Answer, text: string): HTMLElement {
 	const reason = 'error' in answer.result ? answer.result.error : ''
-	const span = createSpan({ cls: [answerClass, answerNoticeClass], text, attr: { 'aria-label': reason } })
-	// → NOTE: styles.css is edited by another session; once it is free, this belongs there under the class.
-	span.style.opacity = '0.6'
-	return span
+	// Muted by `styles.css` under the notice class.
+	return createSpan({ cls: [answerClass, answerNoticeClass], text, attr: { 'aria-label': reason } })
 }
 
 /**
