@@ -235,6 +235,11 @@ impl Checked {
 /** `share_mode` for a held installer: others may read (and so run) it, never write, rename or delete it. */
 const FILE_SHARE_READ: u32 = 1;
 
+/** @description Opens `path` for reading so that, while the handle lives, no one may write, rename or delete it. */
+fn hold(path: &Path) -> std::io::Result<File> {
+    File::options().read(true).share_mode(FILE_SHARE_READ).open(path)
+}
+
 /**
  * @description Opens the installer at `path` so it can't change any more, then checks what is on disk
  *   through that handle: its size and SHA-256 against what GitHub lists for `asset`, and its Authenticode
@@ -242,7 +247,7 @@ const FILE_SHARE_READ: u32 = 1;
  */
 pub fn check_installer(path: &Path, asset: &Asset, progress: &Progress) -> Result<Checked> {
     progress.update("Checking Obsidian's installer", None);
-    let held = File::options().read(true).share_mode(FILE_SHARE_READ).open(path).context("Couldn't open Obsidian's installer to check it.")?;
+    let held = hold(path).context("Couldn't open Obsidian's installer to check it.")?;
 
     let mut hash = Sha256::new();
     let mut size = 0u64;
@@ -448,7 +453,7 @@ mod tests {
         let wrong_size = check_installer(&path, &listed, &Progress::default()).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(wrong_size.contains("bytes)"), "the size on disk is checked first: {wrong_size}");
 
-        let held = File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        let held = hold(&path).unwrap();
         assert!(File::options().write(true).open(&path).is_err(), "no writing while held");
         assert!(std::fs::rename(&path, dir.join("moved.exe")).is_err(), "no renaming while held");
         assert!(std::fs::remove_file(&path).is_err(), "no deleting while held");
