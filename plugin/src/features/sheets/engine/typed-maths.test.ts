@@ -31,7 +31,7 @@ describe('typed maths', () => {
 		'$\\operatorname{EXACTLY}(\\frac13)$',
 		'$\\frac10$',
 		'$\\infty$',
-		// Calculus: its answer comes from the maths engine, which a typed input never waits for.
+		// Calculus with no maths engine running, as here: no answer. With one, it waits (`typed-calculus.test.ts`).
 		'$\\int_0^2 x\\,dx$',
 		'$\\sum_{k=1}^{4} k$',
 		// Not wholly one formula as a note reads it.

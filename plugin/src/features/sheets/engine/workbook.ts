@@ -43,6 +43,10 @@
 	  drew (a new RAND would ask a new job, for ever). `refreshExternal` draws new ones: by place with
 	  `volatileAt` (each cell its own), so a seeded source gives the same ones whatever order the cells
 	  are calculated in, until it is drawn afresh.
+	→ KEY: typed maths (`$\int_0^1 x^2\,dx$`, `typed-maths.ts`) is read the same way (`typedValue`): in a job
+	  watch, with the cell's own RAND and NOW, so one a job answers is `#BUSY!` in `busyCells` until it
+	  arrives and is calculated again then. It reads no cells, so it is calculated only then, or when its
+	  input changes; one that needs no job is its value from the moment it is typed or loaded, as before.
 	→ KEY: a template (text with `{{=…}}`, `{{$x = …}}` or `{{$x}}` in it: `Total: {{=SUM(A1:A3)}}`) is
 	  calculated like a formula whose value is its text with each expression's value joined in, as `&`
 	  joins it ("6", "TRUE", blank as ""; an array or range gives its top-left value). It never spills.
@@ -64,7 +68,8 @@ import { expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
-import { readTypedInput } from './typed-maths'
+import { canBeTypedMaths, readTypedInput } from './typed-maths'
+import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { err, isRange, sameValue, simplify, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
 /** Where a spreadsheet reads values it doesn't define itself. */
@@ -148,6 +153,8 @@ interface CellNode {
 	input: string
 	/** Whether the input is a formula (including a named cell); otherwise a literal. */
 	isFormula: boolean
+	/** A literal that may be typed maths (`canBeTypedMaths`): its value is calculated as a formula's is (`typedValue`). */
+	typed?: boolean
 	/** The variable a named cell defines. */
 	name?: string
 	/** The parsed formula; absent for literals and formulas that don't parse. */
@@ -259,6 +266,8 @@ export class Workbook {
 	private readonly random: () => number
 	private readonly volatileAt: WorkbookOptions['volatileAt']
 	private readonly context: EvalContext
+	/** What typed maths' RAND and NOW read: the cell being calculated's, as a formula's (`draw`, `clock`). */
+	private readonly cellVolatile: VolatileSource = { random: () => this.draw(), now: () => this.clock() }
 
 	constructor(
 		spreadsheet: Spreadsheet,
@@ -495,7 +504,10 @@ export class Workbook {
 			resolvesReferences: false,
 			dependencies: { cells: [], ranges: [], variables: [], dynamic: [] }
 		}
-		if (shape.kind === 'literal') node.value = readTypedInput(input).value
+		if (shape.kind === 'literal' && canBeTypedMaths(input)) {
+			node.typed = true
+			node.value = this.typedValue(node)
+		} else if (shape.kind === 'literal') node.value = readTypedInput(input).value
 		else if (shape.kind === 'template') {
 			node.isFormula = true
 			node.name = shape.parts.find((part) => part.name !== undefined)?.name
@@ -804,7 +816,7 @@ export class Workbook {
 		const readers = new Set<CellNode>()
 		while (stack.length > 0) {
 			const node = stack.pop() as CellNode
-			if (dirty.has(node) || !node.isFormula || node.sheet.cells.get(positionKey(node.row, node.col)) !== node) continue
+			if (dirty.has(node) || !(node.isFormula || node.typed) || node.sheet.cells.get(positionKey(node.row, node.col)) !== node) continue
 			dirty.add(node)
 			readers.clear()
 			node.sheet.readers.readersOf(node.spill ?? cellArea(node.row, node.col), readers)
@@ -930,9 +942,40 @@ export class Workbook {
 		return found
 	}
 
+	/**
+	 * A literal that may be typed maths, read as typing reads it (`readTypedInput`) as the cell's own
+	 * calculation: in a job watch, so its jobs count against a watch's budget and one still working makes it
+	 * `#BUSY!` and waits in `busyCells`, and with its own RAND and NOW, which `refreshPending` gives again.
+	 * Side effects: records the jobs it waits for and the numbers it drew on the node.
+	 */
+	private typedValue(node: CellNode): CellValue {
+		this.busyCells.delete(node)
+		this.current = node
+		this.drawn = 0
+		if (!this.replaying) {
+			node.draws = undefined
+			node.clock = undefined
+		}
+		const watch = jobWatch()
+		let value: CellValue
+		try {
+			// (Pending whatever its functions did with an answer still working: note maths sees to that, per call.)
+			value = watching(watch, () => withVolatile(this.cellVolatile, () => readTypedInput(node.input).value))
+		} finally {
+			this.current = null
+		}
+		node.waits = watch.waiting.size ? watch.waiting : undefined
+		if (node.waits || busyIn(value)) this.busyCells.add(node)
+		return value
+	}
+
 	/** Calculates one cell's formula and stores the result (spilling arrays). */
 	private compute(node: CellNode, pass: Pass): void {
 		this.busyCells.delete(node)
+		if (node.typed) {
+			this.setValue(node, this.typedValue(node), pass)
+			return
+		}
 		if (!node.formula && !node.template) {
 			this.setValue(node, node.parseError ?? null, pass)
 			return
