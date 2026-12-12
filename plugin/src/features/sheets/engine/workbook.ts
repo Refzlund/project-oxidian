@@ -1327,10 +1327,10 @@ export class Workbook {
 				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
 			},
 			isUnknown: (name) => {
-				const reader = cell()
-				if ((reader.template && reader.name === name) || book.ownerOf(name)) return false
+				// A named cell is never an unknown (a template reading its own name owns it too).
+				if (book.ownerOf(name)) return false
 				// Whether it is unknown is read from outside: when a note assigns it, the cell is worked out again.
-				reader.readsExternal = true
+				cell().readsExternal = true
 				return isUnknownTo(book.external, name)
 			},
 			reference: (raw) => {

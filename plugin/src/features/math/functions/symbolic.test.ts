@@ -15,7 +15,7 @@ import nerdamerJobs from '../engines/jobs/nerdamer'
 import { installMathJobs, MathJobs } from '../jobs'
 import { readExpression } from '../symbolic/read'
 import { exact, expression, isRich, type Expression } from '../value'
-import { exactText, noteText } from '../value-text'
+import { exactText, noteText, readExact } from '../value-text'
 import type { JobRequest, JobScope, WorkerMessage } from '../worker/protocol'
 import { jobTable, serve } from '../worker/serve'
 import { expressionArgument, symbolicFunctions } from './symbolic'
@@ -326,7 +326,9 @@ describe('names and export', () => {
 		const { answers } = await evaluated('SIMPLIFY(SQRT(8)) =')
 		const value = (answers[0].result as { value: Expression }).value
 		expect(exactText(value)).toBe('2 * SQRT(2)')
-		expect(readExpression(exactText(value))?.node).toEqual(value.node)
-		expect(expression(value.node)).toEqual(value)
+		// What `variables exact` holds reads back as the expression, not as text.
+		expect(readExact(exactText(value))).toEqual(expression(value.node))
+		// …and only with the functions such answers hold: a hand-typed formula stays text.
+		expect(readExact('2 * ROUND(2)')).toBeUndefined()
 	})
 })

@@ -28,6 +28,14 @@ describe('the order and shape a person writes', () => {
 		expect(shown('sin(v0)+v0*sin(v0)')).toBe('$x * SIN($x) + SIN($x)')
 	})
 
+	test('like terms added up, as nerdamer does, so arranging what `arrange` wrote changes nothing', () => {
+		const arranged = (text: string) => noteSyntax(arrange(readExpression(text)!.node), plainStyle)
+		expect(arranged('$x + $x + 1 + 2')).toBe('2 * $x + 3')
+		expect(arranged('0.5 - PI() + PI()')).toBe('0.5')
+		expect(arranged('3 / (2 * (0.5 - PI() + PI()))')).toBe('3')
+		expect(arranged('$x * $y - $y * $x')).toBe('0')
+	})
+
 	test('a fraction’s coefficient split round its term, signs as subtraction or on the first part', () => {
 		expect(shown('(5/6)*v0')).toBe('5 * $x / 6')
 		expect(shown('-3/4+(3/4)*v0')).toBe('3 * $x / 4 - 3/4')

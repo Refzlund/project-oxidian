@@ -93,6 +93,7 @@ describe('each job', () => {
 		expect(run('nerdamer.cancel', '($x / 2 + 1) / $x')).toBe('($x + 2) / (2 * $x)')
 		expect(run('nerdamer.cancel', '(6 * $x + 6) / (4 * $x)')).toBe('(3 * $x + 3) / (2 * $x)')
 		expect(run('nerdamer.cancel', '(1 - $x) / ($x^2 - 1)')).toBe('-1 / ($x + 1)')
+		expect(run('nerdamer.cancel', '1 / (1 - $x)')).toBe('-1 / ($x - 1)')
 		expect(run('nerdamer.cancel', '(2 * $x + 2) / (-4 * $x - 4)')).toBe('-1/2')
 		expect(run('nerdamer.cancel', 'SIN($x) / $x')).toBe('SIN($x) / $x')
 		expect(run('nerdamer.cancel', '$x^2 + 1')).toBe('$x^2 + 1')
