@@ -5,6 +5,8 @@
 	Quantities and conversions ([[Unit conversions]]): a unit straight after a number (`5 km`, `30°`,
 	`9.81 m/s^2`, `2 cups`), a currency before its amount (`$5`, `€20`, `USD 5`), and `in` or `to` with
 	a unit after any value (`5 km in mi`, `$d to m/s`). The unit table and arithmetic are `math/units/`.
+	A `convert` node whose target is a time zone rather than a unit (`15:00 CET in PST`) is `times.ts`'s,
+	worked out here too, since one node type has one evaluator.
 
 	Precedence: a unit binds to its number tighter than anything (`2 * 3 m` is 2 times 3 m), and `in`/`to`
 	looser than anything (`2 km + 300 m in mi` converts the sum), at 3, below the comparisons.
@@ -28,12 +30,14 @@
 import { exactToNumber } from '../../math/kinds/exact'
 import { convertAmount } from '../../math/units/convert'
 import { currencyCodes, symbolsBefore } from '../../math/units/currency-units'
+import { zoneNamed } from '../../math/units/time-zones'
 import { isUnitProblem, parseUnit, readUnitAt, type UnitReading } from '../../math/units/unit'
 import { isRich, quantity } from '../../math/value'
 import type { Node } from '../../sheets/engine/parse'
 import { isCellError } from '../../sheets/model'
 import type { Result } from '../expression'
 import type { NodeEvaluator, Notation, NotationNode } from './grammar'
+import { inZoneResult } from './times'
 import type { Token, TokenReader } from './tokens'
 
 /** Whether a token list ends with a number, so a unit may follow it. */
@@ -165,11 +169,13 @@ const unitEvaluator: NodeEvaluator = {
 	}
 }
 
-/** `… in mi`: a quantity (or each one in a list) converted to the unit. */
+/** `… in mi`: a quantity (or each one in a list) converted to the unit; `… in PST`, a time to a zone (`times.ts`). */
 const convertEvaluator: NodeEvaluator = {
 	type: 'convert',
 	value(operand, node) {
 		const unit = parseUnit(unitText(node))
+		const zone = unit ? null : zoneNamed(unitText(node))
+		if (zone) return inZoneResult(operand, zone, Date.now())
 		if (!unit) return failed(`${unitText(node)} is not a unit`)
 		if (isUnitProblem(unit)) return failed(unit.problem)
 		return converted(operand, unit.text)

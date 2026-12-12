@@ -475,6 +475,11 @@
 	background-color: transparent;
 }
 
+/* An answer that can't be given yet ("no rates yet" for a currency conversion): the answer's colour, muted */
+.oxidian-answer.oxidian-answer--notice {
+	opacity: 0.6;
+}
+
 .oxidian-try-again {
 	display: inline;
 	height: auto;
