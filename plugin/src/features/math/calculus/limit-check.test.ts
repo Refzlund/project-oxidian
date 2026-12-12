@@ -19,6 +19,8 @@ describe('confirming a limit from values approaching the point', () => {
 		expect(confirmsLimit((x) => Math.sin(x) / x, 0, 'right', 1 + 1e-5)).toBe(false)
 		const passing = approachingPoints(0, 'right')[5]
 		expect(confirmsLimit((x) => (x === passing ? 3 : 4), 0, 'right', 3)).toBe(false)
+		// Passing through 3 on the way (at x = 1000) and never settling: one value there is not a limit.
+		expect(confirmsLimit(Math.log10, Number.POSITIVE_INFINITY, 'left', 3)).toBe(false)
 	})
 
 	test('the first place the values settle decides: overflow far out settles them again, on 0', () => {

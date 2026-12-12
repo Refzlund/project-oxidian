@@ -37,9 +37,8 @@ describe('infinite sums', () => {
 		// Too uneven for Euler–Maclaurin, which needs terms smooth between whole numbers.
 		expect(sumToInfinity((k) => Math.sin(k) / k, 1)).toMatchObject({ ok: false, problem: 'unknown' })
 		expect(sumToInfinity((k) => (1 + Math.sin(k)) / (k * k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
-		// sin k is near 0 at k = 355, which a single term 100 past the start would take for the terms' size.
+		// The term 100 past the start is near 0 by chance (sin 355) or exactly 0 (every odd term): the far ones tell.
 		expect(sumToInfinity((k) => Math.sin(k) / k, 255)).toMatchObject({ ok: false, problem: 'unknown' })
-		// Every odd term is 0, 101 among them: a single term there would read as terms that never shrink.
 		expect(sumToInfinity((k) => (1 + (-1) ** k) / (k * k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
 		// Alternating terms shrinking slowly may tend to 0 (this one) or not ((-1)^k (1 + 1/k)): unknown either way.
 		expect(sumToInfinity((k) => (-1) ** k / k ** 0.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })

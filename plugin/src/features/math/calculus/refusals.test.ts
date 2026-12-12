@@ -47,6 +47,19 @@ describe('a wrong value at a point, or a wrong decimal, is refused', () => {
 		expect(() => taylor(port, tree('exp(v0)', 'x'), 'x', value(0), 2)).toThrow('didn’t match the numbers when checked')
 	})
 
+	test('a value the numbers can’t check: x ln x has no float value at 0, whatever nerdamer says', () => {
+		expect(() =>
+			derivative(
+				lying(aValue, () => '7'),
+				tree('v0*log(v0)', 'x'),
+				'x',
+				1,
+				value(0),
+				false
+			)
+		).toThrow('couldn’t be checked against the numbers')
+	})
+
 	test('a value whose decimal nerdamer gets wrong', () => {
 		const port: NerdamerPort = { run: nerdamerPort.run, decimal: (text) => 2 * nerdamerPort.decimal(text) }
 		expect(() => derivative(port, tree('sin(v0)', 'x'), 'x', 1, value(1), false)).toThrow('nerdamer’s value of the answer didn’t match the numbers')
@@ -108,6 +121,21 @@ describe('a wrong symbolic answer is refused', () => {
 		const port = lying(/^sum\(/, () => 'Inf')
 		expect(() => accumulate(port, 'sum', tree('2^(-v0)', 'k'), 'k', value(0), infinity, false)).toThrow('the numbers settle on a value')
 		expect(() => accumulate(port, 'sum', tree('v1*2^(-v0)', 'k', 'a'), 'k', value(0), infinity, false)).toThrow('the terms settle on a value')
+	})
+
+	test('a value nerdamer gives a series the numbers say diverges', () => {
+		// Σ 1 diverges: its terms never shrink.
+		expect(() =>
+			accumulate(
+				lying(/^sum\(/, () => '5'),
+				'sum',
+				tree('1', 'k'),
+				'k',
+				value(1),
+				infinity,
+				false
+			)
+		).toThrow('the numbers say it diverges')
 	})
 })
 

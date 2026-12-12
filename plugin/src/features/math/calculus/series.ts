@@ -134,11 +134,11 @@ function failure(problem: 'diverges' | 'no value' | 'unknown', at?: number): Ser
  * @param alternating - whether the first terms alternate in sign
  */
 function tendsToZero(term: (k: number) => number, from: number, alternating: boolean): true | SeriesValue {
-	const near = largestNear(term, from + 100)
+	const near = sizeAt(term, from + 100)
 	if (typeof near !== 'number') return near
-	const middle = largestNear(term, from + 1e7)
+	const middle = sizeAt(term, from + 1e7)
 	if (typeof middle !== 'number') return middle
-	const far = largestNear(term, from + 1e15)
+	const far = sizeAt(term, from + 1e15)
 	if (typeof far !== 'number') return far
 	const smallest = Math.min(middle, far)
 	if (near === 0) return smallest === 0 ? true : failure('unknown')
@@ -148,18 +148,10 @@ function tendsToZero(term: (k: number) => number, from: number, alternating: boo
 	return integralDiverges(term, from) ? failure('diverges') : failure('unknown')
 }
 
-/**
- * The largest size of the 8 terms from k on: one term alone may be near 0 by chance (sin k is, at k = 355),
- * which would read as shrinking or growing. ∞ for a term past the largest float.
- */
-function largestNear(term: (k: number) => number, k: number): number | SeriesValue {
-	let largest = 0
-	for (let j = k; j < k + 8; j++) {
-		const value = term(j)
-		if (Number.isNaN(value)) return failure('no value', j)
-		largest = Math.max(largest, Math.abs(value))
-	}
-	return largest
+/** A term's size at k: ∞ past the largest float, the failure to give where it has no value. */
+function sizeAt(term: (k: number) => number, k: number): number | SeriesValue {
+	const value = term(k)
+	return Number.isNaN(value) ? failure('no value', k) : Math.abs(value)
 }
 
 /** Whether terms alternate in sign, none of them 0. */
