@@ -2,7 +2,7 @@ import { isolateHistory } from '@codemirror/commands'
 import { ChangeSet, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { foldThreads } from '@oxidian/comments/fold'
-import { endsInsideCodeFence, findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
+import { findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
 import type { CommentsSettings } from '../../../settings/settings'
 import { commentThreadAction } from '../../formatting/format-bar'
 import { commentsEvent } from '../../formatting/format-section'
@@ -10,6 +10,7 @@ import { noteTail } from '../../formatting/section-state'
 import type { TextEdit } from '../../sync/editor-binding'
 import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../host'
 import { sectionBeforePaste } from './note-clipboard'
+import { commentsWriteGate, noteStateRefusal } from './note-refusal'
 import { anchorField, anchorInsertions, anchorRemovals, commentRefusal, commentSpecs, type AnchorMap } from './note-anchor'
 
 /*
@@ -53,9 +54,6 @@ const spotOf = (draft: Draft): NoteSpot | null => {
 	const spot = draft.spot as Partial<NoteSpot> | null
 	return spot && typeof spot.from === 'number' && typeof spot.to === 'number' ? (spot as NoteSpot) : null
 }
-
-/** Why nothing is written while the note ends inside a code block: a section there would be part of the code. */
-export const unclosedFence = 'This note ends inside a code block that is never closed: close it to add comments.'
 
 /** Space between the text and the gutter column, and between the column and the pane's edge. */
 const COLUMN_GAP = 24
@@ -392,15 +390,8 @@ export class NoteHost implements CommentHost {
 		return this.view.lineBlockAt(pos).top + this.view.documentTop - S.top + scroller.scrollTop
 	}
 
-	/** The text `#unclosedFence` was last worked out for, and its answer (pane reads this on every layout event). */
-	#fenceChecked: { doc: unknown; open: boolean } | null = null
-
 	cannotWrite(): string | null {
-		if (this.view.state.readOnly) return 'This note is read-only.'
-		const { doc } = this.view.state
-		if (this.#fenceChecked?.doc !== doc) this.#fenceChecked = { doc, open: endsInsideCodeFence(doc.toString()) }
-		if (this.#fenceChecked.open) return unclosedFence
-		return this.#ports.gate(this.path)
+		return noteStateRefusal(this.view.state) ?? this.#ports.gate(this.path)
 	}
 
 	async write(change: CommentWrite): Promise<void> {
@@ -438,6 +429,8 @@ export interface NoteCommentsServices extends NoteHostPorts {
 	hover(host: NoteHost, thread: string | null): void
 	/** The note an editor shows and the leaf that owns it, or null when it isn't a note's own editor. */
 	noteOf(view: EditorView): { path: string; owner: object } | null
+	/** The path of the note an editor state belongs to, or null (a cut's paste asks the build gate for it). */
+	notePathOf?(state: EditorState): string | null
 }
 
 /**
@@ -578,7 +571,18 @@ export function noteComments(services: NoteCommentsServices): Extension {
 		hostPlugin,
 		highlight,
 		pointer,
-		commentThreadAction.of({ available: (view) => canAddComment(view, services.settings()), run: (view) => void addComment(view, services) })
+		commentThreadAction.of({
+			offered: () => services.settings().enabled,
+			available: (view) => canAddComment(view, services.settings()),
+			run: (view) => void addComment(view, services)
+		}),
+		commentsWriteGate.of({
+			gate: (state) => {
+				const path = services.notePathOf?.(state)
+				return path ? services.gate(path) : null
+			},
+			tell: services.tell
+		})
 	]
 }
 

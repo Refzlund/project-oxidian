@@ -5,7 +5,8 @@ import { MarkdownView, type App, type Plugin, type TFile, type WorkspaceLeaf } f
 import { threadOf } from '../../formatting/mark-tags'
 import { isAnchorElement } from '../../formatting/reading-view'
 import type { AnchorView, CommentHost, CommentWrite, Point, Rect } from '../host'
-import { noteHostOf, unclosedFence, writeToEditor, type NoteHostPorts } from './note-host'
+import { noteHostOf, writeToEditor, type NoteHostPorts } from './note-host'
+import { unclosedFence } from './note-refusal'
 
 /*
 	──────────────────────────────

@@ -302,6 +302,8 @@ export const formatItems: readonly FormatItem[] = items
  * writes an Obsidian comment into the text. Not in `formatItems`: drawings' text boxes host no threads.
  */
 export interface CommentThreadAction {
+	/** Whether the button shows at all: comments are turned on (Settings → Comments). */
+	offered(view: EditorView): boolean
 	/** Whether a thread can be started on the selection now (text selected, not code, maths or a heading). */
 	available(view: EditorView): boolean
 	/** Opens a new thread's card on the selection. */
@@ -405,13 +407,17 @@ class FormatBar {
 		return button
 	}
 
-	/** Shows the thread button only where a note host gives the action, dimmed when nothing can be commented. */
+	/**
+	 * Shows the thread button only where a note host gives the action and comments are on, dimmed when nothing
+	 * can be commented.
+	 */
 	refreshThreadButton() {
 		const button = this.threadButton
 		if (!button) return
 		const action = this.view.state.facet(commentThreadAction)
-		button.toggleClass('is-hidden', !action)
-		const available = !!action && action.available(this.view)
+		const offered = !!action && action.offered(this.view)
+		button.toggleClass('is-hidden', !offered)
+		const available = offered && action.available(this.view)
 		button.toggleClass('is-disabled', !available)
 		button.setAttr('aria-disabled', available ? null : 'true')
 	}

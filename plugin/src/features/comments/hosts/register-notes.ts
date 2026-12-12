@@ -43,6 +43,10 @@ export function registerNoteComments(plugin: OxidianPlugin): void {
 			const file = info?.file
 			if (!info || !file || file.extension !== 'md') return null
 			return { path: file.path, owner: info.leaf ?? info }
+		},
+		notePathOf: (state) => {
+			const file = (state.field(editorInfoField, false) as { file?: { path: string; extension?: string } | null } | null)?.file
+			return file?.extension === 'md' ? file.path : null
 		}
 	}
 

@@ -72,20 +72,33 @@ export function clipboardText(text: string, noteText: string): string {
 	return text
 }
 
+/** What a paste inserts: its text, the section edit that comes with it, and why its comments were left out. */
+export interface PastePlan {
+	text: string
+	/** The section edit, in the note's positions before the paste, or null. */
+	section: Edit | null
+	/** Why a cut's threads weren't brought along (the note refuses comment lines), or null. */
+	refused: string | null
+}
+
 /**
  * @description What a paste (or a drop from elsewhere) inserts, and the section edit that comes with it: the
  *   first paste of a cut keeps its tags and adds the lines of threads the note doesn't have yet; any other
- *   paste loses its anchors. Pasted text without anchors is left alone.
+ *   paste loses its anchors. Pasted text without anchors is left alone. When the note refuses comment lines
+ *   (`refusal`: read-only, an unclosed code block at its end, the build gate), a cut's first paste that would
+ *   bring lines arrives without its tags and without lines, and the cut stays pending for a paste elsewhere.
  * @param pasted - the inserted text
  * @param noteText - the note pasted into, before the paste
- * @returns the text to insert, and the section edit (in `noteText`'s positions) or null
+ * @param refusal - why the note can't take comment lines now, or null; asked only when lines would be written
  */
-export function pastePlan(pasted: string, noteText: string): { text: string; section: Edit | null } {
-	if (!hasAnchorTag.test(pasted)) return { text: pasted, section: null }
+export function pastePlan(pasted: string, noteText: string, refusal: () => string | null = () => null): PastePlan {
+	if (!hasAnchorTag.test(pasted)) return { text: pasted, section: null, refused: null }
 	const missing = missingCutLines(pasted, noteText)
-	if (!missing) return { text: withoutAnchors(pasted), section: null }
+	if (!missing) return { text: withoutAnchors(pasted), section: null, refused: null }
+	const refused = missing.length ? refusal() : null
+	if (refused) return { text: withoutAnchors(pasted), section: null, refused }
 	lastCut = null
-	return { text: pasted, section: missing.length ? appendLines(noteText, missing) : null }
+	return { text: pasted, section: missing.length ? appendLines(noteText, missing) : null, refused: null }
 }
 
 /** The pending cut's lines `noteText` lacks when `pasted` is that cut's text; null when it isn't. */

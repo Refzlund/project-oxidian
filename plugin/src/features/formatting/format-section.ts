@@ -32,6 +32,7 @@ import { closeMarker, openMarker, specOf, type TextStyle } from './extended'
 import { hasMarkTag } from './mark-tags'
 import { wrapOnce, type TokenParser } from './mark-tokens'
 import { clipboardStarting, clipboardText, pastePlan } from '../comments/hosts/note-clipboard'
+import { commentsWriteGate, writeRefusal } from '../comments/hosts/note-refusal'
 import { findSection, highlightEmoji, inlineSkips, lineKinds, loneTagsOf, MarkAllocator, mendMarks, renumberMarks, rulesText, sectionEdit, stringLines, styleText, usedMarkIds } from './marks'
 import { borrowedRules, defineRules, docLines, forgetRules, knownStyles, noteTail, pendingRules, sectionField, sectionStillThere, setBorrowed, tailField } from './section-state'
 
@@ -586,10 +587,17 @@ const copyHandlers: Extension = [
 			})
 ]
 
+/** Tells the person a cut's comments stayed behind, and why (after the paste: never inside a transaction filter). */
+function tellPasteRefused(state: EditorState, reason: string): void {
+	const gate = state.facet(commentsWriteGate)
+	if (gate) queueMicrotask(() => gate.tell(`Pasted without its comments, which stay detached in the note they were cut from. ${reason}`))
+}
+
 /**
  * A paste or a drop from elsewhere into a note: the first paste of a cut keeps its comment anchors and brings
  * their threads' lines into this note's section, in the same transaction (one undo step); any other loses its
- * anchors (see `pastePlan`). After `renumberPaste`, which compares the text with what was copied.
+ * anchors (see `pastePlan`). A note that refuses comment lines (`writeRefusal`: read-only, an unclosed code block
+ * at its end, the build gate) takes a cut's text without its anchors, and the person is told why. After `renumberPaste`, which compares the text with what was copied.
  */
 const commentsPaste = EditorState.transactionFilter.of((tr): TransactionSpec | readonly TransactionSpec[] => {
 	if (!tr.docChanged || !(tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop'))) return tr
@@ -599,14 +607,18 @@ const commentsPaste = EditorState.transactionFilter.of((tr): TransactionSpec | r
 	if (!changes.some((c) => c.insert.includes('oc-'))) return tr
 
 	const noteText = tr.startState.doc.toString()
+	const refusal = () => writeRefusal(tr.startState)
 	let section: { from: number; to: number; insert: string } | null = null
 	let changed = false
+	let refused: string | null = null
 	for (const change of changes) {
-		const plan = pastePlan(change.insert, noteText)
+		const plan = pastePlan(change.insert, noteText, refusal)
 		if (plan.text !== change.insert) changed = true
 		change.insert = plan.text
 		section ??= plan.section
+		refused ??= plan.refused
 	}
+	if (refused) tellPasteRefused(tr.startState, refused)
 	if (!changed && !section) return tr
 	const set = ChangeSet.of(section ? [...changes, section] : changes, tr.startState.doc.length)
 	const last = changes[changes.length - 1]
