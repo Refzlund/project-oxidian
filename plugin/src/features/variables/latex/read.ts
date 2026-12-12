@@ -14,9 +14,9 @@
 	  reads `1/2 $x` (Math Q16: both calculate the same way), so `1/2x` is x/2. A function without
 	  brackets takes the factors that follow it, each with its unit, up to the next operator or function:
 	  `\sin 2x \cos x` is sin(2x)·cos(x), `\sin 30°` the sine of 30°.
-	→ NOTE: sums, products, integrals, limits and derivatives bind a variable (`\sum_{k=1}`, `dx`) that never
-	  takes the note's value. They need the calculus functions ([[Integrals]], [[Derivatives]], [[Limits,
-	  series and sums]]), which aren't there yet, so each says so as its answer's error for now.
+	→ KEY: integrals, sums, products, limits and derivatives are the calculus functions (INTEGRAL, SUMOF,
+	  PRODUCTOF, LIMIT, D; see *Calculus* below). The variable they bind (`dx`, `\sum_{k=1}`, `x \to 0`)
+	  never takes the note's value (Math Q3).
 	→ GOTCHA: `sin` written without `\` is the sine only as a whole run of letters (`sin(x)`, `sin x`),
 	  never inside a longer one: `cost` stays c·o·s·t, not cos t.
 */
@@ -136,30 +136,33 @@ const fontCommands = new Set(['mathbf', 'boldsymbol', 'bm', 'mathbfit', 'mathsf'
 /** Matrix environments; `vmatrix` is the determinant. */
 const matrixEnvironments = new Set(['matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'smallmatrix'])
 
-/** Commands that bind a variable and wait on the calculus functions (see the NOTE above), by what to say. */
-const waitsOnCalculus = new Map<string, string>([
-	['sum', 'A sum isn\'t calculated yet: it comes with "Limits, series and sums"'],
-	['prod', 'A product isn\'t calculated yet: it comes with "Limits, series and sums"'],
-	['lim', 'A limit isn\'t calculated yet: it comes with "Limits, series and sums"'],
-	['int', 'An integral isn\'t calculated yet: it comes with "Integrals"'],
-	['iint', 'An integral isn\'t calculated yet: it comes with "Integrals"'],
-	['iiint', 'An integral isn\'t calculated yet: it comes with "Integrals"'],
-	['oint', 'An integral isn\'t calculated yet: it comes with "Integrals"'],
-	['partial', 'A derivative isn\'t calculated yet: it comes with "Derivatives"'],
-	['nabla', 'A derivative isn\'t calculated yet: it comes with "Derivatives"']
+/** Calculus commands this reader reads (see *Calculus*), and those it can't, by what to write instead. */
+const calculusCommands = new Set(['int', 'sum', 'prod', 'lim'])
+const notCalculated = new Map<string, string>([
+	['iint', 'Write a double integral as one \\int inside another: \\int_0^1 \\int_0^1 f \\, dx \\, dy'],
+	['iiint', 'Write a triple integral as one \\int inside another: \\int \\int \\int f \\, dx \\, dy \\, dz'],
+	['oint', "A contour integral isn't calculated"],
+	['partial', '\\partial writes a derivative as a fraction: \\frac{\\partial}{\\partial x} f'],
+	['nabla', 'Write a gradient as \\operatorname{GRADIENT}(f, \\begin{pmatrix} x & y \\end{pmatrix})']
 ])
-const derivativeError = 'A derivative isn\'t calculated yet: it comes with "Derivatives"'
-const integralSymbols = new Map([
+/** The calculus symbols typed straight into the maths, by the command each is. */
+const calculusSymbols = new Map([
 	['∫', 'int'],
 	['∑', 'sum'],
 	['∏', 'prod'],
 	['∂', 'partial']
 ])
+/**
+ * What a bound variable is renamed to where the answer is a value (see `boundTo`): `x·`, a name no note can
+ * assign (a variable's name is letters, digits and `_`), so it is always an unknown there.
+ */
+const boundName = (name: string) => `${name}·`
 
 /**
  * Reads the LaTeX of a maths region (without its `$` delimiters) as note maths.
  * @example readLatex('\\frac{1}{2} + \\frac{1}{3}') // { node: 1/2 + 1/3 as a tree }
- * @example readLatex('\\int_0^1 x^2 \\, dx') // { error: "An integral isn't calculated yet: …" }
+ * @example readLatex('\\int_0^1 x^2 \\, dx') // { node: INTEGRAL($x·^2, $x·, 0, 1) as a tree }
+ * @example readLatex('\\int_0^1 x^2') // { error: 'An integral needs its variable: end it with dx, …' }
  */
 export function readLatex(source: string): LatexReading {
 	try {
@@ -185,6 +188,10 @@ class LatexReader {
 	private at = 0
 	/** How many `|…|` bars are open: inside one, a `|` closes it rather than starting a factor. */
 	private bars = 0
+	/** How many integrands are being read: inside one, `dx` ends it rather than multiplying (`differentialAhead`). */
+	private integrands = 0
+	/** Variables written `\$name`: the note's own, never the variable an integral or a sum binds. */
+	private readonly written = new WeakSet<Node>()
 
 	constructor(
 		private readonly source: string,
@@ -327,7 +334,7 @@ class LatexReader {
 				this.at++
 				node = { type: 'postfix', op: '%', operand: node, start: node.start, end: token!.end }
 			} else if (token?.kind === 'symbol' && (token.text === "'" || token.text === '′')) {
-				throw new LatexError(derivativeError)
+				node = this.primed(node)
 			} else {
 				return node
 			}
@@ -346,8 +353,11 @@ class LatexReader {
 		switch (token.kind) {
 			case 'number':
 				return { type: 'number', value: Number(token.text), start: token.start, end: token.end }
-			case 'variable':
-				return { type: 'variable', name: token.name, start: token.start, end: token.end }
+			case 'variable': {
+				const node: Node = { type: 'variable', name: token.name, start: token.start, end: token.end }
+				this.written.add(node)
+				return node
+			}
 			case 'reference': {
 				const target = braceTarget(token.raw)
 				if (!target) throw new LatexError(`Can't read the reference {{${token.raw}}}`)
@@ -395,8 +405,8 @@ class LatexReader {
 			const operand = this.power()
 			return { type: 'prefix', op: token.text, operand, start: token.start, end: operand.end }
 		}
-		const calculus = integralSymbols.get(token.text)
-		if (calculus) throw new LatexError(waitsOnCalculus.get(calculus)!)
+		const calculus = calculusSymbols.get(token.text)
+		if (calculus) return this.calculus(calculus, token)
 		throw new LatexError(`Can't read ${this.describe(token)} here`)
 	}
 
@@ -433,8 +443,7 @@ class LatexReader {
 		if (name === 'lfloor') return this.rounded(token, 'FLOOR', 'rfloor')
 		if (name === 'lceil') return this.rounded(token, 'CEILING', 'rceil')
 		if (name === 'begin') return this.matrix(token)
-		const calculus = waitsOnCalculus.get(name)
-		if (calculus) throw new LatexError(calculus)
+		if (calculusCommands.has(name) || notCalculated.has(name)) return this.calculus(name, token)
 		if (name === '$') throw new LatexError('\\$ needs a variable name after it, as in \\$budget')
 		if (name === '%') throw new LatexError('A percentage needs a number before it, as in 20\\%')
 		throw new LatexError(`\\${name} isn't calculated`)
@@ -442,7 +451,7 @@ class LatexReader {
 
 	/** `\frac{a}{b}` (and `\frac12`); `\frac{d}{dx}` is a derivative. */
 	private fraction(token: LatexToken): Node {
-		if (this.writesDerivative()) throw new LatexError(derivativeError)
+		if (this.writesDerivative()) return this.derivative(token)
 		const numerator = this.argument()
 		const denominator = this.argument()
 		return { type: 'binary', op: '/', left: numerator, right: denominator, start: token.start, end: denominator.end }
@@ -539,7 +548,8 @@ class LatexReader {
 		const content = text.trim()
 		if (content === 'e') return constant('EXP', token)
 		if (content === 'i') return { type: 'value', value: complex(0, 1), start: token.start, end: this.lastEnd() }
-		if (content === 'd') throw new LatexError(derivativeError)
+		if (content === 'd')
+			throw new LatexError('\\mathrm{d} is a differential: it ends an integral, \\int f \\, \\mathrm{d}x, or writes a derivative, \\frac{\\mathrm{d}}{\\mathrm{d}x} f')
 		if (readsAsUnit(content)) throw new LatexError(`${content} is a unit: write the number before it, as in 5\\,\\mathrm{${content}}`)
 		throw new LatexError(`\\${token.name}{${content}} isn't maths`)
 	}
@@ -625,6 +635,261 @@ class LatexReader {
 		const span = { start: token.start, end: this.lastEnd() }
 		const array: Node = { type: 'array', rows, ...span }
 		return environment === 'vmatrix' ? { type: 'call', name: 'MDETERM', args: [array], ...span } : array
+	}
+
+	/*
+		──────────────────────────────
+		   Calculus
+		──────────────────────────────
+		Integrals, sums, products, limits and derivatives, read as the calculus functions
+		(`math/functions/calculus.ts`):
+
+		  \int_a^b f \, dx        INTEGRAL(f, x, a, b)      \int f \, dx   INTEGRAL(f, x)
+		  \sum_{k=a}^{b} f        SUMOF(f, k, a, b)         \prod          PRODUCTOF(f, k, a, b)
+		  \lim_{x \to a^+} f      LIMIT(f, x, a, "+")       \frac{d^n}{dx^n} f, f'(x)   D(f, x, n)
+
+		→ KEY: where the answer is a value (a definite integral, a sum, a product, a limit), the bound variable
+		  is renamed (`boundName`) in the expression it binds, so it never takes the note's value (Math Q3),
+		  while a `\$x` written there still does. An antiderivative and a derivative answer an expression in
+		  that variable, so it keeps its name; with a value above, D and INTEGRAL say it has one.
+		→ NOTE: an integrand reaches as far as its `dx`, a sum's, product's or limit's terms as far as a
+		  product does (`\sum_{k=1}^{3} 2k + 1` is (Σ 2k) + 1), and a derivative written `\frac{d}{dx}` takes
+		  the product after it.
+	*/
+
+	/** A calculus command or symbol, read as its function; one this reader can't read says what to write. */
+	private calculus(name: string, token: LatexToken): Node {
+		const refused = notCalculated.get(name)
+		if (refused) throw new LatexError(refused)
+		if (name === 'int') return this.integral(token)
+		if (name === 'sum') return this.accumulation(token, 'SUMOF', 'sum')
+		if (name === 'prod') return this.accumulation(token, 'PRODUCTOF', 'product')
+		return this.limit(token)
+	}
+
+	/** `\int_a^b f \, dx` (the bounds in either order) and `\int f \, dx`; the variable must be stated. */
+	private integral(token: LatexToken): Node {
+		const { below: from, above: to } = this.limits()
+		if ((from === null) !== (to === null)) throw new LatexError('An integral takes both bounds, or neither: \\int_0^1 f \\, dx')
+		this.integrands++
+		// `\int dx` integrates 1.
+		const integrand: Node = this.differentialAhead() ? { type: 'number', value: 1, start: token.end, end: token.end } : this.sum()
+		this.integrands--
+		if (!this.differentialAhead()) throw new LatexError('An integral needs its variable: end it with dx, as in \\int_0^1 x^2 \\, dx')
+		const variable = this.takeDifferential()
+		// `\int x \, dy \, dx`: a second differential with no integral of its own would multiply as d·x.
+		if (this.integrands === 0 && this.differentialAhead()) throw new LatexError('Each dx needs its own \\int: \\int \\int f \\, dy \\, dx')
+		const span = { start: token.start, end: this.lastEnd() }
+		if (from === null || to === null) return { type: 'call', name: 'INTEGRAL', args: [integrand, variable], ...span }
+		return { type: 'call', name: 'INTEGRAL', args: [this.boundTo(integrand, variable.name), this.bound(variable), from, to], ...span }
+	}
+
+	/** `\sum_{k=a}^{b} f` and `\prod_{k=a}^{b} f`: SUMOF and PRODUCTOF. */
+	private accumulation(token: LatexToken, name: 'SUMOF' | 'PRODUCTOF', what: string): Node {
+		const example = name === 'SUMOF' ? '\\sum_{k=1}^{10} k' : '\\prod_{k=1}^{5} k'
+		if (!this.isSymbol(this.peek(), '_') || !this.isSymbol(this.tokens[this.at + 1], '{')) throw new LatexError(`A ${what} needs its index and start below it, as in ${example}`)
+		this.at += 2
+		const index = this.boundVariableName()
+		if (!this.isSymbol(this.peek(), '=')) throw new LatexError(`A ${what} needs its index and start below it, as in ${example}`)
+		this.at++
+		const from = this.conversion()
+		this.expectSymbol('}')
+		if (!this.isSymbol(this.peek(), '^')) throw new LatexError(`A ${what} needs its end above it, as in ${example}`)
+		this.at++
+		const to = this.argument()
+		const terms = this.product()
+		return { type: 'call', name, args: [this.boundTo(terms, index.name), this.bound(index), from, to], start: token.start, end: terms.end }
+	}
+
+	/** `\lim_{x \to a} f`, from one side with `a^+` or `a^-`; `a` may be `\infty`. */
+	private limit(token: LatexToken): Node {
+		const example = '\\lim_{x \\to 0} \\frac{\\sin x}{x}'
+		if (!this.isSymbol(this.peek(), '_') || !this.isSymbol(this.tokens[this.at + 1], '{')) throw new LatexError(`A limit needs what it approaches below it, as in ${example}`)
+		const side = this.takeSide(this.groupText(this.at + 1).next - 1)
+		this.at += 2
+		const variable = this.boundVariableName()
+		if (!this.isCommand(this.peek(), 'to', 'rightarrow')) throw new LatexError(`A limit needs what it approaches below it, as in ${example}`)
+		this.at++
+		const point = this.conversion()
+		this.expectSymbol('}')
+		const expression = this.product()
+		const span = { start: token.start, end: expression.end }
+		const args = [this.boundTo(expression, variable.name), this.bound(variable), point]
+		if (side) args.push({ type: 'string', value: side, ...span })
+		return { type: 'call', name: 'LIMIT', args, ...span }
+	}
+
+	/**
+	 * The side a limit's point is approached from, `^+` or `^-` (or `^{+}`) just before the `}` at `close`,
+	 * taken out of the tokens so the point reads without it; null for both sides.
+	 */
+	private takeSide(close: number): '+' | '-' | null {
+		const sign = (token: LatexToken | undefined) => (token?.kind === 'symbol' && ['+', '-', '−'].includes(token.text) ? (token.text === '+' ? '+' : '-') : null)
+		const braced = this.isSymbol(this.tokens[close - 1], '}') && this.isSymbol(this.tokens[close - 3], '{') && this.isSymbol(this.tokens[close - 4], '^')
+		if (braced && sign(this.tokens[close - 2])) {
+			const side = sign(this.tokens[close - 2])
+			this.tokens.splice(close - 4, 4)
+			return side
+		}
+		if (this.isSymbol(this.tokens[close - 2], '^') && sign(this.tokens[close - 1])) {
+			const side = sign(this.tokens[close - 1])
+			this.tokens.splice(close - 2, 2)
+			return side
+		}
+		// The point in a box of its own, as the maths editor writes it: `\lim_{{x}\to{0^+}}`.
+		return this.isSymbol(this.tokens[close - 1], '}') ? this.takeSide(close - 1) : null
+	}
+
+	/**
+	 * A derivative written as a fraction (`writesDerivative`): `\frac{d}{dx} f`, `\frac{d^2 f}{dx^2}`,
+	 * `\frac{\partial^2 f}{\partial x \partial y}` (each variable in turn, the last one first). The order above,
+	 * if written, must be the orders below added up.
+	 */
+	private derivative(token: LatexToken): Node {
+		this.expectSymbol('{')
+		const order = this.takeDifferentialMark()
+		const written = this.isSymbol(this.peek(), '}') ? null : this.conversion()
+		this.expectSymbol('}')
+
+		this.expectSymbol('{')
+		const variables: { variable: Node & { type: 'variable' }; order: number }[] = []
+		while (!this.isSymbol(this.peek(), '}')) {
+			if (variables.length > 0 && !this.differentialMarkAhead()) throw new LatexError('Below a derivative, each variable needs its own d: dx\\,dy')
+			this.takeDifferentialMark(false)
+			const variable = this.boundVariableName()
+			const power = this.isSymbol(this.peek(), '^') ? (this.at++, this.argument()) : null
+			if (power && (power.type !== 'number' || !Number.isInteger(power.value) || power.value < 1)) throw new LatexError('A derivative’s order is a whole number, as in dx^2')
+			variables.push({ variable, order: power?.type === 'number' ? power.value : 1 })
+		}
+		this.expectSymbol('}')
+		const total = variables.reduce((sum, { order }) => sum + order, 0)
+		if (order !== null && order !== total) throw new LatexError(`The derivative’s order above is ${order}, below ${total}: they must be the same`)
+
+		if (!written && !this.peek()) throw new LatexError('A derivative needs what it differentiates after it, as in \\frac{d}{dx} x^2')
+		let node = written ?? this.product()
+		for (const { variable, order: n } of variables.reverse()) {
+			const args: Node[] = [node, variable]
+			if (n !== 1) args.push({ type: 'number', value: n, start: token.start, end: node.end })
+			node = { type: 'call', name: 'D', args, start: token.start, end: node.end }
+		}
+		return node
+	}
+
+	/** Whether `d`, `\mathrm{d}` or `\partial` comes next. */
+	private differentialMarkAhead(): boolean {
+		const token = this.peek()
+		if (token?.kind === 'letter' && token.text === 'd') return true
+		if (this.isCommand(token, 'partial') || (token?.kind === 'symbol' && token.text === '∂')) return true
+		return this.isCommand(token, 'mathrm') && this.isSymbol(this.tokens[this.at + 1], '{') && this.groupText(this.at + 1).text.trim() === 'd'
+	}
+
+	/**
+	 * Takes `d`, `\mathrm{d}` or `\partial`, and the order after it (`d^2`) when `withOrder`.
+	 * @returns the order written, or null for none
+	 */
+	private takeDifferentialMark(withOrder = true): number | null {
+		if (!this.differentialMarkAhead()) throw new LatexError('Expected d or \\partial')
+		this.at = this.isCommand(this.peek(), 'mathrm') ? this.groupText(this.at + 1).next : this.at + 1
+		if (!withOrder || !this.isSymbol(this.peek(), '^')) return null
+		this.at++
+		const order = this.argument()
+		if (order.type !== 'number' || !Number.isInteger(order.value) || order.value < 1) throw new LatexError('A derivative’s order is a whole number, as in d^2')
+		return order.value
+	}
+
+	/**
+	 * Whether an integral's differential comes next: `dx`, `\mathrm{d}x` or `\mathrm{d}{x}` (as the maths
+	 * editor writes it), a d and then a variable. A plain `d` must touch its variable, so in `\int_0^1 d\,dt`
+	 * the first d is a factor (a variable called d) and `dt` the differential.
+	 */
+	private differentialAhead(): boolean {
+		const mark = this.peek()
+		if (!mark || !this.differentialMarkAhead() || this.isCommand(mark, 'partial') || this.isSymbol(mark, '∂')) return false
+		const upright = this.isCommand(mark, 'mathrm')
+		let after = upright ? this.groupText(this.at + 1).next : this.at + 1
+		if (!upright && this.tokens[after]?.start !== mark.end) return false
+		if (this.isSymbol(this.tokens[after], '{')) after++
+		const variable = this.tokens[after]
+		return variable?.kind === 'letter' || (variable?.kind === 'command' && (greek.has(variable.name) || variable.name === 'mathit'))
+	}
+
+	/** Takes an integral's differential, `dx`, and returns its variable. */
+	private takeDifferential(): Node & { type: 'variable' } {
+		this.takeDifferentialMark(false)
+		return this.boundVariableName()
+	}
+
+	/** A variable a calculus construct binds: a letter, a Greek letter or `\mathit{name}`, with its subscript. */
+	private boundVariableName(): Node & { type: 'variable' } {
+		// In a box of its own, as the maths editor writes it: `\mathrm{d}{x}`, `\lim_{{x}\to{0}}`.
+		if (this.isSymbol(this.peek(), '{')) {
+			this.at++
+			const inner = this.boundVariableName()
+			this.expectSymbol('}')
+			return inner
+		}
+		const token = this.next()
+		let name: string | null = null
+		if (token.kind === 'letter' && token.text !== pi) name = token.text
+		else if (token.kind === 'command' && greek.has(token.name) && token.name !== 'pi') name = greek.get(token.name)!
+		else if (this.isCommand(token, 'mathit')) {
+			const group = this.groupText(this.at)
+			this.at = group.next
+			name = group.text.trim()
+		}
+		if (name === null) throw new LatexError(`${this.describe(token)} can't be the variable here: write a letter, such as x`)
+		const subscript = this.subscript()
+		const node = this.variable(name + (subscript === null ? '' : `_${subscript}`), token)
+		return node as Node & { type: 'variable' }
+	}
+
+	/** The bound variable's node as its function takes it, renamed (see the KEY above). */
+	private bound(variable: Node & { type: 'variable' }): Node {
+		return { ...variable, name: boundName(variable.name) }
+	}
+
+	/** `expression` with each letter `name` (not a `\$name`) renamed to the bound variable's name. */
+	private boundTo(expression: Node, name: string): Node {
+		return renamed(expression, name, boundName(name), this.written)
+	}
+
+	/**
+	 * `f'(x)` and `f''(x)`: the derivative of the expression `f` holds with respect to the variable in the
+	 * brackets. A prime says nothing else about which variable, so without them it is an error.
+	 */
+	private primed(node: Node): Node {
+		let order = 0
+		while (this.isSymbol(this.peek(), "'") || this.isSymbol(this.peek(), '′')) {
+			this.at++
+			order++
+		}
+		const open = this.peek()
+		const close = this.tokens[this.at + 2]
+		const variable = this.tokens[this.at + 1]
+		const named = this.isSymbol(open, '(') && this.isSymbol(close, ')') && variable?.kind === 'letter'
+		if (node.type !== 'variable' || !named) throw new LatexError("A prime needs its variable in brackets, as in f'(x); or write \\frac{d}{dx} f")
+		this.at += 3
+		const unknown: Node = { type: 'variable', name: variable.text, start: variable.start, end: variable.end }
+		const args: Node[] = [node, unknown]
+		if (order !== 1) args.push({ type: 'number', value: order, start: node.start, end: close!.end })
+		return { type: 'call', name: 'D', args, start: node.start, end: close!.end }
+	}
+
+	/**
+	 * Below and above an integral sign: `_a` and `^b`, in either order, each null when left out or left
+	 * empty (`\int_{}^{}`, the maths editor's template with its bounds not filled in).
+	 */
+	private limits(): { below: Node | null; above: Node | null } {
+		const bounds: Record<'_' | '^', Node | null | undefined> = { _: undefined, '^': undefined }
+		for (let mark = this.peek(); mark?.kind === 'symbol' && (mark.text === '_' || mark.text === '^'); mark = this.peek()) {
+			const side = mark.text as '_' | '^'
+			if (bounds[side] !== undefined) break
+			this.at++
+			const empty = this.isSymbol(this.peek(), '{') && this.isSymbol(this.tokens[this.at + 1], '}')
+			if (empty) this.at += 2
+			bounds[side] = empty ? null : this.argument()
+		}
+		return { below: bounds._ ?? null, above: bounds['^'] ?? null }
 	}
 
 	/*
@@ -774,22 +1039,27 @@ class LatexReader {
 
 	/**
 	 * Whether `\frac` (just read) writes a derivative: `\frac{d}{dx}`, `\frac{dy}{dx}`, `\frac{d^2y}{dx^2}`,
-	 * `\frac{\partial f}{\partial x}`. Its denominator must be a differential of a letter, so `\frac{d}{2}` is
-	 * $d halved.
+	 * `\frac{\partial f}{\partial x}`, `\frac{d(x^2)}{dx}`. Its denominator must be a differential of a letter,
+	 * so `\frac{d}{2}` is $d halved.
 	 */
 	private writesDerivative(): boolean {
 		if (!this.isSymbol(this.peek(), '{')) return false
 		const numerator = this.groupText(this.at)
 		if (!this.isSymbol(this.tokens[numerator.next], '{')) return false
 		const denominator = this.groupText(numerator.next).text
-		const differential = String.raw`\s*(?:d|\\mathrm\s*\{\s*d\s*\}|\\partial)`
-		const top = new RegExp(String.raw`^${differential}\s*(?:\^\s*(?:\d|\{\s*\d+\s*\}))?\s*(?:[a-zA-Z]|\\[a-zA-Z]+)?\s*$`)
+		const differential = String.raw`\s*(?:d|\\mathrm\s*\{\s*d\s*\}|\\partial|∂)`
+		// Above: the differential alone (the expression follows the fraction), before one letter or command
+		// (dy, \partial f), or before one bracketed expression (d(x^2)). Anything else is an ordinary fraction:
+		// `\frac{d+1}{dx}` and `\frac{d_1}{dx}` divide.
+		const top = new RegExp(String.raw`^${differential}\s*(?:\^\s*(?:\d|\{\s*\d+\s*\}))?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\(.*\)|\\left\s*\(.*\\right\s*\)|\|.*\|)?\s*$`)
 		const bottom = new RegExp(String.raw`^${differential}\s*(?:[a-zA-Z]|\\[a-zA-Z]+)`)
 		return top.test(numerator.text) && bottom.test(denominator)
 	}
 
 	/** Whether a token starts a factor, so that written straight after another factor it multiplies it. */
 	private startsFactor(token: LatexToken): boolean {
+		// Inside an integrand, `dx` ends it.
+		if (this.integrands > 0 && this.differentialAhead()) return false
 		switch (token.kind) {
 			case 'number':
 			case 'letter':
@@ -797,7 +1067,7 @@ class LatexReader {
 			case 'reference':
 				return true
 			case 'symbol':
-				return ['(', '[', '{', pi, infinity, ...rootSymbols.keys(), ...integralSymbols.keys()].includes(token.text) || (token.text === '|' && this.bars === 0)
+				return ['(', '[', '{', pi, infinity, ...rootSymbols.keys(), ...calculusSymbols.keys()].includes(token.text) || (token.text === '|' && this.bars === 0)
 			case 'command': {
 				const { name } = token
 				if (name === 'vert') return this.bars === 0
@@ -808,7 +1078,8 @@ class LatexReader {
 					greek.has(name) ||
 					textCommands.has(name) ||
 					fontCommands.has(name) ||
-					waitsOnCalculus.has(name) ||
+					calculusCommands.has(name) ||
+					notCalculated.has(name) ||
 					['sqrt', 'pi', 'infty', 'mathit', 'left', 'lvert', 'lfloor', 'lceil', 'begin'].includes(name)
 				)
 			}
@@ -920,6 +1191,34 @@ function constant(name: 'PI' | 'EXP', token: LatexToken): Node {
 /** Whether a node is `-1` as written. */
 function isMinusOne(node: Node): boolean {
 	return node.type === 'unary' && node.op === '-' && node.operand.type === 'number' && node.operand.value === 1
+}
+
+/**
+ * `node` with each variable `from` renamed `to`, except those in `keep` (written `\$name`, the note's own).
+ * Returns the same node where nothing changes.
+ */
+function renamed(node: Node, from: string, to: string, keep: WeakSet<Node>): Node {
+	if (node.type === 'variable') return node.name === from && !keep.has(node) ? { ...node, name: to } : node
+	const swap = (child: Node) => renamed(child, from, to, keep)
+	switch (node.type) {
+		case 'call':
+			return { ...node, args: node.args.map(swap) }
+		case 'array':
+			return { ...node, rows: node.rows.map((row) => row.map(swap)) }
+		case 'unary':
+		case 'percent':
+		case 'unit':
+		case 'prefix':
+		case 'postfix':
+		case 'convert':
+			return { ...node, operand: swap(node.operand) }
+		case 'binary':
+		case 'range':
+		case 'equation':
+			return { ...node, left: swap(node.left), right: swap(node.right) }
+		default:
+			return node
+	}
 }
 
 /** `operand` times both signs, `{1, -1}` (or `{-1, 1}` for `\mp`): note maths' `±` (`notation.ts`). */
