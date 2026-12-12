@@ -265,3 +265,30 @@ export const validCol = (col: number) => col >= 0 && col < maxCols
 
 /** Whether a row index is inside the grid. */
 export const validRow = (row: number) => row >= 0 && row < maxRows
+
+/** The smallest normal float: below it a float carries fewer than 15 significant digits. */
+const smallestNormal = 2.2250738585072014e-308
+
+/** The zeros (and point) before a literal's first significant digit. */
+const leadingZeros = /^[0.]*/
+
+/**
+ * A number node's `text`, for a literal a float can't hold, else nothing: one with more than 15 significant
+ * digits (`98765432109876543210`), or one past a float's full precision: beyond its range (`1e400`,
+ * `1e-400` or 400 zeros written out, which read as Infinity and 0) or so small the float holds fewer digits
+ * (`1.234567e-320`, a subnormal). EXACTLY reads the text and keeps the number written; `0.1` needs none (a normal float with at
+ * most 15 significant digits writes back as the decimal written).
+ * @param literal - the literal as written, without a sign
+ */
+export function literalText(literal: string): { text?: string } {
+	const exponent = literal.includes('e') || literal.includes('E')
+	// Most literals are short and plain, and this runs on every number note maths reads while looking for calculations.
+	if (literal.length <= 15 && !exponent) return {}
+	// One rule: a normal, finite float with at most 15 significant digits writes back as the decimal written;
+	// any other literal keeps its text. (A plain literal of 15 characters or fewer is always such a float.)
+	const mantissa = literal.replace(/[eE].*$/, '').replace(leadingZeros, '').replace('.', '')
+	const value = Number(literal)
+	const subnormal = value !== 0 && Math.abs(value) < smallestNormal
+	if (!Number.isFinite(value) || subnormal || (value === 0 && /[1-9]/.test(mantissa))) return { text: literal }
+	return mantissa.replace(/0+$/, '').length > 15 ? { text: literal } : {}
+}

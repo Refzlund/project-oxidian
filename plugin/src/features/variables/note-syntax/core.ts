@@ -20,6 +20,7 @@
 */
 
 import type { BinaryOperator, Node } from '../../sheets/engine/parse'
+import { literalText } from '../../sheets/engine/tokens'
 import { braceTarget } from '../brace'
 import { variableNameSource } from '../reference'
 import type { InfixRule, Notation, Parser, PrefixRule } from './grammar'
@@ -51,7 +52,7 @@ const readers: TokenReader[] = [
 		}
 	},
 	// E notation too (`1.26765060023e+30`), as cells read it: answers are written that way.
-	regexReader(200, /(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?/uy, (m, start, end) => ({ kind: 'number', value: Number(m[0]), start, end })),
+	regexReader(200, /(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?/uy, (m, start, end) => ({ kind: 'number', value: Number(m[0]), ...literalText(m[0]), start, end })),
 	regexReader(300, new RegExp(`\\\\?\\$(${variableNameSource})`, 'uy'), (m, start, end) => ({ kind: 'variable', name: m[1], start, end })),
 	regexReader(400, /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/uy, (m, start, end) => ({ kind: 'string', value: unescape(m[1] ?? m[2]), start, end })),
 	// A word directly followed by `(` is a function, dotted names included (`NORM.DIST`).
@@ -111,7 +112,7 @@ function call(token: Extract<Token, { kind: 'function' }>, parser: Parser): Node
 }
 
 const prefix: PrefixRule[] = [
-	leaf('number', (t) => (t.kind === 'number' ? { type: 'number', value: t.value, start: t.start, end: t.end } : null)),
+	leaf('number', (t) => (t.kind === 'number' ? { type: 'number', value: t.value, ...(t.text !== undefined && { text: t.text }), start: t.start, end: t.end } : null)),
 	leaf('string', (t) => (t.kind === 'string' ? { type: 'string', value: t.value, start: t.start, end: t.end } : null)),
 	leaf('boolean', (t) => (t.kind === 'boolean' ? { type: 'boolean', value: t.value, start: t.start, end: t.end } : null)),
 	leaf('variable', (t) => (t.kind === 'variable' ? { type: 'variable', name: t.name, start: t.start, end: t.end } : null)),

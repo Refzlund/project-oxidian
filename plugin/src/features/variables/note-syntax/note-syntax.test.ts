@@ -211,11 +211,14 @@ describe('equations', () => {
 })
 
 describe('adding a notation', () => {
-	/** `!` after an operand, and `3i` read before the number `3`: what a later task's module looks like. */
+	/**
+	 * `!` after an operand, and `3i` read before the number `3` and before the real imaginary notation (order
+	 * 150, `imaginary.ts`): what a later task's module looks like.
+	 */
 	const factorial: Notation = {
 		name: 'test factorial',
 		readers: [
-			{ order: 150, read: ({ text }, at) => (/^\d+i(?![\p{L}\p{N}_])/u.test(text.slice(at)) ? { kind: 'string', value: 'imaginary', start: at, end: at + text.slice(at).search(/i/) + 1 } : null) },
+			{ order: 140, read: ({ text }, at) => (/^\d+i(?![\p{L}\p{N}_])/u.test(text.slice(at)) ? { kind: 'string', value: 'imaginary', start: at, end: at + text.slice(at).search(/i/) + 1 } : null) },
 			{ order: 770, read: ({ text }, at) => (text[at] === '!' ? { kind: 'operator', op: '!', start: at, end: at + 1 } : null) }
 		],
 		infix: [{ symbol: '!', power: 50, parse: (left, token) => ({ type: 'postfix', op: '!', operand: left, start: left.start, end: token.end }) }],

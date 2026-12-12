@@ -11,7 +11,7 @@
 */
 
 import { isCellError, type CellError } from '../../model'
-import { dimensions, err, flatten, type Value } from '../values'
+import { dimensions, err, flatten, rangeNumber, type Value } from '../values'
 import { collectNumbers, failed, numberArg, numeric, outOfRange } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 import { normalInverse } from './distributions'
@@ -41,7 +41,9 @@ function pairedT(first: Value, second: Value, name: string): TStatistic {
 		const y = ys[i]
 		if (isCellError(x)) return x
 		if (isCellError(y)) return y
-		if (typeof x === 'number' && typeof y === 'number') differences.push(x - y)
+		// A rich value counts by the number it stands for (an exact fraction's float); text and blanks are skipped.
+		const [a, b] = [rangeNumber(x), rangeNumber(y)]
+		if (a !== null && b !== null) differences.push(a - b)
 	}
 	if (differences.length < 2) return divideByZero(name)
 	const { mean, variance } = sampleStats(differences)
@@ -106,11 +108,12 @@ const chiSquaredTest = (name: string) => (args: Value[]): Value => {
 	const expected = flatten(args[1])
 	let statistic = 0
 	for (let i = 0; i < observed.length; i++) {
-		const o = observed[i]
-		const e = expected[i]
-		if (isCellError(o)) return o
-		if (isCellError(e)) return e
-		if (typeof o !== 'number' || typeof e !== 'number') continue
+		if (isCellError(observed[i])) return observed[i]
+		if (isCellError(expected[i])) return expected[i]
+		// A rich value counts by the number it stands for (an exact fraction's float); text and blanks are skipped.
+		const o = rangeNumber(observed[i])
+		const e = rangeNumber(expected[i])
+		if (o === null || e === null) continue
 		if (e === 0) return divideByZero(name)
 		statistic += (o - e) ** 2 / e
 	}

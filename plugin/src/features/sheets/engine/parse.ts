@@ -29,7 +29,7 @@ import type { BraceTarget } from '../../variables/brace'
 import type { CellError } from '../model'
 import { functionDefinitions } from './functions/registry'
 import type { ReferenceText } from './reference-text'
-import { tokenize, type Operator, type Token } from './tokens'
+import { literalText, tokenize, type Operator, type Token } from './tokens'
 import { err, type Scalar } from './values'
 
 /**
@@ -47,7 +47,11 @@ export interface Span {
 /** A node of the syntax tree. */
 export type Node = Span &
 	(
-		| { type: 'number'; value: number }
+		/**
+		 * A number literal. `text` is the literal as written, kept only when it has more digits than a float
+		 * holds (`literalText`), so EXACTLY can keep every one of them.
+		 */
+		| { type: 'number'; value: number; text?: string }
 		| { type: 'string'; value: string }
 		| { type: 'boolean'; value: boolean }
 		| { type: 'error'; code: CellError['error'] }
@@ -261,7 +265,7 @@ class Parser {
 		const span = { start: token.start, end: token.end }
 		switch (token.kind) {
 			case 'number':
-				return { type: 'number', value: token.value, ...span }
+				return { type: 'number', value: token.value, ...literalText(token.text), ...span }
 			case 'string':
 				if (!token.closed) throw new ParseFailure(token.start)
 				return { type: 'string', value: token.value, ...span }

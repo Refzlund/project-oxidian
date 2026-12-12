@@ -12,6 +12,8 @@
 	  here where Sheets gives `#REF!`.
 */
 
+import { plainNumber } from '../../../math/coerce'
+import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
 import { err, isMulti, mapScalars, numberToText, toScalar, toText, type Scalar, type Value } from '../values'
 import { define, type FunctionDefinition } from './definition'
@@ -44,11 +46,15 @@ function compile(pattern: string, name: string, position: number, global = false
 	return err('#REF!', `Function ${name} parameter ${position} value "${pattern}" is not a valid regular expression.`)
 }
 
-/** An argument that must be text: numbers and booleans are `#VALUE!`, as in Sheets; blank is "". */
+/**
+ * An argument that must be text: numbers and booleans are `#VALUE!`, as in Sheets, and so is a rich value that
+ * is a number (an exact fraction, a date, a quantity); blank is "".
+ */
 function textOnly(value: Scalar, name: string, position: number): string | CellError {
-	if (typeof value === 'number' || typeof value === 'boolean') {
-		const shown = typeof value === 'number' ? numberToText(value) : value ? 'TRUE' : 'FALSE'
-		return err('#VALUE!', `Function ${name} parameter ${position} expects text values. But '${shown}' is a ${typeof value} and cannot be coerced to a text.`)
+	const number = typeof value === 'number' || (isRich(value) && plainNumber(value) !== null)
+	if (number || typeof value === 'boolean') {
+		const shown = typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : typeof value === 'number' ? numberToText(value) : toText(value)
+		return err('#VALUE!', `Function ${name} parameter ${position} expects text values. But '${shown}' is a ${number ? 'number' : 'boolean'} and cannot be coerced to a text.`)
 	}
 	return toText(value)
 }

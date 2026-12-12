@@ -12,12 +12,13 @@
 import { arrays } from './arrays'
 import { core } from './core'
 import { equations } from './equations'
+import { imaginary } from './imaginary'
 import type { Node } from '../../sheets/engine/parse'
 import { evaluatorKey, grammar, parseTokens, type NodeEvaluator, type NotationNode } from './grammar'
 import { tokenize, type Token } from './tokens'
 
 /** Every notation, in no particular order: readers sort by their `order`, and rules may not clash. */
-export const notations = [core, arrays, equations]
+export const notations = [core, arrays, equations, imaginary]
 
 /** The tables, built once. */
 const noteGrammar = grammar(notations)

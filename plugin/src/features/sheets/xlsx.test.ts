@@ -164,6 +164,21 @@ describe('the written package', () => {
 		expect(child(filled, 'v')?.children).toEqual(['4'])
 	})
 
+	test('complex-number formulas: Excel 2013’s carry the prefix, those Excel lacks (and EXACTLY) go out as values', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'A1', input: '=IMSUM("3+4i", "1-i")' },
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'A2', input: '=IMSINH("1+i")' },
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'A3', input: '=IMLOG("8", 2)' },
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'A4', input: '=EXACTLY(1/3)' }
+		]
+		const sheet = strFromU8(unzipSync(roundTrip(spreadsheet).written.bytes)['xl/worksheets/sheet1.xml'])
+		expect(sheet).toContain('<f>IMSUM(&quot;3+4i&quot;, &quot;1-i&quot;)</f><v>4+3i</v>')
+		expect(sheet).toContain('<f>_xlfn.IMSINH(&quot;1+i&quot;)</f>')
+		expect(sheet).not.toContain('IMLOG')
+		expect(sheet).not.toContain('EXACTLY')
+	})
+
 	test('newer functions carry Excel’s prefix', () => {
 		const files = unzipSync(roundTrip(richSpreadsheet()).written.bytes)
 		const sheet = strFromU8(files['xl/worksheets/sheet1.xml'])
