@@ -8,10 +8,10 @@
 	→ KEY: a template's boxes are `#?` (MathLive's placeholder), each in a group or a matrix cell of its
 	  own, so an unfilled box is written into the note as an empty group or an empty cell (`latex-edit.ts`).
 	→ NOTE: the symbols a word also types (`alpha`, `sqrt`, `>=`) come from `math/notation-symbols.ts`, so
-	  the palette and typing write the same LaTeX for them.
+	  the palette and typing write the same LaTeX for them; so do `×`, `·` and `÷`, which calculations read.
 */
 
-import { combiningOperators, greekLetters, symbolWords, type NotationSymbol } from '../../math/notation-symbols'
+import { combiningOperators, divideSign, greekLetters, symbolWords, timesSigns, type NotationSymbol, type PaperSymbol } from '../../math/notation-symbols'
 
 /** One template or symbol the palette offers. */
 export interface PaletteItem {
@@ -34,6 +34,9 @@ function shared(typed: string, name: string): PaletteItem {
 	const symbol = [...combiningOperators, ...symbolWords].find((entry) => entry.typed === typed) as NotationSymbol
 	return { name, latex: symbol.latex, keywords: [typed, symbol.symbol] }
 }
+
+/** The shared table's symbol that nothing typed becomes (`×`), for an item made from it. */
+const paper = (symbol: PaperSymbol, name: string, ...keywords: string[]): PaletteItem => ({ name, latex: symbol.latex, keywords: [symbol.symbol, ...keywords] })
 
 /** An item with its own LaTeX (not in the shared table). */
 const item = (name: string, latex: string, ...keywords: string[]): PaletteItem => ({ name, latex, keywords })
@@ -65,9 +68,9 @@ export const paletteGroups: readonly PaletteGroup[] = [
 	{
 		name: 'Operators',
 		items: [
-			item('Times', '\\times', '×', 'multiply'),
-			item('Divided by', '\\div', '÷'),
-			item('Dot', '\\cdot', '·', 'multiply'),
+			paper(timesSigns.cross, 'Times', 'multiply'),
+			paper(divideSign, 'Divided by'),
+			paper(timesSigns.dot, 'Dot', 'multiply'),
 			shared('+-', 'Plus or minus'),
 			item('Minus or plus', '\\mp', '∓'),
 			item('Compose', '\\circ', '∘'),

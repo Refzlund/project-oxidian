@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { window } from './test-dom'
+import { divideSign, minusSign, timesSigns } from '../math/notation-symbols'
 import { mathmlToLatex } from './mathml'
 
 /*
@@ -54,6 +55,12 @@ describe('symbols and identifiers', () => {
 		expect(latexOf('<mi>α</mi><mo>≤</mo><mi>β</mi><mo>→</mo><mi>∞</mi>')).toBe('\\alpha\\le\\beta\\to\\infty')
 		expect(latexOf('<mi>ϵ</mi><mi>ε</mi><mi>ϕ</mi><mi>φ</mi>')).toBe('\\epsilon\\varepsilon\\phi\\varphi')
 		expect(latexOf('<mn>2</mn><mo>×</mo><mn>3</mn><mo>−</mo><mn>1</mn><mo>∈</mo><mi>ℝ</mi>')).toBe('2\\times3-1\\in\\mathbb{R}')
+		expect(latexOf('<mn>6</mn><mo>·</mo><mn>7</mn><mo>⋅</mo><mn>8</mn><mo>÷</mo><mn>2</mn>')).toBe('6\\cdot7\\cdot8\\div2')
+	})
+
+	test('the signs nothing typed becomes are written as the table spells them', () => {
+		for (const sign of [...Object.values(timesSigns), divideSign, minusSign])
+			expect([sign.symbol, latexOf(`<mn>6</mn><mo>${sign.symbol}</mo><mn>2</mn>`)]).toEqual([sign.symbol, `6${sign.latex}2`])
 	})
 
 	test('a command never runs into the letter after it', () => {

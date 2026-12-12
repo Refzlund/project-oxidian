@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { combiningOperators, symbolWords } from '../../math/notation-symbols'
+import { combiningOperators, divideSign, symbolWords, timesSigns } from '../../math/notation-symbols'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { paletteGroups, searchPalette } from './palette-items'
 import type { PaletteState as State } from './palette-state.svelte'
@@ -31,6 +31,14 @@ describe('the palette’s catalogue', () => {
 		const greek = paletteGroups.find((group) => group.name === 'Greek')!.items
 		expect(greek.map((letter) => letter.latex)).toContain('\\alpha')
 		expect(greek.map((letter) => letter.latex)).toContain('\\Omega')
+	})
+
+	test('the times, dot and division signs are the table’s too, found by their character', () => {
+		for (const sign of [timesSigns.cross, timesSigns.dot, divideSign]) {
+			const item = items.find((entry) => entry.keywords.includes(sign.symbol))
+			expect([sign.symbol, item?.latex]).toEqual([sign.symbol, sign.latex])
+		}
+		expect(items.find((entry) => entry.keywords.includes('×'))?.latex).toBe('\\times')
 	})
 
 	test('names are unique within a group (they key the popover’s buttons)', () => {

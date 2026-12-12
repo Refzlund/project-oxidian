@@ -15,11 +15,13 @@
 	  names are compared without it.
 */
 
-import { combiningOperators, symbolWords } from '../math/notation-symbols'
+import { combiningOperators, divideSign, minusSign, symbolWords, timesSigns, type PaperSymbol } from '../math/notation-symbols'
 
 /** The table's symbols that stand alone (not templates with boxes), by their character. */
 const tableSymbols = new Map(
-	[...combiningOperators, ...symbolWords].filter((entry) => !entry.latex.includes('#?')).map((entry) => [entry.symbol, entry.latex])
+	[...combiningOperators, ...symbolWords, ...Object.values<PaperSymbol>(timesSigns), divideSign, minusSign]
+		.filter((entry) => !entry.latex.includes('#?'))
+		.map((entry) => [entry.symbol, entry.latex])
 )
 
 /** Characters the table has only as templates, or not at all. */
@@ -35,11 +37,6 @@ const moreSymbols = new Map(
 		'⋃': '\\bigcup',
 		'⋂': '\\bigcap',
 		'√': '\\surd',
-		'×': '\\times',
-		'·': '\\cdot',
-		'⋅': '\\cdot',
-		'÷': '\\div',
-		'−': '-',
 		'∓': '\\mp',
 		'∗': '*',
 		'∂': '\\partial',

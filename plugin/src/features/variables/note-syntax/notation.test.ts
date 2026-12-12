@@ -4,7 +4,7 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { combiningOperators, greekLetters, symbolWords } from '../../math/notation-symbols'
+import { combiningOperators, divideSign, greekLetters, minusSign, rootSigns, superscripts, symbolWords, timesSigns } from '../../math/notation-symbols'
 import { quantity } from '../../math/value'
 import { evaluateNote } from '../evaluate'
 import { nextVariables } from '../frontmatter'
@@ -115,6 +115,18 @@ describe('operators as on paper', () => {
 		expect(shown(`${symbol('sqrt')}9`)).toBe('3')
 		expect(shown(`${symbol('pi')} * 0`)).toBe('0')
 		expect(shown(`1 < ${symbol('inf')}`)).toBe('TRUE')
+	})
+
+	test('so are the symbols nothing typed becomes: the times signs, ÷, −, the roots and superscripts', () => {
+		for (const sign of Object.values(timesSigns)) expect(shown(`6 ${sign.symbol} 7`)).toBe('42')
+		expect(shown(`84 ${divideSign.symbol} 2`)).toBe('42')
+		expect(shown(`50 ${minusSign.symbol} 8`)).toBe('42')
+		expect(shown(`${minusSign.symbol}8 + 50`)).toBe('42')
+		expect(shown(`${rootSigns.cube}27`)).toBe('3')
+		expect(shown(`${rootSigns.fourth}16`)).toBe('2')
+		expect(shown(`2${superscripts.digits[3]}`)).toBe('8')
+		expect(shown(`10${superscripts.minus}${superscripts.digits[1]}`)).toBe('0.1')
+		expect(shown(`2${superscripts.plus}${superscripts.digits[1]}${superscripts.digits[0]}`)).toBe('1024')
 	})
 
 	test('a sentence ending in one of them keeps its answer: no calculation starts with an operator', () => {
