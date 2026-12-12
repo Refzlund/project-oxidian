@@ -16,7 +16,10 @@ export interface PluginState {
 	installed: Record<string, { runsHere: boolean }>
 	/** Plugins whose code sync changed or removed since the last time. */
 	changed: string[]
-	/** Oxidian's own id: never switched off from here, as that would stop sync itself. */
+	/**
+	 * Oxidian's own id: never switched off from here, as that would stop sync itself, nor reloaded: `self-update.ts`
+	 * offers the person a reload once its new code is in place, and reloads only when nothing waits to sync.
+	 */
 	self: string
 	/** Plugins with code files sync hasn't finished here (one failed and waits): not started or reloaded yet. */
 	waiting?: string[]
@@ -26,8 +29,6 @@ export interface PluginPlan {
 	enable: string[]
 	disable: string[]
 	reload: string[]
-	/** Oxidian's own code changed: it reloads itself last. */
-	reloadSelf: boolean
 	/** Would be started or reloaded, but not all their files are here yet: tried again later. */
 	held: string[]
 	/** Wanted but can't run here (desktop-only on a phone, or not downloaded yet). */
@@ -38,7 +39,7 @@ export function planPlugins(s: PluginState): PluginPlan {
 	const enabled = new Set(s.enabled)
 	const changed = new Set(s.changed)
 	const waiting = new Set(s.waiting ?? [])
-	const plan: PluginPlan = { enable: [], disable: [], reload: [], reloadSelf: changed.has(s.self) && enabled.has(s.self) && !waiting.has(s.self), skipped: [], held: [] }
+	const plan: PluginPlan = { enable: [], disable: [], reload: [], skipped: [], held: [] }
 	if (changed.has(s.self) && waiting.has(s.self)) plan.held.push(s.self)
 	if (s.desired) {
 		const desired = new Set(s.desired)
@@ -243,11 +244,6 @@ export class PluginSync {
 			if (plan.skipped.length && listChanged) this.env.notify(`Not turned on here (not available on this device yet, or desktop only): ${names(plan.skipped)}.`)
 			if (desired && !desired.includes(this.self)) {
 				this.env.notify('Oxidian was turned off on another device. It stays on here until Obsidian restarts, so sync can finish.', true)
-			}
-			if (plan.reloadSelf) {
-				this.env.notify('Oxidian was updated on another device; reloading it.')
-				// After this call returns: disabling Oxidian stops sync (which waits for its work), then it starts anew.
-				window.setTimeout(() => void pm.disablePlugin(this.self).then(() => pm.enablePlugin(this.self)), 0)
 			}
 		} catch (e) {
 			console.warn('Oxidian: applying synced plugins failed', e)

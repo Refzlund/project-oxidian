@@ -10,10 +10,21 @@ export interface EngineEvents {
 	paused: { reason: 'delete-brake'; deletes: number };
 	/** Something this person should know: a device joined as them with their recovery link. */
 	notice: PersonNotice;
-	/** A plugin's update has waited a while for some of its code files: it still runs its old version here. */
 	/** A device that joined took the vault's settings; its own differing ones were moved to `backup`. */
 	'config-adopted': { files: string[]; backup: string };
+	/** A plugin's update has waited a while for some of its code files: it still runs its old version here. */
 	'plugin-waiting': { plugin: string; files: string[]; reason: 'fetch' | 'write' };
+	/**
+	 * Oxidian's own new code (`<config>/plugins/project-oxidian/`) was put in place on this device. Obsidian keeps
+	 * running the old code until Oxidian is reloaded. `version`: the new manifest's, or null when it has none.
+	 */
+	'self-updated': { version: string | null };
+	/**
+	 * Oxidian's own new code arrived but isn't put in place: it speaks `protocol` (null: its manifest can't be read)
+	 * and this vault's server speaks `serverProtocol`, so it couldn't sync. It waits in staging; this device keeps its
+	 * old version. Said once per build while this engine lives (a new engine, after Obsidian restarts, says it again).
+	 */
+	'self-update-held': { version: string | null; protocol: number | null; serverProtocol: number };
 	/** This device was removed from the vault (it can't sync any more), and by whom. */
 	removed: { at: number | null; by: string | null; byRecovery: boolean };
 	/** A conflict copy went past a cap: the file waits until `allowConflicts` (or, for one pass's cap, the next pass). */

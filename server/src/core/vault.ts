@@ -8,6 +8,7 @@ import {
 	fromBase64,
 	parse,
 	ClientMessage,
+	OXIDIAN_PLUGIN_ID,
 	PROTOCOL_VERSION,
 	SyncError,
 	toBase64,
@@ -47,7 +48,7 @@ import { inFolders, People, type Joined } from './people';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
 
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
-export const OXIDIAN_PLUGIN_ID = 'project-oxidian';
+export { OXIDIAN_PLUGIN_ID };
 export const OXIDIAN_CODE_FILES = ['main.js', 'manifest.json', 'styles.css'];
 import { Sharing } from './sharing';
 import type { Rule } from '@oxidian/access';
