@@ -210,6 +210,24 @@ describe('a list of solutions in the functions that read lists', () => {
 		expect(await answer('INDEX(SOLVE($x^2 + 2 == 0, $x), 2) =')).toBe('1.41421356237i')
 	})
 
+	test('a numeric aggregate refuses a list with complex solutions rather than leave them out; COUNT counts the real ones', async () => {
+		const refused = (fn: string) =>
+			`error: Function ${fn} parameter 1 reads numbers, but the solutions include complex numbers. Use IMSUM or IMPRODUCT for them, or pick one with INDEX.`
+		// Left out as text, the roots of $x^2 + 1 == 0 would add up to 0, which looks like a real answer.
+		for (const fn of ['SUM', 'AVERAGE', 'PRODUCT', 'MIN', 'MAX', 'MEDIAN', 'MAXA']) expect(await answer(`${fn}(SOLVE($x^2 + 1 == 0, $x)) =`)).toBe(refused(fn))
+		// One complex root among real ones is enough, and in exact mode too.
+		expect(await answer('SUM(SOLVE($x^3 - 1 == 0, $x)) =')).toBe(refused('SUM'))
+		expect(await answer('EXACTLY(SUM(SOLVE($x^2 + 1 == 0, $x))) =')).toBe(refused('SUM'))
+		expect(await answer('IMSUM(SOLVE($x^2 + 1 == 0, $x)) =')).toBe('0 + 0i')
+		expect(await answer('SUM(INDEX(SOLVE($x^3 - 1 == 0, $x), 3)) =')).toBe('1')
+		expect(await answer('COUNT(SOLVE($x^3 - 1 == 0, $x)) =')).toBe('1')
+		expect(await answer('COUNTA(SOLVE($x^3 - 1 == 0, $x)) =')).toBe('3')
+		expect(await cell('=SUM(SOLVE($x^2 + 1 == 0, $x))')).toEqual({ error: '#VALUE!', message: refused('SUM').slice('error: '.length) })
+		// A range keeps Sheets' rule, the cells a list spilled into included: a complex number is skipped as text is.
+		expect(await cell('=SUM(A1:A2)', { A1: '=SOLVE($x^2 + 1 == 0, $x)' })).toBe(0)
+		expect(await answer('SUM({1; COMPLEX(1, 1)}) =')).toBe('1')
+	})
+
 	test('a function of one value works on each solution; an operator takes one, and says to pick it with INDEX', async () => {
 		expect(await answer('ABS(SOLVE($x^2 == 4, $x)) =')).toBe('2, 2')
 		expect(await answer('SOLVE($x^2 == 4, $x) + 1 =')).toBe("error: A list of solutions can't be used with +. Pick one solution with INDEX.")
