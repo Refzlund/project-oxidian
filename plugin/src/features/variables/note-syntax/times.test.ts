@@ -9,7 +9,7 @@
 */
 
 import { describe, expect, setSystemTime, test } from 'bun:test'
-import { compareValues, sameValue } from '../../math/compare'
+import { compareValues, equalValues, sameValue } from '../../math/compare'
 import { readDate } from '../../math/kinds/date'
 import { zoneNamed } from '../../math/units/time-zones'
 import { dateValue, isRich, type DateValue } from '../../math/value'
@@ -20,6 +20,7 @@ import { scan } from '../scan'
 import { savedByOlderVersion } from '../older-saves'
 import { exactEntry } from '../saved-values'
 import { unitHover } from '../unit-hover'
+import { inZoneResult } from './times'
 
 /** A result as a note shows it, or `error: …`. */
 const shown = (result: Result): string => ('value' in result ? formatValue(result.value) : `error: ${result.error}`)
@@ -38,6 +39,16 @@ const value = (text: string): string => (parseStrict(text) ? shown(result(text))
 function answers(note: string): Record<string, string> {
 	const evaluation = evaluateNote(scan(note), { external: () => ({ error: 'No such note' }), isThisNote: () => false })
 	return Object.fromEntries(evaluation.answers.map((answer) => [answer.query.expression, shown(answer.result)]))
+}
+
+/** Runs `check` with the clock set to a moment, then puts the clock back. */
+function atTime(iso: string, check: () => void) {
+	setSystemTime(new Date(iso))
+	try {
+		check()
+	} finally {
+		setSystemTime()
+	}
 }
 
 /** Today as `YYYY-MM-DD` in a zone, the date a time written without one is on. */
@@ -115,6 +126,27 @@ describe('forms', () => {
 		expect(value('2026-12-12 23:00 PST in JST')).toBe('2026-12-13 16:00 JST')
 	})
 
+	test('a time alone moved off its day by a duration is on today, never in 1899', () => {
+		atTime('2026-12-12T12:00:00Z', () => {
+			expect(value('23:00 CET + 2 hours')).toBe('2026-12-13 01:00 CET')
+			expect(value('23:00 CET + 2 hours in PST')).toBe('2026-12-12 16:00 PST')
+			expect(value('01:00 CET - 2 hours in UTC')).toBe('2026-12-11 22:00 UTC')
+			expect(value('2 hours + 23:00 CET')).toBe('2026-12-13 01:00 CET')
+			expect(value('15:00 CET + 2 hours')).toBe('17:00 CET')
+		})
+	})
+
+	test('a time with a zone moves only by a duration: a plain number or another operator is refused', () => {
+		const refused = { error: 'A time with a zone moves only by a duration, as in 15:00 CET + 2 hours.' }
+		expect(result('9:30 CET + 2')).toEqual(refused)
+		expect(result('9:30 CET - 2')).toEqual(refused)
+		expect(result('9:30 CET - 5 km')).toEqual(refused)
+		expect(result('2 + 9:30 CET')).toEqual(refused)
+		expect(result('9:30 CET * 2')).toEqual(refused)
+		expect(result('2 hours - 9:30 CET')).toEqual(refused)
+		expect(result('9:30 CET + 5 km')).toEqual(refused)
+	})
+
 	test('a list converts element by element, and arithmetic keeps the zone', () => {
 		expect(value('2026-12-12 15:00 CET + 2 hours in PST')).toBe('2026-12-12 08:00 PST')
 		expect(value('{2026-12-12 09:00 CET, 2026-12-12 17:00 CET} in EST')).toBe('2026-12-12 03:00 EST, 2026-12-12 11:00 EST')
@@ -126,7 +158,24 @@ describe('forms', () => {
 		expect(value('(2026-12-12 17:00 CET - 2026-12-12 08:00 EST) * 24')).toBe('3')
 		expect(value('2026-12-12 17:00 CET < 2026-12-12 12:00 EST')).toBe('TRUE')
 		expect(value('2026-12-12 17:00 CET < 2026-12-12 11:00 EST')).toBe('FALSE')
-		expect(result('2026-12-12 17:00 CET - TODAY()')).toEqual({ error: expect.stringContaining('both have a time zone') })
+		expect(result('2026-12-12 17:00 CET - TODAY()')).toEqual({ error: expect.stringContaining('write the zone of each') })
+		// A date with no zone is in the device's own clock, so comparing with one would differ from device to device.
+		expect(result('2026-12-12 15:30 CET < DATE(2026, 12, 12)')).toEqual({ error: expect.stringContaining('both have a time zone') })
+		expect(equalValues(dateValue(46368.5, 'datetime', 'CET'), dateValue(46368.5, 'datetime'))).toEqual(expect.objectContaining({ error: '#VALUE!' }))
+	})
+
+	test('two times alone are put on one date, so their difference is the same at every hour of the day', () => {
+		// At 23:30 UTC Paris has reached tomorrow and Los Angeles hasn't; at 03:00 and at noon both agree.
+		for (const now of ['2026-12-12T23:30:00Z', '2026-12-13T03:00:00Z', '2026-12-12T12:00:00Z']) {
+			atTime(now, () => {
+				expect(value('(17:00 CET - 08:00 PST) * 24')).toBe('0')
+				expect(value('(01:00 JST - 23:00 PST) * 24')).toBe('-39')
+				expect(value('17:00 CET < 10:00 EST')).toBe('FALSE')
+				expect(value('17:00 CET <> 08:00 PST')).toBe('FALSE')
+				// A time alone beside a dated one is on that one's date.
+				expect(value('(2026-07-01 17:00 CET - 08:00 PST) * 24')).toBe('0')
+			})
+		}
 	})
 })
 
@@ -168,6 +217,25 @@ describe('what is not a time in a zone', () => {
 })
 
 describe('zones', () => {
+	test('a southern zone is labelled for its own summer, and GMT is a fixed offset, not London in summer', () => {
+		expect(value('2026-01-15 00:00 UTC in AEST')).toBe('2026-01-15 11:00 AEDT')
+		expect(value('2026-07-15 00:00 UTC in AEDT')).toBe('2026-07-15 10:00 AEST')
+		expect(value('2026-07-15 12:00 UTC in GMT')).toBe('2026-07-15 12:00 GMT')
+	})
+
+	test('a zone name keeps its spelling, but for its letter case, on every engine', () => {
+		// V8 resolves Europe/Kyiv to Europe/Kiev; JavaScriptCore keeps it. The file keeps what was written.
+		expect(zoneNamed('Europe/Kyiv')?.text).toBe('Europe/Kyiv')
+		expect(zoneNamed('Asia/Kolkata')?.text).toBe('Asia/Kolkata')
+		expect(zoneNamed('europe/copenhagen')?.text).toBe('Europe/Copenhagen')
+	})
+
+	test('a zone this device does not know says so', () => {
+		const zone = zoneNamed('PST')
+		if (!zone) throw new Error('no PST')
+		expect(inZoneResult(dateValue(0.25, 'time', 'Mars/Base'), zone, Date.now())).toEqual({ error: "This device doesn't know the time zone Mars/Base" })
+	})
+
 	test('none of the abbreviations is a unit, and an ambiguous one says how it was read', () => {
 		expect(zoneNamed('CST')?.region).toBe('America/Chicago')
 		expect(unitHover('2026-12-12 15:00 CST in IST')).toBe(

@@ -36,8 +36,8 @@ export interface SaveAgainOutcome {
  * The **Save variables again** command: saves the variables of every note that has saved some, as if each
  * had just been edited, and replaces what an older version saved (`5 km` kept as text, `TODAY()` as its
  * serial), which an ordinary save leaves alone for as long as the value is the same (`older-saves.ts`). That
- * is safe from devices rewriting each other: an older device saves only on a real edit of the note, never on a
- * change to the saved variables alone (`sync.ts`), and this version keeps the older text it then writes.
+ * is safe from devices rewriting each other: this version never saves on a change to the saved variables alone
+ * (`sync.ts`), and keeps the older text another device writes back.
  */
 export function registerSaveAgain(plugin: OxidianPlugin, host: SaveAgainHost) {
 	plugin.addCommand({

@@ -115,7 +115,7 @@ function offsetAt(text: string, at: number): { zone: Zone; end: number } | 'out 
 	return { zone: { region: null, offset: sign * (hours * 60 + minutes), names: null, text: written, note: null }, end: offsetPattern.lastIndex }
 }
 
-/** A zone's `Intl` name at `at`, in `Intl`'s own spelling; null when `Intl` doesn't know it. */
+/** A zone's `Intl` name at `at`, spelled as `knownRegion` says; null when `Intl` doesn't know it. */
 function regionAt(text: string, at: number): { zone: Zone; end: number } | null {
 	regionPattern.lastIndex = at
 	const match = regionPattern.exec(text)
@@ -154,10 +154,18 @@ function formatterOf(region: string): Intl.DateTimeFormat {
 	return formatter
 }
 
-/** A region's name in `Intl`'s spelling (`europe/copenhagen` is `Europe/Copenhagen`), or null when `Intl` has no such zone. */
+/**
+ * A region's name as the file keeps it, or null when `Intl` has no such zone: `Intl`'s spelling when that is the
+ * name written in another letter case (`europe/copenhagen` is `Europe/Copenhagen`), else the name as written.
+ *
+ * → GOTCHA: engines differ in what they resolve an alias to. V8 (desktop, Android) turns `Europe/Kyiv` into
+ *   `Europe/Kiev` and `Asia/Kolkata` into `Asia/Calcutta`; JavaScriptCore (iOS) keeps them. Taking the resolved
+ *   name would save a different text on each device, so only a change of case is taken from it.
+ */
 function knownRegion(name: string): string | null {
 	try {
-		return formatterOf(name).resolvedOptions().timeZone
+		const resolved = formatterOf(name).resolvedOptions().timeZone
+		return resolved.toLowerCase() === name.toLowerCase() ? resolved : name
 	} catch (error) {
 		// Intl's one answer to a name it doesn't know; the name is then simply not a zone.
 		if (error instanceof RangeError) return null
@@ -174,7 +182,7 @@ const unixEpochSerial = dateSerial(1970, 1, 1)
 
 /** A UTC moment in milliseconds as a Sheets serial, and back. */
 const serialOf = (ms: number): number => ms / dayMs + unixEpochSerial
-const msOf = (serial: number): number => (serial - unixEpochSerial) * dayMs
+const msOf = (serial: number): number => Math.round((serial - unixEpochSerial) * dayMs)
 
 /** Minutes a zone's clock is ahead of UTC at a moment (`ms`, UTC). */
 export function offsetMinutes(zone: Zone, ms: number): number {
@@ -201,11 +209,31 @@ function momentOfWall(zone: Zone, wall: number): number {
 	return wall - offset * minuteMs
 }
 
-/** The wall time (as if UTC, in milliseconds) a zoned date value means; a time alone is on today's date in its zone. */
-function wallOf(value: DateValue, zone: Zone, now: number): number {
-	if (value.part !== 'time') return msOf(value.serial)
-	const today = Math.floor((now + offsetMinutes(zone, now) * minuteMs) / dayMs) * dayMs
-	return today + value.serial * dayMs
+/**
+ * The wall time (as if UTC, in milliseconds) a zoned date value means.
+ * @param day - the whole-day serial a time alone is on; today's date in its zone when not given
+ */
+function wallOf(value: DateValue, zone: Zone, now: number, day = todayIn(zone, now)): number {
+	return msOf(value.part === 'time' ? day + value.serial : value.serial)
+}
+
+/** Today's date in a zone's clock, as a whole-day serial. */
+function todayIn(zone: Zone, now: number): number {
+	return Math.floor(serialOf(now + offsetMinutes(zone, now) * minuteMs))
+}
+
+/**
+ * Today's date in the clock of a zoned date value's zone, as a whole-day serial: the day a time alone means.
+ * Null when it has no zone, or one this device doesn't know.
+ */
+export function todayInZoneOf(value: DateValue, now: number): number | null {
+	const zone = zoneOf(value)
+	return zone ? todayIn(zone, now) : null
+}
+
+/** The zone of a date value, or null when it has none or this device's `Intl` doesn't know it. */
+function zoneOf(value: DateValue): Zone | null {
+	return value.zone === undefined ? null : zoneNamed(value.zone)
 }
 
 /** The label of a zone at a moment: a region read from an abbreviation by its season (`PST` or `PDT`), else the zone as written. */
@@ -217,12 +245,13 @@ function labelAt(zone: Zone, ms: number): string {
 }
 
 /**
- * The UTC moment a zoned date value means, in milliseconds; null when it has no zone, or one no longer known.
- * @param now - the moment it is now, which gives a time alone its date
+ * The UTC moment a zoned date value means, in milliseconds; null when it has no zone, or one this device doesn't know.
+ * @param now - the moment it is now, which gives a time alone today's date in its zone
+ * @param day - the whole-day serial to put a time alone on instead (the other side's date, in a difference)
  */
-export function momentOf(value: DateValue, now: number): number | null {
-	const zone = value.zone === undefined ? null : zoneNamed(value.zone)
-	return zone ? momentOfWall(zone, wallOf(value, zone, now)) : null
+export function momentOf(value: DateValue, now: number, day?: number): number | null {
+	const zone = zoneOf(value)
+	return zone ? momentOfWall(zone, wallOf(value, zone, now, day ?? todayIn(zone, now))) : null
 }
 
 /**
@@ -234,7 +263,7 @@ export function momentOf(value: DateValue, now: number): number | null {
  * @returns the value in `target`'s clock, labelled for its date (`06:00 PDT`); null when `value` has no zone
  */
 export function inZone(value: DateValue, target: Zone, now: number): DateValue | null {
-	const zone = value.zone === undefined ? null : zoneNamed(value.zone)
+	const zone = zoneOf(value)
 	if (!zone) return null
 	const wall = wallOf(value, zone, now)
 	const moment = momentOfWall(zone, wall)

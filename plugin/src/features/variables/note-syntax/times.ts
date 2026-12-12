@@ -96,7 +96,9 @@ export function inZoneResult(value: unknown, zone: Zone, now: number): Result {
 	}
 	if (!isRich(value) || value.kind !== 'date') return { error: `Only a time with its zone converts to ${zone.text}, as in 15:00 CET in ${zone.text}` }
 	const converted = inZone(value, zone, now)
-	return converted ? { value: converted } : { error: `This time has no zone to convert from: write one after it, as in 15:00 CET in ${zone.text}` }
+	if (converted) return { value: converted }
+	if (value.zone !== undefined) return { error: `This device doesn't know the time zone ${value.zone}` }
+	return { error: `This time has no zone to convert from: write one after it, as in 15:00 CET in ${zone.text}` }
 }
 
 /** Times with their zone, and `in`/`to` a zone. */

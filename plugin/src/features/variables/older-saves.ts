@@ -30,9 +30,9 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	  for rates. So a currency answer keeps its rate until the note is edited on a device that is up to date.
 
 	→ KEY: **Save variables again** replaces an older version's saves (`frontmatter.ts` `SaveOptions`), as the
-	  person asked for every note in the new form. An older device then writes its text back only on a real
-	  edit of the note, never on the change to the saved variables alone (`sync.ts`), and this version keeps
-	  that text, so nothing goes back and forth. Saves of newer devices (rates of another day) stay left alone.
+	  person asked for every note in the new form. This version never saves on a change to the saved
+	  variables alone (`sync.ts`) and keeps whatever older text another device writes back, so nothing goes
+	  back and forth. Saves of newer devices (rates of another day) stay left alone.
 	→ NOTE: a saved text is worked out on its own, with no variables, so an assignment reading one (`2 $y`,
 	  `$d * 2 km`, `$start - 2026-12-01`) can't be told to mean the same value, and two such devices still
 	  rewrite each other.
@@ -59,8 +59,9 @@ function holdsUnitNotation(node: Node): boolean {
 }
 
 /**
- * An ISO date's digits. No boundaries are asked for: spacing out the dashes of any such run (`12026-12-24`,
- * `2026-12-245`) leaves the older parser's numbers and minuses as they were, since it read no dates at all.
+ * An ISO date's digits, wherever they stand. Spacing out the dashes keeps the older parser's numbers and minuses
+ * outside quoted text; inside it (`LEN("2026-12-24")`) the text changes, so such an assignment isn't recognised
+ * and its two saves still differ, the safe way round.
  */
 const isoDate = /(\d{4})-(\d{2})-(\d{2})/g
 

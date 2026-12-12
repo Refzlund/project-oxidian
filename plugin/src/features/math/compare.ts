@@ -19,7 +19,7 @@
 import { compareText, err } from '../sheets/engine/values'
 import { isCellError, type CellError } from '../sheets/model'
 import { complexEquals } from './kinds/complex'
-import { dateEquals, orderSerial } from './kinds/date'
+import { dateEquals, zonedDifference } from './kinds/date'
 import { compareExact, exactAsFloat, exactEquals, exactToNumber } from './kinds/exact'
 import { compareQuantities, orderAmount, quantityEquals, unitsDiffer } from './kinds/quantity'
 import { exactText } from './value-text'
@@ -78,7 +78,7 @@ function numeric(value: Scalar): Numeric | null {
 	if (value === null) return 0
 	if (!isRich(value)) return null
 	if (value.kind === 'exact') return value
-	if (value.kind === 'date') return orderSerial(value, Date.now())
+	if (value.kind === 'date') return value.serial
 	if (value.kind === 'quantity' && value.unit === '') return value.value
 	return null
 }
@@ -104,6 +104,8 @@ const isComplex = (value: Scalar): boolean => isRich(value) && value.kind === 'c
  * @returns the answer, or the pending-conversion error for quantities in two units
  */
 export function equalValues(a: Scalar, b: Scalar): boolean | CellError {
+	const zoned = zonedOrder(a, b)
+	if (zoned !== undefined) return typeof zoned === 'number' ? zoned === 0 : zoned
 	const left = numeric(a)
 	const right = numeric(b)
 	if (left !== null && right !== null) return compareNumeric(left, right) === 0
@@ -145,6 +147,8 @@ export function compareValues(a: Scalar, b: Scalar): number | CellError {
 		if (!isRich(value) || value.kind === 'exact' || value.kind === 'date' || value.kind === 'quantity') continue
 		return err('#VALUE!', value.kind === 'complex' ? 'Complex numbers have no order: only = and <> compare them.' : `${kindName[value.kind]} have no order: only = and <> compare them.`)
 	}
+	const zoned = zonedOrder(a, b)
+	if (zoned !== undefined) return zoned
 	const left = numeric(a)
 	const right = numeric(b)
 	if (left !== null && right !== null) return compareNumeric(left, right)
@@ -156,6 +160,22 @@ export function compareValues(a: Scalar, b: Scalar): number | CellError {
 	const lone = quantityA ?? quantityB
 	if (lone && (left !== null || right !== null)) return unitsDiffer(lone.unit, '')
 	return typeRank(a) - typeRank(b)
+}
+
+/**
+ * The order of two dates when either has a time zone (`15:00 CET`): by the moments they mean (`kinds/date.ts`
+ * `zonedDifference`), so `17:00 CET` and `08:00 PST` are equal. Undefined when they aren't two dates or neither
+ * has a zone, for the other rules to answer.
+ * @returns -1, 0 or 1; #VALUE! when only one has a zone, as a date with none is in the device's own clock and
+ *   the answer would differ from device to device
+ *
+ * → NOTE: the total order (`orderValues`, for sorting) still reads their serials, the wall clocks: it may not fail.
+ */
+function zonedOrder(a: Scalar, b: Scalar): number | CellError | undefined {
+	if (!isRich(a) || !isRich(b) || a.kind !== 'date' || b.kind !== 'date' || (a.zone === undefined && b.zone === undefined)) return undefined
+	const apart = zonedDifference(a, b, Date.now())
+	if (apart === null) return err('#VALUE!', 'Only times that both have a time zone compare: write the zone of each, as in 17:00 CET < 10:00 EST.')
+	return Math.sign(apart)
 }
 
 /** The plural name of each rich kind that has no order, for messages. */

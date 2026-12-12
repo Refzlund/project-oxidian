@@ -9,14 +9,15 @@
 	→ KEY: a date plus or minus days stays a date; a date minus a date is a plain number of days. Any
 	  other arithmetic reads the dates as their serials, as Sheets does.
 	→ KEY: a time a note writes with a zone (`15:00 CET`) keeps it (`DateValue.zone`): moving it by days keeps
-	  its zone and wall clock, and two zoned values subtract and order by the moments they mean
-	  (`zonedDifference`, `orderSerial`), never by their wall clocks.
+	  its zone and wall clock (one moved off its day is put on today, `anchoredOnToday`), and two zoned values
+	  subtract and compare by the moments they mean (`zonedDifference`), never by their wall clocks. A zoned
+	  value moves only by a duration, and never meets a date with no zone: that one's clock is the device's.
 	→ NOTE: the written form is ISO (decision 7: the file means the same on every device). Cells show
 	  dates in the device's own short form through their number format (`value-text.ts`).
 */
 
-import { dateParts, dateSerial, parseDateTime } from '../../sheets/engine/dates'
-import { momentOf, zoneNamed } from '../units/time-zones'
+import { dateParts, parseDateTime } from '../../sheets/engine/dates'
+import { momentOf, todayInZoneOf, zoneNamed } from '../units/time-zones'
 import { dateValue, type DateValue } from '../value'
 
 /** Two digits, zero-padded. */
@@ -118,25 +119,34 @@ export function dateEquals(a: DateValue, b: DateValue): boolean {
 /**
  * The days from one date value to another when either has a time zone: between the moments they mean, so
  * `17:00 CET - 08:00 PST` is 0 (the same moment) and a difference across a change of daylight saving counts
- * the hours that really passed.
- * @param now - the moment it is now, which gives a time alone its date (`time-zones.ts` `momentOf`)
- * @returns the days `a` is after `b`; null when only one of them has a zone, which says nothing about how far
- *   apart they are
+ * the hours that really passed. Subtraction and comparison (`compare.ts`) both go through it.
+ *
+ * → KEY: a time alone is put on ONE date for both sides: the other side's date when it has one, else today in
+ *   `a`'s zone. Each on its own today would put them a day apart for the hours one zone has reached tomorrow
+ *   and the other hasn't.
+ * @param now - the moment it is now, which gives times alone their date
+ * @returns the days `a` is after `b`; null when only one of them has a zone (or this device doesn't know one),
+ *   which says nothing about how far apart they are
  */
 export function zonedDifference(a: DateValue, b: DateValue, now: number): number | null {
-	const from = momentOf(b, now)
-	const to = momentOf(a, now)
+	const day = a.part !== 'time' ? Math.floor(a.serial) : b.part !== 'time' ? Math.floor(b.serial) : todayInZoneOf(a, now)
+	if (day === null) return null
+	const from = momentOf(b, now, day)
+	const to = momentOf(a, now, day)
 	return from === null || to === null ? null : (to - from) / msPerDay
 }
 
 /**
- * The serial a date value orders by: a zoned one's moment in UTC, so `17:00 CET` and `08:00 PST` are equal and
- * a time in Tokyo comes before the same wall time in London; any other its own serial.
- * @param now - the moment it is now, which gives a time alone its date
+ * A zoned time alone that date arithmetic moved off its own day (`23:00 CET + 2 hours`), put on today's date in its
+ * zone, so it means tomorrow at 01:00 rather than a day of 1899; any other value as it is.
+ * @param before - the time before it was moved
+ * @param after - what `dateOperate` made of it
+ * @param now - the moment it is now, which gives the time its date
  */
-export function orderSerial(value: DateValue, now: number): number {
-	const at = value.zone === undefined ? null : momentOf(value, now)
-	return at === null ? value.serial : at / msPerDay + dateSerial(1970, 1, 1)
+export function anchoredOnToday(before: DateValue, after: DateValue, now: number): DateValue {
+	if (before.zone === undefined || before.part !== 'time' || after.part !== 'datetime') return after
+	const today = todayInZoneOf(before, now)
+	return today === null ? after : dateValue(today + after.serial, 'datetime', after.zone)
 }
 
 /** The operators date arithmetic does. */
