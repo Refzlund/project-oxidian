@@ -52,6 +52,17 @@ describe('in a note', () => {
 		expect(results('ODE(-$y, $y, $t, 0, D(1), 1) =')).toEqual([{ error: expect.stringContaining('Wrong number of arguments to D') }])
 	})
 
+	test("a bold equation's unknowns are the names it reads from outside, not those ODE or FINDROOT binds", () => {
+		const solved = (note: string) => evaluateNote(scan(note), context).answers.map(({ result }) => ('value' in result ? result.value : result))
+		// y(e) = e^(−e) is 1/2 at e = ln 2: $e is the one unknown; $y and $t are the ODE's own.
+		const [end] = solved('**INDEX(ODE(-$y, $y, $t, 0, 1, $e, 1), 3, 2) = 0.5**\nThen $e =')
+		expect(end as number).toBeCloseTo(Math.LN2, 8)
+		expect(solved('**FINDROOT($u^2 - $a, $u, 1) = 3**\nThen $a =')).toEqual([9])
+		// Outside the ODE, $y is the note's: the equation's unknown.
+		const [outside] = solved('**INDEX(ODE(-$y, $y, $t, 0, 1, 1, 1), 3, 2) + $y = 1**\nThen $y =')
+		expect(outside as number).toBeCloseTo(1 - Math.exp(-1), 8)
+	})
+
 	test("a note's own $t above doesn't fix the variable", () => {
 		expect(answers('**$t = 5**\nDSOLVE(2 * $y, $y, $t) =')).toEqual([' $C * EXP(2 $t)'])
 	})

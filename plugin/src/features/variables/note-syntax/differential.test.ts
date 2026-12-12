@@ -40,7 +40,7 @@ import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
-import { callsUnknownFunction, evaluate, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
+import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
 import { findQuery } from '../query'
 import type { ReferenceTarget } from '../reference'
 import { assignedExpression, parseEquation, scan } from '../scan'
@@ -641,11 +641,34 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 	for (const { item, key, value } of valued) {
 		const was = value(before)
 		const is = value(after)
+		// An equation that is solved on one side only is a difference too: what it solves for changed. A run of
+		// them solved now as one system (`fromSystem`) is that feature's, graded by `systems.test.ts`.
+		const solvedOnOneSide = key.startsWith('equation') && Boolean(was) !== Boolean(is)
+		const fromSystem = after.evaluation.assignments.some((a) => a.equation && a.start === item.start && a.fromSystem)
+		// Leaving bound names out can only let an equation be solved that wasn't, never the reverse.
+		const gainedByBoundNames = !was && Boolean(is) && leavesOutBoundNames(item)
+		if (solvedOnOneSide && !fromSystem && !gainedByBoundNames) {
+			problems.push(`${key}: ${was ? resultKey(was) : 'unsolved'} became ${is ? resultKey(is) : 'unsolved'}`)
+			continue
+		}
 		if (!was || !is || resultKey(was) === resultKey(is)) continue
 		if (valueChangeExplained(item, before, after, was, is)) continue
 		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
 	}
 	return problems
+}
+
+/**
+ * Whether an equation's unknowns changed only by leaving out names a function binds of its own (`freeVariablesOf`,
+ * ODE's $t, INTEGRAL's unknown), which the old copy counted as unknowns: then what it solves for changed.
+ */
+function leavesOutBoundNames(item: Item): boolean {
+	const [left, right] = [item.left, item.right].map((side) => (side === undefined ? null : parseStrict(side)))
+	if (!left || !right) return false
+	const difference: Node = { type: 'binary', op: '-', left, right, start: 0, end: 0 }
+	const all = variablesOf(difference, () => true)
+	const free = freeVariablesOf(difference, () => true)
+	return free.size < all.size && [...free].every((name) => all.has(name))
 }
 
 /**
@@ -828,6 +851,14 @@ describe('the old note parser against the new one', () => {
 		expect(newRun(system).scan.equations[1]).toMatchObject({ followsEquation: true })
 		expect(noteDifferences(oldRun(system), newRun(system))).toEqual([])
 		expect(noteDifferences(oldRun(system), newRun(system.replace('2**', '4**')))).not.toEqual([])
+		// An equation reading ODE's own $y and $t is now solved for $e alone: explained. One solved now with no
+		// bound name to leave out, or no longer solved, is caught.
+		const bound = '**INDEX(ODE(-$y, $y, $t, 0, 1, $e, 1), 3, 2) = 0.5**\nThen $e ='
+		expect([Boolean(oldRun(bound).evaluation.assignments[0]), Boolean(newRun(bound).evaluation.assignments[0])]).toEqual([false, true])
+		expect(noteDifferences(oldRun(bound), newRun(bound))).toEqual([])
+		expect(noteDifferences(newRun(bound), oldRun(bound)).some((problem) => problem.startsWith('equation 0: value'))).toBe(true)
+		const nowSolved = noteDifferences(oldRun('**$s = 1**\n**$q + $r = 3**'), newRun('**$r = 1**\n**$q + $r = 3**'))
+		expect(nowSolved).toContain('equation 11: unsolved became value 2  ')
 		// A formula gone because the cell it reads sits inside an equation is explained; one gone without one
 		// isn't, nor is one with an equation that reads no cell.
 		const hidden = '=DSOLVE(D($y, $t) == B1 * $y, $y, $t)'
