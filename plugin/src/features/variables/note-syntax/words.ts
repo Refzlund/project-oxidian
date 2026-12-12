@@ -12,8 +12,8 @@
 
 	→ KEY: a question in words is the WHOLE calculation, never words inside a sentence: the words are read
 	  only as the first token of a text, and `findQuery` (`query.ts`) takes such a calculation where it starts
-	  the line (after list markers and markup, or a table cell's border), or where nothing shorter in the
-	  sentence is a calculation. So "I spent half of 10 + 2 =" still answers `10 + 2`.
+	  the line (after list markers and markup, or a table cell's border), and nowhere else. So "I spent half
+	  of 10 + 2 =" still answers `10 + 2`.
 	→ GOTCHA: Tahoe's `double`, `twice` and `triple` (no `of`) are left out on purpose: a line often starts
 	  with a label word before its maths, and `Twice $m * 2 =` (a line in this repo's own tests) would answer
 	  4 × $m instead of $m * 2. Every form kept here needs its `of`.
@@ -105,7 +105,7 @@ export const words: Notation = {
 
 /**
  * Whether a tree holds a question in words (here or in `questions.ts`), which `findQuery` takes only at the
- * start of a line, or where nothing shorter is a calculation.
+ * start of a line.
  */
 export function holdsQuestionInWords(node: Node): boolean {
 	return (node.type === 'prefix' && node.op.startsWith(opName(''))) || childNodes(node).some(holdsQuestionInWords)

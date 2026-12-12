@@ -65,6 +65,7 @@ export const physicalConstants: readonly PhysicalConstant[] = [
 	{ symbol: 'G', name: 'Newtonian constant of gravitation', value: 6.6743e-11, unit: 'm^3/(kg·s^2)', symbols: [], names: ['gravitational constant', 'gravitation'] },
 	// Exact by convention (3rd CGPM, 1901).
 	{ symbol: 'g', name: 'standard acceleration of gravity', value: 9.80665, unit: 'm/s^2', symbols: ['gn', 'g_n'], names: ['standard gravity'] },
+	// The masses, ε₀, μ₀, R∞, a₀ and α are measured: each is CODATA 2018's value as listed, to its digits.
 	{ symbol: 'me', name: 'electron mass', value: 9.1093837015e-31, unit: 'kg', symbols: ['m_e'], names: ['electron mass'] },
 	{ symbol: 'mp', name: 'proton mass', value: 1.67262192369e-27, unit: 'kg', symbols: ['m_p'], names: ['proton mass'] },
 	{ symbol: 'mn', name: 'neutron mass', value: 1.67492749804e-27, unit: 'kg', symbols: ['m_n'], names: ['neutron mass'] },

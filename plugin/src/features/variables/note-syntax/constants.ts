@@ -9,8 +9,10 @@
 	→ KEY: only symbols with a subscript, `_` or `ħ`: the bare letters `c`, `h`, `G`, `e`, `k`, `R`, `F` and
 	  the Greek `σ` and `α` are words, units (`h` the hour) or a reader's own (`e` is Euler's number), so
 	  those constants are written `CONST("G")`.
-	→ NOTE: a symbol is read only whole: not inside a word or a `$variable` (`$m_e` stays the variable),
-	  and not followed by a letter, decimal digit or `_` (a superscript power may follow: `c₀²`).
+	→ NOTE: a symbol is read only as a whole token: not inside a `$variable` (`$m_e` stays the variable), and a
+	  word before it makes the text no maths. A calculation may still start after `_` (Markdown's italics), so
+	  the last words of `time_m_e =` ask for `m_e`, as `m_e/2 =` always asked for `e/2` before it. Nor is a
+	  symbol read when a letter, decimal digit or `_` follows it (a superscript power may: `c₀²`).
 	→ NOTE: the token is a `constant`, as `π` is, so a superscript power may follow (`c₀²`) and implicit ×
 	  after it (`m_e $v^2`); `notation.ts` makes the node (`constantNode`). Not before it: write `2 * m_e`.
 */

@@ -25,7 +25,7 @@
 	  is the most recent one. Holidays move with their rule (Thanksgiving is November's 4th Thursday).
 	→ NOTE: Tahoe also read `12/25` as month/day, the US way. That is left out: in Denmark and most of
 	  Europe `12/08` is the 12th of August, and the two readings would answer differently without a word.
-	→ NOTE: the holidays are Tahoe's, which are American, plus Easter; a holiday Oxidian doesn't know is no
+	→ NOTE: the holidays are Tahoe's, which are American (with Easter); a holiday Oxidian doesn't know is no
 	  date, so its question is no maths.
 */
 

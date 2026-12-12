@@ -35,6 +35,9 @@ describe('questions about dates', () => {
 		['days between Oct 1 and christmas', '280 d'],
 		['days between christmas and Oct 1', '280 d'],
 		['what day is christmas', 'Friday'],
+		['what day was Jan 1', 'Thursday'],
+		['what weekday is Jan 1', 'Friday'],
+		['date in 100000000 days', 'error 100000000 days from today is past the year 9999'],
 		['what day of the week does Oct 14 2027 fall on', 'Thursday'],
 		['when is thanksgiving', '2027-11-25'],
 		['when is easter', '2027-03-28'],
@@ -64,7 +67,9 @@ describe('questions about units', () => {
 		['feet per mile', '5280 ft'],
 		['days in a week', '7 d'],
 		['what is 5 km in mi', '3.10685596119 mi'],
-		['convert 5 km to mi', '3.10685596119 mi']
+		['convert 5 km to mi', '3.10685596119 mi'],
+		['What is 5 km in mi?', '3.10685596119 mi'],
+		['How long is 3 h in min?', '180 min']
 	])('%s: %s', (text, answer) => {
 		expect(shown(text)).toBe(answer)
 	})
@@ -72,7 +77,19 @@ describe('questions about units', () => {
 
 describe('what stays no question', () => {
 	test('a date or a unit the readers don’t know, or anything after the question, is no maths', () => {
-		for (const text of ['days until blah', 'cups in a banana', 'days to go: 5 + 3', 'what is 2 + 2', 'days until christmas + 1', '2 + days until christmas', 'days until 12/08'])
+		for (const text of [
+			'days until blah',
+			'cups in a banana',
+			'days to go: 5 + 3',
+			'what is 2 + 2',
+			'days until christmas + 1',
+			'2 + days until christmas',
+			'days until 12/08',
+			'km per h',
+			'2 + what is 5 km in mi',
+			'what is 5 km in mi? 2',
+			'what? is 5 km in mi'
+		])
 			expect(shown(text)).toBe('not maths')
 	})
 
@@ -80,7 +97,11 @@ describe('what stays no question', () => {
 		expect(findQuery('days to go: 5 + 3 =')?.expression).toBe('5 + 3')
 		expect(findQuery('what is 2 + 2 =')?.expression).toBe('2 + 2')
 		expect(findQuery('- days until christmas =')?.expression).toBe('days until christmas')
-		expect(findQuery('I wonder how many days until christmas =')?.expression).toBe('how many days until christmas')
+		// Only at the start: a sentence's last words can be a question too, about something the line never asked.
+		expect(findQuery('I wonder how many days until christmas =')).toBeNull()
+		for (const line of ['What is 5 km in mi =', 'What is 5 km in mi? =', '- How long is 3 h in min? ='])
+			expect(findQuery(line)?.expression).toBe(line.replace(/^- /, '').replace(/ =$/, ''))
+		for (const line of ['5 km in mi? =', '$dist km in mi =', '{{dist}} km in mi =', 'Tell me: how many cups in a gallon =']) expect(findQuery(line)).toBeNull()
 		expect(findQuery('Rent due: days until $due =')?.expression).toBe('$due')
 	})
 

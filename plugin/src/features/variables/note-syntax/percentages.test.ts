@@ -97,7 +97,7 @@ describe('a trailing percentage: `150 + 20%`', () => {
 })
 
 describe('a date takes no percentage', () => {
-	test.each(['2026-12-24 + 20%', '2026-12-24 - 5%', '20% of 2026-12-24', '50% of TODAY()', '150 + $when%'])('%s is an error', (text) => {
+	test.each(['2026-12-24 + 20%', '2026-12-24 - 5%', '20% of 2026-12-24', '50% of TODAY()', '150 + $when%', '$when% of 150'])('%s is an error', (text) => {
 		expect(shown(text)).toBe('error A date takes no percentage: add or take away days instead, as in 2026-12-24 + 3')
 	})
 

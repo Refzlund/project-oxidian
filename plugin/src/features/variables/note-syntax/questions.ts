@@ -20,8 +20,9 @@
 
 	→ KEY: a question is read only as the first token of a text, and only when the WHOLE text is one, with
 	  a date or units the readers know: `days to go: 5 + 3` is no question (`go: 5 + 3` is no date), so its
-	  line answers `5 + 3`, as before. `findQuery` takes a question like the other questions in words
-	  (`readsLikeProse`): where it starts the line, or where nothing shorter is a calculation.
+	  line answers `5 + 3`, as before. `findQuery` takes a question only where it starts the line: the last
+	  words of a sentence can be a question too (`5 km in mi?` ends in `km in mi`, 1 mi in km), which would
+	  answer something the line never asked.
 	→ NOTE: Tahoe also took `into` and `as` for a conversion (`5 km into miles`); here a conversion is the
 	  units notation's own `in`/`to` (`5 km in mi`), so `what is 2 + 2` is no question (its line answers
 	  `2 + 2`, as before) and the words add nothing a conversion doesn't already read.
@@ -57,6 +58,9 @@ interface Question {
 /** A date part's day, or null; `past` reads a date without a year as the last one. */
 const dayIn = (words: string, today: CalendarDay, past = false) => spokenDate(words, today, past)
 
+/** The serial of 31 December 9999, the last day a date answer can be. */
+const latestSerial = serialOf({ year: 9999, month: 12, day: 31 })
+
 /** A fixed day for checking a part is a date at all (which day it is doesn't matter for that). */
 const anyDay: CalendarDay = { year: 2026, month: 1, day: 1 }
 
@@ -86,7 +90,11 @@ const questions: readonly Question[] = [
 		ask: 'date in',
 		words: "(?:what(?:['’]s| is) the date |what date is |date )in (\\d+) (days?|weeks?)",
 		reads: () => true,
-		answer: ([count, unit], today) => ({ value: dateValue(serialOf(today) + Number(count) * (/^week/i.test(unit) ? 7 : 1), 'date') })
+		answer: ([count, unit], today) => {
+			const serial = serialOf(today) + Number(count) * (/^week/i.test(unit) ? 7 : 1)
+			// Past year 9999 no calendar answers (as Sheets' DATE refuses it).
+			return serial <= latestSerial ? { value: dateValue(serial, 'date') } : { error: `${count} ${unit} from today is past the year 9999` }
+		}
 	},
 	{
 		ask: 'when is',
@@ -119,8 +127,15 @@ const questions: readonly Question[] = [
 		answer: ([first, second], today) => withDay(first, today, false, (a) => withDay(second, today, false, (b) => ({ value: quantity(Math.abs(daysFrom(a, b)), 'd') })))
 	},
 	{
+		// Asked in the past tense, a date without a year is the last one: `what day was Jan 1`.
+		ask: 'what day was',
+		words: 'what (?:day|weekday)(?: of the week)? was (.+?)',
+		reads: allDates,
+		answer: ([date], today) => withDay(date, today, true, (day) => ({ value: dayNames[weekdayIndex(serialOf(day))] }))
+	},
+	{
 		ask: 'what day is',
-		words: 'what (?:day|weekday)(?: of the week)? (?:is|was|will be|does) (.+?)(?: (?:fall|land) on)?',
+		words: 'what (?:day|weekday)(?: of the week)? (?:is|will be|does) (.+?)(?: (?:fall|land) on)?',
 		reads: allDates,
 		answer: ([date], today) => withDay(date, today, false, (day) => ({ value: dayNames[weekdayIndex(serialOf(day))] }))
 	},
@@ -163,7 +178,7 @@ const questionReader: TokenReader = {
 	}
 }
 
-/** The words before a conversion (`what is 5 km in mi`, `convert 5 km to mi`): Tahoe's, before a number. */
+/** The words before a conversion (`what is 5 km in mi?`, `convert 5 km to mi`): Tahoe's, before a number. */
 const conversionWords = /(?:how\s+(?:far|much|long|heavy|big|tall|hot|cold)\s+is|what\s+is|what['’]s|convert)\s+(?=[-\d.$\\])/iuy
 
 /** The conversion's words, only as the first token of a text. */
@@ -175,6 +190,20 @@ const conversionReader: TokenReader = {
 		return conversionWords.test(text) ? { kind: 'operator', op: opName('what is'), start: at, end: conversionWords.lastIndex } : null
 	}
 }
+
+/** The `?`, `!` or `.` ending a conversion asked in words, which nothing else reads: one token, at the text's end. */
+const askedReader: TokenReader = {
+	order: 57,
+	read({ text }, at, before) {
+		const words = before[0]
+		if (words?.kind !== 'operator' || words.op !== opName('what is')) return null
+		asked.lastIndex = at
+		return asked.test(text) ? { kind: 'punctuation', char: '?', start: at, end: text.trimEnd().length } : null
+	}
+}
+
+/** A run of `?`, `!` or `.` and then only spaces to the end. */
+const asked = /[?!.]+\s*$/y
 
 /** A part as a text node in its place. */
 const partNode = (part: QuestionPart): Node => ({ type: 'string', value: part.text, start: part.start, end: part.end })
@@ -196,7 +225,9 @@ const prefix: PrefixRule[] = [
 		symbol: opName('what is'),
 		parse(token, parser) {
 			const operand = parser.expression(0)
-			return operand?.type === 'convert' ? { type: 'prefix', op: opName('what is'), operand, start: token.start, end: operand.end } : null
+			if (operand?.type !== 'convert') return null
+			const mark = parser.take('?')
+			return { type: 'prefix', op: opName('what is'), operand, start: token.start, end: mark?.end ?? operand.end }
 		}
 	}
 ]
@@ -225,4 +256,4 @@ const evaluators: NodeEvaluator[] = [
 ]
 
 /** Questions about dates and units, in words. */
-export const questionsInWords: Notation = { name: 'questions', readers: [questionReader, conversionReader], prefix, evaluators }
+export const questionsInWords: Notation = { name: 'questions', readers: [questionReader, conversionReader, askedReader], prefix, evaluators }
