@@ -145,7 +145,9 @@ describe('in a note', () => {
 	test('wrong arguments say so', async () => {
 		expect(await answer('SUBS($x^2, $x, 3, $y) =')).toBe('error: SUBS takes the expression, then each unknown followed by its value.')
 		expect(await answer('SUBS($x^2, $x) =')).toBe('error: Wrong number of arguments to SUBS. Expected at least 3 arguments, but got 2 arguments.')
-		expect(await answer('**$x = 2**\n\nSUBS($x^2, $x, 3) =')).toBe('error: SUBS needs an unknown here, but $x has a value at this place.')
+		// The unknown is SUBS's own in the expression, whatever the note assigns; the value is the note's.
+		expect(await answer('**$x = 2**\n\nSUBS($x^2, $x, 3) =')).toBe('9')
+		expect(await answer('**$x = 2**\n\nSUBS($x^2, $x, $x + 1) =')).toBe('9')
 		expect(await answer('COLLECT($x^2, 2) =')).toBe('error: COLLECT needs an unknown such as $x here.')
 		expect(await answer('SUBS($x + $y, $x, 1, $x, 2) =')).toBe('error: SUBS is given $x twice.')
 		expect(await answer('SIMPLIFY("a" + $x) =')).toBe('error: "a" is text, which can\'t be part of an expression.')

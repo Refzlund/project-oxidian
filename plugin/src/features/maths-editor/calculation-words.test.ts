@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readLatex } from '../variables/latex/read'
-import { functionLatex, keywordLatex, plainFunctionWords, type TypedWord, unitLatex } from './calculation-words'
+import { functionLatex, keywordLatex, plainFunctionWords, type TypedWord, unitLatex, unitSlash } from './calculation-words'
 
 /*
 	What a typed word becomes so the calculations read it (`calculation-words.ts`): the decisions alone,
@@ -81,6 +81,38 @@ describe('units', () => {
 		// The day, which the reader reads as a differential: left as typed.
 		expect(unitLatex(word('d', ' ', '5'))).toBeNull()
 		expect(unitLatex(word('d', ' ', '5\\,\\mathrm{h}\\text{ in }'))).toBeNull()
+	})
+
+	test('after a unit’s slash: what it is per, one letter too, glued to the slash', () => {
+		expect(unitLatex(word('h', ' ', '100\\,\\mathrm{km}/', false))).toBe('\\mathrm{h}')
+		expect(unitLatex(word('s', '^', '9.8\\,\\mathrm{m}/', false))).toBe('\\mathrm{s}')
+		expect(unitLatex(word('m', ' ', '3\\,\\mathrm{kg}^2/', false))).toBe('\\mathrm{m}')
+		// Not on the pause, and no word that is no unit, nor the day.
+		expect(unitLatex(word('h', null, '100\\,\\mathrm{km}/', false))).toBeNull()
+		expect(unitLatex(word('x', ' ', '100\\,\\mathrm{km}/', false))).toBeNull()
+		expect(unitLatex(word('d', ' ', '100\\,\\mathrm{km}/', false))).toBeNull()
+		// A slash after no unit is no unit's: `1/s` stays letters.
+		expect(unitLatex(word('s', ' ', '1/', false))).toBeNull()
+	})
+})
+
+describe('a unit’s slash', () => {
+	test('a `/` right after a unit the calculations read, with or without a power', () => {
+		expect(unitSlash('100\\,\\mathrm{km}')).toBe(true)
+		expect(unitSlash('9.8\\,\\mathrm{m}/\\mathrm{s}')).toBe(true)
+		expect(unitSlash('3\\,\\mathrm{m}^2')).toBe(true)
+		expect(unitSlash('3\\,\\mathrm{m}^{3}')).toBe(true)
+		expect(unitSlash('5\\,\\mathrm{km}\\text{ to }\\mathrm{m}')).toBe(true)
+	})
+
+	test('nowhere else: a number, a letter, a bracket, the differential, a function’s name', () => {
+		expect(unitSlash('1')).toBe(false)
+		expect(unitSlash('x')).toBe(false)
+		expect(unitSlash('\\left(a+b\\right)')).toBe(false)
+		expect(unitSlash('\\int x\\,\\mathrm{d}')).toBe(false)
+		expect(unitSlash('\\operatorname{\\mathrm{SOLVE}}')).toBe(false)
+		expect(unitSlash('\\mathrm{hello}')).toBe(false)
+		expect(unitSlash('')).toBe(false)
 	})
 })
 

@@ -54,8 +54,25 @@ describe('Reading view: answers to maths regions', () => {
 		)
 	})
 
-	test('an answer that is an error shows nothing, as for any calculation', () => {
-		expect(render('$\\int_0^1 x \\, dx$ =', `<p>${maths('∫x dx')} =</p>`)).toBe(`<p>${maths('∫x dx')} =</p>`)
+	test('an answer that is an error shows a muted ?, its reason on hover, as for any calculation', () => {
+		const marker = (reason: string) => `<span class="oxidian-answer oxidian-answer--notice" aria-label="${reason}"> ?</span>`
+		expect(render('$2E$ =', `<p>${maths('2E')} =</p>`)).toBe(`<p>${maths('2E')} =${marker('$E is not assigned above this line')}</p>`)
+	})
+
+	test('a formula asking with its own = gets its answer after the maths; typeset maths ending in = gets nothing', () => {
+		expect(render('$\\frac12=$', `<p>${maths('½=')}</p>`)).toBe(`<p>${maths('½=')}<span class="oxidian-answer"> 0.5</span></p>`)
+		expect(render('$1/2=$ ', `<p>${maths('1/2=')} </p>`)).toBe(`<p>${maths('1/2=')}<span class="oxidian-answer"> 0.5</span> </p>`)
+		expect(render('$f(x)=$', `<p>${maths('f(x)=')}</p>`)).toBe(`<p>${maths('f(x)=')}</p>`)
+		expect(render('$E=mc^2$', `<p>${maths('E=mc²')}</p>`)).toBe(`<p>${maths('E=mc²')}</p>`)
+	})
+
+	test('a calculation with a formula inside gets its answer after its own =', () => {
+		expect(render('$\\frac12$ + 1 =', `<p>${maths('½')} + 1 =</p>`)).toBe(`<p>${maths('½')} + 1 =<span class="oxidian-answer"> 1.5</span></p>`)
+		expect(render('EXACTLY($\\frac12*\\frac13$) =', `<p>EXACTLY(${maths('½·⅓')}) =</p>`)).toBe(
+			`<p>EXACTLY(${maths('½·⅓')}) =<span class="oxidian-answer"> 1/6</span></p>`
+		)
+		// Rendered text after the maths that isn't the note's is no place for it.
+		expect(render('$\\frac12$ + 1 =', `<p>${maths('½')} + 2 =</p>`)).toBe(`<p>${maths('½')} + 2 =</p>`)
 	})
 
 	test('maths not followed by = alone gets nothing, and answers are never paired with the wrong maths', () => {
