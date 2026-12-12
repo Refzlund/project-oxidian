@@ -11,8 +11,9 @@
 
 	→ KEY: the differences allowed are the design's own: an exact value is read as text as its exact text
 	  (`1/3`, design §1.4), so a text answer, and any answer of `&` or a Text function (LEN, FIND…), may
-	  differ; and an answer that overflows as a float (`#NUM!`) may be an exact one past a float's range.
-	  Errors compare by code and complex answers by their parts.
+	  differ; an answer that overflows as a float (`#NUM!`) may be an exact one past a float's range; and a
+	  number-theory function (ISPRIME…) that refuses a decimal past 2^53 (`#NUM!`: its digits are lost) may
+	  answer inside, where the number is exact. Errors compare by code and complex answers by their parts.
 	→ NOTE: the comparator is checked against a pair that does differ first, so it can't only ever pass.
 */
 
@@ -25,6 +26,7 @@ import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import { err, isRange } from '../../sheets/engine/values'
 import { isCellError } from '../../sheets/model'
 import { exactToNumber } from '../kinds/exact'
+import { numberTheoryNames } from './number-theory'
 import { isRich } from '../value'
 
 /** A context with a fixed clock, fixed randomness and a 2×2 range for every reference. */
@@ -105,18 +107,29 @@ function readsText(text: string): boolean {
 	return node !== null && walk(node)
 }
 
+/** Whether a calculation calls a number-theory function, which refuses a decimal past 2^53 and takes an exact one. */
+function callsNumberTheory(text: string): boolean {
+	const parsed = text.startsWith('=') ? parseFormula(text) : null
+	const node = parsed ? (parsed.ok ? parsed.node : null) : parseStrict(text)
+	const walk = (part: Node): boolean => (part.type === 'call' && numberTheoryNames.has(part.name)) || childNodes(part).some(walk)
+	return node !== null && walk(node)
+}
+
 /**
  * Whether a difference is the design's own (see the header), element by element: text where text was, any
- * answer of a calculation that reads values as text (`readsText`), or an overflow (an error outside) that is a
- * number past a float's range inside.
+ * answer of a calculation that reads values as text (`readsText`), an overflow (an error outside) that is a
+ * number past a float's range inside, or a number-theory function's `#NUM!` for lost digits that answers inside.
  */
 function designed(text: string, outside: unknown, inside: unknown): boolean {
 	if (readsText(text)) return true
+	const lostDigits = callsNumberTheory(text)
 	const element = (a: unknown, b: unknown): boolean => {
 		if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => element(x, b[i]))
 		if (typeof a === 'string' && typeof b === 'string') return true
-		const overflow = isPart(a, 'error') && (a.error === '#NUM!' || a.error === 'note') && typeof b === 'number' && !Number.isFinite(b)
-		return agree(a, b) || overflow
+		const refused = isPart(a, 'error') && (a.error === '#NUM!' || a.error === 'note')
+		const overflow = refused && typeof b === 'number' && !Number.isFinite(b)
+		const madeExact = refused && lostDigits && !isPart(b, 'error')
+		return agree(a, b) || overflow || madeExact
 	}
 	return element(outside, inside)
 }
@@ -217,6 +230,11 @@ describe('inside EXACTLY against outside', () => {
 		expect(designed('IMSQRT(-4)', plain(noteValue('IMSQRT(-4)')), plain(noteValue('IMSQRT(-1)')))).toBe(false)
 		expect(designed('=X()', { error: '#NUM!' }, 5)).toBe(false)
 		expect(designed('=X()', { error: '#NUM!' }, Number.POSITIVE_INFINITY)).toBe(true)
+		// A number-theory function refusing a decimal past 2^53 may answer inside; it may not change an answer.
+		expect(designed('ISPRIME(2^61 - 1)', { error: 'note' }, true)).toBe(true)
+		expect(designed('=ISPRIME(2^61 - 1)', { error: '#NUM!' }, true)).toBe(true)
+		expect(designed('=ISPRIME(7)', false, true)).toBe(false)
+		expect(designed('=ISPRIME(7)', { error: '#NUM!' }, { error: '#VALUE!' })).toBe(false)
 	})
 
 	test('every function, formula and calculation answers the same number inside EXACTLY', () => {
