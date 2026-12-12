@@ -1,0 +1,240 @@
+import { describe, expect, mock, test } from 'bun:test'
+import { StateField } from '@codemirror/state'
+import { Window } from 'happy-dom'
+import { startThread, reply } from '@oxidian/comments/ops'
+import { appendLines, readLines } from '@oxidian/comments/section'
+import { defaultSettings } from '../../../settings/settings'
+import type { CommentWrite, Draft } from '../host'
+
+/*
+	The Live Preview host in a real editor (happy-dom): adding a comment is one undo step; a reply never is,
+	without sync (the editor's history) and with sync (two Y.Docs, yCollab and Yjs's undo, through
+	`writeUntrackedTo`); and "Add comment" is offered only where a comment may go.
+*/
+
+// Obsidian's Live Preview flag, always on (as the formatting tests: Bun shares module mocks between files).
+const livePreview = StateField.define<boolean>({ create: () => true, update: (v) => v })
+mock.module('obsidian', () => ({
+	editorLivePreviewField: livePreview,
+	editorInfoField: livePreview,
+	setIcon: () => {},
+	Menu: class {},
+	Modal: class {},
+	Notice: class {},
+	TFile: class {},
+	TFolder: class {},
+	getLinkpath: (linktext: string) => linktext.split(/[#^|]/)[0].trim()
+}))
+
+// A real editor needs a DOM: happy-dom's, as globals, before CodeMirror's view is loaded.
+const window = new Window()
+Object.assign(globalThis, {
+	window,
+	Window,
+	document: window.document,
+	navigator: window.navigator,
+	MutationObserver: window.MutationObserver,
+	getComputedStyle: window.getComputedStyle.bind(window),
+	requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+	cancelAnimationFrame: clearTimeout
+})
+const { EditorView } = await import('@codemirror/view')
+const { EditorState } = await import('@codemirror/state')
+const { history, undo } = await import('@codemirror/commands')
+const Y = await import('yjs')
+const { Awareness } = await import('y-protocols/awareness')
+const { yCollab } = await import('y-codemirror.next')
+const { formattingExtension } = await import('../../formatting/live-preview')
+const { markNotation } = await import('../../formatting/format-section')
+const { commentThreadAction } = await import('../../formatting/format-bar')
+const { writeUntrackedTo } = await import('../../sync/editor-binding')
+const { addComment, canAddComment, noteComments, noteHostOf } = await import('./note-host')
+type NoteHost = import('./note-host').NoteHost
+type View = InstanceType<typeof EditorView>
+
+const options = { wysiwyg: () => defaultSettings.wysiwyg, textStyles: () => defaultSettings.textStyles }
+const me = { by: 'p1', name: 'Ada' }
+let ids = 0
+const makeId = () => `id${String(++ids).padStart(6, '0')}`
+
+/** A note editor with comments, and what its host asked of the UI. */
+function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }) {
+	const drafts: Draft[] = []
+	const told: string[] = []
+	const services = {
+		settings: () => defaultSettings.comments,
+		gate: () => null,
+		color: () => '#ff0000',
+		writeUntracked: (view: View, edits: readonly { from: number; to: number; insert: string }[]) => writeUntrackedTo(view, sync?.ytext ?? null, edits),
+		startUndoStep: () => sync?.undo.stopCapturing(),
+		tell: (message: string) => void told.push(message),
+		attach: () => () => {},
+		draft: (_host: NoteHost, draft: Draft) => void drafts.push(draft),
+		open: () => {},
+		hover: () => {},
+		noteOf: () => ({ path: 'Note.md', owner: {} })
+	}
+	const extensions = [livePreview, markNotation.of('marks'), formattingExtension(options), noteComments(services)]
+	if (sync) extensions.push(yCollab(sync.ytext, new Awareness(sync.ytext.doc!), { undoManager: sync.undo }))
+	else extensions.push(history())
+	const view = new EditorView({ state: EditorState.create({ doc, extensions }), parent: window.document.body as unknown as HTMLElement })
+	return { view, drafts, told, services }
+}
+
+/** Waits for the host the plugin makes once the editor is known (a microtask later). */
+async function hostOf(view: View): Promise<NoteHost> {
+	await Promise.resolve()
+	const host = noteHostOf(view)
+	if (!host) throw new Error('no note host')
+	return host
+}
+
+/** Selects `word` (its first occurrence) in the editor. */
+function select(view: View, word: string) {
+	const from = view.state.doc.toString().indexOf(word)
+	view.dispatch({ selection: { anchor: from, head: from + word.length } })
+}
+
+/** The write the store makes for a new thread (`FileThreads.start`). */
+function startWrite(draft: Draft, text: string): { write: CommentWrite; thread: string } {
+	const { threadId, lines } = startThread(me, text, '2026-12-12T10:00:00.000Z', makeId)
+	return { thread: threadId, write: { section: (current) => [appendLines(current, lines)], anchor: { kind: 'add', thread: threadId, draft }, undoable: true } }
+}
+
+/** The write the store makes for a reply (`FileThreads.reply`). */
+const replyWrite = (thread: string, text: string): CommentWrite => ({
+	section: (current) => [appendLines(current, [reply(me, thread, text, '2026-12-12T10:05:00.000Z', makeId)])],
+	undoable: false
+})
+
+/** Types `text` at the end of the note's first line, as the keyboard does. */
+function typeAtFirstLineEnd(view: View, text: string) {
+	const at = view.state.doc.line(1).to
+	view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, userEvent: 'input.type' })
+}
+
+describe('adding a comment', () => {
+	test('opens a draft on the selection, and writing it is one undo step', async () => {
+		const { view, drafts } = noteEditor('Hello world')
+		const host = await hostOf(view)
+		select(view, 'world')
+		expect(addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })).toBe(true)
+		const { write, thread } = startWrite(drafts[0], 'Check this')
+		await host.write(write)
+
+		const text = view.state.doc.toString()
+		expect(text.startsWith(`Hello <oc-${thread}>world</oc-${thread}>`)).toBe(true)
+		expect(readLines(text).map((line) => line.type)).toEqual(['thread', 'message'])
+		expect(host.text()).toBe(text)
+
+		undo(view)
+		expect(view.state.doc.toString()).toBe('Hello world')
+		view.destroy()
+	})
+
+	test('the tags land on the selected words even when the text before them changed meanwhile', async () => {
+		const { view, drafts } = noteEditor('Hello world')
+		const host = await hostOf(view)
+		select(view, 'world')
+		addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		view.dispatch({ changes: { from: 0, insert: 'Oh. ' }, userEvent: 'input.type' })
+		const { write, thread } = startWrite(drafts[0], 'Hi')
+		await host.write(write)
+		expect(view.state.doc.toString().startsWith(`Oh. Hello <oc-${thread}>world</oc-${thread}>`)).toBe(true)
+		view.destroy()
+	})
+
+	test('is refused, with the reason, in code, maths, the frontmatter and headings', async () => {
+		const { view, told } = noteEditor('---\ntitle: A\n---\n# Heading\n```\ncode\n```\n$$\nx\n$$\ntext')
+		await hostOf(view)
+		const services = { draft: () => {}, tell: (m: string) => void told.push(m), settings: () => defaultSettings.comments }
+		for (const word of ['title', 'Heading', 'code', 'x\n']) {
+			select(view, word)
+			expect(canAddComment(view, defaultSettings.comments)).toBe(false)
+			expect(view.state.facet(commentThreadAction)!.available(view)).toBe(false)
+			expect(addComment(view, services)).toBe(false)
+		}
+		expect(told).toHaveLength(4)
+		select(view, 'text')
+		expect(canAddComment(view, defaultSettings.comments)).toBe(true)
+		view.destroy()
+	})
+})
+
+describe('a reply stays out of undo', () => {
+	test('without sync: Ctrl+Z after a reply takes back the typing, not the reply', async () => {
+		const { view, drafts } = noteEditor('Hello world')
+		const host = await hostOf(view)
+		select(view, 'world')
+		addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		const { write, thread } = startWrite(drafts[0], 'First')
+		await host.write(write)
+		typeAtFirstLineEnd(view, '!')
+		await host.write(replyWrite(thread, 'A reply'))
+		expect(readLines(view.state.doc.toString()).filter((line) => line.type === 'message')).toHaveLength(2)
+
+		undo(view)
+		const text = view.state.doc.toString()
+		expect(text.split('\n')[0]).toBe(`Hello <oc-${thread}>world</oc-${thread}>`)
+		expect(readLines(text).some((line) => line.type === 'message' && line.text === 'A reply')).toBe(true)
+		view.destroy()
+	})
+
+	test('with sync: through the Y.Text, Yjs’s undo takes back the typing, not the reply, on both devices', async () => {
+		const mine = new Y.Doc()
+		const theirs = new Y.Doc()
+		mine.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(theirs, update, 'remote'))
+		theirs.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(mine, update, 'remote'))
+		const ytext = mine.getText('note')
+		ytext.insert(0, 'Hello world')
+		const undoManager = new Y.UndoManager(ytext)
+		const { view, drafts } = noteEditor('Hello world', { ytext, undo: undoManager })
+		const host = await hostOf(view)
+		const theirText = () => theirs.getText('note').toString()
+
+		select(view, 'world')
+		addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		const { write, thread } = startWrite(drafts[0], 'First')
+		await host.write(write)
+		expect(theirText()).toBe(view.state.doc.toString())
+
+		typeAtFirstLineEnd(view, '!')
+		undoManager.stopCapturing()
+		await host.write(replyWrite(thread, 'A reply'))
+		expect(view.state.doc.toString()).toBe(ytext.toString())
+		expect(theirText()).toContain('A reply')
+
+		undoManager.undo()
+		for (const text of [view.state.doc.toString(), theirText()]) {
+			expect(text.split('\n')[0]).toBe(`Hello <oc-${thread}>world</oc-${thread}>`)
+			expect(text).toContain('A reply')
+		}
+
+		// The comment itself: one more step takes back its tags and its first lines together. (The reply, never in
+		// undo, is left behind without its section: see the unit's report.)
+		undoManager.undo()
+		expect(view.state.doc.toString().startsWith('Hello world')).toBe(true)
+		expect(view.state.doc.toString()).not.toContain('<oc-')
+		expect(view.state.doc.toString()).not.toContain('First')
+		expect(theirText()).not.toContain('First')
+		view.destroy()
+	})
+})
+
+describe('deleting the commented text', () => {
+	test('detaches the thread (its lines stay); undo brings the anchor back', async () => {
+		const { view, drafts } = noteEditor('Hello world and more')
+		const host = await hostOf(view)
+		select(view, 'world')
+		addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		const { write, thread } = startWrite(drafts[0], 'First')
+		await host.write(write)
+		const line = view.state.doc.line(1)
+		view.dispatch({ changes: { from: line.from + 'Hello '.length, to: line.to - ' and more'.length }, userEvent: 'delete.selection' })
+		expect(view.state.doc.line(1).text).toBe('Hello  and more')
+		expect(readLines(view.state.doc.toString()).some((l) => l.id === thread)).toBe(true)
+		undo(view)
+		expect(view.state.doc.line(1).text).toBe(`Hello <oc-${thread}>world</oc-${thread}> and more`)
+		view.destroy()
+	})
+})
