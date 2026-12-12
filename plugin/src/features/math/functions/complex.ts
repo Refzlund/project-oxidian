@@ -81,9 +81,9 @@ function answerUnit(args: readonly ComplexArgument[], fn: string): ImaginaryUnit
 function inForm(answer: Complex | CellError, unit: ImaginaryUnit | CellError, sheets: boolean, fn: string): Scalar {
 	if (isCellError(answer)) return answer
 	if (isCellError(unit)) return unit
-	const finite = finiteAnswer(answer, fn)
-	if (isCellError(finite)) return finite
-	return sheets ? sheetsComplexText(finite, unit, numberToText) : finite
+	const checked = finiteAnswer(answer, fn)
+	if (isCellError(checked)) return checked
+	return sheets ? sheetsComplexText(checked, unit, numberToText) : checked
 }
 
 /** The upper-case name in a signature (`IMSQRT(complex_number)` → `IMSQRT`). */

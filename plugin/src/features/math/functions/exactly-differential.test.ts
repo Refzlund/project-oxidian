@@ -11,7 +11,8 @@
 
 	→ KEY: the differences allowed are the design's own: an exact value is read as text as its exact text
 	  (`1/3`, design §1.4), so a text answer, and any answer of `&` or a Text function (LEN, FIND…), may
-	  differ; and an answer that overflows as a float (`#NUM!`) may have an exact one.
+	  differ; and an answer that overflows as a float (`#NUM!`) may be an exact one past a float's range.
+	  Errors compare by code and complex answers by their parts.
 	→ NOTE: the comparator is checked against a pair that does differ first, so it can't only ever pass.
 */
 
@@ -61,22 +62,33 @@ function noteValue(text: string): unknown {
 	return 'error' in result ? noteError : result.value
 }
 
-/** A value as comparable plain data: an exact value as its float, an error as its code, a range as its values. */
+/**
+ * A value as comparable plain data: an exact value as its float, a complex one as its parts, an error as
+ * `{ error: code }` (a note's as `{ error: 'note' }`, its message being no code), a range as its values.
+ */
 function plain(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(plain)
-	if (isRich(value)) return value.kind === 'exact' ? exactToNumber(value) : `${value.kind}`
-	if (isCellError(value)) return value.error
+	if (value === noteError) return { error: 'note' }
+	if (isRich(value)) {
+		if (value.kind === 'exact') return exactToNumber(value)
+		return value.kind === 'complex' ? { re: value.re, im: value.im } : value.kind
+	}
+	if (isCellError(value)) return { error: value.error }
 	if (typeof value === 'object' && value !== null && 'kind' in value && isRange(value as never)) return plain((value as unknown as { values: unknown }).values)
-	if (value === noteError) return 'error'
 	return value
 }
 
-/** Whether two plain answers agree: numbers within 1e-9 (relative), anything else equal. */
+/** Whether two plain answers agree: numbers (and complex parts) within 1e-9, relative; errors by code; anything else equal. */
 function agree(a: unknown, b: unknown): boolean {
 	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => agree(x, b[i]))
 	if (typeof a === 'number' && typeof b === 'number') return a === b || Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a))
+	if (isPart(a, 're') && isPart(b, 're')) return agree(a.re, b.re) && agree(a.im, b.im)
+	if (isPart(a, 'error') && isPart(b, 'error')) return a.error === b.error
 	return a === b
 }
+
+/** Whether a plain answer is an object with this key (a complex number's parts, an error's code). */
+const isPart = <K extends string>(value: unknown, key: K): value is Record<K | 'im', unknown> => typeof value === 'object' && value !== null && !Array.isArray(value) && key in value
 
 /**
  * Whether a formula or calculation reads a value as text: it joins with `&` or calls a Text function (LEN,
@@ -95,15 +107,16 @@ function readsText(text: string): boolean {
 
 /**
  * Whether a difference is the design's own (see the header), element by element: text where text was, any
- * answer of a calculation that reads values as text (`readsText`), or an overflow (`#NUM!`) made exact.
+ * answer of a calculation that reads values as text (`readsText`), or an overflow (an error outside) that is a
+ * number past a float's range inside.
  */
 function designed(text: string, outside: unknown, inside: unknown): boolean {
 	if (readsText(text)) return true
 	const element = (a: unknown, b: unknown): boolean => {
 		if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => element(x, b[i]))
 		if (typeof a === 'string' && typeof b === 'string') return true
-		// A note's overflow is its error message (`plain` makes it `error`); its exact answer may be past a float.
-		return agree(a, b) || ((a === '#NUM!' || a === 'error') && typeof b === 'number')
+		const overflow = isPart(a, 'error') && (a.error === '#NUM!' || a.error === 'note') && typeof b === 'number' && !Number.isFinite(b)
+		return agree(a, b) || overflow
 	}
 	return element(outside, inside)
 }
@@ -190,7 +203,7 @@ beforeAll(async () => {
 })
 
 describe('inside EXACTLY against outside', () => {
-	test('the comparator notices a formula whose answer changed', () => {
+	test('the comparator notices a formula whose answer changed, and excuses only what the design allows', () => {
 		expect(differences(['=1'], [])).toEqual([])
 		const changed = (text: string) => {
 			const [a, b] = [plain(formulaValue(text)), plain(formulaValue('=2'))]
@@ -198,6 +211,12 @@ describe('inside EXACTLY against outside', () => {
 		}
 		expect(changed('=1')).toBe(false)
 		expect(changed('=2')).toBe(true)
+		// An error is told apart by its code, a complex answer by its parts, and only an overflow is excused.
+		expect(designed('=X()', plain(formulaValue('=NA()')), plain(formulaValue('=1/0')))).toBe(false)
+		expect(designed('=X()', plain(formulaValue('=NA()')), 'text')).toBe(false)
+		expect(designed('IMSQRT(-4)', plain(noteValue('IMSQRT(-4)')), plain(noteValue('IMSQRT(-1)')))).toBe(false)
+		expect(designed('=X()', { error: '#NUM!' }, 5)).toBe(false)
+		expect(designed('=X()', { error: '#NUM!' }, Number.POSITIVE_INFINITY)).toBe(true)
 	})
 
 	test('every function, formula and calculation answers the same number inside EXACTLY', () => {

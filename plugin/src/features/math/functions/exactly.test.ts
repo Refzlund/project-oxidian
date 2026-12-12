@@ -79,6 +79,8 @@ describe('literals inside EXACTLY', () => {
 		expect(literalText('1E-400')).toEqual({ text: '1E-400' })
 		expect(literalText('0e-400')).toEqual({})
 		expect(literalText('1e308')).toEqual({})
+		expect(literalText('1.234567e-320')).toEqual({ text: '1.234567e-320' })
+		expect(literalText('2.3e-308')).toEqual({})
 		const parsed = parseFormula('=98765432109876543210')
 		expect(parsed.ok && parsed.node).toMatchObject({ type: 'number', text: '98765432109876543210' })
 		expect(parseStrict('98765432109876543210 + 0.1')).toMatchObject({ left: { text: '98765432109876543210' }, right: { type: 'number', value: 0.1 } })
@@ -90,6 +92,7 @@ describe('literals inside EXACTLY', () => {
 		expect(note('EXACTLY(1e400 / 1e399)')).toBe('10')
 		expect(formula('=EXACTLY(2e308 / 2e307)')).toBe('10')
 		expect(formula('=EXACTLY(0.1e-330 * 10^331)')).toBe('1')
+		expect(note('EXACTLY(1.234567e-320 * 10^326)')).toBe('1234567')
 		// Outside EXACTLY it is the float it always was.
 		expect(note('1e-400')).toBe('0')
 	})
@@ -141,6 +144,12 @@ describe('exact mode reaches every call inside, in both dialects', () => {
 	test('a function that refuses numbers refuses an exact one too', () => {
 		expect(formula('=EXACTLY(REGEXMATCH(123, "2"))')).toBe(formula('=REGEXMATCH(123, "2")'))
 		expect(formula('=REGEXMATCH(EXACTLY(1/2), "2")')).toBe("error: Function REGEXMATCH parameter 1 expects text values. But '1/2' is a number and cannot be coerced to a text.")
+	})
+
+	test('a complex function reads an exact value as its number', () => {
+		expect(note('EXACTLY(IMSQRT(-4))')).toBe('2i')
+		expect(note('EXACTLY(IMSUM(1/2, 1/4))')).toBe('0.75 + 0i')
+		expect(formula('=EXACTLY(IMSQRT(-4))')).toBe('2i')
 	})
 
 	test('text and booleans pass through', () => {
