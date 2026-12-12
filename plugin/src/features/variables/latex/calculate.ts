@@ -14,11 +14,15 @@
 	  included, and its variables are the note's at the formula's place (the resolver's).
 	→ NOTE: the answer is written back as note text like any other answer (Tab or a click), decimal, after
 	  the `=`. Showing it typeset is [[Answers as rendered maths]].
+	→ KEY: the variable calculus works over is the calculus' own, whatever the resolver holds (`withLocals`):
+	  `\frac{d}{dx} x^3` differentiates in x below `**$x = 2**` (Math Q3), as an integral, a sum or a limit,
+	  whose variable the reader renames, always did. In the rest of the formula a name keeps its value.
 */
 
+import type { InlineCalculation } from '../brace'
 import { evaluate, type Resolver, type Result } from '../expression'
 import { answerTrailing } from '../query'
-import { readLatex } from './read'
+import { calculusVariables, readLatex } from './read'
 
 /**
  * The answer of a LaTeX formula: read as note maths and worked out with `resolver`'s variables.
@@ -30,7 +34,26 @@ import { readLatex } from './read'
  */
 export function calculateLatex(latex: string, resolver: Resolver): Result {
 	const reading = readLatex(latex)
-	return 'error' in reading ? reading : evaluate(reading.node, resolver)
+	return 'error' in reading ? reading : evaluate(reading.node, withLocals(resolver, calculusVariables(reading.node)))
+}
+
+/**
+ * `resolver` with `locals` unassigned, so a function reading trees (D, INTEGRAL) takes each as its unknown;
+ * a name read as a value still reads the resolver's. Built member by member, as a resolver may be a class
+ * whose methods read its own fields.
+ * @param locals - the variables the formula's calculus works over (`calculusVariables`)
+ */
+function withLocals(resolver: Resolver, locals: ReadonlySet<string>): Resolver {
+	if (locals.size === 0) return resolver
+	const { calculation, isAssigned } = resolver
+	return {
+		variable: (name) => resolver.variable(name),
+		reference: (target) => resolver.reference(target),
+		...(calculation && { calculation: (target: InlineCalculation) => calculation.call(resolver, target) }),
+		// (Without `isAssigned` a resolver counts every name as assigned.)
+		isAssigned: (name) => !locals.has(name) && (isAssigned ? isAssigned.call(resolver, name) : true),
+		...(resolver.exact && { exact: true })
+	}
 }
 
 /** Where a formula's answer goes, as offsets into the text it was found in. */
