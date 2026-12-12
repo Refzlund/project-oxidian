@@ -1,0 +1,46 @@
+/*
+	Calculus jobs: D, GRADIENT, JACOBIAN and HESSIAN, worked out
+	in the maths worker. Runs only inside the worker (see `worker/main.ts`); importing this file from plugin
+	code would put nerdamer on the main thread.
+
+	→ KEY: the work itself lives in `math/calculus/`, which imports no library; this file hands it nerdamer
+	  through a `NerdamerPort` and names the jobs. Each takes trees (`SymNode`, plain data) and answers a
+	  value, an expression, a matrix of them, or a `#NUM!` (`calculus/port.ts`); a refusal fails the job with
+	  its reason.
+	→ NOTE: nerdamer keeps global state; these jobs set none (no variables, functions or settings). The
+	  `decimal` port reads a constant's value at nerdamer's default 20 digits.
+*/
+
+import nerdamer from 'nerdamer'
+import { derivative, hessian, jacobian } from '../../calculus/derivatives'
+import type { NerdamerPort } from '../../calculus/port'
+import type { SymNode } from '../../symbolic/node'
+import type { JobTable } from '../../worker/serve'
+
+/** nerdamer as the calculus code uses it. */
+export const nerdamerPort: NerdamerPort = {
+	run: (text) => nerdamer(text).toString(),
+	decimal: (text) => {
+		const written = nerdamer(text).evaluate().text({ decimal: true })
+		// A complex value (`1.5+2*i`) or anything unevaluated is no real number.
+		return /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(written) ? Number(written) : Number.NaN
+	}
+}
+
+export default {
+	/**
+	 * @description D: the derivative of a tree of an order, or its value at a point.
+	 * @param tree - the expression, values bound (`functions/calculus.ts`)
+	 * @param variable - the unknown, without `$`
+	 * @param order - a whole number from 0
+	 * @param at - the point as a tree, or null for the derivative itself
+	 * @param exactly - inside EXACTLY: a value keeps its exact form
+	 * @returns an expression or a number
+	 * @throws why no trustworthy derivative could be given
+	 */
+	'calculus.derivative': (tree: SymNode, variable: string, order: number, at: SymNode | null, exactly: boolean) => derivative(nerdamerPort, tree, variable, order, at, exactly),
+	/** @description JACOBIAN (and GRADIENT): first derivatives, a row per tree, a column per unknown. */
+	'calculus.jacobian': (trees: SymNode[], variables: string[]) => jacobian(nerdamerPort, trees, variables),
+	/** @description HESSIAN: the second derivatives of one tree. */
+	'calculus.hessian': (tree: SymNode, variables: string[]) => hessian(nerdamerPort, tree, variables)
+} satisfies JobTable

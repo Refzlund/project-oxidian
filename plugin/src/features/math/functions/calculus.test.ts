@@ -1,0 +1,257 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { resolveData } from '../../charts/resolve-data'
+import { bindingResult } from '../../drawings/values'
+import { valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
+import { excelFormula } from '../../sheets/xlsx-write'
+import { evaluateNote, type Evaluation } from '../../variables/evaluate'
+import { formatAnswer, type Result } from '../../variables/expression'
+import { answerToWrite } from '../../variables/render'
+import { scan } from '../../variables/scan'
+import { MathHost, type EngineThread, type HostPlatform } from '../engines/host'
+import calculusJobs from '../engines/jobs/calculus'
+import nerdamerJobs from '../engines/jobs/nerdamer'
+import { installMathJobs, MathJobs } from '../jobs'
+import { readExpression } from '../symbolic/read'
+import { isRich, type Expression } from '../value'
+import { exactText, noteText, readExact } from '../value-text'
+import type { JobRequest, JobScope, WorkerMessage } from '../worker/protocol'
+import { jobTable, serve } from '../worker/serve'
+import { calculusFunctions } from './calculus'
+
+/*
+	The calculus functions end to end, in every place: a note's calculations and assignments, `=` formulas,
+	spreadsheet cells, a drawing's shape settings and a chart's data. The engine is the real host and job
+	cache over the real nerdamer and calculus jobs, run on the test's thread behind a structured clone (as a
+	worker's messages are), so an answer arrives later exactly as in Obsidian.
+*/
+
+/** A worker that runs the jobs on this thread, a turn later, its messages cloned as a real worker's are. */
+class InProcessWorker implements EngineThread {
+	onmessage: ((event: { data: WorkerMessage }) => void) | null = null
+	onerror: ((event: { message?: string }) => void) | null = null
+	readonly #scope: JobScope = {
+		onmessage: null,
+		postMessage: (message) => {
+			const data = structuredClone(message)
+			setTimeout(() => this.onmessage?.({ data }))
+		}
+	}
+
+	constructor() {
+		serve(this.#scope, jobTable([nerdamerJobs, calculusJobs]))
+	}
+
+	postMessage(request: JobRequest) {
+		const data = structuredClone(request)
+		setTimeout(() => void this.#scope.onmessage?.({ data }))
+	}
+
+	terminate() {
+		this.#scope.onmessage = null
+	}
+}
+
+let disposeEngine: () => void = () => {}
+
+beforeAll(() => {
+	const platform: HostPlatform = {
+		startWorker: () => new InProcessWorker(),
+		startMainThread: () => {
+			throw new Error('The test engine always has a worker.')
+		},
+		setTimer: (callback, ms) => setTimeout(callback, ms),
+		clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+		now: () => performance.now(),
+		warn: () => {}
+	}
+	const host = new MathHost('', platform, { timeLimitMs: 60_000, idleMs: 60 * 60 * 1000 })
+	const jobs = new MathJobs(host, platform, { timeLimitMs: 60_000 })
+	const uninstall = installMathJobs(jobs)
+	disposeEngine = () => {
+		uninstall()
+		jobs.dispose()
+		host.dispose()
+	}
+})
+afterAll(() => disposeEngine())
+
+/** Whether a note result is an answer still being worked out. */
+const isPending = (result: Result) => 'error' in result && result.job !== undefined
+
+/** Evaluates `read` until it no longer waits for an answer (each run finds the answers that arrived since). */
+async function settled<T>(read: () => T, pending: (value: T) => boolean): Promise<T> {
+	for (let i = 0; i < 2000; i++) {
+		const value = read()
+		if (!pending(value)) return value
+		await Bun.sleep(5)
+	}
+	throw new Error('The answer never arrived.')
+}
+
+/** A note's evaluation once every answer it waits for has arrived. */
+function evaluated(note: string): Promise<Evaluation> {
+	const context = { external: () => ({ error: 'No such note' }), isThisNote: () => false }
+	return settled(
+		() => evaluateNote(scan(note), context),
+		(evaluation) => evaluation.answers.some(({ result }) => isPending(result)) || evaluation.assignments.some(({ result }) => isPending(result))
+	)
+}
+
+/** The answer a note shows for its last calculation, as shown after its `=` (an error as `error: …`). */
+async function answer(note: string): Promise<string> {
+	const { answers } = await evaluated(note)
+	const { result } = answers.at(-1)!
+	return 'error' in result ? `error: ${result.error}` : formatAnswer(result.value)
+}
+
+/** Each line's answer, worked out as its own note. */
+const answers = (lines: readonly string[]) => Promise.all(lines.map((line) => answer(`${line} =`)))
+
+/** A cell's value once its answer has arrived. */
+async function cellValue(cells: Record<string, string>, address: string) {
+	const book = workbookWith(cells)
+	return settled(
+		() => {
+			book.refreshPending()
+			return valueOf(book, address)
+		},
+		(cell) => typeof cell === 'object' && cell !== null && 'error' in cell && cell.error === '#BUSY!'
+	)
+}
+
+/** A cell's value as a note shows an expression in it. */
+const shown = (value: unknown) => (isRich(value) ? noteText(value) : value)
+
+/**
+ * Checks a table of calculations against the answers a person would write, in a note.
+ * @param table - each calculation (without its `=`) and its answer as shown
+ */
+async function expectTable(table: readonly (readonly [string, string])[]) {
+	const found = await answers(table.map(([line]) => line))
+	expect(table.map(([line], i) => [line, found[i]])).toEqual(table.map(([line, expected]) => [line, expected]))
+}
+
+/** What Tab writes after the last calculation of a one-line note. */
+async function written(line: string): Promise<string> {
+	const { answers: found } = await evaluated(line)
+	const last = found.at(-1)!
+	return answerToWrite(last, line.slice(0, last.query.answerAt), '', false)!
+}
+
+/** That an assignment's answer is saved as `text` in `variables exact`, and reads back from it as the same value. */
+async function expectSaved(note: string, name: string, text: string) {
+	const { finalValues } = await evaluated(note)
+	const value = (finalValues.get(name) as { value: Expression }).value
+	expect(exactText(value)).toBe(text)
+	expect(readExact(exactText(value))).toEqual(value)
+}
+
+describe('derivatives', () => {
+	test('a table of derivatives (each checked against the numbers before it is shown)', async () => {
+		await expectTable([
+			['D(SIN($x), $x)', 'COS($x)'],
+			['D(COS($x), $x)', '-SIN($x)'],
+			['D(TAN($x), $x)', 'SEC($x)^2'],
+			['D(EXP($x), $x)', 'EXP($x)'],
+			['D(LN($x), $x)', '1 / $x'],
+			['D(LOG($x), $x)', '1 / ($x * LN(10))'],
+			['D(SQRT($x), $x)', '1 / (2 * SQRT($x))'],
+			['D(ATAN($x), $x)', '1 / ($x^2 + 1)'],
+			['D(ASIN($x), $x)', '1 / SQRT(-$x^2 + 1)'],
+			['D(ACOS($x), $x)', '-1 / SQRT(-$x^2 + 1)'],
+			['D(SINH($x), $x)', 'COSH($x)'],
+			['D(2^$x, $x)', '2^$x * LN(2)'],
+			['D($x^$x, $x)', '$x^$x * (LN($x) + 1)'],
+			['D(ABS($x), $x)', 'SIGN($x)'],
+			['D(5, $x)', '0']
+		])
+	})
+
+	test('higher orders, order 0, and partial derivatives', async () => {
+		await expectTable([
+			['D(1/$x, $x, 5)', '-120 / $x^6'],
+			['D(SIN($x), $x, 0)', 'SIN($x)'],
+			['D($x^3 * $y^2, $x, 3)', '6 $y^2'],
+			['D($x^2 * $y, $y)', '$x^2'],
+			['D(D($x^2 * $y^3, $x), $y)', '6 $x $y^2']
+		])
+	})
+
+	test('its value at a point: exact where it is a fraction, a decimal otherwise, the exact form inside EXACTLY', async () => {
+		await expectTable([
+			['D($x^2, $x, 1, 3)', '6'],
+			['D(SIN($x)^2, $x, 1, π/4)', '1'],
+			['D(SIN($x), $x, 1, 1)', '0.540302305868'],
+			['EXACTLY(D(SIN($x), $x, 1, 1))', 'COS(1)'],
+			['SUBS(D($x^3 + SIN($x), $x), $x, 0)', '1']
+		])
+	})
+
+	test('a function nerdamer can’t differentiate: numerically at a point (Γ′(2) = 1 − γ), refused without one', async () => {
+		await expectTable([
+			['D(GAMMA($x), $x, 1, 2)', '0.422784335098'],
+			['D(GAMMA($x), $x, 2, 2)', '0.823680660854']
+		])
+		expect(await answer('D(GAMMA($x), $x, 5, 2) =')).toContain('Numerically, D goes up to order 4')
+		expect(await answer('D(ROUND($x, 2), $x) =')).toStartWith("error: ROUND can't be worked with symbolically around an unknown.")
+	})
+
+	test('GRADIENT, JACOBIAN and HESSIAN', async () => {
+		await expectTable([
+			['GRADIENT($x^2 * $y, {$x, $y})', '2 $x $y, $x^2'],
+			['GRADIENT($x^2 * $y, {$x; $y})', '2 $x $y, $x^2'],
+			['JACOBIAN({$x * $y, $x + $y}, {$x, $y})', '{$y, $x; 1, 1}'],
+			['HESSIAN($x^3 + $x * $y^2, {$x, $y})', '{6 $x, 2 $y; 2 $y, 2 $x}'],
+			['GRADIENT($x * $y, {$x, $x})', 'error: GRADIENT is given $x twice.']
+		])
+	})
+
+	test('the task note’s examples', async () => {
+		expect(await answer('D($x^3 + SIN($x), $x) =')).toBe('3 $x^2 + COS($x)')
+		expect(await answer('D($x^3 + SIN($x), $x, 2) =')).toBe('6 $x - SIN($x)')
+		expect(await answer('SUBS(D($x^3 + SIN($x), $x), $x, 0) =')).toBe('1')
+		expect(await answer('GRADIENT($x^2 * $y, {$x, $y}) =')).toBe('2 $x $y, $x^2')
+	})
+
+	test('the unknown must have no value at the call’s place, as SUBS asks; a variable holding an expression is its tree', async () => {
+		expect(await answer('**$x = 3**\n\nD($x^2, $x) =')).toBe('error: D needs an unknown here, but $x has a value at this place.')
+		expect(await answer('D($x^2, 2) =')).toBe('error: D needs an unknown such as $x here.')
+		expect(await answer('**$e = EXPAND(($x + 1)^2)**\n\nD($e, $x) =')).toBe('2 $x + 2')
+	})
+
+	test('in a `=` formula, a cell (a Hessian spilling over four cells) and a drawing’s shape setting', async () => {
+		expect(await answer('=D($x^2, $x)')).toBe('2 $x')
+		expect(shown(await cellValue({ A1: '=D($x^2,$x)' }, 'A1'))).toBe('2 $x')
+		const book = workbookWith({ A1: '=HESSIAN($x^2*$y,{$x,$y})' })
+		const first = await settled(
+			() => {
+				book.refreshPending()
+				return valueOf(book, 'A1')
+			},
+			(cell) => typeof cell === 'object' && cell !== null && 'error' in cell && cell.error === '#BUSY!'
+		)
+		expect(shown(first)).toBe('2 $y')
+		expect(['B1', 'A2', 'B2'].map((address) => shown(valueOf(book, address)))).toEqual(['2 $x', '2 $x', 0])
+		const note = '**$side = 2**\n'
+		const evaluation = await evaluated(note)
+		const setting = await settled(
+			() => bindingResult('D($x^3, $x, 1, $side)', { at: note.length, evaluation }),
+			(result) => isPending(result)
+		)
+		expect(setting).toEqual({ value: 12 })
+	})
+})
+
+describe('names and export', () => {
+	test('each reads trees and runs in the worker; none is a Google Sheets name (registry-names.test.ts)', () => {
+		expect(calculusFunctions.map((d) => d.name)).toEqual(['D', 'GRADIENT', 'JACOBIAN', 'HESSIAN'])
+		for (const definition of calculusFunctions) {
+			expect(definition.call).toBe('nodes')
+			expect(definition.engine).toBe('worker')
+		}
+	})
+
+	test('an xlsx export writes their formulas as values: Excel has none of them', () => {
+		for (const { name } of calculusFunctions) expect(excelFormula(`=${name}(2)`, 1, new Map())).toBeNull()
+	})
+})

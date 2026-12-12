@@ -11,6 +11,7 @@
 	  used is checked against Google Sheets' answers in the tests; see `formulajs.ts`.
 */
 
+import { calculusFunctions } from '../../../math/functions/calculus'
 import { complexFunctions } from '../../../math/functions/complex'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
@@ -46,6 +47,7 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 	withExactImplementations([
 		...mathFunctions,
 		...symbolicFunctions,
+		...calculusFunctions,
 		...trigonometryFunctions,
 		...conditionalFunctions,
 		...statisticsFunctions,

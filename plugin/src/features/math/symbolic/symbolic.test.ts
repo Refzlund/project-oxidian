@@ -174,9 +174,10 @@ describe('the calling conventions', () => {
 		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
 		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`); the
-		// symbolic functions read unknowns (`math/functions/symbolic.ts`).
-		expect(byCall('nodes')).toEqual(['CANCEL', 'COLLECT', 'EXACTLY', 'EXPAND', 'FACTOR', 'SIMPLIFY', 'SUBS'])
-		expect(byCall('values').length).toBe(shipped.length - 13)
+		// symbolic functions (`math/functions/symbolic.ts`) and the calculus ones (`math/functions/calculus.ts`) read unknowns.
+		const calculus = ['D', 'GRADIENT', 'HESSIAN', 'JACOBIAN']
+		expect(byCall('nodes')).toEqual(['CANCEL', 'COLLECT', 'EXACTLY', 'EXPAND', 'FACTOR', 'SIMPLIFY', 'SUBS', ...calculus].sort())
+		expect(byCall('values').length).toBe(shipped.length - 17)
 	})
 })
 

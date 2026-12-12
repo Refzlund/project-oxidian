@@ -1,0 +1,93 @@
+/*
+	──────────────────────────────
+	  Checking symbolic answers numerically
+	──────────────────────────────
+	nerdamer answers wrongly now and then (`limit(abs(x)/x, x, 0)` is 0, an antiderivative may jump inside
+	an interval), and a wrong integral or limit is the worst thing these functions could show. So every
+	symbolic answer is checked against numbers before it is given: a derivative against the numeric
+	derivative of what it came from, an antiderivative by differentiating it numerically back to the
+	integrand, a definite integral against quadrature, a limit against values approaching the point, a sum
+	against adding its terms.
+
+	→ KEY: a check has three outcomes. `agrees` lets the answer through. `disagrees` refuses it. `unknown`
+	  means no sample point could decide (none where both sides have a value); each caller says what that
+	  means for it (an antiderivative is refused, a derivative from nerdamer's rule-based `diff` is given).
+	→ KEY: other unknowns take fixed sample values (`parameterSets`), so `INTEGRAL($a $x, $x)` is checked as
+	  `$a` 0.7, then as `$a` 1.3: a wrong answer can't agree at both by chance.
+*/
+
+import { NotReal, compileReal, type RealFunction } from './real-function'
+import { numericDerivative } from './numeric-derivative'
+import type { SymNode } from '../symbolic/node'
+
+/** What a numeric check concluded. */
+export type Verdict = 'agrees' | 'disagrees' | 'unknown'
+
+/** Points a variable is tried at: both signs, small and large, none of the usual special values (0, ±1, π…). */
+export const samplePoints = [0.37, -0.53, 0.81, -1.27, 1.63, -2.19, 2.71, 3.39, -3.83, 4.57, -6.29, 9.41, 0.11, -0.07, 0.0093, -0.0041, 17.3, -31.7, 88.9, 0.61]
+
+/** Values the other unknowns take in each round of a check. */
+const parameterValues = [
+	[0.7, 1.3, 0.45, 1.9, 0.55, 1.15, 2.3, 0.85],
+	[1.6, 0.35, 2.2, 0.8, 1.45, 0.6, 1.05, 2.7]
+]
+
+/**
+ * @description The rounds of a check: in each, a value for every unknown but the variable.
+ * @param names - every unknown, in the order a compiled function takes them
+ * @param variable - the unknown the check runs over; its slot is left for the sample point
+ * @returns per round, the values in `names` order (the variable's slot NaN)
+ */
+export function parameterSets(names: readonly string[], variable: string | null): number[][] {
+	return parameterValues.map((values) => names.map((name, i) => (name === variable ? Number.NaN : values[i % values.length])))
+}
+
+/**
+ * @description A tree compiled with the job's names, or null when it holds something no real function can
+ * be made of (a function the checks don't evaluate): the check is then `unknown`.
+ */
+export function realOrNull(tree: SymNode, names: readonly string[]): RealFunction | null {
+	try {
+		return compileReal(tree, names)
+	} catch (error) {
+		if (error instanceof NotReal) return null
+		throw error
+	}
+}
+
+/** Whether two numbers agree to about 7 digits (relative past 1). */
+export const agree = (a: number, b: number, slack = 0): boolean => Math.abs(a - b) <= 1e-7 * Math.max(1, Math.abs(a), Math.abs(b)) + slack
+
+/**
+ * @description Whether `derivative` is the derivative of `original` with respect to `variable`, at the
+ * sample points of every round.
+ * @param names - the unknowns both trees are compiled with
+ * @returns `agrees` when at least 3 points agree and none disagrees; `disagrees` at the first point that
+ *   differs where the numeric derivative is sure of itself; `unknown` otherwise
+ */
+export function derivativeVerdict(original: SymNode, derivative: SymNode, names: readonly string[], variable: string): Verdict {
+	const f = realOrNull(original, names)
+	const g = realOrNull(derivative, names)
+	if (!f || !g) return 'unknown'
+	const slot = names.indexOf(variable)
+	let agreeing = 0
+	for (const values of parameterSets(names, variable)) {
+		const point = [...values]
+		const along = (x: number) => {
+			point[slot] = x
+			return f(point)
+		}
+		for (const x of samplePoints) {
+			point[slot] = x
+			const claimed = g(point)
+			const numeric = numericDerivative(along, x, 1, Math.min(0.1, Math.abs(x) / 4))
+			point[slot] = x
+			if (!Number.isFinite(claimed) || !Number.isFinite(numeric.value)) continue
+			// The numeric derivative unsure of itself (near a pole or a kink): this point decides nothing.
+			if (numeric.error > 1e-8 * Math.max(1, Math.abs(numeric.value))) continue
+			if (!agree(claimed, numeric.value, 10 * numeric.error)) return 'disagrees'
+			agreeing++
+		}
+	}
+	return agreeing >= 3 ? 'agrees' : 'unknown'
+}

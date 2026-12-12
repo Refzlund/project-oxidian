@@ -96,9 +96,21 @@ describe('reading', () => {
 		expect(readNerdamer('sqrt(v0)+exp(v0)', ['x'])).toEqual(bin('+', call('SQRT', sym('x')), call('EXP', sym('x'))))
 	})
 
+	test('the calculus answers’ functions: ERF and SIGN both ways, FACT read back only', () => {
+		// ∫ e^(-x²) is (1/2)·√π·erf(x); D(ABS($x)) is sign(x); PRODUCTOF($k, $k, 1, $n) is fact(n).
+		expect(readNerdamer('erf(v0)*sign(v0)', ['x'])).toEqual(bin('*', call('ERF', sym('x')), call('SIGN', sym('x'))))
+		expect(readNerdamer('fact(v0)', ['n'])).toEqual(call('FACT', sym('n')))
+		expect(crossesToNerdamer('ERF', 1)).toBe(true)
+		expect(crossesToNerdamer('SIGN', 1)).toBe(true)
+		// Sheets' two-argument ERF (between two bounds) isn't nerdamer's erf; FACT truncates where `fact` is Γ(x + 1).
+		expect(crossesToNerdamer('ERF', 2)).toBe(false)
+		expect(crossesToNerdamer('FACT', 1)).toBe(false)
+	})
+
 	test('what Oxidian can’t read fails with the answer named, never a guess', () => {
 		expect(() => readNerdamer('[1, 2]', [])).toThrow("nerdamer answered [1, 2], which Oxidian can't read.")
-		expect(() => readNerdamer('erf(v0)', ['x'])).toThrow('nerdamer answered with erf(…), which Oxidian has no function for.')
+		// The sine integral nerdamer answers for ∫ sin(x)/x: Sheets has no Si.
+		expect(() => readNerdamer('Si(v0)', ['x'])).toThrow('nerdamer answered with Si(…), which Oxidian has no function for.')
 		expect(() => readNerdamer('Infinity', [])).toThrow('with Infinity')
 		expect(() => readNerdamer('v3', ['x'])).toThrow('with v3')
 		expect(() => readNerdamer('(v0', ['x'])).toThrow("can't read")

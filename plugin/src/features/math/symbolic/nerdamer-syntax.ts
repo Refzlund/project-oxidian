@@ -52,7 +52,11 @@ const toNerdamer: Readonly<Record<string, string>> = {
 	LN: 'log',
 	EXP: 'exp',
 	SQRT: 'sqrt',
-	ABS: 'abs'
+	ABS: 'abs',
+	// The calculus functions' answers hold these (D(ABS($x)) is SIGN($x), ∫ e^(-x²) has ERF), and must cross
+	// again when an answer is worked with. One argument each: Sheets' two-argument ERF stays out.
+	SIGN: 'sign',
+	ERF: 'erf'
 }
 
 /** How many arguments each function written by hand takes: LOG's base is optional. */
@@ -208,7 +212,10 @@ function constantText(value: Scalar): string {
 const fromNerdamer: Readonly<Record<string, string>> = {
 	...Object.fromEntries(Object.entries(toNerdamer).map(([note, nerd]) => [nerd, note])),
 	// nerdamer writes Euler's number as a power of `e` (read below), but `exp` can come back too.
-	exp: 'EXP'
+	exp: 'EXP',
+	// PRODUCTOF($k, $k, 1, $n) is FACT($n). Read back only: FACT doesn't cross, as nerdamer's `fact` of a
+	// fraction is Γ(x + 1) where Sheets' FACT truncates.
+	fact: 'FACT'
 }
 
 /** One token of nerdamer's answer. */
