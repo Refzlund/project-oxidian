@@ -217,6 +217,8 @@ table('EIGENVALUES and EIGENVECTORS', [
 	['=EIGENVALUES({2,0;0,3})', [[2], [3]]],
 	['=EIGENVALUES({1,2;3,4})', [[near((5 - Math.sqrt(33)) / 2, 1e-12)], [near((5 + Math.sqrt(33)) / 2, 1e-13)]]],
 	['=EIGENVALUES({4,1;2,3})', [[2], [5]]],
+	// A singular matrix: its eigenvalue 0 comes out of the QR steps as 1.6E-16, which is rounding.
+	['=EIGENVALUES({1,2,3;4,5,6;7,8,9})', [[near((15 - Math.sqrt(297)) / 2, 1e-12)], [0], [near((15 + Math.sqrt(297)) / 2, 1e-13)]]],
 	[
 		'=EIGENVECTORS({2,0;0,3})',
 		[
@@ -313,6 +315,25 @@ describe('exact and complex matrices', () => {
 		}
 	})
 
+	test('a singular matrix whose elimination leaves rounding is singular, real or complex', () => {
+		// Row 2 is 3 × row 1, but 3 × 0.1 isn't 0.3 in floats: elimination leaves about 1E-17, not 0.
+		const outside: Record<string, unknown> = {
+			C: [
+				[complex(0.1, 0.2), complex(0.3, 0.1)],
+				[complex(0.3, 0.6), complex(0.9, 0.3)]
+			]
+		}
+		const book = workbookWith(
+			{ A1: '=LINSOLVE({0.1,0.3;0.3,0.9}, {1;2})', A2: '=INV($C)', A3: '=DET($C)', A4: '=MRANK($C)', A5: '=LINSOLVE($C, {1;2})' },
+			{ external: { variable: (name) => outside[name] as never, reference: () => null } }
+		)
+		expect(valueOf(book, 'A1')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('singular') })
+		expect(valueOf(book, 'A2')).toMatchObject({ error: '#NUM!' })
+		expect(valueOf(book, 'A3')).toEqual(complex(0, 0))
+		expect(valueOf(book, 'A4')).toBe(1)
+		expect(valueOf(book, 'A5')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('singular') })
+	})
+
 	test('a real matrix with complex eigenvalues gives them as complex values, conjugates in order', () => {
 		const book = workbookWith({ A1: '=EIGENVALUES({0,-1;1,0})' })
 		const [low, high] = [valueOf(book, 'A1'), valueOf(book, 'A2')] as { re: number; im: number }[]
@@ -382,7 +403,16 @@ describe('in a note', () => {
 	})
 
 	test('complex entries and eigenvalues', () => {
-		expect(answers('DET({1 + 1i, 2; 3, 4}) =\nEIGENVALUES({2, 0; 0, 3}) =\nEIGENVALUES({0, -1; 1, 0}) =')).toEqual([' -2 + 4i', ' {2; 3}', ' {-1i; 1i}'])
+		const note = [
+			'DET({1 + 1i, 2; 3, 4}) =',
+			'EIGENVALUES({2, 0; 0, 3}) =',
+			'EIGENVALUES({0, -1; 1, 0}) =',
+			'EIGENVALUES({1, 2, 3; -2, 1, 0; 1, 0, 1}) =',
+			'EIGENVALUES({3, -1, 0; 5, -1, 0; 3, -1, 1}) ='
+		].join('\n')
+		// The last two: complex steps leave the real eigenvalue 1 with a rounding imaginary part, which is
+		// dropped; in the last its real part comes out 0.9999999999999998, which doesn't move it before 1 − i.
+		expect(answers(note)).toEqual([' -2 + 4i', ' {2; 3}', ' {-1i; 1i}', ' {1 - 1i; 1; 1 + 1i}', ' {1 - 1i; 1; 1 + 1i}'])
 	})
 
 	test('a matrix answer written into the note reads back as the same matrix', () => {
