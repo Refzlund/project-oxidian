@@ -103,6 +103,36 @@ pub fn is_running(places: &Places) -> bool {
     }
 }
 
+/**
+ * @description Asks every Obsidian window in THIS Windows session to close, as its close box would
+ *   (WM_CLOSE): Obsidian then closes as it always does, saving what it saves on close. Nothing is forced, so
+ *   an Obsidian that keeps running (in the tray, say) stays open, and the close question says so. Another
+ *   user's Obsidian is never touched. Nothing in a test sandbox.
+ * @returns how many windows were asked
+ */
+pub fn ask_to_close(places: &Places) -> usize {
+    if places.sandboxed {
+        return 0;
+    }
+    let (Some(list), Some(session)) = (win::processes(), win::current_session()) else { return 0 };
+    let targets = windows_to_close(&win::top_level_windows(), &obsidian_pids(&list, session));
+    eprintln!("[oxidian-setup] asking {} Obsidian window(s) to close", targets.len());
+    targets.iter().for_each(|&hwnd| win::ask_to_close(hwnd));
+    targets.len()
+}
+
+/// The ids of the Obsidian.exe processes in `session`.
+fn obsidian_pids(list: &[win::ProcessEntry], session: u32) -> Vec<u32> {
+    list.iter().filter(|p| p.exe_name.eq_ignore_ascii_case("Obsidian.exe") && p.session == Some(session)).map(|p| p.pid).collect()
+}
+
+/// The windows to ask to close: every visible, unowned top-level window of those processes (each vault's
+/// window and each pop-out). Hidden helper windows and owned ones (dialogs, which close with their owner) are
+/// left alone: they aren't what a person closes.
+fn windows_to_close(windows: &[win::TopWindow], obsidian: &[u32]) -> Vec<isize> {
+    windows.iter().filter(|w| w.visible && !w.owned && obsidian.contains(&w.pid)).map(|w| w.hwnd).collect()
+}
+
 /// Whether `list` holds an Obsidian.exe in `session`. A process whose session Windows won't tell can't be
 /// this user's own (their processes always answer), so it doesn't count.
 fn obsidian_in_session(list: &[win::ProcessEntry], session: u32) -> bool {
@@ -156,6 +186,27 @@ mod tests {
         assert!(obsidian_in_session(&[process("explorer.exe", Some(1)), process("obsidian.EXE", Some(1))], 1));
         assert!(!obsidian_in_session(&[process("Obsidian.exe", Some(2)), process("Obsidian.exe", None)], 1));
         assert!(!obsidian_in_session(&[process("Obsidian Helper.exe", Some(1))], 1));
+    }
+
+    /// Every Obsidian window a person would close (each vault's, each pop-out) in this session, and nothing
+    /// else: not hidden helpers, not owned dialogs, not another program's, not another session's Obsidian.
+    #[test]
+    fn close_obsidian_asks_each_of_its_windows_in_this_session_and_nothing_else() {
+        let process = |pid, name: &str, session| win::ProcessEntry { pid, exe_name: name.into(), session: Some(session) };
+        let list = [process(10, "Obsidian.exe", 1), process(11, "obsidian.exe", 1), process(20, "Obsidian.exe", 2), process(30, "notepad.exe", 1)];
+        let pids = obsidian_pids(&list, 1);
+        assert_eq!(pids, [10, 11]);
+        let window = |hwnd, pid, visible, owned| win::TopWindow { hwnd, pid, visible, owned };
+        let windows = [
+            window(1, 10, true, false),
+            window(2, 10, true, false),
+            window(3, 11, true, false),
+            window(4, 10, false, false),
+            window(5, 10, true, true),
+            window(6, 20, true, false),
+            window(7, 30, true, false),
+        ];
+        assert_eq!(windows_to_close(&windows, &pids), [1, 2, 3], "every visible window of any Obsidian process (vaults, pop-outs); no hidden, owned, other session's or other program's");
     }
 
     /// Another user's Obsidian counts when it runs from this install or its path can't be read; one from

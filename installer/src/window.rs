@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::failure::{Failure, Result};
 use crate::paint::{Canvas, Palette, Rect, Rgb, blend};
 use crate::screens::{self, Action, Decision, Fit, Font, Ink, Label, Measure, Screen, Shape, Stripe, Surface, View};
-use crate::ui::{Choice, Finished, Offer, Progress, Step, StepState, Ui};
+use crate::ui::{Choice, CloseAnswer, Finished, Offer, Progress, Step, StepState, Ui};
 use crate::win::wide;
 
 const TITLE: &str = "Oxidian setup";
@@ -85,8 +85,8 @@ pub enum Update {
     /** Show a screen. `ask`: the question's number (0 for a screen that asks nothing). */
     Show { ask: u32, screen: Screen },
     Step(Step, StepState),
-    /** Retry was clicked but Obsidian still runs: say so, and take answers again. */
-    StillOpen,
+    /** The close question moves on (Close Obsidian was chosen, or it didn't close): show that, and take answers again. */
+    Closing(screens::CloseState),
     /** The flow ended with this exit code: close the window. */
     Finished(i32),
 }
@@ -124,8 +124,8 @@ struct Shell {
     asked: AtomicU32,
     /** The "close Obsidian" question's number while it is showing, else 0. */
     close_ask: AtomicU32,
-    /** The last answer to it was Retry. */
-    retried: AtomicBool,
+    /** The last answer to it was Close Obsidian: the next look shows "Closing Obsidian…". */
+    closing: AtomicBool,
 }
 
 impl Shell {
@@ -200,24 +200,28 @@ impl Ui for Shell {
         &self.progress
     }
 
-    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> Option<bool> {
+    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> CloseAnswer {
         let mut ask = self.close_ask.load(Ordering::Relaxed);
         if ask == 0 {
-            // A new close screen: a Retry clicked on an earlier one says nothing about this one.
-            self.retried.store(false, Ordering::Relaxed);
-            ask = self.show_question(Screen::CloseObsidian { still_open: false, updating });
+            // A new close screen: a Close Obsidian chosen on an earlier one says nothing about this one.
+            self.closing.store(false, Ordering::Relaxed);
+            ask = self.show_question(Screen::CloseObsidian { closing: screens::CloseState::Asked, updating });
             self.close_ask.store(ask, Ordering::Relaxed);
-        } else if self.retried.swap(false, Ordering::Relaxed) {
-            self.post(Update::StillOpen);
+        } else if self.closing.swap(false, Ordering::Relaxed) {
+            self.post(Update::Closing(screens::CloseState::Closing));
         }
         match self.wait(ask, Some(wait)) {
-            Waited::Answer(Reply { action: Action::Retry, .. }) => {
-                self.retried.store(true, Ordering::Relaxed);
-                Some(true)
+            Waited::Answer(Reply { action: Action::CloseObsidian, .. }) => {
+                self.closing.store(true, Ordering::Relaxed);
+                CloseAnswer::CloseIt
             }
-            Waited::Answer(_) | Waited::Gone => Some(false),
-            Waited::TimedOut => None,
+            Waited::Answer(_) | Waited::Gone => CloseAnswer::Cancel,
+            Waited::TimedOut => CloseAnswer::Waited,
         }
+    }
+
+    fn obsidian_did_not_close(&self) {
+        self.post(Update::Closing(screens::CloseState::DidNotClose));
     }
 
     fn note(&self, text: &str) {
@@ -249,7 +253,7 @@ pub fn run(work: impl FnOnce(&dyn Ui) -> i32 + Send + 'static) -> i32 {
     let inbox = Inbox::default();
     let hwnd = open(replies_tx, inbox.clone(), progress.clone(), None);
 
-    let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), retried: AtomicBool::new(false) };
+    let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
     std::thread::spawn(move || {
         // A panic has already been shown by the panic hook (and ends a release build at once).
         let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&shell))).unwrap_or(1);
@@ -672,10 +676,10 @@ pub fn apply(update: Update) {
             state.ask = 0;
             true
         }
-        Update::StillOpen => {
+        Update::Closing(closing) => {
             state.answered = false;
             let updating = matches!(state.screen, Some(Screen::CloseObsidian { updating: true, .. }));
-            state.screen = Some(Screen::CloseObsidian { still_open: true, updating });
+            state.screen = Some(Screen::CloseObsidian { closing, updating });
             true
         }
         Update::Finished(code) => {

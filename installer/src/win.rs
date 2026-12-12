@@ -4,8 +4,8 @@
     ──────────────────────────────
     The few Win32 calls setup needs beyond std, each wrapped once so the rest of the program never
     touches a raw pointer: known folders, random bytes, the process list, the clipboard, the registry's
-    uninstall entries and light/dark setting, a program's version, opening a URL through the shell, and
-    running a program as administrator. (The setup window's own calls live in window.rs.)
+    uninstall entries and light/dark setting, a program's version, other programs' windows (to ask them to
+    close), opening a URL through the shell, and running a program as administrator. (The setup window's own calls live in window.rs.)
 
     → GOTCHA: opening a URL goes through ShellExecuteW, never `cmd /c start`: cmd re-parses its command line,
       so a URL carrying `&` or `^` could run something else.
@@ -37,7 +37,10 @@ use windows_sys::Win32::System::Registry::{
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOWNORMAL, WM_CLOSE,
+};
+use windows_sys::Win32::Foundation::LPARAM;
 
 /** @description `s` as a NUL-terminated UTF-16 string for a W API. */
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -315,6 +318,47 @@ pub fn run_elevated(owner: isize, file: &std::path::Path, parameters: &'static s
         return Err(std::io::Error::other(format!("Windows couldn't wait for the program (wait result {waited:#x})")));
     }
     read.map(|()| code)
+}
+
+/** A top-level window on the desktop, as much of it as setup reads. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopWindow {
+    /** Its handle (an HWND). */
+    pub hwnd: isize,
+    /** The process it belongs to. */
+    pub pid: u32,
+    /** Shown on screen (a program's hidden helper windows aren't). */
+    pub visible: bool,
+    /** Owned by another window (a dialog or a tool window, which closes with its owner). */
+    pub owned: bool,
+}
+
+/** @description Every top-level window on this desktop. */
+pub fn top_level_windows() -> Vec<TopWindow> {
+    unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: `list` is the Vec passed below, alive for the whole EnumWindows call; `hwnd` is a live window.
+        unsafe {
+            let list = &mut *(list as *mut Vec<TopWindow>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            list.push(TopWindow { hwnd: hwnd as isize, pid, visible: IsWindowVisible(hwnd) != 0, owned: !GetWindow(hwnd, GW_OWNER).is_null() });
+        }
+        1
+    }
+    let mut list: Vec<TopWindow> = Vec::new();
+    // SAFETY: the callback only pushes into `list`, which outlives the call.
+    unsafe { EnumWindows(Some(each), &mut list as *mut Vec<TopWindow> as LPARAM) };
+    list
+}
+
+/**
+ * @description Asks window `hwnd` to close, exactly as its close box does (WM_CLOSE, posted: this program
+ *   doesn't wait for it). The program decides what that means; nothing is forced.
+ */
+pub fn ask_to_close(hwnd: isize) {
+    // RECOVER: fails only for a window that is gone already, which is what was wanted.
+    // SAFETY: a payload-free message; a stale handle is refused by Windows, not misused.
+    unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };
 }
 
 /** One program's entry under `…\CurrentVersion\Uninstall`, as much of it as setup reads. */

@@ -7,7 +7,7 @@
     setup window (window.rs), and `Unattended` for tests, which shows nothing.
 
     → KEY: unattended mode shows nothing: messages go to stderr, a question takes its default, and every
-      default is chosen so a test can't loop: "Retry?" answers Cancel, a missing link is an error.
+      default is chosen so a test can't loop: "Close Obsidian?" answers Cancel, a missing link is an error.
     → KEY: the sentences the person must read (the server's caption, what setup will do, what to choose in
       Obsidian, why Obsidian must close) are the constants and functions below, used by both the window
       (screens.rs) and the unattended log, so the two can't drift apart.
@@ -128,7 +128,21 @@ pub const TRUST_CHOICE: &str = "Trust author and enable plugins";
 pub const TRUST_WHY: &str = "That turns on Oxidian, which then joins the vault by itself.";
 
 /** Why setup waits for Obsidian to close, and what to do. */
-pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one).";
+pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one), or choose Close Obsidian.";
+/** Under the close question, once Close Obsidian was chosen and Obsidian hasn't closed yet. */
+pub const CLOSING_OBSIDIAN: &str = "Closing Obsidian\u{2026}";
+/** Under the close question, when Close Obsidian didn't close it (setup never forces it: that could lose work). */
+pub const OBSIDIAN_DID_NOT_CLOSE: &str = "Obsidian didn't close. Close it yourself: every Obsidian window, and its icon by the clock if it has one.";
+
+/** The answer to the close question. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAnswer {
+    /** Close Obsidian was chosen: setup asks Obsidian to close, as its windows' close box would. */
+    CloseIt,
+    Cancel,
+    /** No answer within the wait (the flow then looks again by itself). */
+    Waited,
+}
 
 /**
  * @description Why setup needs Obsidian closed.
@@ -204,10 +218,11 @@ pub trait Ui: Sync {
      * @description Obsidian is running and must close. Shows that (or keeps showing it) and waits up to
      *   `wait` for the person.
      * @param updating - it must close for an update (the screen says why; `close_obsidian_why`)
-     * @returns Some(true) for Retry, Some(false) for Cancel, None when `wait` passed with no answer (the flow
-     *   then looks again by itself)
      */
-    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> Option<bool>;
+    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> CloseAnswer;
+
+    /** @description Close Obsidian didn't close it in time: the close question says so (and stays). */
+    fn obsidian_did_not_close(&self);
 
     /** @description A remark for whoever runs a test build (dry runs); not a question. */
     fn note(&self, text: &str);
@@ -356,9 +371,13 @@ impl Ui for Unattended {
         &self.progress
     }
 
-    fn obsidian_is_open(&self, updating: bool, _wait: Duration) -> Option<bool> {
-        self.log("retry → Cancel", &format!("{CLOSE_OBSIDIAN}\n\n{}", close_obsidian_why(updating)));
-        Some(false)
+    fn obsidian_is_open(&self, updating: bool, _wait: Duration) -> CloseAnswer {
+        self.log("close Obsidian? → Cancel", &format!("{CLOSE_OBSIDIAN}\n\n{}", close_obsidian_why(updating)));
+        CloseAnswer::Cancel
+    }
+
+    fn obsidian_did_not_close(&self) {
+        self.log("warning", OBSIDIAN_DID_NOT_CLOSE);
     }
 
     fn note(&self, text: &str) {
@@ -446,8 +465,8 @@ mod tests {
         let ui = Unattended::default();
         assert!(ui.link_text(false).is_ok());
         assert!(ui.link_text(true).unwrap_err().to_string().contains("No join link"));
-        assert_eq!(ui.obsidian_is_open(false, Duration::ZERO), Some(false));
-        assert_eq!(ui.obsidian_is_open(true, Duration::ZERO), Some(false), "an update never closes Obsidian unattended either");
+        assert_eq!(ui.obsidian_is_open(false, Duration::ZERO), CloseAnswer::Cancel);
+        assert_eq!(ui.obsidian_is_open(true, Duration::ZERO), CloseAnswer::Cancel, "an update never closes Obsidian unattended either");
     }
 
     #[test]

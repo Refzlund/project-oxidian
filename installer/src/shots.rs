@@ -115,7 +115,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
             vec![Update::Step(Step::Link, StepState::Done), Update::Step(Step::Vault, StepState::Done), Update::Step(Step::Obsidian, StepState::Running)],
             Some(("Downloading Obsidian: 41 of 98 MB", Some(0.42))),
         ),
-        ("close-obsidian", vec![Update::Show { ask: 2, screen: Screen::CloseObsidian { still_open: true, updating: false } }], None),
+        ("close-obsidian", vec![Update::Show { ask: 2, screen: Screen::CloseObsidian { closing: crate::screens::CloseState::Asked, updating: false } }], None),
         ("done", vec![Update::Show { ask: 3, screen: Screen::Done(finished) }], None),
         (
             "error",
@@ -128,7 +128,8 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
             vec![Update::Step(Step::Link, StepState::Done), Update::Step(Step::Vault, StepState::Done), Update::Step(Step::Obsidian, StepState::Updating)],
             Some(("Obsidian 1.7.6 is older than the newest, 1.15.1. Downloading it: 141 of 324 MB", Some(0.44))),
         ),
-        ("close-obsidian-update", vec![Update::Show { ask: 6, screen: Screen::CloseObsidian { still_open: false, updating: true } }], None),
+        ("close-obsidian-update", vec![Update::Show { ask: 6, screen: Screen::CloseObsidian { closing: crate::screens::CloseState::Closing, updating: true } }], None),
+        ("close-obsidian-did-not-close", vec![Update::Show { ask: 8, screen: Screen::CloseObsidian { closing: crate::screens::CloseState::DidNotClose, updating: false } }], None),
         (
             "working-updated",
             vec![Update::Step(Step::Obsidian, StepState::Updated), Update::Step(Step::List, StepState::Running)],

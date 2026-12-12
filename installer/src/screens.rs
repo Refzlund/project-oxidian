@@ -14,7 +14,7 @@
 */
 
 use crate::paint::Rect;
-use crate::ui::{shown, close_obsidian_why, CLOSE_OBSIDIAN, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
+use crate::ui::{shown, close_obsidian_why, CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, OBSIDIAN_DID_NOT_CLOSE, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
 
 /** The window's client size at 100%; it only grows taller when a screen's text needs it. */
 pub const WIDTH: f32 = 560.0;
@@ -41,14 +41,22 @@ pub enum Screen {
     Welcome(Offer),
     /** The steps, ticking off. `cancelling`: Cancel was clicked and the running step is stopping. */
     Working { vault: String, steps: [StepState; 4], cancelling: bool },
-    /**
-     * Obsidian must close first. `still_open`: Retry was clicked while it still ran. `updating`: it must
-     * close to be updated (the screen says so).
-     */
-    CloseObsidian { still_open: bool, updating: bool },
+    /** Obsidian must close first. `updating`: it must close to be updated (the screen says so). */
+    CloseObsidian { closing: CloseState, updating: bool },
     Done(Finished),
     /** Why setup stopped, in the flow's own words. */
     Failed { message: String },
+}
+
+/** Where the close question is, after Close Obsidian. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseState {
+    /** Not chosen yet. */
+    Asked,
+    /** Chosen: Obsidian was asked to close and setup waits for it. */
+    Closing,
+    /** Chosen, and Obsidian is still open after the grace time. */
+    DidNotClose,
 }
 
 /** What a button does. */
@@ -59,7 +67,8 @@ pub enum Action {
     Change,
     /** The link is on the clipboard now. */
     Continue,
-    Retry,
+    /** Ask Obsidian to close, as its windows' close box would. */
+    CloseObsidian,
     /** Open the vault in Obsidian, then close. */
     Open,
     Close,
@@ -212,7 +221,7 @@ pub fn actions(screen: &Screen) -> &'static [Action] {
         Screen::Checking { .. } | Screen::Working { .. } => &[Action::Cancel],
         Screen::AskLink { .. } => &[Action::Continue, Action::Cancel],
         Screen::Welcome(_) => &[Action::Change, Action::SetUp, Action::Cancel],
-        Screen::CloseObsidian { .. } => &[Action::Retry, Action::Cancel],
+        Screen::CloseObsidian { .. } => &[Action::CloseObsidian, Action::Cancel],
         Screen::Done(_) => &[Action::Open, Action::Close],
         Screen::Failed { .. } => &[Action::Close],
     }
@@ -463,15 +472,19 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             b.footer(y - b.px(16.0), &[(Action::Cancel, cancel, false)]);
             b.view.escape = Some(Action::Cancel);
         }
-        Screen::CloseObsidian { still_open, updating } => {
+        Screen::CloseObsidian { closing, updating } => {
             let y = b.header("Close Obsidian to go on");
             let y = b.panel(y, Surface::Card, Some(Stripe::Accent), |b, x, y, width| {
                 let below = b.text(CLOSE_OBSIDIAN, Font::Body, Ink::Text, Surface::Card, x, y, width, Fit::Wrap);
                 b.text(close_obsidian_why(*updating), Font::Small, Ink::Muted, Surface::Card, x, below + b.px(8.0), width, Fit::Wrap)
             });
-            let y = if *still_open { b.text("Obsidian is still open.", Font::Strong, Ink::Danger, Surface::Window, x, y + b.px(16.0), width, Fit::End) } else { y };
-            b.footer(y, &[(Action::Retry, "Retry", true), (Action::Cancel, "Cancel", false)]);
-            (b.view.primary, b.view.escape) = (Some(Action::Retry), Some(Action::Cancel));
+            let y = match closing {
+                CloseState::Asked => y,
+                CloseState::Closing => b.text(CLOSING_OBSIDIAN, Font::Body, Ink::Muted, Surface::Window, x, y + b.px(16.0), width, Fit::End),
+                CloseState::DidNotClose => b.text(OBSIDIAN_DID_NOT_CLOSE, Font::Strong, Ink::Danger, Surface::Window, x, y + b.px(16.0), width, Fit::Wrap),
+            };
+            b.footer(y, &[(Action::CloseObsidian, "Close Obsidian", true), (Action::Cancel, "Cancel", false)]);
+            (b.view.primary, b.view.escape) = (Some(Action::CloseObsidian), Some(Action::Cancel));
         }
         Screen::Done(finished) => {
             let y = b.header("Your vault is ready");
@@ -540,12 +553,12 @@ mod tests {
             Screen::Welcome(offer("Family", "Arthur invited you to the Obsidian vault \u{ab}Family\u{bb}.")),
             Screen::Welcome(offer(&long, &format!("{long} made this link to add this computer for {long} to the Obsidian vault \u{ab}{long}\u{bb}."))),
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Running, StepState::Waiting], cancelling: false },
-            Screen::CloseObsidian { still_open: true, updating: false },
+            Screen::CloseObsidian { closing: CloseState::DidNotClose, updating: false },
             Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None }),
             Screen::Failed { message: "Couldn't download the vault. Check the internet connection.\n\nDetails: ".to_string() + &"x".repeat(2000) },
             // Updating an older Obsidian: its step, why it must close, and both warnings at once (the tallest finish).
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Updating, StepState::Waiting], cancelling: false },
-            Screen::CloseObsidian { still_open: true, updating: true },
+            Screen::CloseObsidian { closing: CloseState::Closing, updating: true },
             Screen::Done(Finished {
                 vault: "Family".into(),
                 folder: PathBuf::from(r"C:\Docs\Family"),
@@ -601,7 +614,7 @@ mod tests {
         let focus: Vec<Option<Action>> = every_screen().iter().map(|screen| initial_focus(&layout(screen, 1.0, &Fixed(1.0)))).collect();
         assert_eq!(
             focus,
-            [None, Some(Action::Continue), Some(Action::SetUp), Some(Action::SetUp), None, Some(Action::Retry), Some(Action::Open), Some(Action::Close), None, Some(Action::Retry), Some(Action::Open)],
+            [None, Some(Action::Continue), Some(Action::SetUp), Some(Action::SetUp), None, Some(Action::CloseObsidian), Some(Action::Open), Some(Action::Close), None, Some(Action::CloseObsidian), Some(Action::Open)],
             "the link check and the steps focus no button: Enter there must never reach Cancel"
         );
     }
@@ -631,7 +644,8 @@ mod tests {
         assert_eq!(decide(&screens[2], true, false, false, Action::Change), Decision::Pick);
         assert_eq!(decide(&screens[2], true, false, false, Action::SetUp), Decision::Answer);
         assert_eq!(decide(&screens[6], true, false, false, Action::Close), Decision::Answer);
-        assert_eq!(decide(&screens[6], true, false, false, Action::Retry), Decision::Nothing, "not a button of the finish screen");
+        assert_eq!(decide(&screens[6], true, false, false, Action::CloseObsidian), Decision::Nothing, "not a button of the finish screen");
+        assert_eq!(decide(&screens[5], true, false, false, Action::CloseObsidian), Decision::Answer);
         for screen in &screens {
             for &action in actions(screen) {
                 assert_ne!(decide(screen, true, true, true, action), Decision::Answer, "{screen:?}: answered already");

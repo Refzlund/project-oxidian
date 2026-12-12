@@ -114,7 +114,7 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
 
     let obsidian = obsidian_step::ensure(ui, places, &agent)?;
     progress.stop_if_cancelled()?;
-    obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), false)?;
+    obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || { obsidian_app::ask_to_close(places); }, false)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
     progress.close_cancel()?;

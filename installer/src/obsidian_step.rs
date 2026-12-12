@@ -18,18 +18,22 @@
       again meanwhile. `Computer` is the one seam, so tests grade that order without a real installer.
     → KEY: unattended mode never shows a dialog: an update that needs an administrator is not attempted (a
       note instead), and an open Obsidian stops setup before anything is downloaded (as the vault list's
-      wait does: unattended, Retry answers Cancel).
+      wait does: unattended, the close question answers Cancel).
+    → KEY: the close question offers Close Obsidian (the owner's ask, 2026-12-12): setup asks each Obsidian
+      window in this session to close, as its close box would, and goes on once none is left. It never
+      forces Obsidian closed (that could lose work): when Obsidian is still open `CLOSE_GRACE` later, the
+      question says so and the person closes it. Another user's Obsidian is never touched.
 */
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::failure::{Context, Failure, Result, fail};
 use crate::obsidian_app;
 use crate::obsidian_release::{self, Asset, Checked, Scope};
 use crate::obsidian_version::{self, Version};
 use crate::places::Places;
-use crate::ui::{Step, StepState, Ui};
+use crate::ui::{CloseAnswer, Step, StepState, Ui};
 use crate::win;
 
 /** The Obsidian the vault opens in, and what the finish screen says about it. */
@@ -202,7 +206,7 @@ impl Update<'_> {
             return Err(fail(OPEN_FOR_ANOTHER_USER));
         }
         if unattended {
-            wait_for_obsidian_to_close(ui, || computer.obsidian_running(), true)?;
+            wait_for_obsidian_to_close(ui, || computer.obsidian_running(), || computer.ask_obsidian_to_close(), true)?;
         }
         Ok(())
     }
@@ -221,7 +225,7 @@ fn download_and_run(ui: &dyn Ui, computer: &impl Computer, asset: &Asset, scope:
     let installer = computer.fetch(asset, updating.map(|(_, why)| why))?;
     if let Some((exe, _)) = updating {
         loop {
-            wait_for_obsidian_to_close(ui, || computer.obsidian_running(), true)?;
+            wait_for_obsidian_to_close(ui, || computer.obsidian_running(), || computer.ask_obsidian_to_close(), true)?;
             // Back from the close screen (if it showed) to the steps.
             ui.step(Step::Obsidian, StepState::Updating);
             // Looked at once more right before the installer starts: it may have been opened again meanwhile.
@@ -239,16 +243,36 @@ fn download_and_run(ui: &dyn Ui, computer: &impl Computer, asset: &Asset, scope:
 /**
  * @description Obsidian rewrites its vault list when it quits, so it must be closed before setup adds the
  *   vault; and Obsidian's installer closes it unasked (unsaved work and all), so it must be closed before
- *   an update. Never closed by setup itself. Looks again every second, so setup goes on by itself once the
- *   person has closed it.
+ *   an update. Setup closes it only when the person chooses Close Obsidian, and then only as its close box
+ *   would. Looks again every second, so setup goes on by itself once Obsidian has closed.
  * @param running - whether Obsidian runs now (`obsidian_app::is_running`)
+ * @param close - asks Obsidian to close (`obsidian_app::ask_to_close`), for Close Obsidian
  * @param updating - it must close for an update (the screen says so)
  * @throws `Failure::Cancelled` when the person cancels (unattended: at once)
  */
-pub fn wait_for_obsidian_to_close(ui: &dyn Ui, running: impl Fn() -> bool, updating: bool) -> Result<()> {
+pub fn wait_for_obsidian_to_close(ui: &dyn Ui, running: impl Fn() -> bool, close: impl Fn(), updating: bool) -> Result<()> {
+    wait_with_clock(ui, running, close, updating, Instant::now)
+}
+
+/** How long Close Obsidian waits before the question says Obsidian didn't close (Obsidian saves first). */
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
+
+/// `wait_for_obsidian_to_close`, with the clock passed in so tests can move it.
+fn wait_with_clock(ui: &dyn Ui, running: impl Fn() -> bool, close: impl Fn(), updating: bool, now: impl Fn() -> Instant) -> Result<()> {
+    // When Close Obsidian was last chosen, while setup still waits for it to close.
+    let mut closing_since: Option<Instant> = None;
     while running() {
-        if ui.obsidian_is_open(updating, Duration::from_secs(1)) == Some(false) {
-            return Err(Failure::Cancelled);
+        match ui.obsidian_is_open(updating, Duration::from_secs(1)) {
+            CloseAnswer::Cancel => return Err(Failure::Cancelled),
+            CloseAnswer::CloseIt => {
+                close();
+                closing_since = Some(now());
+            }
+            CloseAnswer::Waited => {}
+        }
+        if closing_since.is_some_and(|since| now().duration_since(since) >= CLOSE_GRACE) {
+            ui.obsidian_did_not_close();
+            closing_since = None;
         }
     }
     Ok(())
@@ -273,6 +297,9 @@ trait Computer {
 
     /** @description Whether Obsidian runs in this user's session. */
     fn obsidian_running(&self) -> bool;
+
+    /** @description Asks Obsidian's windows in this session to close (Close Obsidian). */
+    fn ask_obsidian_to_close(&self);
 
     /** @description Whether the Obsidian at `exe` may run for another signed-in user. */
     fn open_for_another_user(&self, exe: &Path) -> bool;
@@ -305,6 +332,10 @@ impl Computer for Machine<'_> {
 
     fn obsidian_running(&self) -> bool {
         obsidian_app::is_running(self.places)
+    }
+
+    fn ask_obsidian_to_close(&self) {
+        obsidian_app::ask_to_close(self.places);
     }
 
     fn open_for_another_user(&self, exe: &Path) -> bool {
@@ -373,6 +404,10 @@ mod tests {
             running
         }
 
+        fn ask_obsidian_to_close(&self) {
+            self.events.borrow_mut().push("close Obsidian".into());
+        }
+
         fn open_for_another_user(&self, _exe: &Path) -> bool {
             self.events.borrow_mut().push("another user?".into());
             self.other_user.get()
@@ -384,10 +419,15 @@ mod tests {
         }
     }
 
-    /// A person at the window: Retry on the close screen (`answer`), and nothing else asked.
+    /// A person at the window: answers the close question from `script`, then with `answer`, and is asked
+    /// nothing else.
     struct Person {
-        answer: Option<bool>,
+        answer: CloseAnswer,
         asked: AtomicU32,
+        /** What the close question showed, in order. */
+        said: std::sync::Mutex<Vec<String>>,
+        /** Answers given before `answer`, in order. */
+        script: std::sync::Mutex<VecDeque<CloseAnswer>>,
         progress: Progress,
     }
 
@@ -403,10 +443,13 @@ mod tests {
         fn progress(&self) -> &Progress {
             &self.progress
         }
-        fn obsidian_is_open(&self, updating: bool, _wait: Duration) -> Option<bool> {
-            assert!(updating, "the close screen says it is for an update");
+        fn obsidian_is_open(&self, updating: bool, _wait: Duration) -> CloseAnswer {
             self.asked.fetch_add(1, Ordering::Relaxed);
-            self.answer
+            self.said.lock().unwrap().push(format!("asked{}", if updating { " (update)" } else { "" }));
+            self.script.lock().unwrap().pop_front().unwrap_or(self.answer)
+        }
+        fn obsidian_did_not_close(&self) {
+            self.said.lock().unwrap().push("didn't close".into());
         }
         fn note(&self, _text: &str) {}
         fn done(&self, _finished: &Finished) -> bool {
@@ -415,8 +458,8 @@ mod tests {
         fn failed(&self, _message: &str) {}
     }
 
-    fn person(answer: Option<bool>) -> Person {
-        Person { answer, asked: AtomicU32::new(0), progress: Progress::default() }
+    fn person(answer: CloseAnswer) -> Person {
+        Person { answer, asked: AtomicU32::new(0), said: Default::default(), script: Default::default(), progress: Progress::default() }
     }
 
     fn asset() -> Asset {
@@ -433,7 +476,7 @@ mod tests {
     #[test]
     fn an_update_checks_waits_for_obsidian_to_close_looks_again_and_only_then_runs() {
         let fake = Fake::new(&[true, true, false, false]);
-        let ui = person(Some(true));
+        let ui = person(CloseAnswer::Waited);
         update(&fake, &ui, Scope::ThisUser).unwrap();
         assert_eq!(fake.events(), ["fetch+check", "running? true", "running? true", "running? false", "running? false", "run /S /currentuser"]);
         assert_eq!(ui.asked.load(Ordering::Relaxed), 2, "the person was asked while it ran");
@@ -443,7 +486,7 @@ mod tests {
     #[test]
     fn an_obsidian_opened_again_before_the_installer_starts_is_waited_for_again() {
         let fake = Fake::new(&[false, true, true, false, false]);
-        let ui = person(None);
+        let ui = person(CloseAnswer::Waited);
         update(&fake, &ui, Scope::ThisUser).unwrap();
         assert_eq!(fake.events(), ["fetch+check", "running? false", "running? true", "running? true", "running? false", "running? false", "run /S /currentuser"]);
         assert_eq!(fake.running.borrow().len(), 0, "every answer was looked at before it ran");
@@ -452,7 +495,7 @@ mod tests {
     #[test]
     fn cancel_on_the_close_screen_runs_nothing() {
         let fake = Fake::new(&[true]);
-        assert!(matches!(update(&fake, &person(Some(false)), Scope::ThisUser), Err(Failure::Cancelled)));
+        assert!(matches!(update(&fake, &person(CloseAnswer::Cancel), Scope::ThisUser), Err(Failure::Cancelled)));
         assert_eq!(fake.events(), ["fetch+check", "running? true"]);
     }
 
@@ -460,12 +503,12 @@ mod tests {
     #[test]
     fn an_update_for_everyone_is_not_run_while_another_user_may_have_it_open() {
         let fake = Fake::new(&[]);
-        update(&fake, &person(None), Scope::Everyone).unwrap();
+        update(&fake, &person(CloseAnswer::Waited), Scope::Everyone).unwrap();
         assert_eq!(fake.events(), ["fetch+check", "running? false", "running? false", "another user?", "run /S /allusers"]);
 
         let busy = Fake::new(&[]);
         busy.other_user.set(true);
-        let refused = update(&busy, &person(None), Scope::Everyone).unwrap_err().to_string();
+        let refused = update(&busy, &person(CloseAnswer::Waited), Scope::Everyone).unwrap_err().to_string();
         assert_eq!(refused, OPEN_FOR_ANOTHER_USER);
         assert!(!busy.events().iter().any(|e| e.starts_with("run /")), "{:?}", busy.events());
     }
@@ -474,7 +517,7 @@ mod tests {
     #[test]
     fn a_fresh_install_runs_once_checked() {
         let fake = Fake::new(&[true]);
-        download_and_run(&person(None), &fake, &asset(), Scope::ThisUser, "Installing Obsidian.", None).unwrap();
+        download_and_run(&person(CloseAnswer::Waited), &fake, &asset(), Scope::ThisUser, "Installing Obsidian.", None).unwrap();
         assert_eq!(fake.events(), ["fetch+check", "run /S /currentuser"]);
     }
 
@@ -500,7 +543,7 @@ mod tests {
         let closed = Fake::new(&[false]);
         assert!(due(Scope::ThisUser).may_start(&quiet, true, &closed).is_ok());
         let windowed = Fake::new(&[true]);
-        assert!(due(Scope::ThisUser).may_start(&person(None), false, &windowed).is_ok(), "with a window, the person is asked after the download");
+        assert!(due(Scope::ThisUser).may_start(&person(CloseAnswer::Waited), false, &windowed).is_ok(), "with a window, the person is asked after the download");
         assert!(windowed.events().is_empty());
     }
 
@@ -508,8 +551,34 @@ mod tests {
     fn an_update_for_everyone_isnt_started_while_another_user_may_have_it_open() {
         let busy = Fake::new(&[]);
         busy.other_user.set(true);
-        assert_eq!(due(Scope::Everyone).may_start(&person(None), false, &busy).unwrap_err().to_string(), OPEN_FOR_ANOTHER_USER);
-        assert!(due(Scope::ThisUser).may_start(&person(None), false, &busy).is_ok(), "another user can't be running this user's own Obsidian");
+        assert_eq!(due(Scope::Everyone).may_start(&person(CloseAnswer::Waited), false, &busy).unwrap_err().to_string(), OPEN_FOR_ANOTHER_USER);
+        assert!(due(Scope::ThisUser).may_start(&person(CloseAnswer::Waited), false, &busy).is_ok(), "another user can't be running this user's own Obsidian");
+    }
+
+    /// Close Obsidian asks Obsidian to close and the wait goes on by itself once it has; an Obsidian still
+    /// open after the grace time is said to be so (never forced), and the person may choose it again.
+    #[test]
+    fn close_obsidian_asks_then_waits_and_says_so_when_it_didnt_close() {
+        let fake = Fake::new(&[true, true, false]);
+        let ui = person(CloseAnswer::CloseIt);
+        wait_with_clock(&ui, || fake.obsidian_running(), || fake.ask_obsidian_to_close(), true, Instant::now).unwrap();
+        assert_eq!(fake.events(), ["running? true", "close Obsidian", "running? true", "close Obsidian", "running? false"]);
+        assert_eq!(*ui.said.lock().unwrap(), ["asked (update)", "asked (update)"], "closed within the grace time: no warning");
+
+        // A clock that moves 6 s a look, and a person who chooses Close Obsidian once and then waits: the
+        // second look after it is past the grace time.
+        let start = Instant::now();
+        let ticks = Cell::new(0u32);
+        let clock = || {
+            ticks.set(ticks.get() + 1);
+            start + Duration::from_secs(6 * u64::from(ticks.get()))
+        };
+        let stubborn = Fake::new(&[true, true, true, false]);
+        let once = person(CloseAnswer::Waited);
+        once.script.lock().unwrap().push_back(CloseAnswer::CloseIt);
+        wait_with_clock(&once, || stubborn.obsidian_running(), || stubborn.ask_obsidian_to_close(), false, clock).unwrap();
+        assert_eq!(stubborn.events().iter().filter(|e| *e == "close Obsidian").count(), 1, "asked once, never forced");
+        assert_eq!(*once.said.lock().unwrap(), ["asked", "asked", "didn't close", "asked"]);
     }
 
     #[test]
