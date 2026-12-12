@@ -61,6 +61,7 @@ describe('D', () => {
 		expect(d('TAN($x)')).toEqual(['D(TAN($x), $x)', '= SEC($x)^2   (Derivative of TAN)'])
 		expect(d('($x^2 + 1)^3')?.[1]).toBe('= 3($x^2 + 1)^2 * D($x^2 + 1, $x)   (Power rule and chain rule)')
 		expect(d('2^$x')?.[1]).toBe('= 2^$x * LN(2)   (Exponential rule)')
+		expect(d('COS(3 * $x + 1)')?.[1]).toBe('= -SIN(3 $x + 1) * D(3 $x + 1, $x)   (Derivative of COS and chain rule)')
 	})
 
 	test('no steps for $x^$x, a second derivative, or a value at a point', () => {
@@ -168,6 +169,19 @@ describe('SOLVE', () => {
 		expect(lines(three)?.at(-1)).toContain('$a = 1, $b = 2, $c = 3')
 	})
 
+	test('a first factor other than 1 is divided out before it is used', () => {
+		const found = working(
+			'nerdamer.solveSystem',
+			[
+				[tree('2 * $a + $b'), tree('8')],
+				[tree('$a - $b'), tree('1')]
+			],
+			['a', 'b']
+		)
+		expect(lines(found)?.[1]).toBe('2 $a + $b = 8, -3 $b / 2 = -3   (Subtract 1/2 times equation 1 from equation 2)')
+		expect(lines(found)?.at(-1)).toContain('$a = 3, $b = 2')
+	})
+
 	test('no steps for a system that isn’t linear', () => {
 		expect(
 			working(
@@ -220,6 +234,32 @@ describe('a working is shown only when every step holds', () => {
 		expect(checked({ start, steps: [{ ...named.steps[0], check: { kind: 'equivalent' } }, named.steps[1]] }, answer)).toBeNull()
 		// $x = 1 isn't a root of $x + 2: it can't be dropped for that.
 		expect(checked({ start, steps: [named.steps[0], { ...named.steps[1], check: { kind: 'excludes', multiplier: tree('$x + 2') } }] }, answer)).toBeNull()
+	})
+
+	test('dropping roots may not bring in another', () => {
+		const start = either([equation(x, value(1)), equation(x, value(3))])
+		const multiplier = tree('$x - 1')
+		const step = { rule: ['Drop'], result: either([equation(x, value(3)), equation(x, value(7))]), check: { kind: 'excludes', multiplier } } as const
+		expect(checked({ start, steps: [step] }, solutions([3, 7]))).toBeNull()
+		expect(checked({ start, steps: [{ ...step, result: equation(x, value(3)) }] }, solutions([3]))).not.toBeNull()
+	})
+
+	test('the roots must be SOLVE’s own, not just as many', () => {
+		const start = equation(tree('$x^2 - 5 * $x + 6'), value(0))
+		const step = { rule: ['Solve'], result: either([equation(x, value(2)), equation(x, value(3))]), check: { kind: 'equivalent' } } as const
+		expect(checked({ start, steps: [step] }, solutions([3, 2]))).not.toBeNull()
+		expect(checked({ start, steps: [step] }, solutions([2, 4]))).toBeNull()
+	})
+
+	test('a system step must keep its solutions, whatever the ranks', () => {
+		const names = ['a', 'b']
+		const a: SymNode = { type: 'symbol', name: 'a' }
+		const b: SymNode = { type: 'symbol', name: 'b' }
+		const start = all([equation(tree('$a + $b'), value(10)), equation(tree('$a - $b'), value(2))])
+		const honest = all([equation(a, value(6)), equation(b, value(4))])
+		const wrong = all([equation(a, value(5)), equation(b, value(5))])
+		expect(checked({ start, steps: [{ rule: ['Solve'], result: honest, check: { kind: 'system', names } }] }, [[6, 4]])).not.toBeNull()
+		expect(checked({ start, steps: [{ rule: ['Solve'], result: wrong, check: { kind: 'system', names } }] }, [[5, 5]])).toBeNull()
 	})
 
 	test('a wrong derivative or antiderivative step fails', () => {

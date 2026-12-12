@@ -165,6 +165,9 @@ describe('D, INTEGRAL and SOLVE in a note', () => {
 		const before = await evaluated(note)
 		const callouts = before.answers.map((answer) => workingCallout(lineWorking(before, answer.query.start, answer.query.end)!))
 		expect(callouts[0]).toContain('x = 2 \\text{ or } x = 3')
+		const system = await evaluated('SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b}) =')
+		const systemCallout = workingCallout(lineWorking(system, 0, 60)!)
+		expect(systemCallout).toContain('> & \\begin{cases} a + b = 10 \\\\ a - b = 2 \\end{cases} \\\\')
 		const written = `${note}\n\n${callouts.join('\n\n')}`
 		const after = await evaluated(written)
 		expect(after.answers.map((answer) => answer.query.expression)).toEqual(before.answers.map((answer) => answer.query.expression))

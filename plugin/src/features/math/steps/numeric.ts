@@ -397,7 +397,6 @@ export function proportional(a: SymNode, b: SymNode): Verdict {
 			const right = exactValueAt(b, point)
 			if ((left === undefined) !== (right === undefined)) return 'different'
 			if (!left || !right) continue
-			if (isZero(left) !== isZero(right)) return 'different'
 			if (!isZero(right)) ratios.push(times(left, exact(right.den, right.num)))
 		}
 		if (ratios.length < fewestDefined) return 'unknown'
@@ -413,7 +412,6 @@ export function proportional(a: SymNode, b: SymNode): Verdict {
 			const right = valueAt(b, point)
 			if (Number.isFinite(left) !== Number.isFinite(right)) return 'different'
 			if (!Number.isFinite(left)) continue
-			if ((left === 0) !== (right === 0)) return 'different'
 			if (right !== 0) ratios.push(left / right)
 		}
 		if (ratios.length < fewestDefined) return 'unknown'
