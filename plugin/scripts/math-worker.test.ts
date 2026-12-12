@@ -48,7 +48,7 @@ describe('virtual:math-worker', () => {
 	})
 
 	test('collects every job file', () => {
-		expect(jobFiles()).toEqual(['mathjs.ts', 'nerdamer-solve.ts', 'nerdamer.ts'])
+		expect(jobFiles()).toEqual(['integers.ts', 'mathjs.ts', 'nerdamer-solve.ts', 'nerdamer.ts'])
 	})
 
 	test('answers the smoke jobs in a Blob-URL worker', async () => {
@@ -63,6 +63,16 @@ describe('virtual:math-worker', () => {
 		expect(await host.run('mathjs.evaluate', ['det([[1, 2], [3, 4]])'])).toBe('-2')
 		expect(await host.run('nerdamer.evaluate', ['integrate(x*sin(x), x)'])).toBe('sin(x)-x*cos(x)')
 		expect(host.lastStart?.mode).toBe('main-thread')
+	}, 60_000)
+
+	test('bigints cross to the engine and back, in a worker and on the main thread alike', async () => {
+		for (const host of [realHost(), realHost({ workers: false })]) {
+			expect(await host.run('integers.isPrime', [2n ** 607n - 1n])).toBe(true)
+			expect(await host.run('integers.factorize', [2n ** 64n + 1n])).toEqual([
+				[274177n, 1],
+				[67280421310721n, 1]
+			])
+		}
 	}, 60_000)
 
 	test('arguments that cannot be cloned fail at once, in a worker and on the main thread alike', async () => {

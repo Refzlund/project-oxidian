@@ -11,8 +11,9 @@
 
 	→ KEY: the differences allowed are the design's own: an exact value is read as text as its exact text
 	  (`1/3`, design §1.4), so a text answer, and any answer of `&` or a Text function (LEN, FIND…), may
-	  differ; and an answer that overflows as a float (`#NUM!`) may be an exact one past a float's range.
-	  Errors compare by code and complex answers by their parts.
+	  differ; an answer that overflows as a float (`#NUM!`) may be an exact one past a float's range; and a
+	  number-theory function (ISPRIME…) that refuses a decimal past 2^53 (`#NUM!`: its digits are lost) may
+	  answer inside, where the number is exact. Errors compare by code and complex answers by their parts.
 	→ NOTE: the comparator is checked against a pair that does differ first, so it can't only ever pass.
 */
 
@@ -25,7 +26,9 @@ import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import { err, isRange } from '../../sheets/engine/values'
 import { isCellError } from '../../sheets/model'
 import { exactToNumber } from '../kinds/exact'
+import { numberTheoryNames } from './number-theory'
 import { isRich } from '../value'
+import { seededSource, withVolatile } from '../../variables/volatile'
 
 /** A context with a fixed clock, fixed randomness and a 2×2 range for every reference. */
 const context: EvalContext = {
@@ -58,7 +61,8 @@ const noteError = Symbol('note error')
 function noteValue(text: string): unknown {
 	const node = parseStrict(text)
 	if (!node) return undefined
-	const result = evaluateNode(node, noValues)
+	// RAND and NOW from one fixed source, as the formulas' context has, so both sides draw the same numbers.
+	const result = withVolatile(seededSource(1, new Date(Date.UTC(2026, 11, 12))), () => evaluateNode(node, noValues))
 	return 'error' in result ? noteError : result.value
 }
 
@@ -105,18 +109,46 @@ function readsText(text: string): boolean {
 	return node !== null && walk(node)
 }
 
+/** Whether a calculation calls a number-theory function, which refuses a decimal past 2^53 and takes an exact one. */
+function callsNumberTheory(text: string): boolean {
+	const parsed = text.startsWith('=') ? parseFormula(text) : null
+	const node = parsed ? (parsed.ok ? parsed.node : null) : parseStrict(text)
+	const walk = (part: Node): boolean => (part.type === 'call' && numberTheoryNames.has(part.name)) || childNodes(part).some(walk)
+	return node !== null && walk(node)
+}
+
+/**
+ * Whether a calculation's answer outside EXACTLY is a number-theory function's refusal of a decimal whose
+ * digits are lost (its message says "past 2^53"), anywhere in it. A note's error is read again for its message.
+ */
+function lostDigitsOutside(text: string, outside: unknown): boolean {
+	if (!callsNumberTheory(text)) return false
+	const said = (value: unknown): boolean => {
+		if (Array.isArray(value)) return value.some(said)
+		if (value === noteError) {
+			const result = evaluateNode(parseStrict(text) as Node, noValues)
+			return 'error' in result && result.error.includes('past 2^53')
+		}
+		return isCellError(value) && (value.message ?? '').includes('past 2^53')
+	}
+	return said(outside)
+}
+
 /**
  * Whether a difference is the design's own (see the header), element by element: text where text was, any
- * answer of a calculation that reads values as text (`readsText`), or an overflow (an error outside) that is a
- * number past a float's range inside.
+ * answer of a calculation that reads values as text (`readsText`), an overflow (an error outside) that is a
+ * number past a float's range inside, or a number-theory function's `#NUM!` for lost digits that answers inside.
+ * @param lostDigits - whether the answer outside was that refusal (`lostDigitsOutside`)
  */
-function designed(text: string, outside: unknown, inside: unknown): boolean {
+function designed(text: string, outside: unknown, inside: unknown, lostDigits = false): boolean {
 	if (readsText(text)) return true
 	const element = (a: unknown, b: unknown): boolean => {
 		if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => element(x, b[i]))
 		if (typeof a === 'string' && typeof b === 'string') return true
-		const overflow = isPart(a, 'error') && (a.error === '#NUM!' || a.error === 'note') && typeof b === 'number' && !Number.isFinite(b)
-		return agree(a, b) || overflow
+		const refused = isPart(a, 'error') && (a.error === '#NUM!' || a.error === 'note')
+		const overflow = refused && typeof b === 'number' && !Number.isFinite(b)
+		const madeExact = refused && lostDigits && !isPart(b, 'error')
+		return agree(a, b) || overflow || madeExact
 	}
 	return element(outside, inside)
 }
@@ -183,7 +215,7 @@ function differences(formulas: readonly string[], texts: readonly string[]): str
 	const compare = (text: string, outside: unknown, inside: unknown) => {
 		if (outside === undefined || inside === undefined) return
 		const [a, b] = [plain(outside), plain(inside)]
-		if (agree(a, b) || designed(text, a, b)) return
+		if (agree(a, b) || designed(text, a, b, lostDigitsOutside(text, outside))) return
 		found.push(`${text}: ${JSON.stringify(a)?.slice(0, 80)} became ${JSON.stringify(b)?.slice(0, 80)}`)
 	}
 	for (const formula of formulas) compare(formula, formulaValue(formula), formulaValue(`=EXACTLY(${formula.slice(1)})`))
@@ -217,6 +249,15 @@ describe('inside EXACTLY against outside', () => {
 		expect(designed('IMSQRT(-4)', plain(noteValue('IMSQRT(-4)')), plain(noteValue('IMSQRT(-1)')))).toBe(false)
 		expect(designed('=X()', { error: '#NUM!' }, 5)).toBe(false)
 		expect(designed('=X()', { error: '#NUM!' }, Number.POSITIVE_INFINITY)).toBe(true)
+		// A number-theory function refusing a decimal past 2^53 may answer inside; it may not change an answer.
+		const lost = (text: string, outside: unknown) => designed(text, plain(outside), true, lostDigitsOutside(text, outside))
+		expect(lost('ISPRIME(2^61 - 1)', noteValue('ISPRIME(2^61 - 1)'))).toBe(true)
+		expect(lost('=ISPRIME(2^61 - 1)', formulaValue('=ISPRIME(2^61 - 1)'))).toBe(true)
+		expect(lost('=ISPRIME(7)', false)).toBe(false)
+		// Any other #NUM! from one is still a difference: only the lost-digits refusal is excused.
+		expect(lost('=PREVPRIME(2)', formulaValue('=PREVPRIME(2)'))).toBe(false)
+		expect(lost('PREVPRIME(2)', noteValue('PREVPRIME(2)'))).toBe(false)
+		expect(designed('=ISPRIME(7)', { error: '#NUM!' }, { error: '#VALUE!' }, true)).toBe(false)
 	})
 
 	test('every function, formula and calculation answers the same number inside EXACTLY', () => {

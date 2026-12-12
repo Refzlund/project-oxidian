@@ -225,7 +225,7 @@ describe('adding a notation', () => {
 		infix: [{ symbol: '‰', power: 50, parse: (left, token) => ({ type: 'postfix', op: '‰', operand: left, start: left.start, end: token.end }) }],
 		evaluators: [{ type: 'postfix', op: '‰', value: (operand) => ({ value: operand === 5 ? 0.005 : null }) }]
 	}
-	const extended = grammar([...notations, perMille])
+	const extended = grammar([...notations(), perMille])
 	const read = (text: string) => {
 		const tokens = tokenize(text, extended.readers)
 		return tokens && parseTokens(tokens, extended)
@@ -246,7 +246,7 @@ describe('adding a notation', () => {
 
 	test('a notation may not take a symbol another already reads', () => {
 		const clash: Notation = { name: 'clash', infix: [{ symbol: '+', power: 20, parse: () => null }] }
-		expect(() => grammar([...notations, clash])).toThrow('Note maths: clash and core both have a infix rule for +')
+		expect(() => grammar([...notations(), clash])).toThrow('Note maths: clash and core both have a infix rule for +')
 	})
 })
 

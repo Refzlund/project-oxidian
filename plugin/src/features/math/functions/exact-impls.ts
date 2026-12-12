@@ -13,9 +13,11 @@
 	  so every error and every float answer is Sheets' own, word for word.
 	→ KEY: an integer-valued float counts as exact, as in arithmetic (`math/arithmetic.ts`): `FACT($n)`
 	  with `$n` = 25 keeps every digit inside EXACTLY.
-	→ GOTCHA: an exact answer is worked out on the main thread while the note is typed. FACT stops at
-	  `maxExactFactorial` (about 16,000 digits, a few milliseconds) and COMBIN at `maxExactBits`; past them
-	  the answer is `#NUM!`, until such answers run as jobs ("Maths that never blocks typing").
+	→ GOTCHA: an exact answer is worked out on the main thread while the note is typed only up to
+	  `maxExactFactorial` for FACT (about 16,000 digits, a few milliseconds) and up to `maxExactBits` by
+	  COMBIN's size bound. Past them it is a job ("Maths that never blocks typing", `number-theory.ts`
+	  `integerJob`), up to an answer of `maxExactBits` (about 60,000 digits, which a note can still show
+	  while typing); past that it is `#NUM!`.
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
@@ -24,7 +26,9 @@ import { aggregateArgument } from '../../sheets/engine/functions/arguments'
 import { err, isMatrix, isRange, mapScalars, toNumber, type Scalar, type Value } from '../../sheets/engine/values'
 import type { EvalContext } from '../../sheets/engine/evaluate'
 import { bitLength, compareExact, exactFromInteger, exactOperate, maxExactBits } from '../kinds/exact'
+import { binomialBits, factorialBits } from '../integers/sequences'
 import { exact, isRich, type Exact } from '../value'
+import { integerJob } from './number-theory'
 
 /** The largest n whose factorial is worked out exactly (16,326 digits, under 10 ms on a desktop). */
 export const maxExactFactorial = 5000
@@ -159,27 +163,33 @@ function exactly(op: '-' | '^', a: Exact, b: Exact): Exactly<Exact> {
 	return answer === null || isCellError(answer) ? usual : answer
 }
 
-/** n! for a whole n ≥ 0; `#NUM!` past `maxExactFactorial`. */
+/** n! for a whole n ≥ 0: at once up to `maxExactFactorial`, by a job up to an answer of `maxExactBits`, else `#NUM!`. */
 function factorial(n: bigint): Exact | CellError {
-	if (n > BigInt(maxExactFactorial)) return tooLarge('FACT', `the factorial of more than ${maxExactFactorial}`)
+	if (n > BigInt(maxExactFactorial)) {
+		if (factorialBits(Number(n)) > maxExactBits) return tooLarge('FACT')
+		return integerJob<bigint, Exact>('integers.factorial', [n], (product) => exact(product))
+	}
 	let product = 1n
 	for (let i = 2n; i <= n; i++) product *= i
 	return exact(product)
 }
 
-/** C(n, k) for whole numbers 0 ≤ k ≤ n; `#NUM!` when the answer would pass `maxExactBits`. */
+/** C(n, k) for whole numbers 0 ≤ k ≤ n: at once while quick, by a job up to an answer of `maxExactBits`, else `#NUM!`. */
 function combinations(n: bigint, k: bigint): Exact | CellError {
 	const smaller = k < n - k ? k : n - k
-	// C(n, k) < n^k, so k · bits(n) bounds the answer's size.
-	if (Number(smaller) * bitLength(n) > maxExactBits) return tooLarge('COMBIN', 'an answer this large')
+	// C(n, k) < n^k, so k · bits(n) bounds the answer's size, and the loop's work with it.
+	if (Number(smaller) * bitLength(n) > maxExactBits) {
+		if (binomialBits(Number(n), Number(smaller)) > maxExactBits) return tooLarge('COMBIN')
+		return integerJob<bigint, Exact>('integers.binomial', [n, smaller], (result) => exact(result))
+	}
 	let result = 1n
 	for (let i = 1n; i <= smaller; i++) result = (result * (n - smaller + i)) / i
 	return exact(result)
 }
 
-/** The error for an answer too large to work out exactly while the note is typed. */
-const tooLarge = (name: string, what: string): CellError =>
-	err('#NUM!', `Function ${name} can't work out ${what} exactly here: the answer is too large. Without EXACTLY it is a decimal.`)
+/** The error for an exact answer too large to show while the note is typed. */
+const tooLarge = (name: string): CellError =>
+	err('#NUM!', `Function ${name}: the answer would have more than 60,000 digits, too many to work out exactly here. Without EXACTLY it is a decimal.`)
 
 /** The greatest common divisor of two whole numbers ≥ 0. */
 function gcdOf(a: bigint, b: bigint): bigint {
