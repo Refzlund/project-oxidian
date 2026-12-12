@@ -155,10 +155,10 @@
 {/if}
 
 <SettingItem
-	name="Maths editor (prototype)"
-	description="Formulas in Live Preview become editable typeset maths. A design prototype: turn Oxidian off and on after changing this."
+	name="Maths editor"
+	description="Formulas are drawn as typeset maths, and edited as maths where they are: click one, or move the cursor into it. Notes keep their maths as LaTeX between dollar signs, so other apps read it as before."
 >
-	<Toggle label="Maths editor (prototype)" checked={math.editor} onchange={(v) => setMath('editor', v)} />
+	<Toggle label="Maths editor" checked={math.editor} onchange={(v) => setMath('editor', v)} />
 </SettingItem>
 
 {#if math.editor}

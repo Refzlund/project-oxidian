@@ -1,10 +1,10 @@
-import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { settle, useTestDom, window } from './test-dom'
 
 /*
 	What `startMathsEditor` starts, part by part: each part's one line of wiring is graded here, since
-	the feature's own tests set each part up themselves. On a runtime of its own, so the steps it adds to
-	fields don't reach other tests' fields.
+	the feature's own tests set each part up themselves; and `registerMathsEditor` following the setting
+	as it changes. On runtimes of their own, so the steps they add to fields don't reach other tests' fields.
 */
 
 useTestDom()
@@ -22,10 +22,26 @@ class StandInScope {
 const { StateField } = await import('@codemirror/state')
 /** Obsidian's Live Preview flag, on in every editor that has it (the stand-in module's is no field at all). */
 const livePreview = StateField.define<boolean>({ create: () => true, update: (on) => on })
-mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope, editorLivePreviewField: livePreview }))
+/** Obsidian's `MarkdownView`, as drawing Reading view again uses it: its mode, and its Reading view's redraw. */
+class StandInMarkdownView {
+	previewMode = { rerender: mock((_full?: boolean) => {}) }
+	constructor(readonly mode: 'source' | 'preview') {}
+	getMode() {
+		return this.mode
+	}
+}
+/** The notices shown, by their message. */
+const notices: string[] = []
+/** Obsidian's `Notice`, recording its message. */
+class StandInNotice {
+	constructor(message: string) {
+		notices.push(message)
+	}
+}
+mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope, editorLivePreviewField: livePreview, MarkdownView: StandInMarkdownView, Notice: StandInNotice }))
 const { EditorState } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
-const { startMathsEditor } = await import('./index')
+const { registerMathsEditor, startMathsEditor } = await import('./index')
 const { mathsEditorConfig } = await import('./live-preview')
 const { loadMathRuntime } = await import('./mathlive-runtime')
 const { paletteBarClass } = await import('./palette/palette-css')
@@ -44,6 +60,7 @@ const matchMedia = window.matchMedia
 	query.includes('pointer') ? { matches: media.has(query) } : matchMedia.call(window, query)
 afterEach(() => {
 	for (const thing of started.splice(0)) thing.dispose()
+	notices.length = 0
 	Object.assign(Platform, { isMobile: undefined, isPhone: undefined })
 	media.clear()
 })
@@ -55,20 +72,28 @@ afterAll(() => {
 function fakePlugin() {
 	const disposers: (() => void)[] = []
 	const listeners = new Set<() => void>()
+	/** The notes open: one in Reading view and one in Live Preview. */
+	const leaves = [{ view: new StandInMarkdownView('preview') }, { view: new StandInMarkdownView('source') }]
 	const plugin = {
 		settings: {
-			data: { math: { conversionsOff: [] as string[], palette: true } },
+			data: { math: { conversionsOff: [] as string[], palette: true, editor: true } },
 			onChange: (listener: () => void) => {
 				listeners.add(listener)
 				return () => listeners.delete(listener)
 			}
 		},
 		register: mock((disposer: () => void) => disposers.push(disposer)),
-		registerEditorExtension: mock((_extension: Extension) => {}),
+		addCommand: mock((_command: unknown) => {}),
+		registerEditorExtension: mock((_extension: Extension[]) => {}),
 		registerMarkdownPostProcessor: mock((_processor: (el: HTMLElement) => void, _sortOrder?: number) => {}),
 		registerEvent: mock((_event: unknown) => {}),
 		app: {
-			workspace: { on: (name: string, handler: (...args: never[]) => void) => ({ name, handler }) },
+			workspace: {
+				on: (name: string, handler: (...args: never[]) => void) => ({ name, handler }),
+				onLayoutReady: mock((ready: () => void) => ready()),
+				updateOptions: mock(() => {}),
+				getLeavesOfType: (type: string) => (type === 'markdown' ? leaves : [])
+			},
 			scope: { app: true },
 			keymap: {
 				scopes: [] as StandInScope[],
@@ -82,7 +107,7 @@ function fakePlugin() {
 		}
 	}
 	started.push({ dispose: () => disposers.forEach((disposer) => disposer()) })
-	return { plugin, listeners }
+	return { plugin, listeners, leaves }
 }
 
 /** Starts the editor on a runtime of its own; the popover is a stand-in. */
@@ -90,8 +115,8 @@ async function start() {
 	const runtime = await loadMathRuntime(importMathLive, testStyles)
 	started.push(runtime)
 	const fake = fakePlugin()
-	startMathsEditor(fake.plugin as never, runtime, () => () => {})
-	return { ...fake, runtime }
+	const extensions = startMathsEditor(fake.plugin as never, runtime, () => () => {})
+	return { ...fake, runtime, extensions }
 }
 
 /** A note in Live Preview with the editor's registered extensions, holding `doc` (the cursor at its end). */
@@ -103,8 +128,7 @@ function noteWith(extensions: Extension, doc: string) {
 
 /** The keyboard policy of the field a started editor opens for a formula. */
 async function fieldPolicy() {
-	const { plugin } = await start()
-	const [[extensions]] = plugin.registerEditorExtension.mock.calls
+	const { extensions } = await start()
 	const view = noteWith(extensions, 'Area $x$')
 	keyInNote(view, 'ArrowLeft')
 	return fieldsOf(view)[0].mathVirtualKeyboardPolicy
@@ -138,10 +162,8 @@ describe('starting the maths editor', () => {
 		expect(field.inlineShortcuts['<=']).toBe('\\le')
 	})
 
-	test('the editor, `$$` and the palette are registered for every editor (parts 1 and 4)', async () => {
-		const { plugin, listeners } = await start()
-		expect(plugin.registerEditorExtension).toHaveBeenCalledTimes(1)
-		const [[extensions]] = plugin.registerEditorExtension.mock.calls
+	test('the editor, `$$` and the palette are given for every editor (parts 1 and 4)', async () => {
+		const { extensions, listeners } = await start()
 		const view = new EditorView({ state: EditorState.create({ extensions }), parent: body() })
 		expect(view.state.facet(mathsEditorConfig)).not.toBeNull()
 		expect(view.dom.querySelector(`.${paletteBarClass}`)).not.toBeNull()
@@ -152,9 +174,8 @@ describe('starting the maths editor', () => {
 	})
 
 	test('the palette shows only with its setting on (opt-in), and follows it as it changes', async () => {
-		const { plugin, listeners } = await start()
+		const { plugin, listeners, extensions } = await start()
 		plugin.settings.data.math.palette = false
-		const [[extensions]] = plugin.registerEditorExtension.mock.calls
 		const view = noteWith(extensions, 'Area ')
 		const hidden = () => view.dom.querySelector(`.${paletteBarClass}`)!.classList.contains('is-hidden')
 		expect(hidden()).toBe(true)
@@ -180,8 +201,7 @@ describe('starting the maths editor', () => {
 	})
 
 	test('a field holds the hotkeys that would change the note, in a scope under the app’s, given back on unload', async () => {
-		const { plugin } = await start()
-		const [[extensions]] = plugin.registerEditorExtension.mock.calls
+		const { plugin, extensions } = await start()
 		const config = EditorState.create({ extensions }).facet(mathsEditorConfig)!
 		const { keymap } = plugin.app
 		config.scope!.enter()
@@ -193,10 +213,9 @@ describe('starting the maths editor', () => {
 	})
 
 	test('“Maths” is in the editor menu’s Insert where it would open a field, and inserts a formula', async () => {
-		const { plugin } = await start()
+		const { plugin, extensions } = await start()
 		const [[event]] = plugin.registerEvent.mock.calls as unknown as [[{ name: string; handler: (menu: unknown, editor: unknown) => void }]]
 		expect(event.name).toBe('editor-menu')
-		const [[extensions]] = plugin.registerEditorExtension.mock.calls
 		/** The items the menu got: their section and title, and their click. */
 		const menuFor = (doc: string) => {
 			const items: { section: string; title: string; click: () => void }[] = []
@@ -230,6 +249,11 @@ describe('starting the maths editor', () => {
 		section.innerHTML = '<span class="math math-inline">x^2</span>'
 		processor(section)
 		expect(section.querySelector('.math')!.classList.contains('is-loaded')).toBe(true)
+		// With the setting turned off, Obsidian draws it.
+		plugin.settings.data.math.editor = false
+		section.innerHTML = '<span class="math math-inline">x^2</span>'
+		processor(section)
+		expect(section.querySelector('.math')!.classList.contains('is-loaded')).toBe(false)
 	})
 
 	test('the maths keyboard is set up only where it may show, and taken down on unload (part 5)', async () => {
@@ -252,5 +276,146 @@ describe('starting the maths editor', () => {
 		media.add('(any-pointer: coarse)')
 		await start()
 		expect(ours()).toBe(true)
+	})
+})
+
+/**
+ * Registers the editor as Oxidian does, with the setting as given and a loader that counts its loads (and
+ * fails when asked to). `settled()` waits until the setting has been followed.
+ */
+function register(editor: boolean, options: { fails?: boolean; layoutLater?: boolean } = {}) {
+	const fake = fakePlugin()
+	fake.plugin.settings.data.math.editor = editor
+	/** The layout-ready callbacks held back until `layoutReady()` (with `layoutLater`). */
+	const held: (() => void)[] = []
+	if (options.layoutLater) fake.plugin.app.workspace.onLayoutReady.mockImplementation((ready: () => void) => held.push(ready))
+	let loads = 0
+	let loading: Promise<unknown> = Promise.resolve()
+	/** The runtimes loaded. */
+	const runtimes: { dispose(): void }[] = []
+	const load = () => {
+		loads++
+		loading = (async () => {
+			if (options.fails) throw new Error('no MathLive')
+			const runtime = await loadMathRuntime(importMathLive, testStyles)
+			started.push(runtime)
+			runtimes.push(runtime)
+			return { runtime, openPopover: () => () => {} }
+		})()
+		return loading as ReturnType<Parameters<typeof registerMathsEditor>[1] & {}>
+	}
+	registerMathsEditor(fake.plugin as never, load)
+	const [[given]] = fake.plugin.registerEditorExtension.mock.calls
+	const settled = async () => {
+		// A tick first: the loader is called once the workspace is ready, after registering returns.
+		await settle(0)
+		await loading.catch(() => {})
+		await settle()
+	}
+	/** The workspace becomes ready (with `layoutLater`), and waits until the setting has been followed. */
+	const layoutReady = async () => {
+		for (const ready of held.splice(0)) ready()
+		await settled()
+	}
+	/** Turns the setting to `on` as the settings page does, and waits until it has been followed. */
+	const turn = async (on: boolean) => {
+		fake.plugin.settings.data.math.editor = on
+		for (const listener of [...fake.listeners]) listener()
+		await settled()
+	}
+	/** Whether an editor loading what was given would have the maths editor. */
+	const hasEditor = () => EditorState.create({ extensions: given }).facet(mathsEditorConfig) !== null
+	const { updateOptions } = fake.plugin.app.workspace
+	const redraws = () => fake.leaves.map((leaf) => leaf.view.previewMode.rerender.mock.calls.length)
+	return { ...fake, given, hasEditor, loads: () => loads, runtimes, settled, layoutReady, turn, updateOptions, redraws }
+}
+
+describe('the setting, followed as it changes', () => {
+	test('off at start-up: nothing loads; turned on, MathLive loads and every editor gets the editor', async () => {
+		const editor = register(false)
+		await editor.settled()
+		expect(editor.loads()).toBe(0)
+		expect(editor.plugin.app.workspace.onLayoutReady).not.toHaveBeenCalled()
+		expect(editor.given).toEqual([])
+		await editor.turn(true)
+		expect(editor.loads()).toBe(1)
+		expect(editor.hasEditor()).toBe(true)
+		expect(editor.updateOptions).toHaveBeenCalledTimes(1)
+		// The note in Reading view is drawn again (by Oxidian now); Live Preview's follows the extensions.
+		expect(editor.redraws()).toEqual([1, 0])
+		expect(editor.leaves[0].view.previewMode.rerender.mock.calls[0]).toEqual([true])
+	})
+
+	test('on at start-up, the editor starts once the workspace is ready, with nothing drawn again', async () => {
+		const editor = register(true)
+		await editor.settled()
+		expect(editor.plugin.app.workspace.onLayoutReady).toHaveBeenCalledTimes(1)
+		expect(editor.hasEditor()).toBe(true)
+		expect(editor.updateOptions).toHaveBeenCalledTimes(1)
+		expect(editor.redraws()).toEqual([0, 0])
+	})
+
+	test('turned off, editors drop it and Reading view is drawn again; on again, without loading twice', async () => {
+		const editor = register(true)
+		await editor.settled()
+		await editor.turn(false)
+		expect(editor.given).toEqual([])
+		expect(editor.updateOptions).toHaveBeenCalledTimes(2)
+		expect(editor.redraws()).toEqual([1, 0])
+		await editor.turn(true)
+		expect(editor.loads()).toBe(1)
+		expect(editor.hasEditor()).toBe(true)
+		expect(editor.updateOptions).toHaveBeenCalledTimes(3)
+		expect(editor.redraws()).toEqual([2, 0])
+	})
+
+	test('MathLive waits for the workspace to be ready', async () => {
+		const editor = register(true, { layoutLater: true })
+		await editor.settled()
+		expect(editor.loads()).toBe(0)
+		await editor.layoutReady()
+		expect(editor.loads()).toBe(1)
+		expect(editor.hasEditor()).toBe(true)
+	})
+
+	test('unloading stops following the setting and takes MathLive’s stylesheets down', async () => {
+		const editor = register(true)
+		await editor.settled()
+		const dispose = spyOn(editor.runtimes[0], 'dispose')
+		const follows = editor.listeners.size
+		for (const [disposer] of editor.plugin.register.mock.calls) disposer()
+		expect(editor.listeners.size).toBe(follows - 1)
+		expect(dispose).toHaveBeenCalledTimes(1)
+	})
+
+	test('a change to another setting changes nothing', async () => {
+		const editor = register(true)
+		await editor.settled()
+		await editor.turn(true)
+		expect(editor.updateOptions).toHaveBeenCalledTimes(1)
+		expect(editor.redraws()).toEqual([0, 0])
+	})
+
+	test('turned off while MathLive loads: editors get nothing', async () => {
+		const editor = register(true)
+		editor.plugin.settings.data.math.editor = false
+		for (const listener of [...editor.listeners]) listener()
+		await editor.settled()
+		expect(editor.loads()).toBe(1)
+		expect(editor.given).toEqual([])
+		expect(editor.updateOptions).not.toHaveBeenCalled()
+	})
+
+	test('a failed start is reported, and notes keep Obsidian’s maths', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const editor = register(true, { fails: true })
+			await editor.settled()
+			expect(editor.given).toEqual([])
+			expect(notices).toEqual(['Oxidian: the maths editor could not start (see the console). Notes keep Obsidian’s own maths.'])
+			expect(logged).toHaveBeenCalledTimes(1)
+		} finally {
+			logged.mockRestore()
+		}
 	})
 })

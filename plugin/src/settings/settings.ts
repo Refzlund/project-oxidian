@@ -31,7 +31,7 @@ export interface MathSettings {
 	enabled: boolean
 	readingView: boolean
 	livePreview: boolean
-	/** The maths editor prototype (`features/maths-editor`): formulas in Live Preview as editable maths. Read at start-up. */
+	/** The maths editor (`features/maths-editor`): formulas drawn as typeset maths and edited as maths. Followed as it changes. */
 	editor: boolean
 	/**
 	 * The ids of the maths editor's typing conversions turned off (`typed` in `math/notation-symbols.ts`, and
@@ -223,7 +223,7 @@ export const defaultSettings: OxidianSettings = {
 		enabled: true,
 		readingView: true,
 		livePreview: true,
-		// A prototype: off until Maths editor in notes ships.
+		// Off by default: whether it is on for everyone is Arthur's to decide (`Docs/Maths editor (design).md`, part 1).
 		editor: false,
 		conversionsOff: [],
 		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".

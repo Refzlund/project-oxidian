@@ -1,5 +1,5 @@
-import { editorLivePreviewField, Notice, Platform, Scope, type Editor, type Menu } from 'obsidian'
-import type { EditorState } from '@codemirror/state'
+import { editorLivePreviewField, MarkdownView, Notice, Platform, Scope, type App, type Editor, type Menu } from 'obsidian'
+import type { EditorState, Extension } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type OxidianPlugin from '../../main'
 import { configureClipboard } from './clipboard'
@@ -15,15 +15,18 @@ import { drawRenderedMaths, readingViewOrder } from './reading-view'
 
 /*
 	──────────────────────────────
-	   Maths editor (prototype)
+	         Maths editor
 	──────────────────────────────
-	The design prototype of `Tasks/Maths editor in notes.md` part 1: formulas in Live Preview drawn and
-	edited as maths. Off unless the setting "Maths editor (prototype)" is on; the design and what is still
-	open are in `Docs/Maths editor (design).md`.
+	`Tasks/Maths editor in notes.md`: formulas drawn as typeset maths and edited in place as maths. It
+	follows the setting "Maths editor" as it changes; the design and what is still open are in
+	`Docs/Maths editor (design).md`.
 
-	→ KEY: with the setting off nothing here runs past the first line of `registerMathsEditor`: MathLive
-	  and its stylesheets are dynamic imports, which the build inlines into main.js (one file) but
-	  evaluates only when imported (`index.test.ts` checks both).
+	→ KEY: with the setting off, MathLive is never loaded: it and its stylesheets are dynamic imports,
+	  which the build inlines into main.js (one file) but evaluates only when imported (`index.test.ts`
+	  checks both). What stays registered while off (a command, an empty list of editor extensions, a
+	  settings listener) costs nothing.
+	→ NOTE: turned off after it has started, MathLive stays loaded until Obsidian closes, unused: its
+	  custom element can't be taken back, and turning it on again then needs no second load.
 */
 
 /** The CodeMirror editor behind Obsidian's `Editor` (not in Obsidian's typings, present since 1.0). */
@@ -37,52 +40,109 @@ const inputDevice = (): InputDevice => ({
 	touchScreen: window.matchMedia('(any-pointer: coarse)').matches
 })
 
+/** What the editor starts on: MathLive, loaded, and the palette's popover. */
+export interface LoadedEditor {
+	/** MathLive, with Oxidian's stylesheets. */
+	runtime: MathRuntime
+	/** Draws the palette's popover (`openPalettePopover`). */
+	openPopover: PaletteConfig['openPopover']
+}
+
 /**
- * @description Starts the maths editor prototype when its setting is on. Side effects: the command "Insert
- * maths"; once the workspace is ready, MathLive is loaded and the editor started (`startMathsEditor`; a
- * failure is logged and shown in a notice, and notes keep Obsidian's own maths); on unload, the
- * stylesheets the editor added are removed.
+ * @description Loads what the editor starts on: the palette's Svelte popover first, so that a failure
+ * there leaves no MathLive behind, then MathLive with its stylesheets.
+ * @throws whatever a dynamic import throws (the caller reports it)
  */
-export function registerMathsEditor(plugin: OxidianPlugin) {
-	if (!plugin.settings.data.math.editor) return
+async function loadEditor(): Promise<LoadedEditor> {
+	const { openPalettePopover } = await import('./palette/palette-popover')
+	const { fontCss, staticCss } = await import('virtual:mathlive-css')
+	const runtime = await loadMathRuntime(() => import('mathlive'), { fontCss, staticCss, editorCss: mathsEditorCss })
+	return { runtime, openPopover: openPalettePopover }
+}
+
+/**
+ * @description Registers the maths editor, which follows its setting as it changes. Turned on, at start-up
+ * or later, MathLive is loaded once the workspace is ready, the editor is started (`startMathsEditor`) and
+ * every editor gets it; a failure is logged and shown in a notice, and notes keep Obsidian's own maths.
+ * Turned off, every editor drops it and notes open in Reading view are drawn again by Obsidian. Side
+ * effects: the command "Insert maths", the editors' extensions (none while off), a settings listener; on
+ * unload, what the editor added.
+ * @param plugin - the plugin, whose setting `math.editor` it follows
+ * @param load - loads what the editor starts on (`loadEditor`; tests give their own)
+ */
+export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<LoadedEditor> = loadEditor) {
+	const { settings, app } = plugin
+	const on = () => settings.data.math.editor
+	// What every editor loads: the editor's extensions while the setting is on, none while it is off.
+	// Obsidian reads the list again on `updateOptions()`, its documented way to change extensions.
+	const extensions: Extension[] = []
+	plugin.registerEditorExtension(extensions)
 	plugin.addCommand({
 		id: 'insert-maths',
 		name: 'Insert maths',
 		icon: 'lucide-sigma',
 		// Offered only where it would open a field: not in Source mode, code or a read-only note, and not
-		// before MathLive has loaded (or when it failed to).
+		// while the setting is off or before MathLive has loaded (or when it failed to).
 		editorCheckCallback: (checking, editor) => {
 			const view = viewOf(editor)
 			if (!view) return false
 			return checking ? insertMathsChange(view.state) !== null : insertMaths(view)
 		}
 	})
-	plugin.app.workspace.onLayoutReady(async () => {
+	/** The editor's extensions, once started; null when it failed to start. Started the first time the setting is on. */
+	let started: Promise<Extension[] | null> | null = null
+	const start = async (): Promise<Extension[] | null> => {
+		await new Promise<void>((ready) => app.workspace.onLayoutReady(ready))
 		try {
-			const { fontCss, staticCss } = await import('virtual:mathlive-css')
-			const runtime = await loadMathRuntime(() => import('mathlive'), { fontCss, staticCss, editorCss: mathsEditorCss })
+			const { runtime, openPopover } = await load()
 			plugin.register(() => runtime.dispose())
-			// Svelte's popover only once the editor has started (it isn't needed before, and tests can't load it).
-			const { openPalettePopover } = await import('./palette/palette-popover')
-			startMathsEditor(plugin, runtime, openPalettePopover)
+			return startMathsEditor(plugin, runtime, openPopover)
 		} catch (error) {
 			console.error('Oxidian: the maths editor could not start; notes keep Obsidian’s own maths.', error)
 			new Notice('Oxidian: the maths editor could not start (see the console). Notes keep Obsidian’s own maths.')
+			return null
 		}
-	})
+	}
+	/** Gives every editor what the setting asks for now; `redraw`: draw Reading view again when that changed. */
+	const follow = async (redraw: boolean) => {
+		if (on()) started ??= start()
+		const loaded = started ? await started : null
+		// The setting as it is now: it may have been turned off while MathLive loaded.
+		const wanted = on() ? loaded : null
+		const given = extensions.length > 0
+		if (given === (wanted !== null)) return
+		extensions.splice(0, extensions.length, ...(wanted ?? []))
+		app.workspace.updateOptions()
+		if (redraw) drawReadingViewsAgain(app)
+	}
+	void follow(false)
+	plugin.register(settings.onChange(() => void follow(true)))
+}
+
+/**
+ * @description Draws every note open in Reading view again, so that its maths is drawn as the setting now
+ * says (by Oxidian, or by Obsidian). Live Preview's formulas follow the editor's extensions; what it draws
+ * as rendered Markdown (a callout, an embed) keeps its drawing until it is drawn again.
+ * @param app - the app, whose open notes are drawn again
+ */
+function drawReadingViewsAgain(app: App) {
+	for (const leaf of app.workspace.getLeavesOfType('markdown')) {
+		if (leaf.view instanceof MarkdownView && leaf.view.getMode() === 'preview') leaf.view.previewMode.rerender(true)
+	}
 }
 
 /**
  * @description Starts each part of the maths editor on a loaded runtime: typing conversions and copy and
  * paste in every field, the maths keyboard where it may show, maths drawn in rendered Markdown, and the
- * Live Preview editor, `$$`, the palette and the fields' hold on Obsidian's hotkeys in every editor, and
+ * Live Preview editor, `$$`, the palette and the fields' hold on Obsidian's hotkeys for every editor, and
  * "Maths" in the editor menu. Side effects: the runtime's field steps, the keyboard's set-up (undone on
- * unload), a Markdown post-processor, the plugin's editor extensions, and its editor-menu event.
+ * unload), a Markdown post-processor (drawing only while the setting is on), and the editor-menu event.
  * @param plugin - the plugin (its settings are read as each field is made, and as they change)
  * @param runtime - MathLive, loaded
  * @param openPopover - draws the palette's popover (`openPalettePopover`)
+ * @returns the editor extensions, for every editor to load while the setting is on
  */
-export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']) {
+export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): Extension[] {
 	const { settings, app } = plugin
 	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff)))
 	runtime.configureField(configureClipboard)
@@ -93,7 +153,9 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 	}
 	// Reading view, embeds, hover previews, and the Markdown Live Preview draws as widgets (a callout, a
 	// table's cells): all go through Obsidian's Markdown renderer.
-	plugin.registerMarkdownPostProcessor((el) => drawRenderedMaths(el, runtime), readingViewOrder)
+	plugin.registerMarkdownPostProcessor((el) => {
+		if (settings.data.math.editor) drawRenderedMaths(el, runtime)
+	}, readingViewOrder)
 	const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 	// Obsidian's hotkeys that would change the note, held while a field has the focus (and given back on unload).
 	const scope = fieldScope({
@@ -102,7 +164,8 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 		popScope: (held) => app.keymap.popScope(held)
 	})
 	plugin.register(() => scope.leave())
-	plugin.registerEditorExtension([
+	plugin.registerEvent(app.workspace.on('editor-menu', (menu, editor) => offerInsertMaths(menu, editor)))
+	return [
 		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, scope, isLivePreview }),
 		dollarDollar(),
 		mathsPalette({
@@ -112,8 +175,7 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 			isLivePreview: (view) => isLivePreview(view.state),
 			openPopover
 		})
-	])
-	plugin.registerEvent(app.workspace.on('editor-menu', (menu, editor) => offerInsertMaths(menu, editor)))
+	]
 }
 
 /**
