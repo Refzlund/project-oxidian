@@ -34,7 +34,9 @@ export interface LocalServer {
  * The same router and vault code as the Worker, on Bun: SQLite in memory, chunks in a Map, real HTTP and real
  * WebSockets. End-to-end tests run several sync engines against it.
  */
-export function startLocalServer(options: { secret?: string; setupKey?: string; port?: number; repo?: string; noteLogMs?: number } = {}): LocalServer {
+export function startLocalServer(
+	options: { secret?: string; setupKey?: string; port?: number; repo?: string; noteLogMs?: number; fetchOut?: (url: string) => Promise<Response> } = {}
+): LocalServer {
 	const vaults = new Map<string, VaultCore>();
 	const sockets = new Map<string, Set<ServerWebSocket<SocketData>>>();
 	const sent = new Map<string, Uint8Array[]>();
@@ -93,6 +95,7 @@ export function startLocalServer(options: { secret?: string; setupKey?: string; 
 		secret: options.secret,
 		setupKey: options.setupKey ?? 'local-setup',
 		repo: options.repo,
+		fetchOut: options.fetchOut,
 		upgrade(request, vault, principal) {
 			const ok = server.upgrade(request, { data: { vault, principal, open: new Set<string>() } });
 			return ok ? (undefined as unknown as Response) : new Response('upgrade failed', { status: 400 });

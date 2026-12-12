@@ -1,4 +1,15 @@
-import { LIMITS, randomId, SyncError, type Device, type Person, type PersonNotice, type Principal } from '@oxidian/protocol';
+import {
+	LIMITS,
+	randomId,
+	SyncError,
+	type Device,
+	type InviteKind,
+	type JoinInfo,
+	type OpenInvite,
+	type Person,
+	type PersonNotice,
+	type Principal
+} from '@oxidian/protocol';
 import type { Reader } from './access';
 import type { Sql } from './sql';
 
@@ -14,6 +25,7 @@ interface DeviceRow {
 	name: string;
 	public_key: string;
 	revoked: number;
+	last_seen: number | null;
 }
 
 const RECOVERY = 'rh:';
@@ -25,6 +37,17 @@ export interface Joined {
 	folders?: string[];
 	/** The person's display name, so a paired phone can show who it is paired as (set by `claim`). */
 	personName?: string;
+	/** The companion app joined with a join link: a single-use 'device' code for an Obsidian vault on the same phone. */
+	vaultCode?: string;
+}
+
+interface NoticeRow {
+	id: number;
+	kind: string;
+	device_id: string;
+	device_name: string;
+	at: number;
+	by_person: string | null;
 }
 
 /** The folder of the Calendars note: every widget key sees it, so the phone always reads the calendar's settings. */
@@ -51,22 +74,92 @@ export class People {
 		});
 	}
 
-	invite(reader: Reader, kind: 'person' | 'device' | 'widget', admin = false, folders?: string[]): string {
+	/**
+	 * @description Makes a one-time invite code.
+	 * @param reader - the caller
+	 * @param kind - see `InviteKind`
+	 * @param admin - 'person' only: the newcomer becomes an admin (honoured only when the caller is one)
+	 * @param folders - 'widget': the folders the phone app's limited key sees
+	 * @param forPerson - 'device' and 'widget': whose device it adds; another person's needs an admin
+	 * @param vaultName - the inviting device's vault folder name, shown by the join page
+	 * @returns the code
+	 * @throws forbidden for a person invite, or someone else's device, from a non-admin; not-found for a
+	 *   missing or removed person; bad-request for widget folders that can't be used
+	 */
+	invite(reader: Reader, kind: InviteKind, admin = false, folders?: string[], forPerson?: string, vaultName?: string): string {
 		if (kind === 'person' && !reader.admin) throw new SyncError('forbidden');
 		const scope = kind === 'widget' ? widgetFolders(folders) : null;
 		if (kind === 'widget' && !scope) throw new SyncError('bad-request');
+		let personId: string | null = null;
+		if (kind !== 'person') {
+			personId = forPerson ?? reader.person;
+			if (personId !== reader.person && !reader.admin) throw new SyncError('forbidden');
+			const person = this.person(personId);
+			if (!person || person.removed) throw new SyncError('not-found');
+		}
 		const code = randomId(18);
 		this.sql.run(
-			'INSERT INTO invites (code, kind, person_id, admin, created_by, expires) VALUES (?, ?, ?, ?, ?, ?)',
+			'INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, folders, vault_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 			code,
 			kind,
-			kind === 'person' ? null : reader.person,
-			admin && reader.admin ? 1 : 0,
+			personId,
+			kind === 'person' && admin && reader.admin ? 1 : 0,
 			reader.person,
-			this.now() + LIMITS.inviteMs
+			this.now() + (kind === 'person' ? LIMITS.personInviteMs : LIMITS.inviteMs),
+			this.now(),
+			scope ? JSON.stringify(scope) : null,
+			vaultName?.trim() || null
 		);
-		if (scope) this.sql.run('UPDATE invites SET folders = ? WHERE code = ?', JSON.stringify(scope), code);
 		return code;
+	}
+
+	/** Unused, unexpired invites (never recovery links): all of them for an admin, otherwise the caller's own. */
+	openInvites(reader: Reader): OpenInvite[] {
+		return this.sql
+			.all<{ code: string; kind: InviteKind; person_id: string | null; expires: number; created: number | null }>(
+				`SELECT code, kind, person_id, expires, created FROM invites
+				 WHERE kind != 'recovery' AND used = 0 AND expires >= ? AND (? = 1 OR created_by = ?) ORDER BY created`,
+				this.now(),
+				reader.admin ? 1 : 0,
+				reader.person
+			)
+			.map((r) => ({ code: r.code, kind: r.kind, personId: r.person_id, expires: r.expires, created: r.created ?? 0 }));
+	}
+
+	/** Cancels an unused invite. Its maker or an admin may; a recovery link is cancelled with `cancelRecovery`. */
+	cancelInvite(reader: Reader, code: string): void {
+		const row = this.sql.all<{ created_by: string }>("SELECT created_by FROM invites WHERE code = ? AND kind != 'recovery' AND used = 0", code)[0];
+		if (!row) throw new SyncError('not-found');
+		if (row.created_by !== reader.person && !reader.admin) throw new SyncError('forbidden');
+		this.sql.run('DELETE FROM invites WHERE code = ?', code);
+	}
+
+	/**
+	 * What a join page may show about a code, without using it. Only codes a join page can use: a new person or
+	 * a device. Null for anything else, so the page can't be used to test recovery or widget codes.
+	 */
+	peek(code: string): JoinInfo | null {
+		const r = this.sql.all<{ kind: string; person_id: string | null; created_by: string; expires: number; used: number; vault_name: string | null }>(
+			"SELECT kind, person_id, created_by, expires, used, vault_name FROM invites WHERE code = ? AND kind IN ('person', 'device')",
+			code
+		)[0];
+		if (!r || r.used || r.expires < this.now()) return null;
+		const person = r.person_id ? this.person(r.person_id) : null;
+		if (r.person_id && (!person || person.removed)) return null;
+		const info: JoinInfo = {
+			kind: r.kind as JoinInfo['kind'],
+			by: this.person(r.created_by)?.name ?? '',
+			vaultName: r.vault_name ?? 'Vault',
+			expires: r.expires
+		};
+		if (person) info.personName = person.name;
+		return info;
+	}
+
+	/** Records that a device signed in, at most once a minute (a write per sign-in would be wasted). */
+	seen(deviceId: string): void {
+		const now = this.now();
+		this.sql.run('UPDATE devices SET last_seen = ? WHERE device_id = ? AND (last_seen IS NULL OR last_seen < ?)', now, deviceId, now - 60_000);
 	}
 
 	/**
@@ -103,13 +196,19 @@ export class People {
 	notices(personId: string, deviceId: string): PersonNotice[] {
 		const seen = this.sql.all<{ n: number }>('SELECT notice_seen AS n FROM devices WHERE device_id = ?', deviceId)[0]?.n ?? 0;
 		return this.sql
-			.all<{ id: number; kind: string; device_id: string; device_name: string; at: number }>(
-				'SELECT id, kind, device_id, device_name, at FROM notices WHERE person_id = ? AND id > ? AND device_id != ? ORDER BY id LIMIT 50',
+			.all<NoticeRow>(
+				'SELECT id, kind, device_id, device_name, at, by_person FROM notices WHERE person_id = ? AND id > ? AND device_id != ? ORDER BY id LIMIT 50',
 				personId,
 				seen,
 				deviceId
 			)
-			.map((r) => ({ id: r.id, kind: 'recovery-used' as const, deviceId: r.device_id, deviceName: r.device_name, at: r.at }));
+			.map((r) => this.notice(r));
+	}
+
+	private notice(r: NoticeRow): PersonNotice {
+		const n: PersonNotice = { id: r.id, kind: r.kind === 'device-joined' ? 'device-joined' : 'recovery-used', deviceId: r.device_id, deviceName: r.device_name, at: r.at };
+		if (r.by_person) n.by = this.person(r.by_person)?.name ?? '';
+		return n;
 	}
 
 	/** This device has shown the notices up to `id`. */
@@ -119,11 +218,11 @@ export class People {
 
 	/** The newest notice of a person (to tell their connected devices). */
 	lastNotice(personId: string): PersonNotice | null {
-		const r = this.sql.all<{ id: number; device_id: string; device_name: string; at: number }>(
-			'SELECT id, device_id, device_name, at FROM notices WHERE person_id = ? ORDER BY id DESC LIMIT 1',
+		const r = this.sql.all<NoticeRow>(
+			'SELECT id, kind, device_id, device_name, at, by_person FROM notices WHERE person_id = ? ORDER BY id DESC LIMIT 1',
 			personId
 		)[0];
-		return r ? { id: r.id, kind: 'recovery-used', deviceId: r.device_id, deviceName: r.device_name, at: r.at } : null;
+		return r ? this.notice(r) : null;
 	}
 
 	cancelRecovery(reader: Reader): void {
@@ -132,19 +231,32 @@ export class People {
 
 	/**
 	 * Uses an invite: a new person, or another device of an existing one. Each invite works once. `recoveryHash`
-	 * is the code's SHA-256, for a recovery link (whose code itself isn't kept).
+	 * is the code's SHA-256, for a recovery link (whose code itself isn't kept). `phone`: the companion app is
+	 * joining with a 'person' or 'device' code (see `ClaimRequest.phone`); refused for any other kind.
 	 */
-	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, recoveryHash?: string): Joined {
+	claim(code: string, personName: string | undefined, deviceName: string, publicKey: string, recoveryHash?: string, phone = false): Joined {
 		return this.sql.tx(() => {
-			type Row = { kind: string; person_id: string | null; admin: number; expires: number; used: number; folders: string | null };
+			type Row = {
+				kind: string;
+				person_id: string | null;
+				admin: number;
+				expires: number;
+				used: number;
+				folders: string | null;
+				created_by: string;
+				vault_name: string | null;
+			};
+			const columns = 'kind, person_id, admin, expires, used, folders, created_by, vault_name';
 			// A recovery row is found only by its hash: knowing the stored key alone gets nobody in.
 			const invite =
-				this.sql.all<Row>("SELECT kind, person_id, admin, expires, used, folders FROM invites WHERE code = ? AND kind != 'recovery'", code)[0] ??
+				this.sql.all<Row>(`SELECT ${columns} FROM invites WHERE code = ? AND kind != 'recovery'`, code)[0] ??
 				(recoveryHash && /^[0-9a-f]{64}$/.test(recoveryHash)
-					? this.sql.all<Row>("SELECT kind, person_id, admin, expires, used, folders FROM invites WHERE code = ? AND kind = 'recovery'", RECOVERY + recoveryHash)[0]
+					? this.sql.all<Row>(`SELECT ${columns} FROM invites WHERE code = ? AND kind = 'recovery'`, RECOVERY + recoveryHash)[0]
 					: undefined);
 			if (invite?.kind === 'recovery') code = RECOVERY + recoveryHash;
 			if (!invite || invite.used || invite.expires < this.now()) throw new SyncError('invite-used');
+			// Checked before the code is used up, so a wrong client doesn't spend it.
+			if (phone && invite.kind !== 'person' && invite.kind !== 'device') throw new SyncError('bad-request');
 			this.sql.run('UPDATE invites SET used = 1 WHERE code = ?', code);
 			let personId = invite.person_id;
 			if (invite.kind === 'person') {
@@ -152,19 +264,41 @@ export class People {
 				personId = this.addPerson(personName, !!invite.admin);
 			} else if (!personId || this.person(personId)?.removed) throw new SyncError('invite-used');
 			const deviceId = this.addDevice(personId!, deviceName, publicKey);
-			// The person's other devices are told, so a leaked link can't be used unnoticed.
-			if (invite.kind === 'recovery')
+			// The person's other devices are told, so a leaked link can't be used unnoticed: a recovery link, or a
+			// link someone else (an admin) made for them, which lets that someone read what the person can.
+			const madeByOther = invite.kind !== 'person' && invite.kind !== 'recovery' && invite.created_by !== personId;
+			if (invite.kind === 'recovery' || madeByOther)
 				this.sql.run(
-					"INSERT INTO notices (person_id, kind, device_id, device_name, at) VALUES (?, 'recovery-used', ?, ?, ?)",
+					'INSERT INTO notices (person_id, kind, device_id, device_name, at, by_person) VALUES (?, ?, ?, ?, ?, ?)',
 					personId,
+					invite.kind === 'recovery' ? 'recovery-used' : 'device-joined',
 					deviceId,
 					deviceName,
-					this.now()
+					this.now(),
+					madeByOther ? invite.created_by : null
 				);
 			const name = this.person(personId!)!.name;
 			if (invite.kind === 'widget') {
 				this.sql.run("UPDATE devices SET kind = 'widget', folders = ? WHERE device_id = ?", invite.folders, deviceId);
 				return { personId: personId!, deviceId, folders: this.folders(deviceId) ?? [], personName: name };
+			}
+			if (phone) {
+				// The companion app joined with a join link: a limited key that sees the Calendar folder (more can
+				// be chosen in Obsidian), and a code for the phone's own vault. That code counts as made by whoever
+				// made this link (so the vault's joining tells the person again, if it was someone else), and lasts
+				// as long as any device invite from now.
+				this.sql.run("UPDATE devices SET kind = 'widget', folders = ? WHERE device_id = ?", JSON.stringify(widgetFolders([CALENDAR_FOLDER])), deviceId);
+				const vaultCode = randomId(18);
+				this.sql.run(
+					"INSERT INTO invites (code, kind, person_id, admin, created_by, expires, created, vault_name) VALUES (?, 'device', ?, 0, ?, ?, ?, ?)",
+					vaultCode,
+					personId,
+					invite.kind === 'person' ? personId : invite.created_by,
+					this.now() + LIMITS.inviteMs,
+					this.now(),
+					invite.vault_name
+				);
+				return { personId: personId!, deviceId, folders: this.folders(deviceId) ?? [], personName: name, vaultCode };
 			}
 			return { personId: personId!, deviceId, personName: name };
 		});
@@ -231,6 +365,7 @@ export class People {
 					const folders = this.folders(d.device_id);
 					const device: Device = { deviceId: d.device_id, personId: d.person_id, name: d.name, revoked: !!d.revoked, kind: folders ? 'widget' : 'full' };
 					if (folders) device.folders = folders;
+					if (d.last_seen) device.lastSeen = d.last_seen;
 					return device;
 				})
 		};
