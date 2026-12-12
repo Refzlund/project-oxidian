@@ -449,10 +449,16 @@ describe('watching an evaluation', () => {
 	test('a miss held back is quiet at first, as a posted job is, and listeners hear when it stops being', () => {
 		const { jobs, runs, advance, changed } = setup({ maxWorking: 1 })
 		jobs.result('a', [])
+		advance(100)
 		expect(jobs.result('b', [])).toMatchObject({ state: 'working', job: { key: 'b[]', quiet: true } })
 		expect(runs).toHaveLength(1)
-		advance(150)
-		expect(changed.some((keys) => keys.includes('b[]'))).toBe(true)
+		// a stops being quiet at 150 ms (listeners hear b with it, as every held-back miss); b, held back at
+		// 100 ms, is still quiet then, and stops being at 250 ms, which listeners hear on its own.
+		advance(50)
+		expect(jobs.result('b', [])).toMatchObject({ job: { quiet: true } })
+		changed.length = 0
+		advance(100)
+		expect(changed).toEqual([['b[]']])
 		expect(jobs.result('b', [])).not.toMatchObject({ job: { quiet: true } })
 	})
 })
