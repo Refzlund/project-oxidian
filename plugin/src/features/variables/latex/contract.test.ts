@@ -15,8 +15,9 @@ import { scan } from '../scan'
 /*
 	What the maths editor writes, read by `read.ts` and worked out by the real engine, end to end as a note's
 	`$…$ =`: the contract both sides keep (function calls, equations in a function's arguments, units, the
-	conversion keyword, differentials). The strings are what MathLive writes, as the final review captured
-	them from a real field (`.claude/reviews/math-final-review.md`).
+	conversion keyword, differentials). The forms are the contract's; `\mathrm{dx}` and
+	`\frac{\mathrm{d}}{\mathrm{dx}}` are what MathLive writes once a template is filled in, as the final review
+	captured them from a real field (`.claude/reviews/math-final-review.md`).
 */
 
 /** A worker that runs every job table on this thread, a turn later, its messages cloned as a real worker's are. */
@@ -133,7 +134,9 @@ describe('2. equations in a function’s arguments', () => {
 			['x^2=4', inside],
 			['\\frac12+\\frac13=', inside],
 			['\\operatorname{ROUND}\\left(x=1,0\\right)', inside],
-			['\\operatorname{SOLVE}\\left(\\left(x=1\\right)+2,x\\right)', inside]
+			['\\operatorname{SOLVE}\\left(\\left(x=1\\right)+2,x\\right)', inside],
+			// `==` is written together: `= =` is two of them.
+			['\\operatorname{SOLVE}\\left(x^2= =4,x\\right)', inside]
 		])
 	})
 })
@@ -212,5 +215,31 @@ describe('5. differentials', () => {
 			],
 			'**$x = 2**\n'
 		)
+	})
+
+	test("f'(x) too: what $f holds is differentiated in x, though x has a value", async () => {
+		await expectAnswers([["f'(x)", '2 $x']], '**$f = SIMPLIFY($x^2)**\n**$x = 2**\n')
+	})
+
+	test('but not when the formula also writes \\$x, the note’s x, nor in a call written by name, as in note maths', async () => {
+		const hasValue = (fn: string, name: string) => `error: ${fn} needs an unknown here, but $${name} has a value at this place.`
+		await expectAnswers(
+			[
+				['\\frac{d}{dx}\\left(x^3+\\$x\\right)', hasValue('D', 'x')],
+				['\\int\\left(x+\\$x\\right)dx', hasValue('INTEGRAL', 'x')],
+				['\\operatorname{D}\\left(x^3,x\\right)', hasValue('D', 'x')]
+			],
+			'**$x = 2**\n'
+		)
+	})
+
+	test('an integral from the editor in any letter: \\mathrm{d<letter>} is never read as a unit there', async () => {
+		// (Not d, the mark itself, nor e and i, the constants.)
+		const letters = [...'abcfghjklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ']
+		await expectAnswers(letters.map((letter) => [`\\int_0^1${letter}\\,\\mathrm{d${letter}}`, '1/2'] as const))
+		await expectAnswers([
+			['\\int_0^1\\int_0^1 x y\\,\\mathrm{dx}\\,\\mathrm{dy}', '1/4'],
+			['\\int_0^1 \\left(s+1\\right)\\mathrm{ds}', '3/2']
+		])
 	})
 })
