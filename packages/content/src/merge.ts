@@ -1,3 +1,6 @@
+import { parseLine } from '@oxidian/comments/lines';
+import { opensCommentsSection, sectionEnd } from '@oxidian/comments/section';
+
 /** Lines with their endings kept, so joining them gives the text back exactly. */
 export function splitLines(text: string): string[] {
 	if (text === '') return [];
@@ -75,23 +78,44 @@ export function matchLines(a: readonly string[], b: readonly string[], maxEdits 
 }
 
 const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((line, i) => line === b[i]);
+const isBlank = (line: string) => line.trim() === '';
 
 /**
- * Three-way line merge: changes from both sides apply when they touch different lines; overlapping different
- * changes are a conflict, and the caller keeps a conflict copy. Identical changes on both sides merge.
+ * Whether an insertion is made only of comment lines: whole JSON lines of a comments section (`thread`,
+ * `message`, `resolve`, `reopen`), whole `<!-- oxidian-comments` … `-->` sections holding only such lines,
+ * and blank lines between them. Not when it is blank lines alone.
  */
-export function merge3(base: string, ours: string, theirs: string): { text: string } | { conflict: true } {
-	if (ours === theirs) return { text: ours };
-	if (base === ours) return { text: theirs };
-	if (base === theirs) return { text: ours };
+function isCommentInsertion(lines: readonly string[]): boolean {
+	let found = false;
+	for (let i = 0; i < lines.length; i++) {
+		if (isBlank(lines[i])) continue;
+		found = true;
+		if (parseLine(lines[i])) continue;
+		if (!opensCommentsSection(lines[i])) return false;
+		i++;
+		while (i < lines.length && lines[i].trim() !== sectionEnd) {
+			if (!isBlank(lines[i]) && !parseLine(lines[i])) return false;
+			i++;
+		}
+		if (i === lines.length) return false;
+	}
+	return found;
+}
+
+/**
+ * The line-by-line three-way merge behind `merge3`. Null on a conflict. `commentRule` says whether two
+ * insertions at one place were kept side by side because one was made of comment lines.
+ */
+function mergeLines(base: string, ours: string, theirs: string): { text: string; commentRule: boolean } | null {
 	const o = splitLines(base);
 	const a = splitLines(ours);
 	const b = splitLines(theirs);
 	const ma = matchLines(o, a);
 	const mb = matchLines(o, b);
-	if (!ma || !mb) return { conflict: true };
+	if (!ma || !mb) return null;
 
 	const out: string[] = [];
+	let commentRule = false;
 	let i = 0;
 	let j = 0;
 	let k = 0;
@@ -112,10 +136,80 @@ export function merge3(base: string, ours: string, theirs: string): { text: stri
 		const bC = b.slice(k, kb);
 		if (same(aC, baseC)) out.push(...bC);
 		else if (same(bC, baseC) || same(aC, bC)) out.push(...aC);
-		else return { conflict: true };
+		else {
+			const kept = baseC.length === 0 ? keepBothInsertions(aC, bC) : (keepCommentsAround(baseC, aC, bC) ?? keepCommentsAround(baseC, bC, aC));
+			if (!kept) return null;
+			out.push(...kept);
+			commentRule = true;
+		}
 		i = s;
 		j = ja;
 		k = kb;
 	}
-	return { text: out.join('') };
+	return { text: out.join(''), commentRule };
+}
+
+/**
+ * Two different insertions at one place, kept side by side when either is made only of comment lines:
+ * the comment lines go after the other side's insertion (so a comments section stays below new note text),
+ * and two comment insertions go ours first. Null when neither is comments, which stays a conflict.
+ */
+function keepBothInsertions(ours: string[], theirs: string[]): string[] | null {
+	const oursComments = isCommentInsertion(ours);
+	if (oursComments && !isCommentInsertion(theirs)) return [...theirs, ...ours];
+	if (oursComments || isCommentInsertion(theirs)) return [...ours, ...theirs];
+	return null;
+}
+
+/**
+ * When one side only added comment lines just before and/or after a stretch of lines the other side changed
+ * (a reply below a message edited elsewhere, a first comments section below a last paragraph edited
+ * elsewhere): the other side's change, with the comment lines around it. Null otherwise.
+ * @param base - the stretch as it was
+ * @param commented - the side that may have only added comment lines around it
+ * @param changed - the other side's version of the stretch
+ */
+function keepCommentsAround(base: string[], commented: string[], changed: string[]): string[] | null {
+	for (let at = 0; at + base.length <= commented.length; at++) {
+		if (!same(commented.slice(at, at + base.length), base)) continue;
+		const before = commented.slice(0, at);
+		const after = commented.slice(at + base.length);
+		const commentsOnly = (lines: string[]) => lines.length === 0 || isCommentInsertion(lines);
+		if (commentsOnly(before) && commentsOnly(after)) return [...before, ...changed, ...after];
+	}
+	return null;
+}
+
+const endsLine = (text: string) => text === '' || text.endsWith('\n');
+const withLineEnd = (text: string) => (endsLine(text) ? text : `${text}\n`);
+
+/**
+ * Three-way line merge: changes from both sides apply when they touch different lines; overlapping different
+ * changes are a conflict, and the caller keeps a conflict copy. Identical changes on both sides merge.
+ *
+ * The comments rule: when both sides insert different lines at one place and either insertion is made only of
+ * comment lines or whole comments sections, both are kept (see `keepBothInsertions`), so replies and first
+ * comments made on two devices never conflict. Comment lines one side added right beside lines the other side
+ * changed are kept too (`keepCommentsAround`). See Docs/Comments (design).md → Sync and merging.
+ *
+ * → GOTCHA: a note whose last line has no line ending gains one when a comments section is added below it,
+ *   which line by line is a change to that last line. So a conflict is retried with a line ending on every
+ *   text, and that retry is used only when the comments rule is what made it merge, leaving every other
+ *   merge exactly as before. Whether the result ends with a line ending is then merged like a line.
+ */
+export function merge3(base: string, ours: string, theirs: string): { text: string } | { conflict: true } {
+	if (ours === theirs) return { text: ours };
+	if (base === ours) return { text: theirs };
+	if (base === theirs) return { text: ours };
+
+	const merged = mergeLines(base, ours, theirs);
+	if (merged) return { text: merged.text };
+
+	const unended = [base, ours, theirs].some((text) => !endsLine(text));
+	const ended = unended ? mergeLines(withLineEnd(base), withLineEnd(ours), withLineEnd(theirs)) : null;
+	if (!ended?.commentRule) return { conflict: true };
+
+	const oursEnds = endsLine(ours);
+	const keepsEnd = oursEnds === endsLine(theirs) ? oursEnds : oursEnds === endsLine(base) ? endsLine(theirs) : oursEnds;
+	return { text: keepsEnd ? ended.text : ended.text.replace(/\n$/, '') };
 }
