@@ -353,7 +353,7 @@ export const defaultSettings: OxidianSettings = {
 		layout: 'column',
 		hideCompanions: true,
 		coreBookmarks: true,
-		sourceLabel: '{author}, *{title}*, p. {page}',
+		sourceLabel: '{author}, {title}, p. {page}',
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',
 		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',

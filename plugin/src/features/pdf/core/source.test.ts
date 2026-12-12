@@ -5,20 +5,20 @@ describe('sourceLabel', () => {
 	const physics = { author: 'Halliday', title: 'Physics', page: 3, file: 'Books/Physics.pdf' }
 
 	test('the default format', () => {
-		expect(sourceLabel(defaultSourceTemplate, physics)).toBe('Halliday, *Physics*, p. 3')
+		expect(sourceLabel(defaultSourceTemplate, physics)).toBe('Halliday, Physics, p. 3')
 	})
 
 	test('missing fields drop out with their separator and their words', () => {
-		expect(sourceLabel(defaultSourceTemplate, { file: 'Papers/Paper.pdf', page: 3 })).toBe('*Paper*, p. 3')
-		expect(sourceLabel(defaultSourceTemplate, { ...physics, page: undefined })).toBe('Halliday, *Physics*')
-		expect(sourceLabel(defaultSourceTemplate, { ...physics, author: '  ' })).toBe('*Physics*, p. 3')
+		expect(sourceLabel(defaultSourceTemplate, { file: 'Papers/Paper.pdf', page: 3 })).toBe('Paper, p. 3')
+		expect(sourceLabel(defaultSourceTemplate, { ...physics, page: undefined })).toBe('Halliday, Physics')
+		expect(sourceLabel(defaultSourceTemplate, { ...physics, author: '  ' })).toBe('Physics, p. 3')
 		expect(sourceLabel('{title} ({year}), p. {page}', { ...physics })).toBe('Physics, p. 3')
 		expect(sourceLabel('{title} ({year}), p. {page}', { ...physics, year: 1960 })).toBe('Physics (1960), p. 3')
 		expect(sourceLabel('{author} – {title}', { file: 'X.pdf', title: 'T' })).toBe('T')
 	})
 
 	test('values with separators in them stay whole', () => {
-		expect(sourceLabel(defaultSourceTemplate, { ...physics, author: 'Halliday, Resnick' })).toBe('Halliday, Resnick, *Physics*, p. 3')
+		expect(sourceLabel(defaultSourceTemplate, { ...physics, author: 'Halliday, Resnick' })).toBe('Halliday, Resnick, Physics, p. 3')
 	})
 
 	test('literal text in a template is kept', () => {
@@ -36,8 +36,8 @@ describe('quoteText', () => {
 
 describe('quoteCallout', () => {
 	test("the design's quote", () => {
-		expect(quoteCallout('Energy is conserved in every closed system we have measured.', 'Physics.pdf#page=3&selection=12,0,14,30&id=q7', 'Halliday, *Physics*, p. 3')).toBe(
-			['> [!quote]', '> Energy is conserved in every closed system we have measured.', '> — [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|Halliday, *Physics*, p. 3]]'].join('\n')
+		expect(quoteCallout('Energy is conserved in every closed system we have measured.', 'Physics.pdf#page=3&selection=12,0,14,30&id=q7', 'Halliday, Physics, p. 3')).toBe(
+			['> [!quote]', '> Energy is conserved in every closed system we have measured.', '> — [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|Halliday, Physics, p. 3]]'].join('\n')
 		)
 	})
 
@@ -80,11 +80,11 @@ describe('footnotes', () => {
 
 	test("the design's footnote", () => {
 		const note = 'As the book puts it, '
-		const f = footnote({ text: 'energy is conserved in every closed system we have measured', link: 'Physics.pdf#page=3&selection=12,0,14,30&id=q7', label: 'Halliday, *Physics*, p. 3', key: 'halliday-3' }, note)
+		const f = footnote({ text: 'energy is conserved in every closed system we have measured', link: 'Physics.pdf#page=3&selection=12,0,14,30&id=q7', label: 'Halliday, Physics, p. 3', key: 'halliday-3' }, note)
 		expect(f).toEqual({
 			key: 'halliday-3',
 			inline: '"energy is conserved in every closed system we have measured"[^halliday-3]',
-			definition: '[^halliday-3]: [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|Halliday, *Physics*, p. 3]]'
+			definition: '[^halliday-3]: [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|Halliday, Physics, p. 3]]'
 		})
 	})
 

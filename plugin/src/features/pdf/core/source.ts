@@ -16,7 +16,8 @@ import type { PdfTarget } from './types'
 */
 
 /** The default *Link and quote formats* source label. */
-export const defaultSourceTemplate = '{author}, *{title}*, p. {page}'
+// (No Markdown in it: Obsidian draws link aliases as plain text, so `*{title}*` showed its asterisks.)
+export const defaultSourceTemplate = '{author}, {title}, p. {page}'
 
 /** What a source label can say. */
 export interface SourceMeta {
