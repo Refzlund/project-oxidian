@@ -42,7 +42,7 @@ import { solveInitialValue, tableSteps } from '../numerics/ode'
 import { answerOf } from '../symbolic/arrange'
 import { linearForm, linearSolution, satisfies, type EquationFunction } from '../symbolic/linear-ode'
 import { formulaOf, numberOf, runSearch, variablesArgument, type Search } from './formula-of'
-import { checkLinear, derivativeName, readOdeSystem, systemFunction, type OdeSystem } from './ode-system'
+import { checkLinear, derivativeName, readOdeSystem, reads, systemFunction, type OdeSystem } from './ode-system'
 
 /** The most rows (intervals) an ODE table may have. */
 export const maxSteps = 10_000
@@ -51,8 +51,9 @@ export const maxSteps = 10_000
 const defaultSteps = 10
 
 /**
- * A solution's value as the table gives it: ten significant digits, what the solver's tolerance vouches for
- * (`numerics/ode.ts`), so a note's twelve digits don't show the method's noise as if it were the answer.
+ * A solution's value as the table gives it: ten significant digits, so a note's twelve don't show the method's
+ * noise (its tolerance per step is 1E-11 of y, `numerics/ode.ts`). Over a long or chaotic run the error adds
+ * up past that, as with any numerical method.
  */
 const vouched = (value: number) => Number(value.toPrecision(10)) + 0
 
@@ -151,6 +152,9 @@ function dsolve(args: Node[], bind: Binder): Value {
 	if (isCellError(system)) return system
 	const order = system.orders[0]
 	if (order > 2) return err('#NUM!', `Function ${fn} solves equations of the first and second order; ODE solves this one numerically.`)
+	// Its forms have numbers for coefficients and the right side, so an equation reading $t isn't one (and the
+	// numeric reading of the form couldn't see a term in $t that is 0 where it looks: SIN(100 PI() $t)).
+	if (reads(system.equations[0].tree, variable)) return err('#NUM!', notLinear(fn))
 
 	let initial: { t0: number; values: number[] } | null = null
 	if (args.length === 5) {
@@ -172,9 +176,7 @@ function dsolve(args: Node[], bind: Binder): Value {
 			return equation.solved ? ys[order] - value : value
 		}
 		const form = linearForm(F, order)
-		if (!form || form.a[order] === 0) {
-			return err('#NUM!', `Function ${fn} solves linear equations with numbers for coefficients (D($y, $t) == a $y + b, or a D($y, $t, 2) + b D($y, $t) + c $y == d); ODE solves this one numerically.`)
-		}
+		if (!form || form.a[order] === 0) return err('#NUM!', notLinear(fn))
 		// The free constants' names, kept clear of the unknown's and the variable's.
 		const taken = [variable, unknowns[0]]
 		const base = ['C', 'K', 'A'].find((name) => !taken.some((t) => t === name || t.startsWith(name))) ?? 'C'
@@ -186,6 +188,10 @@ function dsolve(args: Node[], bind: Binder): Value {
 		return answerOf(solution)
 	})
 }
+
+/** Why DSOLVE gives no answer to an equation outside its forms. */
+const notLinear = (fn: string) =>
+	`Function ${fn} solves linear equations with numbers for coefficients (D($y, $t) == a $y + b, or a D($y, $t, 2) + b D($y, $t) + c $y == d); ODE solves this one numerically.`
 
 /** ODE and DSOLVE, for the registry. */
 export const differentialFunctions: FunctionDefinition[] = [

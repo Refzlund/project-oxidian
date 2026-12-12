@@ -35,13 +35,16 @@ export interface OdeOptions {
 
 /** Where a solution couldn't be followed, and why (see the header). */
 export interface OdeFailure {
+	/** `undefined`: f has no value just ahead; `stalled`: the steps shrank below what a float can tell from t. */
 	failure: 'undefined' | 'stalled'
 	/** The t the solution was followed to. */
 	at: number
 }
 
-// The Dormand–Prince tableau: the nodes c, the stages' weights a, the fifth-order weights b5 (also the
-// last stage's row: the method is "first same as last") and the fourth-order weights b4.
+/**
+ * The Dormand–Prince tableau: the nodes c, the stages' weights a, the fifth-order weights b5 (also the last
+ * stage's row: the method is "first same as last") and the fourth-order weights b4.
+ */
 const c = [0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1, 1]
 const a: number[][] = [
 	[],

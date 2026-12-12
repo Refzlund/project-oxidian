@@ -36,6 +36,17 @@ describe('ODE', () => {
 		for (const [t, y] of solved) expect(y).toBeCloseTo(Math.exp(-t / 2), 8)
 		const refused = cell('=ODE(D($y, $t)^2 == $y, $y, $t, 0, 1, 2)')
 		expect(refused).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('solved for D($y, $t)') })
+		// Linear in D($y, $t) at the start only, as y = 0 hides the square there: refused near the start.
+		expect(cell('=ODE($y * D($y, $t)^2 + D($y, $t) == 1, $y, $t, 0, 0, 1, 1)')).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('solved for D($y, $t)') })
+	})
+
+	test('an equation that stops being linear in the derivative later has no value there, never a wrong table', () => {
+		// Linear in y' up to t = 1, past every point the start is checked near (t up to 0.62); not after.
+		expect(cell('=ODE(IF($t > 1, D($y, $t)^2, 0) + D($y, $t) == 1, $y, $t, 0, 0, 2, 2)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('no value at 1,') })
+	})
+
+	test("a right-hand side alone can't hold its own unknown's derivative", () => {
+		expect(cell('=ODE(D($y, $t) + 1, $y, $t, 0, 0, 1, 1)')).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('write it as an equation with ==') })
 	})
 
 	test('a system, its right-hand sides as a list, its unknowns as columns: the circle x = cos t, y = −sin t', () => {
@@ -148,11 +159,35 @@ describe('DSOLVE', () => {
 		expect(cell('=DSOLVE(D($y, $t, 3) == $y, $y, $t)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('first and second order') })
 	})
 
+	test('an equation reading its variable is outside the forms, however it hides it', () => {
+		// A 50 Hz forcing, 0 on any grid of hundredths; a step input; a polynomial 0 at round points.
+		for (const formula of [
+			'=DSOLVE(D($y, $t) == SIN(2 * PI() * 50 * $t) - $y, $y, $t)',
+			'=DSOLVE(D($y, $t, 2) == SIN(10 * PI() * $t) - $y, $y, $t, 0, {1, 0})',
+			'=DSOLVE(D($y, $t) == IF($t > 5, 1, 0) - $y, $y, $t, 0, 0)',
+			'=DSOLVE($y + ($t + 1.7) * ($t + 0.3) * ($t - 0.6) * ($t - 2.2), $y, $t)'
+		]) {
+			expect(cell(formula)).toMatchObject({ error: '#NUM!', message: expect.stringContaining('numbers for coefficients') })
+		}
+	})
+
 	test('an answer that fails its check is refused: an equation that looks linear only where it is read', () => {
-		// The extra term is 0 at the four t's the form is read at (`linearForm`), so the form reads y' = y; the
-		// check, at other t's, finds C e^t doesn't satisfy the equation.
-		const disguised = '=DSOLVE($y + ($t + 1.7) * ($t + 0.3) * ($t - 0.6) * ($t - 2.2), $y, $t)'
+		// The extra term is 0 at every y the form is read at (`linearForm`: 0, 1, 0.7, −1.9, 1.3), so the form
+		// reads y' = y; the check, along the solution, finds C e^t doesn't satisfy the equation.
+		const disguised = '=DSOLVE($y + $y * ($y - 1) * ($y - 0.7) * ($y + 1.9) * ($y - 1.3), $y, $t)'
 		expect(cell(disguised)).toMatchObject({ error: '#NUM!', message: expect.stringContaining("couldn't check its answer") })
+	})
+
+	test('a start far from 0 is checked as well as one near it', () => {
+		expect(shown(cell('=DSOLVE(D($y, $t) == $y, $y, $t, 100, 1)'))).toBe('EXP($t - 100)')
+	})
+
+	test('a huge coefficient answers at once, its root a decimal', () => {
+		const started = performance.now()
+		// (A 10 MHz oscillator. Written `+ … $y == 0`: in a formula `-(…)^2` squares the minus too.)
+		const answer = cell('=DSOLVE(D($y, $t, 2) + (2 * PI() * 1E7)^2 * $y == 0, $y, $t)')
+		expect(performance.now() - started).toBeLessThan(200)
+		expect(shown(answer)).toMatch(/^\$C1 \* COS\(62831853\.07\d* \$t\) \+ \$C2 \* SIN\(62831853\.07\d* \$t\)$/)
 	})
 
 	test('fast equations are checked over their own time scale, so a right answer is shown', () => {

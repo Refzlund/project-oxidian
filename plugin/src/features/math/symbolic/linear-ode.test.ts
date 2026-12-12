@@ -42,6 +42,9 @@ describe('asFraction', () => {
 		expect(asFraction(1 / 1001)).toBeNull()
 		expect(asFraction(Math.SQRT2)).toBeNull()
 		expect(asFraction(Number.NaN)).toBeNull()
+		// From 1E12 only a whole number is one: 1E13 + 0.5 is no fraction with a small denominator.
+		expect(asFraction(1e13)).toEqual([10_000_000_000_000n, 1n])
+		expect(asFraction(1e13 + 0.5)).toBeNull()
 	})
 })
 

@@ -12,8 +12,9 @@
 	  of their own, and work whatever `D` itself does elsewhere.
 	→ KEY: one equation per unknown, in the unknowns' order, each giving that unknown's highest derivative.
 	  An equation not written solved for it (`D($y, $t) + $y == SIN($t)`) is solved for it numerically at
-	  each step, which needs it to appear linearly (checked once, at the start); otherwise the equation is
-	  refused, saying to write it solved for D(…).
+	  each step, which needs it to appear linearly: checked at the start and two points near it, refused
+	  there saying to write it solved for D(…); and at every step, where an equation that stops being linear
+	  in it has no value (NaN), so a wrong table is never given.
 	→ KEY: an unknown of order k is k components of the state: itself, then its derivatives up to the
 	  (k − 1)th. The initial values come in that order, unknown by unknown: `{y(t0), y'(t0)}` for one
 	  second-order unknown.
@@ -149,7 +150,11 @@ export function readOdeSystem(node: Node, unknowns: readonly string[], variable:
 		} else {
 			const tree = slotted(equation, unknowns, variable, bind, fn, derivatives)
 			if (isCellError(tree)) return tree
-			// (A right-hand side alone: the first derivative of its own unknown.)
+			// (A right-hand side alone: the first derivative of its own unknown, so it can't hold one of its own:
+			// `D($y, $t) + 1` would be y' = y' + 1.)
+			if (derivatives.some((d) => d.unknown === unknowns[i])) {
+				return err('#VALUE!', `${fn}: equation ${i + 1} alone stands for D($${unknowns[i]}, $${variable}) == it, so it can't hold a derivative of $${unknowns[i]}; write it as an equation with ==.`)
+			}
 			derivatives.push({ unknown: unknowns[i], order: 1 })
 			read.push({ tree, derivatives, explicit: true, left: null })
 		}
@@ -182,16 +187,16 @@ export function readOdeSystem(node: Node, unknowns: readonly string[], variable:
 }
 
 /** Whether a tree reads a slot (or variable) of this name. */
-function reads(node: Node, name: string): boolean {
+export function reads(node: Node, name: string): boolean {
 	if (node.type === 'variable') return node.name === name
 	return childNodes(node).some((child) => reads(child, name))
 }
 
 /**
  * @description The system as a function of numbers for the solver: the state's derivative at t, NaN where an
- * equation has no value. An equation not solved for its highest derivative is solved for it from two
- * evaluations (it is linear in it: `checkLinear` made sure); one whose highest derivative has a zero
- * coefficient at a point has no value there.
+ * equation has no value. An equation not solved for its highest derivative is solved for it from three
+ * evaluations, at 0, 1 and 2 for it; where it isn't linear in it (`linearIn`), or its coefficient is 0, the
+ * equation has no value.
  * @param position - the equations' argument position, for messages
  */
 export function systemFunction(system: OdeSystem, variable: string, bind: Binder, search: Search, position: number): (t: number, state: readonly number[]) => number[] {
@@ -210,8 +215,11 @@ export function systemFunction(system: OdeSystem, variable: string, bind: Binder
 			if (equation.solved) highest[i] = atZero
 			else {
 				point[at] = 1
-				const slope = formulas[i](point) - atZero
-				highest[i] = slope === 0 ? Number.NaN : -atZero / slope
+				const atOne = formulas[i](point)
+				point[at] = 2
+				const atTwo = formulas[i](point)
+				const slope = atOne - atZero
+				highest[i] = slope === 0 || !linearIn(atZero, atOne, atTwo) ? Number.NaN : -atZero / slope
 			}
 			point[at] = 0
 		}
@@ -226,7 +234,8 @@ export function systemFunction(system: OdeSystem, variable: string, bind: Binder
 
 /**
  * @description Whether each equation not written solved for its highest derivative is linear in it, checked
- * at one point (the initial values, and highest derivatives 0, 1 and 2): if not, why.
+ * at the start and two points near it (each with highest derivatives 0, 1 and 2): if not, why. A point near
+ * the start where the equation has no value is skipped; the solver meets it if the solution does.
  * @param start - the variable's value and the state at the start
  */
 export function checkLinear(system: OdeSystem, variable: string, bind: Binder, search: Search, position: number, start: readonly number[], fn: string): CellError | null {
@@ -235,17 +244,31 @@ export function checkLinear(system: OdeSystem, variable: string, bind: Binder, s
 	for (const [i, equation] of system.equations.entries()) {
 		if (equation.solved) continue
 		const f = formulaOf(equation.tree, names, bind, search, position)
-		const at = (h: number) => {
-			const point = [...start, ...tops.map(() => 0)]
-			point[start.length + i] = h
-			return f(point)
+		const linearNear = (near: readonly number[], required: boolean) => {
+			const at = (h: number) => {
+				const point = [...near, ...tops.map(() => 0)]
+				point[start.length + i] = h
+				return f(point)
+			}
+			const [f0, f1, f2] = [at(0), at(1), at(2)]
+			if (![f0, f1, f2].every(Number.isFinite)) return !required
+			return linearIn(f0, f1, f2)
 		}
-		const [f0, f1, f2] = [at(0), at(1), at(2)]
-		const linear = Number.isFinite(f0) && Number.isFinite(f1) && Math.abs(f2 - 2 * f1 + f0) <= 1e-9 * Math.max(1, Math.abs(f0), Math.abs(f1), Math.abs(f2))
+		// (Near: shifted by irrational-looking amounts, so a term that vanishes at the start, as $y·D($y, $t)² from
+		// y = 0 does, shows there.)
+		const linear =
+			linearNear(start, true) &&
+			linearNear(start.map((v, j) => v + 0.6180339887 * (j + 1)), false) &&
+			linearNear(start.map((v, j) => v - 0.7548776662 * (j + 1)), false)
 		if (!linear) {
 			const order = system.orders[i]
 			return err('#VALUE!', `${fn}: write equation ${i + 1} solved for D($${system.unknowns[i]}, $${variable}${order > 1 ? `, ${order}` : ''}), as D(…) == …: as written it can't be solved for it.`)
 		}
 	}
 	return null
+}
+
+/** Whether three values of an equation, at 0, 1 and 2 for its highest derivative, lie on a line (to rounding). */
+function linearIn(atZero: number, atOne: number, atTwo: number): boolean {
+	return Math.abs(atTwo - 2 * atOne + atZero) <= 1e-9 * Math.max(1, Math.abs(atZero), Math.abs(atOne), Math.abs(atTwo))
 }

@@ -35,8 +35,12 @@ export interface LinearForm {
 	g: number
 }
 
-/** The t's the form is probed at, and the y's (with derivatives) it is checked at: fixed, so answers repeat. */
-const probeTs = [-1.7, -0.3, 0.6, 2.2]
+/**
+ * The t's the form is probed at, and the y's (with derivatives) it is checked at: fixed, so answers repeat, and
+ * off any round grid, so a term such as SIN(100 PI() $t) isn't 0 at all of them. (DSOLVE refuses an equation
+ * reading its variable before this, so the t's are a second line of defence.)
+ */
+const probeTs = [-1.6180339887, -0.2928932188, 0.5772156649, 2.2360679775]
 const probeYs = [
 	[0.7, -1.1, 0.4],
 	[-1.9, 0.3, 1.6],
@@ -85,6 +89,8 @@ interface Num {
 /** A fraction p/q with q up to 1000 equal to x (to 1E-12 of its size), by continued fractions; null if none. */
 export function asFraction(x: number): [bigint, bigint] | null {
 	if (!Number.isFinite(x)) return null
+	// (From 1E12 the tolerance below is a whole unit or more: only a number that is whole is one.)
+	if (Math.abs(x) >= 1e12) return Number.isInteger(x) ? [BigInt(x), 1n] : null
 	let [h0, h1, k0, k1] = [0, 1, 1, 0]
 	let rest = x
 	for (let i = 0; i < 20; i++) {
@@ -113,6 +119,8 @@ function root(x: number): Num {
 	const fraction = asFraction(x)
 	if (!fraction) return { value: Math.sqrt(x), tree: { type: 'value', value: Math.sqrt(x) } }
 	const [p, q] = fraction
+	// (Taking squares out costs up to √(p·q) divisions: past 1E12 the root stays a decimal, as it can't freeze typing.)
+	if (p * q > maxRootFactoring) return { value: Math.sqrt(x), tree: { type: 'value', value: Math.sqrt(x) } }
 	// √(p/q) = √(p·q) / q, with the largest square taken out of p·q.
 	let inside = p * q
 	let outside = 1n
@@ -128,6 +136,10 @@ function root(x: number): Num {
 	return { value, tree: product(coefficient.tree, { type: 'call', name: 'SQRT', args: [{ type: 'value', value: Number(inside) }] }) }
 }
 
+/** The largest p·q whose square factors `root` takes out (a million trial divisions at most). */
+const maxRootFactoring = 10n ** 12n
+
+/** Tree builders for the solutions: a sum, a product, a call of one argument, a constant's symbol. */
 const sum = (left: SymNode, right: SymNode): SymNode => ({ type: 'binary', op: '+', left, right })
 const product = (left: SymNode, right: SymNode): SymNode => ({ type: 'binary', op: '*', left, right })
 const call = (name: string, arg: SymNode): SymNode => ({ type: 'call', name, args: [arg] })
@@ -262,13 +274,14 @@ export function satisfies(solution: SymNode, F: EquationFunction, form: LinearFo
 	const start = request.initial?.t0 ?? 0
 	const scale = timeScale(form)
 	const derivatives = (t: number): number[] => {
-		const h = 1e-3 * scale * Math.max(1, Math.abs(t))
+		// (Not grown with |t|: rounding t + h costs at most about 2E-7 of y' even at t = 1E6.)
+		const h = 1e-3 * scale
 		const [m2, m1, z, p1, p2] = [y(t - 2 * h), y(t - h), y(t), y(t + h), y(t + 2 * h)]
 		const first = (-p2 + 8 * p1 - 8 * m1 + m2) / (12 * h)
 		const second = (-p2 + 16 * p1 - 30 * z + 16 * m1 - m2) / (12 * h * h)
 		return [z, first, second].slice(0, order + 1)
 	}
-	for (const t of [0, 0.3, 0.9, -0.4].map((step) => start + step * scale)) {
+	for (const t of [0, 0.3183098862, 0.9189385332, -0.4342944819].map((step) => start + step * scale)) {
 		const ys = derivatives(t)
 		if (!ys.every(Number.isFinite)) return false
 		const residual = F(t, ys)
