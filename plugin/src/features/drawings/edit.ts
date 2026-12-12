@@ -9,9 +9,20 @@ export function byId(elements: readonly DrawingElement[]) {
 	return (id: string) => map.get(id)
 }
 
-/** Re-routes every attached arrow, and drops attachments to shapes that are gone. */
-export function reroute(elements: readonly DrawingElement[]): DrawingElement[] {
-	const find = byId(elements)
+/**
+ * What else an arrow's end may be attached to, by id, beside the elements (a PDF's highlights,
+ * `DrawingHost.attachTargets`), as a box (`targetShape`). Undefined where there's no such thing.
+ */
+export type AttachTargets = (id: string) => DrawingElement | undefined
+
+/**
+ * Re-routes every attached arrow, and drops attachments to shapes that are gone.
+ *
+ * @param targets - things beside the elements arrows stay attached to (a PDF's highlights)
+ */
+export function reroute(elements: readonly DrawingElement[], targets?: AttachTargets): DrawingElement[] {
+	const own = byId(elements)
+	const find: AttachTargets = targets ? (id) => own(id) ?? targets(id) : own
 	return elements.map((el) => {
 		if (!isPath(el) || (!el.start && !el.end)) return el
 		let next: PathElement = el
@@ -43,9 +54,12 @@ export function movingIds(elements: readonly DrawingElement[], ids: ReadonlySet<
 
 /**
  * Moves elements. An arrow that moves while a shape it's attached to stays behind lets go of that
- * shape; arrows attached to moving shapes follow them.
+ * shape (or of a target beside the elements, which never moves with them); arrows attached to moving
+ * shapes follow them.
+ *
+ * @param targets - things beside the elements arrows stay attached to (`reroute`)
  */
-export function moveBy(elements: readonly DrawingElement[], ids: ReadonlySet<string>, dx: number, dy: number): DrawingElement[] {
+export function moveBy(elements: readonly DrawingElement[], ids: ReadonlySet<string>, dx: number, dy: number, targets?: AttachTargets): DrawingElement[] {
 	const moved = elements.map((el) => {
 		if (!ids.has(el.id)) return el
 		let next: DrawingElement = { ...el, x: el.x + dx, y: el.y + dy }
@@ -57,15 +71,17 @@ export function moveBy(elements: readonly DrawingElement[], ids: ReadonlySet<str
 		}
 		return next
 	})
-	return reroute(moved)
+	return reroute(moved, targets)
 }
 
-export function remove(elements: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] {
-	return reroute(elements.filter((el) => !ids.has(el.id)))
+/** The elements without `ids`; arrows attached to them let go. @param targets - as for `reroute` */
+export function remove(elements: readonly DrawingElement[], ids: ReadonlySet<string>, targets?: AttachTargets): DrawingElement[] {
+	return reroute(elements.filter((el) => !ids.has(el.id)), targets)
 }
 
-export function update(elements: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement): DrawingElement[] {
-	return reroute(elements.map((el) => (ids.has(el.id) ? clean(change(el)) : el)))
+/** The elements with `ids` changed by `change`; arrows follow. @param targets - as for `reroute` */
+export function update(elements: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement, targets?: AttachTargets): DrawingElement[] {
+	return reroute(elements.map((el) => (ids.has(el.id) ? clean(change(el)) : el)), targets)
 }
 
 export function bringToFront(elements: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] {
