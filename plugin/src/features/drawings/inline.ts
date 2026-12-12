@@ -94,7 +94,7 @@ export class InlineDrawing {
 		// Where Obsidian keeps the open preview, so hovering again doesn't stack a second one.
 		const hoverParent: { hoverPopover: unknown } = { hoverPopover: null }
 		const host: DrawingHost = {
-			renderText: (el, text, id) => renderDrawingText(plugin.app, plugin, service, el, text, id, source.path, this.#session.values),
+			renderText: (el, text, id, edit) => renderDrawingText(plugin.app, plugin, service, el, text, id, source.path, this.#session.values, edit),
 			createTextEditor: (el, options) => createTextEditor(plugin.app, el, { ...options, sourcePath: source.path }),
 			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(plugin.settings.data)),
 			imageUrl: (src) => imageUrl(plugin.app, src, source.path),

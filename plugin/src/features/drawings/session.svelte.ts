@@ -12,8 +12,12 @@ import { withAlpha } from '../../shared/colors'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
-	/** Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up. */
-	renderText(el: HTMLElement, text: string, id: string): () => void
+	/**
+	 * Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up.
+	 * @param edit - changes the text, as one undo step: takes what to make of the text, or null to leave it
+	 *   (an answer's menu, `variables/answer-menu.ts`)
+	 */
+	renderText(el: HTMLElement, text: string, id: string, edit?: (change: (text: string) => string | null) => void): () => void
 	/**
 	 * Opens Obsidian's Markdown editor for a text in `el` (`markdown-editor.ts`); null, or missing, where it
 	 * can't, and a plain field is shown instead.

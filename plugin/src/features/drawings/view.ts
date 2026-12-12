@@ -43,7 +43,7 @@ export class DrawingView extends TextFileView {
 		super(leaf)
 		this.#session = new DrawingSession(
 			{
-				renderText: (el, text, id) => renderDrawingText(this.app, plugin, service, el, text, id, this.file?.path ?? '', this.#session.values),
+				renderText: (el, text, id, edit) => renderDrawingText(this.app, plugin, service, el, text, id, this.file?.path ?? '', this.#session.values, edit),
 				createTextEditor: (el, options) => createTextEditor(this.app, el, { ...options, sourcePath: this.file?.path ?? '' }),
 				plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(plugin.settings.data)),
 				imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? ''),

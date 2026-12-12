@@ -2034,13 +2034,22 @@
 		return () => area.removeEventListener('input', fit)
 	}
 
-	/** Renders a text's Markdown through the host; again when the text or values change. */
+	/**
+	 * Renders a text's Markdown through the host; again when the text or values change. An answer's menu
+	 * edits the text through it, as one undo step (`variables/answer-menu.ts`).
+	 */
 	function markdown(el: HTMLElement, params: { text: string; id: string; version: number }) {
-		let cleanup = session.host.renderText(el, params.text, params.id)
+		const edit = (change: (text: string) => string | null) => {
+			const element = elements.find((x) => x.id === params.id)
+			const next = element ? change(element.text ?? '') : null
+			if (element && next !== null && next !== element.text) commit(update(elements, new Set([element.id]), (x) => ({ ...x, text: next })))
+		}
+		let cleanup = session.host.renderText(el, params.text, params.id, edit)
 		return {
 			update(next: { text: string; id: string; version: number }) {
+				params = next
 				cleanup()
-				cleanup = session.host.renderText(el, next.text, next.id)
+				cleanup = session.host.renderText(el, next.text, next.id, edit)
 			},
 			destroy() {
 				cleanup()

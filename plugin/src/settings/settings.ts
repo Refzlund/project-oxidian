@@ -48,6 +48,8 @@ export interface MathSettings {
 	currencyRates: boolean
 	/** When an answer is drawn as typeset maths: only when that reads better, always, or never (`variables/typeset.ts`). */
 	typesetAnswers: TypesetMode
+	/** Where "Open maths examples" wrote its note (`variables/examples-note.ts`); '' before it first did. Not shown in settings. */
+	examplesNote: string
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -234,7 +236,8 @@ export const defaultSettings: OxidianSettings = {
 		palette: false,
 		// Nothing is fetched until a note converts a currency.
 		currencyRates: true,
-		typesetAnswers: 'needed'
+		typesetAnswers: 'needed',
+		examplesNote: ''
 	},
 	variables: {
 		enabled: true,

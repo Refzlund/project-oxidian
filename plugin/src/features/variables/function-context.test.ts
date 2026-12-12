@@ -81,6 +81,34 @@ describe('the call around the cursor', () => {
 	})
 })
 
+describe('the hint for a call in capitals that starts a calculation', () => {
+	test('at the start of a line, after markers, a label or a cell border, and after an operator in a calculation', () => {
+		expect(functionCallAt('EXACTLY(')).toEqual({ name: 'EXACTLY', argIndex: 0 })
+		expect(functionCallAt('SOLVE($x^2 == 4, ')).toEqual({ name: 'SOLVE', argIndex: 1 })
+		expect(functionCallAt('- **ROUND(2.5, ')).toEqual({ name: 'ROUND', argIndex: 1 })
+		expect(functionCallAt('> 1. NORM.DIST(1, ')).toEqual({ name: 'NORM.DIST', argIndex: 1 })
+		expect(functionCallAt('Half: EXACTLY(1/3 + ')).toEqual({ name: 'EXACTLY', argIndex: 0 })
+		expect(functionCallAt('| a | EXACTLY(')).toEqual({ name: 'EXACTLY', argIndex: 0 })
+		expect(functionCallAt('$a * ROUND($b, ')).toEqual({ name: 'ROUND', argIndex: 1 })
+		// The innermost call, whatever its case, once a capitals call has started the calculation.
+		expect(functionCallAt('EXACTLY(round(1/3, ')).toEqual({ name: 'ROUND', argIndex: 1 })
+	})
+
+	test('not mid-sentence, not in lower case, not for an unknown name, and not after the call closes', () => {
+		expect(functionCallAt('see the IF(clause, ')).toBeNull()
+		expect(functionCallAt('exactly(')).toBeNull()
+		expect(functionCallAt('Exactly(')).toBeNull()
+		expect(functionCallAt('NASA(budget, ')).toBeNull()
+		expect(functionCallAt('EXACTLY(1/3) ')).toBeNull()
+		expect(functionCallAt('I said: hello SUM(')).toBeNull()
+	})
+
+	test('only the hint: the name list still never opens on a capitalised word in prose', () => {
+		expect(typedFunctionName('EXACTLY')).toBeNull()
+		expect(typedFunctionName('Half: SOL')).toBeNull()
+	})
+})
+
 describe('the argument hint', () => {
 	const marked = (signature: string, argIndex: number) =>
 		signatureParts(signature, argIndex)
