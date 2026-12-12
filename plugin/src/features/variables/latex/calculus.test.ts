@@ -103,8 +103,33 @@ describe('integrals', () => {
 		])
 	})
 
-	test('a double integral is one inside another', async () => {
-		await expectAnswers([['\\int_0^1 \\int_0^2 x y \\, dx \\, dy', '1']])
+	test('a double integral is one inside another; a dx with no \\int of its own says so', async () => {
+		await expectAnswers([
+			['\\int_0^1 \\int_0^2 x y \\, dx \\, dy', '1'],
+			['\\int_0^1 x y \\, dy \\, dx', 'error: Each dx needs its own \\int: \\int \\int f \\, dy \\, dx']
+		])
+	})
+
+	test('the maths editor’s templates, filled in, and with their bounds left empty', async () => {
+		await expectAnswers([
+			['\\int_{0}^{1}{x^2}\\,\\mathrm{d}{x}', '1/3'],
+			['\\int_{}^{}{x^2}\\,\\mathrm{d}{x}', '$x^3 / 3'],
+			['\\sum_{k=1}^{10}{k}', '55'],
+			['\\sum_{{k}={1}}^{{10}}{k}', '55'],
+			['\\prod_{k=1}^{5}{k}', '120'],
+			['\\lim_{{x}\\to{0}}{\\frac{\\sin x}{x}}', '1'],
+			['\\lim_{{x}\\to{0^+}}{\\frac{1}{x}}', '∞']
+		])
+	})
+
+	test('a variable called d before the differential is a factor: d must touch its variable', async () => {
+		await expectAnswers(
+			[
+				['\\int_0^1 d\\,dt', '5'],
+				['\\int_0^1 x d\\,dx', '5/2']
+			],
+			'**$d = 5**\n**$t = 2**\n'
+		)
 	})
 
 	test('the variable it binds never takes the note’s value; \\$x still does', async () => {
@@ -201,11 +226,11 @@ describe('what is read, as a tree', () => {
 			return reading.node
 		}
 		const names = (latex: string) => call(latex).args.map((arg) => (arg.type === 'variable' ? arg.name : arg.type))
-		expect(names('\\int_0^1 x \\, dx')).toEqual(['x_', 'x_', 'number', 'number'])
-		expect(names('\\int_0^1 \\$x \\, dx')).toEqual(['x', 'x_', 'number', 'number'])
+		expect(names('\\int_0^1 x \\, dx')).toEqual(['x·', 'x·', 'number', 'number'])
+		expect(names('\\int_0^1 \\$x \\, dx')).toEqual(['x', 'x·', 'number', 'number'])
 		expect(names('\\int x \\, dx')).toEqual(['x', 'x'])
-		expect(names('\\sum_{k=1}^{n} k')).toEqual(['k_', 'k_', 'number', 'n'])
-		expect(names('\\lim_{x \\to 1^+} x')).toEqual(['x_', 'x_', 'number', 'string'])
+		expect(names('\\sum_{k=1}^{n} k')).toEqual(['k·', 'k·', 'number', 'n'])
+		expect(names('\\lim_{x \\to 1^+} x')).toEqual(['x·', 'x·', 'number', 'string'])
 		expect(names('\\frac{d}{dx} x')).toEqual(['x', 'x'])
 		expect(call('\\lim_{x \\to \\infty} x').args[2]).toMatchObject({ type: 'value', value: Number.POSITIVE_INFINITY })
 	})
@@ -216,6 +241,11 @@ describe('what is read, as a tree', () => {
 		expect(readLatex('\\frac{d}{2}')).toMatchObject({ node: { type: 'binary', op: '/' } })
 		// d before a longer word is no differential: d·a·b over d·x.
 		expect(readLatex('\\frac{dab}{dx}')).toMatchObject({ node: { type: 'binary', op: '/' } })
+		// Ordinary fractions whose top starts with d stay fractions.
+		for (const fraction of ['\\frac{d+1}{dx}', '\\frac{d-1}{dx}', '\\frac{d_1}{dx}', '\\frac{d2}{dx}', '\\frac{d \\cdot x}{d x}'])
+			expect([fraction, readLatex(fraction)]).toMatchObject([fraction, { node: { type: 'binary', op: '/' } }])
+		expect(readLatex('\\frac{∂}{∂x} x')).toMatchObject({ node: { type: 'call', name: 'D' } })
+		expect(readLatex('\\frac{d}{dx}')).toEqual({ error: 'A derivative needs what it differentiates after it, as in \\frac{d}{dx} x^2' })
 		// ∂²f/∂x∂y is ∂/∂x of ∂f/∂y: the last variable below is taken first.
 		expect(readLatex('\\frac{\\partial^2 f}{\\partial x \\partial y}')).toMatchObject({
 			node: { type: 'call', name: 'D', args: [{ type: 'call', name: 'D', args: [{ name: 'f' }, { name: 'y' }] }, { name: 'x' }] }

@@ -152,13 +152,17 @@ const calculusSymbols = new Map([
 	['∏', 'prod'],
 	['∂', 'partial']
 ])
-/** What a bound variable is renamed to where the answer is a value: no note assigns it (see `boundTo`). */
-const boundName = (name: string) => `${name}_`
+/**
+ * What a bound variable is renamed to where the answer is a value (see `boundTo`): `x·`, a name no note can
+ * assign (a variable's name is letters, digits and `_`), so it is always an unknown there.
+ */
+const boundName = (name: string) => `${name}·`
 
 /**
  * Reads the LaTeX of a maths region (without its `$` delimiters) as note maths.
  * @example readLatex('\\frac{1}{2} + \\frac{1}{3}') // { node: 1/2 + 1/3 as a tree }
- * @example readLatex('\\int_0^1 x^2 \\, dx') // { error: "An integral isn't calculated yet: …" }
+ * @example readLatex('\\int_0^1 x^2 \\, dx') // { node: INTEGRAL($x·^2, $x·, 0, 1) as a tree }
+ * @example readLatex('\\int_0^1 x^2') // { error: 'An integral needs its variable: end it with dx, …' }
  */
 export function readLatex(source: string): LatexReading {
 	try {
@@ -673,6 +677,8 @@ class LatexReader {
 		this.integrands--
 		if (!this.differentialAhead()) throw new LatexError('An integral needs its variable: end it with dx, as in \\int_0^1 x^2 \\, dx')
 		const variable = this.takeDifferential()
+		// `\int x \, dy \, dx`: a second differential with no integral of its own would multiply as d·x.
+		if (this.integrands === 0 && this.differentialAhead()) throw new LatexError('Each dx needs its own \\int: \\int \\int f \\, dy \\, dx')
 		const span = { start: token.start, end: this.lastEnd() }
 		if (from === null || to === null) return { type: 'call', name: 'INTEGRAL', args: [integrand, variable], ...span }
 		return { type: 'call', name: 'INTEGRAL', args: [this.boundTo(integrand, variable.name), this.bound(variable), from, to], ...span }
@@ -730,7 +736,8 @@ class LatexReader {
 			this.tokens.splice(close - 2, 2)
 			return side
 		}
-		return null
+		// The point in a box of its own, as the maths editor writes it: `\lim_{{x}\to{0^+}}`.
+		return this.isSymbol(this.tokens[close - 1], '}') ? this.takeSide(close - 1) : null
 	}
 
 	/**
@@ -758,6 +765,7 @@ class LatexReader {
 		const total = variables.reduce((sum, { order }) => sum + order, 0)
 		if (order !== null && order !== total) throw new LatexError(`The derivative’s order above is ${order}, below ${total}: they must be the same`)
 
+		if (!written && !this.peek()) throw new LatexError('A derivative needs what it differentiates after it, as in \\frac{d}{dx} x^2')
 		let node = written ?? this.product()
 		for (const { variable, order: n } of variables.reverse()) {
 			const args: Node[] = [node, variable]
@@ -789,11 +797,20 @@ class LatexReader {
 		return order.value
 	}
 
-	/** Whether an integral's differential comes next: `dx` or `\mathrm{d}x`, a d and then a variable. */
+	/**
+	 * Whether an integral's differential comes next: `dx`, `\mathrm{d}x` or `\mathrm{d}{x}` (as the maths
+	 * editor writes it), a d and then a variable. A plain `d` must touch its variable, so in `\int_0^1 d\,dt`
+	 * the first d is a factor (a variable called d) and `dt` the differential.
+	 */
 	private differentialAhead(): boolean {
-		if (!this.differentialMarkAhead() || this.isCommand(this.peek(), 'partial') || this.isSymbol(this.peek(), '∂')) return false
-		const after = this.isCommand(this.peek(), 'mathrm') ? this.tokens[this.groupText(this.at + 1).next] : this.tokens[this.at + 1]
-		return after?.kind === 'letter' || (after?.kind === 'command' && (greek.has(after.name) || after.name === 'mathit'))
+		const mark = this.peek()
+		if (!mark || !this.differentialMarkAhead() || this.isCommand(mark, 'partial') || this.isSymbol(mark, '∂')) return false
+		const upright = this.isCommand(mark, 'mathrm')
+		let after = upright ? this.groupText(this.at + 1).next : this.at + 1
+		if (!upright && this.tokens[after]?.start !== mark.end) return false
+		if (this.isSymbol(this.tokens[after], '{')) after++
+		const variable = this.tokens[after]
+		return variable?.kind === 'letter' || (variable?.kind === 'command' && (greek.has(variable.name) || variable.name === 'mathit'))
 	}
 
 	/** Takes an integral's differential, `dx`, and returns its variable. */
@@ -804,6 +821,13 @@ class LatexReader {
 
 	/** A variable a calculus construct binds: a letter, a Greek letter or `\mathit{name}`, with its subscript. */
 	private boundVariableName(): Node & { type: 'variable' } {
+		// In a box of its own, as the maths editor writes it: `\mathrm{d}{x}`, `\lim_{{x}\to{0}}`.
+		if (this.isSymbol(this.peek(), '{')) {
+			this.at++
+			const inner = this.boundVariableName()
+			this.expectSymbol('}')
+			return inner
+		}
 		const token = this.next()
 		let name: string | null = null
 		if (token.kind === 'letter' && token.text !== pi) name = token.text
@@ -851,21 +875,21 @@ class LatexReader {
 		return { type: 'call', name: 'D', args, start: node.start, end: close!.end }
 	}
 
-	/** Below and above a sum or integral sign: `_a` and `^b`, in either order, each null when left out. */
+	/**
+	 * Below and above an integral sign: `_a` and `^b`, in either order, each null when left out or left
+	 * empty (`\int_{}^{}`, the maths editor's template with its bounds not filled in).
+	 */
 	private limits(): { below: Node | null; above: Node | null } {
-		let below: Node | null = null
-		let above: Node | null = null
-		for (;;) {
-			if (below === null && this.isSymbol(this.peek(), '_')) {
-				this.at++
-				below = this.argument()
-			} else if (above === null && this.isSymbol(this.peek(), '^')) {
-				this.at++
-				above = this.argument()
-			} else {
-				return { below, above }
-			}
+		const bounds: Record<'_' | '^', Node | null | undefined> = { _: undefined, '^': undefined }
+		for (let mark = this.peek(); mark?.kind === 'symbol' && (mark.text === '_' || mark.text === '^'); mark = this.peek()) {
+			const side = mark.text as '_' | '^'
+			if (bounds[side] !== undefined) break
+			this.at++
+			const empty = this.isSymbol(this.peek(), '{') && this.isSymbol(this.tokens[this.at + 1], '}')
+			if (empty) this.at += 2
+			bounds[side] = empty ? null : this.argument()
 		}
+		return { below: bounds._ ?? null, above: bounds['^'] ?? null }
 	}
 
 	/*
@@ -1023,9 +1047,11 @@ class LatexReader {
 		const numerator = this.groupText(this.at)
 		if (!this.isSymbol(this.tokens[numerator.next], '{')) return false
 		const denominator = this.groupText(numerator.next).text
-		const differential = String.raw`\s*(?:d|\\mathrm\s*\{\s*d\s*\}|\\partial)`
-		// Above, the differential alone (the expression follows the fraction) or before the expression: d, dy, d(x^2).
-		const top = new RegExp(String.raw`^${differential}(?![a-zA-Z]{2})`)
+		const differential = String.raw`\s*(?:d|\\mathrm\s*\{\s*d\s*\}|\\partial|∂)`
+		// Above: the differential alone (the expression follows the fraction), before one letter or command
+		// (dy, \partial f), or before one bracketed expression (d(x^2)). Anything else is an ordinary fraction:
+		// `\frac{d+1}{dx}` and `\frac{d_1}{dx}` divide.
+		const top = new RegExp(String.raw`^${differential}\s*(?:\^\s*(?:\d|\{\s*\d+\s*\}))?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\(.*\)|\\left\s*\(.*\\right\s*\)|\|.*\|)?\s*$`)
 		const bottom = new RegExp(String.raw`^${differential}\s*(?:[a-zA-Z]|\\[a-zA-Z]+)`)
 		return top.test(numerator.text) && bottom.test(denominator)
 	}
@@ -1033,7 +1059,7 @@ class LatexReader {
 	/** Whether a token starts a factor, so that written straight after another factor it multiplies it. */
 	private startsFactor(token: LatexToken): boolean {
 		// Inside an integrand, `dx` ends it.
-		if (this.integrands > 0 && token === this.peek() && this.differentialAhead()) return false
+		if (this.integrands > 0 && this.differentialAhead()) return false
 		switch (token.kind) {
 			case 'number':
 			case 'letter':
