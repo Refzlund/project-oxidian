@@ -22,6 +22,7 @@ import { isCellError, type CellData, type CellValue, type SheetChartData, type S
 import { plotParts, type PlotParts, type PlotResolver } from '../plots/plot-model'
 import type { Result } from '../variables/expression'
 import type { BraceTarget } from '../variables/brace'
+import type { VolatileSource } from '../variables/volatile'
 
 /** A new plot's lines when nothing is picked: a sine, ready to change. */
 export const defaultSheetPlot = 'y = SIN($x)\n$x from -2*PI() to 2*PI()'
@@ -258,6 +259,12 @@ export interface SheetPlotSource {
 	workbook: Workbook
 	/** A new workbook of a spreadsheet (by default this one as it is now): `SheetSession.copyWorkbook`. */
 	copyWorkbook(spreadsheet?: Spreadsheet): Workbook
+	/**
+	 * What RAND and NOW read in its plots, by place (`SheetSession.volatileAt`): the same until the
+	 * spreadsheet changes, so the redraw each arriving answer causes asks for the same jobs. Absent: the
+	 * real ones.
+	 */
+	volatileAt?(place: string): VolatileSource
 }
 
 /** A plot's own stand-in copy, made from only the cells it depends on (`plotPrecedents`). */
@@ -275,5 +282,6 @@ export function standInCopy(source: SheetPlotSource, chart: SheetChartData & { d
 export function sheetPlotParts(source: SheetPlotSource, chart: SheetChartData & { definition: SheetPlotDefinition }, overrides: Readonly<Record<string, number>> = {}, copy?: () => StandInCopy): PlotParts {
 	const plot = chart.definition.plot
 	const own = needsOwnWorkbook(plot) ? (copy ?? (() => standInCopy(source, chart)))() : undefined
-	return plotParts(plot, sheetPlotResolver(source.workbook, source.spreadsheet, chart.sheet, own), overrides)
+	const volatileAt = source.volatileAt ? (place: string) => source.volatileAt!(`${chart.chart} ${place}`) : undefined
+	return plotParts(plot, sheetPlotResolver(source.workbook, source.spreadsheet, chart.sheet, own), overrides, volatileAt)
 }

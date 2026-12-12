@@ -4,6 +4,9 @@
 	──────────────────────────────
 	What a cell shows, and a spreadsheet note's text with its values section written afresh, from a
 	calculated workbook: shared by the sheet view, embeds edited in place and blocks turned into tables.
+
+	→ KEY: a cell whose maths answer is still being worked out is written `#N/A`, as CSV and xlsx write
+	  it: what is written stays when the answer arrives, and `#BUSY!` would claim it still waits.
 */
 
 import { formatCell } from './address'
@@ -11,10 +14,10 @@ import { cellMap } from './edit'
 import { effectiveFormat } from './display'
 import type { Workbook } from './engine/workbook'
 import { valuesSection, writeSheetNote, type DisplayText } from './format'
-import type { CellData, Spreadsheet } from './model'
+import { isBusy, type CellData, type Spreadsheet } from './model'
 import { shownInCell } from '../math/value-text'
 
-/** The text each cell shows (its value in its number format), for a spreadsheet and its calculated workbook. */
+/** The text each cell shows (its value in its number format; `#N/A` while it waits for an answer), for a spreadsheet and its calculated workbook. */
 export function displayText(spreadsheet: Spreadsheet, workbook: Workbook): DisplayText {
 	const sheets = new Map<string, Map<string, CellData>>()
 	const cellsOf = (sheetId: string) => {
@@ -23,7 +26,11 @@ export function displayText(spreadsheet: Spreadsheet, workbook: Workbook): Displ
 		return cells
 	}
 	const cellAt = (sheetId: string, row: number, col: number) => cellsOf(sheetId).get(formatCell({ row, col }))
-	return (sheetId, row, col) => shownInCell(workbook.value(sheetId, row, col), effectiveFormat(cellAt(sheetId, row, col), (r, c) => cellAt(sheetId, r, c))).text
+	return (sheetId, row, col) => {
+		const value = workbook.value(sheetId, row, col)
+		if (isBusy(value)) return '#N/A'
+		return shownInCell(value, effectiveFormat(cellAt(sheetId, row, col), (r, c) => cellAt(sheetId, r, c))).text
+	}
 }
 
 /** The values section for a spreadsheet, as its workbook calculates it. */

@@ -13,11 +13,20 @@
 	  function asks. A `$x` nothing assigns is an unknown to a function that reads trees (Math Q1).
 	→ NOTE: a note value that is a list becomes one row, and a 2D list (a range from
 	  `{{Budget:A1:C4}}`) stays a range, so `SUM({{scores}})` and `SUM({{Budget:A4:A6}})` both add up.
+	→ KEY: an answer still being worked out crosses both ways with its job: a note's pending result
+	  is the engine's `#BUSY!`, and a `#BUSY!` anywhere in the engine's value (a matrix element, a
+	  solution, an interval's end) makes the note's result pending: a note value never holds one.
+	→ KEY: and a formula that met a pending answer at all (asked a job, or read a pending value) is
+	  pending, whatever its functions did with it: `COUNT(MATHJS.EVALUATE("x"), 5)` skips the error and
+	  would say 1, then 2 once the answer arrived (`math/jobs.ts`, `watching`).
+	→ NOTE: RAND and NOW read the note's seeded source (`volatile.ts`), so evaluating the note again
+	  for an answer that arrived asks for the same jobs.
 */
 
+import { jobWatch, notePending, watching, type JobWatch } from '../math/jobs'
 import { isRich } from '../math/value'
 import { isCellShaped } from '../sheets/address'
-import { cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
+import { busyError, busyIn, cellErrorFromText, isCellError, type CellError, type CellValue } from '../sheets/model'
 import { callDefinition, evaluate as evaluateFormulaNode, stackArray, type EvalContext } from '../sheets/engine/evaluate'
 import type { Binder } from '../sheets/engine/functions/definition'
 import { functionDefinitions } from '../sheets/engine/functions/registry'
@@ -27,6 +36,7 @@ import { err, isRange, mapScalars, simplify, toMatrix, type Scalar, type Value }
 import { evaluate as evaluateNoteNode, resolveBrace, type Resolver, type Result } from './expression'
 import { braceTarget, type InlineCalculation } from './brace'
 import { variableNameSource } from './reference'
+import { noteNow, noteRandom } from './volatile'
 
 const variableName = new RegExp(`^${variableNameSource}$`, 'u')
 
@@ -53,7 +63,8 @@ export function callFunction(name: string, args: FormulaNode[], resolver: Resolv
 		'note',
 		resolver.exact
 	)
-	return fromEngineValue(callDefinition(definition, args, noteBinder(resolver), context))
+	const watch = jobWatch()
+	return pendingIfWaiting(fromEngineValue(watching(watch, () => callDefinition(definition, args, noteBinder(resolver), context))), watch)
 }
 
 /** How note maths works out a function's arguments: by note rules, through the note's resolver. */
@@ -132,7 +143,14 @@ export function evaluateFormula(formula: string, resolver: Resolver): Result {
 		},
 		isUnknown: (name) => resolver.isAssigned?.(name) === false
 	})
-	return fromEngineValue(evaluateFormulaNode(parsed.node, context))
+	const watch = jobWatch()
+	return pendingIfWaiting(fromEngineValue(watching(watch, () => evaluateFormulaNode(parsed.node, context))), watch)
+}
+
+/** A formula's result, or pending with the first job it met when it met one (see the section above). */
+function pendingIfWaiting(result: Result, watch: JobWatch): Result {
+	if (!watch.first || ('error' in result && result.job)) return result
+	return { error: watch.first.message, job: watch.first.job }
 }
 
 /**
@@ -206,8 +224,8 @@ function noteContext(values: Pick<EvalContext, 'variable' | 'reference' | 'isUnk
 		namedRange: () => undefined,
 		variable: values.variable,
 		reference: values.reference,
-		now: () => new Date(),
-		random: Math.random
+		now: noteNow,
+		random: noteRandom
 	}
 }
 
@@ -218,6 +236,10 @@ function noteContext(values: Pick<EvalContext, 'variable' | 'reference' | 'isUnk
  */
 function toEngineValue(result: Result, code: CellError['error'] = '#VALUE!'): Value {
 	if ('error' in result) {
+		if (result.job) {
+			notePending(result.job, result.error)
+			return busyError(result.job, result.error)
+		}
 		// A spreadsheet's error cell (`{{Lookup:A1}}` holding `#N/A`) keeps its own code.
 		const cellError = cellErrorFromText(result.error)
 		if (cellError) return err(cellError.error, cellError.message)
@@ -242,9 +264,15 @@ function toScalar(value: unknown): CellValue {
 	return JSON.stringify(value)
 }
 
-/** An engine value as a note value: a range or array as a 2D array (1×1 as its one value); an error as its reason. */
+/**
+ * An engine value as a note value: a range or array as a 2D array (1×1 as its one value); an error as its
+ * reason. A value with an answer still being worked out anywhere in it is pending as a whole, so the note
+ * hears when that answer arrives, and saving keeps what is stored meanwhile.
+ */
 function fromEngineValue(value: Value): Result {
 	const simple = isRange(value) || Array.isArray(value) ? simplify(toMatrix(value)) : value
+	const busy = busyIn(simple)
+	if (busy) return busy.job ? { error: busy.message ?? busy.error, job: busy.job } : { error: busy.message ?? busy.error }
 	if (isCellError(simple)) return { error: simple.message ?? simple.error }
 	return { value: simple }
 }

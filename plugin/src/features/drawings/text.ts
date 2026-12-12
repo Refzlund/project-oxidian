@@ -1,6 +1,6 @@
 import { Component, MarkdownRenderer, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { answerClass, answerText, renderReference } from '../variables/render'
+import { answerClass, answerText, pendingAnswerElement, renderReference } from '../variables/render'
 import { scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
@@ -15,7 +15,7 @@ export function valuesFor(plugin: OxidianPlugin, service: VariablesService, note
 	const drawings = noteScan.drawings ?? []
 	const drawing = blockFrom === undefined ? drawings[0] : (drawings.find((d) => d.from === blockFrom) ?? null)
 	if (!drawing) return null
-	return drawingValues(drawing, service.evaluate(noteScan, path))
+	return drawingValues(drawing, service.evaluate(noteScan, path), (place) => service.volatileAt(path, `${drawing.to} ${place}`))
 }
 
 // Private-use characters stand in for values while Obsidian renders the Markdown, so nothing else
@@ -76,10 +76,15 @@ export function renderDrawingText(
 					if (!ref || !at) continue
 					fragment.append(renderReference(service, values!.evaluation.resolve(ref.target, at.start), ref.raw, ref.target, sourcePath))
 				} else {
-					// As in notes: the spacing (` = ` after a formula), Sheets' TRUE/FALSE, nothing for errors or written answers.
+					// As in notes: the spacing (` = ` after a formula), Sheets' TRUE/FALSE, nothing for errors or written
+					// answers, and "working…" or "gave up" for an answer still being worked out.
 					const answer = answers[Number(m[2])]
 					const text = answer ? answerText(answer) : null
 					if (text !== null) fragment.append(createSpan({ cls: answerClass, text }))
+					else if (answer) {
+						const pending = pendingAnswerElement(answer)
+						if (pending) fragment.append(pending)
+					}
 				}
 			}
 			fragment.append(node.data.slice(last))

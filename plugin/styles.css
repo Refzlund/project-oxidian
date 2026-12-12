@@ -462,6 +462,30 @@
 	background-color: transparent;
 }
 
+/* An answer still being worked out ("working…", "gave up"): muted, and nothing to click but Try again */
+.oxidian-answer.oxidian-answer--pending,
+.oxidian-sheet-pending {
+	color: var(--text-faint);
+	font-weight: normal;
+	font-style: italic;
+	cursor: default;
+}
+
+.oxidian-answer.oxidian-answer--pending:hover {
+	background-color: transparent;
+}
+
+.oxidian-try-again {
+	display: inline;
+	height: auto;
+	padding: 0 var(--size-2-2);
+	font-size: inherit;
+	font-style: normal;
+	line-height: inherit;
+	vertical-align: baseline;
+	cursor: pointer;
+}
+
 /* Variables: the read-only `variables` property view — collapsed to "(4 variables) ›", rows like a small table */
 .oxidian-variables {
 	width: 100%;

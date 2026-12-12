@@ -3,8 +3,8 @@
 	   Rune modules in bun tests
 	──────────────────────────────
 	`*.svelte.ts` modules only run once Svelte's compiler has turned their runes into its runtime's calls.
-	This compiles some of them into a temporary folder, their imports pointing at absolute paths (and at
-	each other), so a test can use the real classes.
+	This compiles some of them into a temporary folder, their imports pointing at the paths bun resolves
+	them to (and at each other), so a test can use the real classes, sharing every other module with it.
 
 	→ NOTE: `editor-assist.test.ts`, `session.test.ts` and `fill-options.test.ts` each carry their own copy
 	  of this; they can move onto it when next touched.
@@ -37,8 +37,10 @@ export async function compileRunes(here: string, names: readonly string[]): Prom
 		const linked = code.replace(/from\s*["']([^"']+)["']/g, (_, specifier: string) => {
 			const rune = names.find((other) => specifier === `./${other}.svelte`)
 			if (rune) return `from './${rune}.svelte.js'`
-			const path = specifier.startsWith('.') ? join(here, specifier) : Bun.resolveSync(specifier, here)
-			return `from ${JSON.stringify(path.replace(/\\/g, '/'))}`
+			// The path exactly as bun resolves it: rewritten (`C:/…`, no extension) it is a SECOND instance of the
+			// module on Windows, so module state (RAND's source, the running job watches) set through one is
+			// unseen through the other.
+			return `from ${JSON.stringify(Bun.resolveSync(specifier, here))}`
 		})
 		await Bun.write(join(folder, `${name}.svelte.js`), linked)
 	}

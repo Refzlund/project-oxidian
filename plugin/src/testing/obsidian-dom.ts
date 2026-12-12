@@ -1,0 +1,56 @@
+/*
+	──────────────────────────────
+	  Obsidian's DOM helpers, in tests
+	──────────────────────────────
+	Obsidian adds DOM helpers to the page (`createSpan`, `el.createEl`, `el.setAttr`, `el.doc`, …).
+	Importing this gives a happy-dom page the ones the rendering code uses, as globals, and returns
+	its document.
+
+	→ GOTCHA: happy-dom's prototypes are shared by every page in the process. Never define a stand-in
+	  on them non-configurably in a test file: that stops every later file setting it, and their tests
+	  stop running in the full suite. Import this module instead.
+*/
+
+import { Window } from 'happy-dom'
+
+type ElementOptions = { cls?: string | string[]; text?: string }
+
+const window = new Window()
+/** The page the stand-ins create elements in. */
+export const doc = window.document as unknown as Document
+
+const element = (tag: string, options: ElementOptions = {}) => {
+	const el = doc.createElement(tag)
+	if (options.cls) el.classList.add(...[options.cls].flat())
+	if (options.text !== undefined) el.textContent = options.text
+	return el
+}
+
+Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>, {
+	createEl(this: HTMLElement, tag: string, options?: ElementOptions) {
+		return this.appendChild(element(tag, options))
+	},
+	createDiv(this: HTMLElement, options?: ElementOptions) {
+		return this.appendChild(element('div', options))
+	},
+	setAttr(this: HTMLElement, name: string, value: string) {
+		this.setAttribute(name, value)
+	},
+	addClass(this: HTMLElement, ...classes: string[]) {
+		this.classList.add(...classes)
+	}
+})
+// happy-dom's classes are shared by every page in the process, so this runs once whoever imports it;
+// configurable, so a test file defining it its own way can't break every other one.
+Object.defineProperty(window.Node.prototype, 'doc', {
+	configurable: true,
+	get(this: Node) {
+		return this.ownerDocument
+	}
+})
+Object.assign(globalThis, {
+	NodeFilter: window.NodeFilter,
+	createSpan: (options?: ElementOptions) => element('span', options),
+	createEl: (tag: string, options?: ElementOptions) => element(tag, options),
+	createFragment: () => doc.createDocumentFragment()
+})

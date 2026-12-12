@@ -1,51 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { Window } from 'happy-dom'
 import type { App, MarkdownPostProcessorContext, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { SheetRangeReference } from '../sheets/address'
 import { variablesReadingView } from './reading-view'
 import { answerText, answerValueText, renderRangeTable, renderReference, writtenAnswer } from './render'
 import { VariablesService } from './service'
+import { doc } from '../../testing/obsidian-dom'
 
-/*
-	Obsidian adds DOM helpers (`createSpan`, `el.createEl`, `el.setAttr`, `el.doc`, …) to the page;
-	these stand-ins give happy-dom the ones the rendering code uses.
-*/
-type ElementOptions = { cls?: string | string[]; text?: string }
-const window = new Window()
-const doc = window.document as unknown as Document
-const element = (tag: string, options: ElementOptions = {}) => {
-	const el = doc.createElement(tag)
-	if (options.cls) el.classList.add(...[options.cls].flat())
-	if (options.text !== undefined) el.textContent = options.text
-	return el
-}
-const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>
-Object.assign(proto, {
-	createEl(this: HTMLElement, tag: string, options?: ElementOptions) {
-		return this.appendChild(element(tag, options))
-	},
-	createDiv(this: HTMLElement, options?: ElementOptions) {
-		return this.appendChild(element('div', options))
-	},
-	setAttr(this: HTMLElement, name: string, value: string) {
-		this.setAttribute(name, value)
-	},
-	addClass(this: HTMLElement, ...classes: string[]) {
-		this.classList.add(...classes)
-	}
-})
-Object.defineProperty(window.Node.prototype, 'doc', {
-	get(this: Node) {
-		return this.ownerDocument
-	}
-})
-Object.assign(globalThis, {
-	NodeFilter: window.NodeFilter,
-	createSpan: (options?: ElementOptions) => element('span', options),
-	createEl: (tag: string, options?: ElementOptions) => element(tag, options),
-	createFragment: () => doc.createDocumentFragment()
-})
+// Obsidian's DOM helpers on a happy-dom page (`createSpan`, `el.createEl`, `el.doc`, …).
 
 const noRenderers = { renderers: [] } as unknown as VariablesService
 

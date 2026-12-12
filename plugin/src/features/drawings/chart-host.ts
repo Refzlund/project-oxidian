@@ -9,8 +9,7 @@
 
 import type { App } from 'obsidian'
 import type { VariablesService } from '../variables/service'
-import type { DataContext } from '../charts/resolve-data'
-import { noteDataContext } from '../charts/note-data'
+import { noteDataContext, type NoteDataContext } from '../charts/note-data'
 import { hasSheetFlag, readSheetNote } from '../sheets/format'
 import { sheetChartDefinition, type PlacedSheetChart } from './chart-element'
 import type { DrawingValues } from './values'
@@ -23,7 +22,7 @@ import type { DrawingValues } from './values'
  * @param values - the drawing's values (`valuesFor`), whose evaluation is reused rather than worked out again
  * @param blockFrom - where the drawing's block starts in `noteText`, when values aren't known
  */
-export function chartContextFor(app: App, service: VariablesService, path: string, noteText: string, values: DrawingValues | null, blockFrom?: number): DataContext {
+export function chartContextFor(app: App, service: VariablesService, path: string, noteText: string, values: DrawingValues | null, blockFrom?: number): NoteDataContext {
 	const context = noteDataContext(app, service, path, noteText, values?.at ?? blockFrom ?? 0, false)
 	if (values) {
 		const { evaluation } = values

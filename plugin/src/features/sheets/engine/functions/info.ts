@@ -4,17 +4,21 @@
 	──────────────────────────────
 	Questions about a value's type. The IS functions never fail: an error in is a FALSE (or TRUE)
 	out.
+
+	→ KEY: except an answer still being worked out (`#BUSY!`, see `math/jobs.ts`): every function
+	  here passes it on, as its question has no answer yet. Answered now, ISERROR would say TRUE and
+	  then flip to FALSE when the answer arrived.
 */
 
 import { isRich } from '../../../math/value'
-import { isCellError, type CellError } from '../../model'
+import { isBusy, isCellError, type CellError } from '../../model'
 import { err, isMulti, isRange, rangeNumber, toScalar, type Scalar, type Value } from '../values'
 import { lifted } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
-/** A per-cell type test as a function definition. */
+/** A per-cell type test as a function definition; a pending answer passes through (see above). */
 const test = (signature: string, description: string, predicate: (value: Scalar) => boolean) =>
-	define('Info', signature, description, lifted(([value]) => predicate(value)))
+	define('Info', signature, description, lifted(([value]) => (isBusy(value) ? value : predicate(value))))
 
 /** ERROR.TYPE's number for each error code; any other error is 8. */
 const errorNumbers: Partial<Record<CellError['error'], number>> = {
@@ -39,6 +43,7 @@ function typeOf(args: Value[]): Value {
 	const value = args[0]
 	if (isMulti(value)) return 64
 	const scalar = toScalar(value)
+	if (isBusy(scalar)) return scalar
 	if (isCellError(scalar)) return 16
 	if (readsAsText(scalar)) return 2
 	if (typeof scalar === 'boolean') return 4
@@ -63,9 +68,10 @@ export const infoFunctions: FunctionDefinition[] = [
 		return ctx.isFormula(reference.sheetId, start.row, start.col)
 	}),
 	define('Info', 'TYPE(value)', 'Returns a value\'s type: 1 number, 2 text, 4 boolean, 16 error, 64 array.', typeOf),
-	define('Info', 'ERROR.TYPE(reference)', 'Returns the number of an error (1 #NULL!, 2 #DIV/0!, 3 #VALUE!, 4 #REF!, 5 #NAME?, 6 #NUM!, 7 #N/A, 8 other).', lifted(([value]) =>
-		isCellError(value) ? (errorNumbers[value.error] ?? 8) : err('#N/A', 'Function ERROR.TYPE parameter 1 is not an error.')
-	)),
+	define('Info', 'ERROR.TYPE(reference)', 'Returns the number of an error (1 #NULL!, 2 #DIV/0!, 3 #VALUE!, 4 #REF!, 5 #NAME?, 6 #NUM!, 7 #N/A, 8 other).', lifted(([value]) => {
+		if (isBusy(value)) return value
+		return isCellError(value) ? (errorNumbers[value.error] ?? 8) : err('#N/A', 'Function ERROR.TYPE parameter 1 is not an error.')
+	})),
 	define('Info', 'N(value)', 'Returns a value as a number: numbers as they are, TRUE as 1, anything else 0.', lifted(([value]) => {
 		if (typeof value === 'number' || isCellError(value)) return value
 		return value === true ? 1 : (rangeNumber(value) ?? 0)

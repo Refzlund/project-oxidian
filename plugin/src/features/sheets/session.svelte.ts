@@ -22,12 +22,13 @@ import { editCaret, keepingEmphasis } from './emphasis'
 import { Workbook, type ExternalResolver } from './engine/workbook'
 import { History } from '../drawings/edit'
 import { gridExtent } from './layout'
-import { emptySpreadsheet, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
+import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
 import { editText } from './number-format'
 import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type Direction, type GridInfo, type Selection } from './selection'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import { effectiveFormat, shownText } from './display'
+import { seededSource, seedOf, type VolatileSource } from '../variables/volatile'
 import { selectionStats, statusText } from './stats'
 import { savedRanges, type SavedSheetView } from './view-store'
 import { sortedSheets } from './tabs'
@@ -228,12 +229,28 @@ export class SheetSession {
 	}
 
 	/**
+	 * @description What RAND and NOW read in this spreadsheet's plots at `place` (`sheet-plots.ts`): the same
+	 * until the spreadsheet changes, as a note's are until it does.
+	 */
+	volatileAt(place: string): VolatileSource {
+		return seededSource(seedOf(this.#volatile.seed, place), this.#volatile.now)
+	}
+
+	/** Drawn afresh with every change to the spreadsheet (`#setSpreadsheet`). */
+	#volatile = { seed: Math.floor(Math.random() * 2 ** 32), now: new Date() }
+
+	/**
 	 * A separate workbook, reading the same outside values: one a function plot can put values into
 	 * (`$x in A2`, `sheet-plots.ts`) without changing this one or the cells.
 	 * @param spreadsheet - what it holds: this spreadsheet as it is now, or the part of it a plot reads
 	 */
 	copyWorkbook(spreadsheet: Spreadsheet = this.spreadsheet): Workbook {
-		return new Workbook(spreadsheet, this.#external())
+		// RAND and NOW from this spreadsheet's source, a new run of it for each copy: a plot's copy is made again
+		// whenever the spreadsheet's values change (each arriving answer), and samples in the same order, so it
+		// reads the same numbers and asks for the same jobs. (A run, not one per cell: a cell standing in each
+		// sample's value draws anew for each, as a recalculation would.)
+		const source = this.volatileAt('copy')
+		return new Workbook(spreadsheet, this.#external(), { random: () => source.random(), now: () => source.now() })
 	}
 
 	/*
@@ -308,6 +325,16 @@ export class SheetSession {
 		if (changed.size) this.version++
 	}
 
+	/**
+	 * Maths answers arrived: the cells waiting for them are calculated again, RAND and NOW kept
+	 * (`Workbook.refreshPending`). A sheet with plots is drawn again regardless: a plot's own samples may be
+	 * what was waiting.
+	 */
+	refreshPending() {
+		const changed = this.workbook.refreshPending()
+		if (changed.size || this.spreadsheet.charts.some(isSheetPlot)) this.version++
+	}
+
 	#travel(step: (current: Snapshot) => Snapshot | null) {
 		this.editing = null
 		const target = step(this.#snapshot())
@@ -327,6 +354,7 @@ export class SheetSession {
 	#setSpreadsheet(next: Spreadsheet, reload: boolean) {
 		const previous = this.spreadsheet
 		this.spreadsheet = next
+		this.#volatile = { seed: Math.floor(Math.random() * 2 ** 32), now: new Date() }
 		if (reload || !sameStructure(previous, next)) this.workbook.load(next)
 		else {
 			const changes = changedInputs(previous, next)

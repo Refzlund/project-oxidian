@@ -19,7 +19,9 @@ import { chartNamed } from '../sheets/embed-target'
 import { isChartDefinition, type ChartDefinition, type ChartTable } from '../charts/definition'
 import { columnNames, numericColumns } from '../charts/editor-model'
 import { findTables, tableIds } from '../charts/markdown-table'
-import { resolveData, type DataContext, type DataResult } from '../charts/resolve-data'
+import { resolveData, type DataResult } from '../charts/resolve-data'
+import type { NoteDataContext } from '../charts/note-data'
+import { withVolatile } from '../variables/volatile'
 import { parseSheetRangeReference } from '../sheets/address'
 import type { Spreadsheet } from '../sheets/model'
 import { newId, type ChartElement } from './model'
@@ -84,9 +86,10 @@ export function newChartElement(box: Rect, chart: ChartDefinition, random?: () =
  *   none (typed rows still resolve, without values; tables and ranges explain why they can't be read)
  * @returns the table, or why there is none (also for a definition this version can't read)
  */
-export function chartData(chart: unknown, context: DataContext | null): DataResult {
+export function chartData(chart: unknown, context: NoteDataContext | null): DataResult {
 	if (!isChartDefinition(chart)) return { error: "This chart can't be read: it may come from a newer version of Oxidian." }
-	return resolveData(chart.data, context ?? { position: 0 })
+	// (RAND and NOW as the note's own, so each answer's redraw asks for the same jobs: `volatile.ts`.)
+	return withVolatile(context?.volatileAt?.(`chart ${JSON.stringify(chart.data)}`), () => resolveData(chart.data, context ?? { position: 0 }))
 }
 
 /** What the shared chart editor offers for one chart on a drawing. */

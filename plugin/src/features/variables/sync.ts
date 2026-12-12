@@ -1,6 +1,7 @@
 import { debounce, type CachedMetadata, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { getProperty, isPlainObject, keyInNote } from '../../shared/frontmatter'
+import { pendingJob } from './expression'
 import { nextVariables } from './frontmatter'
 import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, type VariablesService } from './service'
@@ -8,15 +9,33 @@ import { variablesProperty, type VariablesService } from './service'
 /**
  * Keeps each note's `variables` frontmatter (and `variables exact`, `saved-values.ts`) in step with its
  * text: after a note is saved, the value of every variable at the end of the note is written to the
- * frontmatter, and anything else in it (variables added or changed by hand) is removed. The text is the
- * only source. Notes without assignments or saved variables are never touched.
+ * frontmatter, and anything else in it (variables added or changed by hand) is removed, at the note's next
+ * real change. The text is the only source. Notes without assignments or saved variables are never touched.
+ *
+ * → KEY: a change to nothing but the note's own `variables` / `variables exact` is never saved over
+ *   (`VariablesService.onNoteChanged`'s verdict): saving made it, here or on another device. Each device
+ *   draws its own RAND and NOW, so saving again would write one device's value over the other's, back and
+ *   forth for ever. So a hand edit to them stays until the note's next real edit, and the answers that
+ *   arrive later are still saved (`onRefreshed`, below).
+ *
+ * → KEY: a value still being worked out (a maths job's, `math/jobs.ts`) is an error, so its stored
+ *   entries stay as they were (`nextVariables`). The note is remembered and saved again when the
+ *   answers it waits for arrive (`refresh.ts`), until none of its values is pending. One that gave up
+ *   is saved again only when it is tried again.
  */
 const quietPeriodMs = 3000
 
 export function registerFrontmatterSync(plugin: OxidianPlugin, service: VariablesService) {
 	const pending = new Map<string, () => void>()
+	/**
+	 * Notes last saved while some of their values were still being worked out, with the jobs those values
+	 * wait for: a spreadsheet's named cells come from outside the note's evaluation, so only their keys say
+	 * when to save again, not the notes a refresh reached.
+	 */
+	const awaiting = new Map<string, Set<string>>()
 
 	const sync = async (file: TFile, data: string, cache: CachedMetadata | null) => {
+		awaiting.delete(file.path)
 		const settings = plugin.settings.data.variables
 		if (!settings.enabled || !settings.saveToFrontmatter) return
 
@@ -30,9 +49,17 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 
 		const evaluation = service.evaluate(noteScan, file.path)
 		const finalValues = provided.size ? new Map([...evaluation.finalValues, ...provided]) : evaluation.finalValues
+		const waits = new Set<string>()
+		for (const result of finalValues.values()) {
+			const job = pendingJob(result)
+			if (job) waits.add(job.key)
+		}
+		if (waits.size) awaiting.set(file.path, waits)
 		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues)
 		if (!next) return
 
+		// The change this write causes is only the saved variables: it mustn't draw RAND and NOW afresh.
+		service.noteSeen(file.path, data, cache?.frontmatter)
 		// One write for both, so no reader ever sees a new `variables` beside an old `variables exact`.
 		await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
 			if (next.variables) writeMap(frontmatter, variablesProperty, next.variables)
@@ -40,9 +67,17 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 		})
 	}
 
-	plugin.registerEvent(
-		plugin.app.metadataCache.on('changed', (file) => {
-			if (file.extension !== 'md') return
+	/** Reads a note as saved and syncs it; a failure is reported, as nothing else would show it. */
+	const syncSaved = (file: TFile) =>
+		plugin.app.vault
+			.cachedRead(file)
+			.then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file)))
+			.catch((error: unknown) => console.error(`[Oxidian] Could not save variables of ${file.path}`, error))
+
+	// (Through the service, not the metadata event: only it knows whether the change was saved variables alone.)
+	plugin.register(
+		service.onNoteChanged((file, savedOnly) => {
+			if (savedOnly || file.extension !== 'md') return
 			// Wait until the note has been quiet for a while (Obsidian saves about 2 s after typing stops),
 			// so values aren't written on every autosave mid-typing, and each write is one YAOS sync.
 			let run = pending.get(file.path)
@@ -51,10 +86,7 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 				run = debounce(
 					() => {
 						pending.delete(path)
-						plugin.app.vault
-							.cachedRead(file)
-							.then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file)))
-							.catch((error: unknown) => console.error(`[Oxidian] Could not save variables of ${path}`, error))
+						void syncSaved(file)
 					},
 					quietPeriodMs,
 					true
@@ -62,6 +94,18 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 				pending.set(path, run)
 			}
 			run()
+		})
+	)
+
+	// Answers arrived: save the notes that were waiting for them (every waiting note after a full refresh).
+	plugin.register(
+		service.refresh.onRefreshed((scope) => {
+			for (const [path, waits] of [...awaiting]) {
+				if (!scope.all && ![...waits].some((key) => scope.keys.has(key))) continue
+				const file = plugin.app.vault.getFileByPath(path)
+				if (file) void syncSaved(file)
+				else awaiting.delete(path)
+			}
 		})
 	)
 
