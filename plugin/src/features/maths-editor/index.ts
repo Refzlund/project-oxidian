@@ -8,6 +8,7 @@ import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
 import { loadMathRuntime } from './mathlive-runtime'
 import { mathsPalette } from './palette/palette-button'
+import { setUpPhoneKeyboard } from './phone-keyboard'
 
 /*
 	──────────────────────────────
@@ -51,6 +52,12 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 			const runtime = await loadMathRuntime(() => import('mathlive'), { fontCss, staticCss, editorCss: mathsEditorCss })
 			plugin.register(() => runtime.dispose())
 			runtime.configureField((field) => configureTyping(field, new Set(plugin.settings.data.math.conversionsOff)))
+			// Only a phone shows the maths keyboard (`mathVirtualKeyboardPolicy`), so only a phone sets it up.
+			if (Platform.isPhone) {
+				const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
+				plugin.register(() => keyboard.dispose())
+				runtime.configureField(keyboard.configure)
+			}
 			const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 			// Svelte's popover only once the editor has started (it isn't needed before, and tests can't load it).
 			const { openPalettePopover } = await import('./palette/palette-popover')
