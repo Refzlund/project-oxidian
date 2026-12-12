@@ -359,8 +359,11 @@ describe('typing in a field', () => {
 		// A template whose first box is a bound gives way (`sum(`), one whose box is the bracket's doesn't.
 		expect(await typed('sum(1')).toBe('\\operatorname{SUM}\\left(1\\right)')
 		expect(await typed('int(2')).toBe('\\operatorname{INT}\\left(2\\right)')
-		// A Greek letter that names a function taking arguments gives way to it; π doesn't (PI takes none).
-		expect(await typed('Gamma(5')).toBe('\\operatorname{GAMMA}\\left(5\\right)')
+		// A Greek letter stays the letter, which may be the note's variable; its function is typed in capitals.
+		expect(await typed('Gamma(5')).toBe('\\Gamma\\left(5\\right)')
+		expect(await typed('GAMMA(5')).toBe('\\operatorname{GAMMA}\\left(5\\right)')
+		// One taking no arguments too.
+		expect(await typed('today()')).toBe('\\operatorname{TODAY}\\left(\\right)')
 		expect(await typed('sqrt(2')).toBe('\\sqrt{\\left(2\\right)}')
 	})
 
@@ -413,13 +416,64 @@ describe('typing in a field', () => {
 		await typeInField(field, '+')
 		expect(field.getValue('latex')).toBe('3m++2m')
 		field.remove()
-		// Letters typed at the new place start a word of their own: `m` after `5k` there is no `km`.
+		// Typed at the new place, a word is what typing straight on there would make: `5km`, which is 5 km;
+		// and a letter there after a space typed elsewhere is no spaced unit (`3`, a press, `m`: 3 times m).
 		const moved = await fieldWith()
 		await typeInField(moved, '5k+2 k')
 		moved.position = 2
 		await typeInField(moved, 'm+')
-		expect(moved.getValue('latex')).toBe('5km++2k')
+		expect(moved.getValue('latex')).toBe('5\\,\\mathrm{km}++2k')
 		moved.remove()
+		const spaced = await fieldWith()
+		await typeInField(spaced, '3+2 ')
+		spaced.position = 1
+		await typeInField(spaced, 'm+')
+		expect(spaced.getValue('latex')).toBe('3m++2')
+		spaced.remove()
+		// And letters before the place are part of the word: `x`, a press after it, `pi` is `xpi`, as typed straight.
+		const glued = await fieldWith()
+		await typeInField(glued, 'x+y')
+		glued.position = 1
+		await typeInField(glued, 'pi ')
+		expect(glued.getValue('latex')).toBe('xpi+y')
+		glued.remove()
+		const digits = await fieldWith()
+		await typeInField(digits, 'x2+y')
+		digits.position = 2
+		await typeInField(digits, 'pi ')
+		expect(digits.getValue('latex')).toBe('x2pi+y')
+		digits.remove()
+		// A space typed elsewhere: after a bracket a press put the caret by, `m` is no spaced unit.
+		const bracket = await fieldWith()
+		await typeInField(bracket, '(2)+3 ')
+		bracket.position = [...Array(bracket.lastOffset + 1).keys()].find((at) => bracket.getValue(0, at, 'latex') === '\\left(2\\right)')!
+		await typeInField(bracket, 'm+')
+		expect(bracket.getValue('latex')).toBe('\\left(2\\right)m++3')
+		bracket.remove()
+		// The first key in a field opened on a formula: the letters before the caret begin its word too.
+		const opened = await fieldWith()
+		opened.value = 'x'
+		opened.position = opened.lastOffset
+		await typeInField(opened, 'pi ')
+		expect(opened.getValue('latex')).toBe('xpi')
+		opened.remove()
+	})
+
+	test('a word typed into a box after a press (the caret after the box) converts as one typed straight', async () => {
+		for (const [typedThere, latex] of [
+			['beta ', '\\frac{\\beta}{2}'],
+			['pi ', '\\frac{\\pi}{2}'],
+			['solve(x', '\\frac{\\operatorname{SOLVE}\\left(x\\right)}{2}']
+		]) {
+			const field = await fieldWith()
+			field.value = '\\frac{\\placeholder{}}{2}'
+			// Where a press on the box puts the caret (MathLive's `getOffsetFromPoint`): right after it.
+			const afterBox = [...Array(field.lastOffset + 1).keys()].find((at) => at > 0 && field.getValue(at - 1, at, 'latex') === '\\placeholder{}')!
+			field.position = afterBox
+			await typeInField(field, typedThere)
+			expect([typedThere, field.getValue('latex')]).toEqual([typedThere, latex])
+			field.remove()
+		}
 		// Backspace in the word takes a letter back from it; after one elsewhere, the word converts nothing.
 		const backed = await fieldWith()
 		await typeInField(backed, '5 kmx')

@@ -162,6 +162,9 @@ describe('what a field writes into the note', () => {
 		// plugin takes for its own padding); a line break before a space keeps both its backslashes.
 		expect(writtenLatex('x\\ ', false)).toBe('x')
 		expect(writtenLatex('x\\ \\ ', false)).toBe('x')
+		// Control spaces alone are an empty formula, never `$$` (a display block's start).
+		expect(writtenLatex('\\ ', false)).toBe(emptyInline)
+		expect(writtenLatex(' \\ \\  ', false)).toBe(emptyInline)
 		expect(writtenLatex('x\\\\\\ ', false)).toBe('x\\\\')
 		expect(writtenLatex('x\\\\ ', false)).toBe('x\\\\')
 		expect(writtenLatex('x\\ y', false)).toBe('x\\ y')

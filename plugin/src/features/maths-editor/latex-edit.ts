@@ -282,7 +282,6 @@ export function writtenLatex(latex: string, display: boolean): string {
 		.replace(nameBoxLatex, (_, name: string) => `\\mathit{${name}}`)
 		.replace(uprightOperatorName, (_, name: string) => `\\operatorname{${name}}`)
 	if (display) return written
-	if (written.trim() === '') return emptyInline
 	// Obsidian reads `$` followed by a space as no maths, and a `$` after a space as no closing one, so
 	// inline maths may neither start nor end with a space.
 	let text = written.trimStart()
@@ -292,9 +291,11 @@ export function writtenLatex(latex: string, display: boolean): string {
 	// its start.
 	for (;;) {
 		const trimmed = text.replace(/\s+$/, '')
-		if (trimmed === text) return text
+		if (trimmed === text) break
 		text = /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed) ? trimmed.slice(0, -1) : trimmed
 	}
+	// Nothing left (spaces alone, control spaces too): the empty formula, which Obsidian still reads as maths.
+	return text === '' ? emptyInline : text
 }
 
 /**

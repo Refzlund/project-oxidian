@@ -6,8 +6,7 @@
 	Tasks/Maths editor in notes.md; the reader is `variables/latex/read.ts`). Pure: the caller gives the
 	word, what ended it, and the field's LaTeX before it (`conversions.ts` applies the result).
 	- A function's name (any case) typed and then `(`: the function, `\operatorname{SOLVE}`. Its brackets
-	  and `,`-separated arguments are typed as usual, an equation (`x^2=4`) among them. A function that
-	  takes no arguments (`PI()`) isn't one `(` opens.
+	  and `,`-separated arguments are typed as usual, an equation (`x^2=4`) among them (`today()` too).
 	- A unit after a number or a closing bracket, ended by a space or an operator: `5 km` → `5\,\mathrm{km}`.
 	  After `in`, `to` or `→` the unit needs no thin space: `\text{ in }\mathrm{mi}`. Only a unit the reader
 	  reads as one: `\mathrm{d}` is its differential, so `5 d` (the day) stays 5·d.
@@ -23,8 +22,8 @@
 */
 
 import { isUnitProblem, parseUnit } from '../math/units/unit'
-import { functionDefinitions } from '../sheets/engine/functions/registry'
 import { readLatex } from '../variables/latex/read'
+import { isFunction } from '../variables/spreadsheet-functions'
 
 /**
  * Function names the calculations read as typed, letters before `(` (`sin(x)`: `read.ts`, its
@@ -54,17 +53,15 @@ const endsInKeyword = /(?:\\text\{ (?:in|to) \}|\\to|\\rightarrow)$/
 /**
  * @description The function a word names, for a word typed right before `(`: `solve` → `SOLVE`.
  * @param word - the word typed
- * @returns its LaTeX, `\operatorname{SOLVE}`, or null: no function, one taking no arguments (`pi`), a single
- *   letter but `D`, or one the calculations read as typed (`sin`)
+ * @returns its LaTeX, `\operatorname{SOLVE}`, or null: no function, a single letter but `D`, or one the
+ *   calculations read as typed (`sin`)
  */
 export function functionLatex(word: string): string | null {
 	if (plainFunctionWords.has(word)) return null
 	// A single letter is a variable, but for the derivative (see the file note).
 	if (word.length === 1 && word !== 'D') return null
-	const name = word.toUpperCase()
-	// The registry is read here, when a word is typed, never while modules load (`registry.ts`).
-	const takesArguments = (functionDefinitions.get(name)?.maxArgs ?? 0) > 0
-	return takesArguments ? `\\operatorname{${name}}` : null
+	// (The registry is read here, when a word is typed, never while modules load: `registry.ts`.)
+	return isFunction(word) ? `\\operatorname{${word.toUpperCase()}}` : null
 }
 
 /**

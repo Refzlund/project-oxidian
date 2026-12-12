@@ -14,15 +14,17 @@
 	- Words become symbols and templates only as whole words, when a boundary is typed after them (a
 	  space, a bracket, an operator) or after a short pause. A word starts at a boundary, and takes the
 	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
-	  `x2pi ` and `pin` stay as typed. Shift and the other modifier keys alone don't end a word (`Delta`),
+	  `x2pi ` and `pin` stay as typed. Typed where the caret was put without a key (a press), a word is
+	  what typing straight on there would have made: the letters and digits before the caret begin it. Shift and the other modifier keys alone don't end a word (`Delta`),
 	  and a word right after `$` (a `$name`) never converts. A word that converts to nothing but is the name
 	  of a variable assigned above the formula becomes that variable's box (`\mathit{budget}` in the note,
-	  which the calculations read as one name, not a product of letters: `latex-edit.ts`); a word that
-	  converts wins over a name.
+	  which the calculations read as one name, not a product of letters: `latex-edit.ts`); a symbol word
+	  wins over a name.
 	- Words that calculate (`calculation-words.ts`): a function's name typed and then `(` becomes the
 	  function (`solve(` → `\operatorname{SOLVE}(`), a unit after a number becomes a unit (`5 km`), and
 	  ` in ` or ` to ` after a quantity becomes the conversion keyword. In that order, after the symbol
-	  words and before a variable's name; never on the pause.
+	  words (a template whose first box is a bound gives way to a function: `sum(`) and a variable's
+	  name (`rate(`, after `$rate = 0.05`); never on the pause.
 	Every symbol conversion comes from `math/notation-symbols.ts`, and each can be turned off: the
 	settings hold the ids (`typed` forms) of those turned off.
 
@@ -183,12 +185,13 @@ function convertWord(field: MathfieldElement, typed: Omit<TypedWord, 'before'>, 
 const boundFirst = /^\\[a-zA-Z]+_\{#\?\}/
 
 /**
- * Whether a symbol word gives way to the function of its name before `(`: a plain symbol does
- * (`gamma(` is GAMMA), and so does a template whose first box is a bound, where the bracket would land
- * (`sum(` is SUM, not a Σ with `(` as its lower bound). A template whose box is the bracket's doesn't
- * (`sqrt(`: the root of the bracket).
+ * Whether a symbol word gives way to the function of its name before `(`: a template whose first box is a
+ * bound does, as the bracket would land there (`sum(` is SUM, not a Σ with `(` as its lower bound). A plain
+ * symbol doesn't: a Greek letter may be the note's variable (`$γ = 2`, then `gamma(1+3)` is 8, not
+ * GAMMA(4)), so the function is typed in capitals (`GAMMA(`). Nor does a template whose box is the
+ * bracket's (`sqrt(`: the root of the bracket).
  */
-const givesWayToFunction = (symbol: string) => !symbol.includes('#?') || boundFirst.test(symbol)
+const givesWayToFunction = (symbol: string) => boundFirst.test(symbol)
 
 /**
  * @description What a word just typed becomes (see the file note): a symbol word; a variable's name; a
@@ -301,11 +304,26 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	/** Whether a space was typed right before `run` began (`5 km`: a unit may be one letter, `5 m`). */
 	let runSpaced = false
 	/**
-	 * Where the word's last letter left the caret. Once the caret is elsewhere, moved without a key (a press,
-	 * the maths keyboard's arrows), what was typed is no word any more: its letters may be there, but its
-	 * space before it, say, is another place's.
+	 * The caret, and how many atoms the field held, once the last key had been seen here (MathLive acts on it
+	 * after). A key adds or removes atoms right before the caret, so the caret then moves with the count: a
+	 * letter typed after a box takes the box's place and leaves both as they were. A caret anywhere else was
+	 * moved without a key (a press, the maths keyboard's arrows), and what was typed belongs to another place.
 	 */
-	let runEnd = -1
+	let lastKey: { caret: number; size: number } | null = null
+	/** The field now, as `lastKey` keeps it. */
+	const here = () => ({ caret: field.position, size: field.lastOffset })
+	/** Whether the caret was moved since the last key without one. */
+	const moved = () => lastKey === null || field.position !== lastKey.caret + field.lastOffset - lastKey.size
+	/** The plain letters and digits right before the caret: how a word typed straight on from there began. */
+	const lettersBefore = () => {
+		let letters = ''
+		for (let at = field.position; at > 0 && letters.length < 32; at--) {
+			const atom = field.getValue(at - 1, at, 'latex')
+			if (!/^[a-zA-Z0-9]$/.test(atom)) break
+			letters = atom + letters
+		}
+		return letters
+	}
 	/** The last key and the one before it, for `!=`. */
 	let previous = ''
 	let beforePrevious = ''
@@ -315,7 +333,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	 * @param boundary - the key that ended it
 	 */
 	const convert = (boundary: string | null) => {
-		if (field.position !== runEnd) run = ''
+		if (moved()) run = ''
 		const word = wordOf(run)
 		// (Digits glued before the word, `5km`, take its space away.)
 		const typedWord = { word, boundary, spaced: runSpaced && word === run }
@@ -331,12 +349,13 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	 * @param last - the key typed before them
 	 */
 	const goOn = (chars: string, last: string) => {
-		if (run !== '' && field.position !== runEnd) run = ''
-		if (run === '') runSpaced = last === ' '
+		if (moved()) {
+			// Typed where the caret was put: the word is what typing straight on there would have made (`x`, a
+			// press after it, then `pi`, is `xpi`), and no space typed elsewhere was before it.
+			run = lettersBefore()
+			runSpaced = false
+		} else if (run === '') runSpaced = last === ' '
 		run += chars
-		// (Typed over a selection, they take its place.)
-		const [from, to] = field.selection.ranges[0] ?? [field.position, field.position]
-		runEnd = Math.min(from, to) + [...chars].length
 	}
 	/**
 	 * What a typed character or key does to the word: letters and digits go on with it, a boundary converts
@@ -344,6 +363,15 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	 * @returns whether the key is taken here (`!=`, or the space after a template's word): not passed on
 	 */
 	const typed = (key: string, shortcut: boolean): boolean => {
+		const taken = keyTyped(key, shortcut)
+		lastKey = here()
+		return taken
+	}
+	/**
+	 * What a key does to the word, before MathLive acts on it (see `typed`).
+	 * @returns whether the key is taken here
+	 */
+	const keyTyped = (key: string, shortcut: boolean): boolean => {
 		clearTimeout(pause)
 		const last = previous
 		const afterBang = previous === '!' ? beforePrevious : null
@@ -362,9 +390,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			return false
 		}
 		if (key === 'Backspace') {
-			// (Elsewhere, the caret isn't where the word ends: it converts nothing.)
 			run = run.slice(0, -1)
-			runEnd -= 1
 			return false
 		}
 		if (key === 'Enter' || key === 'Tab') {

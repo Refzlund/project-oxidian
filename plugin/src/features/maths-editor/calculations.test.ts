@@ -214,6 +214,9 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		const above = '$N = 100\n\n$t = 2\n\n$d = 3\n\n'
 		expect(await typed(['N(t+1'], undefined, above)).toEqual({ note: `${above}$N\\left(t+1\\right)$ =`, answer: '300' })
 		expect(await typed(['2 d '], undefined, above)).toEqual({ note: `${above}$2d$ =`, answer: '6' })
+		// A Greek letter's name before `(` stays the letter, which may be the note's variable (GAMMA is a function).
+		const greek = '$γ = 2\n\n'
+		expect(await typed(['gamma(1+3'], undefined, greek)).toEqual({ note: `${greek}$\\gamma\\left(1+3\\right)$ =`, answer: '8' })
 	})
 
 	test('an equation inside a function’s arguments', async () => {
