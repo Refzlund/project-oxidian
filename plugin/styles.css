@@ -5244,3 +5244,54 @@ button.oxidian-comments-card:hover {
 	gap: 6px;
 	padding: 0 10px 8px;
 }
+
+/* ──────────────────────────────
+   Comments in notes (features/comments/hosts)
+   ──────────────────────────────
+   The gutter's layer in the editor's (or Reading view's) scroller, placed by the host beside the text; the
+   pane layer for pop-overs; the highlight on commented text: the accent tinted, underlined in the starter's
+   colour, deeper on hover, full while the card is open. */
+
+.oxidian-comments-note-layer {
+	position: absolute;
+	top: 0;
+	height: 0;
+	z-index: 1;
+	pointer-events: none;
+}
+
+.oxidian-comments-pane-layer {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: var(--layer-popover);
+}
+
+.oxidian-comments-scroller,
+.oxidian-comments-reading {
+	position: relative;
+}
+
+.oxidian-comment-anchor {
+	--oxidian-comments-tint: 14%;
+	background-color: color-mix(in srgb, var(--interactive-accent) var(--oxidian-comments-tint), transparent);
+	text-decoration: underline;
+	text-decoration-color: var(--oxidian-comments-author, var(--interactive-accent));
+	text-decoration-thickness: 2px;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
+
+.oxidian-comment-anchor.is-hover {
+	--oxidian-comments-tint: 26%;
+}
+
+.oxidian-comment-anchor.is-open {
+	--oxidian-comments-tint: 40%;
+}
+
+.oxidian-comment-anchor.is-plain:not(.is-hover):not(.is-open) {
+	background-color: transparent;
+	text-decoration: none;
+}

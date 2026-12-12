@@ -35,6 +35,10 @@ export interface CommentsUI {
 	toggle(host: CommentHost): void
 	/** Whether the host's pane shows comments now (the setting and the per-pane toggle). Reactive. */
 	shown(host: CommentHost): boolean
+	/** Why comments can't be written into `path` now: the build gate's reason (`gate.ts`), or null. Reactive. */
+	writeGate(path: string): string | null
+	/** An author's colour as cards show it (`authors.ts`): note hosts underline commented text in the starter's. */
+	authorColor(by: string, name: string): string
 }
 
 /** The leaf id the per-pane toggle remembers a pane by; null for an embed's `Component`. */
@@ -163,7 +167,9 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 				if (pane.shown) pane.close()
 				ctx.togglePane(pane.paneKey)
 			}),
-		shown: (host) => panes.get(host)?.shown ?? false
+		shown: (host) => panes.get(host)?.shown ?? false,
+		writeGate: (path) => ctx.gate.reason(path),
+		authorColor: (by, name) => ctx.look(by, name).color
 	}
 
 	plugin.registerView(commentsViewType, (leaf) => new CommentsPanelView(leaf, { ctx, registry, paneOf: (host) => panes.get(host), open: ui.open }))

@@ -3,6 +3,7 @@ import { registerAutoScroll } from './features/auto-scroll'
 import { registerCalendar } from './features/calendar'
 import { registerCharts } from './features/charts'
 import { registerComments, type CommentsUI } from './features/comments'
+import { registerNoteComments } from './features/comments/hosts/register-notes'
 import { registerDrawings } from './features/drawings'
 import { registerFormatting } from './features/formatting'
 import { registerImageBar } from './features/image-bar'
@@ -55,6 +56,7 @@ export default class OxidianPlugin extends Plugin {
 		registerAutoScroll(this)
 		this.sync = registerSync(this)
 		this.comments = registerComments(this)
+		registerNoteComments(this)
 		this.updates = registerUpdates(this)
 		this.registerInterval(window.setInterval(sweepPropertyEditors, 2 * 60 * 1000))
 
