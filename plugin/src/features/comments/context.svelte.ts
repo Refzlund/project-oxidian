@@ -3,6 +3,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { CommentsSettings } from '../../settings/settings'
 import { authorLook, commentAuthor, type AuthorLook, type LocalAuthor, type StoredAuthor, type SyncIdentity } from './authors'
 import { BuildGate, type BuildsSource } from './gate'
+import { MentionAudience, type AudienceSource } from './mention-audience'
 import { CommentsStore } from './store.svelte'
 
 /*
@@ -30,6 +31,8 @@ export interface CommentsPorts {
 	storage: { load(key: string): unknown; save(key: string, value: unknown): void }
 	/** On a phone a gutter is always too narrow. */
 	phone: boolean
+	/** Who can't see the user's own files, for greying the `@` list; absent or null without sync. */
+	audience?: AudienceSource | null
 }
 
 const SEEN_KEY = 'oxidian-comments-seen'
@@ -48,6 +51,8 @@ export class CommentsContext {
 	readonly ports: CommentsPorts
 	readonly gate: BuildGate
 	readonly store: CommentsStore
+	/** Who can't see which of the user's files (the `@` list greys them). */
+	readonly audience: MentionAudience
 	/** The vault's people, once loaded. */
 	people = $state.raw<Person[]>([])
 	/** Per thread, the newest message time seen on this device. */
@@ -62,6 +67,7 @@ export class CommentsContext {
 		this.ports = ports
 		this.gate = new BuildGate(ports.builds)
 		this.store = new CommentsStore({ author: () => this.me(), gate: (path) => this.gate.reason(path) })
+		this.audience = new MentionAudience(ports.audience ?? null)
 		this.seen = new SvelteMap(stringRecord(ports.storage.load(SEEN_KEY)))
 		const hidden = ports.storage.load(HIDDEN_KEY)
 		this.hidden = new SvelteSet(Array.isArray(hidden) ? hidden.filter((id): id is string => typeof id === 'string') : [])

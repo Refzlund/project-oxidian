@@ -48,6 +48,7 @@
 	{#if editing}
 		<ReplyBox
 			{ctx}
+			{path}
 			initial={message.text}
 			placeholder="Edit message"
 			focus

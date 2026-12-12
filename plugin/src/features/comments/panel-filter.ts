@@ -36,7 +36,7 @@ export interface FilterContext {
 }
 
 /** A message's text as read: mentions as `@Name`, so a search for a person's id finds nothing. */
-function readable(text: string): string {
+export function readable(text: string): string {
 	let out = ''
 	let from = 0
 	for (const mention of parseMentions(text)) {

@@ -1,9 +1,12 @@
-import { Component, MarkdownRenderer, MarkdownView, Platform, type WorkspaceLeaf } from 'obsidian'
+import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, TFile, WorkspaceLeaf, type TAbstractFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
 import { COMMENTS_MIN_BUILD } from './gate'
 import type { CommentHost, Draft } from './host'
+import { CommentIndex } from './inbox-index'
+import { announceMentions } from './inbox-notice'
+import { hiddenPeople } from './mention-audience'
 import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
 import { CommentsPanelView, commentsViewType } from './panel-view'
@@ -113,7 +116,16 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 		},
 		confirm: (choice) => confirmChoice(app, choice),
 		storage: { load: (key) => app.loadLocalStorage(key), save: (key, value) => app.saveLocalStorage(key, value) },
-		phone: Platform.isPhone
+		phone: Platform.isPhone,
+		audience: {
+			hiddenFrom: async (path) => {
+				const engine = plugin.sync?.engine
+				const fileId = engine?.fileIdOf(path)
+				if (!engine || !fileId) return new Set()
+				const tree = await engine.api.sharingTree()
+				return hiddenPeople(tree.entries.find((entry) => entry.fileId === fileId))
+			}
+		}
 	})
 
 	const registry = new CommentsRegistry<object>({
@@ -178,7 +190,29 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 		authorColor: (by, name) => ctx.look(by, name).color
 	}
 
-	plugin.registerView(commentsViewType, (leaf) => new CommentsPanelView(leaf, { ctx, registry, paneOf: (host) => panes.get(host), open: ui.open }))
+	const index = startIndex(plugin)
+	const openThread = (path: string, thread: string) => openThreadIn(plugin, registry, ui, path, thread)
+	plugin.register(
+		announceMentions(index, {
+			enabled: () => ctx.settings.enabled,
+			me: () => ctx.me().by,
+			since: new Date().toISOString(),
+			seenAt: (thread) => ctx.seen.get(thread),
+			nameOf: (by, name) => ctx.look(by, name).name,
+			show: (text, onclick) => {
+				const notice = new Notice(text, 10_000)
+				notice.containerEl.addClass('oxidian-comments-notice')
+				notice.containerEl.addEventListener('click', onclick)
+			},
+			open: (path, thread) =>
+				void openThread(path, thread).then((problem) => {
+					if (problem) new Notice(problem)
+				})
+		})
+	)
+
+	const inbox = { index, open: openThread, hasPlaceholders: () => (plugin.sync?.engine?.placeholders().length ?? 0) > 0 }
+	plugin.registerView(commentsViewType, (leaf) => new CommentsPanelView(leaf, { ctx, registry, paneOf: (host) => panes.get(host), open: ui.open, inbox }))
 	plugin.addCommand({
 		id: 'open-comments-panel',
 		name: 'Open comments panel',
@@ -196,6 +230,64 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	})
 
 	return ui
+}
+
+/** Whether a vault entry is a Markdown file, the only kind a comments section lives in. */
+const isNote = (file: TAbstractFile): file is TFile => file instanceof TFile && file.extension === 'md'
+
+/**
+ * @description Starts the vault's comment index once the vault is ready, fed by its create, modify, delete and
+ *   rename events. Events before that are the vault loading, which the first full read covers.
+ * @returns the index, stopped when the plugin unloads
+ */
+function startIndex(plugin: OxidianPlugin): CommentIndex {
+	const { vault, workspace } = plugin.app
+	const index = new CommentIndex({
+		files: () => vault.getMarkdownFiles().map((file) => file.path),
+		read: (path) => {
+			const file = vault.getFileByPath(path)
+			return file ? vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
+		}
+	})
+	plugin.register(() => index.dispose())
+	workspace.onLayoutReady(() => {
+		plugin.registerEvent(vault.on('create', (file) => isNote(file) && index.changed(file.path)))
+		plugin.registerEvent(vault.on('modify', (file) => isNote(file) && index.changed(file.path)))
+		plugin.registerEvent(vault.on('delete', (file) => isNote(file) && index.deleted(file.path)))
+		plugin.registerEvent(
+			vault.on('rename', (file, oldPath) => {
+				if (isNote(file)) index.renamed(oldPath, file.path)
+				else if (oldPath.endsWith('.md')) index.deleted(oldPath)
+			})
+		)
+		void index.load()
+	})
+	return index
+}
+
+/** How long a file just opened has to show its comments host before opening a thread in it gives up. */
+const HOST_WAIT_MS = 5000
+
+/**
+ * @description Opens a thread from the inbox or a notice: the file's pane (a tab already showing it, else the file
+ *   opened in the current tab), comments shown there, its anchor brought into view, and its card.
+ * @returns why it couldn't, or null
+ */
+async function openThreadIn(plugin: OxidianPlugin, registry: CommentsRegistry<object>, ui: CommentsUI, path: string, thread: string): Promise<string | null> {
+	const workspace = plugin.app.workspace
+	let found = registry.hostsOf(path)
+	if (!found.length) {
+		await workspace.openLinkText(path, '', false)
+		found = await registry.whenShown(path, HOST_WAIT_MS)
+	}
+	const target = found.find(({ owner }) => owner instanceof WorkspaceLeaf) ?? found[0]
+	if (!target) return "That file's comments couldn't be shown."
+	if (target.owner instanceof WorkspaceLeaf) await workspace.revealLeaf(target.owner)
+	// Asking for a thread shows comments in a pane where they were toggled off, as starting a draft does.
+	if (plugin.settings.data.comments.enabled && !ui.shown(target.host)) ui.toggle(target.host)
+	if (!(await target.host.reveal(thread))) return "That thread's place isn't on screen in this view."
+	ui.open(target.host, thread)
+	return null
 }
 
 /** Shows the comments panel: the one already open, or a new one in the right sidebar. */

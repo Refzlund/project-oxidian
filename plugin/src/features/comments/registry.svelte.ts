@@ -31,6 +31,8 @@ export class CommentsRegistry<Leaf extends object> {
 	#info: LeafInfo<Leaf>
 	#hosts = new Map<object, Partial<Record<HostKind, CommentHost>>>()
 	#last: Leaf | null = null
+	/** Checks waiting for a path's host to show up (`whenShown`), run after every change. */
+	#waiting = new Set<() => void>()
 
 	constructor(info: LeafInfo<Leaf>) {
 		this.#info = info
@@ -75,8 +77,46 @@ export class CommentsRegistry<Leaf extends object> {
 	/** `layout-change` and `file-open`: the followed leaf may have switched mode or file. */
 	layoutChanged = (): void => this.#update()
 
+	/**
+	 * @description The hosts showing `path` now (each owner's host as `hostOfLeaf` picks it), the followed leaf's
+	 *   first. Used to open a thread from the inbox or a notice.
+	 */
+	hostsOf = (path: string): { owner: object; host: CommentHost }[] => {
+		const found: { owner: object; host: CommentHost }[] = []
+		for (const owner of this.#hosts.keys()) {
+			const host = this.hostOfLeaf(owner as Leaf)
+			if (host?.path !== path) continue
+			if (owner === this.#last) found.unshift({ owner, host })
+			else found.push({ owner, host })
+		}
+		return found
+	}
+
+	/**
+	 * @description Waits for a host showing `path` (a file just opened registers its host a moment later).
+	 * @param timeoutMs - how long to wait before giving up
+	 * @returns `hostsOf(path)`, empty when none showed up in time
+	 */
+	whenShown = (path: string, timeoutMs: number): Promise<{ owner: object; host: CommentHost }[]> =>
+		new Promise((resolve) => {
+			const now = this.hostsOf(path)
+			if (now.length) return resolve(now)
+			const check = () => {
+				const found = this.hostsOf(path)
+				if (found.length) finish(found)
+			}
+			const finish = (found: { owner: object; host: CommentHost }[]) => {
+				clearTimeout(timer)
+				this.#waiting.delete(check)
+				resolve(found)
+			}
+			const timer = setTimeout(() => finish([]), timeoutMs)
+			this.#waiting.add(check)
+		})
+
 	#update(): void {
 		const next = this.#last ? this.hostOfLeaf(this.#last) : null
 		if (next !== this.active) this.active = next
+		for (const check of [...this.#waiting]) check()
 	}
 }

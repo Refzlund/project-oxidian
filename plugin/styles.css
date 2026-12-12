@@ -5371,3 +5371,77 @@ button.oxidian-comments-card:hover {
 	background-color: transparent;
 	text-decoration: none;
 }
+
+/* The panel's tabs: This file and Inbox. */
+.oxidian-comments-tabs {
+	display: flex;
+	gap: 4px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.oxidian-comments-tab {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: auto;
+	padding: 4px 10px;
+	border-radius: var(--radius-s) var(--radius-s) 0 0;
+	background: none;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-comments-tab.is-active {
+	color: var(--text-normal);
+	box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+.oxidian-comments-tab-count {
+	min-width: 18px;
+	padding: 0 5px;
+	border-radius: 9px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: var(--font-ui-smaller);
+	line-height: 18px;
+	text-align: center;
+}
+
+/* An inbox row's file name, and its newest message under the first. */
+.oxidian-comments-file {
+	overflow: hidden;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-comments-latest {
+	color: var(--text-muted);
+}
+
+.oxidian-comments-note {
+	margin: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+/* Someone in the @ list who can't see the file. */
+.oxidian-comments-mention-option.is-blind {
+	color: var(--text-faint);
+}
+
+.oxidian-comments-mention-option.is-blind .oxidian-comments-avatar {
+	opacity: 0.5;
+}
+
+.oxidian-comments-mention-blind {
+	margin-inline-start: auto;
+	font-size: var(--font-ui-smaller);
+}
+
+/* A mention notice opens its thread when clicked. */
+.oxidian-comments-notice {
+	cursor: pointer;
+}
