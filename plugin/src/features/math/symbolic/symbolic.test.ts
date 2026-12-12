@@ -106,7 +106,7 @@ describe('the calling conventions', () => {
 		if (!parsed.ok || parsed.node.type !== 'call') throw new Error(list)
 		return parsed.node.args
 	}
-	const binderOf = (ctx: EvalContext): Binder => ({ variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)), value: () => 0 })
+	const binderOf = (ctx: EvalContext): Binder => ({ variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)), value: () => 0, exactly: () => 0 })
 	const seen: string[] = []
 	const record = (call: 'values' | 'exact' | 'sheetsForm'): ((args: unknown[]) => string) => (args) => {
 		seen.push(call)
@@ -115,13 +115,13 @@ describe('the calling conventions', () => {
 	const both: FunctionDefinition = { ...defineNodes('Math', 'F(a, [b])', '', () => null), call: 'values', impl: record('values'), exact: record('exact'), sheetsForm: record('sheetsForm') }
 
 	test('a `values` function answers with `exact` in exact mode, `sheetsForm` in a formula, else `impl`', () => {
-		const run = (extra: Partial<EvalContext>) => callDefinition(both, argsOf('1, 2'), { variable: () => undefined, value: (node) => (node.type === 'number' ? node.value : null) }, formulaContext(extra))
+		const run = (extra: Partial<EvalContext>) => callDefinition(both, argsOf('1, 2'), { variable: () => undefined, value: (node) => (node.type === 'number' ? node.value : null), exactly: () => null }, formulaContext(extra))
 		expect(run({})).toBe('sheetsForm:1,2')
 		expect(run({ dialect: 'note' })).toBe('values:1,2')
 		expect(run({ dialect: 'note', exact: true })).toBe('exact:1,2')
 		expect(run({ exact: true })).toBe('exact:1,2')
 		const onlyImpl: FunctionDefinition = { ...both, exact: undefined, sheetsForm: undefined }
-		expect(callDefinition(onlyImpl, argsOf('1'), { variable: () => undefined, value: () => 7 }, formulaContext({ exact: true }))).toBe('values:7')
+		expect(callDefinition(onlyImpl, argsOf('1'), { variable: () => undefined, value: () => 7, exactly: () => 7 }, formulaContext({ exact: true }))).toBe('values:7')
 	})
 
 	test('a `nodes` function gets the trees as written and a binder; unknowns only where the context says so', () => {
@@ -142,7 +142,7 @@ describe('the calling conventions', () => {
 
 	test('values are worked out left to right before the call; thunks only when asked, in the order asked', () => {
 		const asked: unknown[] = []
-		const spy: Binder = { variable: () => undefined, value: (node) => (asked.push(node.type === 'number' ? node.value : node.type), 0) }
+		const spy: Binder = { variable: () => undefined, value: (node) => (asked.push(node.type === 'number' ? node.value : node.type), 0), exactly: () => 0 }
 		const lazy = defineLazy('Logical', 'F(a, b, c)', '', ([a, , c]) => (c(), a()))
 		callDefinition(lazy, argsOf('1, 2, 3'), spy, formulaContext())
 		expect(asked).toEqual([3, 1])
@@ -169,12 +169,13 @@ describe('the calling conventions', () => {
 		expect(callDefinition(quote, [], binderOf(formulaContext()), formulaContext())).toEqual(err('#N/A', 'Wrong number of arguments to QUOTE. Expected 1 arguments, but got 0 arguments.'))
 	})
 
-	test('the functions that took thunks still do, and every other one takes values', () => {
+	test('the functions that took thunks still do, EXACTLY reads trees, and every other one takes values', () => {
 		const shipped = [...functionDefinitions.values()].filter((d) => d.name !== 'QUOTE' && d.name !== 'UNKNOWNS')
 		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
-		expect(byCall('nodes')).toEqual([])
-		expect(byCall('values').length).toBe(shipped.length - 6)
+		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`).
+		expect(byCall('nodes')).toEqual(['EXACTLY'])
+		expect(byCall('values').length).toBe(shipped.length - 7)
 	})
 })
 

@@ -17,7 +17,7 @@
 */
 
 import { isCellError, type CellError } from '../../model'
-import { err, simplify, toBoolean, toMatrix, toScalar, type Matrix, type Scalar, type Value } from '../values'
+import { err, rangeNumber, simplify, toBoolean, toMatrix, toScalar, toText, type Matrix, type Scalar, type Value } from '../values'
 import { failed } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
@@ -60,8 +60,10 @@ function numbersOf(value: Value, name: string, position: number): number[][] | C
 		const numbers: number[] = []
 		for (const cell of row) {
 			if (isCellError(cell)) return cell
-			if (typeof cell !== 'number') return err('#VALUE!', `Function ${name} parameter ${position} expects number values. But '${String(cell ?? '')}' is not a number.`)
-			numbers.push(cell)
+			// A rich value counts by the number it stands for (an exact fraction's float), as in the aggregates.
+			const number = cell === null ? null : rangeNumber(cell)
+			if (number === null) return err('#VALUE!', `Function ${name} parameter ${position} expects number values. But '${cell === null ? '' : toText(cell)}' is not a number.`)
+			numbers.push(number)
 		}
 		rows.push(numbers)
 	}

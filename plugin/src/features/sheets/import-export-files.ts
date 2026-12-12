@@ -24,8 +24,9 @@ import { splitInput, unwrapEmphasis } from './engine/input'
 import { parseLiteral } from './engine/literal'
 import { withDecimalPoint } from './decimal-comma'
 import { Workbook } from './engine/workbook'
-import { newSheetNote, valuesSection, writeSheetNote } from './format'
-import { emptySpreadsheet, type CellData, type CellValue, type Spreadsheet } from './model'
+import { newSheetNote } from './format'
+import { writeSheetWithValues } from './note-values'
+import { emptySpreadsheet, isBusy, type CellData, type CellError, type CellValue, type Spreadsheet } from './model'
 import { csvRaw } from '../math/export-form'
 import { isRich } from '../math/value'
 import { shownInCell } from '../math/value-text'
@@ -155,6 +156,9 @@ export interface CsvOptions {
 	locale?: string
 }
 
+/** What a CSV export writes for an answer still being worked out (as the xlsx export does). */
+const notAvailable: CellError = { error: '#N/A' }
+
 /**
  * One sheet as CSV: its used area from A1, one record per row, after a UTF-8 byte-order mark. Shown
  * values that start with `= + - @`, a tab or a carriage return get a leading `'`, so a spreadsheet app
@@ -171,7 +175,8 @@ export function sheetToCsv(spreadsheet: Spreadsheet, sheetId: string, values: Ca
 	const cells = new Map(spreadsheet.cells.filter((cell) => cell.sheet === sheetId).map((cell) => [cell.cell, cell]))
 	const cellOf = (row: number, col: number): CellData | undefined => cells.get(formatCell({ row, col }))
 	const shown = (row: number, col: number) => {
-		const value = values.value(sheetId, row, col)
+		// An answer still being worked out has no value yet: `#N/A`, as the xlsx export writes it.
+		const value = isBusy(values.value(sheetId, row, col)) ? notAvailable : values.value(sheetId, row, col)
 		if (options.raw) return isRich(value) ? csvRaw(value) : formatCellValue(value, undefined, 'en-US')
 		const text = shownInCell(value, effectiveFormat(cellOf(row, col), cellOf), locale).text
 		// Text a spreadsheet app would run as a formula on opening gets a leading ' (OWASP's advice on CSV injection).
@@ -209,16 +214,9 @@ function runsAsFormula(text: string, value: CellValue, comma: boolean): boolean 
 
 /**
  * The text of a new spreadsheet note holding a spreadsheet: the flag, its block, and its values
- * section, calculated here (with no outside notes or variables to read).
+ * section, calculated here (with no outside notes or variables to read), as every values section is
+ * written (`note-values.ts`: a cell still waiting for an answer as `#N/A`).
  */
 export function sheetNoteText(spreadsheet: Spreadsheet): string {
-	const workbook = new Workbook(spreadsheet)
-	const byAddress = new Map(spreadsheet.cells.map((cell) => [`${cell.sheet}!${cell.cell}`, cell]))
-	const cellOf = (sheetId: string) => (row: number, col: number) => byAddress.get(`${sheetId}!${formatCell({ row, col })}`)
-	const section = valuesSection(
-		spreadsheet,
-		(sheetId, row, col) => shownInCell(workbook.value(sheetId, row, col), effectiveFormat(cellOf(sheetId)(row, col), cellOf(sheetId))).text,
-		(sheetId) => workbook.usedRange(sheetId)
-	)
-	return writeSheetNote(newSheetNote(), spreadsheet, section)
+	return writeSheetWithValues(newSheetNote(), spreadsheet, new Workbook(spreadsheet))
 }

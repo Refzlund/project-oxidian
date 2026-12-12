@@ -6,7 +6,7 @@
 	computes the division. Given an array condition, IF picks per cell.
 */
 
-import { isCellError } from '../../model'
+import { isBusy, isCellError } from '../../model'
 import {
 	compareValues,
 	err,
@@ -81,11 +81,14 @@ function ifsFunction(args: Thunk[]): Value {
 /**
  * IFERROR / IFNA: the first argument unless it is an error (any error, or only `#N/A`), then
  * the second (blank when left out). Per cell for arrays.
+ *
+ * → KEY: an answer still being worked out (`#BUSY!`) is not caught but passed on: caught, the
+ *   fallback would show until the answer arrived and then flip to it.
  */
 function errorFallback(onlyNotAvailable: boolean) {
 	return (args: Thunk[]): Value => {
 		const value = args[0]()
-		const catches = (v: Scalar) => isCellError(v) && (!onlyNotAvailable || v.error === '#N/A')
+		const catches = (v: Scalar) => isCellError(v) && !isBusy(v) && (!onlyNotAvailable || v.error === '#N/A')
 		const fallback = () => (args.length > 1 ? args[1]() : null)
 		if (isMulti(value)) {
 			const alternative = toScalar(fallback())

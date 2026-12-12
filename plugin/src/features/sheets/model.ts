@@ -13,7 +13,8 @@
 */
 
 import type { ChartDefinition } from '../charts/definition'
-import type { Rich } from '../math/value'
+import type { JobRef } from '../math/jobs'
+import { isRich, type Rich } from '../math/value'
 
 /** The first line of a block. */
 export interface SheetHeader {
@@ -193,14 +194,50 @@ export interface Spreadsheet {
  */
 export type CellValue = number | string | boolean | null | CellError | Rich
 
-/** Every error code a cell can hold. */
-export const cellErrorCodes = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!', '#CYCLE!', '#SPILL!'] as const
+/**
+ * Every error code a cell can hold. `#BUSY!` is an answer still being worked out by a maths job
+ * (`math/jobs.ts`): it carries the job, and is replaced by the answer when the job settles.
+ */
+export const cellErrorCodes = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!', '#CYCLE!', '#SPILL!', '#BUSY!'] as const
 
 /** An error value (`#DIV/0!` and friends), with the reason shown on hover. */
 export interface CellError {
 	error: (typeof cellErrorCodes)[number]
 	/** Why, in words. */
 	message?: string
+	/** A `#BUSY!` value's job, whose answer replaces it. */
+	job?: JobRef
+}
+
+/** A `#BUSY!` value: an answer that arrives later. */
+export type BusyError = CellError & { error: '#BUSY!' }
+
+/** A pending job's value, for a cell or a formula: `#BUSY!` with the job, and `message` on hover. */
+export const busyError = (job: JobRef, message: string): BusyError => ({ error: '#BUSY!', message, job })
+
+/** Whether a value is an answer still being worked out (`#BUSY!`). */
+export const isBusy = (value: unknown): value is BusyError => isCellError(value) && value.error === '#BUSY!'
+
+/**
+ * @description The first answer still being worked out anywhere in a value: the value itself, an element of
+ * a matrix or list, an item of a list of solutions, or an end of an interval. A note's value must never
+ * hold one (saving would write `#BUSY!` as text): a value holding one is pending as a whole.
+ * @returns the `#BUSY!` value found, or null when there is none
+ */
+export function busyIn(value: unknown): BusyError | null {
+	if (isBusy(value)) return value
+	const parts = Array.isArray(value)
+		? value
+		: isRich(value) && value.kind === 'solutions'
+			? value.items
+			: isRich(value) && value.kind === 'interval'
+				? [value.lo, value.hi]
+				: []
+	for (const part of parts) {
+		const found = busyIn(part)
+		if (found) return found
+	}
+	return null
 }
 
 /**

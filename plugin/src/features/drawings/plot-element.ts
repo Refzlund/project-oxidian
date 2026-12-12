@@ -13,7 +13,7 @@
 	  one changes the plot only, as in a note.
 */
 
-import type { DataContext } from '../charts/resolve-data'
+import type { NoteDataContext } from '../charts/note-data'
 import { plotParts, type PlotParts } from '../plots/plot-model'
 
 /** A plot element, worked out: what to draw, its sliders and the lines of its text that failed. */
@@ -26,6 +26,8 @@ export type DrawingPlotParts = PlotParts
  *   none, when the plot has no note values (its sliders start at 1)
  * @param overrides - the sliders that have moved, by variable name
  */
-export function drawingPlot(source: unknown, context: DataContext | null, overrides: Readonly<Record<string, number>> = {}): DrawingPlotParts {
-	return plotParts(source, context?.resolverAt?.(context.position) ?? null, overrides)
+export function drawingPlot(source: unknown, context: NoteDataContext | null, overrides: Readonly<Record<string, number>> = {}): DrawingPlotParts {
+	const volatileAt = context?.volatileAt
+	// (Its text in the place: two plots in one drawing draw RAND apart.)
+	return plotParts(source, context?.resolverAt?.(context.position) ?? null, overrides, volatileAt && ((place) => volatileAt(`plot ${String(source)} ${place}`)))
 }

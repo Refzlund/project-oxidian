@@ -71,12 +71,13 @@ export interface HostLimits {
 
 /**
  * Why a job has no answer:
- * - `failed`: the job threw, its arguments couldn't be sent, or the engine crashed while running it;
+ * - `failed`: the job threw, or its arguments couldn't be sent (the same job would fail again);
+ * - `crashed`: the engine stopped while running it (running it again may work);
  * - `timeout`: it ran past its time limit;
  * - `unavailable`: the engine didn't start (for now, or, when the main thread can't run it either, for good);
  * - `stopped`: the host was disposed (the plugin unloaded).
  */
-export type MathJobFailure = 'failed' | 'timeout' | 'unavailable' | 'stopped'
+export type MathJobFailure = 'failed' | 'crashed' | 'timeout' | 'unavailable' | 'stopped'
 
 /** The rejection of a `MathHost.run` call. */
 export class MathJobError extends Error {
@@ -274,7 +275,7 @@ export class MathHost {
 			for (const call of this.#queue.splice(0)) call.reject(this.#unavailableError(reason))
 			return
 		}
-		running?.reject(new MathJobError('failed', `The maths engine stopped while running ${running.request.fn}: ${reason}`))
+		running?.reject(new MathJobError('crashed', `The maths engine stopped while running ${running.request.fn}: ${reason}`))
 		this.#next()
 	}
 

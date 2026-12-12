@@ -168,9 +168,15 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		// if it does but has no zero, there is simply no solution.
 		let problem: string | null = null
 		let evaluated = false
+		// An answer the equation needs is still being worked out: the solution waits for it rather than
+		// reading "No solution" until it arrives. The search stops asking at once, so each evaluation of
+		// the note posts one job, not one per point the search tries.
+		let pending: Result | null = null
 		const root = solve((x) => {
+			if (pending) return null
 			const r = evaluate(difference, definingResolver(equation.start, { name, value: x }))
 			if ('error' in r) {
+				if (r.job) pending = r
 				problem ??= r.error
 				return null
 			}
@@ -180,7 +186,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		const result: Result =
 			root !== null
 				? { value: root }
-				: { error: evaluated || !problem ? `No solution for $${name}` : problem }
+				: (pending ?? { error: evaluated || !problem ? `No solution for $${name}` : problem })
 		return {
 			name,
 			expression: `${equation.left} = ${equation.right}`,
