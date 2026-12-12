@@ -34,6 +34,8 @@ export class World {
 	adoptConfig = false;
 	/** Live edits go out at once in tests, unless a test sets the real gathering time (`LIMITS.liveBatchMs`). */
 	liveBatchMs = 0;
+	/** The build each engine made after it's set reports at sign-in (none: as a device from before builds). */
+	build: string | undefined = undefined;
 
 	/** \caseInsensitive\: every device's vault treats letter case like Windows and macOS. */
 	constructor(
@@ -60,7 +62,8 @@ export class World {
 			chunking: SMALL_CHUNKS,
 			deviceFiles: this.deviceFiles,
 			adoptConfig: joined && this.adoptConfig,
-			liveBatchMs: this.liveBatchMs
+			liveBatchMs: this.liveBatchMs,
+			build: this.build
 		});
 		const events: TestDevice['events'] = [];
 		for (const type of ['conflict', 'conflict-cap', 'notice', 'removed', 'plugin-waiting', 'config-adopted', 'file-removed', 'paused', 'refused', 'error', 'unsaved'] as const)

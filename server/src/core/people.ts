@@ -1,8 +1,10 @@
 import {
+	buildAtLeast,
 	LIMITS,
 	randomId,
 	SyncError,
 	type Device,
+	type FileBuilds,
 	type InviteKind,
 	type JoinInfo,
 	type OpenInvite,
@@ -18,6 +20,7 @@ interface PersonRow {
 	name: string;
 	admin: number;
 	removed: number;
+	color: string | null;
 }
 interface DeviceRow {
 	device_id: string;
@@ -26,6 +29,9 @@ interface DeviceRow {
 	public_key: string;
 	revoked: number;
 	last_seen: number | null;
+	build: string | null;
+	kind: string;
+	folders: string | null;
 }
 
 const RECOVERY = 'rh:';
@@ -177,10 +183,53 @@ export class People {
 		return info;
 	}
 
-	/** Records that a device signed in, at most once a minute (a write per sign-in would be wasted). */
-	seen(deviceId: string): void {
+	/**
+	 * Records that a device signed in, at most once a minute (a write per sign-in would be wasted), and the build it
+	 * reported, when that changed.
+	 * @param build - null when it reported none: a device moved back to a build from before builds were reported
+	 *   must not keep counting as the newer one it last reported
+	 */
+	seen(deviceId: string, build: string | null): void {
 		const now = this.now();
 		this.sql.run('UPDATE devices SET last_seen = ? WHERE device_id = ? AND (last_seen IS NULL OR last_seen < ?)', now, deviceId, now - 60_000);
+		this.sql.run('UPDATE devices SET build = ? WHERE device_id = ? AND build IS NOT ?', build, deviceId, build);
+	}
+
+	/** A person's sync colour (`#rrggbb`), stored in lower case; written only when it changed. */
+	setColor(personId: string, color: string): void {
+		const lower = color.toLowerCase();
+		this.sql.run('UPDATE people SET color = ? WHERE person_id = ? AND color IS NOT ?', lower, personId, lower);
+	}
+
+	/**
+	 * @description Counts the devices of some people, and how many of them are on an older build than asked.
+	 *   Removed devices and removed people never count. A full device counts against `min`. A widget key (the
+	 *   companion app, whose builds are numbered on their own) counts only when `companion` is given and its
+	 *   folders hold `path`.
+	 * @param personIds - whose devices: the people who may read the file
+	 * @param path - the file's path, matched against a widget key's folders
+	 * @param min - the oldest Oxidian build that qualifies
+	 * @param companion - the oldest companion app build that qualifies; absent leaves widget keys out
+	 */
+	builds(personIds: readonly string[], path: string, min: string, companion?: string): FileBuilds {
+		const people = new Set(personIds);
+		const rows = this.sql.all<Pick<DeviceRow, 'person_id' | 'build' | 'kind' | 'folders'>>(
+			'SELECT d.person_id, d.build, d.kind, d.folders FROM devices d JOIN people p ON p.person_id = d.person_id WHERE d.revoked = 0 AND p.removed = 0'
+		);
+		const result: FileBuilds = { devices: 0, behind: 0 };
+		for (const d of rows) {
+			if (!people.has(d.person_id)) continue;
+			let oldest = min;
+			if (d.kind === 'widget') {
+				if (!companion) continue;
+				// A widget key without folders (none can be paired so now) sees nothing, as in `folders`.
+				if (!inFolders(path, d.folders ? (JSON.parse(d.folders) as string[]) : [])) continue;
+				oldest = companion;
+			}
+			result.devices++;
+			if (!buildAtLeast(d.build, oldest)) result.behind++;
+		}
+		return result;
 	}
 
 	/**
@@ -381,7 +430,11 @@ export class People {
 		return {
 			people: this.sql
 				.all<PersonRow>('SELECT * FROM people ORDER BY created')
-				.map((p) => ({ personId: p.person_id, name: p.name, admin: !!p.admin, removed: !!p.removed })),
+				.map((p) => {
+					const person: Person = { personId: p.person_id, name: p.name, admin: !!p.admin, removed: !!p.removed };
+					if (p.color) person.color = p.color;
+					return person;
+				}),
 			devices: this.sql
 				.all<DeviceRow>('SELECT * FROM devices ORDER BY created')
 				.map((d) => {
@@ -389,6 +442,7 @@ export class People {
 					const device: Device = { deviceId: d.device_id, personId: d.person_id, name: d.name, revoked: !!d.revoked, kind: folders ? 'widget' : 'full' };
 					if (folders) device.folders = folders;
 					if (d.last_seen) device.lastSeen = d.last_seen;
+					if (d.build) device.build = d.build;
 					return device;
 				})
 		};

@@ -11,6 +11,8 @@ import {
 	MarkRequest,
 	InviteRequest,
 	CancelInviteRequest,
+	ColorRequest,
+	isBuild,
 	INSTALLER_ASSET,
 	SERVER_REPO,
 	installerFileName,
@@ -194,7 +196,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		}
 		const ok = await verifyEd25519(key.publicKey, sessionChallenge(vaultId, req.deviceId, req.at), req.signature);
 		if (!ok) return fail('unauthorized');
-		await call('signedIn', req.deviceId);
+		await call('signedIn', req.deviceId, req.build ?? null);
 		const who = { vault: vaultId, person: key.personId, device: req.deviceId };
 		return json({ token: await issueToken(secret, who, 's', LIMITS.sessionMs), expires: Date.now() + LIMITS.sessionMs, ...who });
 	}
@@ -244,6 +246,11 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true });
 	}
 	if (method === 'GET' && rest === 'people') return json(await call('listPeople', p));
+	if (method === 'POST' && rest === 'people/color') {
+		const req = await body<{ color: string }>(ColorRequest);
+		await call('setColor', p, req.color);
+		return json({ ok: true });
+	}
 	if (method === 'POST' && rest === 'people/remove') {
 		const req = await body<{ personId: string }>(RemovePersonRequest);
 		await call('removePerson', p, req.personId);
@@ -301,6 +308,14 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	const versions = /^files\/([A-Za-z0-9_-]{1,64})\/versions$/.exec(rest);
 	if (versions && method === 'GET') return json(await call('versions', p, versions[1]));
+	// `min`: the oldest Oxidian build asked about; `companion` (optional): the oldest companion app build, to count phones too.
+	const builds = /^files\/([A-Za-z0-9_-]{1,64})\/builds$/.exec(rest);
+	if (builds && method === 'GET') {
+		const min = url.searchParams.get('min') ?? '';
+		const companion = url.searchParams.get('companion') ?? undefined;
+		if (!isBuild(min) || (companion !== undefined && !isBuild(companion))) return fail('bad-request');
+		return json(await call('fileBuilds', p, builds[1], min, companion));
+	}
 	if (method === 'GET' && rest === 'deleted') return json({ files: await call('deletedFiles', p) });
 	if (method === 'POST' && rest === 'widget') {
 		const req = await body<{ cmd: unknown }>(WidgetRequest);

@@ -220,6 +220,12 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 		addColumn(sql, 'invites', 'vault_name', 'TEXT');
 		addColumn(sql, 'notices', 'by_person', 'TEXT');
 		addColumn(sql, 'devices', 'last_seen', 'INTEGER');
+	},
+	// 21 (server 0.1.30, comments): each person's sync colour, which everyone sees with their name, and the build
+	// each device last reported at sign-in (Oxidian's version, or the companion app's own for a widget key).
+	(sql) => {
+		addColumn(sql, 'people', 'color', 'TEXT');
+		addColumn(sql, 'devices', 'build', 'TEXT');
 	}
 ];
 
