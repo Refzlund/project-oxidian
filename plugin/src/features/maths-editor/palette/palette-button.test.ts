@@ -727,6 +727,32 @@ describe('a drawing’s or a sheet’s own button, with nothing in it edited (`v
 		}
 	})
 
+	test('a sheet in a drawing (an embed) with the focus has the one button, and takes a note’s pick', async () => {
+		const drawing = viewIn('oxidian-drawing-editor')
+		const sheet = viewIn('oxidian-sheet', drawing.element)
+		sheet.grid.focus()
+		expect([drawing.shown(), sheet.shown()]).toEqual([false, true])
+		drawing.grid.focus()
+		// (The sheet looks once the focus has left it: `viewPalette`.)
+		await settle()
+		expect([drawing.shown(), sheet.shown()]).toEqual([true, false])
+		sheet.stop()
+		drawing.stop()
+		drawing.element.remove()
+		// In a note, the note's button gives its pick to the innermost view with the focus.
+		const view = withPalette('Area | now')
+		const inNote = viewIn('oxidian-drawing-editor', view.dom)
+		const nested = viewIn('oxidian-sheet', inNote.element)
+		nested.grid.focus()
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		expect([inNote.given.picks.length, nested.given.picks.length]).toEqual([0, 1])
+		nested.stop()
+		inNote.stop()
+		inNote.element.remove()
+		view.destroy()
+	})
+
 	test('stopped, a view is no note’s to find: the note’s pick goes to the note again', () => {
 		const view = withPalette('Area | now')
 		const sheet = viewIn('oxidian-sheet', view.dom)

@@ -166,10 +166,11 @@ const paletteViews = new Map<HTMLElement, PaletteView>()
  */
 export function focusedView(dom: HTMLElement): PaletteView | null {
 	const active = dom.ownerDocument.activeElement
-	for (const [element, view] of paletteViews) {
-		if (dom.contains(element) && element.contains(active) && !view.editing()) return view
-	}
-	return null
+	const holding = [...paletteViews.keys()].filter((element) => dom.contains(element) && element.contains(active))
+	// The innermost (a sheet in a drawing in the note), whose edit it is.
+	const innermost = holding.find((element) => !holding.some((other) => other !== element && element.contains(other)))
+	const view = innermost ? paletteViews.get(innermost)! : null
+	return view && !view.editing() ? view : null
 }
 
 /**
@@ -191,10 +192,13 @@ export function viewPalette(host: HTMLElement, view: PaletteView, source: () => 
 	let focusedBefore: HTMLElement | null = null
 	// A drawing's button stands on it in a note too, where its text's does (`paletteHostOf`): one place for both.
 	const ownButton = () => host.matches(drawingEditor) || !underNoteButton(host)
+	// A view inside this one with the focus (a sheet embedded in a drawing) takes the picks: one button, the
+	// innermost view's.
+	const innerFocused = () => [...paletteViews.keys()].some((inner) => inner !== host && host.contains(inner) && inner.contains(doc.activeElement))
 	const place: PalettePlace = {
 		host: () => {
 			const focused = host.contains(doc.activeElement) || !!control?.popover
-			return focused && !view.editing() && ownButton() ? host : null
+			return focused && !view.editing() && ownButton() && !innerFocused() ? host : null
 		},
 		target: () => {
 			focusedBefore = doc.activeElement as HTMLElement | null
