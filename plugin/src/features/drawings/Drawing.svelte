@@ -32,14 +32,15 @@
 		toClipboard,
 		group,
 		History,
-		moveBy,
+		moveBy as moveElements,
 		movingIds,
-		remove,
-		reroute,
+		remove as removeElements,
+		reroute as rerouteElements,
 		selectionFor,
 		sendToBack,
 		ungroup,
-		update
+		update as updateElements,
+		type AttachTargets
 	} from './edit'
 	import { copyText, drawingClipboardType, pastedFrom, type MarkdownLinks } from './clipboard'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
@@ -60,6 +61,7 @@
 		rotate,
 		snap,
 		snapToOthers,
+		targetShape,
 		turned,
 		unionOf,
 		withPoints,
@@ -96,7 +98,10 @@
 	import { eraseFromStroke, PalmRejection, pressureOf, strokeFrom, strokePath } from './pen'
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
-	import type { DrawingSession } from './session.svelte'
+	import type { DrawingSession, HostTool } from './session.svelte'
+	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
+	import { inField as inFieldOf } from './fields'
+	import { paperClass, paperOf } from './paper'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -181,46 +186,26 @@
 
 	let { session, mode, frame, height }: Props = $props()
 
-	type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame'
+	// ── Tools (`tools.ts`): the editor's own, less those the host hides, and the host's ────────────
+	//
+	// (A session's host is set once, so what it gives the editor is read once.)
 
-	const tools: { tool: Tool; icon: string; label: string; key: string }[] = [
-		{ tool: 'select', icon: 'lucide-mouse-pointer-2', label: 'Select', key: 'v' },
-		{ tool: 'hand', icon: 'lucide-hand', label: 'Move the view', key: 'h' },
-		{ tool: 'rectangle', icon: 'lucide-square', label: 'Rectangle', key: 'r' },
-		{ tool: 'ellipse', icon: 'lucide-circle', label: 'Ellipse', key: 'o' },
-		{ tool: 'diamond', icon: 'lucide-diamond', label: 'Diamond', key: 'd' },
-		{ tool: 'chart', icon: 'lucide-chart-column', label: 'Chart', key: 'c' },
-		{ tool: 'plot', icon: 'lucide-chart-spline', label: 'Function plot', key: 'y' },
-		{ tool: 'arrow', icon: 'lucide-move-up-right', label: 'Arrow', key: 'a' },
-		{ tool: 'line', icon: 'lucide-minus', label: 'Line', key: 'l' },
-		{ tool: 'mindmap', icon: 'lucide-network', label: 'Mind map', key: 'n' },
-		{ tool: 'text', icon: 'lucide-type', label: 'Text', key: 't' },
-		{ tool: 'table', icon: 'lucide-table', label: 'Table', key: 'g' },
-		{ tool: 'image', icon: 'lucide-image', label: 'Image from the vault', key: 'i' },
-		{ tool: 'icon', icon: 'lucide-smile-plus', label: 'Icon or emoji', key: 'k' },
-		{ tool: 'pen', icon: 'lucide-pen-tool', label: 'Pen', key: 'p' },
-		{ tool: 'highlighter', icon: 'lucide-highlighter', label: 'Highlighter', key: 'm' },
-		{ tool: 'eraser', icon: 'lucide-eraser', label: 'Eraser', key: 'e' },
-		{ tool: 'frame', icon: 'lucide-frame', label: 'Frame', key: 'f' }
-	]
-
-	const toolById = new Map(tools.map((t) => [t.tool, t]))
-
-	/**
-	 * The bottom bar, as in Uidini's toolbelt: a group's button shows its tool in use, or its first tool once
-	 * none of its tools is (no memory of the last one picked, so a key or the button always means the same
-	 * tool). Its arrow opens a pop-up of the group's tools above it.
-	 */
-	type ToolSlot = { group: string; label: string; tools: Tool[] } | { tool: Tool }
-	const toolbar: ToolSlot[] = [
-		{ group: 'pointer', label: 'Select and move', tools: ['select', 'hand'] },
-		{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
-		{ tool: 'arrow' },
-		{ tool: 'mindmap' },
-		{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
-		{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-		{ tool: 'frame' }
-	]
+	/** The place the editor is shown in (`DrawingHost`), for what it adds to the editor (tools, background, paper, …). */
+	const host = untrack(() => session.host)
+	/** The host's tools whose ids are free; one taking a built-in tool's id would be two tools in one. */
+	const hostTools: HostTool[] = (() => {
+		const all = host.hostTools ?? []
+		const taken = clashingIds(all)
+		if (taken.length) console.error(`[Oxidian] Drawing: host tools left out, their ids already taken: ${taken.join(', ')}`)
+		const keys = clashingKeys(all)
+		if (keys.length) console.error(`[Oxidian] Drawing: host tool keys taken by the editor's tools (or each other): ${keys.join(', ')}`)
+		return all.filter((t) => !taken.includes(t.id))
+	})()
+	const hiddenTools: readonly string[] = host.hiddenTools ?? []
+	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
+	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
+	/** The bottom bar (`toolbarWith`). */
+	const toolbar = toolbarWith(hostTools, hiddenTools)
 	let toolMenu: { group: string; left: number; bottom: number } | null = $state(null)
 	/** The arrow that opened the pop-up: focus goes back to it when the pop-up closes with Escape. */
 	let toolMenuOpener: HTMLElement | null = null
@@ -241,7 +226,7 @@
 		}
 	}
 
-	function pickTool(next: Tool) {
+	function pickTool(next: string) {
 		toolMenu = null
 		root?.focus({ preventScroll: true })
 		// (Not a tool to draw with: it asks for an image, and puts it in the middle of the view.)
@@ -275,7 +260,10 @@
 	let elements: DrawingElement[] = $state.raw(untrack(() => session.drawing.elements))
 	let lastSaved: ParsedDrawing = untrack(() => session.drawing)
 	let selected: Set<string> = $state.raw(new Set())
-	let tool = $state<Tool>('select')
+	/** The tool in use: one of the editor's (`Tool`) or a host's (`HostTool.id`). */
+	let tool = $state<string>('select')
+	/** The host's tool in use, if it's one of theirs. */
+	const hostTool = $derived(hostToolById.get(tool) ?? null)
 	let camera = $state({ x: 0, y: 0, zoom: 1 })
 	let editing: string | null = $state(null)
 	let editText = $state('')
@@ -387,6 +375,46 @@
 		remember(before)
 		elements = settled(next)
 		save()
+	}
+
+	/** A new element as the host has it (`DrawingHost.created`: a PDF stamps its page); as it is without one. */
+	function hostCreated<T extends DrawingElement>(el: T): T {
+		return host.created ? (host.created(el) as T) : el
+	}
+
+	// ── Arrows' ends on the host's things (`DrawingHost.attachTargets`, a PDF's highlights) ──────────────
+
+	/**
+	 * The host's things arrows attach to, by id, as boxes (`targetShape`); undefined without any. The host is
+	 * asked once per use, at the first id looked up that isn't an element's.
+	 */
+	function attachTargets(): AttachTargets | undefined {
+		if (!host.attachTargets) return undefined
+		let byId: Map<string, DrawingElement> | null = null
+		return (id) => {
+			byId ??= new Map(host.attachTargets!().map((t): [string, DrawingElement] => [t.id, targetShape(t)]))
+			return byId.get(id)
+		}
+	}
+
+	/** The host's things arrows attach to, under `list`: what an arrow's end can be over (`attachableAt`). */
+	function withTargets(list: readonly DrawingElement[]): readonly DrawingElement[] {
+		return host.attachTargets ? [...host.attachTargets().map(targetShape), ...list] : list
+	}
+
+	// Edits as `edit.ts` makes them, keeping the host's things as arrows' ends: re-routing without them
+	// would drop an arrow's end on a highlight, as an attachment to a shape that's gone.
+	function reroute(next: readonly DrawingElement[]): DrawingElement[] {
+		return rerouteElements(next, attachTargets())
+	}
+	function moveBy(from: readonly DrawingElement[], ids: ReadonlySet<string>, dx: number, dy: number): DrawingElement[] {
+		return moveElements(from, ids, dx, dy, attachTargets())
+	}
+	function remove(from: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] {
+		return removeElements(from, ids, attachTargets())
+	}
+	function update(from: readonly DrawingElement[], ids: ReadonlySet<string>, change: (el: DrawingElement) => DrawingElement): DrawingElement[] {
+		return updateElements(from, ids, change, attachTargets())
 	}
 
 	// ── Mind maps (`mindmap.ts`): ideas are shapes; their sizes, places and branches are worked out ────
@@ -574,13 +602,19 @@
 		fitBox(boundsOfAll(shown))
 	}
 
-	/** The box fills the view (with room for the controls), centred; nothing to fit: the origin at 100%. */
-	function fitBox(box: Rect | null) {
+	/**
+	 * The box fills the view (with room for the controls), centred; nothing to fit: the origin at 100%.
+	 *
+	 * @param padding - more room on each side, in screen pixels
+	 * @param maxZoom - how far it zooms in: 200% for fitting a drawing (a small one isn't blown up), the
+	 *   editor's largest zoom for a host's zoom to area
+	 */
+	function fitBox(box: Rect | null, padding = 0, maxZoom = 2) {
 		if (!box || !svg) {
 			camera = { x: size.w / 2, y: size.h / 2, zoom: 1 }
 			return
 		}
-		const zoom = Math.min(2, Math.max(0.1, Math.min((size.w - 80) / (box.w || 1), (size.h - 140) / (box.h || 1))))
+		const zoom = Math.min(maxZoom, Math.max(0.1, Math.min((size.w - 80 - padding * 2) / (box.w || 1), (size.h - 140 - padding * 2) / (box.h || 1))))
 		camera = { zoom, x: size.w / 2 - (box.x + box.w / 2) * zoom, y: size.h / 2 - (box.y + box.h / 2) * zoom }
 	}
 
@@ -614,11 +648,89 @@
 			size = { w: root!.clientWidth, h: root!.clientHeight }
 			if (!fitted && size.w > 0) {
 				fitted = true
-				untrack(restoreView)
+				const asked = viewOnceSized
+				viewOnceSized = null
+				untrack(asked ?? restoreView)
 			} else if (frameJustShown() && !gesture) fitBox(frameShown!.box)
 		})
 		observer.observe(root)
 		return () => observer.disconnect()
+	})
+
+	// ── The host's hold on the view, tools and selection (`DrawingSession.fitBox`, `setCamera`, …) ─────
+
+	/** A view the host asked for before the editor knew its size: shown once it does, instead of the saved view. */
+	let viewOnceSized: (() => void) | null = null
+
+	/** A host's change of view, now, or once the editor knows its size (until then any fit is a guess). */
+	function whenSized(change: () => void) {
+		if (fitted) change()
+		else viewOnceSized = change
+	}
+
+	/** A host's zoom to area: as Fit selection, but zooming in as far as the editor goes. */
+	function hostFitBox(box: Rect, padding = 0) {
+		whenSized(() => fitBox(box, padding, 8))
+	}
+
+	function hostSetCamera(next: { x: number; y: number; zoom: number }) {
+		whenSized(() => (camera = { x: next.x, y: next.y, zoom: Math.min(8, Math.max(0.1, next.zoom)) }))
+	}
+
+	/** Picks a tool for the host, as its button would; a tool the editor doesn't offer is a mistake, reported. */
+	function hostSetTool(id: string) {
+		if (!toolById.has(id) || hiddenTools.includes(id)) {
+			console.error(`[Oxidian] Drawing: the host asked for the tool "${id}", which this editor doesn't offer.`)
+			return
+		}
+		pickTool(id)
+	}
+
+	function hostSelect(ids: string[]) {
+		const known = new Set(elements.map((el) => el.id))
+		selected = new Set(ids.filter((id) => known.has(id)))
+	}
+
+	$effect(() => {
+		if (mode !== 'edit') return
+		session.fitBox = hostFitBox
+		session.setCamera = hostSetCamera
+		session.setTool = hostSetTool
+		session.select = hostSelect
+		return () => {
+			if (session.fitBox === hostFitBox) session.fitBox = null
+			if (session.setCamera === hostSetCamera) session.setCamera = null
+			if (session.setTool === hostSetTool) session.setTool = null
+			if (session.select === hostSelect) session.select = null
+		}
+	})
+	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
+	$effect(() => {
+		if (mode === 'edit') session.camera = { x: camera.x, y: camera.y, zoom: camera.zoom }
+	})
+	$effect(() => {
+		if (mode === 'edit') session.activeTool = tool
+	})
+
+	// ── The host's background (`DrawingHost.background`): a PDF's pages, under the elements ──────────
+
+	const background = host.background ?? null
+	let backgroundEl: HTMLDivElement | undefined = $state()
+
+	// Its layer, given once, and taken back with the editor.
+	$effect(() => {
+		const el = backgroundEl
+		if (!el || !background) return
+		untrack(() => background.mount(el))
+		return () => background.unmount()
+	})
+	// Where the camera is and how big the editor is, each time either changes. (After the mount above:
+	// effects run in the order they're declared.)
+	$effect(() => {
+		if (!backgroundEl || !background) return
+		const view = { x: camera.x, y: camera.y, zoom: camera.zoom }
+		const area = { width: size.w, height: size.h }
+		untrack(() => background.view(view, area))
 	})
 
 	const gridSize = $derived(session.options.gridSize)
@@ -642,6 +754,8 @@
 		| { kind: 'stroke'; pointerId: number }
 		| { kind: 'erase'; before: DrawingElement[]; changed: boolean; last?: Point }
 		| { kind: 'icon'; start: Point; icon: string }
+		/** A press with a host's tool: its own `move` and `up` follow it. */
+		| { kind: 'host'; tool: HostTool }
 
 	let gesture: Gesture | null = null
 	/** The last press was a finger: the selection's grab areas are bigger. */
@@ -654,6 +768,7 @@
 		pressedLink = null
 		if (gesture?.kind === 'zoom') releaseZoomCursor()
 		if (gesture && 'before' in gesture) elements = gesture.before
+		const hostPress = gesture?.kind === 'host' ? gesture.tool : null
 		gesture = null
 		liveStroke = []
 		liveShape = null
@@ -665,6 +780,8 @@
 		iconDraft = null
 		mindHeld = new Set()
 		mindDrop = null
+		// (Last, with the gesture gone: a host starting something from it isn't cancelled along with it.)
+		hostPress?.cancel?.()
 	}
 
 	/** Several shapes turning together: their box turns with them until the drag ends. */
@@ -755,6 +872,15 @@
 		if (e.pointerType === 'pen' && (e.buttons & 32) !== 0) {
 			gesture = { kind: 'erase', before: elements, changed: false }
 			eraseAt(world)
+			return
+		}
+
+		// A host's tool handles its own presses. (One that passes presses through to the background gets
+		// none: the canvas lets them by.)
+		if (hostTool) {
+			if (hostTool.passThrough) return
+			gesture = { kind: 'host', tool: hostTool }
+			hostTool.down?.(world, e)
 			return
 		}
 
@@ -867,7 +993,7 @@
 			case 'diamond':
 			case 'frame': {
 				const start = snapPoint(world, e)
-				const el: BoxElement = {
+				const el: BoxElement = hostCreated({
 					id: newId(),
 					type: tool,
 					x: start.x,
@@ -877,7 +1003,7 @@
 					...(tool === 'frame' ? { name: nextFrameName() } : { stroke: style.stroke, fill: style.fill, strokeWidth: style.strokeWidth }),
 					...(tool !== 'frame' && style.strokeStyle !== 'solid' ? { strokeStyle: style.strokeStyle, ...(style.flow ? { flow: style.flow } : {}) } : {}),
 					...(tool === 'rectangle' ? { radius: 6 } : {})
-				}
+				})
 				gesture = { kind: 'create', before: elements, id: el.id, start }
 				elements = tool === 'frame' ? [el, ...elements] : [...elements, el]
 				return
@@ -885,7 +1011,7 @@
 			case 'chart': {
 				const start = snapPoint(world, e)
 				// (A click, without a drag, gets the default size on release.)
-				const el: ChartElement = { id: newId(), type: 'chart', x: start.x, y: start.y, w: 0, h: 0, chart: defaultChart() }
+				const el: ChartElement = hostCreated({ id: newId(), type: 'chart', x: start.x, y: start.y, w: 0, h: 0, chart: defaultChart() })
 				gesture = { kind: 'create', before: elements, id: el.id, start }
 				elements = [...elements, el]
 				return
@@ -893,16 +1019,16 @@
 			case 'plot': {
 				const start = snapPoint(world, e)
 				// (A click, without a drag, gets a chart's default size on release.)
-				const el: PlotElement = { id: newId(), type: 'plot', x: start.x, y: start.y, w: 0, h: 0, plot: defaultPlotSource }
+				const el: PlotElement = hostCreated({ id: newId(), type: 'plot', x: start.x, y: start.y, w: 0, h: 0, plot: defaultPlotSource })
 				gesture = { kind: 'create', before: elements, id: el.id, start }
 				elements = [...elements, el]
 				return
 			}
 			case 'line':
 			case 'arrow': {
-				const target = attachableAt(shown, world, '', tolerance)
+				const target = attachableAt(withTargets(shown), world, '', tolerance)
 				const start = target ? world : snapPoint(world, e)
-				const el: PathElement = {
+				const el: PathElement = hostCreated({
 					id: newId(),
 					type: tool,
 					x: start.x,
@@ -919,7 +1045,7 @@
 					...(style.route !== 'straight' ? { route: style.route } : {}),
 					...(tool === 'arrow' ? { endHead: 'arrow' as const } : {}),
 					...(target ? { start: { id: target.id } } : {})
-				}
+				})
 				gesture = { kind: 'path', before: elements, id: el.id, start }
 				elements = [...elements, el]
 				return
@@ -939,7 +1065,7 @@
 					tool = 'select'
 					return
 				}
-				const rootIdea = newRoot(newId(), snapPoint(world, e), measureIdea, style.stroke, session.options.mapDefaults)
+				const rootIdea = hostCreated(newRoot(newId(), snapPoint(world, e), measureIdea, style.stroke, session.options.mapDefaults))
 				remember()
 				elements = [...elements, rootIdea]
 				startEditing(rootIdea.id, true)
@@ -947,7 +1073,7 @@
 			}
 			case 'table': {
 				const at = snapPoint(world, e)
-				const el: BoxElement = { id: newId(), type: 'text', x: at.x, y: at.y, w: 320, h: style.fontSize * 4.5, text: tableTemplate, fontSize: style.fontSize, stroke: style.stroke }
+				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y, w: 320, h: style.fontSize * 4.5, text: tableTemplate, fontSize: style.fontSize, stroke: style.stroke })
 				remember()
 				elements = [...elements, el]
 				startEditing(el.id, true)
@@ -964,7 +1090,7 @@
 					return
 				}
 				const at = snapPoint(world, e)
-				const el: BoxElement = { id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke }
+				const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke })
 				remember()
 				elements = [...elements, el]
 				startEditing(el.id, true)
@@ -1081,7 +1207,7 @@
 			case 'path': {
 				const id = gesture.id
 				const el = elements.find((x) => x.id === id) as PathElement
-				const target = attachableAt(shown, world, id, 8 / camera.zoom)
+				const target = attachableAt(withTargets(shown), world, id, 8 / camera.zoom)
 				let end = target ? world : snapPoint(world, e)
 				if (e.shiftKey && !target) end = snapAngle(gesture.start, end)
 				let next: PathElement = withPoints(el, [gesture.start, end])
@@ -1103,7 +1229,7 @@
 				const el = gesture.before.find((x) => x.id === id) as PathElement
 				const points = absolutePoints(el)
 				const isEnd = index === 0 || index === points.length - 1
-				const target = isEnd ? attachableAt(shown, world, id, 8 / camera.zoom) : null
+				const target = isEnd ? attachableAt(withTargets(shown), world, id, 8 / camera.zoom) : null
 				// The middle handle of a straight line adds a bend there.
 				if (index === -1) points.splice(1, 0, snapPoint(world, e))
 				else points[index] = target ? world : snapPoint(world, e)
@@ -1182,6 +1308,9 @@
 			}
 			case 'erase':
 				eraseAt(world)
+				return
+			case 'host':
+				gesture.tool.move?.(world, e)
 				return
 		}
 	}
@@ -1299,11 +1428,14 @@
 					// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
 					tolerance: 0.05 / camera.zoom
 				})
-				commit([...elements, stroke])
+				commit([...elements, hostCreated(stroke)])
 				return
 			}
 			case 'erase':
 				if (g.changed) commit(elements, g.before)
+				return
+			case 'host':
+				g.tool.up?.(toWorld(e.clientX, e.clientY), e)
 				return
 		}
 	}
@@ -1365,6 +1497,18 @@
 		// Smooth: hand wobble within a couple of screen pixels (more for a thick pen, which hides it) goes.
 		const error = Math.max(2.5 / camera.zoom, livePenSize() * 0.25)
 		return fairLine(marked, error, 6 / camera.zoom)
+	}
+
+	/** The box of the stroke being drawn, in the drawing. */
+	function liveBounds(): Rect {
+		let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity]
+		for (const [x, y] of liveStroke) {
+			left = Math.min(left, x)
+			top = Math.min(top, y)
+			right = Math.max(right, x)
+			bottom = Math.max(bottom, y)
+		}
+		return { x: left, y: top, w: right - left, h: bottom - top }
 	}
 
 	/** The eraser's radius on screen, in CSS pixels: the circle it shows, and what it takes. */
@@ -1447,7 +1591,7 @@
 		}
 		if (!hit) {
 			const at = snapPoint(world, e)
-			const el: BoxElement = { id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke }
+			const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x, y: at.y - style.fontSize * 0.75, w: 240, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke })
 			remember()
 			elements = [...elements, el]
 			startEditing(el.id, true)
@@ -2320,7 +2464,7 @@
 
 	function duplicateSelected() {
 		if (!selected.size) return
-		const made = copies(selectionWithIdeas(), 20, 20)
+		const made = copies(selectionWithIdeas(), 20, 20).map(hostCreated)
 		commit([...elements, ...made])
 		// (The copies of what was selected; ideas copied along with them aren't.)
 		const copyOf = new Map(selectionWithIdeas().map((el, i) => [el.id, made[i].id]))
@@ -2350,7 +2494,7 @@
 		const next = addIdea(elements, parentId, id, measureIdea, options)
 		if (!next) return
 		remember()
-		elements = reroute(next)
+		elements = reroute(next.map((el) => (el.id === id ? hostCreated(el) : el)))
 		startEditing(id, true)
 		revealIdea(id)
 	}
@@ -2719,7 +2863,9 @@
 	})
 
 	function onKeyDown(e: KeyboardEvent) {
-		if (mode !== 'edit' || editing || renaming) return
+		// (Keys typed into a field over the canvas are the field's: a letter picks no tool there, nor does
+		// Backspace delete the selection. The editor's own panels stop theirs; a host's fields may not.)
+		if (mode !== 'edit' || editing || renaming || inField(e.target)) return
 		// A modifier alone means nothing here, and goes on: Obsidian listens for Ctrl/Cmd pressed over a hovered
 		// link to show its preview (stopping every key below once hid that).
 		if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift' || e.key === 'Alt') return
@@ -2782,10 +2928,10 @@
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
 		} else if (!mod && !e.altKey) {
-			const match = tools.find((t) => t.key === key)
+			const match = toolForKey(key, hostTools, hiddenTools)
 			if (match) {
 				e.preventDefault()
-				pickTool(match.tool)
+				pickTool(match)
 			}
 		}
 		e.stopPropagation()
@@ -2894,11 +3040,8 @@
 		else menu.showAtMouseEvent(e)
 	}
 
-	/** A field over the canvas (properties, values) has the keys and clipboard to itself. */
-	function inField(target: EventTarget | null): boolean {
-		if (!(target instanceof HTMLElement) || !root?.contains(target)) return false
-		return target.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
-	}
+	/** A field over the canvas (properties, values, a host's form field or comment card) has the keys and clipboard to itself. */
+	const inField = (target: EventTarget | null) => inFieldOf(target, root)
 
 	/** How copies write links, for pasting into notes (`clipboard.ts`). */
 	const markdownLinks: MarkdownLinks = {
@@ -2987,7 +3130,7 @@
 		// Side by side, the row centred on `at`.
 		let x = at.x - (sizes.reduce((sum, s) => sum + s.w, 0) + gap * Math.max(0, sizes.length - 1)) / 2
 		const made: BoxElement[] = paths.map((src, i) => {
-			const el: BoxElement = { id: newId(), type: 'image', x, y: at.y - sizes[i].h / 2, w: sizes[i].w, h: sizes[i].h, src }
+			const el: BoxElement = hostCreated({ id: newId(), type: 'image', x, y: at.y - sizes[i].h / 2, w: sizes[i].w, h: sizes[i].h, src })
 			x += sizes[i].w + gap
 			return el
 		})
@@ -3080,7 +3223,7 @@
 
 	/** Places the picked icon over `box`; with Shift held, the tool stays for another. */
 	function placeIcon(box: Rect, icon: string, again: boolean) {
-		const el: BoxElement = { id: newId(), type: 'icon', ...box, icon, ...iconStyle(icon, { stroke: style.stroke, strokeWidth: style.strokeWidth }) }
+		const el: BoxElement = hostCreated({ id: newId(), type: 'icon', ...box, icon, ...iconStyle(icon, { stroke: style.stroke, strokeWidth: style.strokeWidth }) })
 		commit([...elements, el])
 		if (again) return
 		selected = new Set([el.id])
@@ -3300,7 +3443,7 @@
 		const into = singleIdea?.id ?? null
 		if (pasted) {
 			const box = boundsOfAll(pasted)
-			const made = point && box ? copies(pasted, point.x - box.x, point.y - box.y) : copies(pasted, 20, 20)
+			const made = (point && box ? copies(pasted, point.x - box.x, point.y - box.y) : copies(pasted, 20, 20)).map(hostCreated)
 			const madeIds = new Set(made.map((el) => el.id))
 			const tops = made.filter((el) => mindOf(el) && !madeIds.has(mindOf(el)!.parent ?? '')).map((el) => el.id)
 			const next = [...elements, ...made]
@@ -3329,7 +3472,7 @@
 			const id = newId()
 			const added = addIdea(next, parentId, id, measureIdea)
 			if (!added) return
-			next = added.map((el) => (el.id === id ? { ...el, text: line } : el))
+			next = added.map((el) => (el.id === id ? hostCreated({ ...el, text: line }) : el))
 			made.push(id)
 		}
 		commit(next)
@@ -3340,7 +3483,7 @@
 	function pastePlainText(text: string, point?: Point) {
 		if (!text.trim() || !svg) return
 		const at = point ?? viewCentre()
-		const el: BoxElement = { id: newId(), type: 'text', x: at.x - 120, y: at.y, w: 240, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke }
+		const el: BoxElement = hostCreated({ id: newId(), type: 'text', x: at.x - 120, y: at.y, w: 240, h: 30, text: text.trim(), fontSize: style.fontSize, stroke: style.stroke })
 		commit([...elements, el])
 		selected = new Set([el.id])
 	}
@@ -3363,7 +3506,7 @@
 		}
 		if (!svg) return
 		const at = point ?? viewCentre()
-		const el = newChartElement({ x: at.x - placed.w / 2, y: at.y - placed.h / 2, w: placed.w, h: placed.h }, placed.definition)
+		const el = hostCreated(newChartElement({ x: at.x - placed.w / 2, y: at.y - placed.h / 2, w: placed.w, h: placed.h }, placed.definition))
 		commit([...elements, el])
 		selected = new Set([el.id])
 		tool = 'select'
@@ -3425,7 +3568,8 @@
 
 	const routes = $derived.by(() => {
 		const map = new Map<string, RoutedLine>()
-		const byId = (id: string) => shownById.get(id)
+		const targets = attachTargets()
+		const byId = (id: string) => shownById.get(id) ?? targets?.(id)
 		const seen = new Set<string>()
 		for (const el of shown) {
 			if (!isPath(el) || !isRouted(el)) continue
@@ -4615,7 +4759,8 @@
 
 {#snippet element(el: DrawingElement)}
 	{@const errors = bindErrors.get(el.id)}
-	<g class={['oxidian-drawing-el', { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={el.opacity ?? 1}>
+	<!-- (Over a host's paper, a PDF's page, the paper's theme class: its colours and the highlighter's blend.) -->
+	<g class={['oxidian-drawing-el', paperClass(paperOf(el, session.host)), { 'has-error': errors && Object.keys(errors).length }]} data-id={el.id} opacity={el.opacity ?? 1}>
 		{#if el.type === 'rectangle'}
 			<!-- → GOTCHA: SVG caps `rx` and `ry` each to its own half side, so a big radius alone (a pill's 999) draws an
 			     ellipse. Both are given, capped to the shorter half, which rounds the ends and keeps the sides straight. -->
@@ -4829,7 +4974,7 @@
 	<!-- (Hovering a link only previews its note, as in notes: nothing a key would do.) -->
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_mouse_events_have_key_events -->
 	<div
-		class={['oxidian-drawing-editor', `is-tool-${tool}`]}
+		class={['oxidian-drawing-editor', `is-tool-${tool}`, { 'has-background': !!background, 'is-pass-through': !!hostTool?.passThrough }]}
 		style:height={height ? `${height}px` : undefined}
 		bind:this={root}
 		onfocusin={onFocusIn}
@@ -4846,10 +4991,17 @@
 		oncut={onCut}
 		onpaste={onPaste}
 	>
+		{#if background}
+			<!-- The host's layer (a PDF's pages), under the canvas in its stacking context, so the elements' blends
+			     mix with it. Presses reach it only while a host's tool passes them through; the wheel still pans
+			     and zooms then. -->
+			<div class="oxidian-drawing-background" role="presentation" bind:this={backgroundEl} style:cursor={hostTool?.passThrough ? hostTool.cursor : undefined} onwheel={onWheel}></div>
+		{/if}
 		<svg
 			bind:this={svg}
 			class="oxidian-drawing-canvas"
 			class:is-erasing={!!eraserAt}
+			style:cursor={hostTool && !hostTool.passThrough ? hostTool.cursor : undefined}
 			role="presentation"
 			onpointerdown={onPointerDown}
 			onpointermove={onPointerMove}
@@ -4904,7 +5056,9 @@
 					</foreignObject>
 				{/if}
 				{#if liveD}
-					<path d={liveD} fill={strokeCss(tool === 'highlighter' ? highlighterInk(style.stroke) : style.stroke)} class={{ 'is-highlighter': tool === 'highlighter' }} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
+					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved.) -->
+					{@const paper = session.host.paperAt ? paperClass(paperOf(liveBounds(), session.host)) : null}
+					<path d={liveD} fill={strokeCss(tool === 'highlighter' ? highlighterInk(style.stroke) : style.stroke)} class={[paper, { 'is-highlighter': tool === 'highlighter' }]} filter={liveBrush() === 'pencil' ? `url(#${uid}-pencil)` : undefined} />
 				{/if}
 			</g>
 
@@ -5135,7 +5289,7 @@
 						<button
 							type="button"
 							class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === shownTool }]}
-							aria-label={`${t.label} (${t.key.toUpperCase()})`}
+							aria-label={toolTitle(t)}
 							aria-pressed={tool === shownTool}
 							data-tooltip-position="top"
 							onclick={() => pickTool(shownTool)}
@@ -5156,11 +5310,11 @@
 					{@const t = toolById.get(slot.tool)!}
 					<button
 						type="button"
-						class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === t.tool }]}
-						aria-label={`${t.label} (${t.key.toUpperCase()})`}
-						aria-pressed={tool === t.tool}
+						class={['clickable-icon', 'oxidian-drawing-tool', { 'is-active': tool === t.id }]}
+						aria-label={toolTitle(t)}
+						aria-pressed={tool === t.id}
 						data-tooltip-position="top"
-						onclick={() => pickTool(t.tool)}
+						onclick={() => pickTool(t.id)}
 						{@attach icon(t.icon)}
 					></button>
 				{/if}
@@ -5187,7 +5341,7 @@
 						<button type="button" class={['oxidian-drawing-tool-item', { 'is-on': tool === id }]} role="menuitemradio" aria-checked={tool === id} onclick={() => pickTool(id)}>
 							<span class="oxidian-drawing-tool-item-icon" aria-hidden="true" {@attach icon(t.icon)}></span>
 							<span class="oxidian-drawing-tool-item-label">{t.label}</span>
-							<kbd class="oxidian-drawing-tool-key">{t.key.toUpperCase()}</kbd>
+							{#if t.key}<kbd class="oxidian-drawing-tool-key">{t.key.toUpperCase()}</kbd>{/if}
 						</button>
 					{/each}
 				</div>

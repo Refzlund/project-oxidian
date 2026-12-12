@@ -1,4 +1,4 @@
-import { hasWords, isAttachable, isBox, isPath, isStroke, type DrawingElement, type PathElement } from './model'
+import { hasWords, isAttachable, isBox, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
 	x: number
@@ -192,6 +192,14 @@ export function outlinedShapeAround(elements: readonly DrawingElement[], p: Poin
 export function squareFrom(start: Point, end: Point): Rect {
 	const side = Math.max(Math.abs(end.x - start.x), Math.abs(end.y - start.y))
 	return { x: end.x < start.x ? start.x - side : start.x, y: end.y < start.y ? start.y - side : start.y, w: side, h: side }
+}
+
+/**
+ * A thing beside the elements that arrows attach to (`DrawingHost.attachTargets`, a PDF's highlight), as the
+ * box an arrow's end meets: a rectangle, never drawn, picked or saved.
+ */
+export function targetShape(target: { id: string; x: number; y: number; w: number; h: number }): BoxElement {
+	return { id: target.id, type: 'rectangle', x: target.x, y: target.y, w: target.w, h: target.h }
 }
 
 /** The topmost shape an arrow end at `p` attaches to. */

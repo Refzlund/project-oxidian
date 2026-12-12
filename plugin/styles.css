@@ -1008,6 +1008,32 @@ body:not(.is-mobile) .oxidian-format-bar {
 	cursor: default;
 }
 
+/* A host's layer under the elements (`DrawingHost.background`: a PDF's pages). The canvas is positioned too,
+   so it stays above the layer; neither gets a `z-index` or `isolation`, which would make a stacking context
+   between them and stop the elements' blends (the highlighter's) mixing with the pages. */
+.oxidian-drawing-background {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+	/* (The editor takes no text selection; a PDF's text layer does, under a tool passing presses through.) */
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.oxidian-drawing-editor.has-background > .oxidian-drawing-canvas {
+	position: relative;
+}
+
+/* A host's tool that passes presses through (selecting a PDF's text): the canvas lets them by. */
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas {
+	pointer-events: none;
+}
+
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-background {
+	pointer-events: auto;
+}
+
 .oxidian-drawing-editor.is-tool-hand .oxidian-drawing-canvas {
 	cursor: grab;
 }
@@ -1047,12 +1073,31 @@ body:not(.is-mobile) .oxidian-format-bar {
 	stroke-width: 12;
 }
 
-.oxidian-drawing-el .is-highlighter {
-	mix-blend-mode: multiply;
+/* The highlighter's blend follows the paper under it: `multiply` on light, `screen` on dark. Set on Obsidian's
+   theme classes, so the nearest wins: the app's (`body`), or a page's under an element (`DrawingHost.paperAt`,
+   which gives the element the class). */
+.theme-light {
+	--oxidian-highlighter-blend: multiply;
 }
 
-.theme-dark .oxidian-drawing-el .is-highlighter {
-	mix-blend-mode: screen;
+.theme-dark {
+	--oxidian-highlighter-blend: screen;
+}
+
+.oxidian-drawing-el .is-highlighter {
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+/* Ink over a page follows the page's paper (`DrawingHost.paperAt`): the element gets Obsidian's `theme-light`
+   or `theme-dark` class. Obsidian 1.15 sets its palette on those classes (`--color-red`, the `--color-base-*`
+   greys, `--color-accent`), so named colours follow; but it sets the text, accent and background colours on
+   `body`, from the body's palette, so here they're derived again from the element's, as Obsidian derives them.
+   (No specificity: a theme's own `.theme-dark { --text-normal: … }` still wins.) */
+:where(.oxidian-drawing-el.theme-light, .oxidian-drawing-el.theme-dark) {
+	--text-normal: var(--color-base-100);
+	--text-muted: var(--color-base-70);
+	--interactive-accent: var(--color-accent-1);
+	--background-primary: var(--color-base-00);
 }
 
 .oxidian-drawing-el.has-error > * {

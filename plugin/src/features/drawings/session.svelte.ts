@@ -2,6 +2,7 @@ import type { Modifier, Scope } from 'obsidian'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
+import type { DrawingElement } from './model'
 import type { DrawingValues } from './values'
 import type { TextEditor, TextEditorOptions } from './markdown-editor'
 import type { NoteDataContext } from '../charts/note-data'
@@ -65,6 +66,86 @@ export interface DrawingHost {
 	moveToNote?(): void
 	/** Ends editing in place (embeds and blocks). */
 	done?(): void
+
+	/*
+		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →
+		Pages under the drawing editor). A drawing's own hosts give none of these, and the editor is then
+		exactly the drawing editor.
+	*/
+
+	/** A layer the host draws under the elements, moving with the camera (a PDF's pages). */
+	background?: DrawingBackground
+	/** Tools the host adds to the toolbar (a PDF's text tools, clear area, redact, region, zoom to area). */
+	hostTools?: HostTool[]
+	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
+	hiddenTools?: string[]
+	/**
+	 * The paper under a world point: 'light', 'dark', or null where there is none (the app's theme applies).
+	 * Each element takes its named colours and the highlighter's blend from the paper under its centre. Asked
+	 * while the elements are drawn, so `$state` it reads draws them again when it changes.
+	 */
+	paperAt?(x: number, y: number): 'light' | 'dark' | null
+	/**
+	 * A new element was made by the editor; the host may return it with fields added (a PDF stamps its page).
+	 * It must keep the element's id and kind. Asked as each is made: a shape or line on the press that starts
+	 * it (so it may still be dropped, a click too short for a line), a stroke when the pen lifts, texts,
+	 * images, icons, ideas, pastes and duplicates as they're added. Not for the pieces the eraser leaves of a
+	 * stroke, which keep the stroke's fields.
+	 */
+	created?(el: DrawingElement): DrawingElement
+	/**
+	 * Things outside the elements that arrows may attach to (a PDF's highlights): id → world box. An arrow
+	 * stores `start`/`end: { id }` as for shapes, and its end stays on that box's outline. Asked whenever
+	 * arrows are routed, so `$state` it reads routes them again when it changes.
+	 */
+	attachTargets?(): { id: string; x: number; y: number; w: number; h: number }[]
+}
+
+/** Where the editor's camera is: world to screen is `screen = world * zoom + (x, y)`, in CSS pixels of the editor. */
+export interface DrawingCamera {
+	x: number
+	y: number
+	zoom: number
+}
+
+/** A host's layer under the elements (`DrawingHost.background`). */
+export interface DrawingBackground {
+	/**
+	 * Called once with a div placed behind the canvas, filling the editor. Presses reach it only while a
+	 * `passThrough` host tool is active; the canvas is on top of it otherwise. It's in the canvas's stacking
+	 * context, so the elements' blends (the highlighter's) mix with what's drawn in it.
+	 */
+	mount(el: HTMLElement): void
+	/** The camera moved or the editor resized. World to screen: screen = world * zoom + (x, y). */
+	view(camera: { x: number; y: number; zoom: number }, size: { width: number; height: number }): void
+	unmount(): void
+}
+
+/** A tool a host adds to the editor (`DrawingHost.hostTools`). */
+export interface HostTool {
+	/** Its id: never one of the editor's own tools (`tools.ts`). */
+	id: string
+	/** Obsidian icon id. */
+	icon: string
+	label: string
+	/** A bare key that picks it; must not clash with the editor's own tool keys (checked by a test, `clashingKeys`). */
+	key?: string
+	/** The toolbar group it joins ('pointer' | 'pen' | 'text' | 'shapes'), or its own button when missing. */
+	group?: string
+	/** While active, presses go through the canvas to the background layer (native text selection). */
+	passThrough?: boolean
+	/** CSS cursor over the canvas while active. */
+	cursor?: string
+	/**
+	 * Pointer handlers, in world coordinates, while this tool is active (not called when passThrough). `down`
+	 * starts a press (the middle button and two fingers still pan and zoom, and a pen's eraser end still
+	 * erases); `move` and `up` follow that press only.
+	 */
+	down?(p: { x: number; y: number }, e: PointerEvent): void
+	move?(p: { x: number; y: number }, e: PointerEvent): void
+	up?(p: { x: number; y: number }, e: PointerEvent): void
+	/** The press `down` began was taken back without an `up` (a second finger, a long-press menu, the system). */
+	cancel?(): void
 }
 
 export interface DrawingOptions {
@@ -171,6 +252,28 @@ export class DrawingSession {
 	handleShortcut: ((key: string, shift: boolean) => boolean) | null = null
 	/** Set by the editor: ends any text being typed, so it's part of the drawing before the host saves. */
 	finishTyping: (() => void) | null = null
+
+	/*
+		The editor's view and tools, for a host that drives them (a PDF's zoom to area, page buttons and text
+		tools). Each function is set by the editor while it's shown, as `handleShortcut` is, and null otherwise.
+	*/
+
+	/**
+	 * Set by the editor: fits a world box into view, centred, with room for the controls and `padding` more
+	 * screen pixels on each side, zooming in up to the editor's largest zoom (800%). Before the editor knows
+	 * its size, the fit waits for it, and then replaces the view `loadView` would restore.
+	 */
+	fitBox: ((box: { x: number; y: number; w: number; h: number }, padding?: number) => void) | null = null
+	/** Set by the editor: moves the view (zoom kept within the editor's 10–800%); waits for its size as `fitBox` does. */
+	setCamera: ((camera: DrawingCamera) => void) | null = null
+	/** Where the editor's camera is now, followed while it's shown; read-only (move it with `setCamera`). */
+	camera: DrawingCamera = $state.raw({ x: 0, y: 0, zoom: 1 })
+	/** Set by the editor: picks a tool, built-in (`tools.ts`) or the host's own, as its button would. */
+	setTool: ((id: string) => void) | null = null
+	/** The tool in use, followed while the editor is shown; read-only (pick one with `setTool`). */
+	activeTool: string = $state('select')
+	/** Set by the editor: selects these elements (ids that aren't elements are left out). */
+	select: ((ids: string[]) => void) | null = null
 
 	constructor(
 		public host: DrawingHost,
