@@ -27,6 +27,7 @@
 	import {
 		boundsOfAll,
 		bringToFront,
+		canvasElements,
 		copies,
 		frameNamed,
 		toClipboard,
@@ -75,6 +76,7 @@
 		bindableKeys,
 		isBox,
 		isChart,
+		isComment,
 		isImage,
 		isIcon,
 		isPath,
@@ -498,13 +500,14 @@
 		save()
 	}
 
-	// What's shown: settings driven by values worked out.
+	// What's shown: settings driven by values worked out. Never comment pins (`canvasElements`): this is what
+	// is drawn, picked, fitted, exported and snapped to, and what the marquee and arrows reach.
 	const shown: DrawingElement[] = $derived.by(() => {
 		void session.valuesVersion
 		const values = session.values
-		let out = elements
+		let out = canvasElements(elements)
 		if (values) {
-			out = elements.map((el) => (el.bind ? applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : el))
+			out = out.map((el) => (el.bind ? applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : el))
 		}
 		// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
 		out = layoutMindMaps(out, mindHeld)
@@ -1164,11 +1167,13 @@
 				// (A finger wobbles more than a mouse: a tap on a link, say, shouldn't become a tiny move.)
 				if (!gesture.moved && Math.hypot(dx, dy) * camera.zoom < (coarse ? 8 : 3)) return
 				gesture.moved = true
-				const movingBefore = gesture.before.filter((el) => gesture!.kind === 'move' && gesture!.ids.has(el.id))
+				// (Shapes only, both moving and lined up with: a pin carried in a frame, or one standing still, is no edge to snap to.)
+				const shapesBefore = canvasElements(gesture.before)
+				const movingBefore = shapesBefore.filter((el) => gesture!.kind === 'move' && gesture!.ids.has(el.id))
 				const box = boundsOfAll(movingBefore)
 				if (box && !e.altKey && gesture.snaps) {
 					const target = { ...box, x: box.x + dx, y: box.y + dy }
-					const others = gesture.before.filter((el) => !(gesture as { ids: Set<string> }).ids.has(el.id)).map(boundsOf)
+					const others = shapesBefore.filter((el) => !(gesture as { ids: Set<string> }).ids.has(el.id)).map(boundsOf)
 					const s = snapToOthers(target, others, 6 / camera.zoom)
 					if (s.guides.length) {
 						dx += s.dx
@@ -1531,6 +1536,11 @@
 		let changed = false
 		const next: DrawingElement[] = []
 		for (const el of elements) {
+			// A comment pin is never erased: it isn't drawn here, and as a 0×0 box it would be hit wherever it sits.
+			if (isComment(el)) {
+				next.push(el)
+				continue
+			}
 			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
 			// `eraseFromStroke` can't see.
 			if (isStroke(el) && !el.bind) {
@@ -2466,7 +2476,8 @@
 	/** What copying, cutting or duplicating the selection takes: it, and the ideas branching from its ideas. */
 	function selectionWithIdeas(): DrawingElement[] {
 		const ids = withIdeas(elements, selected)
-		return elements.filter((el) => ids.has(el.id))
+		// (Never a comment pin, so copy, cut and duplicate leave them where they are.)
+		return canvasElements(elements).filter((el) => ids.has(el.id))
 	}
 
 	function duplicateSelected() {
@@ -2844,7 +2855,7 @@
 			case 'a':
 				// (While a host's tool passes presses through, select all is the background's: a page's text.)
 				if (hostTool?.passThrough) return false
-				selected = new Set(elements.map((el) => el.id))
+				selected = new Set(canvasElements(elements).map((el) => el.id))
 				return true
 			case 'd':
 				duplicateSelected()
@@ -3044,7 +3055,8 @@
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
 		}
 		menu.addSeparator()
-		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!elements.length).onClick(() => (selected = new Set(elements.map((el) => el.id)))))
+		const selectable = canvasElements(elements)
+		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.length).onClick(() => (selected = new Set(selectable.map((el) => el.id)))))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
 	}

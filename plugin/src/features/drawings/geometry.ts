@@ -1,4 +1,4 @@
-import { hasWords, isAttachable, isBox, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
+import { hasWords, isAttachable, isBox, isComment, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
 	x: number
@@ -337,8 +337,12 @@ export function resizeBox(box: Rect & { angle?: number }, handle: Handle, p: Poi
 	return { ...next, x: next.x + fixedScreen.x - moved.x, y: next.y + fixedScreen.y - moved.y }
 }
 
-/** An element stretched from its box to `to`: boxes take the new box, paths and strokes scale their points. */
+/**
+ * An element stretched from its box to `to`: boxes take the new box, paths and strokes scale their points.
+ * A comment pin, which has no size and no points, only moves to the box's corner.
+ */
 export function fitTo<T extends DrawingElement>(el: T, to: Rect): T {
+	if (isComment(el)) return { ...el, x: to.x, y: to.y }
 	if (isBox(el)) return { ...el, ...to }
 	const sx = el.w ? to.w / el.w : 1
 	const sy = el.h ? to.h / el.h : 1

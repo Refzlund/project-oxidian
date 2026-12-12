@@ -1,6 +1,6 @@
 import { chartBlock } from '../charts/block-source'
 import { plotBlock } from '../plots/plot-source'
-import { fromClipboard, insideFrame, toClipboard } from './edit'
+import { canvasElements, fromClipboard, insideFrame, toClipboard } from './edit'
 import { boundsOf, contains } from './geometry'
 import { withoutFormatting } from './format'
 import { isEmoji } from './icon-search'
@@ -47,9 +47,11 @@ const sameRow = 12
 
 /**
  * The elements as Markdown for a note, in reading order (top to bottom, then left to right), separated
- * by blank lines. Empty when none of them has any.
+ * by blank lines. Empty when none of them has any. Comment pins bring nothing: a drawing pasted into a
+ * note (or a sheet) brings no comments along.
  */
-export function elementsAsMarkdown(elements: readonly DrawingElement[], links: MarkdownLinks): string {
+export function elementsAsMarkdown(all: readonly DrawingElement[], links: MarkdownLinks): string {
+	const elements = canvasElements(all)
 	const pieces: Piece[] = []
 	const covered = new Set<string>()
 
@@ -136,9 +138,10 @@ let lastCopy: { text: string; elements: readonly DrawingElement[] } | null = nul
 /**
  * The clipboard text for copied elements, remembered so pasting it into a drawing gives the elements
  * back. Their Markdown; where they have none (shapes, ink), the drawing's own form of them, which only
- * drawings read.
+ * drawings read. Comment pins are left out of both.
  */
-export function copyText(elements: readonly DrawingElement[], links: MarkdownLinks): string {
+export function copyText(all: readonly DrawingElement[], links: MarkdownLinks): string {
+	const elements = canvasElements(all)
 	const text = elementsAsMarkdown(elements, links) || toClipboard(elements)
 	lastCopy = { text: evenLines(text), elements }
 	return text

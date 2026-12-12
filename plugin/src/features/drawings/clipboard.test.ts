@@ -140,3 +140,19 @@ describe('pasting a copy back', () => {
 		expect(pastedFrom('hello', 'nonsense')).toBeNull()
 	})
 })
+
+describe('comment pins in a copy', () => {
+	const label: BoxElement = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 100, h: 50, text: 'Label' }
+	const pin: DrawingElement = { id: 'pz81q0ad', type: 'comment', x: 92, y: 7.5, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r', fx: 0.92, fy: 0.15 } }
+
+	test("pasted into a note or a sheet, a copy brings no comments, even a pin carrying a text", () => {
+		expect(elementsAsMarkdown([label, { ...pin, text: 'Not the drawing’s words' }], links)).toBe('Label')
+	})
+
+	test("the drawing's own form of a copy, and the copy remembered for pasting back, leave pins out", () => {
+		const shape: BoxElement = { ...label, text: undefined }
+		const text = copyText([shape, pin], links)
+		expect(pastedFrom(text)?.map((el) => el.id)).toEqual(['r'])
+		expect(pastedFrom('', text)?.map((el) => el.id)).toEqual(['r'])
+	})
+})
