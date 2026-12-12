@@ -12,6 +12,8 @@
 	→ KEY: inside it, a function answers through its `exact` implementation where it has one (FACT, COMBIN,
 	  SUM…, `exact-impls.ts`) and as usual otherwise, so `EXACTLY(FACT(25))` keeps every digit while
 	  `EXACTLY(SQRT(2))` is still the float a square root is.
+	→ GOTCHA: `exactLiterals` walks the node types by hand (it must rebuild each one), so a node type added
+	  later with parts of its own must be added there too, or the literals inside it stay floats.
 	→ NOTE: only the literals written inside it become exact. A variable keeps its own value: `$a` holding
 	  0.1 stays the float 0.1, since a variable may hold the float of `SQRT(2)` just as well. Assign
 	  `**$a = EXACTLY(0.1)**` to keep a variable exact.

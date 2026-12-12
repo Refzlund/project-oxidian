@@ -74,10 +74,24 @@ describe('literals inside EXACTLY', () => {
 		expect(literalText('100000000000000000000000')).toEqual({})
 		expect(literalText('0.000000000000000000001')).toEqual({})
 		expect(literalText('1.26765060023e+30')).toEqual({})
+		// Past a float's range a short literal is Infinity or 0, so it keeps its text too.
+		expect(literalText('1e400')).toEqual({ text: '1e400' })
+		expect(literalText('1E-400')).toEqual({ text: '1E-400' })
+		expect(literalText('0e-400')).toEqual({})
+		expect(literalText('1e308')).toEqual({})
 		const parsed = parseFormula('=98765432109876543210')
 		expect(parsed.ok && parsed.node).toMatchObject({ type: 'number', text: '98765432109876543210' })
 		expect(parseStrict('98765432109876543210 + 0.1')).toMatchObject({ left: { text: '98765432109876543210' }, right: { type: 'number', value: 0.1 } })
 		expect(parseStrict('0.1')).not.toHaveProperty('text')
+	})
+
+	test('a literal past a float’s range is the number written', () => {
+		expect(note('EXACTLY(1e-400 * 10^400)')).toBe('1')
+		expect(note('EXACTLY(1e400 / 1e399)')).toBe('10')
+		expect(formula('=EXACTLY(2e308 / 2e307)')).toBe('10')
+		expect(formula('=EXACTLY(0.1e-330 * 10^331)')).toBe('1')
+		// Outside EXACTLY it is the float it always was.
+		expect(note('1e-400')).toBe('0')
 	})
 
 	test('a variable keeps its own value: a float stays a float, an exact value stays exact', () => {
@@ -122,6 +136,11 @@ describe('exact mode reaches every call inside, in both dialects', () => {
 		expect(note('EXACTLY(1/0)')).toBe('error: Division by zero')
 		expect(formula('=EXACTLY(FACT(-1))')).toBe('error: Function FACT parameter 1 value is -1. It should be greater than or equal to 0.')
 		expect(formula('=EXACTLY()')).toBe('error: Wrong number of arguments to EXACTLY. Expected 1 arguments, but got 0 arguments.')
+	})
+
+	test('a function that refuses numbers refuses an exact one too', () => {
+		expect(formula('=EXACTLY(REGEXMATCH(123, "2"))')).toBe(formula('=REGEXMATCH(123, "2")'))
+		expect(formula('=REGEXMATCH(EXACTLY(1/2), "2")')).toBe("error: Function REGEXMATCH parameter 1 expects text values. But '1/2' is a number and cannot be coerced to a text.")
 	})
 
 	test('text and booleans pass through', () => {

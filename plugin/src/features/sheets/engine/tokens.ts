@@ -270,14 +270,20 @@ export const validRow = (row: number) => row >= 0 && row < maxRows
 const leadingZeros = /^[0.]*/
 
 /**
- * A number node's `text`, for a literal with more than 15 significant digits (more than every float can
- * hold), else nothing: `98765432109876543210` keeps its digits for EXACTLY, `0.1` needs none (its float
- * writes back as `0.1`).
+ * A number node's `text`, for a literal a float can't hold, else nothing: one with more than 15 significant
+ * digits (`98765432109876543210`), or one in E notation past a float's range (`1e400`, `1e-400`, which read
+ * as Infinity and 0). EXACTLY reads the text and keeps the number written; `0.1` needs none (its float writes
+ * back as `0.1`).
  * @param literal - the literal as written, without a sign
  */
 export function literalText(literal: string): { text?: string } {
-	// Most literals are short, and this runs on every number note maths reads while looking for calculations.
-	if (literal.length <= 15) return {}
+	const exponent = literal.includes('e') || literal.includes('E')
+	// Most literals are short and plain, and this runs on every number note maths reads while looking for calculations.
+	if (literal.length <= 15 && !exponent) return {}
 	const mantissa = literal.replace(/[eE].*$/, '').replace(leadingZeros, '').replace('.', '')
+	if (exponent) {
+		const value = Number(literal)
+		if (!Number.isFinite(value) || (value === 0 && /[1-9]/.test(mantissa))) return { text: literal }
+	}
 	return mantissa.replace(/0+$/, '').length > 15 ? { text: literal } : {}
 }

@@ -142,6 +142,7 @@ describe("Sheets' complex text", () => {
 		expect(formula('=IMSUM("3+4j", "1-j")')).toBe('string 4+3j')
 		expect(formula('=COMPLEX(3, 4, "j")')).toBe('string 3+4j')
 		expect(formula('=IMSUM("1+i", "1+j")')).toBe("error: Function IMSUM can't mix the imaginary units i and j.")
+		expect(formula('=COMPLEX(3, 4, )')).toBe('string 3+4i')
 		expect(formula('=COMPLEX(3, 4, "k")')).toBe('error: Function COMPLEX parameter 3 value is \'k\'. It should be "i" or "j".')
 	})
 })
@@ -201,6 +202,16 @@ describe('each function', () => {
 		expect(formula('=IMLOG(8, 1)')).toBe('error: Function IMLOG parameter 2 value is 1. It should be positive and not 1.')
 		expect(formula('=IMPOWER(2, "i")')).toBe('error: Function IMPOWER parameter 2 expects a real number.')
 		expect(formula('=IMEXP(1000)')).toBe('error: Function IMEXP gives a complex number that is not finite.')
+	})
+
+	test('a number past a float’s range is #NUM!, never text or Infinity', () => {
+		expect(formula('=IMSQRT("1.5E+308+1.5E+308i")')).toBe('error: Function IMSQRT gives a complex number that is not finite.')
+		expect(formula('=ISERROR(IMSQRT("1.5E+308+1.5E+308i"))')).toBe('boolean TRUE')
+		expect(formula('=IMREAL("1E+400")')).toStartWith("error: Function IMREAL parameter 1 value '1E+400' is not a complex number")
+		expect(formula('=COMPLEX(1E+308*10, 1)')).toBe('error: Function COMPLEX gives a complex number that is not finite.')
+		expect(formula('=COMPLEX(1E+308, 1E+308) & ""')).toBe('string 1E+308+1E+308i')
+		expect(note('IMSQRT(1.5e308 + 1.5e308i)')).toBe('error: Function IMSQRT gives a complex number that is not finite.')
+		expect(note('IMABS(1.5e308 + 1.5e308i)')).toBe('error: IMABS produced a result that is not a finite number.')
 	})
 
 	test('arrays work cell by cell, as Sheets’ ARRAYFORMULA', () => {

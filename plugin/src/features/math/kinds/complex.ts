@@ -148,14 +148,22 @@ export type ImaginaryUnit = 'i' | 'j'
 
 /** A number as Sheets writes one inside complex text, unsigned. */
 const sheetsNumber = '(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?'
+/** Sheets' complex text: an optional real part, then an optional signed imaginary part ending in `i` or `j`. */
 const sheetsComplexPattern = new RegExp(`^([-+]?${sheetsNumber})?(?:([-+]?)(${sheetsNumber})?([ij]))?$`)
 
 /**
  * Sheets' complex text (`3+4i`, `1-i`, `-i`, `2j`, `4`) as a complex number and the unit it used (null for
- * a real number). Null for anything else, spaces included, as Sheets' IM functions refuse those.
+ * a real number). Null for anything else: spaces, as Sheets' IM functions refuse those, and a part past a
+ * float's range (`1E+400`), which has no complex number.
  * @example readSheetsComplex('1-i') // { value: 1 - 1i, unit: 'i' }
  */
 export function readSheetsComplex(text: string): { value: Complex; unit: ImaginaryUnit | null } | null {
+	const read = readComplexParts(text)
+	return read && Number.isFinite(read.value.re) && Number.isFinite(read.value.im) ? read : null
+}
+
+/** `readSheetsComplex` before the range check. */
+function readComplexParts(text: string): { value: Complex; unit: ImaginaryUnit | null } | null {
 	const match = sheetsComplexPattern.exec(text)
 	if (!match || text === '') return null
 	const [, real, sign, coefficient] = match
@@ -194,7 +202,7 @@ export function sheetsComplexText(value: Complex, unit: ImaginaryUnit, number: (
 */
 
 /** An answer, or `#NUM!` naming the function when a part isn't finite. */
-function finiteAnswer(value: Complex, fn: string): Complex | CellError {
+export function finiteAnswer(value: Complex, fn: string): Complex | CellError {
 	return Number.isFinite(value.re) && Number.isFinite(value.im) ? value : err('#NUM!', `Function ${fn} gives a complex number that is not finite.`)
 }
 

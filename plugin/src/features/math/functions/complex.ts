@@ -20,6 +20,7 @@
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
+import { finite } from '../../sheets/engine/functions/arguments'
 import { define, type FunctionDefinition } from '../../sheets/engine/functions/definition'
 import { err, isMatrix, isRange, mapScalars, numberToText, toNumber, type Scalar, type Value } from '../../sheets/engine/values'
 import { richToNumber } from '../coerce'
@@ -30,6 +31,7 @@ import {
 	complexOperate,
 	complexSqrt,
 	complexTrigonometry,
+	finiteAnswer,
 	readSheetsComplex,
 	sheetsComplexText,
 	type ComplexTrigonometry,
@@ -72,11 +74,16 @@ function answerUnit(args: readonly ComplexArgument[], fn: string): ImaginaryUnit
 	return units.has('j') ? 'j' : 'i'
 }
 
-/** A complex answer in a dialect's form: Sheets' text in a `=` formula, the value in note maths. */
-function inForm(answer: Complex | CellError, unit: ImaginaryUnit | CellError, sheets: boolean): Scalar {
+/**
+ * A complex answer in a dialect's form: Sheets' text in a `=` formula, the value in note maths. An answer past a
+ * float's range is `#NUM!` naming the function, never text such as `#NUM!+i`.
+ */
+function inForm(answer: Complex | CellError, unit: ImaginaryUnit | CellError, sheets: boolean, fn: string): Scalar {
 	if (isCellError(answer)) return answer
 	if (isCellError(unit)) return unit
-	return sheets ? sheetsComplexText(answer, unit, numberToText) : answer
+	const finite = finiteAnswer(answer, fn)
+	if (isCellError(finite)) return finite
+	return sheets ? sheetsComplexText(finite, unit, numberToText) : finite
 }
 
 /** The upper-case name in a signature (`IMSQRT(complex_number)` → `IMSQRT`). */
@@ -99,7 +106,7 @@ function complexValued(signature: string, description: string, compute: (args: C
 					if (isCellError(arg)) return arg
 					read.push(arg)
 				}
-				return inForm(compute(read.map((arg) => arg.value)), answerUnit(read, name), sheets)
+				return inForm(compute(read.map((arg) => arg.value)), answerUnit(read, name), sheets, name)
 			})
 	return define('Engineering', signature, description, run(false), { sheetsForm: run(true) })
 }
@@ -110,7 +117,7 @@ function realValued(signature: string, description: string, compute: (value: Com
 	return define('Engineering', signature, description, (args) =>
 		mapScalars(args, ([value]) => {
 			const arg = complexArgument(value, name, 1)
-			return isCellError(arg) ? arg : compute(arg.value)
+			return isCellError(arg) ? arg : finite(compute(arg.value), name)
 		})
 	)
 }
@@ -140,7 +147,7 @@ function complexAggregate(signature: string, description: string, start: Complex
 				total = step(total, arg.value)
 				if (isCellError(total)) return total
 			}
-			return inForm(total, answerUnit(read, name), sheets)
+			return inForm(total, answerUnit(read, name), sheets, name)
 		}
 	return define('Engineering', signature, description, run(false), { sheetsForm: run(true) })
 }
@@ -165,14 +172,16 @@ function realArgument(value: Complex, fn: string, position: number): number | Ce
  */
 function complexFunction(sheets: boolean) {
 	return (args: Value[]): Value =>
-		mapScalars(args, ([real, imaginary, unit = 'i']) => {
+		mapScalars(args, ([real, imaginary, written]) => {
+			// Left out or left blank (`COMPLEX(3, 4, )`), the unit is `i`.
+			const unit = written ?? 'i'
 			const re = toNumber(real, 'COMPLEX', 1)
 			if (isCellError(re)) return re
 			const im = toNumber(imaginary, 'COMPLEX', 2)
 			if (isCellError(im)) return im
 			if (isCellError(unit)) return unit
 			if (unit !== 'i' && unit !== 'j') return err('#VALUE!', `Function COMPLEX parameter 3 value is '${String(unit)}'. It should be "i" or "j".`)
-			return inForm(complex(re, im), unit, sheets)
+			return inForm(complex(re, im), unit, sheets, 'COMPLEX')
 		})
 }
 

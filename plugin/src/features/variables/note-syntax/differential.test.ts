@@ -591,6 +591,14 @@ describe('the old note parser against the new one', () => {
 		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 2**\nThen $a + 2 ='))).toHaveLength(2)
 		// A changed assignment is caught (its text and its value); the answer reading it is put down to it.
 		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 3**\nThen $a + 1 ='))).toHaveLength(2)
+		// A calculation that now starts earlier, over an imaginary number, is explained (Math Q10)…
+		const grown = '**$z = 2**\n(2 + 3i) * $z ='
+		expect(oldRun(grown).scan.queries[0]?.expression).toBe('$z')
+		expect(noteDifferences(oldRun(grown), newRun(grown))).toEqual([])
+		// …but one that starts earlier with no new notation is caught (both the one gone and the one new), and so
+		// is one that is simply gone.
+		expect(noteDifferences(oldRun('Then x 1 + 2 ='), newRun('Then 0 + 1 + 2 ='))).toHaveLength(2)
+		expect(noteDifferences(oldRun('Then 1 + 2 ='), newRun('Then 1 + 2'))).toHaveLength(1)
 	})
 
 	test('whole notes scan and evaluate as they did, but where the new notation explains a difference', () => {

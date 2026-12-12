@@ -12,6 +12,9 @@
 	  calculates again.
 	→ NOTE: the number may be in E notation (`1e+21i`), because that is how a note writes a large imaginary
 	  part; the `i` itself is never read as part of the E notation.
+	→ NOTE: text that was a code (`**$car = 320i**`) is now a complex number, and saves as one: `variables`
+	  keeps `320i`, and `variables exact` holds `320i` beside it (`2e3i` now saves as `2000i`). Accepted under
+	  Math Q6 and Q10, as the task makes `3i` a number; quote it (`"320i"`) to keep it text.
 	→ NOTE: `=` formulas don't read `3i`, as Sheets doesn't: there complex numbers are Sheets' text
 	  (`"3+4i"`), which the IM functions read.
 */
