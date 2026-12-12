@@ -11,7 +11,7 @@ import { isBox, isPath, type DrawingElement } from './model'
 */
 
 /** Elements whose text can be formatted: text boxes, shapes' labels and lines' labels (not frames, images, icons, charts or pen strokes). */
-export const holdsText = (el: DrawingElement) => el.type === 'text' || isPath(el) || (isBox(el) && el.type !== 'frame' && el.type !== 'image' && el.type !== 'icon' && el.type !== 'chart' && el.type !== 'plot')
+export const holdsText = (el: DrawingElement) => el.type === 'text' || isPath(el) || (isBox(el) && el.type !== 'frame' && el.type !== 'image' && el.type !== 'icon' && el.type !== 'chart' && el.type !== 'plot' && el.type !== 'embed')
 
 /** The colour an element's text is set to; undefined when it follows the line's (or is the default). */
 export function textColorOf(el: DrawingElement): string | undefined {

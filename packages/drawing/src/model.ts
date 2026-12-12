@@ -6,7 +6,7 @@ import type { MindLink } from './mind';
 
 export const drawingVersion = 1;
 
-export type BoxType = 'rectangle' | 'ellipse' | 'diamond' | 'frame' | 'text' | 'image' | 'icon' | 'chart' | 'plot';
+export type BoxType = 'rectangle' | 'ellipse' | 'diamond' | 'frame' | 'text' | 'image' | 'icon' | 'chart' | 'plot' | 'embed';
 export type PathType = 'line' | 'arrow';
 export type ElementType = BoxType | PathType | 'stroke';
 
@@ -79,8 +79,16 @@ export interface BoxElement extends Base {
 	radius?: number;
 	/** A frame's name, used by `![[Drawing#Name]]`. */
 	name?: string;
-	/** An image's file: its path in the vault. */
+	/**
+	 * An image's file: its path in the vault. An embed's content: a web address (`https://…`), or a link to a
+	 * note, a heading, a block or a sheet in the vault, written as inside `[[…]]` (`Note#^block`).
+	 */
 	src?: string;
+	/**
+	 * The part of an image that shows, as fractions of the whole picture: left, top, width, height (each 0–1).
+	 * The element's box is that part; the rest is hidden, not deleted. The whole picture when missing.
+	 */
+	crop?: [number, number, number, number];
 	/** An icon element's icon: an emoji, or Obsidian's icon id (`lucide-star`; see `icon-search.ts`). */
 	icon?: string;
 	/** A chart element's chart, written as everywhere else (`charts/definition.ts`). */
@@ -101,6 +109,20 @@ export interface PlotElement extends BoxElement {
 export interface ChartElement extends BoxElement {
 	type: 'chart';
 	chart: ChartDefinition;
+}
+
+/** A note, part of one, a sheet or a website on the canvas, shown live and scrollable in its box (`embed.ts`). */
+export interface EmbedElement extends BoxElement {
+	type: 'embed';
+	src: string;
+	/** How large its content is drawn, as a fraction of its normal size (`embedZooms`); 1 when missing. */
+	zoom?: number;
+	/** A line of text shown under the content (as `![caption](url)` / `![[Note|caption]]` give it); none when missing. */
+	caption?: string;
+	/** `false` draws it without its border and background (only the content); shown when missing. */
+	border?: boolean;
+	/** `false` hides its title bar (it shows on hover, to move it by); shown when missing. */
+	header?: boolean;
 }
 
 /** Where a line's end is attached to a shape. */
@@ -167,6 +189,8 @@ export const isIcon = (el: DrawingElement): el is BoxElement & { type: 'icon' } 
 export const isChart = (el: DrawingElement): el is ChartElement => el.type === 'chart';
 /** A function plot on the canvas (`plot-element.ts`). */
 export const isPlot = (el: DrawingElement): el is PlotElement => el.type === 'plot';
+/** A note, block, sheet or website shown on the canvas. */
+export const isEmbed = (el: DrawingElement): el is EmbedElement => el.type === 'embed';
 /** Shapes that arrows attach to (images, icons and charts too). */
 export const isAttachable = (el: DrawingElement) => isBox(el) && el.type !== 'frame';
 
@@ -182,11 +206,12 @@ export function newId(random: () => number = Math.random): string {
 export function isElement(value: unknown): value is DrawingElement {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
 	const el = value as Record<string, unknown>;
-	const known = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'line', 'arrow', 'stroke'];
+	const known = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'line', 'arrow', 'stroke'];
 	if (typeof el.id !== 'string' || !el.id || !known.includes(el.type as string)) return false;
 	for (const key of ['x', 'y', 'w', 'h']) if (typeof el[key] !== 'number' || !Number.isFinite(el[key])) return false;
 	// (A chart's definition is checked where it's drawn, so a newer kind of data still loads and moves.)
 	if (el.type === 'plot' && typeof el.plot !== 'string') return false;
+	if (el.type === 'embed' && typeof el.src !== 'string') return false;
 	if (el.type === 'chart' && (typeof el.chart !== 'object' || el.chart === null || Array.isArray(el.chart))) return false;
 	if (el.type === 'line' || el.type === 'arrow' || el.type === 'stroke') {
 		if (!Array.isArray(el.points) || el.points.some((p) => !Array.isArray(p) || p.some((n) => typeof n !== 'number'))) return false;

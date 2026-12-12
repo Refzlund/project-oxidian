@@ -7,13 +7,19 @@ import type { TextEditor, TextEditorOptions } from './markdown-editor'
 import type { NoteDataContext } from '../charts/note-data'
 import type { PlacedSheetChart } from './chart-element'
 import type { DrawingsSettings } from '../../settings/settings'
+import type { AskNameOptions } from './embed-host'
 import { mapDefaults, type MapDefaults } from './mindmap'
 import { withAlpha } from '../../shared/colors'
+import type { SavedBrush } from './brushes'
 
 /** What the drawing component asks of the place it's shown in (a drawing view, an embed, a block). */
 export interface DrawingHost {
-	/** Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up. */
-	renderText(el: HTMLElement, text: string, id: string): () => void
+	/**
+	 * Renders a text's Markdown (with values) into `el`. Returns a function that cleans it up.
+	 * @param edit - changes the text, as one undo step: takes what to make of the text, or null to leave it
+	 *   (an answer's menu, `variables/answer-menu.ts`)
+	 */
+	renderText(el: HTMLElement, text: string, id: string, edit?: (change: (text: string) => string | null) => void): () => void
 	/**
 	 * Opens Obsidian's Markdown editor for a text in `el` (`markdown-editor.ts`); null, or missing, where it
 	 * can't, and a plain field is shown instead.
@@ -41,8 +47,22 @@ export interface DrawingHost {
 	 * sheets can't be read.
 	 */
 	sheetChart?(note: string, name: string): Promise<PlacedSheetChart | null>
+	/** Draws a vault embed (a note, heading, block or sheet; `link` as inside `[[…]]`) into `el`. Returns a cleanup. */
+	renderEmbed?(el: HTMLElement, link: string): () => void
+	/** Asks for a note, and which part of it, to show on the canvas; the link (as inside `[[…]]`), or null when dismissed. */
+	pickEmbed?(): Promise<string | null>
+	/** Asks for a website or video's address (`initial` filled in, when changing one); null when dismissed. */
+	askWebAddress?(initial?: string): Promise<string | null>
+	/** Asks for Mermaid code to turn into shapes; null when dismissed. */
+	askMermaid?(initial?: string): Promise<string | null>
+	/** Saves the person's brushes (the plugin's settings), after one is added from the pen's style menu. */
+	saveBrushes?(brushes: SavedBrush[]): void
+	/** Asks for a short name (a new brush's, an embed's caption); null when dismissed. */
+	askName?(title: string, initial: string, options?: AskNameOptions): Promise<string | null>
 	/** The vault images being dragged in from Obsidian; empty when none are. */
 	draggedImages?(): string[]
+	/** The notes being dragged in from Obsidian's file list, as links (as inside `[[…]]`); empty when none are. */
+	draggedNotes?(): string[]
 	/** Opens a link from a text (`[[Note]]` or a web address). */
 	openLink(href: string, newTab: boolean): void
 	/** `![[Photo.png]]` for a vault file, written the way this vault writes links (for copies pasted into notes). */
@@ -80,6 +100,8 @@ export interface DrawingOptions {
 	textStyles: boolean
 	/** What new mind maps start with (the settings' mind map defaults). */
 	mapDefaults: MapDefaults
+	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
+	brushes: SavedBrush[]
 }
 
 /** The drawing options from the plugin's settings. */
@@ -89,7 +111,7 @@ export function drawingOptions(data: {
 	textStyles: { enabled: boolean }
 }): DrawingOptions {
 	const { grid, gridSize, palmRejection, shapeSnap } = data.drawings
-	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings) }
+	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), brushes: data.drawings.brushes ?? [] }
 }
 
 /** New mind maps' look and one-colour colour from the drawing settings; the built-in ones for anything unset. */
@@ -162,7 +184,7 @@ export class DrawingSession {
 	pendingFrame: string | null = $state(null)
 	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
-	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults })
+	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, brushes: [] })
 
 	/**
 	 * Set by the editor: handles a shortcut Obsidian would otherwise take (Ctrl+D deletes a paragraph,
