@@ -1,0 +1,100 @@
+/*
+	──────────────────────────────
+	          PDF passwords
+	──────────────────────────────
+	Adds a password (AES-256), removes a known one, and puts an original's encryption back onto a copy a
+	tool wrote: pdf-lib saves every document it decrypted WITHOUT encryption, so a tool that forgets
+	`reencryptLike` silently strips the password (Docs/PDFs (design).md → Changing the original).
+
+	→ KEY: keeping the permission limits (no printing, no copying…) needs the OWNER password. With only
+	  the open password, the copy keeps the open password and loses its limits: the owner password is set
+	  to the open password, so whoever opens it may do everything. That is what the design asks the dialog
+	  to say plainly; `keepsPermissions` tells the dialog which case it is.
+	→ NOTE: a copy is encrypted with the original's cipher when that is AES; an RC4 original (broken since
+	  2005) gets AES-256 instead.
+*/
+
+import { PDFDocument } from '@cantoo/pdf-lib'
+import { allPermissions, isOwnerPassword, openForWrite, readEncryption, type Cipher, type Permissions } from './load'
+
+/** An encrypted original's passwords, as far as they are known. */
+export interface Passwords {
+	/** The open password (may be empty for a file that opens without one). */
+	user: string
+	/** The owner (permissions) password, when the person gave it. */
+	owner?: string
+}
+
+/** What `addPassword` writes. */
+export interface PasswordOptions {
+	/** The password to open the file. */
+	userPassword: string
+	/** The password that lifts the limits; without one the limits are pointless, so all is allowed. */
+	ownerPassword?: string
+	/** What someone with the open password may do; everything when not given. */
+	permissions?: Partial<Permissions>
+}
+
+/** The cipher a copy gets: the original's when it is AES, AES-256 otherwise. */
+const copyCipher = (cipher: Cipher | 'unknown' | undefined): Cipher => (cipher === 'AES-128' ? 'AES-128' : 'AES-256')
+
+/**
+ * Encrypts a PDF with AES-256.
+ *
+ * @param bytes - the PDF; if it is already encrypted, `currentPassword` opens it first
+ * @param currentPassword - the existing open (or owner) password of an encrypted input
+ * @returns the encrypted copy
+ * @throws {PasswordError} when an encrypted input's password is missing or wrong
+ * @example const locked = await addPassword(bytes, { userPassword: 'open', ownerPassword: 'owner', permissions: { copying: false } })
+ */
+export async function addPassword(bytes: Uint8Array, options: PasswordOptions, currentPassword?: string): Promise<Uint8Array> {
+	const { doc } = await openForWrite(bytes, currentPassword)
+	const ownerPassword = options.ownerPassword || options.userPassword
+	// With no separate owner password, limits would be lifted by the open password itself: grant all.
+	const permissions = options.ownerPassword ? { ...allPermissions, ...options.permissions } : allPermissions
+	doc.encrypt({ userPassword: options.userPassword, ownerPassword, permissions, algorithm: 'AES-256' })
+	return doc.save()
+}
+
+/**
+ * Removes a PDF's password: the copy opens without one and has no limits.
+ *
+ * @param password - the open password or the owner password
+ * @throws {PasswordError} when the password is wrong
+ */
+export async function removePassword(bytes: Uint8Array, password: string): Promise<Uint8Array> {
+	const { doc } = await openForWrite(bytes, password)
+	return doc.save()
+}
+
+/**
+ * Whether a copy encrypted from these passwords keeps the original's permission limits: only when the
+ * owner password is known (and is not just the open password).
+ */
+export async function keepsPermissions(original: Uint8Array, passwords: Passwords): Promise<boolean> {
+	return !!passwords.owner && (await isOwnerPassword(original, passwords.owner, passwords.user))
+}
+
+/**
+ * Encrypts a tool's output the way the original was encrypted: the same open password, and the same
+ * permission limits when the owner password is known (else no limits; see the header).
+ *
+ * @param original - the encrypted PDF the tool started from; read only for its `/Encrypt` dictionary
+ * @param bytes - the tool's unencrypted output
+ * @returns `bytes` encrypted; `bytes` unchanged when the original wasn't encrypted
+ * @throws when the original uses certificate (public-key) security, which a password can't recreate
+ */
+export async function reencryptLike(original: Uint8Array, bytes: Uint8Array, passwords: Passwords): Promise<Uint8Array> {
+	const encryption = await readEncryption(original)
+	if (!encryption.encrypted) return bytes
+	if (encryption.cipher === 'unknown') throw new Error('The original is protected by certificates, not a password; it can only be saved as a new, unprotected PDF')
+	const ownerKnown = await keepsPermissions(original, passwords)
+	const doc = await PDFDocument.load(bytes, { updateMetadata: false, preserveXFA: true })
+	doc.encrypt({
+		userPassword: passwords.user,
+		ownerPassword: ownerKnown ? passwords.owner : passwords.user,
+		permissions: ownerKnown ? (encryption.permissions ?? allPermissions) : allPermissions,
+		algorithm: copyCipher(encryption.cipher)
+	})
+	return doc.save()
+}
