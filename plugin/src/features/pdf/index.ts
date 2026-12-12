@@ -50,6 +50,16 @@ export function registerPdf(plugin: OxidianPlugin): void {
 		}
 	})
 	plugin.addCommand({
+		id: 'toggle-pdf-sidebar',
+		name: 'Show or hide the PDF sidebar',
+		checkCallback: (checking) => {
+			const view = app.workspace.getActiveViewOfType(PdfView)
+			if (!view) return false
+			if (!checking) view.toggleSidebar()
+			return true
+		}
+	})
+	plugin.addCommand({
 		id: 'open-pdf-in-oxidian',
 		name: 'Open PDF in Oxidian',
 		checkCallback: (checking) => {

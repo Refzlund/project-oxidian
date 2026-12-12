@@ -4782,10 +4782,16 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 }
 
 
-/* PDFs: Oxidian's PDF view (`features/pdf`), the drawing editor over the PDF's pages. */
+/* PDFs: Oxidian's PDF view (`features/pdf`), the drawing editor over the PDF's pages, with the page sidebar
+   as the first item of its row (`view/sidebar`). */
+.oxidian-pdf-view {
+	display: flex;
+}
+
 .oxidian-pdf-editor {
 	position: relative;
-	width: 100%;
+	flex: 1 1 auto;
+	min-width: 0;
 	height: 100%;
 }
 

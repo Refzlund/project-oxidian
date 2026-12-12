@@ -11,7 +11,7 @@ import { mountDrawing } from '../../drawings/mount'
 import { DrawingSession, drawingOptions, registerShortcuts, type DrawingBackground, type DrawingCamera, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
 import { pdfPathForCompanion } from '../core/companion'
-import { rectToDisplay, type DisplayBox } from '../core/coords'
+import { displaySize, elementToCanvas, rectToDisplay, toUser, visibleBox, type DisplayBox } from '../core/coords'
 import { findInPages } from '../core/find'
 import { parseTarget } from '../core/link'
 import type { Companion, HighlightAnnotation, PageGeometry, PdfTarget, UserRect } from '../core/types'
@@ -19,7 +19,7 @@ import { PageLayer } from '../render/page-layer'
 import { hasCovers } from '../render/page-marks'
 import { matchRects, pageText, PageTexts, selectionRange } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
-import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, releaseDocument, resolveDestination } from '../render/pdfjs'
+import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, readOutline, releaseDocument, resolveDestination, type OutlineEntry } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { CompanionStore, type CompanionSource } from '../store/companion-store.svelte'
 import { fingerprintOf } from '../store/fingerprint'
@@ -28,6 +28,9 @@ import { arrange, inkOnCanvas, isInk, pageOfNew, samePages, storedFrom, type Arr
 import { PdfControls } from './controls.svelte'
 import { selectTextTool, ZoomArea } from './host-tools'
 import { bareKey } from './keys'
+import { PdfSidebarSource } from './pdf-sidebar-source.svelte'
+import { mountSidebar, type SidebarHandle } from './sidebar/mount'
+import type { OutlineItem, SidebarBookmark } from './sidebar/source'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { boxAround, targetPlace, type TargetPlace } from './targets'
@@ -42,8 +45,9 @@ import { watch } from './watch.svelte'
 	(`render/page-layer.ts`) and the PDF's companion note as its drawing (`store/companion-store.svelte.ts`):
 	ink is converted between each page's user space and the canvas (`canvas-elements.ts`), and the PDF's own
 	kinds (highlights, cleared areas) are drawn by the page layer. The page field, zoom and find are at the top,
-	and a display menu (layout, fit, the page look, the view's turn, *Room to write*). Opening a PDF never
-	writes anything.
+	and a display menu (layout, fit, the page look, the view's turn, *Room to write*); the page sidebar
+	(`sidebar/`, fed by `pdf-sidebar-source.svelte.ts`) is the first item of the pane's row. Opening a PDF
+	never writes anything.
 
 	→ KEY: the editor's host contract (`DrawingHost.background`, `hostTools`, `hiddenTools`, `paperAt`,
 	  `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
@@ -96,7 +100,14 @@ interface Opened {
 	source: CompanionSource
 	/** Stops following the store. */
 	unfollow: () => void
+	/** The PDF's outline, read once when the sidebar or a bookmark first asks. */
+	outline: Promise<OutlineItem[]> | null
+	/** The PDF's title and author, for source labels. */
+	meta: { title?: string; author?: string }
 }
+
+/** Where this device keeps the sidebar's width and whether it's shown (every PDF the same). */
+const sidebarMemoryKey = 'oxidian-pdf-sidebar'
 
 export class PdfView extends FileView implements FallbackView {
 	releasedTo: string | null = null
@@ -128,6 +139,10 @@ export class PdfView extends FileView implements FallbackView {
 	#shown = new Map<string, Shown>()
 	/** The read-only notice was shown for this PDF. */
 	#saidReadOnly = false
+	/** The page sidebar (pages, outline, bookmarks, notes), and what it reads. */
+	#sidebarEl: HTMLElement
+	#sidebar: SidebarHandle | null = null
+	#sidebarSource: PdfSidebarSource
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -188,7 +203,32 @@ export class PdfView extends FileView implements FallbackView {
 			this.#controls.openFind()
 			return false
 		})
+		this.#sidebarSource = new PdfSidebarSource({
+			goTo: (page, y) => this.#goTo(page, y ?? null),
+			goToTarget: (note) => {
+				this.#pendingTarget = note.target
+				void this.#applyPending()
+			},
+			outline: () => this.#outline(),
+			renderThumbnail: (page, canvas, width) => this.#renderThumbnail(page, canvas, width),
+			placeInView: () => this.#placeInView(),
+			pageTop: (page) => {
+				const geometry = this.#opened?.geometries[page - 1]
+				return geometry ? visibleBox(geometry)[3] : 0
+			},
+			topOf: (page, rect) => this.#topOf(page, rect),
+			linkpath: () => (this.file ? this.app.metadataCache.fileToLinktext(this.file, '', false) : ''),
+			labelMeta: () => ({ template: this.plugin.settings.data.pdf.sourceLabel, ...(this.#opened?.meta ?? {}), file: this.file?.name ?? '' }),
+			coreBookmark: (change, bookmark) => this.#coreBookmark(change, bookmark)
+		})
+		// Bookmark here (the design's Ctrl/Cmd+Shift+B).
+		this.scope.register(['Mod', 'Shift'], 'b', () => {
+			this.#sidebarSource.addBookmark()
+			return false
+		})
 		this.#status = this.contentEl.createDiv({ cls: 'oxidian-pdf-status' })
+		// (First in the row that holds the pages: the sidebar's column, or its drawer over them.)
+		this.#sidebarEl = this.contentEl.createDiv()
 		this.#editor = this.contentEl.createDiv({ cls: 'oxidian-pdf-editor' })
 	}
 
@@ -221,6 +261,7 @@ export class PdfView extends FileView implements FallbackView {
 		this.contentEl.addClass('oxidian-drawing-view', 'oxidian-pdf-view')
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit')
 		this.#placeControls()
+		this.#mountSidebar()
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		// Text is selected only with *Select text*: its presses reach the pages' text layer.
 		this.register(watch(() => this.#session.activeTool, (tool) => this.#opened?.layer.setTextSelection(tool === selectTextTool.id)))
@@ -247,6 +288,8 @@ export class PdfView extends FileView implements FallbackView {
 
 	async onClose(): Promise<void> {
 		await this.#close()
+		this.#sidebar?.destroy()
+		this.#sidebar = null
 		this.#unmountControls?.()
 		this.#unmountControls = null
 		this.#unmountEditor?.()
@@ -373,7 +416,10 @@ export class PdfView extends FileView implements FallbackView {
 			theme: this.#theme(),
 			keepPictures: this.plugin.settings.data.pdf.keepPictures,
 			mobile: Platform.isMobile,
-			onPage: (page) => (this.#controls.page = page)
+			onPage: (page) => {
+				this.#controls.page = page
+				this.#sidebarSource.currentPage = page
+			}
 		})
 		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)))
 		const source: CompanionSource = {
@@ -383,7 +429,7 @@ export class PdfView extends FileView implements FallbackView {
 			say: (message) => new Notice(message)
 		}
 		const store = CompanionStore.open(this.app, file, source)
-		const opened: Opened = { key, file, doc, layer, geometries: [], arrangement: { slots: [], matrices: [] }, stopGeometry: () => {}, texts, store, source, unfollow: () => {} }
+		const opened: Opened = { key, file, doc, layer, geometries: [], arrangement: { slots: [], matrices: [] }, stopGeometry: () => {}, texts, store, source, unfollow: () => {}, outline: null, meta: {} }
 		this.#opened = opened
 		try {
 			opened.stopGeometry = await readGeometries(doc, (geometries) => {
@@ -410,6 +456,13 @@ export class PdfView extends FileView implements FallbackView {
 		}
 		this.#controls.pages = doc.numPages
 		this.#controls.page = 1
+		this.#sidebarSource.store = store
+		this.#sidebarSource.pageCount = doc.numPages
+		this.#sidebarSource.currentPage = 1
+		void readMetadata(doc).then(
+			({ title, author }) => (opened.meta = { ...(title ? { title } : {}), ...(author ? { author } : {}) }),
+			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s title and author could not be read', error)
+		)
 		if (this.#backgroundEl) layer.mount(this.#backgroundEl)
 		layer.setTextSelection(this.#session.activeTool === selectTextTool.id)
 		this.#layout()
@@ -450,6 +503,7 @@ export class PdfView extends FileView implements FallbackView {
 		this.#controls.matches = 0
 		this.#controls.current = -1
 		this.#shown = new Map()
+		this.#sidebarSource.store = null
 		await opened.store.close(opened.source)
 	}
 
@@ -624,6 +678,7 @@ export class PdfView extends FileView implements FallbackView {
 	#applyLook(): void {
 		this.#opened?.layer.setLook(this.#mode(), this.#theme())
 		this.#controls.paper++
+		this.#sidebarSource.look++
 	}
 
 	/**
@@ -656,6 +711,12 @@ export class PdfView extends FileView implements FallbackView {
 		if (!opened) return
 		// New page sizes may leave every page where it was but change a page's matrix: always set again.
 		opened.arrangement = { slots: [], matrices: [] }
+		const rotation = this.#rotation()
+		this.#sidebarSource.aspects = opened.geometries.map((g) => {
+			const { w, h } = displaySize(g, rotation)
+			return h / w
+		})
+		this.#sidebarSource.look++
 		if (this.#arrange(opened) && this.#session.file === opened.file.path) this.#showAnnotations(opened)
 	}
 
@@ -981,6 +1042,15 @@ export class PdfView extends FileView implements FallbackView {
 			void unmount(controls)
 			if (zoom) void unmount(zoom)
 		}
+		// (On the undo and redo bar, before them, as the design's top left has it.)
+		const left = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-left .oxidian-drawing-bar') ?? this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-left')
+		if (left) {
+			const toggle = createEl('button', { cls: 'clickable-icon oxidian-pdf-sidebar-toggle', attr: { type: 'button', 'aria-label': 'Show or hide the sidebar: pages, outline, bookmarks and notes' } })
+			setIcon(toggle, 'lucide-panel-left')
+			toggle.addEventListener('click', () => this.toggleSidebar())
+			left.prepend(toggle)
+			this.register(() => toggle.remove())
+		}
 		const right = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-right') ?? centre
 		const button = createEl('button', { cls: 'clickable-icon oxidian-pdf-display', attr: { type: 'button', 'aria-label': 'Display: layout, fit, page colours, turn, room to write' } })
 		setIcon(button, 'lucide-sliders-horizontal')
@@ -1060,6 +1130,94 @@ export class PdfView extends FileView implements FallbackView {
 	#refit(): void {
 		if (this.#fit() !== 'free') this.#applyFit()
 		else this.#goTo(this.#controls.page, null)
+	}
+
+	/* ── The sidebar ─────────────────────────────────────────────────────── */
+
+	/** Shows or hides the page sidebar (the top-left button, the command), remembered on this device. */
+	toggleSidebar(): void {
+		const sidebar = this.#sidebar
+		if (!sidebar) return
+		sidebar.setOpen(!sidebar.open)
+		this.#rememberSidebar({ open: sidebar.open })
+	}
+
+	#mountSidebar(): void {
+		const saved = (this.app.loadLocalStorage(sidebarMemoryKey) ?? {}) as { width?: unknown; open?: unknown }
+		this.#sidebar = mountSidebar(this.#sidebarEl, {
+			source: this.#sidebarSource,
+			width: typeof saved.width === 'number' ? saved.width : 220,
+			open: typeof saved.open === 'boolean' ? saved.open : false,
+			onWidthChange: (width) => this.#rememberSidebar({ width }),
+			onOpenChange: (open) => this.#rememberSidebar({ open }),
+			container: this.contentEl
+		})
+	}
+
+	#rememberSidebar(change: { width?: number; open?: boolean }): void {
+		const saved = (this.app.loadLocalStorage(sidebarMemoryKey) ?? {}) as object
+		this.app.saveLocalStorage(sidebarMemoryKey, { ...saved, ...change })
+	}
+
+	/** The PDF's outline for the sidebar and bookmark names, destinations resolved; read once per PDF. */
+	#outline(): Promise<OutlineItem[]> {
+		const opened = this.#opened
+		if (!opened) return Promise.resolve([])
+		const item = (entry: OutlineEntry): OutlineItem => ({ title: entry.title, page: entry.target?.page ?? null, ...(entry.target?.top !== null && entry.target?.top !== undefined ? { y: entry.target.top } : {}), items: entry.children.map(item) })
+		opened.outline ??= readOutline(opened.doc).then((entries) => entries.map(item))
+		return opened.outline
+	}
+
+	/** A page's thumbnail for the sidebar: the page in its look, with its annotations. */
+	async #renderThumbnail(page: number, canvas: HTMLCanvasElement, width: number): Promise<void> {
+		const opened = this.#opened
+		if (!opened) throw new Error('No PDF is open')
+		const matrix = opened.arrangement.matrices[page - 1]
+		const ink = matrix ? opened.store.companion.annotations.filter((a) => isInk(a) && a.page === page && !a.unplaced).map((a) => elementToCanvas(a as unknown as DrawingElement, { x: 0, y: 0 }, matrix)) : []
+		await opened.layer.renderThumbnail(page, canvas, width, ink)
+	}
+
+	/** The page in view and the user-space height at the top of the view (where *Bookmark here* points). */
+	#placeInView(): { page: number; y: number } {
+		const page = this.#controls.page
+		const opened = this.#opened
+		const slot = opened?.arrangement.slots[page - 1]?.page
+		const matrix = opened?.arrangement.matrices[page - 1]
+		if (!opened || !slot || !matrix) return { page, y: 0 }
+		const top = (fitPadding - this.#camera.y) / this.#camera.zoom - slot.y
+		const shown = Math.min(Math.max(0, top), slot.h)
+		return { page, y: Math.round(toUser(matrix, { x: slot.w / 2, y: shown }).y) }
+	}
+
+	/** How far down its page a user-space rectangle starts, 0 at the top to 1 at the bottom. */
+	#topOf(page: number, rect: UserRect): number {
+		const opened = this.#opened
+		const matrix = opened?.arrangement.matrices[page - 1]
+		const slot = opened?.arrangement.slots[page - 1]?.page
+		if (!matrix || !slot?.h) return 0
+		return rectToDisplay(matrix, rect).y / slot.h
+	}
+
+	/**
+	 * A bookmark added or removed is added to or removed from Obsidian's core Bookmarks, when the settings ask
+	 * (`pdf.coreBookmarks`). Internal API (`internalPlugins`'s `bookmarks`): left alone when it isn't there.
+	 */
+	#coreBookmark(change: 'add' | 'remove', bookmark: SidebarBookmark): void {
+		const file = this.file
+		if (!file || !this.plugin.settings.data.pdf.coreBookmarks) return
+		type Item = { type?: string; path?: string; subpath?: string; title?: string }
+		const core = (this.app as unknown as { internalPlugins?: { getPluginById?(id: string): { enabled?: boolean; instance?: { items?: Item[]; addItem?(item: Item): void; removeItem?(item: Item): void } } | null } }).internalPlugins?.getPluginById?.('bookmarks')
+		const instance = core?.enabled ? core.instance : null
+		if (!instance) return
+		const subpath = `#page=${bookmark.page}&id=${bookmark.id}`
+		try {
+			if (change === 'add' && typeof instance.addItem === 'function') instance.addItem({ type: 'file', path: file.path, subpath, title: bookmark.name })
+			const old = instance.items?.find((item) => item.path === file.path && item.subpath === subpath)
+			if (change === 'remove' && old && typeof instance.removeItem === 'function') instance.removeItem(old)
+		} catch (error) {
+			// Obsidian's own Bookmarks changed shape: the PDF's bookmark stands without it.
+			console.error('[Oxidian] PDFs: Obsidian’s Bookmarks could not be changed', error)
+		}
 	}
 
 	/* ── The editor's host ───────────────────────────────────────────────── */

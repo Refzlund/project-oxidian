@@ -1,5 +1,6 @@
 import type { PdfThemeMode } from '../../../settings/settings'
 import { strokeCss } from '../../../shared/colors'
+import type { DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
 import { isScannedPage } from '../core/paper'
@@ -8,6 +9,7 @@ import { pageMarkShapes } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
 import { pictureRects, sizeOf } from './pictures'
+import { drawThumbnailMarks } from './thumbnail-marks'
 import { cssColour, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
 
@@ -285,6 +287,40 @@ export class PageLayer implements DrawingBackground {
 		this.#root?.remove()
 		this.#root = this.#world = null
 		this.#filter = null
+	}
+
+	/**
+	 * Draws a page's thumbnail (the sidebar's): the page in the current look, its highlights and cleared areas,
+	 * and its ink as thin outlines. Sizes the canvas: `cssWidth` times the device pixel ratio (1 on phones).
+	 * @param ink - the page's drawing elements in its display space (origin at its shown top-left)
+	 */
+	async renderThumbnail(page: number, canvas: HTMLCanvasElement, cssWidth: number, ink: readonly DrawingElement[]): Promise<void> {
+		const pdfPage = await this.#page(page - 1)
+		const rotation = this.#rotationOf(pdfPage, page - 1)
+		const base = pdfPage.getViewport({ scale: 1, rotation })
+		const ratio = this.options.mobile ? 1 : (canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1)
+		const scale = (cssWidth * ratio) / base.width
+		const viewport = pdfPage.getViewport({ scale, rotation })
+		const drawn = canvas.ownerDocument.createElement('canvas')
+		drawn.width = Math.ceil(viewport.width)
+		drawn.height = Math.ceil(viewport.height)
+		const drawContext = drawn.getContext('2d', { alpha: false })
+		if (!drawContext) throw new Error('No 2D canvas context')
+		await pdfPage.render({ canvasContext: drawContext, viewport, background: 'white', intent: 'display' }).promise
+
+		canvas.width = drawn.width
+		canvas.height = drawn.height
+		const context = canvas.getContext('2d')
+		if (!context) throw new Error('No 2D canvas context')
+		// The page's look (the same SVG filter as the pages), then the annotations in world units.
+		const filter = this.#filter && paperFilter(this.options.mode, this.options.theme) ? `url(#${this.#filterId})` : 'none'
+		context.filter = filter
+		context.drawImage(drawn, 0, 0)
+		drawn.width = drawn.height = 0
+		context.filter = 'none'
+		context.scale(scale, scale)
+		const matrix = this.matrixOf(page)
+		if (matrix) drawThumbnailMarks(context, pageMarkShapes(this.#annotations, page, matrix), ink, filter, this.options.theme.dark && this.options.mode === 'theme')
 	}
 
 	/** Drawing settings for this device. */
