@@ -22,7 +22,8 @@
     → KEY: the close question offers Close Obsidian (the owner's ask, 2026-12-12): setup asks each Obsidian
       window in this session to close, as its close box would, and goes on once none is left. It never
       forces Obsidian closed (that could lose work): when Obsidian is still open `CLOSE_GRACE` later, the
-      question says so and the person closes it. Another user's Obsidian is never touched.
+      question says so and the person closes it. Another user's Obsidian is never touched. The vaults it had
+      open are remembered first and reopen as before (vault_list.rs, `Reopen`).
 */
 
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ use crate::obsidian_release::{self, Asset, Checked, Scope};
 use crate::obsidian_version::{self, Version};
 use crate::places::Places;
 use crate::ui::{CloseAnswer, Step, StepState, Ui};
+use crate::vault_list::Reopen;
 use crate::win;
 
 /** The Obsidian the vault opens in, and what the finish screen says about it. */
@@ -43,9 +45,13 @@ pub struct Obsidian {
     pub old: Option<String>,
 }
 
-/** @description Installs, updates or keeps Obsidian (see the KEYs above). @returns the Obsidian to open */
-pub fn ensure(ui: &dyn Ui, places: &Places, agent: &ureq::Agent) -> Result<Obsidian> {
-    let machine = Machine { ui, places, agent, dir: places.temp.join(format!("oxidian-setup-{}", hex(&win::random_bytes::<6>()))) };
+/**
+ * @description Installs, updates or keeps Obsidian (see the KEYs above).
+ * @param reopen - where Close Obsidian remembers the vaults it closed (for the vault list setup writes)
+ * @returns the Obsidian to open
+ */
+pub fn ensure(ui: &dyn Ui, places: &Places, agent: &ureq::Agent, reopen: &Reopen) -> Result<Obsidian> {
+    let machine = Machine { ui, places, agent, reopen, dir: places.temp.join(format!("oxidian-setup-{}", hex(&win::random_bytes::<6>()))) };
     let Some(exe) = obsidian_app::find_installed(places) else {
         let exe = install(ui, places, &machine)?;
         return Ok(Obsidian { exe, old: None });
@@ -254,6 +260,16 @@ pub fn wait_for_obsidian_to_close(ui: &dyn Ui, running: impl Fn() -> bool, close
     wait_with_clock(ui, running, close, updating, Instant::now)
 }
 
+/**
+ * @description What Close Obsidian does: remembers the vaults Obsidian has open (so they reopen as before),
+ *   then asks Obsidian's windows to close (`obsidian_app::ask_to_close`).
+ */
+pub fn close_obsidian(places: &Places, reopen: &Reopen) {
+    // First: closing each window marks its vault not open in the list.
+    reopen.remember(&places.obsidian_json());
+    obsidian_app::ask_to_close(places);
+}
+
 /** How long Close Obsidian waits before the question says Obsidian didn't close (Obsidian saves first). */
 const CLOSE_GRACE: Duration = Duration::from_secs(10);
 
@@ -313,6 +329,7 @@ struct Machine<'a> {
     ui: &'a dyn Ui,
     places: &'a Places,
     agent: &'a ureq::Agent,
+    reopen: &'a Reopen,
     /** A new folder of setup's own for the installer, under the temp folder. */
     dir: PathBuf,
 }
@@ -335,7 +352,7 @@ impl Computer for Machine<'_> {
     }
 
     fn ask_obsidian_to_close(&self) {
-        obsidian_app::ask_to_close(self.places);
+        close_obsidian(self.places, self.reopen);
     }
 
     fn open_for_another_user(&self, exe: &Path) -> bool {
@@ -579,6 +596,55 @@ mod tests {
         wait_with_clock(&once, || stubborn.obsidian_running(), || stubborn.ask_obsidian_to_close(), false, clock).unwrap();
         assert_eq!(stubborn.events().iter().filter(|e| *e == "close Obsidian").count(), 1, "asked once, never forced");
         assert_eq!(*once.said.lock().unwrap(), ["asked", "asked", "didn't close", "asked"]);
+    }
+
+    /// A test sandbox's folders under `root` (no registry, no process list, nothing launched).
+    fn places(root: &Path) -> Places {
+        Places {
+            appdata: root.join("Roaming"),
+            local_appdata: root.join("Local"),
+            program_files: vec![root.join("Program Files")],
+            documents: root.join("Documents"),
+            temp: root.join("Temp"),
+            sandboxed: true,
+            dry_run: true,
+            unattended: false,
+            releases: String::new(),
+        }
+    }
+
+    /// Through the button: the vaults Obsidian had open when Close Obsidian closed it are open again in the
+    /// list setup writes, though Obsidian marked them closed as it quit; when the person closed Obsidian
+    /// themselves, Obsidian's own record stands.
+    #[test]
+    fn vaults_close_obsidian_closed_reopen_and_ones_the_person_closed_dont() {
+        for (answer, reopened) in [(CloseAnswer::CloseIt, true), (CloseAnswer::Waited, false)] {
+            let root = std::env::temp_dir().join(format!("oxidian-setup-reopen-flow-{}-{reopened}", std::process::id()));
+            let places = places(&root);
+            let list = places.obsidian_json();
+            std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+            std::fs::write(&list, r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\Mine","ts":1,"open":true}},"frame":"hidden"}"#).unwrap();
+
+            // Obsidian runs for one look, then has quit, marking its vault not open as its window closed.
+            let looks = Cell::new(0);
+            let running = || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 2 {
+                    std::fs::write(&list, r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\Mine","ts":1}},"frame":"hidden"}"#).unwrap();
+                }
+                looks.get() == 1
+            };
+            let reopen = Reopen::default();
+            wait_with_clock(&person(answer), running, || close_obsidian(&places, &reopen), false, Instant::now).unwrap();
+            crate::vault_list::register(&list, Path::new(r"C:\New"), &reopen.ids()).unwrap();
+
+            let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+            let mine = &written["vaults"]["aaaaaaaaaaaaaaaa"];
+            assert_eq!(mine.get("open") == Some(&serde_json::json!(true)), reopened, "{answer:?}: {written}");
+            assert_eq!(mine["ts"], 1, "else as Obsidian left it");
+            assert_eq!(written["frame"], "hidden");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]

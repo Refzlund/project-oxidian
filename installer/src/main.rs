@@ -112,9 +112,11 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     ui.step(Step::Vault, StepState::Done);
     progress.stop_if_cancelled()?;
 
-    let obsidian = obsidian_step::ensure(ui, places, &agent)?;
+    // The vaults Close Obsidian closes (on either close question) reopen as before (vault_list.rs).
+    let reopen = vault_list::Reopen::default();
+    let obsidian = obsidian_step::ensure(ui, places, &agent, &reopen)?;
     progress.stop_if_cancelled()?;
-    obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || { obsidian_app::ask_to_close(places); }, false)?;
+    obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || obsidian_step::close_obsidian(places, &reopen), false)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
     progress.close_cancel()?;
@@ -123,7 +125,7 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(&parent, &name) };
     progress.update(&format!("Writing the vault into {}", vault.display()), None);
     write_vault(&ready_vault, &vault)?;
-    let listed = vault_list::register(&places.obsidian_json(), &vault);
+    let listed = vault_list::register(&places.obsidian_json(), &vault, &reopen.ids());
     ui.step(Step::List, StepState::Done);
 
     finish(ui, places, &obsidian, &vault, &info, listed)
