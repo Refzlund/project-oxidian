@@ -383,8 +383,8 @@ describe('cell comments in the block', () => {
 	const commented = (): Spreadsheet => {
 		const s = emptySpreadsheet()
 		s.cells = [
-			// Keys out of order, as an edit may leave them.
-			{ comments: [{ thread: 'k3a9x2m1', x: ['right', -14], y: ['top', 6] }, { thread: 'q9w3e7rt' }], style: { bold: true }, input: '1200', cell: 'B3', sheet: 's1' },
+			// Keys out of order, as an edit may leave them, and a newer version's key, which goes after the known ones.
+			{ newer: 1, comments: [{ thread: 'k3a9x2m1', x: ['right', -14], y: ['top', 6] }, { thread: 'q9w3e7rt' }], style: { bold: true }, input: '1200', cell: 'B3', sheet: 's1' },
 			{ sheet: 's1', cell: 'C1', comments: [{ thread: 'only', future: 1 }] }
 		]
 		return s
@@ -393,7 +393,7 @@ describe('cell comments in the block', () => {
 	test('come after style, in a stable order', () => {
 		const text = serializeSheet(commented())
 		expect(text).toContain(
-			'{"sheet":"s1","cell":"B3","input":"1200","style":{"bold":true},"comments":[{"thread":"k3a9x2m1","x":["right",-14],"y":["top",6]},{"thread":"q9w3e7rt"}]}'
+			'{"sheet":"s1","cell":"B3","input":"1200","style":{"bold":true},"comments":[{"thread":"k3a9x2m1","x":["right",-14],"y":["top",6]},{"thread":"q9w3e7rt"}],"newer":1}'
 		)
 		expect(text).toContain('{"sheet":"s1","cell":"C1","comments":[{"thread":"only","future":1}]}')
 	})
