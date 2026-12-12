@@ -8,6 +8,8 @@ import { formatAnswer, formatValue, pendingJob, type Result } from './expression
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
 import { unitHover } from './unit-hover'
+import { answerWorking } from '../math/steps/answer-steps'
+import { workingLines } from '../math/steps/print'
 import { isNoRates } from '../math/units/currency'
 
 export const referenceClass = 'oxidian-ref'
@@ -66,10 +68,13 @@ export function noticeSpan(answer: Answer, text: string): HTMLElement {
 
 /**
  * What hovering an answer says beyond "insert it": how its unit names were read and its currency rates'
- * date (`unit-hover.ts`). Null when there is nothing to say.
+ * date (`unit-hover.ts`), and its steps when it has a working (`math/steps`). Null when there is nothing to say.
  */
 export function answerHover(answer: Answer): string | null {
-	return 'value' in answer.result ? unitHover(answer.query.expression) : null
+	if (!('value' in answer.result)) return null
+	const working = answer.jobs ? answerWorking(answer.jobs, answer.result.value) : null
+	const parts = [unitHover(answer.query.expression), working && workingLines(working).join('\n')].filter(Boolean)
+	return parts.length > 0 ? parts.join('\n\n') : null
 }
 
 /**

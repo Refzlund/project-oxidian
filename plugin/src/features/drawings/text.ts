@@ -1,6 +1,6 @@
 import { Component, MarkdownRenderer, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { answerClass, answerText, pendingAnswerElement, renderReference } from '../variables/render'
+import { answerClass, answerHover, answerText, pendingAnswerElement, renderReference } from '../variables/render'
 import { scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
@@ -80,7 +80,9 @@ export function renderDrawingText(
 					// answers, and "working…" or "gave up" for an answer still being worked out.
 					const answer = answers[Number(m[2])]
 					const text = answer ? answerText(answer) : null
-					if (text !== null) fragment.append(createSpan({ cls: answerClass, text }))
+					// The hover says what it says in a note: units read, steps worked.
+					const hover = answer && text !== null ? answerHover(answer) : null
+					if (text !== null) fragment.append(createSpan({ cls: answerClass, text, attr: hover ? { 'aria-label': hover } : {} }))
 					else if (answer) {
 						const pending = pendingAnswerElement(answer)
 						if (pending) fragment.append(pending)

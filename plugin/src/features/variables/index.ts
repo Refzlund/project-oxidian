@@ -7,6 +7,7 @@ import { argumentSeparator } from './argument-separator'
 import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { registerExactToggle } from './exact-toggle'
+import { registerStepsCommand } from './steps-command'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
 import { refreshVariables, variablesLivePreview } from './live-preview'
 import { variablesWidget } from './property-widget'
@@ -39,6 +40,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEditorSuggest(functionSuggest)
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
 	registerExactToggle(plugin)
+	registerStepsCommand(plugin, service)
 	registerSaveAgain(plugin, {
 		app: plugin.app,
 		saveNow: registerFrontmatterSync(plugin, service),
