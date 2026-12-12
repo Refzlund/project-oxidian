@@ -709,6 +709,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_database_that_cant_be_taken_back_says_so_and_keeps_the_first_cause() {
+        // Kills: create's failed undo returning only its own error.
+        use std::os::windows::fs::OpenOptionsExt;
+        let appdata = AppData::new("cantremove");
+        let log = appdata.db().join("000003.log");
+        let holder = Rc::new(RefCell::new(None));
+        let held = holder.clone();
+        let mut seams = Seams {
+            write: Box::new(move |file, bytes| {
+                // From the second write (the MANIFEST; the log's own handle is closed by then), the log is held
+                // open sharing nothing: the read-back can't read it, and the undo can't remove it.
+                if bytes.len() < 80 && held.borrow().is_none() {
+                    *held.borrow_mut() = Some(File::options().read(true).share_mode(0).open(&log)?);
+                }
+                real_write(file, bytes)
+            }),
+            ..Seams::default()
+        };
+        let failure = turn_on_plugins_with(&appdata.0, VAULT, &mut seams).unwrap_err().to_string();
+        holder.borrow_mut().take();
+        assert!(failure.contains("couldn't remove the Obsidian settings it had started to make"), "{failure}");
+        assert!(failure.contains("Couldn't read Obsidian's settings"), "keeps the first cause: {failure}");
+    }
+
+    #[test]
     fn a_database_that_appears_before_the_lock_is_left_alone() {
         // Kills: create's second look under the lock removed.
         let appdata = AppData::new("appears");
