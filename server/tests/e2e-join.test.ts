@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { installerFileName, JOIN_FILE, SERVER_REPO, LIMITS, parseInstallerFileName, type JoinFile, type JoinInfo } from '@oxidian/protocol';
 import { claimInvite, generateKeys, keysFrom } from '@oxidian/sync-client';
-import { online, until, World, type TestDevice } from './harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 import { startLocalServer } from '../src/local/server';
 
 /**
@@ -53,25 +53,65 @@ describe('join links for anyone', () => {
 		expect(basia.events.filter((e) => e.type === 'notice')).toHaveLength(before);
 	});
 
-	test("someone who isn't an admin can't make a link for another person, nor for a removed one", async () => {
+	test("someone who isn't an admin can't make a link for another person; nobody can for a removed or unknown one", async () => {
 		expect(await failCode(basia.engine.api.invite('device', false, undefined, { personId: arthur.info.personId }))).toBe('forbidden');
 		expect(await failCode(arthur.engine.api.invite('device', false, undefined, { personId: 'nobody' }))).toBe('not-found');
+		const gone = await claim(await arthur.engine.api.invite('person'), "Finn's laptop", { personName: 'Finn' });
+		await arthur.engine.api.removePerson(gone.personId);
+		expect(await failCode(arthur.engine.api.invite('device', false, undefined, { personId: gone.personId }))).toBe('not-found');
 	});
 
-	test('open links are listed (all to an admin, only their own to others) and can be cancelled', async () => {
+	test("a removed person's unused links stop working, links for others included", async () => {
+		const carlCode = await arthur.engine.api.invite('person', true);
+		const carl = await world.join(carlCode, 'Carl', "Carl's laptop", 'Carl');
+		await online(carl);
+		const forBasia = await carl.engine.api.invite('device', false, undefined, { personId: basia.info.personId });
+		const forNewcomer = await carl.engine.api.invite('person');
+		expect((await page(forBasia, 'info')).status).toBe(200);
+		const carlsIds = (await carl.engine.api.openInvites()).map((i) => i.id);
+		await arthur.engine.api.removePerson(carl.info.personId);
+		// Gone from the list too, not just refused when used.
+		const left = (await arthur.engine.api.openInvites()).map((i) => i.id);
+		expect(carlsIds.filter((id) => left.includes(id))).toEqual([]);
+		expect((await page(forBasia, 'info')).status).toBe(409);
+		expect(await failCode(claim(forBasia, 'Sneaky laptop'))).toBe('invite-used');
+		expect(await failCode(claim(forNewcomer, 'Sneaky laptop', { personName: 'Carl again' }))).toBe('invite-used');
+		// A link made before the removal and kept out of `remove`'s reach (written straight in) is refused too.
+		const people = core()['people'];
+		const late = 'LateLinkFromCarl123456';
+		core()['sql'].run("INSERT INTO invites (code, kind, person_id, admin, created_by, expires) VALUES (?, 'device', ?, 0, ?, ?)", late, basia.info.personId, carl.info.personId, Number.MAX_SAFE_INTEGER);
+		expect(people.peek(late)).toBeNull();
+		expect(await failCode(claim(late, 'Sneaky laptop'))).toBe('invite-used');
+		await offline(carl);
+	});
+
+	test("open links are listed (all to an admin, only their own to others); a code goes only to its maker", async () => {
 		const mine = await basia.engine.api.invite('device');
 		const admins = await arthur.engine.api.invite('device', false, undefined, { personId: basia.info.personId });
-		const forArthur = (await arthur.engine.api.openInvites()).map((i) => i.code);
-		expect(forArthur).toEqual(expect.arrayContaining([mine, admins]));
-		const forBasia = (await basia.engine.api.openInvites()).map((i) => i.code);
-		expect(forBasia).toContain(mine);
-		expect(forBasia).not.toContain(admins);
-		// Basia can't cancel Arthur's; Arthur, an admin, can cancel Basia's.
+		const forArthur = await arthur.engine.api.openInvites();
+		const ownId = (await basia.engine.api.openInvites()).find((i) => i.code === mine)!.id;
+		const basiasOwn = forArthur.find((i) => i.id === ownId)!;
+		// Arthur sees Basia's own link, but not its code: with it he could join as her and she'd never be told.
+		expect(basiasOwn).toMatchObject({ personId: basia.info.personId });
+		expect(basiasOwn.code).toBeUndefined();
+		expect(JSON.stringify(forArthur)).not.toContain(mine);
+		expect(forArthur.map((i) => i.code)).toContain(admins);
+		const forBasia = await basia.engine.api.openInvites();
+		expect(forBasia.map((i) => i.code)).toContain(mine);
+		expect(JSON.stringify(forBasia)).not.toContain(admins);
+		// Basia can't cancel Arthur's; Arthur, an admin, cancels Basia's by its id.
 		expect(await failCode(basia.engine.api.cancelInvite(admins))).toBe('forbidden');
-		await arthur.engine.api.cancelInvite(mine);
+		await arthur.engine.api.cancelInvite(basiasOwn.id);
 		await arthur.engine.api.cancelInvite(admins);
 		expect(await failCode(claim(mine, 'x'))).toBe('invite-used');
-		expect((await arthur.engine.api.openInvites()).map((i) => i.code)).not.toContain(mine);
+		expect((await arthur.engine.api.openInvites()).map((i) => i.id)).not.toContain(basiasOwn.id);
+	});
+
+	test("someone who isn't an admin sees everyone's names but only their own devices", async () => {
+		const { people, devices } = await basia.engine.api.people();
+		expect(people.map((p) => p.name)).toContain('Arthur');
+		expect(devices.length).toBeGreaterThan(0);
+		expect(devices.every((d) => d.personId === basia.info.personId)).toBe(true);
 	});
 
 	test("a new person's link lasts a week; a device link lasts a day", async () => {
@@ -125,11 +165,8 @@ describe('the join page', () => {
 		expect(info.personName).toBeUndefined();
 		const widget = await arthur.engine.api.invite('widget', false, ['Lists']);
 		expect((await page(widget, 'info')).status).toBe(409);
-		const recovery = (await arthur.engine.api.createRecovery()).code;
-		expect((await page(recovery.slice(0, 64), 'info')).status).toBe(409);
-		await arthur.engine.api.cancelRecovery();
 		expect((await page('NoSuchCode123', 'info')).status).toBe(409);
-		// A vault that doesn't exist never wakes anything, and reads the same.
+		// A vault that doesn't exist reads the same.
 		expect((await fetch(`${world.server.url}/join/nope/${code}/info`)).status).toBe(409);
 	});
 
@@ -243,6 +280,19 @@ describe('the companion app joining with a join link', () => {
 		const widget = await arthur.engine.api.invite('widget', false, ['Lists']);
 		expect(await failCode(claim(widget, 'phone', { phone: true }))).toBe('bad-request');
 		expect((await claim(widget, 'Real widget')).folders).toEqual(['Calendar', 'Lists']);
+		const recovery = (await basia.engine.api.createRecovery()).code;
+		expect(await failCode(claim(recovery, 'phone', { phone: true }))).toBe('bad-request');
+		expect((await claim(recovery, "Basia's spare")).personId).toBe(basia.info.personId);
+	});
+
+	test("a phone vault from someone else's link tells the person when the vault joins too", async () => {
+		const notices = () => basia.events.filter((e) => e.type === 'notice').map((e) => e.value as { deviceName: string; by?: string });
+		const before = notices().length;
+		const app = await claim(await arthur.engine.api.invite('device', false, undefined, { personId: basia.info.personId }), 'Phone app', { phone: true });
+		await until(() => notices().length === before + 1);
+		await claim(app.vaultCode!, 'Phone vault');
+		await until(() => notices().length === before + 2);
+		expect(notices().slice(-2)).toMatchObject([{ deviceName: 'Phone app', by: 'Arthur' }, { deviceName: 'Phone vault', by: 'Arthur' }]);
 	});
 });
 

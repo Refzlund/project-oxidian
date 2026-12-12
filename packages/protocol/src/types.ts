@@ -186,7 +186,13 @@ export type InviteKind = 'person' | 'device' | 'widget';
 
 /** An invite that hasn't been used and hasn't expired, as listed in settings (to its maker, or to any admin). */
 export interface OpenInvite {
-	code: string;
+	/** Names the invite to `cancelInvite`; can't be used to join. */
+	id: string;
+	/**
+	 * The code, only for whoever made the invite. An admin listing someone else's invite gets no code: with a
+	 * person's own link an admin could join as them, and the person wouldn't be told.
+	 */
+	code?: string;
 	kind: InviteKind;
 	/** Who it adds a device to; null for a new person. */
 	personId: PersonId | null;

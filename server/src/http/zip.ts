@@ -2,8 +2,8 @@
 	──────────────────────────────
 	          Zip writer
 	──────────────────────────────
-	A tiny "stored" (uncompressed) zip writer for the join page's ready-made vault. Plugin code is a few
-	hundred KB, so compression would save little and cost Worker CPU; every unzip tool reads stored entries.
+	A tiny "stored" (uncompressed) zip writer for the join page's ready-made vault. It holds Oxidian's
+	code (about 5 MB): deflating it would cost Worker CPU on every download, and every unzip tool reads stored entries.
 
 	→ NOTE: no zip64, so the whole archive must stay under 4 GB (it is a few MB at most).
 	→ GOTCHA: names are UTF-8 with the language-encoding flag (bit 11) set, or Windows Explorer shows a
@@ -30,7 +30,8 @@ const CRC_TABLE = (() => {
 /** @description CRC-32 (IEEE), as zip stores it. */
 export function crc32(bytes: Uint8Array): number {
 	let c = 0xffffffff;
-	for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+	// An indexed loop: `for…of` over a typed array is several times slower, and this runs over ~5 MB per download.
+	for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
 	return (c ^ 0xffffffff) >>> 0;
 }
 

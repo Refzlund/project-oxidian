@@ -944,9 +944,11 @@ export class VaultCore {
 		this.people.cancelRecovery(this.people.authorize(p));
 	}
 
+	/** Everyone in the vault; devices (with when each was last seen) are everyone's for an admin, else the caller's own. */
 	listPeople(p: Principal) {
-		this.people.authorize(p);
-		return this.people.list();
+		const reader = this.people.authorize(p);
+		const all = this.people.list();
+		return reader.admin ? all : { people: all.people, devices: all.devices.filter((d) => d.personId === reader.person) };
 	}
 
 	revokeDevice(p: Principal, deviceId: string): void {

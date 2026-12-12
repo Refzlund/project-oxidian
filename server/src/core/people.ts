@@ -29,6 +29,8 @@ interface DeviceRow {
 }
 
 const RECOVERY = 'rh:';
+/** `OpenInvite.id`: the invite's row, prefixed so it can't be mistaken for a code. */
+const INVITE_ID = 'i';
 
 export interface Joined {
 	personId: string;
@@ -113,25 +115,41 @@ export class People {
 		return code;
 	}
 
-	/** Unused, unexpired invites (never recovery links): all of them for an admin, otherwise the caller's own. */
+	/**
+	 * Unused, unexpired invites (never recovery links): all of them for an admin, otherwise the caller's own.
+	 * The code itself goes only to whoever made the invite. An admin sees everyone else's only by `id`, enough to
+	 * cancel it: with another person's own code an admin could join as them, and no notice would tell them (the
+	 * notice fires only for links someone else made, see `claim`).
+	 */
 	openInvites(reader: Reader): OpenInvite[] {
 		return this.sql
-			.all<{ code: string; kind: InviteKind; person_id: string | null; expires: number; created: number | null }>(
-				`SELECT code, kind, person_id, expires, created FROM invites
+			.all<{ id: number; code: string; kind: InviteKind; person_id: string | null; created_by: string; expires: number; created: number | null }>(
+				`SELECT rowid AS id, code, kind, person_id, created_by, expires, created FROM invites
 				 WHERE kind != 'recovery' AND used = 0 AND expires >= ? AND (? = 1 OR created_by = ?) ORDER BY created`,
 				this.now(),
 				reader.admin ? 1 : 0,
 				reader.person
 			)
-			.map((r) => ({ code: r.code, kind: r.kind, personId: r.person_id, expires: r.expires, created: r.created ?? 0 }));
+			.map((r) => {
+				const open: OpenInvite = { id: INVITE_ID + r.id, kind: r.kind, personId: r.person_id, expires: r.expires, created: r.created ?? 0 };
+				if (r.created_by === reader.person) open.code = r.code;
+				return open;
+			});
 	}
 
-	/** Cancels an unused invite. Its maker or an admin may; a recovery link is cancelled with `cancelRecovery`. */
-	cancelInvite(reader: Reader, code: string): void {
-		const row = this.sql.all<{ created_by: string }>("SELECT created_by FROM invites WHERE code = ? AND kind != 'recovery' AND used = 0", code)[0];
+	/**
+	 * Cancels an unused invite, named by its code or by its `OpenInvite.id`. Its maker or an admin may; a recovery
+	 * link is cancelled with `cancelRecovery`.
+	 */
+	cancelInvite(reader: Reader, codeOrId: string): void {
+		const byId = /^i\d{1,15}$/.test(codeOrId);
+		const row = this.sql.all<{ id: number; created_by: string }>(
+			`SELECT rowid AS id, created_by FROM invites WHERE ${byId ? 'rowid' : 'code'} = ? AND kind != 'recovery' AND used = 0`,
+			byId ? Number(codeOrId.slice(INVITE_ID.length)) : codeOrId
+		)[0];
 		if (!row) throw new SyncError('not-found');
 		if (row.created_by !== reader.person && !reader.admin) throw new SyncError('forbidden');
-		this.sql.run('DELETE FROM invites WHERE code = ?', code);
+		this.sql.run('DELETE FROM invites WHERE rowid = ?', row.id);
 	}
 
 	/**
@@ -143,7 +161,7 @@ export class People {
 			"SELECT kind, person_id, created_by, expires, used, vault_name FROM invites WHERE code = ? AND kind IN ('person', 'device')",
 			code
 		)[0];
-		if (!r || r.used || r.expires < this.now()) return null;
+		if (!r || r.used || r.expires < this.now() || this.person(r.created_by)?.removed) return null;
 		const person = r.person_id ? this.person(r.person_id) : null;
 		if (r.person_id && (!person || person.removed)) return null;
 		const info: JoinInfo = {
@@ -255,6 +273,8 @@ export class People {
 					: undefined);
 			if (invite?.kind === 'recovery') code = RECOVERY + recoveryHash;
 			if (!invite || invite.used || invite.expires < this.now()) throw new SyncError('invite-used');
+			// A removed person's links die with them (`remove` deletes them; this covers any made in between).
+			if (invite.kind !== 'recovery' && this.person(invite.created_by)?.removed) throw new SyncError('invite-used');
 			// Checked before the code is used up, so a wrong client doesn't spend it.
 			if (phone && invite.kind !== 'person' && invite.kind !== 'device') throw new SyncError('bad-request');
 			this.sql.run('UPDATE invites SET used = 1 WHERE code = ?', code);
@@ -403,6 +423,8 @@ export class People {
 		if (!this.person(personId)) throw new SyncError('not-found');
 		this.sql.run('UPDATE people SET removed = 1 WHERE person_id = ?', personId);
 		this.sql.run('UPDATE devices SET revoked = 1 WHERE person_id = ?', personId);
+		// Their unused links go too (a removed admin's links for others would otherwise still add devices).
+		this.sql.run("DELETE FROM invites WHERE created_by = ? AND used = 0 AND kind != 'recovery'", personId);
 	}
 
 	others(personId: string): string[] {
