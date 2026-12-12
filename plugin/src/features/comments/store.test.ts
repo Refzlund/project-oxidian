@@ -140,15 +140,19 @@ test('resolve and reopen change the thread state', async () => {
 	expect(file.byId.get('id000001')?.resolved).toBe(false)
 })
 
-test('editing your own message: one edit replacing that line in place, outside undo', async () => {
+test('editing your own message: one edit replacing that whole line, its ending included, outside undo', async () => {
 	const { fake, file } = await withThread()
 	const before = fake.host.text()
 	expect((await file.editOwn(fake.host, 'id000002', 'Started <here>')).ok).toBe(true)
 	const [{ change, edits }] = fake.writes
 	expect(change.undoable).toBe(false)
 	expect(edits).toHaveLength(1)
-	expect(lineCount(edits[0], before)).toEqual({ removed: 0, inserted: 0 })
-	expect(before.slice(edits[0].from, edits[0].to)).toContain('"id":"id000002"')
+	// (The whole line, ending included, as `replaceLine` writes it: a line in, a line out.)
+	expect(lineCount(edits[0], before)).toEqual({ removed: 1, inserted: 1 })
+	const replaced = before.slice(edits[0].from, edits[0].to)
+	expect(replaced).toContain('"id":"id000002"')
+	expect(replaced.split('\n').filter(Boolean)).toHaveLength(1)
+	expect(edits[0].from === 0 || before[edits[0].from - 1] === '\n').toBe(true)
 	const message = file.byId.get('id000001')!.messages[0]
 	expect([message.text, message.edited]).toEqual(['Started <here>', '2026-12-12T10:00:00.000Z'])
 })

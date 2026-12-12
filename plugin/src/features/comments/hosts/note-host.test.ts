@@ -2,7 +2,9 @@ import { describe, expect, mock, test } from 'bun:test'
 import { StateField } from '@codemirror/state'
 import { Window } from 'happy-dom'
 import { startThread, reply } from '@oxidian/comments/ops'
-import { appendLines, readLines } from '@oxidian/comments/section'
+import { foldThreads } from '@oxidian/comments/fold'
+import { appendLines, findSections, readLines } from '@oxidian/comments/section'
+import { anchoredThreads } from '../anchored'
 import { defaultSettings } from '../../../settings/settings'
 import type { CommentWrite, Draft } from '../host'
 
@@ -95,6 +97,9 @@ function select(view: View, word: string) {
 	view.dispatch({ selection: { anchor: from, head: from + word.length } })
 }
 
+/** A note's text with the empty comments section a first comment leaves behind when it is undone. */
+const EMPTY_SECTION_AFTER = (text: string) => `${text}\n\n<!-- oxidian-comments\n-->\n`
+
 /** The write the store makes for a new thread (`FileThreads.start`). */
 function startWrite(draft: Draft, text: string): { write: CommentWrite; thread: string } {
 	const { threadId, lines } = startThread(me, text, '2026-12-12T10:00:00.000Z', makeId)
@@ -127,8 +132,9 @@ describe('adding a comment', () => {
 		expect(readLines(text).map((line) => line.type)).toEqual(['thread', 'message'])
 		expect(host.text()).toBe(text)
 
+		// The tags and the thread's lines go in one step; the empty section it needed stays (outside undo).
 		undo(view)
-		expect(view.state.doc.toString()).toBe('Hello world')
+		expect(view.state.doc.toString()).toBe(EMPTY_SECTION_AFTER('Hello world'))
 		view.destroy()
 	})
 
@@ -210,13 +216,60 @@ describe('a reply stays out of undo', () => {
 			expect(text).toContain('A reply')
 		}
 
-		// The comment itself: one more step takes back its tags and its first lines together. (The reply, never in
-		// undo, is left behind without its section: see the unit's report.)
+		// The comment itself: one more step takes back its tags and its first lines together; the reply stays, in a
+		// section that still reads.
 		undoManager.undo()
-		expect(view.state.doc.toString().startsWith('Hello world')).toBe(true)
-		expect(view.state.doc.toString()).not.toContain('<oc-')
-		expect(view.state.doc.toString()).not.toContain('First')
-		expect(theirText()).not.toContain('First')
+		expectDetachedWithReply(view.state.doc.toString(), thread)
+		expectDetachedWithReply(theirText(), thread)
+		view.destroy()
+	})
+})
+
+/** The note after undoing a comment someone replied to: no tag, a readable section, the thread detached with the reply. */
+function expectDetachedWithReply(text: string, thread: string) {
+	expect(text.split('\n')[0]).toBe('Hello world')
+	expect(anchoredThreads(text).has(thread)).toBe(false)
+	expect(findSections(text)).toHaveLength(1)
+	expect(text.split('\n').filter((line) => line.startsWith('{'))).toHaveLength(readLines(text).length)
+	const folded = foldThreads(readLines(text))
+	expect(folded.map((t) => [t.id, t.messages.map((m) => m.text)])).toEqual([[thread, ['A reply']]])
+}
+
+describe('undoing a comment after a reply', () => {
+	test('without sync: the tag and the first lines go; the reply stays in a readable section, its thread detached', async () => {
+		const { view, drafts } = noteEditor('Hello world')
+		const host = await hostOf(view)
+		select(view, 'world')
+		addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		const { write, thread } = startWrite(drafts[0], 'First')
+		await host.write(write)
+		await host.write(replyWrite(thread, 'A reply'))
+
+		undo(view)
+		expectDetachedWithReply(view.state.doc.toString(), thread)
+		view.destroy()
+	})
+
+	test('with sync: the same on both devices, through the Y.Text', async () => {
+		const mine = new Y.Doc()
+		const theirs = new Y.Doc()
+		mine.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(theirs, update, 'remote'))
+		theirs.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(mine, update, 'remote'))
+		const ytext = mine.getText('note')
+		ytext.insert(0, 'Hello world')
+		const undoManager = new Y.UndoManager(ytext)
+		const { view, drafts } = noteEditor('Hello world', { ytext, undo: undoManager })
+		const host = await hostOf(view)
+
+		select(view, 'world')
+		addComment(view, { draft: (_h, d) => drafts.push(d), tell: () => {}, settings: () => defaultSettings.comments })
+		const { write, thread } = startWrite(drafts[0], 'First')
+		await host.write(write)
+		await host.write(replyWrite(thread, 'A reply'))
+
+		undoManager.undo()
+		expectDetachedWithReply(view.state.doc.toString(), thread)
+		expectDetachedWithReply(theirs.getText('note').toString(), thread)
 		view.destroy()
 	})
 })

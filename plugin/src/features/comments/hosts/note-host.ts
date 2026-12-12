@@ -1,8 +1,8 @@
 import { isolateHistory } from '@codemirror/commands'
-import { RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension } from '@codemirror/state'
+import { ChangeSet, RangeSetBuilder, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { foldThreads } from '@oxidian/comments/fold'
-import { endsInsideCodeFence, readLines } from '@oxidian/comments/section'
+import { endsInsideCodeFence, findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
 import type { CommentsSettings } from '../../../settings/settings'
 import { commentThreadAction } from '../../formatting/format-bar'
 import { commentsEvent } from '../../formatting/format-section'
@@ -158,10 +158,9 @@ export function highlightDecorations(state: EditorState, settings: CommentsSetti
  *   is written then
  */
 export function writeToEditor(view: EditorView, change: CommentWrite, ports: Pick<NoteHostPorts, 'writeUntracked' | 'startUndoStep'>): void {
-	const { state } = view
-	const section: TextEdit[] = [...change.section(state.doc.toString())]
+	let { state } = view
 	if (!change.undoable) {
-		ports.writeUntracked(view, section)
+		ports.writeUntracked(view, [...change.section(state.doc.toString())])
 		return
 	}
 
@@ -176,6 +175,20 @@ export function writeToEditor(view: EditorView, change: CommentWrite, ports: Pic
 	} else if (change.anchor?.kind === 'remove') {
 		anchor = anchorRemovals(state.field(anchorField), change.anchor.thread)
 	}
+
+	// The note's first comment: the empty section goes in first, outside undo, so undoing the comment takes back
+	// only its tags and its own lines. A reply written meanwhile then stays inside a section that still reads
+	// (its thread detached), never a bare line of JSON in the note.
+	const before = state.doc.toString()
+	if (change.anchor?.kind === 'add' && !findSections(before).length && change.section(before).length) {
+		const wrapper = newSectionEdit(before, [])
+		const moved = ChangeSet.of(anchor, state.doc.length).map(ChangeSet.of([wrapper], state.doc.length), true)
+		ports.writeUntracked(view, [wrapper])
+		state = view.state
+		anchor = []
+		moved.iterChanges((from, to, _fromB, _toB, inserted) => anchor.push({ from, to, insert: inserted.toString() }))
+	}
+	const section: TextEdit[] = [...change.section(state.doc.toString())]
 	if (!anchor.length && !section.length) return
 
 	const [first, ...rest] = commentSpecs(state, anchor, section)
