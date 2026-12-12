@@ -1,0 +1,140 @@
+import { expect, test } from 'bun:test'
+import { History } from '../../drawings/edit'
+import type { DrawingElement } from '../../drawings/model'
+import type { DrawingSession } from '../../drawings/session.svelte'
+import { emptyCompanion } from '../core/companion'
+import type { Companion, InkAnnotation, PageGeometry } from '../core/types'
+import { arrange, movedWith, pageMoves } from './canvas-elements'
+import { EditorBridge } from './editor-bridge'
+import type { OpenedPdf } from './opened-pdf.svelte'
+
+const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
+const stroke = (id: string, page: number, x: number, y: number): InkAnnotation => ({ id, type: 'stroke', page, map: 0, x, y, w: 20, h: 10, points: [[0, 0, 0.5], [20, 10, 0.5]] }) as InkAnnotation
+
+/**
+ * The editor as far as the bridge sees it: its elements and undo history, `relocate` as `Drawing.svelte` does
+ * it, and a commit that records the state before (as the editor's `commit`).
+ */
+function fakeEditor() {
+	const history = new History<DrawingElement[]>()
+	const editor = {
+		elements: [] as DrawingElement[],
+		history,
+		given: 0,
+		session: null as unknown as DrawingSession
+	}
+	const session = {
+		file: 'Paper.pdf',
+		get drawing() {
+			return { version: 1, elements: editor.elements }
+		},
+		set drawing(drawing: { version: number; elements: DrawingElement[] }) {
+			// Given the drawing again: the editor clears its history, as `Drawing.svelte` does.
+			editor.given++
+			editor.elements = drawing.elements
+			history.clear()
+		},
+		relocate(move: (el: DrawingElement) => DrawingElement) {
+			const moveAll = (list: DrawingElement[]) => list.map(move)
+			history.map(moveAll)
+			editor.elements = moveAll(editor.elements)
+		}
+	}
+	editor.session = session as unknown as DrawingSession
+	return editor
+}
+
+/** A PDF of `n` letter pages open with a companion holding `annotations`. */
+function openedWith(n: number, annotations: InkAnnotation[]) {
+	let companion: Companion = { ...emptyCompanion(), annotations }
+	const store = {
+		exists: true,
+		get companion() {
+			return companion
+		},
+		change(edit: (c: Companion) => Companion) {
+			companion = edit(companion)
+			return true
+		}
+	}
+	const opened = {
+		file: { path: 'Paper.pdf' },
+		geometries: Array.from({ length: n }, () => letter),
+		arrangement: { slots: [], matrices: [] },
+		layer: { setLayout() {}, setAnnotations() {} },
+		store
+	}
+	return opened as unknown as OpenedPdf
+}
+
+function bridgeFor(editor: ReturnType<typeof fakeEditor>) {
+	return new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused() {} })
+}
+
+test('pages move with the elements on them, and nothing else moves', () => {
+	const before = arrange([letter, letter], 0, { mode: 'column' }, []).slots
+	const after = before.map((slot, i) => (i === 1 ? { ...slot, page: { ...slot.page, y: slot.page.y + 50 } } : slot))
+	const moves = pageMoves(before, after)
+	expect([...moves]).toEqual([[2, { dx: 0, dy: 50 }]])
+	const el = { id: 'a', type: 'rectangle', x: 1, y: 2, w: 3, h: 4 } as DrawingElement
+	expect(movedWith(el, 2, moves)).toMatchObject({ x: 1, y: 52 })
+	expect(movedWith(el, 1, moves)).toBe(el)
+	expect(movedWith(el, undefined, moves)).toBe(el)
+})
+
+test('writing below page 1 pushes page 2 down: its ink moves with it and the undo history is kept', () => {
+	const onPage2 = stroke('s2', 2, 100, 700)
+	const editor = fakeEditor()
+	const bridge = bridgeFor(editor)
+	const opened = openedWith(2, [onPage2])
+	bridge.layout(opened)
+	expect(editor.given).toBe(1)
+	const page1 = opened.arrangement.slots[0].page
+	const page2Top = opened.arrangement.slots[1].page.y
+	const [s2] = editor.elements
+
+	// A stroke started just under page 1 and running 60 pt down: page 1's slot grows over page 2's place.
+	const drawn = bridge.created(opened, { id: 'n1', type: 'stroke', x: page1.x + 100, y: page1.y + page1.h + 2, w: 20, h: 60, points: [[0, 0, 0.5], [20, 60, 0.5]] } as DrawingElement)
+	expect(drawn).toMatchObject({ page: 1 })
+	editor.history.push(editor.elements)
+	editor.elements = [...editor.elements, drawn]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+
+	const dy = opened.arrangement.slots[1].page.y - page2Top
+	expect(dy).toBeGreaterThan(0)
+	// Not given the drawing again: moved, history kept.
+	expect(editor.given).toBe(1)
+	expect(editor.history.canUndo).toBe(true)
+	const [movedS2, n1] = editor.elements
+	expect(movedS2.y).toBe(s2.y + dy)
+	expect(n1).toBe(drawn)
+	// Undo brings back the state before the stroke, with page 2's ink where page 2 is now.
+	const undone = editor.history.undo(editor.elements)!
+	expect(undone).toHaveLength(1)
+	expect(undone[0]).toBe(movedS2)
+
+	// A later change elsewhere saves page 2's stroke exactly as it was read (the same stored object).
+	editor.elements = [movedS2, { ...n1, stroke: 'red' } as DrawingElement]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+	expect(opened.store.companion.annotations.find((a) => a.id === 's2')).toBe(onPage2)
+})
+
+test('a change of layout moves the elements with their pages too; a turn gives the editor the drawing again', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, deviceRoom: () => undefined, refused() {} })
+	let options = { rotation: 0, mode: 'column' as 'column' | 'spread', roomToWrite: 0 }
+	const opened = openedWith(2, [stroke('s2', 2, 100, 700)])
+	bridge.layout(opened)
+	editor.history.push([])
+	const [before] = editor.elements
+	options = { ...options, mode: 'spread' }
+	bridge.layout(opened, false)
+	expect(editor.given).toBe(1)
+	expect(editor.history.canUndo).toBe(true)
+	const slot = opened.arrangement.slots[1].page
+	// Still 100 pt from page 2's left edge, 92 pt below its top (792 − 700).
+	expect({ dx: editor.elements[0].x - slot.x, dy: editor.elements[0].y - slot.y }).toEqual({ dx: 100, dy: 92 - before.h })
+	options = { ...options, rotation: 90 }
+	bridge.layout(opened, false)
+	expect(editor.given).toBe(2)
+})

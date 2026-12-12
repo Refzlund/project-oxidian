@@ -177,6 +177,16 @@ export class History<T> {
 		return next
 	}
 
+	/**
+	 * Changes every state held for undo and redo, keeping their order: what moved under the elements (a PDF's
+	 * pages making room) moves them too, so undoing puts things back where they now belong.
+	 * @param change - returns the state as it is now; may return the same state when nothing in it moved
+	 */
+	map(change: (state: T) => T) {
+		this.#past = this.#past.map(change)
+		this.#future = this.#future.map(change)
+	}
+
 	get canUndo() {
 		return this.#past.length > 0
 	}

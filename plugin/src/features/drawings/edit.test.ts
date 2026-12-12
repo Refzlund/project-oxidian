@@ -82,6 +82,20 @@ describe('editing', () => {
 		h.push(5)
 		expect(h.canRedo).toBe(false)
 	})
+
+	test('history moved with what is under it keeps every step, undo and redo alike', () => {
+		const h = new History<number[]>()
+		h.push([1])
+		h.push([1, 2])
+		// Now [1, 2, 3]; one undo makes [1, 2] current and [1, 2, 3] the redo.
+		expect(h.undo([1, 2, 3])).toEqual([1, 2])
+		h.map((state) => state.map((n) => n * 10))
+		expect(h.canUndo && h.canRedo).toBe(true)
+		expect(h.redo([10, 20])).toEqual([10, 20, 30])
+		expect(h.undo([10, 20, 30])).toEqual([10, 20])
+		expect(h.undo([10, 20])).toEqual([10])
+		expect(h.undo([10])).toBeNull()
+	})
 })
 
 describe('merging two edited copies', () => {

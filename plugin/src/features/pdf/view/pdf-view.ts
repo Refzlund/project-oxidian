@@ -600,8 +600,12 @@ export class PdfView extends FileView implements FallbackView {
 		this.#sidebar.source.look++
 	}
 
-	/** Places the pages again (the PDF's pages read, the layout or the turn changed), the editor's elements with them. */
-	#layout(): void {
+	/**
+	 * Places the pages again, the editor's elements with them.
+	 * @param measured - the PDF's pages were (re)read; otherwise the layout, *Room to write* or the turn changed,
+	 *   and the editor keeps its undo history where only the pages' places changed
+	 */
+	#layout(measured = true): void {
 		const opened = this.#opened.current
 		if (!opened) return
 		const rotation = this.#rotation()
@@ -610,7 +614,7 @@ export class PdfView extends FileView implements FallbackView {
 			return h / w
 		})
 		this.#sidebar.source.look++
-		this.#bridge.layout(opened)
+		this.#bridge.layout(opened, measured)
 	}
 
 	/** Changes how this device shows this PDF, and remembers it. */
@@ -625,7 +629,7 @@ export class PdfView extends FileView implements FallbackView {
 		if (opened?.store.exists) {
 			if (!opened.store.change((c) => ({ ...c, header: { ...c.header, roomToWrite: room } }), opened)) return
 		} else this.#set({ roomToWrite: room })
-		this.#layout()
+		this.#layout(false)
 		this.#nav.refit()
 	}
 
@@ -725,7 +729,7 @@ export class PdfView extends FileView implements FallbackView {
 
 	#displayMenu(e: MouseEvent): void {
 		const relayout = () => {
-			this.#layout()
+			this.#layout(false)
 			this.#nav.refit()
 		}
 		showDisplayMenu(e, {

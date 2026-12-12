@@ -5,7 +5,8 @@ import type { DrawingSession } from '../../drawings/session.svelte'
 import { rectToDisplay } from '../core/coords'
 import type { Annotation, Companion, HighlightAnnotation } from '../core/types'
 import { hasCovers } from '../render/page-marks'
-import { arrange, inkOnCanvas, isInk, pageOfNew, samePages, storedFrom, type Shown } from './canvas-elements'
+import type { PageSlot } from '../core/layout'
+import { arrange, inkOnCanvas, isInk, movedWith, pageMoves, pageOfNew, samePages, storedFrom, type Shown } from './canvas-elements'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import { boxAround } from './targets'
 
@@ -30,6 +31,12 @@ export interface WorldTarget {
 	y: number
 	w: number
 	h: number
+}
+
+/** Pages placed again: where they were, and whether their matrices stayed (only their places changed). */
+interface Placed {
+	before: PageSlot[]
+	kept: boolean
 }
 
 /** What the bridge needs from the view. */
@@ -70,7 +77,7 @@ export class EditorBridge {
 	/** The companion changed elsewhere (on disk, another pane, a tool): the pages and the editor follow. */
 	storeChanged(opened: OpenedPdf): void {
 		const { companion } = opened.store
-		const moved = this.arrange(opened)
+		const placed = this.arrange(opened)
 		// Only when the ink itself changed is the editor given the drawing again, which clears its undo
 		// history: a highlight added by a tool leaves the editor as it is.
 		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length)
@@ -81,7 +88,7 @@ export class EditorBridge {
 		}
 		// (The note read again from disk has new objects for the same ink: they stand for it from now on.)
 		for (const a of ink) this.#shown.get(a.id)!.stored = a as Shown['stored']
-		if (moved) this.#relocate(opened)
+		if (placed) this.#relocate(opened, placed)
 		this.#showPageMarks(opened, companion)
 	}
 
@@ -101,8 +108,9 @@ export class EditorBridge {
 			this.host.refused('waiting')
 			return
 		}
-		// Writing beside a page may have grown its slot: neighbours make room.
-		if (this.arrange(opened)) this.#relocate(opened)
+		// Writing beside a page may have grown its slot: neighbours make room, and the editor's elements move with them.
+		const placed = this.arrange(opened)
+		if (placed) this.#relocate(opened, placed)
 	}
 
 	/** A new element belongs to the page nearest where it started, in the note's current numbering. */
@@ -129,33 +137,39 @@ export class EditorBridge {
 
 	/**
 	 * Places the pages for the layout, the view's turn, *Room to write* and the writing beside them.
-	 * @returns whether any page moved (the editor's elements must move with them)
+	 * @returns null when no page moved; else the slots before, and whether every page kept its matrix (the
+	 *   same geometries and turn: the elements then only need moving, `#relocate`)
 	 */
-	arrange(opened: OpenedPdf): boolean {
-		if (!opened.geometries.length) return false
+	arrange(opened: OpenedPdf): Placed | null {
+		if (!opened.geometries.length) return null
 		const before = opened.arrangement
 		const { rotation, mode, roomToWrite } = this.host.layoutOptions()
 		// (The same geometries and turn keep their matrices, so the outside boxes measured with them are reused.)
 		const reuse = before.matrices.length === opened.geometries.length && opened.rotation === rotation ? before.matrices : undefined
 		opened.arrangement = arrange(opened.geometries, rotation, { mode, roomToWrite }, opened.store.companion.annotations, reuse)
 		opened.rotation = rotation
-		const moved = !samePages(before.slots, opened.arrangement.slots)
-		if (moved) {
-			opened.layer.setLayout(
-				opened.arrangement.slots.map((s) => s.page),
-				opened.geometries.map(() => rotation),
-				opened.geometries
-			)
-			this.host.pagesChanged()
-		}
-		return moved
+		if (samePages(before.slots, opened.arrangement.slots)) return null
+		opened.layer.setLayout(
+			opened.arrangement.slots.map((s) => s.page),
+			opened.geometries.map(() => rotation),
+			opened.geometries
+		)
+		this.host.pagesChanged()
+		return { before: before.slots, kept: !!reuse }
 	}
 
-	/** Places the pages afresh (the PDF's pages read, the layout or the turn changed); the editor's elements follow. */
-	layout(opened: OpenedPdf): void {
+	/**
+	 * Places the pages again, the editor's elements with them.
+	 * @param measured - the pages' sizes were (re)read: every matrix is made afresh and the editor is given the
+	 *   drawing again; otherwise (the layout, *Room to write*, the turn) the elements are moved where they can be
+	 */
+	layout(opened: OpenedPdf, measured = true): void {
 		// New page sizes may leave every page where it was but change a page's matrix: always set again.
-		opened.arrangement = { slots: [], matrices: [] }
-		if (this.arrange(opened) && this.host.session.file === opened.file.path) this.show(opened)
+		if (measured) opened.arrangement = { slots: [], matrices: [] }
+		const placed = this.arrange(opened)
+		if (!placed || this.host.session.file !== opened.file.path) return
+		if (measured) this.show(opened)
+		else this.#relocate(opened, placed)
 	}
 
 	#showPageMarks(opened: OpenedPdf, companion: Companion): void {
@@ -165,9 +179,35 @@ export class EditorBridge {
 		this.host.pagesChanged()
 	}
 
-	/** The pages moved and the ink didn't: the editor is shown it afresh. */
-	#relocate(opened: OpenedPdf): void {
-		this.show(opened)
+	/**
+	 * The pages moved: the editor's elements move with their pages, and its undo history is kept
+	 * (`DrawingSession.relocate`). Where the pages also turned, or the editor can't move them, it's given the
+	 * drawing again.
+	 */
+	#relocate(opened: OpenedPdf, placed: Placed): void {
+		const relocate = this.host.session.relocate
+		if (!relocate || !placed.kept) {
+			this.show(opened)
+			return
+		}
+		const moves = pageMoves(placed.before, opened.arrangement.slots)
+		if (!moves.size) return
+		const byCanvas = new Map<DrawingElement, Shown>()
+		for (const entry of this.#shown.values()) byCanvas.set(entry.canvas, entry)
+		// (One element is often held by several of the history's states: it's moved once, and stays one object.)
+		const done = new Map<DrawingElement, DrawingElement>()
+		relocate((el) => {
+			const known = done.get(el)
+			if (known) return known
+			const entry = byCanvas.get(el)
+			const page = entry?.stored.page ?? (typeof el.page === 'number' ? el.page : undefined)
+			const moved = movedWith(el, page, moves)
+			done.set(el, moved)
+			// The moved element stands for the same stored form (it didn't move in its page's user space), so an
+			// unchanged element is still saved exactly as it was read.
+			if (entry && moved !== el) entry.canvas = moved
+			return moved
+		})
 	}
 }
 
