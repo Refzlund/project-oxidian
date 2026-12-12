@@ -74,6 +74,7 @@
 		bindableKeys,
 		isBox,
 		isChart,
+		isEmbed,
 		isImage,
 		isIcon,
 		isPath,
@@ -84,6 +85,7 @@
 		type BindableKey,
 		type BoxElement,
 		type ChartElement,
+		type EmbedElement,
 		type PlotElement,
 		type DrawingElement,
 		type HeadType,
@@ -167,6 +169,12 @@
 	import { defaultChart, isChartDefinition, type ChartDefinition } from '../charts/definition'
 	import { chartData, chartEditorChoices, defaultChartSize, newChartElement, parseChartEmbed, type ChartEmbed, type PlacedSheetChart } from './chart-element'
 	import DrawingPlot from './DrawingPlot.svelte'
+	import DrawingEmbed from './DrawingEmbed.svelte'
+	import { defaultEmbedSize, embedZooms, isWebSrc, newEmbed, writtenEmbed, zoomOf, type WrittenEmbed } from './embed'
+	import { isWebAddress, webEmbed } from './web-embed'
+	import { isMermaidCode, MermaidError, mermaidToElements } from './mermaid'
+	import { isPenOf, maxBrushes, newBrushName, withBrush, type PenSetup } from './brushes'
+	import { cropOf, croppedTo, dragCrop, isCropped, wholePictureRect, type CropHandle } from './crop'
 	import PlotPanel from './PlotPanel.svelte'
 	import { drawingPlot } from './plot-element'
 	import { defaultPlotSource } from '../plots/plot-source'
@@ -183,7 +191,7 @@
 
 	let { session, mode, frame, height }: Props = $props()
 
-	type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame'
+	type Tool = 'select' | 'hand' | 'rectangle' | 'ellipse' | 'diamond' | 'line' | 'chart' | 'plot' | 'arrow' | 'mindmap' | 'text' | 'table' | 'image' | 'embed' | 'web' | 'mermaid' | 'icon' | 'pen' | 'highlighter' | 'eraser' | 'frame'
 
 	const tools: { tool: Tool; icon: string; label: string; key: string }[] = [
 		{ tool: 'select', icon: 'lucide-mouse-pointer-2', label: 'Select', key: 'v' },
@@ -199,6 +207,9 @@
 		{ tool: 'text', icon: 'lucide-type', label: 'Text', key: 't' },
 		{ tool: 'table', icon: 'lucide-table', label: 'Table', key: 'g' },
 		{ tool: 'image', icon: 'lucide-image', label: 'Image from the vault', key: 'i' },
+		{ tool: 'embed', icon: 'lucide-file-text', label: 'Note, block or spreadsheet', key: 'b' },
+		{ tool: 'web', icon: 'lucide-globe', label: 'Website or video', key: 'w' },
+		{ tool: 'mermaid', icon: 'lucide-workflow', label: 'Mermaid diagram', key: 'j' },
 		{ tool: 'icon', icon: 'lucide-smile-plus', label: 'Icon or emoji', key: 'k' },
 		{ tool: 'pen', icon: 'lucide-pen-tool', label: 'Pen', key: 'p' },
 		{ tool: 'highlighter', icon: 'lucide-highlighter', label: 'Highlighter', key: 'm' },
@@ -219,7 +230,7 @@
 		{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
 		{ tool: 'arrow' },
 		{ tool: 'mindmap' },
-		{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
+		{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 		{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
 		{ tool: 'frame' }
 	]
@@ -249,6 +260,19 @@
 		// (Not a tool to draw with: it asks for an image, and puts it in the middle of the view.)
 		if (next === 'image') {
 			void addPickedImage()
+			return
+		}
+		// (Likewise: each asks what to show, then puts it there.)
+		if (next === 'embed') {
+			void addPickedEmbed()
+			return
+		}
+		if (next === 'web') {
+			void addAskedWebsite()
+			return
+		}
+		if (next === 'mermaid') {
+			void addAskedMermaid()
 			return
 		}
 		// (Picked again, by its button or key, it asks for another icon.)
@@ -646,6 +670,7 @@
 		| { kind: 'stroke'; pointerId: number }
 		| { kind: 'erase'; before: DrawingElement[]; changed: boolean; last?: Point }
 		| { kind: 'icon'; start: Point; icon: string }
+		| { kind: 'crop'; before: DrawingElement[]; base: BoxElement; handle: CropHandle; from: Point; start: Rect; whole: Rect }
 
 	let gesture: Gesture | null = null
 	/** The last press was a finger: the selection's grab areas are bigger. */
@@ -718,6 +743,8 @@
 		if (mode !== 'edit' || (e.button > 1 && e.pointerType !== 'pen')) return
 		// (An entered chart keeps its own presses: one reaching the canvas was outside it, which leaves it.)
 		enteredChart = null
+		// (Text selected in an embed's note stays selected otherwise, and Ctrl+C would copy it, not the shapes.)
+		if (selectionInEmbed()) root?.ownerDocument.getSelection()?.removeAllRanges()
 		if (editing) finishEditing()
 		root?.focus({ preventScroll: true })
 		const role = palm.down(e.pointerId, e.pointerType)
@@ -775,6 +802,17 @@
 			}
 			case 'select': {
 				const target = e.target as Element
+				// Cropping an image: its crop box's sides, corners and inside; a press anywhere else ends the crop.
+				if (cropping) {
+					const cropHandle = target.closest('[data-crop]')?.getAttribute('data-crop') as CropHandle | null
+					const base = cropHandle && e.button === 0 ? elements.find((x) => x.id === cropping!.id) : undefined
+					if (base && isImage(base)) {
+						const from = rotate(world, center(base), -(base.angle ?? 0))
+						gesture = { kind: 'crop', before: elements, base, handle: cropHandle!, from, start: { x: base.x, y: base.y, w: base.w, h: base.h }, whole: wholePictureRect(base) }
+						return
+					}
+					endCrop()
+				}
 				// A task's checkbox in a text: ticks it, rather than selecting or moving.
 				const box = target.closest('input.task-list-item-checkbox')
 				if (box && e.button === 0) {
@@ -959,7 +997,7 @@
 			}
 			case 'text': {
 				const hit = pickAt(world, tolerance)
-				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit)))) {
+				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit) && !isEmbed(hit)))) {
 					startEditing(hit.id, false, e)
 					return
 				}
@@ -1115,6 +1153,13 @@
 				if (index === 0) next = target ? { ...next, start: { id: target.id } } : { ...next, start: undefined }
 				if (index > 0 && index === points.length - 1) next = target ? { ...next, end: { id: target.id } } : { ...next, end: undefined }
 				elements = reroute(gesture.before.map((x) => (x.id === id ? clean(next) : x)))
+				return
+			}
+			case 'crop': {
+				const g = gesture
+				const at = rotate(world, center(g.base), -(g.base.angle ?? 0))
+				const shown = croppedTo(g.base, dragCrop(g.start, g.handle, g.from, at, g.whole))
+				elements = reroute(g.before.map((el) => (el.id === g.base.id ? shown : el)))
 				return
 			}
 			case 'resize': {
@@ -1273,6 +1318,7 @@
 			case 'point':
 			case 'label':
 			case 'resize':
+			case 'crop':
 			case 'rotate':
 				turning = null
 				if (elements !== g.before) commit(elements, g.before)
@@ -1437,7 +1483,17 @@
 				enterChart(hit)
 				return
 			}
-			if (isImage(hit) || isIcon(hit)) return
+			// An embed: its content is already live (`DrawingEmbed.svelte`); a double-click on its title bar
+			// or caption points it at something else.
+			if (isEmbed(hit)) {
+				void changeEmbedTarget(hit.id)
+				return
+			}
+			if (isImage(hit)) {
+				startCrop(hit.id)
+				return
+			}
+			if (isIcon(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -1484,6 +1540,8 @@
 		const target = e.target as Element
 		// (Drawn text only: the open editor ticks its own checkboxes.)
 		if (!svg?.contains(target) || !target.closest?.('input.task-list-item-checkbox')) return
+		// (A live embed's tasks are its note's: Obsidian ticks them there.)
+		if (inEnteredChart(target)) return
 		e.preventDefault()
 		e.stopPropagation()
 	}
@@ -1620,12 +1678,17 @@
 		const text = hasWords(typed) ? typed : ''
 		const el = elements.find((x) => x.id === id)
 		if (!el) return
-		// (An existing text left as it was: no undo step, nothing to save.)
-		const unchanged = (el.text ?? '').replace(/\s+$/, '') === text && !(el.type === 'text' && !text.trim())
+		const typedEmbed = embedFromText(el, text)
+		// (An existing text left as it was: no undo step, nothing to save. One that becomes an embed changed.)
+		const unchanged = !typedEmbed && (el.text ?? '').replace(/\s+$/, '') === text && !(el.type === 'text' && !text.trim())
 		const mind = mindOf(el)
 		if (el.type === 'text' && !text.trim()) {
 			elements = elements.filter((x) => x.id !== id)
 			selected = new Set()
+		} else if (typedEmbed) {
+			// (A text holding only `![[Note]]` or `![caption](url)`: the embed it names, as if inserted.)
+			elements = reroute(elements.map((x) => (x.id === id ? typedEmbed : x)))
+			selected = new Set([id])
 		} else if (mind && !text.trim() && newTextId === id) {
 			// A new idea left empty isn't wanted (Escape, or Enter again, after adding one): its parent is selected.
 			elements = settled(elements.filter((x) => x.id !== id))
@@ -2062,13 +2125,22 @@
 		return () => area.removeEventListener('input', fit)
 	}
 
-	/** Renders a text's Markdown through the host; again when the text or values change. */
+	/**
+	 * Renders a text's Markdown through the host; again when the text or values change. An answer's menu
+	 * edits the text through it, as one undo step (`variables/answer-menu.ts`).
+	 */
 	function markdown(el: HTMLElement, params: { text: string; id: string; version: number }) {
-		let cleanup = session.host.renderText(el, params.text, params.id)
+		const edit = (change: (text: string) => string | null) => {
+			const element = elements.find((x) => x.id === params.id)
+			const next = element ? change(element.text ?? '') : null
+			if (element && next !== null && next !== element.text) commit(update(elements, new Set([element.id]), (x) => ({ ...x, text: next })))
+		}
+		let cleanup = session.host.renderText(el, params.text, params.id, edit)
 		return {
 			update(next: { text: string; id: string; version: number }) {
+				params = next
 				cleanup()
-				cleanup = session.host.renderText(el, next.text, next.id)
+				cleanup = session.host.renderText(el, next.text, next.id, edit)
 			},
 			destroy() {
 				cleanup()
@@ -2533,7 +2605,7 @@
 		commit(
 			recolour(update(elements, selected, (el) => {
 				// (Images, charts and plots have no line, fill or text to style; icons only a line colour and width.)
-				if (isImage(el) || isGraph(el)) return el
+				if (isImage(el) || isGraph(el) || isEmbed(el)) return el
 				if (isIcon(el)) return { ...el, ...iconStyle(el.icon ?? '', change) }
 				const next: Record<string, unknown> = { ...el, ...change }
 				if (isStroke(el) && 'strokeWidth' in change) {
@@ -2681,6 +2753,14 @@
 		return true
 	}
 
+	/** Whether the page's selected text lies in an embed's content (copying it is the browser's, not the drawing's). */
+	function selectionInEmbed(): boolean {
+		const sel = root?.ownerDocument.getSelection()
+		if (!sel || sel.isCollapsed || !sel.anchorNode) return false
+		const at = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode.parentElement
+		return !!at?.closest('.oxidian-drawing-embed-body')
+	}
+
 	function shortcut(key: string, shift: boolean): boolean {
 		// Ctrl/Cmd+/ and F2 on an idea also while its text is edited: taken here, before Obsidian's own
 		// hotkeys run on the open editor ("Toggle comment" would hide the idea's text; F2 renames the note).
@@ -2693,6 +2773,10 @@
 			return true
 		}
 		if (mode !== 'edit' || editing || renaming || inField(root?.ownerDocument.activeElement ?? null)) return false
+		// Keys inside an embed's content are its own (undo in an embedded sheet, select all in a note), and so
+		// is copying text selected there (the drawing has the keyboard then: the text isn't focusable).
+		if (root?.ownerDocument.activeElement?.closest('.oxidian-drawing-embed-body')) return false
+		if (key.toLowerCase() === 'c' && selectionInEmbed()) return false
 		switch (key.toLowerCase()) {
 			case 'b':
 			case 'i':
@@ -2768,6 +2852,12 @@
 				e.stopPropagation()
 				return
 			}
+			// Cropping ends first (the image stays selected).
+			if (cropping) {
+				endCrop()
+				e.stopPropagation()
+				return
+			}
 			// An entered chart is left first (it stays selected), as a pop-up would close.
 			if (enteredChart) {
 				leaveChart()
@@ -2797,6 +2887,13 @@
 			// Shift+Enter enters the plot; Enter opens its panel.
 			if (e.shiftKey) enterChart(single)
 			else openPlotEditor(single.id)
+		} else if (e.key === 'Enter' && single && isEmbed(single)) {
+			e.preventDefault()
+			void changeEmbedTarget(single.id)
+		} else if (e.key === 'Enter' && single && isImage(single)) {
+			e.preventDefault()
+			if (cropping) endCrop()
+			else startCrop(single.id)
 		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single)) {
 			e.preventDefault()
 			if (single.type === 'frame') renameFrame(single.id)
@@ -2879,6 +2976,30 @@
 			menu.addSeparator()
 			menu.addItem((i) => i.setTitle('Edit plot…').setIcon('lucide-chart-spline').onClick(() => openPlotEditor(plotId)))
 		}
+		if (single && isImage(single)) {
+			const imageId = single.id
+			const cropped = isCropped(single)
+			menu.addSeparator()
+			menu.addItem((i) => i.setTitle(titleWithShortcut('Crop', ['Enter'])).setIcon('lucide-crop').onClick(() => startCrop(imageId)))
+			if (cropped) menu.addItem((i) => i.setTitle('Show the whole picture').setIcon('lucide-maximize').onClick(() => resetCrop(imageId)))
+		}
+		if (single && isEmbed(single)) {
+			const embed = single
+			const web = isWebSrc(embed.src)
+			menu.addSeparator()
+			menu.addItem((i) => i.setTitle(titleWithShortcut(web ? 'Change the address…' : 'Change the note…', ['Enter'])).setIcon('lucide-replace').onClick(() => void changeEmbedTarget(embed.id)))
+			menu.addItem((i) => i.setTitle(web ? 'Open in the browser' : 'Open the note').setIcon('lucide-external-link').onClick(() => openEmbedSource(embed.src, false)))
+			menu.addItem((i) => i.setTitle(embed.caption ? 'Change the caption…' : 'Add a caption…').setIcon('lucide-captions').onClick(() => void askEmbedCaption()))
+			menu.addItem((i) => i.setTitle(embed.header === false ? 'Show the title bar' : 'Hide the title bar').setIcon('lucide-panel-top').onClick(() => setEmbedLook({ header: embed.header === false })))
+			menu.addItem((i) => i.setTitle(embed.border === false ? 'Show the border' : 'Hide the border').setIcon('lucide-square-dashed').onClick(() => setEmbedLook({ border: embed.border === false })))
+			// The content's size, a step at a time (the box keeps its size; the note or page inside scales).
+			const now = zoomOf(embed)
+			const step = embedZooms.indexOf(now as (typeof embedZooms)[number])
+			const larger = embedZooms[step + 1]
+			const smaller = embedZooms[step - 1]
+			if (larger) menu.addItem((i) => i.setTitle(`Larger content (${Math.round(larger * 100)}%)`).setIcon('lucide-zoom-in').onClick(() => setEmbedZoom(larger)))
+			if (smaller) menu.addItem((i) => i.setTitle(`Smaller content (${Math.round(smaller * 100)}%)`).setIcon('lucide-zoom-out').onClick(() => setEmbedZoom(smaller)))
+		}
 		if (singleIdea) {
 			const idea = singleIdea
 			const parent = mindOf(idea)?.parent
@@ -2955,8 +3076,13 @@
 		}
 	}
 
+	/** Whether a clipboard event is about text selected in an embed's content (the browser's to handle, not the drawing's). */
+	function inEmbedContent(target: EventTarget | null): boolean {
+		return selectionInEmbed() || !!(target as Element | null)?.closest?.('.oxidian-drawing-embed-body')
+	}
+
 	function onCopy(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target)) return
 		e.preventDefault()
 		const copied = selectionWithIdeas()
 		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks))
@@ -2965,13 +3091,13 @@
 	}
 
 	function onCut(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || !selected.size || inField(e.target)) return
+		if (mode !== 'edit' || editing || !selected.size || inField(e.target) || inEmbedContent(e.target)) return
 		onCopy(e)
 		deleteSelected()
 	}
 
 	function onPaste(e: ClipboardEvent) {
-		if (mode !== 'edit' || editing || inField(e.target)) return
+		if (mode !== 'edit' || editing || inField(e.target) || inEmbedContent(e.target)) return
 		e.preventDefault()
 		const text = e.clipboardData?.getData('text/plain') ?? ''
 		const own = e.clipboardData?.getData(drawingClipboardType) ?? ''
@@ -3115,6 +3241,236 @@
 		tool = 'select'
 	}
 
+	// ── Embeds: notes, blocks, sheets and websites (`embed.ts`, `DrawingEmbed.svelte`) ──────────────
+	//
+	// With the select tool an embed's content is live (`DrawingEmbed.svelte`): the wheel scrolls it, presses
+	// play and tick in it and select it. Enter, a double-click on its title bar or the menu points it elsewhere.
+
+	/** Puts an embed of `src` (a vault link or a web address) centred on `at`, selected, with its caption if any. */
+	function addEmbed(src: string, at: Point = viewCentre(), caption?: string) {
+		const el = newEmbed(src, at, embedSizeFor(src), undefined, caption)
+		commit([...elements, el])
+		selected = new Set([el.id])
+		tool = 'select'
+	}
+
+	/** Notes dragged in from Obsidian's file list: shown side by side, centred on where they were dropped, selected. */
+	function addEmbeds(links: string[], at: Point) {
+		const gap = 24
+		let x = at.x - (links.length * defaultEmbedSize.w + (links.length - 1) * gap) / 2 + defaultEmbedSize.w / 2
+		const made = links.map((link) => {
+			const el = newEmbed(link, { x, y: at.y })
+			x += defaultEmbedSize.w + gap
+			return el
+		})
+		commit([...elements, ...made])
+		selected = new Set(made.map((el) => el.id))
+		tool = 'select'
+	}
+
+	/** The "Note, block or spreadsheet" tool: asks which note and which part of it, then shows it in the view's middle. */
+	async function addPickedEmbed() {
+		const link = await session.host.pickEmbed?.()
+		root?.focus({ preventScroll: true })
+		if (link) addEmbed(link)
+	}
+
+	/** The "Website or video" tool: asks for its address, then shows it in the view's middle. */
+	async function addAskedWebsite() {
+		const url = await session.host.askWebAddress?.()
+		root?.focus({ preventScroll: true })
+		if (url) addEmbed(url)
+	}
+
+	/** The size a new embed of `src` first gets: a site's own shape (a video's 16:9), or a note's. */
+	function embedSizeFor(src: string): { w: number; h: number } {
+		const site = isWebSrc(src) ? webEmbed(src) : null
+		return site?.size ?? defaultEmbedSize
+	}
+
+	/**
+	 * A text that holds only an embed as typed (`![[Note]]`, `![caption](https://…)`) becomes that embed,
+	 * so typing it shows the same as inserting it. The text's id is kept (one element, one undo step), its
+	 * top left too; null for any other text.
+	 */
+	function embedFromText(el: DrawingElement, text: string): EmbedElement | null {
+		if (el.type !== 'text' || mindOf(el)) return null
+		const written: WrittenEmbed | null = writtenEmbed(text)
+		if (!written || (!isWebSrc(written.src) && !session.host.renderEmbed)) return null
+		const size = embedSizeFor(written.src)
+		const embed = newEmbed(written.src, { x: el.x + size.w / 2, y: el.y + size.h / 2 }, size, undefined, written.caption)
+		// (What the text was besides its words stays: its groups, turn, opacity, values, and fields from newer versions.)
+		const { text: _text, textColor: _color, fontSize: _size, align: _align, valign: _valign, stroke: _stroke, fill: _fill, ...kept } = el
+		return { ...kept, ...embed, id: el.id } as EmbedElement
+	}
+
+	/** A press in an embed's content (`DrawingEmbed.svelte`): selects it, as a press on it would, without moving it. */
+	function selectEmbed(id: string, additive: boolean) {
+		if (mode !== 'edit') return
+		if (editing) finishEditing()
+		enteredChart = null
+		const el = elements.find((x) => x.id === id)
+		if (!el) return
+		if (!additive) {
+			if (!selected.has(id) || selected.size > 1) selected = selectionFor(elements, el)
+		} else {
+			const next = new Set(selected)
+			if (next.has(id)) next.delete(id)
+			else next.add(id)
+			selected = next
+		}
+	}
+
+	/** Escape in an embed's content: the keyboard goes back to the drawing (the embed stays selected). */
+	function releaseEmbed() {
+		root?.focus({ preventScroll: true })
+	}
+
+	/**
+	 * Points an embed at something else: another note or part of one (picked as when inserting), or
+	 * another web address (asked for, the current one filled in). Its box, caption and look stay.
+	 */
+	async function changeEmbedTarget(id: string) {
+		const el = elements.find((x) => x.id === id)
+		if (!el || !isEmbed(el)) return
+		const web = isWebSrc(el.src)
+		const src = web ? await session.host.askWebAddress?.(el.src) : await session.host.pickEmbed?.()
+		root?.focus({ preventScroll: true })
+		if (!src || src === el.src) return
+		commit(update(elements, new Set([id]), (x) => (isEmbed(x) ? { ...x, src } : x)))
+	}
+
+	/** Asks for the selected embeds' caption (the first one's filled in); a blank one removes it. One undo step. */
+	async function askEmbedCaption() {
+		const embeds = selectedElements.filter(isEmbed)
+		if (!embeds.length || !session.host.askName) return
+		const now = embeds[0].caption ?? ''
+		const caption = await session.host.askName(now ? 'Change the caption' : 'Add a caption', now, { label: 'Caption', allowEmpty: true })
+		root?.focus({ preventScroll: true })
+		if (caption === null || caption.trim() === now) return
+		setEmbedLook({ caption: caption.trim() || undefined })
+	}
+
+	/**
+	 * Sets the selected embeds' caption, border or title bar, one undo step; `undefined` (or the default,
+	 * shown) removes the field, so a plain embed stays plain in the file.
+	 */
+	function setEmbedLook(look: { caption?: string; border?: boolean; header?: boolean }) {
+		commit(update(elements, selected, (el) => {
+			if (!isEmbed(el)) return el
+			const next: EmbedElement = { ...el, ...look }
+			if (!next.caption) delete next.caption
+			if (next.border !== false) delete next.border
+			if (next.header !== false) delete next.header
+			return next
+		}))
+	}
+
+	/** Opens what an embed shows: its note (at its heading or block), or the site in the browser. */
+	function openEmbedSource(src: string, newTab: boolean) {
+		session.host.openLink(src, newTab)
+	}
+
+	/** Changes the content size of the selected embeds (`embedZooms`): one undo step. */
+	function setEmbedZoom(zoom: number) {
+		commit(update(elements, selected, (el) => {
+			if (!isEmbed(el)) return el
+			const next: DrawingElement = { ...el, zoom }
+			if (zoom === 1) delete next.zoom
+			return next
+		}))
+	}
+
+	// ── Mermaid: code made into shapes and arrows (`mermaid.ts`) ─────────────────────────────────────
+
+	/**
+	 * Mermaid code in pasted text: a ```mermaid block, or text starting with a diagram's header
+	 * (`flowchart LR`, `sequenceDiagram`, `ishikawa`… — `isMermaidCode`). The code, or null when it isn't.
+	 */
+	function mermaidCode(text: string): { code: string; fenced: boolean } | null {
+		const fenced = /^\s*(```+|~~~+)\s*mermaid[^\n]*\n([\s\S]*?)\n\s*\1\s*$/.exec(text)
+		if (fenced) return { code: fenced[2], fenced: true }
+		return isMermaidCode(text) ? { code: text, fenced: false } : null
+	}
+
+	/** A label's size for Mermaid's shapes: its widest line and its lines' height, as ideas are measured. */
+	const measureMermaidLabel = (text: string, fontSize: number) => {
+		const lines = text.split('\n')
+		return { w: Math.max(0, ...lines.map((line) => measureIdea(line, fontSize))), h: lines.length * fontSize * 1.4 }
+	}
+
+	/**
+	 * Mermaid code made into shapes and arrows, centred on `at`, selected. Whether it was: code that can't
+	 * be read is said in a notice, unless `quiet` (pasted text that only looked like code).
+	 */
+	function addMermaid(code: string, at: Point = viewCentre(), quiet = false): boolean {
+		let made: DrawingElement[]
+		let warnings: string[] = []
+		try {
+			const result = mermaidToElements(code, { x: 0, y: 0 }, measureMermaidLabel)
+			made = result.elements
+			warnings = result.warnings
+		} catch (error) {
+			// Only a fault in the person's code is theirs to fix; anything else is a bug, and goes on.
+			if (!(error instanceof MermaidError)) throw error
+			if (!quiet) new Notice(`Couldn't make that Mermaid diagram: ${error.message}`)
+			return false
+		}
+		const box = boundsOfAll(made)
+		if (!box) return false
+		const placed = copies(made, at.x - box.w / 2 - box.x, at.y - box.h / 2 - box.y)
+		commit(reroute([...elements, ...placed]))
+		selected = new Set(placed.map((el) => el.id))
+		tool = 'select'
+		if (warnings.length) new Notice(`Mermaid diagram added. ${warnings.join(' ')}`)
+		return true
+	}
+
+	/** The "Mermaid diagram" tool: asks for the code, then adds its shapes in the view's middle. */
+	async function addAskedMermaid() {
+		const code = await session.host.askMermaid?.()
+		root?.focus({ preventScroll: true })
+		if (code) addMermaid(code)
+	}
+
+	// ── Cropping images (`crop.ts`) ──────────────────────────────────────────────────────────────
+	//
+	// Double-click, Enter or "Crop" on an image: its whole picture shows faintly around the part kept, with
+	// handles on that part; dragging them (or the part itself) crops. A press elsewhere, Enter or Escape ends it.
+
+	/** The image being cropped, by id; null when none is. */
+	let cropping: { id: string } | null = $state(null)
+
+	/** Starts cropping an image, it alone selected. */
+	function startCrop(id: string) {
+		if (editing) finishEditing()
+		enteredChart = null
+		selected = new Set([id])
+		cropping = { id }
+	}
+
+	/** Ends cropping (the crop is already saved: each drag is its own undo step). */
+	function endCrop() {
+		cropping = null
+	}
+
+	/** Shows an image's whole picture again (its crop removed). */
+	function resetCrop(id: string) {
+		commit(update(elements, new Set([id]), (el) => {
+			if (!isImage(el) || !isCropped(el)) return el
+			return croppedTo(el, wholePictureRect(el))
+		}))
+	}
+
+	// Cropping ends when the image goes, isn't selected any more, or another tool is picked.
+	$effect(() => {
+		const id = cropping?.id
+		if (id && (mode !== 'edit' || tool !== 'select' || !selected.has(id) || !elements.some((el) => el.id === id && isImage(el)))) cropping = null
+	})
+
+	/** The crop box's handles: its corners and sides. */
+	const cropHandles: CropHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+
 	// ── Charts ─────────────────────────────────────────────────────────────────
 	//
 	// A chart element answers hover (tooltips) all the time, but its presses select and drag it until it's
@@ -3130,9 +3486,10 @@
 	/** The panel's changes are already one undo step (the first change records it; later ones join it). */
 	let chartEditRemembered = false
 
-	/** Whether an event's target is inside the entered chart (its presses are the chart's). */
+	/** Whether an event's target is inside the entered chart, or a live embed's content (its presses are its own). */
 	function inEnteredChart(target: EventTarget | null): boolean {
-		return !!enteredChart && !!(target as Element | null)?.closest?.('[data-chart-entered]')
+		const el = target as Element | null
+		return (!!enteredChart && !!el?.closest?.('[data-chart-entered]')) || !!el?.closest?.('.oxidian-drawing-embed-card.is-live .oxidian-drawing-embed-body')
 	}
 
 	/** Makes a chart (or a function plot) interactive, selecting it, and puts the keyboard on its plot for arrow-key reading. */
@@ -3298,26 +3655,28 @@
 		return !!editing || e.defaultPrevented || !!(e.target as Element | null)?.closest?.('.oxidian-drawing-textbox')
 	}
 
-	/** Dragging over the drawing: pictures from outside, or images from Obsidian's file list, can be dropped. */
+	/** Dragging over the drawing: pictures from outside, or images and notes from Obsidian's file list, can be dropped. */
 	function onDragOver(e: DragEvent) {
 		if (mode !== 'edit' || droppedOnText(e)) return
 		// (Only a file's type can be read while it's dragged, and it may be blank: those are let through, and the drop decides by name.)
 		const files = [...(e.dataTransfer?.items ?? [])].some((i) => i.kind === 'file' && (!i.type || isShownImage({ name: '', type: i.type })))
-		if (!files && !session.host.draggedImages?.().length) return
+		if (!files && !session.host.draggedImages?.().length && !session.host.draggedNotes?.().length) return
 		e.preventDefault()
 		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
 	}
 
-	/** Dropped pictures or a vault image go where they're dropped. */
+	/** Dropped pictures, vault images or notes go where they're dropped (notes as embeds). */
 	function onDrop(e: DragEvent) {
 		if (mode !== 'edit' || droppedOnText(e)) return
 		const at = toWorld(e.clientX, e.clientY)
 		const vault = session.host.draggedImages?.() ?? []
+		const notes = session.host.draggedNotes?.() ?? []
 		const files = [...(e.dataTransfer?.files ?? [])].filter(isShownImage)
-		if (!vault.length && !files.length) return
+		if (!vault.length && !notes.length && !files.length) return
 		e.preventDefault()
 		e.stopPropagation()
 		if (vault.length) void addImages(vault, at)
+		else if (notes.length) addEmbeds(notes, at)
 		else void addImageFiles(files, at)
 	}
 
@@ -3342,7 +3701,31 @@
 		}
 		const embed = parseChartEmbed(text)
 		if (embed && session.host.sheetChart) void pasteSheetChart(embed, text, point)
-		else pastePlainText(text, point)
+		else pasteLinkOrText(text, point)
+	}
+
+	/**
+	 * Pasted text that is an embed alone (`![[Note#^block]]`, `![caption](https://…)`), a well-known site's
+	 * address (a YouTube video, a Pinterest pin…) or Mermaid code becomes an embed or a diagram; anything
+	 * else a text box. (Any other bare web address stays a link in a text: an unknown site may refuse to be
+	 * framed; written as `![…](…)` it's asked for.)
+	 */
+	function pasteLinkOrText(text: string, point?: Point) {
+		const written = writtenEmbed(text)
+		if (written && (isWebSrc(written.src) || session.host.renderEmbed)) {
+			addEmbed(written.src, point, written.caption)
+			return
+		}
+		const url = text.trim().replace(/^<|>$/g, '')
+		const site = isWebAddress(url) ? webEmbed(url) : null
+		if (site?.known) {
+			addEmbed(url, point)
+			return
+		}
+		// (Text that only starts like a flowchart, "graph paper" say, and isn't one is pasted as the text it is.)
+		const code = mermaidCode(text)
+		if (code && addMermaid(code.code, point, !code.fenced)) return
+		pastePlainText(text, point)
 	}
 
 	/** Plain text pasted on a selected idea: each line a new idea branching from it (list marks dropped). */
@@ -3386,7 +3769,7 @@
 			console.error(`[Oxidian] Drawings: could not read "${embed.note}" for its chart "${embed.name}".`, error)
 		}
 		if (!placed) {
-			pastePlainText(text, point)
+			pasteLinkOrText(text, point)
 			return
 		}
 		if (!svg) return
@@ -3562,7 +3945,7 @@
 
 	// Selection outline and handles, in screen units so they stay the same size when zoomed.
 	const selectionBox = $derived.by(() => {
-		if (mode !== 'edit' || !selected.size || editing) return null
+		if (mode !== 'edit' || !selected.size || editing || cropping) return null
 		const els = shown.filter((el) => selected.has(el.id))
 		if (!els.length) return null
 		if (els.length === 1 && isPath(els[0])) return { path: els[0] as PathElement }
@@ -3703,7 +4086,8 @@
 	const penWidthSources: { value: WidthSource; label: string; hint: string }[] = [
 		{ value: 'pressure', label: 'Pressure', hint: 'Pressure: wider where the pen presses harder (pens only)' },
 		{ value: 'speed', label: 'Speed', hint: 'Speed: thinner where you draw fast' },
-		{ value: 'varied', label: 'Brush pen', hint: 'Brush pen: the width swells and thins by itself' }
+		{ value: 'varied', label: 'Brush pen', hint: 'Brush pen: the width swells and thins by itself' },
+		{ value: 'nib', label: 'Calligraphy', hint: 'Calligraphy: broad or thin by the way the stroke goes, as a slanted nib' }
 	]
 	const brushChoices: { value: Brush; label: string }[] = [
 		{ value: 'clean', label: 'Clean' },
@@ -3804,6 +4188,14 @@
 		])
 	}
 
+	/** The content sizes an embed offers (`embedZooms`), the selected one's ticked. */
+	function embedZoomMenu(): Menu {
+		const menu = new Menu()
+		const now = embedShown ? zoomOf(embedShown) : 1
+		for (const zoom of embedZooms) menu.addItem((i) => i.setTitle(`${Math.round(zoom * 100)}%`).setChecked(zoom === now).onClick(() => setEmbedZoom(zoom)))
+		return menu
+	}
+
 	/** Lines of each thickness, one above the other. */
 	function widthMenu(): Menu {
 		return pickerMenu(penMode ? 'Pen size' : 'Line width', () => {
@@ -3837,7 +4229,8 @@
 		const samples: Record<WidthSource, (t: number) => number> = {
 			pressure: (t) => 0.15 + 0.8 * Math.sin(t * Math.PI),
 			speed: (t) => 0.9 - 0.7 * Math.sin(t * Math.PI),
-			varied: () => 0.5
+			varied: () => 0.5,
+			nib: () => 0.5
 		}
 		const name = (g: SVGGElement, x: number, y: number, text: string, anchor = 'start') => {
 			const label = svgEl('text', { x, y, class: 'oxidian-picker-label', 'text-anchor': anchor }, g)
@@ -3875,8 +4268,75 @@
 				})),
 				isOn: (v) => brushValue === v,
 				pick: (v) => setStyle({ brush: v })
+			}),
+			section({
+				title: 'My brushes',
+				columns: 1,
+				cell: { w: 150, h: 26 },
+				options: [
+					...session.options.brushes.map((b) => ({
+						value: b.id,
+						label: b.name,
+						draw: (g: SVGGElement, w: number, h: number) => {
+							const path = svgEl('path', { d: inkPath(sample(8, 46, h, () => 0.5), { size: Math.min(7, Math.max(2, b.size)), widthBy: b.widthBy, brush: b.brush, seed: 'menu' }), style: `fill: ${strokeCss(b.stroke)}; stroke: none` }, g)
+							if (b.brush === 'pencil') path.setAttribute('opacity', '0.75')
+							name(g, 66, h / 2 + 4, b.name)
+						}
+					})),
+					{
+						value: '',
+						label: 'Save this pen as a brush',
+						draw: (g: SVGGElement, w: number, h: number) => {
+							svgEl('path', { d: `M${20} ${h / 2 - 6} V${h / 2 + 6} M${14} ${h / 2} H${26}`, style: 'fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round' }, g)
+							name(g, 66, h / 2 + 4, 'Save this pen…')
+						}
+					}
+				],
+				isOn: (v) => !!v && penIsBrush(v),
+				pick: (v) => (v ? useBrush(v) : void saveBrush())
 			})
 		])
+	}
+
+	/** The pen (or the selected strokes) as a saved brush would set it up. */
+	function penSetup(): PenSetup {
+		// (As the menu's other parts: the pen while it's the tool, else the first selected stroke.)
+		const stroke = tool === 'pen' || !strokesSelected.length ? null : strokesSelected[0]
+		return { brush: brushValue, widthBy: [...widthByValue], size: stroke ? stroke.size : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
+	}
+
+	/** Whether the pen is set up exactly as the saved brush with this id. */
+	function penIsBrush(id: string): boolean {
+		const brush = session.options.brushes.find((b) => b.id === id)
+		return !!brush && isPenOf(brush, penSetup())
+	}
+
+	/** Picks up a saved brush: the pen draws with it (and the selected strokes take it on). */
+	function useBrush(id: string) {
+		const brush = session.options.brushes.find((b) => b.id === id)
+		if (!brush) return
+		style.penSize = brush.size
+		setStyle({ brush: brush.brush, widthBy: [...brush.widthBy], stroke: brush.stroke })
+		// (Strokes keep their size in `size`, which `setStyle` doesn't take from the pen. Saved without
+		// remembering again: `setStyle` already recorded the state before, so one undo takes back both.)
+		if (strokesSelected.length) {
+			elements = update(elements, selected, (el) => (isStroke(el) ? { ...el, size: brush.size } : el))
+			save()
+		}
+	}
+
+	/** Saves the pen as a new brush, named by the person (a free `Brush N` offered). */
+	async function saveBrush() {
+		const saved = session.options.brushes
+		const name = await session.host.askName?.('Save this pen as a brush', newBrushName(saved))
+		root?.focus({ preventScroll: true })
+		if (!name) return
+		const next = withBrush(saved, penSetup(), name)
+		if (!next) {
+			new Notice(`There are already ${maxBrushes} brushes; delete one in the settings first.`)
+			return
+		}
+		session.host.saveBrushes?.(next)
 	}
 
 	/** The line patterns; for dashed ones, how fast the dashes move and which way. */
@@ -4310,6 +4770,10 @@
 
 	/** Only images (or emojis) selected: nothing to style (they have no line, fill or text of their own). */
 	const imagesOnly = $derived(selected.size > 0 && selectedElements.every((el) => isImage(el) || (isIcon(el) && isEmoji(el.icon ?? ''))))
+	/** Only embeds selected: the style bar holds their own look (title bar, border, caption, content size). */
+	const embedsOnly = $derived(selected.size > 0 && selectedElements.every(isEmbed))
+	/** The first selected embed, whose look the embed buttons show. */
+	const embedShown = $derived(embedsOnly ? selectedElements.find(isEmbed) : undefined)
 	/** Only icons selected: a line colour and width (their strokes'), but no fill or line style. */
 	const iconsOnly = $derived(selected.size > 0 && selectedElements.every(isIcon))
 	/** Only charts and plots selected: the style bar holds "Edit chart…" / "Edit plot…" alone (one), or isn't there (several). */
@@ -4666,7 +5130,15 @@
 		{:else if el.type === 'image'}
 			{@const src = typeof el.src === 'string' ? el.src : ''}
 			{@const url = src ? session.host.imageUrl?.(src) : null}
-			{#if url}
+			{#if url && isCropped(el)}
+				<!-- Cropped: the whole picture, placed where it lies, seen through the box (a nested svg clips to itself). -->
+				{@const whole = wholePictureRect(el)}
+				<g transform={transformOf(el)}>
+					<svg x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} class="oxidian-drawing-cropped">
+						<image href={url} x={whole.x - el.x} y={whole.y - el.y} width={Math.max(1, whole.w)} height={Math.max(1, whole.h)} preserveAspectRatio="none" />
+					</svg>
+				</g>
+			{:else if url}
 				<image href={url} x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} preserveAspectRatio="none" transform={transformOf(el)} />
 			{:else}
 				<!-- Its file isn't in the vault (deleted, or not synced yet): where it was, and what it was. -->
@@ -4686,6 +5158,8 @@
 			<DrawingChart element={el} context={session.chartContext} version={session.valuesVersion} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
 		{:else if isPlot(el)}
 			<DrawingPlot element={el} context={session.chartContext} version={session.valuesVersion} overrides={plotOverrides[el.id] ?? {}} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
+		{:else if isEmbed(el)}
+			<DrawingEmbed element={el} live={mode !== 'edit' || (tool === 'select' && !cropping)} transform={transformOf(el)} renderEmbed={session.host.renderEmbed} open={openEmbedSource} select={(additive) => selectEmbed(el.id, additive)} release={releaseEmbed} />
 		{:else if el.type === 'text'}
 			{@const background = textBackground(el)}
 			{#if background}
@@ -4949,6 +5423,39 @@
 			{#if marquee}
 				{@const a = screen(marquee)}
 				<rect class="oxidian-drawing-marquee" x={a.x} y={a.y} width={marquee.w * camera.zoom} height={marquee.h * camera.zoom} />
+			{/if}
+
+			{#if cropping}
+				{@const el = shownById.get(cropping.id)}
+				{@const url = el && isImage(el) && typeof el.src === 'string' ? session.host.imageUrl?.(el.src) : null}
+				{#if el && url}
+					<!-- Cropping: the whole picture faintly, the part kept outlined, and its handles (`crop.ts`). -->
+					{@const whole = wholePictureRect(el)}
+					{@const c = screen(center(el))}
+					{@const w0 = screen({ x: whole.x, y: whole.y })}
+					{@const tl = screen({ x: el.x, y: el.y })}
+					{@const w = el.w * camera.zoom}
+					{@const h = el.h * camera.zoom}
+					{@const reach = coarse ? 12 : 7}
+					<g class="oxidian-drawing-crop" transform={el.angle ? `rotate(${el.angle} ${c.x} ${c.y})` : undefined}>
+						<image class="oxidian-drawing-crop-whole" href={url} x={w0.x} y={w0.y} width={whole.w * camera.zoom} height={whole.h * camera.zoom} preserveAspectRatio="none" />
+						<rect class="oxidian-drawing-crop-box" data-crop="move" x={tl.x} y={tl.y} width={w} height={h} />
+						{#each cropHandles as handle (handle)}
+							{@const hx = handle.includes('w') ? tl.x : handle.includes('e') ? tl.x + w : tl.x + w / 2}
+							{@const hy = handle.includes('n') ? tl.y : handle.includes('s') ? tl.y + h : tl.y + h / 2}
+							{@const side = handle.length === 1}
+							<rect
+								class={['oxidian-drawing-crop-handle', { 'is-side': side }]}
+								data-crop={handle}
+								x={hx - (side && (handle === 'n' || handle === 's') ? reach * 1.5 : reach)}
+								y={hy - (side && (handle === 'e' || handle === 'w') ? reach * 1.5 : reach)}
+								width={(side && (handle === 'n' || handle === 's') ? reach * 3 : reach * 2)}
+								height={(side && (handle === 'e' || handle === 'w') ? reach * 3 : reach * 2)}
+								style:cursor={resizeCursor(handle as Handle, el.angle ?? 0)}
+							/>
+						{/each}
+					</g>
+				{/if}
 			{/if}
 
 			{#if selectionBox && 'path' in selectionBox && selectionBox.path}
@@ -5318,7 +5825,19 @@
 		{#if styleContext}
 		<div class={['oxidian-format-bar', 'oxidian-drawing-style-bar', { 'is-open': styleOpen, 'has-active': !styleOpen && session.options.showActiveStyle && anyChanged, 'is-above': styleAbove }]} bind:this={styleBarEl}>
 				<div class="oxidian-format-items" role="toolbar" bind:this={styleItemsEl} aria-labelledby={`${uid}-style`}>
-					{#if chartsOnly && single && isPlot(single)}
+					{#if embedShown}
+						{@const embed = embedShown}
+						<!-- Embeds: their own look, rather than a line, fill or text (they have none). -->
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': embed.header !== false }]} aria-label={embed.header === false ? 'Show the title bar' : 'Hide the title bar'} aria-pressed={embed.header !== false} {@attach styleButton({ run: () => setEmbedLook({ header: embed.header === false }) })} {@attach icon('lucide-panel-top')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': embed.border !== false }]} aria-label={embed.border === false ? 'Show the border' : 'Hide the border'} aria-pressed={embed.border !== false} {@attach styleButton({ run: () => setEmbedLook({ border: embed.border === false }) })} {@attach icon('lucide-square')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': !!embed.caption }]} aria-label={embed.caption ? 'Change the caption…' : 'Add a caption…'} {@attach styleButton({ run: () => void askEmbedCaption(), clear: () => setEmbedLook({ caption: undefined }) })} {@attach icon('lucide-captions')}></button>
+						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': zoomOf(embed) !== 1 }]} aria-label="Content size" {@attach styleButton({ menu: embedZoomMenu, clear: () => setEmbedZoom(1) })} {@attach icon('lucide-zoom-in')}></button>
+						{#if single}
+							{@const embedId = single.id}
+							<span class="oxidian-format-separator"></span>
+							<button type="button" class="oxidian-format-item clickable-icon" aria-label={isWebSrc(embed.src) ? 'Change the address…' : 'Change the note…'} {@attach styleButton({ run: () => void changeEmbedTarget(embedId) })} {@attach icon('lucide-replace')}></button>
+						{/if}
+					{:else if chartsOnly && single && isPlot(single)}
 						{@const plotId = single.id}
 						<!-- A plot, likewise: its look is its text's, in the plot panel. -->
 						<button type="button" class="oxidian-format-item clickable-icon" aria-label="Edit plot…" {@attach styleButton({ run: () => openPlotEditor(plotId) })} {@attach icon('lucide-chart-spline')}></button>
