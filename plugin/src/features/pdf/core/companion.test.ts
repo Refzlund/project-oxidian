@@ -24,23 +24,35 @@ function seeded(seed: number) {
 	}
 }
 
-/** The design's example block, with its elided parts written out. */
+/** The design's example block, its elided parts written out, its comment now a text box (comments moved). */
 const designBlock = [
 	'{"version":1,"sha256":"9f1c","size":4183022,"ids":["a1","b2"],"pages":24,"pageMap":2,"remaps":[]}',
 	'{"id":"h1","type":"highlight","page":3,"map":2,"color":"yellow","quads":[[72,640,410,652]],"quote":{"exact":"The importance sentence","prefix":"…","suffix":"…"},"selection":[12,0,14,30]}',
 	'{"id":"s4","type":"stroke","page":3,"map":2,"x":630,"y":520,"w":40,"h":20,"size":2,"points":[[0,0,0.5],[40,20,0.5]],"stroke":"red"}',
-	'{"id":"c2","type":"comment","page":3,"map":2,"anchor":"h1","text":"Compare with **chapter 2**","time":"2026-12-12T18:40"}',
+	'{"id":"t2","type":"text","page":3,"map":2,"x":630,"y":600,"w":120,"h":24,"text":"Compare with **chapter 2**"}',
 	'{"id":"b1","type":"bookmark","page":7,"map":2,"y":320,"name":"Method"}'
 ].join('\n')
+
+/** The design's comment line, as notes written before comments moved to the shared system hold it. */
+const oldComment = '{"id":"c2","type":"comment","page":3,"map":2,"anchor":"h1","text":"Compare with **chapter 2**","time":"2026-12-12T18:40"}'
 
 describe('the block', () => {
 	test("reads the design's example", () => {
 		const c = parseCompanion(designBlock)
 		expect(c.header).toEqual({ version: 1, sha256: '9f1c', size: 4183022, ids: ['a1', 'b2'], pages: 24, pageMap: 2, remaps: [] })
-		expect(c.annotations.map((a) => a.id)).toEqual(['h1', 's4', 'c2', 'b1'])
+		expect(c.annotations.map((a) => a.id)).toEqual(['h1', 's4', 't2', 'b1'])
 		expect(c.broken).toEqual([])
 		// Written back as it was read.
 		expect(serializeCompanion(c)).toBe(designBlock)
+	})
+
+	test('a comment line from before comments moved is not a kind any more: kept verbatim as a broken line', () => {
+		const c = parseCompanion(`${designBlock}\n${oldComment}`)
+		expect(c.annotations.map((a) => a.id)).toEqual(['h1', 's4', 't2', 'b1'])
+		expect(c.broken).toEqual([oldComment])
+		expect(serializeCompanion(c)).toBe(`${designBlock}\n${oldComment}`)
+		// And it isn't listed in the text section.
+		expect(companionTextSection(c)).not.toContain('2026-12-12T18:40')
 	})
 
 	test('keeps broken lines, unknown kinds and repeated ids, verbatim', () => {
@@ -108,7 +120,6 @@ describe('the block', () => {
 		const valid: unknown[] = [
 			{ ...base, type: 'highlight', color: '#ff0000', quads: [[1, 2, 3, 4]], quote, style: 'underline' },
 			{ ...base, type: 'quote', quads: [], quote },
-			{ ...base, type: 'comment', text: 'x', time: 't', at: { x: 1, y: 2 }, replies: [{ text: 'r', time: 't' }], resolved: true },
 			{ ...base, type: 'bookmark', name: 'n', y: 1 },
 			{ ...base, type: 'cover', rect: [0, 0, 1, 1], paper: '#f5f0e6' },
 			{ ...base, type: 'redaction', rects: [[0, 0, 1, 1]], label: 'x' },
@@ -119,8 +130,8 @@ describe('the block', () => {
 		const invalid: unknown[] = [
 			{ ...base, type: 'highlight', color: 'red', quads: [[1, 2, 3]], quote },
 			{ ...base, type: 'highlight', color: 'red', quads: [], quote: { exact: 'x' } },
-			{ ...base, type: 'comment', text: 'x' },
-			{ ...base, type: 'comment', text: 'x', time: 't', replies: [{ text: 1 }] },
+			// Comments belong to the shared comments system now, whatever they hold.
+			{ ...base, type: 'comment', text: 'x', time: 't' },
 			{ ...base, type: 'cover', rect: [0, 0, 1, 1], paper: 'white' },
 			{ ...base, type: 'field', name: 'n', value: 3 },
 			{ ...base, type: 'rectangle', x: 1, y: 2, w: 3 },
@@ -149,7 +160,7 @@ describe('the block', () => {
 					kind === 0
 						? { ...base, type: 'highlight', color: 'yellow', quads: [[num(), num(), num(), num()]], quote: { exact: 'q', prefix: 'p', suffix: 's' } }
 						: kind === 1
-							? { ...base, type: 'comment', text: 'see [[Other.pdf#page=2]]', time: '2026', at: { x: num(), y: num() } }
+							? ({ ...base, type: 'text', x: num(), y: num(), w: num(), h: num(), text: 'see [[Other.pdf#page=2]]' } as Annotation)
 							: kind === 2
 								? ({ ...base, type: 'stroke', x: num(), y: num(), w: num(), h: num(), size: 2, angle: random() < 0.5 ? 0 : num(), points: [[num(), num(), random()]] } as Annotation)
 								: kind === 3
@@ -170,30 +181,33 @@ describe('the block', () => {
 })
 
 describe('the text section', () => {
+	/** A text box on a page, as the drawing editor stores one. */
+	const textBox = (id: string, page: number, y: number, text: string, extra: object = {}) => ({ id, type: 'text', page, map: 0, x: 420, y, w: 120, h: 20, text, ...extra }) as Annotation
 	const companion: Companion = {
 		...emptyCompanion(),
 		annotations: [
-			{ id: 'c1', type: 'comment', page: 3, map: 0, anchor: 'h1', text: 'Compare with [[Notes/Chapter 2|chapter 2]]', time: 't', replies: [{ text: 'Agreed', time: 't' }] },
+			textBox('t3', 3, 610, 'Compare with [[Notes/Chapter 2|chapter 2]]'),
 			{ id: 'h2', type: 'highlight', page: 3, map: 0, color: 'red', quads: [[72, 100, 300, 112]], quote: { exact: 'Lower down', prefix: '', suffix: '' } },
 			{ id: 'h1', type: 'highlight', page: 3, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: 'Higher up\n# not a heading', prefix: '', suffix: '' } },
 			{ id: 'r1', type: 'redaction', page: 1, map: 0, rects: [[0, 0, 1, 1]], text: 'SECRET 1234' },
-			{ id: 't1', type: 'text', page: 1, map: 0, x: 10, y: 700, w: 100, h: 20, text: 'Margin note' } as Annotation,
-			{ id: 'c3', type: 'comment', page: 1, map: 0, text: 'ends <!-- /oxidian-pdf-text --> early?', time: 't' }
+			textBox('t1', 1, 700, 'Margin note'),
+			textBox('t4', 1, 400, 'ends <!-- /oxidian-pdf-text --> early?')
 		],
-		unplaced: [{ id: 'u1', type: 'comment', page: 9, map: 0, text: 'Lost comment', time: 't', unplaced: 'page-deleted' }]
+		unplaced: [textBox('u1', 9, 0, 'Lost note', { unplaced: 'page-deleted' })],
+		broken: [oldComment]
 	}
 	const section = companionTextSection(companion)
 
-	test('lists quotes and comments by page in reading order, comments after their anchor', () => {
+	test('lists quotes and text boxes by page in reading order, never comments', () => {
 		expect(section).toBe(
 			[
 				'<!-- oxidian-pdf-text -->',
 				'',
 				'p. 1',
 				'',
-				'ends <\\!-- /oxidian-pdf-text --> early?',
-				'',
 				'Margin note',
+				'',
+				'ends <\\!-- /oxidian-pdf-text --> early?',
 				'',
 				'p. 3',
 				'',
@@ -202,21 +216,19 @@ describe('the text section', () => {
 				'',
 				'Compare with [[Notes/Chapter 2|chapter 2]]',
 				'',
-				'Agreed',
-				'',
 				'> Lower down',
 				'',
 				"Couldn't place",
 				'',
-				'Lost comment',
+				'Lost note',
 				'',
 				'<!-- /oxidian-pdf-text -->'
 			].join('\n')
 		)
 	})
 
-	test('a code fence in a comment cannot swallow the rest of the section', () => {
-		const fenced = companionTextSection({ ...emptyCompanion(), annotations: [{ id: 'c', type: 'comment', page: 1, map: 0, text: 'Try:\n```js\nx()', time: 't' }] })
+	test('a code fence in a text box cannot swallow the rest of the section', () => {
+		const fenced = companionTextSection({ ...emptyCompanion(), annotations: [textBox('t', 1, 0, 'Try:\n```js\nx()')] })
 		expect(fenced).toContain('\\```js')
 	})
 
@@ -224,18 +236,18 @@ describe('the text section', () => {
 		expect(section).not.toContain('SECRET')
 	})
 
-	test('a comment holding the end marker does not end the section early, save after save', () => {
+	test('a text box holding the end marker does not end the section early, save after save', () => {
 		const first = writeCompanionNote(null, companion, 'Paper.pdf')
 		let note = first
 		for (let i = 0; i < 3; i++) note = writeCompanionNote(note, companion, 'Paper.pdf')
 		expect(note).toBe(first)
 		// Once in the block's line, once in the section.
-		expect(note.split('Lost comment')).toHaveLength(3)
+		expect(note.split('Lost note')).toHaveLength(3)
 		expect(note.split('<!-- /oxidian-pdf-text -->')).toHaveLength(2)
 	})
 
-	test("a comment holding the start marker can't move the section into the block", () => {
-		const tricky: Companion = { ...emptyCompanion(), annotations: [{ id: 'c', type: 'comment', page: 1, map: 0, text: 'see <!-- oxidian-pdf-text --> here', time: 't' }] }
+	test("a text box holding the start marker can't move the section into the block", () => {
+		const tricky: Companion = { ...emptyCompanion(), annotations: [textBox('c', 1, 0, 'see <!-- oxidian-pdf-text --> here')] }
 		let note = writeCompanionNote(null, tricky, 'Paper.pdf')
 		note = writeCompanionNote(note, tricky, 'Paper.pdf')
 		const read = readCompanionNote(note)
@@ -271,6 +283,33 @@ describe('the note', () => {
 		expect(writeCompanionNote(out, changed, 'Paper.pdf')).toBe(out)
 	})
 
+	test("the shared comments system's section is never touched, wherever it sits", () => {
+		const comments = [
+			'<!-- oxidian-comments -->',
+			'- [[Paper.pdf#page=3&id=h1|p. 3]] Compare with **chapter 2**, see [[Notes/Ch 2]]',
+			'  - Agreed. `code` and <!-- a note --> inside',
+			'<!-- /oxidian-comments -->'
+		].join('\n')
+		const first = writeCompanionNote(null, c, 'Paper.pdf')
+		const blockEnd = readCompanionNote(first).block!.to
+		const placements = {
+			'between the block and the text section': first.slice(0, blockEnd) + '\n\n' + comments + first.slice(blockEnd),
+			'after the text section': first + '\n' + comments + '\n',
+			'before the block': first.replace('---\n```', `---\n${comments}\n\n\`\`\``),
+			'right after the block, no text section yet': first.slice(0, blockEnd) + '\n\n' + comments + '\n'
+		}
+		const changed = { ...c, annotations: c.annotations.slice(0, 2) }
+		for (const [where, note] of Object.entries(placements)) {
+			let out = writeCompanionNote(note, changed, 'Paper.pdf')
+			out = writeCompanionNote(out, changed, 'Paper.pdf')
+			expect(out.split(comments), where).toHaveLength(2)
+			expect(out.split('<!-- oxidian-pdf-text -->'), where).toHaveLength(2)
+			expect(readCompanionNote(out).companion.annotations.map((a) => a.id), where).toEqual(['h1', 's4'])
+			// Stable from here on.
+			expect(writeCompanionNote(out, changed, 'Paper.pdf'), where).toBe(out)
+		}
+	})
+
 	test('the property follows a renamed PDF, and is added to frontmatter without it', () => {
 		const first = writeCompanionNote(null, c, 'Paper.pdf')
 		expect(readCompanionNote(writeCompanionNote(first, c, 'Papers/Renamed "v2".pdf')).pdf).toBe('Papers/Renamed "v2".pdf')
@@ -298,7 +337,7 @@ describe('the note', () => {
 		expect(block.closed).toBe(true)
 		// Exactly one section, after the block; the swallowed lines stay inside it, kept.
 		expect(once.slice(block.to).split('<!-- oxidian-pdf-text -->')).toHaveLength(2)
-		expect(readCompanionNote(once).companion.annotations.map((a) => a.id)).toEqual(['h1', 's4', 'c2', 'b1'])
+		expect(readCompanionNote(once).companion.annotations.map((a) => a.id)).toEqual(['h1', 's4', 't2', 'b1'])
 		expect(writeCompanionNote(once, readCompanionNote(once).companion, 'Paper.pdf')).toBe(once)
 		expect(once.slice(block.to)).toContain('Compare with **chapter 2**')
 	})

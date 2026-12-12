@@ -272,8 +272,8 @@ export function rewriteMarkdownLinks(text: string, pdf: string | ((linkpath: str
 }
 
 /**
- * Rewrites links to the PDF inside every string of a JSON text (a drawing's or sheet's line, a companion
- * note's comment): each string is read as Markdown. Only changed strings are re-written, so the rest of the
+ * Rewrites links to the PDF inside every string of a JSON text (a drawing's or sheet's line, a text box in a
+ * companion note): each string is read as Markdown. Only changed strings are re-written, so the rest of the
  * JSON stays as it was. (A `.canvas` file node keeps its `file` and `subpath` apart, with no link text: use
  * `remapSubpath` on its `subpath` there.)
  * @param pdf - as for `rewriteMarkdownLinks`

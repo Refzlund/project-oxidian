@@ -140,21 +140,6 @@ export interface QuoteAnnotation extends AnnotationBase {
 	unverified?: boolean
 }
 
-/** A comment card in the gutter, with its replies. */
-export interface CommentAnnotation extends AnnotationBase {
-	type: 'comment'
-	/** What it is about: a highlight's or element's id; missing for a point on the page. */
-	anchor?: string
-	/** Where it points when it has no anchor (user space). */
-	at?: UserPoint
-	/** Markdown. */
-	text: string
-	/** ISO time it was written. */
-	time: string
-	replies?: { text: string; time: string }[]
-	resolved?: boolean
-}
-
 /** A bookmark at a height on a page. */
 export interface BookmarkAnnotation extends AnnotationBase {
 	type: 'bookmark'
@@ -200,15 +185,18 @@ export type InkAnnotation = DrawingElement & { page: PageNumber; map: number }
 export type Annotation =
 	| HighlightAnnotation
 	| QuoteAnnotation
-	| CommentAnnotation
 	| BookmarkAnnotation
 	| CoverAnnotation
 	| RedactionAnnotation
 	| FieldAnnotation
 	| InkAnnotation
 
-/** The annotation kinds that are the PDF feature's own (everything else is a drawing element). */
-export const pdfKinds = ['highlight', 'quote', 'comment', 'bookmark', 'cover', 'redaction', 'field'] as const
+/**
+ * The annotation kinds that are the PDF feature's own (everything else is a drawing element).
+ * → NOTE: comments aren't stored here: they belong to the shared comments system, which keeps its own
+ *   `<!-- oxidian-comments -->` section in the note. A `comment` line left from before is kept as a broken line.
+ */
+export const pdfKinds = ['highlight', 'quote', 'bookmark', 'cover', 'redaction', 'field'] as const
 export type PdfKind = (typeof pdfKinds)[number]
 
 /** Whether an annotation is one of the PDF feature's own kinds rather than a drawing element. */

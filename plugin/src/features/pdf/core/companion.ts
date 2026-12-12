@@ -9,7 +9,11 @@ import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type 
 	`Paper.pdf.annotations.md` beside `Paper.pdf` (design → Where annotations live): frontmatter naming the PDF,
 	an `oxidian-pdf` fenced block holding a header line then one annotation per line, and a generated text
 	section between `<!-- oxidian-pdf-text -->` markers so Obsidian's search, links and backlinks see quotes and
-	comments. It is the drawing format's shape (`@oxidian/drawing/format`), with page-pinned annotations.
+	text boxes. It is the drawing format's shape (`@oxidian/drawing/format`), with page-pinned annotations.
+
+	→ KEY: comments are not stored here. They belong to the shared comments system, which keeps its own
+	  `<!-- oxidian-comments -->` section in this note; the writer never touches it (nor anything else it
+	  doesn't own). A `comment` line from before that change is an unknown kind now, kept as a broken line.
 
 	→ KEY: reading never throws and never loses a line. A line that doesn't parse, an annotation of a kind
 	  this version doesn't know, or a second line with an id already read, is kept in `broken` and written
@@ -50,9 +54,9 @@ export const emptyCompanion = (): Companion => ({ header: { version: 1, pageMap:
 */
 
 /**
- * Shape checks for one parsed value each: a plain object, a finite number, a string, an optional field, a user-space
- * rectangle (four finite numbers) or a list of them, a point, a `selection=` (four whole numbers), a quote, a
- * `#rrggbb` colour, a reply, a form field's value.
+ * Shape checks for one parsed value each: a plain object, a finite number, a string, an optional field, a
+ * user-space rectangle (four finite numbers) or a list of them, a `selection=` (four whole numbers), a quote,
+ * a `#rrggbb` colour, a form field's value.
  */
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -60,24 +64,15 @@ const isString = (value: unknown): value is string => typeof value === 'string'
 const isOptional = (value: unknown, check: (v: unknown) => boolean) => value === undefined || check(value)
 const isRect = (value: unknown): value is UserRect => Array.isArray(value) && value.length === 4 && value.every(isFiniteNumber)
 const isRects = (value: unknown) => Array.isArray(value) && value.every(isRect)
-const isPoint = (value: unknown) => isRecord(value) && isFiniteNumber(value.x) && isFiniteNumber(value.y)
 const isSelection = (value: unknown) => Array.isArray(value) && value.length === 4 && value.every((n) => Number.isInteger(n) && n >= 0)
 const isQuote = (value: unknown) => isRecord(value) && isString(value.exact) && isString(value.prefix) && isString(value.suffix)
 const isHex = (value: unknown) => isString(value) && /^#[0-9a-f]{6}$/i.test(value)
-const isReply = (value: unknown) => isRecord(value) && isString(value.text) && isString(value.time)
 const isFieldValue = (value: unknown) => isString(value) || typeof value === 'boolean' || (Array.isArray(value) && value.every(isString))
 
 /** What each PDF kind needs beyond the common fields (newer optional fields are simply kept). */
 const kindChecks: Record<string, (a: Record<string, unknown>) => boolean> = {
 	highlight: (a) => isString(a.color) && isRects(a.quads) && isQuote(a.quote) && isOptional(a.style, isString) && isOptional(a.selection, isSelection),
 	quote: (a) => isRects(a.quads) && isQuote(a.quote) && isOptional(a.selection, isSelection),
-	comment: (a) =>
-		isString(a.text) &&
-		isString(a.time) &&
-		isOptional(a.anchor, isString) &&
-		isOptional(a.at, isPoint) &&
-		isOptional(a.replies, (r) => Array.isArray(r) && r.every(isReply)) &&
-		isOptional(a.resolved, (r) => typeof r === 'boolean'),
 	bookmark: (a) => isString(a.name) && isFiniteNumber(a.y) && isOptional(a.order, isFiniteNumber),
 	cover: (a) => isRect(a.rect) && isHex(a.paper),
 	redaction: (a) => isRects(a.rects) && isOptional(a.color, isString) && isOptional(a.label, isString) && isOptional(a.text, isString),
@@ -177,13 +172,12 @@ function tidy(annotation: Annotation): Record<string, unknown> {
 	if (isRect(out.rect)) out.rect = roundRect(out.rect)
 	if (isRects(out.quads)) out.quads = (out.quads as number[][]).map(roundRect)
 	if (isRects(out.rects)) out.rects = (out.rects as number[][]).map(roundRect)
-	if (isPoint(out.at)) out.at = { ...(out.at as object), x: round((out.at as { x: number }).x), y: round((out.at as { y: number }).y) }
 	return out
 }
 
 /**
  * One annotation's line: `id`, `type`, `page`, `map` first so the file reads well, then the rest in order.
- * `<!--` inside strings is written `\u003c!--` (the same JSON value), so a comment quoting the text section's
+ * `<!--` inside strings is written `\u003c!--` (the same JSON value), so a text box quoting the text section's
  * markers can't make the note's section be found inside the block.
  */
 function annotationLine(annotation: Annotation): string {
@@ -267,10 +261,9 @@ function placeOf(a: Annotation): { top: number; left: number } {
 	const r = a as Record<string, unknown>
 	const rects = isRects(r.quads) ? (r.quads as UserRect[]) : isRects(r.rects) ? (r.rects as UserRect[]) : isRect(r.rect) ? [r.rect as UserRect] : null
 	if (rects?.length) return { top: Math.max(...rects.map((q) => Math.max(q[1], q[3]))), left: Math.min(...rects.map((q) => Math.min(q[0], q[2]))) }
-	if (isPoint(r.at)) return { top: (r.at as { y: number }).y, left: (r.at as { x: number }).x }
 	if (a.type === 'bookmark') return { top: r.y as number, left: 0 }
 	if (isFiniteNumber(r.y) && isFiniteNumber(r.h) && isFiniteNumber(r.x)) return { top: (r.y as number) + (r.h as number), left: r.x as number }
-	// Nothing to place it by (a comment on the page as a whole): first on its page.
+	// Nothing to place it by (a form field's value): first on its page.
 	return { top: Infinity, left: -Infinity }
 }
 
@@ -283,10 +276,6 @@ function wordsOf(a: Annotation): string[] {
 			.filter((line) => line.trim())
 			.map((line) => `> ${escapeLine(line)}`)
 	}
-	if (a.type === 'comment') {
-		const texts = [r.text as string, ...((r.replies as { text: string }[] | undefined) ?? []).map((reply) => reply.text)]
-		return texts.filter((t) => t.trim()).flatMap((t, i) => [...(i ? [''] : []), ...t.trim().split(/\r?\n/).map(escapeLine)])
-	}
 	if (!isPdfKind(a) && isString(r.text) && r.text.trim()) {
 		return withoutFormatting(r.text).trim().split(/\r?\n/).map(escapeLine)
 	}
@@ -294,25 +283,19 @@ function wordsOf(a: Annotation): string[] {
 }
 
 /**
- * Annotations in reading order, each comment right after what it is about (when that is on the same list),
- * with the page each is listed under: a comment is listed under its anchor's page.
+ * Annotations in reading order: by page, then top to bottom, then left to right (ties by id).
  * @param annotations - one list (placed or unplaced)
  */
-function readingOrder(annotations: readonly Annotation[]): { annotation: Annotation; page: number }[] {
-	const byId = new Map(annotations.map((a) => [a.id, a]))
-	const anchorOf = (a: Annotation) => (a.type === 'comment' && isString(a.anchor) && byId.has(a.anchor) && a.anchor !== a.id ? byId.get(a.anchor)! : null)
-	const keyed = annotations.map((annotation) => {
-		const at = anchorOf(annotation) ?? annotation
-		return { annotation, page: at.page, ...placeOf(at), anchorFirst: at === annotation ? 0 : 1 }
-	})
-	keyed.sort((a, b) => a.page - b.page || b.top - a.top || a.left - b.left || a.anchorFirst - b.anchorFirst || (a.annotation.id < b.annotation.id ? -1 : a.annotation.id > b.annotation.id ? 1 : 0))
-	return keyed.map(({ annotation, page }) => ({ annotation, page }))
+function readingOrder(annotations: readonly Annotation[]): Annotation[] {
+	const keyed = annotations.map((annotation) => ({ annotation, ...placeOf(annotation) }))
+	keyed.sort((a, b) => a.annotation.page - b.annotation.page || b.top - a.top || a.left - b.left || (a.annotation.id < b.annotation.id ? -1 : a.annotation.id > b.annotation.id ? 1 : 0))
+	return keyed.map(({ annotation }) => annotation)
 }
 
 /**
- * The generated text section: every quote (highlights and quoted passages, as `>` lines), every comment and
- * reply (Markdown as written, so its `[[links]]` count as backlinks) and every text box, grouped under a
- * `p. N` line per page in reading order, with *Couldn't place* ones last.
+ * The generated text section: every quote (highlights and quoted passages, as `>` lines) and every text box
+ * (Markdown as written, so its `[[links]]` count as backlinks), grouped under a `p. N` line per page in
+ * reading order, with *Couldn't place* ones last. Comments are the shared comments system's, not listed here.
  */
 export function companionTextSection(companion: Companion): string {
 	const lines: string[] = [companionTextStart, '']
@@ -327,13 +310,10 @@ export function companionTextSection(companion: Companion): string {
 		const page = placed[i].page
 		let j = i
 		while (j < placed.length && placed[j].page === page) j++
-		addGroup(`p. ${page}`, placed.slice(i, j).map((entry) => entry.annotation))
+		addGroup(`p. ${page}`, placed.slice(i, j))
 		i = j
 	}
-	addGroup(
-		"Couldn't place",
-		readingOrder(companion.unplaced ?? []).map((entry) => entry.annotation)
-	)
+	addGroup("Couldn't place", readingOrder(companion.unplaced ?? []))
 	lines.push(companionTextEnd)
 	return lines.join('\n')
 }
