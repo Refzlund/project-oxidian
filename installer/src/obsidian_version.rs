@@ -8,8 +8,8 @@
     → KEY: Obsidian updates its APP by itself (a downloaded `obsidian-<version>.asar` in %APPDATA%\obsidian,
       which is what Obsidian's "About" shows), but never the PROGRAM around it (Electron: Chromium and Node,
       in the install folder). Only running a newer installer replaces that, so an Obsidian installed years ago
-      runs today's app on years-old Chromium. Oxidian needs a recent one (WebCrypto Ed25519 to join): a
-      computer that had Obsidian 1.7.6 installed, showing 1.15.1 in "About", failed to join for this reason.
+      runs today's app on years-old Chromium (found on a computer whose Obsidian came from the 1.7.6
+      installer and showed 1.15.1 in "About").
     → KEY: so the version compared is the INSTALLER's, which is Obsidian.exe's own version resource: the
       installer stamps it, and the app's self-updates are written to %APPDATA%\obsidian, not to the install
       folder. Checked in Windows Sandbox (2026-12-12): Obsidian.exe read 1.7.6.0 after the 1.7.6 installer

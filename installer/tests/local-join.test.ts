@@ -11,12 +11,13 @@
 
 	→ KEY: OXIDIAN_SETUP_SANDBOX keeps the program away from the real AppData, Documents, registry and running
 	  Obsidian; OXIDIAN_SETUP_DRY_RUN launches nothing; OXIDIAN_SETUP_UNATTENDED shows no dialog (src/places.rs).
-	→ NOTE: setup asks GitHub's API for Obsidian's newest release (one GET, nothing downloaded) whenever it
-	  must install Obsidian or check whether the installed one is older. The "Obsidian installed" stand-in
-	  carries no version, so it counts as older and every case asks; when GitHub can't answer, setup goes on
-	  with the Obsidian it has and a warning, so those cases pass offline too. The two cases that assert what
-	  GitHub answered need the internet and are skipped in CI, where a shared runner address often has used up
-	  GitHub's 60 unauthenticated requests an hour; the unit tests cover picking the installer and the versions.
+	→ KEY: no case asks api.github.com. Each run gets OXIDIAN_SETUP_RELEASES, which only a sandboxed run
+	  reads (src/places.rs): a release list this file serves itself, whose newest Obsidian version each case
+	  picks (`/v/<version>`), or one that answers 503 (`/down`). A dry run downloads nothing, so the list's
+	  GitHub addresses are never fetched.
+	→ The installed Obsidian is a stand-in that is never run: a text file (its version can't be read, so it
+	  counts as older), or a copy of Windows' whoami.exe, whose version resource (10.0.x) makes a real
+	  "installed" version to compare.
 */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -35,6 +36,38 @@ let world: World;
 let arthur: TestDevice;
 const sandboxes: string[] = [];
 
+/** A release as GitHub's API lists it, with one Windows installer of `version` (never downloaded: dry runs). */
+const release = (version: string) => ({
+	tag_name: `v${version}`,
+	draft: false,
+	prerelease: false,
+	assets: [
+		{
+			name: `Obsidian-${version}.exe`,
+			size: 339406872,
+			digest: 'sha256:218c7d30acc065355ce94719dd996d5e2a2347cde3811ea5dc29380583f02b58',
+			browser_download_url: `https://github.com/obsidianmd/obsidian-releases/releases/download/v${version}/Obsidian-${version}.exe`
+		}
+	]
+});
+
+/** Obsidian's release list, served here: `/v/<version>` (and `/v/<version>/latest`), or `/down` (503). */
+const releases = Bun.serve({
+	hostname: '127.0.0.1',
+	port: 0,
+	fetch(request) {
+		const path = new URL(request.url).pathname;
+		const match = /^\/v\/([\d.]+)(\/latest)?$/.exec(path);
+		if (!match) return new Response('down', { status: 503 });
+		return Response.json(match[2] ? release(match[1]) : [release(match[1])]);
+	}
+});
+const listing = (version: string) => `http://127.0.0.1:${releases.port}/v/${version}`;
+/** The newest Obsidian every case sees unless it picks another. */
+const NEWEST = '9.9.9';
+/** A real program with a version resource, copied as the installed Obsidian.exe (never run). */
+const VERSIONED = 'C:\\Windows\\System32\\whoami.exe';
+
 beforeAll(async () => {
 	const build = Bun.spawnSync(['cargo', 'build', '--release'], { cwd: CRATE, stdout: 'inherit', stderr: 'inherit' });
 	if (build.exitCode !== 0) throw new Error('cargo build --release failed');
@@ -50,11 +83,16 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await world?.stop();
+	releases.stop(true);
 	for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A fresh sandbox: the folders the program would use on a real computer, all under one temp folder. */
-function sandbox(options: { obsidian: boolean }) {
+/**
+ * A fresh sandbox: the folders the program would use on a real computer, all under one temp folder.
+ * `obsidian`: none; `true`, a stand-in whose version can't be read; `versioned`, one carrying whoami.exe's
+ * version; `everyone`, an unreadable stand-in in Program Files (installed for everyone).
+ */
+function sandbox(options: { obsidian: boolean | 'versioned' | 'everyone' }) {
 	const root = mkdtempSync(join(tmpdir(), 'oxidian-setup-e2e-'));
 	sandboxes.push(root);
 	const at = (...parts: string[]) => join(root, ...parts);
@@ -62,7 +100,17 @@ function sandbox(options: { obsidian: boolean }) {
 }
 
 async function prepare(box: ReturnType<typeof sandbox>) {
-	if (box.obsidian) await Bun.write(box.at('AppData', 'Local', 'Programs', 'Obsidian', 'Obsidian.exe'), 'a stand-in, never run');
+	const perUser = box.at('AppData', 'Local', 'Programs', 'Obsidian', 'Obsidian.exe');
+	if (box.obsidian === true) await Bun.write(perUser, 'a stand-in, never run');
+	if (box.obsidian === 'versioned') await Bun.write(perUser, Bun.file(VERSIONED));
+	if (box.obsidian === 'everyone') await Bun.write(box.at('Program Files', 'Obsidian', 'Obsidian.exe'), 'a stand-in, never run');
+}
+
+/** whoami.exe's file version as setup shows it (`1.2.3`, a fourth number only when it isn't 0). */
+function versionOf(file: string): string {
+	const read = Bun.spawnSync(['powershell', '-NoProfile', '-Command', `(Get-Item '${file}').VersionInfo.FileVersionRaw.ToString()`]);
+	const [a, b, c, d] = read.stdout.toString().trim().split('.');
+	return d && d !== '0' ? `${a}.${b}.${c}.${d}` : `${a}.${b}.${c}`;
 }
 
 /** Copies the program into the sandbox's Downloads under `name` and runs it there. */
@@ -71,7 +119,7 @@ async function runSetup(box: ReturnType<typeof sandbox>, name: string, env: Reco
 	await Bun.write(exe, Bun.file(EXE));
 	if (zone !== undefined) await Bun.write(`${exe}:Zone.Identifier`, zone);
 	const proc = Bun.spawn([exe], {
-		env: { ...process.env, OXIDIAN_SETUP_SANDBOX: box.root, OXIDIAN_SETUP_DRY_RUN: '1', OXIDIAN_SETUP_UNATTENDED: '1', ...env },
+		env: { ...process.env, OXIDIAN_SETUP_SANDBOX: box.root, OXIDIAN_SETUP_DRY_RUN: '1', OXIDIAN_SETUP_UNATTENDED: '1', OXIDIAN_SETUP_RELEASES: listing(NEWEST), ...env },
 		stdout: 'pipe',
 		stderr: 'pipe'
 	});
@@ -159,17 +207,18 @@ describe('the setup program, against a local server', () => {
 		expect(await Bun.file(box.at('Documents', 'Used', JOIN_FILE)).exists()).toBe(false);
 	}, 60_000);
 
-	test.skipIf(!!process.env.CI)("with no Obsidian, it finds Obsidian's Windows installer on GitHub (and, in a dry run, stops there)", async () => {
+	test("with no Obsidian, it finds Obsidian's newest Windows installer (and, in a dry run, stops there)", async () => {
 		const code = await invite('Fresh');
 		const box = sandbox({ obsidian: false });
 		await prepare(box);
 		const run = await runSetup(box, installerFileName(target(code)));
 		expect(run.exitCode).toBe(0);
-		expect(run.stderr).toMatch(/would download and run Obsidian-\d+(\.\d+)+\.exe \(\d+ bytes, sha256:[0-9a-f]{64}\) from https:\/\/github\.com\/obsidianmd\/obsidian-releases\/releases\/download\//);
+		expect(run.stderr).toContain(`would download and run Obsidian-${NEWEST}.exe (339406872 bytes, sha256:218c7d30`);
+		expect(run.stderr).toContain(`from https://github.com/obsidianmd/obsidian-releases/releases/download/v${NEWEST}/Obsidian-${NEWEST}.exe.`);
 		expect(await Bun.file(box.at('Documents', 'Fresh', JOIN_FILE)).exists()).toBe(true);
 	}, 60_000);
 
-	test.skipIf(!!process.env.CI)("with an Obsidian whose version can't be read, it updates it with the newest installer (and, in a dry run, stops there)", async () => {
+	test("with an Obsidian whose version can't be read, it updates it, for this user (in a dry run, it stops there)", async () => {
 		const code = await invite('Stale');
 		const box = sandbox({ obsidian: true });
 		await prepare(box);
@@ -178,9 +227,53 @@ describe('the setup program, against a local server', () => {
 		const obsidian = box.at('AppData', 'Local', 'Programs', 'Obsidian', 'Obsidian.exe');
 		expect(run.stderr).toContain('progress: Obsidian (Updating)');
 		expect(run.stderr).toContain("Dry run: Setup can't tell which Obsidian this is, so it installs the newest over it.");
-		expect(run.stderr).toMatch(/Would download and run Obsidian-\d+(\.\d+)+\.exe \(\d+ bytes, sha256:[0-9a-f]{64}\) from https:\/\/github\.com\/obsidianmd\/obsidian-releases\/releases\/download\//);
-		expect(run.stderr).toContain(`over ${obsidian}.`);
+		expect(run.stderr).toContain(`Would download and run Obsidian-${NEWEST}.exe (339406872 bytes`);
+		expect(run.stderr).toContain(`over ${obsidian}, for this user (/S /currentuser).`);
 		expect(run.stderr).not.toContain('warning:');
 		expect(await Bun.file(box.at('Documents', 'Stale', JOIN_FILE)).exists()).toBe(true);
+	}, 60_000);
+
+	test('an Obsidian not older than the newest is kept, never downgraded', async () => {
+		const code = await invite('Current');
+		const box = sandbox({ obsidian: 'versioned' });
+		await prepare(box);
+		const installed = versionOf(VERSIONED);
+		expect(installed.startsWith('10.'), `premise: whoami.exe reads 10.x, newer than ${NEWEST} (${installed})`).toBe(true);
+		const run = await runSetup(box, installerFileName(target(code)));
+		expect(run.exitCode).toBe(0);
+		expect(run.stderr).toContain(`kept Obsidian ${installed}: not older than the newest, ${NEWEST}`);
+		expect(run.stderr).not.toContain('(Updating)');
+		expect(run.stderr).not.toContain('Would download');
+		expect(run.stderr).not.toContain('warning:');
+	}, 60_000);
+
+	test('an Obsidian older than the newest is updated, and the screen says from what', async () => {
+		const code = await invite('Older');
+		const box = sandbox({ obsidian: 'versioned' });
+		await prepare(box);
+		const run = await runSetup(box, installerFileName(target(code)), { OXIDIAN_SETUP_RELEASES: listing('99.0.0') });
+		expect(run.exitCode).toBe(0);
+		expect(run.stderr).toContain(`Dry run: Obsidian ${versionOf(VERSIONED)} is older than the newest, 99.0.0. Would download and run Obsidian-99.0.0.exe`);
+	}, 60_000);
+
+	test('unattended, an Obsidian installed for everyone is not updated (it would need an administrator): a warning instead', async () => {
+		const code = await invite('Everyone');
+		const box = sandbox({ obsidian: 'everyone' });
+		await prepare(box);
+		const run = await runSetup(box, installerFileName(target(code)));
+		expect(run.exitCode).toBe(0);
+		expect(run.stderr).not.toContain('Would download');
+		expect(run.stderr).toMatch(/warning: .*Setup couldn't update this computer's Obsidian to the newest, 9\.9\.9 \(Obsidian is installed for everyone on this computer, and updating it needs an administrator/);
+		expect(run.stderr).toContain(`would start ${box.at('Program Files', 'Obsidian', 'Obsidian.exe')}`);
+	}, 60_000);
+
+	test("when Obsidian's release list can't be read, the installed Obsidian is kept, with a warning", async () => {
+		const code = await invite('Offline');
+		const box = sandbox({ obsidian: 'versioned' });
+		await prepare(box);
+		const run = await runSetup(box, installerFileName(target(code)), { OXIDIAN_SETUP_RELEASES: `http://127.0.0.1:${releases.port}/down` });
+		expect(run.exitCode).toBe(0);
+		expect(run.stderr).toMatch(/warning: .*Setup couldn't check whether this computer's Obsidian [\d.]+ is the newest \(Obsidian's download list \(GitHub\) answered 503\)/);
+		expect(run.stderr).not.toContain('Would download');
 	}, 60_000);
 });

@@ -28,6 +28,55 @@ pub fn find_installed(places: &Places) -> Option<PathBuf> {
     candidates.into_iter().find(|exe| exe.is_file())
 }
 
+/**
+ * @description Whether the Obsidian at `exe` was installed for everyone (Some(true)), for this user
+ *   (Some(false)), or can't be told (None: no uninstall entry names it, or a test sandbox). Read from which
+ *   uninstall list names it: the machine's (HKLM) or the user's (HKCU). electron-builder's installer records
+ *   each install in the list of its mode (installer.nsh: `SHELL_CONTEXT`), so this is the installer's own
+ *   record, wherever the folder is.
+ */
+pub fn registered_for_everyone(exe: &Path, places: &Places) -> Option<bool> {
+    if places.sandboxed {
+        return None;
+    }
+    let names_exe = |entry: &win::UninstallEntry| {
+        let icon = entry.display_icon.as_deref().and_then(icon_path);
+        let location = entry.install_location.as_ref().map(|dir| PathBuf::from(dir.trim_matches('"')).join("Obsidian.exe"));
+        [icon, location].into_iter().flatten().any(|path| same_path(&path, exe))
+    };
+    let entries: Vec<win::UninstallEntry> = win::uninstall_entries(|name| name == "Obsidian").into_iter().filter(names_exe).collect();
+    // The machine's list wins: an install for everyone is the one only an administrator may update.
+    entries.iter().map(|entry| entry.machine).max()
+}
+
+/// Whether two paths name the same file, as Windows compares them (letter case aside).
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/**
+ * @description Whether the Obsidian at `exe` may be running for ANOTHER signed-in user: an Obsidian.exe in
+ *   another Windows session that runs from `exe`, or whose path Windows won't tell (another user's process,
+ *   to a program that isn't an administrator), which counts as "may be", so setup doesn't update a program
+ *   that someone else is using. Never in a test sandbox.
+ */
+pub fn open_for_another_user(exe: &Path, places: &Places) -> bool {
+    if places.sandboxed {
+        return false;
+    }
+    match (win::processes(), win::current_session()) {
+        (Some(list), Some(session)) => obsidian_elsewhere(&list, session, exe, win::process_path),
+        _ => true,
+    }
+}
+
+/// `open_for_another_user` over a process list; `path_of` reads a process's executable (None: unknown).
+fn obsidian_elsewhere(list: &[win::ProcessEntry], session: u32, exe: &Path, path_of: impl Fn(u32) -> Option<PathBuf>) -> bool {
+    list.iter()
+        .filter(|p| p.exe_name.eq_ignore_ascii_case("Obsidian.exe") && p.session != Some(session))
+        .any(|p| path_of(p.pid).is_none_or(|path| same_path(&path, exe)))
+}
+
 /// The file in an uninstall entry's `DisplayIcon` (`"C:\…\Obsidian.exe",0` → `C:\…\Obsidian.exe`).
 fn icon_path(icon: &str) -> Option<PathBuf> {
     let file = match icon.rsplit_once(',') {
@@ -103,10 +152,28 @@ mod tests {
 
     #[test]
     fn only_an_obsidian_in_this_session_counts() {
-        let process = |name: &str, session: Option<u32>| win::ProcessEntry { exe_name: name.into(), session };
+        let process = |name: &str, session: Option<u32>| win::ProcessEntry { pid: 0, exe_name: name.into(), session };
         assert!(obsidian_in_session(&[process("explorer.exe", Some(1)), process("obsidian.EXE", Some(1))], 1));
         assert!(!obsidian_in_session(&[process("Obsidian.exe", Some(2)), process("Obsidian.exe", None)], 1));
         assert!(!obsidian_in_session(&[process("Obsidian Helper.exe", Some(1))], 1));
+    }
+
+    /// Another user's Obsidian counts when it runs from this install or its path can't be read; one from
+    /// another folder, and this user's own (handled by the close screen), don't.
+    #[test]
+    fn another_users_obsidian_from_this_folder_counts() {
+        let exe = Path::new(r"C:\Program Files\Obsidian\Obsidian.exe");
+        let process = |pid, name: &str, session| win::ProcessEntry { pid, exe_name: name.into(), session: Some(session) };
+        let paths = |pid: u32| match pid {
+            1 => Some(PathBuf::from(r"c:\program files\obsidian\obsidian.exe")),
+            2 => Some(PathBuf::from(r"D:\Other\Obsidian.exe")),
+            _ => None,
+        };
+        assert!(obsidian_elsewhere(&[process(1, "Obsidian.exe", 2)], 1, exe, paths), "same file, letter case aside");
+        assert!(obsidian_elsewhere(&[process(3, "Obsidian.exe", 2)], 1, exe, paths), "a path Windows won't tell counts");
+        assert!(!obsidian_elsewhere(&[process(2, "Obsidian.exe", 2)], 1, exe, paths), "another install");
+        assert!(!obsidian_elsewhere(&[process(1, "Obsidian.exe", 1)], 1, exe, paths), "this user's own");
+        assert!(!obsidian_elsewhere(&[process(3, "explorer.exe", 2)], 1, exe, paths));
     }
 
     #[test]

@@ -136,7 +136,7 @@ pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsid
  */
 pub fn close_obsidian_why(updating: bool) -> &'static str {
     if updating {
-        "Setup needs it closed to update Obsidian to the newest version, which this vault needs, and then to add the vault to Obsidian's list. It goes on by itself once Obsidian has closed."
+        "Setup needs it closed to update Obsidian, which is older than the newest version, and then to add the vault to Obsidian's list. It goes on by itself once Obsidian has closed."
     } else {
         "Setup needs it closed to add the new vault to Obsidian's list. It goes on by itself once Obsidian has closed."
     }
@@ -211,6 +211,14 @@ pub trait Ui: Sync {
 
     /** @description A remark for whoever runs a test build (dry runs); not a question. */
     fn note(&self, text: &str);
+
+    /**
+     * @description The window a question from Windows itself (the administrator question) belongs to, as an
+     *   HWND; 0 when there is none (unattended).
+     */
+    fn owner(&self) -> isize {
+        0
+    }
 
     /** @description The finish screen. @returns whether to open the vault in Obsidian now */
     fn done(&self, finished: &Finished) -> bool;

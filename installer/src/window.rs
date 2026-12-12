@@ -203,6 +203,8 @@ impl Ui for Shell {
     fn obsidian_is_open(&self, updating: bool, wait: Duration) -> Option<bool> {
         let mut ask = self.close_ask.load(Ordering::Relaxed);
         if ask == 0 {
+            // A new close screen: a Retry clicked on an earlier one says nothing about this one.
+            self.retried.store(false, Ordering::Relaxed);
             ask = self.show_question(Screen::CloseObsidian { still_open: false, updating });
             self.close_ask.store(ask, Ordering::Relaxed);
         } else if self.retried.swap(false, Ordering::Relaxed) {
@@ -221,6 +223,10 @@ impl Ui for Shell {
     fn note(&self, text: &str) {
         eprintln!("[oxidian-setup] {text}");
         self.progress.update(text, None);
+    }
+
+    fn owner(&self) -> isize {
+        self.hwnd
     }
 
     fn done(&self, finished: &Finished) -> bool {

@@ -13,10 +13,13 @@
     → KEY: the installer is NSIS ("Nullsoft Install System v3.04" in its manifest, requestedExecutionLevel
       asInvoker) built by electron-builder (Obsidian's uninstall entry is a UUID key with
       `QuietUninstallString … /S`, electron-builder's layout). So `/S` is NSIS's silent switch, and
-      `/currentuser` is electron-builder's per-user switch (nsisScriptGenerator.ts → isForCurrentUser):
-      a per-user install in %LOCALAPPDATA%\Programs\Obsidian, with no administrator prompt. `/allusers` is
-      its machine-wide switch (Program Files), which needs an administrator: the uninstall entry of an
-      Obsidian installed that way reads `"…\Uninstall Obsidian.exe" /allusers /S`.
+      `/currentuser` and `/allusers` are electron-builder's per-user and machine-wide switches. Read
+      2026-12-12 from electron-builder's templates/nsis/assistedInstaller.nsh (initMultiUser): with neither,
+      the mode follows the install already recorded (HKLM or HKCU `InstallLocation`); `/allusers` forces
+      machine-wide (Program Files, needs an administrator) and `/currentuser` per-user
+      (%LOCALAPPDATA%\Programs\Obsidian, none needed). So an update passes the mode of the install it
+      replaces, which `scope_of` reads from the uninstall list that records it. The uninstall entry of an
+      Obsidian installed for everyone reads `"…\Uninstall Obsidian.exe" /allusers /S`.
     → KEY: run over an installed Obsidian, the installer replaces the program and keeps everything else:
       settings and the vault list are in %APPDATA%\obsidian, vaults wherever they are. Checked in Windows
       Sandbox 2026-12-12, 1.7.6 → 1.15.1: obsidian.json, a file of our own in %APPDATA%\obsidian and a
@@ -24,9 +27,13 @@
       was gone, and Obsidian's first start logged that it loaded the installed `resources\obsidian.asar`,
       "Latest version is 1.15.1", so the vault's first start already runs the new app.
     → GOTCHA: electron-builder's installer checks for the running app and, in silent mode, answers its own
-      "close it?" question with yes (its CHECK_APP_RUNNING macro; read from electron-builder, not tried
-      against Obsidian's build). That would close Obsidian with unsaved work, so the flow (main.rs) waits
-      for the person to close Obsidian before it runs the installer, and never closes it itself.
+      "close it?" question with yes, then kills it (templates/nsis/include/allowOnlyOneInstallerInstance.nsh,
+      _CHECK_APP_RUNNING_BODY: `MessageBox … /SD IDOK`, then KILL_PROCESS; read 2026-12-12, not tried against
+      Obsidian's build). That would close Obsidian with unsaved work, so the flow (main.rs) waits for the
+      person to close Obsidian right before it runs the installer, and never closes it itself.
+    → KEY: between its checks and its start, nobody may swap the installer: it lies in a temp folder this
+      user (and so any program they run) can write. `Checked` holds it open, denying writes and deletes, from
+      before its size, SHA-256 and signature are read off the disk through that handle until it has run.
     → KEY: before it runs, the installer's Authenticode signature must be valid and its signer Obsidian's
       company, "Dynalist Inc" (read 2026-12-12 with Get-AuthenticodeSignature from the published
       Obsidian-1.15.1.exe: CN=Dynalist Inc, O=Dynalist Inc, issued by "Microsoft ID Verified CS EOC CA 03";
@@ -36,7 +43,8 @@
 */
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -49,7 +57,8 @@ use crate::http::{self, Downloaded, JsonReply};
 use crate::obsidian_version::Version;
 use crate::ui::Progress;
 
-const RELEASES: &str = "https://api.github.com/repos/obsidianmd/obsidian-releases/releases";
+/** Obsidian's release list on GitHub's API. */
+pub const RELEASES: &str = "https://api.github.com/repos/obsidianmd/obsidian-releases/releases";
 /** Whose Authenticode signature Obsidian's installer carries (Obsidian's company). */
 const OBSIDIAN_SIGNER: &str = "Dynalist Inc";
 
@@ -103,12 +112,38 @@ pub enum Scope {
     Everyone,
 }
 
+impl Scope {
+    /** @description How the screen and the log name it. */
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::ThisUser => "for this user",
+            Scope::Everyone => "for everyone, as administrator",
+        }
+    }
+}
+
 /**
- * @description Who the Obsidian at `exe` was installed for: everyone when it is in a Program Files folder,
- *   else this user.
+ * @description The installer's whole command line after its name, for `scope`: NSIS's silent switch and
+ *   electron-builder's mode switch (see the KEY above).
+ */
+pub fn installer_args(scope: Scope) -> &'static str {
+    match scope {
+        Scope::ThisUser => "/S /currentuser",
+        Scope::Everyone => "/S /allusers",
+    }
+}
+
+/**
+ * @description Who the Obsidian at `exe` was installed for: what the uninstall lists record
+ *   (`obsidian_app::registered_for_everyone`), and only when they say nothing, its folder: everyone when it
+ *   is in a Program Files folder, else this user.
+ * @param registered - Some(true) when the machine's uninstall list names it, Some(false) the user's, None neither
  * @param program_files - the computer's Program Files folders (`Places::program_files`)
  */
-pub fn scope_of(exe: &Path, program_files: &[PathBuf]) -> Scope {
+pub fn scope_of(exe: &Path, registered: Option<bool>, program_files: &[PathBuf]) -> Scope {
+    if let Some(everyone) = registered {
+        return if everyone { Scope::Everyone } else { Scope::ThisUser };
+    }
     // Compared without letter case: Windows paths are, and the registry may spell a folder differently.
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
     let exe = lower(exe);
@@ -128,22 +163,26 @@ pub fn pick_installer(releases: &[Release]) -> Option<&Asset> {
         .find_map(|r| r.assets.iter().find(|a| is_windows_installer(&a.name) && a.browser_download_url.starts_with(DOWNLOAD_PREFIX)))
 }
 
-/** @description Asks GitHub for the newest Obsidian installer: the latest release first, the recent ones if it has none. */
-pub fn find_installer(agent: &Agent) -> Result<Asset> {
+/**
+ * @description Asks GitHub for the newest Obsidian installer: the latest release first, the recent ones if it has none.
+ * @param releases - the release list's address: `RELEASES`, or a test's stand-in (`Places::releases`)
+ */
+pub fn find_installer(agent: &Agent, releases: &str) -> Result<Asset> {
     let what = "Obsidian's download list (GitHub)";
-    if let JsonReply::Ok(latest) = http::get_json::<Release>(agent, &format!("{RELEASES}/latest"), what)? {
+    if let JsonReply::Ok(latest) = http::get_json::<Release>(agent, &format!("{releases}/latest"), what)? {
         if let Some(asset) = pick_installer(std::slice::from_ref(&latest)) {
             return Ok(asset.clone());
         }
     }
-    match http::get_json::<Vec<Release>>(agent, &format!("{RELEASES}?per_page=20"), what)? {
+    match http::get_json::<Vec<Release>>(agent, &format!("{releases}?per_page=20"), what)? {
         JsonReply::Ok(releases) => pick_installer(&releases).cloned().ok_or_else(|| fail("Couldn't find Obsidian's Windows installer among its recent releases.")),
         JsonReply::Status(status) => Err(fail(format!("{what} answered {status}. Try again in a little while, or install Obsidian from obsidian.md first."))),
     }
 }
 
 /**
- * @description Downloads `asset` into `dir` (a folder of setup's own), checking its size and SHA-256.
+ * @description Downloads `asset` into `dir` (a new folder of setup's own). Nothing is checked here but the
+ *   byte count: `check_installer` checks what is on disk, once it holds the file.
  * @param lead - for an update, why it is downloaded ("Obsidian 1.7.6 is older than the newest, 1.15.1"),
  *   which the progress line leads with
  * @returns the installer's path
@@ -151,7 +190,7 @@ pub fn find_installer(agent: &Agent) -> Result<Asset> {
 pub fn download_installer(agent: &Agent, asset: &Asset, dir: &Path, lead: Option<&str>, progress: &Progress) -> Result<PathBuf> {
     let path = dir.join(&asset.name);
     let file = File::create(&path).context("Couldn't save Obsidian's installer in the temp folder.")?;
-    let mut sink = HashingWriter { inner: BufWriter::new(file), hash: Sha256::new() };
+    let mut sink = BufWriter::new(file);
     let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
 
     progress.open_cancel();
@@ -168,46 +207,101 @@ pub fn download_installer(agent: &Agent, asset: &Asset, dir: &Path, lead: Option
         Downloaded::Bytes(written) => written,
         Downloaded::Status(status) => return Err(fail(format!("Couldn't download Obsidian: GitHub answered {status}."))),
     };
-    sink.inner.flush().context("Couldn't save Obsidian's installer in the temp folder.")?;
-
+    sink.flush().context("Couldn't save Obsidian's installer in the temp folder.")?;
     if written != asset.size {
         return Err(fail(format!("Obsidian's installer arrived incomplete ({written} of {} bytes). Try again.", asset.size)));
-    }
-    let actual = format!("sha256:{}", hex(&sink.hash.finalize()));
-    if let Some(expected) = &asset.digest {
-        if !expected.eq_ignore_ascii_case(&actual) {
-            return Err(fail(format!("Obsidian's installer isn't the file GitHub lists ({actual} instead of {expected}), so setup won't run it.")));
-        }
     }
     Ok(path)
 }
 
 /**
- * @description Runs Obsidian's installer silently for `scope` and waits for it. Not cancellable: an
- *   installer stopped halfway leaves a broken Obsidian.
- * @param doing - what the screen says while it runs ("Installing Obsidian…", "Updating Obsidian…")
+ * An installer that passed every check, held open so it can't change before it runs: no other handle may
+ * write, rename or delete it while this one is open (only reading and running it are shared). Dropped once
+ * the installer has run.
  */
-pub fn run_installer(installer: &Path, scope: Scope, doing: &str, progress: &Progress) -> Result<()> {
-    progress.update("Checking Obsidian's signature", None);
-    check_signature(installer, crate::win::authenticode_signer(installer))?;
-    // A Cancel that came in while the download or the signature check ran still counts: nothing is installed yet.
+pub struct Checked {
+    path: PathBuf,
+    /** The handle that holds it (`FILE_SHARE_READ` only). */
+    _held: File,
+}
+
+impl Checked {
+    /** @description Where it is: the installer starts by this path, which the held handle pins. */
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/** `share_mode` for a held installer: others may read (and so run) it, never write, rename or delete it. */
+const FILE_SHARE_READ: u32 = 1;
+
+/**
+ * @description Opens the installer at `path` so it can't change any more, then checks what is on disk
+ *   through that handle: its size and SHA-256 against what GitHub lists for `asset`, and its Authenticode
+ *   signature (Windows reads the same handle). The person may still Cancel until `run_installer`.
+ */
+pub fn check_installer(path: &Path, asset: &Asset, progress: &Progress) -> Result<Checked> {
+    progress.update("Checking Obsidian's installer", None);
+    let held = File::options().read(true).share_mode(FILE_SHARE_READ).open(path).context("Couldn't open Obsidian's installer to check it.")?;
+
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut reader = &held;
+    loop {
+        let n = reader.read(&mut buffer).context("Couldn't read Obsidian's installer to check it.")?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        size += n as u64;
+    }
+    check_contents(asset, size, &format!("sha256:{}", hex(&hash.finalize())))?;
+    check_signature(path, crate::win::authenticode_signer(path, Some(&held)))?;
+    Ok(Checked { path: path.to_path_buf(), _held: held })
+}
+
+/**
+ * @description Accepts the bytes on disk only when they are the file GitHub lists: its size, and its
+ *   SHA-256 when GitHub lists one (every file uploaded since mid-2025).
+ * @param actual - the file's SHA-256 as `sha256:<lower-case hex>`
+ */
+fn check_contents(asset: &Asset, size: u64, actual: &str) -> Result<()> {
+    if size != asset.size {
+        return Err(fail(format!("Obsidian's installer on disk isn't the file GitHub lists ({size} instead of {} bytes), so setup won't run it.", asset.size)));
+    }
+    match &asset.digest {
+        Some(expected) if !expected.eq_ignore_ascii_case(actual) => {
+            Err(fail(format!("Obsidian's installer isn't the file GitHub lists ({actual} instead of {expected}), so setup won't run it.")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/**
+ * @description Runs the checked installer silently for `scope` and waits for it. Not cancellable: an
+ *   installer stopped halfway leaves a broken Obsidian. It starts in its own folder.
+ * @param doing - what the screen says while it runs ("Installing Obsidian…", "Updating Obsidian…")
+ * @param owner - the setup window (0: none), which Windows' administrator question belongs to
+ */
+pub fn run_installer(installer: &Checked, scope: Scope, doing: &str, owner: isize, progress: &Progress) -> Result<()> {
+    // A Cancel that came in while the download or the checks ran still counts: nothing is installed yet.
     progress.close_cancel()?;
+    let folder = installer.path().parent().unwrap_or(Path::new("."));
     let code = match scope {
         Scope::ThisUser => {
             progress.update(&format!("{doing} This takes a minute or two."), None);
             // Command starts the installer directly (CreateProcessW): no shell parses these arguments.
-            let status = Command::new(installer).args(["/S", "/currentuser"]).status().context("Couldn't start Obsidian's installer.")?;
+            let status = Command::new(installer.path())
+                .args(installer_args(scope).split(' '))
+                .current_dir(folder)
+                .status()
+                .context("Couldn't start Obsidian's installer.")?;
             status.code().unwrap_or(-1)
         }
         Scope::Everyone => {
             progress.update(&format!("{doing} Windows asks for an administrator's permission first, as Obsidian is installed for everyone on this computer."), None);
-            match crate::win::run_elevated(installer, "/S /allusers") {
-                Ok(code) => code as i32,
-                Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => {
-                    return Err(fail("Windows' administrator question was answered No, so Obsidian wasn't updated."));
-                }
-                Err(e) => return Err(e).context("Couldn't start Obsidian's installer as administrator."),
-            }
+            elevated_outcome(crate::win::run_elevated(owner, installer.path(), installer_args(scope)))?
         }
     };
     if code != 0 {
@@ -218,6 +312,18 @@ pub fn run_installer(installer: &Path, scope: Scope, doing: &str, progress: &Pro
 
 /** What `win::run_elevated` reports when the person says No to Windows' administrator question. */
 const ERROR_CANCELLED: i32 = 1223;
+
+/**
+ * @description The installer's exit code from how running it as administrator went; a No to Windows'
+ *   question is a failure of its own, in words the person recognises.
+ */
+fn elevated_outcome(ran: std::io::Result<u32>) -> Result<i32> {
+    match ran {
+        Ok(code) => Ok(code as i32),
+        Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => Err(fail("Windows' administrator question was answered No, so Obsidian wasn't updated.")),
+        Err(e) => Err(e).context("Couldn't start Obsidian's installer as administrator."),
+    }
+}
 
 /**
  * @description Accepts an installer only when Windows trusts its signature and the signer is Obsidian's.
@@ -237,24 +343,7 @@ fn is_obsidian_signer(name: &str) -> bool {
     name.trim().trim_end_matches('.').eq_ignore_ascii_case(OBSIDIAN_SIGNER)
 }
 
-/// Writes through to a file while hashing what passes.
-struct HashingWriter<W: Write> {
-    inner: W,
-    hash: Sha256,
-}
-
-impl<W: Write> Write for HashingWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.hash.update(&buf[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
+/// Bytes as lower-case hex, as GitHub writes a digest.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -295,13 +384,79 @@ mod tests {
     }
 
     #[test]
-    fn an_obsidian_in_program_files_is_everyones_and_any_other_this_users() {
+    fn the_uninstall_list_decides_who_an_obsidian_is_for_and_else_its_folder() {
         let program_files = [PathBuf::from(r"C:\Program Files"), PathBuf::from(r"C:\Program Files (x86)\")];
-        assert_eq!(scope_of(Path::new(r"C:\Program Files\Obsidian\Obsidian.exe"), &program_files), Scope::Everyone);
-        assert_eq!(scope_of(Path::new(r"c:\program files (x86)\Obsidian\Obsidian.exe"), &program_files), Scope::Everyone, "letter case and a final \\ aside");
-        assert_eq!(scope_of(Path::new(r"C:\Users\Basia\AppData\Local\Programs\Obsidian\Obsidian.exe"), &program_files), Scope::ThisUser);
-        assert_eq!(scope_of(Path::new(r"C:\Program Files Extra\Obsidian\Obsidian.exe"), &program_files), Scope::ThisUser, "a folder that only starts the same");
-        assert_eq!(scope_of(Path::new(r"D:\Apps\Obsidian\Obsidian.exe"), &program_files), Scope::ThisUser);
+        let elsewhere = Path::new(r"D:\Apps\Obsidian\Obsidian.exe");
+        assert_eq!(scope_of(elsewhere, Some(true), &program_files), Scope::Everyone, "the machine's list, whatever the folder");
+        assert_eq!(scope_of(Path::new(r"C:\Program Files\Obsidian\Obsidian.exe"), Some(false), &program_files), Scope::ThisUser, "the user's list");
+        assert_eq!(scope_of(Path::new(r"C:\Program Files\Obsidian\Obsidian.exe"), None, &program_files), Scope::Everyone);
+        assert_eq!(scope_of(Path::new(r"c:\program files (x86)\Obsidian\Obsidian.exe"), None, &program_files), Scope::Everyone, "letter case and a final \\ aside");
+        assert_eq!(scope_of(Path::new(r"C:\Users\Basia\AppData\Local\Programs\Obsidian\Obsidian.exe"), None, &program_files), Scope::ThisUser);
+        assert_eq!(scope_of(Path::new(r"C:\Program Files Extra\Obsidian\Obsidian.exe"), None, &program_files), Scope::ThisUser, "a folder that only starts the same");
+        assert_eq!(scope_of(elsewhere, None, &program_files), Scope::ThisUser);
+    }
+
+    /// The switches electron-builder reads (assistedInstaller.nsh, initMultiUser), each mode its own.
+    #[test]
+    fn each_scope_runs_the_installer_with_its_own_switch() {
+        assert_eq!(installer_args(Scope::ThisUser), "/S /currentuser");
+        assert_eq!(installer_args(Scope::Everyone), "/S /allusers");
+    }
+
+    #[test]
+    fn a_no_to_windows_administrator_question_is_said_as_such() {
+        assert_eq!(elevated_outcome(Ok(0)).ok(), Some(0));
+        assert_eq!(elevated_outcome(Ok(5)).ok(), Some(5));
+        let no = elevated_outcome(Err(std::io::Error::from_raw_os_error(1223))).unwrap_err().to_string();
+        assert!(no.contains("answered No"), "{no}");
+        let other = elevated_outcome(Err(std::io::Error::from_raw_os_error(2))).unwrap_err().to_string();
+        assert!(other.starts_with("Couldn't start Obsidian's installer as administrator.") && !other.contains("answered No"), "{other}");
+    }
+
+    #[test]
+    fn only_the_listed_size_and_digest_pass() {
+        let mut listed = asset("Obsidian-1.15.1.exe");
+        listed.size = 3;
+        let abc = format!("sha256:{}", hex(&Sha256::digest(b"abc")));
+        assert!(check_contents(&listed, 3, &abc).is_ok(), "no digest listed: the size decides");
+        assert!(check_contents(&listed, 4, &abc).is_err());
+        listed.digest = Some(abc.to_uppercase().replace("SHA256:", "sha256:"));
+        assert!(check_contents(&listed, 3, &abc).is_ok(), "letter case aside");
+        assert!(check_contents(&listed, 3, &format!("sha256:{}", hex(&Sha256::digest(b"abd")))).is_err());
+    }
+
+    /// The held handle keeps the file from changing, yet Windows still runs it (a copy of a system program
+    /// that only prints the user's name), and the signature reads the same through it.
+    #[test]
+    fn a_checked_installer_cant_be_changed_until_it_has_run_but_still_runs() {
+        let system = Path::new(r"C:\Windows\System32\whoami.exe");
+        if !system.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("oxidian-setup-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held.exe");
+        std::fs::copy(system, &path).unwrap();
+        let mut listed = asset("held.exe");
+        listed.size = std::fs::metadata(&path).unwrap().len();
+
+        // Its size passes; its signature isn't Obsidian's maker's (Windows signs its own programs in a catalog, so
+        // the file itself reads as unsigned): refused at the signature, after the contents were read.
+        let refused = check_installer(&path, &listed, &Progress::default()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(refused.contains("so setup won't run it") && refused.contains("signature") || refused.contains("not by Obsidian's maker"), "{refused}");
+        listed.size += 1;
+        let wrong_size = check_installer(&path, &listed, &Progress::default()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(wrong_size.contains("bytes)"), "the size on disk is checked first: {wrong_size}");
+
+        let held = File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        assert!(File::options().write(true).open(&path).is_err(), "no writing while held");
+        assert!(std::fs::rename(&path, dir.join("moved.exe")).is_err(), "no renaming while held");
+        assert!(std::fs::remove_file(&path).is_err(), "no deleting while held");
+        let ran = Command::new(&path).current_dir(&dir).output().unwrap();
+        assert!(ran.status.success(), "Windows still runs it");
+        assert_eq!(crate::win::authenticode_signer(&path, Some(&held)), crate::win::authenticode_signer(&path, None));
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn asset(name: &str) -> Asset {
@@ -365,14 +520,14 @@ mod tests {
     #[test]
     fn the_signature_check_on_real_files() {
         let me = std::env::current_exe().unwrap();
-        assert!(check_signature(&me, crate::win::authenticode_signer(&me)).is_err());
+        assert!(check_signature(&me, crate::win::authenticode_signer(&me, None)).is_err());
         let git = Path::new(r"C:\Program Files\Git\bin\git.exe");
         if git.is_file() {
-            assert!(check_signature(git, crate::win::authenticode_signer(git)).is_err());
+            assert!(check_signature(git, crate::win::authenticode_signer(git, None)).is_err());
         }
         let obsidian = Path::new(r"C:\Program Files\Obsidian\Obsidian.exe");
         if obsidian.is_file() {
-            assert!(check_signature(obsidian, crate::win::authenticode_signer(obsidian)).is_ok());
+            assert!(check_signature(obsidian, crate::win::authenticode_signer(obsidian, None)).is_ok());
         }
     }
 
