@@ -1,0 +1,115 @@
+import { describe, expect, test } from 'bun:test'
+import { notesMarkdown } from './markdown'
+import { anyNote, colorKey, groupNotes, matchesFilter, noteFacets, toggleFilter } from './notes'
+import type { SidebarNote } from './source'
+
+/** A note with defaults; tests set what they look at. */
+const note = (fields: Partial<SidebarNote> & Pick<SidebarNote, 'id'>): SidebarNote => ({
+	kind: 'highlight',
+	page: 1,
+	top: 0,
+	text: '',
+	origin: 'oxidian',
+	target: { page: fields.page ?? 1, id: fields.id },
+	...fields
+})
+
+describe('colorKey', () => {
+	test('drops the opacity and case', () => {
+		expect(colorKey('yellow/50')).toBe('yellow')
+		expect(colorKey('#FF8800')).toBe('#ff8800')
+	})
+
+	test('null for no colour', () => {
+		expect(colorKey(undefined)).toBeNull()
+		expect(colorKey('')).toBeNull()
+		expect(colorKey('none')).toBeNull()
+	})
+})
+
+describe('groupNotes', () => {
+	test('reading order: page, then top to bottom', () => {
+		const notes = [note({ id: 'c', page: 2, top: 0.1 }), note({ id: 'b', page: 1, top: 0.8 }), note({ id: 'a', page: 1, top: 0.2 })]
+		expect(groupNotes([notes]).ours.map((n) => n.id)).toEqual(['a', 'b', 'c'])
+	})
+
+	test('equal places keep a steady order by kind, then id', () => {
+		const notes = [note({ id: 'z', kind: 'drawing' }), note({ id: 'y', kind: 'highlight' }), note({ id: 'x', kind: 'drawing' })]
+		expect(groupNotes([notes]).ours.map((n) => n.id)).toEqual(['y', 'x', 'z'])
+	})
+
+	test("the PDF's own annotations are listed apart", () => {
+		const groups = groupNotes([[note({ id: 'ours' }), note({ id: 'theirs', origin: 'pdf' })]])
+		expect(groups.ours.map((n) => n.id)).toEqual(['ours'])
+		expect(groups.pdf.map((n) => n.id)).toEqual(['theirs'])
+	})
+
+	test("merges a provider's notes, each id once", () => {
+		const view = [note({ id: 'h1', page: 3 })]
+		const comments = [note({ id: 'c1', kind: 'comment', page: 1 }), note({ id: 'h1', page: 9 })]
+		expect(groupNotes([view, comments]).ours.map((n) => `${n.id}@${n.page}`)).toEqual(['c1@1', 'h1@3'])
+	})
+
+	test('filters by kind and colour together', () => {
+		const notes = [note({ id: 'y', color: 'yellow' }), note({ id: 'y50', color: 'yellow/50' }), note({ id: 'g', color: 'green' }), note({ id: 'd', kind: 'drawing', color: 'yellow' }), note({ id: 'plain' })]
+		const filter = { colors: new Set(['yellow']), kinds: new Set(['highlight'] as const) }
+		expect(groupNotes([notes], filter).ours.map((n) => n.id)).toEqual(['y', 'y50'])
+	})
+})
+
+describe('matchesFilter', () => {
+	test('a colour filter hides colourless notes; no filter shows everything', () => {
+		const plain = note({ id: 'p' })
+		expect(matchesFilter(plain, anyNote)).toBe(true)
+		expect(matchesFilter(plain, { ...anyNote, colors: new Set(['red']) })).toBe(false)
+	})
+})
+
+describe('noteFacets', () => {
+	test('only what is present: theme colours in palette order, then hex codes, kinds in kind order', () => {
+		const notes = [note({ id: '1', color: 'green' }), note({ id: '2', color: '#00aaff', kind: 'drawing' }), note({ id: '3', color: 'red/40', kind: 'comment' }), note({ id: '4', kind: 'bookmark' })]
+		expect(noteFacets([notes])).toEqual({ colors: ['red', 'green', '#00aaff'], kinds: ['highlight', 'drawing', 'bookmark', 'comment'] })
+	})
+})
+
+describe('toggleFilter', () => {
+	test('switches a value on and off without changing the old filter', () => {
+		const on = toggleFilter(anyNote, 'kinds', 'quote')
+		expect([...on.kinds]).toEqual(['quote'])
+		expect(anyNote.kinds.size).toBe(0)
+		expect(toggleFilter(on, 'kinds', 'quote').kinds.size).toBe(0)
+	})
+})
+
+describe('notesMarkdown', () => {
+	const source = { linkpath: 'Paper.pdf', sourceLabel: (page: number) => `*Paper*, p. ${page}` }
+
+	test('a highlight is a quote callout with its source link', () => {
+		const md = notesMarkdown({ ours: [note({ id: 'h1', page: 3, text: 'The words\nwrap here' })], pdf: [] }, source)
+		expect(md).toBe('> [!quote]\n> The words\n> wrap here\n> — [[Paper.pdf#page=3&id=h1|*Paper*, p. 3]]')
+	})
+
+	test('other notes are one list, linked first, multi-line text kept in the item', () => {
+		const ours = [note({ id: 'b1', kind: 'bookmark', page: 2, text: 'Results' }), note({ id: 'c1', kind: 'comment', page: 2, text: 'Check this\n\nand that', author: 'Arthur' }), note({ id: 'd1', kind: 'drawing', page: 4 })]
+		expect(notesMarkdown({ ours, pdf: [] }, source)).toBe(
+			['- [[Paper.pdf#page=2&id=b1|*Paper*, p. 2]]: Results', '- [[Paper.pdf#page=2&id=c1|*Paper*, p. 2]]: Check this (Arthur)', '', '  and that', '- [[Paper.pdf#page=4&id=d1|*Paper*, p. 4]]: Drawing'].join('\n')
+		)
+	})
+
+	test('callouts and lists stand apart; the PDF part follows under its heading', () => {
+		const ours = [note({ id: 'h1', text: 'Quoted' }), note({ id: 'b1', kind: 'bookmark', text: 'Mark' })]
+		const pdf = [note({ id: 'p1', kind: 'comment', origin: 'pdf', text: 'Old note', target: { page: 1, annotation: '12R' } })]
+		const md = notesMarkdown({ ours, pdf }, source)
+		expect(md.split('\n\n')).toEqual([
+			'> [!quote]\n> Quoted\n> — [[Paper.pdf#page=1&id=h1|*Paper*, p. 1]]',
+			'- [[Paper.pdf#page=1&id=b1|*Paper*, p. 1]]: Mark',
+			'**From the PDF**',
+			'- [[Paper.pdf#page=1&annotation=12R|*Paper*, p. 1]]: Old note'
+		])
+	})
+
+	test('a highlight with no words is a list item; no notes is empty', () => {
+		expect(notesMarkdown({ ours: [note({ id: 'h2', text: '  ' })], pdf: [] }, source)).toBe('- [[Paper.pdf#page=1&id=h2|*Paper*, p. 1]]: Highlight')
+		expect(notesMarkdown({ ours: [], pdf: [] }, source)).toBe('')
+	})
+})
