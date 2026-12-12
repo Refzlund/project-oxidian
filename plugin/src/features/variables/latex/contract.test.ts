@@ -243,3 +243,74 @@ describe('5. differentials', () => {
 		])
 	})
 })
+
+describe('6. a function named in capitals', () => {
+	test('a run of capitals that is a function, before its bracket, is that function', async () => {
+		await expectAnswers([
+			['EXACTLY(\\frac12*\\frac13)', '1/6'],
+			['EXACTLY\\left(\\frac12+\\frac13\\right)', '5/6'],
+			['\\mathrm{EXACTLY}(\\frac12)', '1/2'],
+			['\\text{EXACTLY}\\left(\\frac14\\right)', '1/4'],
+			['ROUND(2.567, 1)', '2.6'],
+			['SOLVE(x^2=4, x)', '-2, 2'],
+			['2\\cdot ROUND(2.567, 1)', '5.2'],
+			// Lower case stays letters, but for the whole-word functions already read.
+			['\\sin(0)', '0']
+		])
+	})
+
+	test('anything else stays letters: one capital, a run that is no function, one with no bracket or in a longer word', async () => {
+		const above = '**$A = 2**\n**$B = 3**\n**$E = 5**\n**$X = 7**\n'
+		await expectAnswers(
+			[
+				['AB(2)', '12'],
+				['X(2)', '14'],
+				['AE', '10'],
+				['AEXACTLY(1)', 'error: $C is not assigned above this line']
+			],
+			above
+		)
+	})
+})
+
+describe('7. a system of equations in one argument', () => {
+	test('\\{…\\}, \\left\\{…\\right\\}, cases and aligned are a list of equations, as note maths’ {…}', async () => {
+		await expectAnswers([
+			['\\operatorname{SOLVE}(\\{x+y=10, x-y=2\\}, \\{x, y\\})', '6, 4'],
+			['\\operatorname{SOLVE}\\left(\\left\\{x+y=10, x-y=2\\right\\}, \\left\\{x, y\\right\\}\\right)', '6, 4'],
+			['\\operatorname{SOLVE}\\left(\\begin{cases} x+y=10 \\\\ x-y=2 \\end{cases}, \\{x, y\\}\\right)', '6, 4'],
+			['\\operatorname{SOLVE}\\left(\\begin{aligned} x+y &= 10, \\\\ x-y &= 2 \\\\ \\end{aligned}, \\{x, y\\}\\right)', '6, 4']
+		])
+	})
+
+	test('outside SOLVE and its kin a list is no maths, and a broken one says what is wrong', async () => {
+		await expectAnswers([
+			['\\begin{cases} x=1 \\\\ x=2 \\end{cases}', "error: The cases environment isn't calculated"],
+			['\\operatorname{SOLVE}(\\{x+y=10, x-y=2, \\{x, y\\})', 'error: Expected \\} before )']
+		])
+	})
+})
+
+describe('8. units with a /', () => {
+	test('\\mathrm{km}/\\mathrm{h}, as the editor writes it, with powers and more than one /', async () => {
+		await expectAnswers([
+			['100\\,\\mathrm{km}/\\mathrm{h}', '100 km/h'],
+			['9.8\\,\\mathrm{m}/\\mathrm{s}^2', '9.8 m/s^2'],
+			['1\\,\\mathrm{J}/\\mathrm{kg}/\\mathrm{K}', '1 J/(kg·K)'],
+			['100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}', '62.1371192237 mph'],
+			['100\\,\\mathrm{km}/\\mathrm{h}\\text{ in }\\mathrm{mph}', '62.1371192237 mph'],
+			['100\\,\\mathrm{km}/\\mathrm{h}\\to\\mathrm{mph}', '62.1371192237 mph'],
+			['36\\,\\mathrm{km}\\to\\mathrm{m}/\\mathrm{s}', "error: Can't convert km to m/s: km is a length and m/s is a speed."]
+		])
+	})
+
+	test('\\frac{\\mathrm{km}}{\\mathrm{h}} after a number, \\mathrm{km/h} as one group, and a / between quantities still divides', async () => {
+		await expectAnswers([
+			['100\\,\\frac{\\mathrm{km}}{\\mathrm{h}} \\to \\mathrm{mph}', '62.1371192237 mph'],
+			['9.8\\,\\frac{\\mathrm{m}}{\\mathrm{s}^2}', '9.8 m/s^2'],
+			['100\\,\\mathrm{km/h}\\to\\mathrm{mph}', '62.1371192237 mph'],
+			['10\\,\\mathrm{km}/2\\,\\mathrm{h}', '5 km/h'],
+			['36\\,\\mathrm{km}\\to\\frac{\\mathrm{m}}{\\mathrm{s}}', "error: Can't convert km to m/s: km is a length and m/s is a speed."]
+		])
+	})
+})

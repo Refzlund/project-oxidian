@@ -623,6 +623,11 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			// A maths region asking for its answer (`$\frac12$ =`) is a new kind of calculation ([[Calculate LaTeX
 			// formulas]]), where the old scanner found none. One taking a calculation's place stays a difference.
 			if (kind === 'queries' && !was && is && 'latex' in is && is.latex) continue
+			// So is a calculation holding maths as values (`$\frac12$ + 1 =`), which takes the place of the maths
+			// asking by itself before the same `=` (`3 + $x$ =`).
+			if (kind === 'queries' && !was && is && 'maths' in is && is.maths) continue
+			const end = (item: Item) => (item as { end?: number }).end
+			if (kind === 'queries' && was && !is && 'latex' in was && [...now.values()].some((q) => 'maths' in q && q.maths && end(q) === end(was))) continue
 			// A calculation is the longest stretch of maths before its `=` (Math Q10): new notation before it
 			// (`(2 + 3i) * $z =`) makes it start earlier, so the old one is gone from its place but covered.
 			if (was && !is && grownOver(was, now.values())) continue

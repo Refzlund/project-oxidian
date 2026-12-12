@@ -39,6 +39,7 @@ import {
 	answerToWrite
 } from './render'
 import { paragraphAbove } from './escape'
+import { answerChanges } from './latex/calculate'
 import { latexToWrite, setAnswerContent, typesetLatex } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 import { scan, type Scan } from './scan'
@@ -215,7 +216,8 @@ class NoticeWidget extends WidgetType {
 	}
 
 	eq(other: NoticeWidget) {
-		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt
+		const reason = ({ result }: Answer) => ('error' in result ? result.error : '')
+		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt && reason(other.answer) === reason(this.answer)
 	}
 
 	toDOM() {
@@ -266,22 +268,30 @@ function insertAnswer(view: EditorView, answer: Answer, asLatex = false) {
 	const latex = asLatex && !inCode ? latexToWrite(answer) : null
 	const insert = latex ?? answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
 	if (insert === null) return
+	// (`$\frac12=$` moves its `=` out as the answer is written: `answerChanges`.)
+	const changes = view.state.changes(answerChanges(answer.query, insert))
 	view.dispatch({
-		changes: { from: answerAt, insert },
-		selection: { anchor: answerAt + insert.length },
+		changes,
+		selection: { anchor: changes.mapPos(answerAt, 1) },
 		userEvent: 'input'
 	})
 	view.focus()
 }
 
-/** The shown answer the cursor is right after (only spaces between it and the calculation's `=`), if any. */
+/**
+ * The shown answer the cursor is right after (only spaces between it and the calculation's `=`), if any; for a
+ * formula asking with its own `=` (`$\frac12=$`), the cursor may also be between that `=` and the closing `$`.
+ */
 function answerAtCursor(view: EditorView): Answer | null {
 	const cursor = view.state.selection.main
 	if (!cursor.empty || view.state.selection.ranges.length !== 1) return null
 	const line = view.state.doc.lineAt(cursor.head)
 	const answer = shownAnswers.get(view)?.find(({ query }) => {
-		if (query.end < line.from || query.end > line.to || cursor.head < query.end) return false
-		return view.state.doc.sliceString(query.end, cursor.head).trim() === ''
+		if (query.end < line.from || query.end > line.to) return false
+		if (cursor.head >= query.end) return view.state.doc.sliceString(query.end, cursor.head).trim() === ''
+		// Inside the maths, after its own `=`: only spaces and the closing `$` to come.
+		const inside = query.equalsInMaths
+		return !!inside && cursor.head >= inside.to && view.state.doc.sliceString(cursor.head, query.end).replace(/\$/g, '').trim() === ''
 	})
 	return answer ?? null
 }
@@ -382,7 +392,8 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				if (showAnswers) {
 					const answers = evaluation.answers.filter((a) => 'value' in a.result && !a.query.written)
 					shownAnswers.set(view, answers)
-					ranges.push(...answerDecorations(view, answers, math.typesetAnswers))
+					// Failures too: each shows its notice, a "?" or "no rates yet" (`answerNotice`); Tab takes only answers.
+					ranges.push(...answerDecorations(view, evaluation.answers, math.typesetAnswers))
 					ranges.push(...pendingAnswerDecorations(view, evaluation.answers))
 					ranges.push(...formulaErrorDecorations(view, evaluation.answers))
 				}

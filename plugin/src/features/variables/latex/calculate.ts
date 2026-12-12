@@ -8,6 +8,9 @@
 
 	  calculateLatex(latex, resolver)        the answer of a formula's LaTeX (without its `$` delimiters)
 	  answerPlaceAfterMaths(text, mathsEnd)  where that answer goes: after the `=` that follows the maths
+	  equalsInMaths(text, region)            or, for `$\frac12=$`, after the maths, its `=` moved out when written
+	  calculateQuery(query, resolver)        the answer of any query holding LaTeX, `$\frac12$ + 1 =` included
+	  answerChanges(query, insert)           the edits that write an answer into the note
 
 	→ KEY: the formula is read into note maths' own tree (`read.ts`) and worked out by note maths' `evaluate`,
 	  so its answer is decimal unless EXACTLY asks otherwise (Math Q5), `\operatorname{EXACTLY}(\frac13)`
@@ -21,9 +24,11 @@
 	  too. One the formula also writes as `\$x` is the note's, and isn't local.
 */
 
+import { mapChildNodes, type Node } from '../../sheets/engine/parse'
 import type { InlineCalculation } from '../brace'
-import { evaluate, type Resolver, type Result } from '../expression'
+import { evaluate, freeVariablesOf, parseStrict, type Resolver, type Result } from '../expression'
 import { answerTrailing } from '../query'
+import type { MathsRegion, Query } from '../scan'
 import { readLatex } from './read'
 
 /**
@@ -87,4 +92,160 @@ export function answerPlaceAfterMaths(text: string, mathsEnd: number): MathsAnsw
 	const at = mathsEnd + equals[0].length - 1
 	const spaces = after[1].length
 	return { equals: at, answerAt: at + 1 + spaces, needsSpace: spaces === 0 }
+}
+
+/*
+	──────────────────────────────
+	   The = inside the formula
+	──────────────────────────────
+	`$\frac12=$` asks as `$\frac12$ =` does: the answer shows after the closing `$`, and writing it moves the `=`
+	out (`answerChanges`), so the note holds `$\frac12$ = 0.5`. Only an `=` that is the formula's last character
+	(spaces aside), with nothing after the maths on its line but what may follow any asking `=`.
+
+	→ KEY: such a formula is also how typeset maths is written (`$f(x)=$`, the start of a definition), so one
+	  that doesn't calculate, because it can't be read or uses a letter nothing assigns, is text: it shows no
+	  answer and no marker (`isTypesetText`). An `=` after the maths is plainly asking, and shows why it failed.
+*/
+
+/** The error of a formula whose `=` inside it asked for nothing after all (see the KEY above): never shown. */
+const typesetTextError = 'Typeset maths ending in =, not a calculation'
+
+/** A relation or escape just before an `=` (`x \le =`), which makes it no asking `=`. */
+const relationEnd = /(?:[=<>!:\\≤≥≠≈]|\\(?:le|leq|leqslant|ge|geq|geqslant|lt|gt|ne|neq|approx|equiv|sim|simeq|cong|propto|coloneqq))$/
+
+/** Whether an error is the one for typeset maths ending in `=` (`calculateQuery`), which nothing shows. */
+export const isTypesetText = (error: string): boolean => error === typesetTextError
+
+/** A formula whose last character, spaces aside, is the `=` asking for its answer (see above), in the text it is in. */
+export interface EqualsInMaths {
+	/** The formula's LaTeX before that `=`: what is worked out. */
+	expression: string
+	/** The `=` and the spaces before it, which writing the answer moves out of the maths. */
+	equals: { from: number; to: number }
+	/** Where the answer goes: after the closing `$` and the spaces after it. */
+	answerAt: number
+	/** No space after the closing `$`. */
+	needsSpace: boolean
+}
+
+/**
+ * The `=` inside a maths region that asks for its answer (see above), or null when there is none.
+ * @param text - the note, or a drawing text box's or cell's text
+ * @param region - the maths region, `$…$` or `$$…$$`
+ * @example equalsInMaths('$\\frac12=$', region) // { expression: '\\frac12', equals: { from: 8, to: 9 }, answerAt: 10, needsSpace: true }
+ */
+export function equalsInMaths(text: string, region: MathsRegion): EqualsInMaths | null {
+	const asking = /^([\s\S]*?)\s*=\s*$/.exec(region.latex)
+	// `==`, `<=`, `\ge=`, `!=`, `:=` and `\=` compare, define or escape; they ask for nothing.
+	if (!asking || !asking[1].trim() || relationEnd.test(asking[1])) return null
+
+	const lineEnd = text.indexOf('\n', region.to)
+	const rest = text.slice(region.to, lineEnd === -1 ? text.length : lineEnd).replace(/\r$/, '')
+	const after = answerTrailing.exec(rest)
+	if (!after) return null
+
+	// The `=` is the last character before the closing delimiter, spaces aside: found in the note itself, as the
+	// region's LaTeX leaves out a quote's markers.
+	let at = region.to - (region.display ? 2 : 1) - 1
+	while (at > region.from && /\s/.test(text[at])) at--
+	if (text[at] !== '=') return null
+	let from = at
+	while (from > region.from && /[ \t]/.test(text[from - 1])) from--
+	const spaces = after[1].length
+	return { expression: asking[1], equals: { from, to: at + 1 }, answerAt: region.to + spaces, needsSpace: spaces === 0 }
+}
+
+/** A change to a note's text: replace `from`…`to` with `insert`. */
+export interface TextChange {
+	from: number
+	to: number
+	insert: string
+}
+
+/**
+ * The changes that write an answer into the note, in order: `insert` (what `answerToWrite` or `latexToWrite`
+ * gives) at the answer's place, and for a formula asking with an `=` inside it, that `=` moved out after the
+ * maths, so `$\frac12=$` becomes `$\frac12$ = 0.5`. Tab, a click and the answer menu all write through this.
+ * @param query - the calculation the answer is for
+ * @param insert - the answer as it is written, with its spacing
+ * @example answerChanges(scan('$\\frac12=$').queries[0], ' 0.5') // [{ 8, 9, '' }, { 10, 10, ' =' }, { 10, 10, ' 0.5' }]
+ */
+export function answerChanges(query: Pick<Query, 'answerAt' | 'end' | 'equalsInMaths'>, insert: string): TextChange[] {
+	const answer = { from: query.answerAt, to: query.answerAt, insert }
+	if (!query.equalsInMaths) return [answer]
+	const { from, to } = query.equalsInMaths
+	// After the closing `$`: ` =`, then the answer with its own spacing (` 0.5`, or `0.5` after a space).
+	return [{ from, to, insert: '' }, { from: query.end, to: query.end, insert: ' =' }, answer]
+}
+
+/*
+	──────────────────────────────
+	 Formulas inside a calculation
+	──────────────────────────────
+	`EXACTLY($\frac12*\frac13$) =` and `$\frac12$ + 1 =`: a `$…$` formula in a calculation is the value it works
+	out to. The scanner finds such a calculation by reading each formula as a variable whose name is as long
+	(`operandText`), so the calculation's own offsets hold; working it out puts each formula's tree in that
+	variable's place, so EXACTLY reaches inside it as it reaches inside any part of the calculation.
+*/
+
+/** Characters that tell a formula's stand-in variable from the others on its line: one each. */
+const operandMarks = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+/**
+ * `text` with each inline formula in `regions` written as a variable of the same length (`$_0___`), so note maths
+ * reads the calculation around it. A formula right before a name's character (`$a+$b`, whose second `$` is the
+ * variable's) stays as it is, as the stand-in would run into that name.
+ * @param text - a calculation, or a line holding one
+ * @param regions - the formulas, as offsets into `text` (from the opening `$` to just after the closing one), in order
+ * @returns the text, and each stand-in variable's name (without `$`) with its formula's LaTeX
+ */
+export function operandText(text: string, regions: readonly { from: number; to: number; latex: string }[]): { text: string; operands: Map<string, string> } {
+	const operands = new Map<string, string>()
+	let written = text
+	for (const region of regions) {
+		const width = region.to - region.from
+		if (operands.size === operandMarks.length || width < 3 || /[\p{L}\p{N}_]/u.test(text[region.to] ?? '')) continue
+		const name = `_${operandMarks[operands.size]}${'_'.repeat(width - 3)}`
+		operands.set(name, region.latex)
+		written = `${written.slice(0, region.from)}$${name}${written.slice(region.to)}`
+	}
+	return { text: written, operands }
+}
+
+/**
+ * A query's answer when it holds LaTeX: a maths region's (`$\frac12$ =`, `$\frac12=$`), or a calculation's with
+ * formulas inside it (`$\frac12$ + 1 =`). A formula asking with its own `=` that can't be read or uses a letter
+ * nothing assigns is typeset text (`isTypesetText`).
+ * @param query - a query with `latex` or `maths` set
+ * @param resolver - the note's variables as of the query's place
+ */
+export function calculateQuery(query: Query, resolver: Resolver): Result {
+	if (query.maths) return calculateWithFormulas(query, resolver)
+	const result = calculateLatex(query.expression, resolver)
+	if (!query.equalsInMaths || !('error' in result) || result.job) return result
+	const reading = readLatex(query.expression)
+	if ('error' in reading) return { error: typesetTextError }
+	// The calculus' own variables are unassigned by design (`withLocals`); only the note's count.
+	const unassigned = [...freeVariablesOf(reading.node, () => true)].some(
+		(name) => !reading.locals.has(name) && (resolver.isAssigned ? !resolver.isAssigned(name) : 'error' in resolver.variable(name))
+	)
+	return unassigned ? { error: typesetTextError } : result
+}
+
+/** A calculation with formulas inside it (see above), worked out as one tree. */
+function calculateWithFormulas(query: Query, resolver: Resolver): Result {
+	const regions = (query.maths ?? []).map((region) => ({ ...region, from: region.from - query.start, to: region.to - query.start }))
+	const { text, operands } = operandText(query.expression, regions)
+	const node = parseStrict(text)
+	if (!node) return { error: 'Not a calculation' }
+	const read = new Map<string, Node>()
+	const locals = new Set<string>()
+	for (const [name, latex] of operands) {
+		const reading = readLatex(latex)
+		if ('error' in reading) return reading
+		read.set(name, reading.node)
+		for (const local of reading.locals) locals.add(local)
+	}
+	const spliced = (part: Node): Node => (part.type === 'variable' && read.has(part.name) ? read.get(part.name)! : mapChildNodes(part, spliced))
+	return evaluate(spliced(node), withLocals(resolver, locals))
 }

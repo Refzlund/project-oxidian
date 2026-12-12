@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import type OxidianPlugin from '../../main'
-import { exactToggle, registerExactToggle, type LineChange } from './exact-toggle'
+import { exactToggle, formulaExactToggle, registerExactToggle, toggleExactLatex, type LineChange } from './exact-toggle'
 
 /** A line with its change applied. */
 const applied = (line: string, change: LineChange | null) => (change ? line.slice(0, change.from) + change.insert + line.slice(change.to) : null)
@@ -23,7 +23,34 @@ describe('turning an answer exact and back', () => {
 		expect(toggled('EXACTLY(1/3) + 1 =')).toBe('EXACTLY(EXACTLY(1/3) + 1) =')
 	})
 
+	test('a formula asking for its answer: its LaTeX wrapped in \\operatorname{EXACTLY}\\left(…\\right), and back', () => {
+		expect(toggled('Half: $\\frac13 + \\frac16$ =')).toBe('Half: $\\operatorname{EXACTLY}\\left(\\frac13 + \\frac16\\right)$ =')
+		expect(toggled('Half: $\\operatorname{EXACTLY}\\left(\\frac13 + \\frac16\\right)$ =')).toBe('Half: $\\frac13 + \\frac16$ =')
+		expect(toggled('$$\\frac13$$ =')).toBe('$$\\operatorname{EXACTLY}\\left(\\frac13\\right)$$ =')
+		// With its own `=`, which stays where it is.
+		expect(toggled('$\\frac13 =$')).toBe('$\\operatorname{EXACTLY}\\left(\\frac13\\right) =$')
+		// Every spelling of a whole EXACTLY(…) the reader takes comes off; one of two parts doesn't.
+		expect(toggled('$EXACTLY(\\frac13)$ =')).toBe('$\\frac13$ =')
+		expect(toggled('$\\mathrm{EXACTLY}\\left(\\frac13\\right)$ =')).toBe('$\\frac13$ =')
+		expect(toggled('$EXACTLY(\\frac13) + EXACTLY(1)$ =')).toBe('$\\operatorname{EXACTLY}\\left(EXACTLY(\\frac13) + EXACTLY(1)\\right)$ =')
+	})
+
+	test('a calculation with a formula inside is wrapped as a calculation', () => {
+		expect(toggled('$\\frac13$ + 1 =')).toBe('EXACTLY($\\frac13$ + 1) =')
+		expect(toggled('EXACTLY($\\frac12*\\frac13$) =')).toBe('$\\frac12*\\frac13$ =')
+		expect(toggled('**$a = 1**')).toBeNull()
+	})
+
+	test('the pure edits the answer menu calls', () => {
+		expect(toggleExactLatex('\\frac13')).toBe('\\operatorname{EXACTLY}\\left(\\frac13\\right)')
+		expect(toggleExactLatex(toggleExactLatex(' x^2 '))).toBe(' x^2 ')
+		expect(formulaExactToggle('2 + 2 =')).toBeNull()
+		expect(formulaExactToggle('$\\frac13$ =')).toEqual({ from: 1, to: 8, insert: '\\operatorname{EXACTLY}\\left(\\frac13\\right)' })
+	})
+
 	test('no calculation asking for its answer, no change', () => {
+		expect(exactToggle('$E=mc^2$')).toBeNull()
+		expect(exactToggle('$\\frac13$ = 0.33')).toBeNull()
 		expect(exactToggle('1/3 + 1/6 = 0.5')).toBeNull()
 		expect(exactToggle('Just prose')).toBeNull()
 		expect(exactToggle('')).toBeNull()
