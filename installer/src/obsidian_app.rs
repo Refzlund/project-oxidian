@@ -108,6 +108,11 @@ pub fn is_running(places: &Places) -> bool {
  *   (WM_CLOSE): Obsidian then closes as it always does, saving what it saves on close. Nothing is forced, so
  *   an Obsidian that keeps running (in the tray, say) stays open, and the close question says so. Another
  *   user's Obsidian is never touched. Nothing in a test sandbox.
+ *
+ * → Checked in Windows Sandbox (2026-12-12): Obsidian 1.7.6 with two vaults open, each with a pop-out window
+ *   (4 windows), and 1.15.1 with two vaults and one pop-out (3 windows), both quit entirely, every process
+ *   gone within a second. Closing its windows this way also marks those vaults not open in obsidian.json, as
+ *   closing them by hand does. Not checked: an Obsidian kept in the tray by a plugin.
  * @returns how many windows were asked
  */
 pub fn ask_to_close(places: &Places) -> usize {
