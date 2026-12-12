@@ -17,9 +17,13 @@
 	→ KEY: every answer is checked numerically before it is given, never trusted: an explicit y(t) must
 	  satisfy y' = f(t, y) at sample points (its derivative by Ridders' extrapolation) with its constant at
 	  several values, and the initial value; an implicit one H(y) − G(t) = C must have
-	  ∂/∂t + f ∂/∂y = 0 along the equation. One that fails is a `#NUM!`, never shown.
+	  ∂/∂t + f ∂/∂y = 0 along the equation. An equation written unsolved is also checked AS WRITTEN,
+	  F(t, y, y') = 0 with that y', so a slip in solving it for y' can't pass. Values are compared relative
+	  to their own size, with no absolute floor, so a solution near 0 (a start at 1E-6) is checked too. One
+	  that fails is a `#NUM!`, never shown.
 	→ NOTE: the logarithms of both antiderivatives are taken of absolute values (∫ dy / y is ln|y|), so a
-	  start below 0 has a value; nerdamer writes ln y.
+	  start below 0 has a value; nerdamer writes ln y. From a start, each |u| is then written u or −u by u's
+	  sign there, so the answer is the one curve through the start (and nerdamer can solve it for y).
 	→ NOTE: separating y' = g(t) h(y) divides by h, so the constant solutions where h(y) = 0 aren't in the
 	  general answer (y' = y² has y = 0 as well as −1 / (t + C)); from a start where h is 0 the answer is
 	  that constant.
@@ -30,6 +34,7 @@ import type { SymNode } from '../symbolic/node'
 import type { Expression, Scalar } from '../value'
 import { agree, realOrNull, samplePoints } from './checks'
 import { antiderivativeTree } from './integrals'
+import type { RealFunction } from './real-function'
 import { numericDerivative } from './numeric-derivative'
 import { freeUnknowns, mathsFailure, messageText, NerdamerFailed, nerdamerName, readAnswer, Refused, substitute, textOf, valueAnswer, type MathsFailure, type NerdamerPort } from './port'
 
@@ -39,9 +44,11 @@ export interface FirstOrderRequest {
 	tree: SymNode
 	/** Whether `tree` is y' itself, the equation written solved for it. */
 	solved: boolean
-	/** The variable's name (`t`), the unknown's (`y`) and the slot y' stands in (`slope`). */
+	/** The variable's name, without `$` (`t`). */
 	variable: string
+	/** The unknown's name (`y`). */
 	unknown: string
+	/** The name of the slot y' stands in, in `tree`. */
 	slope: string
 	/** The free constant's name in a general solution (`C`). */
 	constant: string
@@ -64,14 +71,31 @@ const unchecked = "DSOLVE couldn't check its answer against the equation, so it 
  *   `#NUM!` saying why there is none it can give
  * @throws Refused when the equation isn't linear in y' as written
  */
-export function solveFirstOrder(port: NerdamerPort, request: FirstOrderRequest): Scalar | Expression | MathsFailure {
+export function solveFirstOrder(port: NerdamerPort, request: FirstOrderRequest): Scalar | Expression | string | MathsFailure {
 	const names = [request.variable, request.unknown, request.slope, request.constant]
 	const f = slopeOf(port, request, names)
+	const checks: Checks = {
+		f: realOrNull(f, names),
+		equation: request.solved ? null : realOrNull(request.tree, names),
+		request
+	}
 	try {
-		return linearSolution(port, f, request, names) ?? separableSolution(port, f, request, names) ?? mathsFailure(outsideForms)
+		return linearSolution(port, f, checks, names) ?? separableSolution(port, f, checks, names) ?? mathsFailure(outsideForms)
 	} catch (error) {
-		// No antiderivative nerdamer can give, or none that checks out: no answer, saying so.
-		if (error instanceof Refused) return mathsFailure(`DSOLVE needs an antiderivative here and found none it could check: ${error.message} ODE solves it numerically.`)
+		if (error instanceof NoAntiderivative) return mathsFailure(`DSOLVE needs an antiderivative here and found none it could check: ${error.message} ODE solves it numerically.`)
+		throw error
+	}
+}
+
+/** nerdamer found no antiderivative DSOLVE needs, or none that checks out (`antiderivativeTree`'s refusal). */
+class NoAntiderivative extends Error {}
+
+/** `antiderivativeTree`, its refusal a `NoAntiderivative`. */
+function antiderivative(port: NerdamerPort, tree: SymNode, variable: string, names: readonly string[]): SymNode {
+	try {
+		return antiderivativeTree(port, tree, variable, names)
+	} catch (error) {
+		if (error instanceof Refused) throw new NoAntiderivative(error.message, { cause: error })
 		throw error
 	}
 }
@@ -86,12 +110,16 @@ export function solveFirstOrder(port: NerdamerPort, request: FirstOrderRequest):
 function slopeOf(port: NerdamerPort, request: FirstOrderRequest, names: readonly string[]): SymNode {
 	if (request.solved) return request.tree
 	const at = (p: number) => substitute(request.tree, request.slope, num(p))
+	const derivative = `D($${request.unknown}, $${request.variable})`
 	const F = realOrNull(request.tree, names)
-	const linear = F !== null && agreesAtSamples((t, y) => {
-		const [F0, F1, F2] = [0, 1, 2].map((p) => F([t, y, p, 0]))
-		return [F2 - F1, F1 - F0]
+	// Linear in y': F at y' off any grid is F(0) + y' (F(1) − F(0)) (a term y'(y' − 1)(y' − 2) is 0 at 0, 1, 2).
+	const linear = F !== null && agreesAtSamples((t, y, p) => {
+		const [F0, F1] = [F([t, y, 0, 0]), F([t, y, 1, 0])]
+		return [F([t, y, p, 0]), F0 + p * (F1 - F0)]
 	})
-	if (!linear) throw new Refused(`DSOLVE: write the equation solved for D($${request.unknown}, $${request.variable}), as D(…) == …: as written it can't be solved for it.`)
+	if (!linear) throw new Refused(`DSOLVE: write the equation solved for ${derivative}, as D(…) == …: as written it can't be solved for it.`)
+	const holdsDerivative = !agreesAtSamples((t, y) => [F([t, y, 1, 0]) - F([t, y, 0, 0]), 0])
+	if (!holdsDerivative) throw new Refused(`DSOLVE: as written the equation doesn't hold ${derivative}, so it is no differential equation.`)
 	return simplified(port, divide(negate(at(0)), minus(at(1), at(0))), names)
 }
 
@@ -102,9 +130,10 @@ function slopeOf(port: NerdamerPort, request: FirstOrderRequest, names: readonly
 */
 
 /** y' = a(t) y + q(t), by the integrating factor e^(−∫a); null when f isn't linear in y. */
-function linearSolution(port: NerdamerPort, f: SymNode, request: FirstOrderRequest, names: readonly string[]): Scalar | Expression | MathsFailure | null {
+function linearSolution(port: NerdamerPort, f: SymNode, checks: Checks, names: readonly string[]): Scalar | Expression | MathsFailure | null {
+	const { request } = checks
 	const { variable: t, unknown: y } = request
-	const slope = realOrNull(f, names)
+	const slope = checks.f
 	if (!slope) return null
 	const isLinear = agreesAtSamples((time, value) => {
 		const [f0, f1, fy] = [0, 1, value].map((v) => slope([time, v, 0, 0]))
@@ -114,12 +143,14 @@ function linearSolution(port: NerdamerPort, f: SymNode, request: FirstOrderReque
 
 	const q = simplified(port, substitute(f, y, num(0)), names)
 	const a = simplified(port, minus(substitute(f, y, num(1)), substitute(f, y, num(0))), names)
-	const A = antiderivativeTree(port, a, t, names)
-	// e^A, with e^(ln u) as u: ∫ 1/t is ln t, and C e^(ln t) is C t (a sign goes into C).
-	const growth = simplified(port, tidy(exp(A)), names)
+	const A = antiderivative(port, a, t, names)
+	// e^A, with e^(ln u) as u: ∫ 1/t is ln t, and C e^(ln t) is C t. From a start where that has no value
+	// (√t below 0), e^(ln|u|): |u| has one.
+	let growth = simplified(port, tidy(exp(A)), names)
+	if (request.initial && !Number.isFinite(valueAt(growth, names, request.initial.t0))) growth = simplified(port, tidy(exp(absoluteLogs(A))), names)
 	// y = e^A (∫ e^(−A) q dt + C); with no q the particular part is 0.
 	const integrand = simplified(port, divide(q, growth), names)
-	const particular = isZero(q, names) ? num(0) : expanded(port, times(growth, antiderivativeTree(port, integrand, t, names)), names)
+	const particular = isZero(q, names) ? num(0) : expanded(port, times(growth, antiderivative(port, integrand, t, names)), names)
 
 	let solution: SymNode
 	if (request.initial) {
@@ -130,7 +161,7 @@ function linearSolution(port: NerdamerPort, f: SymNode, request: FirstOrderReque
 		solution = expanded(port, plus(times(scale, growth), particular), names)
 	} else solution = arrange(plus(times(symbol(request.constant), growth), particular))
 	solution = tidy(solution)
-	return solves(solution, f, request, names) ? valueAnswer(solution, port, false) : mathsFailure(unchecked)
+	return solves(solution, checks, names) ? valueAnswer(solution, port, false) : mathsFailure(unchecked)
 }
 
 /*
@@ -140,43 +171,48 @@ function linearSolution(port: NerdamerPort, f: SymNode, request: FirstOrderReque
 */
 
 /** y' = g(t) h(y), by ∫ dy / h = ∫ g dt + C; null when f doesn't split so. */
-function separableSolution(port: NerdamerPort, f: SymNode, request: FirstOrderRequest, names: readonly string[]): Scalar | Expression | string | MathsFailure | null {
+function separableSolution(port: NerdamerPort, f: SymNode, checks: Checks, names: readonly string[]): Scalar | Expression | string | MathsFailure | null {
+	const { request } = checks
 	const { variable: t, unknown: y } = request
 	const parts = separated(port, f, t, y, names)
 	if (!parts) return null
 	const { g, h } = parts
 
-	// From a start where h is 0, y stays there: the constant solution.
+	// From a start where h is 0, y stays there: the constant solution. (0 next to h's size a step away, so a
+	// start merely near a zero, y' = y² from 1E-6, is solved, not taken for one.)
 	if (request.initial) {
 		const { t0, y0 } = request.initial
-		const hAt = realOrNull(h, names)?.([t0, y0, 0, 0])
-		if (hAt !== undefined && Math.abs(hAt) <= 1e-12) {
-			const constant = num(y0)
-			return solves(constant, f, request, names) ? y0 : mathsFailure(unchecked)
+		const hOf = (value: number) => Math.abs(valueAt(substitute(h, y, num(value)), names, t0))
+		const step = 1e-3 * Math.max(1, Math.abs(y0))
+		if (hOf(y0) <= 1e-12 * Math.max(hOf(y0 - step), hOf(y0 + step))) {
+			return solves(num(y0), checks, names) ? y0 : mathsFailure(unchecked)
 		}
 	}
 
-	const H = absoluteLogs(antiderivativeTree(port, simplified(port, divide(num(1), h), names), y, names))
-	const G = absoluteLogs(antiderivativeTree(port, g, t, names))
-	// The constant: C, or fitted to the start.
-	let constant: SymNode = symbol(request.constant)
+	let H = absoluteLogs(antiderivative(port, simplified(port, divide(num(1), h), names), y, names))
+	let G = absoluteLogs(antiderivative(port, g, t, names))
+	// The constant: C, or fitted to the start, with each |u| written by u's sign there.
+	const C = symbol(request.constant)
+	let fitted: SymNode | null = null
 	if (request.initial) {
 		const { t0, y0 } = request.initial
-		constant = simplified(port, minus(substitute(H, y, num(y0)), substitute(G, t, num(t0))), names)
-		if (!Number.isFinite(realOrNull(constant, names)?.([0, 0, 0, 0]) ?? Number.NaN)) return mathsFailure(`DSOLVE's solution has no value at the start, ${messageText(num(t0))}.`)
+		H = signedAt(H, y, y0, names)
+		G = signedAt(G, t, t0, names)
+		fitted = simplified(port, minus(substitute(H, y, num(y0)), substitute(G, t, num(t0))), names)
+		if (!Number.isFinite(valueAt(fitted, names, 0))) return mathsFailure(`DSOLVE's solution has no value at the start, ${messageText(num(t0))}.`)
 	}
-	const relation = minus(minus(H, G), constant)
+	const general = minus(minus(H, G), C)
 
-	// Explicit where exactly one of nerdamer's solutions for y checks out. (Solving each sign of the absolute
-	// values as well was tried: it found no solution nerdamer's own solve missed, and the same one twice in
-	// another form, which made an explicit answer implicit.)
-	const passing = solutionsFor(port, relation, y, names)
-		.map((candidate) => tidy(simplified(port, candidate, names)))
-		.filter((candidate) => !freeUnknowns(candidate).has(y) && solves(candidate, f, request, names))
+	// Explicit where exactly one of nerdamer's solutions for y checks out: solved with C, then C fitted (nerdamer
+	// solves `… − C` where it can't `… − LN(2)`); a general one must hold C.
+	const passing = solutionsFor(port, general, y, names)
+		.map((candidate) => tidy(simplified(port, fitted ? substitute(candidate, request.constant, fitted) : candidate, names)))
+		.filter((candidate) => !freeUnknowns(candidate).has(y) && (fitted !== null || freeUnknowns(candidate).has(request.constant)) && solves(candidate, checks, names))
 	if (passing.length === 1) return valueAnswer(passing[0], port, false)
 
-	if (!implicitSolves(relation, f, request, names)) return mathsFailure(unchecked)
-	return `Implicit: ${messageText(arrange(H))} == ${messageText(arrange(plus(G, constant)))}`
+	const relation = fitted ? substitute(general, request.constant, fitted) : general
+	if (!implicitSolves(relation, checks, names, fitted ? Math.abs(valueAt(fitted, names, 0)) : 0)) return mathsFailure(unchecked)
+	return `Implicit: ${messageText(arrange(H))} == ${messageText(arrange(plus(G, fitted ?? C)))}`
 }
 
 /**
@@ -267,35 +303,87 @@ function rewritten(node: SymNode): SymNode {
 			return node
 		case 'unary':
 			return { ...node, operand: rewritten(node.operand) }
-		case 'binary':
-			return { ...node, left: rewritten(node.left), right: rewritten(node.right) }
+		case 'binary': {
+			const [left, right] = [rewritten(node.left), rewritten(node.right)]
+			// nerdamer's e^x reads back as EXP(1)^x.
+			const isE = left.type === 'call' && left.name === 'EXP' && left.args.length === 1 && left.args[0].type === 'value' && left.args[0].value === 1
+			return node.op === '^' && isE ? expOfSum(right) : { ...node, left, right }
+		}
 		case 'call': {
 			const args = node.args.map(rewritten)
 			const [arg] = args
 			if (args.length !== 1) return { ...node, args }
-			if (node.name === 'EXP') {
-				const log = logPower(arg)
-				if (log) return log.power === 1 ? log.of : power(log.of, num(log.power))
-			}
+			if (node.name === 'EXP') return expOfSum(arg)
 			if (oddFunctions.has(node.name) && messageText(arrange(arg)).startsWith('-')) return negate({ ...node, args: [arrange(negate(arg))] })
 			return { ...node, args }
 		}
 	}
 }
 
-/** k and u where a tree is k·ln u (k a number), else null. */
-function logPower(node: SymNode): { of: SymNode; power: number } | null {
-	if (node.type === 'call' && node.name === 'LN' && node.args.length === 1) return { of: node.args[0], power: 1 }
+/** e^(a + k ln u + …) as e^a · u^k · …: each term that is a number times a logarithm comes out as a power. */
+function expOfSum(arg: SymNode): SymNode {
+	const terms: SymNode[] = []
+	const collect = (node: SymNode, sign: 1 | -1) => {
+		if (node.type === 'binary' && (node.op === '+' || node.op === '-')) {
+			collect(node.left, sign)
+			collect(node.right, node.op === '+' ? sign : (-sign as 1 | -1))
+		} else terms.push(sign === 1 ? node : negate(node))
+	}
+	collect(arg, 1)
+	const powers: SymNode[] = []
+	const rest: SymNode[] = []
+	for (const term of terms) {
+		const log = logPower(term)
+		if (log) powers.push(power(log.of, log.power))
+		else rest.push(term)
+	}
+	if (powers.length === 0) return exp(arg)
+	const factors = rest.length ? [exp(rest.reduce(plus)), ...powers] : powers
+	return factors.reduce(times)
+}
+
+/** k and u where a tree is k·ln u or ln u / k (k reading no unknown), else null. */
+function logPower(node: SymNode): { of: SymNode; power: SymNode } | null {
+	if (node.type === 'call' && node.name === 'LN' && node.args.length === 1) return { of: node.args[0], power: num(1) }
 	if (node.type === 'unary') {
 		const inner = logPower(node.operand)
-		return inner && { of: inner.of, power: -inner.power }
+		return inner && { of: inner.of, power: negate(inner.power) }
+	}
+	const isConstant = (part: SymNode) => freeUnknowns(part).size === 0
+	if (node.type === 'binary' && node.op === '/' && isConstant(node.right)) {
+		const inner = logPower(node.left)
+		return inner && { of: inner.of, power: divide(inner.power, node.right) }
 	}
 	if (node.type === 'binary' && node.op === '*') {
-		const [k, log] = node.left.type === 'value' ? [node.left, node.right] : [node.right, node.left]
-		const inner = k.type === 'value' && typeof k.value === 'number' ? logPower(log) : null
-		return inner && { of: inner.of, power: (k as { value: number }).value * inner.power }
+		const [k, log] = isConstant(node.left) ? [node.left, node.right] : [node.right, node.left]
+		const inner = isConstant(k) ? logPower(log) : null
+		return inner && { of: inner.of, power: times(k, inner.power) }
 	}
 	return null
+}
+
+/** A tree with each ABS(u) of `name` alone as u or −u, by u's sign where `name` is `at` (kept where u is 0 there). */
+function signedAt(node: SymNode, name: string, at: number, names: readonly string[]): SymNode {
+	switch (node.type) {
+		case 'value':
+		case 'symbol':
+			return node
+		case 'unary':
+			return { ...node, operand: signedAt(node.operand, name, at, names) }
+		case 'binary':
+			return { ...node, left: signedAt(node.left, name, at, names), right: signedAt(node.right, name, at, names) }
+		case 'call': {
+			const args = node.args.map((arg) => signedAt(arg, name, at, names))
+			if (node.name !== 'ABS' || args.length !== 1) return { ...node, args }
+			const sign = Math.sign(valueAt(substitute(args[0], name, num(at)), names, 0))
+			return sign > 0 ? args[0] : sign < 0 ? negate(args[0]) : { ...node, args }
+		}
+	}
+}
+
+/** A tree's value with the variable at `t` (NaN where it has none, or reads another unknown). */
+function valueAt(tree: SymNode, names: readonly string[], t: number): number {
+	return realOrNull(tree, names)?.([t, Number.NaN, Number.NaN, Number.NaN]) ?? Number.NaN
 }
 
 /** A tree with each LN(u) as LN(ABS(u)): the antiderivative of u'/u on either side of 0. */
@@ -323,77 +411,111 @@ function absoluteLogs(node: SymNode): SymNode {
 	──────────────────────────────
 */
 
+/** What an answer is checked against: f(t, y) and, for an equation written unsolved, F(t, y, y') as written. */
+interface Checks {
+	/** y' = f(t, y), over the job's names; null when it can't be compiled (nothing then checks). */
+	f: RealFunction | null
+	/** F(t, y, y') = 0 as written, or null when the equation was written solved for y'. */
+	equation: RealFunction | null
+	request: FirstOrderRequest
+}
+
+/** The sample offsets the checks use: those within 10 of the start, where a float still tells steps apart. */
+const nearSamples = samplePoints.filter((sample) => Math.abs(sample) <= 10)
+
 /**
- * @description Whether y(t) satisfies y' = f(t, y): its derivative (Ridders' extrapolation) against f at the
- * sample t's, for each of the constant's sample values (or the one fitted), at least 3 points agreeing and
- * none disagreeing where the derivative is sure of itself; and y(t0) = y0.
+ * @description Whether a slope at (t, y) is the equation's: f(t, y), and F(t, y, y') = 0 for an equation written
+ * unsolved (to F's terms' size).
+ * @param error - the slope's error estimate
  */
-function solves(solution: SymNode, f: SymNode, request: FirstOrderRequest, names: readonly string[]): boolean {
+function slopeHolds(checks: Checks, t: number, y: number, slope: number, constant: number, error: number): boolean {
+	const claimed = checks.f!([t, y, 0, constant])
+	// (Slack of 1E-14 of y: f's rounding where it is 0, as sin y at y = π, is not a disagreement.)
+	if (!Number.isFinite(claimed) || !close(claimed, slope, 10 * error + 1e-14 * Math.abs(y))) return false
+	if (!checks.equation) return true
+	const [F0, F1] = [checks.equation([t, y, 0, constant]), checks.equation([t, y, 1, constant])]
+	const written = checks.equation([t, y, slope, constant])
+	const size = Math.abs(F0) + Math.abs(slope * (F1 - F0))
+	return Number.isFinite(written) && Math.abs(written) <= 1e-7 * size + 10 * error * Math.abs(F1 - F0)
+}
+
+/**
+ * @description Whether y(t) satisfies the equation (`slopeHolds`) with its derivative by Ridders'
+ * extrapolation, at the sample t's and the constant's sample values (or the one fitted): at least 3 points
+ * agreeing and none disagreeing where the derivative is sure of itself; and y(t0) = y0.
+ */
+function solves(solution: SymNode, checks: Checks, names: readonly string[]): boolean {
+	const { request } = checks
 	const y = realOrNull(solution, names)
-	const slope = realOrNull(f, names)
-	if (!y || !slope) return false
+	if (!y || !checks.f) return false
 	const constants = request.initial || !freeUnknowns(solution).has(request.constant) ? [0] : constantSamples
 	const offset = request.initial?.t0 ?? 0
 	let agreeing = 0
 	for (const constant of constants) {
 		const along = (time: number) => y([time, 0, 0, constant])
-		for (const sample of samplePoints) {
+		for (const sample of nearSamples) {
 			const time = offset + sample
 			const value = along(time)
-			const claimed = slope([time, value, 0, constant])
 			const numeric = numericDerivative(along, time, 1, 0.01)
-			if (!Number.isFinite(claimed) || !Number.isFinite(numeric.value)) continue
+			if (!Number.isFinite(value) || !Number.isFinite(numeric.value)) continue
 			if (numeric.error > 1e-8 * Math.max(1, Math.abs(numeric.value))) continue
-			if (!agree(claimed, numeric.value, 10 * numeric.error)) return false
+			if (!Number.isFinite(checks.f([time, value, 0, constant]))) continue
+			if (!slopeHolds(checks, time, value, numeric.value, constant, numeric.error)) return false
 			agreeing++
 		}
 	}
 	if (agreeing < 3) return false
 	if (!request.initial) return true
-	// (Finite first: `agree` takes ∞ as agreeing with anything, as its bound grows with the numbers.)
 	const start = y([request.initial.t0, 0, 0, 0])
-	return Number.isFinite(start) && agree(start, request.initial.y0)
+	return Number.isFinite(start) && close(start, request.initial.y0)
 }
+
+/** Whether two numbers agree to about 7 digits of the larger, with `slack`: no floor, so 1E-12 and 0 differ. */
+const close = (a: number, b: number, slack = 0): boolean => Math.abs(a - b) <= 1e-7 * Math.max(Math.abs(a), Math.abs(b)) + slack
 
 /**
  * @description Whether the relation Φ(t, y) = 0 is the equation's: ∂Φ/∂t + f ∂Φ/∂y = 0 at sample points
  * (partials by Ridders' extrapolation), at least 3 agreeing and none disagreeing, with the constant at its
  * sample values (or fitted); and Φ(t0, y0) = 0.
+ * @param startSize - the fitted constant's size, which Φ(t0, y0) is 0 next to (0 for a general solution)
  */
-function implicitSolves(relation: SymNode, f: SymNode, request: FirstOrderRequest, names: readonly string[]): boolean {
+function implicitSolves(relation: SymNode, checks: Checks, names: readonly string[], startSize: number): boolean {
+	const { request } = checks
 	const phi = realOrNull(relation, names)
-	const slope = realOrNull(f, names)
-	if (!phi || !slope) return false
+	if (!phi || !checks.f) return false
 	const constants = request.initial ? [0] : constantSamples
 	const [t0, y0] = request.initial ? [request.initial.t0, request.initial.y0] : [0, 0]
 	let agreeing = 0
 	for (const constant of constants) {
-		for (const [i, sample] of samplePoints.entries()) {
+		for (const [i, sample] of nearSamples.entries()) {
 			const time = t0 + sample
-			const value = y0 + samplePoints[(i + 7) % samplePoints.length]
+			const value = y0 + nearSamples[(i + 7) % nearSamples.length]
 			const alongT = numericDerivative((x) => phi([x, value, 0, constant]), time, 1, 0.01)
 			const alongY = numericDerivative((x) => phi([time, x, 0, constant]), value, 1, 0.01)
-			const rate = slope([time, value, 0, constant])
 			const sure = (d: { value: number; error: number }) => Number.isFinite(d.value) && d.error <= 1e-8 * Math.max(1, Math.abs(d.value))
-			if (!sure(alongT) || !sure(alongY) || !Number.isFinite(rate)) continue
-			if (!agree(alongT.value, -rate * alongY.value, 10 * (alongT.error + Math.abs(rate) * alongY.error))) return false
+			if (!sure(alongT) || !sure(alongY) || alongY.value === 0 || !Number.isFinite(checks.f([time, value, 0, constant]))) continue
+			// Along the curve Φ = 0 through the point, y' = −Φt / Φy.
+			const slope = -alongT.value / alongY.value
+			const error = (alongT.error + Math.abs(slope) * alongY.error) / Math.abs(alongY.value)
+			if (!slopeHolds(checks, time, value, slope, constant, error)) return false
 			agreeing++
 		}
 	}
 	if (agreeing < 3) return false
 	const atStart = phi([t0, y0, 0, 0])
-	return !request.initial || (Number.isFinite(atStart) && agree(atStart, 0))
+	// Φ(t0, y0) is 0 to the size of the constant fitted from it (H(y0) − G(t0)).
+	return !request.initial || (Number.isFinite(atStart) && Math.abs(atStart) <= 1e-9 * Math.max(1, startSize))
 }
 
 /**
- * @description Whether two numbers worked out at sample points (t, y) agree wherever both have a value:
- * at least 3 points, none disagreeing.
+ * @description Whether two numbers worked out at sample points (t, y, and a third value p off any grid) agree
+ * wherever both have a value: at least 3 points, none disagreeing.
  * @param pair - the two numbers at a point
  */
-function agreesAtSamples(pair: (t: number, y: number) => [number, number]): boolean {
+function agreesAtSamples(pair: (t: number, y: number, p: number) => [number, number]): boolean {
 	let agreeing = 0
 	for (const [i, t] of samplePoints.entries()) {
-		const [left, right] = pair(t, samplePoints[(i + 5) % samplePoints.length])
+		const [left, right] = pair(t, samplePoints[(i + 5) % samplePoints.length], samplePoints[(i + 11) % samplePoints.length])
 		if (!Number.isFinite(left) || !Number.isFinite(right)) continue
 		if (!agree(left, right)) return false
 		agreeing++
