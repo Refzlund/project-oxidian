@@ -8,17 +8,21 @@
 
 	→ KEY: expressions are worked out as a calculation at the chart's place sees them: `$x` is the value
 	  assigned ABOVE the block (for a table, above the cell's row), never one further down.
-	→ KEY: a cell is worked out only when it uses a variable or a `{{…}}`; plain `10 - 2` or `3/4` stays
-	  as written, since in a table it is as likely a score or a date as a sum.
+	→ KEY: a cell is worked out only when it uses a variable or a `{{…}}`, or calls a function (`SUM(1, 2)`,
+	  `DET($A)`, `EXACTLY(1/3)`); plain `10 - 2` or `3/4` stays as written, since in a table it is as likely
+	  a score or a date as a sum. A name no function has (`Smith(2020)`) is prose, as in a note.
+	→ NOTE: RAND and NOW in a cell read the note's seeded source, which the chart's host sets around
+	  `resolveData` (`withVolatile`), so each redraw an arriving answer causes asks for the same jobs.
 	→ GOTCHA: a cell that can't be worked out becomes a gap (`null`) and is listed in `problems`, so the
 	  chart still draws and the block can say which cell is wrong.
 */
 
 import { chartNumber } from '../math/coerce'
 import { isRich, type Rich } from '../math/value'
-import type { Node } from '../sheets/engine/parse'
+import { childNodes, type Node } from '../sheets/engine/parse'
 import { evaluate, formatValue, parseStrict, type Resolver, type Result } from '../variables/expression'
 import { parseReference, type ReferenceTarget } from '../variables/reference'
+import { isFunction } from '../variables/spreadsheet-functions'
 import { formatCell, parseSheetRangeReference, quoteSheetName, type SheetRangeReference } from '../sheets/address'
 import type { ChartCell, ChartDataSource, ChartTable } from './definition'
 import { findTables, readLooseNumber } from './markdown-table'
@@ -175,19 +179,14 @@ function sheetCell(value: unknown): ChartCell {
 	return isRich(value) ? chartNumber(value) : null
 }
 
-/** Whether a parsed expression reads a variable or a reference (and so is worth working out). */
+/**
+ * Whether a parsed cell is worth working out: it reads a variable or a reference, or calls a function that
+ * exists, anywhere in it. A call to an unknown name (`Smith(2020)`) is prose and doesn't count by itself.
+ */
 function usesValues(node: Node): boolean {
-	switch (node.type) {
-		case 'variable':
-		case 'external':
-			return true
-		case 'unary':
-			return usesValues(node.operand)
-		case 'binary':
-			return usesValues(node.left) || usesValues(node.right)
-		default:
-			return false
-	}
+	if (node.type === 'variable' || node.type === 'external') return true
+	if (node.type === 'call' && isFunction(node.name)) return true
+	return childNodes(node).some(usesValues)
 }
 
 /** A `{{…}}` written anywhere in a text, outside an expression (`About {{$n}} people`). */
