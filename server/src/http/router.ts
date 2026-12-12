@@ -26,6 +26,7 @@ import {
 	SeenRequest,
 	RulesRequest,
 	PathSettingRequest,
+	NoteHeadsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
 	WidgetFoldersRequest,
@@ -280,6 +281,10 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'GET' && rest === 'invites/preview') return json(await call('invitePreview', p));
 	if (method === 'GET' && rest === 'held') return json({ files: await call('heldFiles', p) });
 	if (method === 'GET' && rest === 'sharing') return json(await call('sharingTree', p));
+	if (method === 'POST' && rest === 'notes/heads') {
+		const req = await body<{ ids: string[] }>(NoteHeadsRequest);
+		return json({ heads: await call('noteHeads', p, req.ids) });
+	}
 	if (method === 'GET' && rest === 'sharing/settings') return json({ settings: await call('pathSettings', p) });
 	if (method === 'POST' && rest === 'sharing/settings') {
 		const req = await body<PathSettingRequest>(PathSettingRequest);

@@ -214,7 +214,7 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[] = [
 		addColumn(sql, 'subscriptions', 'stamped', 'INTEGER NOT NULL DEFAULT 0');
 		sql.run('UPDATE subscriptions SET stamped = version, floor = MAX(floor, version)');
 	},
-	// 20 (easy setup): the inviting device's vault folder name (the join page's suggested folder), who made the
+	// 20 (server 0.1.29, easy setup): the inviting device's vault folder name (the join page's suggested folder), who made the
 	// link a device joined with (told to that person's other devices), and when each device last signed in.
 	(sql) => {
 		addColumn(sql, 'invites', 'vault_name', 'TEXT');

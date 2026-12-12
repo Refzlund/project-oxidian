@@ -20,6 +20,7 @@ import {
 	type FileMeta,
 	type Level,
 	type LogEntry,
+	type NoteHead,
 	type PathSetting,
 	type SharingAccess,
 	type SharingEntry,
@@ -36,7 +37,7 @@ import { aliasesOf, linkedLocation, linkTarget, locationIn, locationNames, locat
 import { CALENDARS_NOTE, nameForEvent, parseWhen, PROP, readCalendarSettings } from '@oxidian/calendar';
 import { addStrokes, fitsInkLimit, isInkNoteDisposable, newInkNote, parseInkDay, removeStrokes, writeInkDay } from '@oxidian/drawing/ink-day';
 import { isElement, type StrokeElement } from '@oxidian/drawing/model';
-import { isPrivate, readFacts } from '@oxidian/metadata';
+import { frontmatterBlock, isPrivate, readFacts } from '@oxidian/metadata';
 import { textOf, Y } from '@oxidian/notes';
 import { mayWritePath, type Reader } from './access';
 import { Files } from './files';
@@ -470,6 +471,21 @@ export class VaultCore {
 		this.sharing.setPathSetting(reader.person, kind, target, level);
 		this.enforceOpen();
 		this.announceHead();
+	}
+
+	/**
+	 * The frontmatter blocks of notes the caller may see, for on-demand placeholders: a few hundred bytes per note
+	 * instead of the whole note. A note the caller can't see, or that isn't a note, is left out (as if it didn't exist).
+	 */
+	noteHeads(p: Principal, fileIds: string[]): NoteHead[] {
+		const reader = this.people.authorize(p);
+		const heads: NoteHead[] = [];
+		for (const fileId of fileIds) {
+			const row = getFile(this.sql, fileId);
+			if (!row || row.deleted || row.kind !== 'note' || this.sharing.level(reader, row) === 'hidden') continue;
+			heads.push({ fileId, version: row.version, head: frontmatterBlock(this.segments.text(fileId)) });
+		}
+		return heads;
 	}
 
 	/**

@@ -26,6 +26,8 @@ export interface VaultFs {
 	rename(from: string, to: string): Promise<void>;
 	/** `trash`: to the vault's trash (a normal delete); otherwise gone at once (lost access). */
 	remove(path: string, trash: boolean): Promise<void>;
+	/** Removes the folder and folders in it that hold no files (after this device stops keeping them). Optional. */
+	removeEmptyFolders?(path: string): Promise<void>;
 }
 
 /** Per vault and person: the synced tree, note states, the log position. */

@@ -10,6 +10,7 @@ import {
 	type InviteKind,
 	type LogEntry,
 	type OpenInvite,
+	type NoteHead,
 	type PathSetting,
 	type Person,
 	type PersonNotice,
@@ -247,6 +248,9 @@ export class Api {
 
 	/** Every file the caller can see, with its sharing (the Sharing view; servers 0.1.23+). */
 	sharingTree = () => this.authed<SharingTree>('sharing');
+
+	/** Notes' frontmatter blocks (at most 200 a call), for on-demand placeholders (servers 0.1.28+). */
+	noteHeads = (ids: string[]) => this.authed<{ heads: NoteHead[] }>('notes/heads', { method: 'POST', body: JSON.stringify({ ids }) }).then((r) => r.heads);
 
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);

@@ -14,6 +14,11 @@ export interface TreeRecord {
 	mtime: number;
 	/** When this record was written (this device's clock). See `unchanged`. */
 	seen?: number;
+	/**
+	 * On demand: the disk holds a placeholder (a note's frontmatter, or an empty file), and `hash`, `size` and
+	 * `mtime` describe the placeholder (`version` is 0). This is the server's file it stands for.
+	 */
+	placeholder?: { version: number; hash: string; size: number };
 }
 
 /**

@@ -30,6 +30,7 @@ import { SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
+import { OnDemand } from './on-demand'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
 
@@ -41,6 +42,8 @@ export class SyncController {
 	engine: SyncEngine | null = null
 	/** The Sharing view and the vault's marks for Private folders. */
 	sharing: SharingFeature | null = null
+	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
+	onDemand: OnDemand | null = null
 	state: SyncState = 'off'
 	private store: IndexedDbStore | null = null
 	private readonly listeners = new Set<() => void>()
@@ -608,6 +611,8 @@ export class SyncController {
 export function registerSync(plugin: OxidianPlugin): SyncController {
 	const controller = new SyncController(plugin)
 	controller.register()
+	controller.onDemand = new OnDemand(plugin, controller)
+	controller.onDemand.register()
 	controller.sharing = registerSharing(plugin, controller)
 	plugin.register(() => void controller.stop())
 	return controller
