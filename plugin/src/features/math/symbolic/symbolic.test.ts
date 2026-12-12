@@ -169,13 +169,14 @@ describe('the calling conventions', () => {
 		expect(callDefinition(quote, [], binderOf(formulaContext()), formulaContext())).toEqual(err('#N/A', 'Wrong number of arguments to QUOTE. Expected 1 arguments, but got 0 arguments.'))
 	})
 
-	test('the functions that took thunks still do, EXACTLY reads trees, and every other one takes values', () => {
+	test('the functions that took thunks still do, EXACTLY and the symbolic functions read trees, and every other one takes values', () => {
 		const shipped = [...functionDefinitions.values()].filter((d) => d.name !== 'QUOTE' && d.name !== 'UNKNOWNS')
 		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
-		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`).
-		expect(byCall('nodes')).toEqual(['EXACTLY'])
-		expect(byCall('values').length).toBe(shipped.length - 7)
+		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`); the
+		// symbolic functions read unknowns (`math/functions/symbolic.ts`).
+		expect(byCall('nodes')).toEqual(['CANCEL', 'COLLECT', 'EXACTLY', 'EXPAND', 'FACTOR', 'SIMPLIFY', 'SUBS'])
+		expect(byCall('values').length).toBe(shipped.length - 13)
 	})
 })
 

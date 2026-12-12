@@ -19,7 +19,7 @@ import type { App, Scope } from 'obsidian'
 import { formatCell, formatRange, rangeOf, type CellPosition, type CellRange } from './address'
 import { cellMap, clipToUsed, linesExtent, mergesOf, setInput } from './edit'
 import { editCaret, keepingEmphasis } from './emphasis'
-import { Workbook, type ExternalResolver } from './engine/workbook'
+import { isUnknownTo, Workbook, type ExternalResolver } from './engine/workbook'
 import { History } from '../drawings/edit'
 import { gridExtent } from './layout'
 import { emptySpreadsheet, isSheetPlot, type CellData, type CellValue, type SheetData, type Spreadsheet } from './model'
@@ -225,7 +225,11 @@ export class SheetSession {
 	/** Where this spreadsheet's formulas read `$names` and `{{…}}` it doesn't define: the host's outside values. */
 	#external(): ExternalResolver {
 		const host = this.host
-		return { variable: (name) => host.external?.variable(name), reference: (raw) => host.external?.reference(raw) ?? { error: '#REF!', message: `{{${raw}}} can't be read here.` } }
+		return {
+			variable: (name) => host.external?.variable(name),
+			isUnknown: (name) => isUnknownTo(host.external, name),
+			reference: (raw) => host.external?.reference(raw) ?? { error: '#REF!', message: `{{${raw}}} can't be read here.` }
+		}
 	}
 
 	/**

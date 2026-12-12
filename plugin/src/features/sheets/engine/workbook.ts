@@ -69,6 +69,12 @@ import { err, isRange, sameValue, simplify, toMatrix, toText, type Matrix, type 
 export interface ExternalResolver {
 	/** A `$name` this spreadsheet doesn't define itself. */
 	variable(name: string): CellValue | undefined
+	/**
+	 * Whether a `$name` this spreadsheet doesn't define has no value at all out there, so a symbolic function
+	 * (SIMPLIFY) takes it as an unknown (Math Q1). Absent: a name `variable` doesn't answer is unknown. Give it
+	 * where `variable` also answers nothing for a name that is assigned but an error (a note's variables).
+	 */
+	isUnknown?(name: string): boolean
 	/** The inside of a `{{…}}`: one value or a 2D range. */
 	reference(raw: string): CellValue | CellValue[][]
 	/**
@@ -77,6 +83,15 @@ export interface ExternalResolver {
 	 * only its named cells).
 	 */
 	visibleVariables?(): { name: string; value: string }[]
+}
+
+/**
+ * @description Whether a `$name` has no value at all from outside a spreadsheet (see `ExternalResolver.isUnknown`).
+ * @param external - where the spreadsheet reads outside values; none means every outside name is unknown
+ */
+export function isUnknownTo(external: ExternalResolver | undefined, name: string): boolean {
+	if (!external) return true
+	return external.isUnknown ? external.isUnknown(name) : external.variable(name) === undefined
 }
 
 /** Clock and randomness, replaceable for tests. */
@@ -1310,6 +1325,13 @@ export class Workbook {
 				cell().readsExternal = true
 				const value = book.external?.variable(name)
 				return value === undefined ? err('#NAME?', `Unknown variable: '$${name}'.`) : book.read(value, true)
+			},
+			isUnknown: (name) => {
+				const reader = cell()
+				if ((reader.template && reader.name === name) || book.ownerOf(name)) return false
+				// Whether it is unknown is read from outside: when a note assigns it, the cell is worked out again.
+				reader.readsExternal = true
+				return isUnknownTo(book.external, name)
 			},
 			reference: (raw) => {
 				cell().readsExternal = true

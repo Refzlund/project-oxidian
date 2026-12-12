@@ -32,13 +32,10 @@ export function noteDataContext(app: App, service: VariablesService, path: strin
 	if (variablesOn) {
 		// (Worked out on first use: a chart reading a sheet never needs the note's values.)
 		let evaluation: Evaluation | null = null
+		// As a calculation at that place reads the note: `{{=…}}` worked out there, an unassigned `$x` an unknown.
 		context.resolverAt = (at) => {
 			evaluation ??= service.evaluate(service.scan(noteText, path), path)
-			const seen = evaluation
-			return {
-				variable: (name) => seen.valueAt(name, at),
-				reference: (target) => seen.resolve(target, at)
-			}
+			return evaluation.resolverAt(at)
 		}
 	}
 	return context

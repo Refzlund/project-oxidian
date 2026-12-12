@@ -21,6 +21,7 @@
 
 import { strToU8, zipSync } from 'fflate'
 import { xlsxForm } from '../math/export-form'
+import { symbolicFunctions } from '../math/functions/symbolic'
 import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
@@ -88,6 +89,8 @@ const worksheetFunctions = new Set(['SORT', 'FILTER'])
 
 /** Google Sheets' and Oxidian's functions Excel doesn't have: formulas using them go out as values. */
 const notInExcel = new Set(['COUNTUNIQUE', 'SPLIT', 'JOIN', 'REGEXMATCH', 'REGEXEXTRACT', 'REGEXREPLACE', 'ARRAYFORMULA', 'FLATTEN', 'IMLOG', 'IMTANH', 'IMCOTH', 'EXACTLY'])
+// The symbolic functions are Oxidian's own (Excel's EXPAND is another function: it pads an array).
+for (const { name } of symbolicFunctions) notInExcel.add(name)
 
 /**
  * Our error codes Excel doesn't know, and the one written instead. An answer still being worked out

@@ -30,7 +30,7 @@ import { join } from 'node:path'
 import { complex, exact } from '../../math/value'
 import { valueKey } from '../../math/value-key'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
-import { childNodes, type Node } from '../../sheets/engine/parse'
+import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
@@ -415,7 +415,8 @@ const noteContext = {
 /** One side's scan and evaluation of a note. */
 interface NoteRun {
 	scan: ReturnType<typeof scan>
-	evaluation: ReturnType<typeof evaluateNote>
+	/** (The old copy has no `resolverAt`, which no comparison reads.) */
+	evaluation: Omit<ReturnType<typeof evaluateNote>, 'resolverAt'>
 }
 
 /** A statement, calculation or reference of a scan, as far as these checks read it. */
@@ -481,6 +482,12 @@ function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun): bool
 		calculation: (target) => after.evaluation.resolve(target, at)
 	}
 	if (texts.some((text) => {
+		// A `=` formula follows Sheets' rules, so only a dialect function can explain its change (`=SIMPLIFY($x)`
+		// reads `$x` as an unknown, where the old copy said it isn't assigned).
+		if (text.startsWith('=')) {
+			const formula = parseFormula(text)
+			return formula.ok && callsDialectFunction(formula.node)
+		}
 		const node = parseStrict(text)
 		return node !== null && (operatesOnList(node, values) || callsDialectFunction(node))
 	})) return true

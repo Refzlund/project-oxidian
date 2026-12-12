@@ -11,6 +11,8 @@
 	  symbolic engine can keep it exact. Only parts an expression can't hold (`%`, comparisons, `&`, a
 	  `50%`) are worked out to a value, and only when they read no unknown; with one, they are an error.
 	→ NOTE: an `==` is the function's to read (SOLVE splits it into its sides); here it is an error.
+	→ NOTE: a caller whose engine knows only some functions passes a `CallRule`: a call it can't send is
+	  worked out to its value where that can be done (no unknown in it, or a function that reads trees).
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
@@ -24,13 +26,28 @@ import type { SymBinaryOperator, SymNode } from './node'
 const symbolicOperators = new Set<string>(['+', '-', '*', '/', '^'])
 
 /**
+ * Which calls a tree keeps as calls, for a caller whose engine knows only some functions (the symbolic
+ * functions, `math/functions/symbolic.ts`). A call it doesn't keep is worked out to its value where that
+ * can be done: when it reads no unknown (`ROUND(2.567, 2)`), or when the function reads trees itself
+ * (`EXPAND(…)` inside `SIMPLIFY(…)`: its answer, an expression, is spliced in). Otherwise it stays a call,
+ * for the caller to refuse with its own reason.
+ */
+export interface CallRule {
+	/** Whether a call to `name` with this many arguments stays a call. */
+	keeps(name: string, argCount: number): boolean
+	/** Whether the function `name` reads its arguments as trees (`call: 'nodes'`). */
+	readsTrees(name: string): boolean
+}
+
+/**
  * A parse tree as an expression tree, its values bound.
  * @param bind - the call's binder: a `$name`'s value or undefined (an unknown), and a part's value
+ * @param calls - which calls stay calls (see `CallRule`); without it every call does
  * @returns the expression, or the first error met: a bound value that is an error, a list, or notation an
  *   expression can't hold around an unknown (`$x % 2`)
  * @example symbolic(parseStrict('$x^2 + $a')!, bind) // with $a = 3: the tree of `$x^2 + 3`
  */
-export function symbolic(node: Node, bind: Binder): SymNode | CellError {
+export function symbolic(node: Node, bind: Binder, calls?: CallRule): SymNode | CellError {
 	switch (node.type) {
 		case 'number':
 		case 'string':
@@ -44,22 +61,24 @@ export function symbolic(node: Node, bind: Binder): SymNode | CellError {
 		case 'external':
 			return fromValue(bind.value(node))
 		case 'unary': {
-			const operand = symbolic(node.operand, bind)
+			const operand = symbolic(node.operand, bind, calls)
 			if (isCellError(operand) || node.op === '+') return operand
 			return { type: 'unary', op: '-', operand }
 		}
 		case 'binary': {
 			if (!symbolicOperators.has(node.op)) return worked(node, bind)
-			const left = symbolic(node.left, bind)
+			const left = symbolic(node.left, bind, calls)
 			if (isCellError(left)) return left
-			const right = symbolic(node.right, bind)
+			const right = symbolic(node.right, bind, calls)
 			if (isCellError(right)) return right
 			return { type: 'binary', op: node.op as SymBinaryOperator, left, right }
 		}
 		case 'call': {
+			const worksOut = calls && !calls.keeps(node.name, node.args.length) && (calls.readsTrees(node.name) || !readsUnknown(node, bind))
+			if (worksOut) return fromValue(bind.value(node))
 			const args: SymNode[] = []
 			for (const arg of node.args) {
-				const converted = symbolic(arg, bind)
+				const converted = symbolic(arg, bind, calls)
 				if (isCellError(converted)) return converted
 				args.push(converted)
 			}

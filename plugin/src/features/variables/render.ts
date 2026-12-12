@@ -1,5 +1,8 @@
 import { mathJobs, type JobRef } from '../math/jobs'
+import { isRich } from '../math/value'
+import { insertText } from '../math/value-text'
 import { isCellError } from '../sheets/model'
+import { shouldEscapeDollar } from './escape'
 import type { Answer } from './evaluate'
 import { formatValue, pendingJob, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
@@ -124,6 +127,24 @@ export function tryAgainButton(job: JobRef): HTMLButtonElement {
  */
 export function writtenAnswer(text: string, inCode = false): string {
 	return inCode ? text : text.replace(/(?<!\\)\$/g, () => '\\$')
+}
+
+/**
+ * @description What Tab or a click writes after a calculation's `=`: its spacing and its value. A rich value
+ * (an expression `$x + 1`, a fraction) is written by `insertText`, which writes an unknown's `$` as `\$` only
+ * where the note would read it as maths (Math Q4: `($x - 2) * (\$x - 3)`), so the answer reads as it shows;
+ * any other value by `writtenAnswer`, every `$` escaped (text like `$5 or $6`).
+ * @param lineBefore - the line's text before the answer
+ * @param above - the lines above in its paragraph (`escape.ts` `paragraphAbove`), where an open `$` may be
+ * @param inCode - inside code, where nothing is maths and a `\` would show: written as shown
+ * @returns the text to write, or null where nothing is written (an error, an answer already written)
+ */
+export function answerToWrite(answer: Answer, lineBefore: string, above: string, inCode: boolean): string | null {
+	const shown = answerText(answer)
+	if (shown === null) return null
+	if (inCode || !('value' in answer.result) || !isRich(answer.result.value)) return writtenAnswer(shown, inCode)
+	const spacing = answerSpacing(answer)
+	return spacing + insertText(answer.result.value, (written) => shouldEscapeDollar(lineBefore + spacing + written, above))
 }
 
 /** The hover text for an assignment of a variable named like a cell (`$Q1`). */
