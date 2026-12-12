@@ -74,6 +74,13 @@ describe('the order and shape a person writes', () => {
 		expect(shown('-4+4*i*v0+v0^2')).toBe('$x^2 + 4i * $x - 4')
 		expect(shown('-i*v0')).toBe('-1i * $x')
 		expect(answerOf(arrange(readNerdamer('-2*i', [])))).toEqual(complex(-0, -2))
+		// A complex number with both parts, as a factor beside another number (no answer of nerdamer's has
+		// this shape, but a tree may): ordered by its text, as it is no single number.
+		const leaf = (value: Scalar): SymNode => ({ type: 'value', value })
+		const product: SymNode = { type: 'binary', op: '*', left: leaf(complex(1, 1)), right: leaf(complex(2, 3)) }
+		expect(() => arrange(product)).not.toThrow()
+		const square: SymNode = { type: 'binary', op: '^', left: leaf(2), right: leaf(2) }
+		expect(() => arrange({ type: 'binary', op: '*', left: leaf(complex(1, 1)), right: square }, { factored: true })).not.toThrow()
 	})
 
 	test('an answer is a number when it is one: a float to 2^53, an exact fraction, a big integer', () => {

@@ -17,6 +17,10 @@
 	→ NOTE: a call these can't send to nerdamer is worked out first where it can be (it reads no unknown,
 	  or it is another symbolic function, whose answer is spliced in); around an unknown it is refused,
 	  naming the functions that can be used (`symbolic/nerdamer-syntax.ts`).
+→ GOTCHA: this file and the registry import each other (it asks the registry which calls read trees;
+  `job-function.ts` imports it too), so it must be loaded through the registry: a module that imports it
+  first throws "Cannot access 'symbolicFunctions' before initialization". Hence xlsx export lists these
+  names itself rather than importing them.
 */
 
 import { defineNodes, type Binder, type FunctionDefinition } from '../../sheets/engine/functions/definition'
@@ -28,7 +32,6 @@ import { jobValue } from '../job-function'
 import { symbolic, type CallRule } from '../symbolic/from-tree'
 import { crossesToNerdamer, writeProblem } from '../symbolic/nerdamer-syntax'
 import type { SymNode } from '../symbolic/node'
-import { expression } from '../value'
 import { exactLiterals } from './exactly'
 
 /** Which calls an argument keeps for nerdamer; the rest are worked out first (see `CallRule`). */
@@ -77,24 +80,44 @@ function collect([node, unknown]: Node[], bind: Binder): Value {
 }
 
 /**
+ * @description A tree with each unknown named in `values` replaced by its tree, all in one pass: what is
+ * put in is not looked through again, so `$x → $y, $y → $x` swaps the two.
+ * @param values - each unknown's name (without `$`) and the tree that replaces it
+ */
+function substituted(tree: SymNode, values: ReadonlyMap<string, SymNode>): SymNode {
+	switch (tree.type) {
+		case 'value':
+			return tree
+		case 'symbol':
+			return values.get(tree.name) ?? tree
+		case 'unary':
+			return { ...tree, operand: substituted(tree.operand, values) }
+		case 'binary':
+			return { ...tree, left: substituted(tree.left, values), right: substituted(tree.right, values) }
+		case 'call':
+			return { ...tree, args: tree.args.map((arg) => substituted(arg, values)) }
+	}
+}
+
+/**
  * SUBS: the expression with a value put in for each unknown named, all at once (`SUBS($x + $y, $x, $y, $y,
  * $x)` swaps them), then worked out. A value may itself be an expression with unknowns.
  */
 function subs([node, ...pairs]: Node[], bind: Binder): Value {
 	if (pairs.length % 2 !== 0) return err('#N/A', 'SUBS takes the expression, then each unknown followed by its value.')
-	const values = new Map<string, Value>()
+	const values = new Map<string, SymNode>()
 	for (let i = 0; i < pairs.length; i += 2) {
 		const name = unknownArgument(pairs[i], bind, 'SUBS')
 		if (isCellError(name)) return name
 		if (values.has(name)) return err('#VALUE!', `SUBS is given $${name} twice.`)
 		const value = expressionArgument(pairs[i + 1], bind)
 		if (isCellError(value)) return value
-		values.set(name, expression(value))
+		values.set(name, value)
 	}
-	// The expression read with each named unknown standing for its value's tree, which `symbolic` splices in.
-	const substituting: Binder = { ...bind, variable: (name) => values.get(name) ?? bind.variable(name) }
-	const tree = expressionArgument(node, substituting)
-	return isCellError(tree) ? tree : jobValue('nerdamer.subs', [tree])
+	// Replaced in the finished tree, not while reading it: an unknown inside what is already worked out (a
+	// variable holding an expression, a nested SIMPLIFY's answer) is only there once the tree is built.
+	const tree = expressionArgument(node, bind)
+	return isCellError(tree) ? tree : jobValue('nerdamer.subs', [substituted(tree, values)])
 }
 
 /** The symbolic functions, for the registry. */

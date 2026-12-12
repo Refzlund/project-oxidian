@@ -97,6 +97,16 @@ describe('each job', () => {
 		expect(run('nerdamer.cancel', '(2 * $x + 2) / (-4 * $x - 4)')).toBe('-1/2')
 		expect(run('nerdamer.cancel', 'SIN($x) / $x')).toBe('SIN($x) / $x')
 		expect(run('nerdamer.cancel', '$x^2 + 1')).toBe('$x^2 + 1')
+		// A number at the bottom stays there.
+		expect(run('nerdamer.cancel', '$x / 2 + 1/2')).toBe('($x + 1) / 2')
+		expect(run('nerdamer.cancel', '(2 * $x + 4) / 6')).toBe('($x + 2) / 3')
+	})
+
+	test('CANCEL: a root or EXP in the top or bottom gives the fraction back uncancelled (nerdamer’s gcd only takes polynomials)', () => {
+		expect(run('nerdamer.cancel', 'EXP($x) / (EXP($x) + 1)')).toBe('EXP($x) / (EXP($x) + 1)')
+		expect(run('nerdamer.cancel', '(SQRT($x) + 1) / ($x + 1)')).toBe('(SQRT($x) + 1) / ($x + 1)')
+		// What nerdamer's own reading already cancels stays cancelled.
+		expect(run('nerdamer.cancel', 'SQRT($x) / $x')).toBe('1 / SQRT($x)')
 	})
 
 	test('COLLECT: terms grouped by the unknown’s power, a negative power kept (nerdamer’s coeffs would drop it)', () => {
@@ -126,6 +136,11 @@ describe('nerdamer 2.1.0’s defects and quirks, pinned (reported; worked around
 	test('coeffs drops a negative power without a word, and throws an unrelated error on a root (COLLECT doesn’t use it)', () => {
 		expect(said('coeffs(x^-1+x, x)')).toBe('[0, 1]')
 		expect(() => said('coeffs(x^(1/2)+x, x)')).toThrow('Cannot create array from NaN!')
+	})
+
+	test('gcd of anything but polynomials is left unworked, as the call itself (CANCEL reads it as nothing shared)', () => {
+		expect(said('gcd(x^(1/2),x)')).toBe('gcd(x^(1/2), x)')
+		expect(said('gcd(e^x,1+e^x)')).toBe('gcd(e^x, 1+e^x)')
 	})
 
 	test('gcd answers the decimal 1.0 for coprime parts when one has a decimal, and an Expression turned to text by `+` writes decimals', () => {

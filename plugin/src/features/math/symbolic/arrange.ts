@@ -409,7 +409,12 @@ function factorRank(base: SymNode): number {
 function compareFactors(a: Factor, b: Factor): number {
 	const ranks = factorRank(a.base) - factorRank(b.base)
 	if (ranks !== 0) return ranks
-	if (a.base.type === 'value' && b.base.type === 'value') return asFloat(constantTerm(a.base.value)!.coefficient.real) - asFloat(constantTerm(b.base.value)!.coefficient.real)
+	if (a.base.type === 'value' && b.base.type === 'value') {
+		const left = constantTerm(a.base.value)
+		const right = constantTerm(b.base.value)
+		// A complex number with both parts is no single term, so two such bases go by their text below.
+		if (left && right) return asFloat(left.coefficient.real) - asFloat(right.coefficient.real)
+	}
 	if (factorRank(a.base) === 3) {
 		const degrees = degreeOf(a.base) - degreeOf(b.base)
 		if (degrees !== 0) return degrees

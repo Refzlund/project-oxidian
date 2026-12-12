@@ -13,6 +13,8 @@
 	→ NOTE: an `==` is the function's to read (SOLVE splits it into its sides); here it is an error.
 	→ NOTE: a caller whose engine knows only some functions passes a `CallRule`: a call it can't send is
 	  worked out to its value where that can be done (no unknown in it, or a function that reads trees).
+	  With one, a call it keeps and that reads no unknown is still worked out once, so Sheets' error for it
+	  stands (Math Q7: `SQRT(-4)` is `#NUM!`, as everywhere, though the engine would answer `2i`).
 */
 
 import { isCellError, type CellError } from '../../sheets/model'
@@ -74,8 +76,14 @@ export function symbolic(node: Node, bind: Binder, calls?: CallRule): SymNode | 
 			return { type: 'binary', op: node.op as SymBinaryOperator, left, right }
 		}
 		case 'call': {
-			const worksOut = calls && !calls.keeps(node.name, node.args.length) && (calls.readsTrees(node.name) || !readsUnknown(node, bind))
-			if (worksOut) return fromValue(bind.value(node))
+			if (calls && !readsUnknown(node, bind)) {
+				const value = bind.value(node)
+				// Sheets' own error stands (Math Q7: `SQRT(-4)` is `#NUM!` here too, not `2i`); a call kept
+				// otherwise stays as written, so `SQRT(8)` stays exact.
+				if (isCellError(value) || !calls.keeps(node.name, node.args.length)) return fromValue(value)
+			} else if (calls && !calls.keeps(node.name, node.args.length) && calls.readsTrees(node.name)) {
+				return fromValue(bind.value(node))
+			}
 			const args: SymNode[] = []
 			for (const arg of node.args) {
 				const converted = symbolic(arg, bind, calls)

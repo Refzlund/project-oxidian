@@ -443,6 +443,15 @@ function callsDialectFunction(node: Node): boolean {
 	return childNodes(node).some(callsDialectFunction)
 }
 
+/**
+ * Whether a tree calls a function that reads its argument trees (`call: 'nodes'`: EXACTLY, SIMPLIFY…),
+ * where an unassigned `$x` is an unknown rather than "not assigned", as the old copy had it.
+ */
+function callsTreeReader(node: Node): boolean {
+	if (node.type === 'call' && functionDefinitions.get(node.name)?.call === 'nodes') return true
+	return childNodes(node).some(callsTreeReader)
+}
+
 /** Whether text parses as note maths holding the new notation. */
 function holdsNewText(text: string | undefined): boolean {
 	const node = text === undefined ? null : parseStrict(text)
@@ -561,11 +570,11 @@ function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: 
 		calculation: (target) => after.evaluation.resolve(target, at)
 	}
 	if (texts.some((text) => {
-		// A `=` formula follows Sheets' rules, so only a dialect function can explain its change (`=SIMPLIFY($x)`
-		// reads `$x` as an unknown, where the old copy said it isn't assigned).
+		// A `=` formula follows Sheets' rules on both sides, so only a function that reads trees can explain its
+		// change (`=SIMPLIFY($x)` reads `$x` as an unknown, where the old copy said it isn't assigned).
 		if (text.startsWith('=')) {
 			const formula = parseFormula(text)
-			return formula.ok && callsDialectFunction(formula.node)
+			return formula.ok && callsTreeReader(formula.node)
 		}
 		const node = parseStrict(text)
 		return node !== null && (operatesOnList(node, values) || callsDialectFunction(node))

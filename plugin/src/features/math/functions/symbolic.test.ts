@@ -4,6 +4,7 @@ import { bindingResult } from '../../drawings/values'
 import { calc, valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
 import type { ExternalResolver } from '../../sheets/engine/workbook'
 import { excelFormula } from '../../sheets/xlsx-write'
+import { paragraphAbove } from '../../variables/escape'
 import { evaluateNote, type Evaluation } from '../../variables/evaluate'
 import { formatValue, parseStrict, type Result } from '../../variables/expression'
 import { inlineSpans } from '../../variables/inline'
@@ -136,9 +137,29 @@ describe('in a note', () => {
 		expect(await answer('SUBS($x / 3, $x, 1) =')).toBe('1/3')
 	})
 
+	test('SUBS reaches the unknowns in what is already worked out: a variable holding an expression, a nested answer', async () => {
+		expect(await answer('**$e = EXPAND(($x + 1)^2)**\n\nSUBS($e, $x, 3) =')).toBe('16')
+		expect(await answer('SUBS(EXPAND(($x + 1)^2), $x, 3) =')).toBe('16')
+		expect(await answer('SUBS(SIMPLIFY($x + $x), $x, 5) =')).toBe('10')
+		expect(await answer('SUBS(SUBS($x + $y, $y, 1), $x, 2) =')).toBe('3')
+		// Swapped all at once there too.
+		expect(await answer('**$d = SIMPLIFY($x - $y)**\n\nSUBS($d, $x, $y, $y, $x) =')).toBe('-$x + $y')
+		// A call nerdamer can't take stays refused around the unknown, as anywhere in these functions.
+		expect(await answer('SUBS(ROUND($x, 2), $x, 3.14159) =')).toStartWith("error: ROUND can't be worked with symbolically around an unknown.")
+	})
+
 	test('a call nerdamer can’t take is worked out first where it can be, and refused around an unknown', async () => {
 		expect(await answer('SIMPLIFY(ROUND(2.567, 2) * $x) =')).toBe('2.57 * $x')
 		expect(await answer('SIMPLIFY(ROUND($x, 2)) =')).toStartWith("error: ROUND can't be worked with symbolically around an unknown.")
+	})
+
+	test('a function Sheets has keeps Sheets’ error where no unknown is in it (Math Q7), and stays exact otherwise', async () => {
+		expect(await answer('SIMPLIFY(SQRT(-4)) =')).toStartWith('error: Function SQRT parameter 1 value is negative')
+		expect(await answer('SIMPLIFY(LN(-1) + $x) =')).toStartWith('error: ')
+		expect(await answer('IFERROR(SIMPLIFY(SQRT(-4) * $x), 0) =')).toBe('0')
+		expect(await answer('SIMPLIFY(SQRT(8)) =')).toBe('2 * SQRT(2)')
+		// An unknown's value put in by SUBS is worked with as algebra does, past where Sheets' SQRT stops.
+		expect(await answer('SUBS(SQRT($x), $x, -4) =')).toBe('2i')
 	})
 
 	test('a tree nerdamer can’t take is refused on the spot, before any job is asked', () => {
@@ -290,6 +311,18 @@ describe('writing an answer into the note', () => {
 		const plain = await written('FACTOR(\\$x^2 - 5 * \\$x + 6) =')
 		expect(plain.inserted).toBe(' ($x - 2) * ($x - 3)')
 		expect(inlineSpans(plain.result)).toEqual([])
+	})
+
+	test('a `$` on a line above in the paragraph counts too: Obsidian pairs across the paragraph’s lines', async () => {
+		const above = '$a = 1'
+		const line = 'FACTOR(\\$x^2 - 1) ='
+		const { answers } = await evaluated(`${above}\n${line}`)
+		const found = answers.at(-1)!
+		const inserted = answerToWrite(found, line, paragraphAbove([above], line), false)!
+		expect(inserted).toBe(' (\\$x - 1) * (\\$x + 1)')
+		expect(inlineSpans(`${above}\n${line}${inserted}`)).toEqual([])
+		// Without the line above, the first `$x` would pair with the `$a` into maths.
+		expect(inlineSpans(`${above}\n${line} ($x - 1) * (\\$x + 1)`)).not.toEqual([])
 	})
 
 	test('the written answer reads back as the very expression, and works out again to it', async () => {

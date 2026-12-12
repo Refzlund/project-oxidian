@@ -9,8 +9,8 @@
 	  an exact fraction or an expression, in the shape `arrange` gives (`symbolic/arrange.ts`). The text
 	  crossing into nerdamer and back is `symbolic/nerdamer-syntax.ts`'s.
 	→ GOTCHA: nerdamer's own defects are worked around here and pinned in `nerdamer.test.ts`: `gcd` of
-	  coprime polynomials can answer the decimal `1.0`, and `divide` drops a remainder without a word, so
-	  CANCEL checks each division.
+	  coprime polynomials can answer the decimal `1.0`, and `gcd` of anything other than polynomials
+	  stays `gcd(…)`, so CANCEL reads both as nothing shared.
 */
 
 import nerdamer from 'nerdamer'
@@ -38,7 +38,8 @@ function cancelAnswer(tree: SymNode) {
 /**
  * @description A rational expression over one denominator, with what the top and bottom share cancelled,
  * each multiplied out, and the bottom's leading term positive: `(x^2 + 2x + 1) / (x^2 - 1)` is
- * `(x + 1) / (x - 1)`. A bottom that ends up a number divides the top's terms (`$x / 2 + 1/2`).
+ * `(x + 1) / (x - 1)`. A bottom that ends up a number stays below the top (`($x + 1) / 2`). Only
+ * polynomials cancel: with a root or EXP in the top or bottom, the fraction is given back uncancelled.
  */
 function cancelled({ text, names }: NerdamerText): SymNode {
 	const tree = readNerdamer(run(text), names)
@@ -53,15 +54,12 @@ function cancelled({ text, names }: NerdamerText): SymNode {
 	}
 
 	const shared = run(`gcd(${top},${bottom})`)
-	// Nothing shared: `1`, or the decimal `1.0` nerdamer answers for some coprime pairs (a defect).
-	if (!/^-?1(\.0*)?$/.test(shared)) {
-		const quotient = run(`divide(${top},${shared})`)
-		const divisor = run(`divide(${bottom},${shared})`)
-		// `divide` answers the quotient even when there is a remainder; only an exact division may stand.
-		if (run(`expand((${top})-(${quotient})*(${shared}))`) === '0' && run(`expand((${bottom})-(${divisor})*(${shared}))`) === '0') {
-			top = run(`expand(${quotient})`)
-			bottom = run(`expand(${divisor})`)
-		}
+	// Nothing to cancel: `1`, the decimal `1.0` nerdamer answers for some coprime pairs (a defect), or
+	// `gcd(…)` left unworked, as nerdamer does when the top or bottom isn't a polynomial (a root, EXP).
+	const sharesNothing = /^-?1(\.0*)?$/.test(shared) || shared.includes('gcd(')
+	if (!sharesNothing) {
+		top = run(`expand(divide(${top},${shared}))`)
+		bottom = run(`expand(divide(${bottom},${shared}))`)
 	}
 
 	let upper = readNerdamer(top, names)
