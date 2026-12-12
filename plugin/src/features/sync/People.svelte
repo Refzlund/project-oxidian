@@ -64,8 +64,8 @@
 	async function cancel(link: LinkRow) {
 		if (!confirm('Cancel this join link? It stops working at once.')) return
 		await run(async () => {
-			await sync.cancelInvite(link.code)
-			if (shown?.link === sync.openLink(link.code)) shown = null
+			await sync.cancelInvite(link.id)
+			if (link.code && shown?.link === sync.openLink(link.code)) shown = null
 			list = await sync.people()
 		})
 	}
@@ -98,10 +98,12 @@
 </script>
 
 {#snippet linkRows(links: LinkRow[], at: string)}
-	{#each links as l (l.code)}
+	{#each links as l (l.id)}
 		<SettingItem name={linkName(l)} description={l.expires}>
-			{#if l.kind !== 'widget'}
-				<button disabled={busy} onclick={() => (shown = { at, link: sync.openLink(l.code) })}>Show</button>
+			<!-- Only its maker gets the code back: an admin can cancel someone else's link but not show it. -->
+			{#if l.code && l.kind !== 'widget'}
+				{@const code = l.code}
+				<button disabled={busy} onclick={() => (shown = { at, link: sync.openLink(code) })}>Show</button>
 			{/if}
 			<button class="mod-warning" disabled={busy} onclick={() => cancel(l)}>Cancel</button>
 		</SettingItem>

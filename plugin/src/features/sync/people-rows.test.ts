@@ -5,7 +5,15 @@ import { peopleList } from './people-rows'
 const now = 1_800_000_000_000
 const person = (personId: string, name: string, admin = false, removed = false): Person => ({ personId, name, admin, removed })
 const device = (deviceId: string, personId: string, extra: Partial<Device> = {}): Device => ({ deviceId, personId, name: deviceId, revoked: false, kind: 'full', ...extra })
-const invite = (code: string, kind: OpenInvite['kind'], personId: string | null): OpenInvite => ({ code, kind, personId, expires: now + 3 * 3600_000, created: now })
+// The server gives the code only to whoever made the link; `id` alone names it for Cancel.
+const invite = (code: string, kind: OpenInvite['kind'], personId: string | null, mine = true): OpenInvite => ({
+	id: `id-${code}`,
+	...(mine ? { code } : {}),
+	kind,
+	personId,
+	expires: now + 3 * 3600_000,
+	created: now
+})
 
 const people = [person('dana', 'Dana'), person('arthur', 'Arthur', true), person('basia', 'Basia'), person('gone', 'Gone', false, true)]
 const devices = [
@@ -16,7 +24,13 @@ const devices = [
 	device('basia-laptop', 'basia'),
 	device('gone-laptop', 'gone')
 ]
-const invites = [invite('newperson1', 'person', null), invite('forbasia01', 'device', 'basia'), invite('widgetcode', 'widget', 'arthur')]
+const invites = [
+	invite('newperson1', 'person', null),
+	invite('forbasia01', 'device', 'basia'),
+	invite('widgetcode', 'widget', 'arthur'),
+	// Basia's own link for her own device: the admin sees it, can cancel it, but gets no code.
+	invite('basiaown01', 'device', 'basia', false)
+]
 
 test("an admin sees everyone's devices and links, their own row first, and may link, revoke and remove", () => {
 	const list = peopleList({ people, devices, invites }, { personId: 'arthur', deviceId: 'arthur-pc' }, now)
@@ -32,13 +46,18 @@ test("an admin sees everyone's devices and links, their own row first, and may l
 	expect(dana).toMatchObject({ detailed: true, canLink: true, canRemove: true })
 	expect(dana.devices).toEqual([{ deviceId: 'dana-laptop', name: 'dana-laptop', kind: 'device', lastSeen: '5 minutes ago', canRevoke: true }])
 	// Each open link sits on its person's row; a new person's link under Invite a person.
-	expect(basia.links).toEqual([{ code: 'forbasia01', kind: 'device', expires: 'expires in 3 hours' }])
+	expect(basia.links).toEqual([
+		{ id: 'id-forbasia01', code: 'forbasia01', kind: 'device', expires: 'expires in 3 hours' },
+		{ id: 'id-basiaown01', kind: 'device', expires: 'expires in 3 hours' }
+	])
 	expect(me.links.map((l) => l.kind)).toEqual(['widget'])
 	expect(list.newPersonLinks.map((l) => l.code)).toEqual(['newperson1'])
 })
 
 test('anyone else sees their own row in full and only the names of the others', () => {
-	const list = peopleList({ people, devices, invites: [invite('mine000001', 'device', 'basia')] }, { personId: 'basia', deviceId: 'basia-laptop' }, now)
+	// What the server sends a non-admin: their own devices and links only.
+	const own = devices.filter((d) => d.personId === 'basia')
+	const list = peopleList({ people, devices: own, invites: [invite('mine000001', 'device', 'basia')] }, { personId: 'basia', deviceId: 'basia-laptop' }, now)
 	expect(list.admin).toBe(false)
 	expect(list.rows.map((r) => [r.name, r.detailed, r.canLink, r.canRemove])).toEqual([
 		['Basia', true, true, false],

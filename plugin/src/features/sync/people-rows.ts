@@ -19,7 +19,13 @@ export interface DeviceRow {
 
 /** An unused link on a person's row (or under Invite a person), with when it stops working. */
 export interface LinkRow {
-	code: string
+	/** Names the link to Cancel; can't be used to join. */
+	id: string
+	/**
+	 * The code, only when this person made the link (then it can be shown again). The server keeps it from an admin
+	 * listing someone else's link: with it they could join as that person unnoticed.
+	 */
+	code?: string
 	kind: OpenInvite['kind']
 	/** In words, such as 'expires in 6 days'. */
 	expires: string
@@ -33,8 +39,9 @@ export interface PersonRow {
 	/** The person signed in on this device: always the first row. */
 	me: boolean
 	/**
-	 * The row shows their devices and links. An admin sees everyone's; anyone else only their own (and the others'
-	 * names, so they still see who shares the vault).
+	 * The row shows their devices and links and offers actions: an admin's rows all do, anyone else's only their
+	 * own (the others show just a name, so they still see who shares the vault). The server already sends a
+	 * non-admin only their own devices and links; this flag only decides what the row offers.
 	 */
 	detailed: boolean
 	/** Their devices still signed in, oldest first; empty when not `detailed`. */
@@ -59,7 +66,9 @@ export interface PeopleList {
 
 /**
  * @description Builds settings' People list from what the server sent. Removed people and revoked devices are left
- *   out. An unknown caller (not among `people`) is treated as no admin, so nothing is offered they can't do.
+ *   out. An unknown caller (not among `people`) is treated as no admin, so nothing is offered they can't do. What
+ *   the caller may see is the server's to decide (a non-admin gets only their own devices and links); this only
+ *   arranges it and decides what each row offers.
  * @param me - the person and device signed in here
  * @param now - the time to measure "last seen" and "expires in" from (ms)
  */
@@ -69,7 +78,7 @@ export function peopleList(
 	now: number
 ): PeopleList {
 	const admin = input.people.some((p) => p.personId === me.personId && p.admin && !p.removed)
-	const linkRow = (i: OpenInvite): LinkRow => ({ code: i.code, kind: i.kind, expires: expiresIn(i.expires, now) })
+	const linkRow = (i: OpenInvite): LinkRow => ({ id: i.id, ...(i.code ? { code: i.code } : {}), kind: i.kind, expires: expiresIn(i.expires, now) })
 
 	const rows = input.people
 		.filter((p) => !p.removed)
