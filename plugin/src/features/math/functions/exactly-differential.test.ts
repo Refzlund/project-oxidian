@@ -28,6 +28,7 @@ import { isCellError } from '../../sheets/model'
 import { exactToNumber } from '../kinds/exact'
 import { numberTheoryNames } from './number-theory'
 import { isRich } from '../value'
+import { seededSource, withVolatile } from '../../variables/volatile'
 
 /** A context with a fixed clock, fixed randomness and a 2×2 range for every reference. */
 const context: EvalContext = {
@@ -60,7 +61,8 @@ const noteError = Symbol('note error')
 function noteValue(text: string): unknown {
 	const node = parseStrict(text)
 	if (!node) return undefined
-	const result = evaluateNode(node, noValues)
+	// RAND and NOW from one fixed source, as the formulas' context has, so both sides draw the same numbers.
+	const result = withVolatile(seededSource(1, new Date(Date.UTC(2026, 11, 12))), () => evaluateNode(node, noValues))
 	return 'error' in result ? noteError : result.value
 }
 
