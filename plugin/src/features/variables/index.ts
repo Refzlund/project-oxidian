@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view'
-import { debounce, MarkdownView } from 'obsidian'
+import { debounce, loadMathJax, MarkdownView } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { assignPropertyType, redrawPropertiesOfType, registerPropertyWidget } from '../../shared/property-types'
 import { mathJobs } from '../math/jobs'
@@ -8,7 +8,7 @@ import { autoEscapeDollar } from './auto-escape'
 import { braceAutoClose, braceHelpOn, BraceSuggest } from './brace-editor'
 import { registerExactToggle } from './exact-toggle'
 import { functionArgumentHint, FunctionSuggest, functionSuggestKey } from './function-suggest'
-import { refreshVariables, variablesLivePreview } from './live-preview'
+import { insertAnswerAsLatex, refreshVariables, variablesLivePreview } from './live-preview'
 import { variablesWidget } from './property-widget'
 import { variablesReadingView } from './reading-view'
 import { registerSaveAgain } from './save-again'
@@ -39,6 +39,16 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEditorSuggest(functionSuggest)
 	plugin.registerEditorSuggest(new BraceSuggest(plugin, service))
 	registerExactToggle(plugin)
+	plugin.addCommand({
+		id: 'insert-answer-as-latex',
+		name: 'Insert answer as LaTeX',
+		icon: 'lucide-sigma',
+		editorCheckCallback: (checking, editor) => {
+			if (!plugin.settings.data.math.enabled) return false
+			const cm = (editor as unknown as { cm?: EditorView }).cm
+			return !!cm && insertAnswerAsLatex(cm, checking)
+		}
+	})
 	registerSaveAgain(plugin, {
 		app: plugin.app,
 		saveNow: registerFrontmatterSync(plugin, service),
@@ -78,9 +88,24 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEvent(onResolved)
 	plugin.registerEvent(plugin.app.vault.on('rename', changed))
 	plugin.registerEvent(plugin.app.vault.on('delete', changed))
+	// Typeset answers need MathJax, which Obsidian loads only to draw maths of its own; once it is here,
+	// every answer is drawn again. Not while the setting is Never.
+	let typesetting: Promise<void> | null = null
+	const typesetWhenAsked = () => {
+		if (typesetting || plugin.settings.data.math.typesetAnswers === 'never') return
+		typesetting = loadMathJax().then(
+			() => {
+				changed()
+				rerenderReadingViews(plugin)
+			},
+			(error: unknown) => console.error('[Oxidian maths] MathJax did not load, so answers stay text', error)
+		)
+	}
+	typesetWhenAsked()
 	plugin.settings.onChange(() => {
 		changed()
 		rerenderReadingViews(plugin)
+		typesetWhenAsked()
 	})
 	// Currency rates arrived (`math/units/currency.ts`): answers converting currencies change, anywhere. Notes
 	// aren't saved for it, so a saved answer keeps the rate it was worked out with until its note is edited.

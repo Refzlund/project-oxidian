@@ -20,6 +20,7 @@ import { sectionStart } from './section-anchor'
 import {
 	answerClass,
 	answerHover,
+	answerSpacing,
 	answerNotice,
 	answerText,
 	noticeSpan,
@@ -34,6 +35,8 @@ import {
 import { plainBlockLanguages } from './blocks'
 import { applyEdits, codeAnswerPlace, renderedLines, type LineEdit, type RenderedLine } from './rendered-lines'
 import { lineRange, type MathsRegion, type Query, type Reference, type Scan } from './scan'
+import { setAnswerContent, typesetLatex } from './typeset'
+import type { TypesetMode } from './typeset-modes'
 import type { VariablesService } from './service'
 
 /**
@@ -77,11 +80,11 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 			const inText = sectionAnswers.filter(({ query }) => !query.inCode && !query.latex)
 			// First: their answers are then left out of the rendered lines read next (`skipSelector`).
 			const sectionMaths = (noteScan.maths ?? []).filter((region) => region.from >= from && region.from < to)
-			mathsAnswers(el, sectionMaths, sectionAnswers.filter(({ query }) => query.latex))
+			mathsAnswers(el, sectionMaths, sectionAnswers.filter(({ query }) => query.latex), math.typesetAnswers)
 			const lines = renderedLines(el, skipSelector)
 			applyEdits(lines, [
-				...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals)),
-				...formulaAnswers(lines, inText.filter(({ query }) => query.formula))
+				...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals), math.typesetAnswers),
+				...formulaAnswers(lines, inText.filter(({ query }) => query.formula), math.typesetAnswers)
 			])
 			addCodeAnswers(el, sectionAnswers.filter(({ query }) => query.inCode && !query.written), info.text)
 		}
@@ -150,7 +153,7 @@ const endsWithEquals = /=\s*(?:\*\*|__)?\s*$/
  * read across its elements. Rendering trims spaces (table cells always), so a space is always put between
  * the `=` and the answer.
  */
-function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
+function calculationAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetMode): LineEdit[] {
 	const edits: LineEdit[] = []
 	let next = 0
 	for (const line of lines) {
@@ -159,7 +162,7 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
 		if (index === -1) continue
 		next = index + 1
 		const at = line.text.lastIndexOf('=') + 1
-		for (const insert of answerAfterEquals(answers[index])) edits.push({ line, at, insert })
+		for (const insert of answerAfterEquals(answers[index], mode)) edits.push({ line, at, insert })
 	}
 	return edits
 }
@@ -169,14 +172,14 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
  * spaces), its notice, or the muted "working…" of one still being worked out. Inserted at one place in
  * this order (see `applyEdits`).
  */
-function answerAfterEquals(answer: Answer): HTMLElement[] {
+function answerAfterEquals(answer: Answer, mode: TypesetMode): HTMLElement[] {
 	const pending = pendingAnswerElement(answer, ' ')
 	if (pending) return [pending]
 	const elements: HTMLElement[] = []
 	const value = answerValueText(answer)
 	const notice = answerNotice(answer)
 	if (notice !== null) elements.push(noticeSpan(answer, notice))
-	if (answerText(answer) !== null && value !== null) elements.push(answerSpan(answer, ` ${value}`))
+	if (answerText(answer) !== null && value !== null) elements.push(answerSpan(answer, ` ${value}`, ' ', typesetLatex(answer, mode)))
 	return elements
 }
 
@@ -191,7 +194,7 @@ const asksAfterMaths = /^[^\S\n]*=[^\S\n]*(?:\n|$)/
  * @param regions - the section's maths regions (`Scan.maths`), in order
  * @param answers - the section's answers to maths regions
  */
-function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[]) {
+function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[], mode: TypesetMode) {
 	if (!answers.length) return
 	// Maths inside maths is part of it; an embed's maths is its own sections'.
 	const drawn = [...el.querySelectorAll('.math')].filter((maths) => !maths.parentElement?.closest('.math, .internal-embed, .markdown-embed'))
@@ -204,14 +207,19 @@ function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[]
 		const node = after as Text
 		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
 		const at = node.data.indexOf('=') + 1
-		applyEdits([line], answerAfterEquals(answer).map((insert) => ({ line, at, insert })))
+		applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
 	}
 }
 
-/** An answer's orange text, saying on hover how its units were read (`answerHover`) when there is anything to say. */
-function answerSpan(answer: Answer, text: string): HTMLElement {
+/**
+ * An answer's orange text, or its typeset maths after `spacing` (`typesetLatex`), saying on hover how its
+ * units were read (`answerHover`) when there is anything to say.
+ */
+function answerSpan(answer: Answer, text: string, spacing = '', latex: string | null = null): HTMLElement {
 	const hover = answerHover(answer)
-	return createSpan({ cls: answerClass, text, attr: hover ? { 'aria-label': hover } : {} })
+	const span = createSpan({ cls: answerClass, attr: hover ? { 'aria-label': hover } : {} })
+	setAnswerContent(span, text, spacing, latex)
+	return span
 }
 
 /**
@@ -220,7 +228,7 @@ function answerSpan(answer: Answer, text: string): HTMLElement {
  * Markdown formats (`=2*3*4`, rendered `=2<em>3</em>4`) is found across its elements. Must run before
  * references are replaced, while the formula's `{{…}}` is still text.
  */
-function formulaAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
+function formulaAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetMode): LineEdit[] {
 	const edits: LineEdit[] = []
 	// Where the previous formula ended: formulas are found in order, each one moving the search on,
 	// whether it gets an answer here or not.
@@ -262,7 +270,10 @@ function formulaAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[] {
 			continue
 		}
 		const text = query.withEquals ? answerText(answer) : null
-		if (text !== null) edits.push({ line, at: end, insert: createSpan({ cls: answerClass, text }) })
+		if (text === null) continue
+		const insert = createSpan({ cls: answerClass })
+		setAnswerContent(insert, text, answerSpacing(answer), typesetLatex(answer, mode))
+		edits.push({ line, at: end, insert })
 	}
 	return edits
 }

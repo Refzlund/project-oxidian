@@ -1,0 +1,162 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import type { App, MarkdownPostProcessorContext } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { doc } from '../../testing/obsidian-dom'
+import { complex, exact, expression, interval, quantity, solutions } from '../math/value'
+import { evaluateNote, type Answer } from './evaluate'
+import { variablesReadingView } from './reading-view'
+import { scan } from './scan'
+import { VariablesService } from './service'
+import { answerLatex, latexToWrite, setAnswerContent, typesetLatex } from './typeset'
+import type { TypesetMode } from './typeset-modes'
+
+// MathJax stands in loaded (its global set): the test page's `renderMath` draws a `.math` span holding the LaTeX.
+const withMathJax = globalThis as { MathJax?: unknown }
+beforeAll(() => {
+	withMathJax.MathJax = {}
+})
+afterAll(() => {
+	delete withMathJax.MathJax
+})
+
+/** The answers of a note, in order. */
+const answersOf = (note: string): Answer[] => evaluateNote(scan(note), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
+
+describe('a value as LaTeX, and whether it needs typesetting', () => {
+	test('fractions and powers of ten need it; whole numbers and plain numbers don’t', () => {
+		expect(answerLatex(exact(1n, 2n))).toEqual({ latex: '\\frac{1}{2}', needed: true })
+		expect(answerLatex(exact(-5n, 6n))).toEqual({ latex: '-\\frac{5}{6}', needed: true })
+		expect(answerLatex(exact(12n, 1n))).toEqual({ latex: '12', needed: false })
+		expect(answerLatex(2 ** 100)).toEqual({ latex: '1.26765060023 \\times 10^{30}', needed: true })
+		expect(answerLatex(0.1 + 0.2)).toEqual({ latex: '0.3', needed: false })
+		expect(answerLatex(Number.POSITIVE_INFINITY)).toEqual({ latex: '\\infty', needed: false })
+	})
+
+	test('a matrix in brackets; a row of answers as a list', () => {
+		expect(
+			answerLatex([
+				[1, 2],
+				[3, 4]
+			])
+		).toEqual({ latex: '\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}', needed: true })
+		expect(answerLatex([[4, 2]])).toEqual({ latex: '4,\\ 2', needed: false })
+		expect(answerLatex([[exact(1n, 2n), 2]])).toEqual({ latex: '\\frac{1}{2},\\ 2', needed: true })
+	})
+
+	test('units upright, a power raised; text in \\text with its specials escaped', () => {
+		expect(answerLatex(quantity(5, 'm^2'))).toEqual({ latex: '5\\,\\mathrm{m}^{2}', needed: true })
+		expect(answerLatex(quantity(2, 'km/h'))).toEqual({ latex: '2\\,\\mathrm{km}/\\mathrm{h}', needed: false })
+		expect(answerLatex('50% & $5_off')).toEqual({ latex: '\\text{50\\% \\& \\$5\\_off}', needed: false })
+		expect(answerLatex(true)).toEqual({ latex: '\\text{TRUE}', needed: false })
+	})
+
+	test('expressions by the symbolic printer; solutions, complex numbers and intervals', () => {
+		const square = expression({
+			type: 'binary',
+			op: '+',
+			left: { type: 'binary', op: '^', left: { type: 'symbol', name: 'x' }, right: { type: 'value', value: 2 } },
+			right: { type: 'value', value: 1 }
+		})
+		expect(answerLatex(square)).toEqual({ latex: 'x^{2} + 1', needed: true })
+		expect(answerLatex(expression({ type: 'symbol', name: 'rate' }))).toEqual({ latex: '\\mathrm{rate}', needed: true })
+		expect(answerLatex(solutions([-7, 7]))).toEqual({ latex: '-7,\\ 7', needed: false })
+		expect(answerLatex(complex(5, -1))).toEqual({ latex: '5 - 1i', needed: false })
+		expect(answerLatex(interval(-2, 2, true, false))).toEqual({ latex: '\\left(-2, 2\\right]', needed: true })
+	})
+})
+
+describe('which answers are typeset', () => {
+	const [half, four] = answersOf('EXACTLY(1/3 + 1/6) =\n2 + 2 =')
+
+	test('the setting decides: when it reads better, always, never', () => {
+		const modes: (TypesetMode | undefined)[] = ['needed', 'always', 'never', undefined]
+		expect(modes.map((mode) => typesetLatex(half, mode))).toEqual(['\\frac{1}{2}', '\\frac{1}{2}', null, null])
+		expect(modes.map((mode) => typesetLatex(four, mode))).toEqual([null, '4', null, null])
+	})
+
+	test('text until MathJax is on the page', () => {
+		delete withMathJax.MathJax
+		expect(typesetLatex(half, 'always')).toBeNull()
+		withMathJax.MathJax = {}
+		expect(typesetLatex(half, 'always')).toBe('\\frac{1}{2}')
+	})
+
+	test('never an error, an answer already written, or one in code', () => {
+		const [error] = answersOf('$nothing + 1 =')
+		expect(typesetLatex(error, 'always')).toBeNull()
+		const [written] = answersOf('=EXACTLY(1/2) = 0.5')
+		expect(typesetLatex(written, 'always')).toBeNull()
+		const [inCode] = answersOf('```\nEXACTLY(1/2) =\n```')
+		expect(inCode.query.inCode).toBeDefined()
+		expect(typesetLatex(inCode, 'always')).toBeNull()
+	})
+
+	test('the answer element holds its drawn maths after its spacing, or else its text', () => {
+		const typeset = doc.createElement('span')
+		setAnswerContent(typeset, ' 1/2', ' ', '\\frac{1}{2}')
+		expect(typeset.innerHTML).toBe(' <span class="math math-inline">\\frac{1}{2}</span>')
+		const plain = doc.createElement('span')
+		setAnswerContent(plain, ' 4', ' ', null)
+		expect(plain.innerHTML).toBe(' 4')
+	})
+})
+
+describe('writing an answer as LaTeX', () => {
+	test('`$…$` after its spacing; nothing for an error or in code', () => {
+		const [half, error] = answersOf('EXACTLY(1/3 + 1/6) =\n$nothing + 1 =')
+		expect(latexToWrite(half)).toBe(' $\\frac{1}{2}$')
+		expect(latexToWrite(error)).toBeNull()
+		const [inCode] = answersOf('```\n2 + 2 =\n```')
+		expect(latexToWrite(inCode)).toBeNull()
+	})
+
+	test('what it writes reads back as maths that asks for nothing more', () => {
+		const note = 'EXACTLY(1/3 + 1/6) ='
+		const [half] = answersOf(note)
+		const written = note + latexToWrite(half)
+		expect(written).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
+		expect(scan(written).queries).toEqual([])
+	})
+})
+
+describe('Reading view draws typeset answers', () => {
+	const here = { path: 'Here.md', extension: 'md', basename: 'Here' }
+	const app = {
+		vault: { getFileByPath: (path: string) => (path === here.path ? here : null) },
+		metadataCache: { getFirstLinkpathDest: () => null, getFileCache: () => ({ frontmatter: {} }) }
+	} as unknown as App
+	const service = new VariablesService(app)
+
+	/** Renders a one-line note as Reading view does, with the setting at `mode`. */
+	function render(note: string, html: string, mode: TypesetMode): string {
+		const on = { enabled: true, readingView: true, livePreview: true, typesetAnswers: mode }
+		const plugin = { settings: { data: { variables: on, math: on } } } as unknown as OxidianPlugin
+		const el = doc.createElement('div')
+		el.innerHTML = html
+		service.invalidate()
+		void variablesReadingView(plugin, service)(el, {
+			sourcePath: here.path,
+			getSectionInfo: () => ({ text: note, lineStart: 0, lineEnd: 0 })
+		} as unknown as MarkdownPostProcessorContext)
+		return el.innerHTML
+	}
+
+	test('a fraction typeset, a plain number as text, as the default setting says', () => {
+		expect(render('EXACTLY(1/3 + 1/6) =', '<p>EXACTLY(1/3 + 1/6) =</p>', 'needed')).toBe(
+			'<p>EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{2}</span></span></p>'
+		)
+		expect(render('2 + 2 =', '<p>2 + 2 =</p>', 'needed')).toBe('<p>2 + 2 =<span class="oxidian-answer"> 4</span></p>')
+		expect(render('2 + 2 =', '<p>2 + 2 =</p>', 'always')).toBe('<p>2 + 2 =<span class="oxidian-answer"> <span class="math math-inline">4</span></span></p>')
+		expect(render('EXACTLY(1/3 + 1/6) =', '<p>EXACTLY(1/3 + 1/6) =</p>', 'never')).toBe('<p>EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> 1/2</span></p>')
+	})
+
+	test('a formula’s answer after its ` = `, and a maths region’s after its `=`', () => {
+		expect(render('=EXACTLY(1/4)', '<p>=EXACTLY(1/4)</p>', 'needed')).toBe(
+			'<p>=EXACTLY(1/4)<span class="oxidian-answer"> = <span class="math math-inline">\\frac{1}{4}</span></span></p>'
+		)
+		const maths = '<span class="math math-inline is-loaded">x</span>'
+		expect(render('$\\operatorname{EXACTLY}(\\frac13)$ =', `<p>${maths} =</p>`, 'needed')).toBe(
+			`<p>${maths} =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{3}</span></span></p>`
+		)
+	})
+})
