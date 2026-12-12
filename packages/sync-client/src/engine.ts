@@ -31,6 +31,8 @@ const TO_DOWNLOAD = 'device-to-download';
 const STALE_HEADS = 'device-stale-heads';
 /** Store key: placeholders moved in the vault whose rename the server doesn't have yet ({ file id, its path there }). */
 const PLACEHOLDER_MOVES = 'placeholder-moves';
+/** Store key: files deleted here whose path a moved placeholder took before the delete went up ({ file id, base }). */
+const PLACEHOLDER_DELETES = 'placeholder-move-deletes';
 /** Obsidian's own trash folder: a placeholder moved there was deleted, never moved. */
 const TRASH = '.trash/';
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
@@ -44,13 +46,13 @@ const noPieces = async function* (): AsyncIterable<Uint8Array> {};
 
 /**
  * A record after its file was renamed on the server: a placeholder keeps the server's new version apart.
- * → GOTCHA: a placeholder keeps its own recorded time and size, never the disk's: the file may have been written into
- *   since it moved (offline, before the rename went up), and taking the disk's would record that edit as an untouched
- *   placeholder, so it would never be read, and the next change from elsewhere would overwrite it.
+ * → GOTCHA: the record keeps its own recorded time and size, never the disk's: the file may have been written into
+ *   since it moved (offline, or while the queue was busy), and taking the disk's would record that edit as already
+ *   synced, so it would never be read, and the next change from elsewhere would overwrite it. A rename keeps the
+ *   file's time, so an unchanged file still reads as unchanged.
  */
-function movedRecord(rec: TreeRecord, path: string, version: number, stat: { mtime: number; size: number } | null): TreeRecord {
-	if (rec.placeholder) return { ...rec, path, placeholder: { ...rec.placeholder, version } };
-	return { ...rec, path, mtime: stat?.mtime ?? rec.mtime, size: stat?.size ?? rec.size, version };
+function movedRecord(rec: TreeRecord, path: string, version: number): TreeRecord {
+	return rec.placeholder ? { ...rec, path, placeholder: { ...rec.placeholder, version } } : { ...rec, path, version };
 }
 
 /** What choosing what this device keeps did. */
@@ -308,7 +310,7 @@ export class SyncEngine {
 			}
 			// Placeholders move here first, written down (see movePlaceholderHere): offline, the scan mustn't take
 			// them for deleted files and new ones.
-			for (const m of moves) if (m.rec?.placeholder) await this.movePlaceholderHere(m.rec, m.to);
+			await this.movePlaceholdersHere(moves.flatMap((m) => (m.rec?.placeholder ? [{ rec: m.rec, to: m.to }] : [])));
 			// This device's choices move with the folder, and so do the files it doesn't keep: they aren't on this
 			// disk, but leaving them on the server at the old place would split the folder for everyone else.
 			const skipsHere = this.modes.some((m) => m.mode === 'skip' && (within(m.path, from) || within(from, m.path)));
@@ -339,13 +341,15 @@ export class SyncEngine {
 				const results = await this.api.commit(ops);
 				if (lead.length) await this.forgetFolderMove(from, to);
 				const renamed = results.slice(lead.length);
+				const sent = new Set<string>();
 				for (const [j, result] of renamed.entries()) {
 					const { rec, to: dest } = batch[j];
 					if (!result.ok || !rec) continue;
-					const stat = await this.ports.fs.stat(dest);
-					await this.tree.set(movedRecord(rec, dest, result.version, stat));
-					if (rec.placeholder) await this.ports.store.set(PLACEHOLDER_MOVES, (await this.placeholderMoves()).filter((x) => x.fileId !== rec.fileId));
+					// The record as moved here already (a placeholder's, by movePlaceholdersHere), now on the server too.
+					await this.tree.set(movedRecord({ ...(this.tree.byFile(rec.fileId) ?? rec), path: rec.path }, dest, result.version));
+					if (rec.placeholder) sent.add(rec.fileId);
 				}
+				if (sent.size) await this.ports.store.set(PLACEHOLDER_MOVES, (await this.placeholderMoves()).filter((x) => !sent.has(x.fileId)));
 			}
 			for (const m of moves) if (m.rec) await this.syncPath(m.to);
 		});
@@ -409,7 +413,7 @@ export class SyncEngine {
 		if (!result.ok) return result.code;
 		// The record as it is now (downloaded or re-recorded meanwhile, perhaps), moved.
 		const now = this.tree.byFile(rec.fileId) ?? rec;
-		const moved = movedRecord({ ...now, path: rec.path }, to, result.version, await this.ports.fs.stat(to));
+		const moved = movedRecord({ ...now, path: rec.path }, to, result.version);
 		await this.tree.set(moved);
 		await this.wantWholeIfKept(moved);
 		return null;
@@ -430,6 +434,10 @@ export class SyncEngine {
 			if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: at });
 			return;
 		}
+		// Tried once per pass: the moves below are reported back by Obsidian, and a download that keeps failing must not
+		// be retried on each report (cleared when the scan starts, which tries again).
+		if (this.carried.has(rec.fileId)) return;
+		this.carried.add(rec.fileId);
 		await this.ports.fs.rename(at, rec.path);
 		try {
 			await this.downloadPlaceholder(rec);
@@ -442,46 +450,129 @@ export class SyncEngine {
 		}
 	}
 
+	/** Placeholders \`bringDownInPlace\` has tried to carry this pass (see there). */
+	private readonly carried = new Set<string>();
+
 	private async placeholderMoves(): Promise<{ fileId: string; from: string }[]> {
 		return (await this.ports.store.get<{ fileId: string; from: string }[]>(PLACEHOLDER_MOVES)) ?? [];
 	}
 
-	/**
-	 * A placeholder moved in the vault: its record moves to `to` now, and the move is written down (with its path on
-	 * the server) until the server has it. `resendPlaceholderMoves` sends it, now and at the start of each pass.
-	 */
-	private async movePlaceholderHere(rec: TreeRecord, to: string): Promise<void> {
-		const moves = await this.placeholderMoves();
-		if (!moves.some((m) => m.fileId === rec.fileId)) await this.ports.store.set(PLACEHOLDER_MOVES, [...moves, { fileId: rec.fileId, from: rec.path }]);
-		// Its own time and size (see movedRecord): a write since the move is then read as one.
-		await this.tree.set({ ...rec, path: to });
+	/** A placeholder moved in the vault (see movePlaceholdersHere). */
+	private movePlaceholderHere(rec: TreeRecord, to: string): Promise<void> {
+		return this.movePlaceholdersHere([{ rec, to }]);
 	}
 
 	/**
-	 * Sends the placeholder moves the server doesn't have yet. Each goes to wherever the placeholder is now (moved
-	 * twice offline: one rename). Refused (a read-only shared file): it goes back to its path on the server. Stops at
-	 * the first that can't be sent (offline); the scan then leaves those paths alone.
+	 * Placeholders moved in the vault: their records move now, and each move is written down (with the file's path on
+	 * the server) until the server has it. \`resendPlaceholderMoves\` sends them, now and before each pass's scan.
+	 * A record still at a destination belongs to a file deleted here and not sent yet (the disk can hold one file at a
+	 * path): its delete is written down too, rather than lost under the moved record.
+	 */
+	private async movePlaceholdersHere(list: { rec: TreeRecord; to: string }[]): Promise<void> {
+		if (!list.length) return;
+		const moves = await this.placeholderMoves();
+		const deletes = await this.placeholderDeletes();
+		for (const { rec, to } of list) {
+			const there = this.tree.get(to);
+			if (there && there.fileId !== rec.fileId) {
+				deletes.push({ fileId: there.fileId, base: there.placeholder?.version ?? there.version });
+				await this.tree.delete(there.path);
+			}
+			if (!moves.some((m) => m.fileId === rec.fileId)) moves.push({ fileId: rec.fileId, from: rec.path });
+			// Its own time and size (see movedRecord): a write since the move is then read as one.
+			await this.tree.set({ ...rec, path: to });
+		}
+		await this.ports.store.set(PLACEHOLDER_DELETES, deletes);
+		await this.ports.store.set(PLACEHOLDER_MOVES, moves);
+	}
+
+	private async placeholderDeletes(): Promise<{ fileId: string; base: number }[]> {
+		return (await this.ports.store.get<{ fileId: string; base: number }[]>(PLACEHOLDER_DELETES)) ?? [];
+	}
+
+	/**
+	 * Sends what \`movePlaceholdersHere\` wrote down: first the deletes, then the moves, in rounds. A move refused
+	 * because another waiting move still holds its path (two notes swapped, or moved along a chain) waits for a later
+	 * round; when nothing else can go (a swap), one of them goes to a free name first. Any other refusal (a read-only
+	 * shared file) puts it back where it was, if that place is free. Offline, everything stays written down and the
+	 * scan leaves those paths alone.
 	 */
 	private async resendPlaceholderMoves(): Promise<void> {
-		for (const m of await this.placeholderMoves()) {
-			// Downloaded since (opened before the move went up): still this device's move to send.
-			const rec = this.tree.byFile(m.fileId);
-			if (rec && rec.path !== m.from) {
-				let refused: ErrorCode | null;
-				try {
-					refused = await this.sendRename({ ...rec, path: m.from }, rec.path);
-				} catch {
-					return;
+		const deletes = await this.placeholderDeletes();
+		if (deletes.length) {
+			try {
+				await this.api.commit(deletes.map((d) => ({ op: 'delete' as const, fileId: d.fileId, base: d.base })));
+			} catch (e) {
+				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+				return;
+			}
+			// Sent, refused or not: a refused delete (changed elsewhere meanwhile) comes back through the log.
+			await this.ports.store.set(PLACEHOLDER_DELETES, []);
+		}
+
+		let left = await this.placeholderMoves();
+		const settle = () => this.ports.store.set(PLACEHOLDER_MOVES, left);
+		for (let round = 0; left.length && round <= left.length; round++) {
+			const sendable = left.filter((m) => {
+				const rec = this.tree.byFile(m.fileId);
+				return rec && rec.path !== m.from;
+			});
+			// Gone here, or moved back to where the server has it: nothing to send.
+			left = sendable;
+			if (!left.length) break;
+			const ops: CommitOp[] = left.map((m) => {
+				const rec = this.tree.byFile(m.fileId)!;
+				return { op: 'rename', fileId: m.fileId, to: rec.path, base: rec.placeholder?.version ?? rec.version };
+			});
+			let results: Awaited<ReturnType<Api['commit']>>;
+			try {
+				results = [];
+				for (let i = 0; i < ops.length; i += LIMITS.commitBatch) results.push(...(await this.api.commit(ops.slice(i, i + LIMITS.commitBatch))));
+			} catch (e) {
+				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+				return settle();
+			}
+			const waiting: typeof left = [];
+			const held = new Set(left.map((m) => m.from.toLowerCase()));
+			for (const [i, m] of left.entries()) {
+				const result = results[i];
+				const rec = this.tree.byFile(m.fileId)!;
+				if (result.ok) {
+					await this.tree.set(movedRecord({ ...rec, path: m.from }, rec.path, result.version));
+					continue;
 				}
-				if (refused) {
-					// Deleted here since: nothing to put back (the delete goes its own way).
-					if ((await this.ports.fs.stat(rec.path)) && !(await this.ports.fs.stat(m.from))) await this.ports.fs.rename(rec.path, m.from);
+				// Its new path is still another waiting move's old one: after that one goes.
+				if (result.code === 'path-taken' && held.has(rec.path.toLowerCase())) {
+					waiting.push(m);
+					continue;
+				}
+				if ((await this.ports.fs.stat(rec.path)) && !(await this.ports.fs.stat(m.from)) && !this.tree.get(m.from)) {
+					await this.ports.fs.rename(rec.path, m.from);
 					await this.tree.set({ ...rec, path: m.from });
-					this.events.emit('refused', { path: rec.path, code: refused });
+				}
+				this.events.emit('refused', { path: rec.path, code: result.code });
+			}
+			// Nothing went this round, so the rest wait on each other (a swap): one goes to a free name on the server.
+			if (waiting.length && waiting.length === left.length) {
+				const first = waiting[0];
+				const rec = this.tree.byFile(first.fileId)!;
+				const dot = rec.path.lastIndexOf('.');
+				const aside = dot > rec.path.lastIndexOf('/') ? `${rec.path.slice(0, dot)} (moving)${rec.path.slice(dot)}` : `${rec.path} (moving)`;
+				try {
+					const [r] = await this.api.commit([{ op: 'rename', fileId: first.fileId, to: aside, base: rec.placeholder?.version ?? rec.version }]);
+					if (r.ok) {
+						await this.tree.set(movedRecord({ ...rec, path: first.from }, rec.path, r.version));
+						waiting[0] = { ...first, from: aside };
+					}
+				} catch (e) {
+					if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+					left = waiting;
+					return settle();
 				}
 			}
-			await this.ports.store.set(PLACEHOLDER_MOVES, (await this.placeholderMoves()).filter((x) => x.fileId !== m.fileId));
+			left = waiting;
 		}
+		await settle();
 	}
 
 	/** Whether a placeholder's move is written down and not yet on the server. */
@@ -1031,9 +1122,12 @@ export class SyncEngine {
 	 * the placeholder was written into, that change merges in (the placeholder is the note's agreed text). Another
 	 * file: downloaded over the empty placeholder.
 	 */
-	private async downloadPlaceholder(rec: TreeRecord): Promise<void> {
-		// A move of it waiting to go up goes first, so the server and this device agree where it is.
-		if (await this.moveWaiting(rec.fileId)) await this.resendPlaceholderMoves();
+	private async downloadPlaceholder(given: TreeRecord): Promise<void> {
+		// A move of it waiting to go up goes first, so the server and this device agree where it is; the record is read
+		// again after, since that may have moved it back (refused).
+		if (await this.moveWaiting(given.fileId)) await this.resendPlaceholderMoves();
+		const rec = this.tree.byFile(given.fileId);
+		if (!rec?.placeholder) return;
 		const remote = await this.api.file(rec.fileId);
 		this.fetching.add(rec.fileId);
 		try {
@@ -1063,17 +1157,25 @@ export class SyncEngine {
 		if (!(await this.ports.fs.stat(rec.path))) return;
 		const disk = await this.ports.fs.readText(rec.path);
 		if ((await textHash(disk)) === rec.hash) return;
-		const placed = (await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '';
+		// An earlier try that stopped part-way (the app closed, a write failed) wrote down what it was doing. If the
+		// disk is still as it found it, it starts over from the same placeholder; otherwise the body is already back
+		// (and perhaps written into since), so only the agreed text is made sure of: never a second body.
+		const key = `spliced:${rec.fileId}`;
+		const earlier = await this.ports.store.get<{ placed: string; before: string; base: string }>(key);
+		const diskHash = await textHash(disk);
+		if (earlier && diskHash !== earlier.before) {
+			await this.ports.store.set(`text:${rec.fileId}`, earlier.base);
+			return;
+		}
+		const placed = earlier?.placed ?? (await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '';
 		const server = joinTexts(await this.notes.texts(rec.fileId));
 		const body = server.slice(frontmatterBlock(server).length);
 		const head = frontmatterBlock(disk);
 		const added = disk.slice(head.length);
-		// Already put back by an earlier try whose merge didn't finish: not again (the body would be doubled).
-		if (await this.ports.store.get<boolean>(`spliced:${rec.fileId}`)) return;
 		// A line added after a body without a final line break starts a line of its own, not glued onto the last
 		// (the agreed text keeps the server's body as it is, so the merge reads the break as the person's).
 		const joint = added && body && !body.endsWith('\n') ? '\n' : '';
-		await this.ports.store.set(`spliced:${rec.fileId}`, true);
+		await this.ports.store.set(key, { placed, before: diskHash, base: placed + body });
 		await this.ports.fs.writeText(rec.path, head + body + joint + added);
 		await this.ports.store.set(`text:${rec.fileId}`, placed + body);
 	}
@@ -1548,8 +1650,8 @@ export class SyncEngine {
 			const caseOnly = rec.path.toLowerCase() === file.path.toLowerCase();
 			if ((caseOnly || !(await this.ports.fs.stat(file.path))) && (await this.ports.fs.stat(rec.path))) {
 				await this.ports.fs.rename(rec.path, file.path);
-				const stat = await this.ports.fs.stat(file.path);
-				await this.tree.set({ ...rec, path: file.path, mtime: stat?.mtime ?? rec.mtime });
+				// Its own recorded time (see movedRecord): an edit made here meanwhile is then read as one.
+				await this.tree.set({ ...rec, path: file.path });
 				this.events.emit('remote-file', { path: rec.path, deleted: true });
 				this.events.emit('remote-file', { path: file.path, deleted: false });
 			} else {
@@ -1658,6 +1760,7 @@ export class SyncEngine {
 	 */
 	private async scan(): Promise<void> {
 		this.scanFinished = false;
+		this.carried.clear();
 		const entries = await this.ports.fs.list();
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
 		const onDisk = new Set(entries.map((e) => e.path));

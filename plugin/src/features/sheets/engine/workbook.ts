@@ -68,7 +68,7 @@ import { expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
-import { canBeTypedMaths, readTypedInput } from './typed-maths'
+import { calculateTypedInput, canBeTypedMaths, readTypedInput } from './typed-maths'
 import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { err, isRange, sameValue, simplify, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
@@ -951,7 +951,7 @@ export class Workbook {
 	}
 
 	/**
-	 * A literal that may be typed maths, read as typing reads it (`readTypedInput`) as the cell's own
+	 * A literal that may be typed maths, read as typing reads it (`calculateTypedInput`) as the cell's own
 	 * calculation: in a job watch, so its jobs count against a watch's budget and one still working makes it
 	 * `#BUSY!` and waits in `busyCells`, and with its own RAND and NOW, which `refreshPending` gives again.
 	 * Side effects: records the jobs it waits for and the numbers it drew on the node.
@@ -969,7 +969,7 @@ export class Workbook {
 		try {
 			// (Pending whatever its functions did with an answer still working: note maths sees to that, per call.)
 			// The jobs it used are its step-by-step working, as a formula's are.
-			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => readTypedInput(node.input).value)))
+			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => calculateTypedInput(node.input).value)))
 			value = recorded.value
 			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
 		} finally {

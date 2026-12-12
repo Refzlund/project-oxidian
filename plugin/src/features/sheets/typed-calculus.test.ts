@@ -17,7 +17,8 @@ import { isBusy, type CellValue } from './model'
 import { displayText, sheetValuesSection } from './note-values'
 import { textInput } from './xlsx-input'
 import { writeXlsx } from './xlsx-write'
-import { readTypedInput } from './engine/typed-maths'
+import { parseTypedInput, readTypedInput } from './engine/typed-maths'
+import { conditionMatches } from './filter'
 
 /*
 	Calculus typed into a cell (`$\int_0^1 x^2\,dx$`): the cell waits for its maths job as an `=` formula does
@@ -116,6 +117,25 @@ describe('calculus typed into a cell, worked out by the engine', () => {
 		await settled(book, Object.keys(cells))
 		expect(['A1', 'A2', 'A3', 'A4', 'A5'].map((cell) => valueOf(book, cell))).toEqual([10, 24, 1, 3, 2])
 		expect(valueOf(book, 'A6')).toBe(cells.A6)
+	})
+
+	test('a filter compares a typed calculus cell by its value once known, and a condition typed as calculus by its number once a cell worked it out', async () => {
+		// (An integral no other case here asks, so its answer isn't known yet.)
+		const input = '$\\int_0^1 x^5\\,dx$'
+		const sixth = { op: 'equals' as const, value: input }
+		const book = workbookWith({ A1: input })
+		const pending = valueOf(book, 'A1')
+		expect(isBusy(pending)).toBe(true)
+		// While it waits it meets no number condition, as any cell waiting for an answer, and a condition
+		// typed as the same calculus is text: it matches the text, never a number.
+		expect(conditionMatches({ op: 'gt', value: '0.1' }, pending, shownText(input, pending, undefined).text)).toBe(false)
+		expect(conditionMatches(sixth, 1 / 6, '0.166666666667')).toBe(false)
+		await settled(book, ['A1'])
+		const value = valueOf(book, 'A1')
+		expect(conditionMatches({ op: 'gt', value: '0.1' }, value, input)).toBe(true)
+		expect(conditionMatches({ op: 'lt', value: '0.1' }, value, input)).toBe(false)
+		// The cell asked for the answer, so the condition now reads as its number (the shown text differs from it).
+		expect(conditionMatches(sixth, value, '0.166666666667')).toBe(true)
 	})
 
 	test('an exact answer asked for with EXACTLY stays text, as `$\\operatorname{EXACTLY}(\\frac13)$` does', async () => {
@@ -236,11 +256,21 @@ describe('a typed cell waiting for a job, against an engine answered by hand', (
 		expect(engine.jobs.size).toBe(1)
 	})
 
-	test('outside a sheet, typed calculus still reads as waiting, never as its text: an xlsx text cell holding it keeps its quote', () => {
+	test('outside a sheet, typed calculus asks no job and reads as waiting, never as its text: an xlsx text cell holding it keeps its quote', () => {
 		engine = mathJobsFixture()
 		const input = '$\\int_0^1 x\\,dx$'
 		expect(isBusy(readTypedInput(input).value)).toBe(true)
 		expect(textInput(input)).toBe(`'${input}`)
+		expect(engine.jobs.size).toBe(0)
+	})
+
+	test('a filter condition typed as calculus asks no job: it compares as text until its answer is known', () => {
+		engine = mathJobsFixture()
+		const condition = { op: 'equals' as const, value: '$\\int_0^1 x\\,dx$' }
+		expect(conditionMatches(condition, 0.5, '0.5')).toBe(false)
+		expect(conditionMatches(condition, '$\\int_0^1 x\\,dx$', '$\\int_0^1 x\\,dx$')).toBe(true)
+		expect(isBusy(parseTypedInput(condition.value).value)).toBe(true)
+		expect(engine.jobs.size).toBe(0)
 	})
 
 	test('typed RAND that needs no job is seeded by place too: the same number on every load', () => {
