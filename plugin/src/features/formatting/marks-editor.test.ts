@@ -183,6 +183,36 @@ describe('the section in Live Preview', () => {
 		expect(hiddenSection(v.state)![0]).toBe(5)
 	})
 
+	test("another plugin's named edit can't reach it (Easy Typing spacing a pasted table's rules); its edit above still happens", () => {
+		const doc = 'a2b' + section('o-1: fill #3b82f6; merge 2x1')
+		const v = view(doc)
+		const at = doc.indexOf('3b82f6')
+		v.dispatch({ changes: [{ from: 1, insert: ' ' }, { from: at + 1, insert: ' ' }], userEvent: 'EasyTyping.change' })
+		expect(v.state.doc.toString()).toBe('a 2b' + section('o-1: fill #3b82f6; merge 2x1'))
+	})
+
+	test("the file read again from disk, edits without a name, and Oxidian's own rule writes still reach it", () => {
+		const doc = 'a' + section('o-1: merge 2 x 1')
+		const at = doc.indexOf(' x 1')
+		for (const userEvent of ['set', undefined, 'oxidian.format-rules', 'oxidian-convert']) {
+			const v = view(doc)
+			v.dispatch({ changes: { from: at, to: at + 4, insert: 'x1' }, userEvent })
+			expect(v.state.doc.toString()).toBe('a' + section('o-1: merge 2x1'))
+		}
+	})
+
+	test("another plugin's rewrite of the whole note goes through whole (clipped, the note would get two sections)", () => {
+		const doc = 'hello world' + section('o-1: red')
+		const next = 'Hello world.' + section('o-1: red')
+		const v = view(doc)
+		v.dispatch({ changes: { from: 0, to: doc.length, insert: next }, userEvent: 'some-plugin.format' })
+		expect(v.state.doc.toString()).toBe(next)
+		// A person's deletion running into it is still stopped where the text ends.
+		const p = view(doc)
+		p.dispatch({ changes: { from: 5, to: doc.length }, userEvent: 'delete.selection' })
+		expect(p.state.doc.toString()).toBe('hello' + section('o-1: red'))
+	})
+
 	test("not hidden when there's text after it", () => {
 		expect(hiddenSection(view('a' + section('o-1: red') + '\nmore').state)).toBeNull()
 	})
