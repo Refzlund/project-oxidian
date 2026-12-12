@@ -188,6 +188,8 @@ const sectionPatterns = [textSectionPattern, valuesSectionPattern]
 // even on a later line: Obsidian shows such a pair's text, but reading more as a comment only assigns less.
 // None of these starts inside a code span (`` `%%` `` is code): the search goes on after the span.
 const inlineSkipPatterns = [/%%[\s\S]*?%%/g, /<!--[\s\S]*?-->/g, /\$\$[\s\S]*?\$\$/g]
+// A line ending as a calculation asks: `=`, maybe the closing `$` of a formula holding it, then what may follow any asking `=`.
+const endsAsking = /=\s*\$?\s*(?:\*\*|__|\*|_)?\s*\|?\s*$/
 
 /**
  * An assignment's expression. When it is maths followed by another `=` (outside quotes and `{{…}}`), only the
@@ -446,7 +448,9 @@ export function scan(text: string): Scan {
 		while (nextFormula < inlineFormulas.length && inlineFormulas[nextFormula].from < lineStart) nextFormula++
 		const lineFormulas: MathsRegion[] = []
 		for (let i = nextFormula; i < inlineFormulas.length && inlineFormulas[i].to <= lineStart + content.length; i++) lineFormulas.push(inlineFormulas[i])
-		const withFormulas = lineFormulas.length ? formulaCalculation(content, lineStart, lineFormulas) : null
+		// (Only a line ending in an asking `=`, inside its last formula or not, can hold one: the cheap test first.)
+		const asks = lineFormulas.length > 0 && endsAsking.test(content)
+		const withFormulas = asks ? formulaCalculation(content, lineStart, lineFormulas) : null
 		// The longer calculation: `$\frac12$ + $a =` is the half plus $a, not $a alone.
 		const query = withFormulas && (!plain || lineStart + plain.expressionStart > withFormulas.start) ? withFormulas : plain && toQuery(plain, lineStart)
 		if (!query || isSkipped(query.start, query.end)) continue

@@ -235,7 +235,7 @@ export function operandText(text: string, regions: readonly Operand[]): { text: 
  */
 export function calculateQuery(query: Query, resolver: Resolver): Result {
 	const reading = readQuery(query)
-	const result = 'error' in reading ? reading : evaluate(reading.node, withLocals(resolver, reading.locals))
+	const result: Result = 'error' in reading ? reading : evaluate(reading.node, withLocals(resolver, reading.locals))
 	if (!query.equalsInMaths || !('error' in result) || result.job) return result
 	if ('error' in reading) return { error: typesetTextError }
 	// Free variables only: the calculus' own (a sum's k, a derivative's x) are bound by its function, not the note's.
