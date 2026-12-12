@@ -27,6 +27,7 @@
 
 import type { MathfieldElement } from 'mathlive'
 import { fieldLatex, isRefused, keepsTokens, nameBox, nameBoxMacro, withoutPlaceholders } from './latex-edit'
+import { speakNames } from './name-speech'
 import { RecentCache } from './recent-cache'
 
 /** MathLive's module, as the plugin uses it. */
@@ -282,6 +283,8 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 				field.keybindings = field.keybindings.filter((binding) => !historyCommands.has(String(binding.command)))
 				field.macros = { ...fieldMacros() }
 			})
+			// A screen reader hears a name's box as its name (`name-speech.ts`).
+			speakNames(field)
 			for (const configure of configurators) configure(field)
 			return field
 		},
