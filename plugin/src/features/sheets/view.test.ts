@@ -449,6 +449,15 @@ describe('writing comments through the view’s own save path', () => {
 	})
 })
 
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses comments, writing nothing', async () => {
+		const text = `${noteText({ A1: '1' })}\nSome code:\n\n\`\`\`js\nlet x = 1\n`
+		const { vault, view } = await openView({ Budget: text }, 'Budget')
+		await expect(view.writeComments({ section: (t) => [appendLines(t, [{ type: 'thread', id: 't0000004', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }])] })).rejects.toThrow(/never closed/)
+		expect(vault.disk('Budget')).toBe(text)
+	})
+})
+
 /** `text` with `line` added to its comments section. */
 function applyAppend(text: string, line: CommentLine): string {
 	const edit = appendLines(text, [line])

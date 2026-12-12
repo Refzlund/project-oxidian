@@ -63,6 +63,7 @@ import SheetChartView from './SheetChartView.svelte'
 import { onValuesArrived } from '../../shared/values-arrived'
 import { formatCell } from './address'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
+import { endsInsideCodeFence } from '@oxidian/comments/section'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -238,7 +239,8 @@ export class InlineSheet {
 			layers: { content, pane },
 			path: () => this.source.path,
 			text: () => this.#noteText,
-			cannotWrite: () => null,
+			// (A comments section written inside a code block left open would be read by nobody.)
+			cannotWrite: () => (endsInsideCodeFence(this.#noteText) ? "This note ends inside a code block that is never closed, so comments can't be saved here." : null),
 			write: (change) => this.#writeComments(change)
 		})
 		this.#comments = comments

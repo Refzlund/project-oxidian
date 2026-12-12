@@ -27,7 +27,7 @@ import { syncOf, watchSync } from '../../shared/sync-notice'
 import { renameNotice } from '../drawings/rename-notice'
 import { resolveEmbedTarget } from './embed-target'
 import { findSheetBlocks, readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
-import { applyEdits } from '@oxidian/comments/section'
+import { applyEdits, endsInsideCodeFence } from '@oxidian/comments/section'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { mergeSheets } from './merge'
 import type { Spreadsheet } from './model'
@@ -238,6 +238,8 @@ export class SheetView extends TextFileView {
 		if (!this.file) return 'This spreadsheet is no longer open.'
 		// Writing the sheet drops everything after an unclosed block (`writeSheetNote`), the comments too.
 		if (findSheetBlocks(this.data)[0]?.closed === false) return "The sheet's block in this note has no closing ``` line, so comments can't be saved. Close it first (Open as Markdown)."
+		// A comments section written inside a code block left open would be read by nobody.
+		if (endsInsideCodeFence(this.data)) return "This note ends inside a code block that is never closed, so comments can't be saved. Close it first (Open as Markdown)."
 		return null
 	}
 
