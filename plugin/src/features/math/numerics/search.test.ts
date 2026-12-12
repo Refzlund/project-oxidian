@@ -178,6 +178,8 @@ describe('minimum in one variable', () => {
 		expect(found((x) => Math.acos(x)).x).toBe(1)
 		// A minimum near an edge but not at it stays where it is: x·ln x at 1/e.
 		expect(found((x) => x * Math.log(x)).x).toBeCloseTo(1 / Math.E, 9)
+		// A minimum a hair from where f stops having values, rising towards that edge, is the minimum, not the edge.
+		expect(found((x) => (x < 0 ? Number.NaN : (x - 1e-7) ** 2)).x).toBeCloseTo(1e-7, 15)
 	})
 
 	test("Brent's method on its own, to √ε", () => {
@@ -247,6 +249,9 @@ describe('minimum in several variables: the standard test functions', () => {
 	test('no minimum where a fall only looks finished because of rounding; a true flat stretch is one', () => {
 		expect(minimizeND(([a, b]) => Math.exp(-a - b), 2, all(2))).toEqual({ failure: 'unbounded' })
 		expect(minimizeND(([a, b]) => Math.max(a + b, 0), 2, all(2))).toEqual({ x: [0, 0], fx: 0 })
+		// Found away from the start, on a flat stretch the start is on too: still a minimum.
+		const flat = minimizeND(([a, b]) => Math.max(a, 0) + Math.max(b, 0), 2, all(2))
+		expect('fx' in flat && flat.fx).toBe(0)
 	})
 
 	test('a minimum pressed against a bound, and no minimum at all', () => {
