@@ -6,7 +6,7 @@ const base = { desired: ['dataview', 'project-oxidian'], enabled: ['dataview', '
 
 test('a plugin added and enabled on another device is turned on here', () => {
 	const plan = planPlugins({ ...base, desired: [...base.desired, 'tasks'], installed: { ...base.installed, tasks: runs }, changed: ['tasks'] })
-	expect(plan).toEqual({ enable: ['tasks'], disable: [], reload: [], reloadSelf: false, skipped: [], held: [] })
+	expect(plan).toEqual({ enable: ['tasks'], disable: [], reload: [], skipped: [], held: [] })
 })
 
 test("disabled elsewhere: turned off here; its code isn't reloaded first", () => {
@@ -30,15 +30,15 @@ test("enabled before its files arrived, or desktop-only on a phone: waits, isn't
 	expect(plan.skipped.sort()).toEqual(['git', 'tasks'])
 })
 
-test('Oxidian itself is never turned off from here, and reloads itself when updated', () => {
+test('Oxidian itself is never turned off or reloaded from here (self-update.ts asks the person to reload)', () => {
 	expect(planPlugins({ ...base, desired: ['dataview'] }).disable).toEqual([])
 	const plan = planPlugins({ ...base, changed: ['project-oxidian'] })
 	expect(plan.reload).toEqual([])
-	expect(plan.reloadSelf).toBe(true)
+	expect(plan.disable).toEqual([])
 })
 
 test("an unreadable list switches nothing (it never turns everything off)", () => {
-	expect(planPlugins({ ...base, desired: null })).toEqual({ enable: [], disable: [], reload: [], reloadSelf: false, skipped: [], held: [] })
+	expect(planPlugins({ ...base, desired: null })).toEqual({ enable: [], disable: [], reload: [], skipped: [], held: [] })
 })
 
 test('applied to the running app once sync is quiet: enable, update, disable, and local changes sent', async () => {
@@ -154,7 +154,6 @@ test("a plugin whose new files haven't all arrived isn't started or reloaded yet
 	})
 	expect(plan.enable).toEqual([])
 	expect(plan.reload).toEqual([])
-	expect(plan.reloadSelf).toBe(false)
 	expect(plan.held.sort()).toEqual(['dataview', 'project-oxidian', 'tasks'])
 	expect(planPlugins({ ...base, desired: ['project-oxidian'], changed: ['dataview'], waiting: ['dataview'] }).disable).toEqual(['dataview'])
 })

@@ -1,4 +1,30 @@
 export const PROTOCOL_VERSION = 1;
+
+/** Oxidian's own plugin id: its code lives in `<config>/plugins/project-oxidian/`. */
+export const OXIDIAN_PLUGIN_ID = 'project-oxidian';
+
+/**
+ * The protocol a build of Oxidian speaks, read from its `manifest.json` text (the `oxidianProtocol` field, kept
+ * equal to `PROTOCOL_VERSION` by a test in the plugin). A server answers only a client that speaks its own protocol,
+ * so a device checks this before it puts a synced build of Oxidian in place.
+ *
+ * @param manifestText - the manifest file's text, as synced.
+ * @returns the declared protocol; 1 when the field is missing (every build before the field existed spoke 1); null
+ *   when the text isn't a manifest at all (not JSON, not an object, or a field that isn't a whole number).
+ */
+export function manifestProtocol(manifestText: string): number | null {
+	let manifest: unknown;
+	try {
+		manifest = JSON.parse(manifestText);
+	} catch {
+		// RECOVER: an unreadable manifest is answered as "can't tell" (null); the caller holds that build back.
+		return null;
+	}
+	if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null;
+	const declared = (manifest as { oxidianProtocol?: unknown }).oxidianProtocol;
+	if (declared === undefined) return 1;
+	return Number.isInteger(declared) ? (declared as number) : null;
+}
 /** Text sent as a socket ping; the server answers with PONG without waking. */
 export const PING = 'ping';
 export const PONG = 'pong';
