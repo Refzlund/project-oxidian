@@ -13,9 +13,13 @@
 
 import { calculusFunctions } from '../../../math/functions/calculus'
 import { complexFunctions } from '../../../math/functions/complex'
+import { constantFunctions } from '../../../math/functions/constants'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
 import { linearFunctions } from '../../../math/functions/linear'
+import { numberTheoryFunctions } from '../../../math/functions/number-theory'
+import { optimisationFunctions } from '../../../math/functions/optimise'
+import { sampleFunctions } from '../../../math/functions/samples'
 import { symbolicFunctions } from '../../../math/functions/symbolic'
 import { arrayFunctions } from './array'
 import { conditionalFunctions } from './conditional'
@@ -42,8 +46,93 @@ import { statisticsFunctions } from './statistics'
 import { textFunctions } from './text'
 import { trigonometryFunctions } from './trigonometry'
 
-/** Every function, by its upper-case name. */
-export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byName(
+/**
+ * A real `Map` that fills itself from `build` on the first use of any member, and keeps it.
+ * It is a `Map` (not a read-only facade) because development builds and tests add functions to the
+ * registry through a cast (`installFunction`, `useTreeFunctions`); shipped code sees it read-only.
+ */
+class LazyMap<K, V> extends Map<K, V> {
+	/** Makes the contents; dropped once called, which also marks the map as filled. */
+	#build: (() => ReadonlyMap<K, V>) | undefined
+
+	/** @param build - makes the contents; called once, at the first use of any member. */
+	constructor(build: () => ReadonlyMap<K, V>) {
+		super()
+		this.#build = build
+	}
+
+	/** Fills the map from `build` the first time any member is used. */
+	#fill(): void {
+		const build = this.#build
+		if (!build) return
+		this.#build = undefined
+		for (const [key, value] of build()) super.set(key, value)
+	}
+
+	override get size(): number {
+		this.#fill()
+		return super.size
+	}
+	override get(key: K): V | undefined {
+		this.#fill()
+		return super.get(key)
+	}
+	override has(key: K): boolean {
+		this.#fill()
+		return super.has(key)
+	}
+	override set(key: K, value: V): this {
+		this.#fill()
+		return super.set(key, value)
+	}
+	override delete(key: K): boolean {
+		this.#fill()
+		return super.delete(key)
+	}
+	override clear(): void {
+		this.#build = undefined
+		super.clear()
+	}
+	override forEach(callback: (value: V, key: K, map: Map<K, V>) => void, thisArg?: unknown): void {
+		this.#fill()
+		super.forEach(callback, thisArg)
+	}
+	override entries(): MapIterator<[K, V]> {
+		this.#fill()
+		return super.entries()
+	}
+	override keys(): MapIterator<K> {
+		this.#fill()
+		return super.keys()
+	}
+	override values(): MapIterator<V> {
+		this.#fill()
+		return super.values()
+	}
+	override [Symbol.iterator](): MapIterator<[K, V]> {
+		this.#fill()
+		return super[Symbol.iterator]()
+	}
+}
+
+/**
+ * The map `build` makes, built on first use (see `functionDefinitions`).
+ * @param build - makes the map; called once.
+ */
+function lazyMap<K, V>(build: () => ReadonlyMap<K, V>): ReadonlyMap<K, V> {
+	return new LazyMap(build)
+}
+
+/**
+ * Every function, by its upper-case name.
+ *
+ * → GOTCHA: built on first use, not while this module loads. Function modules reach back into the
+ * engine (registry → exactly → … → note-syntax → parse → registry, and symbolic → registry), so at
+ * load time some of the lists below may not be initialised yet, depending on which file a run imports
+ * first. Building lazily makes every such cycle harmless as long as nothing calls the registry during
+ * module evaluation. Don't turn this back into an eager constant.
+ */
+export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = lazyMap(() => byName(
 	withExactImplementations([
 		...mathFunctions,
 		...symbolicFunctions,
@@ -72,9 +161,13 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 		...matrixFunctions,
 		...exactlyFunctions,
 		...complexFunctions,
-		...linearFunctions
+		...linearFunctions,
+		...numberTheoryFunctions,
+		...constantFunctions,
+		...optimisationFunctions,
+		...sampleFunctions
 	])
-)
+))
 
 /** Definitions by name; a name defined twice is a bug (the later one would silently win), so it throws. */
 function byName(definitions: FunctionDefinition[]): Map<string, FunctionDefinition> {

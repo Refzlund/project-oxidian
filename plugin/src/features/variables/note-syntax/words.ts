@@ -12,8 +12,8 @@
 
 	→ KEY: a question in words is the WHOLE calculation, never words inside a sentence: the words are read
 	  only as the first token of a text, and `findQuery` (`query.ts`) takes such a calculation where it starts
-	  the line (after list markers and markup, or a table cell's border), or where nothing shorter in the
-	  sentence is a calculation. So "I spent half of 10 + 2 =" still answers `10 + 2`.
+	  the line (after list markers and markup, or a table cell's border), and nowhere else. So "I spent half
+	  of 10 + 2 =" still answers `10 + 2`.
 	→ GOTCHA: Tahoe's `double`, `twice` and `triple` (no `of`) are left out on purpose: a line often starts
 	  with a label word before its maths, and `Twice $m * 2 =` (a line in this repo's own tests) would answer
 	  4 × $m instead of $m * 2. Every form kept here needs its `of`.
@@ -38,10 +38,11 @@ const questionWords: readonly { words: string; by: number }[] = [
 	{ words: 'a fifth of', by: 5 }
 ]
 
-/** The prefix operator's name for a question word: the words in lower case with single spaces. */
-const opName = (words: string) => `words: ${words}`
-
-const byWords = new Map(questionWords.map((word) => [opName(word.words), word]))
+/**
+ * The prefix operator's name for a question in words: the words in lower case with single spaces, after
+ * `words: `, which every question's operator starts with (here and in `questions.ts`).
+ */
+export const opName = (words: string) => `words: ${words}`
 
 // Longest first, so `a half of` isn't read as `a` and then nothing.
 const wordsPattern = new RegExp(
@@ -102,7 +103,10 @@ export const words: Notation = {
 	evaluators
 }
 
-/** Whether a tree holds a question in words, which `findQuery` takes only at the start of a line. */
+/**
+ * Whether a tree holds a question in words (here or in `questions.ts`), which `findQuery` takes only at the
+ * start of a line.
+ */
 export function holdsQuestionInWords(node: Node): boolean {
-	return (node.type === 'prefix' && byWords.has(node.op)) || childNodes(node).some(holdsQuestionInWords)
+	return (node.type === 'prefix' && node.op.startsWith(opName(''))) || childNodes(node).some(holdsQuestionInWords)
 }

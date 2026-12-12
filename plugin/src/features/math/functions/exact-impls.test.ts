@@ -126,13 +126,16 @@ describe('what it can’t do exactly, the usual implementation answers', () => {
 })
 
 describe('the limits that keep typing smooth', () => {
-	test(`FACT stops at ${maxExactFactorial}`, () => {
+	test(`FACT works up to ${maxExactFactorial} out while typing; past it a job does, until the answer is too large to show`, () => {
 		expect(isRich(call('FACT', [maxExactFactorial]))).toBe(true)
-		expect(call('FACT', [maxExactFactorial + 1])).toMatchObject({ error: '#NUM!' })
+		// No maths engine runs in this file, so the job can't be posted (`number-theory.test.ts` runs one).
+		expect(call('FACT', [maxExactFactorial + 1])).toMatchObject({ error: '#N/A', message: 'The maths engine isn’t running.' })
+		expect(call('FACT', [20000])).toMatchObject({ error: '#NUM!' })
 	})
 
-	test('COMBIN stops where its answer would pass the exact limit', () => {
+	test('COMBIN works out while typing what its quick bound allows, a job up to the size limit, and #NUM! past it', () => {
 		expect(isRich(call('COMBIN', [2 ** 40, 100]))).toBe(true)
+		expect(call('COMBIN', [200000, 20000])).toMatchObject({ error: '#N/A' })
 		expect(call('COMBIN', [2 ** 40, 10000])).toMatchObject({ error: '#NUM!' })
 	})
 })

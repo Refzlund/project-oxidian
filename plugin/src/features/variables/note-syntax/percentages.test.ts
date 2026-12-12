@@ -4,7 +4,7 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { exact } from '../../math/value'
+import { dateValue, exact } from '../../math/value'
 import { evaluate, formatValue, parseStrict, type Result } from '../expression'
 import { findQuery } from '../query'
 import { evaluateFormula } from '../spreadsheet-functions'
@@ -14,7 +14,8 @@ const vars: Record<string, unknown> = {
 	tax: 25,
 	list: [100, 200],
 	third: exact(1n, 3n),
-	name: 'Bo'
+	name: 'Bo',
+	when: dateValue(46380, 'date')
 }
 
 /** What a note text shows, `error …`, or `not maths`. */
@@ -92,6 +93,17 @@ describe('a trailing percentage: `150 + 20%`', () => {
 	test('EXACTLY keeps `% of` exact; a trailing percentage is never inside brackets, so not in a function', () => {
 		expect(shown('EXACTLY(10% of 1/3)')).toBe('1/30')
 		expect(shown('EXACTLY(1/3 + 50%)')).toBe('not maths')
+	})
+})
+
+describe('a date takes no percentage', () => {
+	test.each(['2026-12-24 + 20%', '2026-12-24 - 5%', '20% of 2026-12-24', '50% of TODAY()', '150 + $when%', '$when% of 150'])('%s is an error', (text) => {
+		expect(shown(text)).toBe('error A date takes no percentage: add or take away days instead, as in 2026-12-24 + 3')
+	})
+
+	test('a date keeps the value core’s answers without a percentage', () => {
+		expect(shown('2026-12-24 - 1')).toBe('2026-12-23')
+		expect(shown('2026-12-24 * 2')).toBe('92760')
 	})
 })
 

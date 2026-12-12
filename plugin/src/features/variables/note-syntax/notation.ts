@@ -48,6 +48,7 @@ import { exact, isRich } from '../../math/value'
 import { childNodes, type Node } from '../../sheets/engine/parse'
 import { variableNameSource } from '../reference'
 import { formatValue, type Result } from '../expression'
+import { physicalConstantNode } from './constants'
 import { binaryOperator } from './core'
 import type { InfixRule, NodeEvaluator, Notation, PrefixRule } from './grammar'
 import { eachValue, noteOperate, plainNumber } from './note-values'
@@ -296,7 +297,8 @@ function constantNode(token: Token): Node | null {
 			...span
 		}
 	if (token.name === infinity) return { type: 'value', value: Number.POSITIVE_INFINITY, ...span }
-	return null
+	// A physical constant by its symbol (`c₀`, `N_A`; `constants.ts`).
+	return physicalConstantNode(token)
 }
 
 const prefix: PrefixRule[] = [

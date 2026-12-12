@@ -16,11 +16,17 @@
 	  (`150 + 2 * 10%` is no maths: Tahoe read it as 150.2, a calculator as 180, so neither is assumed).
 	→ NOTE: in a `=` formula the same text follows Sheets: `=150 + 20%` is 150.2 there. Math Q11 states that
 	  cost; formulas never see these tokens.
-	→ NOTE: the tree keeps the meaning in note-only nodes, `20% of 150` as `postfix % (20) * 150` and
-	  `150 + 20%` as `150 * postfix +% (20)`, so EXACTLY and every value kind work through `*` as usual.
+	→ NOTE: the tree keeps the meaning in note-only nodes, `20% of 150` as `postfix % (20) * postfix of (150)`
+	  and `150 + 20%` as `postfix of (150) * postfix +% (20)`, so EXACTLY and every value kind work through `*`
+	  as usual. `postfix of` passes its value on, but for a date.
+	→ KEY: a percentage of a date is an error (`2026-12-24 + 20%`, `20% of TODAY()`): the value core works
+	  `date * number` out on the serials, as Sheets does (`math/kinds/date.ts`), which gave a meaningless
+	  55656 here. The refusal is the percentage's own, so `date * 2` keeps the value core's answer.
 */
 
+import { isRich } from '../../math/value'
 import type { Node } from '../../sheets/engine/parse'
+import type { Result } from '../expression'
 import type { InfixRule, NodeEvaluator, Notation } from './grammar'
 import { eachValue, noteOperate } from './note-values'
 import type { TokenReader } from './tokens'
@@ -54,6 +60,9 @@ const reader: TokenReader = {
 /** Whether a node may be a trailing percentage: a number, `$variable` or `{{…}}` as written. */
 const isPercentage = (node: Node): boolean => node.type === 'number' || node.type === 'variable' || node.type === 'external'
 
+/** `node` as what a percentage is taken of: a `postfix of` node in its place, which refuses a date. */
+const percentageOf = (node: Node): Node => ({ type: 'postfix', op: 'of', operand: node, start: node.start, end: node.end })
+
 const infix: InfixRule[] = [
 	{
 		symbol: percentOf,
@@ -72,7 +81,7 @@ const infix: InfixRule[] = [
 				type: 'binary',
 				op: '*',
 				left: percentage,
-				right,
+				right: percentageOf(right),
 				start: left.start,
 				end: right.end
 			}
@@ -94,7 +103,7 @@ const infix: InfixRule[] = [
 			return {
 				type: 'binary',
 				op: '*',
-				left: left.left,
+				left: percentageOf(left.left),
 				right: factor,
 				start: left.start,
 				end: token.end
@@ -103,8 +112,21 @@ const infix: InfixRule[] = [
 	}
 ]
 
+/** Why a date takes no percentage, and what to write instead. */
+const dateRefused = 'A date takes no percentage: add or take away days instead, as in 2026-12-24 + 3'
+
+/** Whether a value is a date, or a list holding one. */
+function holdsDate(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(holdsDate)
+	return isRich(value) && value.kind === 'date'
+}
+
+/** A value a percentage is taken of or made from, passed on as it is; a date is refused. */
+const noDate = (value: unknown): Result => (holdsDate(value) ? { error: dateRefused } : { value })
+
 /** `1 ± p/100` for one value, by note rules. */
 function factor(sign: '+' | '-', value: unknown): ReturnType<typeof noteOperate> {
+	if (holdsDate(value)) return { error: dateRefused }
 	const share = noteOperate('/', value, 100)
 	return 'error' in share ? share : noteOperate(sign, 1, share.value)
 }
@@ -113,7 +135,12 @@ const evaluators: NodeEvaluator[] = [
 	{
 		type: 'postfix',
 		op: '%',
-		value: (operand) => noteOperate('/', operand, 100)
+		value: (operand) => (holdsDate(operand) ? { error: dateRefused } : noteOperate('/', operand, 100))
+	},
+	{
+		type: 'postfix',
+		op: 'of',
+		value: noDate
 	},
 	{
 		type: 'postfix',

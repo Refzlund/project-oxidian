@@ -1,5 +1,4 @@
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
-import type { Node } from '../sheets/engine/parse'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
 import { holdsQuestionInWords } from './note-syntax/words'
 import { isFormula } from './spreadsheet-functions'
@@ -72,9 +71,11 @@ export function findRendered(rendered: string, expression: string, from = 0): [n
  * before the `=` that is valid maths (with an operator, variable or reference), so in
  * "I had 3 apples and 2 + 2 =" it is `2 + 2`.
  *
- * A stretch that reads like prose (`readsLikeProse`: implicit ×, a question in words) is the calculation
- * only where it starts the line, or where no shorter stretch is one: "Week 3 $sales =" answers `$sales`, as
- * it did before implicit × existed, while "2 $x =" answers 2 × $x.
+ * A stretch that reads like prose is the calculation only where it starts the line (`startsLine`). A question
+ * in words (`half of 10`, `days until Oct 14`) is never one anywhere else: inside a sentence its words are the
+ * sentence's, and the question's last words alone (`km in mi` after `5`) would answer something else. A stretch
+ * holding implicit × is one inside a sentence only where no shorter stretch is a calculation: "Week 3 $sales ="
+ * answers `$sales`, as it did before implicit × existed, while "2 $x =" answers 2 × $x.
  */
 export function findQuery(line: string): QueryMatch | null {
 	if (line.length > maxLineLength) return null
@@ -86,7 +87,7 @@ export function findQuery(line: string): QueryMatch | null {
 
 	const before = line.slice(0, equals)
 	const from = linePrefix.exec(before)?.[0].length ?? 0
-	/** The longest calculation that reads like prose, taken only when no other is found. */
+	/** The longest calculation holding implicit × inside a sentence, taken only when no other is found. */
 	let proseLike: QueryMatch | null = null
 	// A line with a formula's `=` in it follows Sheets' rules from there on (see `findFormulas`), so
 	// `=$a % 3 + $b =` never answers `3 + $b` by note rules, whether or not the formula is valid.
@@ -110,19 +111,12 @@ export function findQuery(line: string): QueryMatch | null {
 		if (!node || !isCalculation(node) || callsUnknownFunction(node)) continue
 		const spaces = after[1].length
 		const match = { expression, expressionStart: i, equals, answerAt: equals + 1 + spaces, needsSpace: spaces === 0 }
-		if (startsLine(before, from, i) || !readsLikeProse(node, expression)) return match
+		if (startsLine(before, from, i)) return match
+		if (holdsQuestionInWords(node)) continue
+		if (!holdsImplicitProduct(node, expression)) return match
 		proseLike ??= match
 	}
 	return proseLike
-}
-
-/**
- * Whether a calculation holds notation a sentence can make by accident: implicit × (`Week 3 $sales`: a number
- * before a variable) or a question in words (`half of`). Inside a sentence such a calculation yields to a
- * shorter one (`findQuery`).
- */
-function readsLikeProse(node: Node, expression: string): boolean {
-	return holdsImplicitProduct(node, expression) || holdsQuestionInWords(node)
 }
 
 /**
