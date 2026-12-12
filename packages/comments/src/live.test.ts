@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import * as Y from 'yjs';
 import { foldThreads } from './fold';
-import { reply, startThread } from './ops';
-import { appendLines, applyEdits, readLines, type Edit } from './section';
+import { deleteThread, editOwn, reply, startThread } from './ops';
+import type { MessageLine } from './lines';
+import { appendLines, applyEdits, readLines, removeLines, replaceLine, type Edit } from './section';
 
 /*
 	Two devices editing one note live through Yjs: each writes its comment as the single edit `section.ts`
@@ -74,4 +75,41 @@ test('two first comments at once make two sections, and both threads are read', 
 	expect(a.toString()).toBe(b.toString());
 	expect(a.toString().match(/<!-- oxidian-comments/g)).toHaveLength(2);
 	expect(foldThreads(readLines(a.toString())).map((t) => t.messages[0].text)).toEqual(['one', 'two']);
+});
+
+test('one message edited on two devices at once: two whole lines, folding keeps the later edit', () => {
+	let n = 0;
+	const ids = () => `id${++n}`;
+	const started = startThread(ann, 'Question?', '2026-01-01T10:00:00Z', ids);
+	const [a, b] = pair(applyEdits('Some text.\n', [appendLines('Some text.\n', started.lines)]));
+	const message = readLines(a.toString()).find((line) => line.type === 'message') as MessageLine;
+
+	apply(a, replaceLine(a.toString(), editOwn(message, ann, 'edited on A', '2026-01-01T10:05:00Z'))[0]);
+	apply(b, replaceLine(b.toString(), editOwn(message, ann, 'edited on B', '2026-01-01T10:06:00Z'))[0]);
+	exchange(a, b);
+
+	expect(a.toString()).toBe(b.toString());
+	const lines = readLines(a.toString());
+	expect(lines.filter((line) => line.id === message.id)).toHaveLength(2);
+	expect(foldThreads(lines)[0].messages.map((m) => m.text)).toEqual(['edited on B']);
+});
+
+test('an edit racing "Delete thread": the section stays readable and the edited message brings its thread back', () => {
+	let n = 0;
+	const ids = () => `id${++n}`;
+	const kept = startThread(bob, 'Another thread', '2026-01-01T09:00:00Z', ids);
+	const started = startThread(ann, 'Question?', '2026-01-01T10:00:00Z', ids);
+	const text = applyEdits('Some text.\n', [appendLines('Some text.\n', [...kept.lines, ...started.lines])]);
+	const [a, b] = pair(text);
+	const message = readLines(text).find((line) => line.type === 'message' && line.thread === started.threadId) as MessageLine;
+
+	apply(a, replaceLine(a.toString(), editOwn(message, ann, 'edited', '2026-01-01T10:05:00Z'))[0]);
+	for (const edit of removeLines(b.toString(), deleteThread(readLines(b.toString()), started.threadId)).reverse()) apply(b, edit);
+	exchange(a, b);
+
+	expect(a.toString()).toBe(b.toString());
+	expect(a.toString().endsWith('-->\n')).toBe(true);
+	const threads = foldThreads(readLines(a.toString()));
+	expect(threads.map((t) => t.id).sort()).toEqual([kept.threadId, started.threadId].sort());
+	expect(threads.find((t) => t.id === started.threadId)!.messages.map((m) => m.text)).toEqual(['edited']);
 });
