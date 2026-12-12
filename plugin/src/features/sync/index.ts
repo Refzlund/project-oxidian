@@ -9,13 +9,16 @@ import {
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
-import { olderVersion, SERVER_VERSION, type Device } from '@oxidian/protocol'
+import { JOIN_FILE, joinUrl, olderVersion, SERVER_VERSION, SyncError, type Device } from '@oxidian/protocol'
 import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
 import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
 import { loadDevice, saveDevice, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
-import { parseInvite, parseSetupLink, inviteLink, phonePairLink } from './invite'
+import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
+import { afterCheck, askJoinMessage, checkJoinCode, planJoinFile, readJoinFile, unusableJoinMessage } from './join-file'
+import { personNoticeText } from './notice-text'
+import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
 import { HistoryModal, NoteHistoryModal } from './history'
 import { pluginCodeDir } from '@oxidian/paths'
@@ -120,7 +123,11 @@ export class SyncController {
 			openSettings(this.plugin)
 			this.emit()
 		})
-		app.workspace.onLayoutReady(() => void this.start())
+		app.workspace.onLayoutReady(() => {
+			void this.start()
+			// A ready vault's first start joins by itself; after layout so the settings and notices can open.
+			void this.joinFromFile()
+		})
 	}
 
 	/** An invite link opened from outside Obsidian, waiting for the user to confirm in settings. */
@@ -191,12 +198,7 @@ export class SyncController {
 						: `Sync: the update of plugin "${plugin}" is waiting${files.length ? ` for ${files.join(', ')}` : ''}, which hasn't synced to this device yet. It keeps running its old version here until then. See Settings → Oxidian → Sync → Status.`
 				)
 			),
-			engine.on('notice', ({ deviceName, at }) =>
-				new Notice(
-					`Sync: "${deviceName}" joined as you with your recovery link (${new Date(at).toLocaleString()}). That link no longer works; make a new one in Settings → Oxidian → Sync → Recovery link. If this wasn't you, shut that device out under Your devices at once.`,
-					0
-				)
-			),
+			engine.on('notice', (notice) => new Notice(personNoticeText(notice), 0)),
 			engine.on('removed', ({ at, by, byRecovery }) =>
 				new Notice(
 					`Sync: this device was removed from the vault${by ? ` by "${by}"` : ''}${at ? ` (${new Date(at).toLocaleString()})` : ''}. ${
@@ -255,7 +257,10 @@ export class SyncController {
 		await this.paired({ device, keys, deviceName })
 	}
 
-	/** Joins with an invite link: a new person, or another device of an existing one. */
+	/**
+	 * Joins with an invite link (`obsidian://oxidian-invite?…`, or a join page address): a new person, or another
+	 * device of an existing one. A ready vault's join file for this vault is deleted once it has joined.
+	 */
 	async join(link: string, deviceName: string, personName?: string): Promise<void> {
 		const invite = parseInvite(link)
 		if (!invite) throw new Error('That is not an Oxidian invite link.')
@@ -263,10 +268,101 @@ export class SyncController {
 		const device = await claimInvite(fetch, invite.server, invite.vault, { code: invite.code, personName, deviceName }, keysFrom(keys))
 		this.pendingInvite = ''
 		await this.paired({ device, keys, deviceName, joined: true })
+		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
 		const recovery = await this.engine?.api.recovery().catch(() => null)
 		if (recovery && recovery.created === null)
 			new Notice('Sync: you have no recovery link. Make one in Settings → Oxidian → Sync → Recovery link, and keep it somewhere safe.', 0)
+	}
+
+	// ── A ready vault's join file (see join-file.ts) ──
+
+	private joiningFromFile = false
+
+	/**
+	 * On startup: when this vault holds a join file and this device hasn't joined a vault yet, joins with it as an
+	 * `oxidian-invite` link would — by itself for a device code, through the join form for a new person. Never
+	 * blocks startup, and does nothing on a paired device (except delete its own leftover join file).
+	 */
+	async joinFromFile(): Promise<void> {
+		if (this.joiningFromFile) return
+		this.joiningFromFile = true
+		try {
+			await this.useJoinFile()
+		} catch (e) {
+			// REPORT: a feature boundary (startup runs this unawaited). The file stays, so the next start tries again.
+			console.error('Oxidian: joining with the join file failed', e)
+			new Notice(`Oxidian couldn't use this vault's join file: ${e instanceof Error ? e.message : String(e)}`, 0)
+		} finally {
+			this.joiningFromFile = false
+		}
+	}
+
+	private async useJoinFile(): Promise<void> {
+		const adapter = this.plugin.app.vault.adapter
+		if (!(await adapter.exists(JOIN_FILE))) return
+		const file = readJoinFile(await adapter.read(JOIN_FILE))
+		const plan = planJoinFile(this.device?.device ?? null, file)
+		if (plan === 'none') return
+		if (plan === 'remove') return adapter.remove(JOIN_FILE)
+		if (plan === 'invalid' || !file) {
+			new Notice(`Oxidian: this vault's join file (${JOIN_FILE}) can't be read, so the vault can't join by itself. Ask for a new join link.`, 0)
+			return
+		}
+
+		const action = afterCheck(await checkJoinCode((url) => fetch(url, { cache: 'no-store' }), file), this.yaosEnabled())
+		// Joined by hand while the server was being asked: nothing left to do.
+		if (this.device) return
+		const link = inviteLink(file.server, file.vault, file.code)
+		if (action.do === 'unusable') {
+			new Notice(unusableJoinMessage(), 0)
+			return
+		}
+		if (action.do === 'ask') {
+			this.askToJoin(link, askJoinMessage(action.why, file.vaultName))
+			return
+		}
+
+		const deviceName = this.defaultDeviceName()
+		try {
+			await this.join(link, deviceName)
+		} catch (e) {
+			// Used up between the check and the join (by another device, or cancelled): say who to ask.
+			if (e instanceof SyncError && e.code === 'invite-used') {
+				new Notice(unusableJoinMessage(action.by), 0)
+				return
+			}
+			// RECOVER: the form, filled in, lets the person retry; the file stays for the next start too.
+			console.error('Oxidian: joining with the join file failed', e)
+			this.askToJoin(link, `Oxidian couldn't join this vault by itself (${e instanceof Error ? e.message : String(e)}). Press Join in Oxidian's settings → Sync to try again.`)
+			return
+		}
+		new Notice(`Oxidian: this device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
+	}
+
+	/** Opens the join form with `link` filled in, and tells the person what's left to do. */
+	private askToJoin(link: string, message: string): void {
+		this.pendingInvite = link
+		openSettings(this.plugin)
+		new Notice(message, 0)
+		this.emit()
+	}
+
+	/** After joining: deletes this vault's join file if it was for the vault just joined. */
+	private async tidyJoinFile(): Promise<void> {
+		const adapter = this.plugin.app.vault.adapter
+		try {
+			if (!(await adapter.exists(JOIN_FILE))) return
+			if (planJoinFile(this.device?.device ?? null, readJoinFile(await adapter.read(JOIN_FILE))) === 'remove') await adapter.remove(JOIN_FILE)
+		} catch (e) {
+			// RECOVER: the join itself worked; the next start deletes the leftover file instead.
+			console.error('Oxidian: could not delete the join file after joining', e)
+		}
+	}
+
+	/** YAOS is switched on in this vault (Obsidian has no public call for this). */
+	private yaosEnabled(): boolean {
+		return (this.plugin.app as unknown as { plugins?: { enabledPlugins?: Set<string> } }).plugins?.enabledPlugins?.has('yaos') ?? false
 	}
 
 	// ── Switching from YAOS ──
@@ -323,11 +419,52 @@ export class SyncController {
 		return { link: inviteLink(state.device.server, state.device.vault, code), created }
 	}
 
-	async invite(kind: 'person' | 'device', admin = false): Promise<string> {
+	/**
+	 * Makes a one-time join link: for a new person, or for a new device of `personId` (this device's person when
+	 * left out; someone else's needs an admin). On a server with join pages it's the page's address, which works
+	 * before Oxidian is installed; on older ones, an `obsidian://oxidian-invite` link.
+	 * @throws when a link for someone else's device is asked of a server too old to make one (it would quietly
+	 *   make a link for this person instead)
+	 */
+	async invite(kind: 'person' | 'device', personId?: string): Promise<string> {
 		const state = this.device
 		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
-		const code = await this.engine.api.invite(kind, admin)
-		return inviteLink(state.device.server, state.device.vault, code)
+		const version = (await this.serverVersion())?.version ?? null
+		const joinPages = hasJoinPage(version)
+		const forSomeoneElse = kind === 'device' && personId !== undefined && personId !== state.device.personId
+		if (forSomeoneElse && !joinPages)
+			throw new Error(
+				version === null
+					? "Couldn't reach your server to make the link. Try again in a moment."
+					: "Your server is too old to make a link for someone else's device. Update it first (Settings → Oxidian → Updates)."
+			)
+		const to = joinPages ? { personId: kind === 'device' ? personId : undefined, vaultName: this.plugin.app.vault.getName() } : {}
+		const code = await this.engine.api.invite(kind, false, undefined, to)
+		return shareLink({ server: state.device.server, vault: state.device.vault, code }, version)
+	}
+
+	/** An open link's join page address again, to show or copy (open links are only listed by servers with join pages). */
+	openLink(code: string): string {
+		const state = this.device
+		if (!state) throw new Error('Sync is not set up on this device.')
+		return joinUrl({ server: state.device.server, vault: state.device.vault, code })
+	}
+
+	/** Cancels an unused link: its maker or an admin may. */
+	async cancelInvite(code: string): Promise<void> {
+		if (!this.engine) throw new Error('Sync is not set up on this device.')
+		await this.engine.api.cancelInvite(code)
+	}
+
+	/** Settings' People list: everyone, their devices and their unused links, as this device's person may see them. */
+	async people(): Promise<PeopleList> {
+		const state = this.device
+		if (!state || !this.engine) throw new Error('Sync is not set up on this device.')
+		const api = this.engine.api
+		const [{ people, devices }, version] = await Promise.all([api.people(), this.serverVersion()])
+		// Servers before join pages can't list open links (and their links can't be shown again anyway).
+		const invites = hasJoinPage(version?.version ?? null) ? await api.openInvites() : []
+		return peopleList({ people, devices, invites }, state.device, Date.now())
 	}
 
 	/**

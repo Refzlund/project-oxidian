@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import { Notice } from 'obsidian'
-	import qrcode from 'qrcode-generator'
+	import { qrSvg as makeQrSvg } from './qr'
 	import type { Device } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { SyncController } from './index'
@@ -48,11 +48,7 @@
 	async function makeCode() {
 		await run(async () => {
 			link = await sync.pairPhone(chosen)
-			// Error correction M and an automatic size: readable from a laptop screen by a phone camera.
-			const qr = qrcode(0, 'M')
-			qr.addData(link)
-			qr.make()
-			qrSvg = qr.createSvgTag({ cellSize: 5, margin: 4, scalable: true })
+			qrSvg = makeQrSvg(link)
 		})
 	}
 
