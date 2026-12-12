@@ -283,6 +283,85 @@ describe('placeholders moved outside Obsidian', () => {
 		expect(has(laptop, 'Lib/Pics/e.png')).toBe(false);
 	});
 
+	test('two placeholders swapped offline through a third name: swapped everywhere, nothing corrupted', async () => {
+		laptop.fs.put('Lib/Draft.md', '---\nk: draft\n---\nbody of draft\n');
+		laptop.fs.put('Lib/Final.md', '---\nk: final\n---\nbody of final\n');
+		await world.settle();
+		await offlineWhile(async () => {
+			for (const [a, b] of [['Lib/Draft.md', 'Lib/tmp.md'], ['Lib/Final.md', 'Lib/Draft.md'], ['Lib/tmp.md', 'Lib/Final.md']]) {
+				await phone.fs.rename(a, b);
+				phone.engine.fileRenamed(a, b);
+			}
+		});
+		await world.settle();
+		expect(laptop.fs.text('Lib/Draft.md')).toBe('---\nk: final\n---\nbody of final\n');
+		expect(laptop.fs.text('Lib/Final.md')).toBe('---\nk: draft\n---\nbody of draft\n');
+		expect(phone.fs.text('Lib/Draft.md')).toBe('---\nk: final\n---\n');
+		expect(has(laptop, 'Lib/tmp.md')).toBe(false);
+		expect([...laptop.fs.files.keys()].filter((p) => p.includes('(moving)'))).toEqual([]);
+		expect(conflicts(laptop)).toEqual([]);
+		expect(conflicts(phone)).toEqual([]);
+	});
+
+	test("renamed offline onto the name of a note deleted offline: that note's delete still goes up", async () => {
+		laptop.fs.put('Lib/Old name.md', '---\nk: old\n---\nbody of old\n');
+		laptop.fs.put('Lib/Other.md', '---\nk: other\n---\nbody of other\n');
+		await world.settle();
+		await offlineWhile(async () => {
+			phone.fs.files.delete('Lib/Old name.md');
+			phone.engine.fileDeleted('Lib/Old name.md');
+			await phone.fs.rename('Lib/Other.md', 'Lib/Old name.md');
+			phone.engine.fileRenamed('Lib/Other.md', 'Lib/Old name.md');
+		});
+		await world.settle();
+		expect(laptop.fs.text('Lib/Old name.md')).toBe('---\nk: other\n---\nbody of other\n');
+		expect(has(laptop, 'Lib/Other.md')).toBe(false);
+		expect(conflicts(laptop)).toEqual([]);
+	});
+
+	test('a file kept whole, renamed and edited while sync was busy: the edit goes up', async () => {
+		laptop.fs.put('Kept/pic.png', 'PNG kept image');
+		await world.settle();
+		expect(phone.fs.text('Kept/pic.png')).toBe('PNG kept image');
+		await phone.fs.rename('Kept/pic.png', 'Kept/pic2.png');
+		phone.fs.put('Kept/pic2.png', 'PNG kept image, edited');
+		mtimeOf(phone, 'Kept/pic2.png').mtime -= 5000;
+		// The rename reaches the engine only now (its queue was busy).
+		phone.engine.fileRenamed('Kept/pic.png', 'Kept/pic2.png');
+		await world.settle();
+		expect(laptop.fs.text('Kept/pic2.png')).toBe('PNG kept image, edited');
+	});
+
+	test('a download that keeps failing is tried once per pass, not on every rename Obsidian reports back', async () => {
+		laptop.fs.put('Lib/loop.md', '---\nk: l\n---\nbody of loop\n');
+		await world.settle();
+		const fs = phone.fs as unknown as { rename: (a: string, b: string) => Promise<void> };
+		const rename = fs.rename.bind(phone.fs);
+		const api = phone.engine.api as unknown as Record<string, unknown>;
+		const noteState = api.noteState;
+		let renames = 0;
+		fs.rename = async (a, b) => {
+			renames++;
+			await rename(a, b);
+			phone.engine.fileRenamed(a, b);
+		};
+		// The note itself can't be read (online, but the download fails for another reason).
+		api.noteState = async () => {
+			throw new Error('broken note');
+		};
+		try {
+			await rename('Lib/loop.md', 'Lib/loop.txt');
+			phone.engine.fileRenamed('Lib/loop.md', 'Lib/loop.txt');
+			await Bun.sleep(200);
+			expect(renames).toBeLessThanOrEqual(4);
+		} finally {
+			fs.rename = rename;
+			api.noteState = noteState;
+		}
+		await world.settle();
+		expect(laptop.fs.text('Lib/loop.txt')).toBe('---\nk: l\n---\nbody of loop\n');
+	});
+
 	test('a note placeholder renamed to .txt outside Obsidian carries its real text', async () => {
 		laptop.fs.put('Lib/t.md', '---\nk: t\n---\nbody of t\n');
 		await world.settle();
@@ -453,6 +532,32 @@ describe('downloading', () => {
 		await world.settle();
 		expect(placeholder('Lib/Fail.md')).not.toBeNull();
 		expect(phone.fs.text('Lib/Fail.md')).toBe('---\nk: f\n---\n');
+	});
+
+	test('a merge into a written placeholder that fails half-way never doubles the body when it is tried again', async () => {
+		laptop.fs.put('Lib/Once.md', '---\nk: once\n---\nbody of once\n');
+		await world.settle();
+		const store = phone.store as unknown as { set: (k: string, v: unknown) => Promise<void> };
+		const set = store.set.bind(phone.store);
+		let failed = false;
+		// Right after the body was put back on disk, saving the agreed text fails once (the app quit, say).
+		store.set = async (k, v) => {
+			if (!failed && k.startsWith('text:') && typeof v === 'string' && v.includes('body of once')) {
+				failed = true;
+				throw new Error('quit');
+			}
+			return set(k, v);
+		};
+		try {
+			phone.fs.put('Lib/Once.md', '---\nk: once\n---\n- captured\n');
+			await world.settle();
+		} finally {
+			store.set = set;
+		}
+		expect(failed).toBe(true);
+		await world.settle();
+		expect(laptop.fs.text('Lib/Once.md')).toBe('---\nk: once\n---\nbody of once\n- captured\n');
+		expect(phone.fs.text('Lib/Once.md')).toBe('---\nk: once\n---\nbody of once\n- captured\n');
 	});
 
 	test('a large note (in several segments) downloads without a conflict copy', async () => {
