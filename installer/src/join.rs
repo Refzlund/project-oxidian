@@ -8,8 +8,9 @@
 
     → KEY: every rule here must agree with join.ts. The tests run the same vectors as `join.test.ts`
       (INSTALLER_NAME_VECTORS and the vault-name cases); change both together.
-    → GOTCHA: JavaScript's `\s`, `trim()` and `slice()` are not Rust's `is_whitespace`, `trim()` and char
-      slicing. `js_space` and the UTF-16 count in `vault_folder_name` copy the JavaScript meaning.
+    → GOTCHA: JavaScript's `\s` and `trim()` are not Rust's `is_whitespace` and `trim()`; `js_space` copies
+      the JavaScript meaning. The 80-character cut counts code points on both sides (`Array.from` there,
+      `chars()` here), so an emoji is never cut in half.
 */
 
 use url::Url;
@@ -129,8 +130,11 @@ fn strip_copy_number(base: &str) -> &str {
 }
 
 /**
- * @description The join target a browser recorded in a download's `Zone.Identifier` stream: `HostUrl=` (the
- *   download's own address, `…/join/<vault>/<code>/setup.exe`) first, then `ReferrerUrl=`.
+ * @description The join target a browser recorded in a download's `Zone.Identifier` stream: `HostUrl=`, the
+ *   download's own address (`…/join/<vault>/<code>/setup.exe`), and nothing else.
+ *
+ *   → GOTCHA: never `ReferrerUrl=`. That is the page that LINKED to the download, so a hostile page linking to
+ *     the official program (e.g. on GitHub) could steer it to its own server by its own address.
  * @param stream - the stream's text (`[ZoneTransfer]`, `ZoneId=3`, `HostUrl=…`)
  */
 pub fn parse_zone_identifier(stream: &str) -> Option<JoinTarget> {
@@ -140,7 +144,7 @@ pub fn parse_zone_identifier(stream: &str) -> Option<JoinTarget> {
             k.trim().eq_ignore_ascii_case(key).then(|| v.trim().to_string())
         })
     };
-    ["HostUrl", "ReferrerUrl"].iter().find_map(|key| parse_join_url(&value(key)?))
+    parse_join_url(&value("HostUrl")?)
 }
 
 /**
@@ -156,7 +160,7 @@ pub fn find_join_link(text: &str) -> Option<JoinTarget> {
 /**
  * @description A folder name for a new vault, safe on every system (`vaultFolderName` in join.ts): no
  *   `<>:"/\|?*` or control characters, no leading dots, no trailing dots or spaces, not a reserved Windows
- *   name, at most 80 UTF-16 units. "Vault" when nothing usable is left.
+ *   name, at most 80 characters (code points). "Vault" when nothing usable is left.
  * @example vault_folder_name("Family: Home") → "Family Home"
  */
 pub fn vault_folder_name(name: &str) -> String {
@@ -177,16 +181,8 @@ pub fn vault_folder_name(name: &str) -> String {
     }
     let trimmed = js_trim(&collapsed).trim_start_matches('.');
 
-    // `slice(0, 80)` counts UTF-16 units. JavaScript can cut a surrogate pair in half there; this stops before it.
-    let mut units = 0;
-    let mut cut = trimmed.len();
-    for (at, c) in trimmed.char_indices() {
-        if units + c.len_utf16() > 80 {
-            cut = at;
-            break;
-        }
-        units += c.len_utf16();
-    }
+    // `Array.from(tidy).slice(0, 80)`: whole code points.
+    let cut = trimmed.char_indices().nth(80).map_or(trimmed.len(), |(at, _)| at);
     let cleaned = trimmed[..cut].trim_end_matches(['.', ' ']);
 
     if cleaned.is_empty() || is_reserved_windows_name(cleaned) { "Vault".into() } else { cleaned.into() }
@@ -272,11 +268,13 @@ mod tests {
 
     #[test]
     fn zone_identifier_streams() {
-        let chrome = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://chat.example.com/\r\nHostUrl=https://sync.example.com/join/home/AbCd1234efGH/setup.exe\r\n";
+        let chrome = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://evil.example.com/join/home/ZZZZ1234efGH\r\nHostUrl=https://sync.example.com/join/home/AbCd1234efGH/setup.exe\r\n";
         assert_eq!(parse_zone_identifier(chrome), target("https://sync.example.com", "home", "AbCd1234efGH"));
-        // The join page sends no referrer, but a referrer that is a join page still counts.
+        // A referrer never counts, even one shaped like a join page: it is whoever linked to the download.
         let referrer_only = "[ZoneTransfer]\nZoneId=3\nReferrerUrl=https://sync.example.com/join/home/AbCd1234efGH\nHostUrl=about:internet\n";
-        assert_eq!(parse_zone_identifier(referrer_only), target("https://sync.example.com", "home", "AbCd1234efGH"));
+        assert_eq!(parse_zone_identifier(referrer_only), None);
+        let official_download = "[ZoneTransfer]\nZoneId=3\nReferrerUrl=https://evil.example.com/join/home/AbCd1234efGH\nHostUrl=https://github.com/Refzlund/project-oxidian-server/releases/latest/download/oxidian-setup.exe\n";
+        assert_eq!(parse_zone_identifier(official_download), None);
         assert_eq!(parse_zone_identifier("[ZoneTransfer]\nZoneId=3\n"), None);
         assert_eq!(parse_zone_identifier("[ZoneTransfer]\nZoneId=3\nHostUrl=https://github.com/x/y/releases/download/v1/oxidian-setup.exe\n"), None);
     }
@@ -296,7 +294,8 @@ mod tests {
         assert_eq!(vault_folder_name("  .hidden.  "), "hidden");
         assert_eq!(vault_folder_name("CON"), "Vault");
         assert_eq!(vault_folder_name("???"), "Vault");
-        assert_eq!(vault_folder_name(&"x".repeat(200)).encode_utf16().count(), 80);
+        assert_eq!(vault_folder_name(&"x".repeat(200)).chars().count(), 80);
+        assert_eq!(vault_folder_name(&format!("{}😀😀", "x".repeat(79))), "x".repeat(79) + "😀");
 
         assert_eq!(vault_folder_name("com1.txt"), "Vault");
         assert_eq!(vault_folder_name("com10"), "com10");
@@ -304,7 +303,8 @@ mod tests {
         // U+0085 is Unicode whitespace but not JavaScript's `\s`; it is a C1 control, which the rule leaves.
         assert_eq!(vault_folder_name("a\u{85}b"), "a\u{85}b");
         assert_eq!(vault_folder_name(&format!("{}ab", "x".repeat(79))), "x".repeat(79) + "a");
-        assert_eq!(vault_folder_name(&format!("{}😀", "x".repeat(79))), "x".repeat(79));
+        assert_eq!(vault_folder_name(&format!("{}😀", "x".repeat(79))), "x".repeat(79) + "😀");
+        assert_eq!(vault_folder_name(&"é".repeat(100)).chars().count(), 80);
         assert_eq!(vault_folder_name("notes. . ."), "notes");
     }
 }

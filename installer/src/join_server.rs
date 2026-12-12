@@ -29,6 +29,57 @@ pub struct JoinInfo {
     pub vault_name: String,
 }
 
+impl JoinInfo {
+    /** @description Who made the link, fit for a dialog ("Someone" when the server gave no name). */
+    pub fn by_label(&self) -> String {
+        label(&self.by, "Someone")
+    }
+
+    /** @description The vault's name, fit for a dialog. */
+    pub fn vault_label(&self) -> String {
+        label(&self.vault_name, "Vault")
+    }
+
+    /** @description The person a device joins as, fit for a dialog. */
+    pub fn person_label(&self) -> String {
+        label(self.person_name.as_deref().unwrap_or(""), "someone")
+    }
+}
+
+/** The longest name a dialog shows, in characters; a longer one is cut and ends in "…". */
+const MAX_LABEL: usize = 60;
+
+/**
+ * @description A name the server sent, made safe to show in a dialog: no control characters (NUL included,
+ *   which would end a Windows string early), no bidirectional overrides or marks (which can reorder the
+ *   text around them, e.g. to fake the server line), whitespace runs as one space, at most `MAX_LABEL`
+ *   characters. `fallback` when nothing is left.
+ *
+ *   → KEY: these names are typed by users of a server the person may not know yet; the dialog is where
+ *     they decide whether to trust it.
+ */
+pub fn label(text: &str, fallback: &str) -> String {
+    let bidi = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let mut clean = String::new();
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !clean.is_empty() && !clean.ends_with(' ') {
+                clean.push(' ');
+            }
+        } else if !c.is_control() && !bidi(c) {
+            clean.push(c);
+        }
+    }
+    let clean = clean.trim_end();
+    if clean.is_empty() {
+        return fallback.to_string();
+    }
+    match clean.char_indices().nth(MAX_LABEL) {
+        Some((at, _)) => format!("{}\u{2026}", clean[..at].trim_end()),
+        None => clean.to_string(),
+    }
+}
+
 /** What the server said about a code. */
 pub enum CodeState {
     Usable(JoinInfo),
@@ -51,7 +102,7 @@ pub fn code_state(agent: &Agent, target: &JoinTarget) -> Result<CodeState> {
 
 /**
  * @description `GET <server>/join/<vault>/<code>/vault.zip`: the ready vault's bytes.
- * @param by - who made the link, named in the "no plugin files yet" message
+ * @param by - who made the link (a dialog-safe label), named in the "no plugin files yet" message
  */
 pub fn ready_vault(agent: &Agent, target: &JoinTarget, by: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -62,5 +113,34 @@ pub fn ready_vault(agent: &Agent, target: &JoinTarget, by: &str) -> Result<Vec<u
             "The vault isn't ready to hand out: either this link was used in the meantime, or the vault doesn't have Oxidian's own files yet.\n\nAsk {by} to open the vault in Obsidian once, with Oxidian's sync on, and to send a new link if this one no longer works."
         ))),
         Downloaded::Status(status) => Err(fail(format!("Couldn't download the vault: its server answered {status}. Try again in a little while."))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_from_the_server_is_safe_to_show() {
+        assert_eq!(label("Arthur", "Someone"), "Arthur");
+        assert_eq!(label("", "Someone"), "Someone");
+        assert_eq!(label(" \t\n ", "Someone"), "Someone");
+        // NUL would end the dialog's text early; other controls and line breaks would forge lines.
+        assert_eq!(label("Art\0hur\u{7}", "Someone"), "Arthur");
+        assert_eq!(label("Arthur\n\nThe vault's server: https://sync.example.com", "Someone"), "Arthur The vault's server: https://sync.example.com");
+        // Bidirectional overrides, isolates and marks are dropped; the letters around them stay.
+        assert_eq!(label("a\u{202E}moc.live\u{202C}b\u{2066}c\u{2069}\u{200F}\u{061C}", "x"), "amoc.livebc");
+        assert_eq!(label("\u{202E}\u{0}", "Vault"), "Vault");
+        // Long names are cut at whole characters.
+        let long = label(&"😀".repeat(100), "x");
+        assert_eq!(long.chars().count(), MAX_LABEL + 1);
+        assert!(long.ends_with('\u{2026}'));
+        assert_eq!(label("Ærø Øst", "x"), "Ærø Øst");
+    }
+
+    #[test]
+    fn the_labels_fall_back_when_a_name_is_missing() {
+        let info = JoinInfo { kind: "device".into(), person_name: None, by: "\u{202E}".into(), vault_name: "".into() };
+        assert_eq!((info.by_label(), info.vault_label(), info.person_label()), ("Someone".into(), "Vault".into(), "someone".into()));
     }
 }
