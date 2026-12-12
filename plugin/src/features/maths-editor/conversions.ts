@@ -46,13 +46,15 @@
 	  join it (`\mathrm{dx}`). The calculations read neither, so typing takes neither style
 	  (`withoutLeakedStyle`). A unit's other letters still go on upright (`\mathrm{k}` and `g`: `kg`).
 	→ NOTE: the conversion keyword is text (`\text{ in }`): the field goes back to maths after it, so the
-	  unit typed next is maths.
+	  unit typed next is maths. The space that ends that unit isn't passed on: MathLive types a space as
+	  text when the atom two before the caret is text, which a one-letter unit behind the keyword leaves it
+	  (`to m ` was written `\text{ to }\mathrm{m}\text{  }`).
 */
 
 import type { InlineShortcutDefinition, InsertStyleHook, MathfieldElement } from 'mathlive'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
 import { functionLatex, keywordLatex, unitLatex, type TypedWord } from './calculation-words'
-import { isModifierKey, isShortcut, markConversion } from './field-widget'
+import { isModifierKey, isRefocusing, isShortcut, markConversion } from './field-widget'
 import { nameBox, nameBoxOf } from './latex-edit'
 
 /** No variables' names: a field whose formula has none above it, or no note. */
@@ -195,6 +197,13 @@ const boundFirst = /^\\[a-zA-Z]+_\{#\?\}/
 const givesWayToFunction = (symbol: string) => boundFirst.test(symbol)
 
 /**
+ * The keys that take the caret off a word without typing (the arrows, Home and End, Escape), and the focus
+ * leaving the field (`leave`): the word ends there as at any other boundary, or a formula left with → after
+ * `2 in in cm` would keep `cm` as letters. They open no template, whose box would take the caret leaving.
+ */
+const leavingBoundaries: ReadonlySet<string> = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape', 'leave'])
+
+/**
  * @description What a word just typed becomes (see the file note): a symbol word; a variable's name; a
  * function, before `(`; the conversion keyword or a unit, where a quantity is. Undefined for a word
  * that stays as typed.
@@ -209,7 +218,9 @@ function wordLatex(field: MathfieldElement, typed: TypedWord, start: number, end
 	const { word, boundary } = typed
 	const symbol = words.get(word)
 	const call = boundary === '(' ? functionLatex(word) : null
-	if (symbol && !(call && givesWayToFunction(symbol))) return symbol
+	if (symbol && !(call && givesWayToFunction(symbol))) {
+		return boundary !== null && leavingBoundaries.has(boundary) && symbol.includes('#?') ? undefined : symbol
+	}
 	// A variable assigned above means what the note says, over a function, a unit or the keyword of its name
 	// (`rate(1+n)` after `$rate = 0.05`).
 	if (word.length >= 2 && names().has(word)) {
@@ -325,7 +336,16 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	field.addEventListener('selection-change', () => {
 		if (keyActing) lastKey = field.position
 	})
-	field.addEventListener('focusout', pressed)
+	field.addEventListener('focusout', () => {
+		// The formula left (a click elsewhere, a palette's search): its last word ends, as at a key after it. Not
+		// the window losing the focus, nor the phone's switch to its system keyboard, which blurs the field to
+		// focus it again (`refocusField`): the field isn't left.
+		if (field.ownerDocument.hasFocus() && !isRefocusing(field)) {
+			clearTimeout(pause)
+			convert('leave')
+		}
+		pressed()
+	})
 	// A press anywhere in the window, the maths keyboard's keys among them (they are no keys of the field's),
 	// heard in the document the field was put in, and let go of there.
 	let pressesIn: Document | null = null
@@ -422,6 +442,10 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			convert(key)
 			return false
 		}
+		if (leavingBoundaries.has(key)) {
+			convert(key)
+			return false
+		}
 		if (!isBoundary(key)) {
 			run = ''
 			return false
@@ -432,14 +456,16 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			return true
 		}
 		const latex = convert(key)
-		// The space after a template's word, or after the keyword (its own spaces are in it), isn't typed.
-		return key === ' ' && !!latex && (latex.includes('#?') || latex.startsWith('\\text{'))
+		// The space after a template's word, after the keyword (its own spaces are in it), and after the unit
+		// behind the keyword or an arrow (see the file note), isn't typed.
+		return key === ' ' && !!latex && (latex.includes('#?') || latex.startsWith('\\text{') || latex.startsWith('\\mathrm{'))
 	}
 
 	/** An input method's key, which names no character (`Unidentified`, `Process`: Android's keyboards): its character comes with the input. */
 	let unnamedKey = false
 	// Before MathLive's own listener (on its keyboard element, inside the field), so a word converts before
-	// the boundary key is typed after it.
+	// the boundary key is typed after it; and before the note's Escape that leaves (`field-widget.ts`,
+	// `bindField`, added to the field once it is made), so the last word ends at that Escape too.
 	field.addEventListener(
 		'keydown',
 		(event) => {
