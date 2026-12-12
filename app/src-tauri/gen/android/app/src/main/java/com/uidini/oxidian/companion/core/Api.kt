@@ -47,48 +47,7 @@ class Api(server: String, private val vaultId: String) {
      * @returns the answer's JSON object
      * @throws ApiError for anything but a 2xx JSON answer
      */
-    fun call(method: String, route: String, body: JSONObject? = null, token: String? = null): JSONObject {
-        val connection = try {
-            URL(base + route).openConnection() as HttpURLConnection
-        } catch (e: IOException) {
-            throw ApiError("offline", 0, cause = e)
-        }
-        try {
-            connection.requestMethod = method
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.useCaches = false
-            connection.setRequestProperty("accept", "application/json")
-            connection.setRequestProperty("x-oxidian-protocol", PROTOCOL_VERSION.toString())
-            if (token != null) connection.setRequestProperty("authorization", "Bearer $token")
-            if (body != null) {
-                val bytes = body.toString().toByteArray(Charsets.UTF_8)
-                connection.doOutput = true
-                connection.setRequestProperty("content-type", "application/json")
-                connection.setFixedLengthStreamingMode(bytes.size)
-                connection.outputStream.use { it.write(bytes) }
-            }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
-            val json = try {
-                if (text.isBlank()) JSONObject() else JSONObject(text)
-            } catch (e: JSONException) {
-                null
-            }
-            if (status in 200..299) return json ?: throw ApiError("server-error", status)
-            val code = json?.str("error") ?: when {
-                // Not one of ours: Cloudflare's own pages (the request limit, its outages).
-                status == 429 -> "rate-limited"
-                else -> "server-error"
-            }
-            throw ApiError(code, status, json)
-        } catch (e: IOException) {
-            throw ApiError("offline", 0, cause = e)
-        } finally {
-            connection.disconnect()
-        }
-    }
+    fun call(method: String, route: String, body: JSONObject? = null, token: String? = null): JSONObject = request(method, base + route, body, token)
 
     companion object {
         /** `PROTOCOL_VERSION` in packages/protocol. */
@@ -96,5 +55,55 @@ class Api(server: String, private val vaultId: String) {
 
         /** @description A query parameter value, URL-encoded. */
         fun query(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+        /**
+         * @description One request to any of the server's JSON routes (`call` for those under the vault; the join
+         * page's `/join/<vault>/<code>/info` before the phone has a pairing).
+         * @param url - the whole address
+         * @returns the answer's JSON object
+         * @throws ApiError for anything but a 2xx JSON answer
+         */
+        fun request(method: String, url: String, body: JSONObject? = null, token: String? = null): JSONObject {
+            val connection = try {
+                URL(url).openConnection() as HttpURLConnection
+            } catch (e: IOException) {
+                throw ApiError("offline", 0, cause = e)
+            }
+            try {
+                connection.requestMethod = method
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 30_000
+                connection.useCaches = false
+                connection.setRequestProperty("accept", "application/json")
+                connection.setRequestProperty("x-oxidian-protocol", PROTOCOL_VERSION.toString())
+                if (token != null) connection.setRequestProperty("authorization", "Bearer $token")
+                if (body != null) {
+                    val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                    connection.doOutput = true
+                    connection.setRequestProperty("content-type", "application/json")
+                    connection.setFixedLengthStreamingMode(bytes.size)
+                    connection.outputStream.use { it.write(bytes) }
+                }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val text = stream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+                val json = try {
+                    if (text.isBlank()) JSONObject() else JSONObject(text)
+                } catch (e: JSONException) {
+                    null
+                }
+                if (status in 200..299) return json ?: throw ApiError("server-error", status)
+                val code = json?.str("error") ?: when {
+                    // Not one of ours: Cloudflare's own pages (the request limit, its outages).
+                    status == 429 -> "rate-limited"
+                    else -> "server-error"
+                }
+                throw ApiError(code, status, json)
+            } catch (e: IOException) {
+                throw ApiError("offline", 0, cause = e)
+            } finally {
+                connection.disconnect()
+            }
+        }
     }
 }

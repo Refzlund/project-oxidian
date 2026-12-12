@@ -8,9 +8,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
 
 /**
- * Keeps the device's Ed25519 seed on disk encrypted with an AES key that never leaves Android's Keystore.
+ * Keeps the device's Ed25519 seed (and other small secrets: `seal`) on disk encrypted with an AES key that never leaves Android's Keystore.
  *
  * → WHY not keep the Ed25519 key in the Keystore itself: the Keystore only has Ed25519 from API 33 on some
  *   phones, and the server needs a raw 32-byte key. Wrapping the seed gives the same protection against
@@ -41,13 +42,10 @@ class KeyVault(private val store: Store) {
      * @param key - the key made for this pairing
      */
     fun save(key: DeviceKey) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
         val seed = key.seedBytes()
-        val sealed = cipher.doFinal(seed)
+        val sealed = seal(seed)
         seed.fill(0)
-        val enc = Base64.getEncoder()
-        store.writeJson(Store.KEY, org.json.JSONObject().put("iv", enc.encodeToString(cipher.iv)).put("data", enc.encodeToString(sealed)))
+        store.writeJson(Store.KEY, sealed)
     }
 
     /**
@@ -57,12 +55,34 @@ class KeyVault(private val store: Store) {
      */
     fun load(): DeviceKey? {
         val json = store.readJson(Store.KEY) ?: return null
+        return DeviceKey(open(json))
+    }
+
+    /**
+     * @description Encrypts a small secret (the device key's seed, a kept join code) with the wrapping key.
+     * @param secret - the bytes to seal; the caller clears its own copy
+     * @returns `{iv, data}`, base64, for a local file
+     */
+    fun seal(secret: ByteArray): JSONObject {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
+        val sealed = cipher.doFinal(secret)
+        val enc = Base64.getEncoder()
+        return JSONObject().put("iv", enc.encodeToString(cipher.iv)).put("data", enc.encodeToString(sealed))
+    }
+
+    /**
+     * @description Decrypts what `seal` made.
+     * @throws java.security.GeneralSecurityException when it can't be decrypted (a restored backup on another phone)
+     * @throws org.json.JSONException when `sealed` isn't `{iv, data}`
+     */
+    fun open(sealed: JSONObject): ByteArray {
         val dec = Base64.getDecoder()
-        val iv = dec.decode(json.getString("iv"))
-        val data = dec.decode(json.getString("data"))
+        val iv = dec.decode(sealed.getString("iv"))
+        val data = dec.decode(sealed.getString("data"))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(128, iv))
-        return DeviceKey(cipher.doFinal(data))
+        return cipher.doFinal(data)
     }
 
     /** @description Forgets the device key (unpairing). */

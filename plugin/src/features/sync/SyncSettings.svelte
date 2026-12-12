@@ -1,18 +1,17 @@
 <script lang="ts">
 	import { Notice } from 'obsidian'
 	import { untrack } from 'svelte'
-	import type { Device, Person } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import type { SettingsStore } from '../../settings/settings-store.svelte'
 	import type { SyncController } from './index'
 	import { parseSetupLink } from './invite'
 	import RulesEditor from './RulesEditor.svelte'
-	import { describeInvitePreview } from './rules'
 	import SyncStatus from './SyncStatus.svelte'
 	import HeldFiles from './HeldFiles.svelte'
 	import RecentlyDeleted from './RecentlyDeleted.svelte'
 	import PairPhone from './PairPhone.svelte'
+	import People from './People.svelte'
 	import { DEPLOY_URL } from '@oxidian/protocol'
 	import { QUIET_DAY_CHOICES, quietLabel } from './on-demand-words'
 	import { DEVICE_PLUGIN_FILES } from '@oxidian/paths'
@@ -40,8 +39,17 @@
 	const initial = untrack(() => ({ deviceName: sync.defaultDeviceName(), link: sync.pendingInvite }))
 	let deviceName = $state(initial.deviceName)
 	let link = $state(initial.link)
+	// A link opened (or a join file found) while this page is open fills the form too; only a new one, so typing stays.
+	let seenPending = initial.link
+	$effect(() => {
+		void tick
+		const pending = sync.pendingInvite
+		if (pending && pending !== seenPending) {
+			seenPending = pending
+			link = pending
+		}
+	})
 	let busy = $state(false)
-	let lastInvite = $state('')
 	let setupLink = $state('')
 	let server_ = $state<{ version: string; outdated: boolean } | null>(null)
 	$effect(() => {
@@ -52,7 +60,6 @@
 		void tick
 		return sync.pendingSetup ?? parseSetupLink(setupLink)
 	})
-	let people = $state<Person[]>([])
 	/** When this person's recovery link was made (null: none; undefined: not known yet). */
 	let recoveryMade = $state<number | null | undefined>(undefined)
 	let recoveryLink = $state('')
@@ -126,48 +133,6 @@
 		settings.changed()
 	}
 
-	async function makeInvite(kind: 'person' | 'device') {
-		await run(async () => {
-			if (kind === 'person') {
-				// Before the link exists, what the newcomer would get.
-				const preview = describeInvitePreview(await sync.engine!.api.invitePreview())
-				if (!confirm(`${preview}\n\nCreate the invite link?`)) return
-			}
-			lastInvite = await sync.invite(kind)
-			await navigator.clipboard.writeText(lastInvite)
-			new Notice('Invite link copied. It works once, for a day.')
-		})
-	}
-
-	async function loadPeople() {
-		await run(async () => {
-			people = (await sync.engine!.api.people()).people.filter((p) => !p.removed)
-		})
-	}
-
-	let myDevices = $state<Device[]>([])
-	async function loadDevices() {
-		await run(async () => {
-			const { devices } = await sync.engine!.api.people()
-			myDevices = devices.filter((d) => d.personId === device!.device.personId && !d.revoked)
-		})
-	}
-
-	async function revoke(d: Device) {
-		if (!confirm(`Shut out "${d.name}"? It stops syncing at once and can't sign in again. Files already on it stay there.`)) return
-		await run(async () => {
-			await sync.engine!.api.revokeDevice(d.deviceId)
-			await loadDevices()
-		})
-	}
-
-	async function remove(person: Person) {
-		if (!confirm(`Remove ${person.name}? Their devices stop syncing at once, and their shared files become yours.`)) return
-		await run(async () => {
-			await sync.engine!.api.removePerson(person.personId)
-			await loadPeople()
-		})
-	}
 </script>
 
 {#if yaos?.installed}
@@ -232,12 +197,6 @@
 			</select>
 		</SettingItem>
 	{/if}
-	<SettingItem
-		name="Add another of your devices"
-		description="A new computer or phone of yours: copy this link, open it on the new device (with Oxidian installed), and it joins as you, with everything you can see and do. The link works once, for a day. If every device of yours could be lost, make a recovery link too."
-	>
-		<button disabled={busy} onclick={() => makeInvite('device')}>Copy link</button>
-	</SettingItem>
 	<SettingItem name="Recovery link" description={recoveryText}>
 		{#if recoveryMade}
 			<button class="mod-warning" disabled={busy} onclick={cancelRecovery}>Cancel it</button>
@@ -247,33 +206,8 @@
 	{#if recoveryLink}
 		<SettingItem name="Your recovery link" description={recoveryLink} />
 	{/if}
-	<SettingItem name="Your devices" description="Every device signed in as you. Lost or stolen one (or joined back with your recovery link)? Shut the old one out here.">
-		<button disabled={busy} onclick={loadDevices}>Show</button>
-	</SettingItem>
-	{#each myDevices as d (d.deviceId)}
-		<SettingItem name={d.name} description={d.deviceId === device.device.deviceId ? 'This device' : ''}>
-			{#if d.deviceId !== device.device.deviceId}
-				<button class="mod-warning" disabled={busy} onclick={() => revoke(d)}>Shut out</button>
-			{/if}
-		</SettingItem>
-	{/each}
+	<People {sync} />
 	<PairPhone {sync} />
-	<SettingItem name="Invite someone" description="A link for a new person (admins only).">
-		<button disabled={busy} onclick={() => makeInvite('person')}>Copy link</button>
-	</SettingItem>
-	{#if lastInvite}
-		<SettingItem name="Last invite" description={lastInvite} />
-	{/if}
-	<SettingItem name="People" description="Who shares this vault (admins can remove people).">
-		<button disabled={busy} onclick={loadPeople}>Show</button>
-	</SettingItem>
-	{#each people as person (person.personId)}
-		<SettingItem name={person.name} description={person.admin ? 'Admin' : ''}>
-			{#if person.personId !== device.device.personId}
-				<button class="mod-warning" disabled={busy} onclick={() => remove(person)}>Remove</button>
-			{/if}
-		</SettingItem>
-	{/each}
 	<RulesEditor {sync} me={device.device.personId} />
 	<SettingItem name="Stop syncing on this device" description="Files stay on this device; it forgets its key.">
 		<button class="mod-warning" disabled={busy} onclick={() => run(() => sync.unpair())}>Unpair</button>
@@ -317,9 +251,9 @@
 		</SettingItem>
 	{/if}
 
-	<SettingItem name="Join someone's vault" heading description="Or connect this device to your own vault: on a device that already syncs, use Add another of your devices, and paste that link here. Lost all your devices? Paste your recovery link." />
+	<SettingItem name="Join someone's vault" heading description="Or connect this device to your own vault: on a device that already syncs, make a join link on your row under People, and paste it here. Lost all your devices? Paste your recovery link." />
 	<SettingItem name="Invite link">
-		<TextInput label="Invite link" value={link} placeholder="obsidian://oxidian-invite?…" onchange={(v) => (link = v)} />
+		<TextInput label="Invite link" value={link} placeholder="https://…/join/… or obsidian://oxidian-invite?…" onchange={(v) => (link = v)} />
 	</SettingItem>
 	<SettingItem name="Your name" description="Only needed when you're joining as a new person.">
 		<TextInput label="Your name" value={personName} onchange={(v) => (personName = v)} />

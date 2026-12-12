@@ -151,7 +151,17 @@ function fakeVault(notes: Record<string, { text: string; frontmatter?: Record<st
 		keymap: { pushScope() {}, popScope() {} },
 		scope: {}
 	}
-	const plugin = { app, settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true }, spreadsheets: { embedRows: 15 } } } }
+	const settingsListeners: (() => void)[] = []
+	const plugin = {
+		app,
+		settings: {
+			data: { wysiwyg: { formatBarHover: true, formatBarActive: true }, spreadsheets: { embedRows: 15 }, math: { enabled: true, typesetAnswers: 'needed' } },
+			onChange: (listener: () => void) => {
+				settingsListeners.push(listener)
+				return () => {}
+			}
+		}
+	}
 	const cells = { resolver: () => ({ variable: () => undefined, reference: () => null }), resolverAt: () => ({ variable: () => undefined, reference: () => null }) }
 	return {
 		app,
@@ -160,6 +170,8 @@ function fakeVault(notes: Record<string, { text: string; frontmatter?: Record<st
 		file: (name: string) => files.get(`${name}.md`)!,
 		text: (name: string) => text.get(`${name}.md`)!,
 		write: (name: string, next: string) => void text.set(`${name}.md`, next),
+		/** Tells everything listening that the plugin's settings changed. */
+		settingsChanged: () => settingsListeners.forEach((listener) => listener()),
 		/** Fires a workspace or metadata event (`changed` for any note). */
 		fire: (name: string, ...args: unknown[]) => handlers.get(name)?.forEach((callback) => callback(...args))
 	}
@@ -230,6 +242,19 @@ describe('the selection’s sum', () => {
 		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } })
 		expect((await embed(vault)).session.host.showsSum).toBeUndefined()
 		expect((await block(vault, 'Budget')).session.host.showsSum).toBeUndefined()
+	})
+})
+
+describe('following the settings', () => {
+	test('a changed setting reaches an embed’s and a block’s cells, as it does the sheet view’s', async () => {
+		const vault = fakeVault({ Budget: { text: sheetNote({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } } })
+		const shown = (await embed(vault)).session
+		const drawn = (await block(vault, 'Budget')).session
+		expect(shown.options).toMatchObject({ typesetAnswers: 'needed' })
+		vault.plugin.settings.data.math.typesetAnswers = 'never'
+		vault.settingsChanged()
+		expect(shown.options).toMatchObject({ typesetAnswers: 'never' })
+		expect(drawn.options).toMatchObject({ typesetAnswers: 'never' })
 	})
 })
 

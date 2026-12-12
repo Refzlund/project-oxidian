@@ -19,6 +19,6 @@ describe('the settings a sheet follows', () => {
 
 	test('from the plugin’s settings', () => {
 		const options = sheetOptionsFrom({ wysiwyg: { formatBarHover: false, formatBarActive: true }, spreadsheets: { fillLists: 'a, b', flashFillPreview: false } }, 'de')
-		expect(options).toEqual({ menusOnHover: false, showActiveStyle: true, fill: { lists: [['a', 'b']], languages: ['de', 'en'], flashFillPreview: false } })
+		expect(options).toEqual({ menusOnHover: false, showActiveStyle: true, fill: { lists: [['a', 'b']], languages: ['de', 'en'], flashFillPreview: false }, typesetAnswers: 'needed' })
 	})
 })

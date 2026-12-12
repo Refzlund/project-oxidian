@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.webkit.WebView
@@ -28,11 +29,13 @@ import com.uidini.oxidian.companion.core.LAUNCH_EXTRA
 import com.uidini.oxidian.companion.core.LaunchInbox
 import com.uidini.oxidian.companion.core.Store
 import com.uidini.oxidian.companion.core.long
-import com.uidini.oxidian.companion.core.parseLaunch
+import com.uidini.oxidian.companion.core.launchOf
 import com.uidini.oxidian.companion.core.str
 import com.uidini.oxidian.companion.push.Push
 import com.uidini.oxidian.companion.reminders.ReminderPlanner
 import com.uidini.oxidian.companion.update.Updater
+import com.uidini.oxidian.companion.vault.EXTERNAL_STORAGE_AUTHORITY
+import com.uidini.oxidian.companion.vault.Obsidian
 import com.uidini.oxidian.companion.work.Background
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,11 +100,11 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * @description A widget or notification tap while the app is open: sent as a `launch` event when the
-     * webview listens, else kept for `takeLaunch`.
+     * @description A widget or notification tap, or a join link, while the app is open: sent as a `launch` event
+     * when the webview listens, else kept for `takeLaunch`.
      */
     override fun onNewIntent(intent: Intent) {
-        val launch = parseLaunch(intent.getStringExtra(LAUNCH_EXTRA)) ?: return
+        val launch = launchOf(intent.getStringExtra(LAUNCH_EXTRA), intent.dataString) ?: return
         if (hasListener("launch")) trigger("launch", JSObject.fromJSONObject(launch)) else LaunchInbox.offer(launch)
     }
 
@@ -149,6 +152,91 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
         Background.ensurePeriodic(activity)
         invoke.ok(status)
     }
+
+    // ── Join links and the phone's vault ──
+
+    /** @description What a join link is for, before anything is used (contract `JoinPreview`). */
+    @Command
+    fun joinInfo(invoke: Invoke) = run(invoke) { invoke.ok(Core.joinInfo(invoke.text("link"))) }
+
+    /** @description Redeems a join link (see `Core.join`); resolves with the new status. */
+    @Command
+    fun join(invoke: Invoke) = run(invoke) {
+        val args = invoke.getArgs()
+        val status = Core.join(invoke.text("link"), args.str("deviceName").orEmpty(), args.str("personName"), args.optBoolean("replace"))
+        if (Core.pairing() != null) Background.ensurePeriodic(activity)
+        invoke.ok(status)
+    }
+
+    /**
+     * @description Asks for a folder with Android's folder picker (no storage permission needed), then installs the
+     * phone's vault into it; resolves `{state: 'installed', vault}`, or `{state: 'cancelled', vault}` when no folder
+     * was picked.
+     */
+    @Command
+    fun installVault(invoke: Invoke) {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+        // The picker starts in Documents, where Obsidian's own vaults usually are.
+        pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, "primary:Documents"))
+        activity.runOnUiThread {
+            try {
+                startActivityForResult(invoke, pick, "vaultFolderPicked")
+            } catch (e: ActivityNotFoundException) {
+                invoke.reject("This phone has no folder picker.", "no-app")
+            }
+        }
+    }
+
+    /** @description The folder picker closed: installs into the picked folder, or resolves as cancelled. */
+    @ActivityCallback
+    private fun vaultFolderPicked(invoke: Invoke, result: ActivityResult) = run(invoke) {
+        val tree = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || tree == null) {
+            invoke.ok(JSONObject().put("state", "cancelled").put("vault", Core.vaultJson()))
+            return@run
+        }
+        invoke.ok(JSONObject().put("state", "installed").put("vault", Core.installVault(tree)))
+    }
+
+    /**
+     * @description Opens the phone's vault in Obsidian: at its path when it's on the phone's own storage
+     * (`obsidian://open?path=`), else Obsidian's start, where "Open folder as vault" finds it.
+     */
+    @Command
+    fun openVault(invoke: Invoke) = run(invoke) {
+        val obsidian = Obsidian.launchIntent(activity) ?: throw CompanionException("no-obsidian", "Obsidian isn’t installed on this phone.")
+        val path = Core.vaultSetup().installed?.path
+        if (path == null) {
+            start(obsidian, "Obsidian isn’t installed on this phone.")
+        } else {
+            try {
+                open(Obsidian.openPath(path), "")
+            } catch (e: CompanionException) {
+                // RECOVER: an Obsidian that doesn't take obsidian:// links still opens; the screen says how to open the folder.
+                Log.w(TAG, "[oxidian-companion] obsidian://open was refused; opening Obsidian itself", e)
+                start(obsidian, "Obsidian isn’t installed on this phone.")
+            }
+        }
+        invoke.resolve()
+    }
+
+    /** @description Opens Obsidian's page on Google Play: in the Play app, else in the browser. */
+    @Command
+    fun getObsidian(invoke: Invoke) = run(invoke) {
+        try {
+            open(Obsidian.storeApp, "")
+        } catch (e: CompanionException) {
+            // RECOVER: a phone without the Play app gets Play's web page.
+            open(Obsidian.storeWeb, "No app can open Google Play.")
+        }
+        invoke.resolve()
+    }
+
+    /** @description Forgets a kept vault code that ran out; resolves with the new status. */
+    @Command
+    fun forgetVaultCode(invoke: Invoke) = run(invoke) { invoke.ok(Core.forgetVaultCode()) }
 
     /** @description A live connection's address for the open app (contract `liveSocket`). */
     @Command

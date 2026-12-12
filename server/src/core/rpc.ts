@@ -9,6 +9,11 @@ export const RPC_METHODS = [
 	'removal',
 	'invite',
 	'invitePreview',
+	'openInvites',
+	'cancelInvite',
+	'peekInvite',
+	'joinPluginFile',
+	'signedIn',
 	'setRecovery',
 	'recovery',
 	'cancelRecovery',
@@ -60,7 +65,7 @@ export const RPC_METHODS = [
 export type RpcMethod = (typeof RPC_METHODS)[number];
 
 /** Before sign-in (no principal), and what a widget app's limited key may call. Everything else needs a full device. */
-const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal']);
+const OPEN = new Set<string>(['setup', 'claim', 'deviceKey', 'removal', 'peekInvite', 'joinPluginFile', 'signedIn']);
 // Reading only within the key's folders (subscriptions, find-notes, its own device), widget commands, its push
 // token and its reminder report, and removing itself. Changing a key's folders is a full device's call.
 const WIDGET = new Set<string>([

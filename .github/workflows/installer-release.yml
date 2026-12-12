@@ -1,0 +1,153 @@
+# ──────────────────────────────
+#   Windows setup program: build and release
+# ──────────────────────────────
+# Builds `installer/` (oxidian-setup.exe, the "Oxidian setup" program a join page hands out), tests it, and,
+# with "publish" on, puts it on the latest release of the public server repository as `oxidian-setup.exe`.
+# Every server's join page serves it from there: `…/releases/latest/download/oxidian-setup.exe`
+# (INSTALLER_ASSET and SERVER_REPO in packages/protocol/src/index.ts), renamed per invite.
+#
+# → KEY: started by hand only (Actions → "Setup program release" → Run workflow). With "publish" off it
+#   builds and tests, and keeps the program as a run artifact; nothing is released.
+# → KEY: two jobs, as in server-release.yml. `build` holds no secret: it installs packages and runs every
+#   cargo build script and test. `publish` installs nothing and runs nothing from the repository; it only
+#   uploads the file `build` handed over.
+# → KEY: UNSIGNED for now (the owner's decision 2 in Docs/Easy setup (design).md is pending), so Windows
+#   shows "Windows protected your PC" for it. The signing step in `publish` is written but switched off.
+# → GOTCHA: the program must be on the LATEST release. If the server repository has no release yet, this
+#   creates one (tag `setup-v<version>` on `next`). A later release made by hand becomes "latest" without the
+#   program, and every join page's download then fails until this workflow publishes again.
+# → Secret: OXIDIAN_SERVER_RELEASE_TOKEN (the one server-release.yml uses: a fine-grained token with Contents:
+#   Read and write on Refzlund/project-oxidian-server, which also covers its releases). No new secret.
+
+name: Setup program release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to the server repository's latest release (off = build and test only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-release
+  cancel-in-progress: false
+
+env:
+  SERVER_REPO: Refzlund/project-oxidian-server
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Publishing is from next only
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$PUBLISH" = "true" ] && [ "$GITHUB_REF" != "refs/heads/next" ]; then
+            echo "::error::Releases are published from next, not $GITHUB_REF."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner image's rustup; Cargo.toml's rust-version is the floor.
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: installer
+
+      - name: Unit tests
+        working-directory: installer
+        run: cargo test --locked
+
+      - name: Build
+        working-directory: installer
+        run: |
+          cargo build --release --locked
+          mkdir -p "$RUNNER_TEMP/dist"
+          cp target/release/oxidian-setup.exe "$RUNNER_TEMP/dist/oxidian-setup.exe"
+          sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1 > "$RUNNER_TEMP/dist/version.txt"
+          echo "Built oxidian-setup $(cat "$RUNNER_TEMP/dist/version.txt"): $(stat -c %s "$RUNNER_TEMP/dist/oxidian-setup.exe") bytes."
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+
+      - name: Install packages
+        run: bun install --frozen-lockfile
+
+      # The release build against a local server, in a sandbox, launching nothing (one GET to GitHub's API).
+      - name: End-to-end test
+        run: bun test ./installer/tests/local-join.test.ts
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oxidian-setup
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: oxidian-setup
+          path: dist
+
+      # → TODO(Arthur, Easy setup decision 2): switch on once a code-signing certificate exists, with its
+      #   .pfx (base64) and password as secrets of a `release` environment. Signing here, not in `build`,
+      #   keeps the key away from the job that runs build scripts. Until then the program ships unsigned.
+      - name: Sign (off until there is a certificate)
+        if: false
+        env:
+          CERT_BASE64: ${{ secrets.OXIDIAN_CODESIGN_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.OXIDIAN_CODESIGN_PASSWORD }}
+        run: |
+          sudo apt-get install -y osslsigncode
+          umask 077
+          echo "$CERT_BASE64" | base64 -d > "$RUNNER_TEMP/codesign.pfx"
+          osslsigncode sign -pkcs12 "$RUNNER_TEMP/codesign.pfx" -readpass <(printf '%s' "$CERT_PASSWORD") \
+            -n "Oxidian setup" -t http://timestamp.digicert.com -h sha256 \
+            -in dist/oxidian-setup.exe -out dist/oxidian-setup.signed.exe
+          rm -f "$RUNNER_TEMP/codesign.pfx"
+          mv dist/oxidian-setup.signed.exe dist/oxidian-setup.exe
+
+      - name: Upload to the latest release
+        env:
+          GH_TOKEN: ${{ secrets.OXIDIAN_SERVER_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The repository secret OXIDIAN_SERVER_RELEASE_TOKEN is missing."
+            exit 1
+          fi
+          version="$(cat dist/version.txt)"
+          tag="$(gh release view --repo "$SERVER_REPO" --json tagName --jq .tagName 2>/dev/null || true)"
+          if [ -z "$tag" ]; then
+            tag="setup-v$version"
+            echo "$SERVER_REPO has no release yet: creating $tag on next."
+            gh release create "$tag" --repo "$SERVER_REPO" --target next --latest \
+              --title "Oxidian setup $version" \
+              --notes "Holds oxidian-setup.exe, the Windows setup program every server's join page hands out. Built from $GITHUB_REPOSITORY@$GITHUB_SHA."
+          fi
+          gh release upload "$tag" dist/oxidian-setup.exe --repo "$SERVER_REPO" --clobber
+          echo "Uploaded oxidian-setup.exe $version to https://github.com/$SERVER_REPO/releases/tag/$tag"

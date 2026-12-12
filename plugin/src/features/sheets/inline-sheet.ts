@@ -176,6 +176,8 @@ export class InlineSheet {
 		this.#session.file = source.path
 		this.#session.path = source.path
 		this.#session.options = sheetOptionsFrom(plugin.settings.data, appLocale())
+		// (As the sheet view does: a setting changed, such as "Typeset answers", redraws the block's cells.)
+		this.#component.register(plugin.settings.onChange(() => (this.#session.options = sheetOptionsFrom(plugin.settings.data, appLocale()))))
 		this.#scope = new Scope(app.scope)
 		registerShortcuts(this.#scope, this.#session, app.scope)
 

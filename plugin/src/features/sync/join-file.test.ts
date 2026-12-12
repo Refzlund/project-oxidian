@@ -1,0 +1,218 @@
+import { describe, expect, test } from 'bun:test'
+import { JOIN_FILE, SyncError, type JoinInfo } from '@oxidian/protocol'
+import { inviteLink } from './invite'
+import {
+	afterCheck,
+	askJoinMessage,
+	checkJoinCode,
+	planJoinFile,
+	readJoinFile,
+	runJoinFile,
+	tidyJoinFile,
+	unusableJoinMessage,
+	type InfoFetch,
+	type JoinFilePorts
+} from './join-file'
+
+const file = { server: 'https://sync.example.com', vault: 'family', code: 'AbCd1234_x', vaultName: 'Family' }
+const info = (kind: JoinInfo['kind']): JoinInfo => ({ kind, by: 'Arthur', vaultName: 'Family', expires: 0, ...(kind === 'device' ? { personName: 'Basia' } : {}) })
+
+describe('reading the join file', () => {
+	test('reads what the join page writes', () => {
+		expect(readJoinFile(JSON.stringify(file))).toEqual(file)
+		const { vaultName: _, ...noName } = file
+		expect(readJoinFile(JSON.stringify(noName))).toEqual(noName)
+		// The server is reduced to its origin, as a join page address is.
+		expect(readJoinFile(JSON.stringify({ ...file, server: 'https://sync.example.com/' }))?.server).toBe('https://sync.example.com')
+	})
+
+	test('refuses a damaged or unsafe file, so it never reaches a server', () => {
+		for (const text of [
+			'',
+			'not json',
+			'null',
+			'[]',
+			JSON.stringify({ ...file, server: 'javascript:alert(1)' }),
+			JSON.stringify({ ...file, server: 'https://x.dev/elsewhere' }),
+			JSON.stringify({ ...file, vault: '../x' }),
+			JSON.stringify({ ...file, code: 'short' }),
+			JSON.stringify({ ...file, code: 12345678 })
+		])
+			expect(readJoinFile(text)).toBeNull()
+	})
+})
+
+describe('what a join file found at startup leads to', () => {
+	test('a device that has joined no vault yet checks the code', () => {
+		expect(planJoinFile(null, file)).toBe('check')
+		expect(planJoinFile(null, null)).toBe('invalid')
+	})
+
+	test('it never runs again once this device has joined: only its own leftover file is deleted', () => {
+		expect(planJoinFile({ server: file.server, vault: file.vault }, file)).toBe('remove')
+		expect(planJoinFile({ server: `${file.server}/`, vault: file.vault }, file)).toBe('remove')
+		// Someone else's vault, or an unreadable file, is left alone.
+		expect(planJoinFile({ server: file.server, vault: 'work' }, file)).toBe('none')
+		expect(planJoinFile({ server: 'https://other.example.com', vault: file.vault }, file)).toBe('none')
+		expect(planJoinFile({ server: file.server, vault: file.vault }, null)).toBe('none')
+	})
+
+	test("a device code joins by itself; a new person is asked their name; a used one is reported, naming who made it when known", () => {
+		expect(afterCheck({ state: 'usable', info: info('device') }, false)).toEqual({ do: 'join', by: 'Arthur' })
+		expect(afterCheck({ state: 'usable', info: info('person') }, false)).toEqual({ do: 'ask', why: 'name' })
+		expect(afterCheck({ state: 'unusable' }, false)).toEqual({ do: 'unusable' })
+		expect(unusableJoinMessage('Arthur')).toContain('Ask Arthur for a new one')
+		expect(unusableJoinMessage()).toContain('Ask whoever invited you for a new one')
+	})
+
+	test('it never joins by itself while YAOS is on, nor when the server could not be asked', () => {
+		expect(afterCheck({ state: 'usable', info: info('device') }, true)).toEqual({ do: 'ask', why: 'yaos' })
+		expect(afterCheck({ state: 'unknown', reason: 'offline' }, false)).toEqual({ do: 'ask', why: 'unknown' })
+		expect(askJoinMessage('name', 'Family')).toContain('type your name')
+		expect(askJoinMessage('yaos')).toContain('YAOS')
+		expect(askJoinMessage('unknown')).toContain('tries again when Obsidian next starts')
+	})
+})
+
+describe('asking the server about the code', () => {
+	const answer =
+		(status: number, body?: unknown): InfoFetch =>
+		async () =>
+			new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+	test('asks the join page info address, which never uses the code up', async () => {
+		const asked: string[] = []
+		await checkJoinCode(async (url) => {
+			asked.push(url)
+			return new Response(JSON.stringify(info('device')))
+		}, file)
+		expect(asked).toEqual(['https://sync.example.com/join/family/AbCd1234_x/info'])
+	})
+
+	test('usable, unusable (409), and unknown for anything else', async () => {
+		expect(await checkJoinCode(answer(200, info('person')), file)).toEqual({ state: 'usable', info: info('person') })
+		expect(await checkJoinCode(answer(409, { error: 'invite-used' }), file)).toEqual({ state: 'unusable' })
+		expect((await checkJoinCode(answer(404), file)).state).toBe('unknown')
+		expect((await checkJoinCode(answer(200, { kind: 'widget' }), file)).state).toBe('unknown')
+		expect((await checkJoinCode(async () => new Response('<html>', { status: 200 }), file)).state).toBe('unknown')
+		const offline = await checkJoinCode(async () => Promise.reject(new TypeError('Failed to fetch')), file)
+		expect(offline).toEqual({ state: 'unknown', reason: 'Failed to fetch' })
+	})
+})
+
+describe('the join file at startup, through the steps the plugin runs', () => {
+	/** A vault with (or without) a join file, a device store, and a record of everything the steps did. */
+	function world(opts: { joinFile?: string | null; paired?: { server: string; vault: string } | null; answer?: Response; joinFails?: unknown }) {
+		const files = new Map<string, string>()
+		if (opts.joinFile !== null) files.set(JOIN_FILE, opts.joinFile ?? JSON.stringify(file))
+		let stored: unknown = opts.paired
+			? { device: { ...opts.paired, personId: 'p', deviceId: 'd' }, keys: { publicKey: 'k' }, deviceName: 'Old laptop' }
+			: null
+		const did = { asked: [] as string[], fetched: [] as string[], joined: [] as string[], told: [] as string[], removed: [] as string[] }
+		const ports: JoinFilePorts = {
+			app: { loadLocalStorage: () => stored },
+			adapter: {
+				exists: async (p) => files.has(p),
+				read: async (p) => files.get(p) ?? Promise.reject(new Error('missing')),
+				remove: async (p) => {
+					did.removed.push(p)
+					files.delete(p)
+				}
+			},
+			fetch: async (url) => {
+				did.fetched.push(url)
+				return opts.answer ?? new Response(JSON.stringify(info('device')))
+			},
+			yaosEnabled: () => false,
+			deviceName: () => 'New laptop',
+			// As SyncController.join does: claim, save the pairing, then tidy the join file.
+			join: async (link, deviceName) => {
+				did.joined.push(`${link} as ${deviceName}`)
+				if (opts.joinFails) throw opts.joinFails
+				stored = { device: { server: file.server, vault: file.vault, personId: 'p', deviceId: 'new' }, keys: { publicKey: 'k' }, deviceName }
+				await tidyJoinFile(ports)
+			},
+			ask: (_link, message) => void did.asked.push(message),
+			notify: (message) => void did.told.push(message)
+		}
+		return { ports, files, did }
+	}
+
+	test('a joined device never uses the file: it asks no server and joins nothing', async () => {
+		const { ports, files, did } = world({ paired: { server: file.server, vault: 'another' } })
+		await runJoinFile(ports)
+		expect(did).toEqual({ asked: [], fetched: [], joined: [], told: [], removed: [] })
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test("a joined device deletes its own leftover file, and still asks no server", async () => {
+		const { ports, files, did } = world({ paired: { server: file.server, vault: file.vault } })
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual([])
+		expect(did.joined).toEqual([])
+		expect(files.has(JOIN_FILE)).toBe(false)
+	})
+
+	test('a new device with a device code joins by itself under its default name, and the file is gone afterwards', async () => {
+		const { ports, files, did } = world({})
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual(['https://sync.example.com/join/family/AbCd1234_x/info'])
+		expect(did.joined).toEqual([`${inviteLink(file.server, file.vault, file.code)} as New laptop`])
+		expect(files.has(JOIN_FILE)).toBe(false)
+		expect(did.told.at(-1)).toContain('joined the vault "Family"')
+		// And the next start does nothing more.
+		const again = { ...did, fetched: [...did.fetched] }
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual(again.fetched)
+	})
+
+	test('a new person is asked their name; the file stays until they join', async () => {
+		const { ports, files, did } = world({ answer: new Response(JSON.stringify(info('person'))) })
+		await runJoinFile(ports)
+		expect(did.joined).toEqual([])
+		expect(did.asked).toHaveLength(1)
+		expect(did.asked[0]).toContain('type your name')
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('a used code is reported and the file kept; a code used up during the join names who made it', async () => {
+		const used = world({ answer: new Response('{"error":"invite-used"}', { status: 409 }) })
+		await runJoinFile(used.ports)
+		expect(used.did.joined).toEqual([])
+		expect(used.did.told).toEqual([unusableJoinMessage()])
+		expect(used.files.has(JOIN_FILE)).toBe(true)
+
+		const raced = world({ joinFails: new SyncError('invite-used') })
+		await runJoinFile(raced.ports)
+		expect(raced.did.told).toEqual([unusableJoinMessage('Arthur')])
+		expect(raced.files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('any other failure opens the form to retry, and keeps the file', async () => {
+		const { ports, files, did } = world({ joinFails: new SyncError('network', 0) })
+		const quiet = console.error
+		console.error = () => {}
+		try {
+			await runJoinFile(ports)
+		} finally {
+			console.error = quiet
+		}
+		expect(did.asked).toHaveLength(1)
+		expect(did.asked[0]).toContain("couldn't join this vault by itself")
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('an unreadable file is reported and left alone, without asking any server', async () => {
+		const { ports, files, did } = world({ joinFile: '{"server":"javascript:x"}' })
+		await runJoinFile(ports)
+		expect(did.fetched).toEqual([])
+		expect(did.told[0]).toContain("can't be read")
+		expect(files.has(JOIN_FILE)).toBe(true)
+	})
+
+	test('no join file, nothing happens', async () => {
+		const { ports, did } = world({ joinFile: null })
+		await runJoinFile(ports)
+		expect(did).toEqual({ asked: [], fetched: [], joined: [], told: [], removed: [] })
+	})
+})

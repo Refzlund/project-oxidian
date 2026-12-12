@@ -55,6 +55,8 @@ export const LIMITS = {
 	compactEvery: 200,
 	/** Invites expire after a day. */
 	inviteMs: 24 * 3600_000,
+	/** A new person's first link lasts longer: people don't always act on an invite the same day. */
+	personInviteMs: 7 * 24 * 3600_000,
 	/** Batcher: how often small writes go out. */
 	batchMs: 1000,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */

@@ -169,15 +169,64 @@ export interface Device {
 	kind?: 'full' | 'widget';
 	/** A widget key's folders: the only notes it sees and changes. */
 	folders?: string[];
+	/** When the device last signed in (ms); absent until it signs in on a server that records it. */
+	lastSeen?: number;
 }
 
-/** Something a person's devices are told about: a device joined as them with their recovery link. */
+/**
+ * Something a person's devices are told about: a device joined as them with their recovery link
+ * ('recovery-used'), or with a join link someone else made for them ('device-joined').
+ */
 export interface PersonNotice {
 	id: number;
-	kind: 'recovery-used';
+	kind: 'recovery-used' | 'device-joined';
 	deviceId: DeviceId;
 	deviceName: string;
 	at: number;
+	/** 'device-joined': the name of the person who made the link. */
+	by?: string;
+}
+
+/**
+ * The kinds of invite: 'person' adds someone new; 'device' adds a full device to a person; 'widget' pairs a
+ * phone app with a limited key. A 'person' or 'device' code can also be used by the phone app (`ClaimRequest.phone`),
+ * which then gets a limited key and a second code for an Obsidian vault on the same phone.
+ */
+export type InviteKind = 'person' | 'device' | 'widget';
+
+/** An invite that hasn't been used and hasn't expired, as listed in settings (to its maker, or to any admin). */
+export interface OpenInvite {
+	/** Names the invite to `cancelInvite`; can't be used to join. */
+	id: string;
+	/**
+	 * The code, only for whoever made the invite. An admin listing someone else's invite gets no code: with a
+	 * person's own link an admin could join as them, and the person wouldn't be told.
+	 */
+	code?: string;
+	kind: InviteKind;
+	/** Who it adds a device to; null for a new person. */
+	personId: PersonId | null;
+	/** When it stops working (ms). */
+	expires: number;
+	/** When it was made (ms); 0 for invites made before servers recorded it. */
+	created: number;
+}
+
+/**
+ * What a join page may show about a join code without using it up: who it's for and who made it. The server
+ * answers null for a code that is used, expired, cancelled, a recovery code, or never existed.
+ */
+export interface JoinInfo {
+	kind: 'person' | 'device';
+	/** The person a device joins as; absent for a new person. */
+	personName?: string;
+	/** That person's id, so an already-paired phone can tell whether a link is for the person it's paired as. */
+	personId?: string;
+	/** Who made the link. */
+	by: string;
+	/** The vault's folder name on the device that made the link: the suggested folder name on the new device. */
+	vaultName: string;
+	expires: number;
 }
 
 /** Who is signed in, as carried in a session token or socket ticket. */
