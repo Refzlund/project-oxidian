@@ -58,6 +58,9 @@ mock.module('obsidian', () => ({
 	stringifyYaml: (value: unknown) => JSON.stringify(value),
 	TextFileView: Inert,
 	TFile: Inert,
-	TFolder: Inert
+	TFolder: Inert,
+	FileView: Inert,
+	loadPdfJs: async () => null,
+	WorkspaceLeaf: Inert
 }))
 await import('obsidian')

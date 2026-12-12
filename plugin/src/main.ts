@@ -11,6 +11,7 @@ import { registerMath } from './features/math'
 import type { MathHost } from './features/math/engines/host'
 import { registerMathsEditor } from './features/maths-editor'
 import { registerNotebookNavigator } from './features/notebook-navigator'
+import { registerPdf } from './features/pdf'
 import { registerPlots } from './features/plots'
 import { registerSheets } from './features/sheets'
 import { registerSync, type SyncController } from './features/sync'
@@ -49,6 +50,7 @@ export default class OxidianPlugin extends Plugin {
 		registerPlots(this, variables)
 		registerMathsEditor(this)
 		registerSheets(this, variables)
+		registerPdf(this)
 		registerAutoScroll(this)
 		this.sync = registerSync(this)
 		this.updates = registerUpdates(this)

@@ -1,0 +1,305 @@
+import { loadPdfJs, Platform } from 'obsidian'
+import type { PageGeometry, UserRect } from '../core/types'
+import { RefCache } from './ref-cache'
+import type { OutlineNode, PdfDocument, PdfJsLib, PdfPage } from './pdfjs-types'
+
+/*
+	──────────────────────────────
+	    Opening PDFs with PDF.js
+	──────────────────────────────
+	Obsidian's own PDF.js (`loadPdfJs()`, with its worker, character maps and fonts), opened safely: PDFs come
+	from anywhere, and Oxidian runs with Node access. Every document is opened with eval off (CVE-2024-4367),
+	no XFA and no scripting, and a PDF.js older than 4.2.67 is refused outright.
+
+	→ KEY: documents are shared (`acquireDocument`): two panes on one PDF parse it once, and a PDF closed a
+	  moment ago reopens at once. 8 unused documents are kept on computers, 3 on phones.
+	→ GOTCHA: PDF.js moves the bytes it's given to its worker, which empties the caller's buffer. Hand it a
+	  buffer nothing else reads.
+*/
+
+/** The oldest PDF.js that may open a PDF: older ones run font code with `eval` (CVE-2024-4367). */
+export const minimumPdfJs = '4.2.67'
+
+/** Where Obsidian keeps PDF.js's data files (as its own viewer passes them). */
+const assets = {
+	cMapUrl: '/lib/pdfjs/cmaps/',
+	cMapPacked: true,
+	standardFontDataUrl: '/lib/pdfjs/standard_fonts/',
+	wasmUrl: '/lib/pdfjs/wasm/',
+	iccUrl: '/lib/pdfjs/iccs/'
+}
+
+/** Obsidian's PDF.js is too old to open PDFs safely. */
+export class PdfJsTooOld extends Error {
+	constructor(public version: string) {
+		super(`Obsidian’s PDF reader (PDF.js ${version}) is older than ${minimumPdfJs}, which can run code hidden in a PDF’s fonts. Update Obsidian to open PDFs here.`)
+	}
+}
+
+/** The person closed the password field without a password. */
+export class PdfPasswordCancelled extends Error {
+	constructor() {
+		super('No password was given.')
+	}
+}
+
+/** Whether dotted version `version` is `minimum` or newer (numerically, part by part; missing parts are 0). */
+export function versionAtLeast(version: string, minimum: string): boolean {
+	const parts = (v: string) => v.split('.').map((p) => Number.parseInt(p, 10))
+	const have = parts(version)
+	const need = parts(minimum)
+	if (have.some(Number.isNaN)) return false
+	for (let i = 0; i < Math.max(have.length, need.length); i++) {
+		const a = have[i] ?? 0
+		const b = need[i] ?? 0
+		if (a !== b) return a > b
+	}
+	return true
+}
+
+/**
+ * Obsidian's PDF.js.
+ * @throws PdfJsTooOld when it's older than `minimumPdfJs` (or doesn't say its version).
+ */
+export async function loadPdfLib(): Promise<PdfJsLib> {
+	const lib = (await loadPdfJs()) as PdfJsLib
+	const version = typeof lib?.version === 'string' ? lib.version : '?'
+	if (!versionAtLeast(version, minimumPdfJs)) throw new PdfJsTooOld(version)
+	return lib
+}
+
+/**
+ * Asks the person for the document's password.
+ * @param wrong - the last one given was wrong.
+ * @returns the password, or null when they gave up.
+ */
+export type PasswordAsk = (wrong: boolean) => Promise<string | null>
+
+/**
+ * Opens a PDF from its bytes. Nothing in it can run code: eval off, no XFA, and scripting is never started.
+ *
+ * @param data - the file's bytes; PDF.js takes the buffer over (see the GOTCHA above).
+ * @param password - asked when the PDF is protected; without it, a protected PDF fails to open.
+ * @param unlocked - told the password that opened it, to keep for the session.
+ * @throws PdfPasswordCancelled when the person gave no password; PDF.js's own errors for broken files.
+ */
+export function openPdf(lib: PdfJsLib, data: Uint8Array, options: { password?: PasswordAsk; known?: string; unlocked?: (password: string) => void } = {}): Promise<PdfDocument> {
+	const task = lib.getDocument({ data, password: options.known, isEvalSupported: false, enableXfa: false, ...assets })
+	let tried = options.known
+	return new Promise<PdfDocument>((resolve, reject) => {
+		task.onPassword = (update, reason) => {
+			const ask = options.password
+			const give = (password: string | null) => {
+				if (password === null) {
+					void task.destroy()
+					reject(new PdfPasswordCancelled())
+					return
+				}
+				tried = password
+				update(password)
+			}
+			if (!ask) give(null)
+			else ask(reason === 2).then(give, reject)
+		}
+		task.promise.then((doc) => {
+			if (tried !== undefined) options.unlocked?.(tried)
+			resolve(doc)
+		}, reject)
+	})
+}
+
+let documents: RefCache<Promise<PdfDocument>> | null = null
+
+/** The shared document cache, sized for this device. */
+function documentCache(): RefCache<Promise<PdfDocument>> {
+	documents ??= new RefCache(Platform.isMobile ? 3 : 8, (doc) => {
+		doc.then(
+			(opened) => opened.destroy().catch((error: unknown) => console.error('[Oxidian] PDFs: closing a document failed', error)),
+			// It never opened: there's nothing to free, and its opener already showed the error.
+			() => {}
+		)
+	})
+	return documents
+}
+
+/**
+ * The document under `key` (a file's path, size and modified time), opened with `open` unless it's held. A
+ * failed open isn't kept, so the next try opens it again. Each call needs one `releaseDocument`.
+ */
+export function acquireDocument(key: string, open: () => Promise<PdfDocument>): Promise<PdfDocument> {
+	const cache = documentCache()
+	const doc = cache.acquire(key, open)
+	doc.catch(() => cache.forget(key))
+	return doc
+}
+
+/** Lets go of a document from `acquireDocument`. */
+export function releaseDocument(key: string): void {
+	documents?.release(key)
+}
+
+/** Closes every document (the plugin unloads). */
+export function closeDocuments(): void {
+	documents?.clear()
+	documents = null
+}
+
+/** The key a file's document is shared under: a changed file is a new document. */
+export function documentKey(path: string, size: number, mtime: number): string {
+	return `${path}|${size}|${mtime}`
+}
+
+/** A quarter turn normalised to 0, 90, 180 or 270. */
+export function quarterTurn(degrees: number): 0 | 90 | 180 | 270 {
+	const turned = (((Math.round(degrees / 90) * 90) % 360) + 360) % 360
+	return turned as 0 | 90 | 180 | 270
+}
+
+/**
+ * A page's boxes and turn as PDF.js gives them. PDF.js exposes only the visible box (`page.view`: the crop
+ * box clipped to the media box), so it stands for both; pdf-lib reads the real media box where it matters.
+ */
+export function geometryOf(view: number[], rotate: number): PageGeometry {
+	const [x1 = 0, y1 = 0, x2 = 612, y2 = 792] = view
+	const box: UserRect = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
+	return { mediaBox: box, cropBox: [...box], rotate: quarterTurn(rotate) }
+}
+
+/** A page's geometry. */
+export function pageGeometry(page: PdfPage): PageGeometry {
+	return geometryOf(page.view, page.rotate)
+}
+
+/** Where an explicit destination points: its page reference, and the spot on it (user space) when it names one. */
+export interface DestinationTarget {
+	/** A page object reference, or a 0-based page index (some PDFs write that). */
+	ref: unknown
+	left: number | null
+	top: number | null
+}
+
+/** Reads an explicit destination (`[page, {name: 'XYZ'}, left, top, zoom]` and the other fit kinds); null when it isn't one. */
+export function explicitTarget(dest: unknown): DestinationTarget | null {
+	if (!Array.isArray(dest) || dest.length < 2) return null
+	const [ref, kind, ...args] = dest as [unknown, { name?: unknown } | null, ...unknown[]]
+	const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+	switch (kind?.name) {
+		case 'XYZ':
+			return { ref, left: num(args[0]), top: num(args[1]) }
+		case 'FitH':
+		case 'FitBH':
+			return { ref, left: null, top: num(args[0]) }
+		case 'FitV':
+		case 'FitBV':
+			return { ref, left: num(args[0]), top: null }
+		case 'FitR':
+			return { ref, left: num(args[0]), top: num(args[3]) }
+		default:
+			return { ref, left: null, top: null }
+	}
+}
+
+/** Where an internal link or outline entry goes: a 1-based page, and the spot on it when it names one. */
+export interface PageTarget {
+	page: number
+	left: number | null
+	top: number | null
+}
+
+/** Resolves a named or explicit destination to a page; null when the PDF doesn't have it. */
+export async function resolveDestination(doc: PdfDocument, dest: string | unknown[] | null | undefined): Promise<PageTarget | null> {
+	const explicit = typeof dest === 'string' ? await doc.getDestination(dest) : dest
+	const target = explicitTarget(explicit)
+	if (!target) return null
+	const { ref } = target
+	let index: number | null = null
+	if (typeof ref === 'number' && Number.isInteger(ref)) index = ref
+	else if (ref && typeof ref === 'object' && 'num' in ref) index = await doc.getPageIndex(ref as { num: number; gen: number })
+	if (index === null || index < 0 || index >= doc.numPages) return null
+	return { page: index + 1, left: target.left, top: target.top }
+}
+
+/** One entry of the PDF's table of contents, its page resolved. */
+export interface OutlineEntry {
+	title: string
+	/** Null when its destination is missing or a web address. */
+	target: PageTarget | null
+	children: OutlineEntry[]
+}
+
+/** The PDF's own table of contents, pages resolved; empty when it has none. */
+export async function readOutline(doc: PdfDocument): Promise<OutlineEntry[]> {
+	const read = async (nodes: OutlineNode[]): Promise<OutlineEntry[]> =>
+		Promise.all(
+			nodes.map(async (node) => ({
+				title: node.title,
+				// A broken destination leaves its entry without a page rather than losing the whole outline.
+				target: node.dest ? await resolveDestination(doc, node.dest).catch(() => null) : null,
+				children: await read(node.items ?? [])
+			}))
+		)
+	return read((await doc.getOutline()) ?? [])
+}
+
+/** What the PDF says about itself. */
+export interface PdfMetadata {
+	title: string | null
+	author: string | null
+	pages: number
+}
+
+/** The PDF's title and author (from its info dictionary, else its XMP metadata), and its page count. */
+export async function readMetadata(doc: PdfDocument): Promise<PdfMetadata> {
+	const { info, metadata } = await doc.getMetadata()
+	const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null)
+	return {
+		title: text(info.Title) ?? text(metadata?.get('dc:title')),
+		author: text(info.Author) ?? text(metadata?.get('dc:creator')),
+		pages: doc.numPages
+	}
+}
+
+/** Whether two geometries are the same (so a re-read page needn't move anything). */
+function sameGeometry(a: PageGeometry, b: PageGeometry): boolean {
+	return a.rotate === b.rotate && a.cropBox.every((n, i) => n === b.cropBox[i])
+}
+
+/**
+ * Every page's geometry, without waiting for a 1,000-page PDF: resolves once page 1 is read, with page 1's
+ * geometry standing in for every page; the rest are read in the background, 50 at a time, and `update` hears
+ * each time one turns out different.
+ *
+ * @returns a function that stops the background reading.
+ * @throws whatever PDF.js throws reading page 1.
+ */
+export async function readGeometries(doc: PdfDocument, update: (geometries: PageGeometry[]) => void): Promise<() => void> {
+	let stopped = false
+	const first = pageGeometry(await doc.getPage(1))
+	const all = Array.from({ length: doc.numPages }, () => first)
+	update([...all])
+	const readRest = async () => {
+		for (let start = 2; start <= doc.numPages && !stopped; start += 50) {
+			const numbers = Array.from({ length: Math.min(50, doc.numPages - start + 1) }, (_, k) => start + k)
+			const read = await Promise.all(numbers.map((n) => doc.getPage(n).then(pageGeometry)))
+			let changed = false
+			read.forEach((geometry, k) => {
+				if (sameGeometry(all[start - 1 + k], geometry)) return
+				all[start - 1 + k] = geometry
+				changed = true
+			})
+			if (changed && !stopped) update([...all])
+		}
+	}
+	readRest().catch((error: unknown) => {
+		// Pages not read keep page 1's size: the PDF still shows, perhaps with a page drawn in the wrong box.
+		if (!stopped) console.error('[Oxidian] PDFs: some pages’ sizes could not be read', error)
+	})
+	return () => (stopped = true)
+}
+
+/** A page's size as shown (points), after its `/Rotate` and the view's turn. → TODO(pdf-integration): pdf-core's `coords.ts` displaySize. */
+export function displaySize(geometry: PageGeometry, viewRotation: number): { w: number; h: number } {
+	const [left, bottom, right, top] = geometry.cropBox
+	const turned = quarterTurn(geometry.rotate + viewRotation) % 180 !== 0
+	return turned ? { w: top - bottom, h: right - left } : { w: right - left, h: top - bottom }
+}
