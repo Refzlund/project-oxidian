@@ -15,15 +15,15 @@
 	→ KEY: a code Sheets doesn't know is looked up in Oxidian's unit table instead (`math/units/`), so
 	  every unit note maths reads converts in formulas and cells too: `CONVERT(1, "bar", "psi")`,
 	  `CONVERT(250, "USD", "DKK")` (by the day's rates). Sheets answers #N/A there, so only an error
-	  becomes an answer; every code Sheets knows keeps Sheets' meaning (`"oz"` is a fluid ounce here,
-	  `"h"` horsepower, `"cal"` the IT calorie), and codes stay case-sensitive. Adopted under the Math
-	  goal ([[Unit conversions]]), reversible.
+	  becomes an answer; every code Sheets knows keeps Sheets' meaning and size, even beside a table
+	  unit (`"oz"` is a fluid ounce here, `"h"` horsepower, `"cal"` the IT calorie: `convertUnit`), and
+	  codes stay case-sensitive. Adopted under the Math goal ([[Unit conversions]]), reversible.
 	→ NOTE: a quantity as the value (`=CONVERT($d, "km", "mi")` with `$d` 5 km) is first converted to
 	  the start unit; the answer is a plain number, as Sheets' functions answer.
 */
 
 import { convertAmount } from '../../../math/units/convert'
-import { isUnitProblem, parseUnit, type Unit as TableUnit } from '../../../math/units/unit'
+import { isUnitProblem, parseUnit, unitOf as unitFromParts, type Unit as TableUnit } from '../../../math/units/unit'
 import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
 import { err, toNumber, toText, type Scalar } from '../values'
@@ -248,19 +248,55 @@ function convertTemperature(value: number, from: TemperatureScale, to: Temperatu
 /** `#N/A` for a unit code CONVERT doesn't know, or two units that measure different things. */
 const invalidUnits = (from: string, to: string) => err('#N/A', `Function CONVERT parameter 2 and 3 ('${from}', '${to}') are not compatible units.`)
 
-/** A code read by Oxidian's unit table, exactly as written (Sheets' codes are case-sensitive); null when it isn't one. */
+/** A unit text of Oxidian's table, read exactly as written (Sheets' codes are case-sensitive); null when it isn't one. */
 function tableUnit(code: string): TableUnit | null {
 	const unit = parseUnit(code, false)
 	return unit && !isUnitProblem(unit) && unit.parts.length > 0 ? unit : null
 }
 
+/** The table's unit for the base unit of each of Sheets' quantities, which their factors are given in. */
+const baseUnits: Record<Quantity, string | null> = {
+	mass: 'kg',
+	length: 'm',
+	time: 's',
+	pressure: 'Pa',
+	force: 'N',
+	energy: 'J',
+	power: 'W',
+	magnetism: null,
+	temperature: null,
+	volume: 'm^3',
+	area: 'm^2',
+	information: 'bit',
+	speed: 'm/s'
+}
+
+/** Sheets' temperature codes as the table writes them (Réaumur has no counterpart). */
+const temperatureUnits: Record<string, string> = { C: '°C', cel: '°C', F: '°F', fah: '°F', K: 'K', kel: 'K', Rank: '°R' }
+
 /**
- * CONVERT through Oxidian's unit table, for codes Sheets doesn't know (see the module note).
- * @returns the answer, or null when the table doesn't know a code either (CONVERT's own #N/A then)
+ * What a CONVERT code means, as a unit of the table: a code Sheets knows by Sheets' meaning and size (`"oz"` a
+ * fluid ounce, `"cal"` the IT calorie), any other by the table's. Null when neither knows it, or Sheets' unit
+ * has no counterpart there (gauss, tesla, Réaumur).
+ */
+function convertUnit(code: string): TableUnit | null {
+	if (Object.hasOwn(temperatures, code)) return Object.hasOwn(temperatureUnits, code) ? tableUnit(temperatureUnits[code]) : null
+	const sheets = temperatureOf(code) ? null : unitOf(code)
+	if (!sheets) return tableUnit(code)
+	const base = baseUnits[sheets.quantity]
+	const baseUnit = base === null ? null : tableUnit(base)
+	if (!baseUnit) return null
+	return unitFromParts([{ named: { unit: { symbol: code, name: code, dimension: baseUnit.dimension, factor: sheets.factor }, prefix: null }, power: 1 }])
+}
+
+/**
+ * CONVERT through Oxidian's unit table, for codes Sheets doesn't know (see the module note); a code Sheets
+ * knows keeps Sheets' meaning (`convertUnit`), so `"cal"` is the same calorie whatever it is converted to.
+ * @returns the answer, or null when a code means nothing to either (CONVERT's own #N/A then)
  */
 function convertByTable(value: number, from: string, to: string): Scalar | null {
-	const fromUnit = tableUnit(from)
-	const toUnit = tableUnit(to)
+	const fromUnit = convertUnit(from)
+	const toUnit = convertUnit(to)
 	if (!fromUnit || !toUnit) return null
 	const answer = convertAmount(value, fromUnit, toUnit)
 	if (isCellError(answer)) return answer.error === '#N/A' ? answer : invalidUnits(from, to)
@@ -271,7 +307,7 @@ function convertByTable(value: number, from: string, to: string): Scalar | null 
 function startValue(value: Scalar, from: string): number | CellError {
 	if (!isRich(value) || value.kind !== 'quantity' || value.unit === '') return toNumber(value, 'CONVERT', 1)
 	const own = parseUnit(value.unit)
-	const start = tableUnit(from)
+	const start = convertUnit(from)
 	if (!own || isUnitProblem(own) || !start) return err('#VALUE!', `Function CONVERT parameter 1 is ${value.value} ${value.unit}, which can't be read in ${from}.`)
 	return convertAmount(value.value, own, start)
 }

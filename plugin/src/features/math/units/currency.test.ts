@@ -116,6 +116,8 @@ describe('the hover', () => {
 		setRates(fixtureRates())
 		expect(ratesNote('2026-12-12')).toBe('Rates of 2026-12-11 from the European Central Bank')
 		expect(ratesNote('2026-12-20')).toBe('Rates of 2026-12-11 from the European Central Bank, 9 days old: they could not be updated')
+		setCurrencyFetching(false)
+		expect(ratesNote('2026-12-20')).toBe("Rates of 2026-12-11 from the European Central Bank, 9 days old: fetching them is turned off in Oxidian's settings")
 	})
 })
 

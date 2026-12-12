@@ -11,6 +11,7 @@ import { evaluateNote } from '../evaluate'
 import { evaluate, formatValue, parseStrict, readsAsNoteMaths, type Result } from '../expression'
 import { findQuery } from '../query'
 import { scan } from '../scan'
+import { answerNotice, answerText } from '../render'
 import { unitHover } from '../unit-hover'
 
 /** A note's answers by their calculation, as a note shows them, or `error: …`. */
@@ -58,8 +59,13 @@ describe("the task note's examples", () => {
 		})
 	})
 
-	test('a currency with no rates yet answers nothing, saying why', () => {
+	test('a currency with no rates yet answers nothing, and says "no rates yet" in its place', () => {
 		expect(answers('250 USD in DKK =')['250 USD in DKK']).toStartWith('error: No currency rates yet')
+		const [answer] = evaluateNote(scan('Total 250 USD in DKK ='), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
+		expect(answerText(answer)).toBeNull()
+		expect(answerNotice(answer)).toBe(' no rates yet')
+		const [other] = evaluateNote(scan('5 m + 2 s ='), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
+		expect(answerNotice(other)).toBeNull()
 	})
 
 	test('a variable keeps its unit through later lines', () => {
@@ -128,7 +134,7 @@ describe('units after a number', () => {
 	test('only a number takes a unit', () => {
 		expect(parseStrict('(2 + 3) km')).toBeNull()
 		expect(parseStrict('$x km')).toBeNull()
-		expect(value('5km + 2m')).toBe('5002 m')
+		expect(value('5km + 2 m')).toBe('5002 m')
 	})
 
 	test('kinds that differ, a plain number with a quantity, and an ambiguous name are errors that say so', () => {
@@ -139,8 +145,16 @@ describe('units after a number', () => {
 
 	test('temperatures: a reading converts through its zero, a difference by its size', () => {
 		expect(value('20 °C + 9 Δ°F')).toBe('25 °C')
-		expect(value('20 °C + 50 °F')).toStartWith("error: Two temperature readings on different scales can't be added")
 		expect(value('0 °C in K')).toBe('273.15 K')
+		expect(value('59 °F in °C')).toBe('15 °C')
+		// A reading minus a reading is a difference of degrees, whichever scales; two readings never add.
+		expect(value('25 °C - 15 °C')).toBe('10 Δ°C')
+		expect(value('(25 °C - 15 °C) in Δ°F')).toBe('18 Δ°F')
+		expect(value('(25 °C - 15 °C) in K')).toBe('10 K')
+		expect(value('25 °C - 59 °F')).toBe('10 Δ°C')
+		expect(value('300 K - 20 °C')).toBe('6.85 K')
+		expect(value('20 °C + 30 °C')).toStartWith("error: Two temperature readings can't be added")
+		expect(value('5 Δ°C - 20 °C')).toStartWith("error: A temperature reading (°C) can't be subtracted from a difference")
 	})
 
 	test('angles: SIN reads one in radians, and they convert', () => {
@@ -184,6 +198,32 @@ describe('which lines ask for a calculation', () => {
 		expect(findQuery('I ran 5 km =')).toBeNull()
 		expect(findQuery('3 in =')).toBeNull()
 		expect(findQuery('costs $5 + $3 =')?.expression).toBe('$5 + $3')
+	})
+
+	test('a single letter, st or pt straight after a number is a word, so assignments of them stay text', () => {
+		const note = [
+			'**$place = 1st**',
+			'**$res = 4K**',
+			'**$pencil = 2B**',
+			'**$apt = 3A**',
+			'**$font = 12pt**',
+			'**$h = 24h**',
+			'**$meet = 5 pm**',
+			'**$late = 5 PM**'
+		].join('\n')
+		const evaluation = evaluateNote(scan(note), { external: () => ({ error: 'none' }), isThisNote: () => false })
+		expect(evaluation.assignments.map((a) => ('value' in a.result ? a.result.value : a.result))).toEqual([
+			'1st',
+			'4K',
+			'2B',
+			'3A',
+			'12pt',
+			'24h',
+			'5 pm',
+			'5 PM'
+		])
+		// With a space, or as a symbol of two letters or more, they are units.
+		expect(['24 h', '4 K', '5km', '2GB', '30°', '20€'].map(value)).toEqual(['24 h', '4 K', '5 km', '2 GB', '30°', '20 EUR'])
 	})
 
 	test('prose with numbers and words stays prose', () => {

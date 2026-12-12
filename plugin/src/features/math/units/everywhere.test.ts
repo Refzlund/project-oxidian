@@ -17,8 +17,8 @@ import { exactEntry, savedVariable } from '../../variables/saved-values'
 import { evaluateFormula } from '../../variables/spreadsheet-functions'
 import { chartNumber } from '../coerce'
 import { shownInCell } from '../value-text'
-import { quantity } from '../value'
-import { readEcbRates, setRates } from './currency'
+import { dateValue, quantity } from '../value'
+import { onRatesNeeded, readEcbRates, setRates } from './currency'
 import { ecbDailyXml } from './ecb-fixture'
 
 /** A note where `$d` is 5 km. */
@@ -55,6 +55,14 @@ describe('spreadsheet cells: CONVERT', () => {
 		expect(calc('=CONVERT(1, "bar", "s")')).toEqual(expect.objectContaining({ error: '#N/A' }))
 	})
 
+	test("a code Sheets knows keeps Sheets' meaning beside a unit only the table knows", () => {
+		// The IT calorie whatever it meets, and `oz` a fluid ounce, so never carats.
+		expect(calc('=CONVERT(1, "cal", "erg")')).toBe(41868000)
+		expect(calc('=CONVERT(1, "oz", "ct")')).toEqual(expect.objectContaining({ error: '#N/A' }))
+		expect(calc('=CONVERT(100, "C", "°F")')).toBe(212)
+		expect(calc('=CONVERT(1, "lbm", "ct")')).toBe(2267.96185)
+	})
+
 	test("currencies convert by the day's rates; with none yet, #N/A says why", () => {
 		const none = calc('=CONVERT(250, "USD", "DKK")')
 		expect(isCellError(none) && none.message).toContain('No currency rates yet')
@@ -83,14 +91,50 @@ describe('saving', () => {
 		expect(savedVariable(5, '5 fl oz')).toEqual(quantity(5, 'fl oz'))
 	})
 
-	test('a first save writes the number; text an older Oxidian wrote over it later is left as it is', () => {
+	test('a note no older version saved gets the number and the quantity (Math Q6)', () => {
 		const final = new Map([['d', { value: quantity(5, 'km') }]])
-		// An older version saved the assignment as text; this one saves the number and the quantity (Q6).
-		expect(nextVariables({ variables: { $d: '5 km' }, exact: undefined }, final)).toEqual({ variables: { $d: 5 }, exact: { $d: '5 km' } })
-		// The older version then rewrote `variables` alone: leaving its text stops the two rewriting each other.
-		expect(nextVariables({ variables: { $d: '5 km' }, exact: { $d: '5 km' } }, final)).toBeNull()
-		// Once the value changes, the newer version writes it.
-		const changed = new Map([['d', { value: quantity(6, 'km') }]])
-		expect(nextVariables({ variables: { $d: '5 km' }, exact: { $d: '5 km' } }, changed)).toEqual({ variables: { $d: 6 }, exact: { $d: '6 km' } })
+		expect(nextVariables({ variables: undefined, exact: undefined }, final)).toEqual({ variables: { $d: 5 }, exact: { $d: '5 km' } })
+	})
+
+	test("what an older Oxidian saved for the same value is left as it is, so two devices don't rewrite each other", () => {
+		const same = (stored: unknown, value: unknown, exact?: Record<string, unknown>) =>
+			nextVariables({ variables: { $v: stored }, exact }, new Map([['v', { value }]]))
+		// Before `variables exact` existed, and with it (an older build drops the exact entry of a text value).
+		expect(same('5 km', quantity(5, 'km'))).toBeNull()
+		expect(same('5 km', quantity(5, 'km'), {})).toBeNull()
+		expect(same('5 kilometres', quantity(5, 'km'))).toBeNull()
+		expect(same('10 km / 2 km', 5)).toBeNull()
+		// `TODAY()`, which an older version saved as its serial.
+		expect(same(46368, dateValue(46368, 'date'))).toBeNull()
+		// A value that changed is written, and so is a hand edit that isn't the older version's text.
+		expect(same('5 km', quantity(6, 'km'))).toEqual({ variables: { $v: 6 }, exact: { $v: '6 km' } })
+		expect(same('banana', quantity(5, 'km'), { $v: '5 km' })).toEqual({ variables: { $v: 5 }, exact: null })
+		// Text that means the value but holds no unit is a hand edit too, not an older version's save.
+		expect(same('6', 6)).toEqual({ variables: { $v: 6 }, exact: null })
+		expect(same(46367, dateValue(46368, 'date'))).toEqual({ variables: { $v: '2026-12-12' }, exact: { $v: '2026-12-12' } })
+	})
+
+	test("money keeps its rate: stamped with its rates' day, and left to a device with newer rates", () => {
+		const money = new Map([['c', { value: quantity(1776.190476190476, 'DKK') }]])
+		expect(nextVariables({ variables: undefined, exact: undefined }, money)).toEqual({
+			variables: { $c: 1776.19047619 },
+			exact: { $c: '1776.190476190476 DKK' }
+		})
+		setRates(readEcbRates(ecbDailyXml, Date.now()))
+		expect(nextVariables({ variables: undefined, exact: undefined }, money)).toEqual({
+			variables: { $c: 1776.19047619 },
+			exact: { $c: '1776.190476190476 DKK @2026-12-11' }
+		})
+		expect(savedVariable(1776.19047619, '1776.190476190476 DKK @2026-12-11')).toEqual(quantity(1776.190476190476, 'DKK'))
+		// Another device saved it with the rates of a later day: this one leaves it, and asks for rates.
+		let asked = 0
+		onRatesNeeded(() => asked++)
+		const newer = { variables: { $c: 1780 }, exact: { $c: '1780 DKK @2026-12-12' } }
+		expect(nextVariables(newer, money)).toBeNull()
+		expect(asked).toBe(1)
+		onRatesNeeded(null)
+		// Saved with older rates: this device, being newer, writes its own.
+		const older = { variables: { $c: 1770 }, exact: { $c: '1770 DKK @2026-12-10' } }
+		expect(nextVariables(older, money)).toEqual({ variables: { $c: 1776.19047619 }, exact: { $c: '1776.190476190476 DKK @2026-12-11' } })
 	})
 })

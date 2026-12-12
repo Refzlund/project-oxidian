@@ -20,7 +20,9 @@ import { sectionStart } from './section-anchor'
 import {
 	answerClass,
 	answerHover,
+	answerNotice,
 	answerText,
+	noticeSpan,
 	answerValueText,
 	cellNameWarning,
 	cellNameWarningClass,
@@ -153,6 +155,8 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[]): LineEdit[
 		next = index + 1
 		const answer = answers[index]
 		const value = answerValueText(answer)
+		const notice = answerNotice(answer)
+		if (notice !== null) edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: noticeSpan(answer, notice) })
 		if (answerText(answer) === null || value === null) continue
 		edits.push({ line, at: line.text.lastIndexOf('=') + 1, insert: answerSpan(answer, ` ${value}`) })
 	}
@@ -253,8 +257,10 @@ function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
 		const edits: LineEdit[] = []
 		for (const answer of blockAnswers) {
 			const text = answerText(answer)
+			const notice = answerNotice(answer)
 			const place = placeIn(blocks[index], answer)
 			if (text !== null && place) edits.push({ ...place, insert: answerSpan(answer, text) })
+			else if (notice !== null && place) edits.push({ ...place, insert: noticeSpan(answer, notice) })
 		}
 		applyEdits(blocks[index], edits)
 	}

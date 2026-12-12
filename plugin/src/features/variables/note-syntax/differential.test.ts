@@ -255,6 +255,24 @@ function holdsNewNotation(node: Node): boolean {
 	return date || node.type === 'array' || node.type === 'equation' || node.type === 'unit' || node.type === 'convert' || childNodes(node).some(holdsNewNotation)
 }
 
+/**
+ * Whether two trees (positions left out) are the same but where the new one has a date: there the old one may
+ * hold anything (`2026-12-24 - 1` was ((2026 - 12) - 24) - 1, and is date - 1). Any other difference, an
+ * operator or an operand moved by the date's place in the precedence, is not one the dates notation explains.
+ */
+function sameBesideDates(old: unknown, now: unknown): boolean {
+	if (typeof now === 'object' && now !== null && (now as { type?: unknown }).type === 'value') {
+		const value = (now as { value?: unknown }).value
+		if (isRich(value) && value.kind === 'date') return true
+	}
+	if (Array.isArray(old) || Array.isArray(now)) {
+		return Array.isArray(old) && Array.isArray(now) && old.length === now.length && old.every((item, i) => sameBesideDates(item, now[i]))
+	}
+	if (typeof old !== 'object' || old === null || typeof now !== 'object' || now === null) return Bun.deepEquals(old, now, true)
+	const keys = new Set([...Object.keys(old), ...Object.keys(now)])
+	return [...keys].every((key) => sameBesideDates((old as Record<string, unknown>)[key], (now as Record<string, unknown>)[key]))
+}
+
 /** Whether a tree holds a date written as one (`2026-12-24`). */
 function holdsDateLiteral(node: Node): boolean {
 	return (node.type === 'value' && isRich(node.value) && node.value.kind === 'date') || childNodes(node).some(holdsDateLiteral)
@@ -365,7 +383,8 @@ function explained(text: string, before: Reading, after: Reading, parse: (text: 
 	if (before.parsed) {
 		// An ISO date the old parser read as subtractions (`2026-12-24 - 1` as 2026 - 12 - 24 - 1): a wrong old
 		// answer the dates notation changes, as the task note says (Math Q10).
-		if (node !== null && holdsDateLiteral(node) && /\d{4}-\d{2}-\d{2}/.test(text)) return true
+		// Only where the rest of the tree is the old one: the date takes the place of the old subtractions.
+		if (node !== null && holdsDateLiteral(node) && sameBesideDates(before.tree, after.tree)) return true
 		// The same text, read alike: only its value may differ, and only where an arithmetic operator meets a
 		// list or array and no text, which now works element by element (`$list * 2`) instead of failing or
 		// joining text.
@@ -477,21 +496,22 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 		const was = value(before)
 		const is = value(after)
 		if (!was || !is || resultKey(was) === resultKey(is)) continue
-		if (valueChangeExplained(item, before, after)) continue
+		if (valueChangeExplained(item, before, after, was, is)) continue
 		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
 	}
 	return problems
 }
 
 /** Whether an item's changed value comes from the new notation, from list arithmetic, or from a variable that changed. */
-function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun): boolean {
+function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: Result, is: Result): boolean {
 	const texts = itemText(item)
 	if (texts.some(holdsNewText)) return true
-	// A date function's answer is a date now; the per-input test checks it is the same serial.
-	if (texts.some((text) => {
+	// A date function's answer is a date now: the same serial, shown as a date.
+	const callsDates = texts.some((text) => {
 		const node = parseStrict(text)
 		return node !== null && callsDateFunction(node)
-	})) return true
+	})
+	if (callsDates && 'value' in was && 'value' in is && Bun.deepEquals(asSerials(was.value), asSerials(is.value), true)) return true
 	const at = item.start
 	const values: Resolver = {
 		variable: (name) => after.evaluation.valueAt(name, at),
@@ -544,6 +564,9 @@ describe('the old note parser against the new one', () => {
 		const sample = ['1 - 2', '$a - $b', '10 % 3', '2 + 2']
 		expect(unexplainedDifferences(sample, swapped).map((d) => d.text)).toEqual(['1 - 2', '$a - $b'])
 		expect(unexplainedDifferences(sample, noRemainder).map((d) => d.text)).toEqual(['10 % 3'])
+		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
+		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through.
+		expect(unexplainedDifferences(['2026-12-24 - 1', '5 * 2026-12-24']).map((d) => d.text)).toEqual(['5 * 2026-12-24'])
 		// Only the units notation's own pieces explain text that now reads: not words, numbers or operators.
 		expect(['5 km +', '$5 +', '2026-12-24 -', '5 km in mi'].map(hasNewCharacters)).toEqual([true, true, true, true])
 		expect(['5 +', '$a + (', 'SUM(1,', '5 apples'].map(hasNewCharacters)).toEqual([false, false, false, false])

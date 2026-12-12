@@ -35,12 +35,22 @@ export function unitScale(unit: Unit): number | CellError {
 	return scale
 }
 
-/** A unit that is one temperature to the first power, and which kind; null for any other unit. */
-export function temperatureOf(unit: Unit): { kind: TemperatureKind; factor: number; offset: number } | null {
+/** A unit that is one temperature to the first power: its kind, degrees per degree Celsius, and reading at 0 °C. */
+export interface TemperatureScale {
+	readonly kind: TemperatureKind
+	/** Degrees of this scale per degree Celsius (°F 1.8, mK 1000). */
+	readonly perDegree: number
+	/** Its reading at 0 °C (°F 32, K 273.15); 0 for a difference, which has no zero. */
+	readonly zero: number
+}
+
+/** A unit that is one temperature to the first power, as a scale; null for any other unit. */
+export function temperatureOf(unit: Unit): TemperatureScale | null {
 	if (unit.parts.length !== 1 || unit.parts[0].power !== 1) return null
 	const { unit: def, prefix } = unit.parts[0].named
 	if (!def.temperature) return null
-	return { kind: def.temperature, factor: def.factor * (prefix?.scale ?? 1), offset: def.offset ?? 0 }
+	const scale = prefix?.scale ?? 1
+	return { kind: def.temperature, perDegree: (def.perDegree ?? 1) / scale, zero: (def.zero ?? 0) / scale }
 }
 
 /** Rounds away binary noise, to the 15 significant digits Sheets shows. */
@@ -63,21 +73,22 @@ export function incompatible(from: Unit, to: Unit): CellError {
  * @example convertAmount(5, km, mi) // 3.10685596118667
  * @example convertAmount(100, °F, °C) // 37.7777777777778
  */
-export function convertAmount(value: number, from: Unit, to: Unit): number | CellError {
-	if (!sameDimension(from.dimension, to.dimension)) return incompatible(from, to)
-	if (from.text === to.text) return value
-	const fromTemperature = temperatureOf(from)
-	const toTemperature = temperatureOf(to)
+export function convertAmount(value: number, fromUnit: Unit, toUnit: Unit): number | CellError {
+	if (!sameDimension(fromUnit.dimension, toUnit.dimension)) return incompatible(fromUnit, toUnit)
+	if (fromUnit.text === toUnit.text) return value
+	const fromTemperature = temperatureOf(fromUnit)
+	const toTemperature = temperatureOf(toUnit)
 	if (fromTemperature?.kind === 'reading' || toTemperature?.kind === 'reading') {
-		if (fromTemperature?.kind === 'difference' || toTemperature?.kind === 'difference') return readingAndDifference(from, to)
-		// One reading, and an absolute scale or another reading: both have a zero (an absolute scale's is 0).
-		const fromScale = fromTemperature ?? { factor: 1, offset: 0 }
-		const toScale = toTemperature ?? { factor: 1, offset: 0 }
-		return roundNoise(((value + fromScale.offset) * fromScale.factor) / toScale.factor - toScale.offset)
+		if (fromTemperature?.kind === 'difference' || toTemperature?.kind === 'difference') return readingAndDifference(fromUnit, toUnit)
+		// One reading, and an absolute scale or another reading: through Celsius, as Sheets' CONVERT does, so
+		// 59 °F is exactly 15 °C (through kelvin it was 15.0000000000001).
+		// A product of temperatures (`K·kK/mK`) has no zero to convert a reading through.
+		if (!fromTemperature || !toTemperature) return incompatible(fromUnit, toUnit)
+		return roundNoise(((value - fromTemperature.zero) / fromTemperature.perDegree) * toTemperature.perDegree + toTemperature.zero)
 	}
-	const fromSize = unitScale(from)
+	const fromSize = unitScale(fromUnit)
 	if (isCellError(fromSize)) return fromSize
-	const toSize = unitScale(to)
+	const toSize = unitScale(toUnit)
 	if (isCellError(toSize)) return toSize
 	return roundNoise((value * fromSize) / toSize)
 }

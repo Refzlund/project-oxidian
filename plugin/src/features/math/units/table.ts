@@ -6,9 +6,9 @@
 	radian, bit, euro), the prefixes it takes, and the names it is read by. At least the Windows
 	Calculator converter's lists ([[Unit conversions]]), plus what those need (newtons for `kg * m/s^2`).
 
-	The names are one map, built once (`unitNames`): every symbol, alias and full name, with every
+	The names are one map, built once (`names.ts`): every symbol, alias and full name, with every
 	prefix the unit takes (`km`, `kilometres`, `GiB`). A name is matched exactly; a name matched only
-	without regard to case (`KB`, `Kg`) is read with a note saying what it was read as (`casefold`).
+	without regard to case (`KB`, `Kg`) is read with a note saying what it was read as (`lookUpName`).
 
 	→ KEY: the name rules of the task note. `in` is the inch only after a number (the tokenizer decides,
 	  `note-syntax/units.ts`); `ft kt pt ct` are foot, knot, pint and carat because `t` takes no prefix;
@@ -45,8 +45,10 @@ export interface UnitDef {
 	readonly dimension: Dimension
 	/** Base units in one of it (a kilometre is 1000); for a currency, 0: its size comes from the day's rates. */
 	readonly factor: number
-	/** A temperature reading's: base = (value + offset) · factor (°F: 459.67). */
-	readonly offset?: number
+	/** A temperature scale's reading at 0 °C (°F: 32, K: 273.15); readings convert through it, not through `factor`. */
+	readonly zero?: number
+	/** A temperature unit's degrees per degree Celsius (°F: 1.8), exact where `1 / factor` isn't. */
+	readonly perDegree?: number
 	/** For temperatures, whether it is a reading, a difference or an absolute scale. */
 	readonly temperature?: TemperatureKind
 	/** The prefixes it takes, if any. */
@@ -87,9 +89,6 @@ const metricPrefixes: Prefix[] = [
 	{ symbol: 'p', name: 'pico', scale: 1e-12 },
 	{ symbol: 'f', name: 'femto', scale: 1e-15 }
 ]
-
-/** Other spellings of a metric prefix: the Greek mu and the plain `u` for micro, `deka` for deca. */
-const prefixSpellings: Record<string, string[]> = { µ: ['μ'], deca: ['deka'] }
 
 /** The data prefixes: kilo to yotta, and kibi to yobi. */
 const dataPrefixes: Prefix[] = [
@@ -209,6 +208,8 @@ export const units: readonly UnitDef[] = [
 		name: 'kelvin',
 		dimension: temperature,
 		factor: 1,
+		zero: 273.15,
+		perDegree: 1,
 		temperature: 'absolute',
 		prefixes: 'metric',
 		aliases: ['kel', 'ΔK'],
@@ -219,7 +220,8 @@ export const units: readonly UnitDef[] = [
 		name: 'degree Celsius',
 		dimension: temperature,
 		factor: 1,
-		offset: 273.15,
+		zero: 0,
+		perDegree: 1,
 		temperature: 'reading',
 		aliases: ['℃', 'degC', 'cel'],
 		words: withPlurals('celsius', 'degree Celsius')
@@ -229,7 +231,8 @@ export const units: readonly UnitDef[] = [
 		name: 'degree Fahrenheit',
 		dimension: temperature,
 		factor: 5 / 9,
-		offset: 459.67,
+		zero: 32,
+		perDegree: 1.8,
 		temperature: 'reading',
 		aliases: ['℉', 'degF', 'fah'],
 		words: withPlurals('fahrenheit', 'degree Fahrenheit')
@@ -239,12 +242,30 @@ export const units: readonly UnitDef[] = [
 		name: 'degree Rankine',
 		dimension: temperature,
 		factor: 5 / 9,
+		zero: 491.67,
+		perDegree: 1.8,
 		temperature: 'absolute',
 		aliases: ['Rank', 'degR'],
 		words: withPlurals('rankine')
 	},
-	{ symbol: 'Δ°C', name: 'Celsius degree (a difference)', dimension: temperature, factor: 1, temperature: 'difference', aliases: ['ΔC', 'ΔdegC'] },
-	{ symbol: 'Δ°F', name: 'Fahrenheit degree (a difference)', dimension: temperature, factor: 5 / 9, temperature: 'difference', aliases: ['ΔF', 'ΔdegF'] },
+	{
+		symbol: 'Δ°C',
+		name: 'Celsius degree (a difference)',
+		dimension: temperature,
+		factor: 1,
+		perDegree: 1,
+		temperature: 'difference',
+		aliases: ['ΔC', 'ΔdegC']
+	},
+	{
+		symbol: 'Δ°F',
+		name: 'Fahrenheit degree (a difference)',
+		dimension: temperature,
+		factor: 5 / 9,
+		perDegree: 1.8,
+		temperature: 'difference',
+		aliases: ['ΔF', 'ΔdegF']
+	},
 
 	// Electricity and frequency, for the SI-prefixed units people write (`mA`, `kHz`)
 	{ symbol: 'A', name: 'ampere', dimension: baseDimension('current'), factor: 1, prefixes: 'metric', words: withPlurals('ampere', 'amp') },

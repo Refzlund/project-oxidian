@@ -1,7 +1,7 @@
 import { isPlainObject } from '../../shared/frontmatter'
-import { isRich } from '../math/value'
 import { storedValue, type Result } from './expression'
 import { variableKey } from './reference'
+import { savedByOlderVersion, stampRates, yieldsToNewerRates } from './older-saves'
 import { exactEntry } from './saved-values'
 
 /** A note's two saved properties as they are, straight from its frontmatter. */
@@ -29,7 +29,8 @@ export interface SavedVariables {
  *
  * - Every variable assigned in the text gets its value at the end of the note, plus an exact entry
  *   where `variables` can't hold it (`exactEntry`).
- * - A variable whose value is an error, or still pending, keeps whatever is stored in both properties.
+ * - A variable whose value is an error, or still pending, keeps whatever is stored in both properties, as
+ *   does one whose stored entries another device saved and that mean the same (`older-saves.ts`).
  * - Anything else (e.g. variables added or changed by hand) is removed.
  *
  * @param stored - both properties as the note has them now
@@ -48,12 +49,14 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 
 	for (const [name, result] of finalValues) {
 		const key = variableKey(name)
-		if ('value' in result) {
-			const entry = exactEntry(result.value)
-			next[key] = keptOlderText(current[key], currentExact[key], result.value, entry) ? current[key] : storedValue(result.value)
+		const otherDevice = 'value' in result && (savedByOlderVersion(current[key], result.value) || yieldsToNewerRates(currentExact[key], result.value))
+		if ('value' in result && !otherDevice) {
+			next[key] = storedValue(result.value)
+			const entry = stampRates(exactEntry(result.value), result.value)
 			if (entry !== undefined) nextExact[key] = entry
 		} else {
-			// The pair is kept together, so the exact entry still matches the plain one it was saved with.
+			// An error, a pending value, or another device's save that means the same (`older-saves.ts`): the pair
+			// is kept together, so the exact entry still matches the plain one it was saved with.
 			if (key in current) next[key] = current[key]
 			if (key in currentExact) nextExact[key] = currentExact[key]
 		}
@@ -63,18 +66,6 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 	const exactUnchanged = !exactIsOurs || sameRecord(currentExact, nextExact)
 	if (variablesUnchanged && exactUnchanged) return null
 	return { variables: variablesUnchanged ? null : next, exact: exactUnchanged ? null : nextExact }
-}
-
-/**
- * Whether a quantity's `variables` entry is left as the text an older Oxidian wrote (`'5 km'`, where this
- * version writes 5): when the `variables exact` entry already holds this very value, a newer device wrote
- * both and an older one has since rewritten the plain entry as text. Writing 5 again would start the two
- * rewriting each other's save on every sync for as long as both run ([[Unit conversions]], mixed plugin
- * versions). The text stays until the value changes; other notes read it as the text it is, as the older
- * version does. A first save, with no exact entry yet, still writes the number (Math Q6).
- */
-function keptOlderText(stored: unknown, storedExact: unknown, value: unknown, entry: string | undefined): boolean {
-	return typeof stored === 'string' && entry !== undefined && storedExact === entry && isRich(value) && value.kind === 'quantity'
 }
 
 function sameRecord(a: Record<string, unknown>, b: Record<string, unknown>) {

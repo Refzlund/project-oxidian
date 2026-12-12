@@ -61,7 +61,8 @@ const quantityPattern = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*([\p
  * a newer version still reads back.
  */
 export function readQuantity(text: string): Quantity | null {
-	const match = quantityPattern.exec(text.trim())
+	// A money value's saved entry ends with its rates' day (`… DKK @2026-12-11`, `variables/older-saves.ts`).
+	const match = quantityPattern.exec(text.trim().replace(/ @\d{4}-\d{2}-\d{2}$/, ''))
 	if (!match) return null
 	const unit = parseUnit(match[2])
 	if (unit && !isUnitProblem(unit)) return quantity(Number(match[1]), unit.text)
@@ -149,7 +150,10 @@ export function quantityOperate(op: QuantityOperator, a: Quantity | number, b: Q
 
 /** `a + b` or `a - b`: in one unit, converting to the smaller of the two (temperatures by their own rules). */
 function sum(op: '+' | '-', left: Measured, right: Measured): Quantity | number | CellError {
-	const combine = (x: number, y: number) => roundNoise(op === '+' ? x + y : x - y)
+	const combine = (x: number, y: number) => roundSum(op === '+' ? x + y : x - y, x, y)
+	// Before the same-unit shortcut: `25 °C - 15 °C` is a difference, 10 Δ°C, not a reading.
+	const temperatures = temperatureSum(op, left, right)
+	if (temperatures) return temperatures
 	if (left.unit.text === right.unit.text) return inUnit(combine(left.value, right.value), left.unit)
 
 	const verb = op === '+' ? 'added' : 'subtracted'
@@ -157,9 +161,6 @@ function sum(op: '+' | '-', left: Measured, right: Measured): Quantity | number 
 		return err('#VALUE!', `A plain number and a quantity in ${left.unit.text || right.unit.text} can't be ${verb}: give the number a unit.`)
 	}
 	if (!sameDimension(left.unit.dimension, right.unit.dimension)) return err('#VALUE!', `${described(left.unit, right.unit)} can't be ${verb}.`)
-
-	const temperatures = temperatureSum(op, left, right)
-	if (temperatures) return temperatures
 
 	const leftSize = unitScale(left.unit)
 	if (isCellError(leftSize)) return leftSize
@@ -174,22 +175,55 @@ function sum(op: '+' | '-', left: Measured, right: Measured): Quantity | number 
 }
 
 /**
- * A sum where a temperature reading takes part: a reading plus or minus a difference stays a reading
- * (`20 °C + 5 Δ°F`); two readings on different scales are refused, as adding readings has no meaning.
- * Null when neither side is a reading, so the sum is an ordinary one.
+ * A sum or difference rounded to the digits its operands carry: 15 significant digits of the larger, as
+ * Sheets keeps them, so `300 K - 293.15 K` is 6.85 rather than 6.850000000000023 (rounding the answer alone
+ * to 15 digits keeps that noise once most digits cancel).
+ */
+function roundSum(result: number, x: number, y: number): number {
+	const scale = Math.max(Math.abs(x), Math.abs(y))
+	if (!Number.isFinite(result) || result === 0 || scale === 0) return result
+	const decimals = 15 - Math.ceil(Math.log10(scale))
+	return decimals < 0 || decimals > 100 ? roundNoise(result) : Number(result.toFixed(decimals))
+}
+
+/** The difference unit of a temperature reading's scale: `°C` gives `Δ°C`. */
+const differenceOf = (reading: Unit): Unit | null => {
+	const unit = parseUnit(`Δ${reading.text}`)
+	return unit && !isUnitProblem(unit) ? unit : null
+}
+
+/**
+ * A sum where a temperature reading takes part (`temperatureOf` kind `reading`: °C, °F). Null when neither
+ * side is one, so the sum is an ordinary one (differences and absolute scales add like any unit).
+ * - reading ± difference (or kelvin, read as degrees): a reading, the degrees moved into its scale's size;
+ * - reading − reading: a difference in the left scale (`25 °C - 59 °F` is 10 Δ°C);
+ * - absolute − reading: the reading moved onto the absolute scale first (`300 K - 20 °C` is 6.85 K);
+ * - reading + reading, or a difference minus a reading: refused, as they mean nothing.
  */
 function temperatureSum(op: '+' | '-', left: Measured, right: Measured): Quantity | number | CellError | null {
 	const l = temperatureOf(left.unit)
 	const r = temperatureOf(right.unit)
 	if (l?.kind !== 'reading' && r?.kind !== 'reading') return null
-	if (l?.kind === 'reading' && r?.kind === 'reading') {
-		return err('#VALUE!', `Two temperature readings on different scales can't be ${op === '+' ? 'added' : 'subtracted'}: convert one first, or write the second as a difference (Δ${right.unit.text}).`)
-	}
 	if (!l || !r) return null
+
+	if (l.kind === 'reading' && r.kind === 'reading') {
+		if (op === '+') return err('#VALUE!', `Two temperature readings can't be added: add a difference of degrees instead (Δ${right.unit.text}).`)
+		const difference = differenceOf(left.unit)
+		const subtracted = convertAmount(right.value, right.unit, left.unit)
+		if (!difference || isCellError(subtracted)) return err('#VALUE!', `${left.unit.text} and ${right.unit.text} can't be subtracted.`)
+		return inUnit(roundSum(left.value - subtracted, left.value, subtracted), difference)
+	}
 	// A difference (or an absolute scale, read as degrees) moved into the reading's degree size.
-	if (l.kind === 'reading') return inUnit(roundNoise(op === '+' ? left.value + (right.value * r.factor) / l.factor : left.value - (right.value * r.factor) / l.factor), left.unit)
-	if (op === '-') return err('#VALUE!', `A temperature reading (${right.unit.text}) can't be subtracted from a difference of degrees.`)
-	return inUnit(roundNoise(right.value + (left.value * l.factor) / r.factor), right.unit)
+	if (l.kind === 'reading') {
+		const degrees = (right.value * l.perDegree) / r.perDegree
+		return inUnit(roundSum(op === '+' ? left.value + degrees : left.value - degrees, left.value, degrees), left.unit)
+	}
+	if (op === '+') return inUnit(roundSum(right.value + (left.value * r.perDegree) / l.perDegree, right.value, left.value), right.unit)
+	if (l.kind === 'absolute') {
+		const subtracted = convertAmount(right.value, right.unit, left.unit)
+		return isCellError(subtracted) ? subtracted : inUnit(roundSum(left.value - subtracted, left.value, subtracted), left.unit)
+	}
+	return err('#VALUE!', `A temperature reading (${right.unit.text}) can't be subtracted from a difference of degrees.`)
 }
 
 /** Coherent SI units: size 1 in base units, so a product of them is named without a factor. */
@@ -198,7 +232,7 @@ const coherentNames = ['N', 'J', 'W', 'Pa', 'V', 'Ω', 'm', 'kg', 's', 'A', 'K']
 /** The coherent unit a product of coherent units is, when it is one (`kg·m/s^2` is N); null otherwise. */
 function namedCoherent(unit: Unit): Unit | null {
 	if (unit.parts.length < 2) return null
-	const coherent = unit.parts.every(({ named }) => !named.unit.currency && !named.unit.offset && named.unit.factor * (named.prefix?.scale ?? 1) === 1)
+	const coherent = unit.parts.every(({ named }) => !named.unit.currency && named.unit.temperature !== 'reading' && named.unit.factor * (named.prefix?.scale ?? 1) === 1)
 	if (!coherent) return null
 	for (const name of coherentNames) {
 		const candidate = parseUnit(name)
@@ -242,7 +276,7 @@ function product(left: Measured, right: Measured, power: 1 | -1): Quantity | num
 function convertsInto(existing: UnitPart, part: UnitPart): boolean {
 	const a = existing.named.unit
 	const b = part.named.unit
-	if (a.currency || b.currency || a.offset || b.offset) return false
+	if (a.currency || b.currency || a.temperature === 'reading' || b.temperature === 'reading') return false
 	return sameDimension(a.dimension, b.dimension)
 }
 
@@ -324,8 +358,11 @@ export function quantityInDays(value: Quantity): number | null {
 export function orderAmount(value: Quantity): number {
 	const unit = parseUnit(value.unit)
 	if (!unit || isUnitProblem(unit) || unit.parts.some((part) => part.named.unit.currency)) return value.value
-	const kelvin = temperatureOf(unit)
-	if (kelvin?.kind === 'reading') return (value.value + kelvin.offset) * kelvin.factor
+	const kelvin = parseUnit('K')
+	if (temperatureOf(unit)?.kind === 'reading' && kelvin && !isUnitProblem(kelvin)) {
+		const amount = convertAmount(value.value, unit, kelvin)
+		return isCellError(amount) ? value.value : amount
+	}
 	const scale = unitScale(unit)
 	return isCellError(scale) ? value.value : value.value * scale
 }

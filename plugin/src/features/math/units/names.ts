@@ -80,6 +80,13 @@ for (const [name, problem] of Object.entries(ambiguousNames)) add(name, { kind: 
 for (const name of kroner.names) add(name, { kind: 'expression', text: kroner.code, note: kroner.note })
 
 /**
+ * Names never read, in any case: `pm` is a time of day far more often than picometres (`5 pm`), as `am`
+ * is never attometres (the metric prefixes stop at femto). Picometres are written `picometres`.
+ */
+const neverRead: ReadonlySet<string> = new Set(['pm'])
+for (const name of neverRead) exactNames.delete(name)
+
+/**
  * Names read without regard to case, each mapped to its one meaning; a lower-case form two names share
  * (`ms`: milli- or megasecond) is left out, as are single letters, currencies and `in`.
  */
@@ -88,6 +95,7 @@ for (const [name, reading] of exactNames) {
 	const money = reading.kind === 'unit' ? reading.named.unit.currency : reading.kind === 'expression' && isCurrencyCode(reading.text)
 	if ([...name].length < 2 || name === 'in' || money) continue
 	const folded = name.toLowerCase()
+	if (neverRead.has(folded)) continue
 	const seen = foldedNames.get(folded)
 	foldedNames.set(folded, seen === undefined ? { name, reading } : seen && sameReading(seen.reading, reading) ? seen : null)
 }

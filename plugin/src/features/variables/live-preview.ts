@@ -22,7 +22,9 @@ import { withSizeOption, type ReferenceSize } from './reference'
 import {
 	answerClass,
 	answerHover,
+	answerNotice,
 	answerText,
+	noticeSpan,
 	cellNameWarning,
 	cellNameWarningClass,
 	formulaErrorClass,
@@ -162,6 +164,24 @@ class AnswerWidget extends WidgetType {
 
 	ignoreEvent() {
 		return true
+	}
+}
+
+/** What shows instead of an answer that can't be given yet ("no rates yet", `answerNotice`): muted, not insertable. */
+class NoticeWidget extends WidgetType {
+	constructor(
+		private readonly answer: Answer,
+		private readonly text: string
+	) {
+		super()
+	}
+
+	eq(other: NoticeWidget) {
+		return other.text === this.text && other.answer.query.answerAt === this.answer.query.answerAt
+	}
+
+	toDOM() {
+		return noticeSpan(this.answer, this.text)
 	}
 }
 
@@ -338,10 +358,12 @@ function answerDecorations(view: EditorView, answers: Answer[]): Range<Decoratio
 		const { answerAt } = answer.query
 		if (!isVisible(view, answerAt, answerAt)) continue
 		const text = answerText(answer)
-		if (text === null) continue
+		const notice = text === null ? answerNotice(answer) : null
+		if (text === null && notice === null) continue
 		// At the end of the line the answer follows the cursor; before closing markup (`**`) it stays in front of it.
 		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
-		ranges.push(Decoration.widget({ widget: new AnswerWidget(answer, text), side: atLineEnd ? 1 : -1 }).range(answerAt))
+		const widget = text !== null ? new AnswerWidget(answer, text) : new NoticeWidget(answer, notice as string)
+		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
 	}
 	return ranges
 }

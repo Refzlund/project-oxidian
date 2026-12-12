@@ -12,6 +12,12 @@ import { parseStrict } from './expression'
 	of its rates and who published them ([[Unit conversions]]).
 */
 
+/** A day as `YYYY-MM-DD` in the device's own time zone, as the person reading the hover counts days. */
+function localDay(at: Date): string {
+	const pad = (n: number) => String(n).padStart(2, '0')
+	return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+}
+
 /** The units an expression writes: each unit after a number, and each unit converted to. */
 function unitsIn(node: Node, into: string[] = []): string[] {
 	if (node.type === 'unit' || node.type === 'convert') into.push(node.unit)
@@ -25,7 +31,7 @@ function unitsIn(node: Node, into: string[] = []): string[] {
  * @param expression - the calculation's text, as `findQuery` found it
  * @param today - today as `YYYY-MM-DD`, for how old the rates are
  */
-export function unitHover(expression: string, today = new Date().toISOString().slice(0, 10)): string | null {
+export function unitHover(expression: string, today = localDay(new Date())): string | null {
 	const node = parseStrict(expression)
 	if (!node) return null
 	const notes: string[] = []

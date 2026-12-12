@@ -30,6 +30,12 @@ export interface Rates {
 	readonly fetchedAt: number
 }
 
+/** How the error for a conversion with no rates begins, so an answer can say "no rates yet" (`isNoRates`). */
+const noRates = 'No currency rates'
+
+/** Whether an error's message is the one for a currency conversion with no rates on the device. */
+export const isNoRates = (message: string): boolean => message.startsWith(noRates)
+
 /** Who publishes the rates, for the setting and the hover. */
 export const ratesProvider = 'the European Central Bank'
 
@@ -49,9 +55,11 @@ export const staleAfterDays = 4
 const state: {
 	enabled: boolean
 	rates: Rates | null
+	/** The newest rates' day seen in a saved value (`noteNewerRates`): rates older than it are due. */
+	newerSeen: string | null
 	needed: (() => void) | null
 	listeners: Set<() => void>
-} = { enabled: true, rates: null, needed: null, listeners: new Set() }
+} = { enabled: true, rates: null, newerSeen: null, needed: null, listeners: new Set() }
 
 /** The rates note maths uses now, or null before any have arrived. */
 export const currentRates = (): Rates | null => state.rates
@@ -59,6 +67,7 @@ export const currentRates = (): Rates | null => state.rates
 /** Sets the rates (fetched, or read from the device's cache) and tells every listener. */
 export function setRates(rates: Rates | null) {
 	state.rates = rates
+	if (rates === null || (state.newerSeen !== null && rates.date >= state.newerSeen)) state.newerSeen = null
 	for (const listener of state.listeners) listener()
 }
 
@@ -84,8 +93,21 @@ export function onRatesChanged(listener: () => void): () => void {
 	return () => state.listeners.delete(listener)
 }
 
-/** Whether rates fetched at `fetchedAt` are due to be fetched again at `now`. */
-export const ratesAreDue = (rates: Rates | null, now: number): boolean => rates === null || now - rates.fetchedAt >= refreshAfterMs
+/**
+ * Whether rates are due to be fetched again at `now`: none yet, fetched a day ago, or of a day older than one
+ * another device has saved a value with (`noteNewerRates`).
+ */
+export const ratesAreDue = (rates: Rates | null, now: number): boolean =>
+	rates === null || now - rates.fetchedAt >= refreshAfterMs || (state.newerSeen !== null && rates.date < state.newerSeen)
+
+/**
+ * Records that another device saved a value with rates of `date`, newer than this device's, so they are due
+ * now (`variables/older-saves.ts`). Side effect: asks for rates, as a conversion would.
+ */
+export function noteNewerRates(date: string) {
+	if (state.newerSeen === null || date > state.newerSeen) state.newerSeen = date
+	if (state.enabled && ratesAreDue(state.rates, Date.now())) state.needed?.()
+}
 
 /**
  * Euros per one unit of a currency, by today's rates.
@@ -102,8 +124,8 @@ export function euroPer(code: string): number | CellError {
 		return err(
 			'#N/A',
 			state.enabled
-				? `No currency rates yet: they are fetched from ${ratesProvider} the first time a note converts a currency.`
-				: "No currency rates: fetching them is turned off in Oxidian's settings (Writing, Inline maths)."
+				? `${noRates} yet: they are fetched from ${ratesProvider} the first time a note converts a currency.`
+				: `${noRates}: fetching them is turned off in Oxidian's settings (Writing, Inline maths).`
 		)
 	}
 	const perEuro = rates.perEuro[code]
@@ -120,7 +142,8 @@ export function ratesNote(today: string): string | null {
 	const { rates } = state
 	if (!rates) return null
 	const age = Math.round((Date.parse(today) - Date.parse(rates.date)) / 86_400_000)
-	const stale = age > staleAfterDays ? `, ${age} days old: they could not be updated` : ''
+	const why = state.enabled ? 'they could not be updated' : "fetching them is turned off in Oxidian's settings"
+	const stale = age > staleAfterDays ? `, ${age} days old: ${why}` : ''
 	return `Rates of ${rates.date} from ${ratesProvider}${stale}`
 }
 

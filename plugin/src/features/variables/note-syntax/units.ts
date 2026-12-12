@@ -16,6 +16,9 @@
 	→ KEY: a fraction written with no spaces straight before a unit is one number (`1/2 cup` is half a
 	  cup, not 1 divided by 2 cups), as recipes write it.
 	→ NOTE: only a number takes a unit: `(2 + 3) km` and `$x km` are not maths; write `$x * 1 km`.
+	→ KEY: a unit written with no space after its number must be a symbol of two characters or more
+	  (`5km`, `2GB`) or a sign (`30°`, `20€`), and not `st` or `pt`: `1st`, `4K`, `2B`, `12pt` are words,
+	  and assignments of them stay text (`gluedWords`).
 	→ NOTE: a node keeps its unit as written (`kilometres`, `KB`), so the hover can say how it was read;
 	  its value is in the canonical unit (`km`, `kB`).
 	→ GOTCHA: new notation widens which prose counts as a calculation (Math Q10). A lone quantity is not a
@@ -50,9 +53,18 @@ const unitReader: TokenReader = {
 		const read = readUnitAt(text, at)
 		if (!read) return null
 		if (read.written === 'in' && keywordFollows(text, read.end)) return null
+		const glued = before[before.length - 1].end === at
+		if (glued && (/^\p{L}$/u.test(read.written) || gluedWords.has(read.written))) return null
 		return { kind: 'unit', unit: read.written, start: at, end: read.end }
 	}
 }
+
+/**
+ * Unit names that aren't read straight after a number with no space, because text writes them so for
+ * other things: `1st`, `12pt` (a font size). A single letter isn't either (`4K`, `2B`, `3A`, `24h`, `60s`):
+ * those need the space, `4 K`. Notes written before units existed hold such text, and it must not change.
+ */
+const gluedWords: ReadonlySet<string> = new Set(['st', 'pt'])
 
 /** Whether `in` ending at `end` is the keyword: a space, then a unit other than `in` itself (`3 in in cm`). */
 function keywordFollows(text: string, end: number): boolean {

@@ -100,6 +100,12 @@ describe('quantities', () => {
 		expect(outcome(operate('+', quantity(5, 'km'), 1))).toBe('#VALUE!')
 	})
 
+	test('a sum keeps the digits its operands carry, not the noise left when most of them cancel', () => {
+		expect(operate('-', quantity(300, 'K'), quantity(20, '°C'))).toEqual(quantity(6.85, 'K'))
+		expect(operate('+', quantity(0.1, 'm'), quantity(0.2, 'm'))).toEqual(quantity(0.3, 'm'))
+		expect(operate('-', quantity(25, '°C'), quantity(59, '°F'))).toEqual(quantity(10, 'Δ°C'))
+	})
+
 	test('a dimensionless amount takes a power and a remainder like a number, and a unit a whole power', () => {
 		expect(operate('^', quantity(3, ''), 2)).toBe(9)
 		expect(operate('%', quantity(7, ''), 4)).toBe(3)
