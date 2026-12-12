@@ -20,6 +20,10 @@
 	  (`2026-01-05`), which reads back as the same value whatever the locale shows (`numberOf`). Coming
 	  in, a code a built-in format writes (`mm-dd-yy`) becomes that format again (`readFormatCode`).
 	→ GOTCHA: a merge is taken into the sheet only when it covers empty cells (`mergesKeepingText`).
+	→ KEY: comments stay on their cells both ways (whatever the text-styles setting: anchors need no rule). A
+	  table cell's comment anchors (`<oc-…>`, around all of it or some of its words) become the sheet cell's
+	  `comments` (`[{thread}]`); a sheet cell's comments become anchors around all of the table cell. So a
+	  comment on some words comes back on the whole cell.
 	→ NOTE: what can't make the trip:
 	  - table → sheet: a mark round PART of a cell's text (its colour or underline covers the words, a
 	    cell has one style), a font or size, and a double underline (the sheet has one kind).
@@ -47,7 +51,8 @@ import { sortedSheets } from './tabs'
 import { numberFormatCode, readFormatCode } from './xlsx-styles'
 import { borderSides, writableCode, type CellLook } from '../formatting/cell-look'
 import type { TextStyle } from '../formatting/extended'
-import { findSection, MarkAllocator, rulesText, sectionEdit, stringLines, styleText, usedMarkIds, withoutMarkTags } from '../formatting/marks'
+import { isThreadId } from '../formatting/mark-tags'
+import { findMarkSpans, findSection, MarkAllocator, rulesText, sectionEdit, stringLines, styleText, usedMarkIds, withoutMarkTags } from '../formatting/marks'
 import { checkedStyle, styledTableMarkdown, withColumnAlignment, type StyledTable, type TableCell } from '../formatting/spreadsheet-table'
 import { readCell } from '../formatting/table-style'
 
@@ -77,6 +82,7 @@ export function tableToSpreadsheet(table: MarkdownTable, styleOf: StyleOf = () =
 	table.rows.forEach((row, r) => {
 		row.forEach((text, c) => {
 			const mark = readCell(text, styleOf).style
+			const threads = cellThreads(text)
 			const look = mark.cell ?? {}
 			const style = sheetStyleOf(mark)
 			if (r === 0) style.bold = true
@@ -87,11 +93,12 @@ export function tableToSpreadsheet(table: MarkdownTable, styleOf: StyleOf = () =
 			// As the xlsx import reads a file's codes: a code a built-in format writes is that format, any
 			// other `custom`, and General none (it shows a number as typed, as no format does).
 			const format: NumberFormat | undefined = look.number ? readFormatCode(look.number) : undefined
-			if (!input && !Object.keys(style).length && !format) return
+			if (!input && !Object.keys(style).length && !format && !threads.length) return
 			const cell: CellData = { sheet: sheetId, cell: formatCell({ row: r, col: c }) }
 			if (input) cell.input = input
 			if (Object.keys(style).length) cell.style = style
 			if (format) cell.format = format
+			if (threads.length) cell.comments = threads.map((thread) => ({ thread }))
 			cells.push(cell)
 		})
 	})
@@ -124,6 +131,29 @@ function mergesKeepingText(merges: readonly CellRange[], table: MarkdownTable): 
 		if (empty) kept.push(merge)
 	}
 	return kept
+}
+
+/**
+ * The threads commented on in a table cell's text: its comment anchors, whole-cell or on part of the text (a
+ * sheet cell has whole-cell comments only, so a comment on some words lands on the cell). Each once, in order.
+ */
+function cellThreads(text: string): string[] {
+	const threads = findMarkSpans(text, () => undefined, undefined, 'all').flatMap((span) => (span.thread === null ? [] : [span.thread]))
+	return [...new Set(threads)]
+}
+
+/**
+ * The threads a sheet cell's comments name (`CellData.comments`, `[{thread}]`), as a table cell's anchors.
+ * Read defensively: the field is a newer device's and may hold anything.
+ */
+function commentThreads(data: CellData | undefined): string[] {
+	const comments = data?.comments
+	if (!Array.isArray(comments)) return []
+	const threads = comments.flatMap((comment: unknown) => {
+		const thread = (comment as { thread?: unknown } | null)?.thread
+		return typeof thread === 'string' && isThreadId(thread) ? [thread] : []
+	})
+	return [...new Set(threads)]
 }
 
 /** The sheet style a mark's look gives (alignment apart: the column's counts too): text colour, underline, fill, borders, vertical alignment. */
@@ -231,6 +261,9 @@ function tableCellOf(sheetId: string, row: number, col: number, header: boolean,
 	if (emphasis.bold || fromStyle('bold')) cell.bold = true
 	if (emphasis.italic || fromStyle('italic')) cell.italic = true
 	if (emphasis.strike || fromStyle('strike')) cell.strike = true
+	// Comments need no rule, so they come along with text styles off too.
+	const threads = commentThreads(data)
+	if (threads.length) cell.anchors = threads
 	if (!looks) return cell
 
 	const look: CellLook = {}
@@ -363,7 +396,7 @@ export function noteStyles(noteText: string): StyleOf {
 /**
  * What `spreadsheetToMarkdown` reads of a spreadsheet, from its cells and a workbook calculating them. A
  * sheet's area runs from A1 (as the workbook's does) over its values and on over cells that hold only a
- * look, a format or a merge, so a filled row under the data comes along.
+ * look, a format, a comment or a merge, so a filled row under the data comes along.
  */
 export function sheetReading(spreadsheet: Spreadsheet, workbook: Workbook): SheetReading {
 	const maps = new Map(spreadsheet.sheets.map((s) => [s.sheet, cellMap(spreadsheet, s.sheet)]))
@@ -375,7 +408,8 @@ export function sheetReading(spreadsheet: Spreadsheet, workbook: Workbook): Shee
 		}
 		for (const cell of maps.get(sheetId)?.values() ?? []) {
 			const at = parseCell(cell.cell)
-			if (at && ((cell.style && Object.keys(cell.style).length) || cell.format)) grow(at.row, at.col)
+			const commented = Array.isArray(cell.comments) && cell.comments.length > 0
+			if (at && ((cell.style && Object.keys(cell.style).length) || cell.format || commented)) grow(at.row, at.col)
 		}
 		const sheet = spreadsheet.sheets.find((s) => s.sheet === sheetId)
 		for (const merge of sheet ? mergesOf(sheet) : []) {

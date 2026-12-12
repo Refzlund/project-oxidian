@@ -31,6 +31,7 @@
 		"@formulajs/formulajs": "^4.6.1",
 		"@oxidian/access": "workspace:*",
 		"@oxidian/calendar": "workspace:*",
+		"@oxidian/comments": "workspace:*",
 		"@oxidian/content": "workspace:*",
 		"@oxidian/drawing": "workspace:*",
 		"@oxidian/filters": "workspace:*",
