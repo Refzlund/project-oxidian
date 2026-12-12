@@ -15,7 +15,7 @@ import { booleanArg, failed, numberArg } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
 /** The most cells an array function builds (Google Sheets' limit for a whole spreadsheet). */
-const maxArrayCells = 10_000_000
+export const maxArrayCells = 10_000_000
 
 /** A key that tells rows apart for UNIQUE: values with their type, text keeping its case (as Sheets does; `identityOf`). */
 const rowKey = (row: Scalar[]) => valueKey(row.map(identityOf))

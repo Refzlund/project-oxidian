@@ -139,8 +139,10 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 		case 'number':
 		case 'string':
 		case 'boolean':
-		case 'value':
 			return { value: node.value }
+		case 'value':
+			// `∞` stands only in a comparison (`comparedWithInfinity`); anywhere else it is no number to work with.
+			return isInfinite(node.value) ? { error: infinityHasNoArithmetic } : { value: node.value }
 		case 'variable':
 			return resolver.variable(node.name)
 		case 'external': {
@@ -177,6 +179,8 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 			return unaryValue(node.op, operand.value)
 		}
 		case 'binary': {
+			const withInfinity = comparisons.has(node.op) ? comparedWithInfinity(node.op, node.left, node.right, resolver) : null
+			if (withInfinity) return withInfinity
 			const left = evaluate(node.left, resolver)
 			if ('error' in left) return left
 			const right = evaluate(node.right, resolver)
@@ -206,6 +210,7 @@ function elementByElement(op: string, left: unknown, right: unknown): boolean {
 
 /** `-value` or `+value` by note rules, for one value (`elementwise` hands over a list's elements one by one). */
 function unaryValue(op: '-' | '+', value: unknown): Result {
+	if (isInfinite(value)) return { value: op === '-' ? -value : value }
 	if (isRich(value)) return op === '-' ? richResult(operate('*', -1, value)) : { value }
 	const n = arithmeticNumber(value)
 	if (n === null) return { error: `Not a number: ${formatValue(value)}` }
@@ -215,6 +220,7 @@ function unaryValue(op: '-' | '+', value: unknown): Result {
 /** A binary operator by note rules (`%` the remainder, `+` joining text), for one value on each side. */
 function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
 	if (comparisons.has(nodeOp)) return compareValues(nodeOp, left, right)
+	if (isInfinite(left) || isInfinite(right)) return { error: infinityHasNoArithmetic }
 	// The value core and the messages call the remainder by its symbol.
 	const op = nodeOp === 'mod' ? '%' : nodeOp
 	if (eitherRich(left, right)) return richBinary(op, left, right)
@@ -228,6 +234,52 @@ function binaryValue(nodeOp: string, left: unknown, right: unknown): Result {
 	const value = arithmetic(op, a, b)
 	if (value === null) return { error: `Unknown operator ${op}` }
 	return Number.isFinite(value) ? { value } : { error: 'Not a finite number' }
+}
+
+/** Whether a value is ∞ or -∞ (`∞` in a comparison, or a function's answer past the largest float). */
+const isInfinite = (value: unknown): value is number => value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY
+
+/**
+ * Why ∞ has no answer outside a comparison. Without it, `∞ + 1` joined the two as text, as `+` does with any
+ * value that isn't a number, and `SUM(∞, -∞)` answered NaN.
+ */
+const infinityHasNoArithmetic = '∞ can only be compared (as in $x < ∞): arithmetic with it has no number for an answer'
+
+/**
+ * `∞`, `-∞` or `+∞` as written (`note-syntax/notation.ts` reads `∞` as a value node), or null for any other
+ * node: what may stand on one side of a comparison with ∞.
+ */
+function infinityOf(node: Node): number | null {
+	if (node.type === 'value') return isInfinite(node.value) ? node.value : null
+	if (node.type !== 'unary') return null
+	const operand = infinityOf(node.operand)
+	return operand === null ? null : node.op === '-' ? -operand : operand
+}
+
+/**
+ * A comparison with `∞` on a side (`$x < ∞`, `-∞ <= $d`), or null when neither side is one. The other side is
+ * compared by the number it stands for, so a quantity compares by its amount and a date by its serial; text,
+ * TRUE/FALSE and lists have no place beside ∞.
+ */
+function comparedWithInfinity(op: string, leftNode: Node, rightNode: Node, resolver: Resolver): Result | null {
+	const infinite = [infinityOf(leftNode), infinityOf(rightNode)]
+	if (infinite[0] === null && infinite[1] === null) return null
+	const sides: number[] = []
+	for (const [i, node] of [leftNode, rightNode].entries()) {
+		const known = infinite[i]
+		if (known !== null) {
+			sides.push(known)
+			continue
+		}
+		const result = evaluate(node, resolver)
+		if ('error' in result) return result
+		const number = typeof result.value === 'boolean' ? null : toNumber(result.value)
+		if (number === null) return { error: `∞ compares only with a number: ${formatValue(result.value)}` }
+		sides.push(number)
+	}
+	const [a, b] = sides
+	const answers: Record<string, boolean> = { '<': a < b, '<=': a <= b, '>': a > b, '>=': a >= b, '<>': a !== b }
+	return { value: answers[op] }
 }
 
 /** A note-only node's notation, for the message when no notation works it out: `the postfix !`, `units`. */
@@ -330,17 +382,35 @@ export function toNumber(value: unknown): number | null {
 /**
  * How a value is shown in a note. Rounds away floating-point noise (0.1 + 0.2 → 0.3), writes TRUE and
  * FALSE as Sheets does, so `{{$done}}` and the answer to `$done =` read the same, and shows a rich value in its
- * note form (`1/3`, `5 + 1i`; `math/value-text.ts`).
+ * note form (`1/3`, `5 + 1i`; `math/value-text.ts`), and ∞ as `∞`, so it reads back.
  */
 export function formatValue(value: unknown): string {
 	if (value === null || value === undefined) return ''
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+	if (isInfinite(value)) return value > 0 ? '∞' : '-∞'
 	if (typeof value === 'number') return noteNumber(value)
 	if (Array.isArray(value)) return value.map(formatValue).join(', ')
 	if (isCellError(value)) return value.error
 	if (isRich(value)) return noteText(value)
 	if (typeof value === 'object') return JSON.stringify(value)
 	return String(value)
+}
+
+/**
+ * How a value shows as a calculation's answer (after its `=`, in a note or a drawing): as `formatValue` shows it,
+ * except a matrix of more than one row and more than one column, which shows as the array literal that reads back
+ * as the same matrix (`{1, 2; 3, 4}`), as flattening it into `1, 2, 3, 4` loses its shape. A list, one row or one
+ * column, keeps its familiar `1, 2, 3` (Math Q10: an answer changes only where the old one was wrong), and so
+ * does a list of lists of different lengths, which no literal can hold.
+ * @example formatAnswer([[1, 2], [3, 4]]) // '{1, 2; 3, 4}'
+ */
+export function formatAnswer(value: unknown): string {
+	const isGrid = Array.isArray(value) && value.length > 1 && value.every((row) => Array.isArray(row) && row.length > 1 && row.length === value[0].length)
+	if (!isGrid) return formatValue(value)
+	const rows = value as unknown[][]
+	// Text is quoted (its `"` and `\` escaped, as note maths reads them) so the literal reads back with it as text.
+	const element = (cell: unknown) => (typeof cell === 'string' ? `"${cell.replace(/["\\]/g, '\\$&')}"` : formatValue(cell))
+	return `{${rows.map((row) => row.map(element).join(', ')).join('; ')}}`
 }
 
 /**
