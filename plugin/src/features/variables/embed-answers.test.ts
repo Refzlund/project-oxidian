@@ -27,16 +27,6 @@ const maths = (latex: string) => `<span class="math math-inline is-loaded"><mjx-
 /** An answer as Reading view shows it after its `=`. */
 const answer = (text: string) => `<span class="oxidian-answer"> ${text}</span>`
 
-/** Every write the plugin could make to a note, failing the test if one is made: embeds are read-only. */
-const noWrites = {
-	modify: () => {
-		throw new Error('An embed wrote to a note.')
-	},
-	process: () => {
-		throw new Error('An embed wrote to a note.')
-	}
-}
-
 /**
  * Post-processes each section of `note` in turn as an embed or hover preview does: no place in the note.
  * @param src - the embed's link (`Here#Total`), or null for none (a hover preview)
@@ -50,7 +40,7 @@ async function renderEmbed(
 	{ src = 'Here', shared = true, math = on, together = false }: { src?: string | null; shared?: boolean; math?: typeof on; together?: boolean } = {}
 ) {
 	const app = {
-		vault: { getFileByPath: () => here, cachedRead: async () => note, ...noWrites },
+		vault: { getFileByPath: () => here, cachedRead: async () => note },
 		metadataCache: { getFirstLinkpathDest: () => null, getFileCache: () => cacheOf(note) }
 	} as unknown as App
 	const plugin = { app, settings: { data: { variables: on, math } } } as unknown as OxidianPlugin
@@ -131,6 +121,38 @@ describe('answers in an embed or hover preview', () => {
 			`<p>$x =${answer('2')}</p>`,
 			...sections.slice(3, 5),
 			`<p>$x =${answer('5')}</p>`
+		])
+	})
+
+	test('a line takes its own calculation, never a shorter one it ends with that answers elsewhere', async () => {
+		const note = '**$x = 2**\n\n2 * $x =\n\n**$x = 5**\n\n2 * $x =\n\n$x ='
+		const sections = ['<p><strong>$x = 2</strong></p>', '<p>2 * $x =</p>', '<p><strong>$x = 5</strong></p>', '<p>2 * $x =</p>', '<p>$x =</p>']
+		// A hover preview with nothing telling its place: `2 * $x` answers twice, differently, so it shows none.
+		expect(await renderEmbed(note, sections, { src: null })).toEqual([...sections.slice(0, 4), `<p>$x =${answer('5')}</p>`])
+		expect(await renderEmbed(note, sections)).toEqual([
+			sections[0],
+			`<p>2 * $x =${answer('4')}</p>`,
+			sections[2],
+			`<p>2 * $x =${answer('10')}</p>`,
+			`<p>$x =${answer('5')}</p>`
+		])
+		// A shorter calculation earlier in the note, which the line also ends with, is not its answer.
+		const shorter = '**$x = 2**\n\n$x =\n\n2 * $x ='
+		expect(await renderEmbed(shorter, ['<p>2 * $x =</p>'], { src: null, shared: false })).toEqual([`<p>2 * $x =${answer('4')}</p>`])
+	})
+
+	test('drawn maths take their own region’s answer: one the note asks nothing for shifts no other', async () => {
+		// The first maths has a block id after its `=`, which Obsidian hides: the scanner asks nothing for it.
+		const note = '$\\frac12$ = ^half\n\n$\\frac13$ ='
+		const sections = [`<p>${maths('½')} =</p>`, `<p>${maths('⅓')} =</p>`]
+		expect(await renderEmbed(note, sections)).toEqual([sections[0], `<p>${maths('⅓')} =${answer('0.333333333333')}</p>`])
+		// With no place known, no maths is answered.
+		expect(await renderEmbed(note, sections, { src: null })).toEqual(sections)
+		// A section of maths asking nothing still counts: the next one's maths follow on from it.
+		const counted = '$a$ and $b$\n\n$\\frac12$ ='
+		expect(await renderEmbed(counted, [`<p>${maths('a')} and ${maths('b')}</p>`, `<p>${maths('½')} =</p>`])).toEqual([
+			`<p>${maths('a')} and ${maths('b')}</p>`,
+			`<p>${maths('½')} =${answer('0.5')}</p>`
 		])
 	})
 

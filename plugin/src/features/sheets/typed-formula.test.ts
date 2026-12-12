@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
+import { strFromU8, unzipSync } from 'fflate'
 import calculusJobs from '../math/engines/jobs/calculus'
 import nerdamerJobs from '../math/engines/jobs/nerdamer'
 import nerdamerSolveJobs from '../math/engines/jobs/nerdamer-solve'
@@ -9,8 +10,9 @@ import { jobTable, serve } from '../math/worker/serve'
 import { shownValue } from './display'
 import { isTypedFormula } from './engine/typed-maths'
 import type { Workbook } from './engine/workbook'
-import { valueOf, workbookWith } from './engine/workbook-fixture'
+import { spreadsheetWith, valueOf, workbookWith } from './engine/workbook-fixture'
 import { isBusy, type CellValue } from './model'
+import { writeXlsx } from './xlsx-write'
 
 /*
 	A typed formula (`typed-maths.ts` `isTypedFormula`): a cell holding one `$…$` formula that calls SOLVE or
@@ -43,6 +45,9 @@ describe('a typed formula in a cell', () => {
 		expect([valueOf(book, 'A1'), valueOf(book, 'A2'), valueOf(book, 'C1')]).toEqual([-3, 3, 0])
 		expect(book.spillSource('s1', 1, 0)).toEqual({ row: 0, col: 0 })
 		expect(shownValue(typed, valueOf(book, 'A1'), undefined).text).toBe('-3')
+		// Exported to Excel, its spilled cell goes out as a value, as =SOLVE's does.
+		const sheet = strFromU8(unzipSync(writeXlsx(spreadsheetWith({ A1: typed, B1: '=SOLVE($x^2==9,$x)', C1: '=SUM(A1:A2)' }), book).bytes)['xl/worksheets/sheet1.xml'])
+		expect([...sheet.matchAll(/<c r="(A2|B2)"[^>]*>.*?<v>([^<]*)<\/v>/g)].map((m) => `${m[1]}=${m[2]}`)).toEqual(['A2=3', 'B2=3'])
 	})
 
 	test('a typed formula loaded with something below its spill gives #REF!, as a formula does', async () => {
