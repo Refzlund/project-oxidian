@@ -77,7 +77,9 @@
 		isImage,
 		isIcon,
 		isPath,
+		isPdf,
 		isPlot,
+		isQuote,
 		isStroke,
 		newId,
 		hasWords,
@@ -102,6 +104,7 @@
 	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { paperClass, paperOf } from './paper'
+	import { isPdfPart, linkLabel } from './pdf-element'
 	import { titleWithShortcut } from './menu-shortcut'
 	import {
 		addIdea,
@@ -1081,7 +1084,7 @@
 			}
 			case 'text': {
 				const hit = pickAt(world, tolerance)
-				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit)))) {
+				if (hit && (hit.type === 'text' || (isBox(hit) && !isImage(hit) && !isIcon(hit) && !isGraph(hit) && !isPdfPart(hit)))) {
 					startEditing(hit.id, false, e)
 					return
 				}
@@ -1577,7 +1580,7 @@
 				enterChart(hit)
 				return
 			}
-			if (isImage(hit) || isIcon(hit)) return
+			if (isImage(hit) || isIcon(hit) || isPdfPart(hit)) return
 			if (hit.type === 'frame') {
 				renameFrame(hit.id)
 				return
@@ -2915,7 +2918,7 @@
 			// Shift+Enter enters the plot; Enter opens its panel.
 			if (e.shiftKey) enterChart(single)
 			else openPlotEditor(single.id)
-		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single)) {
+		} else if (e.key === 'Enter' && single && isBox(single) && !isImage(single) && !isIcon(single) && !isPdfPart(single)) {
 			e.preventDefault()
 			if (single.type === 'frame') renameFrame(single.id)
 			else startEditing(single.id)
@@ -4803,6 +4806,21 @@
 			<DrawingChart element={el} context={session.chartContext} version={session.valuesVersion} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
 		{:else if isPlot(el)}
 			<DrawingPlot element={el} context={session.chartContext} version={session.valuesVersion} overrides={plotOverrides[el.id] ?? {}} interactive={mode === 'edit' && enteredChart === el.id} transform={transformOf(el)} />
+		{:else if isPdf(el)}
+			<!-- A region of a PDF's page. → TODO(PDFs epic, "Rectangles, pages and page ranges"): drawn from the
+			     PDF; until then, a place showing what it links to. -->
+			<g transform={transformOf(el)} class="oxidian-drawing-pdf">
+				<rect x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} rx="4" />
+				<text x={el.x + el.w / 2} y={el.y + el.h / 2} text-anchor="middle" dominant-baseline="middle">{linkLabel(el.link)}</text>
+			</g>
+		{:else if isQuote(el)}
+			<!-- A quote: its words as a text box shows them, and its source in a muted line under them. -->
+			<foreignObject x={el.x} y={el.y} width={Math.max(1, el.w)} height={Math.max(1, el.h)} transform={transformOf(el)}>
+				<div class={['oxidian-drawing-text', 'oxidian-drawing-quote', `is-${el.align ?? 'left'}`]} style:font-size={`${el.fontSize ?? 16}px`} style:color={textCss(el)}>
+					<div class="oxidian-drawing-md" use:markdown={{ text: el.text, id: el.id, version: session.valuesVersion }}></div>
+					<div class="oxidian-drawing-quote-source">{linkLabel(el.link)}</div>
+				</div>
+			</foreignObject>
 		{:else if el.type === 'text'}
 			{@const background = textBackground(el)}
 			{#if background}

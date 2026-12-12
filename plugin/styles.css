@@ -2603,6 +2603,31 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	font-size: 12px;
 }
 
+/* A region of a PDF's page, until it's drawn from the PDF: a place naming what it links to. */
+.oxidian-drawing-pdf rect {
+	fill: var(--background-secondary);
+	stroke: var(--text-faint);
+	stroke-width: 1;
+}
+
+.oxidian-drawing-pdf text {
+	fill: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: 12px;
+}
+
+/* A quote: its words as a text box shows them, and its source in a muted line under them. */
+.oxidian-drawing-quote-source {
+	margin-top: 0.4em;
+	color: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: 0.75em;
+}
+
+.oxidian-drawing-quote-source::before {
+	content: "— ";
+}
+
 /*
 	The editor keeps an empty line box either side of a table (somewhere for the cursor to go round it),
 	which a drawn table doesn't have: the table sat a line lower while edited, with a line of space under
