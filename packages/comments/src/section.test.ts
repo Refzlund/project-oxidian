@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { CommentLine, MessageLine } from './lines';
-import { appendLines, applyEdits, findSections, newSectionEdit, noteTextEnd, oxidianStretch, readLines, removeLines, replaceLine } from './section';
+import { appendLines, applyEdits, endsInsideCodeFence, findSections, newSectionEdit, noteTextEnd, oxidianStretch, readLines, removeLines, replaceLine } from './section';
 
 const T = '{"id":"t1","type":"thread","by":"a","name":"A","at":"1"}';
 const M = '{"id":"m1","type":"message","thread":"t1","by":"a","name":"A","at":"1","text":"x"}';
@@ -159,4 +159,12 @@ describe('removeLines and replaceLine', () => {
 
 	test('applyEdits refuses overlapping edits', () =>
 		expect(() => applyEdits('abcdef', [{ from: 1, to: 4, insert: '' }, { from: 3, to: 5, insert: '' }])).toThrow('overlapping'));
+});
+
+test('endsInsideCodeFence: an unclosed fence at the end refuses comments; closed fences and examples do not', () => {
+	expect(endsInsideCodeFence('Text\n```js\nconst a = 1\n')).toBe(true);
+	expect(endsInsideCodeFence('Text\n~~~~\ncode\n~~~\n')).toBe(true);
+	expect(endsInsideCodeFence('Text\n```js\nconst a = 1\n```\n')).toBe(false);
+	expect(endsInsideCodeFence('Text\n~~~~\ncode\n~~~~~\n')).toBe(false);
+	expect(endsInsideCodeFence('Just text\n')).toBe(false);
 });

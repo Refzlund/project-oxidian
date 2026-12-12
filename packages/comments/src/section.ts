@@ -119,6 +119,25 @@ function oxidianSections(lines: readonly { text: string }[], start = 0): FoundSe
 	return found;
 }
 
+/**
+ * Whether the note ends inside a fenced code block that is never closed. A comments section written there
+ * would be part of the code block, so no reader would find it, and every write would add another unreadable
+ * section. Hosts refuse to write comments while this is true (`CommentHost.cannotWrite`).
+ */
+export function endsInsideCodeFence(text: string): boolean {
+	let fence: string | null = null;
+	for (const { text: line } of textLines(text)) {
+		if (fence) {
+			const close = new RegExp(`^ {0,3}${fence[0] === '`' ? '`' : '~'}{${fence.length},}\\s*$`);
+			if (close.test(line)) fence = null;
+			continue;
+		}
+		const open = fenceOpen.exec(line);
+		if (open) fence = open[1];
+	}
+	return fence !== null;
+}
+
 /** Reads a found comments section's lines. */
 function readSection(lines: readonly TextLine[], { first, last }: FoundSection): CommentsSection {
 	const inner: SectionLine[] = [];
@@ -260,7 +279,10 @@ export function replaceLine(text: string, line: CommentLine): Edit[] {
 		for (const found of section.lines) {
 			if (found.line?.id !== line.id) continue;
 			const first = edits.length === 0;
-			edits.push(first ? { from: found.from, to: found.to, insert: serializeLine(line) } : { from: found.from, to: found.end, insert: '' });
+			// → GOTCHA: replace the whole line, ending included. Replacing only the text (`from…to`) lets two
+			// concurrent edits of one message, or an edit racing "Delete thread", glue onto one line (or onto
+			// the closing `-->`) under Yjs, hiding every thread in the section. Whole lines stay whole lines.
+			edits.push(first ? { from: found.from, to: found.end, insert: serializeLine(line) + text.slice(found.to, found.end) } : { from: found.from, to: found.end, insert: '' });
 		}
 	}
 	return edits;
