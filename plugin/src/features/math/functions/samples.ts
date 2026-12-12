@@ -13,9 +13,11 @@
 	  answer Oxidian's complex values in every dialect, as EIGENVALUES does: these are Oxidian's functions,
 	  so no Sheets answer binds them (Math Q7). A part that is rounding noise is 0 (`fft.ts` `transform`), so a
 	  real answer is a plain number.
-	→ NOTE: they run while a note is typed, so FFT takes at most `maxTransformLength` values: 65,536 take
-	  about 6 ms (a power of two) to 40 ms (the slowest other lengths) here. A maths job wouldn't help: the job
-	  cache keeps an answer of at most 1 MB (`math/jobs.ts`), about 20,000 complex values.
+	→ NOTE: they run while a note is typed, so FFT takes at most `maxTransformLength` values. Measured here,
+	  the transform of 65,536 takes about 6 ms (a power of two) to 40 ms (the slowest other lengths), and the
+	  whole formula, reading and answering 65,536 cells, 70–100 ms. A maths job wouldn't help: the job cache
+	  keeps an answer of at most 1 MB (`math/jobs.ts`), and its estimate counts 118 bytes per complex value, so
+	  about 8,500 of them.
 */
 
 import { isCellError, type CellError } from '../../sheets/model'

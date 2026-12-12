@@ -131,6 +131,22 @@ table('MINIMIZE and MAXIMIZE', [
 		],
 		{ A1: '2', B1: '6' }
 	],
+	// A constant is lowest everywhere: the point nearest 0. (A flat stretch reaching the scan's edge is no
+	// reason to widen the scan for ever.)
+	[
+		'=MINIMIZE(5, $x)',
+		[
+			['x', 'minimum'],
+			[0, 5]
+		]
+	],
+	[
+		'=MINIMIZE(MAX($x, 0), $x)',
+		[
+			['x', 'minimum'],
+			[0, 0]
+		]
+	],
 	// No answer.
 	['=MINIMIZE($x, $x)', error('#NUM!')],
 	['=MAXIMIZE(-$x^2 - $y^2, {$x, $y}, $x^2 + $y^2 == -1)', error('#NUM!')],
@@ -138,6 +154,7 @@ table('MINIMIZE and MAXIMIZE', [
 	['=MINIMIZE(1, 2)', error('#VALUE!')],
 	['=MINIMIZE($x^2, {$x, $x})', error('#VALUE!')],
 	['=MINIMIZE($x^2, $x, $x <> 1)', error('#VALUE!')],
+	['=MINIMIZE($x^2, $x, $x = 1)', error('#VALUE!')],
 	['=MINIMIZE("a", $x)', error('#VALUE!')],
 	['=MINIMIZE({1, 2} * $x, $x)', error('#VALUE!')],
 	['=MINIMIZE(1 / 0, $x)', error('#DIV/0!')]
@@ -160,6 +177,8 @@ table('FINDROOT', [
 	// No root, and arguments that don't fit.
 	['=FINDROOT($x^2 + 1, $x)', error('#NUM!')],
 	['=FINDROOT($x^2 + 1, $x, 3)', error('#NUM!')],
+	['=FINDROOT({$x^2 + 1, $y}, {$x, $y})', error('#NUM!')],
+	['=FINDROOT({$x^2 + 1, $y}, {$x, $y}, {3, 3})', error('#NUM!')],
 	['=FINDROOT($x - 5, $x, {0, 1})', error('#NUM!')],
 	['=FINDROOT(1 / $x, $x, {-1, 2})', error('#NUM!')],
 	['=FINDROOT($x - 5, $x, 1, "brent")', error('#VALUE!')],
@@ -287,6 +306,14 @@ describe('within limits', () => {
 	test('past its evaluations a search stops with #NUM! saying so, never with another number', () => {
 		const answer = withSearchLimits({ maxEvaluations: 50 }, () => calc('=MINIMIZE(($x - 2)^2, $x)'))
 		expect(answer).toMatchObject({ error: '#NUM!', message: 'MINIMIZE needed more than 50 evaluations and stopped.' })
+	})
+
+	test('a bound on one variable is kept exactly and cheaply, not searched for as a constraint', () => {
+		// Within 1,000 evaluations: the bounded search in one variable takes about 450, a constrained one thousands.
+		expect(withSearchLimits({ maxEvaluations: 1000 }, () => calc('=MINIMIZE($x^2, $x, $x >= 1)'))).toEqual([
+			['x', 'minimum'],
+			[1, 1]
+		])
 	})
 
 	test('past its time, and a nested search shares the outer deadline instead of starting its own', () => {

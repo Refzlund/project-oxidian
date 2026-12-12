@@ -49,9 +49,10 @@ export interface SearchLimits {
 }
 
 /**
- * The limits every search runs within. 100,000 evaluations is a constrained search in four variables
- * (Hock–Schittkowski 71, about 33,000) three times over; at the note evaluator's 1–5 µs per evaluation of a
- * typical formula it is under half a second, and the time limit stops slower formulas sooner.
+ * The limits every search runs within. Measured: a minimum in one variable takes about 450 evaluations, a
+ * root about 800, Rosenbrock's valley about 1,800 and a constrained search in four variables (Hock–Schittkowski
+ * 71) 38,237, which 100,000 holds with room. The note evaluator takes 1–5 µs per evaluation of a typical
+ * formula; 300 ms is a plot's time to draw (`plots/plot-view.svelte.ts`), and stops slower formulas sooner.
  */
 const defaultLimits: SearchLimits = { maxEvaluations: 100_000, timeLimitMs: 300, now: () => performance.now() }
 
@@ -376,10 +377,9 @@ export function formulaOf(node: Node, names: readonly string[], bind: Binder, se
 		for (let i = 0; i < ordered.length; i++) ordered[i].value = point[i] + 0
 		const value = bind.value(tree)
 		if (timedOut) search.checkTime()
-		const busy = isBusy(value) ? value : null
-		if (busy) search.pending(busy)
 		const number = numberOf(value, search.fn, position)
 		if (isCellError(number)) {
+			// (`numberOf` passes a pending answer through, as itself or as a list's one cell.)
 			if (isBusy(number)) search.pending(number)
 			search.firstError ??= number
 			return Number.NaN
