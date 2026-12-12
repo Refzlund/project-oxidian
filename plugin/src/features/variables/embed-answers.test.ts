@@ -42,8 +42,13 @@ const noWrites = {
  * @param src - the embed's link (`Here#Total`), or null for none (a hover preview)
  * @param shared - whether the sections share a rendering container, as Obsidian's do
  * @param math - the maths settings
+ * @param together - hand every section over before any is done, as Obsidian does, rather than one by one
  */
-async function renderEmbed(note: string, sections: string[], { src = 'Here', shared = true, math = on }: { src?: string | null; shared?: boolean; math?: typeof on } = {}) {
+async function renderEmbed(
+	note: string,
+	sections: string[],
+	{ src = 'Here', shared = true, math = on, together = false }: { src?: string | null; shared?: boolean; math?: typeof on; together?: boolean } = {}
+) {
 	const app = {
 		vault: { getFileByPath: () => here, cachedRead: async () => note, ...noWrites },
 		metadataCache: { getFirstLinkpathDest: () => null, getFileCache: () => cacheOf(note) }
@@ -54,15 +59,19 @@ async function renderEmbed(note: string, sections: string[], { src = 'Here', sha
 	embed.className = 'internal-embed'
 	if (src !== null) embed.setAttribute('src', src)
 	const container = embed.appendChild(doc.createElement('div'))
-	const shown: string[] = []
+	const elements: HTMLElement[] = []
+	const working: unknown[] = []
 	for (const html of sections) {
 		const el = container.appendChild(doc.createElement('div'))
 		el.innerHTML = html
+		elements.push(el)
 		const ctx = { sourcePath: here.path, getSectionInfo: () => null, ...(shared ? { containerEl: container } : {}) }
-		await process(el, ctx as unknown as MarkdownPostProcessorContext)
-		shown.push(el.innerHTML)
+		const done = process(el, ctx as unknown as MarkdownPostProcessorContext)
+		if (together) working.push(done)
+		else await done
 	}
-	return shown
+	await Promise.all(working)
+	return elements.map((el) => el.innerHTML)
 }
 
 describe('answers in an embed or hover preview', () => {
@@ -104,6 +113,24 @@ describe('answers in an embed or hover preview', () => {
 		expect(await renderEmbed(note, [`<p>${maths('½')} =</p>`, '<p>=SUM(1, 2)</p>'])).toEqual([
 			`<p>${maths('½')} =${answer('0.5')}</p>`,
 			'<p>=SUM(1, 2)<span class="oxidian-answer"> = 3</span></p>'
+		])
+	})
+
+	test('sections handed over at once, as Obsidian does, still pair in order though the note’s text reaches each later', async () => {
+		const note = '## One\n\n**$x = 2**\n\n$x =\n\n## Two\n\n**$x = 5**\n\n$x ='
+		const sections = [
+			'<h2 data-heading="One">One</h2>',
+			'<p><strong>$x = 2</strong></p>',
+			'<p>$x =</p>',
+			'<h2 data-heading="Two">Two</h2>',
+			'<p><strong>$x = 5</strong></p>',
+			'<p>$x =</p>'
+		]
+		expect(await renderEmbed(note, sections, { together: true })).toEqual([
+			...sections.slice(0, 2),
+			`<p>$x =${answer('2')}</p>`,
+			...sections.slice(3, 5),
+			`<p>$x =${answer('5')}</p>`
 		])
 	})
 
