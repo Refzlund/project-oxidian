@@ -6,6 +6,7 @@ import {
 	type CommitOp,
 	type CommitResult,
 	type Device,
+	type FileBuilds,
 	type FileMeta,
 	type InviteKind,
 	type LogEntry,
@@ -90,7 +91,9 @@ export class Api {
 		private readonly fetcher: Fetch,
 		private readonly device: DeviceInfo,
 		private readonly keys: Keys,
-		private readonly now: () => number = Date.now
+		private readonly now: () => number = Date.now,
+		/** This device's build, reported at each sign-in (`SessionRequest.build`); absent: none is reported. */
+		private readonly build?: string
 	) {}
 
 	private url(rest: string) {
@@ -107,7 +110,7 @@ export class Api {
 		const signature = await this.keys.sign(sessionChallenge(this.device.vault, this.device.deviceId, at));
 		const res = await request<{ token: string; expires: number }>(this.fetcher, this.url('session'), {
 			method: 'POST',
-			body: JSON.stringify({ deviceId: this.device.deviceId, at, signature })
+			body: JSON.stringify({ deviceId: this.device.deviceId, at, signature, build: this.build })
 		}).catch((e: unknown) => {
 			if (e instanceof SyncError && e.code === 'revoked' && e.detail && !this.toldRemoved) {
 				this.toldRemoved = true;
@@ -155,6 +158,18 @@ export class Api {
 	cancelInvite = (codeOrId: string) => this.authed('invites/cancel', { method: 'POST', body: JSON.stringify({ code: codeOrId }) });
 
 	people = () => this.authed<{ people: Person[]; devices: Device[] }>('people');
+
+	/** Sets the caller's own sync colour (`#rrggbb`), which everyone then sees with their name (servers 0.1.30+). */
+	setColor = (color: string) => this.authed('people/color', { method: 'POST', body: JSON.stringify({ color }) });
+
+	/**
+	 * How many devices sync a file and how many of them are on a build older than `min` (servers 0.1.30+).
+	 * `companion`: the oldest companion app build that qualifies, to count the phone apps that see the file too.
+	 */
+	fileBuilds = (fileId: string, min: string, companion?: string) =>
+		this.authed<FileBuilds>(
+			`files/${encodeURIComponent(fileId)}/builds?min=${encodeURIComponent(min)}${companion === undefined ? '' : `&companion=${encodeURIComponent(companion)}`}`
+		);
 
 	removePerson = (personId: string) => this.authed('people/remove', { method: 'POST', body: JSON.stringify({ personId }) });
 

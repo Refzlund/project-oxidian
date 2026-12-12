@@ -95,8 +95,13 @@ export interface Ports {
 	adoptConfig?: boolean;
 	/** How long an open note's edits are gathered before they go out (default `LIMITS.liveBatchMs`; tests use less). */
 	liveBatchMs?: number;
-	/** Display name and colour for cursors. */
+	/**
+	 * Display name and colour for cursors. The colour is also the person's on the server (servers 0.1.30+), sent on
+	 * each connect and by `SyncEngine.setColor`.
+	 */
 	presence?: { name: string; color: string };
+	/** This device's Oxidian build (the plugin's manifest version), reported at each sign-in. */
+	build?: string;
 	/** For tests: chunk sizes. */
 	chunking?: { min: number; avg: number; max: number };
 }

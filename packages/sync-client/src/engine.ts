@@ -37,6 +37,8 @@ const PLACEHOLDER_DELETES = 'placeholder-move-deletes';
 const TRASH = '.trash/';
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
 const NOTE_HEADS_SERVER = '0.1.29';
+/** The first server that keeps each person's sync colour. */
+const PERSON_COLOR_SERVER = '0.1.30';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
 const DEFAULT_QUIET_DAYS = 7;
@@ -98,7 +100,8 @@ export class SyncEngine {
 
 	constructor(private readonly ports: Ports) {
 		const clock = ports.clock ?? realClock;
-		this.api = new Api(ports.fetch, ports.device, ports.keys, clock.now);
+		this.api = new Api(ports.fetch, ports.device, ports.keys, clock.now, ports.build);
+		this.color = ports.presence?.color ?? null;
 		this.tree = new TreeStore(ports.store, (ports.clock ?? realClock).now);
 		this.conn = new Connection(this.api, ports.socket, clock, {
 			message: (msg) => {
@@ -110,6 +113,7 @@ export class SyncEngine {
 					if (msg.notices?.length) this.showNotices(msg.notices);
 					this.notes.batches = !!msg.version && !olderVersion(msg.version, '0.1.17');
 					this.serverVersion = msg.version ?? null;
+					this.sendColor();
 					this.notes.reopenAll();
 					this.notes.welcomed(msg.mark ?? 0);
 					if (msg.head > this.position) this.pull();
@@ -285,6 +289,34 @@ export class SyncEngine {
 
 	/** The server's release, from its welcome (null until then, and from servers before 0.1.17). */
 	serverVersion: string | null = null;
+
+	/** This person's sync colour, as the setting holds it now (null: none to send). */
+	private color: string | null = null;
+
+	/**
+	 * The person's sync colour setting changed: the server gets it now when connected, otherwise at the next
+	 * connect. Cursors keep the colour sync started with.
+	 */
+	setColor(color: string): void {
+		if (color === this.color) return;
+		this.color = color;
+		this.sendColor();
+	}
+
+	/**
+	 * Sends the sync colour to a server that keeps it (each welcome, and each change): the server writes only a
+	 * colour that differs, so sending on every connect costs a request, not a write. A setting that isn't
+	 * `#rrggbb` (a hand-edited settings file) isn't sent: the server would refuse it.
+	 */
+	private sendColor(): void {
+		const color = this.color;
+		const serverKeepsColors = !!this.serverVersion && !olderVersion(this.serverVersion, PERSON_COLOR_SERVER);
+		if (!color || !/^#[0-9a-fA-F]{6}$/.test(color) || !this.conn.connected || !serverKeepsColors) return;
+		this.api.setColor(color).catch((e: unknown) => {
+			// REPORT: others keep seeing the colour worked out from the id; the next connect sends it again.
+			if (!transient(e)) this.events.emit('error', { message: `sending the sync colour: ${e instanceof Error ? e.message : String(e)}` });
+		});
+	}
 
 	/**
 	 * A folder renamed in the vault: one commit moves the person's Private marks on it (the `folder` op, first) and
