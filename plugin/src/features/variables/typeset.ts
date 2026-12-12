@@ -87,7 +87,8 @@ function numberLatex(value: number): AnswerLatex {
 	if (value === Number.NEGATIVE_INFINITY) return { latex: '-\\infty', needed: false }
 	const [mantissa, exponent] = noteNumber(value).split('e')
 	if (exponent === undefined) return { latex: mantissa, needed: false }
-	return { latex: `${mantissa} \\times 10^{${Number(exponent)}}`, needed: true }
+	// A number stays as a note shows it unless typesetting is always on (Math Q5: `2 ^ 100 =` shows E notation).
+	return { latex: `${mantissa} \\times 10^{${Number(exponent)}}`, needed: false }
 }
 
 /** Text as LaTeX shows text. */
@@ -104,20 +105,27 @@ function quantityLatex(text: string): AnswerLatex {
 	const powered = /\^/.test(unit)
 	// Each part of the unit upright, its power raised: `m^2` is \mathrm{m}^{2}, `km/h` stays one piece.
 	const latex = unit.replace(/([^^*/·\s]+)(?:\^(-?\d+))?/g, (_, name: string, power?: string) => `\\mathrm{${latexText(name)}}${power ? `^{${power}}` : ''}`)
-	return { latex: `${amount}\\,${latex}`, needed: powered }
+	// An amount in E notation (`1e+30`) as a power of ten, not an italic e.
+	const number = Number(amount)
+	return { latex: `${Number.isFinite(number) ? numberLatex(number).latex : latexText(amount)}\\,${latex}`, needed: powered }
 }
 
 /** A list: a grid (rows of the same length, more than one each) as a matrix in brackets, else its items in a row. */
 function listLatex(value: unknown[]): AnswerLatex | null {
 	const isGrid = value.length > 1 && value.every((row) => Array.isArray(row) && row.length > 1 && row.length === (value[0] as unknown[]).length)
 	if (!isGrid) return joined(value.flat().map(answerLatex))
+	// A blank cell (a range of a sheet) is an empty entry.
 	const rows = (value as unknown[][]).map((row) => row.map((cell) => answerLatex(cell)?.latex ?? '').join(' & '))
 	return { latex: `\\begin{bmatrix} ${rows.join(' \\\\ ')} \\end{bmatrix}`, needed: true }
 }
 
-/** Items in a row, comma-separated as a note shows them; typeset where any of them needs it. */
-function joined(items: (AnswerLatex | null)[]): AnswerLatex {
-	const shown = items.filter((item): item is AnswerLatex => item !== null)
+/**
+ * Items in a row, comma-separated as a note shows them; typeset where any of them needs it. Null for no
+ * items: empty LaTeX would be written as `$$`, which opens display maths.
+ */
+function joined(items: (AnswerLatex | null)[]): AnswerLatex | null {
+	const shown = items.filter((item): item is AnswerLatex => item !== null && item.latex !== '')
+	if (shown.length === 0) return null
 	return { latex: shown.map((item) => item.latex).join(',\\ '), needed: shown.some((item) => item.needed) }
 }
 
@@ -128,10 +136,28 @@ function joined(items: (AnswerLatex | null)[]): AnswerLatex {
 */
 
 /**
- * Whether MathJax is on the page, which `renderMath` needs: MathJax 3 sets its global `MathJax` once loaded,
- * by Obsidian's `loadMathJax` (`variables/index.ts` asks for it) or by Obsidian drawing maths of its own.
+ * Whether MathJax can draw, which `renderMath` needs: its `tex2chtml` is there once Obsidian's `loadMathJax`
+ * has finished (`typesettingLoader`), or Obsidian drew maths of its own.
+ * → GOTCHA: Obsidian sets the global `MathJax` to a settings object the moment loading starts, so the global
+ *   alone means nothing yet; `renderMath` calls `MathJax.tex2chtml`, which arrives with the script.
  */
-const mathJaxLoaded = () => (globalThis as { MathJax?: unknown }).MathJax !== undefined
+const mathJaxLoaded = () => typeof (globalThis as { MathJax?: { tex2chtml?: unknown } }).MathJax?.tex2chtml === 'function'
+
+/**
+ * Loads MathJax the first time typesetting is wanted, and redraws every answer once it is here. Obsidian
+ * loads MathJax only to draw maths of its own, so without this a note with no `$…$` would never typeset.
+ * @param load - Obsidian's `loadMathJax`, or a stand-in in tests
+ * @param redraw - draws every answer again (notes, Reading view, drawings)
+ * @returns a function to call whenever the settings may have changed, with whether typesetting is wanted
+ *   (inline maths on and the setting not Never); it loads at most once
+ */
+export function typesettingLoader(load: () => Promise<void>, redraw: () => void): (wanted: boolean) => void {
+	let loading: Promise<void> | null = null
+	return (wanted) => {
+		if (loading || !wanted) return
+		loading = load().then(redraw, (error: unknown) => console.error('[Oxidian maths] MathJax did not load, so answers stay text', error))
+	}
+}
 
 /**
  * The LaTeX to draw for an answer, or null when it shows as text: the mode says so, MathJax isn't loaded

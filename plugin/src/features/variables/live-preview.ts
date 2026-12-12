@@ -152,19 +152,26 @@ class AnswerWidget extends WidgetType {
 		private readonly answer: Answer,
 		private readonly text: string,
 		/** The LaTeX it is drawn as (`typesetLatex`), or null for its text. */
-		private readonly latex: string | null
+		private readonly latex: string | null,
+		/** Whether Alt-click writes it as LaTeX: not in code, where `$` is no maths. */
+		private readonly writesLatex: boolean
 	) {
 		super()
 	}
 
 	eq(other: AnswerWidget) {
-		return other.text === this.text && other.latex === this.latex && other.answer.query.answerAt === this.answer.query.answerAt
+		return (
+			other.text === this.text &&
+			other.latex === this.latex &&
+			other.writesLatex === this.writesLatex &&
+			other.answer.query.answerAt === this.answer.query.answerAt
+		)
 	}
 
 	toDOM(view: EditorView) {
 		const el = createSpan({ cls: answerClass })
 		setAnswerContent(el, this.text, answerSpacing(this.answer), this.latex)
-		const help = latexToWrite(this.answer) === null ? 'Click or press Tab to insert' : 'Click or press Tab to insert; Alt-click to insert as LaTeX'
+		const help = this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'
 		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
@@ -426,7 +433,10 @@ function answerDecorations(view: EditorView, answers: Answer[], mode: TypesetMod
 		if (text === null && notice === null) continue
 		// At the end of the line the answer follows the cursor; before closing markup (`**`) it stays in front of it.
 		const atLineEnd = view.state.doc.lineAt(answerAt).to === answerAt
-		const widget = text !== null ? new AnswerWidget(answer, text, typesetLatex(answer, mode)) : new NoticeWidget(answer, notice as string)
+		// The editor knows code the scanner can miss (a fence in a callout): nothing there is maths.
+		const inCode = isInsideSkippedNode(view.state, answerAt)
+		const latex = inCode ? null : typesetLatex(answer, mode)
+		const widget = text !== null ? new AnswerWidget(answer, text, latex, !inCode && latexToWrite(answer) !== null) : new NoticeWidget(answer, notice as string)
 		ranges.push(Decoration.widget({ widget, side: atLineEnd ? 1 : -1 }).range(answerAt))
 	}
 	return ranges

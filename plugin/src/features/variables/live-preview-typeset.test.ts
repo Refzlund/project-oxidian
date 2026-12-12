@@ -21,6 +21,17 @@ Object.assign(globalThis, {
 await import('../../testing/obsidian-dom')
 const { EditorView } = await import('@codemirror/view')
 const { EditorSelection, EditorState, StateField } = await import('@codemirror/state')
+const { forceParsing, StreamLanguage } = await import('@codemirror/language')
+const { tags } = await import('@lezer/highlight')
+
+/** A language whose every token is an `inlineCode` node: the editor reads the whole note as code. */
+const allCode = StreamLanguage.define({
+	token(stream) {
+		stream.next()
+		return 'inlineCode'
+	},
+	tokenTable: { inlineCode: tags.monospace }
+})
 
 // Live Preview is on in these editors: Obsidian's field says so (the stand-in module's is a placeholder).
 const livePreview = StateField.define<boolean>({ create: () => true, update: (on) => on })
@@ -30,7 +41,7 @@ mock.module('obsidian', () => ({ ...obsidian, editorLivePreviewField: livePrevie
 const { evaluateNote } = await import('./evaluate')
 const { insertAnswerAsLatex, refreshVariables, variablesLivePreview } = await import('./live-preview')
 // MathJax stands in loaded (its global set), and is gone again after these tests.
-;(globalThis as { MathJax?: unknown }).MathJax = {}
+;(globalThis as { MathJax?: unknown }).MathJax = { tex2chtml: () => null }
 afterAll(() => {
 	delete (globalThis as { MathJax?: unknown }).MathJax
 })
@@ -39,14 +50,19 @@ afterAll(() => {
  * An editor holding `doc` in Live Preview, the cursor at its end, answers typeset as `mode` says.
  * @param settings - the settings it reads, to change one later
  */
-function editor(doc: string, mode: 'needed' | 'never' = 'needed', settings = { enabled: true, readingView: true, livePreview: true, typesetAnswers: mode }) {
+function editor(
+	doc: string,
+	mode: 'needed' | 'never' = 'needed',
+	settings = { enabled: true, readingView: true, livePreview: true, typesetAnswers: mode },
+	language: ReturnType<typeof StreamLanguage.define> | null = null
+) {
 	const on = settings
 	const plugin = { settings: { data: { variables: on, math: on, wysiwyg: { enabled: false } } }, register: () => {} }
 	const service = { evaluate: (noteScan: Parameters<typeof evaluateNote>[0]) => evaluateNote(noteScan, { external: () => ({ error: 'none' }), isThisNote: () => false }) }
 	const state = EditorState.create({
 		doc,
 		selection: EditorSelection.cursor(doc.length),
-		extensions: [livePreview, variablesLivePreview(plugin as never, service as never)]
+		extensions: [livePreview, variablesLivePreview(plugin as never, service as never), ...(language ? [language] : [])]
 	})
 	return new EditorView({ state, parent: window.document.body as unknown as HTMLElement })
 }
@@ -90,5 +106,22 @@ describe('Live Preview: typeset answers', () => {
 		// Written, the calculation asks for nothing more, so the command isn't offered again.
 		expect(insertAnswerAsLatex(view, true)).toBe(false)
 		expect(insertAnswerAsLatex(editor('Just text'), true)).toBe(false)
+	})
+
+	test('the hover offers Alt-click where it writes LaTeX', () => {
+		expect(answerIn(editor('2 + 2 ='))?.getAttribute('aria-label')).toBe('Click or press Tab to insert; Alt-click to insert as LaTeX')
+	})
+
+	test('where the editor reads code, nothing is typeset or written as LaTeX', () => {
+		// Bold, so a code token starts right at the answer's place, as a code block covers its line's end.
+		const view = editor('**EXACTLY(1/3 + 1/6) =**', 'needed', undefined, allCode)
+		// The language parses after the first draw: parse it all, and draw again.
+		forceParsing(view, view.state.doc.length)
+		view.dispatch({ effects: refreshVariables.of(null), selection: { anchor: '**EXACTLY(1/3 + 1/6) ='.length } })
+		expect(answerIn(view)?.innerHTML).toBe(' 1/2')
+		expect(answerIn(view)?.getAttribute('aria-label')).toBe('Click or press Tab to insert')
+		expect(insertAnswerAsLatex(view, true)).toBe(false)
+		answerIn(view)?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, altKey: true }) as unknown as Event)
+		expect(view.state.doc.toString()).toBe('**EXACTLY(1/3 + 1/6) = 1/2**')
 	})
 })

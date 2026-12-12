@@ -15,6 +15,7 @@ import { registerSaveAgain } from './save-again'
 import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
+import { typesettingLoader } from './typeset'
 import { registerHiddenRows } from '../image-properties/hidden-style-rows'
 import { onRatesChanged } from '../math/units/currency'
 
@@ -89,23 +90,14 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	plugin.registerEvent(plugin.app.vault.on('rename', changed))
 	plugin.registerEvent(plugin.app.vault.on('delete', changed))
 	// Typeset answers need MathJax, which Obsidian loads only to draw maths of its own; once it is here,
-	// every answer is drawn again. Not while the setting is Never.
-	let typesetting: Promise<void> | null = null
-	const typesetWhenAsked = () => {
-		if (typesetting || plugin.settings.data.math.typesetAnswers === 'never') return
-		typesetting = loadMathJax().then(
-			() => {
-				changed()
-				rerenderReadingViews(plugin)
-			},
-			(error: unknown) => console.error('[Oxidian maths] MathJax did not load, so answers stay text', error)
-		)
-	}
-	typesetWhenAsked()
+	// every answer (notes, Reading view, drawings) is drawn again.
+	const typesetWhenAsked = typesettingLoader(loadMathJax, () => service.refresh.all())
+	const typesettingWanted = () => plugin.settings.data.math.enabled && plugin.settings.data.math.typesetAnswers !== 'never'
+	typesetWhenAsked(typesettingWanted())
 	plugin.settings.onChange(() => {
 		changed()
 		rerenderReadingViews(plugin)
-		typesetWhenAsked()
+		typesetWhenAsked(typesettingWanted())
 	})
 	// Currency rates arrived (`math/units/currency.ts`): answers converting currencies change, anywhere. Notes
 	// aren't saved for it, so a saved answer keeps the rate it was worked out with until its note is edited.

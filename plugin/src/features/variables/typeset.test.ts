@@ -7,13 +7,14 @@ import { evaluateNote, type Answer } from './evaluate'
 import { variablesReadingView } from './reading-view'
 import { scan } from './scan'
 import { VariablesService } from './service'
-import { answerLatex, latexToWrite, setAnswerContent, typesetLatex } from './typeset'
+import { answerLatex, latexToWrite, setAnswerContent, typesetLatex, typesettingLoader } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 
 // MathJax stands in loaded (its global set): the test page's `renderMath` draws a `.math` span holding the LaTeX.
 const withMathJax = globalThis as { MathJax?: unknown }
+const loadedMathJax = { tex2chtml: () => null }
 beforeAll(() => {
-	withMathJax.MathJax = {}
+	withMathJax.MathJax = loadedMathJax
 })
 afterAll(() => {
 	delete withMathJax.MathJax
@@ -23,11 +24,12 @@ afterAll(() => {
 const answersOf = (note: string): Answer[] => evaluateNote(scan(note), { external: () => ({ error: 'none' }), isThisNote: () => false }).answers
 
 describe('a value as LaTeX, and whether it needs typesetting', () => {
-	test('fractions and powers of ten need it; whole numbers and plain numbers don’t', () => {
+	test('fractions need it; whole numbers and plain numbers don’t', () => {
 		expect(answerLatex(exact(1n, 2n))).toEqual({ latex: '\\frac{1}{2}', needed: true })
 		expect(answerLatex(exact(-5n, 6n))).toEqual({ latex: '-\\frac{5}{6}', needed: true })
 		expect(answerLatex(exact(12n, 1n))).toEqual({ latex: '12', needed: false })
-		expect(answerLatex(2 ** 100)).toEqual({ latex: '1.26765060023 \\times 10^{30}', needed: true })
+		// E notation reads as a power of ten typeset, but a number stays as a note shows it unless always (Math Q5).
+		expect(answerLatex(2 ** 100)).toEqual({ latex: '1.26765060023 \\times 10^{30}', needed: false })
 		expect(answerLatex(0.1 + 0.2)).toEqual({ latex: '0.3', needed: false })
 		expect(answerLatex(Number.POSITIVE_INFINITY)).toEqual({ latex: '\\infty', needed: false })
 	})
@@ -41,11 +43,15 @@ describe('a value as LaTeX, and whether it needs typesetting', () => {
 		).toEqual({ latex: '\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}', needed: true })
 		expect(answerLatex([[4, 2]])).toEqual({ latex: '4,\\ 2', needed: false })
 		expect(answerLatex([[exact(1n, 2n), 2]])).toEqual({ latex: '\\frac{1}{2},\\ 2', needed: true })
+		// Nothing to show is no LaTeX: written, empty LaTeX would be `$$`, which opens display maths.
+		expect(answerLatex([])).toBeNull()
+		expect(answerLatex(solutions([]))).toBeNull()
 	})
 
 	test('units upright, a power raised; text in \\text with its specials escaped', () => {
 		expect(answerLatex(quantity(5, 'm^2'))).toEqual({ latex: '5\\,\\mathrm{m}^{2}', needed: true })
 		expect(answerLatex(quantity(2, 'km/h'))).toEqual({ latex: '2\\,\\mathrm{km}/\\mathrm{h}', needed: false })
+		expect(answerLatex(quantity(1e30, 'm^2'))).toEqual({ latex: '1 \\times 10^{30}\\,\\mathrm{m}^{2}', needed: true })
 		expect(answerLatex('50% & $5_off')).toEqual({ latex: '\\text{50\\% \\& \\$5\\_off}', needed: false })
 		expect(answerLatex(true)).toEqual({ latex: '\\text{TRUE}', needed: false })
 	})
@@ -74,11 +80,19 @@ describe('which answers are typeset', () => {
 		expect(modes.map((mode) => typesetLatex(four, mode))).toEqual([null, '4', null, null])
 	})
 
-	test('text until MathJax is on the page', () => {
+	test('text until MathJax can draw: its settings, set when loading starts, are not enough', () => {
 		delete withMathJax.MathJax
 		expect(typesetLatex(half, 'always')).toBeNull()
-		withMathJax.MathJax = {}
+		withMathJax.MathJax = { tex: {}, startup: { typeset: false } }
+		expect(typesetLatex(half, 'always')).toBeNull()
+		withMathJax.MathJax = loadedMathJax
 		expect(typesetLatex(half, 'always')).toBe('\\frac{1}{2}')
+	})
+
+	test('a number in E notation is typeset only when always', () => {
+		const [big] = answersOf('2 ^ 100 =')
+		expect(typesetLatex(big, 'needed')).toBeNull()
+		expect(typesetLatex(big, 'always')).toBe('1.26765060023 \\times 10^{30}')
 	})
 
 	test('never an error, an answer already written, or one in code', () => {
@@ -116,6 +130,7 @@ describe('writing an answer as LaTeX', () => {
 		const written = note + latexToWrite(half)
 		expect(written).toBe('EXACTLY(1/3 + 1/6) = $\\frac{1}{2}$')
 		expect(scan(written).queries).toEqual([])
+		expect(scan(written).maths?.map((region) => region.latex)).toEqual(['\\frac{1}{2}'])
 	})
 })
 
@@ -158,5 +173,51 @@ describe('Reading view draws typeset answers', () => {
 		expect(render('$\\operatorname{EXACTLY}(\\frac13)$ =', `<p>${maths} =</p>`, 'needed')).toBe(
 			`<p>${maths} =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{3}</span></span></p>`
 		)
+	})
+})
+
+describe('loading MathJax for typeset answers', () => {
+	/** A loader whose load is settled by hand, counting loads and redraws. */
+	function loader(fails = false) {
+		const counts = { loads: 0, redraws: 0 }
+		let settle: () => void = () => {}
+		const ask = typesettingLoader(
+			() => {
+				counts.loads++
+				return new Promise<void>((resolve, reject) => {
+					settle = () => (fails ? reject(new Error('no script')) : resolve())
+				})
+			},
+			() => counts.redraws++
+		)
+		return { ask, counts, settle: () => settle() }
+	}
+
+	test('loads once, when wanted, and redraws once it is here', async () => {
+		const { ask, counts, settle } = loader()
+		ask(false)
+		expect(counts.loads).toBe(0)
+		ask(true)
+		ask(true)
+		expect(counts).toEqual({ loads: 1, redraws: 0 })
+		settle()
+		await Bun.sleep(0)
+		expect(counts).toEqual({ loads: 1, redraws: 1 })
+	})
+
+	test('a failed load is reported and redraws nothing', async () => {
+		const errors: unknown[][] = []
+		const original = console.error
+		console.error = (...args: unknown[]) => void errors.push(args)
+		try {
+			const { ask, counts, settle } = loader(true)
+			ask(true)
+			settle()
+			await Bun.sleep(0)
+			expect(counts.redraws).toBe(0)
+			expect(errors.map(([message]) => message)).toEqual(['[Oxidian maths] MathJax did not load, so answers stay text'])
+		} finally {
+			console.error = original
+		}
 	})
 })
