@@ -10,6 +10,9 @@
 	- A unit after a number or a closing bracket, ended by a space or an operator: `5 km` → `5\,\mathrm{km}`.
 	  After `in`, `to` or `→` the unit needs no thin space: `\text{ in }\mathrm{mi}`. Only a unit the reader
 	  reads as one: `\mathrm{d}` is its differential, so `5 d` (the day) stays 5·d.
+	- A `/` right after such a unit is the unit's own (`unitSlash`): a plain slash, not a fraction, and the
+	  unit after it is what the first is per, one letter too: `100 km/h` → `100\,\mathrm{km}/\mathrm{h}`,
+	  `9.8 m/s^2` → `9.8\,\mathrm{m}/\mathrm{s}^2`. A `/` after anything else is MathLive's fraction.
 	- `in` or `to` typed with a space on each side, after a quantity with a unit: the conversion keyword,
 	  `\text{ in }`. After a plain number, `in` is the inch.
 
@@ -46,7 +49,9 @@ export interface TypedWord {
 /** A LaTeX that ends a quantity's number: a digit, or a closing bracket (`\right)`, `)`, `]`). */
 const endsInNumber = /(?:\d|\\right\)|\\right\]|[)\]])$/
 /** A LaTeX that ends a quantity with a unit: `\mathrm{km}`, or one with a power (`\mathrm{m}^2`). */
-const endsInUnit = /\\mathrm\{[^{}]+\}(?:\^(?:\d|\{[^{}]*\}))?$/
+const endsInUnit = /\\mathrm\{([^{}]+)\}(?:\^(?:\d|\{[^{}]*\}))?$/
+/** A LaTeX that ends in a unit and the slash after it (`\mathrm{km}/`): the unit it is per comes next. */
+const endsInUnitSlash = /\\mathrm\{[^{}]+\}(?:\^(?:\d|\{[^{}]*\}))?\/$/
 /** A LaTeX that ends in the conversion keyword or an arrow: the unit to convert to comes next. */
 const endsInKeyword = /(?:\\text\{ (?:in|to) \}|\\to|\\rightarrow)$/
 
@@ -65,22 +70,43 @@ export function functionLatex(word: string): string | null {
 }
 
 /**
- * @description The unit a word names where a unit can stand: after a number or a closing bracket, or
- * after the conversion keyword.
+ * @description The unit a word names where a unit can stand: after a number or a closing bracket, after
+ * the conversion keyword, or after a unit's slash (`km/h`).
  * @param typed - the word and its place
- * @returns its LaTeX (`\,\mathrm{km}`, or `\mathrm{mi}` after the keyword), or null
+ * @returns its LaTeX (`\,\mathrm{km}`, or `\mathrm{mi}` after the keyword or the slash), or null
  */
 export function unitLatex(typed: TypedWord): string | null {
 	if (typed.boundary === null || typed.boundary === '(') return null
-	if (typed.word.length === 1 && !typed.spaced) return null
-	const reading = parseUnit(typed.word, false)
-	if (!reading || isUnitProblem(reading) || reading.parts.length === 0) return null
-	// The unit as the reader reads it, in its own case: `\mathrm{d}` is a differential to it.
-	const read = readLatex(`1\\,\\mathrm{${typed.word}}`)
-	if (!('node' in read) || read.node.type !== 'unit') return null
+	if (!isReadUnit(typed.word)) return null
 	const before = typed.before()
+	// What a unit is per (`h` in `km/h`): a unit there even as one letter glued to the slash.
+	if (endsInUnitSlash.test(before)) return `\\mathrm{${typed.word}}`
+	if (typed.word.length === 1 && !typed.spaced) return null
 	if (endsInKeyword.test(before)) return `\\mathrm{${typed.word}}`
 	return endsInNumber.test(before) ? `\\,\\mathrm{${typed.word}}` : null
+}
+
+/**
+ * @description Whether a word is a unit the calculations read as one, in its own case: `km`, `h`; not `d`,
+ * which the reader takes for a differential (`\mathrm{d}`), nor a word no unit is.
+ * @param word - the letters typed
+ */
+function isReadUnit(word: string): boolean {
+	const reading = parseUnit(word, false)
+	if (!reading || isUnitProblem(reading) || reading.parts.length === 0) return false
+	const read = readLatex(`1\\,\\mathrm{${word}}`)
+	return 'node' in read && read.node.type === 'unit'
+}
+
+/**
+ * @description Whether a `/` typed after `before` is a unit's own (`km/h`, see the file note): `before` ends
+ * in a unit the calculations read, with or without a power (`\mathrm{s}^2`).
+ * @param before - the field's LaTeX before the caret
+ * @returns true for a plain slash, false for MathLive's fraction
+ */
+export function unitSlash(before: string): boolean {
+	const unit = endsInUnit.exec(before)
+	return unit !== null && isReadUnit(unit[1])
 }
 
 /**

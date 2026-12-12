@@ -225,10 +225,12 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(await typed(['gamma(1+3'], undefined, greek)).toEqual({ note: `${greek}$\\gamma\\left(1+3\\right)$ =`, answer: '8' })
 	})
 
-	test('an equation inside a function’s arguments', async () => {
-		const solved = await typed(['solve(x^2', 'ArrowRight', '=4,x'])
+	test('an equation inside a function’s arguments, typed straight through: `=` leaves the power first', async () => {
+		const solved = await typed(['solve(x^2=4,x'])
 		expect(solved.note).toBe('$\\operatorname{SOLVE}\\left(x^2=4,x\\right)$ =')
 		expect(solved.answer).toBe('-2, 2')
+		// → out of the power first, as before, comes to the same.
+		expect(await typed(['solve(x^2', 'ArrowRight', '=4,x'])).toEqual(solved)
 	}, 20_000)
 
 	test('the palette’s functions, their boxes filled in', async () => {
@@ -276,7 +278,25 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(clicked.answer).toMatch(/^3\.10\d* mi$/)
 	}, 20_000)
 
-	test('a speed by its one-word name (`km/h` can’t be typed as one unit: `/` makes a fraction)', async () => {
+	test('a speed typed with its units’ slash, `100 km/h`, is written as the units over a slash', async () => {
+		const view = note('$x$| =')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.executeCommand('selectAll')
+		await keyInField(field, 'Backspace')
+		await typeInField(field, '100 km/h to mph ')
+		expect(view.state.doc.toString()).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
+	})
+
+	test('… and answered: 100 km/h is 62.13 mph, and a speed converts to m/s', async () => {
+		const speed = await typed(['100 km/h to mph '])
+		expect(speed.note).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
+		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
+		const toMetres = await typed(['36 kmh to m/s '])
+		expect(toMetres).toEqual({ note: '$36\\,\\mathrm{kmh}\\text{ to }\\mathrm{m}/\\mathrm{s}$ =', answer: '10 m/s' })
+	}, 20_000)
+
+	test('a speed by its one-word name too (`kmh`, `kph`, `mph`)', async () => {
 		const speed = await typed(['100 kmh to mph', 'ArrowRight'])
 		expect(speed.note).toBe('$100\\,\\mathrm{kmh}\\text{ to }\\mathrm{mph}$ =')
 		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
