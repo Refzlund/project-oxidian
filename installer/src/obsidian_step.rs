@@ -267,6 +267,7 @@ pub fn wait_for_obsidian_to_close(ui: &dyn Ui, running: impl Fn() -> bool, close
 pub fn close_obsidian(places: &Places, reopen: &Reopen) {
     // First: closing each window marks its vault not open in the list.
     reopen.remember(&places.obsidian_json());
+    eprintln!("[oxidian-setup] Close Obsidian: will reopen {} vault(s) it had open", reopen.ids().len());
     obsidian_app::ask_to_close(places);
 }
 

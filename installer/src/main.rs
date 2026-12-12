@@ -158,7 +158,7 @@ fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()>
     }
     ui.step(Step::List, StepState::Done);
 
-    finish(ui, places, &obsidian, &vault, &info, listed)
+    finish(ui, places, &obsidian, &vault, &info, listed, !reopen.ids().is_empty())
 }
 
 /// Who made the link and for whom, from the server's words made dialog-safe (by `join_server::label`).
@@ -220,12 +220,25 @@ fn write_vault(ready_vault: &[u8], vault: &Path) -> Result<()> {
     Ok(())
 }
 
+/**
+ * @description The `obsidian://open` link to start Obsidian with, or None to start it plain.
+ *   Plain when the vault isn't in Obsidian's list (it opens its vault picker), and when Close Obsidian closed
+ *   vaults that are to reopen: Obsidian started with a link opens only that vault and then marks every other
+ *   one closed (seen in Windows Sandbox, 2026-12-13, 1.15.1), while started plain it opens every vault the
+ *   list marks open, the new one included.
+ * @param listed - the vault is in Obsidian's list
+ * @param reopening - Close Obsidian closed vaults that the list now marks open again
+ */
+fn launch_link(listed: bool, reopening: bool, vault: &Path) -> Option<String> {
+    (listed && !reopening).then(|| obsidian_app::open_url(vault))
+}
+
 /// Tells the person what happens next (what to choose in Obsidian's trust question), then opens the vault
 /// when they ask for it (or only Obsidian, when the vault list couldn't be written).
-fn finish(ui: &dyn Ui, places: &Places, obsidian: &Obsidian, vault: &Path, info: &JoinInfo, listed: Result<String>) -> Result<()> {
+fn finish(ui: &dyn Ui, places: &Places, obsidian: &Obsidian, vault: &Path, info: &JoinInfo, listed: Result<String>, reopening: bool) -> Result<()> {
     let open = ui.done(&finished(info, vault, &listed, obsidian));
     let obsidian = obsidian.exe.as_path();
-    let launch = listed.as_ref().ok().map(|_| obsidian_app::open_url(vault));
+    let launch = launch_link(listed.is_ok(), reopening, vault);
 
     if places.unattended {
         let id = listed.as_ref().map_or("no", String::as_str);
@@ -284,6 +297,14 @@ mod tests {
         reopen_closed_vaults(&places, &vault_list::Reopen::default());
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "{}");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn obsidian_starts_plain_when_vaults_it_closed_are_to_reopen() {
+        let vault = Path::new(r"C:\Docs\Family");
+        assert_eq!(launch_link(true, false, vault), Some(obsidian_app::open_url(vault)), "only the new vault: by its link");
+        assert_eq!(launch_link(true, true, vault), None, "with vaults to reopen: plain, so Obsidian opens every vault marked open");
+        assert_eq!(launch_link(false, false, vault), None, "not listed: plain (its vault picker)");
     }
 
     #[test]
