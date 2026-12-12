@@ -47,7 +47,8 @@ export class SyncController {
 	state: SyncState = 'off'
 	private store: IndexedDbStore | null = null
 	private readonly listeners = new Set<() => void>()
-	private readonly bindings: EditorBindings
+	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
+	readonly bindings: EditorBindings
 	private readonly status: SyncStatusBar
 	private offEngine: (() => void)[] = []
 	private pluginSync: PluginSync | null = null

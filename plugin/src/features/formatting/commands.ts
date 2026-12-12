@@ -51,7 +51,7 @@ function spansOf(view: EditorView, kind: FormatKind, from: number, to: number, w
 }
 
 /** Where a line's text starts after list, quote, task and heading marks. */
-const contentStart = (text: string) =>
+export const contentStart = (text: string) =>
 	/^\s*(?:>\s*)*(?:\[![^\]]+\][+-]?(?:\s+|$))?(?:(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?)?(?:#{1,6}\s+)?/.exec(text)![0].length
 
 interface LineEdit {
@@ -75,7 +75,7 @@ const nestKinds: NativeKind[] = ['bold', 'italic', 'strikethrough', 'highlight']
  * selections on one line can't make overlapping changes. `changed`: the Markdown kind the command itself
  * changed, whose stretches are read from the new text rather than carried over.
  */
-function nestTouched(state: EditorState, changes: ChangeSet, selection: EditorSelection, changed?: NativeKind): TransactionSpec | null {
+export function nestTouched(state: EditorState, changes: ChangeSet, selection: EditorSelection, changed?: NativeKind): TransactionSpec | null {
 	if (changes.empty) return null
 	const doc = changes.apply(state.doc)
 	const lines = new Map<number, { from: number; to: number; text: string }>()

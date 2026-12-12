@@ -1147,10 +1147,21 @@ describe('comment anchors (`oc-` tags) in the editor', async () => {
 		expect(v.state.doc.toString()).toBe(`a ${o}b${c}fg`)
 	})
 
-	test('pasting text holding only an anchor’s closing tag opens it where the paste starts', () => {
+	test('pasting a cut holding only an anchor’s closing tag opens it where the paste starts', async () => {
+		// (Only a cut's first paste keeps anchors: any other paste arrives without them, see note-clipboard.ts.)
+		const { clipboardStarting, clipboardText, resetClipboard } = await import('../comments/hosts/note-clipboard')
+		clipboardStarting('cut')
+		clipboardText(`xy${c}`, `${o}wxy${c}`)
 		const v = view('a b')
 		v.dispatch({ changes: { from: 2, insert: `xy${c}` }, userEvent: 'input.paste' })
 		expect(v.state.doc.toString()).toBe(`a ${o}xy${c}b`)
+		resetClipboard()
+	})
+
+	test('pasting text holding an anchor’s tag that no cut put there drops the tag', () => {
+		const v = view('a b')
+		v.dispatch({ changes: { from: 2, insert: `xy${c}` }, userEvent: 'input.paste' })
+		expect(v.state.doc.toString()).toBe('a xyb')
 	})
 
 	test('bold across the end of commented text splits the anchor, each piece keeping its name', () => {

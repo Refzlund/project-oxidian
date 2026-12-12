@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language'
-import type { EditorState, Extension } from '@codemirror/state'
+import { Facet, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { editorInfoField, editorLivePreviewField, Menu, setIcon, type Events } from 'obsidian'
 import { openPalette } from '../maths-editor/palette/palette-opener'
@@ -296,6 +296,23 @@ const items: Item[] = [
 /** The bar's options, in order (`group` changes where a separator goes). */
 export const formatItems: readonly FormatItem[] = items
 
+/**
+ * What the "Add comment thread" button runs: given by the comments' note host (`comments/hosts/note-host.ts`)
+ * in the editors it hosts, absent elsewhere (the button then doesn't show). Separate from `%%` Comment, which
+ * writes an Obsidian comment into the text. Not in `formatItems`: drawings' text boxes host no threads.
+ */
+export interface CommentThreadAction {
+	/** Whether a thread can be started on the selection now (text selected, not code, maths or a heading). */
+	available(view: EditorView): boolean
+	/** Opens a new thread's card on the selection. */
+	run(view: EditorView): void
+}
+
+/** The note host's `CommentThreadAction` for an editor, if it has one. */
+export const commentThreadAction = Facet.define<CommentThreadAction, CommentThreadAction | null>({
+	combine: (values) => values[0] ?? null
+})
+
 /** The table cell being edited in this note, if any (see table-options.ts). */
 function tableCellIn(view: EditorView) {
 	return tableCellOf(view.state.field(editorInfoField, false)?.editor)
@@ -350,6 +367,7 @@ class FormatBar {
 			this.press(button, run, item.clear && (() => item.clear!(view, formatState(view.state))))
 			if (item.menu) this.hoverMenu(item, button)
 			this.buttons.set(item.id, button)
+			if (item.id === 'comment') this.threadButton = this.createThreadButton(list)
 		}
 		this.tableDom = this.createTableBar(doc)
 		this.styleBar = new TableStyleBar(doc, {
@@ -372,6 +390,30 @@ class FormatBar {
 		view.dom.appendChild(this.styleBar.dom)
 		bars.add(this)
 		this.refresh()
+	}
+
+	/** The "Add comment thread" button, after `%%` Comment (see `CommentThreadAction`). */
+	threadButton: HTMLElement | null = null
+
+	createThreadButton(list: HTMLElement): HTMLElement {
+		const button = list.createEl('button', {
+			cls: ['oxidian-format-item', 'clickable-icon', 'is-hidden'],
+			attr: { 'aria-label': 'Add comment thread', 'data-tooltip-position': 'top', 'data-format': 'comment-thread' }
+		})
+		setIcon(button, 'message-square-plus')
+		this.press(button, () => this.view.state.facet(commentThreadAction)?.run(this.view))
+		return button
+	}
+
+	/** Shows the thread button only where a note host gives the action, dimmed when nothing can be commented. */
+	refreshThreadButton() {
+		const button = this.threadButton
+		if (!button) return
+		const action = this.view.state.facet(commentThreadAction)
+		button.toggleClass('is-hidden', !action)
+		const available = !!action && action.available(this.view)
+		button.toggleClass('is-disabled', !available)
+		button.setAttr('aria-disabled', available ? null : 'true')
 	}
 
 	/** The table bar: its options (a separator between groups) to the left of its button. */
@@ -599,6 +641,7 @@ class FormatBar {
 			anyActive ||= active
 		}
 		this.dom.toggleClass('has-active', showActive && anyActive)
+		this.refreshThreadButton()
 		// The heading option shows the heading's level (H1–H6).
 		const headingIcon = state.heading ? `heading-${state.heading}` : 'heading'
 		const headingButton = this.buttons.get('heading')!
