@@ -31,6 +31,7 @@ import { dateText, readDate } from './kinds/date'
 import { exactText as fractionText, exactToNumber, readExactFraction } from './kinds/exact'
 import { expressionText } from './kinds/expression'
 import { markdownSyntax, noteSyntax } from './symbolic/print'
+import { crossesToNerdamer } from './symbolic/nerdamer-syntax'
 import { readExpression } from './symbolic/read'
 import { intervalText, readInterval } from './kinds/interval'
 import { quantityText, readQuantity, unitSuffix } from './kinds/quantity'
@@ -261,8 +262,10 @@ export function readExact(text: string): Scalar | undefined {
 		readExactFraction(trimmed) ??
 		readComplex(trimmed) ??
 		readQuantity(trimmed) ??
-		// An expression has an unknown, so a `$`: other text never goes through the parser.
-		(trimmed.includes('$') ? readExpression(trimmed) : null) ??
+		// An expression has an unknown (a `$`); one without is a symbolic answer such as `2 * SQRT(2)` or
+		// FACTOR's `2^2 * 3`, read only with the functions such answers hold. Other text never goes
+		// through the parser.
+		(trimmed.includes('$') ? readExpression(trimmed) : /[\^(]/.test(trimmed) ? readExpression(trimmed, crossesToNerdamer) : null) ??
 		undefined
 	)
 }

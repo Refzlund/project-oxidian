@@ -14,13 +14,16 @@ import { core } from './core'
 import { dates } from './dates'
 import { equations } from './equations'
 import { imaginary } from './imaginary'
+import { notation } from './notation'
+import { percentages } from './percentages'
 import type { Node } from '../../sheets/engine/parse'
 import { evaluatorKey, grammar, parseTokens, type NodeEvaluator, type NotationNode } from './grammar'
 import { tokenize, type Token } from './tokens'
 import { units } from './units'
+import { words } from './words'
 
 /** Every notation, in no particular order: readers sort by their `order`, and rules may not clash. */
-export const notations = [core, arrays, equations, imaginary, units, dates]
+export const notations = [core, arrays, equations, imaginary, units, dates, notation, percentages, words]
 
 /** The tables, built once. */
 const noteGrammar = grammar(notations)

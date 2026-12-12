@@ -1,4 +1,7 @@
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
+import type { Node } from '../sheets/engine/parse'
+import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
+import { holdsQuestionInWords } from './note-syntax/words'
 import { isFormula } from './spreadsheet-functions'
 
 /** A calculation asking for its answer: `2 + 2 =`, `$variable + 5 =`, `$x =`. Offsets are within the line. */
@@ -68,6 +71,10 @@ export function findRendered(rendered: string, expression: string, from = 0): [n
  * Finds a calculation that ends the line with `=`. The calculation is the longest stretch of text
  * before the `=` that is valid maths (with an operator, variable or reference), so in
  * "I had 3 apples and 2 + 2 =" it is `2 + 2`.
+ *
+ * A stretch that reads like prose (`readsLikeProse`: implicit ×, a question in words) is the calculation
+ * only where it starts the line, or where no shorter stretch is one: "Week 3 $sales =" answers `$sales`, as
+ * it did before implicit × existed, while "2 $x =" answers 2 × $x.
  */
 export function findQuery(line: string): QueryMatch | null {
 	if (line.length > maxLineLength) return null
@@ -79,6 +86,8 @@ export function findQuery(line: string): QueryMatch | null {
 
 	const before = line.slice(0, equals)
 	const from = linePrefix.exec(before)?.[0].length ?? 0
+	/** The longest calculation that reads like prose, taken only when no other is found. */
+	let proseLike: QueryMatch | null = null
 	// A line with a formula's `=` in it follows Sheets' rules from there on (see `findFormulas`), so
 	// `=$a % 3 + $b =` never answers `3 + $b` by note rules, whether or not the formula is valid.
 	// An assignment's `=` (`**$a =5** so $a * 2 =`) and words like `=yes` don't count; anything shaped like a
@@ -92,23 +101,48 @@ export function findQuery(line: string): QueryMatch | null {
 		// Straight after an assignment's `=` counts too: `**$value =SUM(1,2,3) =**` answers like `= SUM(…)`.
 		const afterAssignment = before[i - 1] === '=' && assignmentEquals.test(before.slice(from, i - 1))
 		if (i > from && !canPrecede.test(before[i - 1]) && !afterAssignment) continue
-		// Not a dangling operator from the text before ("abc + 3 =", "x - 3 ="); a negative number is fine.
-		if (/[+*/%^]/.test(before[i]) || (before[i] === '-' && /\s/.test(before[i + 1] ?? ' '))) continue
+		// Not a dangling operator from the text before ("abc + 3 =", "x - 3 =", "Income − $tax ="); a negative
+		// number is fine.
+		if (danglingOperator(before, i)) continue
 		const expression = before.slice(i).trimEnd()
 		const node = parseStrict(expression)
 		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths.
-		if (node && isCalculation(node) && !callsUnknownFunction(node)) {
-			const spaces = after[1].length
-			return {
-				expression,
-				expressionStart: i,
-				equals,
-				answerAt: equals + 1 + spaces,
-				needsSpace: spaces === 0
-			}
-		}
+		if (!node || !isCalculation(node) || callsUnknownFunction(node)) continue
+		const spaces = after[1].length
+		const match = { expression, expressionStart: i, equals, answerAt: equals + 1 + spaces, needsSpace: spaces === 0 }
+		if (startsLine(before, from, i) || !readsLikeProse(node, expression)) return match
+		proseLike ??= match
 	}
-	return null
+	return proseLike
+}
+
+/**
+ * Whether a calculation holds notation a sentence can make by accident: implicit × (`Week 3 $sales`: a number
+ * before a variable) or a question in words (`half of`). Inside a sentence such a calculation yields to a
+ * shorter one (`findQuery`).
+ */
+function readsLikeProse(node: Node, expression: string): boolean {
+	return holdsImplicitProduct(node, expression) || holdsQuestionInWords(node)
+}
+
+/**
+ * Whether the character at `i` is an operator that needs an operand before it, so a calculation can't start
+ * there: `+ * / % ^`, the paper notation's `× · ÷ ≥ ≤ ≠ ±` (`notation.ts`), and `-` or `−` before a space (a
+ * minus straight before its number is a sign: `-3`).
+ */
+function danglingOperator(text: string, i: number): boolean {
+	const char = text[i]
+	if (/[+*/%^]/.test(char) || binaryOperatorSymbols.has(char) && char !== '−') return true
+	return (char === '-' || char === '−') && /\s/.test(text[i + 1] ?? ' ')
+}
+
+/**
+ * Whether only markup or spaces come before offset `at` in its table cell, or in the line from `from` (after
+ * list, quote and heading markers): where a calculation that reads like prose may start.
+ */
+function startsLine(line: string, from: number, at: number): boolean {
+	const lead = line.slice(from, at)
+	return /^[\s*_]*$/.test(lead.slice(lead.lastIndexOf('|') + 1))
 }
 
 /**
