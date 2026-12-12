@@ -210,6 +210,17 @@ describe('the answer menu in Live Preview', () => {
 		expect(answerActions(answer, readOnly).map((action) => action.id)).toEqual(['copy'])
 	})
 
+	test('the ⋯ of an answer drawn again since (its calculation edited) opens nothing', () => {
+		const view = note('1/3 + 1/6 =')
+		answerIn(view).dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }) as unknown as Event)
+		// The same place, another answer: the answer is drawn again, and the old element leaves the page.
+		view.dispatch({ changes: { from: 0, to: 1, insert: '2' } })
+		const dots = window.document.querySelector('.oxidian-answer-more') as unknown as HTMLElement
+		dots.dispatchEvent(mouse('click'))
+		expect(menus.length).toBe(0)
+		expect(view.state.doc.toString()).toBe('2/3 + 1/6 =')
+	})
+
 	test('the ⋯ shows while the mouse is over an answer, and opens the menu', () => {
 		const view = note('1/3 + 1/6 =')
 		answerIn(view).dispatchEvent(new window.PointerEvent('pointerenter', { pointerType: 'mouse' }) as unknown as Event)
@@ -218,5 +229,71 @@ describe('the answer menu in Live Preview', () => {
 		dots.dispatchEvent(mouse('click'))
 		expect(menus.length).toBe(1)
 		expect(dots.classList.contains('is-shown')).toBe(false)
+	})
+})
+
+describe('the answer menu in Reading view', () => {
+	/** A note in a Reading view, its answer's span bound as the post-processor binds it, and its file's text. */
+	async function reading(text: string, options: { embedded?: boolean } = {}) {
+		const { MarkdownView } = await import('obsidian')
+		const { bindAnswerMenu, rememberDrawnText } = await import('./answer-menu')
+		const { scan } = await import('./scan')
+		const file = { path: 'Note.md', text }
+		const containerEl = window.document.createElement('div') as unknown as HTMLElement
+		window.document.body.appendChild(containerEl as never)
+		const section = options.embedded ? containerEl.appendChild(window.document.createElement('div') as unknown as HTMLElement) : containerEl
+		if (options.embedded) section.className = 'internal-embed'
+		const view = Object.assign(Object.create(MarkdownView.prototype), { containerEl, file, getViewData: () => file.text })
+		const readingApp = {
+			...app,
+			workspace: { getLeavesOfType: () => [{ view }] },
+			vault: {
+				process: async (target: typeof file, change: (now: string) => string) => {
+					target.text = change(target.text)
+				}
+			}
+		}
+		const readingService = { ...service, scan: (noteText: string) => scan(noteText) }
+		setAnswerMenuHost({ app: readingApp as never, service: readingService as never, enabled: () => true, commandId: (id) => `project-oxidian:${id}` })
+		const evaluation = service.evaluate(scan(text))
+		rememberDrawnText(evaluation.answers, text)
+		const span = section.appendChild(window.document.createElement('span') as unknown as HTMLElement)
+		bindAnswerMenu(span, evaluation.answers[evaluation.answers.length - 1])
+		return { file, span, containerEl }
+	}
+
+	afterEach(() => {
+		for (const container of window.document.body.querySelectorAll('div')) container.remove()
+	})
+
+	test('an edit is written into the note’s file', async () => {
+		const { file, span } = await reading('Intro\n\nHalf: 1/3 + 1/6 =')
+		span.dispatchEvent(mouse('contextmenu', { button: 2 }))
+		expect(menus[0].map((entry) => entry.title)).toContain('Show as a fraction · Ctrl+Shift+E')
+		menus[0].find((entry) => entry.title.startsWith('Show as a fraction'))!.run()
+		await settle()
+		expect(file.text).toBe('Intro\n\nHalf: EXACTLY(1/3 + 1/6) =')
+	})
+
+	test('after the note changed above a section Reading view kept, the answer only reads: its places are stale', async () => {
+		const { file, span } = await reading('Intro\n\nHalf: 1/3 + 1/6 =')
+		file.text = 'Intro, edited above\n\nHalf: 1/3 + 1/6 ='
+		span.dispatchEvent(mouse('contextmenu', { button: 2 }))
+		expect(menus[0].map((entry) => entry.title)).toEqual(['Copy the value'])
+	})
+
+	test('a change landing while the menu is open is refused, not written at stale places', async () => {
+		const { file, span } = await reading('Intro\n\nHalf: 1/3 + 1/6 =')
+		span.dispatchEvent(mouse('contextmenu', { button: 2 }))
+		file.text = 'Intro, edited above\n\nHalf: 1/3 + 1/6 ='
+		menus[0].find((entry) => entry.title === 'Insert the answer')!.run()
+		await settle()
+		expect(file.text).toBe('Intro, edited above\n\nHalf: 1/3 + 1/6 =')
+	})
+
+	test('an answer in an embedded note only reads: it belongs to that note, not the one shown', async () => {
+		const { span } = await reading('Half: 1/3 + 1/6 =', { embedded: true })
+		span.dispatchEvent(mouse('contextmenu', { button: 2 }))
+		expect(menus[0].map((entry) => entry.title)).toEqual(['Copy the value'])
 	})
 })

@@ -9,7 +9,7 @@ import {
 	EditorView,
 	type ViewUpdate
 } from '@codemirror/view'
-import { editorLivePreviewField } from 'obsidian'
+import { editorLivePreviewField, Platform } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { notePath } from '../../shared/editor'
 import { valueKey } from '../math/value-key'
@@ -195,8 +195,8 @@ export class AnswerWidget extends WidgetType {
 		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))
 		el.addEventListener('mousedown', (event) => {
 			event.preventDefault()
-			// The right button opens the answer's menu instead (`answer-menu.ts`).
-			if (event.button === 0) insertAnswer(view, this.answer, event.altKey)
+			// The right button (and Ctrl-click on a Mac, the same press there) opens the answer's menu instead (`answer-menu.ts`).
+			if (event.button === 0 && !(event.ctrlKey && Platform.isMacOS)) insertAnswer(view, this.answer, event.altKey)
 		})
 		const { answer, writesLatex } = this
 		bindAnswerMenu(el, answer, () =>
@@ -205,7 +205,7 @@ export class AnswerWidget extends WidgetType {
 				inCode: !!answer.query.inCode || isInsideSkippedNode(view.state, answer.query.answerAt),
 				writesLatex,
 				sourcePath: notePath(view.state),
-				insert: (asLatex) => insertAnswer(view, answer, asLatex)
+				insert: (current, asLatex) => insertAnswer(view, current, asLatex)
 			})
 		)
 		return el

@@ -40,7 +40,7 @@ export interface AnswerPlace {
 export interface AnswerFacts {
 	/** The place to edit; null where nothing can be written (a hover preview). */
 	place: AnswerPlace | null
-	/** Whether a block may be written below a line (the steps' callout): in a note, not a drawing's text. */
+	/** Whether the text is the note itself, where a block (the steps' callout) or a line elsewhere (above an equation) may be written; not a drawing's text. */
 	writesBlocks: boolean
 	/** Whether the answer may be written as LaTeX there (not in code). */
 	writesLatex: boolean
@@ -81,7 +81,8 @@ export function answerActions(answer: Answer, facts: AnswerFacts): AnswerAction[
 		if (latex) actions.push({ id: 'insert-latex', label: 'Insert the answer as LaTeX', change: latex })
 		const exact = exactAction(answer, place, facts.answerOf)
 		if (exact) actions.push({ id: 'exact', ...exact })
-		const solutions = allSolutionsChange(answer, place, facts.assignments)
+		// (Only in a note: a drawing's text has places of its own, and the equation is in the note.)
+		const solutions = facts.writesBlocks ? allSolutionsChange(answer, place, facts.assignments) : null
 		if (solutions) actions.push({ id: 'all-solutions', label: 'Show all solutions', change: solutions })
 		const units = place.query.formula || place.query.latex ? [] : conversionUnits(value)
 		if (units.length > 0) actions.push({ id: 'convert', label: 'Convert to…', units })
@@ -163,13 +164,12 @@ const keptLineStart = /^\s*(?:>\s*)*(?:[-*+]\s+)?/
  * `SOLVE($r ^ 2 == 49, $r) =`. It goes on a line of its own just above the equation, where `$r` is still an
  * unknown: below the equation `$r` has the equation's value, and SOLVE refuses an unknown with a value.
  * Each `$` is written as typing it would write it (`shouldEscapeDollar`). Null for any other answer, a run of
- * equations solved as one system included, and in a drawing's text, whose places aren't the note's.
+ * equations solved as one system included, and an equation in a table (a line of its own would break it).
  * @param assignments - the note's assignments as evaluated, in the note's places (`answer.query`'s)
  */
 export function allSolutionsChange(answer: Answer, place: AnswerPlace, assignments: readonly EvaluatedAssignment[]): TextChange | null {
 	const { query } = answer
-	const inNote = place.query.start === query.start
-	const name = query.formula || query.latex || !inNote ? null : bareVariable.exec(query.expression.trim())?.[1]
+	const name = query.formula || query.latex ? null : bareVariable.exec(query.expression.trim())?.[1]
 	if (!name) return null
 	const solved = [...assignments].reverse().find((assignment) => assignment.name === name && assignment.end <= query.start)
 	const equation = solved?.equation
@@ -179,6 +179,8 @@ export function allSolutionsChange(answer: Answer, place: AnswerPlace, assignmen
 	const lineFrom = text.lastIndexOf('\n', equation.start - 1) + 1
 	const lineEnd = text.indexOf('\n', equation.start)
 	const line = text.slice(lineFrom, lineEnd === -1 ? text.length : lineEnd)
+	// A line of its own would break a table the equation is a row of.
+	if (/^\s*(?:>\s*)*\|/.test(line)) return null
 	const start = keptLineStart.exec(line)?.[0] ?? ''
 	const unescaped = (side: string) => side.trim().replace(/\\\$/g, '$')
 	const solve = `SOLVE(${unescaped(equation.left)} == ${unescaped(equation.right)}, $${name}) =`

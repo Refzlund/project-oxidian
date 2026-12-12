@@ -38,7 +38,7 @@ import { lineRange, type MathsRegion, type Query, type Reference, type Scan } fr
 import { setAnswerContent, typesetLatex } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 import type { VariablesService } from './service'
-import { bindAnswerMenu } from './answer-menu'
+import { bindAnswerMenu, rememberDrawnText } from './answer-menu'
 
 /**
  * Elements of a section whose text holds nothing to work on: code, maths, embeds (their own sections), values
@@ -70,6 +70,8 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		const evaluation = service.evaluate(noteScan, ctx.sourcePath)
 		const [from, to] = lineRange(info.text, info.lineStart, info.lineEnd)
 		const sectionAnswers = evaluation.answers.filter((a) => a.query.start >= from && a.query.start < to)
+		// The answers' menus check an edit against the text they were placed in (`answer-menu.ts`).
+		rememberDrawnText(sectionAnswers, info.text)
 		if (showWarnings) {
 			markCellNameAssignments(el)
 			const plain = noteScan.assignments.filter((a) => a.source === 'plain' && a.start >= from && a.start < to)

@@ -11,8 +11,10 @@
 	Live Preview through its editor, Reading view through the note's file, a drawing's text through the
 	drawing (`drawings/text.ts`).
 
-	→ KEY: each edit is one undo step, and is refused when the calculation changed since the menu opened
-	  (sync, another pane): writing at stale places would land in the wrong text.
+	→ KEY: each edit is one undo step, and is refused when the text changed since its places were worked
+	  out (sync, another pane): every edit is placed by offsets, and a change anywhere before them moves
+	  what they point at. Reading view keeps a drawn section while its own lines are unchanged, so its
+	  answers' places are checked against the text they were drawn from (`rememberDrawnText`).
 	→ NOTE: the menu follows the Inline maths setting: off, no answer is drawn, and none opens a menu.
 	→ NOTE: the ⋯ is one button per window, placed over the answer the mouse is on, not a child of the
 	  answer: an answer's element holds exactly its text, which Tab, tests and copies read.
@@ -42,11 +44,15 @@ export interface AnswerSite extends AnswerFacts {
 	tabInserts: boolean
 	/** The note the answer is in, which its steps are drawn for. */
 	sourcePath: string
+	/** The answer as it stands now, where the element's own can be out of date (Live Preview: `editorSite`). */
+	answer?: Answer
 }
 
 /** What the menu needs of the plugin: set while it is loaded (`registerAnswerMenu`). */
 interface MenuHost {
+	/** For the workspace (Reading view's note), the vault (its file), hotkeys and modals. */
 	app: App
+	/** Works out a Reading view note's assignments, for "Show all solutions". */
 	service: VariablesService
 	/** The Inline maths setting, read when a menu would open. */
 	enabled(): boolean
@@ -54,7 +60,24 @@ interface MenuHost {
 	commandId(id: string): string
 }
 
+/** The plugin while it is loaded; null before and after, when no menu opens. */
 let host: MenuHost | null = null
+
+/**
+ * Reading view's answers, with the note's text they were placed in when their section was drawn. Reading
+ * view keeps a section it has drawn while its own lines are unchanged, so its answers' places go stale
+ * when lines above it change: the text they were placed in is what an edit is checked against.
+ */
+const drawnFrom = new WeakMap<Answer, string>()
+
+/**
+ * @description Records the note's text a section's answers were placed in, for their menus (`readingSite`).
+ * Side effect: remembered as long as the answers are.
+ * @param text - the note's text as the section was drawn from it
+ */
+export function rememberDrawnText(answers: readonly Answer[], text: string) {
+	for (const answer of answers) drawnFrom.set(answer, text)
+}
 
 /**
  * @description Turns the answer menu on for the plugin's life. Side effects: sets the menu's host; on
@@ -69,7 +92,7 @@ export function registerAnswerMenu(plugin: OxidianPlugin, service: VariablesServ
 	}
 	plugin.register(() => {
 		host = null
-		for (const dots of [...allDots]) dots.button.remove()
+		for (const dots of allDots) dots.remove()
 		allDots.clear()
 	})
 }
@@ -154,13 +177,15 @@ export function bindAnswerMenu(el: HTMLElement, answer: Answer, siteOf: () => An
 
 /**
  * @description Opens an answer's menu at `at`, with what applies to it there. Side effect: the menu.
- * @returns whether a menu opened (not with the plugin unloaded, Inline maths off, or nothing to offer)
+ * @returns whether a menu opened (not with the plugin unloaded, Inline maths off, an answer no longer on the
+ *   page, or nothing to offer)
  */
 export function openAnswerMenu(el: HTMLElement, answer: Answer, siteOf: () => AnswerSite | null, at: { x: number; y: number }): boolean {
 	const current = host
-	if (!current?.enabled()) return false
+	// (An answer drawn again since the ⋯ was shown for it is gone from the page, and so is what it answered.)
+	if (!current?.enabled() || !el.isConnected) return false
 	const site = siteOf()
-	const actions = site ? answerActions(answer, site) : []
+	const actions = site ? answerActions(site.answer ?? answer, site) : []
 	if (!site || actions.length === 0) return false
 	const menu = new Menu()
 	for (const action of actions) {
@@ -272,12 +297,6 @@ function runAction(current: MenuHost, site: AnswerSite, action: AnswerAction) {
 	──────────────────────────────
 */
 
-/** Whether `now` still holds the calculation where `place` saw it (its maths and its `=`), so its places are good. */
-export function placeHolds(now: string, place: AnswerPlace): boolean {
-	const { start, answerAt } = place.query
-	return now.slice(start, answerAt) === place.text.slice(start, answerAt)
-}
-
 /** `changes` made to `text`; they don't overlap, and each is at its place in `text` as given. */
 export function applyChanges(text: string, changes: readonly TextChange[]): string {
 	let result = text
@@ -285,8 +304,23 @@ export function applyChanges(text: string, changes: readonly TextChange[]): stri
 	return result
 }
 
-/** Says that an edit was refused because the calculation changed meanwhile. */
-const refuseStale = () => new Notice('The calculation changed meanwhile, so nothing was written. Open the menu again.')
+/**
+ * Says that an edit was refused because the text changed since its places were worked out (another pane,
+ * sync): every edit is placed by offsets in the text as it was, so any change could move what they point at.
+ */
+const refuseStale = () => new Notice('The note changed meanwhile, so nothing was written. Open the menu again.')
+
+/** The site of an answer that can only be read (copied, its steps shown): nothing to write into. */
+const readOnlySite = (sourcePath: string): AnswerSite => ({
+	place: null,
+	writesBlocks: false,
+	writesLatex: false,
+	assignments: [],
+	answerOf: () => ({ error: 'Nothing is written here' }),
+	tabInserts: false,
+	sourcePath,
+	apply: () => {}
+})
 
 /** The facts an evaluation gives a place: its assignments, and how it works a calculation out. */
 const evaluationFacts = (evaluation: Evaluation | undefined): Pick<AnswerFacts, 'assignments' | 'answerOf'> => ({
@@ -295,31 +329,47 @@ const evaluationFacts = (evaluation: Evaluation | undefined): Pick<AnswerFacts, 
 })
 
 /**
- * @description An answer in a Live Preview editor: edits go through the editor, each its own undo step.
+ * @description An answer in a Live Preview editor, as the editor draws it now: edits go through the editor,
+ * each its own undo step, and are refused when the note changed after the menu opened.
+ * → GOTCHA: an answer's element outlives edits that leave it looking the same (`AnswerWidget.eq`: same text,
+ *   same place), so the answer it was drawn for can be out of date; the editor's last evaluation is asked
+ *   for the answer at that place now.
+ * @param answer - the answer the element was drawn for
  * @param options.evaluation - the note as the editor last drew it
  * @param options.inCode - whether the answer is in code, by the editor's syntax tree
  * @param options.writesLatex - whether Alt-click writes it as LaTeX there
- * @param options.insert - Live Preview's own Tab and click
+ * @param options.insert - Live Preview's own Tab and click, for that answer
+ * @returns null when the editor shows no answer there any more
  */
 export function editorSite(
 	view: EditorView,
 	answer: Answer,
-	options: { evaluation: Evaluation | undefined; inCode: boolean; writesLatex: boolean; sourcePath: string; insert: (asLatex: boolean) => void }
-): AnswerSite {
-	const place: AnswerPlace = { text: view.state.doc.toString(), query: answer.query, inCode: options.inCode }
+	options: {
+		evaluation: Evaluation | undefined
+		inCode: boolean
+		writesLatex: boolean
+		sourcePath: string
+		insert: (answer: Answer, asLatex: boolean) => void
+	}
+): AnswerSite | null {
+	const now = options.evaluation?.answers.find(({ query, result }) => query.answerAt === answer.query.answerAt && 'value' in result)
+	if (!now) return null
+	const text = view.state.doc.toString()
+	const unchanged = () => view.state.doc.toString() === text
 	return {
-		place,
+		answer: now,
+		place: { text, query: now.query, inCode: options.inCode },
 		writesBlocks: true,
 		writesLatex: options.writesLatex,
 		...evaluationFacts(options.evaluation),
 		tabInserts: true,
 		sourcePath: options.sourcePath,
 		insert: (asLatex) => {
-			if (placeHolds(view.state.doc.toString(), place)) options.insert(asLatex)
+			if (unchanged()) options.insert(now, asLatex)
 			else refuseStale()
 		},
 		apply: (changes) => {
-			if (!placeHolds(view.state.doc.toString(), place)) return refuseStale()
+			if (!unchanged()) return refuseStale()
 			// Its own undo step: history joins only typing and deleting (`input.type`, `delete`) to the step before.
 			view.dispatch({ changes, userEvent: 'input.answer-menu' })
 		}
@@ -328,7 +378,10 @@ export function editorSite(
 
 /**
  * @description An answer in Reading view: edits go into the note's file, which Reading view then draws
- * again. Read-only (copy and steps) where the element is in no note's view, as in a hover preview.
+ * again. Read-only (copy and steps) where the note changed since the answer was drawn (`rememberDrawnText`),
+ * for an answer in an embedded note (its own note, not the one shown), and where the element is in no
+ * note's view, as in a hover preview.
+ * @returns null when the menu isn't on (no host)
  */
 export function readingSite(el: HTMLElement, answer: Answer): AnswerSite | null {
 	const current = host
@@ -338,9 +391,11 @@ export function readingSite(el: HTMLElement, answer: Answer): AnswerSite | null 
 		.map((leaf) => leaf.view)
 		.find((candidate): candidate is MarkdownView => candidate instanceof MarkdownView && candidate.containerEl.contains(el))
 	const file = view?.file ?? null
-	const readOnly = { place: null, writesBlocks: false, writesLatex: false, assignments: [], answerOf: () => ({ error: '' }), tabInserts: false, apply: () => {} }
-	if (!view || !file) return { ...readOnly, sourcePath: '' }
-	const text = view.getViewData()
+	if (!view || !file) return readOnlySite('')
+	const text = drawnFrom.get(answer)
+	const embedded = el.closest('.internal-embed, .markdown-embed')
+	if (text === undefined || (embedded && view.containerEl.contains(embedded)) || view.getViewData() !== text) return readOnlySite(file.path)
+
 	const place: AnswerPlace = { text, query: answer.query, inCode: !!answer.query.inCode }
 	const { service } = current
 	return {
@@ -351,11 +406,16 @@ export function readingSite(el: HTMLElement, answer: Answer): AnswerSite | null 
 		tabInserts: false,
 		sourcePath: file.path,
 		apply: (changes) => {
-			void current.app.vault.process(file, (now) => {
-				if (placeHolds(now, place)) return applyChanges(now, changes)
-				refuseStale()
-				return now
-			})
+			current.app.vault
+				.process(file, (now) => {
+					if (now === text) return applyChanges(now, changes)
+					refuseStale()
+					return now
+				})
+				.catch((error: unknown) => {
+					console.error('Project Oxidian: could not write the answer menu’s change', error)
+					new Notice(`Couldn't write to ${file.path}: ${error instanceof Error ? error.message : String(error)}`)
+				})
 		}
 	}
 }
@@ -389,7 +449,7 @@ export function drawingTextSite(
 		sourcePath: options.sourcePath,
 		apply: (changes) =>
 			edit?.((now) => {
-				if (placeHolds(now, place)) return applyChanges(now, changes)
+				if (now === place.text) return applyChanges(now, changes)
 				refuseStale()
 				return null
 			})
@@ -404,14 +464,21 @@ export function drawingTextSite(
 
 /** The ⋯ button of one window, and the answer it is shown for. */
 interface Dots {
+	/** The button, on the window's page while the plugin is loaded. */
 	button: HTMLButtonElement
+	/** The answer's element it is shown beside; null while hidden. */
 	answer: HTMLElement | null
+	/** Opens that answer's menu at a point; null while hidden. */
 	open: ((at: { x: number; y: number }) => void) | null
+	/** The pending hide after the mouse left (`hideDotsSoon`). */
 	hideTimer: number
+	/** Takes the button and its window's listener away (the plugin unloading). */
+	remove(): void
 }
 
+/** Each window's ⋯, by its document (a pop-out window has its own). */
 const dotsOf = new WeakMap<Document, Dots>()
-/** Every window's button, to remove them all when the plugin unloads. */
+/** Every window's ⋯, to take them all away when the plugin unloads (a closed pop-out's is held until then: a button). */
 const allDots = new Set<Dots>()
 /** How long the ⋯ stays after the mouse leaves the answer, in milliseconds: time to reach it. */
 const dotsLinger = 300
@@ -425,7 +492,20 @@ function dotsFor(doc: Document): Dots {
 	button.type = 'button'
 	button.textContent = '⋯'
 	button.setAttribute('aria-label', 'More for this answer')
-	const dots: Dots = { button, answer: null, open: null, hideTimer: 0 }
+	// Scrolling moves the answer away from where the button was placed.
+	const onScroll = () => hideDots(dots)
+	const dots: Dots = {
+		button,
+		answer: null,
+		open: null,
+		hideTimer: 0,
+		remove: () => {
+			hideDots(dots)
+			doc.removeEventListener('scroll', onScroll, { capture: true })
+			button.remove()
+			dotsOf.delete(doc)
+		}
+	}
 	// Pressing it mustn't take the focus or move the cursor out of the note.
 	button.addEventListener('mousedown', (event) => {
 		event.preventDefault()
@@ -443,8 +523,7 @@ function dotsFor(doc: Document): Dots {
 	button.addEventListener('pointerleave', () => {
 		if (dots.answer) hideDotsSoon(dots.answer)
 	})
-	// Scrolling moves the answer away from where the button was placed.
-	doc.addEventListener('scroll', () => hideDots(dots), { capture: true, passive: true })
+	doc.addEventListener('scroll', onScroll, { capture: true, passive: true })
 	doc.body.appendChild(button)
 	dotsOf.set(doc, dots)
 	allDots.add(dots)

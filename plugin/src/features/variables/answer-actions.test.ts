@@ -115,7 +115,7 @@ describe('a number', () => {
 		expect(menu.labels).toEqual(['Copy the value'])
 	})
 
-	test('an error, or an answer already written, offers nothing', async () => {
+	test('an error offers nothing', async () => {
 		expect((await menuOf('$nope * 2 =')).labels).toEqual([])
 	})
 })
@@ -162,6 +162,11 @@ describe('an equation’s solution', () => {
 		// A `$` that would close maths a line above left open is escaped, as auto-escape would escape it typed.
 		const open = await menuOf('$a = 1\n**$r ^ 2 = 49**\n$r =')
 		expect(open.after('all-solutions')).toBe('$a = 1\nSOLVE(\\$r ^ 2 == 49, $r) =\n**$r ^ 2 = 49**\n$r =')
+	})
+
+	test('not for an equation in a table, whose rows a line of its own would break, nor in a drawing’s text', async () => {
+		expect((await menuOf('| a | **$r ^ 2 = 49** |\n| - | - |\n\n$r =')).action('all-solutions')).toBeUndefined()
+		expect((await menuOf('**$r ^ 2 = 49**\n$r =', { writesBlocks: false })).action('all-solutions')).toBeUndefined()
 	})
 
 	test('not for a value assigned, nor for a system of equations solved together', async () => {
