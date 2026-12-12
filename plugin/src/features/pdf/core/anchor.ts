@@ -50,7 +50,22 @@ export interface FindQuoteOptions {
 	near?: number
 	/** The most edits approximate matching allows, as a share of the quote's length. */
 	maxErrorShare?: number
+	/**
+	 * The most edit-distance cells approximate matching may compute for one quote (`approximateWork`);
+	 * past it the search stops with what it has.
+	 */
+	maxWork?: number
 }
+
+/**
+ * The default work budget: about a tenth of a second on a desktop.
+ * → KEY: approximate matching costs the quote's length times each window's length. A text where every
+ *   page is made of the same few words opens a window almost everywhere, and a long quote then took
+ *   seconds. That happened in a test on 2026-12-13, and it would happen for every highlight re-placed
+ *   in such a PDF. Past the budget the quote is *Couldn't place* (or its best match so far, still flagged
+ *   fuzzy), never misplaced silently.
+ */
+const approximateWork = 30_000_000
 
 /** Context compared on each side of a match, in characters. */
 const contextLength = 32
@@ -248,9 +263,11 @@ export function approximateMatch(pattern: string, text: string, maxErrors: numbe
 }
 
 /** Finds the quote approximately, stage by stage: the first stage with any match gives its closest. */
-function findApproximate(pages: PreparedPages, order: ReturnType<typeof searchOrder>, pattern: string, k: number): { index: number; start: number; end: number; errors: number } | null {
+function findApproximate(pages: PreparedPages, order: ReturnType<typeof searchOrder>, pattern: string, k: number, maxWork: number): { index: number; start: number; end: number; errors: number } | null {
 	let best: { index: number; start: number; end: number; errors: number; distance: number } | null = null
 	let stage = 0
+	/** Edit-distance cells computed so far (pattern length × window length per window). */
+	let work = 0
 	for (const { index, stage: pageStage, distance } of order) {
 		if (pageStage !== stage) {
 			if (best) return best
@@ -259,6 +276,8 @@ function findApproximate(pages: PreparedPages, order: ReturnType<typeof searchOr
 		const text = pages.folded(index).text
 		const windows: [number, number][] = pageStage < 2 || pattern.length < 2 * seedLength ? [[0, text.length]] : seedWindows(pattern, text, k)
 		for (const [from, to] of windows) {
+			work += pattern.length * (to - from)
+			if (work > maxWork) return best
 			const found = approximateMatch(pattern, text, k, from, to)
 			if (!found || (best && (found.errors > best.errors || (found.errors === best.errors && distance >= best.distance)))) continue
 			best = { index, ...found, distance }
@@ -298,7 +317,7 @@ export function findQuote(quote: TextQuote, pages: readonly string[] | PreparedP
 	const k = Math.max(1, Math.floor(pattern.length * (options.maxErrorShare ?? 0.2)))
 	const approximately = (stages: (stage: number) => boolean) => {
 		if (pattern.length < minFuzzyLength) return null
-		const best = findApproximate(prepared, order.filter((o) => stages(o.stage)), pattern, k)
+		const best = findApproximate(prepared, order.filter((o) => stages(o.stage)), pattern, k, options.maxWork ?? approximateWork)
 		if (!best) return null
 		const text = prepared.folded(best.index)
 		const context = contextScore(text.text, best.start, best.end, normalizeText(quote.prefix, { fold: true }).text, normalizeText(quote.suffix, { fold: true }).text)
