@@ -16,10 +16,17 @@
 	  `\placeholder{}` taken out here. Neither keeps a formula as written: the first edit rewrites the
 	  whole formula from MathLive's model (spaces go; comments, definitions and colours are lost), hence
 	  `isRefused` and `keepsTokens` below.
+	→ KEY: a variable whose name is a word, `\mathit{budget}` in the note, is one box in the field:
+	  `\oxidianName{budget}` (`nameBox`), a MathLive macro drawn as `\mathit`, which the arrow keys step
+	  over and Backspace takes whole. It is `\mathit{…}` again in the note (`writtenLatex`). A single
+	  letter (`\mathit{x}`) is just the letter, and a name with `_` stays as written.
 	→ GOTCHA: an inline formula can't be empty: `$$` opens display maths. While its field is empty the
 	  note holds `${}$` (an empty group, which every renderer reads as nothing), and leaving the field
 	  removes the formula.
 */
+
+/** The macro a word variable's box is in a field (`\oxidianName{budget}`); never in the note. */
+export const nameBox = 'oxidianName'
 
 /*
 	──────────────────────────────
@@ -35,11 +42,15 @@
 	  primes (`f''` is written `f^{\doubleprime}`), which `latexTokens` reads as MathLive writes them.
 */
 
-/** Commands that define or comment, which MathLive can't keep through an edit (and `%`, unescaped). */
-const refused = /(?<!\\)%|\\(?:newcommand|renewcommand|providecommand|def|gdef|edef|xdef|let|DeclareMathOperator)(?![a-zA-Z])/
+/**
+ * Commands that define or comment, which MathLive can't keep through an edit (and `%`, unescaped), and a
+ * name's box written in the note by hand, which an edit would write as `\mathit`.
+ */
+const refused = new RegExp(`(?<!\\\\)%|\\\\(?:newcommand|renewcommand|providecommand|def|gdef|edef|xdef|let|DeclareMathOperator|${nameBox})(?![a-zA-Z])`)
 
 /**
- * @description Whether a formula holds something no maths field may ever take over: a comment or a definition.
+ * @description Whether a formula holds something no maths field may ever take over: a comment, a
+ * definition, or `\oxidianName` (the field's own box for a name).
  * @param latex - the formula's LaTeX
  */
 export const isRefused = (latex: string): boolean => refused.test(latex)
@@ -228,13 +239,32 @@ export function minimalChange(before: string, after: string, offset: number): Te
 }
 
 /**
+ * MathLive's definition of a name's box (`nameBox`): drawn as the note's `\mathit`, its letters taken as
+ * one (`captureSelection`: stepped over, deleted whole), and written as itself (`expand: false`), so
+ * `writtenLatex` can find it.
+ */
+export const nameBoxMacro = { args: 1, def: '\\mathit{#1}', captureSelection: true, expand: false }
+
+/** A word variable in the note: `\mathit{…}` around two or more letters and digits, starting with a letter. */
+const wordVariable = /\\mathit\{([\p{L}][\p{L}\p{N}]+)\}/gu
+/** A name's box in a field's LaTeX. */
+const nameBoxLatex = new RegExp(`\\\\${nameBox}\\{([^{}]*)\\}`, 'g')
+
+/**
+ * @description The LaTeX of a name's box, for a word typed in a field that is a variable's name.
+ * @param name - the variable's name, letters and digits
+ * @example nameBoxOf('budget') // '\\oxidianName{budget}'
+ */
+export const nameBoxOf = (name: string): string => `\\${nameBox}{${name}}`
+
+/**
  * @description What a field's maths is written as in the note.
- * @param latex - the field's value in MathLive's `latex` format (placeholders and all)
+ * @param latex - the field's value in MathLive's `latex` format (placeholders, names' boxes and all)
  * @param display - whether the formula is display maths (`$$…$$`), which may be empty
  * @returns the text for between the delimiters
  */
 export function writtenLatex(latex: string, display: boolean): string {
-	const written = withoutPlaceholders(latex)
+	const written = withoutPlaceholders(latex).replace(nameBoxLatex, (_, name: string) => `\\mathit{${name}}`)
 	if (display) return written
 	if (written.trim() === '') return emptyInline
 	// Obsidian reads `$` followed by a space as no maths, and a `$` after a space as no closing one, so
@@ -244,10 +274,10 @@ export function writtenLatex(latex: string, display: boolean): string {
 
 /**
  * @description What a field shows for the note's text between a formula's delimiters: the reverse of
- * `writtenLatex`, with a box in every empty group and matrix cell.
+ * `writtenLatex`, with a box in every empty group and matrix cell, and each word variable a name's box.
  * @param text - the LaTeX in the note
  * @returns the LaTeX to give the field
  */
 export function fieldLatex(text: string): string {
-	return text.trim() === emptyInline ? '' : withPlaceholders(text)
+	return text.trim() === emptyInline ? '' : withPlaceholders(text).replace(wordVariable, (_, name: string) => nameBoxOf(name))
 }

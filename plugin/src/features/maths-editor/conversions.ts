@@ -16,8 +16,9 @@
 	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
 	  `x2pi ` and `pin` stay as typed. Shift and the other modifier keys alone don't end a word (`Delta`),
 	  and a word right after `$` (a `$name`) never converts. A word that converts to nothing but is the name
-	  of a variable assigned above the formula becomes that variable (`\mathit{budget}`, which the
-	  calculations read as one name, not a product of letters); a word that converts wins over a name.
+	  of a variable assigned above the formula becomes that variable's box (`\mathit{budget}` in the note,
+	  which the calculations read as one name, not a product of letters: `latex-edit.ts`); a word that
+	  converts wins over a name.
 	Every conversion comes from `math/notation-symbols.ts`, and each can be turned off: the settings hold
 	the ids (`typed` forms) of those turned off.
 
@@ -30,46 +31,43 @@
 	→ NOTE: Backspace right after a conversion undoes it, for these too (`field-widget.ts`).
 	→ NOTE: the pause can't know a word goes on: `pi`, a pause, then `n` gives πn (Backspace right after
 	  the conversion gives `pi` back).
-	→ GOTCHA: MathLive writes a run of atoms in one style as one group, and gives a typed atom the style
-	  of the one before it. So a name typed right against another would be written as one longer name
-	  (`\mathit{ratebudget}`), and what is typed right after a name as `\mathnormal{…}`, which the
-	  calculations don't read. A name against a name gets a thin space between (`\,`, a product), and
-	  typing in maths doesn't take a name's italic (`withoutNameItalic`). A letter typed inside a name
-	  splits it, as it did with MathLive's own style.
-	→ NOTE: the name is the note's `\mathit{…}`, its letters one atom each in the field, not a box that
-	  Backspace takes whole. A MathLive macro for such a box was tried and dropped: by MathLive 0.111.4's
-	  source, a field put back on the page (CodeMirror redrawing a line) is mounted with only its
-	  attribute options (`disconnectedCallback`), so the box would come and go with the field's history.
+	→ NOTE: two names' boxes side by side get a thin space between (`\,`): a product, and drawn apart in
+	  the note (`\mathit{rate}\mathit{budget}` reads as one word).
+	→ GOTCHA: MathLive gives a typed atom the style of the one before it, so what is typed right after an
+	  italic letter that is no box (`\mathit{x}`: one letter) would be written `\mathnormal{…}`, which the
+	  calculations don't read. Typing in maths doesn't take that italic (`withoutNameItalic`).
 */
 
 import type { InlineShortcutDefinition, InsertStyleHook, MathfieldElement } from 'mathlive'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
 import { isModifierKey, isShortcut, markConversion } from './field-widget'
+import { nameBox, nameBoxOf } from './latex-edit'
 
 /** No variables' names: a field whose formula has none above it, or no note. */
 const noNames: ReadonlySet<string> = new Set()
 
-/**
- * @description The LaTeX of a variable whose name is a word, as the calculations read one
- * (`variables/latex/read.ts`), for a word typed in a field.
- * @param name - the variable's name, two or more letters and digits
- * @example wordVariable('budget') // '\\mathit{budget}'
- */
-const wordVariable = (name: string): string => `\\mathit{${name}}`
+/** A name's box at the end of a piece of a field's LaTeX. */
+const endsInNameBox = new RegExp(`\\\\${nameBox}\\{[^{}]*\\}$`)
 
 /**
- * @description Whether the atom ending at `offset` is a letter of a word variable (`\mathit`), which a name
- * written right against it would join (see the file note).
+ * @description Whether a name's box ends right at `offset` in a field. (Its last letter's own offset
+ * reads as nothing: the box is the LaTeX up to there.)
  * @param field - the field
- * @param offset - a position in the field; none at its start, and one past its end reads as nothing
+ * @param offset - a position in the field
  */
-const nameEndsAt = (field: MathfieldElement, offset: number): boolean =>
-	// Not at the start: MathLive reads the offset before it, -1, from the end.
-	offset > 0 && field.getValue(offset - 1, offset, 'latex').startsWith('\\mathit{')
+const boxEndsAt = (field: MathfieldElement, offset: number): boolean => endsInNameBox.test(field.getValue(0, offset, 'latex'))
 
 /**
- * @description MathLive's style for what is typed next, less a word variable's italic: so what is typed
- * right after `\mathit{budget}` is written plainly rather than as `\mathnormal{…}` (see the file note).
+ * @description Whether a name's box starts right at `offset` in a field.
+ * @param field - the field
+ * @param offset - a position in the field
+ */
+const boxStartsAt = (field: MathfieldElement, offset: number): boolean =>
+	field.getValue(offset, field.lastOffset, 'latex').startsWith(`\\${nameBox}{`)
+
+/**
+ * @description MathLive's style for what is typed next, less an italic letter's italic: so what is typed
+ * right after `\mathit{x}` is written plainly rather than as `\mathnormal{…}` (see the file note).
  * Other styles go on as MathLive's own hook has them (a unit's `\mathrm{kg}`, bold, colour).
  * @param own - MathLive's hook
  */
@@ -151,14 +149,14 @@ export function inlineShortcuts(off: ReadonlySet<string>): Record<string, Inline
  */
 function convertWord(field: MathfieldElement, word: string, words: ReadonlyMap<string, string>, names: () => ReadonlySet<string>): string | null {
 	const symbol = words.get(word)
-	const latex = symbol ?? (word.length > 1 && names().has(word) ? wordVariable(word) : undefined)
+	const latex = symbol ?? (word.length > 1 && names().has(word) ? nameBoxOf(word) : undefined)
 	if (!latex || field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return null
 	const end = field.position
 	const start = end - word.length
 	// Still one letter per atom, right before the caret, as typed.
 	if (start < 0 || field.getValue(start, end, 'latex') !== word) return null
-	// A name right against another, before or after: a thin space between, or MathLive writes them as one.
-	const written = symbol ?? `${nameEndsAt(field, start) ? '\\,' : ''}${latex}${nameEndsAt(field, end + 1) ? '\\,' : ''}`
+	// A name right beside another's box, before or after: a thin space between (see the file note).
+	const written = symbol ?? `${boxEndsAt(field, start) ? '\\,' : ''}${latex}${boxStartsAt(field, end) ? '\\,' : ''}`
 	// Its own step: undoing the conversion mustn't take the letters (and digits) typed before it along.
 	endUndoStep(field)
 	field.selection = { ranges: [[start, end]], direction: 'forward' }
