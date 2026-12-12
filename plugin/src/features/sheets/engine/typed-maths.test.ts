@@ -8,7 +8,10 @@ describe('typed maths', () => {
 		['  $2\\pi$ ', 2 * Math.PI],
 		['$-\\frac{3}{4}$', -0.75],
 		['$3\\times10^{8}$', 3e8],
-		['$5$', 5]
+		['$5$', 5],
+		// Any formula Calculate LaTeX works out at once, as in a note.
+		['$\\sqrt{16}+2^3$', 12],
+		['$\\sin\\frac{\\pi}{2}$', 1]
 	])('%s is the number it works out to, with no format of its own', (input, value) => {
 		const literal = parseTypedInput(input)
 		expect(literal.value as number).toBeCloseTo(value, 12)
@@ -28,6 +31,9 @@ describe('typed maths', () => {
 		'$\\operatorname{EXACTLY}(\\frac13)$',
 		'$\\frac10$',
 		'$\\infty$',
+		// Calculus: its answer comes from the maths engine, which a typed input never waits for.
+		'$\\int_0^2 x\\,dx$',
+		'$\\sum_{k=1}^{4} k$',
 		// Not wholly one formula as a note reads it.
 		'$a$ and $b$',
 		'$ 5 $',
