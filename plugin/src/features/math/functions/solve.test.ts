@@ -154,11 +154,15 @@ describe('SOLVE in `=` formulas and cells', () => {
 		expect(await answer('=SOLVE({$a+$b==10, $a-$b==2}, {$a, $b})')).toBe('6, 4')
 	})
 
-	test('a cell holds the list; an interval with an end at ∞ shows it quoted, as a formula reads it', async () => {
-		const roots = await cell('=SOLVE($x^2 == 9, $x)')
-		expect(isRich(roots) && roots.kind === 'solutions' && roots.items).toEqual([-3, 3])
-		const pieces = await cell('=SOLVE($x^2 > 4, $x)')
-		expect(isRich(pieces) && cellDisplay(pieces, undefined).text).toBe('INTERVAL("-∞", -2, TRUE, TRUE), INTERVAL(2, "∞", TRUE, TRUE)')
+	test('a cell spills the list down its column, a solution a cell; an interval with an end at ∞ shows it quoted, as a formula reads it', async () => {
+		expect(await cell('=SOLVE($x^2 == 9, $x)')).toEqual([[-3], [3]])
+		// A root written exactly is its number in a cell, as any list function reads it.
+		expect(await cell('=SOLVE($x^2 == 2, $x)')).toEqual([[-Math.SQRT2], [Math.SQRT2]])
+		const pieces = (await cell('=SOLVE($x^2 > 4, $x)')) as Rich[][]
+		expect(pieces.map(([piece]) => cellDisplay(piece, undefined).text)).toEqual(['INTERVAL("-∞", -2, TRUE, TRUE)', 'INTERVAL(2, "∞", TRUE, TRUE)'])
+		// No solution is `{}` in its own cell: there is nothing to spill.
+		const none = await cell('=SOLVE($x / $x + $x == 1, $x)')
+		expect(isRich(none) && none.kind === 'solutions' && none.items).toEqual([])
 	})
 
 	test('in a `{{=…}}` and a drawing’s shape setting, as in a calculation at their place', async () => {
@@ -176,6 +180,80 @@ describe('SOLVE in `=` formulas and cells', () => {
 
 	test('formulas using SOLVE or INTERVAL export to xlsx as their values', () => {
 		for (const { name } of solveFunctions) expect(excelFormula(`=${name}(2, 3)`, 1, new Map())).toBeNull()
+	})
+})
+
+describe('a list of solutions in the functions that read lists', () => {
+	test('it is the column of its solutions: counted, summed, indexed and sorted as its numbers', async () => {
+		const cubic = 'SOLVE($x^3 - 6 $x^2 + 11 $x - 6 == 0, $x)'
+		expect(await answer(`COUNT(${cubic}) =`)).toBe('3')
+		expect(await answer(`COUNTA(${cubic}) =`)).toBe('3')
+		expect(await answer(`ROWS(${cubic}) =`)).toBe('3')
+		expect(await answer(`COLUMNS(${cubic}) =`)).toBe('1')
+		expect(await answer(`SUM(${cubic}) =`)).toBe('6')
+		expect(await answer(`AVERAGE(${cubic}) =`)).toBe('2')
+		expect(await answer(`MIN(${cubic}) =`)).toBe('1')
+		expect(await answer(`MAX(${cubic}) =`)).toBe('3')
+		expect(await answer(`INDEX(${cubic}, 2) =`)).toBe('2')
+		expect(await answer(`SORT(${cubic}, 1, FALSE) =`)).toBe('3, 2, 1')
+	})
+
+	test('a root written exactly counts as its number; a complex one counts only where any value does', async () => {
+		expect(await answer('SOLVE($x^2 == 2, $x) =')).toBe('-SQRT(2), SQRT(2)')
+		expect(await answer('COUNT(SOLVE($x^2 == 2, $x)) =')).toBe('2')
+		expect(await answer('MAX(SOLVE($x^2 == 2, $x)) =')).toBe('1.41421356237')
+		expect(await answer('COUNT(SOLVE($x^2 + 1 == 0, $x)) =')).toBe('0')
+		expect(await answer('COUNTA(SOLVE($x^2 + 1 == 0, $x)) =')).toBe('2')
+		expect(await answer('INDEX(SOLVE($x^2 + 1 == 0, $x), 2) =')).toBe('1i')
+		// Written exactly, a complex root is its complex number: no real number to count.
+		expect(await answer('COUNT(SOLVE($x^2 + 2 == 0, $x)) =')).toBe('0')
+		expect(await answer('INDEX(SOLVE($x^2 + 2 == 0, $x), 2) =')).toBe('1.41421356237i')
+	})
+
+	test('a function of one value works on each solution; an operator takes one, and says to pick it with INDEX', async () => {
+		expect(await answer('ABS(SOLVE($x^2 == 4, $x)) =')).toBe('2, 2')
+		expect(await answer('SOLVE($x^2 == 4, $x) + 1 =')).toBe("error: A list of solutions can't be used with +. Pick one solution with INDEX.")
+		expect(await answer('INDEX(SOLVE($x^2 == 4, $x), 2) + 1 =')).toBe('3')
+		// IF works out its condition itself, as one value.
+		expect(await answer('IF(SOLVE($x^2 == 4, $x), 1, 2) =')).toBe('error: Function IF parameter 1 expects one number, but {-2, 2} holds 2 solutions. Pick one with INDEX.')
+		expect(await answer('IF(INDEX(SOLVE($x^2 == 4, $x), 2) > 0, 1, 2) =')).toBe('1')
+	})
+
+	test('a system’s solution is a row; an inequality’s pieces are intervals, which count as text', async () => {
+		const system = 'SOLVE({$x^2 + $y^2 == 25, $x + $y == 7}, {$x, $y})'
+		expect(await answer(`ROWS(${system}) =`)).toBe('2')
+		expect(await answer(`INDEX(${system}, 2, 1) =`)).toBe('4')
+		expect(await answer(`COUNT(${system}) =`)).toBe('4')
+		expect(await answer('COUNT(SOLVE($x^2 > 4, $x)) =')).toBe('0')
+		expect(await answer('COUNTA(SOLVE($x^2 > 4, $x)) =')).toBe('2')
+		// INDEX gives a whole interval, never an end of one; a single interval is one value.
+		expect(await answer('INDEX(SOLVE($x^2 > 4, $x), 2) =')).toBe('INTERVAL(2, ∞, TRUE, TRUE)')
+		expect(await answer('INDEX(SOLVE($x^2 < 4, $x), 1) =')).toBe('INTERVAL(-2, 2, TRUE, TRUE)')
+		expect(await answer('INDEX(SOLVE($x^2 < 4, $x), 2) =')).toBe('error: Function INDEX parameter 2 value is 2. Valid values are between 0 and 1 inclusive.')
+	})
+
+	test('no solution reads as one empty cell: nothing to count or add up', async () => {
+		const none = 'SOLVE($x / $x + $x == 1, $x)'
+		expect(await answer(`COUNT(${none}) =`)).toBe('0')
+		expect(await answer(`COUNTA(${none}) =`)).toBe('0')
+		expect(await answer(`SUM(${none}) =`)).toBe('0')
+	})
+
+	test('through a variable, in an array, and still pending: the list it is', async () => {
+		expect(await answer('**$r = SOLVE($x^2 == 4, $x)**\n\nCOUNT($r) =')).toBe('2')
+		expect(await answer('**$r = SOLVE($x^2 == 4, $x)**\n\nINDEX($r, 2) =')).toBe('2')
+		// The second list still being worked out when the first arrives makes the array wait, not mismatch.
+		expect(await answer('{SOLVE($x^2 == 16, $x), SOLVE($x^2 == 25, $x)} =')).toBe('{-4, -5; 4, 5}')
+	})
+
+	test('in cells: a formula reads it as a note does, and the spilled cells as any range', async () => {
+		expect(await cell('=COUNT(SOLVE($x^2 == 4, $x))')).toBe(2)
+		expect(await cell('=INDEX(SOLVE($x^2 == 4, $x), 2)')).toBe(2)
+		expect(await cell('=SORT(SOLVE($x^2 == 4, $x), 1, FALSE)')).toEqual([[2], [-2]])
+		const spilled = { A1: '=SOLVE($x^3 - 6*$x^2 + 11*$x - 6 == 0, $x)' }
+		expect(await cell('=COUNT(A1:A3)', spilled)).toBe(3)
+		expect(await cell('=SUM(A1:A3)', spilled)).toBe(6)
+		expect(await cell('=A2', spilled)).toBe(2)
 	})
 })
 

@@ -12,7 +12,12 @@
 	| quantity             | dimensionless, or an angle in radians | its amount, in its own unit      | its amount           |
 	| date                 | serial                          | serial                                 | `2026-12-24`         |
 	| expression, interval | #VALUE!                         | gap (counts and sorts as text)         | its text             |
-	| solutions            | its one item, else #VALUE!      | gap (counts and sorts as text)         | its list             |
+	| solutions            | the column of its items         | the column of its items                | its list             |
+
+	→ KEY: a list of solutions reaches every function as the array it is, a solution a row (`engine/values.ts`
+	  `asArgument`), and a cell spills it. Only an operator (`math/arithmetic.ts`) and a function that works out
+	  its own arguments (IF's condition, here) still take it as one value: its one item, or `#VALUE!` saying to
+	  pick one with INDEX.
 
 	→ KEY: only a single argument reads an angle in radians (`SIN(30°)`); the aggregates read every
 	  quantity by its amount (`SUM(30°, 60°)` is 90) and refuse amounts in two units (`engine/values.ts`

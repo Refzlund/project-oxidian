@@ -19,7 +19,8 @@
 import { orderValues, sameValue as sameAnyValue } from '../../math/compare'
 import { plainNumber, richToNumber } from '../../math/coerce'
 import { unitsDiffer } from '../../math/kinds/quantity'
-import { isRich } from '../../math/value'
+import { numericValue } from '../../math/symbolic/numeric'
+import { complex, isRich } from '../../math/value'
 import { exactText } from '../../math/value-text'
 import type { CellRange } from '../address'
 import { isCellError, type CellError, type CellValue } from '../model'
@@ -60,6 +61,41 @@ export function toMatrix(value: Value): Matrix {
 	if (isRange(value)) return value.values
 	if (Array.isArray(value)) return value
 	return [[value]]
+}
+
+/**
+ * A list of solutions (SOLVE's) as the column of its items, one solution a row, as a cell spills it
+ * (`solutionCell`); null for any other value, and for an empty list, which no array can hold.
+ */
+export function solutionsColumn(value: Value): Matrix | null {
+	if (!isRich(value) || value.kind !== 'solutions' || value.items.length === 0) return null
+	return value.items.map((item) => [solutionCell(item)])
+}
+
+/**
+ * One solution as a cell of its list: a root written exactly with no unknown in it (`SQRT(2)`) as the number it
+ * is, a real one plain and a complex one complex, so COUNT and SUM read it as any number; any other as it is.
+ * → NOTE: only a list's roots. Any other expression with no unknown, a factorisation, stays an expression,
+ *   which a chart leaves a gap and arithmetic refuses.
+ */
+function solutionCell(item: Scalar): Scalar {
+	if (!isRich(item) || item.kind !== 'expression') return item
+	const value = numericValue(item.node, new Map())
+	if (!value) return item
+	return value.im === 0 ? value.re : complex(value.re, value.im)
+}
+
+/**
+ * A value as a function's argument or an array's element takes it: a list of solutions is the array it is
+ * (`solutionsColumn`), so COUNT, SUM, INDEX, ROWS and SORT read its items, and a function of one value works
+ * on each; an empty list is one blank cell, as no array is empty. Anything else comes back as it is.
+ * → NOTE: an operator, and a function that works out its own arguments (IF's condition), still take the list
+ *   as one value, and refuse one of several items, saying to pick one with INDEX (`math/arithmetic.ts`,
+ *   `math/coerce.ts`).
+ */
+export function asArgument(value: Value): Value {
+	if (!isRich(value) || value.kind !== 'solutions') return value
+	return solutionsColumn(value) ?? [[null]]
 }
 
 /** The single value a scalar context reads: the top-left value of an array or reference. */
