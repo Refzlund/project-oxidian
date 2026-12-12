@@ -111,6 +111,9 @@ const notInExcel = new Set([
 	'EXACTLY',
 	...[...linearFunctions, ...optimisationFunctions, ...sampleFunctions].map(({ name }) => name)
 ])
+// The symbolic functions (`math/functions/symbolic.ts`, which can't be imported here: see its header;
+// a test there checks every one is listed). Excel's EXPAND is another function: it pads an array.
+for (const name of ['SIMPLIFY', 'EXPAND', 'FACTOR', 'COLLECT', 'CANCEL', 'SUBS']) notInExcel.add(name)
 
 /**
  * Our error codes Excel doesn't know, and the one written instead. An answer still being worked out

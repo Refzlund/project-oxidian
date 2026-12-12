@@ -18,12 +18,14 @@ import type { SymBinaryOperator, SymNode } from './node'
 
 /**
  * Saved expression text back as the expression, or null when the text isn't one this reader may read.
+ * @param allows - which calls the text may hold (a symbolic answer without an unknown holds only the
+ *   functions nerdamer answers with); any other makes it unreadable. Without it, any call may stand.
  * @example readExpression('$x^2 + 1') // the expression $x^2 + 1
  */
-export function readExpression(text: string): Expression | null {
+export function readExpression(text: string, allows: CallFilter = () => true): Expression | null {
 	try {
 		const node = parseNoteMaths(text)
-		const tree = node && readNode(node, text)
+		const tree = node && readNode(node, text, allows)
 		return tree ? expression(tree) : null
 	} catch (error) {
 		// Saved text nested deeper than the stack (a garbled sync, a hand edit) is unreadable like any other
@@ -33,30 +35,37 @@ export function readExpression(text: string): Expression | null {
 	}
 }
 
+/** Which calls a text may hold, by name and argument count. */
+type CallFilter = (name: string, argCount: number) => boolean
+
 /** A parse tree as an expression tree, or null for anything an expression's saved form never holds. */
-function readNode(node: Node, text: string): SymNode | null {
+function readNode(node: Node, text: string, allows: CallFilter): SymNode | null {
 	switch (node.type) {
 		case 'number':
 			return { type: 'value', value: wholeNumber(text.slice(node.start, node.end)) ?? node.value }
 		case 'string':
 		case 'boolean':
 			return { type: 'value', value: node.value }
+		case 'value':
+			// `2i`: the note parser's imaginary number, as a symbolic answer writes one (`$x^2 + 6i * $x - 9`).
+			return isRich(node.value) && node.value.kind === 'complex' ? { type: 'value', value: node.value } : null
 		case 'variable':
 			return { type: 'symbol', name: node.name }
 		case 'unary': {
-			const operand = readNode(node.operand, text)
+			const operand = readNode(node.operand, text, allows)
 			if (!operand || node.op === '+') return operand
 			return negativeNumber(node.operand, operand, text) ?? { type: 'unary', op: '-', operand }
 		}
 		case 'binary': {
 			if (!['+', '-', '*', '/', '^'].includes(node.op)) return null
-			const left = readNode(node.left, text)
-			const right = left && readNode(node.right, text)
+			const left = readNode(node.left, text, allows)
+			const right = left && readNode(node.right, text, allows)
 			if (!left || !right) return null
 			return fraction(node, left, right, text) ?? { type: 'binary', op: node.op as SymBinaryOperator, left, right }
 		}
 		case 'call': {
-			const args = node.args.map((arg) => readNode(arg, text))
+			if (!allows(node.name, node.args.length)) return null
+			const args = node.args.map((arg) => readNode(arg, text, allows))
 			return args.every((arg) => arg !== null) ? { type: 'call', name: node.name, args: args as SymNode[] } : null
 		}
 		default:
