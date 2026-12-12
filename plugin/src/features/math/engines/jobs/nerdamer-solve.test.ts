@@ -162,19 +162,24 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 		expect(roots('$x / $x + $x', '1')).toBe('{}')
 	})
 
-	test('near a pole: a root beyond its divisor’s rounding stands; one within it is refused rather than listed or lost', () => {
+	test('near a pole: a root clear of it stands; one within the window its sides may differ by there is refused', () => {
 		expect(roots('1 / ($x - 1)', '10000000000')).toBe('10000000001/10000000000')
-		expect(roots('1 / ($x - 1)', '1000000000000')).toBe('1000000000001/1000000000000')
-		// 1 + 1e-16 is 1 in floats: the divisor is 0 there within its rounding.
-		expect(() => roots('1 / ($x - 1)', '10000000000000000')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
+		// At 1 + 1e-12 the divisor is within 1e-10 of its rounding: such a point is never taken for a root, nor left out.
+		expect(() => roots('1 / ($x - 1)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
 		expect(() => roots('1 / ($x^2 - 100000 $x + 7)', '1000000000000')).toThrow("SOLVE couldn't find every solution for $x.")
 	})
 
-	test('…and so where the equation is no polynomial, whose roots can’t be counted: none is left out unsaid', () => {
-		// ln 2 is 6e-11 from the pole, far beyond its rounding: a root.
-		expect(roots('(EXP($x) - 2) * ($x - 5) / ($x - 0.6931471805)')).toBe('0.69314718056, 5')
-		// The pole is the float of ln 2: undecidable, and with no count to fall short of, refused.
-		expect(() => roots('(EXP($x) - 2) * ($x - 5) / ($x - 0.6931471805599453)')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
+	test('…and so where the equation is no polynomial, whose roots can’t be counted: none left out unsaid, no pole given', () => {
+		expect(roots('(EXP($x) - 2) * ($x - 5) / ($x - 0.69314)')).toBe('0.69314718056, 5')
+		// ln 2 is 6e-11 from the pole: within the window, refused rather than dropped.
+		expect(() => roots('(EXP($x) - 2) * ($x - 5) / ($x - 0.6931471805)')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
+		// The numeric search ends at a pole, where the sides differ by millions; that is no root.
+		expect(() => roots('1 / SIN($x)')).toThrow("SOLVE couldn't find a solution for $x.")
+		expect(() => roots('EXP($x) / SIN($x)')).toThrow("SOLVE couldn't find a solution for $x.")
+	})
+
+	test('a pole nerdamer’s root makes exactly 0 is no root, decided rather than refused', () => {
+		expect(roots('(49 $x - 1) / (49 $x - 1) + $x', '1 + 1/49')).toBe('{}')
 	})
 
 	test('a candidate stands within 8 digits of the root it refines to, and no further', () => {
@@ -186,6 +191,17 @@ describe('every root, judged by its own rounding: none merged, none lost, none m
 		expect(found('2.00000001')).toEqual([2])
 		expect(found('2.0000001')).toEqual([])
 		expect(found('2.000001')).toEqual([])
+	})
+
+	test('a root whose text floats can’t check is not shown in terms of another unknown, where a number would fit one value of it', () => {
+		expect(() => roots('$x^2 - 200000 $x + $a')).toThrow("SOLVE can't check every solution for $x written in terms of $a: floats lose its digits.")
+	})
+
+	test('a numeric root has the digits floats fix, and none is given where floats fix none', () => {
+		// 1000000 + x rounds at about 1e-10.
+		expect(roots('$x^5 + $x + 1000000', '1000000.0000012345').split(', ')).toContain('0.000001235')
+		// 1 + x loses a root of 5.55e-17 altogether.
+		expect(() => roots('(1 + $x)^20', '1.000000000000001')).toThrow("SOLVE couldn't find every solution for $x: floats can't place one.")
 	})
 
 	test('a whole number past 12 digits is shown in full, so the root shown is the root checked', () => {
@@ -268,9 +284,13 @@ describe('where an inequality holds', () => {
 		// Expanded, these products' coefficients round past the values between their roots.
 		expect(where('($x - 1000) * ($x - 1000.001) * ($x - 999.999)', '<')).toBe('INTERVAL(-∞, 999999/1000, TRUE, TRUE), INTERVAL(1000, 1000001/1000, TRUE, TRUE)')
 		expect(where('($x - 10) * ($x - 10.0001) * ($x - 10.0002) * ($x - 10.0003)', '<')).toBe('INTERVAL(10, 100001/10000, TRUE, TRUE), INTERVAL(50001/5000, 100003/10000, TRUE, TRUE)')
-		// A root and a pole are two ends however close; 1e-10 apart, the sign between them is lost in rounding.
+		// A root and a pole are two ends however close; 1e-10 apart, the root is within the pole's window.
 		expect(where('($x - 1) / ($x - 1.001)', '<')).toBe('INTERVAL(1, 1001/1000, TRUE, TRUE)')
-		expect(() => where('($x - 1) / ($x - 1.0000000001)', '<')).toThrow("SOLVE can't tell where this inequality holds")
+		expect(() => where('($x - 1) / ($x - 1.0000000001)', '<')).toThrow("SOLVE couldn't find every solution for $x: one is too close to where a divisor is 0 to tell.")
+		// Values far smaller than the terms, but far larger than their rounding, decide the sign.
+		expect(shown(jobs['nerdamer.solveInequality'](tree('$x / ($x + 1)'), '<', tree('0.99999'), 'x'))).toBe('INTERVAL(-1, 99999, TRUE, TRUE)')
+		expect(where('$x^2 - 2000.01 $x + 1000010', '<')).toBe('INTERVAL(1000, 100001/100, TRUE, TRUE)')
+		expect(where('$x^3 - 3000 $x^2 + 3000000 $x - 999999999.999', '>')).toBe('INTERVAL(9999/10, ∞, TRUE, TRUE)')
 	})
 
 	test('two poles 1e-8 apart are two ends', () => {
@@ -345,15 +365,25 @@ describe('a system', () => {
 		expect(system(['SIN($x) + $y - 1', '$x + $y - 1.0000000001'], ['x', 'y'])).toBe('0.000843433, 0.999156567')
 	})
 
+	test('a row nerdamer leaves out is found with its signs flipped, or the answer refused where it can’t be placed', () => {
+		// nerdamer's solve drops a root of x^2 = 10000000000001 (pinned below), and with it a row.
+		expect(system(['$x^2 - 10000000000001', '$x + $y'], ['x', 'y'])).toBe('{-3162277.66017, 3162277.66017; SQRT(10000000000001), -SQRT(10000000000001)}')
+		expect(system(['$x^2 - 4', '$y^2 - 9'], ['x', 'y'])).toBe('{-2, -3; -2, 3; 2, -3; 2, 3}')
+		// Its row's mirror solves the system, but floats can't place it apart from the other (2.8e-6 away).
+		expect(() => system(['$x^2 + $y^2 - 1', '$y - 0.999999999999'], ['x', 'y'])).toThrow("SOLVE can't place every solution of this system for $x, $y.")
+	})
+
 	test('equations that just miss each other have no solution, not a near miss', () => {
 		// e^x - x reaches 1 at its lowest, so e^x + y = 2 and x + y = 1.0000000001 never meet.
 		expect(() => system(['EXP($x) + $y - 2', '$x + $y - 1.0000000001'], ['x', 'y'])).toThrow("SOLVE couldn't find a solution of this system for $x, $y.")
 	})
 
-	test('an exact row with a tiny value stands, its exact form not flattened to 0', () => {
-		const rows = system(['$x * $y - 0.00000000000000000001', '$x + $y - 1'], ['x', 'y'])
-		expect(rows).toStartWith('{1/2 - SQRT(24999999999999999999) / 10000000000, ')
-		expect(rows.split('; ')).toHaveLength(2)
+	test('an exact row stands; a value whose text works out to another number in floats is shown as the point checked', () => {
+		// 1/2 - SQRT(24999999999999999999) / 10000000000 works out to 0, not 1e-20.
+		expect(system(['$x * $y - 0.00000000000000000001', '$x + $y - 1'], ['x', 'y'])).toBe(
+			'{1e-20, (100000000000000000000 + 20000000000 * SQRT(24999999999999999999)) / 200000000000000000000; 1/2 + SQRT(24999999999999999999) / 10000000000, 1e-20}'
+		)
+		expect(system(['$x + $y - 100000000', '$x * $y - 1'], ['x', 'y'])).toBe('{1e-8, (100000000 + 2 * SQRT(2499999999999999)) / 2; 50000000 + SQRT(2499999999999999), 1e-8}')
 	})
 })
 

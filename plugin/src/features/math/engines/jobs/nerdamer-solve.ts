@@ -100,19 +100,37 @@ function holds(sides: Sides, values: ReadonlyMap<string, Parts>): boolean {
 }
 
 /**
- * Whether a divisor written in the sides (`divisorsOf`) is 0 here, within the rounding it can carry: a few
- * float precisions of its bound, not `noise` of it, as a root may sit far closer to a pole than `holds`
- * allows its sides to differ (`1 / ($x - 1) == 10^12` at 1 + 10⁻¹²).
+ * Whether a divisor written in the sides (`divisorsOf`) is 0 here, within `noise` of the rounding it can carry:
+ * the window `holds` allows the sides themselves, as near a pole they can differ by an enormous amount and still
+ * hold (`1 / SIN($x) == 0` would hold at a multiple of π).
+ * → GOTCHA: a root closer to a pole than that (`1 / ($x - 1) == 10^12` at 1 + 10⁻¹²) can't be told from the
+ *   pole, so `checkedRoots` records it (`Checked.atPoles`), and the answer is refused unless a divisor is 0
+ *   there exactly (`divisorVanishesAt`).
  */
 function dividesByZero({ left, right }: Sides, values: ReadonlyMap<string, Parts>): boolean {
 	return [...divisorsOf(left), ...divisorsOf(right)].some((divisor) => {
 		const value = numericValue(divisor, values)
-		return !value || size(value) <= divisorRounding * (numericScale(divisor, values) ?? 0)
+		return !value || size(value) <= noise * (numericScale(divisor, values) ?? 0)
 	})
 }
 
-/** How much of its rounding bound (`numericScale`) a divisor may be and still count as 0: its own rounding, 8 times over. */
-const divisorRounding = 4 * Number.EPSILON
+/**
+ * Whether a divisor written in the sides is exactly 0 at nerdamer's root `written`: nerdamer puts the root in
+ * and works the divisor out (`$x - LN(2)` at `log(2)` is 0). False where it can't tell (`sin(pi)` stays).
+ */
+function divisorVanishesAt(sides: Sides, names: readonly string[], variable: string, written: string): boolean {
+	return [...divisorsOf(sides.left), ...divisorsOf(sides.right)].some((divisor) => {
+		try {
+			return (nerdamer(writeWithNames(divisor, names)) as unknown as { sub(name: string, value: string): { toString(): string } }).sub(variable, `(${written})`).toString() === '0'
+		} catch {
+			// nerdamer can't put it in: not known to be 0, so the root stays undecided.
+			return false
+		}
+	})
+}
+
+/** A few float precisions: how much of its rounding bound (`numericScale`) a value's rounding is at most, with room. */
+const floatRounding = 4 * Number.EPSILON
 
 /** a − b. */
 const minus = (a: Parts, b: Parts): Parts => ({ re: a.re - b.re, im: a.im - b.im })
@@ -213,6 +231,10 @@ export function rootsOf(sides: Sides, name: string): Solutions {
 	const parameters = parameterValues(names, [name])
 	const exact = checkedRoots(nerdamerRoots(writeWithNames(difference(sides), names), `v${names.indexOf(name)}`) ?? [], names, sides, name, parameters)
 	if (exact === 'all') throw new Error(`Every value of $${name} solves it.`)
+	if (exact.unchecked > 0) {
+		const others = [...parameters.keys()].map((other) => `$${other}`).join(', ')
+		throw new Error(`SOLVE can't check every solution for $${name} written in terms of ${others}: floats lose its digits.`)
+	}
 	if (exact.conditional > 0) {
 		const others = [...parameters.keys()].map((other) => `$${other}`).join(', ')
 		throw new Error(`SOLVE's solutions for $${name} hold only for some values of ${others}, so none is given.`)
@@ -246,11 +268,13 @@ interface Checked {
 	/** How many held at one set of values of the others but not at the other (`otherValues`). */
 	readonly conditional: number
 	/**
-	 * Candidates that failed only where a divisor written in the sides is 0 within its rounding (`dividesByZero`),
-	 * at the sample values: a root there can't be told from a pole unless the divisor is 0 there exactly
-	 * (`CountedTop.excluded`), so `rootList` refuses rather than leave it out.
+	 * Candidates that failed where a divisor written in the sides is 0 within its rounding (`dividesByZero`), at
+	 * the sample values, but not exactly (`divisorVanishesAt`): a root there can't be told from a pole, so
+	 * `rootList` refuses rather than leave it out.
 	 */
 	readonly atPoles: Parts[]
+	/** How many held only on their text's own rounding while another unknown was at fixed values: not shown, as a number would hold for those values only. */
+	readonly unchecked: number
 }
 
 /**
@@ -271,6 +295,7 @@ export function checkedRoots(candidates: readonly string[], names: readonly stri
 	const unwritten: string[] = []
 	const atPoles: Parts[] = []
 	let conditional = 0
+	let unchecked = 0
 	for (const candidate of candidates) {
 		// A periodic family `π/6 + 2nπ` by its n = 0 member.
 		const written = candidate.replace(/\b_n\b/g, '0')
@@ -283,7 +308,8 @@ export function checkedRoots(candidates: readonly string[], names: readonly stri
 		const elsewhere = parameters.size > 0 ? checkedAt(tree, sides, name, otherValues(parameters)) : here
 		if (!here && !elsewhere) {
 			const start = numericValue(tree, parameters)
-			if (start && dividesByZero(sides, withRoot(parameters, name, start))) atPoles.push(start)
+			const atPole = start && dividesByZero(sides, withRoot(parameters, name, start))
+			if (atPole && !divisorVanishesAt(sides, names, `v${names.indexOf(name)}`, written)) atPoles.push(start)
 			continue
 		}
 		if (!here || !elsewhere) {
@@ -291,10 +317,14 @@ export function checkedRoots(candidates: readonly string[], names: readonly stri
 			continue
 		}
 		if (roots.some((root) => same(root.at, here.root))) continue
+		if (parameters.size > 0 && (!here.faithful || !elsewhere.faithful)) {
+			unchecked++
+			continue
+		}
 		const numeric = !here.faithful || (unknownsOf(tree).size === 0 && holdsDecimal(tree))
 		roots.push({ at: here.root, shown: numeric ? numberOf(tidied(here.root, sides, name, parameters)) : shownRoot(tree, here.root) })
 	}
-	return { roots, unwritten, conditional, atPoles }
+	return { roots, unwritten, conditional, atPoles, unchecked }
 }
 
 /** nerdamer's text read as a tree Oxidian writes; null when it holds what Oxidian has no function for (`cbrt`). */
@@ -378,16 +408,14 @@ const same = (a: Parts, b: Parts): boolean => size(minus(a, b)) <= 1e-9 * Math.m
  * the top's numeric roots, refined on the equation as written, fill it, each shown as a number
  * (`(1 + $x)^20 == 1.0000001`, whose roots nerdamer's decimals miss). Anything else is nerdamer's checked
  * roots, or one real root found numerically when nerdamer has none, which may not be every one.
- * → NOTE: a candidate that failed only where a divisor is 0 within its rounding (`Checked.atPoles`) refuses
- *   the list, unless the divisor is 0 there exactly: left out, a list that can't be counted would go out
- *   without a root.
+ * → NOTE: a candidate that failed where a divisor is 0 within its rounding, but not exactly (`Checked.atPoles`),
+ *   refuses the list: left out, a list that can't be counted would go out without a root.
  * @param exact - nerdamer's candidates, checked (`checkedRoots`)
  * @throws Error when the list can't be made complete, or nothing is found
  */
 function rootList(sides: Sides, names: readonly string[], name: string, parameters: Map<string, Parts>, exact: Checked): Root[] {
 	const counted = countedTop(sides, names, name, parameters)
-	const undecided = exact.atPoles.filter((point) => !counted?.excluded.some((pole) => same(pole, point)))
-	if (undecided.length > 0) throw new Error(`SOLVE couldn't find every solution for $${name}: one is too close to where a divisor is 0 to tell.`)
+	if (exact.atPoles.length > 0) throw new Error(`SOLVE couldn't find every solution for $${name}: one is too close to where a divisor is 0 to tell.`)
 	if (!counted) {
 		if (exact.unwritten.length > 0) throw new Error(`SOLVE can't write every solution for $${name}: nerdamer gave ${exact.unwritten.join(', ')}.`)
 		if (exact.roots.length > 0) return exact.roots
@@ -506,8 +534,10 @@ function substituted(tree: SymNode, values: ReadonlyMap<string, Parts>): SymNode
 /**
  * A refined numeric root with its float noise taken off, where the equation still holds without it: a part
  * that is noise beside the other (`1e-17 + 2i`, never beside 1, so a root of 1e-15 stays), and the digits
- * past those floats can place (`uncertaintyOf`), or past 12. `(1 + $x)^20 == 1.0000001` has a root of
- * 4.9999999525e-9 that floats place to about 1e-16, as 1 + x rounds: 5e-9, not 4.99999981801e-9.
+ * past those floats fix (`uncertaintyOf`), or past 12. `$x^5 + $x + 1000000 == 1000000.0000012345` is
+ * known to about 1e-10, as 1000000 + x rounds there: 0.0000012345.
+ * @throws Error where floats don't fix even the root's first digits (`(1 + $x)^20 == 1.000000000000001`,
+ *   whose root 5.55e-17 is lost in 1 + x): any number shown would be another
  */
 function tidied(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): Parts {
 	const holdsAt = (z: Parts) => holds(sides, withRoot(parameters, name, z))
@@ -515,14 +545,19 @@ function tidied(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap
 	if (z.im !== 0 && Math.abs(z.im) <= 1e-9 * Math.abs(z.re) && holdsAt({ re: z.re, im: 0 })) z = { re: z.re, im: 0 }
 	if (z.re !== 0 && Math.abs(z.re) <= 1e-9 * Math.abs(z.im) && holdsAt({ re: 0, im: z.im })) z = { re: 0, im: z.im }
 	const uncertainty = uncertaintyOf(z, sides, name, parameters)
-	const placed = (part: number) => (uncertainty > 0 ? Math.round(part / uncertainty) * uncertainty : part)
+	if (uncertainty >= 0.1 * size(z)) throw new Error(`SOLVE couldn't find every solution for $${name}: floats can't place one.`)
+	const placed = (part: number) => {
+		if (uncertainty === 0 || part === 0) return part
+		const step = Math.min(10 ** Math.round(Math.log10(uncertainty)), 10 ** (Math.floor(Math.log10(Math.abs(part))) - 1))
+		return Math.round(part / step) * step
+	}
 	const rounded = { re: Number(placed(z.re).toPrecision(12)), im: Number(placed(z.im).toPrecision(12)) }
 	return holdsAt(rounded) ? rounded : z
 }
 
 /**
- * The place (a power of 10) up to which floats fix a root: the rounding its sides carry there (`numericScale`,
- * a few float precisions of it) over their slope. 0 where the slope can't be read.
+ * How far floats may put a refined root from the true one: the rounding its sides carry there (`numericScale`,
+ * `floatRounding` of it) over their slope. 0 where the slope can't be read.
  */
 function uncertaintyOf(root: Parts, sides: Sides, name: string, parameters: ReadonlyMap<string, Parts>): number {
 	const at = withRoot(parameters, name, root)
@@ -531,8 +566,7 @@ function uncertaintyOf(root: Parts, sides: Sides, name: string, parameters: Read
 	const ahead = differenceAt(sides, withRoot(parameters, name, { re: root.re + h, im: root.im }))
 	const behind = differenceAt(sides, withRoot(parameters, name, { re: root.re - h, im: root.im }))
 	const slope = ahead && behind ? size(minus(ahead, behind)) / (2 * h) : 0
-	if (!(slope > 0) || bound === 0) return 0
-	return 10 ** Math.ceil(Math.log10((divisorRounding * bound) / slope))
+	return slope > 0 ? (floatRounding * bound) / slope : 0
 }
 
 /** A numeric root as an answer holds it: a number, or a complex number. */
@@ -615,7 +649,8 @@ export function intervalsOf(sides: Sides, op: InequalityOperator, name: string):
 	for (let k = 0; k < points.length - 1; k++) {
 		const lo = points[k]
 		const hi = points[k + 1]
-		const inside = lo === Number.NEGATIVE_INFINITY ? (Number.isFinite(hi) ? hi - 1 : 0) : hi === Number.POSITIVE_INFINITY ? lo + 1 : (lo + hi) / 2
+		// Into an unbounded piece by its end's own size, as a point 1 past an end of 10⁸ is beside it.
+		const inside = lo === Number.NEGATIVE_INFINITY ? (Number.isFinite(hi) ? hi - Math.max(1, Math.abs(hi)) : 0) : hi === Number.POSITIVE_INFINITY ? lo + Math.max(1, Math.abs(lo)) : (lo + hi) / 2
 		if (holdsAt(inside)) add(lo, hi, true, true)
 		// The end itself, a root of the sides where no divisor is 0, holds for `<=` and `>=`.
 		if (Number.isFinite(hi) && !isPole(hi) && (op === '<=' || op === '>=')) add(hi, hi, false, false)
@@ -722,14 +757,14 @@ function fractionOf(tree: SymNode, names: readonly string[], name: string): Frac
 
 /**
  * The sign of the sides' difference at x, as written; null where it has no value there, or where it is
- * within the rounding it can carry (`noise` of `numericScale`, as `holds` would call it 0).
+ * within the rounding it can carry (`floatRounding` of `numericScale`), which could flip it.
  */
 function signOf(sides: Sides, name: string, x: number): number | null {
 	const at = new Map([[name, { re: x, im: 0 }]])
 	const value = differenceAt(sides, at)
 	if (!value || value.im !== 0) return null
 	const bound = (numericScale(sides.left, at) ?? 0) + (numericScale(sides.right, at) ?? 0)
-	return Math.abs(value.re) > noise * bound ? Math.sign(value.re) : null
+	return Math.abs(value.re) > floatRounding * bound ? Math.sign(value.re) : null
 }
 
 /*
@@ -792,6 +827,22 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
 		}
 		rows.push(row)
 	}
+	// nerdamer can leave a solution out (`{$x^2 == 10000000000001, $x + $y == 0}` gives one row of two, as its
+	// solve drops a root): a real row with its values' signs flipped that solves the system and no row lists is
+	// one, which joins the list where Newton's method places it there, and refuses the answer where it can't.
+	if (square) {
+		const listed = (point: number[]) => rows.some((row) => row.values.every((value, k) => Math.abs(value.re - point[k]) <= 1e-7 * Math.max(1, Math.abs(point[k]))))
+		for (const row of [...rows]) {
+			if (row.values.some((value) => value.im !== 0)) continue
+			for (const start of signFlips(row.values.map((value) => value.re))) {
+				if (listed(start) || !solvesWithinRounding(differences, names.length, start)) continue
+				const found = numericSystem(differences, names.length, [start])
+				const there = Array.isArray(found) && found.every((value, k) => Math.abs(value - start[k]) <= 1e-7 * Math.max(1, Math.abs(start[k])))
+				if (!there) throw new Error(`SOLVE can't place every solution of this system for ${names.map((name) => `$${name}`).join(', ')}.`)
+				rows.push({ values: found.map((re) => ({ re, im: 0 })), shown: found, placed: true })
+			}
+		}
+	}
 	const known = (row: Row): Scalar[] => {
 		const spread = spreads.get(row)
 		return spread ? row.shown.map((shown, k) => (typeof shown === 'number' && spread[k] > 0 ? roundedTo(shown, spread[k]) : shown)) : row.shown
@@ -807,6 +858,12 @@ export function systemSolutions(equations: readonly Sides[], names: readonly str
 	if (found === 'unplaced') throw new Error(`SOLVE can't place every solution of this system for ${unknowns}.`)
 	if (found) return [found]
 	throw new Error(`SOLVE couldn't find a solution of this system for ${unknowns}.`)
+}
+
+/** A point with every value's sign flipped, and with each one's alone: where a dropped conjugate solution lies. */
+function signFlips(point: readonly number[]): number[][] {
+	const flips = [point.map((value) => -value), ...point.map((_, k) => point.map((value, i) => (i === k ? -value : value)))]
+	return flips.filter((flip) => flip.some((value, i) => value !== point[i]))
 }
 
 /** A value rounded to the decimal place its uncertainty reaches: 0.000843432818855 placed 1.2e-10 apart is 0.000843433. */
@@ -858,7 +915,9 @@ function checkedRow(trees: SymNode[], equations: readonly Sides[], names: readon
 		const allowed = (k: number) => 1e-8 * Math.max(Math.abs(start[k]), Math.abs(found![k])) + noise * (numericScale(trees[k], samples) ?? 0)
 		// The row keeps its own values: refined, two exact rows closer than floats place a point can land on one.
 		if (found && found.every((value, k) => Math.abs(value - start[k]) <= allowed(k))) {
-			return { values: parts, shown: trees.map((tree, k) => shownRoot(tree, parts[k])), placed: false }
+			// Each value's text stands only within 8 digits of the point; past that it is shown as the point.
+			const faithful = (k: number) => Math.abs(found[k] - start[k]) <= 1e-8 * Math.max(Math.abs(start[k]), Math.abs(found[k]))
+			return { values: parts, shown: trees.map((tree, k) => (faithful(k) ? shownRoot(tree, parts[k]) : found[k])), placed: false }
 		}
 	}
 	const holdsAt = (values: ReadonlyMap<string, Parts>) => {
