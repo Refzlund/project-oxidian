@@ -24,7 +24,7 @@ import { dateValue, type DateValue } from '../value'
 
 /** A zone a note names. */
 export interface Zone {
-	/** The zone in `Intl`'s own spelling (`America/Los_Angeles`); null for a fixed offset. */
+	/** The zone's `Intl` name, as written (`America/Los_Angeles`); null for a fixed offset. */
 	readonly region: string | null
 	/** For a fixed offset: minutes east of UTC. Unused for a region. */
 	readonly offset: number
@@ -155,17 +155,16 @@ function formatterOf(region: string): Intl.DateTimeFormat {
 }
 
 /**
- * A region's name as the file keeps it, or null when `Intl` has no such zone: `Intl`'s spelling when that is the
- * name written in another letter case (`europe/copenhagen` is `Europe/Copenhagen`), else the name as written.
+ * A region's name exactly as written, or null when `Intl` has no such zone.
  *
- * → GOTCHA: engines differ in what they resolve an alias to. V8 (desktop, Android) turns `Europe/Kyiv` into
- *   `Europe/Kiev` and `Asia/Kolkata` into `Asia/Calcutta`; JavaScriptCore (iOS) keeps them. Taking the resolved
- *   name would save a different text on each device, so only a change of case is taken from it.
+ * → GOTCHA: never `Intl`'s own spelling of it. Engines resolve names differently: V8 (desktop, Android) turns
+ *   `Europe/Kyiv` into `Europe/Kiev` and `europe/kyiv` into `Europe/Kiev` too, where JavaScriptCore (iOS) gives
+ *   `Europe/Kyiv`. Any resolved spelling would save a different text on each device.
  */
 function knownRegion(name: string): string | null {
 	try {
-		const resolved = formatterOf(name).resolvedOptions().timeZone
-		return resolved.toLowerCase() === name.toLowerCase() ? resolved : name
+		formatterOf(name)
+		return name
 	} catch (error) {
 		// Intl's one answer to a name it doesn't know; the name is then simply not a zone.
 		if (error instanceof RangeError) return null
@@ -256,8 +255,8 @@ export function momentOf(value: DateValue, now: number, day?: number): number | 
 
 /**
  * A zoned date value as the clock of another zone shows the same moment. A time alone stays a time alone
- * when the other zone's clock is on the same date, and becomes a date and time when it isn't, so the day
- * it moved to is shown.
+ * when the other zone's clock is on today's date in its own zone, and becomes a date and time when it isn't
+ * (it crossed midnight, or arithmetic had already moved it off today), so the day it lands on is shown.
  * @param value - a date value with a zone (`zone`), which `momentOf` can read
  * @param now - the moment it is now, which gives a time alone its date
  * @returns the value in `target`'s clock, labelled for its date (`06:00 PDT`); null when `value` has no zone
@@ -265,11 +264,11 @@ export function momentOf(value: DateValue, now: number, day?: number): number | 
 export function inZone(value: DateValue, target: Zone, now: number): DateValue | null {
 	const zone = zoneOf(value)
 	if (!zone) return null
-	const wall = wallOf(value, zone, now)
-	const moment = momentOfWall(zone, wall)
+	const today = todayIn(zone, now)
+	const moment = momentOfWall(zone, wallOf(value, zone, now, today))
 	const there = moment + offsetMinutes(target, moment) * minuteMs
 	const label = labelAt(target, moment)
-	const sameDay = Math.floor(there / dayMs) === Math.floor(wall / dayMs)
+	const sameDay = Math.floor(serialOf(there)) === today
 	if (value.part === 'time' && sameDay) return dateValue((there - Math.floor(there / dayMs) * dayMs) / dayMs, 'time', label)
 	return dateValue(serialOf(there), 'datetime', label)
 }

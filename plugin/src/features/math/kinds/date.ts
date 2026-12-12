@@ -9,7 +9,7 @@
 	→ KEY: a date plus or minus days stays a date; a date minus a date is a plain number of days. Any
 	  other arithmetic reads the dates as their serials, as Sheets does.
 	→ KEY: a time a note writes with a zone (`15:00 CET`) keeps it (`DateValue.zone`): moving it by days keeps
-	  its zone and wall clock (one moved off its day is put on today, `anchoredOnToday`), and two zoned values
+	  its zone and wall clock (a time alone moved off its day keeps the days it moved, `shifted`), and two zoned values
 	  subtract and compare by the moments they mean (`zonedDifference`), never by their wall clocks. A zoned
 	  value moves only by a duration, and never meets a date with no zone: that one's clock is the device's.
 	→ NOTE: the written form is ISO (decision 7: the file means the same on every device). Cells show
@@ -82,8 +82,14 @@ export function dateText(value: DateValue, precise = false): string {
 	return value.zone === undefined ? text : `${text} ${value.zone}`
 }
 
-/** `dateText` without the zone. */
+/**
+ * `dateText` without the zone. A zoned time alone moved off its day (`23:00 CET + 2 hours`, serial 1.04) is
+ * written with the date it lands on from today in its zone (`2026-12-13 01:00`), so it says which day it is.
+ */
 function clockText(value: DateValue, precise: boolean): string {
+	const offDay = value.part === 'time' && value.zone !== undefined && (value.serial < 0 || value.serial >= 1)
+	const today = offDay ? todayInZoneOf(value, Date.now()) : null
+	if (today !== null) return clockText(dateValue(today + value.serial, 'datetime'), precise)
 	const at = moment(value.serial, precise)
 	if (value.part === 'date') return isoDate(Math.floor(value.serial))
 	if (value.part === 'time') return isoTime(at)
@@ -136,19 +142,6 @@ export function zonedDifference(a: DateValue, b: DateValue, now: number): number
 	return from === null || to === null ? null : (to - from) / msPerDay
 }
 
-/**
- * A zoned time alone that date arithmetic moved off its own day (`23:00 CET + 2 hours`), put on today's date in its
- * zone, so it means tomorrow at 01:00 rather than a day of 1899; any other value as it is.
- * @param before - the time before it was moved
- * @param after - what `dateOperate` made of it
- * @param now - the moment it is now, which gives the time its date
- */
-export function anchoredOnToday(before: DateValue, after: DateValue, now: number): DateValue {
-	if (before.zone === undefined || before.part !== 'time' || after.part !== 'datetime') return after
-	const today = todayInZoneOf(before, now)
-	return today === null ? after : dateValue(today + after.serial, 'datetime', after.zone)
-}
-
 /** The operators date arithmetic does. */
 export type DateOperator = '+' | '-' | '*' | '/' | '^' | '%'
 
@@ -171,7 +164,9 @@ export function dateOperate(op: DateOperator, a: DateValue | number, b: DateValu
  */
 function shifted(date: DateValue, days: number): DateValue {
 	const serial = date.serial + days
-	const leavesDay = date.part === 'time' && (serial < 0 || serial >= 1)
+	// A zoned time stays a time alone, its serial past 0 or 1 by the days it moved: its date is only known as
+	// "today in its zone", and two of them must keep their days apart (`zonedDifference`, `clockText`).
+	const leavesDay = date.part === 'time' && date.zone === undefined && (serial < 0 || serial >= 1)
 	const part = (date.part === 'date' && !Number.isInteger(serial)) || leavesDay ? 'datetime' : date.part
 	return dateValue(serial, part, date.zone)
 }

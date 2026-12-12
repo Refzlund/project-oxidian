@@ -19,7 +19,7 @@
 import { err } from '../sheets/engine/values'
 import type { CellError } from '../sheets/model'
 import { complexOperate } from './kinds/complex'
-import { anchoredOnToday, dateOperate, zonedDifference } from './kinds/date'
+import { dateOperate, zonedDifference } from './kinds/date'
 import { exactFromInteger, exactOperate, exactToNumber } from './kinds/exact'
 import { quantityInDays, quantityOperate } from './kinds/quantity'
 import { complex, type Complex, type DateValue, type Exact, type Rich, type Scalar } from './value'
@@ -89,7 +89,7 @@ function withDates(op: ArithmeticOperator, a: Operand, b: Operand): Scalar {
 
 /**
  * Arithmetic with a time that has a zone (`15:00 CET`): two of them subtract (by the moments they mean), and one
- * moves by a duration, put on today's date when that moves it off its own day. Anything else is refused: a plain
+ * moves by a duration, keeping the days it moved (`kinds/date.ts` `shifted`). Anything else is refused: a plain
  * number (`9:30 CET + 2 + 2`, which notes held as prose before times were read), and a date or time with no zone,
  * whose clock is the device's own.
  * @param zoned - the operand that has a zone
@@ -106,7 +106,7 @@ function withZonedTime(op: ArithmeticOperator, a: Operand, b: Operand, zoned: Da
 	// `dateOperate` moves it by `+` either way round and by time - duration, and answers null to anything else.
 	const moved = typeof durationDays === 'number' ? dateOperate(op, isKind(a, 'date') ? a : durationDays, isKind(b, 'date') ? b : durationDays) : null
 	if (moved === null || typeof moved === 'number') return err('#VALUE!', 'A time with a zone moves only by a duration, as in 15:00 CET + 2 hours.')
-	return anchoredOnToday(zoned, moved, now)
+	return moved
 }
 
 /** A date's partner as days: a number, an exact value's float, or a duration (`3 weeks` is 21); null otherwise. */

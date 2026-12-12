@@ -126,14 +126,41 @@ describe('forms', () => {
 		expect(value('2026-12-12 23:00 PST in JST')).toBe('2026-12-13 16:00 JST')
 	})
 
-	test('a time alone moved off its day by a duration is on today, never in 1899', () => {
+	test('a time alone moved off its day by a duration keeps the days it moved, from today, never in 1899', () => {
+		atTime('2026-12-12T23:30:00Z', () => {
+			// Paris is already on December 13.
+			expect(value('23:00 CET + 2 hours')).toBe('2026-12-14 01:00 CET')
+		})
 		atTime('2026-12-12T12:00:00Z', () => {
 			expect(value('23:00 CET + 2 hours')).toBe('2026-12-13 01:00 CET')
-			expect(value('23:00 CET + 2 hours in PST')).toBe('2026-12-12 16:00 PST')
+			// 01:00 tomorrow in Paris is still today, 16:00, in Los Angeles.
+			expect(value('23:00 CET + 2 hours in PST')).toBe('16:00 PST')
 			expect(value('01:00 CET - 2 hours in UTC')).toBe('2026-12-11 22:00 UTC')
 			expect(value('2 hours + 23:00 CET')).toBe('2026-12-13 01:00 CET')
 			expect(value('15:00 CET + 2 hours')).toBe('17:00 CET')
 		})
+	})
+
+	test('a time moved past midnight still follows the time it came from, at every hour of the day', () => {
+		const note = [
+			'**$start = 22:00 CET**',
+			'**$end = $start + 3 hours**',
+			'($end - $start) * 24 =',
+			'$end > $start =',
+			'($end - 16:00 PST) * 24 =',
+			'**$early = 01:00 CET - 2 hours**',
+			'(01:00 CET - $early) * 24 ='
+		].join('\n')
+		for (const now of ['2026-12-12T12:00:00Z', '2026-12-12T23:30:00Z']) {
+			atTime(now, () => {
+				expect(answers(note)).toEqual({
+					'($end - $start) * 24': '3',
+					'$end > $start': 'TRUE',
+					'($end - 16:00 PST) * 24': '0',
+					'(01:00 CET - $early) * 24': '2'
+				})
+			})
+		}
 	})
 
 	test('a time with a zone moves only by a duration: a plain number or another operator is refused', () => {
@@ -145,6 +172,7 @@ describe('forms', () => {
 		expect(result('9:30 CET * 2')).toEqual(refused)
 		expect(result('2 hours - 9:30 CET')).toEqual(refused)
 		expect(result('9:30 CET + 5 km')).toEqual(refused)
+		expect(result('17:00 CET + 08:00 PST')).toEqual({ error: expect.stringContaining('only subtract') })
 	})
 
 	test('a list converts element by element, and arithmetic keeps the zone', () => {
@@ -174,6 +202,7 @@ describe('forms', () => {
 				expect(value('17:00 CET <> 08:00 PST')).toBe('FALSE')
 				// A time alone beside a dated one is on that one's date.
 				expect(value('(2026-07-01 17:00 CET - 08:00 PST) * 24')).toBe('0')
+				expect(value('(08:00 PDT - 2026-07-01 17:00 CET) * 24')).toBe('0')
 			})
 		}
 	})
@@ -223,11 +252,11 @@ describe('zones', () => {
 		expect(value('2026-07-15 12:00 UTC in GMT')).toBe('2026-07-15 12:00 GMT')
 	})
 
-	test('a zone name keeps its spelling, but for its letter case, on every engine', () => {
-		// V8 resolves Europe/Kyiv to Europe/Kiev; JavaScriptCore keeps it. The file keeps what was written.
+	test('a zone name keeps its spelling exactly as written, whatever the engine resolves it to', () => {
+		// V8 resolves Europe/Kyiv, and europe/kyiv, to Europe/Kiev; JavaScriptCore to Europe/Kyiv. The file keeps what was written.
 		expect(zoneNamed('Europe/Kyiv')?.text).toBe('Europe/Kyiv')
 		expect(zoneNamed('Asia/Kolkata')?.text).toBe('Asia/Kolkata')
-		expect(zoneNamed('europe/copenhagen')?.text).toBe('Europe/Copenhagen')
+		expect(zoneNamed('europe/copenhagen')?.text).toBe('europe/copenhagen')
 	})
 
 	test('a zone this device does not know says so', () => {
