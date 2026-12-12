@@ -146,8 +146,8 @@ function resizeReference(view: EditorView, el: HTMLElement, raw: string, size: R
 	})
 }
 
-/** The orange answer after `=`, as text or typeset maths. Clicking it writes it into the note; Alt-clicking writes it as LaTeX. */
-class AnswerWidget extends WidgetType {
+/** The orange answer after `=`, as text or typeset maths. Clicking it writes it into the note; Alt-clicking writes it as LaTeX. (Exported for tests.) */
+export class AnswerWidget extends WidgetType {
 	constructor(
 		private readonly answer: Answer,
 		private readonly text: string,
@@ -160,11 +160,13 @@ class AnswerWidget extends WidgetType {
 	}
 
 	eq(other: AnswerWidget) {
+		// The jobs too: the same answer from other inputs (`$a` now -3, not 3) has other steps on hover.
 		return (
 			other.text === this.text &&
 			other.latex === this.latex &&
 			other.writesLatex === this.writesLatex &&
-			other.answer.query.answerAt === this.answer.query.answerAt
+			other.answer.query.answerAt === this.answer.query.answerAt &&
+			valueKey(other.answer.jobs) === valueKey(this.answer.jobs)
 		)
 	}
 
