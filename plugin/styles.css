@@ -4780,3 +4780,230 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 .oxidian-drawing-table-style-host {
 	display: contents;
 }
+
+
+/* PDFs: Oxidian's PDF view (`features/pdf`), the drawing editor over the PDF's pages. */
+.oxidian-pdf-editor {
+	position: relative;
+	width: 100%;
+	height: 100%;
+}
+
+/* Opening, a password, downloading or an error: said in the pane, the editor hidden until the pages are there. */
+.oxidian-pdf-status {
+	display: none;
+}
+
+.oxidian-pdf-view.is-waiting .oxidian-pdf-editor {
+	visibility: hidden;
+}
+
+.oxidian-pdf-view.is-waiting .oxidian-pdf-status {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--size-4-3);
+	padding: var(--size-4-8);
+	color: var(--text-muted);
+	text-align: center;
+}
+
+.oxidian-pdf-password {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--size-4-3);
+}
+
+.oxidian-pdf-password input {
+	width: min(280px, 80vw);
+}
+
+.oxidian-pdf-status-actions {
+	display: flex;
+	gap: var(--size-4-2);
+}
+
+/* The pages (`render/page-layer.ts`): one world, moved by the editor's camera; only pages near the view exist. */
+.oxidian-pdf-pages {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.oxidian-pdf-world {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+}
+
+.oxidian-pdf-page {
+	position: absolute;
+	background: var(--oxidian-pdf-paper);
+	box-shadow: 0 0 0 1px var(--background-modifier-border), var(--shadow-s);
+}
+
+.oxidian-pdf-canvas,
+.oxidian-pdf-pictures {
+	position: absolute;
+	display: block;
+}
+
+/* The page's look (Theme colours, Sepia) is one SVG filter, so changing it never draws the page again. */
+.oxidian-pdf-canvas {
+	filter: var(--oxidian-pdf-filter);
+}
+
+/* Pictures drawn again over their areas keep their colours, in Theme mode only. */
+.oxidian-pdf-pages:not([data-mode='theme']) .oxidian-pdf-pictures {
+	display: none;
+}
+
+.oxidian-pdf-filters {
+	position: absolute;
+	width: 0;
+	height: 0;
+}
+
+/* PDF.js's text layer, at one world unit per point; it takes presses only while text is being selected. */
+.oxidian-pdf-text {
+	--total-scale-factor: 1;
+	--scale-round-x: 1px;
+	--scale-round-y: 1px;
+	pointer-events: none;
+}
+
+.oxidian-pdf-pages.is-selecting-text .oxidian-pdf-text {
+	pointer-events: auto;
+}
+
+.oxidian-pdf-text ::selection {
+	background: var(--text-selection);
+}
+
+.oxidian-pdf-text[data-main-rotation='90'] {
+	transform: rotate(90deg) translateY(-100%);
+}
+
+.oxidian-pdf-text[data-main-rotation='180'] {
+	transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.oxidian-pdf-text[data-main-rotation='270'] {
+	transform: rotate(270deg) translateX(-100%);
+}
+
+/* Find's matches; the current one stands out (and doesn't rely on colour alone: it's outlined). */
+.oxidian-pdf-marks {
+	position: absolute;
+	inset: 0;
+}
+
+.oxidian-pdf-mark {
+	position: absolute;
+	border-radius: 1px;
+	background: rgba(var(--color-yellow-rgb), 0.35);
+}
+
+.oxidian-pdf-mark.is-current {
+	background: rgba(var(--color-orange-rgb), 0.45);
+	outline: 1.5px solid var(--color-orange);
+}
+
+.oxidian-pdf-editor.is-over-link :is(svg, .oxidian-drawing-editor) {
+	cursor: pointer !important;
+}
+
+/* The page field and find, on one line with the editor's zoom; find's bar below them. */
+.oxidian-pdf-view .oxidian-drawing-corner.is-top-center {
+	flex-direction: row;
+	flex-wrap: wrap;
+	justify-content: center;
+	max-width: 60%;
+}
+
+.oxidian-pdf-top {
+	position: absolute;
+	top: var(--size-4-2);
+	left: 50%;
+	z-index: 3;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	transform: translateX(-50%);
+}
+
+.oxidian-pdf-controls,
+.oxidian-pdf-page-label {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.oxidian-pdf-page-label {
+	gap: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-pdf-page-field {
+	min-width: 3ch;
+	height: 28px;
+	padding: 2px 4px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-pdf-controls .clickable-icon,
+.oxidian-pdf-find .clickable-icon,
+.oxidian-pdf-display {
+	/* Big enough to hit with a finger or a shaky hand (WCAG 2.5.8). */
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+.oxidian-pdf-controls .clickable-icon.is-active {
+	color: var(--interactive-accent);
+}
+
+.oxidian-pdf-find {
+	display: flex;
+	/* Its own line, under the page field and the zoom. */
+	order: 1;
+	flex-basis: 100%;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+}
+
+.oxidian-pdf-find-field {
+	min-width: 0;
+	flex: 1;
+}
+
+.oxidian-pdf-find-count {
+	min-width: 7ch;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+/* Reads the theme's colours as concrete values for the pages' filter. */
+.oxidian-pdf-probe {
+	position: absolute;
+	visibility: hidden;
+	pointer-events: none;
+}
+

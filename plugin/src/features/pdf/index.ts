@@ -1,0 +1,69 @@
+import { TFile } from 'obsidian'
+import type OxidianPlugin from '../../main'
+import { registerNoteKind, type KindModes } from '../../shared/view-switch'
+import { statusBarHidingViews } from '../drawings/status-bar'
+import { closeDocuments } from './render/pdfjs'
+import { PdfView, pdfViewType } from './view/pdf-view'
+import { registerMemoryStore } from './view/view-memory'
+
+/**
+ * PDFs (the PDFs epic): `.pdf` files open in Oxidian's PDF view, the drawing editor over the pages, while
+ * `pdf.enabled` is on; otherwise, and per pane on request, in Obsidian's own viewer.
+ */
+export function registerPdf(plugin: OxidianPlugin): void {
+	const { app } = plugin
+	const enabled = () => plugin.settings.data.pdf.enabled
+	// Last out: open documents close once every view has let go of them.
+	plugin.register(closeDocuments)
+	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
+	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
+	let modes: KindModes | null = null
+	plugin.registerView(pdfViewType, (leaf) => new PdfView(leaf, plugin, { openOriginal: (l) => modes?.openOriginal(l) }))
+	modes = registerNoteKind(plugin, {
+		viewType: pdfViewType,
+		label: 'PDF',
+		icon: 'lucide-file-text',
+		from: 'pdf',
+		extension: 'pdf',
+		openLabel: 'Open in Oxidian',
+		fallBack: true,
+		matches: () => true,
+		enabled
+	})
+	const switcher = modes
+	registerMemoryStore(plugin)
+	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).
+	statusBarHidingViews.add(pdfViewType)
+	plugin.register(() => statusBarHidingViews.delete(pdfViewType))
+
+	plugin.addCommand({
+		id: 'open-pdf-in-obsidian',
+		name: 'Open PDF in Obsidian’s viewer',
+		checkCallback: (checking) => {
+			const view = app.workspace.getActiveViewOfType(PdfView)
+			if (!view) return false
+			if (!checking) switcher.openOriginal(view.leaf)
+			return true
+		}
+	})
+	plugin.addCommand({
+		id: 'open-pdf-in-oxidian',
+		name: 'Open PDF in Oxidian',
+		checkCallback: (checking) => {
+			const leaf = app.workspace.getMostRecentLeaf()
+			const file = (leaf?.view as { file?: TFile | null } | undefined)?.file ?? null
+			if (!leaf || leaf.view.getViewType() !== 'pdf' || !switcher.isKind(file)) return false
+			if (!checking) switcher.openAsKind(leaf)
+			return true
+		}
+	})
+	plugin.registerEvent(
+		app.workspace.on('file-menu', (menu, file, _source, leaf) => {
+			if (!leaf || !(file instanceof TFile) || file.extension !== 'pdf') return
+			if (leaf.view instanceof PdfView)
+				menu.addItem((item) => item.setTitle('Open in Obsidian’s viewer').setIcon('lucide-file-text').setSection('pane').onClick(() => switcher.openOriginal(leaf)))
+			else if (leaf.view.getViewType() === 'pdf' && switcher.isKind(file))
+				menu.addItem((item) => item.setTitle('Open in Oxidian').setIcon('lucide-file-text').setSection('pane').onClick(() => switcher.openAsKind(leaf)))
+		})
+	)
+}
