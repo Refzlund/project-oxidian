@@ -133,8 +133,10 @@ describe('in a note', () => {
 	})
 
 	test('no steps when the answer isn’t the function’s, or the function has no steps for it', async () => {
-		const { answers } = await evaluated('EXPAND(($x + 2)^2) + 1 =\n\nFACTOR($x^2 + 1) =\n\n2 + 2 =')
-		expect(answers.map(answerHover)).toEqual([null, null, null])
+		const { answers } = await evaluated('EXPAND(($x + 2)^2) + 1 =\n\nFACTOR($x^2 + 1) =\n\n2 + 2 =\n\nSUBS(EXPAND(($x + 2)^2), $x, 1) =')
+		// (The last uses EXPAND's answer on the way, but its own answer, 9, isn't EXPAND's.)
+		expect(answers.map((answer) => 'value' in answer.result)).toEqual([false, true, true, true])
+		expect(answers.map(answerHover)).toEqual([null, null, null, null])
 	})
 
 	test('inside a function another worked out first: the outer one’s steps, from its worked-out argument', async () => {

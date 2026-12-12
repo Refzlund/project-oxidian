@@ -108,6 +108,13 @@ describe('factoring (FACTOR)', () => {
 		])
 	})
 
+	test('candidates that aren’t roots are passed over', () => {
+		// ($x - 2)($x - 3)($x + 4): ±1 come first and aren't roots.
+		expect(lines('nerdamer.factor', '$x^3 - $x^2 - 14 * $x + 24')?.[1]).toBe(
+			'= ($x - 2)($x^2 + $x - 12)   ($x = 2 makes it 0, so $x - 2 is a factor: divide by it)'
+		)
+	})
+
 	test('a whole number into primes', () => {
 		expect(lines('nerdamer.factor', '12')).toEqual([
 			'12',
@@ -138,6 +145,16 @@ describe('SIMPLIFY, CANCEL and COLLECT', () => {
 			'= ($x - 2) / ($x + 2)   (Cancel the common factor $x + 2, where it isn’t 0)'
 		])
 		expect(lines('nerdamer.cancel', '(2 * $x + 2) / (4 * $x + 4)')?.slice(-1)).toEqual(['= 1/2   (Work out the number)'])
+	})
+
+	test('what is left kept factored when the answer keeps it so', () => {
+		expect(lines('nerdamer.simplify', '(($x + 1)^2 * ($x - 2)) / (($x + 1) * ($x - 3))')?.at(-1)).toBe(
+			'= ($x + 1)($x - 2) / ($x - 3)   (Cancel the common factor $x + 1, where it isn’t 0)'
+		)
+		expect(lines('nerdamer.simplify', '2 * $x + 2 + (4 * $x + 4)')?.slice(-2)).toEqual([
+			'= 6 $x + 6   (Collect like terms)',
+			'= 6($x + 1)   (Take out the common factor 6)'
+		])
 	})
 
 	test('like terms collected; terms grouped by an unknown’s powers', () => {
@@ -188,6 +205,11 @@ describe('checking a step with numbers', () => {
 		expect(sameValue(tree('$x - $y'), tree('$y - $x'))).toBe('different')
 		// True only where $x >= 0: one side has no value at the negative sample points.
 		expect(sameValue(tree('SQRT($x)^2'), tree('$x'))).toBe('different')
+	})
+
+	test('a difference far below what a step could show still counts', () => {
+		expect(sameValue(tree('$x'), tree('$x * 1.00001'))).toBe('different')
+		expect(sameValue(tree('$x + 1'), tree('$x + 1.000001'))).toBe('different')
 	})
 
 	test('what it can’t work out is unknown, never equal', () => {

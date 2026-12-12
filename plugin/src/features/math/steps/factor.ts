@@ -183,7 +183,7 @@ function termRoot(term: Term): Term | null {
 function differenceOfSquares(terms: readonly Term[]): Split | null {
 	if (terms.length !== 2) return null
 	const [first, second] = terms
-	if (isNegative(first.coefficient) || !isNegative(second.coefficient)) return null
+	// (A negative first term, or a positive second, has no root here: `termRoot` takes positive terms only.)
 	const a = termRoot(first)
 	const b = termRoot({ ...second, coefficient: negative(second.coefficient) })
 	if (!a || !b) return null
