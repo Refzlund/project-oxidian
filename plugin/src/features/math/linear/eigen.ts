@@ -13,10 +13,11 @@
 	  eigenvector is found by back substitution in T (as LAPACK's ZTREVC does). A real matrix's complex
 	  eigenvalues come in conjugate pairs.
 
-	→ KEY: a part of an answer that is rounding (below `realTolerance` of the matrix's size; of 1 in a unit
-	  vector) is 0. So a real matrix's real eigenvalue has no imaginary part and its eigenvector is real
-	  (`unitVector` says how far that was measured), and `EIGENVALUES({2, 0; 0, 3})` is 2 and 3, not
-	  2 + 1E-17i.
+	→ KEY: a part that is rounding is 0: below 64 machine epsilons of the matrix's size, which no backward-
+	  stable method resolves (so `EIGENVALUES({1, 2, 3; 4, 5, 6; 7, 8, 9})` has 0, not 1.6E-16, while
+	  `{1E6, 0; 0, 1E-7}` keeps its 1E-7), and for a real matrix's eigenvalue an imaginary part below 1E-12 of
+	  it, which complex QR steps leave in real eigenvalues.
+	→ KEY: a real matrix's real eigenvalue has a real eigenvector (`realEigenvectors`), as NumPy gives.
 	→ GOTCHA: a matrix without enough independent eigenvectors (`{1, 1; 0, 1}`, "defective") gives columns
 	  that repeat, as LAPACK and NumPy do: there is no eigenvector to give.
 	→ NOTE: each vector's sign (its phase, for complex ones) is chosen so its largest entry is real and
@@ -52,9 +53,6 @@ export interface Eigen {
 /** Machine epsilon: the gap between 1 and the next float. */
 const epsilon = Number.EPSILON
 
-/** How small a part is, next to the matrix's size, before it counts as rounding (see the header). */
-const realTolerance = 1e-12
-
 /** Shifted QR steps allowed per eigenvalue before the matrix counts as not converging. */
 const stepsPerValue = 60
 
@@ -67,7 +65,7 @@ export function eigen(matrix: Pair[][]): Eigen | null {
 	const symmetric = real && matrix.every((row, i) => row.every((value, j) => value.re === matrix[j][i].re))
 	const found = symmetric ? jacobi(matrix.map((row) => row.map((value) => value.re))) : schur(matrix)
 	if (!found) return null
-	return tidy(found, frobenius(matrix))
+	return tidy(found, frobenius(matrix), real)
 }
 
 /*
@@ -257,29 +255,103 @@ function schurVector(t: Pair[][], q: Pair[][], k: number): Pair[] {
 	──────────────────────────────
 */
 
+/** How far rounding reaches, in machine epsilons of the matrix's size: a part below it is 0, as no backward-stable method resolves less. */
+const noiseEpsilons = 64
+
 /**
- * The eigenvalues ordered, each vector of length 1 with its largest entry real and positive, and rounding
- * set to 0 (the header's rules).
- * @param size - the matrix's Frobenius norm, which an eigenvalue's rounding is measured against
+ * How large an imaginary part complex QR steps may leave in a real matrix's real eigenvalue, next to the matrix's
+ * size: more than `noiseEpsilons` allows, as an eigenvalue's own conditioning magnifies its rounding.
  */
-function tidy({ values, vectors }: Eigen, size: number): Eigen {
-	const tolerance = realTolerance * (size || 1)
-	const pairs = values.map((value, i) => ({ value: pair(rounding(value.re, tolerance), rounding(value.im, tolerance)), vector: unitVector(vectors[i]) }))
-	// Real parts this close count as equal, so 1 − i, 1 and 1 + i keep that order: rounding can leave the real
-	// one at 0.9999999999999999, which would otherwise seat it before 1 − i.
-	const sameRealPart = 1e-9 * (size || 1)
-	pairs.sort((a, b) => (Math.abs(a.value.re - b.value.re) > sameRealPart ? a.value.re - b.value.re : a.value.im - b.value.im))
-	return { values: pairs.map((entry) => entry.value), vectors: pairs.map((entry) => entry.vector) }
+const imaginaryRounding = 1e-12
+
+/** How close two real parts may be, relative to themselves (plus rounding), and still count as the same. */
+const sameRealPart = 1e-9
+
+/** How long a part of a real eigenvector must stay, out of 1, once a group's earlier vectors are taken out of it, to count as new. */
+const independent = 1e-6
+
+/** An eigenvalue with its eigenvector, while the answer is tidied. */
+interface EigenPair {
+	value: Pair
+	vector: Pair[]
+}
+
+/**
+ * The eigenvalues ordered, rounding set to 0, a real matrix's real eigenvalues given real eigenvectors, and each
+ * vector of length 1 with its largest entry real and positive (the header's rules).
+ * @param size - the matrix's Frobenius norm, which an eigenvalue's rounding is measured against
+ * @param real - whether the matrix is real
+ */
+function tidy({ values, vectors }: Eigen, size: number, real: boolean): Eigen {
+	const scale = size || 1
+	const noise = noiseEpsilons * epsilon * scale
+	const pairs: EigenPair[] = values.map((value, i) => ({
+		value: pair(rounding(value.re, noise), rounding(value.im, imaginaryRounding * scale)),
+		vector: vectors[i]
+	}))
+	// Real parts within rounding of each other count as equal, so 1 − i, 1 and 1 + i keep that order: rounding can
+	// leave the real one at 0.9999999999999998, which would otherwise seat it before 1 − i.
+	pairs.sort((a, b) => (sameReal(a.value.re, b.value.re, noise) ? a.value.im - b.value.im : a.value.re - b.value.re))
+	if (real) realEigenvectors(pairs, noise)
+	return { values: pairs.map((entry) => entry.value), vectors: pairs.map((entry) => unitVector(entry.vector)) }
 }
 
 /** A part that is rounding next to a tolerance, as 0. */
 const rounding = (part: number, tolerance: number): number => (Math.abs(part) <= tolerance ? 0 : part)
 
+/** Whether two real parts count as the same: within `sameRealPart` of the larger, plus rounding. */
+const sameReal = (a: number, b: number, noise: number): boolean => Math.abs(a - b) <= sameRealPart * Math.max(Math.abs(a), Math.abs(b)) + noise
+
 /**
- * A vector scaled to length 1 with its largest entry real and positive. Parts that are rounding next to 1
- * become 0, which is what makes a real eigenvalue's eigenvector real: the imaginary parts complex QR steps
- * leave in it measured below 4E-15 over 3,000 random integer matrices, far under `realTolerance`.
+ * Gives a real matrix's real eigenvalues real eigenvectors. Complex QR steps can return a genuinely complex
+ * combination from a real eigenspace (where an eigenvalue repeats beside a complex pair), not just rounding.
+ * For a real λ of a real A, Av = λv holds for v's real part and its imaginary part alike, so the parts span the
+ * eigenspace: each group of equal real eigenvalues gets an orthonormal basis of its vectors' parts (largest
+ * first), one vector per member; a defective group, with fewer independent parts than members, repeats its last.
+ * Changes the pairs' vectors; the pairs must be ordered, so equal eigenvalues are next to each other.
  */
+function realEigenvectors(pairs: EigenPair[], noise: number): void {
+	let start = 0
+	while (start < pairs.length) {
+		let end = start + 1
+		const value = pairs[start].value
+		if (value.im !== 0) {
+			start = end
+			continue
+		}
+		while (end < pairs.length && pairs[end].value.im === 0 && sameReal(value.re, pairs[end].value.re, noise)) end++
+		const basis = realBasis(pairs.slice(start, end).map((entry) => entry.vector))
+		for (let i = start; i < end; i++) pairs[i].vector = basis[Math.min(i - start, basis.length - 1)].map((entry) => pair(entry))
+		start = end
+	}
+}
+
+/**
+ * An orthonormal basis of vectors' real and imaginary parts, each part measured against its vector's length,
+ * the longest first (Gram–Schmidt), up to one vector per vector given. Never empty: one part of a vector is at
+ * least 1/√2 of it.
+ */
+function realBasis(vectors: Pair[][]): number[][] {
+	const parts = vectors.flatMap((vector) => {
+		const length = Math.hypot(...vector.map(modulus)) || 1
+		return [vector.map((entry) => entry.re / length), vector.map((entry) => entry.im / length)]
+	})
+	parts.sort((a, b) => Math.hypot(...b) - Math.hypot(...a))
+	const basis: number[][] = []
+	for (const part of parts) {
+		if (basis.length === vectors.length) break
+		const rest = [...part]
+		for (const kept of basis) {
+			const along = kept.reduce((total, entry, i) => total + entry * rest[i], 0)
+			for (let i = 0; i < rest.length; i++) rest[i] -= along * kept[i]
+		}
+		const length = Math.hypot(...rest)
+		if (length > independent) basis.push(rest.map((entry) => entry / length))
+	}
+	return basis
+}
+
+/** A vector scaled to length 1 with its largest entry real and positive, and parts that are rounding next to 1 as 0. */
 function unitVector(vector: Pair[]): Pair[] {
 	const largest = Math.max(...vector.map(modulus))
 	// The first entry within rounding of the largest, so noise between two equal entries can't swap which leads.
@@ -287,5 +359,6 @@ function unitVector(vector: Pair[]): Pair[] {
 	const phase = scaled(conjugate(lead), 1 / (modulus(lead) || 1))
 	const turned = vector.map((value) => times(value, phase))
 	const length = Math.hypot(...turned.map(modulus)) || 1
-	return turned.map((value) => pair(rounding(value.re / length, realTolerance), rounding(value.im / length, realTolerance)))
+	const noise = noiseEpsilons * epsilon
+	return turned.map((value) => pair(rounding(value.re / length, noise), rounding(value.im / length, noise)))
 }

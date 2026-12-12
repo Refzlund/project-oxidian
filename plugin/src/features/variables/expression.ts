@@ -353,8 +353,8 @@ export function formatValue(value: unknown): string {
 export function formatAnswer(value: unknown): string {
 	const rows = Array.isArray(value) && value.length > 1 && value.every(Array.isArray) ? (value as unknown[][]) : null
 	if (!rows) return formatValue(value)
-	// Text is quoted so the literal reads back with it as text, not as a variable or a word.
-	const element = (cell: unknown) => (typeof cell === 'string' ? `"${cell}"` : formatValue(cell))
+	// Text is quoted (its `"` and `\` escaped, as note maths reads them) so the literal reads back with it as text.
+	const element = (cell: unknown) => (typeof cell === 'string' ? `"${cell.replace(/["\\]/g, '\\$&')}"` : formatValue(cell))
 	return `{${rows.map((row) => row.map(element).join(', ')).join('; ')}}`
 }
 

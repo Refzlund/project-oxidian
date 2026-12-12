@@ -30,10 +30,13 @@ import { complexField, entryOf, fieldFor, inField, matrixAnswer, realField, type
 import { qr } from '../linear/qr'
 import { conjugate, pair, plus, times, type Pair } from '../linear/rotation'
 import { svd } from '../linear/svd'
-import { complex, type Exact } from '../value'
+import { complex, gcd, type Exact } from '../value'
 
-/** The most rows or columns QR, SVD and the eigenvalues take: larger would freeze typing (see the header). */
-export const maxIterativeSize = 100
+/**
+ * The most rows or columns QR, SVD, the eigenvalues and NORM's 2-norm take: larger would freeze typing (see the
+ * header). Measured at 100 × 100, a non-symmetric EIGENVALUES took 387 ms; the cost grows as n³, so 50 is about 50 ms.
+ */
+export const maxIterativeSize = 50
 
 /*
 	──────────────────────────────
@@ -66,9 +69,11 @@ function squareArgument(value: Value, fn: string, position = 1): Entries | CellE
 	return matrix
 }
 
-/** A vector argument: its elements in order, and whether it was written as a column. */
+/** A vector argument. */
 interface Vector {
+	/** Its elements, in order. */
 	entries: Entry[]
+	/** Whether it was written as a column (CROSS answers in the same orientation). */
 	column: boolean
 }
 
@@ -103,7 +108,7 @@ function listed(parts: readonly string[]): string {
 	return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} or ${quoted[quoted.length - 1]}`
 }
 
-/** `#VALUE!` for a matrix the iterative decompositions won't take while typing (`maxIterativeSize`). */
+/** `#NUM!` for a matrix the iterative decompositions won't take while typing (`maxIterativeSize`), else null. */
 function tooLarge(matrix: Entries, fn: string): CellError | null {
 	if (matrix.length <= maxIterativeSize && matrix[0].length <= maxIterativeSize) return null
 	return err(
@@ -195,6 +200,20 @@ function matmul(args: Value[]): Value {
 	)
 }
 
+/**
+ * How much work MPOWER does while a note is typed, in multiplications of two numbers: n³ per matrix product,
+ * two products per bit of the power. About 100 ms of plain numbers (measured: 2E7 took 245 ms); past it the
+ * answer is `#NUM!`.
+ */
+const maxPowerWork = 8_000_000
+
+/**
+ * How much work an exact MPOWER does (`exactPowerWork`), about 25 ms at most as measured; past it, or past
+ * `maxExactBits` in its answer's numbers, the power is worked out in decimals instead, as any other answer is
+ * (Math Q5).
+ */
+const maxExactPowerWork = 5_000_000
+
 /** MPOWER: a square matrix to a whole power, by repeated squaring; a negative power is of the inverse. */
 function mpower(args: Value[]): Value {
 	const matrix = squareArgument(args[0], 'MPOWER')
@@ -202,31 +221,48 @@ function mpower(args: Value[]): Value {
 	const power = toNumber(toScalar(args[1]), 'MPOWER', 2)
 	if (isCellError(power)) return power
 	if (!Number.isSafeInteger(power)) return err('#NUM!', `Function MPOWER parameter 2 must be a whole number. It is ${power}.`)
+	const size = matrix.length
+	const steps = 2 * Math.ceil(Math.log2(Math.abs(power) + 1))
+	if (size ** 3 * steps > maxPowerWork) {
+		return err('#NUM!', `Function MPOWER: a ${size} × ${size} matrix to the power ${power} is too much work to do while a note is typed.`)
+	}
 
-	return inItsField([matrix], (field, base) => {
-		// An exact power whose numbers would grow past what is worked out while typing is a decimal one.
-		if (field.kind === 'exact' && exactPowerBits(base as unknown as Exact[][], power) > maxExactBits)
-			return powerOf(realField, inField(realField, matrix), power)
-		return powerOf(field, base, power)
+	return inItsField([matrix], (field, read) => {
+		const base = power < 0 ? inverse(field, read) : read
+		if (!base) return err('#NUM!', 'Function MPOWER: the matrix is singular, so it has no negative powers.')
+		// Measured on the matrix actually powered: an inverse's fractions carry the determinant in their denominators.
+		if (field.kind === 'exact' && exactPowerWork(base as unknown as Exact[][], Math.abs(power), steps) > maxExactPowerWork) {
+			return powerOf(
+				realField,
+				(base as unknown as Exact[][]).map((row) => row.map(exactToNumber)),
+				Math.abs(power)
+			)
+		}
+		return powerOf(field, base, Math.abs(power))
 	})
 }
 
-/** A rough bound on the bits an exact matrix power's numbers reach: each multiplication adds an entry's bits and the size's. */
-function exactPowerBits(matrix: Exact[][], power: number): number {
-	const widest = Math.max(...matrix.flat().map((value) => Math.max(bitLength(value.num), bitLength(value.den))))
-	return (widest + Math.log2(matrix.length) + 1) * Math.abs(power)
+/**
+ * The work of an exact power (`maxExactPowerWork`'s measure), or Infinity when its numbers would pass
+ * `maxExactBits`. Written as M / d, d the lcm of its denominators and M whole, the matrix to the power p is
+ * Mᵖ / dᵖ, whose numbers have at most p · (log₂ n + bits of M's largest + bits of d) bits. Each of the n³
+ * products per step costs about their 64-bit words; with fractions, about their square, as every step
+ * reduces them by a gcd (the cost the inverse's denominators brought: 19 s for a 5 × 5 to the power −6000).
+ */
+function exactPowerWork(matrix: Exact[][], power: number, steps: number): number {
+	const common = matrix.flat().reduce((lcm, value) => (lcm / gcd(lcm, value.den)) * value.den, 1n)
+	const widest = Math.max(...matrix.flat().map((value) => bitLength((value.num * common) / value.den)))
+	const bits = power * (Math.log2(matrix.length) + widest + bitLength(common))
+	if (bits > maxExactBits) return Number.POSITIVE_INFINITY
+	const words = bits / 64
+	return matrix.length ** 3 * steps * (common === 1n ? words : words ** 2)
 }
 
-/** A square matrix to a whole power in a field, as an answer; `#NUM!` for a negative power of a singular matrix. */
+/** A square matrix to a whole power of at least 0 in a field, by repeated squaring, as an answer. */
 function powerOf<T>(field: Field<T>, matrix: T[][], power: number): Value {
 	let base = matrix
-	if (power < 0) {
-		const inverted = inverse(field, matrix)
-		if (!inverted) return err('#NUM!', 'Function MPOWER: the matrix is singular, so it has no negative powers.')
-		base = inverted
-	}
 	let result = identity(field, matrix.length)
-	for (let left = Math.abs(power); left > 0; left = Math.floor(left / 2)) {
+	for (let left = power; left > 0; left = Math.floor(left / 2)) {
 		if (left % 2 === 1) result = multiply(field, result, base)
 		if (left > 1) base = multiply(field, base, base)
 	}

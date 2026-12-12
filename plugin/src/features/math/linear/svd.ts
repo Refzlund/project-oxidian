@@ -36,11 +36,17 @@ const maxSweeps = 60
  * @returns null when the rotations don't converge, which no matrix met in testing does
  */
 export function svd(matrix: number[][]): SVD | null {
+	let found: SVD | null
 	if (matrix.length < matrix[0].length) {
 		// Aᵀ = U S Vᵀ, so A = V S Uᵀ.
-		const turned = svd(matrix[0].map((_, col) => matrix.map((row) => row[col])))
-		return turned && { u: turned.v, values: turned.values, v: turned.u }
-	}
+		const turned = tall(matrix[0].map((_, col) => matrix.map((row) => row[col])))
+		found = turned && { u: turned.v, values: turned.values, v: turned.u }
+	} else found = tall(matrix)
+	return found && signed(found)
+}
+
+/** The decomposition of a matrix with at least as many rows as columns, before the sign rule. */
+function tall(matrix: number[][]): SVD | null {
 	const rows = matrix.length
 	const cols = matrix[0].length
 	const u = matrix.map((row) => [...row])
@@ -56,16 +62,22 @@ export function svd(matrix: number[][]): SVD | null {
 	const right: number[][] = []
 	for (const col of order) {
 		const length = lengths[col] > tolerance ? lengths[col] : 0
-		const uColumn = length > 0 ? u.map((row) => row[col] / length) : completion(left, rows)
-		const vColumn = v.map((row) => row[col])
-		// The sign rule in the header: V's largest entry positive, the first of equals.
-		const largest = Math.max(...vColumn.map(Math.abs))
-		const flip = (vColumn.find((value) => Math.abs(value) >= largest * (1 - 1e-9)) ?? 1) < 0 ? -1 : 1
 		values.push(length)
-		left.push(uColumn.map((value) => value * flip + 0))
-		right.push(vColumn.map((value) => value * flip + 0))
+		left.push(length > 0 ? u.map((row) => row[col] / length) : completion(left, rows))
+		right.push(v.map((row) => row[col]))
 	}
 	return { u: columnsToMatrix(left, rows), values, v: columnsToMatrix(right, cols) }
+}
+
+/** The sign rule in the header: each column of V has its largest entry positive (the first of equals), U's column flipping with it. */
+function signed({ u, values, v }: SVD): SVD {
+	const flips = values.map((_, col) => {
+		const column = v.map((row) => row[col])
+		const largest = Math.max(...column.map(Math.abs))
+		return (column.find((value) => Math.abs(value) >= largest * (1 - 1e-9)) ?? 1) < 0 ? -1 : 1
+	})
+	const flipped = (matrix: number[][]) => matrix.map((row) => row.map((value, col) => value * flips[col] + 0))
+	return { u: flipped(u), values, v: flipped(v) }
 }
 
 /**

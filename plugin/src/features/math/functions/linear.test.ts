@@ -13,7 +13,7 @@ import { drawingValues } from '../../drawings/values'
 import { error, near, table } from '../../sheets/engine/functions/answers-table'
 import { valueOf, workbookWith } from '../../sheets/engine/workbook-fixture'
 import { evaluateNote, type NoteContext } from '../../variables/evaluate'
-import type { Resolver } from '../../variables/expression'
+import { formatAnswer, type Resolver } from '../../variables/expression'
 import { nextVariables } from '../../variables/frontmatter'
 import { answerText } from '../../variables/render'
 import { savedVariable } from '../../variables/saved-values'
@@ -109,7 +109,10 @@ table('MATMUL, MPOWER and MUNIT', [
 		]
 	],
 	['=MUNIT(1)', 1],
-	['=MUNIT(0)', error('#VALUE!')]
+	['=MUNIT(0)', error('#VALUE!')],
+	['=MUNIT(5000)', error('#NUM!')], // 25 million cells: refused before it is built, as SEQUENCE does
+	['=MPOWER(SEQUENCE(100,100)/1000000, 1000)', error('#NUM!')], // too much work to do while typing, though its answer is finite
+	['=INDEX(MPOWER(SEQUENCE(30,30)/1000, 2), 1, 1)', 0.270165] // the bound leaves ordinary powers alone
 ])
 
 table('LINSOLVE', [
@@ -352,6 +355,14 @@ describe('exact and complex matrices', () => {
 		expect(valueOf(book, 'A1')).toMatchObject({ error: '#NUM!' })
 		expect(valueOf(book, 'C1')).toMatchObject({ kind: 'exact' })
 	})
+
+	test('an exact negative power is bounded on the inverse it powers, whose denominators hold the determinant', () => {
+		const m = '{1,-2,3,0,1;2,1,-3,1,0;0,3,1,-2,2;-1,0,2,3,-3;3,1,0,-1,2}'
+		const book = workbookWith({ A1: `=EXACTLY(MPOWER(${m}, -60))`, G1: `=EXACTLY(MPOWER(${m}, -200))` })
+		expect(valueOf(book, 'A1')).toMatchObject({ kind: 'exact' })
+		// Past the bound: worked out in decimals (once 19 seconds of typing at −6000).
+		expect(typeof valueOf(book, 'G1')).toBe('number')
+	})
 })
 
 /** A note whose only other note, Budget, is a spreadsheet holding {1, 2; 3, 4} in A1:B2. */
@@ -425,10 +436,13 @@ describe('in a note', () => {
 			[-2, 1],
 			[1.5, -0.5]
 		])
-		expect(final('{"a", 1; 2, 3}')).toEqual([
-			['a', 1],
-			[2, 3]
-		])
+		// Text in it is quoted, with its own quotes and backslashes escaped.
+		const texts = [
+			['say "hi"', 1],
+			['a\\b', 3]
+		]
+		expect(formatAnswer(texts)).toBe('{"say \\"hi\\"", 1; "a\\\\b", 3}')
+		expect(final(formatAnswer(texts))).toEqual(texts)
 	})
 })
 

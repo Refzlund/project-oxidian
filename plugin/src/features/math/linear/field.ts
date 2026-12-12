@@ -37,8 +37,10 @@ export type Entry = number | Exact | Complex
 export interface Field<T> {
 	/** Which kind of number this is. */
 	readonly kind: FieldKind
+	/** 0 and 1 in the field's own form. */
 	readonly zero: T
 	readonly one: T
+	/** a + b, a − b, a · b and −a, exactly or rounded as the field is. */
 	add(a: T, b: T): T
 	sub(a: T, b: T): T
 	mul(a: T, b: T): T

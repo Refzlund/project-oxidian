@@ -12,7 +12,9 @@
 
 /** A complex number in floating point, as the algorithms hold it. */
 export interface Pair {
+	/** The real part. */
 	re: number
+	/** The imaginary part (0 for a real number). */
 	im: number
 }
 

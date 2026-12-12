@@ -94,6 +94,12 @@ describe('SVD', () => {
 			expect(distance(product(adjoint(u), u), eye(k))).toBeLessThan(1e-13)
 			expect(distance(product(adjoint(v), v), eye(k))).toBeLessThan(1e-13)
 			expect([...found.values].sort((x, y) => y - x)).toEqual(found.values)
+			// The sign rule, wide matrices included: each column of V has its largest entry positive.
+			for (let col = 0; col < k; col++) {
+				const column = found.v.map((row) => row[col])
+				const largest = Math.max(...column.map(Math.abs))
+				expect(column.find((value) => Math.abs(value) >= largest * (1 - 1e-9))).toBeGreaterThan(0)
+			}
 		})
 	}
 
@@ -220,6 +226,17 @@ describe('eigenvalues and eigenvectors', () => {
 		])
 	})
 
+	test('a defective complex matrix: its one eigenvector twice, with no division by zero', () => {
+		const found = eigen([
+			[pair(1, 1), pair(1)],
+			[pair(0), pair(1, 1)]
+		])!
+		expect(found.vectors).toEqual([
+			[pair(1), pair(0)],
+			[pair(1), pair(0)]
+		])
+	})
+
 	test('a triangular matrix with a non-symmetric part and a zero eigenvalue', () => {
 		const found = checkPairs(
 			pairs([
@@ -230,6 +247,58 @@ describe('eigenvalues and eigenvectors', () => {
 			1e-12
 		)
 		expect(found.values).toEqual([pair(0), pair(3), pair(5)])
+	})
+
+	test('eigenvalues far apart in size keep the small ones, in order', () => {
+		const diagonal = (values: number[]) => pairs(values.map((value, i) => values.map((_, j) => (i === j ? value : 0))))
+		expect(eigen(diagonal([1e6, 1e-7]))!.values).toEqual([pair(1e-7), pair(1e6)])
+		expect(eigen(diagonal([1e13, 1]))!.values).toEqual([pair(1), pair(1e13)])
+		expect(eigen(diagonal([1e7, 0.002, 0.001]))!.values).toEqual([pair(0.001), pair(0.002), pair(1e7)])
+		expect(eigen(diagonal([1, 1e-13]))!.vectors).toEqual([
+			[pair(0), pair(1)],
+			[pair(1), pair(0)]
+		])
+		// A non-symmetric one, through the Schur form.
+		const triangular = pairs([
+			[1e6, 1],
+			[0, 1e-7]
+		])
+		expect(eigen(triangular)!.values).toEqual([pair(1e-7), pair(1e6)])
+	})
+
+	test('a real eigenvalue repeated beside a complex pair: its eigenvectors are real, independent and Av = λv', () => {
+		// A = P · blockdiag(1, 1, [[0, −1], [1, 0]]) · P⁻¹, P unit lower triangular so every entry stays whole.
+		const p = [
+			[1, 0, 0, 0],
+			[2, 1, 0, 0],
+			[-1, 3, 1, 0],
+			[1, -2, 2, 1]
+		]
+		const block = [
+			[1, 0, 0, 0],
+			[0, 1, 0, 0],
+			[0, 0, 0, -1],
+			[0, 0, 1, 0]
+		]
+		const inverse = p.map((_, col) => {
+			// Forward substitution for column col of P⁻¹.
+			const x = [0, 0, 0, 0]
+			for (let i = 0; i < 4; i++) x[i] = (i === col ? 1 : 0) - p[i].slice(0, i).reduce((total, value, k) => total + value * x[k], 0)
+			return x
+		})
+		const inv = inverse[0].map((_, i) => inverse.map((column) => column[i]))
+		const times4 = (a: number[][], b: number[][]) => a.map((row) => b[0].map((_, j) => row.reduce((total, value, k) => total + value * b[k][j], 0)))
+		const a = pairs(times4(times4(p, block), inv))
+		const found = checkPairs(a, 1e-9)
+		const ones = found.values.flatMap((value, i) => (value.im === 0 ? [i] : []))
+		expect(ones.length).toBe(2)
+		for (const i of ones) {
+			expect(found.values[i].re).toBeCloseTo(1, 12)
+			expect(found.vectors[i].every((entry) => entry.im === 0)).toBe(true)
+		}
+		// Independent: the two real eigenvectors are orthonormal.
+		const [first, second] = ones.map((i) => found.vectors[i].map((entry) => entry.re))
+		expect(Math.abs(first.reduce((total, value, k) => total + value * second[k], 0))).toBeLessThan(1e-12)
 	})
 })
 
@@ -281,6 +350,21 @@ describe('elimination over each field', () => {
 			])
 		).toBe(1)
 		expect(rank(realField, [[1], [2], [3]])).toBe(1)
+	})
+
+	test('a zero pivot gives way only to a non-zero one of the same size, never to NaN (an overflowed entry)', () => {
+		expect(
+			factor(realField, [
+				[0, 1],
+				[Number.NaN, 1]
+			]).order
+		).toEqual([0, 1])
+		expect(
+			factor(exactField, [
+				[exact(0n), exact(1n)],
+				[exact(1n, 10n ** 400n), exact(0n)]
+			]).order
+		).toEqual([1, 0])
 	})
 
 	test('factor is a true factorization even for a singular matrix: L·U = P·A', () => {

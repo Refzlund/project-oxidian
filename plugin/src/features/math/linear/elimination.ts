@@ -46,7 +46,9 @@ function columnScale<T>(field: Field<T>, matrix: T[][], col: number): number {
 function pivotRow<T>(field: Field<T>, lu: T[][], col: number, from: number): number {
 	let best = from
 	for (let row = from + 1; row < lu.length; row++) {
-		const better = field.size(lu[row][col]) > field.size(lu[best][col]) || (field.isZero(lu[best][col]) && !field.isZero(lu[row][col]))
+		const size = field.size(lu[row][col])
+		const bestSize = field.size(lu[best][col])
+		const better = size > bestSize || (size === bestSize && field.isZero(lu[best][col]) && !field.isZero(lu[row][col]))
 		if (better) best = row
 	}
 	return best
