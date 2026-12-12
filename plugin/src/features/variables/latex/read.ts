@@ -16,7 +16,15 @@
 	  `\sin 2x \cos x` is sin(2x)·cos(x), `\sin 30°` the sine of 30°.
 	→ KEY: integrals, sums, products, limits and derivatives are the calculus functions (INTEGRAL, SUMOF,
 	  PRODUCTOF, LIMIT, D; see *Calculus* below). The variable they bind (`dx`, `\sum_{k=1}`, `x \to 0`)
-	  never takes the note's value (Math Q3).
+	  never takes the note's value (Math Q3). A differential is read however the maths editor writes it:
+	  `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{d}\mathrm{x}`, and `\mathrm{dx}`, which MathLive
+	  writes once a template's box is filled (it gives a typed letter the upright style before it).
+	→ KEY: what the maths editor writes is a contract with this reader ([[Maths editor (design)]]):
+	  `\operatorname{NAME}(…)` is a call; `=` (or `==`) directly in an argument of a function that reads trees
+	  (SOLVE, DSOLVE, ODE…) is an equation, as F4 has it for `==` in both parsers, and anywhere else an error;
+	  a `\mathrm{…}` unit after a number or a bracket is a quantity; `\text{ in }`, `\text{ to }`,
+	  `\mathrm{in}` and `\operatorname{in}` before a unit convert. `variables/latex/contract.test.ts` holds
+	  every form, worked out by the real engine.
 	→ GOTCHA: `sin` written without `\` is the sine only as a whole run of letters (`sin(x)`, `sin x`),
 	  never inside a longer one: `cost` stays c·o·s·t, not cos t.
 */
@@ -26,7 +34,7 @@ import { isUnitProblem, parseUnit } from '../../math/units/unit'
 import { complex } from '../../math/value'
 import { childNodes, type BinaryOperator, type Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
-import { isFunction } from '../spreadsheet-functions'
+import { isFunction, readsTrees } from '../spreadsheet-functions'
 import { LatexError, latexTokens, type LatexToken } from './tokens'
 
 /** A LaTeX formula read as note maths, or why it can't be. */
@@ -180,14 +188,13 @@ const calculusCalls = new Set(['INTEGRAL', 'SUMOF', 'PRODUCTOF', 'LIMIT', 'D'])
 
 /**
  * The variables the calculus in a formula works over: an integral's, a sum's or a product's index, a limit's,
- * a derivative's (`x·` where it is bound, `x` where the answer is an expression). Empty when it can't be read.
- * @example calculusVariables('\\int_0^1 x^2 \\, dx + \\frac{d}{dy} y^3') // Set { 'x·', 'y' }
+ * a derivative's (`x·` where it is bound, `x` where the answer is an expression).
+ * @param node - the formula as `readLatex` read it
+ * @example calculusVariables(readLatex('\\int_0^1 x^2 \\, dx + \\frac{d}{dy} y^3').node) // Set { 'x·', 'y' }
  */
-export function calculusVariables(source: string): Set<string> {
+export function calculusVariables(node: Node): Set<string> {
 	const names = new Set<string>()
-	const reading = readLatex(source)
-	if ('error' in reading) return names
-	const stack: Node[] = [reading.node]
+	const stack: Node[] = [node]
 	while (stack.length > 0) {
 		const node = stack.pop() as Node
 		if (node.type === 'call' && calculusCalls.has(node.name) && node.args[1]?.type === 'variable') names.add(node.args[1].name)
@@ -233,9 +240,12 @@ class LatexReader {
 		──────────────────────────────
 	*/
 
-	/** `5\,\mathrm{km} \to \mathrm{mi}` and `… \text{ in } \mathrm{mi}`: the loosest, as `to` is in note maths. */
-	private conversion(): Node {
-		let node = this.relation()
+	/**
+	 * `5\,\mathrm{km} \to \mathrm{mi}` and `… \text{ in } \mathrm{mi}`: the loosest, as `to` is in note maths.
+	 * @param beforeEquation - stop before an `=`, which joins two of them into an equation (`treeArgument`)
+	 */
+	private conversion(beforeEquation = false): Node {
+		let node = this.relation(beforeEquation)
 		while (this.conversionAhead()) {
 			if (this.isCommand(this.peek(), 'to', 'rightarrow')) this.at++
 			else this.at = this.groupText(this.at + 1).next
@@ -247,11 +257,17 @@ class LatexReader {
 		return node
 	}
 
-	/** One comparison: `a \le b`. */
-	private relation(): Node {
+	/**
+	 * One comparison: `a \le b`. An `=` is an error, but where it joins an equation (`treeArgument`).
+	 * @param beforeEquation - stop before an `=` rather than refuse it
+	 */
+	private relation(beforeEquation = false): Node {
 		const left = this.sum()
 		const token = this.peek()
-		if (token?.kind === 'symbol' && token.text === '=') throw new LatexError('The formula holds an = of its own: only the = after the maths asks for the answer')
+		if (token?.kind === 'symbol' && token.text === '=') {
+			if (beforeEquation) return left
+			throw new LatexError('The formula holds an = of its own: only the = after the maths asks for the answer')
+		}
 		const op = token && comparisons.get(this.spelling(token))
 		if (!op) return left
 		this.at++
@@ -519,25 +535,29 @@ class LatexReader {
 			power = null
 		}
 
-		const args = this.functionArguments()
+		const args = this.functionArguments(name)
 		if (base) args.push(base)
 		const call: Node = { type: 'call', name, args, start: token.start, end: this.lastEnd() }
 		return power ? { type: 'binary', op: '^', left: call, right: power, start: call.start, end: call.end } : call
 	}
 
-	/** A function's arguments: a bracketed list, or the factors that follow it. */
-	private functionArguments(): Node[] {
+	/**
+	 * A function's arguments: a bracketed list, or the factors that follow it.
+	 * @param name - the function's name, upper case: one that reads trees takes equations (`treeArgument`)
+	 */
+	private functionArguments(name: string): Node[] {
 		const open = this.peek()
 		if (this.isSymbol(open, '(') || (this.isCommand(open, 'left') && this.isSymbol(this.tokens[this.at + 1], '('))) {
 			const sized = this.isCommand(open, 'left')
 			this.at += sized ? 2 : 1
 			const args: Node[] = []
+			const argument = readsTrees(name) ? () => this.treeArgument() : () => this.conversion()
 			// `\operatorname{NOW}()`: a function of nothing.
 			const empty = sized ? this.isCommand(this.peek(), 'right') : this.isSymbol(this.peek(), ')')
-			if (!empty) args.push(this.conversion())
+			if (!empty) args.push(argument())
 			while (!empty && this.isSymbol(this.peek(), ',')) {
 				this.at++
-				args.push(this.conversion())
+				args.push(argument())
 			}
 			if (sized) this.expectCommand('right')
 			this.expectSymbol(')')
@@ -551,6 +571,21 @@ class LatexReader {
 			operand = { type: 'binary', op: '*', left: operand, right, start: operand.start, end: right.end }
 		}
 		return [operand]
+	}
+
+	/**
+	 * One argument of a function that reads trees (`call: 'nodes'`: SOLVE, DSOLVE, ODE…): an expression, or two
+	 * joined by `=` (or `==`, as note maths writes it) into an equation: `\operatorname{SOLVE}(x^2=4, x)`. Only
+	 * directly in such an argument, as F4 has it in both parsers: anywhere else an `=` is an error (`relation`).
+	 * Comparisons (`\ge`, `<`) need nothing more: they are what SOLVE takes for an inequality.
+	 */
+	private treeArgument(): Node {
+		const left = this.conversion(true)
+		if (!this.isSymbol(this.peek(), '=')) return left
+		this.at++
+		if (this.isSymbol(this.peek(), '=')) this.at++
+		const right = this.conversion()
+		return { type: 'equation', left, right, start: left.start, end: right.end }
 	}
 
 	/** `\operatorname{name}(…)`: any function note maths has, by its name in any case. */
@@ -796,20 +831,42 @@ class LatexReader {
 		return node
 	}
 
-	/** Whether `d`, `\mathrm{d}` or `\partial` comes next. */
+	/** Whether `d`, `\mathrm{d}`, `\mathrm{dx}` (`uprightDifferentialAt`) or `\partial` comes next. */
 	private differentialMarkAhead(): boolean {
 		const token = this.peek()
 		if (token?.kind === 'letter' && token.text === 'd') return true
 		if (this.isCommand(token, 'partial') || (token?.kind === 'symbol' && token.text === '∂')) return true
+		if (this.uprightDifferentialAt(this.at)) return true
 		return this.isCommand(token, 'mathrm') && this.isSymbol(this.tokens[this.at + 1], '{') && this.groupText(this.at + 1).text.trim() === 'd'
 	}
 
 	/**
-	 * Takes `d`, `\mathrm{d}` or `\partial`, and the order after it (`d^2`) when `withOrder`.
+	 * Whether the tokens at `index` are `\mathrm{dx}`: a d and one variable (a letter or a Greek letter) in one
+	 * upright group. MathLive writes that once a template's `\mathrm{d}{x}` is filled in, as it gives a typed
+	 * letter the style of the one before it. Only where a differential is due (an integral's end, a derivative's
+	 * fraction), so `5\,\mathrm{dm}` stays decimetres.
+	 */
+	private uprightDifferentialAt(index: number): boolean {
+		const [command, open, mark, variable, close] = this.tokens.slice(index, index + 5)
+		if (!this.isCommand(command, 'mathrm') || !this.isSymbol(open, '{') || mark?.kind !== 'letter' || mark.text !== 'd' || !this.isSymbol(close, '}')) return false
+		return variable?.kind === 'letter' || (variable?.kind === 'command' && greek.has(variable.name) && variable.name !== 'pi')
+	}
+
+	/** `\mathrm{dx}` (`uprightDifferentialAt`) read as `\mathrm{d}{x}`, the template's own spelling, from here on. */
+	private splitUprightDifferential() {
+		if (!this.uprightDifferentialAt(this.at)) return
+		const mark = this.tokens[this.at + 2]
+		const at = { start: mark.end, end: mark.end }
+		this.tokens.splice(this.at + 3, 0, { kind: 'symbol', text: '}', ...at }, { kind: 'symbol', text: '{', ...at })
+	}
+
+	/**
+	 * Takes `d`, `\mathrm{d}`, `\mathrm{dx}`'s d or `\partial`, and the order after it (`d^2`) when `withOrder`.
 	 * @returns the order written, or null for none
 	 */
 	private takeDifferentialMark(withOrder = true): number | null {
 		if (!this.differentialMarkAhead()) throw new LatexError('Expected d or \\partial')
+		this.splitUprightDifferential()
 		this.at = this.isCommand(this.peek(), 'mathrm') ? this.groupText(this.at + 1).next : this.at + 1
 		if (!withOrder || !this.isSymbol(this.peek(), '^')) return null
 		this.at++
@@ -819,19 +876,29 @@ class LatexReader {
 	}
 
 	/**
-	 * Whether an integral's differential comes next: `dx`, `\mathrm{d}x` or `\mathrm{d}{x}` (as the maths
-	 * editor writes it), a d and then a variable. A plain `d` must touch its variable, so in `\int_0^1 d\,dt`
-	 * the first d is a factor (a variable called d) and `dt` the differential.
+	 * Whether an integral's differential comes next: `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{dx}`
+	 * (as the maths editor writes it filled in) or `\mathrm{d}\mathrm{x}`, a d and then a variable. A plain `d`
+	 * reaches its variable over spaces alone, so in `\int_0^1 d\,dt` the first d is a factor (a variable
+	 * called d) and `dt` the differential.
 	 */
 	private differentialAhead(): boolean {
 		const mark = this.peek()
 		if (!mark || !this.differentialMarkAhead() || this.isCommand(mark, 'partial') || this.isSymbol(mark, '∂')) return false
+		if (this.uprightDifferentialAt(this.at)) return true
 		const upright = this.isCommand(mark, 'mathrm')
 		let after = upright ? this.groupText(this.at + 1).next : this.at + 1
-		if (!upright && this.tokens[after]?.start !== mark.end) return false
+		if (!upright && (!this.tokens[after] || this.source.slice(mark.end, this.tokens[after].start).trim() !== '')) return false
 		if (this.isSymbol(this.tokens[after], '{')) after++
 		const variable = this.tokens[after]
-		return variable?.kind === 'letter' || (variable?.kind === 'command' && (greek.has(variable.name) || variable.name === 'mathit'))
+		if (variable?.kind === 'letter') return true
+		if (variable?.kind !== 'command') return false
+		return greek.has(variable.name) || variable.name === 'mathit' || (variable.name === 'mathrm' && this.uprightLetterAt(after))
+	}
+
+	/** Whether the tokens at `index` are `\mathrm{x}`: one letter, upright, as a variable after `\mathrm{d}`. */
+	private uprightLetterAt(index: number): boolean {
+		const [command, open, letter, close] = this.tokens.slice(index, index + 4)
+		return this.isCommand(command, 'mathrm') && this.isSymbol(open, '{') && letter?.kind === 'letter' && this.isSymbol(close, '}')
 	}
 
 	/** Takes an integral's differential, `dx`, and returns its variable. */
@@ -853,7 +920,8 @@ class LatexReader {
 		let name: string | null = null
 		if (token.kind === 'letter' && token.text !== pi) name = token.text
 		else if (token.kind === 'command' && greek.has(token.name) && token.name !== 'pi') name = greek.get(token.name)!
-		else if (this.isCommand(token, 'mathit')) {
+		// `\mathrm{x}` after `\mathrm{d}`: a letter MathLive gave the upright style of the d before it.
+		else if (this.isCommand(token, 'mathit') || (this.isCommand(token, 'mathrm') && this.uprightLetterAt(this.at - 1))) {
 			const group = this.groupText(this.at)
 			this.at = group.next
 			name = group.text.trim()
@@ -1029,20 +1097,25 @@ class LatexReader {
 	}
 
 	/**
-	 * Whether a conversion comes next: `\to`, `\rightarrow`, or `\text{in}`/`\text{to}` with a unit after
-	 * it (without one, `\text{in}` is the inch).
+	 * Whether a conversion comes next: `\to`, `\rightarrow`, or `\text{in}`/`\text{to}` (`\mathrm`,
+	 * `\operatorname` too) with a unit after it. Without one, `\mathrm{in}` is the inch; and one whose unit
+	 * is itself the keyword of a conversion is the inch too: `2\,\mathrm{in}\text{ in }\mathrm{cm}`.
 	 */
 	private conversionAhead(): boolean {
-		const token = this.peek()
-		if (this.isCommand(token, 'to', 'rightarrow')) return true
-		if (!token || token.kind !== 'command' || !textCommands.has(token.name) || !this.isSymbol(this.tokens[this.at + 1], '{')) return false
-		const { text, next } = this.groupText(this.at + 1)
+		return this.isCommand(this.peek(), 'to', 'rightarrow') || this.conversionWordAt(this.at)
+	}
+
+	/** Whether the tokens at `index` are a conversion's word (`\text{in}`) with a unit after it that isn't another one. */
+	private conversionWordAt(index: number): boolean {
+		const token = this.tokens[index]
+		if (!token || token.kind !== 'command' || !textCommands.has(token.name) || !this.isSymbol(this.tokens[index + 1], '{')) return false
+		const { text, next } = this.groupText(index + 1)
 		if (!['in', 'to'].includes(text.trim())) return false
 		const saved = this.at
 		this.at = next
 		const unit = this.unitAhead()
 		this.at = saved
-		return unit !== null
+		return unit !== null && !this.conversionWordAt(next)
 	}
 
 	/** After `^`: `\circ` or `{\circ}`, degrees (`30^\circ`); taken when there. */
@@ -1069,11 +1142,14 @@ class LatexReader {
 		if (!this.isSymbol(this.tokens[numerator.next], '{')) return false
 		const denominator = this.groupText(numerator.next).text
 		const differential = String.raw`\s*(?:d|\\mathrm\s*\{\s*d\s*\}|\\partial|∂)`
+		// `\mathrm{dx}`: the differential with its variable in one group, as MathLive writes a filled-in template.
+		const upright = String.raw`\s*\\mathrm\s*\{\s*d\s*(?:[a-zA-Z]|\\[a-zA-Z]+)\s*\}`
+		// Below: a differential and its variable, `dx`, `\mathrm{d}{x}` (the template's box) or `\mathrm{dx}`.
 		// Above: the differential alone (the expression follows the fraction), before one letter or command
 		// (dy, \partial f), or before one bracketed expression (d(x^2)). Anything else is an ordinary fraction:
 		// `\frac{d+1}{dx}` and `\frac{d_1}{dx}` divide.
 		const top = new RegExp(String.raw`^${differential}\s*(?:\^\s*(?:\d|\{\s*\d+\s*\}))?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\(.*\)|\\left\s*\(.*\\right\s*\)|\|.*\|)?\s*$`)
-		const bottom = new RegExp(String.raw`^${differential}\s*(?:[a-zA-Z]|\\[a-zA-Z]+)`)
+		const bottom = new RegExp(String.raw`^(?:${differential}\s*\{?\s*(?:[a-zA-Z]|\\[a-zA-Z]+)|${upright})`)
 		return top.test(numerator.text) && bottom.test(denominator)
 	}
 
