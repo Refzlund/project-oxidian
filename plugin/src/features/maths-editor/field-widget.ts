@@ -1,0 +1,460 @@
+/*
+	──────────────────────────────
+	   A formula as maths
+	──────────────────────────────
+	The widget that replaces one formula in Live Preview. It draws the formula as static maths, and
+	becomes a MathLive field while it is edited (a field costs about six times as much to make:
+	`scripts/measure-maths-editor.ts`). The wiring makes the field part of the note's editor: what is
+	typed in it becomes CodeMirror changes, the note's undo history is the only one, and the arrow keys
+	leave it as if it were text.
+
+	→ KEY: the note's text is the only truth. The field writes into it (`commitField`) as each keystroke
+	  lands; it never keeps a value the note doesn't have. When the note changes under it (undo, sync,
+	  another pane), `updateDOM` gives the field the note's value in place, keeping the element, its focus
+	  and its caret (as far as the new value reaches). Only where MathLive can't take a value in place
+	  (below) does a new field replace it, and the new one gets the focus and the caret.
+	→ KEY: the element's own listeners (keys, focus) are added once, in `toDOM`, and act on whichever
+	  field is open (`HostState.binding`); a field's own listeners act only while it is the open one. (When
+	  each field added listeners to the element, a field left earlier kept writing its old value.)
+	→ GOTCHA: MathLive sends `input` from a `setTimeout` after the keystroke (mathlive.mjs,
+	  `contentDidChange`). A change from elsewhere landing in between would give the field the note's
+	  older value and lose the keystroke. So each keystroke is written from a listener on MathLive's own
+	  keyboard element, added after MathLive's: it runs once MathLive has handled the key, in the same
+	  task. (Not a microtask queued from an earlier listener: for events the browser sends, microtasks
+	  run between listeners, which would be before MathLive's.)
+	→ GOTCHA: `setValue` inserts in the field's CURRENT mode unless told: with the caret in `\text{}` it
+	  turns the whole formula into text, and in LaTeX entry it empties the field. Always `mode: 'math'`.
+	→ GOTCHA: `setValue` doesn't replace a formula that is an `align`, `gather` or `multline` environment:
+	  MathLive keeps the environment and puts the new value in its first cell (`''` leaves it empty). So
+	  after `setValue` the field is checked against what a new field holds (`runtime.fieldValue`).
+*/
+
+import { redo, undo } from '@codemirror/commands'
+import { EditorSelection } from '@codemirror/state'
+import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
+import type { MathfieldElement } from 'mathlive'
+import { drawnRange, formulasOf } from './formula-state'
+import { formulaAt, latexRange, type Formula } from './formulas'
+import { fieldLatex, minimalChange, withoutPlaceholders, writtenLatex } from './latex-edit'
+import type { MathRuntime } from './mathlive-runtime'
+
+/** The class of a formula's element in the editor. */
+export const mathsClass = 'oxidian-maths'
+
+/** What every maths widget in an editor shares. */
+export interface MathsWidgetContext {
+	runtime: MathRuntime
+	/** On a phone: the maths keyboard shows when a field is focused. */
+	phone: boolean
+	/** On macOS: Cmd, not Ctrl, is the undo key. */
+	mac: boolean
+}
+
+/** The user event of a field's edits: joinable like typing (`input.type`), so a run of typing is one undo step. */
+export const fieldUserEvent = 'input.type.maths'
+
+/** An open field's state. */
+interface FieldBinding {
+	field: MathfieldElement
+	/** The last key pressed in the field, to tell a conversion (`>=` → `\ge`) from the key's own character. */
+	lastKey: string
+	/** The last edit was a conversion: Backspace now undoes it. Cleared by any other key and by the note's value replacing the field's. */
+	converted: boolean
+}
+
+/** What a formula's element knows, for its listeners and for `updateDOM`. */
+interface HostState {
+	view: EditorView
+	/** The formula's LaTeX as the note holds it. */
+	latex: string
+	display: boolean
+	context: MathsWidgetContext
+	/** Set while the formula is a field. */
+	binding: FieldBinding | null
+}
+
+const hostStates = new WeakMap<HTMLElement, HostState>()
+
+/** MathLive's keyboard elements already listened to (a field mounted again gets a new one). */
+const boundSinks = new WeakSet<Element>()
+
+/**
+ * @description The maths field inside a formula's element, while it is being edited.
+ * @param host - the widget's element
+ * @returns its field, or null (the formula is drawn statically)
+ */
+export const fieldIn = (host: Element): MathfieldElement | null => host.querySelector('math-field') as MathfieldElement | null
+
+/** Whether a field holds nothing but empty boxes. */
+const isEmpty = (field: MathfieldElement) => withoutPlaceholders(field.getValue('latex')).trim() === ''
+
+/** One formula, drawn as maths: static, or a field while edited. */
+export class MathsWidget extends WidgetType {
+	/**
+	 * @param latex - the formula's LaTeX as the note holds it (`latexRange`)
+	 * @param display - opened with `$$`
+	 * @param block - a display formula with its lines to itself, drawn as a block
+	 * @param selected - a selection in the note covers the whole formula
+	 * @param readOnly - the note can't be edited (`EditorState.readOnly`)
+	 */
+	constructor(
+		readonly latex: string,
+		readonly display: boolean,
+		readonly block: boolean,
+		readonly selected: boolean,
+		readonly readOnly: boolean,
+		private readonly context: MathsWidgetContext
+	) {
+		super()
+	}
+
+	eq(other: WidgetType): boolean {
+		return (
+			other instanceof MathsWidget &&
+			other.latex === this.latex &&
+			other.display === this.display &&
+			other.block === this.block &&
+			other.selected === this.selected &&
+			other.readOnly === this.readOnly
+		)
+	}
+
+	toDOM(view: EditorView): HTMLElement {
+		const doc = view.dom.ownerDocument
+		const host: HTMLElement = doc.createElement(this.block ? 'div' : 'span')
+		host.className = mathsClass
+		host.classList.toggle('is-display', this.display)
+		host.classList.toggle('is-selected', this.selected)
+		hostStates.set(host, { view, latex: this.latex, display: this.display, context: this.context, binding: null })
+		host.appendChild(this.context.runtime.renderStatic(doc, this.latex, this.display))
+		listenToHost(host)
+		return host
+	}
+
+	/** Keeps the element (and an open field's focus) when the formula's text changed: the note's value wins. */
+	updateDOM(dom: HTMLElement, view: EditorView): boolean {
+		const state = hostStates.get(dom)
+		if (!state || dom.tagName !== (this.block ? 'DIV' : 'SPAN') || state.display !== this.display) return false
+		dom.classList.toggle('is-selected', this.selected)
+		const changed = state.latex !== this.latex
+		Object.assign(state, { view, latex: this.latex, context: this.context })
+		const binding = state.binding
+		if (binding) {
+			binding.field.readOnly = this.readOnly
+			if (writtenLatex(binding.field.getValue('latex'), this.display) !== this.latex) giveNoteValue(dom, state, binding)
+		} else if (changed) {
+			dom.replaceChildren(this.context.runtime.renderStatic(dom.ownerDocument, this.latex, this.display))
+		}
+		return true
+	}
+
+	/** Events inside the formula are its own: CodeMirror neither moves its selection nor runs its keys for them. */
+	ignoreEvent(): boolean {
+		return true
+	}
+
+	get estimatedHeight(): number {
+		return this.block ? 48 : -1
+	}
+
+	/** Undo or a deletion removed the formula while its field had the focus: the note gets it back. */
+	destroy(dom: HTMLElement): void {
+		const view = hostStates.get(dom)?.view
+		if (view && dom.contains(dom.ownerDocument.activeElement)) queueMicrotask(() => view.focus())
+	}
+}
+
+/**
+ * @description Gives an open field the note's value (`state.latex`), keeping its caret where it was (or
+ * at the end of a shorter value). Side effects: the field's value; when MathLive keeps its old formula's
+ * environment (see the file note), a new field in its place, which takes the focus if the old one had it.
+ * @param host - the widget's element
+ * @param state - its state, with the note's value
+ * @param binding - the open field
+ */
+function giveNoteValue(host: HTMLElement, state: HostState, binding: FieldBinding) {
+	const value = fieldLatex(state.latex)
+	const position = binding.field.position
+	binding.field.setValue(value, { silenceNotifications: true, mode: 'math' })
+	// A conversion made before the note's value replaced the field's is no longer the last edit.
+	binding.converted = false
+	let field = binding.field
+	if (field.getValue('latex') !== state.context.runtime.fieldValue(value)) {
+		const focused = field.hasFocus()
+		field = state.context.runtime.createField(host.ownerDocument, { display: state.display, phone: state.context.phone, readOnly: field.readOnly })
+		field.value = value
+		state.binding = bindField(host, field)
+		host.replaceChildren(field)
+		// Not now: focusing puts the note's cursor at the formula (a transaction), and this runs inside the
+		// editor's own update, where a transaction isn't allowed.
+		if (focused) queueMicrotask(() => field.isConnected && field.focus())
+	}
+	field.position = Math.min(position, field.lastOffset)
+}
+
+/**
+ * @description The formula an element draws, in the editor's current state.
+ * @param view - the editor
+ * @param host - the widget's element
+ * @returns the formula, or null when the element isn't in the editor any more
+ */
+export function formulaOfHost(view: EditorView, host: HTMLElement): Formula | null {
+	if (!host.isConnected || !view.contentDOM.contains(host)) return null
+	const formulas = formulasOf(view.state)
+	const pos = view.posAtDOM(host)
+	return formulas.find((formula) => drawnRange(view.state.doc, formula).from === pos) ?? formulaAt(formulas, pos)
+}
+
+/**
+ * @description The element drawing a formula, when it is drawn.
+ * @param view - the editor
+ * @param formula - the formula
+ * @returns the widget's element, or null (not drawn: scrolled away, shown as text, or left to Obsidian)
+ */
+export function hostOfFormula(view: EditorView, formula: Formula): HTMLElement | null {
+	for (const host of view.contentDOM.querySelectorAll<HTMLElement>(`.${mathsClass}`)) {
+		if (view.posAtDOM(host) === drawnRange(view.state.doc, formula).from) return host
+	}
+	return null
+}
+
+/**
+ * @description Makes a formula's element a field (if it isn't one) and puts the focus in it.
+ * @param host - the widget's element
+ * @param at - where the caret goes: the start, the end, or the point pressed (viewport coordinates)
+ * @returns whether a field took the focus (not in a read-only note)
+ */
+export function openField(host: HTMLElement, at: 'start' | 'end' | { x: number; y: number }): boolean {
+	const state = hostStates.get(host)
+	if (!state || state.view.state.readOnly) return false
+	let field = state.binding?.field
+	if (!field) {
+		const { runtime, phone } = state.context
+		field = runtime.createField(host.ownerDocument, { display: state.display, phone, readOnly: false })
+		field.value = fieldLatex(state.latex)
+		host.replaceChildren(field)
+		state.binding = bindField(host, field)
+	}
+	field.focus()
+	if (at === 'start') field.position = 0
+	else if (at === 'end') field.position = field.lastOffset
+	else field.position = field.getOffsetFromPoint(at.x, at.y)
+	cursorToFormula(state.view, host)
+	return true
+}
+
+/**
+ * @description Puts the note's cursor at the start of the formula whose field has the focus, so other
+ * features (the formatting bar, Variables) know where it is. Side effect: a selection-only transaction.
+ */
+function cursorToFormula(view: EditorView, host: HTMLElement) {
+	const formula = formulaOfHost(view, host)
+	if (!formula) return
+	const { main, ranges } = view.state.selection
+	if (ranges.length === 1 && main.empty && main.head === formula.from) return
+	view.dispatch({ selection: EditorSelection.cursor(formula.from), userEvent: 'select.maths' })
+}
+
+/** Draws a formula statically again once its field has lost the focus (after it was written into the note). */
+function closeField(host: HTMLElement) {
+	const state = hostStates.get(host)
+	if (!state?.binding || !host.isConnected || host.contains(host.ownerDocument.activeElement)) return
+	state.binding = null
+	host.replaceChildren(state.context.runtime.renderStatic(host.ownerDocument, state.latex, state.display))
+}
+
+/**
+ * @description Writes a field's maths into the note, as one small change, if it differs.
+ * @param view - the editor
+ * @param host - the widget's element
+ * @param field - its field
+ * @returns whether the note changed (never in a read-only note)
+ */
+export function commitField(view: EditorView, host: HTMLElement, field: MathfieldElement): boolean {
+	if (view.state.readOnly) return false
+	const formula = formulaOfHost(view, host)
+	if (!formula) return false
+	const { doc } = view.state
+	const range = latexRange(formula, doc.sliceString(formula.innerFrom, formula.innerTo))
+	const before = doc.sliceString(range.from, range.to)
+	const change = minimalChange(before, writtenLatex(field.getValue('latex'), formula.display), range.from)
+	if (!change) return false
+	view.dispatch({ changes: change, userEvent: fieldUserEvent })
+	return true
+}
+
+/**
+ * @description Removes a formula, delimiters and all, and puts the note's cursor where it was.
+ * @param view - the editor
+ * @param formula - the formula
+ */
+function removeFormula(view: EditorView, formula: Formula) {
+	if (view.state.readOnly) return
+	view.dispatch({
+		changes: { from: formula.from, to: formula.to },
+		selection: EditorSelection.cursor(formula.from),
+		userEvent: 'delete.maths'
+	})
+	view.focus()
+}
+
+/**
+ * @description Puts the note's cursor next to a formula and gives the note the focus.
+ * @param view - the editor
+ * @param formula - the formula being left
+ * @param direction - which way the field was left (MathLive's `move-out` directions)
+ */
+export function leaveFormula(view: EditorView, formula: Formula, direction: 'forward' | 'backward' | 'upward' | 'downward') {
+	let cursor = EditorSelection.cursor(direction === 'backward' ? formula.from : formula.to)
+	if (direction === 'upward' || direction === 'downward') {
+		const moved = view.moveVertically(EditorSelection.cursor(formula.from), direction === 'downward')
+		// Already on the first or last line: Up and Down go to the formula's edge instead.
+		cursor = moved.head === formula.from ? EditorSelection.cursor(direction === 'downward' ? formula.to : formula.from) : moved
+	}
+	view.dispatch({ selection: EditorSelection.create([cursor]), scrollIntoView: true, userEvent: 'select' })
+	view.focus()
+}
+
+/** Whether a key event is the platform's undo (`z`) or redo (`y`, or shift with `z`). */
+function historyKey(event: KeyboardEvent, mac: boolean): 'undo' | 'redo' | null {
+	const mod = mac ? event.metaKey : event.ctrlKey
+	if (!mod || event.altKey) return null
+	const key = event.key.toLowerCase()
+	if (key === 'z') return event.shiftKey ? 'redo' : 'undo'
+	if (key === 'y' && !mac) return 'redo'
+	return null
+}
+
+/**
+ * @description The element's listeners, for its whole life (see the file note), each acting on the open
+ * field if there is one. A press on static maths opens the field there. In a field: its undo keys run
+ * the note's own undo keys (so a synced note's shared history is used); Backspace right after a
+ * conversion undoes it; an empty field's Backspace or Delete removes the formula; focusing it puts the
+ * note's cursor at the formula (so other features know where the cursor is); leaving it writes it into
+ * the note, removes an emptied inline formula, and draws the formula statically again.
+ * @param host - the widget's element
+ */
+function listenToHost(host: HTMLElement) {
+	const hostState = () => hostStates.get(host)!
+
+	host.addEventListener('mousedown', (event) => {
+		if (hostState().binding || event.button !== 0) return
+		if (openField(host, { x: event.clientX, y: event.clientY })) event.preventDefault()
+	})
+
+	host.addEventListener(
+		'keydown',
+		(event) => {
+			const { binding, view: editor, context } = hostState()
+			if (!binding) return
+			const { field } = binding
+			// MathLive's own "Backspace after a shortcut undoes it" never fires in 0.111.4 (the snapshot taken
+			// after a shortcut clears `lastOp`), so it is done here: one step back in the field's own stack,
+			// which holds the typed characters (`x>=`) just before the conversion. Only one step is ever taken,
+			// right after a conversion, so the stack's older past (before the note's value last replaced the
+			// field's) is never reached and needs no reset.
+			const undoConversion = binding.converted && event.key === 'Backspace' && !event.ctrlKey && !event.metaKey && !event.altKey
+			binding.converted = false
+			binding.lastKey = event.key
+			const history = historyKey(event, context.mac)
+			if (history) {
+				event.preventDefault()
+				event.stopPropagation()
+				commitField(editor, host, field)
+				// The note's own keys first: in a synced note, undo is the shared history's (sync's
+				// `editor-binding.ts`, `Prec.highest`), not CodeMirror's.
+				if (!runScopeHandlers(editor, event, 'editor')) {
+					if (history === 'undo') undo(editor)
+					else redo(editor)
+				}
+				return
+			}
+			if (undoConversion && !editor.state.readOnly) {
+				event.preventDefault()
+				event.stopPropagation()
+				field.executeCommand('undo')
+				return
+			}
+			const emptied = (event.key === 'Backspace' || event.key === 'Delete') && isEmpty(field)
+			if (!emptied) return
+			const formula = formulaOfHost(editor, host)
+			if (!formula) return
+			event.preventDefault()
+			event.stopPropagation()
+			removeFormula(editor, formula)
+		},
+		{ capture: true }
+	)
+
+	// The field focused some other way (MathLive's own click handling, Tab from elsewhere).
+	host.addEventListener('focusin', () => {
+		if (hostState().binding) cursorToFormula(hostState().view, host)
+	})
+
+	host.addEventListener('focusout', (event) => {
+		const { binding, view: editor } = hostState()
+		if (!binding) return
+		// A field replaced by a new one (see `giveNoteValue`) losing the focus isn't the formula being left.
+		if (event.target instanceof Element && event.target.localName === 'math-field' && event.target !== binding.field) return
+		// The window losing focus (switching apps) isn't leaving the field.
+		if (!host.ownerDocument.hasFocus()) return
+		if (event.relatedTarget instanceof Node && host.contains(event.relatedTarget)) return
+		commitField(editor, host, binding.field)
+		const formula = formulaOfHost(editor, host)
+		if (formula && !formula.display && isEmpty(binding.field) && !editor.state.readOnly) {
+			editor.dispatch({ changes: { from: formula.from, to: formula.to }, userEvent: 'delete.maths' })
+			return
+		}
+		// Once the focus has settled (MathLive's own blur handling is still running).
+		queueMicrotask(() => closeField(host))
+	})
+}
+
+/**
+ * @description Wires a field into the note's editor, for as long as it is the formula's open field.
+ * Side effects: the field's listeners. Each keystroke is written into the note, and so is what reaches
+ * the field another way (the phone's maths keyboard, commands); leaving it with the arrow keys puts the
+ * note's cursor beside the formula.
+ * @param host - the widget's element
+ * @param field - the new field
+ * @returns the field's state, for `HostState.binding`
+ */
+function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
+	const binding: FieldBinding = { field, lastKey: '', converted: false }
+	const hostState = () => hostStates.get(host)!
+	/** A field replaced or closed since keeps its listeners, which must then do nothing. */
+	const isOpen = () => hostState().binding === binding
+	const commit = () => isOpen() && commitField(hostState().view, host, field)
+
+	// Written once MathLive has handled each keystroke, in the same task (see the file note).
+	const listenToSink = () => {
+		const sink = field.shadowRoot?.querySelector('.ML__keyboard-sink')
+		if (!sink || boundSinks.has(sink)) return
+		boundSinks.add(sink)
+		for (const type of ['keydown', 'input', 'compositionend', 'paste', 'cut']) sink.addEventListener(type, commit)
+	}
+	listenToSink()
+	field.addEventListener('mount', listenToSink)
+
+	field.addEventListener('input', (event) => {
+		if (!isOpen()) return
+		const { inputType, data } = event as InputEvent
+		binding.converted = inputType === 'insertText' && !!data && data !== binding.lastKey
+		// Changes that didn't come through the keyboard (the phone's maths keyboard, commands) arrive only here.
+		commit()
+		// A taller or shorter formula changes its line's height.
+		hostState().view.requestMeasure()
+	})
+
+	field.addEventListener('move-out', (event) => {
+		if (!isOpen()) return
+		const editor = hostState().view
+		commit()
+		const formula = formulaOfHost(editor, host)
+		if (!formula) return
+		event.preventDefault()
+		leaveFormula(editor, formula, event.detail.direction)
+	})
+
+	return binding
+}
