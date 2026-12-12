@@ -163,14 +163,11 @@ describe('SOLVE in `=` formulas and cells', () => {
 
 	test('in a `{{=…}}` and a drawing’s shape setting, as in a calculation at their place', async () => {
 		const note = '**$k = 4**\n\nRoots {{=SOLVE($x^2 == $k, $x)}}\n'
-		const braces = await settled(
-			() => {
-				const found = scan(note)
-				const [reference] = found.references
-				return evaluateNote(found, { external: () => ({ error: 'No such note' }), isThisNote: () => false }).resolve(reference.target, reference.start)
-			},
-			isPending
-		)
+		const braces = await settled(() => {
+			const found = scan(note)
+			const [reference] = found.references
+			return evaluateNote(found, { external: () => ({ error: 'No such note' }), isThisNote: () => false }).resolve(reference.target, reference.start)
+		}, isPending)
 		expect('value' in braces && formatAnswer(braces.value)).toBe('-2, 2')
 		const evaluation = await evaluated(note)
 		const setting = await settled(() => bindingResult('SOLVE($x^2 == $k, $x)', { at: note.length, evaluation }), isPending)
@@ -215,5 +212,9 @@ describe('INTERVAL', () => {
 		expect(await answer('INTERVAL(3, 2) =')).toBe('error: Function INTERVAL: the lower end is above the upper end.')
 		expect(await answer('INTERVAL("a", 2) =')).toBe('error: Function INTERVAL parameter 1 must be a number or ∞.')
 		expect(await answer('INTERVAL(∞ + 1, 2) =')).toStartWith('error: ∞ can only be compared')
+		// From an end to itself leaving it out holds nothing; with both ends in, it is the one point.
+		expect(await answer('INTERVAL(1, 1, TRUE) =')).toBe('error: Function INTERVAL: from an end to itself, leaving the end out, is empty.')
+		expect(await answer('INTERVAL(∞, ∞) =')).toBe('error: Function INTERVAL: from an end to itself, leaving the end out, is empty.')
+		expect(await answer('INTERVAL(1, 1) =')).toBe('INTERVAL(1, 1)')
 	})
 })

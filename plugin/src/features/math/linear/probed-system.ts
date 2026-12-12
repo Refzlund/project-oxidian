@@ -7,9 +7,9 @@
 	f(x) = c + A·x, c is read off at 0 and each column of A at a unit point, and A x = −c is solved by
 	elimination, as LINSOLVE solves (`elimination.ts`).
 
-	→ KEY: linear is checked, not assumed: the model must also predict two more points, which mix signs and
-	  fractions, so a part that is only piecewise linear (ABS, MOD, FLOOR, IF) is caught there unless every
-	  kink lies away from the points.
+	→ KEY: linear is checked, not assumed: the model must also predict three more points, which mix signs,
+	  fractions and sizes (about ±1.4, ±2.4 and ±1400), so a part that is only piecewise linear (ABS, MOD,
+	  FLOOR, IF) is caught there unless every kink lies away from all of them.
 	→ KEY: the solution is then worked out once more and must give 0 (exactly in exact arithmetic, to about 9
 	  digits in floats), so a system that only looked linear refuses rather than gives a wrong answer.
 	→ GOTCHA: a system linear at every point probed but not elsewhere (a kink beyond them) passes; its
@@ -53,7 +53,8 @@ const tolerance = 1e-9
 export function probedLinearSolution<Stop>(size: number, probe: Probe<Stop>): ProbedSolution<Stop> {
 	const zero = Array.from({ length: size }, () => exact(0n) as Scalar)
 	const unitPoints = zero.map((_, j) => zero.map((value, k) => (k === j ? exact(1n) : value)))
-	const checks = [checkPoint(size, exact(1n)), checkPoint(size, exact(-5n, 3n))]
+	// Near (±1.4…), of the other sign and a third larger, and far (±1400…), where a kink at 10 or 100 shows.
+	const checks = [checkPoint(size, exact(1n)), checkPoint(size, exact(-5n, 3n)), checkPoint(size, exact(1000n))]
 
 	const read: Entry[][] = []
 	for (const point of [zero, ...unitPoints, ...checks]) {

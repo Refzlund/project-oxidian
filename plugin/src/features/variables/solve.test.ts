@@ -66,9 +66,24 @@ describe('solveSystem', () => {
 		expect(solveSystem(([a, b]) => [a + b - 1, a + b - 2], 2)).toBeNull()
 	})
 
-	test('a point is judged beside the size its equations started at, so large terms can solve it', () => {
+	test('a point is judged beside the size of its terms there, so large terms can solve it', () => {
 		// x² + y² = 25·10⁶ comes within float rounding of 0, not within 1e-9 of it.
 		const found = solveSystem(([x, y]) => [x * x + y * y - 25e6, x + y - 7000], 2)
 		expect(found === null ? null : [...found].sort((a, b) => a - b)).toEqual([3000, 4000])
+	})
+
+	test('never beside where the search started: two circles that don\'t meet have no solution, from any start', () => {
+		// From the start at 100 the equations began near 1e4, which once let a leftover of 1e-5 pass.
+		expect(solveSystem(([a, b]) => [a * a + b * b - 1, (a - 2.00001) ** 2 + b * b - 1], 2)).toBeNull()
+		expect(solveSystem(([a, b]) => [a * a + b * b + 0.00001, a - b], 2)).toBeNull()
+	})
+
+	test('a solution where the equations touch is given plainly, from wherever it is approached', () => {
+		// sin x + y = 1 and x + y = 1 touch at 0, 1 (sin x = x only there): flat, so floats end anywhere near it.
+		const touching = ([x, y]: number[]) => [Math.sin(x) + y - 1, x + y - 1]
+		expect(solveSystem(touching, 2)).toEqual([0, 1])
+		expect(solveSystem(touching, 2, [[-0.00013, 1.00013]])).toEqual([0, 1])
+		// A simple root keeps its digits: only a point at a singular Jacobian is given at its plainest.
+		expect(solveSystem(([x, y]) => [x * x - 2, y - x], 2)).toEqual([1.41421356237, 1.41421356237])
 	})
 })

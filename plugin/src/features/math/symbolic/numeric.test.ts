@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { complex, exact } from '../value'
 import type { SymNode } from './node'
-import { numericValue, size, type Parts } from './numeric'
+import { numericScale, numericValue, size, type Parts } from './numeric'
 
 /*
 	Trees worked out in complex floating point: SOLVE's check of every root. Each function is compared with
@@ -100,3 +100,32 @@ describe('principal values off the real line, as nerdamer and the IM functions t
 		}
 	})
 })
+
+describe('the size of the terms a value comes from (what a root is checked beside)', () => {
+	/** The tree's term size at x = `value`. */
+	const scaleAt = (node: SymNode, value: number) => numericScale(node, new Map([['x', { re: value, im: 0 }]]))
+
+	test('a sum’s terms added, though they cancel; a product’s multiplied; a quotient over the bottom’s value', () => {
+		expect(scaleAt(bin('-', x, num(1)), 1)).toBe(2)
+		expect(scaleAt(bin('+', bin('-', bin('^', x, num(2)), bin('*', num(100000), x)), num(7)), 100000)).toBe(2e10 + 7)
+		expect(scaleAt(bin('*', bin('-', x, num(3)), bin('+', x, num(1))), 3)).toBe(24)
+		expect(scaleAt(bin('/', bin('-', x, num(2)), num(4)), 2)).toBe(1)
+	})
+
+	test('a whole power of a sum is its terms multiplied out; a function at least 1, as its argument rounds too', () => {
+		expect(scaleAt(bin('^', bin('-', x, num(1)), num(2)), 1)).toBe(4)
+		expect(scaleAt(bin('^', bin('-', x, num(1)), exactNode(2n)), 1)).toBe(4)
+		expect(scaleAt(call('SIN', x), Math.PI)).toBe(1)
+		expect(scaleAt(call('EXP', x), 10)).toBeCloseTo(Math.exp(10), 6)
+	})
+
+	test('none where the tree has no value', () => {
+		expect(scaleAt(bin('/', num(1), x), 0)).toBeNull()
+		expect(numericScale(x, new Map())).toBeNull()
+	})
+})
+
+/** An exact whole number as a tree's constant, as SOLVE's trees hold written numbers. */
+function exactNode(value: bigint): SymNode {
+	return { type: 'value', value: exact(value) }
+}

@@ -41,6 +41,12 @@ describe('a run of bold equations is one system', () => {
 		expect(answers('**$a + $b = 10**\n**2 $a + 2 $b = 20**\n$a =')).toEqual(['error: No solution for $a and $b'])
 	})
 
+	test('a non-linear system with no real solution has none, not a near miss', () => {
+		// Two circles that don't meet; and a sum of squares that can't be negative.
+		expect(answers('**$a^2 + $b^2 = 1**\n**($a - 2.00001)^2 + $b^2 = 1**\n$a =')).toEqual(['error: No solution for $a and $b'])
+		expect(answers('**$a^2 + $b^2 + 0.00001 = 0**\n**$a - $b = 0**\n$a =')).toEqual(['error: No solution for $a and $b'])
+	})
+
 	test('a complex solution is no bold value (Math Q5): none, rather than a number that isn’t one', () => {
 		expect(answers('**$a + $b = 2i**\n**$a - $b = 0**\n$a =\n$b =')).toEqual(['error: No solution for $a and $b', 'error: No solution for $a and $b'])
 	})
@@ -56,6 +62,12 @@ describe('only where today gives nothing', () => {
 	test('a one-unknown line ends a run: a system after it doesn’t reach back across it', () => {
 		// $c is 3 from its own line; were the first line still open, the three equations around it would make it 2.
 		expect(answers('**$a + $b + $c = 6**\n**$c^2 = 9**\n**$a - $b = 0**\n**$a + $b = 4**\n$a =\n$b =\n$c =')).toEqual(['2', '2', '3'])
+	})
+
+	test('an equation after a run answers as it did before systems: the run’s values don’t make it a different equation', () => {
+		// Before systems, `$a + 1 = 8` solved $a as 7; the run before it must not turn it into a check of $a = 6.
+		expect(answers('**$a + $b = 10**\n**$a - $b = 2**\n\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
+		expect(answers('**$a + $b = 10**\n**$a - $b = 2**\n**$a + 1 = 8**\n$a =')).toEqual(['7'])
 	})
 
 	test('a lone equation with too many unknowns still gives nothing', () => {

@@ -2,9 +2,10 @@
 	──────────────────────────────
 	        ∞ in and out
 	──────────────────────────────
-	The one place that knows how ∞ is written, read and answered, shared by every function that takes or
-	gives an end that may be infinite: INTERVAL's ends, SOLVE's intervals, LIMIT's point and answer, the
-	bounds of an integral or a sum.
+	The one place that knows how ∞ is written, read and answered, for every function that takes or gives an
+	end that may be infinite. Today INTERVAL reads its ends with `infinityArgument`, and an interval writes
+	them with `infinityWritten` (SOLVE's included). `infinityAnswer` is for a function whose answer is ∞;
+	none ships yet: it is there for the calculus functions (a limit, the bounds of an integral or a sum).
 
 	| dialect      | written as an argument            | answered as                    |
 	|--------------|-----------------------------------|--------------------------------|

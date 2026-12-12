@@ -138,6 +138,10 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	let system: PendingSystem | null = null
 
 	for (const statement of statements) {
+		// → GOTCHA: an equation's unknowns are counted BEFORE a run ending here gives its values, so a line after
+		//   the run reads as it did before systems existed (Math Q10): `$a + 1 = 8` after a run that solves $a
+		//   still solves $a, 7, rather than becoming a lone equation the run's $a = 6 makes untrue. Counting after
+		//   `solveRun` would change that answer (`systems.test.ts`).
 		const parts = statement.kind === 'equation' ? equationParts(statement.item) : null
 		const joins = system !== null && parts !== null && joinsSystem(system, statement.item as Equation, parts.unknowns)
 		// The run ends before anything else: its unknowns take their values there, before the next line's.

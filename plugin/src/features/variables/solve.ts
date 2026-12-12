@@ -149,8 +149,14 @@ export function solve(f: (x: number) => number | null): number | null {
 	What the engine can't solve exactly: n equations in n unknowns, numerically.
 */
 
-/** How close to zero every equation must come, beside how far from 0 it started, for a point to solve the system. */
+/**
+ * How close to zero every equation must come, beside the size of its terms at the point, for the point to
+ * solve the system.
+ */
 const systemTolerance = 1e-9
+
+/** A step this small (beside 1, or the unknown's size past 1) ends the search: the point has settled. */
+const settledStep = 1e-15
 
 /**
  * @description One solution of n equations in n unknowns: Newton's method with a numerical Jacobian and a
@@ -158,34 +164,44 @@ const systemTolerance = 1e-9
  * Each equation is `f(x)[i] = 0`; `f` returns null where the equations aren't defined.
  * @param f - the equations' values at a point (one per equation, as many as unknowns)
  * @param size - how many unknowns
+ * @param starts - where to start, in turn; by default fixed points spread apart (`defaultStarts`). One start
+ *   near a solution refines it.
  * @returns the unknowns' values, each with float noise rounded off where the rounded point fits as well;
  *   null when no start leads to a point where every equation is 0
  * @example solveSystem(([a, b]) => [a + b - 10, a * b - 21], 2) // [3, 7] or [7, 3]
  */
-export function solveSystem(f: (x: number[]) => number[] | null, size: number): number[] | null {
+export function solveSystem(f: (x: number[]) => number[] | null, size: number, starts: readonly (readonly number[])[] = defaultStarts(size)): number[] | null {
 	const g = (x: number[]): number[] | null => {
 		if (x.some((value) => !Number.isFinite(value))) return null
 		const y = f(x)
 		return y && y.length === size && y.every(Number.isFinite) ? y : null
 	}
 	const norm = (y: number[]) => Math.hypot(...y)
-	// An equation's size where the search starts stands for the size of its terms (`x² + y² = 25e6` can't come
-	// within 1e-9 of 0 in floats, but within 1e-9 of where it started).
-	const solves = (x: number[], scales: readonly number[]) => {
+	// Each equation within 1e-9 of the size of its terms at the point, read as Σ |∂fᵢ/∂xⱼ · xⱼ| (`x² + y² = 25e6`
+	// can't come within 1e-9 of 0 in floats, but within 1e-9 of 5e7), plus what a step of `settledStep` in each
+	// unknown moves it, as the search stops there (so a solution at 0, where the terms vanish, is reachable).
+	// Never the size where the search started: from a far start that let two circles that don't meet pass.
+	const solves = (x: number[]) => {
 		const y = g(x)
-		return y !== null && y.every((value, i) => Math.abs(value) <= systemTolerance * Math.max(1, scales[i]))
+		const jacobian = y && jacobianAt(g, x, y)
+		if (!y || !jacobian) return false
+		const allowed = (row: number[]) => row.reduce((total, slope, j) => total + Math.abs(slope) * (systemTolerance * Math.abs(x[j]) + settledStep), 0)
+		return y.every((value, i) => Math.abs(value) <= allowed(jacobian[i]))
 	}
 
-	const newton = (start: number[]): { x: number[]; scales: number[] } | null => {
+	// Where it ends, and whether that was at a singular Jacobian (`plainest`).
+	const newton = (start: number[]): { x: number[]; singular: boolean } | null => {
 		let x = start
 		let y = g(x)
 		if (!y) return null
-		const scales = y.map(Math.abs)
+		const ended = (singular: boolean) => (solves(x) ? { x, singular } : null)
 		for (let iteration = 0; iteration < 100; iteration++) {
-			if (norm(y) === 0) return { x, scales }
+			if (norm(y) === 0) return { x, singular: false }
 			const jacobian = jacobianAt(g, x, y)
 			const step = jacobian && linearSolve(jacobian, y.map((value) => -value))
-			if (!step) return null
+			// No step from a singular Jacobian, which is where a solution where the equations touch is reached
+			// (sin x + y = 1, x + y = 1 at 0, 1): the point stands if it already solves them.
+			if (!step) return ended(true)
 			// A full step, halved until it brings the equations closer to 0 (a damped Newton step).
 			let factor = 1
 			let next: number[] | null = null
@@ -200,24 +216,43 @@ export function solveSystem(f: (x: number[]) => number[] | null, size: number): 
 				}
 				factor /= 2
 			}
-			if (!next || !nextY) return solves(x, scales) ? { x, scales } : null
-			const settled = next.every((value, i) => Math.abs(value - x[i]) <= 1e-15 * Math.max(1, Math.abs(value)))
+			if (!next || !nextY) return ended(false)
+			const settled = next.every((value, i) => Math.abs(value - x[i]) <= settledStep * Math.max(1, Math.abs(value)))
 			x = next
 			y = nextY
 			if (settled) break
 		}
-		return solves(x, scales) ? { x, scales } : null
+		return ended(false)
 	}
 
-	const starts = [0.5, 1, -1, 2, -2, 0.1, 10, -10, 100]
 	for (const start of starts) {
-		// Spread the unknowns apart, so a symmetric system (`$a + $b = …`) doesn't start on its own fold.
-		const point = Array.from({ length: size }, (_, i) => start * (1 + 0.37 * i))
-		const found = newton(point)
-		if (found) return found.x.map((_, i) => cleanAt(found.x, i, (point) => solves(point, found.scales)))
+		const found = newton([...start])
+		if (!found) continue
+		return found.singular ? plainest(found.x, solves) : found.x.map((_, i) => cleanAt(found.x, i, solves))
 	}
 	return null
 }
+
+/**
+ * A solution reached at a singular Jacobian, where the equations touch (sin x + y = 1 and x + y = 1 at 0, 1):
+ * the equations are so flat there that floats place it only to about the cube root of their precision, and
+ * each start ends somewhere else in that flat stretch. It is given at the fewest decimals, of its largest
+ * coordinate's size, at which it still solves the system: 0, 1 rather than 0.0000434, 0.9999566.
+ * → GOTCHA: such a solution is only as precise as that flat stretch is narrow; at an irrational point of
+ *   contact the digits past it are not known.
+ */
+function plainest(x: number[], solves: (x: number[]) => boolean): number[] {
+	const unit = 10 ** Math.floor(Math.log10(Math.max(Number.MIN_VALUE, ...x.map(Math.abs))))
+	for (let decimals = 0; decimals <= 12; decimals++) {
+		const step = unit / 10 ** decimals
+		const rounded = x.map((value) => Number((Math.round(value / step) * step).toPrecision(12)))
+		if (solves(rounded)) return rounded
+	}
+	return x
+}
+
+/** The fixed starting points: each a value, with the unknowns spread apart so a symmetric system (`$a + $b = …`) doesn't start on its own fold. */
+const defaultStarts = (size: number): number[][] => [0.5, 1, -1, 2, -2, 0.1, 10, -10, 100].map((start) => Array.from({ length: size }, (_, i) => start * (1 + 0.37 * i)))
 
 /**
  * One coordinate of a solution with its float noise taken off, where the point still solves the system that

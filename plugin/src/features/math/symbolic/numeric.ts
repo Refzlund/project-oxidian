@@ -41,6 +41,59 @@ export function numericValue(node: SymNode, values: ReadonlyMap<string, Parts>):
 /** The magnitude |z|. */
 export const size = (value: Parts): number => Math.hypot(value.re, value.im)
 
+/**
+ * @description The size of the terms a tree adds up at these values, which is what a value that should be 0
+ * is compared with: floats that cancel leave noise in proportion to the terms, not to the result
+ * (`$x^2 - 100000 $x + 7` at its root near 100000 leaves about 1e-6). A sum's is its parts' added, a
+ * product's their product, a quotient's the top's over the bottom's value, a whole power's its base's to
+ * that power, and anything else its own size, at least 1 for a function (whose argument rounds too).
+ * @returns the size, or null where the tree has no value there
+ * @example numericScale(tree of `$x - 1`, new Map([['x', { re: 1, im: 0 }]])) // 2, though the value is 0
+ */
+export function numericScale(node: SymNode, values: ReadonlyMap<string, Parts>): number | null {
+	switch (node.type) {
+		case 'value':
+		case 'symbol': {
+			const value = numericValue(node, values)
+			return value && size(value)
+		}
+		case 'unary':
+			return numericScale(node.operand, values)
+		case 'binary':
+			return binaryScale(node, values)
+		case 'call': {
+			const value = numericValue(node, values)
+			return value && Math.max(1, size(value))
+		}
+	}
+}
+
+/** `numericScale` of a binary node. */
+function binaryScale(node: Extract<SymNode, { type: 'binary' }>, values: ReadonlyMap<string, Parts>): number | null {
+	const left = numericScale(node.left, values)
+	const right = left === null ? null : numericScale(node.right, values)
+	if (left === null || right === null) return null
+	switch (node.op) {
+		case '+':
+		case '-':
+			return left + right
+		case '*':
+			return left * right
+		case '/': {
+			const below = numericValue(node.right, values)
+			return below && size(below) > 0 ? left / size(below) : null
+		}
+		case '^': {
+			const value = numericValue(node, values)
+			if (!value) return null
+			// A written whole power (`^2`, often an exact 2) of a sum is the sum's terms multiplied out.
+			const power = node.right.type === 'value' ? numericValue(node.right, values) : null
+			const exponent = power && power.im === 0 ? power.re : Number.NaN
+			return Number.isInteger(exponent) && exponent > 0 ? Math.max(size(value), left ** exponent) : size(value)
+		}
+	}
+}
+
 /** A constant's value as a complex number, null for one that is no number (text, TRUE, a quantity). */
 function constantOf(value: unknown): Complex | null {
 	if (typeof value === 'number') return complex(value, 0)

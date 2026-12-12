@@ -86,6 +86,30 @@ describe('every root of one equation', () => {
 		expect(roots('$a $x + $b')).toBe('-$b / $a')
 	})
 
+	test('with another unknown, only roots written in terms of it: a numeric root holds for one value of it alone', () => {
+		// nerdamer writes x³ = -a with cbrt, so the roots are numeric, found with $a at a fixed value: refused.
+		expect(() => roots('$x^3 + $a')).toThrow("SOLVE can't write every solution for $x in terms of $a.")
+		expect(() => roots('$x^3 + $a $x + 1')).toThrow("SOLVE can't write every solution for $x in terms of $a.")
+		expect(roots('$x^2 + $a')).toBe('-SQRT(-$a), SQRT(-$a)')
+	})
+
+	test('a root that holds for some values of another unknown only is refused, not listed or dropped', () => {
+		// $a^2 solves SQRT($x) = $a only where $a >= 0: at $a = 1.37 it holds, at -2.17 it doesn't.
+		expect(() => roots('SQRT($x)', '$a')).toThrow("SOLVE's solutions for $x hold only for some values of $a, so none is given.")
+	})
+
+	test('a root among large terms that cancel still counts: each is checked beside the size of its terms', () => {
+		expect(roots('$x^2 - 100000 $x + 7')).toBe('0.000070000000049, (100000 + 6 * SQRT(277777777)) / 2')
+		expect(roots('$x^4 - 10000 $x^2 + 1').split(', ')).toHaveLength(4)
+		expect(roots('$x^5 - 1000 $x^4 + 2').split(', ')).toHaveLength(5)
+		// …and the same equation written the other way round gives the same roots.
+		expect(roots('$x^2', '100000 $x - 7')).toBe(roots('$x^2 - 100000 $x + 7'))
+	})
+
+	test('a tiny equation is held to its own size: 0.000000001 |x| = 0.000000001 x is not true for every x', () => {
+		expect(() => roots('0.000000001 * ABS($x) - 0.000000001 * $x')).toThrow("SOLVE can't list the solutions for $x")
+	})
+
 	test('beyond polynomials: what nerdamer finds, checked; a periodic family in one period', () => {
 		expect(roots('SIN($x)', '1/2')).toBe('PI() / 6, 5 * PI() / 6')
 		expect(roots('ABS($x)', '2')).toBe('-2, 2')
@@ -141,6 +165,17 @@ describe('where an inequality holds', () => {
 		expect(where('1 / $x', '<')).toBe('INTERVAL(-∞, 0, TRUE, TRUE)')
 	})
 
+	test('a repeated root is one end, not two near floats with a sliver between', () => {
+		expect(where('($x - 1)^3', '<=')).toBe('INTERVAL(-∞, 1, TRUE, FALSE)')
+		expect(where('($x - 1)^2 * ($x - 3)', '>=')).toBe('INTERVAL(1, 1), INTERVAL(3, ∞, FALSE, TRUE)')
+	})
+
+	test('a divisor written in the sides is a pole, though nerdamer cancels it', () => {
+		expect(shown(jobs['nerdamer.solveInequality'](tree('($x^2 - 1) / ($x - 1)'), '<=', tree('2'), 'x'))).toBe('INTERVAL(-∞, 1, TRUE, TRUE)')
+		expect(shown(jobs['nerdamer.solveInequality'](tree('$x / $x'), '>=', tree('1'), 'x'))).toBe('INTERVAL(-∞, 0, TRUE, TRUE), INTERVAL(0, ∞, TRUE, TRUE)')
+		expect(where('1 / (3 $x - 1)', '>')).toBe('INTERVAL(1/3, ∞, TRUE, TRUE)')
+	})
+
 	test('an exact fraction stays one at an end; an irrational end is its float', () => {
 		const third = jobs['nerdamer.solveInequality'](tree('3 $x - 1'), '<', tree('0'), 'x') as Interval
 		expect(noteText(third)).toBe('INTERVAL(-∞, 1/3, TRUE, TRUE)')
@@ -165,6 +200,11 @@ describe('a system', () => {
 	test('an unknown the system leaves free stays in the answer; contradicting equations have no solution', () => {
 		expect(system(['$x + $y - 1', '2 $x + 2 $y - 2'], ['x', 'y'])).toBe('-$y + 1, $y')
 		expect(system(['$x + $y - 1', '$x + $y - 2'], ['x', 'y'])).toBe('{}')
+	})
+
+	test('rows nerdamer has only as decimals are refined, and those that are one solution meet', () => {
+		// sin x = x only at 0, a flat contact: nerdamer gave four decimal rows near it.
+		expect(system(['SIN($x) + $y - 1', '$x + $y - 1'], ['x', 'y'])).toBe('0, 1')
 	})
 })
 

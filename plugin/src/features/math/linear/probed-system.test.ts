@@ -103,11 +103,16 @@ describe('what isn’t linear gives no answer', () => {
 		).toBe('not linear')
 	})
 
+	test('a kink at 10 or 100 shows at the far check point, so |x − 10| = 1 is no linear equation with one root', () => {
+		for (const kink of [10, 100]) expect(solved(1, (point) => [Math.abs(floats(point)[0] - kink) - 1])).toBe('not linear')
+	})
+
 	test('a kink beyond every point probed passes the model, but its solution is checked and refused', () => {
-		// Linear (x − 20) everywhere it is probed, so the model solves to 20, where it is 7.
+		// Linear (x − 20000) everywhere it is probed (the farthest point is about 1430), so the model solves to
+		// 20000, where it is 7.
 		const probe: Probe<never> = (point) => {
 			const x = floats(point)[0]
-			return [x < 5 ? x - 20 : 7]
+			return [x < 5000 ? x - 20000 : 7]
 		}
 		expect(solved(1, probe)).toBe('not linear')
 	})

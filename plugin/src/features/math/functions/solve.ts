@@ -127,6 +127,9 @@ function intervalFunction([loNode, hiNode, loOpenNode, hiOpenNode]: Node[], bind
 	const hiOpen = openArgument(hiOpenNode, bind, 4)
 	if (isCellError(hiOpen)) return hiOpen
 	if (endNumber(lo) > endNumber(hi)) return err('#NUM!', 'Function INTERVAL: the lower end is above the upper end.')
+	// From an end to itself leaving it out holds nothing (`INTERVAL(1, 1, TRUE)`, `INTERVAL(∞, ∞)`): no interval.
+	const empty = endNumber(lo) === endNumber(hi) && (loOpen || hiOpen || isInfinite(lo))
+	if (empty) return err('#NUM!', 'Function INTERVAL: from an end to itself, leaving the end out, is empty.')
 	return interval(lo, hi, loOpen || isInfinite(lo), hiOpen || isInfinite(hi))
 }
 
