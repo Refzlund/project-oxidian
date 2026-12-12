@@ -3,13 +3,14 @@ import type OxidianPlugin from '../../main'
 import { confirmChoice, type ConfirmChoice } from '../../shared/confirm-choice'
 import { getProperty, isPlainObject } from '../../shared/frontmatter'
 import { hasSheetFlag } from '../sheets/format'
+import type { SaveOptions } from './frontmatter'
 import { variablesProperty } from './service'
 
 /** What **Save variables again** needs from the plugin; a test passes stand-ins. */
 export interface SaveAgainHost {
 	app: App
-	/** Saves one note's variables now (`registerFrontmatterSync`'s result). */
-	saveNow: (file: TFile) => Promise<void>
+	/** Saves one note's variables now (`registerFrontmatterSync`'s result), with the options it is given. */
+	saveNow: (file: TFile, options: SaveOptions) => Promise<void>
 	/**
 	 * Whether Spreadsheets is on and loaded. A spreadsheet note's variables are its named cells, which only
 	 * Spreadsheets works out; saved without it, they would all be removed.
@@ -33,8 +34,10 @@ export interface SaveAgainOutcome {
 
 /**
  * The **Save variables again** command: saves the variables of every note that has saved some, as if each
- * had just been edited. A note saved by an older version (`5 km` kept as text, no `variables exact`) only
- * gets the new form when it is next saved; this upgrades them all at once, after asking.
+ * had just been edited, and replaces what an older version saved (`5 km` kept as text, `TODAY()` as its
+ * serial), which an ordinary save leaves alone for as long as the value is the same (`older-saves.ts`). That
+ * is safe from devices rewriting each other: an older device saves only on a real edit of the note, never on a
+ * change to the saved variables alone (`sync.ts`), and this version keeps the older text it then writes.
  */
 export function registerSaveAgain(plugin: OxidianPlugin, host: SaveAgainHost) {
 	plugin.addCommand({
@@ -74,7 +77,7 @@ export async function saveVariablesAgain(host: SaveAgainHost): Promise<SaveAgain
 	let failed = 0
 	for (const file of notes) {
 		// One note failing (deleted meanwhile, unreadable) mustn't stop the rest; each is reported.
-		await host.saveNow(file).catch((error: unknown) => {
+		await host.saveNow(file, { upgradeOlderSaves: true }).catch((error: unknown) => {
 			failed++
 			console.error(`[Oxidian] Could not save variables of ${file.path}`, error)
 		})

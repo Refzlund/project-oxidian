@@ -25,6 +25,10 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	  whose rates are older than the stamp leaves the entry to the device that has newer ones, and asks
 	  for rates. So a currency answer keeps its rate until the note is edited on a device that is up to date.
 
+	→ KEY: **Save variables again** replaces an older version's saves (`frontmatter.ts` `SaveOptions`), as the
+	  person asked for every note in the new form. An older device then writes its text back only on a real
+	  edit of the note, never on the change to the saved variables alone (`sync.ts`), and this version keeps
+	  that text, so nothing goes back and forth. Saves of newer devices (rates of another day) stay left alone.
 	→ NOTE: a saved text is worked out on its own, with no variables, so an assignment reading one (`2 $y`,
 	  `$d * 2 km`) can't be told to mean the same value, and two such devices still rewrite each other.
 	→ NOTE: an assignment of ISO-date arithmetic (`2026-12-24 - 2026-12-01`), which an older version

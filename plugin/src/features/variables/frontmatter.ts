@@ -12,6 +12,17 @@ export interface StoredVariables {
 	exact: unknown
 }
 
+/** How a save treats what other devices saved. */
+export interface SaveOptions {
+	/**
+	 * Replace what an older Oxidian saved (`"5 km"` as text, `TODAY()` as its serial) with this version's form, where a
+	 * save otherwise leaves it alone (`older-saves.ts` `savedByOlderVersion`). Only **Save variables again** asks for
+	 * this (`save-again.ts`): it is the person's own request to bring every note up to date. Saves from newer
+	 * devices (currency rates of another day) are still left alone.
+	 */
+	readonly upgradeOlderSaves?: boolean
+}
+
 /** What a note's two saved properties should become. An empty map removes the property; null leaves it as it is. */
 export interface SavedVariables {
 	/** The new `variables`: each variable's plain value; null when it hasn't changed. */
@@ -36,10 +47,11 @@ export interface SavedVariables {
  *
  * @param stored - both properties as the note has them now
  * @param finalValues - each variable's result at the end of the note
+ * @param options - whether an older version's saves are replaced too (`SaveOptions`)
  * @returns null when nothing needs to change, or when `variables` holds something other than a map (the
  *   user's; neither property is touched then)
  */
-export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<string, Result>): SavedVariables | null {
+export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<string, Result>, options: SaveOptions = {}): SavedVariables | null {
 	const { variables: existing, exact: existingExact } = stored
 	if (existing !== undefined && existing !== null && !isPlainObject(existing)) return null
 	const current = isPlainObject(existing) ? existing : {}
@@ -53,7 +65,9 @@ export function nextVariables(stored: StoredVariables, finalValues: ReadonlyMap<
 		const entry = 'value' in result ? stampRates(exactEntry(result.value), result.value) : undefined
 		const otherDevice =
 			'value' in result &&
-			(savedByOlderVersion(current[key], result.value) || yieldsToNewerRates(currentExact[key], result.value) || differsOnlyByStamp(currentExact[key], entry))
+			((!options.upgradeOlderSaves && savedByOlderVersion(current[key], result.value)) ||
+				yieldsToNewerRates(currentExact[key], result.value) ||
+				differsOnlyByStamp(currentExact[key], entry))
 		if ('value' in result && !otherDevice) {
 			next[key] = storedValue(result.value)
 			if (entry !== undefined) nextExact[key] = entry

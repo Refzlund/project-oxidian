@@ -2,7 +2,7 @@ import { debounce, type CachedMetadata, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { getProperty, isPlainObject, keyInNote } from '../../shared/frontmatter'
 import { pendingJob } from './expression'
-import { nextVariables } from './frontmatter'
+import { nextVariables, type SaveOptions } from './frontmatter'
 import { exactVariablesProperty } from './saved-values'
 import { variablesProperty, type VariablesService } from './service'
 
@@ -34,7 +34,7 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 	 */
 	const awaiting = new Map<string, Set<string>>()
 
-	const sync = async (file: TFile, data: string, cache: CachedMetadata | null) => {
+	const sync = async (file: TFile, data: string, cache: CachedMetadata | null, options: SaveOptions = {}) => {
 		awaiting.delete(file.path)
 		const settings = plugin.settings.data.variables
 		if (!settings.enabled || !settings.saveToFrontmatter) return
@@ -55,7 +55,7 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 			if (job) waits.add(job.key)
 		}
 		if (waits.size) awaiting.set(file.path, waits)
-		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues)
+		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues, options)
 		if (!next) return
 
 		// The change this write causes is only the saved variables: it mustn't draw RAND and NOW afresh.
@@ -109,8 +109,12 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 		})
 	)
 
-	/** Saves one note's variables now, without waiting for it to go quiet (`save-again.ts`). */
-	return (file: TFile): Promise<void> => plugin.app.vault.cachedRead(file).then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file)))
+	/**
+	 * Saves one note's variables now, without waiting for it to go quiet (`save-again.ts`).
+	 * @param options - `upgradeOlderSaves` replaces what an older version saved too (`SaveOptions`)
+	 */
+	return (file: TFile, options: SaveOptions = {}): Promise<void> =>
+		plugin.app.vault.cachedRead(file).then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file), options))
 }
 
 /**
