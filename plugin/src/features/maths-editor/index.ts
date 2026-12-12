@@ -1,6 +1,7 @@
 import { editorLivePreviewField, MarkdownView, Notice, Platform, Scope, type App, type Editor, type Menu } from 'obsidian'
 import type { EditorState, Extension } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import type { MathfieldElement } from 'mathlive'
 import type OxidianPlugin from '../../main'
 import { configureClipboard } from './clipboard'
 import { configureTyping } from './conversions'
@@ -8,11 +9,14 @@ import { fieldScope } from './field-scope'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
-import { loadMathRuntime, type MathRuntime } from './mathlive-runtime'
+import { loadMathRuntime, undrawnClass, type MathRuntime } from './mathlive-runtime'
 import { mathsPalette, type PaletteConfig } from './palette/palette-button'
 import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type InputDevice } from './phone-keyboard'
 import { drawRenderedMaths, readingViewOrder } from './reading-view'
 import { setStartedMathsEditor, type StartedMathsEditor } from './started-editor'
+import { setAnswerDrawer, type AnswerDrawer } from '../variables/typeset'
+import { namesAssignedBefore } from '../variables/live-preview'
+import { fieldPlace } from './field-widget'
 
 /*
 	──────────────────────────────
@@ -125,12 +129,36 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 		if (given === (wanted !== null)) return
 		extensions.splice(0, extensions.length, ...(wanted?.extensions ?? []))
 		setStartedMathsEditor(wanted?.editor ?? null)
+		setAnswerDrawer(wanted ? answersDrawnBy(wanted.editor.runtime) : null)
 		app.workspace.updateOptions()
 		drawReadingViewsAgain(app)
 	}
 	void follow()
 	plugin.register(settings.onChange(() => void follow()))
 	plugin.register(() => setStartedMathsEditor(null))
+	plugin.register(() => setAnswerDrawer(null))
+}
+
+/**
+ * @description The names of the variables assigned above a note's field's formula, as Variables' Live Preview
+ * read them: the words typed in the field that become names (part 3). None for a field of no note's formula.
+ * @param field - the field
+ */
+export function namesAbove(field: MathfieldElement): ReadonlySet<string> {
+	const place = fieldPlace(field)
+	return place ? namesAssignedBefore(place.view, place.position) : new Set()
+}
+
+/**
+ * @description Typeset answers drawn by MathLive's static renderer, as the formulas beside them are (part 3);
+ * one it fails on (`undrawnClass`) is left to MathJax.
+ * @param runtime - MathLive, loaded
+ */
+export function answersDrawnBy(runtime: MathRuntime): AnswerDrawer {
+	return (doc, latex) => {
+		const drawn = runtime.renderStatic(doc, latex, false)
+		return drawn.classList.contains(undrawnClass) ? null : drawn
+	}
 }
 
 /**
@@ -158,7 +186,7 @@ function drawReadingViewsAgain(app: App) {
  */
 export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']): Extension[] {
 	const { settings, app } = plugin
-	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff)))
+	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff), () => namesAbove(field)))
 	runtime.configureField(configureClipboard(runtime))
 	if (mayShowMathsKeyboard(inputDevice())) {
 		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)

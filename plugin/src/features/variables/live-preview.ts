@@ -54,6 +54,21 @@ const skipNodePattern = /code|math|comment|frontmatter|templater/i
 /** The answers shown in each editor, so Tab can insert the one at the cursor. */
 const shownAnswers = new WeakMap<EditorView, Answer[]>()
 
+/** Each editor's note, evaluated as last drawn: what the maths editor reads names from (`namesAssignedBefore`). */
+const drawnEvaluations = new WeakMap<EditorView, Evaluation>()
+
+/**
+ * @description The names of the variables assigned above a place in an editor's note (each assignment ended
+ * by then), as its Live Preview last evaluated it: the words a formula's field there turns into names
+ * (`maths-editor/conversions.ts`). None while the editor shows neither values nor answers.
+ * @param view - the editor
+ * @param position - where the formula starts
+ */
+export function namesAssignedBefore(view: EditorView, position: number): Set<string> {
+	const assignments = drawnEvaluations.get(view)?.assignments ?? []
+	return new Set(assignments.filter((assignment) => assignment.end <= position).map((assignment) => assignment.name))
+}
+
 class ReferenceWidget extends WidgetType {
 	readonly #key: string
 
@@ -171,7 +186,10 @@ export class AnswerWidget extends WidgetType {
 	}
 
 	toDOM(view: EditorView) {
-		const el = createSpan({ cls: answerClass })
+		// In the editor's own document, not the main window's (`createSpan`): a typeset answer's drawing puts its
+		// stylesheets into the document of the element it is drawn in, which in a pop-out window is the pop-out's.
+		const el = view.dom.ownerDocument.createElement('span')
+		el.className = answerClass
 		setAnswerContent(el, this.text, answerSpacing(this.answer), this.latex)
 		const help = this.writesLatex ? 'Click or press Tab to insert; Alt-click to insert as LaTeX' : 'Click or press Tab to insert'
 		el.setAttr('aria-label', [answerHover(this.answer), help].filter(Boolean).join('\n'))
@@ -340,6 +358,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				const hideEscapes = variables.enabled && wysiwyg.enabled
 				const { state } = view
 				shownAnswers.delete(view)
+				drawnEvaluations.delete(view)
 				this.escapes = Decoration.none
 				if (!state.field(editorLivePreviewField, false)) return Decoration.none
 				const escapes = hideEscapes ? escapeDecorations(view) : null
@@ -353,6 +372,7 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 					this.#note = { doc: state.doc, path, scan: noteScan, evaluation: service.evaluate(noteScan, path) }
 				}
 				const { scan: noteScan, evaluation } = this.#note
+				drawnEvaluations.set(view, evaluation)
 
 				const ranges: Range<Decoration>[] = [...(escapes?.hidden ?? [])]
 				if (showValues) {

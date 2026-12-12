@@ -573,6 +573,18 @@ describe('entering and leaving a formula', () => {
 })
 
 describe('editing in a field', () => {
+	test('a word variable stays one name: entered, edited after and left, it is `\\mathit{budget}` in the note', async () => {
+		const view = editor('Area $\\mathit{budget}\\cdot 2$| now')
+		expect(runtime.carries('\\mathit{budget}\\cdot 2')).toBe(true)
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = field.lastOffset
+		await typeInField(field, '0')
+		keyInNote(view, 'ArrowRight')
+		expect(view.state.doc.toString()).toBe('Area $\\mathit{budget}\\cdot20$ now')
+		view.destroy()
+	})
+
 	test('each keystroke is a change to the note as it lands, and the same field stays (focus and caret kept)', async () => {
 		const view = editor('Area $x$| now')
 		keyInNote(view, 'ArrowLeft')
