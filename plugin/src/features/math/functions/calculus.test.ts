@@ -296,6 +296,15 @@ describe('integrals', () => {
 		expect(await answer('INTEGRAL(SQRT(1 - $x), $x, 0, 2) =')).toStartWith('error: The integrand has no value at a point between the bounds')
 	})
 
+	test('a peak the quadrature steps over is refused, not shown as 0: e^(−(x − 1000)²) over ℝ is √π', async () => {
+		const refused = 'error: The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.'
+		expect(await answer('INTEGRAL(EXP(-($x - 1000)^2), $x, -∞, ∞) =')).toBe(refused)
+		// The same on the main thread, ROUND keeping it from nerdamer.
+		expect(await answer('INTEGRAL(EXP(-ROUND($x - 1000, 9)^2), $x, -∞, ∞) =')).toBe(refused)
+		// Nearer the middle the quadrature sees it.
+		expect(await answer('INTEGRAL(EXP(-($x - 30)^2), $x, -∞, ∞) =')).toBe(String(Number(Math.sqrt(Math.PI).toPrecision(12))))
+	})
+
 	test('double and triple integrals, a bound reading the outer unknown, and one only the numbers can do', async () => {
 		await expectTable([
 			['INTEGRAL(INTEGRAL(INTEGRAL($x * $y * $z, $x, 0, 1), $y, 0, 1), $z, 0, 1)', '1/8'],
@@ -463,6 +472,8 @@ describe('sums and products', () => {
 		expect(await answer('SUMOF(1/$k, $k, 1, 1000) =')).toBe('7.48547086055')
 		expect(await answer('SUMOF($k^3, $k, 1, 1000000) =')).toBe('2.500005e+23')
 		expect(await answer('SUMOF(1/$k, $k, 1, ∞) =')).toBe('error: The series diverges.')
+		// Σ 1/k^1.01 converges (to about 100.6), too slowly to work out: refused, never called divergent.
+		expect(await answer('SUMOF(1/$k^1.01, $k, 1, ∞) =')).toBe('error: The series couldn’t be worked out: it converges too slowly, or not at all.')
 	})
 
 	test('a term nerdamer can’t take is summed numerically on the main thread', async () => {

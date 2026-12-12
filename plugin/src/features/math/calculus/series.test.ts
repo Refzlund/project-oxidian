@@ -26,6 +26,37 @@ describe('infinite sums', () => {
 		expect(sumToInfinity((k) => 1 / Math.log(k), 2)).toMatchObject({ ok: false, problem: 'diverges' })
 		expect(sumToInfinity((k) => (-1) ** k, 0)).toMatchObject({ ok: false, problem: 'diverges' })
 		expect(sumToInfinity((k) => k, 1)).toMatchObject({ ok: false, problem: 'diverges' })
+		expect(sumToInfinity((k) => 1 / Math.sqrt(k), 1)).toMatchObject({ ok: false, problem: 'diverges' })
+		expect(sumToInfinity((k) => k ** -0.01, 1)).toMatchObject({ ok: false, problem: 'diverges' })
+	})
+
+	test('a series these methods can’t settle is unknown, never called divergent: each of these converges', () => {
+		// Too slow for the tail integral (and its decades shrink, so it isn't the integral test's divergence).
+		expect(sumToInfinity((k) => k ** -1.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		expect(sumToInfinity((k) => 1 / (k * Math.log(k) ** 2), 2)).toMatchObject({ ok: false, problem: 'unknown' })
+		// Too uneven for Euler–Maclaurin, which needs terms smooth between whole numbers.
+		expect(sumToInfinity((k) => Math.sin(k) / k, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		expect(sumToInfinity((k) => (1 + Math.sin(k)) / (k * k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		// sin k is near 0 at k = 355, which a single term 100 past the start would take for the terms' size.
+		expect(sumToInfinity((k) => Math.sin(k) / k, 255)).toMatchObject({ ok: false, problem: 'unknown' })
+		// Every odd term is 0, 101 among them: a single term there would read as terms that never shrink.
+		expect(sumToInfinity((k) => (1 + (-1) ** k) / (k * k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		// Alternating terms shrinking slowly may tend to 0 (this one) or not ((-1)^k (1 + 1/k)): unknown either way.
+		expect(sumToInfinity((k) => (-1) ** k / k ** 0.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		expect(sumToInfinity((k) => (-1) ** k * (1 + 1 / k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
+	})
+
+	test('Euler–Maclaurin’s two cuts must agree: a bump between them, which the integral smooths, splits them', () => {
+		// e^(−(k − 100)²) is summed term by term past the 128 cut and integrated past the 64 one: 2·10^-7 apart.
+		const bumped = sumToInfinity((k) => 1 / (k * k) + 1e-3 * Math.exp(-((k - 100) ** 2)), 1)
+		expect(bumped).toMatchObject({ ok: false, problem: 'unknown' })
+	})
+
+	test('terms that hold their size up to 10^7 and only then shrink still converge', () => {
+		// 1/(k² + 10^16) is about 10^-16 until k nears 10^8; the sum is (π·10^8 − 1)/(2·10^16).
+		const result = sumToInfinity((k) => 1 / (k * k + 1e16), 1)
+		expect(result.ok).toBe(true)
+		expect(Math.abs(result.value - (Math.PI * 1e8 - 1) / 2e16)).toBeLessThan(1e-20)
 	})
 
 	test('a term with no value is named', () => {

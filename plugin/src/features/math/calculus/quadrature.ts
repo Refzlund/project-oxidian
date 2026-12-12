@@ -17,7 +17,8 @@
 	  0) is fine too.
 	→ NOTE: each finite piece is cut into `presplit` equal parts first. One 15-point rule over [-1000, 1000]
 	  can miss a peak one unit wide between its points and report 0 with a small error; parts see more of it.
-	  Cross-checking a symbolic answer against this one (`checks.ts`) is what catches the rest.
+	  Cross-checking a symbolic answer against this one (`checks.ts`) is what catches the rest, and
+	  `onlyZeros` says when every point the rule looked at was 0: the one miss a caller can see.
 */
 
 /** How closely to work an integral out, and how much work it may take. */
@@ -52,6 +53,12 @@ export interface Quadrature {
 	problem?: 'diverges' | 'no value'
 	/** A point inside the interval where the function had no value or was infinite. */
 	at?: number
+	/**
+	 * Set when every value the function gave was 0. A trusted 0 then says only that the points the rule
+	 * looked at were 0: a peak narrow enough to fall between them (`e^(-(x - 1000)²)` over ℝ underflows to 0
+	 * at every one) reads as 0 too, so a caller with nothing else to go on refuses it.
+	 */
+	onlyZeros?: true
 }
 
 /** Gauss–Kronrod 7-15: the Kronrod nodes on [0, 1] (the Gauss nodes are the odd-numbered ones; the last is the center). */
@@ -142,6 +149,7 @@ function scaled(value: number, jacobian: number): number {
 /** Globally adaptive Gauss–Kronrod over the pieces. */
 function adapt(all: Piece[], tolerance: Tolerance): Quadrature {
 	let evaluations = 0
+	let nonzero = false
 	let trouble: { problem: 'diverges' | 'no value'; at: number } | undefined
 	const rule = (piece: Piece, left: number, right: number): Interval => {
 		const center = (left + right) / 2
@@ -155,6 +163,7 @@ function adapt(all: Piece[], tolerance: Tolerance): Quadrature {
 			for (const point of points) {
 				const value = piece.g(point)
 				evaluations++
+				if (value !== 0) nonzero = true
 				if (!Number.isFinite(value) && !trouble) trouble = { problem: Number.isNaN(value) ? 'no value' : 'diverges', at: piece.x(point) }
 				sum += value
 			}
@@ -178,7 +187,7 @@ function adapt(all: Piece[], tolerance: Tolerance): Quadrature {
 	for (;;) {
 		const value = intervals.reduce((total, part) => total + part.value, 0)
 		const error = intervals.reduce((total, part) => total + part.error, 0)
-		if (error <= Math.max(tolerance.absolute, tolerance.relative * Math.abs(value))) return { value, error, ok: true, evaluations }
+		if (error <= Math.max(tolerance.absolute, tolerance.relative * Math.abs(value))) return { value, error, ok: true, evaluations, ...(nonzero ? {} : { onlyZeros: true as const }) }
 		if (intervals.length >= tolerance.maxIntervals) return { value, error, ok: false, evaluations, problem: 'diverges' }
 
 		let worst = 0

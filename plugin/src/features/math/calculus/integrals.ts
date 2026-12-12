@@ -9,9 +9,12 @@
 	  sample points (`derivativeVerdict`); otherwise it is refused.
 	→ KEY: a definite integral with numbers for bounds is ALWAYS worked out numerically too, and the exact
 	  answer is given only when the two agree. When they don't, the numbers are worked out again more
-	  finely: if the exact one now agrees it is given; if the two numeric ones agree with each other, the
-	  exact one is wrong (an antiderivative that jumps inside the interval: nerdamer's
-	  `2/√3 atan(tan(x/2)/√3)` for 1/(2 + cos x) jumps at π) and the decimal is given; else neither is.
+	  finely: if the exact one now agrees it is given; if the antiderivative jumps inside the interval by
+	  just the difference (nerdamer's `2/√3 atan(tan(x/2)/√3)` for 1/(2 + cos x) jumps at π: `jumps.ts`),
+	  the exact one is wrong and the decimal is given; else neither is, as the quadrature may as well have
+	  missed a narrow peak (`e^(-(x - 1000)²)` over ℝ reads as 0 to it).
+	→ KEY: with no exact answer to compare with, a quadrature that saw only zeros is refused (`onlyZeros`):
+	  that is what a missed peak looks like.
 	→ KEY: with an unknown in the integrand or a bound (`INTEGRAL($x, $x, 0, $a)`) the answer can only be the
 	  exact one; it is checked against quadrature at sample values of the unknowns and refused if it can't
 	  be confirmed at any.
@@ -27,6 +30,7 @@ import type { SymNode } from '../symbolic/node'
 import { complex, type Expression, type Scalar } from '../value'
 import { agree, derivativeVerdict, parameterSets, realOrNull } from './checks'
 import { valueAt } from './derivatives'
+import { jumpTotal } from './jumps'
 import { confirmsLimit, type Approach } from './limit-check'
 import {
 	Refused,
@@ -135,18 +139,33 @@ function numericBounds(port: NerdamerPort, tree: SymNode, variable: string, from
 	const first = integrate(along, a, b, nested ? outerTolerance : standardTolerance)
 
 	const exact = nested ? null : exactOrNull(port, tree, variable, from, to, [variable])
-	if (exact && !('failure' in exact)) {
-		const claimed = constantNumber(port, exact)
-		if (first.ok && agree(claimed, first.value, 10 * first.error)) return valueAnswer(exact, port, exactly)
-		if (first.ok) {
-			const fine = integrate(along, a, b, fineTolerance)
-			if (fine.ok && agree(claimed, fine.value, 10 * fine.error)) return valueAnswer(exact, port, exactly)
-			if (fine.ok && agree(first.value, fine.value, 10 * (first.error + fine.error))) return trustedDigits(fine.value, Math.max(fine.error, Math.abs(fine.value - first.value)))
-			throw new Refused('The exact answer and the numeric one disagree, so neither is shown.')
-		}
+	if (exact && !('failure' in exact) && first.ok) {
+		const claimed = constantNumber(port, exact.value)
+		if (agree(claimed, first.value, 10 * first.error)) return valueAnswer(exact.value, port, exactly)
+		return settled(port, exact, claimed, variable, along, a, b, exactly)
 	}
+	if (first.ok && first.onlyZeros) throw new Refused('The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.')
 	if (first.ok) return trustedDigits(first.value, nested ? Math.max(first.error, 1e-10 * Math.abs(first.value)) : first.error)
 	return quadratureFailure(first, variable)
+}
+
+/**
+ * @description The answer when the exact integral and the quadrature disagree (see the header): the exact
+ * one when a finer quadrature agrees with it; the numbers when the antiderivative jumps inside the interval
+ * by just the difference; else neither, as either may be the wrong one.
+ * @param claimed - the exact answer's number
+ * @param along - the integrand as a function of the variable
+ */
+function settled(port: NerdamerPort, exact: Definite, claimed: number, variable: string, along: (x: number) => number, a: number, b: number, exactly: boolean): CalculusAnswer {
+	const fine = integrate(along, a, b, fineTolerance)
+	if (fine.ok && agree(claimed, fine.value, 10 * fine.error)) return valueAnswer(exact.value, port, exactly)
+	const antiderivative = compileReal(exact.antiderivative, [variable])
+	const jumps = fine.ok ? jumpTotal((x) => antiderivative([x]), along, a, b) : null
+	if (jumps) {
+		const corrected = claimed - jumps
+		if (agree(corrected, fine.value, 10 * fine.error)) return trustedDigits(fine.value, Math.max(fine.error, Math.abs(corrected - fine.value)))
+	}
+	throw new Refused('The exact answer and the numeric one disagree, so neither is shown.')
 }
 
 /** Why a numeric integral has no answer: it diverges (`#NUM!`), or the integrand has no value inside. */
@@ -166,8 +185,16 @@ function boundNumber(bound: Bound): number {
 	return value
 }
 
+/** An exact definite integral, with the antiderivative it was worked out from. */
+interface Definite {
+	/** The integral: the antiderivative at the upper bound minus at the lower. */
+	value: SymNode
+	/** The checked antiderivative, which may still jump inside the interval (`jumps.ts`). */
+	antiderivative: SymNode
+}
+
 /** The exact definite integral, a `failure` when it diverges, or null when there is none to compare with. */
-function exactOrNull(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, names: readonly string[]): SymNode | { failure: true } | null {
+function exactOrNull(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, names: readonly string[]): Definite | { failure: true } | null {
 	try {
 		return exactDefinite(port, tree, variable, from, to, names)
 	} catch (error) {
@@ -179,10 +206,11 @@ function exactOrNull(port: NerdamerPort, tree: SymNode, variable: string, from: 
 /**
  * @description The exact definite integral: the antiderivative's value (or limit, at ∞ or where it has no
  * value) at the upper bound minus at the lower.
- * @returns the tree, or `{ failure }` when the antiderivative is infinite at a bound (the integral diverges)
+ * @returns the integral and its antiderivative, or `{ failure }` when the antiderivative is infinite at a
+ *   bound (the integral diverges)
  * @throws Refused when there is no antiderivative, or its value at a bound can't be found or confirmed
  */
-function exactDefinite(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, names: readonly string[]): SymNode | { failure: true } {
+function exactDefinite(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, names: readonly string[]): Definite | { failure: true } {
 	const antiderivative = antiderivativeTree(port, tree, variable, names)
 	// Each end is approached from inside the interval; with an unknown in a bound, the bounds are taken in order.
 	const reversed = freeUnknowns(from).size === 0 && freeUnknowns(to).size === 0 && boundNumber(from) > boundNumber(to)
@@ -192,7 +220,7 @@ function exactDefinite(port: NerdamerPort, tree: SymNode, variable: string, from
 	const text = port.run(`(${textOf(upper, names)})-(${textOf(lower, names)})`)
 	const difference = readAnswer(text, names, 'limit')
 	if (!difference) throw new Refused(`Oxidian can't write this integral's value (nerdamer answered ${nerdamerForPeople(text, names)}).`)
-	return difference
+	return { value: difference, antiderivative }
 }
 
 /** A bound's infinity (±Infinity), or null for a finite one. */
@@ -278,8 +306,9 @@ function withUnknowns(port: NerdamerPort, tree: SymNode, variable: string, from:
  * @throws Refused when it can't be found, disagrees at a sample, or can't be confirmed at any
  */
 function checkedExact(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, names: readonly string[]): SymNode | { failure: true } {
-	const exact = exactDefinite(port, tree, variable, from, to, names)
-	if ('failure' in exact) return exact
+	const definite = exactDefinite(port, tree, variable, from, to, names)
+	if ('failure' in definite) return definite
+	const exact = definite.value
 	const f = compileReal(tree, names)
 	const claimed = realOrNull(exact, names)
 	const lower = boundFunction(from, names)

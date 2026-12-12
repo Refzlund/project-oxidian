@@ -84,6 +84,8 @@ export function formulaPointsIntegral(node: Node, name: string, from: SymNode, t
 	return runPoints(() => {
 		const f = pointFunction(node, name, bind, 'INTEGRAL')
 		const result = integrate((x) => f.at(x), a, b, mainThreadTolerance)
+		// What a peak the quadrature stepped over looks like (`Quadrature.onlyZeros`): there is no exact answer here to tell.
+		if (result.ok && result.onlyZeros) return err('#VALUE!', 'The integrand was 0 at every point the numbers looked at, so a narrow peak between them can’t be ruled out.')
 		if (result.ok) return trustedDigits(result.value, result.error)
 		if (result.problem === 'no value') {
 			const at = result.at !== undefined && Number.isFinite(result.at) ? ` (at $${name} = ${Number(result.at.toPrecision(6))})` : ''

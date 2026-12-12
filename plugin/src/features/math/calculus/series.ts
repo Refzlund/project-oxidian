@@ -11,8 +11,10 @@
 	  integral of a(x) from N to ∞ plus its correction terms. That needs a(x) between whole numbers too.
 
 	→ KEY: every answer is worked out twice, with different amounts of work, and is trusted only when the
-	  two agree (`ok`). A series whose terms don't tend to 0, or whose tail integral diverges (Σ 1/k), is
-	  reported as diverging; one that can't be pinned down either way is not ok. A caller refuses both.
+	  two agree (`ok`). A series whose terms don't tend to 0, or whose tail integral is seen to grow without
+	  bound (Σ 1/k), is reported as diverging; one that can't be pinned down either way is `unknown`, never
+	  called divergent for want of a value: Σ 1/k^1.01 and Σ sin(k)/k converge, too slowly or too unevenly
+	  for these methods. A caller refuses both.
 	→ NOTE: the terms are asked for at whole numbers only, except by Euler–Maclaurin, which asks between
 	  them: a term with (-1)^k has no real value there, and alternates, so it never goes that way.
 */
@@ -55,10 +57,10 @@ export function sumToInfinity(term: (k: number) => number, from: number): Series
 	// (1/FACT(k) at k = 1000 has no value) though the series was settled long before.
 	const ratio = Math.abs(head[63] / head[62])
 	if (head[63] === 0 || ratio < 0.9) return geometric(term, from)
-	const shrinking = tendsToZero(term, from)
+	const signs = alternates(head.slice(32))
+	const shrinking = tendsToZero(term, from, signs)
 	if (shrinking !== true) return shrinking
-	if (alternates(head.slice(32))) return alternating(term, from)
-	return eulerMaclaurin(term, from)
+	return signs ? alternating(term, from) : eulerMaclaurin(term, from)
 }
 
 /**
@@ -108,19 +110,34 @@ function failure(problem: 'diverges' | 'no value' | 'unknown', at?: number): Ser
 }
 
 /**
- * Whether the terms may tend to 0, looking far out (k up to 10^7 past the start): true, or the failure to
- * give. Terms that grow or hold their size diverge; terms that shrink, however slowly, are left to the
- * method that sums them, whose own check tells a slow convergence (1/k²) from a slow divergence (1/k).
+ * Whether the terms may tend to 0, comparing them 10^2 and 10^15 past the start: true, or the failure to
+ * give. Terms that shrink by half or more are left to the method that sums them. Terms that grow or hold
+ * their size diverge (Σ 1/k^0.01, Σ (-1)^k); but alternating terms that shrink by less than half may
+ * still tend to 0 (Σ (-1)^k / k^0.01 converges), or may not (Σ (-1)^k (1 + 1/k)), which the numbers can't
+ * tell: that is `unknown`.
+ * @param alternating - whether the first terms alternate in sign
  */
-function tendsToZero(term: (k: number) => number, from: number): true | SeriesValue {
-	const sizes: number[] = []
-	for (let power = 2; power <= 7; power++) {
-		const value = term(from + 10 ** power)
-		if (Number.isNaN(value)) return failure('no value', from + 10 ** power)
-		sizes.push(Math.abs(value))
+function tendsToZero(term: (k: number) => number, from: number, alternating: boolean): true | SeriesValue {
+	const near = largestNear(term, from + 100)
+	if (typeof near !== 'number') return near
+	const far = largestNear(term, from + 1e15)
+	if (typeof far !== 'number') return far
+	if (far < near / 2) return true
+	return alternating && far < near ? failure('unknown') : failure('diverges')
+}
+
+/**
+ * The largest size of the 8 terms from k on: one term alone may be near 0 by chance (sin k is, at k = 355),
+ * which would read as shrinking or growing. ∞ for a term past the largest float.
+ */
+function largestNear(term: (k: number) => number, k: number): number | SeriesValue {
+	let largest = 0
+	for (let j = k; j < k + 8; j++) {
+		const value = term(j)
+		if (Number.isNaN(value)) return failure('no value', j)
+		largest = Math.max(largest, Math.abs(value))
 	}
-	const last = sizes.at(-1)!
-	return Number.isFinite(last) && last < sizes[0] / 2 ? true : failure('diverges')
+	return largest
 }
 
 /** Whether terms alternate in sign, none of them 0. */
@@ -178,15 +195,15 @@ const tailTolerance: Tolerance = { relative: 1e-14, absolute: 1e-300, maxInterva
 
 /**
  * A slowly shrinking series of one sign: Σ_{k<N} a(k) + ∫_N^∞ a(x) dx + a(N)/2 − a′(N)/12 + a‴(N)/720, done
- * with N 64 and 128 past the start; trusted when the two agree. A tail integral that diverges is a
- * diverging series (the integral test).
+ * with N 64 and 128 past the start; trusted when the two agree. A tail integral that won't settle is a
+ * diverging series only when `integralDiverges` shows it.
  */
 function eulerMaclaurin(term: (k: number) => number, from: number): SeriesValue {
 	const withCut = (cut: number): number | SeriesValue => {
 		let head = 0
 		for (let k = from; k < cut; k++) head += term(k)
 		const integral = integrate(term, cut, Number.POSITIVE_INFINITY, tailTolerance)
-		if (!integral.ok) return failure(integral.problem === 'no value' ? 'unknown' : 'diverges')
+		if (!integral.ok) return failure(integral.problem !== 'no value' && integralDiverges(term, from) ? 'diverges' : 'unknown')
 		const first = numericDerivative(term, cut, 1).value
 		const third = numericDerivative(term, cut, 3).value
 		return head + integral.value + term(cut) / 2 - first / 12 + third / 720
@@ -197,4 +214,26 @@ function eulerMaclaurin(term: (k: number) => number, from: number): SeriesValue 
 	if (typeof fine !== 'number') return fine
 	const error = Math.abs(fine - coarse)
 	return Number.isFinite(fine) && error <= agreement * Math.max(1, Math.abs(fine)) ? { value: fine, error, ok: true } : failure('unknown')
+}
+
+/** The decades `integralDiverges` integrates over, as powers of 10 past the start. */
+const decades = [3, 30, 100, 200, 300]
+
+/**
+ * Whether the integral test shows a series of one sign diverging: the integral of a(x) over a decade never
+ * shrinks, from 10^3 out to 10^301 past the start (to rounding). Σ 1/k adds ln 10 every decade and Σ 1/√k
+ * more and more. A quadrature that merely won't settle says nothing: Σ 1/k^1.01 converges though its tail
+ * integral is too slow to work out, and its decades shrink by 2% each. Σ 1/(k ln k) diverges, but its
+ * decades shrink too, so it is left unknown rather than claimed either way.
+ * → NOTE: 1/k^(1 + ε) with ε below about 10^-12 would read as diverging; it adds up to more than 10^12.
+ */
+function integralDiverges(term: (k: number) => number, from: number): boolean {
+	let previous = 0
+	for (const power of decades) {
+		const part = integrate(term, from + 10 ** power, from + 10 ** (power + 1))
+		const size = Math.abs(part.value)
+		if (!part.ok || !(size > 0) || size < (1 - 1e-9) * previous) return false
+		previous = size
+	}
+	return true
 }

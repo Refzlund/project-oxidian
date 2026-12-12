@@ -8,7 +8,8 @@
 
 	→ KEY: every exact answer is checked: a finite one against the terms added in floats, an infinite one
 	  against the numeric series (`series.ts`), a closed form in an unknown bound at several whole values
-	  of it. A series the numbers say diverges is `#NUM!`, whatever nerdamer answered.
+	  of it. A series the numbers say diverges is `#NUM!`, whatever nerdamer answered; nerdamer's own
+	  "diverges" (∞) stands only where the numbers don't settle on a value.
 	→ KEY: Σ c/k^(2m) from k ≥ 1 to ∞ is written exactly, c·ζ(2m) from Bernoulli numbers (π²/6 for m = 1):
 	  nerdamer 2.1.0 leaves every p-series undone. Odd powers have no such form; they are decimals.
 	→ NOTE: a finite range is given to nerdamer only when it is short (2,000 terms) or the term is a
@@ -165,6 +166,8 @@ function toInfinity(port: NerdamerPort, kind: Accumulation, tree: SymNode, varia
 	const numeric: SeriesValue = kind === 'sum' ? sumToInfinity(along, first) : productToInfinity(along, first)
 	let found = nerdamerAccumulation(port, kind, tree, variable, String(first), 'Infinity', [variable])
 	if (found === null && kind === 'sum') found = evenZeta(port, tree, variable, first)
+	// nerdamer's ∞ is believed unless the numbers add up to a value; the numbers' "diverges" whatever nerdamer says.
+	if (found === 'infinite' && numeric.ok) throw new Refused(`nerdamer found that the ${kind} diverges, but the numbers settle on a value, so neither is shown.`)
 	if (found === 'infinite' || numeric.problem === 'diverges') return mathsFailure(kind === 'sum' ? 'The series diverges.' : 'The product diverges.')
 	if (numeric.problem === 'no value') throw new Refused(`A term has no value at $${variable} = ${numeric.at}.`)
 	if (!numeric.ok) throw new Refused(`The ${kind === 'sum' ? 'series' : 'product'} couldn’t be worked out: it converges too slowly, or not at all.`)
@@ -268,10 +271,9 @@ const boundSamples = [1, 2, 3, 5, 8]
 function withUnknowns(port: NerdamerPort, kind: Accumulation, tree: SymNode, variable: string, from: SymNode, to: SymNode, names: readonly string[], exactly: boolean): CalculusAnswer {
 	const infinite = isInfinity(to)
 	const found = nerdamerAccumulation(port, kind, tree, variable, `(${textOf(from, names)})`, infinite ? 'Infinity' : `(${textOf(to, names)})`, names)
-	if (found === 'infinite') return mathsFailure(kind === 'sum' ? 'The series diverges.' : 'The product diverges.')
 	if (!found) throw new Refused(`Oxidian found no closed form for this ${kind}.`)
 	const term = compileReal(tree, names)
-	const claimed = realOrNull(found, names)
+	const claimed = found === 'infinite' ? null : realOrNull(found, names)
 	const lower = compileReal(from, names)
 	const upper = infinite ? () => Number.POSITIVE_INFINITY : compileReal(to, names)
 	const inBounds = new Set([...freeUnknowns(from), ...(infinite ? [] : freeUnknowns(to))])
@@ -289,12 +291,16 @@ function withUnknowns(port: NerdamerPort, kind: Accumulation, tree: SymNode, var
 				return term(at)
 			}
 			const expected = last === Number.POSITIVE_INFINITY ? (kind === 'sum' ? sumToInfinity(along, first) : productToInfinity(along, first)) : directSeries(kind, along, first, last)
+			// "It diverges" must hold at every value of the unknowns: one where the terms settle refutes it.
+			if (found === 'infinite' && expected.ok) throw new Refused(`nerdamer found that the ${kind} diverges, but the terms settle on a value at some values of the unknowns, so it isn’t shown.`)
+			if (found === 'infinite') continue
 			const value = claimed ? claimed(point) : Number.NaN
 			if (!expected.ok || !Number.isFinite(value)) continue
 			if (!agree(value, expected.value, 10 * expected.error)) throw new Refused(`The closed form nerdamer found didn’t match the terms when checked, so it isn’t shown.`)
 			checked++
 		}
 	}
+	if (found === 'infinite') return mathsFailure(kind === 'sum' ? 'The series diverges.' : 'The product diverges.')
 	if (!checked) throw new Refused('The closed form found couldn’t be checked at any value of the unknowns, so it isn’t shown.')
 	return valueAnswer(found, port, exactly)
 }

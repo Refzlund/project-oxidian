@@ -61,4 +61,15 @@ describe('integrals that must not be trusted', () => {
 	test('an oscillating integral to ∞ that only converges conditionally (sin x / x) is not trusted', () => {
 		expect(integrate((x) => Math.sin(x) / x, 0, Number.POSITIVE_INFINITY).ok).toBe(false)
 	})
+
+	test('a peak every point steps over reads as a trusted 0, and says it saw only zeros', () => {
+		// e^(-(x - 1000)²) over ℝ is √π; it underflows to 0 at every point the rule looks at.
+		const missed = integrate((x) => Math.exp(-((x - 1000) ** 2)), Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY)
+		expect(missed).toMatchObject({ value: 0, ok: true, onlyZeros: true })
+		// A 0 made of values that cancel is not one: x over [-1, 1].
+		const cancelled = integrate((x) => x, -1, 1)
+		expect(cancelled.value).toBeCloseTo(0, 15)
+		expect(cancelled.onlyZeros).toBeUndefined()
+		expect(integrate((x) => Math.exp(-x * x), Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY).onlyZeros).toBeUndefined()
+	})
 })

@@ -17,6 +17,8 @@ describe('confirming a limit from values approaching the point', () => {
 		expect(confirmsLimit((x) => Math.sin(1 / x), 0, 'right', 0)).toBe(false)
 		// Close but not the limit: one value within 1e-7 is not enough, two in a row are needed.
 		expect(confirmsLimit((x) => Math.sin(x) / x, 0, 'right', 1 + 1e-5)).toBe(false)
+		const passing = approachingPoints(0, 'right')[5]
+		expect(confirmsLimit((x) => (x === passing ? 3 : 4), 0, 'right', 3)).toBe(false)
 	})
 
 	test('±∞: fast growth, overflow, and growth as slow as a logarithm; not a function settling at a large value', () => {
@@ -26,6 +28,8 @@ describe('confirming a limit from values approaching the point', () => {
 		expect(confirmsLimit(Math.log, Number.POSITIVE_INFINITY, 'left', Number.POSITIVE_INFINITY)).toBe(true)
 		expect(confirmsLimit((x) => -1 / (x + 0.001), 0, 'right', Number.NEGATIVE_INFINITY)).toBe(false)
 		expect(confirmsLimit((x) => 1 / x, 0, 'right', Number.NEGATIVE_INFINITY)).toBe(false)
+		// Growing at every step, but by less and less: it settles at 2, which a logarithm's steady growth doesn't.
+		expect(confirmsLimit((x) => 2 - 1 / Math.log(1 / x), 0, 'right', Number.POSITIVE_INFINITY)).toBe(false)
 	})
 
 	test('no values on a side confirms nothing', () => {

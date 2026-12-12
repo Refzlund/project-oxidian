@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readNerdamer } from '../symbolic/nerdamer-syntax'
-import { derivativeVerdict, parameterSets } from './checks'
+import { agree, derivativeVerdict, parameterSets } from './checks'
 
 /** A tree from nerdamer's text, `v0` standing for `x` and `v1` for `a`. */
 const tree = (text: string) => readNerdamer(text, ['a', 'x'].sort())
@@ -25,6 +25,15 @@ describe('a derivative checked against the numbers', () => {
 		expect(derivativeVerdict(tree('sqrt(-v1^2-1)'), tree('-v1/sqrt(-v1^2-1)'), ['a', 'x'], 'x')).toBe('unknown')
 		// A function the checks can't evaluate.
 		expect(derivativeVerdict({ type: 'call', name: 'ROUND', args: [tree('v1')] }, tree('0'), ['a', 'x'], 'x')).toBe('unknown')
+	})
+
+	test('two numbers agree to about 7 digits, relative past 1, plus the slack given', () => {
+		expect(agree(1, 1 + 1e-8)).toBe(true)
+		expect(agree(1, 1 + 1e-6)).toBe(false)
+		expect(agree(1e9, 1e9 + 10)).toBe(true)
+		expect(agree(1e9, 1e9 + 1e3)).toBe(false)
+		expect(agree(0, 1e-6)).toBe(false)
+		expect(agree(0, 1e-6, 1e-5)).toBe(true)
 	})
 
 	test('the rounds give each other unknown a value, and leave the variable’s slot for the point', () => {
