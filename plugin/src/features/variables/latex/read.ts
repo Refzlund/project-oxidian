@@ -21,7 +21,7 @@
 	  writes once a template's box is filled (it gives a typed letter the upright style before it).
 	→ KEY: what the maths editor writes is a contract with this reader ([[Maths editor (design)]]):
 	  `\operatorname{NAME}(…)` is a call; `=` (or `==`) directly in an argument of a function that reads trees
-	  (SOLVE, DSOLVE, ODE…) is an equation, as F4 has it for `==` in both parsers, and anywhere else an error;
+	  (SOLVE, DSOLVE, ODE…) is an equation, as F4 has `==`, and anywhere else an error (a system isn't read);
 	  a `\mathrm{…}` unit after a number or a bracket is a quantity; `\text{ in }`, `\text{ to }`,
 	  `\mathrm{in}` and `\operatorname{in}` before a unit convert. `variables/latex/contract.test.ts` holds
 	  every form, worked out by the real engine.
@@ -32,13 +32,18 @@
 import { greekLetters } from '../../math/notation-symbols'
 import { isUnitProblem, parseUnit } from '../../math/units/unit'
 import { complex } from '../../math/value'
-import { childNodes, type BinaryOperator, type Node } from '../../sheets/engine/parse'
+import type { BinaryOperator, Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
 import { isFunction, readsTrees } from '../spreadsheet-functions'
 import { LatexError, latexTokens, type LatexToken } from './tokens'
 
 /** A LaTeX formula read as note maths, or why it can't be. */
-export type LatexReading = { node: Node } | { error: string }
+/**
+ * A formula read: its tree and `locals`, the variables its calculus works over (an integral's, a sum's, a
+ * product's, a limit's, a derivative's), which are the calculus' own (`calculate.ts` `withLocals`). A name the
+ * formula also writes as `\$name`, the note's own, is none of them. Or why it can't be read.
+ */
+export type LatexReading = { node: Node; locals: ReadonlySet<string> } | { error: string }
 
 /** LaTeX function commands, and the spreadsheet function each is. `\log` is base 10 unless `\log_b`. */
 const functionCommands = new Map<string, string>([
@@ -137,6 +142,8 @@ const products = new Map<string, '*' | '/'>([
 	['\\ast', '*'],
 	['\\div', '/']
 ])
+/** The error for an `=` inside a formula, where it joins no equation (`relation`, `treeArgument`). */
+const ownEquals = 'The formula holds an = of its own: only the = after the maths asks for the answer'
 /** Text commands: holding a unit after a number, `e` or `i`, or else words, which aren't maths. */
 const textCommands = new Set(['mathrm', 'text', 'textrm', 'textup', 'mathup', 'operatorname'])
 /** Font commands that change how a letter looks, not what it is: `\mathbf{v}` is v. */
@@ -176,31 +183,13 @@ export function readLatex(source: string): LatexReading {
 	try {
 		const tokens = latexTokens(source)
 		if (tokens.length === 0) return { error: 'The formula is empty' }
-		return { node: new LatexReader(source, tokens).formula() }
+		const reader = new LatexReader(source, tokens)
+		const node = reader.formula()
+		return { node, locals: reader.localNames() }
 	} catch (error) {
 		if (error instanceof LatexError) return { error: error.message }
 		throw error
 	}
-}
-
-/** The calls calculus reads into, each with the variable it works over as its second argument. */
-const calculusCalls = new Set(['INTEGRAL', 'SUMOF', 'PRODUCTOF', 'LIMIT', 'D'])
-
-/**
- * The variables the calculus in a formula works over: an integral's, a sum's or a product's index, a limit's,
- * a derivative's (`x·` where it is bound, `x` where the answer is an expression).
- * @param node - the formula as `readLatex` read it
- * @example calculusVariables(readLatex('\\int_0^1 x^2 \\, dx + \\frac{d}{dy} y^3').node) // Set { 'x·', 'y' }
- */
-export function calculusVariables(node: Node): Set<string> {
-	const names = new Set<string>()
-	const stack: Node[] = [node]
-	while (stack.length > 0) {
-		const node = stack.pop() as Node
-		if (node.type === 'call' && calculusCalls.has(node.name) && node.args[1]?.type === 'variable') names.add(node.args[1].name)
-		stack.push(...childNodes(node))
-	}
-	return names
 }
 
 /** A unit found after a factor (`LatexReader.unitAhead`): its text, the token after it, and what is left of a number its power split. */
@@ -220,11 +209,20 @@ class LatexReader {
 	private integrands = 0
 	/** Variables written `\$name`: the note's own, never the variable an integral or a sum binds. */
 	private readonly written = new WeakSet<Node>()
+	/** The names of those (`localNames` leaves them out). */
+	private readonly writtenNames = new Set<string>()
+	/** The variables the calculus read so far works over (`localNames`). */
+	private readonly locals = new Set<string>()
 
 	constructor(
 		private readonly source: string,
 		private readonly tokens: LatexToken[]
 	) {}
+
+	/** The variables the formula's calculus works over, but any it also writes as `\$name` (see `LatexReading`). */
+	localNames(): Set<string> {
+		return new Set([...this.locals].filter((name) => !this.writtenNames.has(name)))
+	}
 
 	/** The whole formula; anything left over is an error. */
 	formula(): Node {
@@ -266,7 +264,7 @@ class LatexReader {
 		const token = this.peek()
 		if (token?.kind === 'symbol' && token.text === '=') {
 			if (beforeEquation) return left
-			throw new LatexError('The formula holds an = of its own: only the = after the maths asks for the answer')
+			throw new LatexError(ownEquals)
 		}
 		const op = token && comparisons.get(this.spelling(token))
 		if (!op) return left
@@ -325,9 +323,12 @@ class LatexReader {
 		return this.withUnits(this.power())
 	}
 
-	/** A factor with the unit written after it, if any: `5\,\mathrm{km}`, `30°` (not a conversion's unit). */
+	/**
+	 * A factor with the unit written after it, if any: `5\,\mathrm{km}`, `30°` (not a conversion's unit). In an
+	 * integrand, `\mathrm{dy}` is its differential, never a unit (`uprightDifferentialAt`).
+	 */
 	private withUnits(node: Node): Node {
-		if (this.conversionAhead()) return node
+		if (this.conversionAhead() || (this.integrands > 0 && this.uprightDifferentialAt(this.at))) return node
 		const token = this.peek()
 		if (token?.kind === 'symbol' && token.text === '°') {
 			this.at++
@@ -393,6 +394,7 @@ class LatexReader {
 			case 'variable': {
 				const node: Node = { type: 'variable', name: token.name, start: token.start, end: token.end }
 				this.written.add(node)
+				this.writtenNames.add(token.name)
 				return node
 			}
 			case 'reference': {
@@ -576,14 +578,17 @@ class LatexReader {
 	/**
 	 * One argument of a function that reads trees (`call: 'nodes'`: SOLVE, DSOLVE, ODE…): an expression, or two
 	 * joined by `=` (or `==`, as note maths writes it) into an equation: `\operatorname{SOLVE}(x^2=4, x)`. Only
-	 * directly in such an argument, as F4 has it in both parsers: anywhere else an `=` is an error (`relation`).
+	 * directly in such an argument, as F4 has `==` in the other parsers: anywhere else an `=` is an error
+	 * (`relation`). A system (a list of equations in one argument) isn't read yet.
 	 * Comparisons (`\ge`, `<`) need nothing more: they are what SOLVE takes for an inequality.
 	 */
 	private treeArgument(): Node {
 		const left = this.conversion(true)
 		if (!this.isSymbol(this.peek(), '=')) return left
 		this.at++
-		if (this.isSymbol(this.peek(), '=')) this.at++
+		// (`==`, written together as note maths writes it.)
+		if (this.isSymbol(this.peek(), '=') && this.peek()!.start === this.tokens[this.at - 1].end) this.at++
+		if (this.isSymbol(this.peek(), '=')) throw new LatexError(ownEquals)
 		const right = this.conversion()
 		return { type: 'equation', left, right, start: left.start, end: right.end }
 	}
@@ -707,7 +712,9 @@ class LatexReader {
 		→ KEY: where the answer is a value (a definite integral, a sum, a product, a limit), the bound variable
 		  is renamed (`boundName`) in the expression it binds, so it never takes the note's value (Math Q3),
 		  while a `\$x` written there still does. An antiderivative and a derivative answer an expression in
-		  that variable, so it keeps its name; with a value above, D and INTEGRAL say it has one.
+		  that variable, so it keeps its name, and is the calculus' own all the same (`locals`): below `$x = 2`,
+		  `\frac{d}{dx} x^3` is 3x². Unless the formula also writes `\$x`: then x is the note's, and D says so.
+		  A call written by name (`\operatorname{D}(x^3, x)`) is as `D($x^3, $x)` in note maths: no locals.
 		→ NOTE: an integrand reaches as far as its `dx`, a sum's, product's or limit's terms as far as a
 		  product does (`\sum_{k=1}^{3} 2k + 1` is (Σ 2k) + 1), and a derivative written `\frac{d}{dx}` takes
 		  the product after it.
@@ -736,7 +743,10 @@ class LatexReader {
 		// `\int x \, dy \, dx`: a second differential with no integral of its own would multiply as d·x.
 		if (this.integrands === 0 && this.differentialAhead()) throw new LatexError('Each dx needs its own \\int: \\int \\int f \\, dy \\, dx')
 		const span = { start: token.start, end: this.lastEnd() }
-		if (from === null || to === null) return { type: 'call', name: 'INTEGRAL', args: [integrand, variable], ...span }
+		if (from === null || to === null) {
+			this.locals.add(variable.name)
+			return { type: 'call', name: 'INTEGRAL', args: [integrand, variable], ...span }
+		}
 		return { type: 'call', name: 'INTEGRAL', args: [this.boundTo(integrand, variable.name), this.bound(variable), from, to], ...span }
 	}
 
@@ -824,6 +834,7 @@ class LatexReader {
 		if (!written && !this.peek()) throw new LatexError('A derivative needs what it differentiates after it, as in \\frac{d}{dx} x^2')
 		let node = written ?? this.product()
 		for (const { variable, order: n } of variables.reverse()) {
+			this.locals.add(variable.name)
 			const args: Node[] = [node, variable]
 			if (n !== 1) args.push({ type: 'number', value: n, start: token.start, end: node.end })
 			node = { type: 'call', name: 'D', args, start: token.start, end: node.end }
@@ -932,8 +943,9 @@ class LatexReader {
 		return node as Node & { type: 'variable' }
 	}
 
-	/** The bound variable's node as its function takes it, renamed (see the KEY above). */
+	/** The bound variable's node as its function takes it, renamed (see the KEY above), and one of `locals`. */
 	private bound(variable: Node & { type: 'variable' }): Node {
+		this.locals.add(boundName(variable.name))
 		return { ...variable, name: boundName(variable.name) }
 	}
 
@@ -959,6 +971,7 @@ class LatexReader {
 		if (node.type !== 'variable' || !named) throw new LatexError("A prime needs its variable in brackets, as in f'(x); or write \\frac{d}{dx} f")
 		this.at += 3
 		const unknown: Node = { type: 'variable', name: variable.text, start: variable.start, end: variable.end }
+		this.locals.add(variable.text)
 		const args: Node[] = [node, unknown]
 		if (order !== 1) args.push({ type: 'number', value: order, start: node.start, end: close!.end })
 		return { type: 'call', name: 'D', args, start: node.start, end: close!.end }

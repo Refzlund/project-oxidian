@@ -1,4 +1,5 @@
 import { isArithmeticOperator, operate } from '../math/arithmetic'
+import { bindingOf } from '../math/functions/formula-of'
 import { derivativeNotation } from '../math/functions/ode-system'
 import type { JobRef } from '../math/jobs'
 import { chartNumber, plainForm } from '../math/coerce'
@@ -131,6 +132,32 @@ function callsUnknown(node: Node, inEquations: boolean): boolean {
 	if (!isFunction(node.name) && !(inEquations && node.name === 'D')) return true
 	const equations = derivativeNotation.get(node.name)
 	return node.args.some((arg, index) => callsUnknown(arg, inEquations || index === equations))
+}
+
+/**
+ * @description The variables an expression reads from outside it (`variablesOf`), leaving out the names a function
+ * binds of its own where they are its own (`formula-of.ts` `bindingOf`): in `INTEGRAL($t^2, $t, 0, $a)` only
+ * `$a`, in `ODE(-$k * $y, $y, $t, 0, 1, $T)` `$k` and `$T`.
+ * @param bound - the names an enclosing call binds here
+ */
+export function freeVariablesOf(node: Node, isOwn: (target: ReferenceTarget) => boolean, into = new Set<string>(), bound: ReadonlySet<string> = new Set()): Set<string> {
+	if (node.type === 'variable') {
+		if (!bound.has(node.name)) into.add(node.name)
+		return into
+	}
+	const binding = node.type === 'call' ? bindingOf(node) : null
+	if (!binding) {
+		if (node.type === 'external') return variablesOf(node, isOwn, into)
+		for (const child of childNodes(node)) freeVariablesOf(child, isOwn, into, bound)
+		return into
+	}
+	const inner = new Set([...bound, ...binding.own])
+	;(node as Node & { type: 'call' }).args.forEach((arg, i) => {
+		// The names themselves are no reads; where they are the call's own they aren't the caller's.
+		if (binding.names(i)) return
+		freeVariablesOf(arg, isOwn, into, binding.scoped(i) ? inner : bound)
+	})
+	return into
 }
 
 /** The variables an expression reads: `$x`, and `{{$x}}` / `{{ThisNote$x}}` references for which `isOwn` is true. */
