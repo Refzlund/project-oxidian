@@ -188,6 +188,10 @@ describe('DSOLVE', () => {
 		const answer = cell('=DSOLVE(D($y, $t, 2) + (2 * PI() * 1E7)^2 * $y == 0, $y, $t)')
 		expect(performance.now() - started).toBeLessThan(200)
 		expect(shown(answer)).toMatch(/^\$C1 \* COS\(62831853\.07\d* \$t\) \+ \$C2 \* SIN\(62831853\.07\d* \$t\)$/)
+		// A whole coefficient near 2^53: taking squares out of it would mean 95 million divisions.
+		const whole = performance.now()
+		expect(cell('=DSOLVE(D($y, $t, 2) + 9007199254740991 * $y == 0, $y, $t)')).toMatchObject({ kind: 'expression' })
+		expect(performance.now() - whole).toBeLessThan(200)
 	})
 
 	test('fast equations are checked over their own time scale, so a right answer is shown', () => {
