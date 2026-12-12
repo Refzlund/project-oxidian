@@ -30,6 +30,7 @@
 		"vite": "^8.4.2"
 	},
 	"dependencies": {
+		"@cantoo/fontkit": "2.0.12",
 		"@cantoo/pdf-lib": "2.11.1",
 		"@formulajs/formulajs": "^4.6.1",
 		"@oxidian/access": "workspace:*",

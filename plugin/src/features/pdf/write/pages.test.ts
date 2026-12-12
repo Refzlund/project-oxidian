@@ -6,7 +6,7 @@ import type { UserRect } from '../core/types'
 import { isString, parseContent, walkPage } from './content'
 import { readEncryption } from './load'
 import { addPageNumbers, addWatermark, choosePages, cropPages, displayFrame, mergePdfs, organisePages, planOrganise, organiseMap, planSplit, restoreCrops, roman, splitPdf } from './pages'
-import { readWithPdfjs } from './pdfjs-in-tests'
+import { fieldsOf, readWithPdfjs } from './pdfjs-in-tests'
 import { decodeStream, latin1 } from './streams'
 
 type Pdf = Awaited<ReturnType<typeof readWithPdfjs>>
@@ -117,12 +117,12 @@ describe('organisePages', () => {
 	test('form fields on the pages that stay keep working after a page delete (spike)', async () => {
 		const { bytes } = await corpusFile('acroForm')
 		const deleteFirst = await readWithPdfjs((await organisePages(bytes, [{ kind: 'delete', pages: [1] }])).bytes)
-		const fields = (await deleteFirst.getFieldObjects())!
+		const fields = (await fieldsOf(deleteFirst))!
 		expect(Object.keys(fields).sort()).toEqual(['agree', 'applicant', 'applicant.name', 'country', 'size'])
 		expect(fields['applicant.name'].find((f) => f.value)?.value).toBe('Ada Lovelace')
 		expect(fields.country.find((f) => f.value)?.value).toBe('Sweden')
 		// The radio group's chosen option, as PDF.js reads it in the original.
-		const original = (await (await readWithPdfjs(bytes)).getFieldObjects())!
+		const original = (await fieldsOf((await readWithPdfjs(bytes))))!
 		expect(fields.size.find((f) => f.value)?.value).toBe(original.size.find((f) => f.value)!.value)
 		// The fields' widgets are on the pages they were on (now one earlier).
 		expect((await (await deleteFirst.getPage(1)).getAnnotations()).filter((a) => a.subtype === 'Widget')).toHaveLength(3)
@@ -139,7 +139,7 @@ describe('organisePages', () => {
 		expect(result.map).toEqual([1, 2, 4])
 		const pdf = await readWithPdfjs(result.bytes)
 		expect(pdf.numPages).toBe(4)
-		expect(Object.keys((await pdf.getFieldObjects())!).sort()).toEqual(['agree', 'applicant', 'applicant.name', 'country', 'size'])
+		expect(Object.keys((await fieldsOf(pdf))!).sort()).toEqual(['agree', 'applicant', 'applicant.name', 'country', 'size'])
 		expect((await texts(pdf))[2]).toContain('Ada Lovelace')
 	})
 
@@ -209,7 +209,7 @@ describe('mergePdfs', () => {
 			{ bytes: form.bytes, title: 'A' },
 			{ bytes: form.bytes, title: 'B' }
 		])
-		const fields = (await (await readWithPdfjs(result.bytes)).getFieldObjects())!
+		const fields = (await fieldsOf((await readWithPdfjs(result.bytes))))!
 		expect(fields['applicant.name'].find((f) => f.value)?.value).toBe('Ada Lovelace')
 		expect(fields['applicant (2).name'].find((f) => f.value)?.value).toBe('Ada Lovelace')
 		// Each widget is on the page it was copied with (PDF.js reads /P).

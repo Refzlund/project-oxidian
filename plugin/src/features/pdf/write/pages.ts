@@ -42,8 +42,11 @@ export interface WriteOptions {
 	keepPassword?: Passwords
 }
 
+/** Pages 1 to `count`. */
+const allPages = (count: number): PageNumber[] => Array.from({ length: count }, (_, i) => i + 1)
+
 /** A page map that changes nothing. */
-export const identityMap = (count: number): PageMap => Array.from({ length: count }, (_, i) => i + 1)
+export const identityMap = (count: number): PageMap => allPages(count)
 
 /** Saves a document, encrypted like the original when asked. */
 async function finish(doc: PDFDocument, original: Uint8Array, options: WriteOptions): Promise<Uint8Array> {
@@ -497,7 +500,7 @@ export async function mergePdfs(inputs: MergeInput[]): Promise<{ bytes: Uint8Arr
 	for (const input of inputs) {
 		const { doc: source } = await openForWrite(input.bytes, input.password)
 		const count = source.getPageCount()
-		const indices = (input.pages ?? identityMap(count)).map((p) => {
+		const indices = (input.pages ?? allPages(count)).map((p) => {
 			if (p < 1 || p > count) throw new Error(`${input.title} has no page ${p}`)
 			return p - 1
 		})
@@ -550,12 +553,12 @@ export function planSplit(count: number, plan: SplitPlan, headings: { title: str
 	if (plan.kind === 'ranges') return plan.ranges.map((pages) => ({ pages: pages.filter((p) => p >= 1 && p <= count) })).filter((part) => part.pages.length)
 	if (plan.kind === 'every') {
 		const size = Math.max(1, Math.floor(plan.size))
-		return Array.from({ length: Math.ceil(count / size) }, (_, i) => ({ pages: identityMap(count).slice(i * size, (i + 1) * size) as PageNumber[] }))
+		return Array.from({ length: Math.ceil(count / size) }, (_, i) => ({ pages: allPages(count).slice(i * size, (i + 1) * size) }))
 	}
 	const starts = [...new Map(headings.filter((h) => h.page >= 1 && h.page <= count).sort((a, b) => a.page - b.page).map((h) => [h.page, h.title])).entries()]
-	if (!starts.length) return [{ pages: identityMap(count) as PageNumber[] }]
+	if (!starts.length) return [{ pages: allPages(count) }]
 	const parts: { pages: PageNumber[]; title?: string }[] = []
-	if (starts[0][0] > 1) parts.push({ pages: identityMap(starts[0][0] - 1) as PageNumber[] })
+	if (starts[0][0] > 1) parts.push({ pages: allPages(starts[0][0] - 1) })
 	starts.forEach(([page, title], i) => {
 		const end = i + 1 < starts.length ? starts[i + 1][0] - 1 : count
 		parts.push({ pages: Array.from({ length: end - page + 1 }, (_, k) => page + k), title })
@@ -601,7 +604,7 @@ export type PageChoice = PageNumber[] | 'all' | 'odd' | 'even'
 
 /** The page numbers a choice means in a file of `count` pages. */
 export function choosePages(choice: PageChoice, count: number): PageNumber[] {
-	const all = identityMap(count) as PageNumber[]
+	const all = allPages(count)
 	if (choice === 'all') return all
 	if (choice === 'odd') return all.filter((p) => p % 2 === 1)
 	if (choice === 'even') return all.filter((p) => p % 2 === 0)
