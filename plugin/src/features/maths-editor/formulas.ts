@@ -13,7 +13,8 @@
 	  Obsidian also leaves alone the maths inside a table or a callout, which it draws as one widget of
 	  their own (app.js tracks `HyperMD-table-row` and `HyperMD-callout` lines and ignores maths tokens
 	  inside them). Those lines don't reach the token names here, so `blockRanges` finds such blocks from
-	  the text, and the editor leaves their maths alone too (`live-preview.ts`).
+	  the text: the editor leaves a table's maths to Obsidian (a cell has an editor of its own), and edits
+	  a callout's in a floating field (`live-preview.ts`).
 */
 
 /** A syntax-tree node: its name (Obsidian's token classes, joined by `_`) and where it is. */

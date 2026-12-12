@@ -22,10 +22,10 @@
 	  as `|`. Hence `\Vert`; and `\vert` keeps the row free of pipes for apps that read the row without
 	  undoing Obsidian's escape. An array's column rules (`{c|c}`) are left as `|`: `\vert` isn't a
 	  column rule, and Obsidian's escape keeps that `|` in the cell.
-	→ NOTE: a callout's maths stays Obsidian's (`blockRanges`). Obsidian draws a callout as its widget
-	  again as soon as the note's editor doesn't have the focus (app.js: `M=t.hasFocus?E.selection.ranges:[]`,
-	  then the callout's widget unless the selection touches it), and a field taking the focus is exactly
-	  that: the callout would close over the field at the first keystroke.
+	→ NOTE: a callout's maths is edited in a floating field, not in place (`floating-field.ts`). Obsidian
+	  draws a callout as its widget again as soon as the note's editor doesn't have the focus (app.js:
+	  `M=t.hasFocus?E.selection.ranges:[]`, then the callout's widget unless the selection touches it),
+	  and a field taking the focus is exactly that. Its lines are a quote's, so the marks above apply.
 */
 
 import type { Text } from '@codemirror/state'

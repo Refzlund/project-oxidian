@@ -334,10 +334,11 @@ describe('formulas in Live Preview', () => {
 		view.destroy()
 	})
 
-	test('formulas inside a table or a callout are left to Obsidian, which draws those blocks as widgets of their own', () => {
+	test('formulas inside a table are left to Obsidian, which draws it as a widget of its own; a callout’s are drawn', () => {
 		const view = editor('| a | $x$ |\n| --- | --- |\n| $y$ | b |\n\n> [!note] $t$\n> $u$\n\nAfter $z$')
 		expect(formulasOf(view.state).length).toBe(5)
-		expect(hostsOf(view).length).toBe(1)
+		// The callout's two (edited in a floating field: `floating-field.test.ts`) and the last one.
+		expect(hostsOf(view).length).toBe(3)
 		view.destroy()
 	})
 
@@ -874,7 +875,7 @@ describe('starting a formula', () => {
 		}
 	})
 
-	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a callout or a table', () => {
+	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a table', () => {
 		for (const [before, typed] of [
 			['Before\n', '$$E=mc^2$$'],
 			['', '$$\nx+y\n$$'],
@@ -883,7 +884,6 @@ describe('starting a formula', () => {
 			['> ', '$$x$$'],
 			['1. ', '$$x$$'],
 			['> - [ ] ', '$$x$$'],
-			['> [!note]\n> text ', '$$x'],
 			['| a | b |\n| --- | --- |\n| c ', '$$x'],
 			['Area ', '$x+y$ and $z$']
 		]) {
@@ -902,7 +902,6 @@ describe('starting a formula', () => {
 			['```\n|\n```', {}],
 			['Area | now', { livePreview: false }],
 			['Area | now', { readOnly: true }],
-			['> [!note]\n> text |', {}],
 			// Inside the source of a formula a field would damage (shown as text, as Obsidian's).
 			['Area $x % c$ now|', {}, (view) => view.dispatch({ selection: EditorSelection.range(6, 7) })],
 			// The selected text would be a formula a field would damage.

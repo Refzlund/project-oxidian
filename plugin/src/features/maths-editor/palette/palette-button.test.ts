@@ -240,11 +240,14 @@ describe('a pick from the palette', () => {
 		}
 	})
 
-	test('where no field can open (a callout), nothing is written', () => {
-		const view = withPalette('> [!note]\n> text |')
+	test('where no field can open (a table, whose cells Obsidian edits), nothing is written', () => {
+		const table = '| a | b |\n| --- | --- |\n| c |'
+		// (The test's cursor mark is a `|` too: the table comes in after.)
+		const view = withPalette('|')
+		view.dispatch({ changes: { from: 0, insert: table }, selection: { anchor: table.length - 1 } })
 		press(view)
 		latest!.pick(itemNamed('Fraction'))
-		expect(view.state.doc.toString()).toBe('> [!note]\n> text ')
+		expect(view.state.doc.toString()).toBe(table)
 		expect(hostsOf(view).length).toBe(0)
 		view.destroy()
 	})

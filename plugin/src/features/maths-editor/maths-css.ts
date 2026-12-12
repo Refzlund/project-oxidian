@@ -54,4 +54,18 @@ export const mathsEditorCss = `
 .oxidian-maths.is-selected {
 	background-color: var(--text-selection);
 }
+.oxidian-maths-popover {
+	position: fixed;
+	z-index: var(--layer-popover);
+	max-width: min(40em, 90vw);
+	padding: var(--size-4-2) var(--size-4-3);
+	background-color: var(--background-primary);
+	border: var(--border-width) solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-text-size);
+}
+.oxidian-maths-popover math-field:focus-within {
+	background-color: transparent;
+}
 `

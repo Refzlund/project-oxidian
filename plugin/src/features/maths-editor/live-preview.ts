@@ -12,10 +12,12 @@
 	  end strictly inside it. Arrow keys and clicks never put it there; search, Vim and other plugins can,
 	  and then the text is what they mean.
 	→ KEY: some formulas are left to Obsidian: those a field would damage on its first edit
-	  (`runtime.carries`: comments, definitions, colours…), and those inside a table or a callout, which
-	  Obsidian draws as one widget of its own (`blockRanges`). Inside a callout being edited Obsidian draws
-	  no widget, but giving a field the focus there blurs the note, Obsidian then draws the callout again,
-	  and the field would vanish under it.
+	  (`runtime.carries`: comments, definitions, colours…), and those inside a table, which Obsidian draws
+	  as a widget of its own whose cells are edited in Obsidian's own editor for one cell (where this
+	  extension runs too: `contexts.ts`).
+	→ KEY: a callout is Obsidian's widget too, except while it is being edited. Then its formulas are
+	  drawn here, and edited in a floating field (`floating-field.ts`): giving a field in the note the focus
+	  blurs the note, Obsidian then draws the callout again, and the field would vanish under it.
 	→ GOTCHA: Obsidian's own Live Preview also replaces each formula (its MathJax widget). Of two replace
 	  decorations over one range only one is drawn: the higher-precedence one, or at equal precedence the
 	  one registered first, which is Obsidian's (measured with CodeMirror 6.43 on happy-dom; Obsidian 1.15.1
@@ -28,8 +30,8 @@
 */
 
 import { Facet, Prec, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
-import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
-import { hostOfFormula, MathsWidget, openField, type MathsWidgetContext } from './field-widget'
+import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet } from '@codemirror/view'
+import { closeFloatingField, followFloatingField, hostOfFormula, MathsWidget, openField, type MathsWidgetContext } from './field-widget'
 import { blockField, blocksOf, drawnRange, formulaField, formulasOf } from './formula-state'
 import { noteLatex } from './contexts'
 import { formulaAt, type BlockRange, type Formula } from './formulas'
@@ -65,13 +67,15 @@ const latexOf = (state: EditorState, formula: Formula): string => noteLatex(stat
 
 /**
  * @description Whether Oxidian draws a formula as its own maths (when the selection doesn't make it show
- * its text): in Live Preview, not in a table or a callout, and nothing in it a field would lose.
+ * its text): in Live Preview, not in a table, and nothing in it a field would lose.
  * @param state - the editor state
  * @param config - the editor's maths context
  * @param formula - one of the state's formulas
  */
 export function drawsFormula(state: EditorState, config: MathsEditorConfig, formula: Formula): boolean {
-	return config.isLivePreview(state) && !blockOf(blocksOf(state), formula) && config.runtime.carries(latexOf(state, formula))
+	return (
+		config.isLivePreview(state) && blockOf(blocksOf(state), formula)?.kind !== 'table' && config.runtime.carries(latexOf(state, formula))
+	)
 }
 
 /**
@@ -86,7 +90,10 @@ export function mathsDecorations(state: EditorState, config: MathsEditorConfig):
 	for (const formula of formulasOf(state)) {
 		if (selectionInside(state, formula) || !drawsFormula(state, config, formula)) continue
 		const { from, to, block } = drawnRange(state.doc, formula)
-		const widget = new MathsWidget(latexOf(state, formula), formula.display, block, selectionCovers(state, formula), state.readOnly, config)
+		// In a callout, a field would close with it: it is edited in a floating field (`floating-field.ts`).
+		const floating = blockOf(blocksOf(state), formula)?.kind === 'callout'
+		const covered = selectionCovers(state, formula)
+		const widget = new MathsWidget(latexOf(state, formula), formula.display, block, covered, state.readOnly, config, floating)
 		ranges.push(Decoration.replace({ widget, block }).range(from, to))
 	}
 	return Decoration.set(ranges, true)
@@ -125,6 +132,12 @@ export function enterFormula(view: EditorView, edge: 'after' | 'before'): boolea
 	return !!host && openField(host, edge === 'after' ? 'start' : 'end')
 }
 
+/** Keeps an editor's floating field with its formula, and closes it with the editor. */
+const floatingFields = ViewPlugin.define((view) => ({
+	update: (update) => followFloatingField(update.view, update.changes),
+	destroy: () => closeFloatingField(view)
+}))
+
 /**
  * @description The maths editor for Live Preview: the formulas, how they're drawn, and the keys that enter them.
  * @param config - what the widgets need
@@ -136,6 +149,7 @@ export function mathsEditorExtension(config: MathsEditorConfig): Extension {
 		formulaField,
 		blockField,
 		Prec.highest(decorationField(config)),
+		floatingFields,
 		Prec.highest(
 			keymap.of([
 				{ key: 'ArrowRight', run: (view) => enterFormula(view, 'after') },
