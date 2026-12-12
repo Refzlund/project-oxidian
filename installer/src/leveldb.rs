@@ -726,6 +726,42 @@ mod tests {
         }
     }
 
+    /**
+     * A record header built from literals, not from this file's constants: masked CRC of the type byte and
+     * payload, the payload's length, the type (1 FULL, 2 FIRST, 3 MIDDLE, 4 LAST in db/log_format.h).
+     */
+    fn literal_header(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let typed = [&[kind][..], payload].concat();
+        [&mask(crc32c(&typed)).to_le_bytes()[..], &(payload.len() as u16).to_le_bytes(), &[kind]].concat()
+    }
+
+    #[test]
+    fn a_record_longer_than_two_blocks_is_split_where_leveldb_splits_it() {
+        // Written out by hand from doc/log_format.md, so a wrong block size or swapped fragment types in this
+        // file can't agree with themselves: 32768-byte blocks, 7-byte headers, so 32761 payload bytes a block.
+        let payload: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+        let (first, rest) = payload.split_at(32_761);
+        let (middle, last) = rest.split_at(32_761);
+        let by_hand = [literal_header(2, first), first.to_vec(), literal_header(3, middle), middle.to_vec(), literal_header(4, last), last.to_vec()].concat();
+        assert_eq!(by_hand.len(), 65_536 + 7 + 4_478);
+        assert_eq!(&by_hand[32_768 + 6..32_768 + 7], &[3], "the MIDDLE header opens the second block");
+        assert_eq!(&by_hand[65_536 + 6..65_536 + 7], &[4], "the LAST header opens the third block");
+
+        assert_eq!(log_record(0, &payload), by_hand);
+        assert_eq!(read_log(&by_hand).unwrap(), vec![payload.clone()]);
+
+        // Started 100 bytes before a block's end: FIRST takes 93 bytes, then LAST in the next block.
+        let small = &payload[..500];
+        let mut at_100_left = vec![0u8; 0];
+        at_100_left.extend_from_slice(&literal_header(1, &vec![7; 32_661]));
+        at_100_left.extend_from_slice(&vec![7; 32_661]);
+        assert_eq!(at_100_left.len(), 32_668);
+        let expected = [literal_header(2, &small[..93]), small[..93].to_vec(), literal_header(4, &small[93..]), small[93..].to_vec()].concat();
+        assert_eq!(log_record(32_668, small), expected);
+        let whole = [at_100_left, expected].concat();
+        assert_eq!(read_log(&whole).unwrap().last().unwrap(), small);
+    }
+
     #[test]
     fn seven_bytes_left_starts_with_an_empty_first_fragment() {
         // doc/log_format.md: with exactly 7 bytes left, the writer emits a FIRST record of zero bytes.
@@ -902,8 +938,12 @@ mod tests {
         let deleted = [&after[..], &log_record(after.len() as u64, &WriteBatch { sequence: 9, ops: vec![Op::Delete(b"k".to_vec())] }.encode())].concat();
         assert_eq!(logged_value(&manifest, &[(3, &deleted)], b"k").unwrap(), None);
 
-        let mut changed_before = after.clone();
-        changed_before[HEADER_SIZE] ^= 1;
+        // An earlier record replaced by another of the same length with its own good checksum: the log reads
+        // clean and ends in the planned batch, so only the comparison with `before` sees it.
+        let rewritten = log_of(&[puts(1, &[("k", "odd"), ("other", "x")]).encode()]);
+        assert_eq!(rewritten.len(), before.len());
+        assert!(read_log(&rewritten).is_ok());
+        let changed_before = [&rewritten[..], &append.bytes].concat();
         let another = plan_append(&manifest, &[(3, &before)], vec![Op::Put(b"k".to_vec(), b"else".to_vec())]).unwrap();
         for (name, bad) in [
             ("cut short", after[..after.len() - 1].to_vec()),

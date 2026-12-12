@@ -11,10 +11,10 @@
       and, when the vault has plugins: `if (!isEnabled()) { if (localStorage.getItem(<that key>) === null)
       <open the trust prompt>; return }`. The prompt's Trust button runs `setEnable(true)`, which stores
       "true" (and then opens Settings at Community plugins); its other button only closes it, so it asks
-      again next time. "false" comes from turning community plugins off in Settings. `appId` is the vault's
-      id in obsidian.json (main.js answers the renderer's `vault` message with it), which vault_list.rs
-      chose. The plugins it then loads are the ones `.obsidian/community-plugins.json` lists, which the
-      ready vault already holds.
+      again next time. "false" comes from turning community plugins off in Settings, and setup's "true"
+      replaces it. `appId` is the vault's id in obsidian.json (main.js answers the renderer's `vault`
+      message with it), which vault_list.rs chose. The plugins it then loads are the ones
+      `.obsidian/community-plugins.json` lists, which the ready vault already holds.
     → KEY: where Obsidian keeps it: Chromium's localStorage for the origin `app://obsidian.md`, in the
       LevelDB database `%APPDATA%\obsidian\Local Storage\leveldb` (Obsidian's window uses the default
       session). Chromium stores the item as key `_app://obsidian.md` 0x00 0x01 `enable-plugin-<id>` and
@@ -22,7 +22,11 @@
       rest is components/services/storage/dom_storage/leveldb/local_storage_leveldb.cc's map key. Setup
       adds that one item as one write batch; how, and why it's safe, is leveldb.rs.
     → KEY: when Obsidian has never run there is no database yet, and setup makes one holding only this
-      item (and "VERSION" = "1", which Chromium would write itself), file for file what LevelDB makes.
+      item (and "VERSION" = "1", which Chromium would write itself). Its CURRENT and MANIFEST are byte for
+      byte the ones Chromium 128 made for itself, and its log is number 3 as Chromium's was: that holds
+      while Chromium reuses its logs on open (on, up to Chromium 150; Chromium's main branch turns it off,
+      `kLevelDbDisableReuseLogs`). Without reuse Chromium moves the log into a table and starts a new log
+      and MANIFEST on open, which reads setup's database the same way.
     → KEY: anything unexpected and setup writes nothing: Obsidian then simply asks, as it always has. So
       every failure here is only reported, never fatal to setup.
     → KEY: checked in Windows Sandbox (2026-12-12), each time opening the vault as setup does
@@ -31,24 +35,36 @@
       never started before (setup made the database) and after running (setup added to Chromium's own
       database; `language` and a UTF-16 value stored before it were still there). With Obsidian open, setup
       refused and left the files as they were. Without setup's write, the same vault showed the prompt.
-      tests/fixtures/local-storage-chromium-* are two of those databases.
-    → GOTCHA: Obsidian must be closed. Setup takes the database's LOCK the way LevelDB does (LockFileEx on
-      every byte), so it can't write while Obsidian has it open, and Obsidian can't open it mid-write.
-    → GOTCHA: a database Chromium can't open, it DELETES and starts empty (local_storage_impl.cc
-      `DeleteAndRecreateDatabase`), losing the person's other Obsidian settings kept there. So setup only
-      appends, checks what it wrote, cuts it off again if the check fails, and first copies the database
-      to `Local Storage\leveldb-before-oxidian-setup`.
-    → NOTE: newer Chromium can keep localStorage in SQLite instead (a `LocalStorage` folder, off by default
-      as of 2026); setup leaves that alone.
+      tests/fixtures/local-storage-chromium-* are databases from those runs.
+    → GOTCHA: Obsidian must be closed, and stay closed until setup is done: call this after Obsidian has
+      fully exited and strictly before setup opens the vault (`obsidian://open`). Setup takes the
+      database's LOCK the way LevelDB does (LockFileEx on every byte), so it can't write while Obsidian has
+      it open.
+    → GOTCHA: an Obsidian that starts while setup holds the LOCK waits for it at most 1 s (Chromium's
+      env_chromium.cc `kMaxRetryDuration`), then counts the database as unopenable and DESTROYS it
+      (local_storage_impl.cc `DeleteAndRecreateDatabase` → leveldb `DestroyDB`, which deletes every file
+      once it gets the lock), losing everything kept there, this device's Oxidian key among it. So the lock
+      is held only to read the database, append and read it back (`Trusted::locked_for`, a few ms); the
+      copy and every slow step happen before it, and what is read under the lock must equal, byte for byte,
+      what was read before the copy.
+    → GOTCHA: setup only appends, checks what it wrote, and cuts the log back to its old length if the check
+      fails. The copy, `Local Storage\leveldb-before-oxidian-setup`, holds every vault's localStorage
+      (private keys too), so it doesn't stay: Oxidian removes it on the first start that reads its device
+      record back (plugin/src/features/sync/setup-backup.ts), and setup removes one older than 30 days.
+    → NOTE: newer Chromium can keep localStorage in SQLite instead (the file `LocalStorage`, with
+      `LocalStorage-wal` beside it, under Obsidian's settings folder; off by default as of 2026); setup
+      leaves that alone.
     → NOTE: not a public interface of Obsidian; a future Obsidian could keep the answer elsewhere, and then
       it asks again, as it does today.
 */
 
+use std::error::Error;
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::failure::{Context, Result, fail};
+use crate::failure::{Context, Failure, Result, fail};
 use crate::leveldb::{self, Op, WriteBatch};
 
 /** The origin Obsidian's window runs at (main.js loads `app://obsidian.md/index.html`). */
@@ -60,6 +76,9 @@ const TRUE: &[u8] = b"\x01true";
 /** What setup names the copy of the database it makes before adding to it. */
 const BACKUP: &str = "leveldb-before-oxidian-setup";
 
+/** How long a copy stays when Oxidian never got to remove it (see `remove_old_backup`). */
+const BACKUP_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 /** The number LevelDB gives the first log of a new database (NewDB hands out 1 and 2 before it). */
 const FIRST_LOG: u64 = 3;
 
@@ -67,9 +86,17 @@ const FIRST_LOG: u64 = 3;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Trusted {
     /** Added the answer to Obsidian's localStorage; `backup` is a copy of the database from just before. */
-    Added { backup: PathBuf },
+    Added {
+        /** The copy (see the file's header for when it goes). */
+        backup: PathBuf,
+        /** How long setup held the database's LOCK (an Obsidian starting meanwhile waits at most 1 s). */
+        locked_for: Duration,
+    },
     /** Obsidian had never kept anything there: made the database, holding the answer only. */
-    Created,
+    Created {
+        /** How long setup held the database's LOCK. */
+        locked_for: Duration,
+    },
 }
 
 /**
@@ -91,15 +118,22 @@ const CHANGED: &str = "Obsidian's settings changed while setup read them, so it 
 
 /**
  * @description Turns on community plugins for the vault `vault_id`, as answering "Trust" in Obsidian's
- *   prompt does, so Obsidian doesn't ask. Only for a person who said yes to it; Obsidian must be closed.
+ *   prompt does, so Obsidian doesn't ask. Only for a person who said yes to it; Obsidian must be closed and
+ *   not started until this returns (see the file's header).
  * @param appdata - `%APPDATA%` (Obsidian's settings are in `obsidian\` under it)
  * @param vault_id - the vault's id in obsidian.json, from `vault_list::register`
- * @returns whether it added to Obsidian's localStorage or made it
- * @throws when it wrote nothing, or took back what it wrote (then Obsidian asks, as before): the id isn't
- *   one, Obsidian is open, its localStorage isn't in a shape setup knows, or a file couldn't be read or
- *   written
+ * @returns whether it added to Obsidian's localStorage or made it, and how long it held the lock
+ * @throws when it wrote nothing (then Obsidian asks, as before): the id isn't one, Obsidian is open, its
+ *   localStorage isn't in a shape setup knows, a file couldn't be read or written, or what it wrote
+ *   didn't read back and it took it back. Rarely, taking it back failed too: then the error says so and
+ *   names the copy, and keeps both causes.
  */
 pub fn turn_on_plugins(appdata: &Path, vault_id: &str) -> Result<Trusted> {
+    turn_on_plugins_with(appdata, vault_id, &mut Seams::default())
+}
+
+/** `turn_on_plugins`, with the steps tests break on purpose (see `Seams`). */
+fn turn_on_plugins_with(appdata: &Path, vault_id: &str, seams: &mut Seams) -> Result<Trusted> {
     if vault_id.len() != 16 || !vault_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(fail("Setup didn't get the vault's id from Obsidian's vault list."));
     }
@@ -114,7 +148,37 @@ pub fn turn_on_plugins(appdata: &Path, vault_id: &str) -> Result<Trusted> {
 
     let db = obsidian.join("Local Storage").join("leveldb");
     let key = storage_key(vault_id);
-    if is_new(&db)? { create(&db, &key) } else { add(&db, &key) }
+    if is_new(&db)? { create(&db, &key, seams) } else { add(&db, &key, seams) }
+}
+
+/** Writes bytes to an open file and flushes them (see `Seams::write`). */
+type WriteStep = Box<dyn FnMut(&mut File, &[u8]) -> std::io::Result<()>>;
+
+/**
+ * The steps of a write that tests replace, to fail on purpose; `Seams::default()` is what setup runs.
+ * Production never sets anything else.
+ */
+struct Seams {
+    /** Runs just before the LOCK is taken for writing (default: nothing). */
+    before_lock: Box<dyn FnMut(&Path)>,
+    /** Runs when an existing database has been read under the lock, before its log is opened (default: nothing). */
+    after_read: Box<dyn FnMut(&Path)>,
+    /** Writes bytes to an open file and flushes them to the disk (default: exactly that). */
+    write: WriteStep,
+}
+
+impl Default for Seams {
+    fn default() -> Seams {
+        Seams {
+            before_lock: Box::new(|_| {}),
+            after_read: Box::new(|_| {}),
+            write: Box::new(|file, bytes| {
+                file.write_all(bytes)?;
+                // Flushed before the read-back, so a power cut can't leave less on disk than was checked.
+                file.sync_all()
+            }),
+        }
+    }
 }
 
 /**
@@ -150,11 +214,16 @@ fn lock(db: &Path) -> Result<File> {
     }
 }
 
-/** A database's MANIFEST and every `*.log` file in its folder, as read. */
+/** A database's CURRENT, the MANIFEST it names and every `*.log` file in its folder, as read. */
+#[derive(PartialEq)]
 struct OnDisk {
-    /** What the MANIFEST that CURRENT names says. */
+    /** CURRENT's bytes. */
+    current: Vec<u8>,
+    /** The MANIFEST's bytes. */
+    manifest_bytes: Vec<u8>,
+    /** What the MANIFEST says. */
     manifest: leveldb::Manifest,
-    /** Each log file's number and bytes. */
+    /** Each log file's number and bytes, in the order the folder listed them. */
     logs: Vec<(u64, Vec<u8>)>,
 }
 
@@ -165,8 +234,9 @@ impl OnDisk {
      */
     fn read(db: &Path) -> Result<OnDisk> {
         let read = |name: &str| fs::read(db.join(name)).context("Couldn't read Obsidian's settings.");
-        let manifest_number = leveldb::current_manifest(&read("CURRENT")?).context(UNKNOWN)?;
-        let manifest = leveldb::read_manifest(&read(&leveldb::manifest_name(manifest_number))?).context(UNKNOWN)?;
+        let current = read("CURRENT")?;
+        let manifest_bytes = read(&leveldb::manifest_name(leveldb::current_manifest(&current).context(UNKNOWN)?))?;
+        let manifest = leveldb::read_manifest(&manifest_bytes).context(UNKNOWN)?;
 
         let mut logs = Vec::new();
         for entry in fs::read_dir(db).context("Couldn't read Obsidian's settings folder.")? {
@@ -175,7 +245,8 @@ impl OnDisk {
                 logs.push((number, read(&leveldb::log_name(number))?));
             }
         }
-        Ok(OnDisk { manifest, logs })
+        logs.sort_by_key(|(number, _)| *number);
+        Ok(OnDisk { current, manifest_bytes, manifest, logs })
     }
 
     /** The logs as the pure functions in leveldb.rs take them. */
@@ -198,39 +269,64 @@ impl OnDisk {
 }
 
 /**
- * @description Adds `key` = "true" to an existing database: plans the batch from what is on disk, copies
- *   the database aside, appends the batch to the newest live log, and reads it back. A read-back that
+ * @description Adds `key` = "true" to an existing database. Before the lock: a quick look that Obsidian is
+ *   closed, a read, the plan, and the copy. Under the lock: the same read, which must match (so the plan
+ *   and the copy still hold), the append to the newest live log, and the read-back; a read-back that
  *   doesn't match cuts the log back to its old length, which is the database exactly as it was.
  */
-fn add(db: &Path, key: &[u8]) -> Result<Trusted> {
-    let _lock = lock(db)?;
-    let on_disk = OnDisk::read(db)?;
+fn add(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
+    // Taken and let go at once: an open Obsidian stops setup before it copies anything.
+    drop(lock(db)?);
+    let planned_on = OnDisk::read(db)?;
     let op = Op::Put(key.to_vec(), TRUE.to_vec());
-    let append = leveldb::plan_append(&on_disk.manifest, &on_disk.log_slices(), vec![op]).context(UNKNOWN)?;
-    let before = &on_disk.logs.iter().find(|(number, _)| *number == append.log_number).expect("planned for a log that was read").1;
+    // Planned before the copy: a database setup won't add to is never copied.
+    let append = leveldb::plan_append(&planned_on.manifest, &planned_on.log_slices(), vec![op]).context(UNKNOWN)?;
+    let before = &planned_on.logs.iter().find(|(number, _)| *number == append.log_number).expect("planned for a log that was read").1;
     let backup = back_up(db)?;
+
+    (seams.before_lock)(db);
+    let started = Instant::now();
+    let lock = lock(db)?;
+    // The same bytes as before the copy: nothing changed since, so the plan holds and the copy is of this.
+    if OnDisk::read(db)? != planned_on {
+        return Err(fail(CHANGED));
+    }
+    (seams.after_read)(db);
 
     let path = db.join(leveldb::log_name(append.log_number));
     let mut log = File::options().write(true).open(&path).context("Couldn't open Obsidian's settings.")?;
-    // Nothing else writes the log while the lock is held; a different length means something did anyway.
+    // Nothing else writes the log while the lock is held. Something did anyway: its bytes aren't setup's to cut.
     if log.seek(SeekFrom::End(0)).context("Couldn't read Obsidian's settings.")? != before.len() as u64 {
         return Err(fail(CHANGED));
     }
-    let checked = log.write_all(&append.bytes).and_then(|()| log.sync_all()).context("Couldn't write Obsidian's settings.").and_then(|()| {
+    let checked = (seams.write)(&mut log, &append.bytes).context("Couldn't write Obsidian's settings.").and_then(|()| {
         let after = fs::read(&path).context("Couldn't read Obsidian's settings back.")?;
-        leveldb::check_appended(before, &after, &append).context("Setup's change to Obsidian's settings didn't read back as written.")?;
-        OnDisk::check_true(db, key)
+        leveldb::check_appended(before, &after, &append).context("Setup's change to Obsidian's settings didn't read back as written.")
     });
     if let Err(failure) = checked {
-        log.set_len(before.len() as u64).and_then(|()| log.sync_all()).context("Couldn't undo a change to Obsidian's settings.")?;
-        return Err(failure);
+        return Err(match log.set_len(before.len() as u64).and_then(|()| log.sync_all()) {
+            Ok(()) => failure,
+            Err(undo) => both(format!("Setup couldn't undo its change to Obsidian's settings. A copy from before it is in {}.", backup.display()), &failure, undo),
+        });
     }
-    Ok(Trusted::Added { backup })
+    let locked_for = started.elapsed();
+    drop(lock);
+    Ok(Trusted::Added { backup, locked_for })
 }
 
 /**
- * @description Copies every file of the database (but LOCK, which this process holds) to the backup folder
- *   beside it, replacing an older backup only once the new one is complete.
+ * @description A failure whose cleanup failed too: `message` for the person, and both causes kept.
+ * @param first - what failed first
+ * @param then - the cleanup's own error
+ */
+fn both(message: String, first: &dyn std::fmt::Display, then: std::io::Error) -> Failure {
+    let cause: Box<dyn Error + Send + Sync> = format!("{first}\nThen cleaning up failed too: {then}").into();
+    Failure::Error { message, cause: Some(cause) }
+}
+
+/**
+ * @description Copies every file of the database (but LOCK) to the backup folder beside it, replacing an
+ *   older copy only once the new one is complete. A half-made copy is removed again.
  * @returns the backup folder
  */
 fn back_up(db: &Path) -> Result<PathBuf> {
@@ -240,12 +336,21 @@ fn back_up(db: &Path) -> Result<PathBuf> {
     if staged.exists() {
         fs::remove_dir_all(&staged).context(failed)?;
     }
-    fs::create_dir(&staged).context(failed)?;
-    for entry in fs::read_dir(db).context(failed)? {
-        let entry = entry.context(failed)?;
-        if entry.file_type().context(failed)?.is_file() && entry.file_name() != "LOCK" {
-            fs::copy(entry.path(), staged.join(entry.file_name())).context(failed)?;
+    let copied = fs::create_dir(&staged).and_then(|()| {
+        for entry in fs::read_dir(db)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() && entry.file_name() != "LOCK" {
+                fs::copy(entry.path(), staged.join(entry.file_name()))?;
+            }
         }
+        Ok(())
+    });
+    if let Err(e) = copied {
+        // Never left behind looking like a copy.
+        return Err(match fs::remove_dir_all(&staged) {
+            Ok(()) => Failure::Error { message: failed.into(), cause: Some(Box::new(e)) },
+            Err(cleanup) => both(format!("{failed} A half-made copy is left in {}.", staged.display()), &e, cleanup),
+        });
     }
     if backup.exists() {
         fs::remove_dir_all(&backup).context(failed)?;
@@ -255,13 +360,43 @@ fn back_up(db: &Path) -> Result<PathBuf> {
 }
 
 /**
+ * @description Removes setup's copy of Obsidian's localStorage once it is 30 days old (Oxidian removes it
+ *   sooner, see the file's header), and a half-made copy a stopped run left. Called at the start of every
+ *   run, whatever the person chooses.
+ * @param now - the time to measure the copy's age against (the folder's last change is when it was made)
+ * @returns whether the copy was removed
+ */
+pub fn remove_old_backup(appdata: &Path, now: SystemTime) -> Result<bool> {
+    let storage = appdata.join("obsidian").join("Local Storage");
+    let failed = "Couldn't remove setup's old copy of Obsidian's settings.";
+    let staged = storage.join(format!("{BACKUP}.new"));
+    if staged.exists() {
+        fs::remove_dir_all(&staged).context(failed)?;
+    }
+    let backup = storage.join(BACKUP);
+    let made = match fs::metadata(&backup) {
+        Ok(meta) => meta.modified().context(failed)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).context(failed),
+    };
+    // A copy dated after `now` (a clock set back) is kept: it can't be shown to be old.
+    if now.duration_since(made).is_ok_and(|age| age >= BACKUP_KEPT) {
+        fs::remove_dir_all(&backup).context(failed)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/**
  * @description Makes a new database holding `key` = "true" (and Chromium's "VERSION" = "1"), with the
  *   files LevelDB makes (db/db_impl.cc `NewDB`, then the first log): the log, the MANIFEST, then CURRENT,
  *   whose arrival is what makes it a database. Reads it back; if that fails, removes the files it made.
  */
-fn create(db: &Path, key: &[u8]) -> Result<Trusted> {
+fn create(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
     fs::create_dir_all(db).context("Couldn't create Obsidian's settings folder.")?;
-    let _lock = lock(db)?;
+    (seams.before_lock)(db);
+    let started = Instant::now();
+    let lock = lock(db)?;
     // Looked at again under the lock: a database that appeared meanwhile isn't new, and isn't touched.
     let mut entries = fs::read_dir(db).context("Couldn't read Obsidian's settings folder.")?;
     if entries.any(|entry| entry.map_or(true, |entry| entry.file_name() != "LOCK")) {
@@ -271,10 +406,11 @@ fn create(db: &Path, key: &[u8]) -> Result<Trusted> {
     let version = Op::Put(b"VERSION".to_vec(), b"1".to_vec());
     let batch = WriteBatch { sequence: 1, ops: vec![version, Op::Put(key.to_vec(), TRUE.to_vec())] };
     let (log, manifest, staged) = (leveldb::log_name(FIRST_LOG), leveldb::manifest_name(1), "000001.dbtmp");
-    let checked = write_durably(&db.join(&log), &leveldb::log_record(0, &batch.encode()))
-        .and_then(|()| write_durably(&db.join(&manifest), &leveldb::new_manifest()))
+    let mut write_new = |name: &str, bytes: &[u8]| File::create(db.join(name)).and_then(|mut file| (seams.write)(&mut file, bytes));
+    let checked = write_new(&log, &leveldb::log_record(0, &batch.encode()))
+        .and_then(|()| write_new(&manifest, &leveldb::new_manifest()))
         // As LevelDB's SetCurrentFile: written under a temporary name, then renamed.
-        .and_then(|()| write_durably(&db.join(staged), format!("{manifest}\n").as_bytes()))
+        .and_then(|()| write_new(staged, format!("{manifest}\n").as_bytes()))
         .and_then(|()| fs::rename(db.join(staged), db.join("CURRENT")))
         .context("Couldn't write Obsidian's settings.")
         .and_then(|()| OnDisk::check_true(db, key));
@@ -283,26 +419,24 @@ fn create(db: &Path, key: &[u8]) -> Result<Trusted> {
         // Only files this run made: the folder held nothing else.
         for name in ["CURRENT", staged, &manifest, &log] {
             match fs::remove_file(db.join(name)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("Couldn't undo a change to Obsidian's settings."),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(both(format!("Setup couldn't remove the Obsidian settings it had started to make in {}.", db.display()), &failure, e));
+                }
                 _ => {}
             }
         }
         return Err(failure);
     }
-    Ok(Trusted::Created)
+    let locked_for = started.elapsed();
+    drop(lock);
+    Ok(Trusted::Created { locked_for })
 }
-
-/** Writes `bytes` and flushes them to the disk, so a power cut can't leave a file shorter than it claims. */
-fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::rc::Rc;
 
     use super::*;
 
@@ -338,6 +472,11 @@ mod tests {
         fs::read_dir(dir).unwrap().map(|e| e.unwrap()).filter(|e| e.file_name() != "LOCK").map(|e| (e.file_name().into_string().unwrap(), fs::read(e.path()).unwrap())).collect()
     }
 
+    /** The names in `dir`, LOCK included. */
+    fn names(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
     /** The value the database's live logs give a vault's trust key. */
     fn trust_value(db: &Path, vault: &str) -> Option<Vec<u8>> {
         logged(db, &storage_key(vault))
@@ -347,6 +486,384 @@ mod tests {
     fn logged(db: &Path, key: &[u8]) -> Option<Vec<u8>> {
         let on_disk = OnDisk::read(db).unwrap();
         leveldb::logged_value(&on_disk.manifest, &on_disk.log_slices(), key).unwrap()
+    }
+
+    /** Appends a valid batch setting `key` to `value` to the log `name`, as another writer would. */
+    fn append_foreign(db: &Path, name: &str, sequence: u64, key: &str) {
+        let path = db.join(name);
+        let mut log = fs::read(&path).unwrap();
+        let batch = WriteBatch { sequence, ops: vec![Op::Put(key.as_bytes().to_vec(), b"\x01x".to_vec())] };
+        let bytes = leveldb::log_record(log.len() as u64, &batch.encode());
+        log.extend_from_slice(&bytes);
+        fs::write(&path, log).unwrap();
+    }
+
+    /** A database made by setup for VAULT, in a fresh `%APPDATA%`. */
+    fn made(name: &str) -> AppData {
+        let appdata = AppData::new(name);
+        turn_on_plugins(&appdata.0, VAULT).unwrap();
+        appdata
+    }
+
+    /** The real write, for seams that do something around it. */
+    fn real_write(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()
+    }
+
+    #[test]
+    fn the_key_is_chromiums_for_obsidians_origin() {
+        assert_eq!(storage_key(VAULT), b"_app://obsidian.md\x00\x01enable-plugin-0123456789abcdef");
+    }
+
+    #[test]
+    fn a_new_database_holds_the_answer_and_a_later_run_adds_to_it() {
+        let appdata = AppData::new("new");
+        assert!(matches!(turn_on_plugins(&appdata.0, VAULT).unwrap(), Trusted::Created { .. }));
+
+        let db = appdata.db();
+        let made = files(&db);
+        assert_eq!(made.keys().collect::<Vec<_>>(), ["000003.log", "CURRENT", "MANIFEST-000001"]);
+        let batch = WriteBatch::decode(&leveldb::read_log(&made["000003.log"]).unwrap()[0]).unwrap();
+        assert_eq!(batch, WriteBatch { sequence: 1, ops: vec![Op::Put(b"VERSION".to_vec(), b"1".to_vec()), Op::Put(storage_key(VAULT), b"\x01true".to_vec())] });
+
+        let Trusted::Added { backup, locked_for } = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap() else { panic!("a database exists now") };
+        assert!(locked_for < Duration::from_millis(1000), "held the lock {locked_for:?}");
+        assert_eq!(files(&backup), made, "the backup is the database from before");
+        assert_eq!(trust_value(&db, VAULT), Some(TRUE.to_vec()));
+        assert_eq!(trust_value(&db, OTHER_VAULT), Some(TRUE.to_vec()));
+        let after = files(&db);
+        let log = leveldb::read_log(&after["000003.log"]).unwrap();
+        assert_eq!(WriteBatch::decode(&log[1]).unwrap().sequence, 3, "numbered after VERSION (1) and the first key (2)");
+        assert!(after["000003.log"].starts_with(&made["000003.log"]), "appended, nothing before it changed");
+        assert_eq!(after["MANIFEST-000001"], made["MANIFEST-000001"]);
+
+        // A third run replaces the backup with the database as it was just before it.
+        turn_on_plugins(&appdata.0, VAULT).unwrap();
+        assert_eq!(files(&backup), after);
+        assert!(!backup.with_file_name(format!("{BACKUP}.new")).exists());
+    }
+
+    #[test]
+    fn nothing_is_written_while_obsidian_holds_the_database() {
+        let appdata = made("open");
+        let db = appdata.db();
+        let before = files(&db);
+
+        // Obsidian's lock, as Chromium takes it: LockFileEx, exclusive, every byte.
+        let obsidian = File::options().read(true).write(true).open(db.join("LOCK")).unwrap();
+        obsidian.try_lock().unwrap();
+        let refused = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap_err().to_string();
+        assert!(refused.contains("still open"), "{refused}");
+        assert_eq!(files(&db), before);
+        assert!(!db.with_file_name(BACKUP).exists(), "refused before any copy");
+
+        drop(obsidian);
+        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_ok(), "closed, it works");
+    }
+
+    /*
+        ──────────────────────────────
+            The safety net, broken on purpose
+        ──────────────────────────────
+        Each test breaks one step through `Seams` and names the mutant of `add`/`create` it kills.
+    */
+
+    #[test]
+    fn a_failed_or_wrong_write_leaves_the_log_exactly_as_it_was() {
+        // Kills: the undo removed; the undo cutting to 0 (or any other length); check_appended skipped (the
+        // third case reads back as a clean log with the key "true", so only the byte check sees it).
+        let cases: [(&str, WriteStep); 3] = [
+            (
+                "a wrong byte",
+                Box::new(|file, bytes| {
+                    let mut wrong = bytes.to_vec();
+                    wrong[bytes.len() - 1] ^= 1;
+                    real_write(file, &wrong)
+                }),
+            ),
+            (
+                "a flush that fails",
+                Box::new(|file, bytes| {
+                    file.write_all(bytes)?;
+                    Err(std::io::Error::other("the disk said no"))
+                }),
+            ),
+            (
+                "one record too many",
+                Box::new(|file, bytes| {
+                    real_write(file, bytes)?;
+                    let extra = WriteBatch { sequence: 99, ops: vec![Op::Put(b"other".to_vec(), b"\x01x".to_vec())] }.encode();
+                    let at = file.metadata()?.len();
+                    real_write(file, &leveldb::log_record(at, &extra))
+                }),
+            ),
+        ];
+        for (name, write) in cases {
+            let appdata = made(name.split(' ').next_back().unwrap());
+            let db = appdata.db();
+            let before = files(&db);
+            let mut seams = Seams { write, ..Seams::default() };
+            assert!(turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).is_err(), "{name}");
+            assert_eq!(files(&db), before, "{name}: the log is exactly as before");
+            assert_eq!(trust_value(&db, OTHER_VAULT), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_lock_is_held_while_writing() {
+        // Kills: the lock let go right after it's taken (in add, and in create).
+        let appdata = AppData::new("held");
+        let lock_file = appdata.db().join("LOCK");
+        let held = Rc::new(RefCell::new(Vec::new()));
+        let seen = held.clone();
+        let write: WriteStep = Box::new(move |file, bytes| {
+            let lock = File::options().read(true).write(true).open(&lock_file)?;
+            seen.borrow_mut().push(matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            real_write(file, bytes)
+        });
+        let mut seams = Seams { write, ..Seams::default() };
+        turn_on_plugins_with(&appdata.0, VAULT, &mut seams).unwrap();
+        turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).unwrap();
+        // create writes three files, add one.
+        assert_eq!(*held.borrow(), [true; 4], "a second handle couldn't take LOCK during any write");
+    }
+
+    #[test]
+    fn a_log_that_grew_under_the_lock_is_left_alone() {
+        // Kills: the length check before appending removed (the undo would then cut the other writer's batch).
+        let appdata = made("grew");
+        let db = appdata.db();
+        let mut seams = Seams { after_read: Box::new(|db| append_foreign(db, "000003.log", 50, "theirs")), ..Seams::default() };
+        let refused = turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).unwrap_err().to_string();
+        assert!(refused.contains("changed"), "{refused}");
+        assert_eq!(logged(&db, b"theirs"), Some(b"\x01x".to_vec()), "the other writer's batch is kept");
+        assert_eq!(trust_value(&db, OTHER_VAULT), None);
+    }
+
+    #[test]
+    fn a_database_that_changed_after_the_copy_is_left_alone() {
+        // Kills: the comparison under the lock with what was read before the copy removed.
+        let appdata = made("changed");
+        let db = appdata.db();
+        let mut seams = Seams { before_lock: Box::new(|db| append_foreign(db, "000003.log", 50, "theirs")), ..Seams::default() };
+        let refused = turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).unwrap_err().to_string();
+        assert!(refused.contains("changed"), "{refused}");
+        assert_eq!(logged(&db, b"theirs"), Some(b"\x01x".to_vec()));
+        assert_eq!(trust_value(&db, OTHER_VAULT), None, "nothing written over a database the copy doesn't match");
+    }
+
+    #[test]
+    fn a_failed_undo_says_so_names_the_copy_and_keeps_the_first_cause() {
+        // Kills: a failed undo returning only its own error, or only the first one.
+        let appdata = made("undo");
+        let db = appdata.db();
+        let log = db.join("000003.log");
+        let mut seams = Seams {
+            write: Box::new(move |file, bytes| {
+                real_write(file, &bytes[..bytes.len() - 1])?;
+                // Swapped for a read-only handle, so cutting the log back fails.
+                *file = File::open(&log)?;
+                Ok(())
+            }),
+            ..Seams::default()
+        };
+        let failure = turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).unwrap_err().to_string();
+        assert!(failure.contains("couldn't undo"), "{failure}");
+        assert!(failure.contains(&db.with_file_name(BACKUP).display().to_string()), "names the copy: {failure}");
+        assert!(failure.contains("didn't read back as written"), "keeps the first cause: {failure}");
+    }
+
+    #[test]
+    fn a_new_database_that_fails_is_taken_back_to_only_a_lock() {
+        // Kills: create's undo removed; create's read-back removed (the second case writes a log that doesn't
+        // read back, and only the read-back sees it).
+        let calls = Rc::new(RefCell::new(0));
+        let count = calls.clone();
+        let cases: [(&str, WriteStep); 2] = [
+            (
+                "the MANIFEST can't be written",
+                Box::new(move |file, bytes| {
+                    *count.borrow_mut() += 1;
+                    if *count.borrow() == 2 { Err(std::io::Error::other("the disk said no")) } else { real_write(file, bytes) }
+                }),
+            ),
+            (
+                "the log doesn't read back",
+                Box::new(|file, bytes| {
+                    let mut wrong = bytes.to_vec();
+                    // Only the log (88 bytes; the MANIFEST is 41): a payload byte its checksum covers.
+                    if bytes.len() > 80 {
+                        wrong[40] ^= 1;
+                    }
+                    real_write(file, &wrong)
+                }),
+            ),
+        ];
+        for (name, write) in cases {
+            let appdata = AppData::new(&name.replace(' ', "-").replace('\'', ""));
+            let mut seams = Seams { write, ..Seams::default() };
+            assert!(turn_on_plugins_with(&appdata.0, VAULT, &mut seams).is_err(), "{name}");
+            assert_eq!(names(&appdata.db()), ["LOCK"], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_database_that_appears_before_the_lock_is_left_alone() {
+        // Kills: create's second look under the lock removed.
+        let appdata = AppData::new("appears");
+        let mut seams = Seams { before_lock: Box::new(|db| fs::write(db.join("CURRENT"), b"MANIFEST-000009\n").unwrap()), ..Seams::default() };
+        let refused = turn_on_plugins_with(&appdata.0, VAULT, &mut seams).unwrap_err().to_string();
+        assert!(refused.contains("changed"), "{refused}");
+        assert_eq!(files(&appdata.db()), BTreeMap::from([("CURRENT".to_string(), b"MANIFEST-000009\n".to_vec())]));
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_no_half_copy_and_writes_nothing() {
+        // Kills: the half-made copy left in place when copying fails.
+        use std::os::windows::fs::OpenOptionsExt;
+        let appdata = made("copy");
+        let db = appdata.db();
+        fs::write(db.join("000100.ldb"), b"a table").unwrap();
+        let before = files(&db);
+        // Held open sharing nothing, so copying it fails (after the files before it in the folder were copied).
+        let held = File::options().read(true).share_mode(0).open(db.join("000100.ldb")).unwrap();
+        let failure = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap_err().to_string();
+        drop(held);
+        assert!(failure.contains("Couldn't make a copy"), "{failure}");
+        assert!(!db.with_file_name(format!("{BACKUP}.new")).exists(), "no half copy");
+        assert!(!db.with_file_name(BACKUP).exists());
+        assert_eq!(files(&db), before, "nothing written");
+    }
+
+    #[test]
+    fn a_copy_older_than_30_days_goes_at_the_start_of_a_run() {
+        let appdata = made("old");
+        turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap();
+        let storage = appdata.0.join("obsidian").join("Local Storage");
+        let backup = appdata.db().with_file_name(BACKUP);
+        let staged = appdata.db().with_file_name(format!("{BACKUP}.new"));
+        fs::create_dir(&staged).unwrap();
+
+        let now = SystemTime::now();
+        assert!(!remove_old_backup(&appdata.0, now).unwrap());
+        assert!(backup.exists(), "a fresh copy stays");
+        assert!(!staged.exists(), "a half-made copy always goes");
+        assert!(!remove_old_backup(&appdata.0, now - Duration::from_secs(86_400)).unwrap(), "a copy dated after `now` stays");
+        assert!(!remove_old_backup(&appdata.0, now + Duration::from_secs(29 * 86_400)).unwrap());
+        assert!(remove_old_backup(&appdata.0, now + Duration::from_secs(31 * 86_400)).unwrap());
+        assert!(!backup.exists());
+        assert!(storage.join("leveldb").join("CURRENT").exists(), "the database itself is never touched");
+        assert!(!remove_old_backup(&appdata.0, now).unwrap(), "nothing to remove");
+        assert!(!remove_old_backup(&AppData::new("none").0, now).unwrap(), "no Obsidian at all");
+    }
+
+    #[test]
+    fn a_database_setup_doesnt_know_is_left_exactly_as_it_was() {
+        // A vault id that isn't one.
+        let appdata = AppData::new("unknown");
+        for id in ["0123456789ABCDEF", "0123456789abcde", "../../evil", ""] {
+            assert!(turn_on_plugins(&appdata.0, id).is_err(), "{id:?}");
+        }
+        assert!(!appdata.0.join("obsidian").exists(), "nothing made for a bad id");
+
+        turn_on_plugins(&appdata.0, VAULT).unwrap();
+        let db = appdata.db();
+        let good = files(&db);
+
+        // A damaged log: one byte flipped inside the record.
+        let mut damaged = good["000003.log"].clone();
+        damaged[10] ^= 0x40;
+        fs::write(db.join("000003.log"), &damaged).unwrap();
+        let state = files(&db);
+        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err());
+        assert_eq!(files(&db), state);
+        assert!(!db.with_file_name(BACKUP).exists(), "refused before any copy");
+        fs::write(db.join("000003.log"), &good["000003.log"]).unwrap();
+
+        // A CURRENT naming no MANIFEST setup knows, and one naming a missing file.
+        for current in [&b"MANIFEST-000001"[..], b"MANIFEST-000009\n"] {
+            fs::write(db.join("CURRENT"), current).unwrap();
+            assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err(), "{current:?}");
+            assert_eq!(files(&db)["000003.log"], good["000003.log"]);
+        }
+        fs::write(db.join("CURRENT"), &good["CURRENT"]).unwrap();
+
+        // Files but no CURRENT: not a database LevelDB opens as it is.
+        fs::remove_file(db.join("CURRENT")).unwrap();
+        let state = files(&db);
+        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err());
+        assert_eq!(files(&db), state);
+        fs::write(db.join("CURRENT"), &good["CURRENT"]).unwrap();
+
+        // Newer Chromium's SQLite store (a file), and a rebuild Chromium didn't finish (a folder).
+        for (path, said) in [("LocalStorage", "newer form"), ("Local Storage/leveldb__tmp_for_rebuild", "rebuilt")] {
+            let path = appdata.0.join("obsidian").join(path);
+            if said == "rebuilt" { fs::create_dir_all(&path).unwrap() } else { fs::write(&path, b"SQLite format 3\0").unwrap() }
+            let refused = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap_err().to_string();
+            assert!(refused.contains(said), "{refused}");
+            assert_eq!(files(&db), good);
+            if said == "rebuilt" { fs::remove_dir_all(&path).unwrap() } else { fs::remove_file(&path).unwrap() }
+        }
+        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_ok(), "restored, it works");
+    }
+
+    #[test]
+    fn a_folder_holding_only_a_lock_is_a_new_database() {
+        let appdata = AppData::new("lockonly");
+        fs::create_dir_all(appdata.db()).unwrap();
+        fs::write(appdata.db().join("LOCK"), b"").unwrap();
+        assert!(matches!(turn_on_plugins(&appdata.0, VAULT).unwrap(), Trusted::Created { .. }));
+        assert_eq!(trust_value(&appdata.db(), VAULT), Some(TRUE.to_vec()));
+    }
+
+    #[test]
+    fn a_database_chromium_has_compacted_is_added_to_at_its_live_log() {
+        // The shape every used database reaches (the owner's own: log 45, three tables), and every database
+        // once Chromium stops reusing logs: CURRENT names a later MANIFEST whose log number is past 0, tables
+        // beside it, an older MANIFEST and an older log left over. Only the live log changes.
+        let appdata = AppData::new("compacted");
+        let db = appdata.db();
+        fs::create_dir_all(&db).unwrap();
+        let mut edit = vec![1, 26];
+        edit.extend_from_slice(leveldb::BYTEWISE_COMPARATOR.as_bytes());
+        // log 7, next file 9, last sequence 40, then table 6 at level 0 (size 5, two internal keys).
+        edit.extend_from_slice(&[2, 7, 3, 9, 4, 40, 7, 0, 6, 5, 9]);
+        edit.extend_from_slice(b"a\x01\x01\x00\x00\x00\x00\x00\x00");
+        edit.push(9);
+        edit.extend_from_slice(b"z\x01\x28\x00\x00\x00\x00\x00\x00");
+        let live = leveldb::log_record(0, &WriteBatch { sequence: 41, ops: vec![Op::Put(b"a".to_vec(), b"1".to_vec()), Op::Put(b"b".to_vec(), b"2".to_vec())] }.encode());
+        let stale = leveldb::log_record(0, &WriteBatch { sequence: 30, ops: vec![Op::Put(b"c".to_vec(), b"3".to_vec())] }.encode());
+        for (name, bytes) in [
+            ("CURRENT", &b"MANIFEST-000005\n"[..]),
+            ("MANIFEST-000005", &leveldb::log_record(0, &edit)),
+            ("MANIFEST-000001", &leveldb::new_manifest()),
+            ("000004.log", &stale),
+            ("000006.ldb", b"a table setup never reads"),
+            ("000007.log", &live),
+        ] {
+            fs::write(db.join(name), bytes).unwrap();
+        }
+        let before = files(&db);
+
+        assert!(matches!(turn_on_plugins(&appdata.0, VAULT).unwrap(), Trusted::Added { .. }));
+        let after = files(&db);
+        for (name, bytes) in &before {
+            if name != "000007.log" {
+                assert_eq!(&after[name], bytes, "{name} untouched");
+            }
+        }
+        let batches = leveldb::read_log(&after["000007.log"]).unwrap();
+        assert_eq!(WriteBatch::decode(batches.last().unwrap()).unwrap().sequence, 43, "past the live log's 41 and 42");
+        assert_eq!(trust_value(&db, VAULT), Some(TRUE.to_vec()));
+
+        // Without the live log (the MANIFEST says 7, only 4 is there): refused, nothing copied or changed.
+        fs::remove_file(db.join("000007.log")).unwrap();
+        fs::remove_dir_all(db.with_file_name(BACKUP)).unwrap();
+        let state = files(&db);
+        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err());
+        assert_eq!(files(&db), state);
+        assert!(!db.with_file_name(BACKUP).exists());
     }
 
     /** A database's name and its files (name, bytes): CURRENT, its MANIFEST and its log. */
@@ -395,7 +912,7 @@ mod tests {
             let chromium_marker = logged(&db, marker).unwrap();
             assert_eq!(chromium_marker[0], 0, "{name}: the marker is stored as UTF-16 (format byte 0)");
 
-            let Trusted::Added { backup } = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap() else { panic!("{name}: a database exists") };
+            let Trusted::Added { backup, .. } = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap() else { panic!("{name}: a database exists") };
             assert_eq!(files(&backup), before, "{name}");
             assert_eq!(trust_value(&db, OTHER_VAULT), Some(TRUE.to_vec()), "{name}");
             assert_eq!(logged(&db, language), Some(b"\x01de".to_vec()), "{name}");
@@ -420,117 +937,14 @@ mod tests {
         assert_eq!(current, b"MANIFEST-000001\n");
         assert_eq!(manifest, leveldb::new_manifest().as_slice());
         assert_eq!(log, leveldb::log_name(FIRST_LOG));
-    }
 
-    #[test]
-    fn the_key_is_chromiums_for_obsidians_origin() {
-        assert_eq!(storage_key(VAULT), b"_app://obsidian.md\x00\x01enable-plugin-0123456789abcdef");
-    }
-
-    #[test]
-    fn a_new_database_holds_the_answer_and_a_later_run_adds_to_it() {
-        let appdata = AppData::new("new");
-        assert_eq!(turn_on_plugins(&appdata.0, VAULT).unwrap(), Trusted::Created);
-
-        let db = appdata.db();
-        let made = files(&db);
-        assert_eq!(made.keys().collect::<Vec<_>>(), ["000003.log", "CURRENT", "MANIFEST-000001"]);
-        assert_eq!(made["CURRENT"], b"MANIFEST-000001\n");
-        assert_eq!(made["MANIFEST-000001"], leveldb::new_manifest());
-        let batch = WriteBatch::decode(&leveldb::read_log(&made["000003.log"]).unwrap()[0]).unwrap();
-        assert_eq!(batch, WriteBatch { sequence: 1, ops: vec![Op::Put(b"VERSION".to_vec(), b"1".to_vec()), Op::Put(storage_key(VAULT), b"\x01true".to_vec())] });
-
-        let Trusted::Added { backup } = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap() else { panic!("a database exists now") };
-        assert_eq!(files(&backup), made, "the backup is the database from before");
-        assert_eq!(trust_value(&db, VAULT), Some(TRUE.to_vec()));
-        assert_eq!(trust_value(&db, OTHER_VAULT), Some(TRUE.to_vec()));
-        let after = files(&db);
-        let log = leveldb::read_log(&after["000003.log"]).unwrap();
-        assert_eq!(WriteBatch::decode(&log[1]).unwrap().sequence, 3, "numbered after VERSION (1) and the first key (2)");
-        assert!(after["000003.log"].starts_with(&made["000003.log"]), "appended, nothing before it changed");
-        assert_eq!(after["MANIFEST-000001"], made["MANIFEST-000001"]);
-
-        // A third run replaces the backup with the database as it was just before it.
-        turn_on_plugins(&appdata.0, VAULT).unwrap();
-        assert_eq!(files(&backup), after);
-        assert!(!backup.with_file_name(format!("{BACKUP}.new")).exists());
-    }
-
-    #[test]
-    fn nothing_is_written_while_obsidian_holds_the_database() {
-        let appdata = AppData::new("open");
-        turn_on_plugins(&appdata.0, VAULT).unwrap();
-        let db = appdata.db();
-        let before = files(&db);
-
-        // Obsidian's lock, as Chromium takes it: LockFileEx, exclusive, every byte.
-        let obsidian = File::options().read(true).write(true).open(db.join("LOCK")).unwrap();
-        obsidian.try_lock().unwrap();
-        let refused = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap_err().to_string();
-        assert!(refused.contains("still open"), "{refused}");
-        assert_eq!(files(&db), before);
-        assert!(!db.with_file_name(BACKUP).exists());
-
-        drop(obsidian);
-        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_ok(), "closed, it works");
-    }
-
-    #[test]
-    fn a_database_setup_doesnt_know_is_left_exactly_as_it_was() {
-        // A vault id that isn't one.
-        let appdata = AppData::new("unknown");
-        for id in ["0123456789ABCDEF", "0123456789abcde", "../../evil", ""] {
-            assert!(turn_on_plugins(&appdata.0, id).is_err(), "{id:?}");
-        }
-        assert!(!appdata.0.join("obsidian").exists(), "nothing made for a bad id");
-
-        turn_on_plugins(&appdata.0, VAULT).unwrap();
-        let db = appdata.db();
-        let good = files(&db);
-
-        // A damaged log: one byte flipped inside the record.
-        let mut damaged = good["000003.log"].clone();
-        damaged[10] ^= 0x40;
-        fs::write(db.join("000003.log"), &damaged).unwrap();
-        let state = files(&db);
-        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err());
-        assert_eq!(files(&db), state);
-        assert!(!db.with_file_name(BACKUP).exists(), "refused before any copy");
-        fs::write(db.join("000003.log"), &good["000003.log"]).unwrap();
-
-        // A CURRENT naming no MANIFEST setup knows, and one naming a missing file.
-        for current in [&b"MANIFEST-000001"[..], b"MANIFEST-000009\n"] {
-            fs::write(db.join("CURRENT"), current).unwrap();
-            assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err(), "{current:?}");
-            assert_eq!(files(&db)["000003.log"], good["000003.log"]);
-        }
-        fs::write(db.join("CURRENT"), &good["CURRENT"]).unwrap();
-
-        // Files but no CURRENT: not a database LevelDB opens as it is.
-        fs::remove_file(db.join("CURRENT")).unwrap();
-        let state = files(&db);
-        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_err());
-        assert_eq!(files(&db), state);
-        fs::write(db.join("CURRENT"), &good["CURRENT"]).unwrap();
-
-        // Newer Chromium's SQLite store, and a rebuild Chromium didn't finish.
-        for (folder, said) in [("LocalStorage", "newer form"), ("Local Storage/leveldb__tmp_for_rebuild", "rebuilt")] {
-            let path = appdata.0.join("obsidian").join(folder);
-            fs::create_dir_all(&path).unwrap();
-            let refused = turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap_err().to_string();
-            assert!(refused.contains(said), "{refused}");
-            assert_eq!(files(&db), good);
-            fs::remove_dir_all(&path).unwrap();
-        }
-        assert!(turn_on_plugins(&appdata.0, OTHER_VAULT).is_ok(), "restored, it works");
-    }
-
-    #[test]
-    fn a_folder_holding_only_a_lock_is_a_new_database() {
-        let appdata = AppData::new("lockonly");
-        fs::create_dir_all(appdata.db()).unwrap();
-        fs::write(appdata.db().join("LOCK"), b"").unwrap();
-        assert_eq!(turn_on_plugins(&appdata.0, VAULT).unwrap(), Trusted::Created);
-        assert_eq!(trust_value(&appdata.db(), VAULT), Some(TRUE.to_vec()));
+        // Chromium 150 read the database setup made for the vault 088221ec9713b551 and added after it: its
+        // log starts with setup's 88 bytes. Setup makes those same bytes today.
+        let appdata = AppData::new("same");
+        turn_on_plugins(&appdata.0, "088221ec9713b551").unwrap();
+        let chromium_150_log = CHROMIUM[1].1[2].1;
+        assert_eq!(fs::read(appdata.db().join("000003.log")).unwrap(), chromium_150_log[..0x58]);
+        assert_eq!(fs::read(appdata.db().join("MANIFEST-000001")).unwrap(), manifest);
+        assert_eq!(fs::read(appdata.db().join("CURRENT")).unwrap(), current);
     }
 }
