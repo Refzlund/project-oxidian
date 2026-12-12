@@ -3,7 +3,7 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { evaluate, formatValue, parseStrict } from '../expression'
+import { evaluate, formatValue, parseStrict, readsAsNoteMaths } from '../expression'
 import { findQuery } from '../query'
 import { evaluateFormula } from '../spreadsheet-functions'
 import { bareConstantSymbols } from './constants'
@@ -40,6 +40,8 @@ describe('constants by symbol', () => {
 	test('the letters that are words or units, and a symbol inside a name, are no constants', () => {
 		for (const text of ['c * 2', 'G * 2', 'h * 2', 'k * 2', 'R * 2', 'F * 2', 'σ * 2', 'α * 2', 'N_Ax * 2', 'm_ex + 1', 'xN_A', 'm_e2 + 1', '2 m_e'])
 			expect(shown(text)).toBe('not maths')
+		// Not even a token: `m_e2` is no maths being typed either (auto-escape asks `readsAsNoteMaths`).
+		for (const text of ['m_e2', 'N_A1 + 1', 'k_B9']) expect(readsAsNoteMaths(text)).toBe(false)
 		expect(shown('$m_e * 2')).toBe('14')
 		expect(findQuery('Note N_A =')?.expression).toBe('N_A')
 	})
