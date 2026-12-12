@@ -27,6 +27,7 @@ const { refreshVariables } = await import('../variables/live-preview')
 const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
 const { fieldIn } = await import('./field-widget')
 const { floatingClass } = await import('./floating-field')
+const { escapeLeavesField } = await import('./escape-leaves-field')
 const { paletteGroups } = await import('./palette/palette-items')
 type View = import('./test-editor').View
 type Field = import('./test-editor').Field
@@ -66,11 +67,14 @@ afterEach(() => {
 	settings.livePreview = true
 })
 
-/** A note in Live Preview with the maths editor and Variables' values and answers, the cursor at `|`. */
-function note(marked: string): View {
+/**
+ * A note in Live Preview with the maths editor and Variables' values and answers, the cursor at `|`.
+ * @param extra - more of the editor's extensions (a drawing's text's Escape, say)
+ */
+function note(marked: string, extra: import('@codemirror/state').Extension[] = []): View {
 	const plugin = { settings: { data: { variables: settings, math: settings, wysiwyg: { enabled: false } } }, register: () => {} }
 	const service = { evaluate: (noteScan: Parameters<typeof evaluateNote>[0]) => evaluateNote(noteScan, { external: () => ({ error: 'none' }), isThisNote: () => false }) }
-	const view = editor(marked, { before: [livePreview, variablesLivePreview(plugin as never, service as never)] })
+	const view = editor(marked, { before: [livePreview, variablesLivePreview(plugin as never, service as never), ...extra] })
 	made.push(view)
 	return view
 }
@@ -184,9 +188,10 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	 * @param steps - the keys, in order
 	 * @param insert - LaTeX put into the field first, as a palette pick puts it (its first box selected)
 	 * @param above - the note's lines above the formula (assignments)
+	 * @param extra - more of the editor's extensions (`note`)
 	 */
-	async function typed(steps: string[], insert?: string, above = ''): Promise<{ note: string; answer: string | null }> {
-		const view = note(`${above}$x$| =`)
+	async function typed(steps: string[], insert?: string, above = '', extra: import('@codemirror/state').Extension[] = []): Promise<{ note: string; answer: string | null }> {
+		const view = note(`${above}$x$| =`, extra)
 		keyInNote(view, 'ArrowLeft')
 		const [field] = fieldsOf(view)
 		field.executeCommand('selectAll')
@@ -238,15 +243,22 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	}, 20_000)
 
 	test('a unit typed last, the formula then left by →, by a click elsewhere, or after a space', async () => {
-		// No key after the last word but the one leaving the formula: that is its boundary.
-		expect(await typed(['2 in in cm', 'ArrowRight'])).toEqual({ note: '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', answer: '5.08 cm' })
-		expect(await typed(['5 km+3 km', 'ArrowRight'])).toEqual({ note: '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', answer: '8 km' })
+		// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
+		// Escape leaves the formula; a one-letter unit after the keyword ended by a space leaves no text after it.
+		const drawing = [escapeLeavesField.of(true)]
+		for (const [steps, note, answer, extra] of [
+			[['2 in in cm', 'ArrowRight'], '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', '5.08 cm', []],
+			[['5 km+3 km', 'ArrowRight'], '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', '8 km', []],
+			[['2 in in cm', 'Escape'], '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', '5.08 cm', drawing],
+			[['5 km to m '], '$5\\,\\mathrm{km}\\text{ to }\\mathrm{m}$ =', '5000 m', []],
+			[['5 km in m', 'ArrowRight'], '$5\\,\\mathrm{km}\\text{ in }\\mathrm{m}$ =', '5000 m', []]
+		] as const) {
+			const found = await typed([...steps], undefined, '', [...extra])
+			expect([steps.join(' · '), found]).toEqual([steps.join(' · '), { note, answer }])
+		}
 		const clicked = await typed(['5 km to mi', 'focusout'])
 		expect(clicked.note).toBe('$5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}$ =')
 		expect(clicked.answer).toMatch(/^3\.10\d* mi$/)
-		// A one-letter unit after the keyword, ended by a space: no stray text after it.
-		expect(await typed(['5 km to m '])).toEqual({ note: '$5\\,\\mathrm{km}\\text{ to }\\mathrm{m}$ =', answer: '5000 m' })
-		expect(await typed(['5 km in m', 'ArrowRight'])).toEqual({ note: '$5\\,\\mathrm{km}\\text{ in }\\mathrm{m}$ =', answer: '5000 m' })
 		// A speed: `km/h` can't be typed as one unit (`/` makes a fraction), but its one-word names can.
 		const speed = await typed(['100 kmh to mph', 'ArrowRight'])
 		expect(speed.note).toBe('$100\\,\\mathrm{kmh}\\text{ to }\\mathrm{mph}$ =')
