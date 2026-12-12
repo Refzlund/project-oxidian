@@ -63,12 +63,55 @@ export function draftEntry(draft: EventDraft, replaced: CalendarEntry | undefine
 }
 
 /**
- * @description What a click on an event does: Ctrl/Cmd opens its note, anything else shows its
- * preview, and the draft does nothing (it is a picture of what is being made; its file is a stand-in).
+ * @description What a click on an event does: Ctrl/Cmd or a double click opens its note, anything
+ * else shows its preview, and the draft does nothing (it is a picture of what is being made; its file
+ * is a stand-in).
  * @param isDraft - whether the clicked occurrence is the editor's draft
  * @param withModifier - whether Ctrl/Cmd was held (`Keymap.isModEvent`)
+ * @param again - whether this is the second click of a double click on the same occurrence (`isDoubleClick`)
  */
-export function clickAction(isDraft: boolean, withModifier: boolean): 'nothing' | 'open' | 'preview' {
+export function clickAction(isDraft: boolean, withModifier: boolean, again = false): 'nothing' | 'open' | 'preview' {
 	if (isDraft) return 'nothing'
-	return withModifier ? 'open' : 'preview'
+	return withModifier || again ? 'open' : 'preview'
+}
+
+/** How soon a second click must follow the first to make a double click, in milliseconds (the usual system default). */
+export const DOUBLE_CLICK_MS = 500
+
+/** One click on an occurrence. */
+export interface Click {
+	/** Which occurrence (`Shown.key`). */
+	key: string
+	/** When, in milliseconds (the event's `timeStamp`). */
+	at: number
+}
+
+/**
+ * @description Whether a click is the second of a double click: on the same occurrence as the one
+ * before it, and soon enough after it.
+ * → NOTE: the views report a click as a tap from their own press handling (see press.ts), which
+ *   never sees the browser's `dblclick`, so the double click is measured here instead.
+ * @param last - the click before, or null
+ * @param now - this click
+ */
+export function isDoubleClick(last: Click | null, now: Click): boolean {
+	if (!last || last.key !== now.key) return false
+	const gap = now.at - last.at
+	return gap >= 0 && gap <= DOUBLE_CLICK_MS
+}
+
+/**
+ * @description Follows the clicks on events: whether this one ends a double click, and the click to
+ * remember for the next.
+ * @param last - the click remembered from before, or null
+ * @param now - this click
+ * @param trusted - whether a person made it (`isTrusted`): Enter on an event arrives as a made-up
+ *   click, and pressing it twice quickly must not open the note, so it neither counts nor is remembered
+ * @returns `again` for the second click of a double click; `last`, which a double click uses up so a
+ *   third click starts over
+ */
+export function followClick(last: Click | null, now: Click, trusted: boolean): { again: boolean; last: Click | null } {
+	if (!trusted) return { again: false, last: null }
+	const again = isDoubleClick(last, now)
+	return { again, last: again ? null : now }
 }

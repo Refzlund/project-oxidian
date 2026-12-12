@@ -37,6 +37,11 @@ export interface Parser {
 	argument(readsTrees: boolean): Node | null
 	/** Whether the function of this name reads its arguments as trees (`call: 'nodes'`), as the caller said. */
 	readsTrees(name: string): boolean
+	/**
+	 * Whether `token` is the first token of an argument of a function that reads trees, so an array literal
+	 * it opens may hold equations (`SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b})`).
+	 */
+	startsTreeArgument(token: Token): boolean
 	/** The next token, not read yet. */
 	peek(): Token | undefined
 	/** Reads the next token when its symbol (see `symbolOf`) is `symbol`; null (and nothing read) otherwise. */
@@ -155,6 +160,8 @@ export function parseTokens(tokens: readonly Token[], tables: Grammar, readsTree
 /** The parser the rules drive. */
 class PrattParser implements Parser {
 	private i = 0
+	/** Where the tree argument being read starts (its first token), or -1 outside one. */
+	private treeArgumentAt = -1
 
 	constructor(
 		private readonly tokens: readonly Token[],
@@ -179,6 +186,10 @@ class PrattParser implements Parser {
 		return this.tokens[this.i]
 	}
 
+	startsTreeArgument(token: Token): boolean {
+		return this.treeArgumentAt >= 0 && this.tokens[this.treeArgumentAt] === token
+	}
+
 	take(symbol: string): Token | null {
 		const token = this.tokens[this.i]
 		if (!token || symbolOf(token) !== symbol) return null
@@ -192,6 +203,7 @@ class PrattParser implements Parser {
 	 *   operators may stand
 	 */
 	private climb(power: number, inArgument: boolean): Node | null {
+		this.treeArgumentAt = inArgument ? this.i : -1
 		const first = this.tokens[this.i++]
 		const prefix = first && this.tables.prefix.get(symbolOf(first))
 		let left = prefix ? prefix.parse(first, this) : null

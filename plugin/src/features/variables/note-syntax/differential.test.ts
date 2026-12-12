@@ -13,7 +13,7 @@
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
 	  holds an array literal (`{1, 2}`), an equation (`==` in an argument of a function that reads
 	  trees), an imaginary number (`3i`, the Complex numbers task), a unit, currency or conversion (`5 km`,
-	  `$5`, `in mi`), an ISO date (`2026-12-24 - 1`; Unit conversions), or the paper notation, percentages and
+	  `$5`, `in mi`), an ISO date (`2026-12-24 - 1`; Unit conversions), a time with its zone (`15:00 CET in PST`), or the paper notation, percentages and
 	  questions in words (`√16`, `5!`, `2 $x`, `20% of 150`, `half of 10`: the Maths notation and Port Tahoe
 	  Math extras tasks, told apart by how a node was written, `writtenAsNewNotation`); a date function's
 	  answer (`TODAY()`), now a date with the same serial; and a value, the text read alike, where an arithmetic
@@ -336,21 +336,27 @@ function hasNotationTokens(text: string): boolean {
 }
 
 /**
- * Whether two trees (positions left out) are the same but where the new one has a date: there the old one may
- * hold anything (`2026-12-24 - 1` was ((2026 - 12) - 24) - 1, and is date - 1). Any other difference, an
- * operator or an operand moved by the date's place in the precedence, is not one the dates notation explains.
+ * Whether two trees (positions left out) are the same but where the new one has a date, or a sign on a date:
+ * there the old one may hold anything (`2026-12-24 - 1` was ((2026 - 12) - 24) - 1, and is date - 1; `- 2026-12-01`
+ * negated the year alone, and is the date negated). Any other difference, an operator or an operand moved by the
+ * date's place in the precedence (`5 * 2026-12-24`), is not one the dates notation explains.
  */
 function sameBesideDates(old: unknown, now: unknown): boolean {
-	if (typeof now === 'object' && now !== null && (now as { type?: unknown }).type === 'value') {
-		const value = (now as { value?: unknown }).value
-		if (isRich(value) && value.kind === 'date') return true
-	}
+	if (isDateNode(now)) return true
+	if (typeof now === 'object' && now !== null && (now as { type?: unknown }).type === 'unary' && isDateNode((now as { operand?: unknown }).operand)) return true
 	if (Array.isArray(old) || Array.isArray(now)) {
 		return Array.isArray(old) && Array.isArray(now) && old.length === now.length && old.every((item, i) => sameBesideDates(item, now[i]))
 	}
 	if (typeof old !== 'object' || old === null || typeof now !== 'object' || now === null) return Bun.deepEquals(old, now, true)
 	const keys = new Set([...Object.keys(old), ...Object.keys(now)])
 	return [...keys].every((key) => sameBesideDates((old as Record<string, unknown>)[key], (now as Record<string, unknown>)[key]))
+}
+
+/** Whether a tree (positions left out) is a date written as one. */
+function isDateNode(tree: unknown): boolean {
+	if (typeof tree !== 'object' || tree === null || (tree as { type?: unknown }).type !== 'value') return false
+	const value = (tree as { value?: unknown }).value
+	return isRich(value) && value.kind === 'date'
 }
 
 /** Whether a tree holds a date written as one (`2026-12-24`). */
@@ -386,8 +392,11 @@ function onlyDatesForSerials(text: string, node: Node): boolean {
 	return Bun.deepEquals(asSerials(before.value), asSerials(after.value), true)
 }
 
-/** The token kinds only the units notation reads: a unit after a number, `in`/`to` and a unit, a currency before an amount. */
-const unitTokenKinds = new Set(['unit', 'convert', 'currency', 'date'])
+/**
+ * The token kinds only the units, dates and times notations read: a unit after a number, `in`/`to` and a unit or zone,
+ * a currency before an amount, an ISO date, a time with its zone.
+ */
+const unitTokenKinds = new Set(['unit', 'convert', 'currency', 'date', 'time'])
 
 /**
  * Whether text reads with a unit, currency or conversion token. The old parser had no reader for any of
@@ -599,7 +608,11 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 	const problems: string[] = []
 	const kinds = ['assignments', 'equations', 'queries', 'references'] as const
 	for (const kind of kinds) {
-		const byPlace = (items: readonly Item[]) => new Map(items.map((item) => [`${item.start}`, item]))
+		// The new scan marks a bold equation that follows another (`followsEquation`), so a run of them can be one
+		// system; the old copy has no such mark. That is what the equation is next to, not how it reads, and
+		// `systems.test.ts` grades it, so it is left out here.
+		const comparable = ({ followsEquation: _mark, ...item }: Item & { followsEquation?: boolean }): Item => item
+		const byPlace = (items: readonly Item[]) => new Map(items.map((item) => [`${item.start}`, comparable(item)]))
 		const old = byPlace(before.scan[kind])
 		const now = byPlace(after.scan[kind])
 		for (const place of new Set([...old.keys(), ...now.keys()])) {
@@ -708,8 +721,12 @@ describe('the old note parser against the new one', () => {
 		expect(unexplainedDifferences(sample, swapped).map((d) => d.text)).toEqual(['1 - 2', '$a - $b'])
 		expect(unexplainedDifferences(sample, noRemainder).map((d) => d.text)).toEqual(['10 % 3'])
 		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
-		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through.
-		expect(unexplainedDifferences(['2026-12-24 - 1', '5 * 2026-12-24']).map((d) => d.text)).toEqual(['5 * 2026-12-24'])
+		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through. A sign on a
+		// date stands in for them too (`- 2026-12-01` was (-2026) - 12 - 1), but not past an operator before it.
+		expect(unexplainedDifferences(['2026-12-24 - 1', '5 * 2026-12-24', '- 2026-12-01', '3 * - 2026-12-01']).map((d) => d.text)).toEqual([
+			'5 * 2026-12-24',
+			'3 * - 2026-12-01'
+		])
 		// Only the units notation's own pieces explain text that now reads: not words, numbers or operators.
 		expect(['5 km +', '$5 +', '2026-12-24 -', '5 km in mi'].map(hasNewCharacters)).toEqual([true, true, true, true])
 		expect(['5 +', '$a + (', 'SUM(1,', '5 apples'].map(hasNewCharacters)).toEqual([false, false, false, false])
@@ -805,6 +822,12 @@ describe('the old note parser against the new one', () => {
 		// is one that is simply gone.
 		expect(noteDifferences(oldRun('Then x 1 + 2 ='), newRun('Then 0 + 1 + 2 ='))).toHaveLength(2)
 		expect(noteDifferences(oldRun('Then 1 + 2 ='), newRun('Then 1 + 2'))).toHaveLength(1)
+		// A run of bold equations is now one system: its mark and the answers it gives are explained, but a changed
+		// equation in it is still caught.
+		const system = '**$a + $b = 10**\n**$a - $b = 2**\nThen $a ='
+		expect(newRun(system).scan.equations[1]).toMatchObject({ followsEquation: true })
+		expect(noteDifferences(oldRun(system), newRun(system))).toEqual([])
+		expect(noteDifferences(oldRun(system), newRun(system.replace('2**', '4**')))).not.toEqual([])
 		// A formula gone because the cell it reads sits inside an equation is explained; one gone without one
 		// isn't, nor is one with an equation that reads no cell.
 		const hidden = '=DSOLVE(D($y, $t) == B1 * $y, $y, $t)'

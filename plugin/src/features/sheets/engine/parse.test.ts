@@ -114,6 +114,16 @@ describe('values and calls', () => {
 		expect(parseFormula('=IF(A1==5,1,2)')).toMatchObject({ ok: false, at: 7 })
 	})
 
+	test('a list tried as equations and read again as an expression is tried once, however deep the lists nest', () => {
+		// Each `{…} * 1` is first tried as a list of equations, then read again from its `{`. Tried afresh each
+		// time, the work doubled with each level: 20 levels took a second.
+		let nested = '$x'
+		for (let level = 0; level < 22; level++) nested = `SOLVE({${nested}} * 1, $x)`
+		const started = performance.now()
+		expect(parseFormula(`=${nested}`).ok).toBe(true)
+		expect(performance.now() - started).toBeLessThan(500)
+	})
+
 	test('parse errors carry a position', () => {
 		expect(parseFormula('=1+')).toMatchObject({ ok: false, error: { error: '#ERROR!', message: 'Formula parse error.' }, at: 3 })
 		expect(parseFormula('=SUM(1')).toMatchObject({ ok: false })

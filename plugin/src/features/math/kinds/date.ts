@@ -8,11 +8,16 @@
 
 	→ KEY: a date plus or minus days stays a date; a date minus a date is a plain number of days. Any
 	  other arithmetic reads the dates as their serials, as Sheets does.
+	→ KEY: a time a note writes with a zone (`15:00 CET`) keeps it (`DateValue.zone`): moving it by days keeps
+	  its zone and wall clock (a time alone moved off its day keeps the days it moved, `shifted`), and two zoned values
+	  subtract and compare by the moments they mean (`zonedDifference`), never by their wall clocks. A zoned
+	  value moves only by a duration, and never meets a date with no zone: that one's clock is the device's.
 	→ NOTE: the written form is ISO (decision 7: the file means the same on every device). Cells show
 	  dates in the device's own short form through their number format (`value-text.ts`).
 */
 
 import { dateParts, parseDateTime } from '../../sheets/engine/dates'
+import { momentOf, todayInZoneOf, zoneNamed } from '../units/time-zones'
 import { dateValue, type DateValue } from '../value'
 
 /** Two digits, zero-padded. */
@@ -67,11 +72,24 @@ function isoTime(at: Moment): string {
 }
 
 /**
- * The text of a date value: `2026-12-24`, `13:30` or `2026-12-24 13:30`.
+ * The text of a date value: `2026-12-24`, `13:30` or `2026-12-24 13:30`, and its zone after it when it has
+ * one (`06:00 PDT`).
  * @param precise - keep milliseconds (the exact, saved form, which reads back to within a millisecond; a
  *   value from NOW may differ in the float's last bits); shown forms are rounded to the second
  */
 export function dateText(value: DateValue, precise = false): string {
+	const text = clockText(value, precise)
+	return value.zone === undefined ? text : `${text} ${value.zone}`
+}
+
+/**
+ * `dateText` without the zone. A zoned time alone moved off its day (`23:00 CET + 2 hours`, serial 1.04) is
+ * written with the date it lands on from today in its zone (`2026-12-13 01:00`), so it says which day it is.
+ */
+function clockText(value: DateValue, precise: boolean): string {
+	const offDay = value.part === 'time' && value.zone !== undefined && (value.serial < 0 || value.serial >= 1)
+	const today = offDay ? todayInZoneOf(value, Date.now()) : null
+	if (today !== null) return clockText(dateValue(today + value.serial, 'datetime'), precise)
 	const at = moment(value.serial, precise)
 	if (value.part === 'date') return isoDate(Math.floor(value.serial))
 	if (value.part === 'time') return isoTime(at)
@@ -83,18 +101,45 @@ const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/
 const isoTimePattern = /^\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
 const isoDateTimePattern = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
 
-/** `2026-12-24`, `13:30` or `2026-12-24 13:30` back as a date value; null for anything else (a duration, `25:00`, included). */
+/**
+ * `2026-12-24`, `13:30` or `2026-12-24 13:30` back as a date value, a time with its zone after it too
+ * (`06:00 PDT`, `2026-07-01 06:00 Europe/Copenhagen`); null for anything else (a duration, `25:00`, included).
+ */
 export function readDate(text: string): DateValue | null {
 	const trimmed = text.trim()
-	const part = isoDatePattern.test(trimmed) ? 'date' : isoTimePattern.test(trimmed) ? 'time' : isoDateTimePattern.test(trimmed) ? 'datetime' : null
-	if (!part) return null
-	const parsed = parseDateTime(trimmed)
-	return parsed && parsed.kind === part ? dateValue(parsed.serial, part) : null
+	const lastSpace = trimmed.lastIndexOf(' ')
+	const zone = lastSpace > 0 ? zoneNamed(trimmed.slice(lastSpace + 1)) : null
+	const clock = zone ? trimmed.slice(0, lastSpace) : trimmed
+	const part = isoDatePattern.test(clock) ? 'date' : isoTimePattern.test(clock) ? 'time' : isoDateTimePattern.test(clock) ? 'datetime' : null
+	// A zone goes with a time of day: `2026-12-24 CET` is no saved value.
+	if (!part || (zone && part === 'date')) return null
+	const parsed = parseDateTime(clock)
+	return parsed && parsed.kind === part ? dateValue(parsed.serial, part, zone?.text) : null
 }
 
-/** Whether two date values are the same moment, meant the same way. */
+/** Whether two date values are the same moment, meant the same way (in the same zone, or both in none). */
 export function dateEquals(a: DateValue, b: DateValue): boolean {
-	return a.serial === b.serial && a.part === b.part
+	return a.serial === b.serial && a.part === b.part && a.zone === b.zone
+}
+
+/**
+ * The days from one date value to another when either has a time zone: between the moments they mean, so
+ * `17:00 CET - 08:00 PST` is 0 (the same moment) and a difference across a change of daylight saving counts
+ * the hours that really passed. Subtraction and comparison (`compare.ts`) both go through it.
+ *
+ * → KEY: a time alone is put on ONE date for both sides: the other side's date when it has one, else today in
+ *   `a`'s zone. Each on its own today would put them a day apart for the hours one zone has reached tomorrow
+ *   and the other hasn't.
+ * @param now - the moment it is now, which gives times alone their date
+ * @returns the days `a` is after `b`; null when only one of them has a zone (or this device doesn't know one),
+ *   which says nothing about how far apart they are
+ */
+export function zonedDifference(a: DateValue, b: DateValue, now: number): number | null {
+	const day = a.part !== 'time' ? Math.floor(a.serial) : b.part !== 'time' ? Math.floor(b.serial) : todayInZoneOf(a, now)
+	if (day === null) return null
+	const from = momentOf(b, now, day)
+	const to = momentOf(a, now, day)
+	return from === null || to === null ? null : (to - from) / msPerDay
 }
 
 /** The operators date arithmetic does. */
@@ -119,7 +164,9 @@ export function dateOperate(op: DateOperator, a: DateValue | number, b: DateValu
  */
 function shifted(date: DateValue, days: number): DateValue {
 	const serial = date.serial + days
-	const leavesDay = date.part === 'time' && (serial < 0 || serial >= 1)
+	// A zoned time stays a time alone, its serial past 0 or 1 by the days it moved: its date is only known as
+	// "today in its zone", and two of them must keep their days apart (`zonedDifference`, `clockText`).
+	const leavesDay = date.part === 'time' && date.zone === undefined && (serial < 0 || serial >= 1)
 	const part = (date.part === 'date' && !Number.isInteger(serial)) || leavesDay ? 'datetime' : date.part
-	return dateValue(serial, part)
+	return dateValue(serial, part, date.zone)
 }

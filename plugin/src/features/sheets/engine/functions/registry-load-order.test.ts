@@ -17,6 +17,7 @@ function source(relative: string): string {
 const firstImports = [
 	'../../../math/functions/exactly.ts',
 	'../../../math/functions/symbolic.ts',
+	'../../../math/kinds/complex.ts',
 	'../../../math/units/convert.ts',
 	'../../../variables/note-syntax/notation.ts'
 ]

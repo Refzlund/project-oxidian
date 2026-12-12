@@ -9,6 +9,8 @@
 
 	→ NOTE: `==` binds loosest (power 5, below the comparisons), and two in one argument (`a == b == c`)
 	  are no maths.
+	→ NOTE: an array literal that starts such an argument may hold equations too, a system:
+	  `SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b})` (`arrays.ts`).
 */
 
 import type { Notation } from './grammar'

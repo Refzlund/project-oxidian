@@ -152,7 +152,7 @@ function fakeVault(notes: Record<string, { text: string; frontmatter?: Record<st
 		keymap: { pushScope() {}, popScope() {} },
 		scope: {}
 	}
-	const plugin = { app, settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true }, spreadsheets: { embedRows: 15 } } } }
+	const plugin = { app, settings: { data: { wysiwyg: { formatBarHover: true, formatBarActive: true }, spreadsheets: { embedRows: 15 } }, onChange: () => () => {} } }
 	const cells = { resolver: () => ({ variable: () => undefined, reference: () => null }), resolverAt: () => ({ variable: () => undefined, reference: () => null }) }
 	return {
 		app,

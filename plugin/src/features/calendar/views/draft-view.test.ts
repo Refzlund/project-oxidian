@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { DEFAULT_NAMES, type CalEvent } from '@oxidian/calendar'
 import type { EventDraft } from '../editor/draft.svelte'
 import type { CalendarEntry } from '../host'
-import { clickAction, DRAFT_PATH, draftEntry, settlesDraft, visibleDraft } from './draft-view'
+import { clickAction, DOUBLE_CLICK_MS, DRAFT_PATH, draftEntry, isDoubleClick, settlesDraft, visibleDraft } from './draft-view'
 
 /** A draft of a new event; `savedAs` once the editor saved it. */
 const draftOf = (savedAs?: string): EventDraft => ({ event: { title: 'Coffee' } as CalEvent, replaces: null, ...(savedAs ? { savedAs } : {}) })
@@ -63,5 +63,21 @@ describe('a click on an event', () => {
 		expect(clickAction(true, true)).toBe('nothing')
 		expect(clickAction(false, true)).toBe('open')
 		expect(clickAction(false, false)).toBe('preview')
+	})
+
+	test('a double click opens the note; the draft still does nothing', () => {
+		expect(clickAction(false, false, true)).toBe('open')
+		expect(clickAction(true, false, true)).toBe('nothing')
+	})
+
+	test('a double click is two clicks on the same occurrence, close together', () => {
+		const first = { key: 'a.md|2026-12-12', at: 1000 }
+		expect(isDoubleClick(null, first)).toBe(false)
+		expect(isDoubleClick(first, { key: first.key, at: 1000 + DOUBLE_CLICK_MS })).toBe(true)
+		expect(isDoubleClick(first, { key: first.key, at: 1001 + DOUBLE_CLICK_MS })).toBe(false)
+		// Another occurrence of the same note is another event.
+		expect(isDoubleClick(first, { key: 'a.md|2026-12-13', at: 1100 })).toBe(false)
+		// A clock that went backwards (a new view) is not a double click.
+		expect(isDoubleClick(first, { key: first.key, at: 900 })).toBe(false)
 	})
 })

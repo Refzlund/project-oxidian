@@ -28,8 +28,10 @@ async function run(options: { sheetsActive: boolean; answer: boolean; failing?: 
 			vault: { getMarkdownFiles: () => files },
 			metadataCache: { getFileCache: (file: TFile) => ({ frontmatter: vault[file.path] }) }
 		} as never,
-		saveNow: async (file) => {
+		saveNow: async (file, saveOptions) => {
 			if (file.path === options.failing) throw new Error('gone')
+			// Every save of the command replaces what an older version saved (`SaveOptions`); a plain save would keep it.
+			if (!saveOptions.upgradeOlderSaves) throw new Error(`${file.path} was saved without upgrading older saves`)
 			saved.push(file.path)
 		},
 		sheetsActive: () => options.sheetsActive,

@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test'
 import type { TFile } from 'obsidian'
 import { exact } from '../math/value'
 import type { Result } from './expression'
+import type { SaveOptions } from './frontmatter'
 import { VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
 
@@ -20,9 +21,10 @@ interface Note {
 /**
  * Saves one note's variables through `registerFrontmatterSync`'s "save now" function.
  * @param provided - values a provider adds (how a spreadsheet's named cells, and here rich values, reach saving)
+ * @param options - passed to the save, as **Save variables again** passes `upgradeOlderSaves`
  * @returns each frontmatter `processFrontMatter` left, in order; empty when nothing was written
  */
-async function save(note: Note, provided: Record<string, Result> = {}, settings = { enabled: true, saveToFrontmatter: true }) {
+async function save(note: Note, provided: Record<string, Result> = {}, settings = { enabled: true, saveToFrontmatter: true }, options: SaveOptions = {}) {
 	const file = { path: 'Note.md', extension: 'md' } as TFile
 	const writes: Record<string, unknown>[] = []
 	const app = {
@@ -44,7 +46,7 @@ async function save(note: Note, provided: Record<string, Result> = {}, settings 
 	const service = new VariablesService(app as never)
 	service.addValueProvider(() => new Map(Object.entries(provided)))
 	const saveNow = registerFrontmatterSync(plugin as never, service)
-	await saveNow(file)
+	await saveNow(file, options)
 	return writes
 }
 
@@ -70,6 +72,20 @@ describe('saving a note’s variables into its frontmatter', () => {
 	test('an orphaned `variables exact` in a note without assignments is removed', async () => {
 		const writes = await save({ text: 'No maths here.', frontmatter: { title: 'T', 'variables exact': { $x: '1/3' } } })
 		expect(writes).toEqual([{ title: 'T' }])
+	})
+
+	test('an older version\'s `"5 km"` stays on a plain save and becomes the quantity when the save asks to upgrade it', async () => {
+		const note = { text: '**$d = 5 km**', frontmatter: { variables: { $d: '5 km' } } }
+		expect(await save(note)).toEqual([])
+		expect(await save(note, {}, undefined, { upgradeOlderSaves: true })).toEqual([{ variables: { $d: 5 }, 'variables exact': { $d: '5 km' } }])
+	})
+
+	test("an older version's wrong number for date arithmetic stays, unless a provider gives the variable", async () => {
+		// The older version read the dates as subtractions: 2026 - 12 - 24 - 2026 - 12 - 1.
+		const note = { text: '**$d = 2026-12-24 - 2026-12-01**', frontmatter: { variables: { $d: -49 } } }
+		expect(await save(note)).toEqual([])
+		expect(await save(note, { d: { value: 7 } })).toEqual([{ variables: { $d: 7 } }])
+		expect(await save(note, {}, undefined, { upgradeOlderSaves: true })).toEqual([{ variables: { $d: 23 } }])
 	})
 
 	test('a note with no assignments and nothing saved is never written', async () => {
