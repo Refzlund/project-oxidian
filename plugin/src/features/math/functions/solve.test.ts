@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { parseFormula } from '../../sheets/engine/parse'
+import { bindingResult } from '../../drawings/values'
 import { calc } from '../../sheets/engine/workbook-fixture'
 import { excelFormula } from '../../sheets/xlsx-write'
 import { evaluateNote, type Evaluation } from '../../variables/evaluate'
@@ -158,6 +159,22 @@ describe('SOLVE in `=` formulas and cells', () => {
 		expect(isRich(roots) && roots.kind === 'solutions' && roots.items).toEqual([-3, 3])
 		const pieces = await cell('=SOLVE($x^2 > 4, $x)')
 		expect(isRich(pieces) && cellDisplay(pieces, undefined).text).toBe('INTERVAL("-∞", -2, TRUE, TRUE), INTERVAL(2, "∞", TRUE, TRUE)')
+	})
+
+	test('in a `{{=…}}` and a drawing’s shape setting, as in a calculation at their place', async () => {
+		const note = '**$k = 4**\n\nRoots {{=SOLVE($x^2 == $k, $x)}}\n'
+		const braces = await settled(
+			() => {
+				const found = scan(note)
+				const [reference] = found.references
+				return evaluateNote(found, { external: () => ({ error: 'No such note' }), isThisNote: () => false }).resolve(reference.target, reference.start)
+			},
+			isPending
+		)
+		expect('value' in braces && formatAnswer(braces.value)).toBe('-2, 2')
+		const evaluation = await evaluated(note)
+		const setting = await settled(() => bindingResult('SOLVE($x^2 == $k, $x)', { at: note.length, evaluation }), isPending)
+		expect('value' in setting && formatAnswer(setting.value)).toBe('-2, 2')
 	})
 
 	test('formulas using SOLVE or INTERVAL export to xlsx as their values', () => {
