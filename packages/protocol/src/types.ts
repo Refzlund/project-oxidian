@@ -210,6 +210,8 @@ export interface JoinInfo {
 	kind: 'person' | 'device';
 	/** The person a device joins as; absent for a new person. */
 	personName?: string;
+	/** That person's id, so an already-paired phone can tell whether a link is for the person it's paired as. */
+	personId?: string;
 	/** Who made the link. */
 	by: string;
 	/** The vault's folder name on the device that made the link: the suggested folder name on the new device. */

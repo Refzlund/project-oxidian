@@ -170,7 +170,10 @@ export class People {
 			vaultName: r.vault_name ?? 'Vault',
 			expires: r.expires
 		};
-		if (person) info.personName = person.name;
+		if (person) {
+			info.personName = person.name;
+			info.personId = person.person_id;
+		}
 		return info;
 	}
 

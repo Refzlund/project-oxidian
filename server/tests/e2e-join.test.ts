@@ -262,7 +262,7 @@ describe('the companion app joining with a join link', () => {
 		// The vault code joins a full device of the same person; it is listed, and works once.
 		expect((await arthur.engine.api.openInvites()).map((i) => i.code)).toContain(app.vaultCode!);
 		const info = (await (await page(app.vaultCode!, 'info')).json()) as JoinInfo;
-		expect(info).toMatchObject({ kind: 'device', personName: 'Basia <b>', by: 'Arthur', vaultName: 'Family' });
+		expect(info).toMatchObject({ kind: 'device', personName: 'Basia <b>', personId: basia.info.personId, by: 'Arthur', vaultName: 'Family' });
 		const vault = await claim(app.vaultCode!, "Basia's phone");
 		expect(vault.personId).toBe(basia.info.personId);
 		expect((await arthur.engine.api.people()).devices.find((d) => d.deviceId === vault.deviceId)!.kind).toBe('full');
