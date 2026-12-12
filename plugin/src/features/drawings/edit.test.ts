@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
-import { absolutePoints, attachableAt, targetShape } from './geometry'
+import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, Drawing, DrawingElement, PathElement } from './model'
 
@@ -155,8 +155,11 @@ describe("arrows attached to a host's things (a PDF's highlights)", () => {
 
 	test("an arrow's end over a highlight finds it, under the shapes", () => {
 		const shapes = [rect('a'), rect('over', 400, 190, { w: 40, h: 40 })]
-		expect(attachableAt([highlight, ...shapes], { x: 480, y: 210 }, '')?.id).toBe('h1')
+		const over = withTargetsBelow(shapes, [{ id: 'h1', x: 400, y: 200, w: 120, h: 20 }])
+		expect(attachableAt(over, { x: 480, y: 210 }, '')?.id).toBe('h1')
 		// (Where a shape covers it, the shape is what the end meets.)
-		expect(attachableAt([highlight, ...shapes], { x: 410, y: 210 }, '')?.id).toBe('over')
+		expect(attachableAt(over, { x: 410, y: 210 }, '')?.id).toBe('over')
+		// (Without the host's things, it's the shapes alone.)
+		expect(withTargetsBelow(shapes, undefined)).toBe(shapes)
 	})
 })

@@ -1025,8 +1025,10 @@ body:not(.is-mobile) .oxidian-format-bar {
 	position: relative;
 }
 
-/* A host's tool that passes presses through (selecting a PDF's text): the canvas lets them by. */
-.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas {
+/* A host's tool that passes presses through (selecting a PDF's text): the canvas lets them by, and so does
+   anything in it that takes presses of its own (lines' labels). */
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas,
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas * {
 	pointer-events: none;
 }
 
@@ -1088,12 +1090,13 @@ body:not(.is-mobile) .oxidian-format-bar {
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
 }
 
-/* Ink over a page follows the page's paper (`DrawingHost.paperAt`): the element gets Obsidian's `theme-light`
-   or `theme-dark` class. Obsidian 1.15 sets its palette on those classes (`--color-red`, the `--color-base-*`
-   greys, `--color-accent`), so named colours follow; but it sets the text, accent and background colours on
-   `body`, from the body's palette, so here they're derived again from the element's, as Obsidian derives them.
-   (No specificity: a theme's own `.theme-dark { --text-normal: … }` still wins.) */
-:where(.oxidian-drawing-el.theme-light, .oxidian-drawing-el.theme-dark) {
+/* Ink over a page follows the page's paper (`DrawingHost.paperAt`): the element, and the stroke being drawn,
+   get Obsidian's `theme-light` or `theme-dark` class with `oxidian-on-paper` (`paper.ts`). Obsidian 1.15 sets
+   its palette on those classes (`--color-red`, the `--color-base-*` greys, `--color-accent`), so named colours
+   follow; but it sets the text, accent and background colours on `body`, from the body's palette, so here
+   they're derived again from the element's, as Obsidian derives them. (No specificity: a theme's own
+   `.theme-dark { --text-normal: … }` still wins.) */
+:where(.oxidian-on-paper) {
 	--text-normal: var(--color-base-100);
 	--text-muted: var(--color-base-70);
 	--interactive-accent: var(--color-accent-1);

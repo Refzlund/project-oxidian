@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseDrawing, sectionTexts, serializeDrawing } from './format';
 import { mergeDrawings } from './merge';
-import { boxTypes, elementTypes, isElement, isPdf, isQuote, textsOf, type Drawing, type DrawingElement } from './model';
+import { elementTypes, isElement, isPdf, isQuote, textsOf, type Drawing, type DrawingElement } from './model';
 
 /*
 	The PDF parts a drawing holds (`pdf`, a region of a page; `quote`, a passage with its source), and
@@ -24,8 +24,13 @@ describe('PDF parts in drawings', () => {
 		expect(isElement({ ...quote, link: 3 })).toBe(false);
 	});
 
-	test('every box kind is an element kind, so a new box kind is never refused by `isElement`', () => {
-		for (const type of boxTypes) expect(elementTypes as readonly string[]).toContain(type);
+	test('the element kinds are the ones drawings had, and the two PDF parts; an unknown kind is refused', () => {
+		// (Written out: a kind dropped from the list would turn every element of it into a broken line.)
+		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'pdf', 'quote', 'line', 'arrow', 'stroke']);
+		for (const type of elementTypes) {
+			const el = { id: 'e', type, x: 0, y: 0, w: 1, h: 1, points: [[0, 0]], plot: '', chart: {}, link: '', text: '' };
+			expect(isElement(el)).toBe(true);
+		}
 		expect(isElement({ ...region, type: 'pdf-page' })).toBe(false);
 	});
 

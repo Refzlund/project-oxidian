@@ -14,5 +14,9 @@ export function paperOf(el: Pick<DrawingElement, 'x' | 'y' | 'w' | 'h'>, host: P
 	return host.paperAt(el.x + el.w / 2, el.y + el.h / 2)
 }
 
-/** Obsidian's class for a paper's theme, which its colour variables are scoped to; none beside the paper. */
-export const paperClass = (paper: 'light' | 'dark' | null) => (paper ? `theme-${paper}` : null)
+/**
+ * The classes of something drawn over paper: Obsidian's class for the paper's theme, which its palette is
+ * scoped to, and `oxidian-on-paper`, which derives the text and background colours from that palette again
+ * (`styles.css`). None beside the paper.
+ */
+export const paperClass = (paper: 'light' | 'dark' | null) => (paper ? `oxidian-on-paper theme-${paper}` : null)

@@ -202,6 +202,14 @@ export function targetShape(target: { id: string; x: number; y: number; w: numbe
 	return { id: target.id, type: 'rectangle', x: target.x, y: target.y, w: target.w, h: target.h }
 }
 
+/**
+ * What an arrow's end can be over (for `attachableAt`): the host's things as boxes, below the elements, so
+ * a shape drawn over a highlight is what the end meets there. The elements alone without any.
+ */
+export function withTargetsBelow(elements: readonly DrawingElement[], targets: readonly { id: string; x: number; y: number; w: number; h: number }[] | undefined): readonly DrawingElement[] {
+	return targets?.length ? [...targets.map(targetShape), ...elements] : elements
+}
+
 /** The topmost shape an arrow end at `p` attaches to. */
 export function attachableAt(elements: readonly DrawingElement[], p: Point, skip: string, tolerance = 8): DrawingElement | null {
 	for (let i = elements.length - 1; i >= 0; i--) {

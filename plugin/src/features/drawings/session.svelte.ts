@@ -71,6 +71,11 @@ export interface DrawingHost {
 		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →
 		Pages under the drawing editor). A drawing's own hosts give none of these, and the editor is then
 		exactly the drawing editor.
+
+		→ GOTCHA: the editor stops every key that reaches it, but modifiers alone and keys typed into a field
+		  inside it (`fields.ts`). A host's own keys (a PDF's Z, a held Q, 1–6) are heard in the capture phase
+		  on an element around the editor, or through an Obsidian `Scope`, not by a listener that waits for
+		  them to bubble up. Its keys that pick its tools go in `HostTool.key` instead.
 	*/
 
 	/** A layer the host draws under the elements, moving with the camera (a PDF's pages). */
@@ -97,6 +102,9 @@ export interface DrawingHost {
 	 * Things outside the elements that arrows may attach to (a PDF's highlights): id → world box. An arrow
 	 * stores `start`/`end: { id }` as for shapes, and its end stays on that box's outline. Asked whenever
 	 * arrows are routed, so `$state` it reads routes them again when it changes.
+	 *
+	 * → GOTCHA: every one, on pages drawn or not. An arrow whose end isn't among them lets go at the next
+	 *   change, and is saved that way, as an arrow does from a deleted shape.
 	 */
 	attachTargets?(): { id: string; x: number; y: number; w: number; h: number }[]
 }
@@ -112,11 +120,18 @@ export interface DrawingCamera {
 export interface DrawingBackground {
 	/**
 	 * Called once with a div placed behind the canvas, filling the editor. Presses reach it only while a
-	 * `passThrough` host tool is active; the canvas is on top of it otherwise. It's in the canvas's stacking
-	 * context, so the elements' blends (the highlighter's) mix with what's drawn in it.
+	 * `passThrough` host tool is active (fingers then don't pinch or pan); the canvas is on top of it
+	 * otherwise. It's in the canvas's stacking context, so the elements' blends (the highlighter's) mix with
+	 * what's drawn in it. The session's `fitBox`, `setCamera`, `setTool` and `select` are set by then.
 	 */
 	mount(el: HTMLElement): void
-	/** The camera moved or the editor resized. World to screen: screen = world * zoom + (x, y). */
+	/**
+	 * The camera moved or the editor resized. World to screen: screen = world * zoom + (x, y). First called
+	 * once the editor knows its size.
+	 *
+	 * → GOTCHA: moving the camera from here (a fit that follows resizes) calls it again: do it only when
+	 *   `size` changed, or it never settles.
+	 */
 	view(camera: { x: number; y: number; zoom: number }, size: { width: number; height: number }): void
 	unmount(): void
 }
@@ -132,14 +147,17 @@ export interface HostTool {
 	key?: string
 	/** The toolbar group it joins ('pointer' | 'pen' | 'text' | 'shapes'), or its own button when missing. */
 	group?: string
-	/** While active, presses go through the canvas to the background layer (native text selection). */
+	/**
+	 * While active, presses go through the canvas to the background layer (native text selection); the wheel
+	 * still pans and zooms. Picking it leaves no element selected, and select all is the background's.
+	 */
 	passThrough?: boolean
 	/** CSS cursor over the canvas while active. */
 	cursor?: string
 	/**
 	 * Pointer handlers, in world coordinates, while this tool is active (not called when passThrough). `down`
-	 * starts a press (the middle button and two fingers still pan and zoom, and a pen's eraser end still
-	 * erases); `move` and `up` follow that press only.
+	 * starts a press (the middle button and two fingers still pan and zoom, a finger pans once palm rejection
+	 * has seen a pen, and a pen's eraser end still erases); `move` and `up` follow that press only.
 	 */
 	down?(p: { x: number; y: number }, e: PointerEvent): void
 	move?(p: { x: number; y: number }, e: PointerEvent): void

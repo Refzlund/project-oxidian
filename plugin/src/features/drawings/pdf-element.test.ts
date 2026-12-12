@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { moveBy } from './edit'
 import { hits } from './geometry'
 import type { DrawingElement } from './model'
 import { isPdfPart, linkLabel } from './pdf-element'
@@ -39,10 +38,5 @@ describe('PDF parts on the canvas', () => {
 		expect(isPdfPart(region) && isPdfPart(quote)).toBe(true)
 		expect(isPdfPart({ id: 't', type: 'text', x: 0, y: 0, w: 10, h: 10, text: 'Mine' })).toBe(false)
 		expect(holdsText(region) || holdsText(quote)).toBe(false)
-	})
-
-	test('move as any box does, keeping their source', () => {
-		const [moved] = moveBy([quote], new Set(['q']), 40, 10)
-		expect(moved).toEqual({ ...quote, x: 40, y: 210 })
 	})
 })

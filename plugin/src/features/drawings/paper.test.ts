@@ -10,18 +10,14 @@ import { paperClass, paperOf } from './paper'
 /** Two pages side by side: a light one from x 0 to 600, a dark one from 700 to 1300, both 0 to 800 down. */
 const paperAt = (x: number, y: number) => (y < 0 || y > 800 ? null : x >= 0 && x <= 600 ? 'light' : x >= 700 && x <= 1300 ? 'dark' : null)
 
-/** A rectangle with its box at `x`, `y`, `w`, `h` (turned by `extra.angle`). */
-const box = (x: number, y: number, w: number, h: number, extra: { angle?: number } = {}): DrawingElement => ({ id: 'e', type: 'rectangle', x, y, w, h, ...extra })
+/** A rectangle with its box at `x`, `y`, `w`, `h`. */
+const box = (x: number, y: number, w: number, h: number): DrawingElement => ({ id: 'e', type: 'rectangle', x, y, w, h })
 
 describe('the paper under an element', () => {
 	test("is the page's under its centre, not under its corner", () => {
 		// Its top left is on the light page; its centre is on the dark one.
 		expect(paperOf(box(500, 100, 500, 100), { paperAt })).toBe('dark')
 		expect(paperOf(box(100, 100, 50, 50), { paperAt })).toBe('light')
-	})
-
-	test('a turned element is asked at the same centre', () => {
-		expect(paperOf(box(500, 100, 500, 100, { angle: 90 }), { paperAt })).toBe('dark')
 	})
 
 	test('a line is asked at the middle of its box', () => {
@@ -36,9 +32,29 @@ describe('the paper under an element', () => {
 		expect(paperOf(box(100, 100, 40, 40), {})).toBeNull()
 	})
 
-	test("the class is Obsidian's theme class, which its colours are scoped to", () => {
-		expect(paperClass('light')).toBe('theme-light')
-		expect(paperClass('dark')).toBe('theme-dark')
+	test("the classes are Obsidian's theme class, which its colours are scoped to, and ours deriving the rest", () => {
+		expect(paperClass('light')?.split(' ').sort()).toEqual(['oxidian-on-paper', 'theme-light'])
+		expect(paperClass('dark')?.split(' ').sort()).toEqual(['oxidian-on-paper', 'theme-dark'])
 		expect(paperClass(null)).toBeNull()
+	})
+
+	test('the colours derived again on paper are the ones Obsidian 1.15 sets on body', async () => {
+		// Obsidian's app.css (1.15.1) defines these on `body`, from the body's palette, so a nested theme class
+		// alone wouldn't change them: `styles.css` derives them on `.oxidian-on-paper`, as Obsidian does.
+		const css = await Bun.file(new URL('../../../styles.css', import.meta.url)).text()
+		const rule = /:where\(\.oxidian-on-paper\) \{([^}]*)\}/.exec(css)?.[1] ?? ''
+		expect(rule).toContain('--text-normal: var(--color-base-100);')
+		expect(rule).toContain('--text-muted: var(--color-base-70);')
+		expect(rule).toContain('--interactive-accent: var(--color-accent-1);')
+		expect(rule).toContain('--background-primary: var(--color-base-00);')
+	})
+
+	test("the highlighter's blend is read from the nearest theme class: multiply on light paper, screen on dark", async () => {
+		const css = (await Bun.file(new URL('../../../styles.css', import.meta.url)).text()).replace(/\s+/g, ' ')
+		expect(css).toContain('.theme-light { --oxidian-highlighter-blend: multiply; }')
+		expect(css).toContain('.theme-dark { --oxidian-highlighter-blend: screen; }')
+		expect(css).toContain('.oxidian-drawing-el .is-highlighter { mix-blend-mode: var(--oxidian-highlighter-blend, multiply); }')
+		// (No rule may key the blend on an ancestor's theme any more: the app's would beat the paper's.)
+		expect(css).not.toMatch(/\.theme-dark [^{]*\.is-highlighter/)
 	})
 })

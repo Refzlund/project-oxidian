@@ -63,6 +63,7 @@
 		snapToOthers,
 		targetShape,
 		turned,
+		withTargetsBelow,
 		unionOf,
 		withPoints,
 		routedLines,
@@ -243,6 +244,9 @@
 			void chooseIcon()
 			return
 		}
+		// A host's tool passing presses through (selecting a PDF's text) leaves nothing selected here, or
+		// copying, Backspace and the rest would act on shapes the person no longer sees as selected.
+		if (hostToolById.get(next)?.passThrough) selected = new Set()
 		tool = next
 	}
 
@@ -400,10 +404,8 @@
 		}
 	}
 
-	/** The host's things arrows attach to, under `list`: what an arrow's end can be over (`attachableAt`). */
-	function withTargets(list: readonly DrawingElement[]): readonly DrawingElement[] {
-		return host.attachTargets ? [...host.attachTargets().map(targetShape), ...list] : list
-	}
+	/** What an arrow's end can be over (`attachableAt`): the host's things, under `list` (`withTargetsBelow`). */
+	const withTargets = (list: readonly DrawingElement[]) => withTargetsBelow(list, host.attachTargets?.())
 
 	// Edits as `edit.ts` makes them, keeping the host's things as arrows' ends: re-routing without them
 	// would drop an arrow's end on a highlight, as an attachment to a shape that's gone.
@@ -644,7 +646,8 @@
 		untrack(showPendingFrame)
 	})
 
-	let fitted = false
+	/** The editor has measured its size (and shown the first view): until then `size` is a guess. */
+	let fitted = $state(false)
 	$effect(() => {
 		if (mode !== 'edit' || !root) return
 		const observer = new ResizeObserver(() => {
@@ -727,10 +730,10 @@
 		untrack(() => background.mount(el))
 		return () => background.unmount()
 	})
-	// Where the camera is and how big the editor is, each time either changes. (After the mount above:
-	// effects run in the order they're declared.)
+	// Where the camera is and how big the editor is, each time either changes, from when the editor knows its
+	// size. (After the mount above: effects run in the order they're declared.)
 	$effect(() => {
-		if (!backgroundEl || !background) return
+		if (!backgroundEl || !background || !fitted) return
 		const view = { x: camera.x, y: camera.y, zoom: camera.zoom }
 		const area = { width: size.w, height: size.h }
 		untrack(() => background.view(view, area))
@@ -832,6 +835,9 @@
 	function onPointerDown(e: PointerEvent) {
 		// Pens report their eraser end as button 5; other buttons beyond the middle one are left alone.
 		if (mode !== 'edit' || (e.button > 1 && e.pointerType !== 'pen')) return
+		// A host's tool passing presses through to the background gets none here (the canvas lets them by), and
+		// none is captured or stopped, which would end the background's text selection before it starts.
+		if (hostTool?.passThrough) return
 		// (An entered chart keeps its own presses: one reaching the canvas was outside it, which leaves it.)
 		enteredChart = null
 		if (editing) finishEditing()
@@ -878,10 +884,8 @@
 			return
 		}
 
-		// A host's tool handles its own presses. (One that passes presses through to the background gets
-		// none: the canvas lets them by.)
+		// A host's tool handles its own presses.
 		if (hostTool) {
-			if (hostTool.passThrough) return
 			gesture = { kind: 'host', tool: hostTool }
 			hostTool.down?.(world, e)
 			return
@@ -2838,6 +2842,8 @@
 				redo()
 				return true
 			case 'a':
+				// (While a host's tool passes presses through, select all is the background's: a page's text.)
+				if (hostTool?.passThrough) return false
 				selected = new Set(elements.map((el) => el.id))
 				return true
 			case 'd':

@@ -44,8 +44,24 @@ describe("the editor's tool keys and a host's", () => {
 })
 
 describe("the bottom bar with a host's tools", () => {
-	test('with no host tools it is the editor\'s own bar', () => {
-		expect(toolbarWith([], [])).toEqual([...toolbar])
+	test("with no host tools it is the editor's own bar, as it was before hosts could change it", () => {
+		// (Written out, not read from `toolbar`: a tool dropped from the list must fail here.)
+		const before = [
+			{ group: 'pointer', label: 'Select and move', tools: ['select', 'hand'] },
+			{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
+			{ tool: 'arrow' },
+			{ tool: 'mindmap' },
+			{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
+			{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
+			{ tool: 'frame' }
+		]
+		expect(toolbar).toEqual(before)
+		expect(toolbarWith([], [])).toEqual(before)
+		// And the keys, as they were.
+		expect(Object.fromEntries(tools.map((t) => [t.id, t.key]))).toEqual({
+			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'c', plot: 'y', arrow: 'a', line: 'l',
+			mindmap: 'n', text: 't', table: 'g', image: 'i', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f'
+		})
 	})
 
 	test('host tools join their group after its own tools, or stand alone at the end', () => {
