@@ -2,10 +2,12 @@
 	──────────────────────────────
 	   What a sheet takes from settings
 	──────────────────────────────
-	The plugin's settings as a spreadsheet follows them (`SheetSession.options`): the style bar's, and
-	the fill handle's custom lists and languages and Flash Fill's preview. Pure; the sheet view and
-	sheets in notes read them (`view.ts`, `inline-sheet.ts`).
+	The plugin's settings as a spreadsheet follows them (`SheetSession.options`): the style bar's, the
+	fill handle's custom lists and languages and Flash Fill's preview, and when answers are typeset. Pure;
+	the sheet view and sheets in notes read them (`view.ts`, `inline-sheet.ts`).
 */
+
+import type { TypesetMode } from '../variables/typeset-modes'
 
 /** The settings a sheet follows. */
 export interface SheetOptions {
@@ -14,6 +16,8 @@ export interface SheetOptions {
 	/** The closed style bar shows what's on. */
 	showActiveStyle: boolean
 	fill: FillSettings
+	/** When a cell's value is drawn as typeset maths (`cell-typeset.ts`): the maths "Typeset answers" setting, Never while maths is off. */
+	typesetAnswers: TypesetMode
 }
 
 /** What the fill handle and Flash Fill follow. */
@@ -28,7 +32,7 @@ export interface FillSettings {
 
 /** The options before the host sets any. */
 export function defaultSheetOptions(): SheetOptions {
-	return { menusOnHover: true, showActiveStyle: true, fill: { lists: [], languages: ['en'], flashFillPreview: true } }
+	return { menusOnHover: true, showActiveStyle: true, fill: { lists: [], languages: ['en'], flashFillPreview: true }, typesetAnswers: 'needed' }
 }
 
 /**
@@ -67,6 +71,7 @@ export function appLocale(): string | undefined {
 export interface SheetSettingsSource {
 	wysiwyg?: { formatBarHover?: boolean; formatBarActive?: boolean }
 	spreadsheets?: { fillLists?: string; flashFillPreview?: boolean }
+	math?: { enabled?: boolean; typesetAnswers?: TypesetMode }
 }
 
 /** The options a sheet follows, from the plugin's settings and the app's locale. */
@@ -79,6 +84,8 @@ export function sheetOptionsFrom(settings: SheetSettingsSource, locale: string |
 			lists: fillLists(settings.spreadsheets?.fillLists ?? ''),
 			languages: fillLanguages(locale),
 			flashFillPreview: settings.spreadsheets?.flashFillPreview ?? defaults.fill.flashFillPreview
-		}
+		},
+		// (The setting shows only while maths is on, as notes typeset nothing without it.)
+		typesetAnswers: settings.math?.enabled === false ? 'never' : (settings.math?.typesetAnswers ?? defaults.typesetAnswers)
 	}
 }

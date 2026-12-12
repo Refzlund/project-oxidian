@@ -62,8 +62,11 @@ fun parsePairPayload(text: String): PairPayload {
     return PairPayload(server, vaultId, code, name)
 }
 
-/** The decoded query parameters of a URI (the first of repeated names wins). */
-private fun queryOf(raw: String?): Map<String, String> {
+/**
+ * The decoded query parameters of a URI (the first of repeated names wins).
+ * @throws PairPayloadException for a broken `%` escape
+ */
+internal fun queryOf(raw: String?): Map<String, String> {
     if (raw.isNullOrEmpty()) return emptyMap()
     val out = LinkedHashMap<String, String>()
     for (part in raw.split('&')) {

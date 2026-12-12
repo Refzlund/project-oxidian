@@ -12,7 +12,8 @@ export interface DeviceState {
 
 const KEY = 'oxidian-sync-device'
 
-export function loadDevice(app: App): DeviceState | null {
+/** This device's pairing, or null when it hasn't joined a vault. Reads only `app.loadLocalStorage`. */
+export function loadDevice(app: Pick<App, 'loadLocalStorage'>): DeviceState | null {
 	const raw = app.loadLocalStorage(KEY) as unknown
 	if (!raw || typeof raw !== 'object') return null
 	const state = raw as DeviceState

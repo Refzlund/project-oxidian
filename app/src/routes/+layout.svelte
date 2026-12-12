@@ -31,9 +31,10 @@
 		if (app.ready && app.paired) return app.listenLive()
 	})
 
-	// Until paired there's nothing to show but pairing.
+	// Until paired there's nothing to show but pairing (or joining, with a join link).
 	$effect(() => {
-		if (app.ready && app.status && !app.paired && page.url.pathname !== '/pair') void goto('/pair', { replace: true })
+		const free = page.url.pathname === '/pair' || page.url.pathname === '/join'
+		if (app.ready && app.status && !app.paired && !free) void goto('/pair', { replace: true })
 	})
 </script>
 

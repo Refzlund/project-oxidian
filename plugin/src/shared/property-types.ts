@@ -106,6 +106,26 @@ export function propertiesOfType(app: App, type: string): Set<string> {
 	return names
 }
 
+/**
+ * @description Moves every property still set to a type the plugin no longer provides onto one of
+ * Obsidian's own (saved to types.json, as choosing it in the type menu would). A property the person
+ * set to something else is left alone. Does nothing where Obsidian's type list isn't found.
+ * @param retired - the type no longer provided, e.g. `oxidian-repeat`
+ * @param replacement - Obsidian's type to use instead: `text`, `multitext`, …
+ * @returns the property names it changed
+ */
+export function retirePropertyType(app: App, retired: string, replacement: string): string[] {
+	const manager = managerOf(app)
+	if (!manager?.assignedWidgets || typeof manager.setType !== 'function') return []
+	const changed: string[] = []
+	for (const entry of Object.values(manager.assignedWidgets)) {
+		if (entry?.widget !== retired) continue
+		changed.push(entry.name)
+		void manager.setType(entry.name, replacement)
+	}
+	return changed
+}
+
 /** Adds a property type. Returns a function that removes it again, or null if Obsidian's registry wasn't found. */
 export function registerPropertyWidget(app: App, widget: PropertyWidget): (() => void) | null {
 	const widgets = registry(app)

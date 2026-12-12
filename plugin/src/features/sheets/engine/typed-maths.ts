@@ -17,6 +17,11 @@
 	→ NOTE: maths with no plain number for an answer stays text: one naming a variable or a `{{…}}`, a unit,
 	  a comparison, a complex number, an exact fraction, an error. A typed input has no dependencies in the
 	  workbook, so it reads no variables; `=` formulas do that.
+	→ NOTE: so does calculus (`\int`, `\sum`, `\prod`, `\lim`, a derivative): a bound variable reads as
+	  having a value here (`nothingToRead` has no `isAssigned`), so it never posts a maths job. That keeps a
+	  typed input's value the same on every load: one that waited for the engine would be text while the
+	  job runs and its number once the answer is cached. Typed calculus calculating needs a typed input to
+	  be a cell that waits for a job, as an `=` formula is (`workbook.ts`'s `busyCells`).
 	→ GOTCHA: a cell's input is read again on every load, so a text cell that held exactly such a formula
 	  loads as its number.
 */

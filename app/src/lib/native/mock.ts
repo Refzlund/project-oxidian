@@ -14,6 +14,11 @@
 	  warnings  pushes delayed, app sleeping, no full-screen permission
 	  offline   commands are queued instead of applied ("queued: true")
 	  update    a newer release is on GitHub (the free APK's updater offers it)
+	  join      a join link was redeemed: a code for the phone's vault is kept (Install the vault…)
+	  vault     the phone's vault is installed (Open Obsidian)
+	  obsidian  Obsidian is installed on the phone
+	A join link to try: `?launch={"to":"join","link":"oxidian://join?s=x&v=y&c=person123&n=Family"}`
+	("person" in the code invites someone new, "expired" in it is refused).
 	`?launch=<json>` hands one Launch to `takeLaunch`.
 
 	→ NOTE: never shipped to the phone: `index.ts` imports this only outside Tauri.
@@ -30,7 +35,8 @@ import {
 import { addStrokes, fitsInkLimit, inkNotePath, isInkNoteDisposable, newInkNote, parseInkDay, removeStrokes, writeInkDay, type StrokeElement } from '@oxidian/drawing'
 import { nowParts } from '../calendar/now'
 import { addTaskText, tasks, toggleTaskText } from '../note/tasks'
-import type { Command, CommandResult, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, WidgetOptions } from './contract'
+import { isJoinLink } from '../join-link'
+import type { Command, CommandResult, JoinPreview, Launch, NativeEvents, NativeMethods, NoteItem, Prefs, Snapshot, Status, UpdateInfo, VaultSetup, WidgetOptions } from './contract'
 import { mockId, seedCalendars, seedEvents, seedNotes } from './mock-seed'
 
 const STORE = 'oxidian-companion-mock-v1'
@@ -47,6 +53,15 @@ interface MockState {
 	prefs: Prefs
 	permissions: { notifications: boolean; exactAlarms: boolean; fullScreen: boolean; unrestricted: boolean }
 	updated: number
+	/** The phone's own vault: a kept code (without the code itself), where it was installed, and whether Obsidian is there. */
+	vault: MockVault
+}
+
+/** The mock's stand-in for Kotlin's `VaultSetup` record. */
+interface MockVault {
+	pending: { vaultName: string; by: string; expires: number } | null
+	installed: { folder: string; location: string; path: string | null } | null
+	obsidian: boolean
 }
 
 const switches = new Set(typeof location === 'undefined' ? [] : (new URLSearchParams(location.search).get('mock') ?? '').split(',').filter(Boolean))
@@ -62,7 +77,17 @@ function seed(): MockState {
 		widgetNotes: ['groceries'],
 		prefs: { alarms: false, snoozeMinutes: 5, clock: 'auto', weekStart: 1 },
 		permissions: { notifications: true, exactAlarms: true, fullScreen: !switches.has('warnings'), unrestricted: !switches.has('warnings') },
-		updated: Date.now()
+		updated: Date.now(),
+		vault: seedVault()
+	}
+}
+
+/** The vault as the switches ask: `join` a kept code, `vault` an installed vault, `obsidian` Obsidian installed. */
+function seedVault(): MockVault {
+	return {
+		pending: switches.has('join') ? { vaultName: 'Family', by: 'Arthur', expires: Date.now() + 86_400_000 } : null,
+		installed: switches.has('vault') ? { folder: 'Family', location: 'Documents/Family', path: '/storage/emulated/0/Documents/Family' } : null,
+		obsidian: switches.has('obsidian')
 	}
 }
 
@@ -73,6 +98,8 @@ function load(): MockState {
 	try {
 		const state = JSON.parse(raw) as MockState
 		if (switches.has('unpaired')) state.paired = false
+		// Stored before the mock knew of the phone's vault, or asked for by a switch.
+		if (!state.vault || switches.has('join') || switches.has('vault')) state.vault = seedVault()
 		return state
 	} catch (error) {
 		// RECOVER: a broken store (an older shape) is replaced by a fresh seed; say why.
@@ -136,8 +163,23 @@ function status(): Status {
 		reminders: { notifications: p.notifications, exactAlarms: p.exactAlarms, fullScreen: p.fullScreen, plannedUntil: state.paired ? Date.now() + 14 * 86_400_000 : null, scheduled: state.paired ? 37 : 0 },
 		sleeping: warn && !p.unrestricted,
 		queued: 0,
+		vault: vaultSetup(),
 		flavor: switches.has('play') ? 'play' : 'direct',
 		version: '0.1.0-mock'
+	}
+}
+
+/** The contract's `VaultSetup`, decided as Kotlin's `VaultSetup.state` does. */
+function vaultSetup(): VaultSetup {
+	const { pending, installed, obsidian } = state.vault
+	const live = pending !== null && Date.now() < pending.expires
+	return {
+		state: live ? 'ready' : installed ? 'installed' : pending ? 'expired' : 'none',
+		vaultName: pending?.vaultName ?? null,
+		by: pending?.by ?? null,
+		expires: pending?.expires ?? null,
+		installed: installed ? { ...installed } : null,
+		obsidian
 	}
 }
 
@@ -308,6 +350,55 @@ const handlers: Handlers = {
 	},
 	unpair: () => {
 		state.paired = false
+		// As Kotlin's `forget`: the kept code goes, where the vault was installed stays.
+		state.vault.pending = null
+		save()
+		return status()
+	},
+	// A pretend server: a code with "person" in it invites someone new; anything else adds a device for Arthur.
+	joinInfo: ({ link }): JoinPreview => {
+		if (!isJoinLink(link)) throw new Error('That isn’t a join link. It starts with oxidian://join, or is an address with /join/ in it.')
+		if (/expired/i.test(link)) throw new Error('This link no longer works: it has been used, it has expired, or it was cancelled. Ask for a new one.')
+		const person = /person/i.test(link)
+		const vaultName = new URLSearchParams(link.slice(link.indexOf('?') + 1)).get('n') || 'Family'
+		return {
+			server: 'https://oxidian-sync.example.workers.dev',
+			vault: 'vault-demo',
+			info: { kind: person ? 'person' : 'device', ...(person ? {} : { personName: 'Arthur', personId: 'p-arthur' }), by: 'Arthur', vaultName, expires: Date.now() + 86_400_000 },
+			plan: !state.paired ? 'pair' : person ? 'replace' : 'keep'
+		}
+	},
+	join: ({ link, deviceName, personName, replace }) => {
+		const preview = handlers.joinInfo({ link })
+		if (preview.plan === 'replace' && !replace) throw new Error('This phone is paired with another vault or person. Joining replaces that; confirm it first.')
+		if (preview.info.kind === 'person' && !personName?.trim()) throw new Error('Type your name, so the others in the vault can tell who joined.')
+		if (preview.plan !== 'keep') state = { ...seed(), paired: true, deviceName: deviceName || 'Phone', vault: { ...state.vault } }
+		state.vault.pending = { vaultName: preview.info.vaultName, by: preview.info.by, expires: Date.now() + 86_400_000 }
+		save()
+		return status()
+	},
+	installVault: () => {
+		const pending = state.vault.pending
+		if (!pending || Date.now() >= pending.expires) throw new Error('There’s no code for a vault on this phone any more. Ask for a new join link.')
+		// The browser has no folder picker to stand in for: the vault "goes" into Documents.
+		state.vault = { ...state.vault, pending: null, installed: { folder: pending.vaultName, location: `Documents/${pending.vaultName}`, path: `/storage/emulated/0/Documents/${pending.vaultName}` } }
+		save()
+		return { state: 'installed', vault: vaultSetup() }
+	},
+	openVault: () => {
+		if (!state.vault.obsidian) throw new Error('Obsidian isn’t installed on this phone.')
+		console.info(`[oxidian-companion mock] would open obsidian://open?path=${encodeURIComponent(state.vault.installed?.path ?? '')}`)
+		return null
+	},
+	getObsidian: () => {
+		window.open('https://play.google.com/store/apps/details?id=md.obsidian', '_blank', 'noopener')
+		// As if it was installed by the time the person comes back.
+		state.vault.obsidian = true
+		save()
+		return null
+	},
+	forgetVaultCode: () => {
+		state.vault.pending = null
 		save()
 		return status()
 	},

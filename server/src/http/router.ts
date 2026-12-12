@@ -10,6 +10,12 @@ import {
 	SubscribeRequest,
 	MarkRequest,
 	InviteRequest,
+	CancelInviteRequest,
+	INSTALLER_ASSET,
+	SERVER_REPO,
+	installerFileName,
+	joinTarget,
+	type JoinInfo,
 	LIMITS,
 	MissingRequest,
 	NoteUpdateRequest,
@@ -40,6 +46,8 @@ import type { RpcMethod, RpcReply } from '../core/rpc';
 import { issueToken, verifyToken } from './tokens';
 import { setupPage, timingSafeEqual, type ServerSetup } from './claim';
 import { SERVER_VERSION } from '../version';
+import { attachment, deviceFamily, joinPage, readyVault } from './join';
+import { OXIDIAN_CODE_FILES } from '../core/vault';
 
 export interface VaultStub {
 	call(method: RpcMethod, args: unknown[]): Promise<RpcReply>;
@@ -67,6 +75,8 @@ export interface Platform {
 	 * requests for made-up vaults stop in the Worker.
 	 */
 	vaults: { has(id: string): Promise<boolean>; add(id: string): Promise<void> };
+	/** Outside requests (the join page fetching the setup program from GitHub); tests pass a stand-in. */
+	fetchOut?: (url: string) => Promise<Response>;
 	/** Hands an authenticated socket request to the vault. */
 	upgrade(request: Request, vaultId: string, principal: Principal): Promise<Response> | Response;
 }
@@ -119,6 +129,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 			headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }
 		});
 	}
+	const join = JOIN.exec(url.pathname);
+	if (join && request.method === 'GET') return joinRoute(request, platform, join[1], join[2], join[3] ?? '');
 	const secret = platform.secret || (await platform.setup.secret());
 	const m = ROUTE.exec(url.pathname);
 	if (!m) return fail('not-found');
@@ -166,7 +178,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'POST' && rest === 'claim') {
 		const req = await body<ClaimRequest>(ClaimRequest);
 		const recoveryHash = await sha256(utf8.encode(req.code));
-		return json(await call('claim', req.code, req.personName, req.deviceName, req.publicKey, vaultId, recoveryHash));
+		return json(await call('claim', req.code, req.personName, req.deviceName, req.publicKey, vaultId, recoveryHash, req.phone === true));
 	}
 	if (method === 'POST' && rest === 'session') {
 		const req = await body<SessionRequest>(SessionRequest);
@@ -182,6 +194,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		}
 		const ok = await verifyEd25519(key.publicKey, sessionChallenge(vaultId, req.deviceId, req.at), req.signature);
 		if (!ok) return fail('unauthorized');
+		await call('signedIn', req.deviceId);
 		const who = { vault: vaultId, person: key.personId, device: req.deviceId };
 		return json({ token: await issueToken(secret, who, 's', LIMITS.sessionMs), expires: Date.now() + LIMITS.sessionMs, ...who });
 	}
@@ -204,7 +217,13 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'POST' && rest === 'invites') {
 		const req = await body<InviteRequest>(InviteRequest);
-		return json({ code: await call('invite', p, req.kind, req.admin, req.folders) });
+		return json({ code: await call('invite', p, req.kind, req.admin, req.folders, req.personId, req.vaultName) });
+	}
+	if (method === 'GET' && rest === 'invites') return json({ invites: await call('openInvites', p) });
+	if (method === 'POST' && rest === 'invites/cancel') {
+		const req = await body<{ code: string }>(CancelInviteRequest);
+		await call('cancelInvite', p, req.code);
+		return json({ ok: true });
 	}
 	// A person's recovery link: the code goes back to the device once; the vault keeps only its hash.
 	if (method === 'POST' && rest === 'recovery') {
@@ -410,4 +429,91 @@ async function wholeFileFacts(platform: Platform, vaultId: string, op: CommitOp)
 	const { facts } = reader.end(true);
 	if (!facts.ok) return { private: true, facts: JSON.stringify({ error: facts.error.error }) };
 	return { private: isPrivate(facts.value.properties), facts: JSON.stringify(facts.value) };
+}
+
+// ── Join page ── (see join.ts; nothing here uses a code up)
+
+const JOIN = /^\/join\/([A-Za-z0-9-][A-Za-z0-9_-]{0,63})\/([A-Za-z0-9_-]{8,64})(?:\/(vault\.zip|setup\.exe|info))?\/?$/;
+
+const noStore = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' };
+const html = (body: string, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...noStore } });
+
+/**
+ * @description Serves a join link: the page, its JSON (`info`, for the companion app), the ready vault, or the
+ *   Windows setup program. Every answer for an unusable code is the page saying the link no longer works.
+ * @param what - '' for the page, 'info', 'vault.zip' or 'setup.exe'
+ */
+async function joinRoute(request: Request, platform: Platform, vaultId: string, code: string, what: string): Promise<Response> {
+	const origin = new URL(request.url).origin;
+	const target = joinTarget(origin, vaultId, code);
+	// A made-up vault never wakes a Durable Object: it reads as an unusable code.
+	const known = target && (await platform.vaults.has(vaultId));
+	const vault = known ? platform.vault(vaultId) : null;
+	const ask = async <T>(name: RpcMethod, ...args: unknown[]): Promise<T | null> => {
+		const reply = await vault!.call(name, args);
+		return reply.ok ? (reply.value as T) : null;
+	};
+	const info = vault ? await ask<JoinInfo>('peekInvite', code) : null;
+	if (what === 'info') return info ? json(info) : fail('invite-used');
+	const family = deviceFamily(request.headers.get('user-agent') ?? '');
+	if (!target || !info) return html(joinPage({ server: origin, vault: vaultId, code }, null, family, { vault: false }), 404);
+
+	// The page only asks whether the vault has Oxidian's code (link previews open it too); the zip reads it.
+	const files: Record<string, Uint8Array> = {};
+	let hasVault = what === 'setup.exe';
+	if (what === '') hasVault = !!(await ask('joinPluginFile', code, 'main.js'));
+	if (what === 'vault.zip') {
+		for (const name of OXIDIAN_CODE_FILES) {
+			const file = await ask<{ chunks: { hash: string; size: number }[] }>('joinPluginFile', code, name);
+			const bytes = file && (await readChunks(platform, vaultId, file.chunks));
+			if (bytes) files[name] = bytes;
+		}
+		hasVault = !!files['main.js'];
+	}
+	if (what === '' || !hasVault) return html(joinPage(target, info, family, { vault: hasVault }), hasVault ? 200 : 404);
+
+	if (what === 'vault.zip') {
+		if (!files['manifest.json']) return html(joinPage(target, info, family, { vault: false }), 404);
+		const ready = readyVault(target, info, files);
+		return new Response(ready.bytes as BodyInit, {
+			headers: { 'content-type': 'application/zip', 'content-disposition': attachment(ready.name), ...noStore }
+		});
+	}
+
+	// The setup program is the same file for every invite; its download name carries the link (join.ts). It is
+	// released on the upstream server repository only: `platform.repo` is this server's own copy, which has none.
+	const repo = SERVER_REPO;
+	const fetchOut = platform.fetchOut ?? ((u: string) => fetch(u, { redirect: 'follow' }));
+	const upstream = await fetchOut(`https://github.com/${repo}/releases/latest/download/${INSTALLER_ASSET}`).catch((e: unknown) => {
+		// REPORT: GitHub unreachable; the page below offers the ready vault instead.
+		console.error('fetching the setup program failed', e);
+		return null;
+	});
+	if (!upstream?.ok || !upstream.body) {
+		const page = joinPage(target, info, family, { vault: true }).replace(
+			'<h1>',
+			'<p class="warn">The setup program isn\'t available right now. Use <b>Download your vault</b> under <b>Other devices and ways</b> instead.</p><h1>'
+		);
+		return html(page, 503);
+	}
+	return new Response(upstream.body, {
+		headers: { 'content-type': 'application/vnd.microsoft.portable-executable', 'content-disposition': attachment(installerFileName(target)), ...noStore }
+	});
+}
+
+/** A file's bytes from its chunks in R2, or null when one is missing. */
+async function readChunks(platform: Platform, vaultId: string, chunks: { hash: string; size: number }[]): Promise<Uint8Array | null> {
+	const parts: Uint8Array[] = [];
+	for (const chunk of chunks) {
+		const data = await platform.blobs.get(`${vaultId}/${chunk.hash}`);
+		if (!data) return null;
+		parts.push(data instanceof Uint8Array ? data : new Uint8Array(await new Response(data as BodyInit).arrayBuffer()));
+	}
+	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.length;
+	}
+	return out;
 }

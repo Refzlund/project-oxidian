@@ -32,19 +32,31 @@ export const ClaimRequest = v.object({
 	code: v.string(),
 	personName: v.optional(name),
 	deviceName: name,
-	publicKey: b64
+	publicKey: b64,
+	/**
+	 * The companion app joining with a 'person' or 'device' join code: it becomes a phone app with a limited key
+	 * (the Calendar folder; more can be chosen later in Obsidian) and gets `vaultCode` for the phone's vault.
+	 */
+	phone: v.optional(v.boolean())
 });
 
 export const InviteRequest = v.object({
 	/**
-	 * 'person' invites someone new; 'device' pairs another device of the caller; 'widget' pairs the caller's widget
-	 * app with a limited key (its subscriptions, its push token and widget commands, nothing else).
+	 * 'person' invites someone new; 'device' pairs another device; 'widget' pairs a widget app with a limited key
+	 * (its subscriptions, its push token and widget commands, nothing else).
 	 */
 	kind: v.picklist(['person', 'device', 'widget']),
 	admin: v.optional(v.boolean()),
 	/** A widget's folders: the only notes its key sees and changes (required for 'widget'). */
-	folders: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(500))), v.minLength(1), v.maxLength(20)))
+	folders: v.optional(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(500))), v.minLength(1), v.maxLength(20))),
+	/** 'device' and 'widget': whose device it adds. Absent means the caller; someone else needs an admin. */
+	personId: v.optional(id),
+	/** The vault's folder name on the inviting device, offered as the folder name on the new one. */
+	vaultName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(120)))
 });
+
+/** Cancels an unused invite: its maker, or an admin. */
+export const CancelInviteRequest = v.object({ code: v.pipe(v.string(), v.minLength(1), v.maxLength(64)) });
 
 export const SessionRequest = v.object({
 	deviceId: id,

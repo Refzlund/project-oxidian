@@ -113,6 +113,8 @@ class Store(root: File) {
         const val WIDGETS = "widgets"
         /** Scheduled and already-shown reminders. */
         const val ALARMS = "alarms"
+        /** The phone's own vault: a kept join code (sealed) and where the vault was installed (`VaultSetup`). */
+        const val VAULT = "vault"
         /** Prefix of the files holding each subscription's spec and answer. */
         const val SUB_PREFIX = "sub-"
     }

@@ -1,7 +1,53 @@
+import { joinUrl, LIMITS, olderVersion, parseJoinUrl } from '@oxidian/protocol'
+
+/** Where an invite code is used: the server's address (no trailing slash), the vault's id on it, and the code. */
 export interface Invite {
 	server: string
 	vault: string
 	code: string
+}
+
+/** The first server release with the join page (`/join/<vault>/<code>`) and the list of open invites. */
+export const JOIN_PAGE_SINCE = '0.1.28'
+
+/**
+ * @description Whether a server serves join pages, from the release its `/api/health` reports.
+ * @param version - the server's release, or null when it couldn't be asked (then the older, always-working link is used)
+ */
+export const hasJoinPage = (version: string | null): boolean => version !== null && !olderVersion(version, JOIN_PAGE_SINCE)
+
+/**
+ * @description The link to hand someone for an invite code: the join page on the vault's own server when the server
+ *   has one (it works before Oxidian is installed, and as a QR code on a phone), otherwise the
+ *   `obsidian://oxidian-invite` link, which needs Oxidian already installed on the new device.
+ * @param version - the server's release, as for `hasJoinPage`
+ */
+export function shareLink(invite: Invite, version: string | null): string {
+	return hasJoinPage(version) ? joinUrl(invite) : inviteLink(invite.server, invite.vault, invite.code)
+}
+
+/**
+ * @description How long a new link of this kind works, in words, for the notice shown when it's copied.
+ * @example linkLifetime('person') → '7 days'; linkLifetime('device') → 'a day'
+ */
+export function linkLifetime(kind: 'person' | 'device'): string {
+	const days = Math.round((kind === 'person' ? LIMITS.personInviteMs : LIMITS.inviteMs) / (24 * 3600_000))
+	return days === 1 ? 'a day' : `${days} days`
+}
+
+/**
+ * @description When an open link stops working, relative to now, for its row in settings. Rounded down, so it
+ *   never promises more time than is left.
+ * @example expiresIn(now + 3 * 3600_000, now) → 'expires in 3 hours'
+ */
+export function expiresIn(expires: number, now: number): string {
+	const minutes = Math.floor((expires - now) / 60_000)
+	if (minutes < 1) return 'expires in under a minute'
+	if (minutes < 60) return minutes === 1 ? 'expires in a minute' : `expires in ${minutes} minutes`
+	const hours = Math.floor(minutes / 60)
+	if (hours < 24) return hours === 1 ? 'expires in an hour' : `expires in ${hours} hours`
+	const days = Math.floor(hours / 24)
+	return days === 1 ? 'expires in a day' : `expires in ${days} days`
 }
 
 /** `obsidian://oxidian-invite?server=…&vault=…&code=…`: opens Obsidian on the invited device. */
@@ -24,7 +70,13 @@ export function parseSetupLink(params: Record<string, string> | string): { serve
 	return { server, code }
 }
 
+/**
+ * @description Reads an invite as a person pastes or opens it: an `obsidian://oxidian-invite?…` link, or a join page
+ *   address (`https://<server>/join/<vault>/<code>`), which names the same invite. Null for anything else.
+ */
 export function parseInvite(link: string): Invite | null {
+	const page = parseJoinUrl(link)
+	if (page) return page
 	const trimmed = link.trim()
 	const query = trimmed.startsWith('obsidian://oxidian-invite?') ? trimmed.slice(trimmed.indexOf('?') + 1) : null
 	if (query === null) return null

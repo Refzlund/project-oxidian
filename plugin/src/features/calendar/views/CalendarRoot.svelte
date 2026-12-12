@@ -41,7 +41,7 @@
 
 	{#if model.popover?.kind === 'event'}
 		{@const shown = model.popover.shown}
-		<Popover x={model.popover.x} y={model.popover.y} {bounds} label="Event" onclose={closePopover}>
+		<Popover x={model.popover.x} y={model.popover.y} {bounds} label="Event" onclose={closePopover} onenter={(e) => model.openNote(shown.entry.file, e)} onagain={(e) => model.openNote(shown.entry.file, e)}>
 			<EventPreview {model} {shown} />
 		</Popover>
 	{:else if model.popover?.kind === 'day'}

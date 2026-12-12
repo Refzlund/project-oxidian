@@ -99,7 +99,7 @@
 						<span class="oxidian-sheet-text oxidian-sheet-pending">{cell.text}{@render tryAgain(cell.pending)}</span>
 					{:else if cell.markdown}
 						<!-- (The emphasis goes back round the text, so Obsidian renders it as it would in a note.) -->
-						<span class={['oxidian-sheet-text', 'oxidian-sheet-md']} {@attach cellText(view.markdown, wrapInEmphasis(cell.text, cell.emphasis))}></span>
+						<span class={['oxidian-sheet-text', 'oxidian-sheet-md']} {@attach cellText(view.markdown, wrapInEmphasis(cell.typeset ?? cell.text, cell.emphasis), cell.text)}></span>
 					{:else}
 						{#snippet written()}{cell.text}{#if cell.answer !== null}
 								<!-- A named cell's answer after its ` =`, in the colour and weight of a note's answer. -->

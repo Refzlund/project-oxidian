@@ -17,7 +17,7 @@ import { Keymap, type App, type Plugin, type TFile } from 'obsidian'
 import { SvelteMap } from 'svelte/reactivity'
 import { eventDraft, type EventDraft } from '../editor/draft.svelte'
 import { calendarHost, type CalendarEntry, type CalendarHost, type InkPreview, type NewEventDraft } from '../host'
-import { clickAction, draftEntry, settlesDraft, visibleDraft } from './draft-view'
+import { type Click, clickAction, draftEntry, followClick, settlesDraft, visibleDraft } from './draft-view'
 import { inkPreview } from '../ink/preview'
 import { inEventClock, sameTimes } from './moves'
 import { OccurrenceIndex, withDraft, type Shown } from './occurrences'
@@ -77,6 +77,8 @@ export class CalendarModel {
 	title = $state('')
 	badge = $state('')
 	popover = $state.raw<Popover | null>(null)
+	/** The last real click on an event, to tell a double click (which opens the note). Not drawn, so not reactive. */
+	#lastClick: Click | null = null
 	ghost = $state.raw<DragGhost | null>(null)
 	/** The toolbar's arrows, Today and date picker; replaced by whichever part is on screen. */
 	nav = $state.raw<Navigation>({ previous() {}, next() {}, today() {}, jump() {} })
@@ -153,14 +155,16 @@ export class CalendarModel {
 	}
 
 	/**
-	 * @description An event was clicked: Ctrl/Cmd opens its note, anything else shows its preview.
+	 * @description An event was clicked: Ctrl/Cmd or a double click opens its note, anything else shows its preview.
 	 * @param shown - the occurrence clicked
 	 * @param e - the click (for its modifier keys and position)
 	 * @param origin - the view's root element, to place the preview relative to it
 	 */
 	activate(shown: Shown, e: MouseEvent, origin: Element): void {
 		// The draft's rows are out of the tab order too; `clickAction` catches any other way in.
-		const action = clickAction(!!shown.draft, !!Keymap.isModEvent(e))
+		const { again, last } = followClick(this.#lastClick, { key: shown.key, at: e.timeStamp }, e.isTrusted)
+		this.#lastClick = last
+		const action = clickAction(!!shown.draft, !!Keymap.isModEvent(e), again)
 		if (action === 'nothing') return
 		if (action === 'open') {
 			this.openNote(shown.entry.file, e)
