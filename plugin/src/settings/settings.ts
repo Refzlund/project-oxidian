@@ -226,8 +226,9 @@ export const defaultSettings: OxidianSettings = {
 		enabled: true,
 		readingView: true,
 		livePreview: true,
-		// Off by default: whether it is on for everyone is Arthur's to decide (`Docs/Maths editor (design).md`, part 1).
-		editor: false,
+		// On by default (adopted under the maths goal, 2026-12-12, reversible): Arthur made only the palette opt-in
+		// and called the editor itself a must-have. Settings → Writing → "Maths editor" turns it off.
+		editor: true,
 		conversionsOff: [],
 		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".
 		palette: false,
