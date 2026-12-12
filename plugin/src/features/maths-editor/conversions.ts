@@ -464,7 +464,8 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	/** An input method's key, which names no character (`Unidentified`, `Process`: Android's keyboards): its character comes with the input. */
 	let unnamedKey = false
 	// Before MathLive's own listener (on its keyboard element, inside the field), so a word converts before
-	// the boundary key is typed after it.
+	// the boundary key is typed after it; and before the note's Escape that leaves (`field-widget.ts`,
+	// `bindField`, added to the field once it is made), so the last word ends at that Escape too.
 	field.addEventListener(
 		'keydown',
 		(event) => {
