@@ -19,7 +19,7 @@ const { mathsEditorExtension } = await import('./live-preview')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
 const { formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
-const { dollarDollar, insertMaths } = await import('./insert-maths')
+const { dollarDollar, insertMaths, insertMathsChange } = await import('./insert-maths')
 const { mathsEditorCss } = await import('./maths-css')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
 
@@ -109,7 +109,7 @@ function editor(marked: string, options: EditorOptions = {}): View {
 			history(),
 			obsidianMaths,
 			mathsEditorExtension({ runtime, phone: false, mac: false, isLivePreview }),
-			dollarDollar(isLivePreview)
+			dollarDollar()
 		]
 	})
 	return new EditorView({ state, parent: window.document.body as unknown as HTMLElement })
@@ -347,13 +347,25 @@ describe('MathLive in this runtime', () => {
 			'\\DeclareMathOperator{\\tr}{tr}\\tr A',
 			'\\color{red}{x}',
 			'\\href{#}{x}',
-			'\\href{mailto:}{x}'
+			'\\href{mailto:}{x}',
+			// Written `\mathbf` (upright, where it was italic).
+			'\\boldsymbol{x}',
+			// Only an edit inside the fraction rewrites it: MathLive's model (`latex-without-placeholders`) shows it.
+			'\\frac{\\boldsymbol{a}}{b}',
+			'\\emph{a}',
+			// Only an edit at the top level drops it (the model keeps it).
+			'\\tiny{x}',
+			// Quotes in text become `''`.
+			'\\text{"a"}'
 		]) {
-			expect(runtime.carries(damaged)).toBe(false)
+			expect([damaged, runtime.carries(damaged)]).toEqual([damaged, false])
 		}
 		for (const ordinary of [
 			'',
 			'{}',
+			'{}^{14}C',
+			// The key `carries` types to test an edit fills the last box, as typing there would.
+			'\\int_{}^{}{}\\,\\mathrm{d}{}',
 			'x \\leq y',
 			'\\frac{}{x}',
 			'\\{\\{Budget\\$total\\}\\}',
@@ -361,10 +373,65 @@ describe('MathLive in this runtime', () => {
 			'5\\,\\mathrm{kg}',
 			'\\int_0^1 x\\,\\mathrm{d}x',
 			'\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}',
+			'\\begin{align} a &= b \\\\ c &= d \\end{align}',
 			'\\text{if } x > 0',
-			'50\\%'
+			'50\\%',
+			'\\operatorname{sin}x',
+			'\\boxed{x}',
+			'\\displaystyle\\sum_i x_i',
+			'\\textcolor{red}{x}',
+			'a \\iff b',
+			// Primes are written `^{\prime}`, `^{\doubleprime}`: the same drawing.
+			"f'(x) + f''(x) + x'''"
 		]) {
-			expect(runtime.carries(ordinary)).toBe(true)
+			expect([ordinary, runtime.carries(ordinary)]).toEqual([ordinary, true])
+		}
+	})
+
+	test('`carries` remembers the formulas of a large note: asking again for 600 of them does no work', async () => {
+		const own = await loadMathRuntime(importMathLive, styles)
+		const formulas = Array.from({ length: 600 }, (_, i) => `x_{${i}}`)
+		for (const latex of formulas) own.carries(latex)
+		const prototype = own.mathlive.MathfieldElement.prototype
+		const setValue = prototype.setValue
+		let calls = 0
+		prototype.setValue = function (this: Field, ...args: Parameters<typeof setValue>) {
+			calls++
+			return setValue.apply(this, args)
+		}
+		try {
+			for (const latex of formulas) own.carries(latex)
+		} finally {
+			prototype.setValue = setValue
+			own.dispose()
+		}
+		expect(calls).toBe(0)
+	})
+
+	test('a formula MathLive can’t draw shows its LaTeX, and is reported once', async () => {
+		const mathlive = await importMathLive()
+		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), styles)
+		const reports: unknown[][] = []
+		const consoleError = console.error
+		console.error = (...args: unknown[]) => reports.push(args)
+		try {
+			const doc = window.document as unknown as Document
+			expect(failing.renderStatic(doc, 'x^2', false).textContent).toBe('x^2')
+			failing.renderStatic(doc, 'x^2', false)
+		} finally {
+			console.error = consoleError
+			failing.dispose()
+		}
+		expect(reports.length).toBe(1)
+		expect(String(reports[0][0])).toContain('Oxidian')
+	})
+
+	test('the work field is made again after an align, gather or multline formula, which `setValue` can’t empty', () => {
+		for (const environment of ['\\begin{align} a &= b \\end{align}', '\\begin{gather} a \\end{gather}', '\\begin{multline} a \\\\ b \\end{multline}']) {
+			expect(runtime.carries(environment)).toBe(true)
+			expect(runtime.fieldValue('q')).toBe('q')
+			runtime.fieldValue(environment)
+			expect(runtime.fieldValue('q')).toBe('q')
 		}
 	})
 
@@ -581,11 +648,11 @@ describe('editing in a field', () => {
 		const [field] = fieldsOf(view)
 		const sink = sinkOf(field)
 		sink.dispatchEvent(new window.InputEvent('input', { data: '2', inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
-		// Another pane or sync edits the note before MathLive's `setTimeout`.
-		view.dispatch({ changes: { from: 0, to: 3, insert: 'Head' } })
+		// Another pane or sync edits the same formula before MathLive's `setTimeout`: its value replaces the field's.
+		view.dispatch({ changes: { from: 10, to: 11, insert: 'y' } })
 		await settle()
-		expect(view.state.doc.toString()).toBe('Head\nArea $x2$ now')
-		expect(field.getValue('latex')).toBe('x2')
+		expect(view.state.doc.toString()).toBe('Top\nArea $y2$ now')
+		expect(field.getValue('latex')).toBe('y2')
 		view.destroy()
 	})
 
@@ -607,6 +674,16 @@ describe('editing in a field', () => {
 		field.position = 1
 		await typeInField(field, '2')
 		expect(view.state.doc.toString()).toBe('$\\frac{2}{x}$')
+		view.destroy()
+	})
+
+	test('filling one box keeps the other boxes in the note, also those MathLive then writes without their group', async () => {
+		const view = editor('$\\int_{}^{}{}\\,\\mathrm{d}{}$|')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = 1
+		await typeInField(field, '0')
+		expect(view.state.doc.toString()).toBe('$\\int_0^{}{}\\,\\mathrm{d}{}$')
 		view.destroy()
 	})
 
@@ -686,6 +763,25 @@ describe('one undo history', () => {
 		view.destroy()
 	})
 
+	test('a formula entered again after leaving it: Ctrl+Z undoes one step, and a field left earlier writes nothing', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		await typeInField(fieldsOf(view)[0], 'y')
+		await focusLeaves(view, fieldsOf(view)[0])
+		undo(view)
+		expect(view.state.doc.toString()).toBe('Area $x$ now')
+		view.dispatch({ selection: { anchor: 8 } })
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, 'z')
+		expect(view.state.doc.toString()).toBe('Area $xz$ now')
+		await keyInField(field, 'z', { ctrlKey: true })
+		expect(view.state.doc.toString()).toBe('Area $x$ now')
+		await focusLeaves(view, field)
+		expect(view.state.doc.toString()).toBe('Area $x$ now')
+		view.destroy()
+	})
+
 	test('undo from the note side reaches an open field too', async () => {
 		const view = editor('$a$|')
 		keyInNote(view, 'ArrowLeft')
@@ -750,6 +846,73 @@ describe('the note’s value replacing an open field’s', () => {
 		expect(field.getValue('latex')).toBe('\\frac{1}{2}+\\text{ab}')
 		await focusLeaves(view, field)
 		expect(view.state.doc.toString()).toBe('Note $\\frac{1}{2}+\\text{ab}$')
+		view.destroy()
+	})
+
+	test('the caret stays where it was, or at the end of a shorter value', () => {
+		const view = editor('Note $abcd$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = 2
+		view.dispatch({ changes: { from: 10, insert: 'e' } })
+		expect(field.getValue('latex')).toBe('abcde')
+		expect(field.position).toBe(2)
+		view.dispatch({ changes: { from: 6, to: 11, insert: 'a' } })
+		expect(field.position).toBe(1)
+		view.destroy()
+	})
+
+	test('a formula that was an align environment: undo gives a NEW field the note’s value, with the focus', async () => {
+		const view = editor('Before\n$$\nq\n$$\n|After')
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('$$') } })
+		keyInNote(view, 'ArrowRight')
+		const [field] = fieldsOf(view)
+		// Pasted over the whole formula.
+		field.executeCommand('selectAll')
+		field.insert('\\begin{align} a &= b \\\\ c &= d \\end{align}')
+		await settle()
+		expect(view.state.doc.toString()).toContain('\\begin{align}a & =b')
+		// A browser may send `focusout` from a focused element as it is taken out (happy-dom doesn't).
+		const [host] = hostsOf(view)
+		const replaceChildren = host.replaceChildren.bind(host)
+		host.replaceChildren = (...nodes) => {
+			field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+			replaceChildren(...nodes)
+		}
+		await keyInField(field, 'z', { ctrlKey: true })
+		expect(view.state.doc.toString()).toBe('Before\n$$\nq\n$$\nAfter')
+		// MathLive would have kept the environment, with `q` in its first cell.
+		const [replaced] = fieldsOf(view)
+		expect(replaced).not.toBe(field)
+		expect(replaced.getValue('latex')).toBe('q')
+		expect(replaced.hasFocus()).toBe(true)
+		await typeInField(replaced, 'x')
+		expect(view.state.doc.toString()).toBe('Before\n$$\nqx\n$$\nAfter')
+		// The field it replaced writes nothing any more, whatever reaches it.
+		field.executeCommand(['insert', 'stale'])
+		sinkOf(field).dispatchEvent(new window.InputEvent('input', { data: 's', inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
+		await settle()
+		expect(view.state.doc.toString()).toBe('Before\n$$\nqx\n$$\nAfter')
+		await focusLeaves(view, replaced)
+		expect(view.state.doc.toString()).toBe('Before\n$$\nqx\n$$\nAfter')
+		view.destroy()
+	})
+
+	test('a formula that was a gather environment: an edit from elsewhere gives a new field the note’s value', async () => {
+		const view = editor('Before\n$$\n\\begin{gather} a \\\\ b \\end{gather}\n$$\n|After')
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('$$') } })
+		keyInNote(view, 'ArrowRight')
+		const [field] = fieldsOf(view)
+		const from = view.state.doc.toString().indexOf('\\begin')
+		const to = view.state.doc.toString().indexOf('\n$$\nAfter')
+		view.dispatch({ changes: { from, to, insert: 'q' } })
+		const [replaced] = fieldsOf(view)
+		expect(replaced).not.toBe(field)
+		expect(replaced.getValue('latex')).toBe('q')
+		await settle()
+		expect(replaced.hasFocus()).toBe(true)
+		await focusLeaves(view, replaced)
+		expect(view.state.doc.toString()).toBe('Before\n$$\nq\n$$\nAfter')
 		view.destroy()
 	})
 
@@ -840,6 +1003,59 @@ describe('starting a formula', () => {
 			expect(view.state.doc.toString()).not.toContain('{}')
 			view.destroy()
 		}
+	})
+
+	test('formulas typed by hand a key at a time stay as typed: display maths and its closing `$$`, after list and quote markers, in a callout or a table', () => {
+		for (const [before, typed] of [
+			['Before\n', '$$E=mc^2$$'],
+			['', '$$\nx+y\n$$'],
+			['', '$$\nx+y$$'],
+			['- ', '$$\nx\n$$'],
+			['> ', '$$x$$'],
+			['1. ', '$$x$$'],
+			['> - [ ] ', '$$x$$'],
+			['> [!note]\n> text ', '$$x'],
+			['| a | b |\n| --- | --- |\n| c ', '$$x'],
+			['Area ', '$x+y$ and $z$']
+		]) {
+			const view = editor('|')
+			view.dispatch({ changes: { from: 0, insert: before }, selection: { anchor: before.length } })
+			for (const key of typed) typeInNote(view, key)
+			expect(view.state.doc.toString()).toBe(before + typed)
+			view.destroy()
+		}
+	})
+
+	test('“Insert maths” is offered only where it opens a field', () => {
+		/** A note, its options, and what to select. */
+		const cases: [string, EditorOptions, ((view: View) => void)?][] = [
+			['Code `a|b`', {}],
+			['```\n|\n```', {}],
+			['Area | now', { livePreview: false }],
+			['Area | now', { readOnly: true }],
+			['> [!note]\n> text |', {}],
+			// Inside the source of a formula a field would damage (shown as text, as Obsidian's).
+			['Area $x % c$ now|', {}, (view) => view.dispatch({ selection: EditorSelection.range(6, 7) })],
+			// The selected text would be a formula a field would damage.
+			['Area x % c now|', {}, (view) => view.dispatch({ selection: EditorSelection.range(5, 10) })],
+			['Area x\ny now|', {}, (view) => view.dispatch({ selection: EditorSelection.range(5, 8) })]
+		]
+		for (const [marked, options, select] of cases) {
+			const view = editor(marked, options)
+			select?.(view)
+			const before = view.state.doc.toString()
+			expect([marked, insertMathsChange(view.state)]).toEqual([marked, null])
+			expect(insertMaths(view)).toBe(false)
+			expect(view.state.doc.toString()).toBe(before)
+			view.destroy()
+		}
+		// A table, whose cells' maths Obsidian draws.
+		const table = editor('|')
+		table.dispatch({ changes: { from: 0, insert: '| a | b |\n| --- | --- |\n| c ' }, selection: { anchor: 28 } })
+		expect(insertMathsChange(table.state)).toBeNull()
+		table.destroy()
+		// Without the maths editor (MathLive didn't load), nothing is offered.
+		expect(insertMathsChange(EditorState.create({ doc: 'Area ', extensions: [obsidianMaths] }))).toBeNull()
 	})
 
 	test('“Insert maths”: an empty inline formula at the cursor, the selected text as a formula, a block on an empty line', async () => {

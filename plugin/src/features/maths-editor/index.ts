@@ -2,7 +2,7 @@ import { editorLivePreviewField, Notice, Platform, type Editor } from 'obsidian'
 import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type OxidianPlugin from '../../main'
-import { dollarDollar, insertMaths } from './insert-maths'
+import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
 import { loadMathRuntime } from './mathlive-runtime'
@@ -35,10 +35,12 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 		id: 'insert-maths',
 		name: 'Insert maths',
 		icon: 'lucide-sigma',
+		// Offered only where it would open a field: not in Source mode, code or a read-only note, and not
+		// before MathLive has loaded (or when it failed to).
 		editorCheckCallback: (checking, editor) => {
 			const view = viewOf(editor)
-			if (!view || view.state.readOnly) return false
-			return checking || insertMaths(view)
+			if (!view) return false
+			return checking ? insertMathsChange(view.state) !== null : insertMaths(view)
 		}
 	})
 	plugin.app.workspace.onLayoutReady(async () => {
@@ -49,7 +51,7 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 			const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 			plugin.registerEditorExtension([
 				mathsEditorExtension({ runtime, phone: Platform.isPhone, mac: Platform.isMacOS, isLivePreview }),
-				dollarDollar(isLivePreview)
+				dollarDollar()
 			])
 		} catch (error) {
 			console.error('Oxidian: the maths editor could not start; notes keep Obsidian’s own maths.', error)

@@ -27,8 +27,12 @@
 	──────────────────────────────
 	MathLive rewrites a formula from its own model on the first edit, so whatever its model doesn't
 	hold is lost from the note: `%` comments, `\newcommand{\R}{…}` (becomes `\newcommand{…}`), `\def`,
-	colours (`\color{red}{x}` → `{x}`), `\href`'s address. Such a formula gets no field (Obsidian's own
+	colours (`\color{red}{x}` → `{x}`), `\href`'s address, `\boldsymbol` (becomes `\mathbf`, upright
+	where it was italic), `"` in text (becomes `''`). Such a formula gets no field (Obsidian's own
 	drawing and its LaTeX stay). Measured on MathLive 0.111.4 (`maths-editor.test.ts`).
+
+	→ NOTE: what is respelled without changing the drawing isn't a loss: spaces, grouping braces, and
+	  primes (`f''` is written `f^{\doubleprime}`), which `latexTokens` counts as MathLive writes them.
 */
 
 /** Commands that define or comment, which MathLive can't keep through an edit (and `%`, unescaped). */
@@ -43,16 +47,25 @@ export const isRefused = (latex: string): boolean => refused.test(latex)
 /**
  * @description The tokens of a piece of LaTeX that must survive a rewrite, counted: each command (`\frac`,
  * `\{`), each empty group (an empty box), and each other character except spaces and braces (MathLive
- * may add or drop grouping braces and spaces without changing the maths).
+ * may add or drop grouping braces and spaces without changing the maths). A run of primes counts as
+ * MathLive writes it: `f'''` as `f^{\doubleprime\prime}`.
  * @param latex - the LaTeX
  * @returns each token with how often it occurs
  */
 export function latexTokens(latex: string): Map<string, number> {
 	const counts = new Map<string, number>()
-	const add = (token: string) => counts.set(token, (counts.get(token) ?? 0) + 1)
+	const add = (token: string, times = 1) => {
+		if (times > 0) counts.set(token, (counts.get(token) ?? 0) + times)
+	}
 	for (let i = 0; i < latex.length; i++) {
 		const c = latex[i]
-		if (c === '\\') {
+		if (c === "'") {
+			const primes = /^'+/.exec(latex.slice(i))![0].length
+			add('^')
+			add('\\doubleprime', Math.floor(primes / 2))
+			add('\\prime', primes % 2)
+			i += primes - 1
+		} else if (c === '\\') {
 			const command = /^\\(?:[a-zA-Z]+|[\s\S])?/.exec(latex.slice(i))![0]
 			add(command)
 			i += command.length - 1
@@ -80,13 +93,29 @@ export function lostTokens(source: string, rewritten: string): string[] {
 /** `\placeholder{}` as MathLive writes it, optionally with an id (`\placeholder[id]{}`). */
 const placeholder = /\\placeholder(?:\[[^\]]*\])?\{\}/g
 
+/** What may come just before a placeholder alone in a group (`{`, or `[` of an optional argument), not escaped. */
+const groupOpens = /(?<!\\)[{[]\s*$/
+const groupCloses = /^\s*[}\]]/
+/** What may come just before and after a placeholder alone in a matrix cell. */
+const cellOpens = /(?:&|\\\\|\\begin\{[^}]*\}(?:\{[^}]*\})?)\s*$/
+const cellCloses = /^\s*(?:&|\\\\|\\end\{)/
+
 /**
- * @description Takes MathLive's placeholders out of a field's LaTeX, keeping the groups they were in.
+ * @description Takes MathLive's placeholders out of a field's LaTeX, leaving an empty group for each box:
+ * the group it was alone in, an empty matrix cell, or else a new `{}`.
+ * → GOTCHA: a box isn't always in a group of its own. MathLive writes `{\placeholder{}}` back as a bare
+ *   `\placeholder{}` once an edit has rewritten the formula's top level (measured: `{}^{14}C` becomes
+ *   `\placeholder{}^{14}C`), and removing it would take the box out of the note.
  * @param latex - the field's value in its `latex` format
- * @returns the LaTeX for the note (`\frac{\placeholder{}}{x}` → `\frac{}{x}`)
+ * @returns the LaTeX for the note (`\frac{\placeholder{}}{x}` → `\frac{}{x}`, `\placeholder{}^{14}C` → `{}^{14}C`)
  */
 export function withoutPlaceholders(latex: string): string {
-	return latex.replace(placeholder, '')
+	return latex.replace(placeholder, (box: string, at: number) => {
+		const before = latex.slice(0, at)
+		const after = latex.slice(at + box.length)
+		const alone = (groupOpens.test(before) && groupCloses.test(after)) || (cellOpens.test(before) && cellCloses.test(after))
+		return alone ? '' : '{}'
+	})
 }
 
 /**

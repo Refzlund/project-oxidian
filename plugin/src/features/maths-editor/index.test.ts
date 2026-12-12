@@ -44,6 +44,15 @@ describe('the maths editor with its setting off', () => {
 		expect(window.customElements.get('math-field')).toBeUndefined()
 	})
 
+	test('“Insert maths” isn’t offered in an editor without the maths editor (MathLive not loaded yet, or failed to)', async () => {
+		const { EditorState } = await import('@codemirror/state')
+		const plugin = fakePlugin(true)
+		registerMathsEditor(plugin as never)
+		const [[command]] = plugin.addCommand.mock.calls as unknown as [[{ editorCheckCallback: (checking: boolean, editor: unknown) => boolean }]]
+		const editor = { cm: { state: EditorState.create({ doc: 'Area ' }) } }
+		expect(command.editorCheckCallback(true, editor)).toBe(false)
+	})
+
 	test('MathLive and its stylesheets are imported by value only in the layout-ready callback (`import(…)`)', async () => {
 		const offenders: string[] = []
 		for (const file of new Glob('*.ts').scanSync(import.meta.dir)) {

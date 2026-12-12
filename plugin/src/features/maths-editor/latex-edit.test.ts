@@ -75,6 +75,13 @@ describe('what a field can carry', () => {
 		expect(lostTokens('x^2 + \\frac12', 'x^{2}+\\frac{1}{2}')).toEqual([])
 		expect(lostTokens('\\operatorname{tr}A', '\\operatorname{\\mathrm{tr}}A')).toEqual([])
 	})
+
+	test('primes count as MathLive writes them, so respelling them loses nothing, but dropping them does', () => {
+		expect(lostTokens("f'(x)", 'f^{\\prime}(x)')).toEqual([])
+		expect(lostTokens("f''+g'''", 'f^{\\doubleprime}+g^{\\doubleprime\\prime}')).toEqual([])
+		expect(lostTokens("f'", 'f')).toEqual(['^', '\\prime'])
+		expect(lostTokens("f''", "f'")).toEqual(['\\doubleprime'])
+	})
 })
 
 describe('what a field writes into the note', () => {
@@ -88,8 +95,18 @@ describe('what a field writes into the note', () => {
 	test('placeholders never reach the note; the groups they were in stay', () => {
 		expect(withoutPlaceholders('\\frac{\\placeholder{}}{x}')).toBe('\\frac{}{x}')
 		expect(withoutPlaceholders('{\\placeholder{}}^{14}C')).toBe('{}^{14}C')
-		expect(withoutPlaceholders('\\placeholder[id]{}+1')).toBe('+1')
+		expect(withoutPlaceholders('\\sqrt[\\placeholder{}]{x}')).toBe('\\sqrt[]{x}')
 		expect(writtenLatex('\\sqrt{\\placeholder{}}', false)).toBe('\\sqrt{}')
+		expect(withoutPlaceholders('\\begin{pmatrix}\\placeholder{} & 2\\\\ 3 & \\placeholder{}\\end{pmatrix}')).toBe('\\begin{pmatrix} & 2\\\\ 3 & \\end{pmatrix}')
+	})
+
+	test('a box MathLive writes without its group (after an edit of the top level) stays a box: an empty group', () => {
+		expect(withoutPlaceholders('\\placeholder{}^{14}C1')).toBe('{}^{14}C1')
+		expect(withoutPlaceholders('\\int_{\\placeholder{}}^{\\placeholder{}}\\placeholder{}\\,\\mathrm{d}\\placeholder{}')).toBe('\\int_{}^{}{}\\,\\mathrm{d}{}')
+		expect(withoutPlaceholders('\\placeholder[id]{}+1')).toBe('{}+1')
+		// An escaped brace is not a group.
+		expect(withoutPlaceholders('\\{\\placeholder{}\\}')).toBe('\\{{}\\}')
+		expect(withoutPlaceholders('x^{\\{\\placeholder{}}')).toBe('x^{\\{{}}')
 	})
 
 	test('an emptied inline formula holds `{}` (an empty `$$` would open display maths); display maths may be empty', () => {

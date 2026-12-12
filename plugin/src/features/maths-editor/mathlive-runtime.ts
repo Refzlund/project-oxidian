@@ -19,10 +19,15 @@
 	  registration, `globalThis.MathfieldElement`, `window.mathVirtualKeyboard`, MathLive's record
 	  `window[Symbol.for('io.cortexjs.mathlive')]` and the stylesheets MathLive adopted into the main
 	  document. `dispose` removes what Oxidian added: its `<style>`s and the scratch field.
+	→ GOTCHA: a field whose formula is an `align`, `gather` or `multline` environment keeps it through
+	  `setValue` (the new value goes into its first cell, and `''` leaves the empty environment). So the
+	  scratch field, which `carries` and `fieldValue` reuse, is made again whenever `setValue('')` doesn't
+	  empty it.
 */
 
 import type { MathfieldElement } from 'mathlive'
 import { fieldLatex, isRefused, lostTokens, withoutPlaceholders } from './latex-edit'
+import { RecentCache } from './recent-cache'
 
 /** MathLive's module, as the plugin uses it. */
 export type MathLiveModule = typeof import('mathlive')
@@ -44,8 +49,17 @@ export const editorStyleClass = 'oxidian-maths-editor-style'
 /** The undo and redo commands, which only the host editor's history may run. */
 const historyCommands = new Set(['undo', 'redo'])
 
-/** How many formulas' `carries` answers are kept before the cache starts again. */
-const carriesCacheSize = 500
+/**
+ * How many formulas' `carries` answers are kept. Every formula of a note is asked again whenever the
+ * selection moves, so this must be above the formulas of any one note (see `RecentCache`).
+ */
+const carriesCacheSize = 5000
+
+/** What `carries` types at the end of a formula to see what an edit there writes. */
+const probeKey = '1'
+
+/** How many boxes (`\placeholder`) a field's value has. */
+const countBoxes = (latex: string) => latex.match(/\\placeholder(?![a-zA-Z])/g)?.length ?? 0
 
 /** How one field is made. */
 export interface FieldOptions {
@@ -80,6 +94,8 @@ export interface MathRuntime {
 	renderStatic(doc: Document, latex: string, display: boolean): HTMLElement
 	/** Whether a field may take over the formula: nothing in it would be lost on the field's first edit. */
 	carries(latex: string): boolean
+	/** The value (MathLive's `latex` format) a new field holds after `setValue(latex)`, to check one that had another value. */
+	fieldValue(latex: string): string
 	/** Removes what the runtime added to documents (its `<style>`s, the scratch field). */
 	dispose(): void
 }
@@ -160,19 +176,56 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 	}
 
 	let scratch: MathfieldElement | null = null
-	const carriesCache = new Map<string, boolean>()
-	/** Whether MathLive's model of `latex` writes back every token of it (see `latex-edit.ts`, `lostTokens`). */
-	const rewritesWhole = (latex: string) => {
+	/**
+	 * Runs `use` on an empty hidden field (made on first use, and reused), then empties it for the next
+	 * use, or drops it when MathLive won't empty it (see the file note).
+	 */
+	const inScratch = <T>(use: (field: MathfieldElement) => T): T => {
 		if (!scratch) {
 			scratch = new fieldClass()
 			scratch.style.display = 'none'
 			document.body.appendChild(scratch)
 		}
+		const result = use(scratch)
+		scratch.setValue('', { silenceNotifications: true, mode: 'math' })
+		if (scratch.getValue('latex') !== '') {
+			scratch.remove()
+			scratch = null
+		}
+		return result
+	}
+
+	const carriesCache = new RecentCache<string, boolean>(carriesCacheSize)
+	/**
+	 * Whether every token of `latex` survives edits (see `latex-edit.ts`, `lostTokens`), measured two ways:
+	 * - An edit writes what it touches from MathLive's model, no longer as typed. MathLive's
+	 *   `latex-without-placeholders` writes the whole model so, keeping styles and macros as they are (not
+	 *   `latex-unstyled`, which drops `\boxed`, nor `latex-expanded`, which writes `\iff` out). It is given
+	 *   the note's own empty groups, not boxes: that format drops a group a box was alone in.
+	 * - An edit at the top level also loses some styles the model keeps further in (`\tiny{x}` → `{x}`),
+	 *   so one such edit is made too: a key typed at the end.
+	 */
+	const survivesEdits = (latex: string) => {
 		const shown = fieldLatex(latex)
 		if (!shown) return true
-		scratch.setValue(shown, { silenceNotifications: true, mode: 'math' })
-		return lostTokens(withoutPlaceholders(shown), withoutPlaceholders(scratch.getValue('latex-unstyled'))).length === 0
+		const modelled = inScratch((field) => {
+			field.setValue(latex, { silenceNotifications: true, mode: 'math' })
+			return field.getValue('latex-without-placeholders')
+		})
+		const edited = inScratch((field) => {
+			field.setValue(shown, { silenceNotifications: true, mode: 'math' })
+			const boxes = countBoxes(field.getValue('latex'))
+			field.position = field.lastOffset
+			field.insert(probeKey, { silenceNotifications: true })
+			const value = field.getValue('latex')
+			// A key typed where a box is fills it, as typing there does: that box isn't lost.
+			return withoutPlaceholders(value) + '{}'.repeat(Math.max(0, boxes - countBoxes(value)))
+		})
+		return lostTokens(latex, modelled).length === 0 && lostTokens(withoutPlaceholders(shown) + probeKey, edited).length === 0
 	}
+
+	/** Formulas whose static drawing failed, reported once each. */
+	const failedDrawings = new Set<string>()
 
 	return {
 		mathlive,
@@ -193,18 +246,32 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 		renderStatic(doc, latex, display) {
 			ensureStyles(doc)
 			const span = doc.createElement('span')
-			span.innerHTML = mathlive.convertLatexToMarkup(fieldLatex(latex), { defaultMode: display ? 'math' : 'inline-math' })
+			try {
+				span.innerHTML = mathlive.convertLatexToMarkup(fieldLatex(latex), { defaultMode: display ? 'math' : 'inline-math' })
+			} catch (error) {
+				// One formula MathLive can't draw shows its LaTeX; the rest of the note is still drawn.
+				span.textContent = latex
+				if (!failedDrawings.has(latex)) {
+					failedDrawings.add(latex)
+					console.error('Oxidian: MathLive could not draw a formula; it shows as LaTeX.', latex, error)
+				}
+			}
 			return span
 		},
 		carries(latex) {
 			if (isRefused(latex)) return false
 			let known = carriesCache.get(latex)
 			if (known === undefined) {
-				if (carriesCache.size >= carriesCacheSize) carriesCache.clear()
-				known = rewritesWhole(latex)
+				known = survivesEdits(latex)
 				carriesCache.set(latex, known)
 			}
 			return known
+		},
+		fieldValue(latex) {
+			return inScratch((field) => {
+				field.setValue(latex, { silenceNotifications: true, mode: 'math' })
+				return field.getValue('latex')
+			})
 		},
 		dispose() {
 			for (const style of added.splice(0)) style.remove()

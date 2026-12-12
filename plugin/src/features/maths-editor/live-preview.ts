@@ -27,7 +27,7 @@
 	  registered earlier) would otherwise see them first.
 */
 
-import { Prec, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
+import { Facet, Prec, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view'
 import { hostOfFormula, MathsWidget, openField, type MathsWidgetContext } from './field-widget'
 import { blockField, blocksOf, drawnRange, formulaField, formulasOf } from './formula-state'
@@ -38,6 +38,9 @@ export interface MathsEditorConfig extends MathsWidgetContext {
 	/** Whether the editor shows Live Preview (Obsidian's `editorLivePreviewField`); Source mode shows text. */
 	isLivePreview: (state: EditorState) => boolean
 }
+
+/** The maths editor's configuration in an editor that has it (null: none, or MathLive didn't load). */
+export const mathsEditorConfig = Facet.define<MathsEditorConfig, MathsEditorConfig | null>({ combine: (configs) => configs[0] ?? null })
 
 /** Whether an end of the selection lies strictly inside a formula, so it shows its text. */
 function selectionInside(state: EditorState, formula: Formula): boolean {
@@ -56,6 +59,23 @@ function blockOf(blocks: readonly BlockRange[], formula: Formula): BlockRange | 
 	return blocks.find((block) => block.from <= formula.from && formula.to <= block.to) ?? null
 }
 
+/** A formula's LaTeX as the note holds it (`latexRange`). */
+function latexOf(state: EditorState, formula: Formula): string {
+	const range = latexRange(formula, state.doc.sliceString(formula.innerFrom, formula.innerTo))
+	return state.doc.sliceString(range.from, range.to)
+}
+
+/**
+ * @description Whether Oxidian draws a formula as its own maths (when the selection doesn't make it show
+ * its text): in Live Preview, not in a table or a callout, and nothing in it a field would lose.
+ * @param state - the editor state
+ * @param config - the editor's maths context
+ * @param formula - one of the state's formulas
+ */
+export function drawsFormula(state: EditorState, config: MathsEditorConfig, formula: Formula): boolean {
+	return config.isLivePreview(state) && !blockOf(blocksOf(state), formula) && config.runtime.carries(latexOf(state, formula))
+}
+
 /**
  * @description The maths for an editor state.
  * @param state - the editor state
@@ -65,14 +85,10 @@ function blockOf(blocks: readonly BlockRange[], formula: Formula): BlockRange | 
 export function mathsDecorations(state: EditorState, config: MathsEditorConfig): DecorationSet {
 	if (!config.isLivePreview(state)) return Decoration.none
 	const ranges: Range<Decoration>[] = []
-	const blocks = blocksOf(state)
 	for (const formula of formulasOf(state)) {
-		if (selectionInside(state, formula) || blockOf(blocks, formula)) continue
-		const range = latexRange(formula, state.doc.sliceString(formula.innerFrom, formula.innerTo))
-		const latex = state.doc.sliceString(range.from, range.to)
-		if (!config.runtime.carries(latex)) continue
+		if (selectionInside(state, formula) || !drawsFormula(state, config, formula)) continue
 		const { from, to, block } = drawnRange(state.doc, formula)
-		const widget = new MathsWidget(latex, formula.display, block, selectionCovers(state, formula), state.readOnly, config)
+		const widget = new MathsWidget(latexOf(state, formula), formula.display, block, selectionCovers(state, formula), state.readOnly, config)
 		ranges.push(Decoration.replace({ widget, block }).range(from, to))
 	}
 	return Decoration.set(ranges, true)
@@ -99,11 +115,11 @@ function decorationField(config: MathsEditorConfig) {
  * @description Puts the focus in the field of the formula beside the cursor.
  * @param view - the editor
  * @param edge - which side of the cursor the formula must be: `after` (→, Delete) or `before` (←, Backspace)
- * @returns whether a field took the focus (the key is then handled); never in a read-only note
+ * @returns whether a field took the focus (the key is then handled); never in a read-only note (`openField`)
  */
 export function enterFormula(view: EditorView, edge: 'after' | 'before'): boolean {
 	const { selection } = view.state
-	if (view.state.readOnly || selection.ranges.length !== 1 || !selection.main.empty) return false
+	if (selection.ranges.length !== 1 || !selection.main.empty) return false
 	const head = selection.main.head
 	const formula = formulaAt(formulasOf(view.state), head)
 	if (!formula || head !== (edge === 'after' ? formula.from : formula.to)) return false
@@ -118,6 +134,7 @@ export function enterFormula(view: EditorView, edge: 'after' | 'before'): boolea
  */
 export function mathsEditorExtension(config: MathsEditorConfig): Extension {
 	return [
+		mathsEditorConfig.of(config),
 		formulaField,
 		blockField,
 		Prec.highest(decorationField(config)),
