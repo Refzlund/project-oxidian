@@ -18,7 +18,7 @@
 
 import { orderValues, sameValue as sameAnyValue } from '../../math/compare'
 import { plainNumber, richToNumber } from '../../math/coerce'
-import { pendingConversion } from '../../math/kinds/quantity'
+import { unitsDiffer } from '../../math/kinds/quantity'
 import { isRich } from '../../math/value'
 import { exactText } from '../../math/value-text'
 import type { CellRange } from '../address'
@@ -150,12 +150,13 @@ export const unitOf = (value: Scalar): string | null => (isRich(value) && value.
 /**
  * The error for an aggregate that read quantities in more than one unit (`SUM` over km and mi), whose amounts
  * can't be added up; null for one unit or none. A plain number counts as unitless and never conflicts.
- * → NOTE: the Unit conversions task may convert same-dimension units (km and mi) here instead of refusing.
+ * → NOTE: units of one kind (km and mi) are refused too, though they would convert: the answer is a plain
+ *   number, which would hide the unit it was added up in (adopted under the Math goal, reversible).
  */
 export function unitConflict(units: ReadonlySet<string>): CellError | null {
 	if (units.size < 2) return null
 	const [first, second] = units
-	return pendingConversion(first, second)
+	return unitsDiffer(first, second)
 }
 
 /** Text as a number when it reads as one (number, percent, date, time, currency); `""` is 0; null otherwise. */

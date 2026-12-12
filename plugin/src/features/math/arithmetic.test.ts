@@ -89,18 +89,28 @@ describe('quantities', () => {
 		expect(operate('/', quantity(6, 'km'), quantity(2, 'km'))).toBe(3)
 	})
 
-	test('anything that needs unit conversion says so, until the Unit conversions task', () => {
-		const mixed = operate('+', quantity(5, 'km'), quantity(2, 'mi'))
+	test('units of one kind convert, products make new units, and kinds that differ are refused', () => {
+		// The sum is in the smaller unit, so `a + b` is `b + a`.
+		expect(operate('+', quantity(5, 'km'), quantity(2, 'mi'))).toEqual(quantity(8.218688, 'km'))
+		expect(operate('+', quantity(2, 'mi'), quantity(5, 'km'))).toEqual(quantity(8.218688, 'km'))
+		expect(operate('*', quantity(5, 'm'), quantity(2, 'm'))).toEqual(quantity(10, 'm^2'))
+		const mixed = operate('+', quantity(5, 'km'), quantity(2, 's'))
 		expect(outcome(mixed)).toBe('#VALUE!')
-		expect((mixed as { message: string }).message).toContain('unit conversion')
-		expect(outcome(operate('*', quantity(5, 'm'), quantity(2, 'm')))).toBe('#VALUE!')
+		expect((mixed as { message: string }).message).toContain("can't be added")
 		expect(outcome(operate('+', quantity(5, 'km'), 1))).toBe('#VALUE!')
 	})
 
-	test('a dimensionless amount takes a power and a remainder like a number', () => {
-		expect(operate('^', quantity(3, ''), 2)).toEqual(quantity(9, ''))
-		expect(operate('%', quantity(7, ''), 4)).toEqual(quantity(3, ''))
-		expect(outcome(operate('^', quantity(3, 'm'), 2))).toBe('#VALUE!')
+	test('a sum keeps the digits its operands carry, not the noise left when most of them cancel', () => {
+		expect(operate('-', quantity(300, 'K'), quantity(20, '°C'))).toEqual(quantity(6.85, 'K'))
+		expect(operate('+', quantity(0.1, 'm'), quantity(0.2, 'm'))).toEqual(quantity(0.3, 'm'))
+		expect(operate('-', quantity(25, '°C'), quantity(59, '°F'))).toEqual(quantity(10, 'Δ°C'))
+	})
+
+	test('a dimensionless amount takes a power and a remainder like a number, and a unit a whole power', () => {
+		expect(operate('^', quantity(3, ''), 2)).toBe(9)
+		expect(operate('%', quantity(7, ''), 4)).toBe(3)
+		expect(operate('^', quantity(3, 'm'), 2)).toEqual(quantity(9, 'm^2'))
+		expect(outcome(operate('^', quantity(3, 'm'), 0.5))).toBe('#VALUE!')
 	})
 })
 

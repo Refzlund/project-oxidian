@@ -8,7 +8,8 @@
 	the text as Sheets does in a formula and as notes do in a note.
 
 	The kinds are tried from the most specific: a date, then a quantity, then a complex number, then
-	exact. So `date + 1/2` is a date-time, `5 km * 1/2` a quantity, `1/2 + 1i` complex.
+	exact. So `date + 1/2` is a date-time, `date + 3 weeks` a date, `5 km * 1/2` a quantity, `1/2 + 1i`
+	complex.
 
 	→ KEY: plain numbers never come here: the evaluators keep their own, unchanged, float paths.
 	→ KEY: an integer-valued float combines exactly (`$third * 3` is exactly 1); any other float makes
@@ -20,7 +21,7 @@ import type { CellError } from '../sheets/model'
 import { complexOperate } from './kinds/complex'
 import { dateOperate } from './kinds/date'
 import { exactFromInteger, exactOperate, exactToNumber } from './kinds/exact'
-import { quantityOperate } from './kinds/quantity'
+import { quantityInDays, quantityOperate } from './kinds/quantity'
 import { complex, type Complex, type Exact, type Rich, type Scalar } from './value'
 
 /** The arithmetic operators. `%` is the note remainder; Sheets formulas have no binary `%`. */
@@ -74,14 +75,19 @@ function asFloat(value: Operand): number | null {
 	return value.kind === 'exact' ? exactToNumber(value) : null
 }
 
-/** Date arithmetic: date ± days, date − date; anything else on the serials. */
+/** Date arithmetic: date ± days (or a duration: `3 weeks`), date − date; anything else on the serials. */
 function withDates(op: ArithmeticOperator, a: Operand, b: Operand): Scalar {
-	const left = isKind(a, 'date') ? a : asFloat(a)
-	const right = isKind(b, 'date') ? b : asFloat(b)
-	if (left === null || right === null) return err('#VALUE!', `A date can only be used with ${op} together with a number or another date.`)
+	const left = isKind(a, 'date') ? a : days(a)
+	const right = isKind(b, 'date') ? b : days(b)
+	if (left === null || right === null) return err('#VALUE!', `A date can only be used with ${op} together with a number, a duration or another date.`)
 	const answer = dateOperate(op, left, right)
 	if (answer !== null) return answer
 	return floatOperate(op, typeof left === 'number' ? left : left.serial, typeof right === 'number' ? right : right.serial)
+}
+
+/** A date's partner as days: a number, an exact value's float, or a duration (`3 weeks` is 21); null otherwise. */
+function days(value: Operand): number | null {
+	return isKind(value, 'quantity') ? quantityInDays(value) : asFloat(value)
 }
 
 /** Quantity arithmetic: same-unit sums, scaling; an exact factor is used as its float. */

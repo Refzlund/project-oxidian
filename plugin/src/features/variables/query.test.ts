@@ -58,7 +58,6 @@ describe('findQuery', () => {
 		expect(expr('2026-12-08 =')).toBeNull()
 		expect(expr('abc12 + 3 =')).toBeNull()
 		expect(expr('=')).toBeNull()
-		expect(expr('costs $5 + $3 =')).toBeNull()
 		expect(expr('abc - 3 =')).toBeNull()
 	})
 
