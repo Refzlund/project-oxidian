@@ -29,6 +29,7 @@ import { hasMarkdown } from './markdown-text'
 import { plainNumber } from '../math/coerce'
 import { isRich } from '../math/value'
 import { shownInCell } from '../math/value-text'
+import { inlineSpans } from '../variables/inline'
 
 /** Re-exported where it always lived, for its importers; it moved so the value core can use it without this module. */
 export { hasMarkdown }
@@ -152,14 +153,27 @@ export function errorReason(value: CellValue): string | null {
 }
 
 /**
- * Whether a cell's text goes through Markdown: when it holds some (`hasMarkdown`) and its input isn't kept as
- * text by a leading `'` (`'__init__`, `'**x**` show exactly that; emphasis round the whole input still
- * draws, `**'x**`). The `'` is the one way to have a cell show its text as written, so its value stays exact.
+ * Whether a cell's text goes through Markdown: when it holds some (`hasMarkdown`) or maths (`holdsMaths`), and
+ * its input isn't kept as text by a leading `'` (`'__init__`, `'**x**` show exactly that; emphasis round the
+ * whole input still draws, `**'x**`). The `'` is the one way to have a cell show its text as written, so its
+ * value stays exact.
  * @param input - the cell's input as written
  * @param text - what the cell shows
  */
 export function shownAsMarkdown(input: string | undefined, text: string): boolean {
-	return !keptAsText(input) && hasMarkdown(text)
+	return !keptAsText(input) && (hasMarkdown(text) || holdsMaths(text))
+}
+
+/**
+ * Whether cell text holds maths where Obsidian reads it: `$…$` as in a note's line (`inlineSpans`, so prices
+ * such as `$5 and $6` aren't), or `$$…$$`. Markdown draws it: the maths editor's static drawing while that is
+ * on, Obsidian's own otherwise. (Not in `hasMarkdown`, which also decides what the value core and Flash Fill
+ * treat as Markdown.)
+ * @param text - what the cell shows
+ */
+export function holdsMaths(text: string): boolean {
+	if (!text.includes('$')) return false
+	return /\$\$[^$]+\$\$/.test(text) || inlineSpans(text).some((span) => text[span.from] === '$')
 }
 
 /** Pixels of each border style. */

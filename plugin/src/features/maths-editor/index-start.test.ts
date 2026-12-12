@@ -42,6 +42,7 @@ mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope, editorLivePre
 const { EditorState } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
 const { registerMathsEditor, startMathsEditor } = await import('./index')
+const { startedMathsEditor } = await import('./started-editor')
 const { mathsEditorConfig } = await import('./live-preview')
 const { loadMathRuntime } = await import('./mathlive-runtime')
 const { paletteBarClass } = await import('./palette/palette-css')
@@ -386,6 +387,21 @@ describe('the setting, followed as it changes', () => {
 		for (const [disposer] of editor.plugin.register.mock.calls) disposer()
 		expect(editor.listeners.size).toBe(follows - 1)
 		expect(dispose).toHaveBeenCalledTimes(1)
+	})
+
+	test('fields outside notes (a sheet’s cell) get the started editor while the setting is on, and nothing after', async () => {
+		const editor = register(false)
+		await editor.settled()
+		expect(startedMathsEditor()).toBeNull()
+		await editor.turn(true)
+		expect(startedMathsEditor()?.runtime === editor.runtimes[0]).toBe(true)
+		expect(startedMathsEditor()?.mathsKeyboard()).toBe(false)
+		await editor.turn(false)
+		expect(startedMathsEditor()).toBeNull()
+		await editor.turn(true)
+		expect(startedMathsEditor()?.runtime === editor.runtimes[0]).toBe(true)
+		for (const [disposer] of editor.plugin.register.mock.calls) disposer()
+		expect(startedMathsEditor()).toBeNull()
 	})
 
 	test('a change to another setting changes nothing', async () => {

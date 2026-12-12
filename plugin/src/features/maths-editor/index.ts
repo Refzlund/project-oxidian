@@ -12,6 +12,7 @@ import { loadMathRuntime, type MathRuntime } from './mathlive-runtime'
 import { mathsPalette, type PaletteConfig } from './palette/palette-button'
 import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type InputDevice } from './phone-keyboard'
 import { drawRenderedMaths, readingViewOrder } from './reading-view'
+import { setStartedMathsEditor, type StartedMathsEditor } from './started-editor'
 
 /*
 	──────────────────────────────
@@ -65,8 +66,9 @@ async function loadEditor(): Promise<LoadedEditor> {
  * or later, MathLive is loaded once the workspace is ready, the editor is started (`startMathsEditor`) and
  * every editor gets it; a failure is logged and shown in a notice, and notes keep Obsidian's own maths.
  * Turned off, every editor drops it and notes open in Reading view are drawn again by Obsidian. Side
- * effects: the command "Insert maths", the editors' extensions (none while off), a settings listener; on
- * unload, what the editor added.
+ * effects: the command "Insert maths", the editors' extensions (none while off), the editor as started for
+ * fields outside notes (`started-editor.ts`, null while off), a settings listener; on unload, what the
+ * editor added.
  * @param plugin - the plugin, whose setting `math.editor` it follows
  * @param load - loads what the editor starts on (`loadEditor`; tests give their own)
  */
@@ -89,14 +91,18 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 			return checking ? insertMathsChange(view.state) !== null : insertMaths(view)
 		}
 	})
-	/** The editor's extensions, once started; null when it failed to start. Started the first time the setting is on. */
-	let started: Promise<Extension[] | null> | null = null
-	const start = async (): Promise<Extension[] | null> => {
+	/**
+	 * The editor once started: its extensions, and itself for fields outside a note (`started-editor.ts`);
+	 * null when it failed to start. Started the first time the setting is on.
+	 */
+	let started: Promise<{ extensions: Extension[]; editor: StartedMathsEditor } | null> | null = null
+	const start = async () => {
 		await new Promise<void>((ready) => app.workspace.onLayoutReady(ready))
 		try {
 			const { runtime, openPopover } = await load()
 			plugin.register(() => runtime.dispose())
-			return startMathsEditor(plugin, runtime, openPopover)
+			const editor = { runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()) }
+			return { extensions: startMathsEditor(plugin, runtime, openPopover), editor }
 		} catch (error) {
 			console.error('Oxidian: the maths editor could not start; notes keep Obsidian’s own maths.', error)
 			new Notice('Oxidian: the maths editor could not start (see the console). Notes keep Obsidian’s own maths.')
@@ -111,12 +117,14 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 		const wanted = on() ? loaded : null
 		const given = extensions.length > 0
 		if (given === (wanted !== null)) return
-		extensions.splice(0, extensions.length, ...(wanted ?? []))
+		extensions.splice(0, extensions.length, ...(wanted?.extensions ?? []))
+		setStartedMathsEditor(wanted?.editor ?? null)
 		app.workspace.updateOptions()
 		if (redraw) drawReadingViewsAgain(app)
 	}
 	void follow(false)
 	plugin.register(settings.onChange(() => void follow(true)))
+	plugin.register(() => setStartedMathsEditor(null))
 }
 
 /**

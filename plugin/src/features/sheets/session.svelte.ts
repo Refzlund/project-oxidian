@@ -154,6 +154,8 @@ export interface EditState {
 	point: { sheetId: string; anchor: CellPosition; focus: CellPosition } | null
 	/** The AutoComplete shown (`editor-assist.svelte.ts`): the text with it, and the column entry's input as stored, saved instead while the text is unchanged. */
 	completion?: { text: string; entry: string } | null
+	/** Typed in a maths field from now until the edit ends (`math-cell.ts`): the cell's input is one formula, `$…$`. */
+	maths?: boolean
 }
 
 /** What was copied, kept beside the clipboard so pasting it again keeps formulas and styles. */
@@ -571,6 +573,15 @@ export class SheetSession {
 		if (!editing) return
 		const typed = text !== editing.text
 		this.editing = { ...editing, text, caret, caretEnd, picked: typed ? null : editing.picked, point: typed ? null : editing.point }
+	}
+
+	/**
+	 * The edit goes on in a maths field (`math-cell.ts`), with `text` as typed so far: the cell's formula, or
+	 * nothing once `$$` has started one.
+	 */
+	editAsMaths(text: string) {
+		const editing = this.editing
+		if (editing) this.editing = { ...editing, maths: true, text, caret: text.length, caretEnd: text.length }
 	}
 
 	/** Moves the focus between the cell's editor and the formula bar. */
