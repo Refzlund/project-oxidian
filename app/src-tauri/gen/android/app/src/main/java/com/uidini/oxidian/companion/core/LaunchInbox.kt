@@ -11,9 +11,10 @@ object LaunchInbox {
     @Volatile
     private var pending: JSONObject? = null
 
-    /** @description Keeps the intent's Launch, when it carries a valid one. */
+    /** @description Keeps the intent's Launch (`launchOf`: a tap's extra, or a join link), when it carries a valid one. */
     fun offer(intent: Intent?) {
-        parseLaunch(intent?.getStringExtra(LAUNCH_EXTRA))?.let { pending = it }
+        intent ?: return
+        launchOf(intent.getStringExtra(LAUNCH_EXTRA), intent.dataString)?.let { pending = it }
     }
 
     /** @description Keeps a Launch made in-process (a configuration screen). */
