@@ -143,13 +143,13 @@ describe('a quantity', () => {
 })
 
 describe('an equation’s solution', () => {
-	test('a bold equation’s one solution: a SOLVE line just above the equation, which gives every solution', async () => {
+	test('a bold equation’s one solution: a SOLVE line just below its answer, which gives every solution', async () => {
 		const note = 'Intro\n\n**$r ^ 2 = 49**\n$r ='
 		const menu = await menuOf(note)
 		expect(menu.labels).toContain('Show all solutions')
 		const written = menu.after('all-solutions')
-		expect(written).toBe('Intro\n\nSOLVE($r ^ 2 == 49, $r) =\n**$r ^ 2 = 49**\n$r =')
-		// Above the equation `$r` is still an unknown, so SOLVE answers; below it, `$r` has the equation's value.
+		expect(written).toBe('Intro\n\n**$r ^ 2 = 49**\n$r =\nSOLVE(\\$r ^ 2 == 49, $r) =')
+		// Below the equation `$r` has the equation's value, but SOLVE's unknown is its own, so it gives every solution.
 		const solved = await evaluated(written)
 		const solutions = solved.answers.find(({ query }) => query.expression.startsWith('SOLVE'))!.result
 		expect('value' in solutions ? formatAnswer(solutions.value) : solutions.error).toMatch(/-7.*7/)
@@ -158,14 +158,16 @@ describe('an equation’s solution', () => {
 
 	test('in a list or quote, the new line keeps its markers; an escaped `$` is written as typing would write it', async () => {
 		const menu = await menuOf('> - **\\$side * 2 = 14**\n> - \\$side =')
-		expect(menu.after('all-solutions')).toBe('> - SOLVE($side * 2 == 14, $side) =\n> - **\\$side * 2 = 14**\n> - \\$side =')
+		expect(menu.after('all-solutions')).toBe('> - **\\$side * 2 = 14**\n> - \\$side =\n> - SOLVE($side * 2 == 14, $side) =')
 		// A `$` that would close maths a line above left open is escaped, as auto-escape would escape it typed.
 		const open = await menuOf('$a = 1\n**$r ^ 2 = 49**\n$r =')
-		expect(open.after('all-solutions')).toBe('$a = 1\nSOLVE(\\$r ^ 2 == 49, $r) =\n**$r ^ 2 = 49**\n$r =')
+		expect(open.after('all-solutions')).toBe('$a = 1\n**$r ^ 2 = 49**\n$r =\nSOLVE(\\$r ^ 2 == 49, $r) =')
 	})
 
-	test('not for an equation in a table, whose rows a line of its own would break, nor in a drawing’s text', async () => {
-		expect((await menuOf('| a | **$r ^ 2 = 49** |\n| - | - |\n\n$r =')).action('all-solutions')).toBeUndefined()
+	test('not for an answer in a table, whose rows a line of its own would break, nor in a drawing’s text', async () => {
+		expect((await menuOf('**$r ^ 2 = 49**\n\n| a | $r = |\n| - | - |')).action('all-solutions')).toBeUndefined()
+		// An equation in a table is fine: the line goes below the answer, outside it.
+		expect((await menuOf('| a | **$r ^ 2 = 49** |\n| - | - |\n\n$r =')).after('all-solutions')).toEndWith('\n$r =\nSOLVE(\\$r ^ 2 == 49, $r) =')
 		expect((await menuOf('**$r ^ 2 = 49**\n$r =', { writesBlocks: false })).action('all-solutions')).toBeUndefined()
 	})
 

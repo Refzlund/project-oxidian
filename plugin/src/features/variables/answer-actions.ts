@@ -161,10 +161,11 @@ const keptLineStart = /^\s*(?:>\s*)*(?:[-*+]\s+)?/
 /**
  * @description "Show all solutions": for a variable whose value a bold equation gave (one solution, as a
  * numeric search finds it), a line asking SOLVE for every one: `**$r ^ 2 = 49**` and `$r =` give
- * `SOLVE($r ^ 2 == 49, $r) =`. It goes on a line of its own just above the equation, where `$r` is still an
- * unknown: below the equation `$r` has the equation's value, and SOLVE refuses an unknown with a value.
+ * `SOLVE($r ^ 2 == 49, $r) =`. It goes on a line of its own just below the answer's line, read after it: SOLVE's
+ * unknown is its own (`math/functions/formula-of.ts` `argumentBinder`), so the equation's value above it
+ * doesn't reach into it.
  * Each `$` is written as typing it would write it (`shouldEscapeDollar`). Null for any other answer, a run of
- * equations solved as one system included, and an equation in a table (a line of its own would break it).
+ * equations solved as one system included, and an answer in a table (a line of its own would break it).
  * @param assignments - the note's assignments as evaluated, in the note's places (`answer.query`'s)
  */
 export function allSolutionsChange(answer: Answer, place: AnswerPlace, assignments: readonly EvaluatedAssignment[]): TextChange | null {
@@ -176,16 +177,17 @@ export function allSolutionsChange(answer: Answer, place: AnswerPlace, assignmen
 	if (!solved || !equation || solved.fromSystem || !('value' in solved.result)) return null
 
 	const { text, inCode } = place
-	const lineFrom = text.lastIndexOf('\n', equation.start - 1) + 1
-	const lineEnd = text.indexOf('\n', equation.start)
-	const line = text.slice(lineFrom, lineEnd === -1 ? text.length : lineEnd)
-	// A line of its own would break a table the equation is a row of.
+	const lineFrom = text.lastIndexOf('\n', query.start - 1) + 1
+	const found = text.indexOf('\n', query.start)
+	const lineEnd = found === -1 ? text.length : found
+	const line = text.slice(lineFrom, lineEnd)
+	// A line of its own would break a table the answer is a row of.
 	if (/^\s*(?:>\s*)*\|/.test(line)) return null
 	const start = keptLineStart.exec(line)?.[0] ?? ''
 	const unescaped = (side: string) => side.trim().replace(/\\\$/g, '$')
 	const solve = `SOLVE(${unescaped(equation.left)} == ${unescaped(equation.right)}, $${name}) =`
-	const written = inCode ? solve : escapedAsTyped(start, solve, paragraphAbove(linesAbove(text, lineFrom), start))
-	return { from: lineFrom, to: lineFrom, insert: `${start}${written}\n` }
+	const written = inCode ? solve : escapedAsTyped(start, solve, paragraphAbove(linesAbove(text, lineEnd + 1), start))
+	return { from: lineEnd, to: lineEnd, insert: `\n${start}${written}` }
 }
 
 /**
