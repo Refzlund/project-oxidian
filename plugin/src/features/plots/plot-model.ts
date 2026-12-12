@@ -21,10 +21,14 @@
 	  being worked out, as solving an equation does: every later sample is a gap. So a plot of a maths
 	  job asks for one new answer per drawing, not hundreds at once, and is drawn again when it arrives
 	  (`values-arrived`); one needing more answers than the cache keeps gets gaps past that, and ends.
+	→ KEY: each evaluation reads RAND and NOW from its place's source (`volatileAt`: the curve, the
+	  expression and the sample), so drawing again asks for the same jobs. With the real ones, every
+	  drawing would ask a new job, and each answer would cause another drawing, for ever.
 */
 
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Resolver, type Result } from '../variables/expression'
+import { withVolatile, type VolatilePlaces } from '../variables/volatile'
 import { angleNames, curveParameter, parsePlotSource, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
 import type { CurveFunction } from './sampling'
 import type { RealFunction } from './marks'
@@ -78,6 +82,8 @@ export interface CompiledPlot {
 	problems: PlotProblem[]
 	/** The note's values as seen at the block (references, and variables with no slider). */
 	resolver: PlotResolver | null
+	/** What RAND and NOW read, by place in the plot (see the header); null: the real ones. */
+	volatileAt: VolatilePlaces | null
 }
 
 /**
@@ -113,8 +119,10 @@ const noNote: Resolver = {
 /**
  * Parses a plot's expressions and finds the note variables it uses.
  * @param resolver - the note's values as seen at the block's place; null where there are none
+ * @param volatileAt - what RAND and NOW read, by place in the plot (the note's, `VariablesService.volatileAt`);
+ *   absent: the real ones, and drawing again asks for new jobs
  */
-export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null): CompiledPlot {
+export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volatileAt?: VolatilePlaces): CompiledPlot {
 	const problems: PlotProblem[] = [...spec.problems]
 	const curves: CompiledCurve[] = []
 	const used = new Set<string>()
@@ -195,7 +203,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null): Comp
 	}
 
 	const variables = [...used].map((name) => ({ name, noteValue: noteNumber(resolver, name), range: spec.ranges[name] ?? null }))
-	return { spec, curves, variables, problems, resolver }
+	return { spec, curves, variables, problems, resolver, volatileAt: volatileAt ?? null }
 }
 
 /** A variable's value in the note as a number, or null. */
@@ -305,9 +313,9 @@ export function plotSliders(plot: CompiledPlot, overrides: Readonly<Record<strin
 	plot.resolver?.standIn?.([])
 	return plot.variables.map((v) => {
 		const ends = v.range
-			? [v.range.from, v.range.to].map((text) => {
+			? [v.range.from, v.range.to].map((text, end) => {
 					const node = parseStrict(text)
-					return node ? numberOf(evaluate(node, noteValues)) : null
+					return node ? numberOf(withVolatile(plot.volatileAt?.(`slider ${v.name} ${end}`), () => evaluate(node, noteValues))) : null
 				})
 			: null
 		const given = ends && ends[0] !== null && ends[1] !== null && ends[0] !== ends[1] ? [Math.min(ends[0], ends[1]), Math.max(ends[0], ends[1])] : null
@@ -344,10 +352,13 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	const base: PlotResolver = plot.resolver ?? noNote
 	const problems: PlotProblem[] = []
 	const jobs = jobWatch()
-	/** An expression's value, or the first pending answer once the figure met one (see the header). */
-	const evaluated = (node: Node, resolver: Resolver): Result => {
+	/**
+	 * An expression's value, or the first pending answer once the figure met one; RAND and NOW from the
+	 * source for `place` (see the header).
+	 */
+	const evaluated = (node: Node, resolver: Resolver, place: string): Result => {
 		if (jobs.first) return { error: jobs.first.message, job: jobs.first.job }
-		return watching(jobs, () => evaluate(node, resolver))
+		return withVolatile(plot.volatileAt?.(place), () => watching(jobs, () => evaluate(node, resolver)))
 	}
 
 	// `{{…}}` are read once for the whole figure, not once per sample: a reference reads another note or a
@@ -378,7 +389,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 	})
 	const fixed = resolverWith(() => undefined)
 	// (Read up front, so `references` — part of the figure's key — is complete before any sampling.)
-	if (!standIns.length) for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluated(brace, fixed)
+	if (!standIns.length) for (const curve of plot.curves) for (const node of curve.nodes) for (const brace of bracesOf(node)) evaluated(brace, fixed, 'reference')
 
 	/** A range line's ends as numbers, or `fallback` (with a problem) when they can't be worked out. */
 	const rangeOf = (range: RangeSpec | null, fallback: readonly [number, number] | null): [number, number] | null => {
@@ -386,7 +397,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		standIn(() => undefined)
 		const ends = [range.from, range.to].map((text) => {
 			const node = parseStrict(text)
-			return node ? numberOf(evaluated(node, fixed)) : null
+			return node ? numberOf(evaluated(node, fixed, `range ${range.line} ${text}`)) : null
 		})
 		const [from, to] = ends
 		if (from === null || to === null || from === to || !Number.isFinite(to - from)) {
@@ -400,7 +411,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 
 	const viewX = rangeOf(plot.spec.view.x, null)
 	const viewY = rangeOf(plot.spec.view.y, null)
-	const curves = plot.curves.map((curve): PlotCurve => {
+	const curves = plot.curves.map((curve, index): PlotCurve => {
 		const current = { value: 0 }
 		const kind = curve.spec.kind
 		const names = parameterNames[kind]
@@ -409,7 +420,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		const valueOf = (node: Node, t: number) => {
 			current.value = t
 			standIn(own)
-			return numberOf(evaluated(node, resolver))
+			return numberOf(evaluated(node, resolver, `curve ${index} ${curve.nodes.indexOf(node)} at ${t}`))
 		}
 		const base = { kind, label: curve.spec.label, color: curve.color, field: null, relation: null }
 		if (curve.relation) {
@@ -421,8 +432,9 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 				at.x = x
 				at.y = y
 				standIn(ownXY)
-				const a = numberOf(evaluated(left, planeResolver))
-				const b = a === null ? null : numberOf(evaluated(right, planeResolver))
+				const place = `curve ${index} at ${x} ${y}`
+				const a = numberOf(evaluated(left, planeResolver, `${place} left`))
+				const b = a === null ? null : numberOf(evaluated(right, planeResolver, `${place} right`))
 				return a === null || b === null ? null : a - b
 			}
 			return { ...base, y: null, range: [0, 0], point: () => null, field, relation: curve.relation }
@@ -483,9 +495,10 @@ export interface PlotParts {
  * @param source - the plot's lines (anything else, from a newer version, plots nothing)
  * @param resolver - the values it reads; null where there are none
  * @param overrides - the sliders that have moved, by variable name
+ * @param volatileAt - what RAND and NOW read, by place in the plot; absent: the real ones
  */
-export function plotParts(source: unknown, resolver: PlotResolver | null, overrides: Readonly<Record<string, number>> = {}): PlotParts {
-	const compiled = compilePlot(parsePlotSource(typeof source === 'string' ? source : ''), resolver)
+export function plotParts(source: unknown, resolver: PlotResolver | null, overrides: Readonly<Record<string, number>> = {}, volatileAt?: VolatilePlaces): PlotParts {
+	const compiled = compilePlot(parsePlotSource(typeof source === 'string' ? source : ''), resolver, volatileAt)
 	const figure = plotFigure(compiled, overrides)
 	return { figure, sliders: plotSliders(compiled, overrides), problems: [...compiled.problems, ...figure.problems].sort((a, b) => a.line - b.line) }
 }

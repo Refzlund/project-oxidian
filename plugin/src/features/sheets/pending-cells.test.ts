@@ -6,6 +6,8 @@ import { valueOf, workbookWith } from './engine/workbook-fixture'
 import { busyError, emptySpreadsheet, isBusy } from './model'
 import { writeXlsx } from './xlsx-write'
 import { sheetToCsv } from './import-export-files'
+import { displayText, sheetValuesSection } from './note-values'
+import type { Workbook } from './engine/workbook'
 
 /*
 	A cell whose formula runs a maths job (`MATHJS.EVALUATE`): `#BUSY!` until the answer arrives, then
@@ -155,5 +157,20 @@ describe('a CSV export while a cell is waiting', () => {
 		}
 		expect(sheetToCsv(spreadsheet, 's1', values, { locale: 'en-US' })).toBe('\uFEFF#N/A')
 		expect(sheetToCsv(spreadsheet, 's1', values, { raw: true })).toBe('\uFEFF#N/A')
+	})
+})
+
+describe('a spreadsheet note’s values section, and a block turned into a table, while a cell is waiting', () => {
+	test('write #N/A, as the exports do: what is written stays when the answer arrives, so never #BUSY!', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [{ sheet: 's1', cell: 'A1', input: '=SQRT(4)' }]
+		const workbook = {
+			value: () => busyError({ key: 'k', state: 'working' }, 'Working on the answer…'),
+			usedRange: () => ({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } })
+		} as unknown as Workbook
+		// (`blockAsMarkdown`, Turn into Markdown table, writes what `displayText` gives.)
+		expect(displayText(spreadsheet, workbook)('s1', 0, 0)).toBe('#N/A')
+		expect(sheetValuesSection(spreadsheet, workbook)).toContain('#N/A')
+		expect(sheetValuesSection(spreadsheet, workbook)).not.toContain('#BUSY!')
 	})
 })

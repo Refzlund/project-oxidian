@@ -21,15 +21,20 @@ import { revive } from './value'
 	→ KEY: every settled answer stays until evicted, `gave-up` included: an answer that gave up stays
 	  given up until its inputs change (a new key) or the user asks to try again (`retry`, with
 	  double the time).
-	→ KEY: the cache is a least-recently-used list of 512 answers within a size budget. An entry still
-	  working is never evicted, and an answer that just arrived counts as just used, so it is here when
-	  the evaluation waiting for it runs again; the rest can go. So an evaluation can only ever finish
-	  if it needs no more answers at once than the cache keeps: one asking for more than half of them
-	  (`watchCapacity`) is answered "too many" for the rest, rather than evicting its own answers for
-	  ever. Within that it finishes, however the asking is spread over its runs.
-	→ KEY: a watch posts at most `budget` new jobs, and at most `maxWorking` jobs run or wait at once;
-	  a miss past either is held back (pending, not posted) and its evaluation is asked again when a
-	  job settles. So a view sampling hundreds of points never floods the engine.
+	→ KEY: the cache is a least-recently-used list of 512 answers within a size budget (16 MB). An entry
+	  still working is never evicted, and an answer that just arrived counts as just used, so it is here
+	  when the evaluation waiting for it runs again; the rest can go. That alone doesn't let an evaluation
+	  finish: one needing more answers at once than the cache keeps evicts its own answers for ever. So a
+	  watch may ask for at most half the cache, by count (`watchCapacity`) and by size (`watchBytes`: the
+	  sizes of the answers it asked add up, an evicted answer counting the size it had). A miss past
+	  either is answered "too many" (failed, not kept). Alone, such an evaluation finishes: what it keeps
+	  fits in the cache, and each run either learns a size it didn't know or asks for nothing new.
+	→ NOTE: two such evaluations at once fit together; more at once can still evict each other's answers
+	  for a while (an edge: several views each needing hundreds of answers).
+	→ KEY: a watch posts at most `budget` new jobs, and at most `maxWorking` jobs run at once; a miss past
+	  either is held back (pending, not posted) and its evaluation is asked again when a job settles. Try
+	  again waits for a free place the same way (`#queued`). So a view sampling hundreds of points, or
+	  Try again on every answer that gave up, never floods the engine.
 	→ GOTCHA: an answer too large to keep can't simply be dropped: the evaluation that asked would
 	  miss again and post the job again, for ever. It is kept as a small `failed` answer instead.
 	→ NOTE: for its first `quietMs` a pending answer is `quiet` (shows nothing), so a job that
@@ -180,6 +185,8 @@ export interface JobWatch {
 	first: { job: JobRef; message: string } | null
 	/** Every key it asked the cache for, answered or not (`watchCapacity`). */
 	readonly asked: Set<string>
+	/** The estimated size of the answers it asked for, as far as known (`watchBytes`): each key counted once. */
+	bytes: number
 	/** How many new jobs it posted. */
 	posted: number
 	/** How many new jobs it may post; a miss past that waits for the next run. */
@@ -194,7 +201,7 @@ export const defaultJobBudget = 16
  * @param budget - how many new jobs the evaluation may post
  */
 export function jobWatch(budget = defaultJobBudget): JobWatch {
-	return { waiting: new Set(), first: null, asked: new Set(), posted: 0, budget }
+	return { waiting: new Set(), first: null, asked: new Set(), bytes: 0, posted: 0, budget }
 }
 
 /** The watches running, outermost first. */
@@ -248,8 +255,17 @@ export class MathJobs {
 	readonly #listeners = new Set<(keys: ReadonlySet<string>) => void>()
 	/** Misses held back (budget, or too many jobs at once) since listeners last heard: asked again then. */
 	readonly #heldBack = new Set<string>()
+	/**
+	 * Misses held back, by key, since first held: quiet for the quiet period, as a posted job is, then
+	 * "working…" (the timer tells listeners). Forgotten once posted; the oldest past the cache's size.
+	 */
+	readonly #held = new Map<string, { quiet: boolean; timer: unknown }>()
+	/** Entries Try again set working that wait for a free place in the engine (`maxWorking`), oldest first. */
+	readonly #queued = new Set<string>()
 	/** Given-up answers evicted, with the time limit they had, so Try again on one still shown works. */
 	readonly #evictedLimits = new Map<string, number>()
+	/** Answers evicted, with the size they had: a watch asking one again counts it (`watchBytes`). */
+	readonly #evictedBytes = new Map<string, number>()
 	/** Time limits Try again asked for, for keys no longer kept: the next ask posts with it. */
 	readonly #retryLimits = new Map<string, number>()
 	#totalBytes = 0
@@ -281,6 +297,11 @@ export class MathJobs {
 		return Math.floor(this.#maxEntries / 2)
 	}
 
+	/** How large the answers one watch asks for may be together: half the size budget, for the same reason. */
+	get watchBytes(): number {
+		return Math.floor(this.#maxTotalBytes / 2)
+	}
+
 	/**
 	 * @description A job's answer: from the cache at once, or pending. Side effects: records a pending
 	 * answer in the running watches (`notePending`); a new key posts the job to the runner, unless the
@@ -294,9 +315,15 @@ export class MathJobs {
 	result(fn: string, args: unknown[]): JobAnswer {
 		if (this.#disposed) return { state: 'failed', error: 'The maths engine has stopped.' }
 		const key = jobKey(fn, args)
-		for (const watch of running) watch.asked.add(key)
-
 		const cached = this.#entries.get(key)
+		// Each watch counts a key once, with the size its answer has (or had, before it was evicted).
+		const bytes = cached && cached.state !== 'working' ? cached.bytes : (this.#evictedBytes.get(key) ?? 0)
+		for (const watch of running) {
+			if (watch.asked.has(key)) continue
+			watch.asked.add(key)
+			watch.bytes += bytes
+		}
+
 		if (cached) {
 			// Used now, so kept longest.
 			this.#entries.delete(key)
@@ -307,11 +334,17 @@ export class MathJobs {
 		if (running.some((watch) => watch.asked.size > this.watchCapacity)) {
 			return { state: 'failed', error: `This needs more answers at once than can be kept (over ${this.watchCapacity}).` }
 		}
+		if (running.some((watch) => watch.bytes > this.watchBytes)) {
+			return { state: 'failed', error: `This needs larger answers at once than can be kept (over ${Math.round(this.watchBytes / 1000)} kB).` }
+		}
 		if (running.some((watch) => watch.posted >= watch.budget) || this.#workingCount() >= this.#maxWorking) {
 			this.#heldBack.add(key)
-			return this.#answered({ state: 'working', job: { key, state: 'working' }, message: workingMessage })
+			return this.#answered({ state: 'working', job: this.#heldJob(key), message: workingMessage })
 		}
 
+		// Held back for longer than the quiet period: it has shown "working…" already, and keeps showing it.
+		const shown = this.#held.get(key)?.quiet === false
+		this.#forgetHeld(key)
 		const retryLimit = this.#retryLimits.get(key)
 		this.#retryLimits.delete(key)
 		this.#evictedLimits.delete(key)
@@ -319,15 +352,15 @@ export class MathJobs {
 		this.#entries.set(key, entry)
 		for (const watch of running) watch.posted++
 		// (Asked for by Try again: "working…" shows at once.)
-		this.#post(key, entry, retryLimit === undefined)
+		this.#post(key, entry, retryLimit === undefined && !shown)
 		this.#evict()
 		return this.#answered(answerOf(key, entry))
 	}
 
 	/**
 	 * @description "Try again" for an answer that gave up: runs its job again with double the time it
-	 * had. Side effects: posts the job, or, when the answer is no longer kept, has the next ask post it;
-	 * tells listeners (the answer now shows "working…").
+	 * had. Side effects: posts the job (or queues it until fewer than `maxWorking` jobs run), or, when the
+	 * answer is no longer kept, has the next ask post it; tells listeners (the answer now shows "working…").
 	 * @param key - the job's key, from a pending value's `JobRef`
 	 * @returns whether there was a given-up answer to try again
 	 */
@@ -337,7 +370,12 @@ export class MathJobs {
 		if (entry?.state === 'gave-up') {
 			entry.limitMs *= 2
 			entry.reason = undefined
-			this.#post(key, entry, false)
+			if (this.#workingCount() < this.#maxWorking) this.#post(key, entry, false)
+			else {
+				entry.state = 'working'
+				entry.quiet = false
+				this.#queued.add(key)
+			}
 		} else if (!entry && this.#evictedLimits.has(key)) {
 			this.#retryLimits.set(key, (this.#evictedLimits.get(key) as number) * 2)
 			this.#evictedLimits.delete(key)
@@ -347,13 +385,13 @@ export class MathJobs {
 	}
 
 	/**
-	 * @description "Try again" for every answer that gave up (the command of that name).
+	 * @description "Try again" for every answer that gave up (the command of that name), evicted ones
+	 * included: one may still show "gave up" somewhere, and showing it asks for it again.
 	 * @returns how many were tried again
 	 */
 	retryAll(): number {
-		let count = 0
-		for (const [key, entry] of [...this.#entries]) if (entry.state === 'gave-up' && this.retry(key)) count++
-		return count
+		const gaveUp = [...this.#entries].filter(([, entry]) => entry.state === 'gave-up').map(([key]) => key)
+		return [...gaveUp, ...this.#evictedLimits.keys()].filter((key) => this.retry(key)).length
 	}
 
 	/**
@@ -370,6 +408,8 @@ export class MathJobs {
 	dispose() {
 		this.#disposed = true
 		for (const entry of this.#entries.values()) this.#endQuiet(entry)
+		for (const key of [...this.#held.keys()]) this.#forgetHeld(key)
+		this.#queued.clear()
 		this.#entries.clear()
 		this.#listeners.clear()
 		this.#totalBytes = 0
@@ -422,7 +462,45 @@ export class MathJobs {
 		this.#entries.delete(key)
 		this.#entries.set(key, entry)
 		this.#evict(entry)
+		this.#postQueued()
 		this.#notify(new Set([key]))
+	}
+
+	/** Posts the jobs Try again queued, oldest first, while fewer than `maxWorking` run. */
+	#postQueued() {
+		for (const key of [...this.#queued]) {
+			if (this.#workingCount() >= this.#maxWorking) return
+			this.#queued.delete(key)
+			const entry = this.#entries.get(key)
+			if (entry?.state === 'working') this.#post(key, entry, false)
+		}
+	}
+
+	/**
+	 * A held-back miss as a pending answer's job: quiet for the quiet period from when it was first held
+	 * back, as a posted job is, then not (the timer tells listeners, so "working…" shows).
+	 */
+	#heldJob(key: string): JobRef {
+		let held = this.#held.get(key)
+		if (!held) {
+			const fresh = { quiet: true, timer: null as unknown }
+			fresh.timer = this.#timers.setTimer(() => {
+				fresh.timer = null
+				fresh.quiet = false
+				if (this.#held.get(key) === fresh) this.#notify(new Set([key]))
+			}, this.#quietMs)
+			this.#held.set(key, (held = fresh))
+			if (this.#held.size > this.#maxEntries) this.#forgetHeld(this.#held.keys().next().value as string)
+		}
+		return held.quiet ? { key, state: 'working', quiet: true } : { key, state: 'working' }
+	}
+
+	/** Stops tracking a held-back miss (it was posted, or is the oldest past the limit). */
+	#forgetHeld(key: string) {
+		const held = this.#held.get(key)
+		if (!held) return
+		if (held.timer !== null) this.#timers.clearTimer(held.timer)
+		this.#held.delete(key)
 	}
 
 	/** Puts a settled answer into an entry, keeping the size total right. */
@@ -444,20 +522,16 @@ export class MathJobs {
 			if (entry.state === 'working' || entry === spare) continue
 			this.#entries.delete(key)
 			this.#totalBytes -= entry.bytes
-			if (entry.state === 'gave-up') this.#rememberGaveUp(key, entry.limitMs)
+			remember(this.#evictedBytes, key, entry.bytes, this.#maxEntries)
+			if (entry.state === 'gave-up') remember(this.#evictedLimits, key, entry.limitMs, this.#maxEntries)
 		}
 	}
 
-	/** Keeps a given-up answer's limit after it is evicted (for Try again), the oldest forgotten past the cache's size. */
-	#rememberGaveUp(key: string, limitMs: number) {
-		this.#evictedLimits.set(key, limitMs)
-		if (this.#evictedLimits.size > this.#maxEntries) this.#evictedLimits.delete(this.#evictedLimits.keys().next().value as string)
-	}
-
+	/** How many jobs run (or wait in the engine) now: working entries, less those Try again queued. */
 	#workingCount(): number {
 		let count = 0
 		for (const entry of this.#entries.values()) if (entry.state === 'working') count++
-		return count
+		return count - this.#queued.size
 	}
 
 	#endQuiet(entry: Entry) {
@@ -471,6 +545,13 @@ export class MathJobs {
 		this.#heldBack.clear()
 		for (const listener of [...this.#listeners]) listener(keys)
 	}
+}
+
+/** Remembers `value` for an evicted key, the oldest forgotten past `limit` (the cache's size). */
+function remember(map: Map<string, number>, key: string, value: number, limit: number) {
+	map.delete(key)
+	map.set(key, value)
+	if (map.size > limit) map.delete(map.keys().next().value as string)
 }
 
 /** How a run ended, before it is stored. */

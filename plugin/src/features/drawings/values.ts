@@ -1,5 +1,6 @@
 import type { Answer, Evaluation } from '../variables/evaluate'
-import { evaluate, formatValue, parseExpression, toNumber, type Result } from '../variables/expression'
+import { evaluate, formatValue, parseExpression, toNumber, type Resolver, type Result } from '../variables/expression'
+import { withVolatile, type VolatilePlaces } from '../variables/volatile'
 import type { DrawingScan, Scan } from '../variables/scan'
 import { isColor } from '../../shared/colors'
 import { bindableKeys, type BindableKey, type DrawingElement } from './model'
@@ -13,9 +14,15 @@ export interface DrawingValues {
 	/** Values for shape settings: as at the end of the drawing. */
 	at: number
 	evaluation: Evaluation
+	/**
+	 * What RAND and NOW read in shape settings, by place: the note's (`VariablesService.volatileAt`), so the
+	 * redraw each arriving answer causes reads the same ones. Absent: the real ones.
+	 */
+	volatileAt?: VolatilePlaces
 }
 
-export function drawingValues(drawing: DrawingScan, evaluation: Evaluation): DrawingValues {
+/** @param volatileAt - what RAND and NOW read in shape settings (see `DrawingValues`) */
+export function drawingValues(drawing: DrawingScan, evaluation: Evaluation, volatileAt?: VolatilePlaces): DrawingValues {
 	const texts = new Map<string, Scan>()
 	const answers = new Map<string, Answer[]>()
 	for (const { id, scan } of drawing.texts) {
@@ -26,17 +33,21 @@ export function drawingValues(drawing: DrawingScan, evaluation: Evaluation): Dra
 			scan.queries.map((query) => ({ query, result: evaluation.answer(query) }))
 		)
 	}
-	return { texts, answers, at: drawing.to, evaluation }
+	return { texts, answers, at: drawing.to, evaluation, ...(volatileAt && { volatileAt }) }
 }
 
-/** Works out one shape setting's expression, as seen at the end of the drawing. */
-export function bindingResult(expression: string, values: Pick<DrawingValues, 'at' | 'evaluation'>): Result {
-	return evaluate(parseExpression(expression), {
+/**
+ * Works out one shape setting's expression, as seen at the end of the drawing.
+ * @param element - the shape's id: two shapes with the same expression read RAND apart
+ */
+export function bindingResult(expression: string, values: Pick<DrawingValues, 'at' | 'evaluation' | 'volatileAt'>, element = ''): Result {
+	const resolver: Resolver = {
 		variable: (name) => values.evaluation.valueAt(name, values.at),
 		reference: (target) => values.evaluation.resolve(target, values.at),
 		// `{{=…}}` and `{{$x = …}}` in a setting: worked out as the note works them out at that place.
 		calculation: (target) => values.evaluation.resolve(target, values.at)
-	})
+	}
+	return withVolatile(values.volatileAt?.(`${element} ${expression}`), () => evaluate(parseExpression(expression), resolver))
 }
 
 /** Settings driven by a value can't be changed by dragging: they keep their saved value. */

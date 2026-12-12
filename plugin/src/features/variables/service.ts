@@ -5,9 +5,9 @@ import { jobWatch, notePending, watching } from '../math/jobs'
 import { formatValue, type Resolver, type Result } from './expression'
 import { variableKey, type ReferenceSize, type ReferenceTarget } from './reference'
 import { ValuesRefresh, workspaceTargets, type RefreshTimers } from './refresh'
-import { exactVariablesProperty, savedVariable, variablesProperty } from './saved-values'
+import { exactVariablesProperty, isSavedVariablesProperty, savedVariable, variablesProperty } from './saved-values'
 import { scan, type Scan } from './scan'
-import { seededSource, seedOf, withVolatile } from './volatile'
+import { seededSource, seedOf, withVolatile, type VolatileSource } from './volatile'
 import type { SheetRangeReference } from '../sheets/address'
 
 export { variablesProperty }
@@ -74,6 +74,9 @@ export class VariablesService {
 
 	/** What RAND and NOW read in notes until the next `invalidate` (`volatile.ts`). */
 	#volatile = { seed: freshSeed(), now: new Date() }
+
+	/** Each note as last seen apart from its own saved variables (`fingerprintOf`), by path (`noteChanged`). */
+	#fingerprints = new Map<string, number>()
 
 	/**
 	 * Refreshes notes when values arrive later: a spreadsheet's text, a maths job's answer (`refresh.ts`).
@@ -174,12 +177,47 @@ export class VariablesService {
 	}
 
 	/**
+	 * @description RAND and NOW for a value worked out outside the note's own evaluation (a chart's cells, a
+	 * plot's sample, a drawing's setting, a spreadsheet note's workbook), at `place` in note `path`: the
+	 * same values for the same place until they are drawn afresh (`invalidate`), as the note's own are.
+	 * @param place - what is worked out there, the same each time it is drawn (a block's position and a sample)
+	 */
+	volatileAt(path: string, place: string | number): VolatileSource {
+		return seededSource(seedOf(this.#volatile.seed, path, 'outside', place), this.#volatile.now)
+	}
+
+	/**
 	 * Values elsewhere may have changed (frontmatter, other notes, settings): evaluate again next time,
 	 * with RAND and NOW drawn afresh.
 	 */
 	invalidate() {
 		this.#generation++
 		this.#volatile = { seed: freshSeed(), now: new Date() }
+	}
+
+	/**
+	 * @description A note's metadata changed: evaluate every note again next time (values come from other
+	 * notes). RAND and NOW are drawn afresh, unless all that changed is the note's own saved variables:
+	 * saving writes those, and drawing afresh then would change the values just saved and save again, for
+	 * ever (each write synced to other devices).
+	 * @param text - the note's text now
+	 * @param frontmatter - its properties now
+	 */
+	noteChanged(path: string, text: string, frontmatter: Record<string, unknown> | undefined) {
+		const fingerprint = fingerprintOf(text, frontmatter)
+		const savedOnly = this.#fingerprints.get(path) === fingerprint
+		this.#fingerprints.set(path, fingerprint)
+		if (savedOnly) this.#generation++
+		else this.invalidate()
+	}
+
+	/**
+	 * @description Records a note as it is now, so that its next change, if it only writes the saved
+	 * variables, keeps RAND and NOW (`noteChanged`): for saving, which may write a note this session hasn't
+	 * seen change (**Save variables again**).
+	 */
+	noteSeen(path: string, text: string, frontmatter: Record<string, unknown> | undefined) {
+		this.#fingerprints.set(path, fingerprintOf(text, frontmatter))
 	}
 
 	/**
@@ -261,6 +299,18 @@ function notingPending(result: Result): Result {
 
 /** A new seed for RAND in notes. */
 const freshSeed = () => Math.floor(Math.random() * 2 ** 32)
+
+/** A note's frontmatter block at the start of its text (Obsidian reads only one there). */
+const frontmatterBlock = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/
+
+/**
+ * A note as far as anything but its own saved variables tells (`noteChanged`): its text after the
+ * properties, and every property except `variables` and `variables exact`, as one hash.
+ */
+function fingerprintOf(text: string, frontmatter: Record<string, unknown> | undefined): number {
+	const properties = Object.entries(frontmatter ?? {}).filter(([name]) => !isSavedVariablesProperty(name))
+	return seedOf(text.replace(frontmatterBlock, ''), JSON.stringify(properties))
+}
 
 const unknownVariable = (name: string, note?: string): Result => ({
 	error: `No variable $${name}${note ? ` in "${note}"` : ''}`

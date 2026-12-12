@@ -28,6 +28,7 @@ import { advance, currentRange, extendTo, move, selectCell, type CommitKey, type
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
 import { effectiveFormat, shownText } from './display'
+import { seededSource, seedOf, type VolatileSource } from '../variables/volatile'
 import { selectionStats, statusText } from './stats'
 import { savedRanges, type SavedSheetView } from './view-store'
 import { sortedSheets } from './tabs'
@@ -228,6 +229,17 @@ export class SheetSession {
 	}
 
 	/**
+	 * @description What RAND and NOW read in this spreadsheet's plots at `place` (`sheet-plots.ts`): the same
+	 * until the spreadsheet changes, as a note's are until it does.
+	 */
+	volatileAt(place: string): VolatileSource {
+		return seededSource(seedOf(this.#volatile.seed, place), this.#volatile.now)
+	}
+
+	/** Drawn afresh with every change to the spreadsheet (`#setSpreadsheet`). */
+	#volatile = { seed: Math.floor(Math.random() * 2 ** 32), now: new Date() }
+
+	/**
 	 * A separate workbook, reading the same outside values: one a function plot can put values into
 	 * (`$x in A2`, `sheet-plots.ts`) without changing this one or the cells.
 	 * @param spreadsheet - what it holds: this spreadsheet as it is now, or the part of it a plot reads
@@ -337,6 +349,7 @@ export class SheetSession {
 	#setSpreadsheet(next: Spreadsheet, reload: boolean) {
 		const previous = this.spreadsheet
 		this.spreadsheet = next
+		this.#volatile = { seed: Math.floor(Math.random() * 2 ** 32), now: new Date() }
 		if (reload || !sameStructure(previous, next)) this.workbook.load(next)
 		else {
 			const changes = changedInputs(previous, next)

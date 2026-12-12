@@ -7,6 +7,7 @@ import { variablesReadingView } from './reading-view'
 import type { RefreshTimers } from './refresh'
 import { VariablesService } from './service'
 import { registerFrontmatterSync } from './sync'
+import { registerNoteChanges } from './index'
 
 /*
 	Answers that arrive later, end to end: a note's calculation runs a maths job (`MATHJS.EVALUATE`)
@@ -65,27 +66,40 @@ function setup(notes: Record<string, Note>) {
 			getMode: () => 'source'
 		})
 	}))
-	const changed: ((file: TFile) => void)[] = []
+	type Changed = (file: TFile, data: string, cache: { frontmatter: Record<string, unknown> }) => void
+	const changed: Changed[] = []
 	const writes: string[] = []
 	/** Each note read as saved: what saving to `variables` reads. */
 	const reads: string[] = []
+	/** A note's file as Obsidian holds it: its properties as YAML, then its text. */
+	const fileText = (path: string) => {
+		const properties = Object.entries(notes[path].frontmatter).map(([name, value]) => `${name}: ${JSON.stringify(value)}`)
+		return properties.length ? `---\n${properties.join('\n')}\n---\n${notes[path].text}` : notes[path].text
+	}
+	/** Obsidian's metadata `changed` for a note: every listener, with its text and properties now. */
+	const fireChanged = (path: string) => {
+		for (const callback of [...changed]) callback(files.get(path)!, fileText(path), { frontmatter: notes[path].frontmatter })
+	}
 	const app = {
 		vault: {
 			getFileByPath: (path: string) => files.get(path) ?? null,
 			cachedRead: async (file: TFile) => {
 				reads.push(file.path)
-				return notes[file.path].text
+				return fileText(file.path)
 			}
 		},
 		metadataCache: {
 			getFirstLinkpathDest: () => null,
 			getFileCache: (file: TFile) => ({ frontmatter: notes[file.path]?.frontmatter }),
-			on: (_name: string, callback: (file: TFile) => void) => void changed.push(callback)
+			on: (_name: string, callback: Changed) => void changed.push(callback)
 		},
 		fileManager: {
+			// As Obsidian does: the write changes the file, so its metadata `changed` follows (after the write
+			// returns). Capped, so a test of saving that never ends fails rather than hangs.
 			processFrontMatter: async (file: TFile, change: (frontmatter: Record<string, unknown>) => void) => {
 				change(notes[file.path].frontmatter)
 				writes.push(file.path)
+				if (writes.length < 20) setTimeout(() => fireChanged(file.path), 0)
 			}
 		},
 		workspace: {
@@ -100,6 +114,8 @@ function setup(notes: Record<string, Note>) {
 	const on = { enabled: true, readingView: true, livePreview: true, saveToFrontmatter: true }
 	const plugin = { app, settings: { data: { variables: on, math: on } }, registerEvent: () => {}, register: () => {} } as unknown as OxidianPlugin
 	const postProcess = variablesReadingView(plugin, service)
+	// As `registerVariables` does: any note's metadata changing drops evaluations (and may draw RAND afresh).
+	registerNoteChanges(plugin, service, () => {})
 
 	/** The note (one line) as Reading view shows it. */
 	const render = (path: string) => {
@@ -112,17 +128,25 @@ function setup(notes: Record<string, Note>) {
 
 	/** Sets up saving to `variables`; `saved(path)` stands for Obsidian saving the note (the 3 s quiet period passes at once here). */
 	const startSync = () => {
-		registerFrontmatterSync(plugin, service)
-		return async (path: string) => {
-			for (const callback of changed) callback(files.get(path)!)
-			await Bun.sleep(0)
+		const saveNow = registerFrontmatterSync(plugin, service)
+		const saved = async (path: string) => {
+			fireChanged(path)
+			await settled()
 		}
+		/** **Save variables again** on one note: saved now, with no change first. */
+		const savedAgain = async (path: string) => {
+			await saveNow(files.get(path)!)
+			await settled()
+		}
+		return Object.assign(saved, { again: savedAgain })
 	}
-	return { service, render, read: (path: string) => render(path).innerHTML, log, writes, reads, startSync }
+	return { app, plugin, service, render, read: (path: string) => render(path).innerHTML, log, writes, reads, startSync, fireChanged }
 }
 
-/** Lets a settled job's answer, and the saving that follows a refresh, finish. */
-const settled = () => Bun.sleep(0)
+/** Lets a settled job's answer, and the saving that follows a refresh (and the change its write causes), finish. */
+const settled = async () => {
+	for (let i = 0; i < 5; i++) await Bun.sleep(0)
+}
 
 const working = '<span class="oxidian-answer oxidian-answer--pending" aria-label="Working on the answer…"> working…</span>'
 
@@ -294,6 +318,18 @@ describe('random numbers while waiting', () => {
 		expect(engine.sent()).toHaveLength(1)
 	})
 
+	test('a `{{=…}}` shown with no note text to read (a hover preview of a missing note) keeps RAND too', async () => {
+		const { plugin, service } = setup({ 'Here.md': { text: '', frontmatter: {} } })
+		const postProcess = variablesReadingView(plugin, service)
+		for (let i = 0; i < 3; i++) {
+			const el = doc.createElement('div')
+			el.innerHTML = '<p>{{=MATHJS.EVALUATE(RAND())}}</p>'
+			await postProcess(el, { sourcePath: 'Gone.md', getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext)
+			expect(el.innerHTML).toContain('oxidian-answer--pending')
+		}
+		expect(engine.jobs.size).toBe(1)
+	})
+
 	test('a change elsewhere draws new ones', async () => {
 		const { read, service } = setup({ 'Here.md': { text: 'MATHJS.EVALUATE(RAND()) =', frontmatter: {} } })
 		read('Here.md')
@@ -364,6 +400,76 @@ describe('saving to `variables` meanwhile', () => {
 		clock.flush()
 		await settled()
 		expect(reads).toHaveLength(readsBefore)
+	})
+
+	test('a saved RAND is not saved again by the change its own write causes; an edit draws afresh', async () => {
+		// (`processFrontMatter` fires `changed` as Obsidian does: drawing RAND afresh then saved it for ever.)
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$r = RAND()**', frontmatter: {} } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+		const stored = () => (notes['Here.md'].frontmatter.variables as Record<string, unknown> | undefined)?.$r
+		await saved('Here.md')
+		await settled()
+		expect(writes).toEqual(['Here.md'])
+		const first = stored()
+		expect(typeof first).toBe('number')
+
+		notes['Here.md'].text = '**$r = RAND()** and more'
+		await saved('Here.md')
+		await settled()
+		expect(writes).toEqual(['Here.md', 'Here.md'])
+		expect(stored()).not.toBe(first)
+	})
+
+	test('**Save variables again** on a note that hasn’t changed this session saves a RAND once too', async () => {
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$r = RAND()**', frontmatter: { variables: { $r: 2 } } } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+		await saved.again('Here.md')
+		await settled()
+		expect(writes).toEqual(['Here.md'])
+	})
+
+	test('a job asked with RAND is answered and saved once: saving it draws no new RAND, so no new job', async () => {
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$y = MATHJS.EVALUATE(RAND())**', frontmatter: {} } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+		await saved('Here.md')
+		// Each round answers the job asked last, if it is new, and lets what follows run.
+		let answered = 0
+		for (let round = 0; round < 6; round++) {
+			engine.start()
+			if (engine.sent().length > answered) {
+				answered++
+				await engine.answer(`answer ${round}`)
+			}
+			clock.flush()
+			await settled()
+		}
+		expect(engine.jobs.size).toBe(1)
+		expect(writes).toEqual(['Here.md'])
+		expect(notes['Here.md'].frontmatter).toEqual({ variables: { $y: 'answer 0' } })
+	})
+
+	test('a spreadsheet’s named cell waiting for an answer is saved once it arrives, though no evaluation of the note waited', async () => {
+		// Named cells come from a provider, outside the note's evaluation: only their job keys say what they wait for.
+		const notes: Record<string, Note> = { 'Sheet.md': { text: 'A spreadsheet note', frontmatter: { variables: { $total: 1 } } } }
+		const { startSync, writes, service } = setup(notes)
+		service.addValueProvider(() => {
+			const answer = engine.jobs.result('mathjs.evaluate', ['2+2'])
+			const total = answer.state === 'done' ? { value: answer.value } : 'job' in answer ? { error: answer.message, job: answer.job } : { error: answer.error }
+			return new Map([['total', total]])
+		})
+		const saved = startSync()
+		await saved('Sheet.md')
+		expect(writes).toEqual([])
+		expect(service.pendingPaths).toEqual(new Set())
+
+		await engine.answer('4')
+		clock.flush()
+		await settled()
+		expect(notes['Sheet.md'].frontmatter).toEqual({ variables: { $total: '4' } })
+		expect(writes).toEqual(['Sheet.md'])
 	})
 
 	test('a note with nothing pending is not saved again on a refresh', async () => {

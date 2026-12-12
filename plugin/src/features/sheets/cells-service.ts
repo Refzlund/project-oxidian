@@ -18,7 +18,11 @@
 	  embeds, blocks, drawings, charts) hear `onValuesArrived` and ask again.
 	→ NOTE: a cell whose answer is still being worked out (`#BUSY!`) reads in a note as a pending result
 	  with its job, so the note is refreshed when the answer arrives; the workbooks waiting for it
-	  calculate those cells again then (`refreshPending`).
+	  calculate those cells again then (`refreshPending`), until none changes: one sheet note's cell may
+	  read another's (`={{Budget:A1}}`), which may only be up to date after it.
+	→ KEY: a spreadsheet note's workbook reads RAND and NOW from the note's source
+	  (`VariablesService.volatileAt`): it is built again on every metadata change, saving its own named
+	  cells included, and with new random numbers each time it would save new values for ever.
 	→ GOTCHA: two notes can read each other's cells (see `note-loops.ts`).
 	→ NOTE: a range's error cells stay error values (`{error, message}`), so `SUM({{Budget:A1:A3}})` is
 	  the error, a chart shows a gap, and a note's table shows the reason on hover.
@@ -40,7 +44,7 @@ import { variablesBefore } from '../variables/brace-suggest'
 import { parseReference } from '../variables/reference'
 import { isSavedVariablesProperty } from '../variables/saved-values'
 import type { VariablesService } from '../variables/service'
-import type { Evaluation } from '../variables/evaluate'
+import type { Scan } from '../variables/scan'
 import { noteNow, noteRandom } from '../variables/volatile'
 
 /** A spreadsheet note's text and its workbook (built when first asked for). */
@@ -59,11 +63,11 @@ interface Entry {
  * value never holds `#BUSY!`, which saving would write as text.
  */
 function toResult(value: CellValue | CellValue[][], from: string): Result {
-	const error = busyIn(value) ?? (isCellError(value) ? value : null)
-	if (error) {
-		const text = error.message ? `${error.error} ${error.message}` : error.error
-		return error.job ? { error: text, job: error.job } : { error: text }
-	}
+	const busy = busyIn(value)
+	// (Its own words alone: read back into a cell, `busyError` makes it `#BUSY!` again.)
+	if (busy?.job) return { error: busy.message ?? busy.error, job: busy.job }
+	const error = busy ?? (isCellError(value) ? value : null)
+	if (error) return { error: error.message ? `${error.error} ${error.message}` : error.error }
 	return { value, from }
 }
 
@@ -168,10 +172,26 @@ export class SheetCells {
 		// for anything else every workbook is built again.
 		this.plugin.register(
 			this.service.refresh.onRefresh((scope) => {
-				if (scope.all) return this.invalidateWorkbooks()
-				for (const entry of this.#entries.values()) if (entry.workbook?.waitsOn(scope.keys)) entry.workbook.refreshPending()
+				if (scope.all) this.invalidateWorkbooks()
+				else this.#answersArrived(scope.keys)
 			})
 		)
+	}
+
+	/**
+	 * Recalculates the cells waiting for these answers, again and again until nothing changes: a cell may
+	 * read another sheet note's (`={{Budget:A1}}&"!"`), which carries the same job while it waits and may be
+	 * recalculated only after it. Each pass needs a changed workbook, so a chain of notes ends within as
+	 * many passes as there are workbooks.
+	 */
+	#answersArrived(keys: ReadonlySet<string>) {
+		for (let pass = 0; pass <= this.#entries.size; pass++) {
+			let changed = false
+			for (const entry of this.#entries.values()) {
+				if (entry.workbook?.waitsOn(keys) && entry.workbook.refreshPending().size) changed = true
+			}
+			if (!changed) return
+		}
 	}
 
 	#store(file: TFile, text: string) {
@@ -206,7 +226,11 @@ export class SheetCells {
 		if (entry.workbook) return entry.workbook
 		return this.#loops.workbook(
 			path,
-			() => new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path)),
+			() => {
+				// A new source for each build, so a build reads the same numbers in the same order (see the header).
+				const source = this.service.volatileAt(path, 'sheet')
+				return new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path), { random: () => source.random(), now: () => source.now() })
+			},
 			(workbook) => (entry.workbook = workbook)
 		)
 	}
@@ -323,9 +347,11 @@ export class SheetCells {
 	 * @param position - where the block starts in that text
 	 */
 	resolverAt(path: string, noteText: string, position: number): ExternalResolver {
-		// (Worked out on first use: most blocks read nothing from the note.)
-		let evaluation: Evaluation | null = null
-		const seen = () => (evaluation ??= this.service.evaluate(this.service.scan(noteText, path), path))
+		// (Scanned on first use: most blocks read nothing from the note.) The evaluation is asked for on every
+		// read, never kept: the service keeps it while it is current, and a block recalculating as answers
+		// arrive must read the note's evaluation from after they did, not the one it first read.
+		let noteScan: Scan | null = null
+		const seen = () => this.service.evaluate((noteScan ??= this.service.scan(noteText, path)), path)
 		return {
 			variable: (name) => variableValue(seen().valueAt(name, position)),
 			reference: (raw) => {

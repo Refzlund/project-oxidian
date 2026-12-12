@@ -404,4 +404,91 @@ describe('watching an evaluation', () => {
 		expect(outcome.slice(4).every((answer) => answer.state === 'failed')).toBe(true)
 		expect(runs).toHaveLength(4)
 	})
+
+	test('an evaluation needing larger answers at once than the size budget keeps still finishes', async () => {
+		// The probe: 20 answers of about 900 bytes, all asked in every run (as COUNT over them does), from a cache
+		// keeping 10 kB. Counting only entries, it evicted its own answers for ever (466 jobs in 50 runs).
+		const { jobs, runs, settled } = setup({ maxTotalBytes: 10_000 })
+		const answered = new Set<number>()
+		let rounds = 0
+		let watch = jobWatch()
+		for (; rounds < 50; rounds++) {
+			watch = jobWatch()
+			watching(watch, () => {
+				for (let i = 0; i < 20; i++) jobs.result('big', [i])
+			})
+			if (!watch.first) break
+			// Every job posted and not yet answered: answer it now.
+			for (const [index, run] of runs.entries()) {
+				if (answered.has(index)) continue
+				answered.add(index)
+				run.resolve('x'.repeat(440))
+			}
+			await settled()
+		}
+		expect(rounds).toBeLessThan(6)
+		expect(runs.length).toBeLessThan(30)
+	})
+
+	test('the shipped limits: an evaluation posts 16 new jobs at most, and 64 jobs run at once', () => {
+		// (The defaults, unset here on purpose: a change to either is a change to what ships.)
+		const { jobs, runs } = setup()
+		const first = jobWatch()
+		watching(first, () => {
+			for (let i = 0; i < 20; i++) jobs.result('one', [i])
+		})
+		expect(runs).toHaveLength(16)
+		for (let watch = 0; watch < 5; watch++) {
+			watching(jobWatch(), () => {
+				for (let i = 0; i < 16; i++) jobs.result(`more${watch}`, [i])
+			})
+		}
+		expect(runs).toHaveLength(64)
+	})
+
+	test('a miss held back is quiet at first, as a posted job is, and listeners hear when it stops being', () => {
+		const { jobs, runs, advance, changed } = setup({ maxWorking: 1 })
+		jobs.result('a', [])
+		expect(jobs.result('b', [])).toMatchObject({ state: 'working', job: { key: 'b[]', quiet: true } })
+		expect(runs).toHaveLength(1)
+		advance(150)
+		expect(changed.some((keys) => keys.includes('b[]'))).toBe(true)
+		expect(jobs.result('b', [])).not.toMatchObject({ job: { quiet: true } })
+	})
+})
+
+describe('Try again and the engine\'s limit', () => {
+	test('Try again on more answers than may run at once posts them as places free up', async () => {
+		const { jobs, runs, settled } = setup({ maxWorking: 2 })
+		for (const fn of ['a', 'b']) jobs.result(fn, [])
+		runs[0].reject(new MathJobError('timeout', 'x'))
+		runs[1].reject(new MathJobError('timeout', 'x'))
+		await settled()
+		jobs.result('c', [])
+		expect(runs).toHaveLength(3)
+
+		expect(jobs.retryAll()).toBe(2)
+		// One place was free: a; b waits, showing "working…" all the same.
+		expect(runs.map((run) => run.fn)).toEqual(['a', 'b', 'c', 'a'])
+		expect(jobs.result('b', [])).toMatchObject({ state: 'working' })
+		expect(jobs.result('b', [])).not.toMatchObject({ job: { quiet: true } })
+		runs[2].resolve(3)
+		await settled()
+		expect(runs.map((run) => run.fn)).toEqual(['a', 'b', 'c', 'a', 'b'])
+		expect(runs[4].timeLimitMs).toBe(20_000)
+	})
+
+	test('"Try again maths that gave up" also tries those evicted since, which may still show', async () => {
+		const { jobs, runs, settled, changed } = setup({ maxEntries: 1 })
+		const key = pendingKey(jobs.result('a', []))!
+		runs[0].reject(new MathJobError('timeout', 'x'))
+		await settled()
+		jobs.result('b', [])
+		runs[1].resolve(1)
+		await settled()
+		expect(jobs.retryAll()).toBe(1)
+		expect(changed.at(-1)).toContain(key)
+		jobs.result('a', [])
+		expect(runs[2].timeLimitMs).toBe(20_000)
+	})
 })

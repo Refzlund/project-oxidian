@@ -15,7 +15,7 @@ export function valuesFor(plugin: OxidianPlugin, service: VariablesService, note
 	const drawings = noteScan.drawings ?? []
 	const drawing = blockFrom === undefined ? drawings[0] : (drawings.find((d) => d.from === blockFrom) ?? null)
 	if (!drawing) return null
-	return drawingValues(drawing, service.evaluate(noteScan, path))
+	return drawingValues(drawing, service.evaluate(noteScan, path), (place) => service.volatileAt(path, `${drawing.to} ${place}`))
 }
 
 // Private-use characters stand in for values while Obsidian renders the Markdown, so nothing else

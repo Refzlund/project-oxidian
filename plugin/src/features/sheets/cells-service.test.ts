@@ -288,10 +288,11 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 		})
 		await ready()
 		const job = { key: 'mathjs.evaluate["2+2"]', state: 'working' as const, quiet: true }
-		expect(read('Note', 'Budget:A1')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
+		expect(read('Note', 'Budget:A1')).toEqual({ error: 'Working on the answer…', job })
 		// Never a value holding `#BUSY!`: saving would write it into `variables` as text.
-		expect(read('Note', 'Budget:A1:A2')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
-		expect(cell('Report', 'A1')).toEqual({ error: expect.stringContaining('#BUSY!'), job })
+		expect(read('Note', 'Budget:A1:A2')).toEqual({ error: 'Working on the answer…', job })
+		// Its words once, not "#BUSY! #BUSY! Working…" (the code read back into a cell was kept as words).
+		expect(cell('Report', 'A1')).toEqual({ error: 'Working on the answer…', job })
 	})
 
 	test('a note variable holding such a range is pending, so saving keeps what `variables` has stored', async () => {
@@ -300,7 +301,7 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 		const { service, ready } = setup({ Budget: { cells: { A1: '1', A2: '=MATHJS.EVALUATE("2+2")', A3: '3' } }, Note: { text } })
 		await ready()
 		const { finalValues } = service.evaluate(service.scan(text, 'Note.md'), 'Note.md')
-		expect(finalValues.get('r')).toEqual({ error: expect.stringContaining('#BUSY!'), job: expect.objectContaining({ state: 'working' }) })
+		expect(finalValues.get('r')).toEqual({ error: 'Working on the answer…', job: expect.objectContaining({ state: 'working' }) })
 		expect(nextVariables({ variables: { $r: [[1], [4], [3]], $n: 1 }, exact: { $r: '{1; 4; 3}' } }, finalValues)).toEqual({ variables: { $r: [[1], [4], [3]], $n: 2 }, exact: null })
 	})
 
@@ -330,5 +331,47 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 		await Bun.sleep(80)
 		expect(read('Note', 'Budget:A1')).toEqual({ value: '4', from: 'Budget.md' })
 		expect(cell('Report', 'A1')).toEqual({ value: '4!', from: 'Report.md' })
+	})
+
+	test('a sheet note reading another’s waiting cell gets the answer too when it was stored first', async () => {
+		// Report is calculated again before Budget has the answer: it must be calculated again after.
+		engine = mathJobsFixture()
+		const { cell, ready, service } = setup({
+			Report: { cells: { A1: '={{Budget:A1}}&"!"' } },
+			Budget: { cells: { A1: '=MATHJS.EVALUATE("2+2")' } },
+			Note: { text: '' }
+		})
+		engine.jobs.onChange((keys) => service.refresh.pending(keys))
+		await ready()
+		expect(cell('Report', 'A1')).toMatchObject({ job: { state: 'working' } })
+		await engine.answer('4')
+		await Bun.sleep(80)
+		expect(cell('Report', 'A1')).toEqual({ value: '4!', from: 'Report.md' })
+	})
+
+	test('a spreadsheet note’s workbook built again (as any note changing does) reads the same RAND: no new job', async () => {
+		// Saving its named cells changes the note too: with new random numbers it would save new values for ever.
+		engine = mathJobsFixture()
+		const { cell, ready, cells } = setup({ Budget: { cells: { A1: '=MATHJS.EVALUATE(RAND())' } }, Note: { text: '' } })
+		await ready()
+		const first = cell('Budget', 'A1')
+		cells.invalidateWorkbooks()
+		expect(cell('Budget', 'A1')).toEqual(first)
+		expect(engine.jobs.size).toBe(1)
+	})
+
+	test('a block reading a note value that waits has it when its cells are calculated again (as an embed does on answers)', async () => {
+		// The block's outside values (`resolverAt`) must read the note's evaluation from after the answer,
+		// not the one it read first.
+		engine = mathJobsFixture()
+		const text = '**$x = MATHJS.EVALUATE("2+2")**\n\n'
+		const { cells, service } = setup({ Note: { text } })
+		engine.jobs.onChange((keys) => service.refresh.pending(keys))
+		const workbook = new Workbook(spreadsheetWith({ A1: '=$x' }), cells.resolverAt('Note.md', text, text.length))
+		expect(workbook.value('s1', 0, 0)).toMatchObject({ error: '#BUSY!' })
+		await engine.answer('4')
+		await Bun.sleep(80)
+		workbook.refreshPending()
+		expect(workbook.value('s1', 0, 0)).toBe('4')
 	})
 })

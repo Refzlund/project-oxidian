@@ -1,7 +1,7 @@
 import type { MarkdownPostProcessor, MarkdownPostProcessorContext } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { isCellShaped } from '../sheets/address'
-import { evaluateNote, type Answer, type Evaluation } from './evaluate'
+import type { Answer, Evaluation } from './evaluate'
 import { findRendered, renderedEndsWith } from './query'
 import { braceTarget, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
 import {
@@ -110,7 +110,8 @@ function showWithoutPlace(
 
 	return noteText(plugin, ctx.sourcePath).then((text) => {
 		const noteScan = text === null ? null : service.scan(text, ctx.sourcePath)
-		const evaluation = noteScan ? service.evaluate(noteScan, ctx.sourcePath) : evaluateNote(emptyScan, service.contextFor(ctx.sourcePath))
+		// (Through the service even with no text: a `{{=…}}` then still reads RAND and NOW as the note's own do.)
+		const evaluation = service.evaluate(noteScan ?? emptyScan, ctx.sourcePath)
 		const places = noteScan ? bracePlaces(noteScan) : null
 		const braces: SourceBraces = {
 			braces: places?.inPlace ?? null,

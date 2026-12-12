@@ -5,6 +5,7 @@ import type { Resolver } from '../variables/expression'
 import { compilePlot, plotFigure } from './plot-model'
 import type { PlotBlockState as PlotBlockStateType } from './plot-block.svelte'
 import { parsePlotSource } from './plot-source'
+import { seededSource } from '../variables/volatile'
 
 /*
 	A plot whose curve runs a maths job for every sample (`MATHJS.EVALUATE`): sampling stops at the first
@@ -51,7 +52,10 @@ describe('a plot block', () => {
 
 	test('draws a new figure when values arrive while its last one waited; keeps one that didn’t', async () => {
 		engine = mathJobsFixture()
-		const state = new PlotBlockState(() => noNote)
+		const state = new PlotBlockState(
+			() => noNote,
+			() => () => seededSource(1, new Date(0))
+		)
 		state.source = 'y = MATHJS.EVALUATE($x)'
 		const waiting = state.figure
 		waiting.curves[0].y!(1)

@@ -41,7 +41,11 @@ export class PlotBlock extends MarkdownRenderChild {
 	) {
 		super(el)
 		const variablesOn = () => plugin.settings.data.variables.enabled
-		this.#state = new PlotBlockState((text, position) => noteDataContext(plugin.app, service, ctx.sourcePath, text, position, variablesOn()).resolverAt?.(position) ?? null)
+		this.#state = new PlotBlockState(
+			(text, position) => noteDataContext(plugin.app, service, ctx.sourcePath, text, position, variablesOn()).resolverAt?.(position) ?? null,
+			// (Also with Variables off: a plot of a maths job draws again whenever an answer arrives.)
+			(position) => (place) => service.volatileAt(ctx.sourcePath, `${position} plot ${place}`)
+		)
 		this.#state.source = source
 	}
 

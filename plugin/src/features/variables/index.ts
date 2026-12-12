@@ -60,7 +60,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 		service.invalidate()
 		refresh()
 	}
-	plugin.registerEvent(plugin.app.metadataCache.on('changed', changed))
+	registerNoteChanges(plugin, service, refresh)
 	// A referenced note or image can arrive after the reference was drawn (e.g. through sync).
 	plugin.registerEvent(
 		plugin.app.vault.on('create', () => {
@@ -81,6 +81,21 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 	})
 
 	return service
+}
+
+/**
+ * @description Any note's metadata changing drops every evaluation (values come from other notes) and
+ * re-checks open editors; RAND and NOW are drawn afresh unless only that note's saved variables changed
+ * (`VariablesService.noteChanged`). Side effects: registers the event on `plugin`.
+ * @param refresh - re-checks the open editors (debounced)
+ */
+export function registerNoteChanges(plugin: OxidianPlugin, service: VariablesService, refresh: () => void) {
+	plugin.registerEvent(
+		plugin.app.metadataCache.on('changed', (file, data, cache) => {
+			service.noteChanged(file.path, data, cache.frontmatter)
+			refresh()
+		})
+	)
 }
 
 function refreshEditors(plugin: OxidianPlugin) {

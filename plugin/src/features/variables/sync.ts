@@ -21,8 +21,12 @@ const quietPeriodMs = 3000
 
 export function registerFrontmatterSync(plugin: OxidianPlugin, service: VariablesService) {
 	const pending = new Map<string, () => void>()
-	/** Notes last saved while some of their values were still being worked out. */
-	const awaiting = new Set<string>()
+	/**
+	 * Notes last saved while some of their values were still being worked out, with the jobs those values
+	 * wait for: a spreadsheet's named cells come from outside the note's evaluation, so only their keys say
+	 * when to save again, not the notes a refresh reached.
+	 */
+	const awaiting = new Map<string, Set<string>>()
 
 	const sync = async (file: TFile, data: string, cache: CachedMetadata | null) => {
 		awaiting.delete(file.path)
@@ -39,10 +43,17 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 
 		const evaluation = service.evaluate(noteScan, file.path)
 		const finalValues = provided.size ? new Map([...evaluation.finalValues, ...provided]) : evaluation.finalValues
-		if ([...finalValues.values()].some(pendingJob)) awaiting.add(file.path)
+		const waits = new Set<string>()
+		for (const result of finalValues.values()) {
+			const job = pendingJob(result)
+			if (job) waits.add(job.key)
+		}
+		if (waits.size) awaiting.set(file.path, waits)
 		const next = nextVariables({ variables: existing, exact: existingExact }, finalValues)
 		if (!next) return
 
+		// The change this write causes is only the saved variables: it mustn't draw RAND and NOW afresh.
+		service.noteSeen(file.path, data, cache?.frontmatter)
 		// One write for both, so no reader ever sees a new `variables` beside an old `variables exact`.
 		await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
 			if (next.variables) writeMap(frontmatter, variablesProperty, next.variables)
@@ -81,9 +92,9 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 
 	// Answers arrived: save the notes that were waiting for them (every waiting note after a full refresh).
 	plugin.register(
-		service.refresh.onRefreshed((_scope, paths) => {
-			for (const path of [...awaiting]) {
-				if (paths && !paths.has(path)) continue
+		service.refresh.onRefreshed((scope) => {
+			for (const [path, waits] of [...awaiting]) {
+				if (!scope.all && ![...waits].some((key) => scope.keys.has(key))) continue
 				const file = plugin.app.vault.getFileByPath(path)
 				if (file) void syncSaved(file)
 				else awaiting.delete(path)
