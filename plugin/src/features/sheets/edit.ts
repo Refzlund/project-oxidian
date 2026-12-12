@@ -15,7 +15,7 @@
 */
 
 import { formatCell, formatRange, inRange, parseCell, parseRange, rangeOf, type CellPosition, type CellRange } from './address'
-import type { BorderSide, CellData, CellStyle, NumberFormat, SheetData, Spreadsheet } from './model'
+import { unionComments, withoutEmptyComments, type BorderSide, type CellComment, type CellData, type CellStyle, type NumberFormat, type SheetData, type Spreadsheet } from './model'
 import { bareEqualsAsText, unwrapEmphasis } from './engine/input'
 import { keepingEmphasis } from './emphasis'
 
@@ -37,6 +37,7 @@ export function hasContent(cell: CellData): boolean {
 		if (key === 'sheet' || key === 'cell' || value === undefined) continue
 		if (key === 'input' && value === '') continue
 		if ((key === 'style' || key === 'format') && typeof value === 'object' && value !== null && !Object.keys(value).length) continue
+		if (key === 'comments' && Array.isArray(value) && !value.length) continue
 		return true
 	}
 	return false
@@ -105,7 +106,8 @@ export function updateCells(
 		const after = change(before, at)
 		if (after === before) continue
 		changed = true
-		if (after && hasContent(after)) map.set(address, { ...after, sheet: sheetId, cell: address })
+		const kept = after && withoutEmptyComments(after)
+		if (kept && hasContent(kept)) map.set(address, { ...kept, sheet: sheetId, cell: address })
 		else map.delete(address)
 	}
 	if (!changed) return spreadsheet
@@ -250,8 +252,19 @@ export function setFormat(
 /** What `clearRanges` removes. */
 export type ClearWhat = 'contents' | 'formats' | 'all'
 
-/** Clears the stored cells in some ranges: what was typed (Delete), the styles and formats, or both. */
-export function clearRanges(spreadsheet: Spreadsheet, sheetId: string, ranges: readonly CellRange[], what: ClearWhat): Spreadsheet {
+/**
+ * Clears the stored cells in some ranges: what was typed (Delete), the styles and formats, or both.
+ * Comments stay through clearing contents or formats; clearing all removes them too, which leaves
+ * their threads detached, unless `keepComments` (the fill handle dragged back, which clears cells it
+ * never filled).
+ */
+export function clearRanges(
+	spreadsheet: Spreadsheet,
+	sheetId: string,
+	ranges: readonly CellRange[],
+	what: ClearWhat,
+	options: { keepComments?: boolean } = {}
+): Spreadsheet {
 	let changed = false
 	const cells: CellData[] = []
 	for (const cell of spreadsheet.cells) {
@@ -261,7 +274,10 @@ export function clearRanges(spreadsheet: Spreadsheet, sheetId: string, ranges: r
 			continue
 		}
 		changed = true
-		if (what === 'all') continue
+		if (what === 'all') {
+			if (options.keepComments && cell.comments?.length) cells.push({ sheet: cell.sheet, cell: cell.cell, comments: cell.comments })
+			continue
+		}
 		const next: CellData = { ...cell }
 		if (what === 'contents') delete next.input
 		else {
@@ -290,16 +306,29 @@ export function overlaps(a: CellRange, b: CellRange): boolean {
 
 /**
  * Merges each range of two or more cells into one. Merges the new ones overlap are undone, and, as in
- * Sheets, only the top-left cell keeps what was typed: the other cells' inputs are cleared.
+ * Sheets, only the top-left cell keeps what was typed: the other cells' inputs are cleared. Their
+ * comments move onto the top-left cell, which a merge's comments anchor to, as its style does.
  */
 export function mergeCells(spreadsheet: Spreadsheet, sheetId: string, ranges: readonly CellRange[]): Spreadsheet {
 	const wanted = ranges.filter((r) => r.start.row !== r.end.row || r.start.col !== r.end.col)
 	if (!wanted.length) return spreadsheet
-	const covered = [...positionsIn(wanted)].filter((at) => !wanted.some((r) => r.start.row === at.row && r.start.col === at.col))
-	const cleared = updateCells(spreadsheet, sheetId, covered, (cell) => {
-		if (!cell?.input) return cell
+	const isTopLeft = (at: CellPosition) => wanted.some((r) => r.start.row === at.row && r.start.col === at.col)
+	const lines = cellMap(spreadsheet, sheetId)
+	const arriving = new Map<string, CellComment[]>()
+	for (const range of wanted) {
+		const moved = [...positionsIn([range])].filter((at) => !isTopLeft(at)).flatMap((at) => lines.get(formatCell(at))?.comments ?? [])
+		if (moved.length) arriving.set(formatCell(range.start), [...(arriving.get(formatCell(range.start)) ?? []), ...moved])
+	}
+
+	const cleared = updateCells(spreadsheet, sheetId, positionsIn(wanted), (cell, at) => {
+		if (isTopLeft(at)) {
+			const comments = arriving.get(formatCell(at))
+			return comments ? { ...(cell ?? { sheet: sheetId, cell: formatCell(at) }), comments: unionComments(cell?.comments, comments) } : cell
+		}
+		if (!cell?.input && !cell?.comments) return cell
 		const next = { ...cell }
 		delete next.input
+		delete next.comments
 		return next
 	})
 	return updateSheet(cleared, sheetId, (sheet) => {

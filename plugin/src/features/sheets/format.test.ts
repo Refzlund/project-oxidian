@@ -378,3 +378,30 @@ describe('values section', () => {
 		expect(valuesSection(sample(), display, usedRange)).toBe(valuesSection(sample(), display, usedRange))
 	})
 })
+
+describe('cell comments in the block', () => {
+	const commented = (): Spreadsheet => {
+		const s = emptySpreadsheet()
+		s.cells = [
+			// Keys out of order, as an edit may leave them.
+			{ comments: [{ thread: 'k3a9x2m1', x: ['right', -14], y: ['top', 6] }, { thread: 'q9w3e7rt' }], style: { bold: true }, input: '1200', cell: 'B3', sheet: 's1' },
+			{ sheet: 's1', cell: 'C1', comments: [{ thread: 'only', future: 1 }] }
+		]
+		return s
+	}
+
+	test('come after style, in a stable order', () => {
+		const text = serializeSheet(commented())
+		expect(text).toContain(
+			'{"sheet":"s1","cell":"B3","input":"1200","style":{"bold":true},"comments":[{"thread":"k3a9x2m1","x":["right",-14],"y":["top",6]},{"thread":"q9w3e7rt"}]}'
+		)
+		expect(text).toContain('{"sheet":"s1","cell":"C1","comments":[{"thread":"only","future":1}]}')
+	})
+
+	test('round trip unchanged, a line holding only comments and unknown keys included', () => {
+		const text = serializeSheet(commented())
+		const read = parseSheet(text)
+		expect(read.cells.find((c) => c.cell === 'C1')?.comments).toEqual([{ thread: 'only', future: 1 }])
+		expect(serializeSheet(read)).toBe(text)
+	})
+})

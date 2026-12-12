@@ -11,7 +11,8 @@ import type { CellData, NamedRangeData, SheetChartData, SheetData, SheetHeader, 
  * cell's `style` and `format`, a sheet's column widths (`cols`), row heights (`rows`) and filter (its
  * range, and each column's filter), and each top-level key of a chart's `definition`. A chart's
  * `anchor` (where it sits and how big it is) is one
- * field.
+ * field. A cell's `comments` is a list merged entry by entry, keyed by thread id, by the same rules as
+ * records, so two people placing threads on one cell at once both keep theirs; an emptied list is dropped.
  *
  * - Changed on one side only: that side's version.
  * - Changed on both: each field takes the side that changed it. A field both sides changed differently
@@ -59,12 +60,24 @@ function pick(base: unknown, ours: unknown, theirs: unknown): Merged<unknown> {
 	return { value: ours, conflict: true }
 }
 
+/** Whether a value is a list of records whose `key` field is a string, such as a cell's `comments`. */
+const isKeyedList = (value: unknown, key: string): value is Json[] =>
+	Array.isArray(value) && value.every((entry) => isRecord(entry) && typeof entry[key] === 'string')
+
 /**
  * A record merged field by field. Fields named in `nested` merge one level deeper, key by key, when
  * they are objects; a nested object left empty by the merge is dropped unless both sides still have it.
  * A dotted name (`filter.columns`) goes one level further inside a field that is itself nested.
+ * Fields named in `keyed` are lists of records merged entry by entry (`mergeKeyed`), each keyed by the
+ * field the map names; a list left empty is dropped. A list that isn't such records merges as one value.
  */
-function mergeFields(base: Json, ours: Json, theirs: Json, nested: ReadonlySet<string> = new Set()): Merged<Json> {
+function mergeFields(
+	base: Json,
+	ours: Json,
+	theirs: Json,
+	nested: ReadonlySet<string> = new Set(),
+	keyed: ReadonlyMap<string, string> = new Map()
+): Merged<Json> {
 	const out: Json = {}
 	let conflict = false
 	const keys = new Set([...Object.keys(ours), ...Object.keys(theirs), ...Object.keys(base)])
@@ -72,6 +85,15 @@ function mergeFields(base: Json, ours: Json, theirs: Json, nested: ReadonlySet<s
 		const b = base[key]
 		const o = ours[key]
 		const t = theirs[key]
+		const entryKey = keyed.get(key)
+		if (entryKey && [b, o, t].every((v) => v === undefined || isKeyedList(v, entryKey))) {
+			const lists = [b, o, t].map((v) => (v ?? []) as Json[])
+			const entryConflicts: string[] = []
+			const merged = mergeKeyed(lists[0], lists[1], lists[2], (entry) => entry[entryKey] as string, () => key, noNested, entryConflicts)
+			conflict ||= entryConflicts.length > 0
+			if (merged.length) out[key] = merged
+			continue
+		}
 		const deeper = nested.has(key) && [b, o, t].every((v) => v === undefined || isRecord(v)) && (isRecord(o) || isRecord(t))
 		if (deeper) {
 			const prefix = `${key}.`
@@ -101,7 +123,8 @@ function mergeKeyed<T extends object>(
 	keyOf: (record: T) => string,
 	label: (record: T) => string,
 	nested: ReadonlySet<string>,
-	conflicts: string[]
+	conflicts: string[],
+	keyed: ReadonlyMap<string, string> = new Map()
 ): T[] {
 	const byKey = (records: readonly T[]) => {
 		const map = new Map<string, Json>()
@@ -119,7 +142,7 @@ function mergeKeyed<T extends object>(
 		const ov = o.get(key)
 		const tv = t.get(key)
 		if (ov && tv) {
-			const merged = mergeFields(bv ?? {}, ov, tv, nested)
+			const merged = mergeFields(bv ?? {}, ov, tv, nested, keyed)
 			if (merged.conflict) conflicts.push(label(merged.value as T))
 			out.push(merged.value as T)
 			continue
@@ -145,6 +168,8 @@ function mergeKeyed<T extends object>(
  */
 const sheetNested = new Set(['cols', 'rows', 'filter', 'filter.columns'])
 const cellNested = new Set(['style', 'format'])
+/** A cell's `comments`, merged per thread. */
+const cellKeyed = new Map([['comments', 'thread']])
 const chartNested = new Set(['definition'])
 const noNested = new Set<string>()
 
@@ -152,7 +177,7 @@ const noNested = new Set<string>()
 export function mergeSheets(base: Spreadsheet, ours: Spreadsheet, theirs: Spreadsheet): SheetMergeResult {
 	const conflicts: string[] = []
 
-	const cells = mergeKeyed<CellData>(base.cells, ours.cells, theirs.cells, (c) => `${c.sheet}!${c.cell}`, (c) => `cell ${c.sheet}!${c.cell}`, cellNested, conflicts)
+	const cells = mergeKeyed<CellData>(base.cells, ours.cells, theirs.cells, (c) => `${c.sheet}!${c.cell}`, (c) => `cell ${c.sheet}!${c.cell}`, cellNested, conflicts, cellKeyed)
 	const charts = mergeKeyed<SheetChartData>(base.charts, ours.charts, theirs.charts, (c) => c.chart, (c) => `chart ${c.chart}`, chartNested, conflicts)
 	const names = mergeKeyed<NamedRangeData>(base.names, ours.names, theirs.names, (n) => n.name.toLowerCase(), (n) => `name ${n.name}`, noNested, conflicts)
 	let sheets = mergeKeyed<SheetData>(base.sheets, ours.sheets, theirs.sheets, (s) => s.sheet, (s) => `sheet ${s.sheet}`, sheetNested, conflicts)
