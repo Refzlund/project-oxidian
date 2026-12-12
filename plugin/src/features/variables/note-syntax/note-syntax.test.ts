@@ -105,16 +105,24 @@ describe('array literals', () => {
 		expect(calc('{1, 2; 3}')).toEqual({ error: 'Function ARRAY_COL parameter 2 has mismatched column size. Expected: 2. Actual: 1.' })
 	})
 
-	test('arithmetic works element by element, as in Sheets, never on the text of the whole list', () => {
+	test('arithmetic works element by element, as in Sheets, unless text is on either side', () => {
 		expect(calc('{1, 2} + 1')).toEqual({ value: [[2, 3]] })
 		expect(calc('{1, 2} + {3, 4}')).toEqual({ value: [[4, 6]] })
 		expect(calc('{1, 2} * 2')).toEqual({ value: [[2, 4]] })
 		expect(calc('-{1, 2}')).toEqual({ value: [[-1, -2]] })
+		// Text on either side keeps what it meant before: `+` joins the whole list, any other operator fails.
+		expect(calc('"Scores: " + $list', { list: [1, 2, 3] })).toEqual({ value: 'Scores: 1, 2, 3' })
+		expect(calc('$list + " points"', { list: [1, 2, 3] })).toEqual({ value: '1, 2, 3 points' })
+		expect(calc('"5" + {1, 2}')).toEqual({ value: '51, 2' })
+		expect(calc('"x" * $list', { list: [1, 2, 3] })).toEqual({ error: 'Not a number: x' })
 		// Comparisons keep note maths' rule: a list has no order.
 		expect(calc('{1, 2} < 2')).toEqual({ error: "Can't compare 1, 2" })
 		// The smaller is stretched over the larger; a list from a property works alike.
 		expect(calc('{1, 2} + {10; 20}')).toEqual({ value: [[11, 12], [21, 22]] })
 		expect(calc('$list * 2', { list: [1, 2, 3] })).toEqual({ value: [[2, 4, 6]] })
+		expect(calc('$list + 1', { list: [1, 2, 3] })).toEqual({ value: [[2, 3, 4]] })
+		// A list's text element joins in its own place, as `"a" + 1` joins.
+		expect(calc('{1, "a"} + 1')).toEqual({ value: [[2, 'a1']] })
 		// An element's error stays in its place, as in the array.
 		expect(calc('{1, 0} / 0')).toMatchObject({ value: [[{ error: '#DIV/0!', message: 'Division by zero' }, { error: '#DIV/0!' }]] })
 		expect(calc('{1, 2, 3} + {1, 2}')).toMatchObject({ value: [[2, 4, { error: '#N/A' }]] })

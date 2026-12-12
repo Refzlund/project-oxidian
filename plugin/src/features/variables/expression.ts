@@ -168,14 +168,26 @@ export function evaluate(node: Node, resolver: Resolver): Result {
 			const right = evaluate(node.right, resolver)
 			if ('error' in right) return right
 			// Arithmetic on a list or array works element by element, as in Sheets (`{1, 2} + 1` is `{2, 3}`;
-			// Math Q8), never on the text of the whole list: `{1, 2} + 1` once joined into `1, 21`. A comparison
-			// keeps note maths' own rule: a list has no order, so comparing one is an error (`compareValues`).
-			if (!comparisons.has(node.op) && (Array.isArray(left.value) || Array.isArray(right.value))) {
+			// Math Q8), never on the text of the whole list: `{1, 2} + 1` once joined into `1, 21`. Two cases
+			// keep what they meant before F4, as only a wrong old answer may change (Math Q10): with text on
+			// either side, `+` joins the whole list as text (`"Scores: " + $list` is `Scores: 1, 2, 3`) and any
+			// other operator is the error it was; and a comparison is an error, as a list has no order.
+			if (elementByElement(node.op, left.value, right.value)) {
 				return elementwise([left.value, right.value], ([a, b]) => binaryValue(node.op, a, b))
 			}
 			return binaryValue(node.op, left.value, right.value)
 		}
 	}
+}
+
+/**
+ * Whether a binary operator works on its operands element by element: one is a list or array, neither is
+ * text, and the operator is arithmetic, not a comparison. A list's own text elements still join in their
+ * place (`{1, "a"} + 1` is `2, a1`), as `+` joins a text and a number.
+ */
+function elementByElement(op: string, left: unknown, right: unknown): boolean {
+	if (comparisons.has(op) || typeof left === 'string' || typeof right === 'string') return false
+	return Array.isArray(left) || Array.isArray(right)
 }
 
 /** `-value` or `+value` by note rules, for one value (`elementwise` hands over a list's elements one by one). */

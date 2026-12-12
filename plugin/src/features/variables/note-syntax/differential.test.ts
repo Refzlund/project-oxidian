@@ -12,8 +12,8 @@
 
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
 	  holds an array literal (`{1, 2}`) or an equation (`==` in an argument of a function that reads
-	  trees); and a value, the text read alike, where an operator meets a list (`$list * 2`), which now
-	  works element by element. In a note, a value may also change because a variable it reads did.
+	  trees); and a value, the text read alike, where an arithmetic operator meets a list with no text on
+	  the other side (`$list * 2`), which now works element by element. In a note, a value may also change because a variable it reads did.
 	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
@@ -314,8 +314,9 @@ function hasNewCharacters(text: string): boolean {
 function explained(text: string, before: Reading, after: Reading, parse: (text: string) => Node | null = parseStrict): boolean {
 	const node = parse(text)
 	if (before.parsed) {
-		// The same text, read alike: only its value may differ, and only where an operator meets a list or
-		// array, which now works element by element (`$list * 2`) instead of failing or joining text.
+		// The same text, read alike: only its value may differ, and only where an arithmetic operator meets a
+		// list or array and no text, which now works element by element (`$list * 2`) instead of failing or
+		// joining text.
 		const sameReading = before.maths === after.maths && Bun.deepEquals(before.tree, after.tree, true) && Bun.deepEquals(before.facts, after.facts, true)
 		return sameReading && node !== null && operatesOnList(node, resolver)
 	}
@@ -324,14 +325,22 @@ function explained(text: string, before: Reading, after: Reading, parse: (text: 
 	return !before.maths && hasNewCharacters(text)
 }
 
-/** Whether a tree applies a sign or a binary operator to a value that is a list or an array. */
+/**
+ * Whether a tree applies a sign or an arithmetic operator to a list or array with no text on the other
+ * side: exactly where `expression.ts` now works element by element. With text on a side (`"Scores: " +
+ * $list`) or a comparison the old answer stands, so a difference there is never explained.
+ */
 function operatesOnList(node: Node, values: Resolver): boolean {
-	const isList = (part: Node) => {
+	const valueOf = (part: Node) => {
 		const result = evaluate(part, values)
-		return 'value' in result && Array.isArray(result.value)
+		return 'value' in result ? result.value : undefined
 	}
-	if (node.type === 'unary' && isList(node.operand)) return true
-	if (node.type === 'binary' && (isList(node.left) || isList(node.right))) return true
+	if (node.type === 'unary' && Array.isArray(valueOf(node.operand))) return true
+	if (node.type === 'binary' && !['<', '<=', '>', '>=', '<>'].includes(node.op)) {
+		const [left, right] = [valueOf(node.left), valueOf(node.right)]
+		const text = typeof left === 'string' || typeof right === 'string'
+		if (!text && (Array.isArray(left) || Array.isArray(right))) return true
+	}
 	return childNodes(node).some((child) => operatesOnList(child, values))
 }
 
@@ -366,8 +375,8 @@ function unexplainedDifferences(inputs: readonly string[], parse?: (text: string
 	      Comparing whole notes
 	──────────────────────────────
 	Each statement, calculation and reference is compared with the one at the same place. One that is
-	new or changed must hold the new notation; a value that changed must hold it too, or apply an operator
-	to a list (now element by element), or read a variable whose value changed at that place.
+	new or changed must hold the new notation; a value that changed must hold it too, or apply arithmetic
+	to a list with no text (now element by element), or read a variable whose value changed at that place.
 */
 
 /** What a note reads from outside: a property is 5, any other note's value missing. */

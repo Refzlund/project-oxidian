@@ -5,8 +5,9 @@
 	`{1, 2; 3, 4}`, as `=` formulas write it (Math Q8): `,` separates the elements of a row, `;` starts
 	the next row. The array itself is stacked as a formula's is (`stackArray`), so `{1, 2; 3, 4}` is the
 	same 2×2 in both dialects. What note maths then does with it follows note rules (`expression.ts`):
-	arithmetic works element by element (`{1, 2} * 2` is `{2, 4}`; `+` joins text per element), and a
-	comparison is an error, as for any list in a note ("a list has no order").
+	arithmetic works element by element (`{1, 2} * 2` is `{2, 4}`; a text element joins in its place,
+	`{1, "a"} + 1` is `2, a1`), but with text on either side `+` joins the whole list as before F4
+	(`"Scores: " + $list`), and a comparison is an error, as for any list in a note ("a list has no order").
 
 	→ GOTCHA: `{{` is never two array openings: it starts a `{{…}}` reference, and one that doesn't close
 	  stays no maths, as before arrays (and as `=` formulas read `{{` too): an array starting with a
