@@ -14,6 +14,7 @@
 import { complexFunctions } from '../../../math/functions/complex'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
+import { linearFunctions } from '../../../math/functions/linear'
 import { arrayFunctions } from './array'
 import { conditionalFunctions } from './conditional'
 import { convertFunctions } from './convert'
@@ -66,7 +67,8 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 		...leastSquaresFunctions,
 		...matrixFunctions,
 		...exactlyFunctions,
-		...complexFunctions
+		...complexFunctions,
+		...linearFunctions
 	])
 )
 

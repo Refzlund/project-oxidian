@@ -179,6 +179,21 @@ describe('the written package', () => {
 		expect(sheet).not.toContain('EXACTLY')
 	})
 
+	test('matrix formulas: MUNIT carries Excel 2013’s prefix, the maths names Excel lacks go out as values', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'A1', input: '=MUNIT(2)' },
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'D1', input: '=MDETERM({1,2;3,4})' },
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'D2', input: '=DET({1,2;3,4})' },
+			{ sheet: spreadsheet.sheets[0].sheet, cell: 'D3', input: '=EIGENVALUES({2,0;0,3})' }
+		]
+		const sheet = strFromU8(unzipSync(roundTrip(spreadsheet).written.bytes)['xl/worksheets/sheet1.xml'])
+		expect(sheet).toContain('_xlfn.MUNIT(2)')
+		expect(sheet).toContain('MDETERM({1,2;3,4})')
+		expect(sheet).not.toContain('DET({')
+		expect(sheet).not.toContain('EIGENVALUES')
+	})
+
 	test('newer functions carry Excel’s prefix', () => {
 		const files = unzipSync(roundTrip(richSpreadsheet()).written.bytes)
 		const sheet = strFromU8(files['xl/worksheets/sheet1.xml'])
