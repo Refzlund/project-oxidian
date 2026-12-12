@@ -48,7 +48,7 @@ import { calculateLatex } from '../../variables/latex/calculate'
 import { toEngineValue } from '../../variables/spreadsheet-functions'
 import { busyError, type BusyError } from '../model'
 import { functionDefinitions } from './functions/registry'
-import { keptAsText, readLiteral, unwrapEmphasis } from './input'
+import { readLiteral, unwrapEmphasis } from './input'
 import { parseLiteral, type Literal } from './literal'
 import type { Value } from './values'
 
@@ -111,7 +111,8 @@ const namedFunction = /\\operatorname\s*\{\s*([A-Za-z][A-Za-z0-9.]*)\s*\}/g
  * @param input - the cell's input as stored
  */
 export function isTypedFormula(input: string | undefined): boolean {
-	if (!input?.includes('operatorname') || keptAsText(input)) return false
+	// (A leading `'` keeps it text: `'$…$` is no whole formula to `wholeMaths`.)
+	if (!input?.includes('operatorname')) return false
 	const { start, end } = unwrapEmphasis(input)
 	const latex = wholeMaths(input.slice(start, end).trim())
 	if (latex === null) return false

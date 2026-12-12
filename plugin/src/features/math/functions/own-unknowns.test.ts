@@ -96,8 +96,10 @@ describe('a function’s unknown is its own, below an assignment of the same nam
 		expect(await below('D(SUBS($x * $y, $y, 3), $x)')).toBe('3')
 	})
 
-	test('a nested function binds its own name inside the outer one', async () => {
+	test('a nested function binds its own name inside the outer one; its bound is still the note’s', async () => {
 		expect(await answer('**$y = 5**\n\nINTEGRAL(INTEGRAL($x * $y, $y, 0, 1), $x, 0, 1) =')).toBe('1/4')
+		// The inner bound $y is the note's 2: the inner integral is 2 $x, the outer 1.
+		expect(await answer('**$y = 2**\n\nINTEGRAL(INTEGRAL($x * $y, $y, 0, $y), $x, 0, 1) =')).toBe('1')
 	})
 
 	test('the unknown must still be written as a $name', async () => {
@@ -107,6 +109,8 @@ describe('a function’s unknown is its own, below an assignment of the same nam
 	test('in a `=` formula and in a cell: the function’s own unknown, the note’s value elsewhere', async () => {
 		expect(await answer('**$x = 2**\n\n=D($x^3, $x, 1, $x)')).toBe('12')
 		expect(await answer('**$x = 2**\n\n=D($x^3, $x)')).toBe('3 $x^2')
+		// A function reading trees inside it sees the unknown in a formula too.
+		expect(await answer('**$x = 2**\n\n=D(SIMPLIFY($x^2 + $x^2), $x)')).toBe('4 $x')
 		// A sheet in a note whose $x is 2: the formulas' own $x, and the note's 2 for the point.
 		const external = { variable: (name: string) => (name === 'x' ? 2 : undefined), reference: () => null }
 		const book = workbookWith({ A1: '=SOLVE($x^2==9,$x)', C1: '=D($x^3,$x)', D1: '=D($x^3,$x,1,$x)' }, { external })
