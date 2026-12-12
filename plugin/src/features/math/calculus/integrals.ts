@@ -15,9 +15,11 @@
 	  missed a narrow peak (`e^(-(x - 1000)²)` over ℝ reads as 0 to it).
 	→ KEY: with no exact answer to compare with, a quadrature that saw only zeros, or came out too small to
 	  tell from 0, is refused (`missedPeakReason`): that is what a missed peak looks like.
-	→ NOTE: a multiple integral whose inner peak moves with the outer unknown (`e^(-(x - 1000 y)²)`) is not
-	  caught: each inner quadrature sees the peak at some y and only zeros at others, as the tails of
-	  `e^(-x² - y²)` do, and nothing tells the two apart.
+	→ KEY: a multiple integral worked out numerically is refused when an integral inside it runs to ±∞
+	  (`innerRunsToInfinity`). There a peak that moves with the outer unknown (`e^(-(x - 1000 y)²)`) is seen
+	  by the inner quadrature at some y and missed at others, exactly as the tails of `e^(-x² - y²)` are 0
+	  far out, and nothing tells the two apart, so ∫∫ e^(-x² - y²) over the plane is refused with it. Over
+	  finite inner ranges the inner quadrature is trusted, as a single one is.
 	→ KEY: with an unknown in the integrand or a bound (`INTEGRAL($x, $x, 0, $a)`) the answer can only be the
 	  exact one; it is checked against quadrature at sample values of the unknowns and refused if it can't
 	  be confirmed at any.
@@ -137,6 +139,9 @@ export function definiteIntegral(port: NerdamerPort, tree: SymNode, variable: st
 function numericBounds(port: NerdamerPort, tree: SymNode, variable: string, from: Bound, to: Bound, exactly: boolean): CalculusAnswer {
 	const a = boundNumber(from)
 	const b = boundNumber(to)
+	if (innerRunsToInfinity(tree)) {
+		throw new Refused('An integral inside this one runs to ∞ and can only be worked out numerically, where a narrow peak that moves with the outer unknown can be missed, so it isn’t worked out.')
+	}
 	const inner: InnerIntegrals = []
 	const f = compileReal(tree, [variable], inner)
 	const along = (x: number) => f([x])
@@ -186,10 +191,28 @@ function quadratureFailure(result: Quadrature, variable: string): CalculusAnswer
 
 /** A bound's number: ±Infinity, or a constant tree's value. @throws Refused when it has none */
 function boundNumber(bound: Bound): number {
-	if (bound.type === 'value' && typeof bound.value === 'number' && !Number.isFinite(bound.value)) return bound.value
+	if (isInfinite(bound)) return bound.value
 	const value = compileReal(bound, [])([])
 	if (Number.isNaN(value)) throw new Refused('A bound of the integral has no real value.')
 	return value
+}
+
+/** Whether a bound is ±∞, as the function layer writes it (`withInfiniteBounds` in `functions/calculus.ts`). */
+const isInfinite = (bound: Bound): bound is Bound & { type: 'value'; value: number } => bound.type === 'value' && typeof bound.value === 'number' && !Number.isFinite(bound.value)
+
+/**
+ * @description Whether an integral kept inside the tree to be worked out numerically (left by `resolveKept`),
+ * at any depth, has a bound at ±∞ (see the header).
+ */
+function innerRunsToInfinity(node: SymNode): boolean {
+	if (node.type === 'call' && isKeptIntegral(node)) {
+		const [integrand, , from, to] = node.args
+		return isInfinite(from) || isInfinite(to) || [integrand, from, to].some(innerRunsToInfinity)
+	}
+	if (node.type === 'unary') return innerRunsToInfinity(node.operand)
+	if (node.type === 'binary') return innerRunsToInfinity(node.left) || innerRunsToInfinity(node.right)
+	if (node.type === 'call') return node.args.some(innerRunsToInfinity)
+	return false
 }
 
 /** An exact definite integral, with the antiderivative it was worked out from. */
