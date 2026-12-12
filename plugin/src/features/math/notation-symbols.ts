@@ -46,7 +46,8 @@ const greekNames: [name: string, letter: string][] = [
 	['beta', 'β'],
 	['gamma', 'γ'],
 	['delta', 'δ'],
-	['epsilon', 'ε'],
+	// `\epsilon` is the lunate ϵ; the open ε is `\varepsilon`.
+	['epsilon', 'ϵ'],
 	['zeta', 'ζ'],
 	['eta', 'η'],
 	['theta', 'θ'],

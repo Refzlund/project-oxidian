@@ -2,6 +2,7 @@ import { editorLivePreviewField, Notice, Platform, type Editor } from 'obsidian'
 import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type OxidianPlugin from '../../main'
+import { configureClipboard } from './clipboard'
 import { configureTyping } from './conversions'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
@@ -52,6 +53,7 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 			const runtime = await loadMathRuntime(() => import('mathlive'), { fontCss, staticCss, editorCss: mathsEditorCss })
 			plugin.register(() => runtime.dispose())
 			runtime.configureField((field) => configureTyping(field, new Set(plugin.settings.data.math.conversionsOff)))
+			runtime.configureField(configureClipboard)
 			// Only a phone shows the maths keyboard (`mathVirtualKeyboardPolicy`), so only a phone sets it up.
 			if (Platform.isPhone) {
 				const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
