@@ -25,6 +25,7 @@ import { answerToWrite, answerValueText } from './render'
 import type { Query } from './scan'
 import { blockEnd, stepsInsert } from './steps-command'
 import { latexToWrite } from './typeset'
+import { answerChange } from './latex/calculate'
 
 /** Where an answer's calculation is, in a text that can be changed: a note, or a drawing's text. */
 export interface AnswerPlace {
@@ -107,7 +108,8 @@ export function answerInsertChange(answer: Answer, place: AnswerPlace, asLatex: 
 	const line = text.slice(lineFrom, lineEnd === -1 ? text.length : lineEnd)
 	const latex = asLatex && !inCode ? latexToWrite(answer) : null
 	const insert = latex ?? answerToWrite(answer, text.slice(lineFrom, query.answerAt), paragraphAbove(linesAbove(text, lineFrom), line), inCode)
-	return insert === null ? null : { from: query.answerAt, to: query.answerAt, insert }
+	// (A formula asking with its own `=`, `$\frac12=$`, has that `=` moved out: `answerChange`.)
+	return insert === null ? null : answerChange(query, insert, text)
 }
 
 /** How many lines above a line are read for its paragraph, as Live Preview reads them (`live-preview.ts`). */

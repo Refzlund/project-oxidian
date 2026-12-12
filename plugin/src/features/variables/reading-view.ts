@@ -80,10 +80,11 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		if (showAnswers) {
 			// Formulas without a closing `=` are found by their text; everything else ends in `=`. Both are found
 			// in the rendered lines before any is changed, then changed from the end back (see rendered-lines.ts).
-			const inText = sectionAnswers.filter(({ query }) => !query.inCode && !query.latex)
+			const holdsMaths = ({ query }: Answer) => !!query.latex || !!query.maths
+			const inText = sectionAnswers.filter((answer) => !answer.query.inCode && !holdsMaths(answer))
 			// First: their answers are then left out of the rendered lines read next (`skipSelector`).
 			const sectionMaths = (noteScan.maths ?? []).filter((region) => region.from >= from && region.from < to)
-			mathsAnswers(el, sectionMaths, sectionAnswers.filter(({ query }) => query.latex), math.typesetAnswers)
+			mathsAnswers(el, sectionMaths, sectionAnswers.filter(holdsMaths), math.typesetAnswers, info.text)
 			const lines = renderedLines(el, skipSelector)
 			applyEdits(lines, [
 				...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals), math.typesetAnswers),
@@ -186,30 +187,45 @@ function answerAfterEquals(answer: Answer, mode: TypesetMode): HTMLElement[] {
 	return elements
 }
 
-// Rendered text right after maths asking for its answer: an `=`, then nothing more on its line.
-const asksAfterMaths = /^[^\S\n]*=[^\S\n]*(?:\n|$)/
+/** Text as rendering may show it: without spacing, the `*` and `_` Markdown turns into formatting, and the `\` before `$`. */
+const squeezed = (text: string) => text.replace(/\\\$/g, '$').replace(/[\s*_]+/g, '')
 
 /**
- * Answers to maths regions (`$\frac12$ =`, [[Calculate LaTeX formulas]]): each goes after the `=` that
- * follows its drawn maths. Reading view keeps no LaTeX to match them by, so the section's drawn maths are
- * paired in order with its maths regions, and only when there are as many of each: a wrong answer beside a
+ * Answers to maths regions (`$\frac12$ =`, `$\frac12=$`, [[Calculate LaTeX formulas]]) and to calculations with
+ * formulas inside them (`$\frac12$ + 1 =`): each goes after its `=`, found after the drawn maths of its region
+ * (a calculation's last formula), where the rendered text there up to the line's end is what the note holds
+ * between that maths and the `=`. Reading view keeps no LaTeX to match them by, so the section's drawn maths
+ * are paired in order with its maths regions, and only when there are as many of each: a wrong answer beside a
  * formula is worse than none.
  * @param regions - the section's maths regions (`Scan.maths`), in order
- * @param answers - the section's answers to maths regions
+ * @param answers - the section's answers to maths regions and to calculations holding formulas
+ * @param noteText - the note's text, which the regions' and answers' places are in
  */
-function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[], mode: TypesetMode) {
+function mathsAnswers(el: HTMLElement, regions: MathsRegion[], answers: Answer[], mode: TypesetMode, noteText: string) {
 	if (!answers.length) return
 	// Maths inside maths is part of it; an embed's maths is its own sections'.
 	const drawn = [...el.querySelectorAll('.math')].filter((maths) => !maths.parentElement?.closest('.math, .internal-embed, .markdown-embed'))
 	if (drawn.length !== regions.length) return
 
 	for (const answer of answers) {
-		const after = drawn[regions.findIndex((region) => region.from === answer.query.start)]?.nextSibling
-		// A text node (`Node.TEXT_NODE`) with the `=` and nothing more on its line.
-		if (after?.nodeType !== 3 || !asksAfterMaths.test((after as Text).data)) continue
+		const { query } = answer
+		const index = regions.findIndex(({ from }) => from === (query.maths?.at(-1)?.from ?? query.start))
+		const region = regions[index]
+		const maths = drawn[index]
+		if (!region || !maths) continue
+		const wanted = squeezed(noteText.slice(region.to, query.end))
+		const after = maths.nextSibling
+		// A text node (`Node.TEXT_NODE`) holding what comes up to the `=`, and nothing more on its line; or, for a
+		// formula with its own `=`, nothing at all after the maths.
+		if (after?.nodeType !== 3) {
+			if (wanted === '') maths.after(...answerAfterEquals(answer, mode))
+			continue
+		}
 		const node = after as Text
+		const lineText = node.data.split('\n')[0]
+		if (squeezed(lineText) !== wanted) continue
 		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
-		const at = node.data.indexOf('=') + 1
+		const at = wanted === '' ? 0 : lineText.lastIndexOf('=') + 1
 		applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
 	}
 }

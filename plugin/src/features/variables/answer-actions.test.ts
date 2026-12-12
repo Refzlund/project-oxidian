@@ -99,7 +99,9 @@ describe('a number', () => {
 
 	test('a LaTeX formula: inserted as text or as LaTeX', async () => {
 		const menu = await menuOf('$\\frac{1}{2} + \\frac{1}{3}$ =')
-		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Copy the value'])
+		// "Toggle exact answer" reaches a formula, so the menu shows it as a fraction too.
+		expect(menu.labels).toEqual(['Insert the answer', 'Insert the answer as LaTeX', 'Show as a fraction', 'Copy the value'])
+		expect(menu.after('exact')).toBe('$\\operatorname{EXACTLY}\\left(\\frac{1}{2} + \\frac{1}{3}\\right)$ =')
 		expect(menu.after('insert')).toBe('$\\frac{1}{2} + \\frac{1}{3}$ = 0.833333333333')
 		const exact = await menuOf('$\\operatorname{EXACTLY}(\\frac{1}{2} + \\frac{1}{3})$ =')
 		expect(exact.after('insert-latex')).toBe('$\\operatorname{EXACTLY}(\\frac{1}{2} + \\frac{1}{3})$ = $\\frac{5}{6}$')
@@ -190,5 +192,20 @@ describe('an answer with steps', () => {
 		const menu = await menuOf('EXPAND(($x + 2)^2) =', { writesBlocks: false })
 		expect(menu.labels).toContain('Show the steps')
 		expect(menu.labels).not.toContain('Write the steps into the note')
+	})
+})
+
+describe('formulas (`latex/calculate.ts`)', () => {
+	test('a formula asking with its own =: the answer is inserted after it, the = moved out', async () => {
+		const menu = await menuOf('Half: $\\frac13 + \\frac16=$')
+		expect(menu.after('insert')).toBe('Half: $\\frac13 + \\frac16$ = 0.5')
+		expect(menu.after('insert-latex')).toBe('Half: $\\frac13 + \\frac16$ = $0.5$')
+		expect(menu.after('exact')).toBe('Half: $\\operatorname{EXACTLY}\\left(\\frac13 + \\frac16\\right)=$')
+	})
+
+	test('a calculation holding a formula: shown as a fraction, worked out with its formula where the edit puts it', async () => {
+		const menu = await menuOf('$\\frac13$ + 1/6 =')
+		expect(menu.action('exact')?.label).toBe('Show as a fraction')
+		expect(menu.after('exact')).toBe('EXACTLY($\\frac13$ + 1/6) =')
 	})
 })
