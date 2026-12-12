@@ -15,8 +15,7 @@
 	→ GOTCHA: a press on the button or an item mustn't take the focus: the field being edited would lose
 	  it and close. So both keep it (`mousedown`), and the field to insert into is remembered when the
 	  popover opens, in case the search took the focus since.
-	→ NOTE: the formatting bar's "maths" item opening the palette is left to whoever owns
-	  `formatting/format-bar.ts` (see Tasks/Maths editor in notes.md → Progress).
+	→ NOTE: the formatting bar's "maths" item opens it too, while it is shown (`palette-opener.ts`).
 */
 
 import { setIcon } from 'obsidian'
@@ -27,6 +26,7 @@ import { insertIntoField, insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
 import { paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
 import type { PaletteItem } from './palette-items'
+import { setPaletteOpener } from './palette-opener'
 
 /** The class of the palette's own stylesheet in a document. */
 const paletteStyleClass = 'oxidian-maths-palette-style'
@@ -116,6 +116,14 @@ class PaletteButton implements PluginValue {
 		view.dom.addEventListener('keydown', this.onKeyDown, true)
 		this.stopFollowing = config.onSettingsChange(() => this.refresh())
 		this.refresh()
+		setPaletteOpener(view, () => this.openFromElsewhere())
+	}
+
+	/** Opens the popover for a command from elsewhere (the formatting bar's maths item), when the button is shown. */
+	openFromElsewhere(): boolean {
+		if (!this.shown) return false
+		if (!this.popover) this.open()
+		return true
 	}
 
 	/** Whether this editor shows the button now. */
@@ -194,6 +202,7 @@ class PaletteButton implements PluginValue {
 	}
 
 	destroy() {
+		setPaletteOpener(this.view, null)
 		this.stopFollowing()
 		this.close()
 		this.bar.remove()

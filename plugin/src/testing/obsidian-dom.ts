@@ -13,7 +13,7 @@
 
 import { Window } from 'happy-dom'
 
-type ElementOptions = { cls?: string | string[]; text?: string }
+type ElementOptions = { cls?: string | string[]; text?: string; attr?: Record<string, string | number | boolean | null> }
 
 const window = new Window()
 /** The page the stand-ins create elements in. */
@@ -23,6 +23,8 @@ const element = (tag: string, options: ElementOptions = {}) => {
 	const el = doc.createElement(tag)
 	if (options.cls) el.classList.add(...[options.cls].flat())
 	if (options.text !== undefined) el.textContent = options.text
+	// (As Obsidian's: a null leaves the attribute out.)
+	for (const [name, value] of Object.entries(options.attr ?? {})) if (value !== null) el.setAttribute(name, String(value))
 	return el
 }
 
@@ -33,11 +35,23 @@ Object.assign(window.HTMLElement.prototype as unknown as Record<string, unknown>
 	createDiv(this: HTMLElement, options?: ElementOptions) {
 		return this.appendChild(element('div', options))
 	},
+	createSpan(this: HTMLElement, options?: ElementOptions) {
+		return this.appendChild(element('span', options))
+	},
 	setAttr(this: HTMLElement, name: string, value: string) {
 		this.setAttribute(name, value)
 	},
 	addClass(this: HTMLElement, ...classes: string[]) {
 		this.classList.add(...classes)
+	},
+	removeClass(this: HTMLElement, ...classes: string[]) {
+		this.classList.remove(...classes)
+	},
+	hasClass(this: HTMLElement, name: string) {
+		return this.classList.contains(name)
+	},
+	toggleClass(this: HTMLElement, classes: string | string[], value: boolean) {
+		for (const name of [classes].flat()) this.classList.toggle(name, value)
 	}
 })
 // happy-dom's classes are shared by every page in the process, so this runs once whoever imports it;
