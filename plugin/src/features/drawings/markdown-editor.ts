@@ -4,6 +4,7 @@ import type { App, Editor, EventRef, Events, MarkdownFileInfo, TFile } from 'obs
 import { tableCellOf, type TableCell } from '../formatting/table-options'
 import { escapeLeavesField } from '../maths-editor/escape-leaves-field'
 import { floatingPopoverOf } from '../maths-editor/field-widget'
+import { palettePopoverOf } from '../maths-editor/palette/palette-opener'
 import { clickTarget, endsEditing } from './table-cells'
 import { supplyBraceVariables, type BraceVariables } from '../variables/brace-editor'
 
@@ -21,20 +22,22 @@ import { supplyBraceVariables, type BraceVariables } from '../variables/brace-ed
 */
 
 /**
- * @description Whether the focus is the text editor's: in its element, or in its own floating maths field
- * (a formula in a callout), whose popover is on the window's body. Another editor's popover isn't.
+ * @description Whether the focus is the text editor's: in its element, in its own floating maths field
+ * (a formula in a callout), whose popover is on the window's body, or in its own maths palette's popover
+ * (its search), which is on the drawing. Another editor's popover isn't.
  * @param container - the element the text editor is in
  * @param view - the text editor's CodeMirror view
  * @param active - the element with the focus
  */
 export function focusIsText(container: HTMLElement, view: EditorView, active: Element | null): boolean {
 	if (!active) return false
-	return container.contains(active) || !!floatingPopoverOf(view)?.contains(active)
+	return container.contains(active) || !!floatingPopoverOf(view)?.contains(active) || !!palettePopoverOf(view)?.contains(active)
 }
 
 /**
  * @description Calls `listener` when the focus leaves somewhere it is the text editor's (`focusIsText`): its
- * element, or its own floating maths field's popover, from which no `focusout` reaches the element.
+ * element, or its own floating maths field's or maths palette's popover, from which no `focusout` reaches
+ * the element.
  * @param container - the element the text editor is in
  * @param view - the text editor's CodeMirror view
  * @param listener - told each time, to decide once the focus has landed
@@ -43,7 +46,8 @@ export function focusIsText(container: HTMLElement, view: EditorView, active: El
 export function onFocusLeavingText(container: HTMLElement, view: EditorView, listener: (event: FocusEvent) => void): () => void {
 	const doc = container.ownerDocument
 	const fromPopover = (event: FocusEvent) => {
-		if (floatingPopoverOf(view)?.contains(event.target as Node | null)) listener(event)
+		const from = event.target as Node | null
+		if (floatingPopoverOf(view)?.contains(from) || palettePopoverOf(view)?.contains(from)) listener(event)
 	}
 	container.addEventListener('focusout', listener)
 	doc.addEventListener('focusout', fromPopover, true)

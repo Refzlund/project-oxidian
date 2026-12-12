@@ -8,8 +8,10 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 */
 
 useTestDom()
-const { cellFieldKey, cellFormula, cellInput, cellMathsEditor, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField } = await import('./math-cell')
-const { palettePopoverClass } = await import('../maths-editor/palette/palette-css')
+const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField } = await import('./math-cell')
+const { paletteBarClass, palettePopoverClass } = await import('../maths-editor/palette/palette-css')
+const { paletteGroups } = await import('../maths-editor/palette/palette-items')
+type PaletteItem = import('../maths-editor/palette/palette-items').PaletteItem
 const { body, keyInField, pressInField, runtime, sinkOf, typeInField } = await import('../maths-editor/test-editor')
 type EditState = import('./session.svelte').EditState
 type Field = import('../maths-editor/test-editor').Field
@@ -394,5 +396,108 @@ describe('a cell’s maths field', () => {
 		expect(told.blurs).toBe(1)
 		expect(field.mathVirtualKeyboardPolicy).toBe('auto')
 		expect((await cellField('x')).field.mathVirtualKeyboardPolicy).toBe('manual')
+	})
+})
+
+describe('the maths palette on a sheet', () => {
+	/** The palette setting, as the stand-in source reports it. */
+	const setting = { on: true }
+	/** Who follows the stand-in settings. */
+	const listeners = new Set<() => void>()
+	/** What the button gave the latest popover (Svelte's isn't drawn here): its element and how to pick. */
+	let latest: { target: HTMLElement; pick: (item: PaletteItem) => void; closed: boolean } | null = null
+	/** The maths editor as started, with the palette's stand-in source. */
+	const withPalette = {
+		...editor,
+		palette: {
+			runtime,
+			enabled: () => setting.on,
+			onSettingsChange: (listener: () => void) => {
+				listeners.add(listener)
+				return () => void listeners.delete(listener)
+			},
+			openPopover: (target: HTMLElement, pick: (item: PaletteItem) => void) => {
+				const opened = { target, pick, closed: false }
+				latest = opened
+				return () => {
+					opened.closed = true
+				}
+			}
+		}
+	}
+	const fraction = paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Fraction')!
+
+	/** A sheet's element (inside a note's editor, when `inNote`) holding a cell edited in a maths field. */
+	async function sheetCell(latex: string, inNote = false) {
+		const doc = window.document as unknown as Document
+		const page = doc.createElement('div')
+		if (inNote) page.className = 'cm-editor'
+		const sheet = doc.createElement('div')
+		sheet.className = 'oxidian-sheet'
+		const box = doc.createElement('span')
+		page.appendChild(sheet)
+		sheet.appendChild(box)
+		body().appendChild(page)
+		const told = { cancels: 0 }
+		const field = mathCellField(editor, doc, latex, { update: () => {}, commit: () => {}, cancel: () => told.cancels++, blur: () => {} }) as Field
+		box.appendChild(field)
+		await settle()
+		const bar = () => sheet.querySelector<HTMLElement>(`:scope > .${paletteBarClass}`)
+		const press = () => bar()!.querySelector('button')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
+		return { page, sheet, field, told, bar, press }
+	}
+
+	test('while a cell is edited in a maths field, the button stands on the sheet; with the setting off, not', async () => {
+		const { page, field, bar } = await sheetCell('x')
+		const stop = cellPalette(withPalette, field)
+		expect(bar()!.classList.contains('is-hidden')).toBe(false)
+		setting.on = false
+		for (const listener of listeners) listener()
+		expect(bar()!.classList.contains('is-hidden')).toBe(true)
+		setting.on = true
+		for (const listener of listeners) listener()
+		expect(bar()!.classList.contains('is-hidden')).toBe(false)
+		// The edit ends: the button goes, and stops following the settings.
+		stop()
+		expect(bar()).toBeNull()
+		expect(listeners.size).toBe(0)
+		page.remove()
+	})
+
+	test('a pick goes into the cell’s field, at its caret, its first new box selected', async () => {
+		const { page, field, press } = await sheetCell('x')
+		const stop = cellPalette(withPalette, field)
+		press()
+		latest!.pick(fraction)
+		await settle()
+		expect(latest!.closed).toBe(true)
+		expect(field.getValue('latex')).toBe('x\\frac{\\placeholder{}}{\\placeholder{}}')
+		expect(field.hasFocus()).toBe(true)
+		stop()
+		page.remove()
+	})
+
+	test('Escape closes the popover and gives the field the focus back; the edit isn’t dropped', async () => {
+		const { page, field, told, press } = await sheetCell('x')
+		const stop = cellPalette(withPalette, field)
+		press()
+		let focused = 0
+		field.focus = () => void focused++
+		field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+		expect([latest!.closed, focused, told.cancels]).toEqual([true, 1, 0])
+		stop()
+		page.remove()
+	})
+
+	test('none in a note’s editor (the note’s button takes the pick), nor without the palette', async () => {
+		const inNote = await sheetCell('x', true)
+		const stop = cellPalette(withPalette, inNote.field)
+		expect(inNote.sheet.querySelector(`.${paletteBarClass}`)).toBeNull()
+		stop()
+		inNote.page.remove()
+		const bare = await sheetCell('x')
+		cellPalette(editor, bare.field)
+		expect(bare.bar()).toBeNull()
+		bare.page.remove()
 	})
 })

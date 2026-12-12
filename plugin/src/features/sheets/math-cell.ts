@@ -17,12 +17,15 @@
 	→ NOTE: undo while typing is the field's own (MathLive's history), as the textarea's is its own; the
 	  sheet's history gets one step for the commit. (The runtime takes MathLive's undo keys away from every
 	  field, for notes' sake: a note's undo is the note's. So the field's are put back here.)
+	→ KEY: the maths palette (opt-in) takes a pick into the field: the note's button in a note's editor, or
+	  the sheet's own, above its style button, anywhere else (`cellPalette`).
 	→ NOTE: the Svelte components (`CellEditor.svelte`, `MathCellEditor.svelte`) only put the field on the
 	  page: every decision is here, where the tests reach it.
 */
 
 import type { MathfieldElement } from 'mathlive'
 import { emptyInline, fieldLatex, writtenLatex } from '../maths-editor/latex-edit'
+import { fieldPalette } from '../maths-editor/palette/palette-button'
 import { palettePopoverClass } from '../maths-editor/palette/palette-css'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
 import { inlineSpans } from '../variables/inline'
@@ -142,6 +145,21 @@ export function sessionCallbacks(session: CellEditSession, oncommit: (then: Comm
 				if (session.editing && !session.hasFocus() && !inPalette) session.commitEdit(null)
 			}, 0)
 	}
+}
+
+/**
+ * @description Puts the maths palette's button on the sheet while its cell is edited in `field`, a pick
+ * going into the field (opt-in: it shows while the "Maths palette" setting is on). Only where no note's
+ * editor holds the sheet (its own view, or a note in Reading view): in a note's editor, the note's button
+ * takes a pick into the field already (`standaloneField`). Side effect: the button on the sheet's element.
+ * @param editor - the maths editor, started
+ * @param field - the cell's field, on the page
+ * @returns what takes the button down (nothing to do where none was put up)
+ */
+export function cellPalette(editor: StartedMathsEditor, field: MathfieldElement): () => void {
+	const sheet = field.closest<HTMLElement>('.oxidian-sheet')
+	if (!sheet || !editor.palette || sheet.closest('.cm-editor')) return () => {}
+	return fieldPalette(sheet, editor.palette, field)
 }
 
 /**

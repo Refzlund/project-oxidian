@@ -10,6 +10,7 @@
 */
 
 import type { MathRuntime } from './mathlive-runtime'
+import type { PaletteSource } from './palette/palette-button'
 
 /** The maths editor as started. */
 export interface StartedMathsEditor {
@@ -17,6 +18,11 @@ export interface StartedMathsEditor {
 	runtime: MathRuntime
 	/** Whether a field shows the maths keyboard (`showsMathsKeyboard`), asked as each field is made. */
 	mathsKeyboard(): boolean
+	/**
+	 * The maths palette, for a field outside any note's editor to show its button by (`fieldPalette`); it
+	 * follows the palette setting itself. Absent where none is given (tests' stand-ins).
+	 */
+	palette?: PaletteSource
 }
 
 /** The editor while it is on and loaded. */

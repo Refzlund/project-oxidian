@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte'
 	import type { StartedMathsEditor } from '../maths-editor/started-editor'
-	import { cellFormula, mathCellField, sessionCallbacks } from './math-cell'
+	import { cellFormula, cellPalette, mathCellField, sessionCallbacks } from './math-cell'
 	import type { CommitKey } from './selection'
 	import type { SheetSession } from './session.svelte'
 
@@ -30,7 +30,11 @@
 		const field = mathCellField(maths, doc, cellFormula(session.editing?.text ?? '') ?? '', sessionCallbacks(session, oncommit, doc))
 		field.setAttribute('aria-label', label)
 		box.append(field)
-		return () => field.remove()
+		const stopPalette = cellPalette(maths, field)
+		return () => {
+			stopPalette()
+			field.remove()
+		}
 	})
 </script>
 

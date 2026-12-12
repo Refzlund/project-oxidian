@@ -8,7 +8,9 @@ import { settle, useTestDom, window } from '../test-dom'
 
 useTestDom()
 const { mathsPalette } = await import('./palette-button')
-const { hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
+const { drawingPaletteRowRules, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
+const { palettePopoverOf } = await import('./palette-opener')
+const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
 const { paletteGroups } = await import('./palette-items')
 const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('../test-editor')
 type View = import('../test-editor').View
@@ -352,5 +354,183 @@ describe('where the button stands', () => {
 		expect(paletteCss).toContain(`${hiddenUnderKeyboard} {\n\tdisplay: none;`)
 		doc.body.classList.remove(keyboardShownClass)
 		bar.remove()
+	})
+})
+
+describe('in a drawing', () => {
+	/**
+	 * A drawing's element holding a text being edited: Obsidian's editor in the text box
+	 * (`.oxidian-drawing-md-editor`), as `Drawing.svelte` opens it, with the palette.
+	 */
+	async function drawingText(marked: string) {
+		const doc = window.document as unknown as Document
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const text = doc.createElement('div')
+		text.className = 'oxidian-drawing-md-editor'
+		drawing.appendChild(text)
+		doc.body.appendChild(drawing)
+		const view = editor(marked, { before: [palette()], parent: text })
+		await settle()
+		const bar = () => drawing.querySelector<HTMLElement>(`:scope > .${paletteBarClass}`)
+		const pressIn = () => bar()!.querySelector('button')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
+		const done = () => {
+			view.destroy()
+			drawing.remove()
+		}
+		return { drawing, text, view, bar, pressIn, done }
+	}
+
+	test('a text being edited shows the button on the drawing, in its column; not with the setting off', async () => {
+		const { view, bar, done } = await drawingText('Area | now')
+		expect(bar()!.classList.contains('is-hidden')).toBe(false)
+		expect(view.dom.querySelector(`.${paletteBarClass}`)).toBeNull()
+		host.enabled = false
+		settingsChanged()
+		expect(bar()!.classList.contains('is-hidden')).toBe(true)
+		host.enabled = true
+		settingsChanged()
+		expect(bar()!.classList.contains('is-hidden')).toBe(false)
+		// Editing ends (the text's editor goes): so does the button.
+		done()
+		expect(bar()).toBeNull()
+	})
+
+	test('the hidden editor a drawing formats in, and a table cell’s editor in a text, get none', async () => {
+		const doc = window.document as unknown as Document
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const formatter = doc.createElement('div')
+		formatter.className = 'oxidian-drawing-formatter'
+		drawing.appendChild(formatter)
+		doc.body.appendChild(drawing)
+		const hidden = editor('Area | now', { before: [palette()], parent: formatter })
+		await settle()
+		expect(barOf(hidden).classList.contains('is-hidden')).toBe(true)
+		expect(drawing.querySelector(`.${paletteBarClass}:not(.is-hidden)`)).toBeNull()
+		hidden.destroy()
+		drawing.remove()
+
+		const { view, text, drawing: other, done } = await drawingText('Area | now')
+		const wrapper = doc.createElement('div')
+		wrapper.className = 'table-cell-wrapper'
+		text.appendChild(wrapper)
+		const cell = editor('a |', { before: [palette()], parent: wrapper })
+		await settle()
+		expect(other.querySelectorAll(`:scope > .${paletteBarClass}`).length).toBe(1)
+		expect(barOf(cell).classList.contains('is-hidden')).toBe(true)
+		cell.destroy()
+		expect(view.dom.isConnected).toBe(true)
+		done()
+	})
+
+	test('a pick goes into the field being edited in the text', async () => {
+		const { view, drawing, pressIn, done } = await drawingText('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		pressIn()
+		expect(drawing.querySelector(`:scope > .${palettePopoverClass}`)).not.toBeNull()
+		latest!.pick(itemNamed('Fraction'))
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $x\\frac{}{}$ now')
+		await typeInField(fieldsOf(view)[0], '2')
+		expect(view.state.doc.toString()).toBe('Area $x\\frac{2}{}$ now')
+		done()
+	})
+
+	test('with no field being edited, a pick is a new formula at the text’s cursor', async () => {
+		const { view, pressIn, done } = await drawingText('Area | now')
+		pressIn()
+		latest!.pick(itemNamed('Fraction'))
+		expect(view.state.doc.toString()).toBe('Area $\\frac{}{}$ now')
+		expect(fieldsOf(view)[0].hasFocus()).toBe(true)
+		done()
+	})
+
+	test('the focus in the popover (its search) stays the text’s, so editing goes on', async () => {
+		const { view, text, pressIn, done } = await drawingText('Area | now')
+		pressIn()
+		const search = (window.document as unknown as Document).createElement('input')
+		latest!.target.appendChild(search)
+		expect(palettePopoverOf(view)).toBe(latest!.target)
+		expect(focusIsText(text, view, search)).toBe(true)
+		// The focus leaving the search is told, as leaving the text is (no `focusout` reaches the text's element).
+		let told = 0
+		const stop = onFocusLeavingText(text, view, () => told++)
+		search.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+		stop()
+		expect(told).toBe(1)
+		pressIn()
+		expect(palettePopoverOf(view)).toBeNull()
+		expect(focusIsText(text, view, search)).toBe(false)
+		done()
+	})
+
+	test('Escape from the popover’s search gives the text the focus back; from the text, it only closes the popover', async () => {
+		const { view, pressIn, done } = await drawingText('Area | now')
+		let focused = 0
+		view.focus = () => void focused++
+		/** Keys reaching the text's editor (Escape there ends editing, `markdown-editor.ts`). */
+		let reached = 0
+		view.contentDOM.addEventListener('keydown', () => reached++)
+		const escape = (from: Element) => from.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+		pressIn()
+		const search = (window.document as unknown as Document).createElement('input')
+		latest!.target.appendChild(search)
+		escape(search)
+		expect([latest!.closed, focused]).toEqual([true, 1])
+		pressIn()
+		escape(view.contentDOM)
+		expect([latest!.closed, focused, reached]).toEqual([true, 1, 0])
+		done()
+	})
+})
+
+describe('where the button stands in a drawing', () => {
+	/** A drawing's element holding the bars a test names, and the palette's bar: the rows it stands above the style button. */
+	function drawingWith(bars: { table?: boolean; tableStyle?: boolean }) {
+		const doc = window.document as unknown as Document
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const add = (parent: HTMLElement, className: string) => {
+			const bar = doc.createElement('div')
+			bar.className = className
+			parent.appendChild(bar)
+			return bar
+		}
+		add(drawing, 'oxidian-format-bar oxidian-drawing-style-bar')
+		add(drawing, 'oxidian-format-bar oxidian-drawing-text-bar')
+		if (bars.table) add(drawing, 'oxidian-format-bar oxidian-table-bar oxidian-drawing-table-bar')
+		if (bars.tableStyle !== undefined) {
+			const styleHost = add(drawing, 'oxidian-drawing-table-style-host')
+			add(styleHost, `oxidian-format-bar oxidian-table-style-bar ${bars.tableStyle ? '' : 'is-hidden'}`)
+		}
+		const palette = add(drawing, `oxidian-format-bar ${paletteBarClass}`)
+		doc.body.appendChild(drawing)
+		const rows = drawingPaletteRowRules.reduce((found, rule) => (palette.matches(rule.when) ? rule.rows : found), 0)
+		drawing.remove()
+		return rows
+	}
+
+	test('on top of the text bar; above the table bar and the table’s style bar while they show', () => {
+		expect(drawingWith({})).toBe(1)
+		expect(drawingWith({ table: true })).toBe(2)
+		expect(drawingWith({ table: true, tableStyle: false })).toBe(2)
+		expect(drawingWith({ table: true, tableStyle: true })).toBe(3)
+	})
+
+	test('a note’s rows don’t apply in a drawing, nor a drawing’s in a note', () => {
+		const doc = window.document as unknown as Document
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const formatting = doc.createElement('div')
+		formatting.className = 'oxidian-format-bar'
+		const palette = doc.createElement('div')
+		palette.className = `oxidian-format-bar ${paletteBarClass}`
+		drawing.append(formatting, palette)
+		doc.body.appendChild(drawing)
+		expect(paletteRowRules.some((rule) => palette.matches(rule.when))).toBe(false)
+		drawing.className = 'cm-editor'
+		expect(drawingPaletteRowRules.some((rule) => palette.matches(rule.when))).toBe(false)
+		drawing.remove()
 	})
 })
