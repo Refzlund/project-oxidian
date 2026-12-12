@@ -9,7 +9,7 @@
 import { identityOf } from '../../../math/compare'
 import { valueKey } from '../../../math/value-key'
 import { isCellError, type CellError } from '../../model'
-import { err, isMatrix, isRange, rangeNumber, toNumber, unitConflict, type Scalar, type Value } from '../values'
+import { complexSolutions, err, isMatrix, isRange, rangeNumber, toNumber, unitConflict, type Scalar, type Value } from '../values'
 import { aggregateArgument, collectNumbers, collectValues, failed, noteUnit } from './arguments'
 import { define, type FunctionDefinition } from './definition'
 
@@ -61,6 +61,9 @@ function collectNumbersA(args: readonly Value[], name: string): number[] | CellE
 	const units = new Set<string>()
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]
+		// A list of solutions with a complex one is refused, as by `collectNumbers`, not read with it as 0.
+		const refused = complexSolutions(arg, name, i + 1)
+		if (refused) return refused
 		if (isRange(arg) || isMatrix(arg)) {
 			for (const value of collectValues([arg])) {
 				if (isCellError(value)) return value

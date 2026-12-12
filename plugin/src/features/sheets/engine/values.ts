@@ -95,7 +95,26 @@ function solutionCell(item: Scalar): Scalar {
  */
 export function asArgument(value: Value): Value {
 	if (!isRich(value) || value.kind !== 'solutions') return value
-	return solutionsColumn(value) ?? [[null]]
+	const column = solutionsColumn(value)
+	if (!column) return [[null]]
+	if (column.some(([cell]) => isRich(cell) && cell.kind === 'complex')) holdingComplexSolutions.add(column)
+	return column
+}
+
+/** The arrays `asArgument` made from a list of solutions with a complex one among them (`complexSolutions`). */
+const holdingComplexSolutions = new WeakSet<Matrix>()
+
+/**
+ * The refusal for a numeric aggregate (SUM, AVERAGE, PRODUCT, MIN, MAX…) given a list of solutions with a complex
+ * one among them: it would leave the complex ones out, as it leaves text out of a range, and its answer would
+ * look like the whole list's (the roots of `$x^2 + 1 == 0` would add up to 0). Null for any other value.
+ * → NOTE: only a list of solutions. A range, the cells a list spilled into included, keeps Sheets' rule and
+ *   skips them; COUNT counts the real ones and COUNTA every one, as their names say.
+ * @param position - the 1-based parameter position, for the message
+ */
+export function complexSolutions(value: Value, fn: string, position: number): CellError | null {
+	if (!isMatrix(value) || !holdingComplexSolutions.has(value)) return null
+	return err('#VALUE!', `Function ${fn} parameter ${position} reads numbers, but the solutions include complex numbers. Use IMSUM or IMPRODUCT for them, or pick one with INDEX.`)
 }
 
 /** The single value a scalar context reads: the top-left value of an array or reference. */
