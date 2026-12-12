@@ -36,7 +36,7 @@ import {
 	PDFString
 } from '@cantoo/pdf-lib'
 import type { UserRect } from '../core/types'
-import { apply, contains, invert, isName, isString, pageContentBytes, parseContent, safeDecode, walkContent, walkPage, type ContentEvent, type Matrix, type Operand } from './content'
+import { apply, contains, invert, isName, isString, pageContentBytes, parseContent, walkContent, walkPage, type ContentEvent, type Matrix, type Operand } from './content'
 import { drawnGroups, reachableRefs, resourceUses } from './objects'
 import { decodeStream, filtersOf, latin1 } from './streams'
 
@@ -350,7 +350,7 @@ function isBinary(stream: PDFStream, fontPrograms: Set<PDFObject>): boolean {
  *
  * @param phrases - the redacted text; phrases shorter than 3 letters and digits are too common to search
  */
-function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): CheckReport {
+function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): { report: CheckReport; notes: string[] } {
 	const problems: string[] = []
 	const rawText = latin1(raw)
 
@@ -400,10 +400,26 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 		if (object instanceof PDFDict && object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page' && !inTree.has(ref.tag)) problems.push(`A page that isn't in the document (${ref.toString()}) is still in the file`)
 	}
 
-	// Resources nothing draws: a shared /Resources can still name a removed page's picture or font.
+	// Marked content that carries replacement text, and the text every page shows. Content a walk can't
+	// read (a missing resource, a stream that doesn't decode) can't be searched, so it fails the check. A
+	// font whose glyphs can't be measured only matters under a mark (check 2): its text is searched as
+	// raw bytes, and a note says so.
+	const contentTexts: string[] = []
+	const unmeasured: string[] = []
+	const contentEvents = (where: string) => (event: ContentEvent) => {
+		if (event.kind === 'marked' && event.keys.some((k) => textProperties.has(k))) problems.push(`Marked content still carries ${event.keys.filter((k) => textProperties.has(k)).join(' and ')}`)
+		if (event.kind === 'text') contentTexts.push(event.text)
+		if (event.kind === 'problem' && event.measuring) unmeasured.push(`${where}: ${event.message}`)
+		else if (event.kind === 'problem') problems.push(`${where} can't be read to search it: ${event.message}`)
+	}
+
+	// Each page with everything it draws: its forms (walked with it), and the patterns, Type 3 glyphs and
+	// soft masks it reaches, each with the resources it draws with (its own, or its parent's).
 	doc.getPages().forEach((page, i) => {
-		const { uses, problems: unreadable } = resourceUses(doc, page.node, page.node.Resources(), pageContentBytes(page), `Page ${i + 1}`)
+		const where = `Page ${i + 1}`
+		const { uses, reached, problems: unreadable } = resourceUses(doc, page.node, page.node.Resources(), pageContentBytes(page), where)
 		problems.push(...unreadable)
+		// Resources nothing draws: a shared /Resources can still name a removed page's picture or font.
 		for (const use of uses) {
 			for (const group of drawnGroups) {
 				for (const key of use.resources?.lookupMaybe(PDFName.of(group), PDFDict)?.keys() ?? []) {
@@ -411,25 +427,9 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 				}
 			}
 		}
+		walkPage(page, contentEvents(where))
+		for (const content of reached) if (content.kind !== 'form') walkContent(doc, content.contents, content.resources, [1, 0, 0, 1, 0, 0] as Matrix, contentEvents(content.where))
 	})
-
-	// Marked content that carries replacement text, and the text every page shows. Text a walk can't
-	// decode (a missing font, an unknown encoding) can't be searched, so it fails the check.
-	const contentTexts: string[] = []
-	const contentEvents = (where: string) => (event: ContentEvent) => {
-		if (event.kind === 'marked' && event.keys.some((k) => textProperties.has(k))) problems.push(`Marked content still carries ${event.keys.filter((k) => textProperties.has(k)).join(' and ')}`)
-		if (event.kind === 'text') contentTexts.push(event.text)
-		if (event.kind === 'problem') problems.push(`${where} can't be read to search it: ${event.message}`)
-	}
-	doc.getPages().forEach((page, i) => walkPage(page, contentEvents(`Page ${i + 1}`)))
-	// Forms and tiling patterns, with their own resources (a page's own forms are walked with it too).
-	for (const [ref, object] of objects) {
-		if (!(object instanceof PDFStream)) continue
-		const isForm = object.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Form'
-		const isPattern = object.dict.lookupMaybe(PDFName.of('PatternType'), PDFNumber)?.asNumber() === 1
-		const decoded = isForm || isPattern ? safeDecode(object) : undefined
-		if (decoded) walkContent(doc, decoded, object.dict.lookupMaybe(PDFName.of('Resources'), PDFDict), [1, 0, 0, 1, 0, 0] as Matrix, contentEvents(`Stream ${ref.toString()}`))
-	}
 
 	// The phrases: in every string and name, every decoded text stream and the strings it shows (even
 	// without a font, plain bytes give Latin text away), the text the pages show, the raw file.
@@ -460,7 +460,9 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 			if (hit) problems.push(`"${phrase}" is still in ${hit.where}`)
 		}
 	}
-	return { name: 'nothing-left-behind', status: problems.length ? 'failed' : 'passed', problems: [...new Set(problems)] }
+	const searched = wanted.some((p) => p.squeezed.length >= 3)
+	const notes = searched ? [...new Set(unmeasured)].map((u) => `${u}; its text was searched for the phrases as raw bytes only`) : []
+	return { report: { name: 'nothing-left-behind', status: problems.length ? 'failed' : 'passed', problems: [...new Set(problems)] }, notes }
 }
 
 /*
@@ -484,10 +486,11 @@ export async function checkRedaction(bytes: Uint8Array, options: CheckOptions): 
 		const reason = `The file can't be read: ${error instanceof Error ? error.message : String(error)}`
 		return { passed: false, checks: checkNames.map((name) => ({ name, status: 'failed', problems: [reason] })), notes: [] }
 	}
-	const checks = [await checkVisible(bytes, options), checkHidden(doc, options.marks), checkLeftBehind(doc, bytes, options.phrases ?? [])]
+	const leftBehind = checkLeftBehind(doc, bytes, options.phrases ?? [])
+	const checks = [await checkVisible(bytes, options), checkHidden(doc, options.marks), leftBehind.report]
 	// Two letters or digits occur by chance in any file: such a phrase is checked by position only.
-	const notes = (options.phrases ?? []).filter((p) => squeeze(p).length < 3).map((p) => `"${p}" is too short to search the file for; only its marked area was checked`)
-	return { passed: checks.every((c) => c.status === 'passed'), checks, notes }
+	const short = (options.phrases ?? []).filter((p) => squeeze(p).length < 3).map((p) => `"${p}" is too short to search the file for; only its marked area was checked`)
+	return { passed: checks.every((c) => c.status === 'passed'), checks, notes: [...short, ...leftBehind.notes] }
 }
 
 /** A drawn thing reduced to what identifies it, for comparing two versions of a page. */

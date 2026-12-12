@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { PDFDict, PDFDocument, PDFName, PDFRef } from '@cantoo/pdf-lib'
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { corpusFile } from '../testing/corpus'
 import type { UserRect } from '../core/types'
@@ -184,6 +184,43 @@ describe('organisePages', () => {
 		const left = await organisePages(named.bytes, [{ kind: 'delete', pages: [1] }])
 		expect(await allShownText(left.bytes)).not.toContain('Salary')
 		expect(await pageObjectsIn(left.bytes)).toBe(1)
+		// Review, 2026-12-13: split and merge copied page 2 with its /SeparationInfo, and page 1 came along.
+		const [, alone] = await splitPdf(named.bytes, { kind: 'every', size: 1 })
+		const merged = await mergePdfs([{ bytes: named.bytes, title: 'N', pages: [2] }])
+		for (const output of [alone.bytes, merged.bytes]) {
+			expect(await allShownText(output)).not.toContain('Salary')
+			expect(await pageObjectsIn(output)).toBe(1)
+		}
+	})
+
+	test('a kept page whose content can’t be read keeps its resources, and the result says so', async () => {
+		// Review, 2026-12-13: the unpruned resources (and a deleted page's photo in them) stayed silently.
+		const doc = await PDFDocument.load((await corpusFile('sharedResources')).bytes)
+		const broken = doc.context.register(doc.context.stream(new Uint8Array([1, 2, 3, 4]), { Filter: 'FlateDecode' }))
+		doc.getPage(1).node.set(PDFName.of('Contents'), broken)
+		const bytes = await doc.save()
+		const result = await organisePages(bytes, [{ kind: 'delete', pages: [1] }])
+		expect(await imagesIn(result.bytes)).toEqual([[32, 32]])
+		expect(result.notes).toHaveLength(1)
+		expect(result.notes[0]).toContain('Page 1')
+		expect(result.notes[0]).toContain('a picture or font only a removed page used may still be in the file')
+		// Nothing removed, nothing to say.
+		expect((await organisePages(bytes, [{ kind: 'rotate', pages: [1], by: 90 }])).notes).toEqual([])
+	})
+
+	test('an /OpenAction to a deleted page goes, rather than pointing at null; one to a kept page stays', async () => {
+		// Review, 2026-12-13: cutting the deleted page left `[null /XYZ …]`.
+		const { bytes } = await corpusFile('outline')
+		const withOpenAction = async (page: number, asAction: boolean) => {
+			const doc = await PDFDocument.load(bytes)
+			const dest = doc.context.obj([doc.getPage(page - 1).ref, 'XYZ', 0, 700, 0])
+			doc.catalog.set(PDFName.of('OpenAction'), asAction ? doc.context.obj({ S: 'GoTo', D: dest }) : dest)
+			const result = await organisePages(await doc.save(), [{ kind: 'delete', pages: [4] }])
+			return PDFDocument.load(result.bytes)
+		}
+		for (const asAction of [false, true]) expect((await withOpenAction(4, asAction)).catalog.get(PDFName.of('OpenAction'))).toBeUndefined()
+		const kept = await withOpenAction(2, false)
+		expect(kept.catalog.lookup(PDFName.of('OpenAction'), PDFArray).get(0)).toBe(kept.getPage(1).ref)
 	})
 
 	test('a thousand pages: deleting one is quick', async () => {
