@@ -19,7 +19,7 @@
 import { compareText, err } from '../sheets/engine/values'
 import { isCellError, type CellError } from '../sheets/model'
 import { complexEquals } from './kinds/complex'
-import { dateEquals } from './kinds/date'
+import { dateEquals, orderSerial } from './kinds/date'
 import { compareExact, exactAsFloat, exactEquals, exactToNumber } from './kinds/exact'
 import { compareQuantities, orderAmount, quantityEquals, unitsDiffer } from './kinds/quantity'
 import { exactText } from './value-text'
@@ -78,7 +78,7 @@ function numeric(value: Scalar): Numeric | null {
 	if (value === null) return 0
 	if (!isRich(value)) return null
 	if (value.kind === 'exact') return value
-	if (value.kind === 'date') return value.serial
+	if (value.kind === 'date') return orderSerial(value, Date.now())
 	if (value.kind === 'quantity' && value.unit === '') return value.value
 	return null
 }

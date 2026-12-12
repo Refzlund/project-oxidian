@@ -19,7 +19,7 @@
 import { err } from '../sheets/engine/values'
 import type { CellError } from '../sheets/model'
 import { complexOperate } from './kinds/complex'
-import { dateOperate } from './kinds/date'
+import { dateOperate, zonedDifference } from './kinds/date'
 import { exactFromInteger, exactOperate, exactToNumber } from './kinds/exact'
 import { quantityInDays, quantityOperate } from './kinds/quantity'
 import { complex, type Complex, type Exact, type Rich, type Scalar } from './value'
@@ -80,6 +80,13 @@ function withDates(op: ArithmeticOperator, a: Operand, b: Operand): Scalar {
 	const left = isKind(a, 'date') ? a : days(a)
 	const right = isKind(b, 'date') ? b : days(b)
 	if (left === null || right === null) return err('#VALUE!', `A date can only be used with ${op} together with a number, a duration or another date.`)
+	if (op === '-' && typeof left !== 'number' && typeof right !== 'number' && (left.zone !== undefined || right.zone !== undefined)) {
+		const apart = zonedDifference(left, right, Date.now())
+		return (
+			apart ??
+			err('#VALUE!', 'Only times that both have a time zone, or both have none, can be subtracted: write the zone of each, as in 17:00 CET - 08:00 PST.')
+		)
+	}
 	const answer = dateOperate(op, left, right)
 	if (answer !== null) return answer
 	return floatOperate(op, typeof left === 'number' ? left : left.serial, typeof right === 'number' ? right : right.serial)

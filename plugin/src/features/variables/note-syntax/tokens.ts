@@ -47,6 +47,11 @@ export type Token = { start: number; end: number } & (
 	| { kind: 'currency'; unit: string }
 	/** A date written `2026-12-24`, as its Sheets serial (`dates.ts`). */
 	| { kind: 'date'; serial: number }
+	/**
+	 * A time with its zone (`15:00 CET`, `3pm PST`, `2026-07-01 15:00 Europe/Paris`), as its Sheets serial: the
+	 * time alone, or the date and time when a date is written (`times.ts`). `zone` as `time-zones.ts` writes it.
+	 */
+	| { kind: 'time'; serial: number; part: 'time' | 'datetime'; zone: string }
 )
 
 /** A stretch of a question in words that the question is about (`Oct 14` in `days until Oct 14`). */

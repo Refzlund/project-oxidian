@@ -13,7 +13,7 @@
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
 	  holds an array literal (`{1, 2}`), an equation (`==` in an argument of a function that reads
 	  trees), an imaginary number (`3i`, the Complex numbers task), a unit, currency or conversion (`5 km`,
-	  `$5`, `in mi`), an ISO date (`2026-12-24 - 1`; Unit conversions), or the paper notation, percentages and
+	  `$5`, `in mi`), an ISO date (`2026-12-24 - 1`; Unit conversions), a time with its zone (`15:00 CET in PST`), or the paper notation, percentages and
 	  questions in words (`√16`, `5!`, `2 $x`, `20% of 150`, `half of 10`: the Maths notation and Port Tahoe
 	  Math extras tasks, told apart by how a node was written, `writtenAsNewNotation`); a date function's
 	  answer (`TODAY()`), now a date with the same serial; and a value, the text read alike, where an arithmetic
@@ -386,8 +386,11 @@ function onlyDatesForSerials(text: string, node: Node): boolean {
 	return Bun.deepEquals(asSerials(before.value), asSerials(after.value), true)
 }
 
-/** The token kinds only the units notation reads: a unit after a number, `in`/`to` and a unit, a currency before an amount. */
-const unitTokenKinds = new Set(['unit', 'convert', 'currency', 'date'])
+/**
+ * The token kinds only the units, dates and times notations read: a unit after a number, `in`/`to` and a unit or zone,
+ * a currency before an amount, an ISO date, a time with its zone.
+ */
+const unitTokenKinds = new Set(['unit', 'convert', 'currency', 'date', 'time'])
 
 /**
  * Whether text reads with a unit, currency or conversion token. The old parser had no reader for any of
