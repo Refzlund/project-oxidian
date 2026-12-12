@@ -178,6 +178,8 @@ export interface RemapStep {
 	count?: number
 	/** Its size in bytes. */
 	size?: number
+	/** No page tool made it: the PDF changed and annotations were re-placed by their quotes (see `pdfVersionState`). */
+	replaced?: boolean
 }
 
 /**
@@ -193,7 +195,8 @@ export function recordRemap(companion: Companion, step: RemapStep): Companion {
 		to: header.pageMap + 1,
 		pages: [...step.pages],
 		sha256: step.sha256,
-		...(header.sha256 ? { fromSha256: header.sha256 } : {})
+		...(header.sha256 ? { fromSha256: header.sha256 } : {}),
+		...(step.replaced ? { replaced: true as const } : {})
 	}
 	const remaps = [...header.remaps, remap]
 	const next: CompanionHeader = {
@@ -249,15 +252,31 @@ export function remapConflict(base: CompanionHeader, ours: CompanionHeader, thei
 }
 
 /**
- * Which side of a remap conflict goes with the PDF this device has: the side whose PDF it is.
+ * Which side of a remap conflict goes with the PDF this device has: the side whose PDF it is. When both sides
+ * reached the same PDF (one ran the page tool, the other got its PDF before its note and re-placed by quote),
+ * the page tool's exact table wins over the re-placed one.
  * @param pdfSha256 - the local PDF's SHA-256, or null when it isn't here (a placeholder)
  * @returns `ours` or `theirs`; null when the PDF is neither side's yet (wait for sync to settle)
  */
 export function remapWinner(conflict: RemapConflict, pdfSha256: string | null): 'ours' | 'theirs' | null {
 	if (!pdfSha256) return null
-	if (pdfSha256 === conflict.oursSha256 || pdfSha256 === conflict.ours.sha256) return 'ours'
-	if (pdfSha256 === conflict.theirsSha256 || pdfSha256 === conflict.theirs.sha256) return 'theirs'
-	return null
+	const ours = pdfSha256 === conflict.oursSha256 || pdfSha256 === conflict.ours.sha256
+	const theirs = pdfSha256 === conflict.theirsSha256 || pdfSha256 === conflict.theirs.sha256
+	if (ours && theirs) return conflict.ours.replaced && !conflict.theirs.replaced ? 'theirs' : 'ours'
+	return ours ? 'ours' : theirs ? 'theirs' : null
+}
+
+/**
+ * The page table for a changed PDF whose re-found quotes agree on a shift (`pageShift`): every page moved by
+ * it, pages that fall outside the new PDF counted as gone. With no agreed shift, pass 0: drawings stay put.
+ * @param oldCount - pages in the old PDF
+ * @param newCount - pages in the new one
+ */
+export function shiftTable(oldCount: number, newCount: number, shift: number): PageTable {
+	return Array.from({ length: oldCount }, (_, i) => {
+		const page = i + 1 + shift
+		return page >= 1 && page <= newCount ? page : null
+	})
 }
 
 /** How the local PDF relates to its companion note. */
@@ -275,6 +294,10 @@ export type PdfVersion =
 
 /**
  * How the local PDF relates to the note (design → When the PDF and its note disagree).
+ * → KEY: on `changed`, re-place the annotations by their quotes and then RECORD it, with
+ *   `recordRemap(companion, { replaced: true, pages: shiftTable(...), sha256, ... })` before setting re-found
+ *   annotations' pages in the new numbering. Otherwise the old PDF is remembered nowhere: a device still
+ *   holding it would see `changed` too and re-place against it, and the two devices would undo each other.
  * @param pdfSha256 - the local PDF's SHA-256, or null when only a placeholder is here
  */
 export function pdfVersionState(header: CompanionHeader, pdfSha256: string | null): PdfVersion {

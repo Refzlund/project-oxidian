@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion, parseCompanion, serializeCompanion } from './companion'
 import { mergeAnnotations } from './merge'
-import { makeRemap, pdfVersionState, recordRemap, remapWinner } from './remap'
+import { makeRemap, pdfVersionState, recordRemap, remapWinner, shiftTable } from './remap'
 import type { Annotation, Companion } from './types'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -101,6 +101,29 @@ describe('the phone and the desktop', () => {
 		expect(pdfVersionState(merged.header, 'v1')).toBe('behind')
 		expect(pdfVersionState(merged.header, null)).toBe('waiting')
 		expect(pdfVersionState(merged.header, 'v2')).toBe('current')
+	})
+})
+
+describe('the PDF itself changed', () => {
+	test('a recorded re-placement makes the old PDF "behind" on every device, not "changed" again', () => {
+		// The desktop gets a new edition (v9), re-places by quote (one page inserted at the front) and records it.
+		const replaced = stored(recordRemap(base, { id: 'q1', pages: shiftTable(5, 6, 1), sha256: 'v9', count: 6, replaced: true }))
+		expect(replaced.header.remaps[0]).toMatchObject({ fromSha256: 'v1', sha256: 'v9', replaced: true, pages: [2, 3, 4, 5, 6] })
+		// The phone takes the note but still has the old PDF: it waits, it doesn't re-place against v1.
+		const merged = mergeAnnotations(base, base, replaced).companion
+		expect(pdfVersionState(merged.header, 'v1')).toBe('behind')
+		expect(pdfVersionState(merged.header, 'v9')).toBe('current')
+	})
+
+	test("the new PDF before its note: the phone's re-placement and the desktop's page tool conflict, and the page tool wins", () => {
+		// The phone sees v2 (made by the desktop's page tool) before the note, finds it unknown, and re-places.
+		expect(pdfVersionState(base.header, 'v2')).toBe('changed')
+		const phone = stored(recordRemap(base, { id: 'q-phone', pages: shiftTable(5, 4, 0), sha256: 'v2', count: 4, replaced: true }))
+		// Then the desktop's note arrives: never merged twice through both tables, but a conflict.
+		const result = mergeAnnotations(base, phone, desktop)
+		expect(result.remapConflict).toBeDefined()
+		expect(remapWinner(result.remapConflict!, 'v2')).toBe('theirs')
+		expect(remapWinner(mergeAnnotations(base, desktop, phone).remapConflict!, 'v2')).toBe('ours')
 	})
 })
 

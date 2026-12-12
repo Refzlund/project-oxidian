@@ -14,7 +14,11 @@ import type { PageNumber, TextQuote } from './types'
 	(bounded edit distance), in the same page order. Within a stage the occurrence whose context matches best
 	wins, so a common phrase is placed where its neighbours still are.
 
-	→ KEY: a match from approximate matching is flagged `fuzzy`: it goes to *Check this*, never in silently.
+	→ KEY: a far exact match whose context no longer fits (fewer than half its context characters agree) is
+	  weaker than a slightly changed passage on its own or a near page: "the results" on page 9 must not win
+	  over "the result" on page 3. So such a match is taken only when nothing near matches even approximately.
+	→ KEY: `fuzzy` means *Check this*: the text was found only approximately, or exactly but on another page with
+	  context that no longer fits. It never goes in silently, and `pageShift` doesn't trust it.
 	→ NOTE: approximate matching runs in full on the own and nearby pages. Farther pages are only searched
 	  around stretches of the quote that still occur exactly (8-character seeds), which keeps a 1,000-page PDF
 	  fast but can miss a far match whose every seed was changed.
@@ -28,8 +32,10 @@ export interface QuoteMatch {
 	start: number
 	/** Just after the last character, in the original text. */
 	end: number
-	/** Found only approximately: it needs a look (*Check this*). */
+	/** It needs a look (*Check this*): found only approximately, or on another page with its context changed. */
 	fuzzy: boolean
+	/** How much of the quote's context agrees around it, 0–1 (1 when the quote has none). */
+	context: number
 	/** Edits between the quote and the text found (0 for an exact match), after clean-up. */
 	errors: number
 }
@@ -87,6 +93,8 @@ function searchOrder(count: number, own: number, near: number): { index: number;
 /** An exact occurrence considered. */
 interface Candidate {
 	index: number
+	/** 0: its own page, 1: a near page, 2: farther. */
+	stage: number
 	start: number
 	end: number
 	score: number
@@ -107,7 +115,7 @@ function findExact(pages: PreparedPages, order: ReturnType<typeof searchOrder>, 
 		}
 		const text = pages.exact(index).text
 		for (let at = text.indexOf(exact); at >= 0; at = text.indexOf(exact, at + 1)) {
-			const candidate = { index, start: at, end: at + exact.length, score: contextScore(text, at, at + exact.length, prefix, suffix), distance }
+			const candidate = { index, stage: pageStage, start: at, end: at + exact.length, score: contextScore(text, at, at + exact.length, prefix, suffix), distance }
 			if (better(candidate, best)) best = candidate
 		}
 	}
@@ -232,9 +240,9 @@ function findApproximate(pages: PreparedPages, order: ReturnType<typeof searchOr
 }
 
 /** A match in normalized text as a match in the page's original text. */
-function toOriginal(normalized: NormalizedText, index: number, start: number, end: number, fuzzy: boolean, errors: number): QuoteMatch {
+function toOriginal(normalized: NormalizedText, index: number, start: number, end: number, found: Pick<QuoteMatch, 'fuzzy' | 'errors' | 'context'>): QuoteMatch {
 	const [from, to] = originalRange(normalized, start, end)
-	return { page: index + 1, start: from, end: to, fuzzy, errors }
+	return { page: index + 1, start: from, end: to, ...found }
 }
 
 /**
@@ -253,14 +261,25 @@ export function findQuote(quote: TextQuote, pages: readonly string[] | PreparedP
 	const order = searchOrder(count, own, options.near ?? 2)
 
 	const found = findExact(prepared, order, exact, normalizeText(quote.prefix).text, normalizeText(quote.suffix).text)
-	if (found) return toOriginal(prepared.exact(found.index), found.index, found.start, found.end, false, 0)
+	const exactMatch = (c: Candidate) =>
+		toOriginal(prepared.exact(c.index), c.index, c.start, c.end, { fuzzy: c.score < goodContext && c.index !== own, errors: 0, context: c.score })
+	if (found && (found.score >= goodContext || found.stage < 2)) return exactMatch(found)
 
+	// Nothing exact, or only far away with its context gone: a changed passage near its page is likelier.
 	const pattern = normalizeText(quote.exact, { fold: true }).text
-	if (pattern.length < minFuzzyLength) return null
 	const k = Math.max(1, Math.floor(pattern.length * (options.maxErrorShare ?? 0.2)))
-	const approximate = findApproximate(prepared, order, pattern, k)
-	if (!approximate) return null
-	return toOriginal(prepared.folded(approximate.index), approximate.index, approximate.start, approximate.end, true, approximate.errors)
+	const approximately = (stages: (stage: number) => boolean) => {
+		if (pattern.length < minFuzzyLength) return null
+		const best = findApproximate(prepared, order.filter((o) => stages(o.stage)), pattern, k)
+		if (!best) return null
+		const text = prepared.folded(best.index)
+		const context = contextScore(text.text, best.start, best.end, normalizeText(quote.prefix, { fold: true }).text, normalizeText(quote.suffix, { fold: true }).text)
+		return toOriginal(text, best.index, best.start, best.end, { fuzzy: true, errors: best.errors, context })
+	}
+	const near = approximately((stage) => stage < 2)
+	if (near) return near
+	if (found) return exactMatch(found)
+	return approximately((stage) => stage === 2)
 }
 
 /** One annotation's page before, and where its quote was found again (null: *Couldn't place*). */

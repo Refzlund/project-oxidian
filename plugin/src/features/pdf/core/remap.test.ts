@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from './companion'
-import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, remapFromOrder, remapWinner, type PageOperation } from './remap'
+import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, remapFromOrder, remapWinner, shiftTable, type PageOperation } from './remap'
 import type { Annotation, Companion, CompanionHeader, PageRemap } from './types'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -178,6 +178,15 @@ describe('two page tools at once', () => {
 		expect(remapWinner(conflict, 'sha-phone')).toBe('ours')
 		expect(remapWinner(conflict, 'v1')).toBeNull()
 		expect(remapWinner(conflict, null)).toBeNull()
+	})
+})
+
+describe('shiftTable', () => {
+	test('moves every page by the shift; pages outside the new PDF are gone', () => {
+		expect(shiftTable(4, 5, 1)).toEqual([2, 3, 4, 5])
+		expect(shiftTable(4, 4, 1)).toEqual([2, 3, 4, null])
+		expect(shiftTable(3, 3, -1)).toEqual([null, 1, 2])
+		expect(shiftTable(3, 2, 0)).toEqual([1, 2, null])
 	})
 })
 

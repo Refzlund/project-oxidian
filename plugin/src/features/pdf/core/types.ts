@@ -57,6 +57,11 @@ export interface PageRemap {
 	 * first) then waits for the new one instead of taking it for a changed PDF and re-placing by quote.
 	 */
 	fromSha256?: string
+	/**
+	 * Set when no page tool made it: the PDF itself changed and annotations were re-placed by their quotes, the
+	 * table being the page shift they revealed. Recorded so every device knows the old PDF is behind.
+	 */
+	replaced?: true
 }
 
 /** The first line of an `oxidian-pdf` block. */

@@ -28,7 +28,7 @@ describe('exact matches', () => {
 
 	test('on its own page, with the range in the original text', () => {
 		const match = findQuote({ exact: 'conserved in every', prefix: 'Energy is ', suffix: ' closed' }, pages, 2)
-		expect(match).toEqual({ page: 2, start: 10, end: 28, fuzzy: false, errors: 0 })
+		expect(match).toEqual({ page: 2, start: 10, end: 28, fuzzy: false, errors: 0, context: 1 })
 		expect(pages[1].slice(match!.start, match!.end)).toBe('conserved in every')
 	})
 
@@ -61,6 +61,27 @@ describe('exact matches', () => {
 		expect(findQuote(quote, doc, 1)?.page).toBe(6)
 	})
 
+	test('a slightly changed passage on its own page beats the same words far away in another context', () => {
+		const doc = Array.from({ length: 10 }, () => 'filler')
+		doc[2] = 'We find that the result holds for every sample.'
+		doc[8] = 'Section 4 compares the results of other groups.'
+		const quote = { exact: 'the results', prefix: 'We find that ', suffix: ' hold for every sample.' }
+		expect(findQuote(quote, doc, 3)).toMatchObject({ page: 3, fuzzy: true })
+		// With nothing near, the far match is taken, but flagged: its context no longer fits.
+		doc[2] = 'filler'
+		const far = findQuote(quote, doc, 3)
+		expect(far).toMatchObject({ page: 9, fuzzy: true, errors: 0 })
+		expect(far!.context).toBeLessThan(0.5)
+		// And it doesn't decide a page shift over matches that fit.
+		expect(pageShift([{ page: 3, match: far }, { page: 5, match: { page: 5, start: 0, end: 1, fuzzy: false, errors: 0, context: 1 } }])).toBe(0)
+	})
+
+	test('an exact match on its own page whose context changed stays and is not flagged; on a near page it is', () => {
+		const quote = { exact: 'conserved quantity', prefix: 'Energy is a ', suffix: ' in physics.' }
+		expect(findQuote(quote, ['x', 'Momentum is a conserved quantity too.'], 2)).toMatchObject({ page: 2, fuzzy: false })
+		expect(findQuote(quote, ['x', 'Momentum is a conserved quantity too.'], 1)).toMatchObject({ page: 2, fuzzy: true })
+	})
+
 	test('nothing to find', () => {
 		expect(findQuote({ exact: 'absent', prefix: '', suffix: '' }, ['a', 'b'], 1)).toBeNull()
 		expect(findQuote({ exact: '   ', prefix: '', suffix: '' }, ['a'], 1)).toBeNull()
@@ -81,7 +102,7 @@ describe('approximate matches', () => {
 		expect(doc[0].slice(match!.start, match!.end)).toBe('conserved in evry closed systen')
 	})
 
-	test('case and spacing changes count as no change; too many changes are not a match', () => {
+	test('a case change is an approximate match with no edits; too many changes are not a match', () => {
 		expect(findQuote({ exact: 'Conserved In Every', prefix: '', suffix: '' }, ['conserved in every'], 1)).toMatchObject({ fuzzy: true, errors: 0 })
 		expect(findQuote({ exact: 'conserved in every closed system', prefix: '', suffix: '' }, ['completely different words on this page'], 1)).toBeNull()
 		// Short quotes are never matched approximately.
@@ -181,7 +202,7 @@ describe('property: exact quotes are found where they are', () => {
 })
 
 describe('pageShift', () => {
-	const at = (page: number, found: number | null, fuzzy = false): Refound => ({ page, match: found === null ? null : { page: found, start: 0, end: 1, fuzzy, errors: fuzzy ? 1 : 0 } })
+	const at = (page: number, found: number | null, fuzzy = false): Refound => ({ page, match: found === null ? null : { page: found, start: 0, end: 1, fuzzy, errors: fuzzy ? 1 : 0, context: 1 } })
 
 	test('a page inserted at the front moves everything by one', () => {
 		const doc = ['A page about energy conservation.', 'Momentum is conserved too.', 'Light is a wave.']
