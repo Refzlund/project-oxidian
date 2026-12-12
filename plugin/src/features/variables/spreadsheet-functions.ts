@@ -275,7 +275,7 @@ function noteContext(values: Pick<EvalContext, 'variable' | 'reference' | 'isUnk
  * row; a 2D list (a range) as a range; anything else as its text. A note error becomes an engine error.
  * @param code - the error code a note error gets; division by zero always gets `#DIV/0!`
  */
-function toEngineValue(result: Result, code: CellError['error'] = '#VALUE!'): Value {
+export function toEngineValue(result: Result, code: CellError['error'] = '#VALUE!'): Value {
 	if ('error' in result) {
 		if (result.job) {
 			notePending(result.job, result.error)
