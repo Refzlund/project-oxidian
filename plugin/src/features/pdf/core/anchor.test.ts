@@ -146,10 +146,30 @@ describe('approximate matches', () => {
 		for (let i = 0; i < 1000; i++) pages.exact(i), pages.folded(i)
 		let quote = ''
 		while (quote.length < 1500) quote += vocabulary[Math.floor(random() * 200)] + ' '
-		const started = performance.now()
-		expect(findQuote({ exact: quote, prefix: '', suffix: '' }, pages, 500)).toBeNull()
-		// About 0.4 s here; one seed scan per 8 characters took over 5 s.
-		expect(performance.now() - started).toBeLessThan(2500)
+		// Timed against a reference scan of the same pages, best of three, so a busy machine slows both
+		// alike. A wall-clock limit failed under load: on 2026-12-13 this took 4 s while other test
+		// runs shared the machine. The work budget (`maxWork`) is what bounds it.
+		let best = Infinity
+		for (let round = 0; round < 3; round++) {
+			let started = performance.now()
+			let hits = 0
+			for (let k = 0; k < 20; k++) for (let i = 0; i < 1000; i++) if (pages.folded(i).text.includes(quote.slice(k * 8, k * 8 + 24))) hits++
+			const reference = Math.max(performance.now() - started, 1)
+			started = performance.now()
+			expect(findQuote({ exact: quote, prefix: '', suffix: '' }, pages, 500)).toBeNull()
+			best = Math.min(best, (performance.now() - started) / reference)
+			expect(hits).toBe(0)
+		}
+		expect(best).toBeLessThan(40)
+	})
+
+	test('approximate matching stops at its work budget and places nothing it hasn’t found', () => {
+		const pages = ['nothing here at all', 'a closed systen of energy and other words', 'more words']
+		const quote = { exact: 'a closed system of energy', prefix: '', suffix: '' }
+		// Within budget it finds the near miss on page 2, flagged fuzzy.
+		expect(findQuote(quote, pages, 1)).toMatchObject({ page: 2, fuzzy: true })
+		// With no budget nothing is searched approximately, so nothing is placed.
+		expect(findQuote(quote, pages, 1, { maxWork: 0 })).toBeNull()
 	})
 
 	test('property: a quote with a few changed letters is found where it is', () => {

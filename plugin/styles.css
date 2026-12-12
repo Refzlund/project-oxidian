@@ -5121,3 +5121,384 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	display: none;
 }
 
+
+
+/* PDF sidebar: the PDF view's left column (`features/pdf/view/sidebar`): page thumbnails, outline, bookmarks
+   and notes. On phones and in narrow panes it is a drawer over the pages. */
+.oxidian-pdf-sidebar-host {
+	display: contents;
+}
+
+.oxidian-pdf-sidebar {
+	position: relative;
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	width: var(--oxidian-pdf-sidebar-width, 220px);
+	height: 100%;
+	min-height: 0;
+	border-right: 1px solid var(--divider-color);
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-pdf-sidebar[hidden],
+.oxidian-pdf-sidebar-panel[hidden] {
+	display: none;
+}
+
+.oxidian-pdf-sidebar.is-drawer {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: 0;
+	z-index: var(--layer-popover);
+	width: min(var(--oxidian-pdf-sidebar-width, 220px), 85%);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-pdf-sidebar-scrim {
+	position: absolute;
+	inset: 0;
+	z-index: var(--layer-popover);
+	background: var(--background-modifier-cover);
+}
+
+.oxidian-pdf-sidebar-toolbar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px;
+	border-bottom: 1px solid var(--divider-color);
+}
+
+.oxidian-pdf-sidebar-tabs {
+	display: flex;
+	flex: 1;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.oxidian-pdf-sidebar .clickable-icon.is-active {
+	background: var(--background-modifier-hover);
+	color: var(--icon-color-active);
+}
+
+.oxidian-pdf-sidebar-panel {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* The page list: a virtual list, its rows placed by `translateY` inside a sizer as tall as every row. */
+.oxidian-pdf-sidebar-pages {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	outline: none;
+}
+
+.oxidian-pdf-sidebar-sizer {
+	position: relative;
+}
+
+.oxidian-pdf-sidebar-page {
+	position: absolute;
+	top: 0;
+	right: 0;
+	left: 0;
+	display: flex;
+	justify-content: center;
+	box-sizing: border-box;
+	padding: 6px 14px;
+}
+
+.oxidian-pdf-sidebar-page.is-selected {
+	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+}
+
+.oxidian-pdf-sidebar-pages:focus-visible .oxidian-pdf-sidebar-page.is-focused {
+	outline: 2px solid var(--background-modifier-border-focus);
+	outline-offset: -2px;
+}
+
+.oxidian-pdf-sidebar-thumb {
+	position: relative;
+	height: 100%;
+	border-radius: var(--radius-s);
+	background: var(--background-primary);
+	box-shadow: 0 0 0 1px var(--background-modifier-border);
+}
+
+.oxidian-pdf-sidebar-page:hover .oxidian-pdf-sidebar-thumb {
+	box-shadow: 0 0 0 1px var(--background-modifier-border-hover);
+}
+
+.oxidian-pdf-sidebar-page.is-current .oxidian-pdf-sidebar-thumb {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-canvas,
+.oxidian-pdf-sidebar-canvas canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border-radius: inherit;
+}
+
+/* The page number, at the thumbnail's bottom right (Arthur's picture); the current page's in the accent. */
+.oxidian-pdf-sidebar-badge {
+	position: absolute;
+	right: 4px;
+	bottom: 4px;
+	min-width: 1.5em;
+	padding: 0 5px;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary-alt);
+	box-shadow: var(--shadow-s);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.6;
+	text-align: center;
+}
+
+.oxidian-pdf-sidebar-page.is-current .oxidian-pdf-sidebar-badge {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+/* The other tabs: a heading row, then a scrolling list. */
+.oxidian-pdf-sidebar-header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	padding: 6px 6px 2px 12px;
+}
+
+.oxidian-pdf-sidebar-heading,
+.oxidian-pdf-sidebar-subheading {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-pdf-sidebar-heading {
+	flex: 1;
+}
+
+.oxidian-pdf-sidebar-subheading {
+	margin: 14px 6px 4px;
+}
+
+.oxidian-pdf-sidebar-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 4px 6px 12px;
+}
+
+.oxidian-pdf-sidebar-empty {
+	margin: 12px 6px;
+	color: var(--text-muted);
+}
+
+.oxidian-pdf-sidebar-list,
+.oxidian-pdf-sidebar-outline {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.oxidian-pdf-sidebar-outline .oxidian-pdf-sidebar-outline {
+	padding-inline-start: 14px;
+}
+
+.oxidian-pdf-sidebar-outline-row,
+.oxidian-pdf-sidebar-bookmark,
+.oxidian-pdf-sidebar-note {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	border-radius: var(--radius-s);
+}
+
+/* Rows are buttons that read as list entries, not as Obsidian's raised buttons. */
+.oxidian-pdf-sidebar-row,
+.oxidian-pdf-sidebar-outline-title {
+	display: flex;
+	flex: 1;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 6px;
+	min-width: 0;
+	height: auto;
+	padding: 3px 6px;
+	border: none;
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	font-weight: normal;
+	text-align: start;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.oxidian-pdf-sidebar-row:hover,
+.oxidian-pdf-sidebar-outline-title:hover:not(:disabled) {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-sidebar-outline-title:disabled {
+	color: var(--text-muted);
+	cursor: default;
+}
+
+.oxidian-pdf-sidebar-muted {
+	flex: none;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+}
+
+.oxidian-pdf-sidebar-fold {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	padding: 2px;
+}
+
+.oxidian-pdf-sidebar-fold svg {
+	transition: transform 100ms ease;
+}
+
+.oxidian-pdf-sidebar-fold.is-open svg {
+	transform: rotate(90deg);
+}
+
+.oxidian-pdf-sidebar-row-icon {
+	display: flex;
+	flex: none;
+	padding-inline-start: 4px;
+	color: var(--text-faint);
+}
+
+.oxidian-pdf-sidebar-row-icon svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+/* Bookmarks: the delete button shows on hover or focus (always on phones); drops show a line. */
+.oxidian-pdf-sidebar-row-action {
+	opacity: 0;
+}
+
+.oxidian-pdf-sidebar-bookmark:hover .oxidian-pdf-sidebar-row-action,
+.oxidian-pdf-sidebar-bookmark:focus-within .oxidian-pdf-sidebar-row-action,
+.is-mobile .oxidian-pdf-sidebar-row-action {
+	opacity: 1;
+}
+
+.oxidian-pdf-sidebar-bookmark.is-dragging {
+	opacity: 0.5;
+}
+
+.oxidian-pdf-sidebar-bookmark.is-drop-before {
+	box-shadow: inset 0 2px 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-bookmark.is-drop-after {
+	box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+.oxidian-pdf-sidebar-rename {
+	flex: 1;
+	min-width: 0;
+}
+
+/* Notes: a bar in the note's colour, up to three lines of its text, its page under it. */
+.oxidian-pdf-sidebar-note {
+	align-items: stretch;
+	border-left: 3px solid var(--oxidian-pdf-note-color, transparent);
+}
+
+.oxidian-pdf-sidebar-note .oxidian-pdf-sidebar-row {
+	align-items: flex-start;
+	justify-content: flex-start;
+}
+
+.oxidian-pdf-sidebar-note .oxidian-pdf-sidebar-row-icon {
+	padding-top: 2px;
+}
+
+.oxidian-pdf-sidebar-note-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.oxidian-pdf-sidebar-note-text {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+}
+
+.oxidian-pdf-sidebar-filters {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 10px 6px;
+}
+
+.oxidian-pdf-sidebar-swatch {
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: var(--oxidian-pdf-note-color);
+	box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+}
+
+.oxidian-pdf-sidebar-swatch.is-active {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+/* The right edge drags the width; a line shows while it is hovered or focused. */
+.oxidian-pdf-sidebar-resize {
+	position: absolute;
+	top: 0;
+	right: -4px;
+	bottom: 0;
+	z-index: 1;
+	width: 8px;
+	cursor: col-resize;
+	touch-action: none;
+	outline: none;
+}
+
+.oxidian-pdf-sidebar-resize:hover::after,
+.oxidian-pdf-sidebar-resize:focus-visible::after {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 3px;
+	width: 2px;
+	background: var(--interactive-accent);
+	content: '';
+}

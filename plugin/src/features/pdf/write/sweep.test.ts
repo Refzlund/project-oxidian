@@ -6,12 +6,13 @@
 */
 
 import { beforeAll, describe, expect, test } from 'bun:test'
-import { corpus, type CorpusFile } from '../testing/corpus'
+import { corpus, corpusFile, type CorpusFile } from '../testing/corpus'
 import { exportAnnotations } from './annotations'
 import { compressPdf, type ReencodeImage } from './compress'
-import { addPassword, removePassword } from './encrypt'
-import { addPageNumbers, addWatermark, cropPages, mergePdfs, organisePages, splitPdf } from './pages'
+import { addPassword, PasswordChoiceError, removePassword } from './encrypt'
+import { addPageNumbers, addWatermark, cropPages, mergePdfs, organisePages, restoreCrops, splitPdf } from './pages'
 import { readWithPdfjs, testReencoder } from './pdfjs-in-tests'
+import { saveRedactedCopy } from './redact'
 
 const files = await corpus()
 let reencode: ReencodeImage
@@ -50,10 +51,13 @@ describe.each(files.map((f) => [f.name, f] as const))('%s', (_, file) => {
 	}, 60_000)
 
 	test('merge with itself, split in two', async () => {
-		const merged = await mergePdfs([
-			{ bytes: file.bytes, password: pw, title: 'A', pages: [1] },
-			{ bytes: file.bytes, password: pw, title: 'B' }
-		])
+		const merged = await mergePdfs(
+			[
+				{ bytes: file.bytes, password: pw, title: 'A', pages: [1] },
+				{ bytes: file.bytes, password: pw, title: 'B' }
+			],
+			{ dropPasswords: true }
+		)
 		expect(await pagesOf(merged.bytes)).toBe(file.pages + 1)
 		const parts = await splitPdf(file.bytes, { kind: 'every', size: Math.ceil(file.pages / 2) }, protection(file))
 		expect(parts.reduce((n, p) => n + p.pages.length, 0)).toBe(file.pages)
@@ -81,5 +85,48 @@ describe.each(files.map((f) => [f.name, f] as const))('%s', (_, file) => {
 			const result = await exportAnnotations(file.bytes, items, { mode, ...protection(file) })
 			expect(await pagesOf(result.bytes, pw)).toBe(file.pages)
 		}
+	}, 60_000)
+})
+
+describe('a protected input with no word on its password', () => {
+	/*
+		Every tool refuses rather than write an open copy of a protected file on its own (review,
+		2026-12-12: the password used to go unless the caller opted in to keeping it). The refusal comes
+		before any work, so the redaction's engine and renderer are never called.
+	*/
+	test('every tool refuses it', async () => {
+		const file = await corpusFile('encrypted')
+		const password = file.password!.user
+		const never = () => Promise.reject(new Error('not reached'))
+		const tools: [string, () => Promise<unknown>][] = [
+			['organise', () => organisePages(file.bytes, [{ kind: 'rotate', pages: [1], by: 90 }], { password })],
+			['merge', () => mergePdfs([{ bytes: file.bytes, password, title: 'A' }])],
+			['split', () => splitPdf(file.bytes, { kind: 'every', size: 1 }, { password })],
+			['crop', () => cropPages(file.bytes, [1], [30, 30, 500, 700], { password })],
+			['restore crops', () => restoreCrops(file.bytes, { 1: [0, 0, 612, 792] }, { password })],
+			['page numbers', () => addPageNumbers(file.bytes, {}, { password })],
+			['watermark', () => addWatermark(file.bytes, { text: 'COPY' }, { password })],
+			['compress', () => compressPdf(file.bytes, 'screen', reencode, { password })],
+			['export', () => exportAnnotations(file.bytes, [], { mode: 'editable', password })],
+			['redact', () => saveRedactedCopy(file.bytes, { areas: [], password, engine: never, renderArea: never })]
+		]
+		for (const [name, run] of tools) {
+			const refused = await run().then(
+				() => false,
+				(error) => error instanceof PasswordChoiceError
+			)
+			expect([name, refused]).toEqual([name, true])
+		}
+	}, 60_000)
+
+	test('an inserted protected PDF needs the same say-so when the result is open', async () => {
+		const open = (await corpus()).find((f) => f.name === 'text')!
+		const locked = await corpusFile('encrypted')
+		const step = { kind: 'insertFrom' as const, before: null, source: locked.bytes, password: locked.password!.user }
+		await expect(organisePages(open.bytes, [step])).rejects.toThrow(PasswordChoiceError)
+		// `keepPassword` on an open file keeps nothing, so it is no say-so for the inserted pages.
+		await expect(organisePages(open.bytes, [step], { keepPassword: locked.password })).rejects.toThrow(PasswordChoiceError)
+		const result = await organisePages(open.bytes, [{ ...step, dropPassword: true }])
+		expect(await pagesOf(result.bytes)).toBe(open.pages + locked.pages)
 	}, 60_000)
 })

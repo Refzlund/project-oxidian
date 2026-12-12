@@ -72,7 +72,10 @@ export const corpusNames = [
 	'noToUnicode',
 	'orphanStream',
 	'outline',
-	'thousand'
+	'thousand',
+	'sharedResources',
+	'separationInfo',
+	'tagged'
 ] as const
 export type CorpusName = (typeof corpusNames)[number]
 
@@ -396,6 +399,13 @@ async function buildAcroForm(): Promise<CorpusFile> {
 	size.addOptionToPage('small', pages[2], { x: 72, y: 600, width: 18, height: 18 })
 	size.addOptionToPage('large', pages[2], { x: 72, y: 570, width: 18, height: 18 })
 	size.select('large')
+	// As Acrobat and Word write a form: shared default resources naming a font object, and a default look.
+	// The font is its own object, numbered after everything else, and carries its resource name (/Name):
+	// a test can tell it from an object that merely got its number in another file.
+	const acroForm = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict)
+	const helv = doc.context.register(doc.context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding', Name: 'Helv' }))
+	acroForm.set(PDFName.of('DR'), doc.context.obj({ Font: { Helv: helv } }))
+	acroForm.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'))
 	return { name: 'acroForm', bytes: await save(doc), pages: 3, marks: [], pageText: ['Form page 1', 'Form page 2', 'Form page 3'] }
 }
 
@@ -525,6 +535,91 @@ async function buildThousand(): Promise<CorpusFile> {
 	return { name: 'thousand', bytes: await doc.save(), pages: 1000, marks: [], pageText }
 }
 
+/** A hand-written Helvetica font dictionary (WinAnsi), so content can name it before anything is saved. */
+const helvetica = (doc: PDFDocument) => doc.context.register(doc.context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding' }))
+
+/** Text as a hex string operand, as pdf-lib and most producers write it (a plain search won't see it). */
+const hex = (text: string) => `<${[...text].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}>`
+
+/**
+ * Two pages sharing ONE `/Resources` (as jsPDF writes them): page 1 draws a photo and a salary, page 2
+ * only text. Whatever keeps page 2's resources as they are keeps page 1's photo in the file.
+ */
+async function buildSharedResources(): Promise<CorpusFile> {
+	const doc = await PDFDocument.create({ updateMetadata: false })
+	const photo = rgbImage(doc, 32, 32, (x, y) => [(x * 7) % 256, (y * 7) % 256, 128])
+	const resources = doc.context.register(doc.context.obj({ Font: { F1: helvetica(doc) }, XObject: { Im1: photo } }))
+	const first = doc.addPage([612, 792])
+	const second = doc.addPage([612, 792])
+	first.node.set(PDFName.of('Resources'), resources)
+	second.node.set(PDFName.of('Resources'), resources)
+	appendContent(first, `q 200 0 0 200 100 400 cm /Im1 Do Q BT /F1 12 Tf 72 700 Td ${hex('Salary 98765 USD')} Tj ET`)
+	appendContent(second, `BT /F1 12 Tf 72 700 Td ${hex('Page two text')} Tj ET`)
+	return {
+		name: 'sharedResources',
+		bytes: await save(doc),
+		pages: 2,
+		marks: [{ page: 1, rect: [0, 0, 612, 792], what: 'all of page 1', text: 'Salary 98765 USD' }],
+		pageText: ['Salary 98765 USD', 'Page two text']
+	}
+}
+
+/** Page 2 names page 1 in its `/SeparationInfo`: a reference to a page from outside the page tree. */
+async function buildSeparationInfo(): Promise<CorpusFile> {
+	const doc = await PDFDocument.create({ updateMetadata: false })
+	const font = helvetica(doc)
+	const first = doc.addPage([612, 792])
+	const second = doc.addPage([612, 792])
+	for (const page of [first, second]) page.node.set(PDFName.of('Resources'), doc.context.obj({ Font: { F1: font } }))
+	appendContent(first, `BT /F1 12 Tf 72 700 Td ${hex('Salary 98765 USD')} Tj ET`)
+	appendContent(second, `BT /F1 12 Tf 72 700 Td ${hex('Page two text')} Tj ET`)
+	second.node.set(PDFName.of('SeparationInfo'), doc.context.obj({ Pages: [first.ref, second.ref], DeviceColorant: 'Cyan' }))
+	return {
+		name: 'separationInfo',
+		bytes: await save(doc),
+		pages: 2,
+		marks: [{ page: 1, rect: [0, 0, 612, 792], what: 'all of page 1', text: 'Salary 98765 USD' }],
+		pageText: ['Salary 98765 USD', 'Page two text']
+	}
+}
+
+/**
+ * A tagged PDF, as Word writes one: a structure tree whose elements name their page (`/Pg`), a parent
+ * tree and an ID tree. Page 2's element carries alternative text.
+ */
+async function buildTagged(): Promise<CorpusFile> {
+	const doc = await PDFDocument.create({ updateMetadata: false })
+	const { context } = doc
+	const font = helvetica(doc)
+	const words = ['Public page one', 'Confidential page two']
+	const pages = words.map((line, i) => {
+		const page = doc.addPage([612, 792])
+		page.node.set(PDFName.of('Resources'), context.obj({ Font: { F1: font } }))
+		page.node.set(PDFName.of('StructParents'), PDFNumber.of(i))
+		appendContent(page, `/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (${line}) Tj ET EMC`)
+		return page
+	})
+	const root = context.nextRef()
+	const document = context.nextRef()
+	const elements = pages.map((page, i) =>
+		context.register(context.obj({ Type: 'StructElem', S: 'P', P: document, Pg: page.ref, K: 0, ...(i === 1 ? { Alt: text('Alt text of page two'), ID: PDFString.of('p2') } : {}) }))
+	)
+	context.assign(document, context.obj({ Type: 'StructElem', S: 'Document', P: root, K: elements }))
+	context.assign(
+		root,
+		context.obj({
+			Type: 'StructTreeRoot',
+			K: document,
+			ParentTree: { Nums: [0, [elements[0]], 1, [elements[1]]] },
+			ParentTreeNextKey: 2,
+			IDTree: { Names: [PDFString.of('p2'), elements[1]] }
+		})
+	)
+	doc.catalog.set(PDFName.of('StructTreeRoot'), root)
+	doc.catalog.set(PDFName.of('MarkInfo'), context.obj({ Marked: true }))
+	return { name: 'tagged', bytes: await save(doc), pages: 2, marks: [], pageText: words }
+}
+
 const builders: Record<CorpusName, () => Promise<CorpusFile>> = {
 	text: buildText,
 	mixed: buildMixed,
@@ -538,7 +633,10 @@ const builders: Record<CorpusName, () => Promise<CorpusFile>> = {
 	noToUnicode: buildNoToUnicode,
 	orphanStream: buildOrphanStream,
 	outline: buildOutline,
-	thousand: buildThousand
+	thousand: buildThousand,
+	sharedResources: buildSharedResources,
+	separationInfo: buildSeparationInfo,
+	tagged: buildTagged
 }
 
 const built = new Map<CorpusName, Promise<CorpusFile>>()
