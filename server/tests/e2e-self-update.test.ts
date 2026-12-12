@@ -161,3 +161,37 @@ test("a build whose manifest can't be read is held too: there's no telling what 
 	expect([tablet.fs.text(`${P}/manifest.json`), tablet.fs.text(`${P}/main.js`)]).toEqual([manifest('0.4.0'), 'main v4']);
 	expect(held).toEqual([{ version: null, protocol: null, serverProtocol: PROTOCOL_VERSION }]);
 });
+
+test("a device that joins with Oxidian's files already the vault's (a ready vault) puts nothing in place and offers no reload", async () => {
+	const ready = new World();
+	ready.adoptConfig = true;
+	try {
+		const owner = await ready.setup('Arthur');
+		await online(owner);
+		// The vault has an older version in its log too: only the files as they are now count.
+		owner.fs.put(`${P}/manifest.json`, manifest('0.1.0'));
+		owner.fs.put(`${P}/main.js`, 'main v1');
+		await ready.settle();
+		owner.fs.put(`${P}/manifest.json`, manifest('0.2.0'));
+		owner.fs.put(`${P}/main.js`, 'main v2');
+		owner.fs.put(`${P}/styles.css`, '.v2{}');
+		owner.fs.put('.obsidian/community-plugins.json', `["${OXIDIAN_PLUGIN_ID}"]`);
+		await ready.settle();
+
+		const phone = await ready.join(await owner.engine.api.invite('device'), 'Arthur', 'Phone');
+		phone.fs.put(`${P}/manifest.json`, manifest('0.2.0'));
+		phone.fs.put(`${P}/main.js`, 'main v2');
+		phone.fs.put(`${P}/styles.css`, '.v2{}');
+		phone.fs.put('.obsidian/community-plugins.json', `["${OXIDIAN_PLUGIN_ID}"]`);
+		const written = record(phone.engine, 'remote-file');
+		const updated = record(phone.engine, 'self-updated');
+		await online(phone);
+		await ready.settle();
+		expect(written.filter((w) => w.path.startsWith('.obsidian/'))).toEqual([]);
+		expect(updated).toEqual([]);
+		expect(staged(phone.fs)).toEqual([]);
+		expect(phone.fs.files.has(`.oxidian/config-backup/${P}/main.js`)).toBe(false);
+	} finally {
+		await ready.stop();
+	}
+});
