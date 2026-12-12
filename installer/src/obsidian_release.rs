@@ -32,8 +32,11 @@
       Obsidian's build). That would close Obsidian with unsaved work, so the flow (main.rs) waits for the
       person to close Obsidian right before it runs the installer, and never closes it itself.
     → KEY: between its checks and its start, nobody may swap the installer: it lies in a temp folder this
-      user (and so any program they run) can write. `Checked` holds it open, denying writes and deletes, from
-      before its size, SHA-256 and signature are read off the disk through that handle until it has run.
+      user (and so any program they run) can write. `Checked` holds the FILE open, denying writes, renames and
+      deletes, from before its size, SHA-256 and signature are read off the disk through that handle until it
+      has run. The handle pins the file, not the PATH: a junction in the path can be re-pointed meanwhile. So
+      the installer starts from the path Windows reports for the held handle (`win::final_path`), read
+      right before it starts, in that file's own folder.
     → KEY: before it runs, the installer's Authenticode signature must be valid and its signer Obsidian's
       company, "Dynalist Inc" (read 2026-12-12 with Get-AuthenticodeSignature from the published
       Obsidian-1.15.1.exe: CN=Dynalist Inc, O=Dynalist Inc, issued by "Microsoft ID Verified CS EOC CA 03";
@@ -220,15 +223,17 @@ pub fn download_installer(agent: &Agent, asset: &Asset, dir: &Path, lead: Option
  * the installer has run.
  */
 pub struct Checked {
-    path: PathBuf,
     /** The handle that holds it (`FILE_SHARE_READ` only). */
-    _held: File,
+    held: File,
 }
 
 impl Checked {
-    /** @description Where it is: the installer starts by this path, which the held handle pins. */
-    pub fn path(&self) -> &Path {
-        &self.path
+    /**
+     * @description Where to start it from: the held file itself, wherever the path's junctions point by now
+     *   (see the KEY above). Read anew each time, right before it is used.
+     */
+    pub fn launch_path(&self) -> Result<PathBuf> {
+        crate::win::final_path(&self.held).context("Couldn't tell where Obsidian's installer is.")
     }
 }
 
@@ -243,11 +248,25 @@ fn hold(path: &Path) -> std::io::Result<File> {
 /**
  * @description Opens the installer at `path` so it can't change any more, then checks what is on disk
  *   through that handle: its size and SHA-256 against what GitHub lists for `asset`, and its Authenticode
- *   signature (Windows reads the same handle). The person may still Cancel until `run_installer`.
+ *   signature (Windows reads the same handle), which must be Obsidian's maker's. The person may still Cancel
+ *   until `run_installer`.
  */
 pub fn check_installer(path: &Path, asset: &Asset, progress: &Progress) -> Result<Checked> {
+    check_installer_for(path, asset, OBSIDIAN_SIGNER, progress)
+}
+
+/** @description `check_installer`, with the signer it must carry passed in (tests check other signed files). */
+fn check_installer_for(path: &Path, asset: &Asset, signer: &str, progress: &Progress) -> Result<Checked> {
     progress.update("Checking Obsidian's installer", None);
     let held = hold(path).context("Couldn't open Obsidian's installer to check it.")?;
+    verify(held, path, asset, signer)
+}
+
+/**
+ * @description Checks the file behind `held` (opened from `path`): size and SHA-256 read through the handle,
+ *   and the signature Windows reads through it too, so a path re-pointed meanwhile changes nothing.
+ */
+fn verify(held: File, path: &Path, asset: &Asset, signer: &str) -> Result<Checked> {
 
     let mut hash = Sha256::new();
     let mut size = 0u64;
@@ -262,8 +281,8 @@ pub fn check_installer(path: &Path, asset: &Asset, progress: &Progress) -> Resul
         size += n as u64;
     }
     check_contents(asset, size, &format!("sha256:{}", hex(&hash.finalize())))?;
-    check_signature(path, crate::win::authenticode_signer(path, Some(&held)))?;
-    Ok(Checked { path: path.to_path_buf(), _held: held })
+    check_signature(path, crate::win::authenticode_signer(path, Some(&held)), signer)?;
+    Ok(Checked { held })
 }
 
 /**
@@ -292,12 +311,14 @@ fn check_contents(asset: &Asset, size: u64, actual: &str) -> Result<()> {
 pub fn run_installer(installer: &Checked, scope: Scope, doing: &str, owner: isize, progress: &Progress) -> Result<()> {
     // A Cancel that came in while the download or the checks ran still counts: nothing is installed yet.
     progress.close_cancel()?;
-    let folder = installer.path().parent().unwrap_or(Path::new("."));
+    // Started from the file the handle holds, in that file's own folder (see the KEY above).
+    let launch = installer.launch_path()?;
+    let folder = launch.parent().unwrap_or(Path::new("."));
     let code = match scope {
         Scope::ThisUser => {
             progress.update(&format!("{doing} This takes a minute or two."), None);
             // Command starts the installer directly (CreateProcessW): no shell parses these arguments.
-            let status = Command::new(installer.path())
+            let status = Command::new(&launch)
                 .args(installer_args(scope).split(' '))
                 .current_dir(folder)
                 .status()
@@ -306,7 +327,7 @@ pub fn run_installer(installer: &Checked, scope: Scope, doing: &str, owner: isiz
         }
         Scope::Everyone => {
             progress.update(&format!("{doing} Windows asks for an administrator's permission first, as Obsidian is installed for everyone on this computer."), None);
-            elevated_outcome(crate::win::run_elevated(owner, installer.path(), installer_args(scope)))?
+            elevated_outcome(crate::win::run_elevated(owner, &launch, installer_args(scope)))?
         }
     };
     if code != 0 {
@@ -331,21 +352,22 @@ fn elevated_outcome(ran: std::io::Result<u32>) -> Result<i32> {
 }
 
 /**
- * @description Accepts an installer only when Windows trusts its signature and the signer is Obsidian's.
+ * @description Accepts an installer only when Windows trusts its signature and the signer is `expected`
+ *   (Obsidian's maker, `OBSIDIAN_SIGNER`, outside tests).
  * @param signer - what `win::authenticode_signer` said about `installer`
  */
-fn check_signature(installer: &Path, signer: std::result::Result<String, i32>) -> Result<()> {
+fn check_signature(installer: &Path, signer: std::result::Result<String, i32>, expected: &str) -> Result<()> {
     let refuse = |why: String| fail(format!("{why} so setup won't run it. Install Obsidian from obsidian.md, then run this setup again.\n\n({})", installer.display()));
     match signer {
-        Ok(name) if is_obsidian_signer(&name) => Ok(()),
-        Ok(name) => Err(refuse(format!("Obsidian's installer is signed by \u{ab}{name}\u{bb}, not by Obsidian's maker ({OBSIDIAN_SIGNER}),"))),
+        Ok(name) if is_signer(&name, expected) => Ok(()),
+        Ok(name) => Err(refuse(format!("Obsidian's installer is signed by \u{ab}{name}\u{bb}, not by Obsidian's maker ({expected}),"))),
         Err(code) => Err(refuse(format!("Windows doesn't trust the signature on Obsidian's installer (error {code:#010x}),"))),
     }
 }
 
-/// The signer's name as Obsidian's (case and a final "." aside: "Dynalist Inc." is the same company).
-fn is_obsidian_signer(name: &str) -> bool {
-    name.trim().trim_end_matches('.').eq_ignore_ascii_case(OBSIDIAN_SIGNER)
+/// The signer's name as `expected` (case and a final "." aside: "Dynalist Inc." is the same company).
+fn is_signer(name: &str, expected: &str) -> bool {
+    name.trim().trim_end_matches('.').eq_ignore_ascii_case(expected)
 }
 
 /// Bytes as lower-case hex, as GitHub writes a digest.
@@ -430,37 +452,82 @@ mod tests {
         assert!(check_contents(&listed, 3, &format!("sha256:{}", hex(&Sha256::digest(b"abd")))).is_err());
     }
 
-    /// The held handle keeps the file from changing, yet Windows still runs it (a copy of a system program
-    /// that only prints the user's name), and the signature reads the same through it.
-    #[test]
-    fn a_checked_installer_cant_be_changed_until_it_has_run_but_still_runs() {
-        let system = Path::new(r"C:\Windows\System32\whoami.exe");
-        if !system.is_file() {
-            return;
+    /// A junction `link` to `target` (no administrator needed for one).
+    fn junction(link: &Path, target: &Path) {
+        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    }
+
+    /// The path's real form, without `\\?\` (as `win::final_path` gives it), for comparing.
+    fn real(path: &Path) -> String {
+        std::fs::canonicalize(path).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_lowercase()
+    }
+
+    /// A temp folder of the test's own: `a\setup.exe` a copy of git.exe (signed by "Johannes Schindelin"),
+    /// `b\setup.exe` an unsigned file, and `link`, a junction to `a`.
+    fn two_installers(name: &str) -> Option<(PathBuf, Asset)> {
+        let git = Path::new(r"C:\Program Files\Git\bin\git.exe");
+        if !git.is_file() {
+            return None;
         }
-        let dir = std::env::temp_dir().join(format!("oxidian-setup-held-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("held.exe");
-        std::fs::copy(system, &path).unwrap();
-        let mut listed = asset("held.exe");
-        listed.size = std::fs::metadata(&path).unwrap().len();
+        let dir = std::env::temp_dir().join(format!("oxidian-setup-{name}-{}", std::process::id()));
+        // RECOVER: a folder left by an earlier, interrupted run.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::copy(git, dir.join("a").join("setup.exe")).unwrap();
+        std::fs::write(dir.join("b").join("setup.exe"), b"MZ not the checked file").unwrap();
+        junction(&dir.join("link"), &dir.join("a"));
+        let bytes = std::fs::read(dir.join("a").join("setup.exe")).unwrap();
+        let listed = Asset { name: "setup.exe".into(), size: bytes.len() as u64, digest: Some(format!("sha256:{}", hex(&Sha256::digest(&bytes)))), browser_download_url: String::new() };
+        Some((dir, listed))
+    }
 
-        // Its size passes; its signature isn't Obsidian's maker's (Windows signs its own programs in a catalog, so
-        // the file itself reads as unsigned): refused at the signature, after the contents were read.
-        let refused = check_installer(&path, &listed, &Progress::default()).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(refused.contains("so setup won't run it") && refused.contains("signature") || refused.contains("not by Obsidian's maker"), "{refused}");
-        listed.size += 1;
-        let wrong_size = check_installer(&path, &listed, &Progress::default()).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(wrong_size.contains("bytes)"), "the size on disk is checked first: {wrong_size}");
+    /// Re-points `dir\link` at `b`, as another program could while the file is held.
+    fn repoint(dir: &Path) {
+        std::fs::remove_dir(dir.join("link")).unwrap();
+        junction(&dir.join("link"), &dir.join("b"));
+        assert_eq!(std::fs::read(dir.join("link").join("setup.exe")).unwrap(), b"MZ not the checked file", "premise: the path now names the other file");
+    }
 
-        let held = hold(&path).unwrap();
-        assert!(File::options().write(true).open(&path).is_err(), "no writing while held");
-        assert!(std::fs::rename(&path, dir.join("moved.exe")).is_err(), "no renaming while held");
-        assert!(std::fs::remove_file(&path).is_err(), "no deleting while held");
-        let ran = Command::new(&path).current_dir(&dir).output().unwrap();
-        assert!(ran.status.success(), "Windows still runs it");
-        assert_eq!(crate::win::authenticode_signer(&path, Some(&held)), crate::win::authenticode_signer(&path, None));
-        drop(held);
+    /// A checked installer can't be written, renamed or deleted while it is held, and once its path is
+    /// re-pointed it still starts from the file that was checked.
+    #[test]
+    fn a_checked_installer_is_held_and_starts_from_the_file_that_was_checked() {
+        let Some((dir, listed)) = two_installers("held") else { return };
+        let via_link = dir.join("link").join("setup.exe");
+        let checked = check_installer_for(&via_link, &listed, "Johannes Schindelin", &Progress::default()).unwrap();
+        let file = dir.join("a").join("setup.exe");
+        assert!(File::options().write(true).open(&file).is_err(), "no writing while held");
+        assert!(std::fs::rename(&file, dir.join("a").join("moved.exe")).is_err(), "no renaming while held");
+        assert!(std::fs::remove_file(&file).is_err(), "no deleting while held");
+
+        repoint(&dir);
+        let launch = checked.launch_path().unwrap();
+        assert_eq!(launch.to_string_lossy().to_lowercase(), real(&file), "starts from the checked file, not where the path points now");
+        // Windows starts the held file (this copy of git's launcher then can't find the rest of Git, so only
+        // the start is graded, not what it prints).
+        let started = Command::new(&launch).arg("--version").current_dir(launch.parent().unwrap()).output();
+        assert!(started.is_ok(), "Windows starts the held file: {started:?}");
+
+        drop(checked);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(dir.join("link")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Size, SHA-256 and signature are all read through the handle: a path re-pointed between opening and
+    /// checking changes none of them.
+    #[test]
+    fn the_checks_read_the_held_file_not_the_path() {
+        let Some((dir, listed)) = two_installers("verify") else { return };
+        let via_link = dir.join("link").join("setup.exe");
+        let held = hold(&via_link).unwrap();
+        repoint(&dir);
+        assert!(verify(held, &via_link, &listed, "Johannes Schindelin").is_ok());
+        assert!(check_installer_for(&via_link, &listed, "Johannes Schindelin", &Progress::default()).is_err(), "the file the path names now fails");
+        assert!(check_installer_for(&dir.join("a").join("setup.exe"), &listed, "Dynalist Inc", &Progress::default()).is_err(), "another signer is refused");
+        std::fs::remove_dir(dir.join("link")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -509,14 +576,14 @@ mod tests {
     #[test]
     fn only_obsidians_signature_is_accepted() {
         let file = Path::new(r"C:\Temp\Obsidian-1.15.1.exe");
-        assert!(check_signature(file, Ok("Dynalist Inc".into())).is_ok());
-        assert!(check_signature(file, Ok("Dynalist Inc.".into())).is_ok());
-        assert!(check_signature(file, Ok("DYNALIST INC".into())).is_ok());
+        assert!(check_signature(file, Ok("Dynalist Inc".into()), OBSIDIAN_SIGNER).is_ok());
+        assert!(check_signature(file, Ok("Dynalist Inc.".into()), OBSIDIAN_SIGNER).is_ok());
+        assert!(check_signature(file, Ok("DYNALIST INC".into()), OBSIDIAN_SIGNER).is_ok());
         for other in ["Dynalist Incorporated", "Obsidian", "Dynalist Inc Evil", ""] {
-            assert!(check_signature(file, Ok(other.into())).is_err(), "{other:?}");
+            assert!(check_signature(file, Ok(other.into()), OBSIDIAN_SIGNER).is_err(), "{other:?}");
         }
         // TRUST_E_NOSIGNATURE: an unsigned file.
-        let unsigned = check_signature(file, Err(0x800B0100u32 as i32)).unwrap_err().to_string();
+        let unsigned = check_signature(file, Err(0x800B0100u32 as i32), OBSIDIAN_SIGNER).unwrap_err().to_string();
         assert!(unsigned.contains("0x800b0100"), "{unsigned}");
     }
 
@@ -525,14 +592,14 @@ mod tests {
     #[test]
     fn the_signature_check_on_real_files() {
         let me = std::env::current_exe().unwrap();
-        assert!(check_signature(&me, crate::win::authenticode_signer(&me, None)).is_err());
+        assert!(check_signature(&me, crate::win::authenticode_signer(&me, None), OBSIDIAN_SIGNER).is_err());
         let git = Path::new(r"C:\Program Files\Git\bin\git.exe");
         if git.is_file() {
-            assert!(check_signature(git, crate::win::authenticode_signer(git, None)).is_err());
+            assert!(check_signature(git, crate::win::authenticode_signer(git, None), OBSIDIAN_SIGNER).is_err());
         }
         let obsidian = Path::new(r"C:\Program Files\Obsidian\Obsidian.exe");
         if obsidian.is_file() {
-            assert!(check_signature(obsidian, crate::win::authenticode_signer(obsidian, None)).is_ok());
+            assert!(check_signature(obsidian, crate::win::authenticode_signer(obsidian, None), OBSIDIAN_SIGNER).is_ok());
         }
     }
 

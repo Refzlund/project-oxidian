@@ -39,14 +39,19 @@ pub fn registered_for_everyone(exe: &Path, places: &Places) -> Option<bool> {
     if places.sandboxed {
         return None;
     }
-    let names_exe = |entry: &win::UninstallEntry| {
+    registration(&win::uninstall_entries(|name| name == "Obsidian"), exe)
+}
+
+/// `registered_for_everyone` over Obsidian's uninstall entries: Some(machine) of those naming `exe` (by their
+/// icon or their install folder), the machine's list winning; None when none names it.
+fn registration(entries: &[win::UninstallEntry], exe: &Path) -> Option<bool> {
+    let names_exe = |entry: &&win::UninstallEntry| {
         let icon = entry.display_icon.as_deref().and_then(icon_path);
         let location = entry.install_location.as_ref().map(|dir| PathBuf::from(dir.trim_matches('"')).join("Obsidian.exe"));
         [icon, location].into_iter().flatten().any(|path| same_path(&path, exe))
     };
-    let entries: Vec<win::UninstallEntry> = win::uninstall_entries(|name| name == "Obsidian").into_iter().filter(names_exe).collect();
     // The machine's list wins: an install for everyone is the one only an administrator may update.
-    entries.iter().map(|entry| entry.machine).max()
+    entries.iter().filter(names_exe).map(|entry| entry.machine).max()
 }
 
 /// Whether two paths name the same file, as Windows compares them (letter case aside).
@@ -212,6 +217,22 @@ mod tests {
             window(7, 30, true, false),
         ];
         assert_eq!(windows_to_close(&windows, &pids), [1, 2, 3], "every visible window of any Obsidian process (vaults, pop-outs); no hidden, owned, other session's or other program's");
+    }
+
+    /// Which uninstall list names an Obsidian decides who it is for, matched by its icon or folder; the
+    /// machine's list wins; an entry for another folder says nothing.
+    #[test]
+    fn the_uninstall_list_naming_the_exe_says_who_it_is_for() {
+        let exe = Path::new(r"D:\Apps\Obsidian\Obsidian.exe");
+        let entry = |machine, icon: Option<&str>, location: Option<&str>| win::UninstallEntry { machine, display_icon: icon.map(Into::into), install_location: location.map(Into::into) };
+        let machine_by_folder = entry(true, None, Some(r#""d:\apps\obsidian""#));
+        let user_by_icon = entry(false, Some(r"D:\Apps\Obsidian\Obsidian.exe,0"), None);
+        let elsewhere = entry(true, Some(r"C:\Program Files\Obsidian\Obsidian.exe,0"), None);
+        assert_eq!(registration(std::slice::from_ref(&machine_by_folder), exe), Some(true), "by folder, quoted, letter case aside");
+        assert_eq!(registration(std::slice::from_ref(&user_by_icon), exe), Some(false));
+        assert_eq!(registration(&[user_by_icon, machine_by_folder], exe), Some(true), "the machine's list wins");
+        assert_eq!(registration(&[elsewhere], exe), None, "another install says nothing about this one");
+        assert_eq!(registration(&[], exe), None);
     }
 
     /// Another user's Obsidian counts when it runs from this install or its path can't be read; one from

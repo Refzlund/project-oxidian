@@ -86,8 +86,34 @@ fn setup(ui: &dyn Ui) -> Result<()> {
     run(ui, &places)
 }
 
-/// The whole flow, in the order the person meets it.
+/**
+ * @description The whole flow (`join`); when it stops early (Cancel, a failure) after Close Obsidian closed
+ *   Obsidian, the vaults it closed are still marked open again, so Obsidian reopens them as before.
+ */
 fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
+    let reopen = vault_list::Reopen::default();
+    let result = join(ui, places, &reopen);
+    if result.is_err() {
+        reopen_closed_vaults(places, &reopen);
+    }
+    result
+}
+
+/// Marks the vaults Close Obsidian closed open again in Obsidian's list, unless Obsidian runs again (it
+/// rewrites the list when it quits, and it is the person's then).
+fn reopen_closed_vaults(places: &Places, reopen: &vault_list::Reopen) {
+    let ids = reopen.ids();
+    if ids.is_empty() || obsidian_app::is_running(places) {
+        return;
+    }
+    if let Err(e) = vault_list::mark_open(&places.obsidian_json(), &ids) {
+        // RECOVER: the person's vaults stay listed, only not reopened; they open them from Obsidian's list.
+        eprintln!("[oxidian-setup] couldn't mark the closed vaults open again: {e}");
+    }
+}
+
+/// The whole flow, in the order the person meets it.
+fn join(ui: &dyn Ui, places: &Places, reopen: &vault_list::Reopen) -> Result<()> {
     let exe = std::env::current_exe().context("Setup can't find its own file.")?;
     let target = join_source::find_join_target(ui, &exe)?;
     let agent = http::agent();
@@ -113,10 +139,9 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     progress.stop_if_cancelled()?;
 
     // The vaults Close Obsidian closes (on either close question) reopen as before (vault_list.rs).
-    let reopen = vault_list::Reopen::default();
-    let obsidian = obsidian_step::ensure(ui, places, &agent, &reopen)?;
+    let obsidian = obsidian_step::ensure(ui, places, &agent, reopen)?;
     progress.stop_if_cancelled()?;
-    obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || obsidian_step::close_obsidian(places, &reopen), false)?;
+    obsidian_step::wait_for_obsidian_to_close(ui, || obsidian_app::is_running(places), || obsidian_step::close_obsidian(places, reopen), false)?;
 
     // From here on nothing stops halfway; a Cancel that came in just before still counts.
     progress.close_cancel()?;
@@ -125,7 +150,12 @@ fn run(ui: &dyn Ui, places: &Places) -> Result<()> {
     let vault = if vault_files::is_free(&chosen) { chosen } else { vault_files::free_folder(&parent, &name) };
     progress.update(&format!("Writing the vault into {}", vault.display()), None);
     write_vault(&ready_vault, &vault)?;
+    // → NOTE: no test grades this hand-over (unattended end-to-end runs never press Close Obsidian); the
+    //   button's own test calls `register` with `Reopen::ids` itself (obsidian_step.rs).
     let listed = vault_list::register(&places.obsidian_json(), &vault, &reopen.ids());
+    if listed.is_err() {
+        reopen_closed_vaults(places, reopen);
+    }
     ui.step(Step::List, StepState::Done);
 
     finish(ui, places, &obsidian, &vault, &info, listed)
@@ -220,6 +250,40 @@ mod tests {
 
     fn info(kind: &str, by: &str, vault: &str, person: Option<&str>) -> JoinInfo {
         JoinInfo { kind: kind.into(), person_name: person.map(Into::into), by: by.into(), vault_name: vault.into() }
+    }
+
+    /// Setup stopped (Cancel, a failure) after Close Obsidian closed Obsidian: the vaults it closed are still
+    /// marked open again, and nothing else in the list changes.
+    #[test]
+    fn a_stop_after_close_obsidian_still_reopens_the_vaults_it_closed() {
+        let root = std::env::temp_dir().join(format!("oxidian-setup-stop-reopen-{}", std::process::id()));
+        let places = Places {
+            appdata: root.join("Roaming"),
+            local_appdata: root.join("Local"),
+            program_files: vec![],
+            documents: root.join("Documents"),
+            temp: root.join("Temp"),
+            sandboxed: true,
+            dry_run: true,
+            unattended: true,
+            releases: String::new(),
+        };
+        let list = places.obsidian_json();
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\Mine","ts":1,"open":true}},"frame":"hidden"}"#).unwrap();
+        let reopen = vault_list::Reopen::default();
+        obsidian_step::close_obsidian(&places, &reopen);
+        // Obsidian quit, marking its vault closed; then setup stopped.
+        std::fs::write(&list, r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\Mine","ts":1}},"frame":"hidden"}"#).unwrap();
+        reopen_closed_vaults(&places, &reopen);
+        let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+        assert_eq!(after, serde_json::json!({"vaults": {"aaaaaaaaaaaaaaaa": {"path": "C:\\Mine", "ts": 1, "open": true}}, "frame": "hidden"}));
+
+        // Nothing closed by the button: the list isn't touched.
+        std::fs::write(&list, "{}").unwrap();
+        reopen_closed_vaults(&places, &vault_list::Reopen::default());
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "{}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

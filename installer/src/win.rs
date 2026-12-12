@@ -22,7 +22,9 @@ use windows_sys::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
     WTD_UI_NONE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
-use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_NAME_NORMALIZED, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetFinalPathNameByHandleW, VOLUME_NAME_DOS, VS_FIXEDFILEINFO, VerQueryValueW,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
@@ -274,6 +276,28 @@ pub fn file_version(file: &std::path::Path) -> Option<[u16; 4]> {
 }
 
 /**
+ * @description Where the file behind `open` is now, as Windows resolves it from the handle: every junction
+ *   and link in the path it was opened by already followed, so it names that file and no other, whatever
+ *   those links point at since. `\\?\C:\…` comes back as `C:\…` (and `\\?\UNC\…` as `\\…`).
+ */
+pub fn final_path(open: &std::fs::File) -> std::io::Result<PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    let mut buffer = vec![0u16; 32_768];
+    // SAFETY: `buffer` holds the length passed; the handle is alive for the call.
+    let len = unsafe { GetFinalPathNameByHandleW(open.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) };
+    if len == 0 || len as usize >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let path = String::from_utf16_lossy(&buffer[..len as usize]);
+    let plain = match (path.strip_prefix(r"\\?\UNC\"), path.strip_prefix(r"\\?\")) {
+        (Some(share), _) => format!(r"\\{share}"),
+        (None, Some(local)) => local.to_string(),
+        (None, None) => path,
+    };
+    Ok(PathBuf::from(plain))
+}
+
+/**
  * @description Runs `file` as administrator (Windows asks the person, or an administrator, first: the UAC
  *   question) and waits for it to end. For installing into Program Files, which only an administrator may
  *   change.
@@ -356,7 +380,9 @@ pub fn top_level_windows() -> Vec<TopWindow> {
  *   doesn't wait for it). The program decides what that means; nothing is forced.
  */
 pub fn ask_to_close(hwnd: isize) {
-    // RECOVER: fails only for a window that is gone already, which is what was wanted.
+    // RECOVER: fails for a window that is gone already (what was wanted), and for one of a program running
+    // as administrator, which Windows won't let this one message; that Obsidian stays open, and the close
+    // question says so once its grace time is over.
     // SAFETY: a payload-free message; a stale handle is refused by Windows, not misused.
     unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };
 }
