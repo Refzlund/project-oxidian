@@ -369,3 +369,12 @@ describe("the view's drawing and comments", () => {
 		expect(heard).toContain('text')
 	})
 })
+
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses comments even though the drawing block is closed', async () => {
+		const { view, writes } = await openRecording({ Sketch: noteText([rect], '\n```js\nlet a = 1\n') }, 'Sketch')
+		expect(view.cannotWriteComments()).toContain('code block')
+		await expect(view.writeComments(appending(thread('k3a9x2m1')))).rejects.toThrow('code block')
+		expect(writes).toEqual([])
+	})
+})

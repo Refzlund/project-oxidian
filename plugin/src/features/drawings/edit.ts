@@ -1,5 +1,5 @@
 import { boundsOf, contains, routeArrow, type Rect } from './geometry'
-import { mindOf, withIdeas } from './mindmap'
+import { hiddenIdeas, mindOf, withIdeas } from './mindmap'
 import { isComment, isPath, newId, type CommentElement, type DrawingElement, type PathElement } from './model'
 
 /** Pure changes to a drawing's elements. Each returns a new array; elements are never changed in place. */
@@ -12,6 +12,61 @@ import { isComment, isPath, newId, type CommentElement, type DrawingElement, typ
  * @example canvasElements([rect, pin]) // [rect]
  */
 export const canvasElements = (elements: readonly DrawingElement[]): DrawingElement[] => elements.filter((el) => !isComment(el))
+
+/**
+ * @description What the canvas draws: the elements but comment pins (`canvasElements`), with their values
+ *   worked out (`bind`), mind maps laid out (`layout`), ideas under folded ideas left out, and arrows routed to
+ *   their shapes as drawn (`route`, only when some arrow is attached). The editor's `shown` is this: what is
+ *   drawn, picked, fitted, exported and snapped to, and what the marquee and arrows reach.
+ * @param steps.bind - an element with a binding, as its values make it; absent while values are off
+ */
+export function drawnElements(
+	elements: readonly DrawingElement[],
+	steps: { bind?: (el: DrawingElement) => DrawingElement; layout: (els: DrawingElement[]) => DrawingElement[]; route: (els: DrawingElement[]) => DrawingElement[] }
+): DrawingElement[] {
+	let out = canvasElements(elements)
+	if (steps.bind) out = out.map((el) => (el.bind ? steps.bind!(el) : el))
+	out = steps.layout(out)
+	const hidden = hiddenIdeas(out)
+	if (hidden.size) out = out.filter((el) => !hidden.has(el.id))
+	return out.some((el) => isPath(el) && (el.start || el.end)) ? steps.route(out) : out
+}
+
+/** What Select all selects (Ctrl+A and the menu's): every element but comment pins, which are never selected. */
+export const selectableIds = (elements: readonly DrawingElement[]): Set<string> => new Set(canvasElements(elements).map((el) => el.id))
+
+/** What copying, cutting or duplicating takes of `ids`: those elements, never a pin (pins come along by `copiesWithPins`). */
+export const copiedElements = (elements: readonly DrawingElement[], ids: ReadonlySet<string>): DrawingElement[] => canvasElements(elements).filter((el) => ids.has(el.id))
+
+/**
+ * @description What a move snaps with: the boxes of the shapes moving, and those of the shapes standing still
+ *   to line up with. Pins are neither (a pin carried in a frame, or one standing still, is no edge).
+ * @param ids - what's moving (`movingIds`)
+ */
+export function moveSnapping(before: readonly DrawingElement[], ids: ReadonlySet<string>): { moving: DrawingElement[]; others: Rect[] } {
+	const shapes = canvasElements(before)
+	return { moving: shapes.filter((el) => ids.has(el.id)), others: shapes.filter((el) => !ids.has(el.id)).map(boundsOf) }
+}
+
+/**
+ * @description The elements after the eraser has passed: each element but a comment pin is offered to `erase`,
+ *   which answers null to leave it, or what's left of it (nothing, or a stroke's pieces). Null when nothing was
+ *   erased. Pins are never offered: they aren't drawn on the canvas, and as a 0×0 box one would be hit wherever
+ *   it sits.
+ */
+export function eraseElements(elements: readonly DrawingElement[], erase: (el: DrawingElement) => DrawingElement[] | null): DrawingElement[] | null {
+	let changed = false
+	const next: DrawingElement[] = []
+	for (const el of elements) {
+		const left = isComment(el) ? null : erase(el)
+		if (left === null) next.push(el)
+		else {
+			changed = true
+			next.push(...left)
+		}
+	}
+	return changed ? next : null
+}
 
 export function byId(elements: readonly DrawingElement[]) {
 	const map = new Map(elements.map((el) => [el.id, el]))

@@ -27,8 +27,12 @@
 	import {
 		boundsOfAll,
 		bringToFront,
-		canvasElements,
+		copiedElements,
 		copies,
+		drawnElements,
+		eraseElements,
+		moveSnapping,
+		selectableIds,
 		copiesWithPins,
 		frameNamed,
 		toClipboard,
@@ -130,7 +134,6 @@
 		siblingsInOrder,
 		outdent,
 		folds,
-		hiddenIdeas,
 		outwardPoints,
 		setCollapsed,
 		ideaToward,
@@ -510,17 +513,13 @@
 	const shown: DrawingElement[] = $derived.by(() => {
 		void session.valuesVersion
 		const values = session.values
-		let out = canvasElements(elements)
-		if (values) {
-			out = out.map((el) => (el.bind ? applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : el))
-		}
-		// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
-		out = layoutMindMaps(out, mindHeld)
-		// Ideas under collapsed ideas aren't drawn (nor picked, nor in a marquee).
-		const hidden = hiddenIdeas(out)
-		if (hidden.size) out = out.filter((el) => !hidden.has(el.id))
-		// Arrows follow their shapes as shown, including shapes moved by values.
-		return out.some((el) => isPath(el) && (el.start || el.end)) ? reroute(out) : out
+		return drawnElements(elements, {
+			bind: values ? (el) => applyBindings(el, (expression) => bindingResult(expression, values, el.id)).element : undefined,
+			// Mind maps as their layouts place them (saved that way too; this keeps them so while ideas are dragged).
+			layout: (out) => layoutMindMaps(out, mindHeld),
+			// Arrows follow their shapes as shown, including shapes moved by values.
+			route: reroute
+		})
 	})
 	const bindErrors = $derived.by(() => {
 		void session.valuesVersion
@@ -1237,13 +1236,12 @@
 				// (A finger wobbles more than a mouse: a tap on a link, say, shouldn't become a tiny move.)
 				if (!gesture.moved && Math.hypot(dx, dy) * camera.zoom < (coarse ? 8 : 3)) return
 				gesture.moved = true
-				// (Shapes only, both moving and lined up with: a pin carried in a frame, or one standing still, is no edge to snap to.)
-				const shapesBefore = canvasElements(gesture.before)
-				const movingBefore = shapesBefore.filter((el) => gesture!.kind === 'move' && gesture!.ids.has(el.id))
-				const box = boundsOfAll(movingBefore)
+				// (Shapes only, both moving and lined up with: `moveSnapping`.)
+				const snapping = moveSnapping(gesture.before, gesture.ids)
+				const box = boundsOfAll(snapping.moving)
 				if (box && !e.altKey && gesture.snaps) {
 					const target = { ...box, x: box.x + dx, y: box.y + dy }
-					const others = shapesBefore.filter((el) => !(gesture as { ids: Set<string> }).ids.has(el.id)).map(boundsOf)
+					const others = snapping.others
 					const s = snapToOthers(target, others, 6 / camera.zoom)
 					if (s.guides.length) {
 						dx += s.dx
@@ -1603,30 +1601,14 @@
 		const radius = eraserRadius / camera.zoom
 		const from = gesture.last
 		gesture.last = world
-		let changed = false
-		const next: DrawingElement[] = []
-		for (const el of elements) {
-			// A comment pin is never erased: it isn't drawn here, and as a 0×0 box it would be hit wherever it sits.
-			if (isComment(el)) {
-				next.push(el)
-				continue
-			}
+		// (Never a comment pin: `eraseElements`.)
+		const next = eraseElements(elements, (el) => {
 			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
 			// `eraseFromStroke` can't see.
-			if (isStroke(el) && !el.bind) {
-				const pieces = eraseFromStroke(el, world, radius, from)
-				if (pieces) {
-					changed = true
-					next.push(...pieces)
-					continue
-				}
-			} else if (elementAt([shownById.get(el.id) ?? el], world, radius)) {
-				changed = true
-				continue
-			}
-			next.push(el)
-		}
-		if (!changed) return
+			if (isStroke(el) && !el.bind) return eraseFromStroke(el, world, radius, from)
+			return elementAt([shownById.get(el.id) ?? el], world, radius) ? [] : null
+		})
+		if (!next) return
 		gesture.changed = true
 		elements = reroute(next)
 	}
@@ -2545,9 +2527,8 @@
 
 	/** What copying, cutting or duplicating the selection takes: it, and the ideas branching from its ideas. */
 	function selectionWithIdeas(): DrawingElement[] {
-		const ids = withIdeas(elements, selected)
-		// (Never a comment pin, so copy, cut and duplicate leave them where they are.)
-		return canvasElements(elements).filter((el) => ids.has(el.id))
+		// (Never a comment pin: those on copied shapes come along through `copiesWithPins`.)
+		return copiedElements(elements, withIdeas(elements, selected))
 	}
 
 	function duplicateSelected() {
@@ -2931,7 +2912,7 @@
 			case 'a':
 				// (While a host's tool passes presses through, select all is the background's: a page's text.)
 				if (hostTool?.passThrough) return false
-				selected = new Set(canvasElements(elements).map((el) => el.id))
+				selected = selectableIds(elements)
 				return true
 			case 'd':
 				duplicateSelected()
@@ -3143,8 +3124,8 @@
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
 		}
 		menu.addSeparator()
-		const selectable = canvasElements(elements)
-		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.length).onClick(() => (selected = new Set(selectable.map((el) => el.id)))))
+		const selectable = selectableIds(elements)
+		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!selectable.size).onClick(() => (selected = selectable)))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
 	}

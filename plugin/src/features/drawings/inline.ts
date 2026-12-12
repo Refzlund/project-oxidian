@@ -19,8 +19,8 @@ import { pickIcon } from './icon-picker'
 import { drawingViewType } from './view'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { chartContextFor, findSheetChart } from './chart-host'
-import { applyEdits, type Edit } from '@oxidian/comments/section'
-import { unclosedBlockReason } from '../comments/gate'
+import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
 
@@ -404,7 +404,7 @@ export class DrawingEmbed extends Component {
 					comments: {
 						text: () => this.#text,
 						// (`writeDrawingNote` drops everything after an unclosed block, the comments section with it.)
-						cannotWrite: () => (findDrawingBlocks(this.#text)[0]?.closed === false ? unclosedBlockReason('drawing') : null),
+						cannotWrite: () => (findDrawingBlocks(this.#text)[0]?.closed === false ? unclosedBlockReason('drawing') : endsInsideCodeFence(this.#text) ? unclosedFenceReason : null),
 						write: async (section) => {
 							await app.vault.process(this.file, (text) => (this.#text = this.#written = applyEdits(text, section(text))))
 						}
@@ -483,7 +483,10 @@ export class BlockDrawing extends MarkdownRenderChild {
 			owner: this,
 			comments: {
 				text: () => this.#text,
-				cannotWrite: () => (this.#locate(this.#text) ? null : 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'),
+				cannotWrite: () => {
+					if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
+					return this.#locate(this.#text) ? null : 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
+				},
 				write: async (section) => {
 					// Through the note's open editor, or on disk (as the block itself is saved).
 					const ok = await this.#replaceText((text) => applyEdits(text, section(text)))

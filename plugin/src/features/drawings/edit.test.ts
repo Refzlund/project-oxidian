@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, canvasElements, commentsFromClipboard, copies, copiesWithPins, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -263,5 +263,48 @@ describe('copying pins with their threads (U6)', () => {
 		expect(commentsFromClipboard(text)).toEqual(comments)
 		expect(commentsFromClipboard(toClipboard([rect('a')]))).toBeNull()
 		expect(commentsFromClipboard('not json')).toBeNull()
+	})
+})
+
+describe("the editor's pin filters, each in one tested place (Drawing.svelte calls these)", () => {
+	const pin = (id: string, over: Partial<CommentElement> = {}): CommentElement => ({ id, type: 'comment', x: 50, y: 25, w: 0, h: 0, thread: 'k3a9x2m1', ...over })
+	const same = (els: DrawingElement[]) => els
+
+	test('what is drawn holds no pin, through values, layout and routing', () => {
+		const els: DrawingElement[] = [rect('a'), pin('p', { bind: { x: '1' } }), arrow('l', 'a')]
+		const seen: string[][] = []
+		const drawn = drawnElements(els, {
+			bind: (el) => ({ ...el, x: 9 }),
+			layout: (out) => (seen.push(out.map((el) => el.id)), out),
+			route: (out) => (seen.push(out.map((el) => el.id)), out)
+		})
+		expect(drawn.map((el) => el.id)).toEqual(['a', 'l'])
+		// (No step is ever handed a pin.)
+		expect(seen).toEqual([['a', 'l'], ['a', 'l']])
+		expect(drawnElements([pin('p')], { layout: same, route: same })).toEqual([])
+	})
+
+	test('Select all selects every element but pins', () => {
+		expect([...selectableIds([rect('a'), pin('p'), arrow('l')])]).toEqual(['a', 'l'])
+	})
+
+	test('a copy takes the selected elements, never a pin even when its id is asked for', () => {
+		expect(copiedElements([rect('a'), pin('p'), rect('b')], new Set(['a', 'p'])).map((el) => el.id)).toEqual(['a'])
+	})
+
+	test('a move snaps neither a carried pin nor to a pin standing still', () => {
+		const { moving, others } = moveSnapping([rect('a'), pin('carried', { x: 1000, y: 1000 }), rect('b', 300), pin('still', { x: -500, y: -500 })], new Set(['a', 'carried']))
+		expect(moving.map((el) => el.id)).toEqual(['a'])
+		expect(others).toEqual([{ x: 300, y: 0, w: 100, h: 50 }])
+	})
+
+	test('the eraser never takes a pin, even one under it', () => {
+		const els: DrawingElement[] = [rect('a'), pin('p'), rect('b')]
+		const offered: string[] = []
+		const left = eraseElements(els, (el) => (offered.push(el.id), []))
+		expect(offered).toEqual(['a', 'b'])
+		expect(left?.map((el) => el.id)).toEqual(['p'])
+		// Nothing erased: null, so the editor changes nothing.
+		expect(eraseElements(els, () => null)).toBeNull()
 	})
 })

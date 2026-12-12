@@ -39,6 +39,9 @@ export function unclosedBlockReason(what: 'drawing' | 'sheet'): string {
 	return `This ${what}'s block isn't closed (its closing \`\`\` is missing), so comments can't be saved in this note.`
 }
 
+/** Why comments can't be written into a note that ends inside an unclosed code block (`endsInsideCodeFence`). */
+export const unclosedFenceReason = "This note ends inside a code block that isn't closed, so comments can't be saved in it."
+
 /** What the gate asks sync. */
 export interface BuildsSource {
 	/** Whether the file is synced (has a file id on a server). Not synced: nobody else has it. */

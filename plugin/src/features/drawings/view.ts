@@ -3,8 +3,8 @@ import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type Work
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
 import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
-import { applyEdits, type Edit } from '@oxidian/comments/section'
-import { unclosedBlockReason } from '../comments/gate'
+import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { DrawingCommentHost } from './comment-host'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { mergeDrawings } from './merge'
@@ -183,6 +183,8 @@ export class DrawingView extends TextFileView {
 		if (!this.file) return 'This drawing is no longer open'
 		// `writeDrawingNote` drops everything after an unclosed block, the comments section with it.
 		if (findDrawingBlocks(this.data)[0]?.closed === false) return unclosedBlockReason('drawing')
+		// (Any other unclosed fence: a section written after it would be part of the code, read by nobody.)
+		if (endsInsideCodeFence(this.data)) return unclosedFenceReason
 		return null
 	}
 
