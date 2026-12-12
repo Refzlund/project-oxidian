@@ -11,6 +11,8 @@ useTestDom()
 const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
 const { refocusField } = await import('./field-widget')
 const { escapeLeavesField } = await import('./escape-leaves-field')
+const { insertIntoField } = await import('./insert-maths')
+const { paletteGroups } = await import('./palette/palette-items')
 const { body, editor, fieldsOf, keyInField, keyInNote, pressInField, runtime, shown, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
@@ -127,6 +129,17 @@ describe('typing in a field', () => {
 		// Every power the caret is in, nested ones too; `+` goes on in the power, as before.
 		expect(await typed('e^x^2=1')).toBe('e^{x^2}=1')
 		expect(await typed('x^n+1=0')).toBe('x^{n+1}=0')
+	})
+
+	test('the bounds of ∑, ∏ and ∫ aren’t a power: `=` and `,` stay in them', async () => {
+		expect(await typed('sum k=1')).toBe('\\sum_{k=1}^{\\placeholder{}}\\placeholder{}')
+		expect(await typed('prod k=1')).toBe('\\prod_{k=1}^{\\placeholder{}}\\placeholder{}')
+		// The palette's template, its lower bound typed into.
+		const field = await fieldWith()
+		insertIntoField(field, paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Sum')!.latex)
+		await typeInField(field, 'k=1')
+		expect(field.getValue('latex')).toMatch(/^\\sum_\{k=1\}/)
+		field.remove()
 	})
 
 	test('a power keeps them when nothing was typed into it yet, or the caret was put there (an arrow key, a press)', async () => {
@@ -451,6 +464,9 @@ describe('typing in a field', () => {
 		expect(await typed('100 km/h ')).toBe('100\\,\\mathrm{km}/\\mathrm{h}')
 		expect(await typed('9.8 m/s^2')).toBe('9.8\\,\\mathrm{m}/\\mathrm{s}^2')
 		expect(await typed('3 kg/m^3 ')).toBe('3\\,\\mathrm{kg}/\\mathrm{m}^3')
+		// A unit's power typed straight on ends at the slash; any other power keeps its fraction.
+		expect(await typed('3 m^2/s ')).toBe('3\\,\\mathrm{m}^2/\\mathrm{s}')
+		expect(await typed('x^2/3')).toBe('x^{\\frac23}')
 		expect(await typed('1 m/s/s ')).toBe('1\\,\\mathrm{m}/\\mathrm{s}/\\mathrm{s}')
 		// The keyword after it, and a unit fraction as the unit converted to.
 		expect(await typed('100 km/h to mph ')).toBe('100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}')

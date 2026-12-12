@@ -216,7 +216,9 @@ export function viewPalette(host: HTMLElement, view: PaletteView, source: () => 
 		if (!control && now && place.host()) control = new PaletteControl(host, now, place)
 		control?.refresh()
 	}
-	// After the focus has landed: during `focusout` the element taking it isn't the active one yet.
+	// The focus leaving: looked at once the `focusout` listeners are done, when the element losing it isn't
+	// the active one any more (the body is, until the next one takes it). Going elsewhere in the view, its
+	// `focusin` then shows the button again.
 	const later = () => queueMicrotask(refresh)
 	host.addEventListener('focusin', refresh)
 	host.addEventListener('focusout', later)

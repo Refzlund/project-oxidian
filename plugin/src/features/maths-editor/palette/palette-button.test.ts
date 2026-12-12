@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from '../test-dom'
 
 useTestDom()
 const { mathsPalette, viewPalette } = await import('./palette-button')
-const { drawingBarClass, drawingPaletteRowRules, hiddenForDrawing, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
+const { drawingBarClass, drawingPaletteRowRules, drawingStyleRowRule, hiddenForDrawing, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
 const { palettePopoverOf } = await import('./palette-opener')
 const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
 const { paletteGroups } = await import('./palette-items')
@@ -550,6 +550,27 @@ describe('where the button stands in a drawing', () => {
 		expect(drawingWith({ table: true })).toBe(2)
 		expect(drawingWith({ table: true, tableStyle: false })).toBe(2)
 		expect(drawingWith({ table: true, tableStyle: true })).toBe(3)
+	})
+
+	test('with no style button (nothing selected, the select tool), it takes the style button’s place', () => {
+		const doc = window.document as unknown as Document
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const palette = doc.createElement('div')
+		palette.className = `oxidian-format-bar ${paletteBarClass}`
+		drawing.appendChild(palette)
+		doc.body.appendChild(drawing)
+		expect(palette.matches(drawingStyleRowRule)).toBe(false)
+		const style = doc.createElement('div')
+		style.className = 'oxidian-format-bar oxidian-drawing-style-bar'
+		drawing.insertBefore(style, palette)
+		expect(palette.matches(drawingStyleRowRule)).toBe(true)
+		drawing.remove()
+		// The stylesheet: none of the style button's row by default, its row while it shows.
+		expect(paletteCss).toMatch(new RegExp(`\\.oxidian-drawing-editor > \\.oxidian-format-bar\\.${paletteBarClass} \\{[^}]*--oxidian-palette-style-rows: 0;`))
+		expect(paletteCss).toContain(`\n${drawingStyleRowRule} {\n\t--oxidian-palette-style-rows: 1;`)
+		// (happy-dom lays nothing out, so the place's formula itself is what is checked.)
+		expect(paletteCss).toContain('bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-palette-style-rows) * var(--oxidian-drawing-style-row)')
 	})
 
 	test('a note’s rows don’t apply in a drawing, nor a drawing’s in a note', () => {

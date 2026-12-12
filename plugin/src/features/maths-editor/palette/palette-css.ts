@@ -53,8 +53,9 @@ export const paletteRowRules: readonly { when: string; rows: number }[] = [
 /**
  * In a drawing, the button stands on the drawing's element, on top of its bottom-right column (`styles.css`:
  * the style button, then the text bar while a text is edited or selected, the table bar and the table's
- * style bar while a table is): this many rows above the style button (none matching: right above it, a
- * drawing with nothing selected). A later rule wins.
+ * style bar while a table is): this many rows above the style button (none matching: right above it). A
+ * later rule wins. With no style button either (nothing selected, the select tool: `drawingStyleRowRule`),
+ * it takes the style button's place, at the drawing's bottom.
  */
 export const drawingPaletteRowRules: readonly { when: string; rows: number }[] = [
 	{ when: `.oxidian-drawing-editor:has(> .oxidian-drawing-text-bar) > .${paletteBarClass}`, rows: 1 },
@@ -63,6 +64,12 @@ export const drawingPaletteRowRules: readonly { when: string; rows: number }[] =
 	// `:has(> host .bar:not(…))`, which happy-dom, the tests' page, reads wrong.)
 	{ when: `.oxidian-drawing-editor:has(.oxidian-table-style-bar:not(.is-hidden)) > .${paletteBarClass}`, rows: 3 }
 ]
+
+/**
+ * The style button's row in a drawing, which the palette button stands above while the style button shows
+ * (`Drawing.svelte` draws it only with something to style: a selection, or a drawing tool).
+ */
+export const drawingStyleRowRule = `.oxidian-drawing-editor:has(> .oxidian-drawing-style-bar) > .${paletteBarClass}`
 
 /** The palette's stylesheet. */
 export const paletteCss = `
@@ -83,11 +90,15 @@ ${hiddenForDrawing} {
 
 .oxidian-drawing-editor > .oxidian-format-bar.${paletteBarClass} {
 	--oxidian-drawing-style-row: 48px;
+	--oxidian-palette-style-rows: 0;
 	--oxidian-palette-rows: 0;
 	--oxidian-palette-style-open: 0px;
 	right: var(--oxidian-drawing-inset);
-	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-drawing-style-row) + var(--oxidian-palette-rows) * 48px + var(--oxidian-palette-style-open));
+	bottom: calc(var(--oxidian-drawing-bottom) + var(--oxidian-palette-style-rows) * var(--oxidian-drawing-style-row) + var(--oxidian-palette-rows) * 48px + var(--oxidian-palette-style-open));
 	z-index: 3;
+}
+${drawingStyleRowRule} {
+	--oxidian-palette-style-rows: 1;
 }
 ${drawingPaletteRowRules.map(({ when, rows }) => `${when} {\n\t--oxidian-palette-rows: ${rows};\n}`).join('\n')}
 .oxidian-drawing-editor:has(.oxidian-drawing-style-bar.is-above:is(.is-open, .has-active)) > .${paletteBarClass} {
