@@ -19,7 +19,10 @@ class StandInScope {
 		this.keys.push(key)
 	}
 }
-mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope }))
+const { StateField } = await import('@codemirror/state')
+/** Obsidian's Live Preview flag, on in every editor that has it (the stand-in module's is no field at all). */
+const livePreview = StateField.define<boolean>({ create: () => true, update: (on) => on })
+mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope, editorLivePreviewField: livePreview }))
 const { EditorState } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
 const { startMathsEditor } = await import('./index')
@@ -29,7 +32,7 @@ const { paletteBarClass } = await import('./palette/palette-css')
 const { keyboardLayouts } = await import('./phone-keyboard')
 const { readingViewOrder } = await import('./reading-view')
 const { importMathLive } = await import('./test-dom')
-const { body, testStyles } = await import('./test-editor')
+const { body, obsidianMaths, testStyles } = await import('./test-editor')
 type Extension = import('@codemirror/state').Extension
 
 /** What a test started, taken down after it. */
@@ -54,7 +57,8 @@ function fakePlugin() {
 		register: mock((disposer: () => void) => disposers.push(disposer)),
 		registerEditorExtension: mock((_extension: Extension) => {}),
 		registerMarkdownPostProcessor: mock((_processor: (el: HTMLElement) => void, _sortOrder?: number) => {}),
-		app: { scope: { app: true }, keymap: { scopes: [] as StandInScope[], pushScope(scope: StandInScope) { this.scopes.push(scope) }, popScope(scope: StandInScope) { this.scopes.splice(this.scopes.indexOf(scope), 1) } } }
+		registerEvent: mock((_event: unknown) => {}),
+		app: { workspace: { on: (name: string, handler: (...args: never[]) => void) => ({ name, handler }) }, scope: { app: true }, keymap: { scopes: [] as StandInScope[], pushScope(scope: StandInScope) { this.scopes.push(scope) }, popScope(scope: StandInScope) { this.scopes.splice(this.scopes.indexOf(scope), 1) } } }
 	}
 	started.push({ dispose: () => disposers.forEach((disposer) => disposer()) })
 	return { plugin, listeners }
@@ -121,6 +125,35 @@ describe('starting the maths editor', () => {
 		expect(keymap.scopes[0].keys).toContain('b')
 		for (const [disposer] of plugin.register.mock.calls) disposer()
 		expect(keymap.scopes.length).toBe(0)
+	})
+
+	test('“Maths” is in the editor menu’s Insert where it would open a field, and inserts a formula', async () => {
+		const { plugin } = await start()
+		const [[event]] = plugin.registerEvent.mock.calls as unknown as [[{ name: string; handler: (menu: unknown, editor: unknown) => void }]]
+		expect(event.name).toBe('editor-menu')
+		const [[extensions]] = plugin.registerEditorExtension.mock.calls
+		/** The items the menu got: their section and title, and their click. */
+		const menuFor = (doc: string) => {
+			const items: { section: string; title: string; click: () => void }[] = []
+			const item = {
+				setSection: (section: string) => ((current.section = section), item),
+				setTitle: (title: string) => ((current.title = title), item),
+				setIcon: () => item,
+				onClick: (click: () => void) => ((current.click = click), item)
+			}
+			let current = { section: '', title: '', click: () => {} }
+			const menu = { addItem: (build: (built: typeof item) => void) => (build(item), items.push(current), (current = { section: '', title: '', click: () => {} })) }
+			const view = new EditorView({ state: EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [livePreview, obsidianMaths, extensions] }), parent: body() })
+			started.push({ dispose: () => view.destroy() })
+			event.handler(menu, { cm: view })
+			return { items, view }
+		}
+		const { items, view } = menuFor('Area ')
+		expect(items.map(({ section, title }) => [section, title])).toEqual([['selection.insert.advanced', 'Maths']])
+		items[0].click()
+		expect(view.state.doc.toString()).toBe('Area ${}$')
+		// In a code block a field can't open: not offered.
+		expect(menuFor('```\ncode ').items).toEqual([])
 	})
 
 	test('rendered Markdown’s maths (Reading view, embeds) is drawn by Oxidian, before Obsidian’s own', async () => {

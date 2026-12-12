@@ -1,4 +1,4 @@
-import { editorLivePreviewField, Notice, Platform, Scope, type Editor } from 'obsidian'
+import { editorLivePreviewField, Notice, Platform, Scope, type Editor, type Menu } from 'obsidian'
 import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type OxidianPlugin from '../../main'
@@ -75,9 +75,9 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 /**
  * @description Starts each part of the maths editor on a loaded runtime: typing conversions and copy and
  * paste in every field, the maths keyboard where it may show, maths drawn in rendered Markdown, and the
- * Live Preview editor, `$$`, the palette and the fields' hold on Obsidian's hotkeys in every editor. Side
- * effects: the runtime's field steps, the keyboard's set-up (undone on unload), a Markdown
- * post-processor, and the plugin's editor extensions.
+ * Live Preview editor, `$$`, the palette and the fields' hold on Obsidian's hotkeys in every editor, and
+ * "Maths" in the editor menu. Side effects: the runtime's field steps, the keyboard's set-up (undone on
+ * unload), a Markdown post-processor, the plugin's editor extensions, and its editor-menu event.
  * @param plugin - the plugin (its settings are read as each field is made, and as they change)
  * @param runtime - MathLive, loaded
  * @param openPopover - draws the palette's popover (`openPalettePopover`)
@@ -113,4 +113,17 @@ export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, op
 			openPopover
 		})
 	])
+	plugin.registerEvent(app.workspace.on('editor-menu', (menu, editor) => offerInsertMaths(menu, editor)))
+}
+
+/**
+ * @description "Maths" in an editor menu's Insert, beside Obsidian's "Math block" (its section, app.js of
+ * Obsidian 1.15.1), where "Insert maths" would open a field: as the command is offered.
+ * @param menu - the editor menu being built
+ * @param editor - the editor it is for
+ */
+function offerInsertMaths(menu: Menu, editor: Editor) {
+	const view = viewOf(editor)
+	if (!view || insertMathsChange(view.state) === null) return
+	menu.addItem((item) => item.setSection('selection.insert.advanced').setTitle('Maths').setIcon('lucide-sigma').onClick(() => insertMaths(view)))
 }
