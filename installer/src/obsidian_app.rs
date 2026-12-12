@@ -1,0 +1,100 @@
+/*
+    ──────────────────────────────
+         Obsidian on this computer
+    ──────────────────────────────
+    Is Obsidian installed (and where), is it running, and opening a vault in it.
+
+    → KEY: "installed" means an Obsidian.exe that exists. An empty `Programs\Obsidian` folder (left by an
+      uninstall) or an uninstall entry pointing at a deleted folder does not count.
+*/
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::failure::{Context, Result};
+use crate::places::Places;
+use crate::win;
+
+/** @description Obsidian.exe, if Obsidian is installed: per-user, machine-wide, or wherever its uninstall entry says. */
+pub fn find_installed(places: &Places) -> Option<PathBuf> {
+    let mut candidates = vec![places.per_user_obsidian()];
+    candidates.extend(places.program_files.iter().map(|dir| dir.join("Obsidian").join("Obsidian.exe")));
+    if !places.sandboxed {
+        for entry in win::uninstall_entries(|name| name == "Obsidian") {
+            candidates.extend(entry.display_icon.as_deref().and_then(icon_path));
+            candidates.extend(entry.install_location.map(|dir| PathBuf::from(dir.trim_matches('"')).join("Obsidian.exe")));
+        }
+    }
+    candidates.into_iter().find(|exe| exe.is_file())
+}
+
+/// The file in an uninstall entry's `DisplayIcon` (`"C:\…\Obsidian.exe",0` → `C:\…\Obsidian.exe`).
+fn icon_path(icon: &str) -> Option<PathBuf> {
+    let file = match icon.rsplit_once(',') {
+        Some((file, index)) if index.trim().parse::<i32>().is_ok() => file,
+        _ => icon,
+    };
+    let file = file.trim().trim_matches('"');
+    Path::new(file).file_name().is_some_and(|n| n.eq_ignore_ascii_case("Obsidian.exe")).then(|| PathBuf::from(file))
+}
+
+/** @description Whether Obsidian is running (in a sandbox: never, as a running Obsidian can't touch it). */
+pub fn is_running(places: &Places) -> bool {
+    !places.sandboxed && win::process_running("Obsidian.exe")
+}
+
+/**
+ * @description `obsidian://open?path=<path>`, the path encoded as JavaScript's encodeURIComponent does (the
+ *   form Obsidian decodes).
+ */
+pub fn open_url(vault: &Path) -> String {
+    const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'!')
+        .remove(b'~')
+        .remove(b'*')
+        .remove(b'\'')
+        .remove(b'(')
+        .remove(b')');
+    format!("obsidian://open?path={}", percent_encoding::utf8_percent_encode(&vault.to_string_lossy(), COMPONENT))
+}
+
+/**
+ * @description Opens the vault in Obsidian: starts Obsidian.exe with the `obsidian://open` link as its
+ *   argument, as Windows does for that link. Starting the program directly also works before Obsidian has
+ *   run once to register its link handler. Falls back to the shell (ShellExecuteW) if it can't be started.
+ */
+pub fn open_vault(obsidian: &Path, vault: &Path) -> Result<()> {
+    let url = open_url(vault);
+    // Command starts Obsidian directly (CreateProcessW): no cmd re-parses the link.
+    match Command::new(obsidian).arg(&url).spawn() {
+        Ok(_) => Ok(()),
+        Err(_) => win::shell_open(&url).context("Couldn't open Obsidian."),
+    }
+}
+
+/** @description Starts Obsidian with no vault named (it opens the vault it had open, or its vault picker). */
+pub fn start(obsidian: &Path) -> Result<()> {
+    Command::new(obsidian).spawn().map(drop).context("Couldn't start Obsidian.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_executable_in_an_uninstall_icon() {
+        assert_eq!(icon_path(r"C:\Program Files\Obsidian\Obsidian.exe,0"), Some(PathBuf::from(r"C:\Program Files\Obsidian\Obsidian.exe")));
+        assert_eq!(icon_path(r#""C:\Users\a, b\AppData\Local\Programs\Obsidian\Obsidian.exe",0"#), Some(PathBuf::from(r"C:\Users\a, b\AppData\Local\Programs\Obsidian\Obsidian.exe")));
+        assert_eq!(icon_path(r"C:\Program Files\Obsidian\Obsidian.exe"), Some(PathBuf::from(r"C:\Program Files\Obsidian\Obsidian.exe")));
+        assert_eq!(icon_path(r"C:\Program Files\Obsidian\icon.ico,0"), None);
+    }
+
+    #[test]
+    fn the_open_link_encodes_the_path_like_encode_uri_component() {
+        assert_eq!(open_url(Path::new(r"C:\Users\Ærø\Documents\Family & Home")), "obsidian://open?path=C%3A%5CUsers%5C%C3%86r%C3%B8%5CDocuments%5CFamily%20%26%20Home");
+        assert_eq!(open_url(Path::new(r"D:\a-b_c.d!e~f*g'h(i)")), "obsidian://open?path=D%3A%5Ca-b_c.d!e~f*g'h(i)");
+    }
+}
