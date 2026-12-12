@@ -3,7 +3,7 @@
 	          The calendar
 	──────────────────────────────
 	Wires the calendar feature into the plugin: the host the views and ink use
-	(host.ts), the three Bases views, the property editors, reminders, the
+	(host.ts), the three Bases views, the Event card on event notes, reminders, the
 	migration off Calendar Bases, and the commands. See Docs/Calendar (design).md.
 
 	→ The engine (`@oxidian/calendar`) decides everything about dates, repeats and
@@ -17,7 +17,8 @@ import type { LocationServices } from '../locations'
 import { createCalendarHost, deviceZone } from './editor/calendar-host'
 import type { EditorContext } from './editor/event-modal'
 import { nextOccurrence } from './editor/occurrence'
-import { registerCalendarPropertyTypes } from './editor/property-widgets'
+import { retireCalendarPropertyTypes } from './editor/retired-types'
+import { registerEventCards } from './card/event-card'
 import { registerCalendarHistory } from './editor/history'
 import { CalendarSettingsSource } from './editor/settings-source'
 import { readEntry } from './entry'
@@ -41,7 +42,9 @@ export function registerCalendar(plugin: OxidianPlugin, locations: LocationServi
 	plugin.register(() => setCalendarHost(null))
 
 	registerCalendarViews(plugin)
-	registerCalendarPropertyTypes(plugin)
+	// The calendar's properties are Obsidian's own types; the card is how they read and edit as an event.
+	app.workspace.onLayoutReady(() => retireCalendarPropertyTypes(app))
+	registerEventCards(plugin, host)
 	new Reminders(plugin, settings).start()
 	registerCalendarMigration(plugin)
 	registerCommands(plugin, host)

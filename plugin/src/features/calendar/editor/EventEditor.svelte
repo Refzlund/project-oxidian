@@ -3,7 +3,8 @@
 	day, start → end, location, reminders, repeat (with its pauses and
 	changes), notes. It only edits an `EventForm`; event-modal.ts saves it.
 
-	→ Enter saves (outside the notes box and open suggestion lists), Escape cancels.
+	→ Enter saves (outside the notes box and open suggestion lists), Ctrl/Cmd+Enter saves a new event
+	  and opens its note (from the notes box too), Escape cancels.
 	→ On a phone the field being typed in is scrolled into view above the keyboard.
 -->
 <script lang="ts" module>
@@ -22,6 +23,7 @@
 	import { pickerMenu } from '../../../shared/visual-picker'
 	import Toggle from '../../../ui/Toggle.svelte'
 	import { icon } from '../views/icon'
+	import KeyHint from '../views/KeyHint.svelte'
 	import { chosenColor, colorChoices, colorCss, colorLabel, CUSTOM_COLOR, storedColor } from './event-colors'
 	import ChangeAdder from './ChangeAdder.svelte'
 	import { formEvent, lengthText, timesProblem, withStart, type EventForm } from './event-form'
@@ -51,8 +53,8 @@
 		/** Makes the Location editor's props, given how to store a place; null for a plain text field. */
 		location: ((store: (address: string, coordinates: string | null | undefined) => void) => LocationFieldProps) | null
 		mobile: boolean
-		/** Saves; resolves to whether the editor may close. */
-		onsave: (form: EventForm) => Promise<boolean>
+		/** Saves, and with `open` opens the note afterwards; resolves to whether the editor may close. */
+		onsave: (form: EventForm, open: boolean) => Promise<boolean>
 		oncancel: () => void
 		/** Splits the occurrence off into its own note (with the edits so far). */
 		onsplit: ((form: EventForm) => void) | null
@@ -126,11 +128,12 @@
 		form.repeat = value
 	}
 
-	async function save() {
+	/** Saves the form; with `open`, the note opens once it is saved (Save and open, new events only). */
+	async function save(open = false) {
 		if (saving || problem || !repeatValid || zoneProblem) return
 		saving = true
 		try {
-			await onsave($state.snapshot(form) as EventForm)
+			await onsave($state.snapshot(form) as EventForm, open)
 		} finally {
 			saving = false
 		}
@@ -139,11 +142,13 @@
 	function keydown(event: KeyboardEvent) {
 		if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented || event.shiftKey) return
 		const target = event.target as HTMLElement
-		if (target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON' || target.tagName === 'SELECT') return
+		// Ctrl/Cmd+Enter is Save and open, even from the notes box (where Enter alone is a new line).
+		const andOpen = isNew && (event.ctrlKey || event.metaKey)
+		if ((target.tagName === 'TEXTAREA' && !andOpen) || target.tagName === 'BUTTON' || target.tagName === 'SELECT') return
 		// A suggestion list open on the field (the location search) takes Enter itself.
 		if (target.ownerDocument.querySelector('.suggestion-container')) return
 		event.preventDefault()
-		void save()
+		void save(andOpen)
 	}
 
 	function focusin(event: FocusEvent) {
@@ -379,7 +384,10 @@
 			<button type="button" class="oxc-split" onclick={() => onsplit($state.snapshot(form) as EventForm)}>Make this one its own note</button>
 		{/if}
 		<button type="button" onclick={oncancel}>Cancel</button>
-		<button type="button" class="mod-cta" disabled={saving || !!problem || !repeatValid || !!zoneProblem} onclick={save}>Save</button>
+		{#if isNew}
+			<button type="button" class="oxc-save-open" disabled={saving || !!problem || !repeatValid || !!zoneProblem} onclick={() => save(true)}>Save and open<KeyHint mod /></button>
+		{/if}
+		<button type="button" class="mod-cta" disabled={saving || !!problem || !repeatValid || !!zoneProblem} onclick={() => save()}>Save<KeyHint /></button>
 	</div>
 </div>
 
@@ -563,6 +571,16 @@
 	}
 	.oxc-buttons {
 		flex-wrap: wrap;
+	}
+	/* Secondary: the accent as border and text, no fill (Save beside it is the filled one). */
+	.oxc-save-open {
+		background: transparent;
+		box-shadow: none;
+		border: 1px solid var(--interactive-accent);
+		color: var(--text-accent);
+	}
+	.oxc-save-open:hover:not(:disabled) {
+		background: hsla(var(--interactive-accent-hsl), 0.1);
 	}
 	.oxc-split,
 	.oxc-write {

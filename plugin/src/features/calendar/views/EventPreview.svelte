@@ -1,11 +1,13 @@
 <!--
 	An event's preview, opened by clicking it: when, how it repeats, its reminders and its
-	place, with Open note, Edit and Delete. Changes go through the calendar host.
+	place. Its title (or Enter) opens the note; Delete sits by the close button, apart from Open note
+	and Edit. Changes go through the calendar host.
 -->
 <script lang="ts">
 	import { noteKey, remindersOf } from '@oxidian/calendar'
 	import { icon } from './icon'
 	import InkPicture from './InkPicture.svelte'
+	import KeyHint from './KeyHint.svelte'
 	import { placeOfEvent, showOnMap } from './map-link'
 	import type { CalendarModel } from './model.svelte'
 	import type { Shown } from './occurrences'
@@ -43,7 +45,8 @@
 <div class="oxc-preview">
 	<div class="oxc-preview-head">
 		<span class="oxc-preview-swatch" style:background={shown.color}></span>
-		<div class="oxc-preview-title">{event.ink ? 'Handwriting' : event.title || '(No title)'}</div>
+		<button class="oxc-preview-title" title="Open note" onclick={(e) => model.openNote(shown.entry.file, e)}>{event.ink ? 'Handwriting' : event.title || '(No title)'}</button>
+		<button class="oxc-preview-delete" onclick={remove}><span {@attach icon('lucide-trash-2')}></span>Delete</button>
 		<button class="clickable-icon" aria-label="Close" onclick={close} {@attach icon('lucide-x')}></button>
 	</div>
 
@@ -77,9 +80,8 @@
 	{/if}
 
 	<div class="oxc-preview-actions">
-		<button onclick={(e) => model.openNote(shown.entry.file, e)}><span {@attach icon('lucide-file-text')}></span>Open note</button>
+		<button onclick={(e) => model.openNote(shown.entry.file, e)}><span {@attach icon('lucide-file-text')}></span>Open note<KeyHint /></button>
 		<button onclick={edit}><span {@attach icon('lucide-pencil')}></span>Edit</button>
-		<button class="mod-warning" onclick={remove}><span {@attach icon('lucide-trash-2')}></span>Delete</button>
 	</div>
 </div>
 
@@ -102,12 +104,46 @@
 		margin-top: 4px;
 		border-radius: var(--radius-s);
 	}
+	/* A button that reads as the heading; it underlines on hover, as a link to the note. */
 	.oxc-preview-title {
 		flex: 1;
+		min-width: 0;
+		height: auto;
+		padding: 0;
+		background: none;
+		box-shadow: none;
+		border: none;
+		justify-content: flex-start;
+		text-align: left;
+		white-space: normal;
+		color: var(--text-normal);
 		font-size: var(--font-ui-large);
 		font-weight: var(--font-semibold);
 		line-height: 1.3;
 		overflow-wrap: anywhere;
+		cursor: var(--cursor-link);
+	}
+	.oxc-preview-title:hover {
+		background: none;
+		text-decoration: underline;
+	}
+	/* Secondary and in the warning colour: a border and text, no fill. */
+	.oxc-preview-delete {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: var(--size-4-1);
+		height: auto;
+		padding: 2px var(--size-4-2);
+		background: transparent;
+		box-shadow: none;
+		border: 1px solid var(--text-error);
+		color: var(--text-error);
+		font-size: var(--font-ui-smaller);
+		--icon-size: var(--icon-xs);
+	}
+	.oxc-preview-delete:hover {
+		background: rgba(var(--color-red-rgb), 0.1);
 	}
 	.oxc-preview-line {
 		display: flex;

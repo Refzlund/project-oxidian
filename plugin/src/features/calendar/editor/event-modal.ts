@@ -119,7 +119,7 @@ export class EventModal extends Modal {
 		const { app } = this.ctx
 		const target = this.target
 		const isNew = target.kind === 'new'
-		this.setTitle(isNew ? 'New event' : 'Edit event')
+		this.setTitle(isNew ? 'New entry' : 'Edit event')
 		const settings = this.ctx.settings()
 		const file = target.kind === 'edit' ? target.entry.file : null
 		const repeating = target.kind === 'edit' && !!target.entry.event.rule
@@ -141,7 +141,7 @@ export class EventModal extends Modal {
 				zones: knownZones(),
 				location: this.ctx.location ? locationField(app, this.ctx.location, () => file?.path ?? '') : null,
 				mobile: Platform.isMobile,
-				onsave: (form: EventForm) => this.#save(form),
+				onsave: (form: EventForm, open: boolean) => this.#save(form, open),
 				oncancel: () => this.close(),
 				// Writing instead of making an event: this window closes, and the day opens as big as the screen.
 				// The writer takes only the day, so anything typed here (a title, a time, a place, notes, a repeat)
@@ -196,13 +196,16 @@ export class EventModal extends Modal {
 		this.contentEl.empty()
 	}
 
-	/** Saves the form; resolves to whether the modal closed. */
-	async #save(form: EventForm): Promise<boolean> {
-		const done = await reportFailure('save the event', () => (this.target.kind === 'new' ? this.#saveNew(form, this.target.draft) : this.#saveEdit(form, this.target.entry, this.target.occurrence)))
+	/**
+	 * Saves the form; resolves to whether the modal closed.
+	 * @param open - open the new event's note once it is made (Save and open); edits ignore it
+	 */
+	async #save(form: EventForm, open: boolean): Promise<boolean> {
+		const done = await reportFailure('save the event', () => (this.target.kind === 'new' ? this.#saveNew(form, this.target.draft, open) : this.#saveEdit(form, this.target.entry, this.target.occurrence)))
 		return done ?? false
 	}
 
-	async #saveNew(form: EventForm, draft: NewEventDraft): Promise<boolean> {
+	async #saveNew(form: EventForm, draft: NewEventDraft, open: boolean): Promise<boolean> {
 		const { app } = this.ctx
 		const folder = cleanFolder(draft.folder ?? this.ctx.settings().newEventsFolder)
 		const named = nameForEvent(form.title, form.startDay, form.allDay ? null : form.startMinutes, takenIn(app, folder))
@@ -216,6 +219,8 @@ export class EventModal extends Modal {
 			return true
 		}
 		undoNotice(`Added ${form.title.trim() || '(No title)'}.`, await undoCreate(app, made.file))
+		// Only a note this made: when one of that name was already there, nothing was saved to open.
+		if (open) await app.workspace.getLeaf(false).openFile(made.file)
 		return true
 	}
 
