@@ -33,7 +33,7 @@
 */
 
 import { childNodes, type Node } from '../sheets/engine/parse'
-import { callsUnknownFunction, evaluate, hasComparison, parseStrict, toNumber, variablesOf, type Resolver, type Result } from '../variables/expression'
+import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, parseStrict, toNumber, type Resolver, type Result } from '../variables/expression'
 import { withVolatile, type VolatilePlaces } from '../variables/volatile'
 import { angleNames, curveParameter, parsePlotSource, type CurveSpec, type MarkKind, type PlotProblem, type PlotSpec, type RangeSpec } from './plot-source'
 import type { CurveFunction } from './sampling'
@@ -70,7 +70,7 @@ const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
  */
 function spaceParameters(nodes: readonly Node[], inputs: readonly string[]): readonly string[] {
 	const used = new Set<string>()
-	for (const node of nodes) variablesOf(node, () => false, used)
+	for (const node of nodes) freeVariablesOf(node, () => false, used)
 	if (used.has('t')) return ['t']
 	return ['u', 'v'].some((name) => used.has(name) || inputs.includes(name)) ? ['u', 'v'] : ['t']
 }
@@ -225,7 +225,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 			problems.push({ line: spec_.line, message: wrong })
 			continue
 		}
-		for (const node of nodes as Node[]) for (const name of variablesOf(node, () => false)) if (!own.includes(name)) used.add(name)
+		for (const node of nodes as Node[]) for (const name of freeVariablesOf(node, () => false)) if (!own.includes(name)) used.add(name)
 		curves.push({ spec: spec_, color: palette[curves.length % palette.length], nodes: nodes as Node[], parameters: own, relation })
 	}
 	// A contour plot's levels and a slope field's starting points may use note variables too.
@@ -234,7 +234,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 		const texts = spec_.kind === 'contour' ? (spec_.levels ?? []).map((text) => ({ text, line: spec_.line })) : spec_.kind === 'slopes' ? spec_.through.flatMap((p) => [p.x, p.y].map((text) => ({ text, line: p.line }))) : []
 		for (const { text, line } of texts) {
 			const node = parse(text, line)
-			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
+			if (node) for (const v of freeVariablesOf(node, () => false)) used.add(v)
 		}
 	}
 
@@ -242,7 +242,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 	for (const [name, range] of Object.entries(spec.ranges)) {
 		for (const text of [range.from, range.to]) {
 			const node = parse(text, range.line)
-			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
+			if (node) for (const v of freeVariablesOf(node, () => false)) used.add(v)
 		}
 		if (!parameters.has(name) && !Object.keys(defaultRanges).includes(name)) used.add(name)
 	}
@@ -251,7 +251,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 	for (const range of [spec.view.x, spec.view.y, space ? spec.view.z : null]) {
 		for (const text of range ? [range.from, range.to] : []) {
 			const node = parse(text, range!.line)
-			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
+			if (node) for (const v of freeVariablesOf(node, () => false)) used.add(v)
 		}
 	}
 	// (`$x`, `$t` and `$θ` are curves' own wherever a curve of that kind exists.)
@@ -620,7 +620,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		}
 		if (kind === 'explicit') {
 			const [node] = curve.nodes
-			if (!variablesOf(node, () => false).has('x')) {
+			if (!freeVariablesOf(node, () => false).has('x')) {
 				const result = evaluated(node, fixed, `curve ${index} table`)
 				const table = 'error' in result ? null : tableLines(result.value)
 				if (table) {
