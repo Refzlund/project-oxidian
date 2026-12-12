@@ -5,7 +5,13 @@
 	What typing does in a maths field, as "Typing maths" in Tasks/Maths editor in notes.md lists it.
 	- `/` takes what is before it as the numerator (`(a + b) /` the whole group); `^` and `_` do the same
 	  for powers and subscripts. MathLive's own; only `/` can be turned off (`^` and `_` are how a power
-	  and a subscript are typed at all).
+	  and a subscript are typed at all). A `/` right after a quantity's unit is the unit's own, a plain
+	  slash (`km/h`: `calculation-words.ts`).
+	- `=`, `<`, `>`, `,` and `)` typed straight on in a power or a subscript leave it first (`scriptEnders`):
+	  `x^2=4` is x² = 4, and `solve(x^2=4,x)` types straight through (`)` then closes the bracket the power
+	  is in). A power rarely holds them; to put one there, move the caret into the power (an arrow key, a
+	  press) and type it: only typing straight on leaves. A power the caret is at the start of keeps the key
+	  (`x^` then `=`).
 	- Combining operators become one symbol at once (`>=` → ≥), through MathLive's inline shortcuts. A
 	  longer one replaces a shorter one it starts with as its last key is typed (`<=` → ≤, then `>` → ⇔).
 	  `!=` is done here instead (`convertNotEqual`): it is ≠ unless the key typed just before `!` was a
@@ -38,6 +44,9 @@
 	→ NOTE: Backspace right after a conversion undoes it, for these too (`field-widget.ts`).
 	→ NOTE: the pause can't know a word goes on: `pi`, a pause, then `n` gives πn (Backspace right after
 	  the conversion gives `pi` back).
+	→ NOTE: nor can it know `(` comes next, so `sum` and `int`, which `(` makes the functions SUM and INT,
+	  never convert on the pause: they wait for the next key (a space gives the ∑ or ∫ template). A longer
+	  pause would only make that guess later, and slow every other word.
 	→ NOTE: two names' boxes side by side get a thin space between (`\,`): a product, and drawn apart in
 	  the note (`\mathit{rate}\mathit{budget}` reads as one word).
 	→ GOTCHA: MathLive gives a typed atom the style of the one before it, so what is typed right after an
@@ -53,7 +62,7 @@
 
 import type { InlineShortcutDefinition, InsertStyleHook, MathfieldElement } from 'mathlive'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
-import { functionLatex, keywordLatex, unitLatex, type TypedWord } from './calculation-words'
+import { functionLatex, keywordLatex, unitLatex, unitSlash, type TypedWord } from './calculation-words'
 import { isModifierKey, isRefocusing, isShortcut, markConversion } from './field-widget'
 import { nameBox, nameBoxOf } from './latex-edit'
 
@@ -219,6 +228,9 @@ function wordLatex(field: MathfieldElement, typed: TypedWord, start: number, end
 	const symbol = words.get(word)
 	const call = boundary === '(' ? functionLatex(word) : null
 	if (symbol && !(call && givesWayToFunction(symbol))) {
+		// The pause can't know whether `(` comes next: a word it would make a function (`sum`, `int`) waits
+		// for its key (see the file note).
+		if (boundary === null && givesWayToFunction(symbol) && functionLatex(word) !== null) return undefined
 		return boundary !== null && leavingBoundaries.has(boundary) && symbol.includes('#?') ? undefined : symbol
 	}
 	// A variable assigned above means what the note says, over a function, a unit or the keyword of its name
@@ -246,6 +258,59 @@ function convertNotEqual(field: MathfieldElement, latex: string): boolean {
 	endUndoStep(field)
 	field.selection = { ranges: [[end - 1, end + 1]], direction: 'forward' }
 	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'after', format: 'latex' })
+	return true
+}
+
+/**
+ * The keys that end a power or a subscript typed into, before they are typed (`x^2=4`: the `=` after the
+ * power, see the file note). A power rarely holds them, and `)` closes a bracket opened before the power.
+ */
+const scriptEnders: ReadonlySet<string> = new Set(['=', '<', '>', ',', ')'])
+
+/** An atom of MathLive's model: its kind (`first` for a branch's start), and which branch of its parent it is in. */
+interface ModelAtom {
+	readonly type: string
+	readonly parentBranch?: unknown
+}
+
+/**
+ * @description The atom right before a field's caret, from MathLive's model.
+ * → GOTCHA: the model isn't public (`_mathfield`): MathLive tells no branch the caret is in, which a power's
+ *   end needs. Read defensively: without it, nothing leaves a power, and typing is MathLive's as before.
+ * @param field - the field
+ * @returns the atom, or undefined when the model can't be read
+ */
+function caretAtom(field: MathfieldElement): ModelAtom | undefined {
+	const model = (field as unknown as { _mathfield?: { model?: { at?: (offset: number) => ModelAtom | undefined } } })._mathfield?.model
+	return typeof model?.at === 'function' ? model.at(field.position) : undefined
+}
+
+/**
+ * @description Takes the caret out of the powers and subscripts it is typing in, to after them (`x^{y^2}`:
+ * both). A power or subscript the caret is at the start of stays: nothing was typed into it yet (`x^` then
+ * `=`), or the caret was put there. Side effect: the field's caret (MathLive's `moveAfterParent`).
+ * @param field - a field in maths, its selection collapsed
+ */
+function leaveScripts(field: MathfieldElement) {
+	if (field.mode !== 'math' || !field.selectionIsCollapsed) return
+	for (let atom = caretAtom(field); atom && atom.type !== 'first' && (atom.parentBranch === 'superscript' || atom.parentBranch === 'subscript'); atom = caretAtom(field)) {
+		const at = field.position
+		field.executeCommand('moveAfterParent')
+		if (field.position === at) return
+	}
+}
+
+/**
+ * @description Types `/` as a unit's own slash, a plain one, when it comes right after a quantity's unit
+ * (`100 km/h`, see `calculation-words.ts`), where MathLive would start a fraction. Side effect: the
+ * field's value.
+ * @param field - a field, its `/` key not yet passed on to MathLive
+ * @returns whether the slash was typed here (the key is then taken)
+ */
+function typeUnitSlash(field: MathfieldElement): boolean {
+	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return false
+	if (!unitSlash(field.getValue(0, field.position, 'latex'))) return false
+	field.insert('/', { insertionMode: 'replaceSelection', format: 'latex' })
 	return true
 }
 
@@ -455,9 +520,13 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			run = ''
 			return true
 		}
+		// Typed straight on: the caret is where the last key typed, not put there by a press or an arrow key.
+		const typedOn = !moved() && !leavingBoundaries.has(last)
 		const latex = convert(key)
+		if (key === '/' && typeUnitSlash(field)) return true
+		if (typedOn && scriptEnders.has(key)) leaveScripts(field)
 		// The space after a template's word, after the keyword (its own spaces are in it), and after the unit
-		// behind the keyword or an arrow (see the file note), isn't typed.
+		// behind the keyword, an arrow or a unit's slash (see the file note), isn't typed.
 		return key === ' ' && !!latex && (latex.includes('#?') || latex.startsWith('\\text{') || latex.startsWith('\\mathrm{'))
 	}
 

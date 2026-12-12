@@ -113,6 +113,40 @@ describe('typing in a field', () => {
 		expect(await typed('x_1')).toBe('x_1')
 	})
 
+	test('`=`, `<`, `>`, `,` and `)` typed straight on in a power or a subscript leave it first; other keys stay in it', async () => {
+		expect(await typed('x^2=4')).toBe('x^2=4')
+		expect(await typed('x_1=3')).toBe('x_1=3')
+		expect(await typed('a^2<b')).toBe('a^2<b')
+		expect(await typed('a^2>b')).toBe('a^2>b')
+		// MathLive's combining operators still form after the power: `>=` is ≥.
+		expect(await typed('a^2>=b')).toBe('a^2\\ge b')
+		expect(await typed('f(x^2,y)')).toBe('f\\left(x^2,y\\right)')
+		// `)` closes the bracket the power is in; a bracket opened in the power closes there.
+		expect(await typed('solve(x^2=4,x)')).toBe('\\operatorname{SOLVE}\\left(x^2=4,x\\right)')
+		expect(await typed('x^(a+b)=2')).toBe('x^{\\left(a+b\\right)}=2')
+		// Every power the caret is in, nested ones too; `+` goes on in the power, as before.
+		expect(await typed('e^x^2=1')).toBe('e^{x^2}=1')
+		expect(await typed('x^n+1=0')).toBe('x^{n+1}=0')
+	})
+
+	test('a power keeps them when nothing was typed into it yet, or the caret was put there (an arrow key, a press)', async () => {
+		expect(await typed('x^=1')).toBe('x^{=1}')
+		const arrows = await fieldWith()
+		await typeInField(arrows, 'x^2')
+		await keyInField(arrows, 'ArrowLeft')
+		await keyInField(arrows, 'ArrowRight')
+		await typeInField(arrows, '=1')
+		expect(arrows.getValue('latex')).toBe('x^{2=1}')
+		arrows.remove()
+		const pressed = await fieldWith()
+		await typeInField(pressed, 'x^2=1')
+		// Right after the `2`, in the power.
+		pressAt(pressed, 3)
+		await typeInField(pressed, ',3')
+		expect(pressed.getValue('latex')).toBe('x^{2,3}=1')
+		pressed.remove()
+	})
+
 	test('a word becomes its symbol or template at a word boundary, only as a whole word', async () => {
 		expect(await typed('pi ')).toBe('\\pi')
 		expect(await typed('2pi+1')).toBe('2\\pi+1')
@@ -413,6 +447,27 @@ describe('typing in a field', () => {
 		expect(await typed('2 in ')).toBe('2\\,\\mathrm{in}')
 	})
 
+	test('`/` right after a quantity’s unit is a plain slash, and the unit after it is what the first is per', async () => {
+		expect(await typed('100 km/h ')).toBe('100\\,\\mathrm{km}/\\mathrm{h}')
+		expect(await typed('9.8 m/s^2')).toBe('9.8\\,\\mathrm{m}/\\mathrm{s}^2')
+		expect(await typed('3 kg/m^3 ')).toBe('3\\,\\mathrm{kg}/\\mathrm{m}^3')
+		expect(await typed('1 m/s/s ')).toBe('1\\,\\mathrm{m}/\\mathrm{s}/\\mathrm{s}')
+		// The keyword after it, and a unit fraction as the unit converted to.
+		expect(await typed('100 km/h to mph ')).toBe('100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}')
+		expect(await typed('100 kmh to m/s ')).toBe('100\\,\\mathrm{kmh}\\text{ to }\\mathrm{m}/\\mathrm{s}')
+		// Left by an arrow, the unit ends as any word does.
+		const left = await fieldWith()
+		await typeInField(left, '100 km/h')
+		await keyInField(left, 'ArrowRight')
+		expect(left.getValue('latex')).toBe('100\\,\\mathrm{km}/\\mathrm{h}')
+		left.remove()
+		// After anything but a unit, `/` is MathLive's fraction; after a unit, what isn't one stays letters.
+		expect(await typed('1/2')).toBe('\\frac12')
+		expect(await typed('x/2')).toBe('\\frac{x}{2}')
+		expect(await typed('5 km/2')).toBe('5\\,\\mathrm{km}/2')
+		expect(await typed('5 km/x+')).toBe('5\\,\\mathrm{km}/x+')
+	})
+
 	test('a variable assigned above wins over a function, a unit or the keyword of its name', async () => {
 		expect(await typed('rate(1+n', [], ['rate'])).toBe('\\oxidianName{rate}\\left(1+n\\right)')
 		expect(await typed('5 km+', [], ['km'])).toBe('5\\oxidianName{km}+')
@@ -592,10 +647,14 @@ describe('typing in a field', () => {
 		backed.remove()
 	})
 
-	test('the pause converts no function, unit or keyword, and the key after it still can', async () => {
+	test('the pause converts no function, unit or keyword, nor `sum` or `int` (`(` may come next), and the key after it still can', async () => {
 		for (const [before, paused, after, latex] of [
 			['5 km', '5km', ' ', '5\\,\\mathrm{km}'],
 			['max', 'max', '(1', '\\operatorname{MAX}\\left(1\\right)'],
+			['sum', 'sum', '(1', '\\operatorname{SUM}\\left(1\\right)'],
+			['int', 'int', '(1', '\\operatorname{INT}\\left(1\\right)'],
+			['sum', 'sum', ' k', '\\sum_{k}^{\\placeholder{}}\\placeholder{}'],
+			['int', 'int', ' 0', '\\int_0^{\\placeholder{}}\\placeholder{}\\,\\mathrm{d}\\placeholder{}'],
 			['5 km in', '5\\,\\mathrm{km}in', ' mi ', '5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}'],
 			['5 d', '5d', 'ay ', '5\\,\\mathrm{day}']
 		]) {

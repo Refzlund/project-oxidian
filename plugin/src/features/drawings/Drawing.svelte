@@ -14,6 +14,8 @@
 	import { applyColor } from '../formatting/commands'
 	import { themeColors } from '../formatting/extended'
 	import { focusIsText, onFocusLeavingText, type TextEditor } from './markdown-editor'
+	import { insertLatex } from '../maths-editor/insert-maths'
+	import { viewPalette } from '../maths-editor/palette/palette-button'
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { TableStyleBar } from '../formatting/table-style-bar'
 	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
@@ -291,6 +293,8 @@
 	let selectOnOpen = false
 	/** Where the text was clicked to edit it (client coordinates): the next editor opened puts the cursor there. */
 	let caretOnOpen: { x: number; y: number } | null = null
+	/** A maths palette pick that made a new text (`newTextWithMaths`): its editor, as it opens, gets the formula. */
+	let pickOnOpen: { id: string; latex: string } | null = null
 	let guides: { x?: number; y?: number }[] = $state.raw([])
 	let marquee: Rect | null = $state.raw(null)
 	let liveStroke: [number, number, number][] = $state.raw([])
@@ -1573,6 +1577,26 @@
 		tool = 'select'
 	}
 
+	/**
+	 * A maths palette pick with nothing edited (`viewPalette`): a new text in the middle of the view, the pick
+	 * a formula in it, its field open in the first box (`mountTextEditor`).
+	 */
+	function newTextWithMaths(latex: string) {
+		const at = viewCentre()
+		const w = 240
+		const el: BoxElement = { id: newId(), type: 'text', x: at.x - w / 2, y: at.y - style.fontSize * 0.75, w, h: style.fontSize * 1.5, text: '', fontSize: style.fontSize, stroke: style.stroke }
+		remember()
+		elements = [...elements, el]
+		pickOnOpen = { id: el.id, latex }
+		startEditing(el.id, true)
+	}
+
+	// The maths palette while the drawing has the focus and no text is edited (that text's editor has its own).
+	$effect(() => {
+		if (!root) return
+		return viewPalette(root, { editing: () => editing !== null, start: newTextWithMaths })
+	})
+
 	/** Edits a line's label; a line without one gets one where it was clicked. */
 	function labelLine(line: PathElement, world: Point, clicked?: MouseEvent) {
 		if (line.text) {
@@ -1893,6 +1917,8 @@
 						tableVersion++
 					})
 			})
+			const pick = pickOnOpen?.id === editingId ? pickOnOpen.latex : null
+			pickOnOpen = null
 			if (!created) {
 				plainField = true
 				return
@@ -1903,6 +1929,8 @@
 			if (caretAtStart) created.view.dispatch({ selection: { anchor: 0 } })
 			caretAtStart = false
 			created.focus()
+			// The palette's pick that made this text: a formula, its field open in its first box.
+			if (pick !== null) insertLatex(created.view, pick)
 
 			const win = container.ownerDocument.defaultView ?? window
 			// (Once it's laid out: until then nothing of it is at the point clicked.)

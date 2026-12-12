@@ -15,8 +15,14 @@
 	→ KEY: a drawing's text being edited (Obsidian's editor in the text box): on the drawing, on top of its
 	  bottom-right column (`paletteHostOf`), for as long as the text is edited. The hidden editor a drawing
 	  formats in gets none.
-	→ KEY: a spreadsheet cell edited in a maths field outside any note's editor (a sheet's own view):
-	  on the sheet, above its style button, while the cell is edited (`fieldPalette`, from `sheets/`).
+	→ KEY: a spreadsheet cell edited in a maths field where no note's button is (a sheet's own view, a
+	  note in Reading view, a hover preview or a Canvas card): on the sheet, above its style button, while
+	  the cell is edited (`fieldPalette`, from `sheets/`).
+	→ KEY: a drawing or a sheet with the focus and nothing in it edited (`viewPalette`): on the drawing or
+	  the sheet, where the edit's own button would stand; a pick starts an edit with it (a new text box,
+	  the selected cell). A sheet under a note's button has none: the note's takes the pick for it
+	  (`focusedView`). A drawing has its own everywhere, as its text's has, and the note's hides meanwhile
+	  (`hiddenForDrawing`).
 	→ Everywhere opt-in (the "Maths palette" setting, followed as it changes).
 	→ GOTCHA: a press on the button or an item mustn't take the focus: the field being edited would lose
 	  it and close. So both keep it (`mousedown`), and where a pick goes is read when the popover opens,
@@ -33,6 +39,7 @@ import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
 import { drawingBarClass, paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
 import type { PaletteItem } from './palette-items'
 import { setPaletteOpener, setPalettePopover } from './palette-opener'
+import { startedMathsEditor } from '../started-editor'
 
 /** The class of the palette's own stylesheet in a document. */
 const paletteStyleClass = 'oxidian-maths-palette-style'
@@ -128,6 +135,98 @@ export function cellEditor(view: EditorView): EditorView | null {
 export function standaloneField(view: EditorView): MathfieldElement | null {
 	for (const field of view.dom.querySelectorAll<MathfieldElement>('math-field')) if (field.hasFocus()) return field
 	return null
+}
+
+/**
+ * @description Whether an element is in a note's editor that shows a palette button of its own, which then
+ * takes the picks for what is in it (not a hover preview's, a Canvas card's or a table cell's editor).
+ * @param element - an element on the page (a sheet's)
+ */
+export function underNoteButton(element: HTMLElement): boolean {
+	const editor = element.closest<HTMLElement>('.cm-editor')
+	return !!editor && paletteHostOf(editor) === editor
+}
+
+/** A view of its own that takes the palette's picks while it has the focus: a drawing, a sheet. */
+export interface PaletteView {
+	/** Whether something in it is being edited (a drawing's text, a sheet's cell): the edit's own button, if any, serves it. */
+	editing(): boolean
+	/** A pick with nothing being edited: starts an edit with the LaTeX (a new text box, the selected cell). */
+	start(latex: string): void
+}
+
+/** The views on the page, by their element, for a note's button to find the one with the focus (`focusedView`). */
+const paletteViews = new Map<HTMLElement, PaletteView>()
+
+/**
+ * @description The view in a note's editor that has the focus with nothing in it edited (a sheet in the
+ * note, its cell selected): a pick from the note's button starts an edit there, not a formula at the
+ * note's cursor.
+ * @param dom - the note's editor element
+ */
+export function focusedView(dom: HTMLElement): PaletteView | null {
+	const active = dom.ownerDocument.activeElement
+	for (const [element, view] of paletteViews) {
+		if (dom.contains(element) && element.contains(active) && !view.editing()) return view
+	}
+	return null
+}
+
+/**
+ * @description The maths palette of a drawing or a sheet (see the file note): its button on `host` while the
+ * view has the focus and nothing in it is edited, where no note's button serves it, a pick starting an edit
+ * (`view.start`). The maths editor is read as each focus change comes (it may be turned on and off while the
+ * view is open): while it is off, or its palette setting is, no button shows. Side effects: focus
+ * listeners on `host`, the view known to the notes' buttons (`focusedView`), and the button while shown.
+ * @param host - the view's element (`.oxidian-drawing-editor`, `.oxidian-sheet`)
+ * @param view - what the view does with a pick
+ * @param source - the palette as the maths editor gives it now, null while the editor is off
+ * @returns what takes it all down
+ */
+export function viewPalette(host: HTMLElement, view: PaletteView, source: () => PaletteSource | null = () => startedMathsEditor()?.palette ?? null): () => void {
+	const doc = host.ownerDocument
+	paletteViews.set(host, view)
+	let control: PaletteControl | null = null
+	/** The element that had the focus when the popover opened, given it back on Escape. */
+	let focusedBefore: HTMLElement | null = null
+	// A drawing's button stands on it in a note too, where its text's does (`paletteHostOf`): one place for both.
+	const ownButton = () => host.matches(drawingEditor) || !underNoteButton(host)
+	const place: PalettePlace = {
+		host: () => {
+			const focused = host.contains(doc.activeElement) || !!control?.popover
+			return focused && !view.editing() && ownButton() ? host : null
+		},
+		target: () => {
+			focusedBefore = doc.activeElement as HTMLElement | null
+			return {
+				insert: (latex) => view.start(latex),
+				refocus: () => {
+					if (focusedBefore?.isConnected) focusedBefore.focus()
+				}
+			}
+		}
+	}
+	const refresh = () => {
+		const now = source()
+		if (control && control.source !== now) {
+			control.destroy()
+			control = null
+		}
+		// (Made the first time it could show: a view never focused, or with the editor off, has none.)
+		if (!control && now && place.host()) control = new PaletteControl(host, now, place)
+		control?.refresh()
+	}
+	// After the focus has landed: during `focusout` the element taking it isn't the active one yet.
+	const later = () => queueMicrotask(refresh)
+	host.addEventListener('focusin', refresh)
+	host.addEventListener('focusout', later)
+	return () => {
+		host.removeEventListener('focusin', refresh)
+		host.removeEventListener('focusout', later)
+		if (paletteViews.get(host) === view) paletteViews.delete(host)
+		control?.destroy()
+		control = null
+	}
 }
 
 /** The palette's button and popover, on whatever element its place says. */
@@ -299,21 +398,26 @@ class PaletteButton implements PluginValue {
 
 	/**
 	 * Where a pick goes now: the field being edited, in this editor or in a table cell's that has the
-	 * cursor; else a field of no formula of the note with the focus; else a new formula at the cursor.
+	 * cursor; else a field of no formula of the note with the focus; else a view in the note with the focus
+	 * (a sheet, its cell selected), where it starts an edit; else a new formula at the cursor.
 	 */
 	target(): PaletteTarget {
 		const editor = cellEditor(this.view) ?? this.view
 		const target = fieldTarget(editor)
 		const field = target ? null : standaloneField(this.view)
+		const view = target || field ? null : focusedView(this.view.dom)
+		const focusedBefore = view ? (this.view.dom.ownerDocument.activeElement as HTMLElement | null) : null
 		// (A drawing's text: the popover isn't in the editor, so Escape from its search would leave the text unfocused.)
 		const inDrawing = this.control.host !== this.view.dom
 		return {
 			insert: (latex) => {
 				if (field?.isConnected) insertIntoField(field, latex)
+				else if (view) view.start(latex)
 				else insertLatex(editor, latex, target)
 			},
 			refocus: (fromPopover) => {
 				if (field?.isConnected) field.focus()
+				else if (focusedBefore?.isConnected) focusedBefore.focus()
 				else if (inDrawing && fromPopover) editor.focus()
 			}
 		}
