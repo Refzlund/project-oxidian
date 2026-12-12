@@ -59,6 +59,13 @@
 		<clipPath id={`${uid}-clip`}>
 			<rect x={plot.x} y={plot.y} width={Math.max(0, plot.width)} height={Math.max(0, plot.height)} />
 		</clipPath>
+		{#if layout.colorBar}
+			<linearGradient id={`${uid}-ramp`} x1="0" y1="1" x2="0" y2="0">
+				{#each layout.colorBar.stops as stop, i (i)}
+					<stop offset={i / (layout.colorBar.stops.length - 1)} stop-color={stop} />
+				{/each}
+			</linearGradient>
+		{/if}
 	</defs>
 
 	<g class="oxidian-chart-drawing" aria-hidden="true">
@@ -73,14 +80,34 @@
 		{#each layout.yTicks as t, i (i)}{@render text(t, 'oxidian-chart-tick')}{/each}
 
 		<g clip-path={`url(#${uid}-clip)`}>
-			<!-- Regions first, so every line is drawn over every shading. -->
+			<!-- Heat maps, then regions, then fields' strokes, so every line is drawn over every shading. -->
+			{#each layout.curves as c (c.index)}
+				{#if c.cells.length}
+					<g class="oxidian-plot-heat">
+						{#each c.cells as cell, i (i)}<rect x={cell.x} y={cell.y} width={cell.width} height={cell.height} fill={cell.color} />{/each}
+					</g>
+				{/if}
+			{/each}
 			{#each layout.curves as c (c.index)}
 				{#if c.fill}<path class="oxidian-plot-region" d={c.fill} fill={tint(c.color)} />{/if}
 			{/each}
 			{#each layout.curves as c (c.index)}
-				<path class={['oxidian-chart-line', { 'is-dashed': c.dashed }]} d={c.d} stroke={css(c.color)} />
+				{#if c.strokes}<path class="oxidian-plot-strokes" d={c.strokes} stroke={css(c.color)} fill="none" stroke-width="1.25" stroke-linecap="round" />{/if}
+			{/each}
+			{#each layout.curves as c (c.index)}
+				{#if c.d}<path class={['oxidian-chart-line', { 'is-dashed': c.dashed }]} d={c.d} stroke={css(c.color)} />{/if}
+			{/each}
+			{#each layout.curves as c (c.index)}
+				{#each c.labels as label, i (i)}
+					<text class="oxidian-plot-level" x={label.x} y={label.y} text-anchor="middle" dominant-baseline="central" fill={css(c.color)} stroke="var(--background-primary)" stroke-width="3" paint-order="stroke">{label.text}</text>
+				{/each}
 			{/each}
 		</g>
+		{#if layout.colorBar}
+			{@const bar = layout.colorBar}
+			<rect class="oxidian-plot-colorbar" x={bar.x} y={bar.y} width={bar.width} height={bar.height} fill={`url(#${uid}-ramp)`} />
+			{#each bar.ticks as t, i (i)}{@render text(t, 'oxidian-chart-tick')}{/each}
+		{/if}
 		{#each layout.marks as m, i (i)}
 			<circle class={['oxidian-plot-mark', `is-${m.kind}`]} cx={m.px} cy={m.py} r="4" stroke={css(m.color)} />
 			{#if m.text}{@render text(m.text, 'oxidian-plot-mark-label')}{/if}
@@ -134,3 +161,10 @@
 		{/if}
 	{/if}
 </svg>
+
+<style>
+	/* (Smaller than tick text: a level is written on its line, and must not hide it.) */
+	.oxidian-plot-level {
+		font-size: 10px;
+	}
+</style>

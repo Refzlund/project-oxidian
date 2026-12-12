@@ -12,9 +12,16 @@
 	| `r = 1 + COS($θ)`                 | a polar curve over `$θ` (`$theta` also works)                |
 	| `$x^2 + $y^2 = 4`                 | an implicit curve: where the two sides are equal             |
 	| `y < SIN($x)` · `$x^2 + $y^2 <= 4` | a shaded region: where the comparison holds (`< <= > >=`)   |
+	| `contour f` · `contour f at 0, 1` | a contour plot of `f($x, $y)`: its level lines (chosen, or at those levels) |
+	| `heat f` (or `heatmap f`)         | a heat map of `f($x, $y)`: each point coloured by its value |
+	| `vector P, Q`                     | a vector field: an arrow (P, Q) at points of the plane       |
+	| `dy/dx = f` (or `y' = f`)         | a slope field of a differential equation, over `$x` and `$y` |
+	| `through (0, 1), (0, -1)`         | the slope field above's solution curves through those points  |
+	| `z = f($x, $y)`                   | a SURFACE: the plot is 3D, turned with the pointer             |
+	| `x = …`, `y = …`, `z = …`         | a 3D curve over `$t`, or a 3D surface over `$u` and `$v`    |
 	| `$x in A2`                        | on a spreadsheet: `$x` is put in A2 while the curves are worked out |
 	| `$x from -5 to 5`                 | the range of `$x`, `$t` or `$θ`; for any other `$name`, its slider's range |
-	| `x from …` / `y from … to …`      | the part of the plane shown                                  |
+	| `x from …` / `y from … to …`      | the part of the plane shown (`z from …` too, in 3D)          |
 	| `mark zeros, extremes, intersections` (or `mark all`) | marks on the `y =` curves        |
 	| `title: …` · `height: 300`        | a title above the plot; its height at full width, in px      |
 	| `# …`                             | a comment                                                    |
@@ -24,6 +31,9 @@
 
 	→ KEY: a line that can't be read is listed in `problems` with its line number and the rest of the
 	  block still plots, as a chart's unreadable cells do.
+	→ NOTE: three lines `x = …`, `y = …`, `z = …` in a row are one 3D curve or surface; a `z = …` that
+	  doesn't follow such a pair is a surface over `$x` and `$y`. Which of curve and surface the three
+	  lines are is `plot-model.ts`'s question (they use `$t`, or `$u` and `$v`).
 */
 
 import { variableNameSource } from '../variables/reference'
@@ -49,6 +59,18 @@ export type CurveSpec =
 	| { kind: 'implicit'; left: string; right: string; line: number; label: string }
 	/** A comparison of `$x` and `$y` (`y < SIN($x)`): the points where it holds, shaded. Parsed whole later. */
 	| { kind: 'region'; expression: string; line: number; label: string }
+	/** `contour f($x, $y)`: level lines of `f`, at `levels` (expressions) or, when null, at chosen ones. */
+	| { kind: 'contour'; expression: string; levels: string[] | null; line: number; label: string }
+	/** `heat f($x, $y)`: the plane coloured by `f`'s value. */
+	| { kind: 'heatmap'; expression: string; line: number; label: string }
+	/** `vector P, Q`: the arrow `(P($x, $y), Q($x, $y))` at points of the plane. */
+	| { kind: 'vectors'; x: string; y: string; line: number; label: string }
+	/** `dy/dx = f($x, $y)`: a slope field, with solution curves through `through`'s points (their coordinates as written). */
+	| { kind: 'slopes'; slope: string; through: { x: string; y: string; line: number }[]; line: number; label: string }
+	/** `z = f($x, $y)`: a surface over the plane, drawn in 3D. */
+	| { kind: 'surface'; z: string; line: number; label: string }
+	/** `x = …`, `y = …`, `z = …` on three lines in a row: a 3D curve over `$t` or a surface over `$u`, `$v`. */
+	| { kind: 'space'; x: string; y: string; z: string; line: number; label: string }
 
 /** A `… from A to B` line: both ends are expressions, worked out later. */
 export interface RangeSpec {
@@ -79,8 +101,8 @@ export interface PlotSpec {
 	 * range; for any other name, the range of that variable's slider. A name given twice keeps the last.
 	 */
 	ranges: Record<string, RangeSpec>
-	/** The part of the plane shown, where the block fixes it (`x from …`, `y from …`). */
-	view: { x: RangeSpec | null; y: RangeSpec | null }
+	/** The part of the plane (or space) shown, where the block fixes it (`x from …`, `y from …`, `z from …`). */
+	view: { x: RangeSpec | null; y: RangeSpec | null; z: RangeSpec | null }
 	/**
 	 * `$x in A2` lines, by the variable's name without `$`: on a spreadsheet, the cell its value is put in
 	 * while the curve is worked out, so `{{B2}}` reads B2's formula calculated with A2 = `$x`.
@@ -90,7 +112,13 @@ export interface PlotSpec {
 	problems: PlotProblem[]
 }
 
-const curveLine = /^([xyr])\s*=\s*(.+)$/i
+const curveLine = /^([xyrz])\s*=\s*(.+)$/i
+const contourLine = /^contours?\s*:?\s+(.+?)(?:\s+at\s+(.+))?$/i
+const heatLine = /^heat\s*(?:maps?)?\s*:?\s+(.+)$/i
+const vectorLine = /^vectors?\s*:?\s+(.+)$/i
+// (`dy/dx = …` and `y' = …`, the two ways a first-order equation is written.)
+const slopeLine = /^(?:d\s*y\s*\/\s*d\s*x|y\s*['′])\s*=\s*(.+)$/i
+const throughLine = /^through\s*:?\s+(.+)$/i
 const inputLine = new RegExp(`^\\\\?\\$(${variableNameSource})\\s+in\\s+(.+)$`, 'iu')
 const rangeLine = new RegExp(`^(\\\\?\\$)?(${variableNameSource})\\s+from\\s+(.+?)\\s+to\\s+(.+)$`, 'iu')
 const markLine = /^marks?\s*:?\s+(.+)$/i
@@ -117,10 +145,12 @@ const markWords: Record<string, MarkKind[]> = {
  * @example parsePlotSource('y = $x^2\n$x from -2 to 2').curves[0] // { kind: 'explicit', y: '$x^2', line: 0, label: 'y = $x^2' }
  */
 export function parsePlotSource(source: string): PlotSpec {
-	const spec: PlotSpec = { title: null, height: null, curves: [], ranges: {}, view: { x: null, y: null }, inputs: {}, marks: [], problems: [] }
+	const spec: PlotSpec = { title: null, height: null, curves: [], ranges: {}, view: { x: null, y: null, z: null }, inputs: {}, marks: [], problems: [] }
 	const marks = new Set<MarkKind>()
 	// An `x = …` waiting for the `y = …` that makes it a parametric curve.
 	let pendingX: { x: string; line: number; text: string } | null = null
+	// The parametric curve the last read line completed: a `z = …` next makes it a 3D one.
+	let justPaired: Extract<CurveSpec, { kind: 'parametric' }> | null = null
 	const lines = source.split('\n')
 
 	const dropPendingX = () => {
@@ -132,23 +162,48 @@ export function parsePlotSource(source: string): PlotSpec {
 	lines.forEach((raw, index) => {
 		const text = raw.trim()
 		if (text === '' || text.startsWith('#') || text.startsWith('//')) return
+		const paired = justPaired
+		justPaired = null
 
 		const curve = curveLine.exec(text)
 		if (curve) {
 			const name = curve[1].toLowerCase()
 			const expression = curve[2].trim()
 			if (name === 'y' && pendingX) {
-				spec.curves.push({ kind: 'parametric', x: pendingX.x, y: expression, line: pendingX.line, label: `${pendingX.text}, ${text}` })
+				justPaired = { kind: 'parametric', x: pendingX.x, y: expression, line: pendingX.line, label: `${pendingX.text}, ${text}` }
+				spec.curves.push(justPaired)
 				pendingX = null
 				return
 			}
 			dropPendingX()
+			if (name === 'z' && paired) {
+				spec.curves[spec.curves.indexOf(paired)] = { kind: 'space', x: paired.x, y: paired.y, z: expression, line: paired.line, label: `${paired.label}, ${text}` }
+				return
+			}
 			if (name === 'x') pendingX = { x: expression, line: index, text }
 			else if (name === 'y') spec.curves.push({ kind: 'explicit', y: expression, line: index, label: text })
+			else if (name === 'z') spec.curves.push({ kind: 'surface', z: expression, line: index, label: text })
 			else spec.curves.push({ kind: 'polar', r: expression, line: index, label: text })
 			return
 		}
 		dropPendingX()
+
+		const field = fieldCurve(text, index)
+		if (field) {
+			if (typeof field === 'string') spec.problems.push({ line: index, message: field })
+			else spec.curves.push(field)
+			return
+		}
+
+		const through = throughLine.exec(text)
+		if (through) {
+			const slopes = [...spec.curves].reverse().find((c): c is Extract<CurveSpec, { kind: 'slopes' }> => c.kind === 'slopes')
+			const points = pointList(through[1])
+			if (!slopes) spec.problems.push({ line: index, message: '`through …` gives a slope field (dy/dx = …) points its solution curves start from: write it after one.' })
+			else if (!points) spec.problems.push({ line: index, message: 'Write the points as (x, y), separated by commas: through (0, 1), (0, -1).' })
+			else slopes.through.push(...points.map(([x, y]) => ({ x, y, line: index })))
+			return
+		}
 
 		const input = inputLine.exec(text)
 		if (input) {
@@ -164,7 +219,8 @@ export function parsePlotSource(source: string): PlotSpec {
 			if (isVariable) spec.ranges[angleNames.includes(name as never) ? 'θ' : name] = value
 			else if (name.toLowerCase() === 'x') spec.view.x = value
 			else if (name.toLowerCase() === 'y') spec.view.y = value
-			else spec.problems.push({ line: index, message: `Only x and y can be given a range to show. For a variable, write $${name} from … to ….` })
+			else if (name.toLowerCase() === 'z') spec.view.z = value
+			else spec.problems.push({ line: index, message: `Only x, y and z can be given a range to show. For a variable, write $${name} from … to ….` })
 			return
 		}
 
@@ -198,12 +254,81 @@ export function parsePlotSource(source: string): PlotSpec {
 			return
 		}
 
-		spec.problems.push({ line: index, message: `Can't read "${text}". A plot line is y = …, x = … with y = …, r = …, a range ($x from -5 to 5) or mark ….` })
+		spec.problems.push({ line: index, message: `Can't read "${text}". A plot line is y = …, x = … with y = …, r = …, z = …, contour …, heat …, vector …, dy/dx = …, a range ($x from -5 to 5) or mark ….` })
 	})
 	dropPendingX()
 
 	spec.marks = markKinds.filter((kind) => marks.has(kind))
 	return spec
+}
+
+/**
+ * A contour plot, heat map, vector field or slope field, from its line (`contour …`, `heat …`, `vector …`,
+ * `dy/dx = …`); a message when the line is one of them but can't be read; null when it is none of them.
+ */
+function fieldCurve(text: string, line: number): CurveSpec | string | null {
+	const contour = contourLine.exec(text)
+	if (contour) {
+		const levels = contour[2] === undefined ? null : splitTopLevel(contour[2])
+		if (levels && levels.some((level) => level === '')) return 'Write the levels separated by commas: contour $x * $y at -1, 0, 1.'
+		return { kind: 'contour', expression: contour[1].trim(), levels, line, label: text }
+	}
+	const heat = heatLine.exec(text)
+	if (heat) return { kind: 'heatmap', expression: heat[1].trim(), line, label: text }
+	const vector = vectorLine.exec(text)
+	if (vector) {
+		const parts = splitTopLevel(unwrapped(vector[1].trim()))
+		if (parts.length !== 2 || parts.some((p) => p === '')) return 'A vector field has two parts, its x and its y: vector -$y, $x.'
+		return { kind: 'vectors', x: parts[0], y: parts[1], line, label: text }
+	}
+	const slope = slopeLine.exec(text)
+	if (slope) return { kind: 'slopes', slope: slope[1].trim(), through: [], line, label: text }
+	return null
+}
+
+/**
+ * Text split at its commas outside brackets and quotes, each part trimmed: `MAX($x, 1), $y` is two parts.
+ * @example splitTopLevel('MAX($x, 1), {{B2}}') // ['MAX($x, 1)', '{{B2}}']
+ */
+export function splitTopLevel(text: string): string[] {
+	const parts: string[] = []
+	let depth = 0
+	let quoted = false
+	let start = 0
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i]
+		if (ch === '"') quoted = !quoted
+		else if (quoted) continue
+		else if (ch === '(' || ch === '[' || ch === '{') depth++
+		else if (ch === ')' || ch === ']' || ch === '}') depth--
+		else if (ch === ',' && depth === 0) {
+			parts.push(text.slice(start, i).trim())
+			start = i + 1
+		}
+	}
+	parts.push(text.slice(start).trim())
+	return parts
+}
+
+/** Text without one pair of round brackets around the whole of it: `(-$y, $x)` → `-$y, $x`; `(a) + (b)` stays. */
+function unwrapped(text: string): string {
+	if (!text.startsWith('(') || !text.endsWith(')')) return text
+	let depth = 0
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '(') depth++
+		else if (text[i] === ')' && --depth === 0 && i < text.length - 1) return text
+	}
+	return text.slice(1, -1)
+}
+
+/** `(0, 1), (2, -1)` as pairs of coordinates (still text), or null when it isn't a list of (x, y) points. */
+function pointList(text: string): [string, string][] | null {
+	const points = splitTopLevel(text).map((part) => {
+		if (!part.startsWith('(') || !part.endsWith(')')) return null
+		const pair = splitTopLevel(part.slice(1, -1))
+		return pair.length === 2 && pair.every((p) => p !== '') ? ([pair[0], pair[1]] as [string, string]) : null
+	})
+	return points.length && points.every((p) => p !== null) ? (points as [string, string][]) : null
 }
 
 /** A leading bare `x` or `y` before a comparison or `=`: `y < SIN($x)` means `$y < SIN($x)`. */
