@@ -27,6 +27,7 @@ const { refreshVariables } = await import('../variables/live-preview')
 const { editor, fieldsOf, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
 const { fieldIn } = await import('./field-widget')
 const { floatingClass } = await import('./floating-field')
+const { paletteGroups } = await import('./palette/palette-items')
 type View = import('./test-editor').View
 type Field = import('./test-editor').Field
 
@@ -35,6 +36,17 @@ type Field = import('./test-editor').Field
 afterAll(() => {
 	delete (globalThis as { MathJax?: unknown }).MathJax
 })
+
+// The real maths jobs (SOLVE, D, INTEGRAL …), answering a turn later on this thread, as the worker does.
+const { inProcessEngine } = await import('../math/jobs-fixture')
+const { jobTable, serve } = await import('../math/worker/serve')
+const jobTables = [
+	(await import('../math/engines/jobs/nerdamer')).default,
+	(await import('../math/engines/jobs/nerdamer-solve')).default,
+	(await import('../math/engines/jobs/calculus')).default
+]
+const engine = inProcessEngine((scope) => serve(scope, jobTable(jobTables)))
+afterAll(() => engine.dispose())
 
 /** The editors a test made, destroyed after it; the answer drawer, cleared. */
 const made: View[] = []
@@ -163,4 +175,67 @@ describe('a formula’s answer, with the formula edited in a field', () => {
 		const view = note('$\\operatorname{EXACTLY}(\\frac{1}{3})$ =')
 		expect(documents.length > 0 && documents.every((doc) => doc === view.dom.ownerDocument)).toBe(true)
 	})
+})
+
+describe('what is typed calculates (the editor writes what the reader reads)', () => {
+	/**
+	 * Types into a new formula's field, in a note `$…$ =`, each step a run of keys or a key by name
+	 * (`Tab`, `ArrowRight`): what the note then holds, and the answer it shows.
+	 * @param steps - the keys, in order
+	 * @param insert - LaTeX put into the field first, as a palette pick puts it (its first box selected)
+	 */
+	async function typed(steps: string[], insert?: string): Promise<{ note: string; answer: string | null }> {
+		const view = note('$x$| =')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.executeCommand('selectAll')
+		await keyInField(field, 'Backspace')
+		if (insert) field.insert(insert, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+		for (const step of steps) {
+			if (/^(Tab|ArrowRight)$/.test(step)) await keyInField(field, step)
+			else await typeInField(field, step)
+		}
+		// An answer a job works out arrives later; the plugin then refreshes the editor (`refreshEditors`), as here.
+		for (let wait = 0; wait < 1000 && !answerIn(view); wait++) {
+			await Bun.sleep(5)
+			view.dispatch({ effects: refreshVariables.of(null) })
+		}
+		return { note: view.state.doc.toString(), answer: answerIn(view)?.textContent?.trim() ?? null }
+	}
+
+	test('a function typed with `(`, its arguments separated by `,`', async () => {
+		expect(await typed(['max(1,2'])).toEqual({ note: '$\\operatorname{MAX}\\left(1,2\\right)$ =', answer: '2' })
+	})
+
+	test('an equation inside a function’s arguments', async () => {
+		const solved = await typed(['solve(x^2', 'ArrowRight', '=4,x'])
+		expect(solved.note).toBe('$\\operatorname{SOLVE}\\left(x^2=4,x\\right)$ =')
+		expect(solved.answer).toBe('-2, 2')
+	}, 20_000)
+
+	test('the palette’s functions, their boxes filled in', async () => {
+		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
+		const latexOf = (name: string) => functions.find((entry) => entry.name === name)!.latex
+		const solved = await typed(['x^2', 'ArrowRight', '=4', 'Tab', 'x'], latexOf('Solve'))
+		expect(solved).toEqual({ note: '$\\operatorname{SOLVE}\\left(x^2=4,x\\right)$ =', answer: '-2, 2' })
+		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('Derivative of'))
+		expect(derived).toEqual({ note: '$\\operatorname{D}\\left(x^3,x\\right)$ =', answer: '3 \\cdot x^{2}' })
+		const summed = await typed(['k', 'Tab', 'k', 'Tab', '1', 'Tab', '4'], latexOf('Sum of terms'))
+		expect(summed).toEqual({ note: '$\\operatorname{SUMOF}\\left(k,k,1,4\\right)$ =', answer: '10' })
+	}, 20_000)
+
+	test('units, and `in` or `to` between a quantity and a unit', async () => {
+		expect(await typed(['5 km+3 km '])).toEqual({ note: '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', answer: '8 km' })
+		expect(await typed(['2 in in cm '])).toEqual({ note: '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', answer: '5.08 cm' })
+		const converted = await typed(['5 km to mi '])
+		expect(converted.note).toBe('$5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}$ =')
+		expect(converted.answer).toMatch(/^3\.10\d* mi$/)
+	})
+
+	test('an integral and a derivative filled in from their templates', async () => {
+		expect(await typed(['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x'])).toEqual({ note: '$\\int_0^1x^2\\,\\mathrm{d}x$ =', answer: '\\frac{1}{3}' })
+		const derivative = await typed(['x', 'Tab', 'x^3'], '\\frac{\\mathrm{d}}{\\mathrm{d}{#?}}{#?}')
+		expect(derivative.note).toBe('$\\frac{\\mathrm{d}}{\\mathrm{d}x}x^3$ =')
+		expect(derivative.answer).toBe('3 \\cdot x^{2}')
+	}, 20_000)
 })

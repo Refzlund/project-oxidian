@@ -265,18 +265,33 @@ export const nameBoxOf = (name: string): string => `\\${nameBox}{${name}}`
 export const nameBoxNames = (latex: string): string[] => Array.from(latex.matchAll(nameBoxLatex), (match) => match[1])
 
 /**
+ * A function's name written upright twice. MathLive (0.111) gives `\operatorname{SOLVE}` back so once it was
+ * inserted with boxes (`#?`: a palette item), which the calculations don't read; typed, or set as the
+ * field's value, it comes back as it went in.
+ */
+const uprightOperatorName = /\\operatorname\{\\mathrm\{([^{}]*)\}\}/g
+
+/**
  * @description What a field's maths is written as in the note.
  * @param latex - the field's value in MathLive's `latex` format (placeholders, names' boxes and all)
  * @param display - whether the formula is display maths (`$$…$$`), which may be empty
  * @returns the text for between the delimiters
  */
 export function writtenLatex(latex: string, display: boolean): string {
-	const written = withoutPlaceholders(latex).replace(nameBoxLatex, (_, name: string) => `\\mathit{${name}}`)
+	const written = withoutPlaceholders(latex)
+		.replace(nameBoxLatex, (_, name: string) => `\\mathit{${name}}`)
+		.replace(uprightOperatorName, (_, name: string) => `\\operatorname{${name}}`)
 	if (display) return written
 	if (written.trim() === '') return emptyInline
 	// Obsidian reads `$` followed by a space as no maths, and a `$` after a space as no closing one, so
-	// inline maths may neither start nor end with a space; a control space (`\ `) at the end is kept whole.
-	return written.trimStart().replace(/(\\?)\s+$/, (_, backslash: string) => (backslash ? '\\ {}' : ''))
+	// inline maths may neither start nor end with a space.
+	const text = written.trimStart()
+	const trimmed = text.replace(/\s+$/, '')
+	if (trimmed === text) return text
+	// A control space at the end (`\ `: an odd run of backslashes before the space; `\\` is a line break)
+	// goes whole, as it draws nothing there. Written `\ {}`, it came back as an extra box, and the "No more
+	// flickering inline math" plugin took its ` {}` for its own padding and rewrote the note from its start.
+	return /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed) ? trimmed.slice(0, -1) : trimmed
 }
 
 /**

@@ -19,8 +19,12 @@
 	  of a variable assigned above the formula becomes that variable's box (`\mathit{budget}` in the note,
 	  which the calculations read as one name, not a product of letters: `latex-edit.ts`); a word that
 	  converts wins over a name.
-	Every conversion comes from `math/notation-symbols.ts`, and each can be turned off: the settings hold
-	the ids (`typed` forms) of those turned off.
+	- Words that calculate (`calculation-words.ts`): a function's name typed and then `(` becomes the
+	  function (`solve(` → `\operatorname{SOLVE}(`), a unit after a number becomes a unit (`5 km`), and
+	  ` in ` or ` to ` after a quantity becomes the conversion keyword. In that order, after the symbol
+	  words and before a variable's name; never on the pause.
+	Every symbol conversion comes from `math/notation-symbols.ts`, and each can be turned off: the
+	settings hold the ids (`typed` forms) of those turned off.
 
 	→ GOTCHA: MathLive's own table is replaced, not added to. It converts `in` (the unit keyword in
 	  calculations), `oo`, `sin`, `min` and Greek names as soon as they are typed, breaking words
@@ -34,12 +38,17 @@
 	→ NOTE: two names' boxes side by side get a thin space between (`\,`): a product, and drawn apart in
 	  the note (`\mathit{rate}\mathit{budget}` reads as one word).
 	→ GOTCHA: MathLive gives a typed atom the style of the one before it, so what is typed right after an
-	  italic letter that is no box (`\mathit{x}`: one letter) would be written `\mathnormal{…}`, which the
-	  calculations don't read. Typing in maths doesn't take that italic (`withoutNameItalic`).
+	  italic letter that is no box (`\mathit{x}`: one letter) would be written `\mathnormal{…}`, and the
+	  variable typed into an integral's or a derivative's box right after its upright `\mathrm{d}` would
+	  join it (`\mathrm{dx}`). The calculations read neither, so typing takes neither style
+	  (`withoutLeakedStyle`). A unit's other letters still go on upright (`\mathrm{k}` and `g`: `kg`).
+	→ NOTE: the conversion keyword is text (`\text{ in }`): the field goes back to maths after it, so the
+	  unit typed next is maths.
 */
 
 import type { InlineShortcutDefinition, InsertStyleHook, MathfieldElement } from 'mathlive'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
+import { functionLatex, keywordLatex, unitLatex, type TypedWord } from './calculation-words'
 import { isModifierKey, isShortcut, markConversion } from './field-widget'
 import { nameBox, nameBoxOf } from './latex-edit'
 
@@ -66,16 +75,20 @@ const boxStartsAt = (field: MathfieldElement, offset: number): boolean =>
 	field.getValue(offset, field.lastOffset, 'latex').startsWith(`\\${nameBox}{`)
 
 /**
- * @description MathLive's style for what is typed next, less an italic letter's italic: so what is typed
- * right after `\mathit{x}` is written plainly rather than as `\mathnormal{…}` (see the file note).
- * Other styles go on as MathLive's own hook has them (a unit's `\mathrm{kg}`, bold, colour).
+ * @description MathLive's style for what is typed next, less the styles that mustn't pass on (see the
+ * file note): an italic letter's italic (what follows `\mathit{x}` isn't `\mathnormal{…}`), and the
+ * differential's upright (what follows `\mathrm{d}` isn't `\mathrm{dx}`). Other styles go on as MathLive's
+ * own hook has them (a unit's `\mathrm{kg}`, bold, colour).
+ * @param field - the field the hook is for
  * @param own - MathLive's hook
  */
-function withoutNameItalic(own: InsertStyleHook): InsertStyleHook {
+function withoutLeakedStyle(field: MathfieldElement, own: InsertStyleHook): InsertStyleHook {
 	return (sender, at, info) => {
 		const style = own(sender, at, info)
-		if (style?.variantStyle !== 'italic') return style
-		const { variantStyle: _italic, ...plain } = style
+		// (`info.before` is the offset of the atom before the caret: -1 at the start of a box.)
+		const afterDifferential = style?.variantStyle === 'up' && info.before > 0 && field.getValue(info.before - 1, info.before, 'latex') === '\\mathrm{d}'
+		if (style?.variantStyle !== 'italic' && !afterDifferential) return style
+		const { variantStyle: _leaked, ...plain } = style
 		return plain
 	}
 }
@@ -141,29 +154,58 @@ export function inlineShortcuts(off: ReadonlySet<string>): Record<string, Inline
  * template, when it is a word that converts. Side effects: the field's value (one undo step of MathLive's
  * own, so Backspace can take it back) and its selection (a template's first box, or after the symbol).
  * @param field - a focused field, its selection collapsed
- * @param word - the word typed (`wordOf`)
+ * @param typed - the word typed (`wordOf`), what ended it and whether a space came before it
  * @param words - the words that convert, to their LaTeX
  * @param names - the variables' names a word may be (more than one letter: a single letter is a variable already)
  * @returns the LaTeX written, or null when nothing converted (not a word that converts, not in maths,
  *   or the letters before the caret aren't those any more)
  */
-function convertWord(field: MathfieldElement, word: string, words: ReadonlyMap<string, string>, names: () => ReadonlySet<string>): string | null {
-	const symbol = words.get(word)
-	const latex = symbol ?? (word.length > 1 && names().has(word) ? nameBoxOf(word) : undefined)
-	if (!latex || field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return null
+function convertWord(field: MathfieldElement, typed: Omit<TypedWord, 'before'>, words: ReadonlyMap<string, string>, names: () => ReadonlySet<string>): string | null {
+	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return null
 	const end = field.position
-	const start = end - word.length
+	const start = end - typed.word.length
 	// Still one letter per atom, right before the caret, as typed.
-	if (start < 0 || field.getValue(start, end, 'latex') !== word) return null
-	// A name right beside another's box, before or after: a thin space between (see the file note).
-	const written = symbol ?? `${boxEndsAt(field, start) ? '\\,' : ''}${latex}${boxStartsAt(field, end) ? '\\,' : ''}`
+	if (start < 0 || field.getValue(start, end, 'latex') !== typed.word) return null
+	const written = wordLatex(field, { ...typed, before: () => field.getValue(0, start, 'latex') }, start, end, words, names)
+	if (!written) return null
 	// Its own step: undoing the conversion mustn't take the letters (and digits) typed before it along.
 	endUndoStep(field)
 	field.selection = { ranges: [[start, end]], direction: 'forward' }
 	// Counted as a conversion though no key may have made it (the pause): `field-widget.ts`.
 	markConversion(field, written)
 	field.insert(written, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+	// After the conversion keyword (text), what is typed next is maths again (see the file note).
+	if (written.startsWith('\\text{')) field.executeCommand(['switchMode', 'math'])
 	return written
+}
+
+/** A template whose first box is a lower bound (`\sum_{#?}`, `\int_{#?}`). */
+const boundFirst = /^\\[a-zA-Z]+_\{#\?\}/
+
+/**
+ * @description What a word just typed becomes (see the file note): a symbol word; a function, before
+ * `(`; the conversion keyword or a unit, where a quantity is; a variable's name. Undefined for a word
+ * that stays as typed.
+ * @param field - the field, its caret right after the word
+ * @param typed - the word, what ended it, and the LaTeX before it
+ * @param start - where the word starts in the field
+ * @param end - where it ends (the caret)
+ * @param words - the symbol words, to their LaTeX
+ * @param names - the variables' names a word may be
+ */
+function wordLatex(field: MathfieldElement, typed: TypedWord, start: number, end: number, words: ReadonlyMap<string, string>, names: () => ReadonlySet<string>): string | undefined {
+	const { word, boundary } = typed
+	const symbol = words.get(word)
+	const call = boundary === '(' ? functionLatex(word) : null
+	// Before `(`, a function's name is the function rather than a template whose first box is a bound, where
+	// the bracket would land (`sum(` is SUM, not a Σ with `(` as its lower bound). A plain symbol stays
+	// (`pi(`), and so does a template whose box is the bracket's (`sqrt(`: the root of the bracket).
+	if (symbol && !(call && boundFirst.test(symbol))) return symbol
+	const calculating = call ?? keywordLatex(typed) ?? unitLatex(typed)
+	if (calculating) return calculating
+	if (word.length < 2 || !names().has(word)) return undefined
+	// A name right beside another's box, before or after: a thin space between (see the file note).
+	return `${boxEndsAt(field, start) ? '\\,' : ''}${nameBoxOf(word)}${boxStartsAt(field, end) ? '\\,' : ''}`
 }
 
 /**
@@ -238,7 +280,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		field.smartSuperscript = false
 		field.inlineShortcuts = shortcuts
 		const own = field.onInsertStyle
-		if (own && own !== insertStyle) field.onInsertStyle = insertStyle = withoutNameItalic(own)
+		if (own && own !== insertStyle) field.onInsertStyle = insertStyle = withoutLeakedStyle(field, own)
 		if (!off.has(fractionConversion)) return
 		field.keybindings = field.keybindings.map((binding) =>
 			/^(\/|\[NumpadDivide\])$/.test(binding.key) ? { ...binding, command: ['insert', '/'] } : binding
@@ -249,13 +291,24 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	// word after a space) from `xelem`, and `x != 0` from `x!=`.
 	/** The letters and digits typed since the last boundary. */
 	let run = ''
+	/** Whether a space was typed right before `run` began (`5 km`: a unit may be one letter, `5 m`). */
+	let runSpaced = false
 	/** The last key and the one before it, for `!=`. */
 	let previous = ''
 	let beforePrevious = ''
 	let pause: ReturnType<typeof setTimeout> | undefined
-	const convert = () => {
-		const latex = afterDollar(field, run) ? null : convertWord(field, wordOf(run), words, names)
-		run = ''
+	/**
+	 * Converts the word typed, ended by `boundary` (null: the pause).
+	 * @param boundary - the key that ended it
+	 */
+	const convert = (boundary: string | null) => {
+		const word = wordOf(run)
+		// (Digits glued before the word, `5km`, take its space away.)
+		const typedWord = { word, boundary, spaced: runSpaced && word === run }
+		const latex = afterDollar(field, run) ? null : convertWord(field, typedWord, words, names)
+		// A word the pause left as typed goes on: the key after it may still convert it (`5 km`, a pause, then
+		// a space; `max`, a pause, then `(`), and letters typed on are the same word.
+		if (latex !== null || boundary !== null) run = ''
 		return latex
 	}
 	/**
@@ -265,6 +318,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	 */
 	const typed = (key: string, shortcut: boolean): boolean => {
 		clearTimeout(pause)
+		const last = previous
 		const afterBang = previous === '!' ? beforePrevious : null
 		beforePrevious = previous
 		previous = key
@@ -273,10 +327,11 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			return false
 		}
 		if (/^[a-zA-Z0-9]$/.test(key)) {
+			if (run === '') runSpaced = last === ' '
 			run += key
 			// Not once the field has been left (a field taken off the page has no focus either).
 			pause = setTimeout(() => {
-				if (field.hasFocus()) convert()
+				if (field.hasFocus()) convert(null)
 			}, wordPause)
 			return false
 		}
@@ -285,7 +340,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			return false
 		}
 		if (key === 'Enter' || key === 'Tab') {
-			convert()
+			convert(key)
 			return false
 		}
 		if (!isBoundary(key)) {
@@ -297,8 +352,9 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			run = ''
 			return true
 		}
-		const latex = convert()
-		return !!latex?.includes('#?') && key === ' '
+		const latex = convert(key)
+		// The space after a template's word, or after the keyword (its own spaces are in it), isn't typed.
+		return key === ' ' && !!latex && (latex.includes('#?') || latex.startsWith('\\text{'))
 	}
 
 	/** An input method's key, which names no character (`Unidentified`, `Process`: Android's keyboards): its character comes with the input. */

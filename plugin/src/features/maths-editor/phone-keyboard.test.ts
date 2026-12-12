@@ -87,6 +87,7 @@ describe('the layouts', () => {
 		expect(layouts.map((layout) => (typeof layout === 'string' ? layout : layout.label))).toEqual([
 			'numeric',
 			'Calculus',
+			'Functions',
 			'Operators',
 			'Relations',
 			'Sets',

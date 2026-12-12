@@ -3,7 +3,8 @@
 	   The maths palette's catalogue
 	──────────────────────────────
 	What the palette offers, grouped as Maple's palettes are (Calculus, Operators, Relations, Sets, Logic,
-	Greek), and how its search finds an item. Pure: no editor, no MathLive.
+	Greek), with the calculations' functions (Functions), and how its search finds an item. Pure: no editor,
+	no MathLive.
 
 	→ KEY: a template's boxes are `#?` (MathLive's placeholder), each in a group or a matrix cell of its
 	  own, so an unfilled box is written into the note as an empty group or an empty cell (`latex-edit.ts`).
@@ -63,6 +64,17 @@ export const paletteGroups: readonly PaletteGroup[] = [
 			item('Matrix', '\\begin{pmatrix}#? & #?\\\\#? & #?\\end{pmatrix}', 'pmatrix', 'array'),
 			item('Binomial', '\\binom{#?}{#?}', 'choose', 'combinations'),
 			shared('inf', 'Infinity')
+		]
+	},
+	{
+		// The calculations' own functions, written as typing a name and `(` writes them (`calculation-words.ts`).
+		name: 'Functions',
+		items: [
+			item('Solve', '\\operatorname{SOLVE}\\left({#?},{#?}\\right)', 'SOLVE', 'equation', 'unknown'),
+			item('Derivative of', '\\operatorname{D}\\left({#?},{#?}\\right)', 'D', 'differentiate'),
+			item('Antiderivative', '\\operatorname{INTEGRAL}\\left({#?},{#?}\\right)', 'INTEGRAL'),
+			item('Limit of', '\\operatorname{LIMIT}\\left({#?},{#?},{#?}\\right)', 'LIMIT'),
+			item('Sum of terms', '\\operatorname{SUMOF}\\left({#?},{#?},{#?},{#?}\\right)', 'SUMOF', 'series')
 		]
 	},
 	{

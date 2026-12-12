@@ -335,6 +335,75 @@ describe('typing in a field', () => {
 		}
 	})
 
+	test('the variable after a differential’s d is not upright, in an integral or a derivative', async () => {
+		const field = await fieldWith()
+		for (const step of ['int ', '0', 'Tab', '1', 'Tab', 'x^2', 'Tab', 'x']) {
+			if (step === 'Tab') await keyInField(field, step)
+			else await typeInField(field, step)
+		}
+		expect(field.getValue('latex')).toBe('\\int_0^1x^2\\,\\mathrm{d}x')
+		field.value = ''
+		field.insert('\\frac{\\mathrm{d}}{\\mathrm{d}{#?}}{#?}', { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+		await typeInField(field, 'xy')
+		await keyInField(field, 'Tab')
+		await typeInField(field, 'x^3')
+		expect(field.getValue('latex')).toBe('\\frac{\\mathrm{d}}{\\mathrm{d}xy}x^3')
+		field.remove()
+	})
+
+	test('a function’s name, in any case, typed and then `(`: the function, its arguments typed as usual', async () => {
+		expect(await typed('solve(x^2')).toBe('\\operatorname{SOLVE}\\left(x^2\\right)')
+		expect(await typed('Solve(x')).toBe('\\operatorname{SOLVE}\\left(x\\right)')
+		expect(await typed('max(1,2')).toBe('\\operatorname{MAX}\\left(1,2\\right)')
+		expect(await typed('2+D(x')).toBe('2+\\operatorname{D}\\left(x\\right)')
+		// A template whose first box is a bound gives way (`sum(`), one whose box is the bracket's doesn't.
+		expect(await typed('sum(1')).toBe('\\operatorname{SUM}\\left(1\\right)')
+		expect(await typed('sqrt(2')).toBe('\\sqrt{\\left(2\\right)}')
+	})
+
+	test('not a name the calculations read as typed, a one-letter variable, a symbol, or a name not before `(`', async () => {
+		expect(await typed('sin(x')).toBe('sin\\left(x\\right)')
+		expect(await typed('ln(2')).toBe('ln\\left(2\\right)')
+		expect(await typed('d(x')).toBe('d\\left(x\\right)')
+		expect(await typed('pi(x')).toBe('\\pi\\left(x\\right)')
+		expect(await typed('solve x+')).toBe('solvex+')
+		expect(await typed('max+')).toBe('max+')
+	})
+
+	test('a unit after a number or a bracket, ended by a space or an operator; a one-letter unit after a space only', async () => {
+		expect(await typed('5 km ')).toBe('5\\,\\mathrm{km}')
+		expect(await typed('5km+')).toBe('5\\,\\mathrm{km}+')
+		expect(await typed('(2+3) km ')).toBe('\\left(2+3\\right)\\,\\mathrm{km}')
+		expect(await typed('2 m ')).toBe('2\\,\\mathrm{m}')
+		expect(await typed('2m+')).toBe('2m+')
+		expect(await typed('x km ')).toBe('xkm')
+		expect(await typed('5 km->mi ')).toBe('5\\,\\mathrm{km}\\to\\mathrm{mi}')
+	})
+
+	test('`in` or `to` between a quantity and a unit is the keyword, after a plain number `in` is the inch', async () => {
+		expect(await typed('5 km in mi ')).toBe('5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}')
+		expect(await typed('5 km to mi ')).toBe('5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}')
+		expect(await typed('2 in in cm ')).toBe('2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}')
+		expect(await typed('2 in ')).toBe('2\\,\\mathrm{in}')
+	})
+
+	test('the pause converts no function, unit or keyword, and the key after it still can', async () => {
+		for (const [before, paused, after, latex] of [
+			['5 km', '5km', ' ', '5\\,\\mathrm{km}'],
+			['max', 'max', '(1', '\\operatorname{MAX}\\left(1\\right)'],
+			['5 km in', '5\\,\\mathrm{km}in', ' mi ', '5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}'],
+			['5 d', '5d', 'ay ', '5\\,\\mathrm{day}']
+		]) {
+			const field = await fieldWith()
+			await typeInField(field, before)
+			await settle(wordPause + 50)
+			const afterPause = field.getValue('latex')
+			await typeInField(field, after)
+			expect([before, afterPause, field.getValue('latex')]).toEqual([before, paused, latex])
+			field.remove()
+		}
+	}, 20_000)
+
 	test('each conversion can be turned off', async () => {
 		expect(await typed('a>=b', ['>='])).toBe('a>=b')
 		expect(await typed('pi ', ['pi'])).toBe('pi')

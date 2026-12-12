@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { combiningOperators, divideSign, symbolWords, timesSigns } from '../../math/notation-symbols'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
+import { functionLatex } from '../calculation-words'
 import { paletteGroups, searchPalette } from './palette-items'
 import type { PaletteState as State } from './palette-state.svelte'
 
@@ -9,7 +10,7 @@ const items = paletteGroups.flatMap((group) => group.items)
 
 describe('the palette’s catalogue', () => {
 	test('is grouped as Maple’s palettes are', () => {
-		expect(paletteGroups.map((group) => group.name)).toEqual(['Calculus', 'Operators', 'Relations', 'Sets', 'Logic', 'Greek'])
+		expect(paletteGroups.map((group) => group.name)).toEqual(['Calculus', 'Functions', 'Operators', 'Relations', 'Sets', 'Logic', 'Greek'])
 		for (const group of paletteGroups) expect(group.items.length).toBeGreaterThan(0)
 	})
 
@@ -33,6 +34,15 @@ describe('the palette’s catalogue', () => {
 		expect(greek.map((letter) => letter.latex)).toContain('\\Omega')
 	})
 
+	test('a function is written as typing its name and `(` writes it, and found by that name', () => {
+		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
+		expect(functions.map((entry) => entry.latex.match(/^\\operatorname\{(\w+)\}\\left\(/)?.[1])).toEqual(['SOLVE', 'D', 'INTEGRAL', 'LIMIT', 'SUMOF'])
+		for (const entry of functions) {
+			const name = entry.latex.match(/^\\operatorname\{(\w+)\}/)![1]
+			expect([name, entry.latex.startsWith(`${functionLatex(name)}\\left(`), entry.keywords]).toEqual([name, true, expect.arrayContaining([name])])
+		}
+	})
+
 	test('the times, dot and division signs are the table’s too, found by their character', () => {
 		for (const sign of [timesSigns.cross, timesSigns.dot, divideSign]) {
 			const item = items.find((entry) => entry.keywords.includes(sign.symbol))
@@ -51,7 +61,7 @@ describe('the palette’s search', () => {
 	const found = (query: string) => searchPalette(query).flatMap((group) => group.items.map((item) => item.name))
 
 	test('finds by the start of a word of the name, by what is typed for it, and by its symbol', () => {
-		expect(found('int')).toEqual(['Integral', 'Indefinite integral', 'Intersection', 'Integers'])
+		expect(found('int')).toEqual(['Integral', 'Indefinite integral', 'Antiderivative', 'Intersection', 'Integers'])
 		expect(found('less eq')).toEqual(['Less or equal'])
 		expect(found('>=')).toEqual(['Greater or equal'])
 		expect(found('∞')).toEqual(['Infinity'])
