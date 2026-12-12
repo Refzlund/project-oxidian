@@ -235,9 +235,10 @@ async function buildMixed(): Promise<CorpusFile> {
 	appendContent(page, 'q 120 0 0 120 72 450 cm /Im1 Do Q')
 	marks.push({ page: 1, rect: [112, 490, 152, 530], what: 'middle of a picture' })
 
-	// A filled drawing, partly under a mark.
-	appendContent(page, 'q 0.8 0.1 0.1 rg 300 450 100 100 re f Q q 0 0 1 RG 2 w 300 420 m 500 420 l S Q')
-	marks.push({ page: 1, rect: [340, 490, 380, 530], what: 'part of a filled drawing' })
+	// A filled square whose corner is under a mark, a triangle partly under one, and a stroked line.
+	appendContent(page, 'q 0.8 0.1 0.1 rg 300 450 100 100 re f Q q 0 0 1 RG 2 w 300 420 m 500 420 l S Q q 0 0.6 0 rg 450 450 m 550 450 l 500 550 l h f Q')
+	marks.push({ page: 1, rect: [380, 530, 420, 570], what: 'the corner of a filled square' })
+	marks.push({ page: 1, rect: [485, 500, 515, 560], what: 'the tip of a triangle' })
 
 	// Invisible text, as OCR leaves under a scan.
 	addFont(page, 'FH', doc.context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding' })))

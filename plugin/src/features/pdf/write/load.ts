@@ -16,7 +16,7 @@
 	  the encryption it found, and `encrypt.ts` `reencryptLike` puts it back.
 */
 
-import type { PDFDocument, PDFObject } from '@cantoo/pdf-lib'
+import type { PDFArray, PDFDict, PDFDocument, PDFObject } from '@cantoo/pdf-lib'
 
 /** pdf-lib's module. */
 export type PdfLib = typeof import('@cantoo/pdf-lib')
@@ -130,8 +130,8 @@ function encryptionOf(doc: PDFDocument): EncryptionInfo {
 	const { PDFDict, PDFName, PDFNumber } = lib()
 	const dict = doc.context.lookupMaybe(doc.context.trailerInfo.Encrypt, PDFDict)
 	if (!dict) return { encrypted: false }
-	const number = (d: InstanceType<PdfLib['PDFDict']>, key: string) => d.lookupMaybe(PDFName.of(key), PDFNumber)?.asNumber()
-	const name = (d: InstanceType<PdfLib['PDFDict']> | undefined, key: string) => d?.lookupMaybe(PDFName.of(key), PDFName)?.decodeText()
+	const number = (d: PDFDict, key: string) => d.lookupMaybe(PDFName.of(key), PDFNumber)?.asNumber()
+	const name = (d: PDFDict | undefined, key: string) => d?.lookupMaybe(PDFName.of(key), PDFName)?.decodeText()
 	const stmf = name(dict, 'StmF') ?? 'StdCF'
 	const filters = dict.lookupMaybe(PDFName.of('CF'), PDFDict)
 	const cfm = name(filters?.lookupMaybe(PDFName.of(stmf), PDFDict), 'CFM')
@@ -169,13 +169,48 @@ export async function openForWrite(bytes: Uint8Array, password?: string): Promis
 	const shell = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, preserveXFA: true })
 	const encryption = encryptionOf(shell)
 	if (!encryption.encrypted) return { doc: shell, encryption }
+	let doc: PDFDocument
 	try {
 		// An empty password is the empty open password: pdf-lib tries it when given '' (not undefined).
-		const doc = await PDFDocument.load(bytes, { password: password ?? '', updateMetadata: false, preserveXFA: true })
-		return { doc, encryption }
+		doc = await PDFDocument.load(bytes, { password: password ?? '', updateMetadata: false, preserveXFA: true })
 	} catch (error) {
 		if (error instanceof Error && /NEEDS PASSWORD|Password incorrect/.test(error.message)) throw new PasswordError(password ? 'wrong' : 'needed')
 		throw error
+	}
+	dropStaleEncryption(doc, shell.context.trailerInfo.Encrypt)
+	return { doc, encryption }
+}
+
+/**
+ * Removes what a decrypted document still carries of the original's file structure: the old `/Encrypt`
+ * dictionary, the old cross-reference stream (which names that dictionary as its trailer's) and the old
+ * object streams, whose objects pdf-lib has already unpacked.
+ *
+ * → GOTCHA: a @cantoo/pdf-lib 2.11.1 defect (draft issue: `.claude/pdf-lib-issue-draft.md`). When an
+ *   encrypted PDF whose trailer is a cross-reference STREAM (saved with object streams: most modern
+ *   files) is loaded with its password, the `/Type /ObjStm` streams stay in the document as ordinary
+ *   objects, the `/Type /XRef` stream stays as an unparsed (`PDFInvalidObject`) one, and so does the
+ *   `/Encrypt` dictionary. pdf-lib writes them into every
+ *   copy; readers ignore them, but pdf-lib reading that copy takes the old cross-reference stream's
+ *   `/Encrypt` as the trailer's and calls the copy encrypted, so the next tool on it fails. A load
+ *   without encryption drops these streams itself. Remove this once the library is fixed
+ *   (`encrypt.test.ts` covers it).
+ *
+ * @param encryptRef - the original trailer's `/Encrypt` entry, read before decrypting
+ */
+function dropStaleEncryption(doc: PDFDocument, encryptRef: PDFObject | undefined) {
+	const { PDFDict, PDFInvalidObject, PDFName, PDFRef, PDFStream } = lib()
+	if (encryptRef instanceof PDFRef) doc.context.delete(encryptRef)
+	for (const [ref, object] of doc.context.enumerateIndirectObjects()) {
+		const dict = object instanceof PDFStream ? object.dict : object instanceof PDFDict ? object : undefined
+		const type = dict?.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText()
+		if (type === 'XRef' || type === 'ObjStm') doc.context.delete(ref)
+		// The old cross-reference stream fails to parse once pdf-lib tries to decrypt it, and is kept raw.
+		if (object instanceof PDFInvalidObject) {
+			const raw = new Uint8Array(object.sizeInBytes())
+			object.copyBytesInto(raw, 0)
+			if (/\/Type\s*\/XRef\b/.test(new TextDecoder('latin1').decode(raw))) doc.context.delete(ref)
+		}
 	}
 }
 
@@ -199,11 +234,11 @@ export async function isOwnerPassword(bytes: Uint8Array, candidate: string, open
 }
 
 /** Walks a form-field tree (`/Fields` and every `/Kids`), calling `visit` with each field dictionary. */
-function eachField(doc: PDFDocument, visit: (field: InstanceType<PdfLib['PDFDict']>) => void) {
+function eachField(doc: PDFDocument, visit: (field: PDFDict) => void) {
 	const { PDFArray, PDFDict, PDFName } = lib()
 	const acroForm = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)
 	const seen = new Set<PDFObject>()
-	const walk = (fields: InstanceType<PdfLib['PDFArray']> | undefined) => {
+	const walk = (fields: PDFArray | undefined) => {
 		for (const item of fields?.asArray() ?? []) {
 			const field = doc.context.lookupMaybe(item, PDFDict)
 			if (!field || seen.has(field)) continue
@@ -226,9 +261,9 @@ function eachField(doc: PDFDocument, visit: (field: InstanceType<PdfLib['PDFDict
 }
 
 /** The value of an inheritable field entry: on the field or on any of its parents. */
-function inherited(field: InstanceType<PdfLib['PDFDict']>, key: string): PDFObject | undefined {
+function inherited(field: PDFDict, key: string): PDFObject | undefined {
 	const { PDFDict, PDFName } = lib()
-	let at: InstanceType<PdfLib['PDFDict']> | undefined = field
+	let at: PDFDict | undefined = field
 	for (let depth = 0; at && depth < 32; depth++) {
 		const value = at.get(PDFName.of(key))
 		if (value) return value
