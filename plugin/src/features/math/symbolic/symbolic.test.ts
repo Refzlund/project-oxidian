@@ -173,9 +173,10 @@ describe('the calling conventions', () => {
 		const shipped = [...functionDefinitions.values()].filter((d) => d.name !== 'QUOTE' && d.name !== 'UNKNOWNS')
 		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
-		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`).
-		expect(byCall('nodes')).toEqual(['EXACTLY'])
-		expect(byCall('values').length).toBe(shipped.length - 7)
+		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`); the
+		// searches bind their variables in the trees (`math/functions/optimise.ts`).
+		expect(byCall('nodes')).toEqual(['CURVEFIT', 'EXACTLY', 'FINDROOT', 'MAXIMIZE', 'MINIMIZE'])
+		expect(byCall('values').length).toBe(shipped.length - 11)
 	})
 })
 
