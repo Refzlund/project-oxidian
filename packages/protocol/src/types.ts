@@ -238,15 +238,24 @@ export interface JoinInfo {
 }
 
 /**
- * GET `/join/<vault>/<code>/folders` (server 0.1.31+): the vault's top-level folders as the device joining with a
- * usable person or device code would get them, for the setup program's "what this device keeps" step. Answered
- * like `/info`: 409 `invite-used` for a code that can't be used (used, expired, cancelled, a widget or recovery
- * code, a removed person's link, an unknown vault); an older server answers 404.
+ * GET `/join/<vault>/<code>/folders` (server 0.1.31+): the vault's top-level folders, for the setup program's
+ * onboarding step (a new person's name, this device's name, what it keeps). It is also that step's GATE: the
+ * choices are applied by the vault's own synced copy of the plugin, so a 200 means they will be. Refusals, checked
+ * in this order:
+ * - 409 `{"error":"invite-used"}`: the code can't be used (used, expired, cancelled, a widget or recovery code, a
+ *   removed person's link, an unknown vault). Nothing to set up.
+ * - 409 `{"error":"plugin-too-old"}`: the vault's copy of Oxidian is older than `JOIN_CHOICES_PLUGIN` (or has none
+ *   synced): it would ignore every choice. Skip the WHOLE step and write the join file without choices.
+ * - 403 `{"error":"forbidden"}`: a device code made by someone for another person's device (the answer would show
+ *   the maker that person's own folders). Skip the folder choice; a device name may still be written.
+ * - 404: a server older than 0.1.31. Skip the whole step, as for `plugin-too-old`.
  */
 export interface JoinFolders {
 	/**
-	 * Each top-level folder holding at least one file the joiner may see, by name (case-insensitively, A to Z).
-	 * Hidden folders (`.obsidian`, `.trash`…) and files at the vault's top level are left out.
+	 * Each top-level folder holding at least one file both the joiner and the code's maker may see, by name
+	 * (case-insensitively, A to Z), at most `LIMITS.joinFoldersMax`. A person code counts what a newcomer sees now
+	 * (files in their first 30 seconds don't count yet). Hidden folders (`.obsidian`, `.trash`…) and files at the
+	 * vault's top level are left out. May be up to a minute old.
 	 */
 	folders: JoinFolder[];
 }

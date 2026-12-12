@@ -1,4 +1,4 @@
-import type { JoinFolder } from '@oxidian/protocol';
+import { LIMITS, type JoinFolder } from '@oxidian/protocol';
 
 /**
  * @description The top-level folders of a set of files, for the setup program's "what this device keeps" step:
@@ -7,7 +7,7 @@ import type { JoinFolder } from '@oxidian/protocol';
  *   Folders differing only in letter case are one folder (a device's choices match paths in any case), named
  *   by the spelling that sorts first, so the answer doesn't depend on row order.
  * @param files - the files the joiner would get (already filtered by what they may see)
- * @returns the folders, case-insensitively A to Z
+ * @returns the folders, case-insensitively A to Z, at most `LIMITS.joinFoldersMax` (the first ones)
  * @example topFolders([{ path: 'Notes/a.md', size: 3 }, { path: 'notes/b/c.png', size: 5 }, { path: 'top.md', size: 1 }])
  *   → [{ name: 'Notes', files: 2, bytes: 8 }]
  */
@@ -28,5 +28,8 @@ export function topFolders(files: readonly { path: string; size: number }[]): Jo
 		folder.bytes += size;
 		if (name < folder.name) folder.name = name;
 	}
-	return [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, folder]) => folder);
+	return [...byKey.entries()]
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+		.slice(0, LIMITS.joinFoldersMax)
+		.map(([, folder]) => folder);
 }

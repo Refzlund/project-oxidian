@@ -19,8 +19,8 @@
 
 import type { App, DataAdapter } from 'obsidian'
 import { JOIN_FILE, joinFileChoices, joinTarget, SyncError, type JoinFile, type JoinInfo, type JoinTarget } from '@oxidian/protocol'
-import type { Ports } from '@oxidian/sync-client'
-import { loadDevice } from './device-store'
+import type { DeviceInfo, Ports, StoredKeys } from '@oxidian/sync-client'
+import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
 
 /**
@@ -216,6 +216,35 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
 	ports.notify(`${welcome} device ("${deviceName}") joined the vault${file.vaultName ? ` "${file.vaultName}"` : ''}. Sync is starting.`)
 }
 
+/** What `joinWith` may do: read the vault's join file, claim the code, and keep the pairing (then start syncing). */
+export interface JoinPorts {
+	adapter: Pick<DataAdapter, 'exists' | 'read'>
+	/** Claims the code with a new key pair; throws what claiming throws. */
+	claim: (invite: Invite, deviceName: string, personName?: string) => Promise<{ device: DeviceInfo; keys: StoredKeys }>
+	/** Saves the pairing and starts syncing with it. */
+	paired: (state: DeviceState) => Promise<void>
+}
+
+/**
+ * @description Joins with an invite: claims its code, then keeps the pairing together with what the join file for
+ *   this very code says this device keeps (`joinChoicesFor`), so the engine has the choices from its first start on.
+ * @param invite - the link's server, vault and code
+ * @param deviceName - this device's name
+ * @param personName - a new person's name (a person code)
+ * @throws what reading the join file or claiming throws: nothing is paired then
+ */
+export async function joinWith(ports: JoinPorts, invite: Invite, deviceName: string, personName?: string): Promise<void> {
+	// Read before the code is used: the join file goes once this device has joined.
+	const joinChoices = await joinChoicesFor(ports, invite)
+	const { device, keys } = await ports.claim(invite, deviceName, personName)
+	await ports.paired({ device, keys, deviceName, joined: true, ...(joinChoices ? { joinChoices } : {}) })
+}
+
+/** The join form's first values: a join file's names when it brought any, else empty and this device's own name. */
+export function joinFormNames(names: Pick<JoinFile, 'personName' | 'deviceName'>, defaultDeviceName: string): { personName: string; deviceName: string } {
+	return { personName: names.personName ?? '', deviceName: names.deviceName ?? defaultDeviceName }
+}
+
 /**
  * @description What the join file says this device keeps, for a join with `target`: only when the file is for that
  *   very code (same server, vault and code), whether the join runs by itself or from the form the file opened.
@@ -224,7 +253,7 @@ export async function runJoinFile(ports: JoinFilePorts): Promise<void> {
  * @returns the choices in the engine's shape (`Ports.joinChoices`)
  * @throws what reading the file throws: the join stops before its code is used, rather than syncing without them
  */
-export async function joinChoicesFor(ports: Pick<JoinFilePorts, 'adapter'>, target: JoinTarget): Promise<Ports['joinChoices'] | null> {
+export async function joinChoicesFor(ports: { adapter: Pick<DataAdapter, 'exists' | 'read'> }, target: JoinTarget): Promise<Ports['joinChoices'] | null> {
 	if (!(await ports.adapter.exists(JOIN_FILE))) return null
 	const file = readJoinFile(await ports.adapter.read(JOIN_FILE))
 	if (!file || !sameVault(file, target) || file.code !== target.code) return null

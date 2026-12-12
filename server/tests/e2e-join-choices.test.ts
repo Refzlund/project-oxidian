@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { MemoryStore } from '@oxidian/sync-client';
+import { claimInvite, generateKeys, keysFrom, MemoryFs, MemoryStore, SyncEngine, type Ports, type SocketLike } from '@oxidian/sync-client';
 import { online, sentText, World, type TestDevice } from './harness';
 
 /**
@@ -104,3 +104,101 @@ describe("choices made before joining", () => {
 		expect(basia.fs.text('Archive/2019.md')).toBe(ARCHIVE_NOTE);
 	});
 });
+
+describe('the choices hold whatever happens around the first start', () => {
+	test("a subfolder's choice wins over its parent's, whichever the file lists first", async () => {
+		const carl = await world.join(await laptop.engine.api.invite('person'), 'Carl', "Carl's laptop", 'Carl', {
+			joinChoices: {
+				folders: [
+					{ path: 'Archive/Scans', mode: 'keep' },
+					{ path: 'Archive', mode: 'skip' }
+				]
+			}
+		});
+		await online(carl);
+		await world.settle();
+		expect(carl.fs.text('Archive/Scans/receipt.png')).toBe(ARCHIVE_SCAN);
+		expect(carl.fs.files.has('Archive/2019.md')).toBe(false);
+	});
+
+	test('a start that fails part-way syncs nothing; the next start applies the choices before anything comes down', async () => {
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Dana', deviceName: "Dana's laptop" }, keys);
+		const fs = new MemoryFs(undefined, true);
+		const store = new FailingOnceStore();
+		const joinChoices: Ports['joinChoices'] = { folders: [{ path: 'Archive', mode: 'skip' }] };
+		// As the plugin does: a new engine at every start, given the choices kept with the pairing.
+		const engine = () =>
+			new SyncEngine({ fs, store, keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Dana', color: '#0f0' }, joinChoices });
+
+		const first = engine();
+		await expect(first.start()).rejects.toThrow('disk full');
+		await first.syncNow();
+		expect([...fs.files.keys()]).toEqual([]);
+		await first.stop();
+
+		// The next start (a new engine, as after restarting Obsidian): the choices go in first.
+		const second = engine();
+		await second.start();
+		for (let i = 0; i < 3; i++) {
+			await second.syncNow();
+			world.server.advance(31_000);
+		}
+		expect(fs.text('Notes/Welcome.md')).toBe('welcome\n');
+		expect([...fs.files.keys()].filter((p) => p.startsWith('Archive/'))).toEqual([]);
+		expect(second.deviceModes()).toEqual([{ path: 'Archive', mode: 'skip' }]);
+		await second.stop();
+	});
+
+	test('a pass asked for while the engine is still loading waits for the choices', async () => {
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Finn', deviceName: "Finn's laptop" }, keys);
+		const fs = new MemoryFs(undefined, true);
+		const engine = new SyncEngine({ fs, store: new SlowChoicesStore(), keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Finn', color: '#0ff' }, joinChoices: { folders: [{ path: 'Archive', mode: 'skip' }] } });
+		// As Obsidian's rescan timer or an editor would, while `start` is still loading.
+		const starting = engine.start();
+		await engine.syncNow();
+		await starting;
+		await engine.syncNow();
+		expect(fs.text('Notes/Welcome.md')).toBe('welcome\n');
+		// Never downloaded and then removed: never sent at all.
+		expect(sentText(world, { info: device } as TestDevice)).not.toContain(ARCHIVE_NOTE.trim());
+		expect([...fs.files.keys()].filter((p) => p.startsWith('Archive/'))).toEqual([]);
+		await engine.stop();
+	});
+
+	test('the same engine can be started again after a failed start', async () => {
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('person'), personName: 'Eve', deviceName: "Eve's laptop" }, keys);
+		const fs = new MemoryFs(undefined, true);
+		const engine = new SyncEngine({ fs, store: new FailingOnceStore(), keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'Eve', color: '#00f' }, joinChoices: { folders: [{ path: 'Archive', mode: 'skip' }] } });
+		await expect(engine.start()).rejects.toThrow('disk full');
+		await engine.start();
+		await engine.syncNow();
+		world.server.advance(31_000);
+		await engine.syncNow();
+		expect(fs.text('Notes/Welcome.md')).toBe('welcome\n');
+		expect([...fs.files.keys()].filter((p) => p.startsWith('Archive/'))).toEqual([]);
+		await engine.stop();
+	});
+});
+
+/** A store whose first write of the device's choices fails, as a full disk would. */
+class FailingOnceStore extends MemoryStore {
+	private failed = false;
+	override async set(key: string, value: unknown): Promise<void> {
+		if (key === 'device-modes' && !this.failed) {
+			this.failed = true;
+			throw new Error('disk full');
+		}
+		return super.set(key, value);
+	}
+}
+
+/** A store slow to read the device's choices back while loading, as IndexedDB can be. */
+class SlowChoicesStore extends MemoryStore {
+	override async get<T>(key: string): Promise<T | undefined> {
+		if (key === 'device-modes') await Bun.sleep(300);
+		return super.get<T>(key);
+	}
+}

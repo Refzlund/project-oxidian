@@ -46,9 +46,14 @@ export interface JoinTarget {
  *
  * → KEY: with `personName` (and a person code) the plugin joins BY ITSELF, without its join form; without it a new
  *   person is asked their name. A device code always joins by itself, as its person.
- * → KEY: `folders` and `quietDays` are in place before the device's first sync, so a folder set `skip` never
- *   comes down and a `demand` folder's files arrive as placeholders. Paths are inside the vault, with `/`, any
- *   depth (the setup program offers the top-level ones: GET `/join/<vault>/<code>/folders`, `JoinFolders`).
+ * → KEY: `folders` and `quietDays` are in place before the device's first sync (kept with the pairing, and applied
+ *   while the engine loads at every start until its store marks them applied, so a crash or a failed start doesn't
+ *   lose them), so a folder set `skip` never comes down and a `demand` folder's files arrive as placeholders. Paths are inside the vault, with `/`, any
+ *   depth (the setup program offers the top-level ones: GET `/join/<vault>/<code>/folders`, `JoinFolders`); a
+ *   parent's choice is applied before its subfolders', in any order here. At most `LIMITS.joinFoldersMax` entries.
+ * → KEY: the vault's OWN synced copy of the plugin reads this file (the ready vault ships it), so the choices work
+ *   only when that copy is `JOIN_CHOICES_PLUGIN` or newer; an older one asks the name and keeps every folder. The
+ *   server's `/folders` answers `plugin-too-old` then, and the setup program writes no choices.
  * → GOTCHA: a bad optional field is IGNORED, never the whole file: the join itself still works, and what was
  *   ignored falls back to today's behaviour (the name is asked, a folder is kept, the quiet period is the default).
  *   A bad `folders` entry drops only that entry.
@@ -120,7 +125,8 @@ export function joinFileChoices(raw: Record<string, unknown>): JoinChoices {
 	const deviceName = name(raw.deviceName);
 	if (deviceName) choices.deviceName = deviceName;
 
-	if (Array.isArray(raw.folders)) choices.folders = raw.folders.flatMap(folderChoice);
+	// Past the most the setup program is ever offered, the rest is dropped (those folders are kept).
+	if (Array.isArray(raw.folders)) choices.folders = raw.folders.slice(0, LIMITS.joinFoldersMax).flatMap(folderChoice);
 
 	const days = raw.quietDays;
 	if (typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= LIMITS.demandDaysMax) choices.quietDays = days;

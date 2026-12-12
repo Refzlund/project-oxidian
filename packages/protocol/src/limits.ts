@@ -67,6 +67,8 @@ export const LIMITS = {
 	 */
 	demandDays: 7,
 	demandDaysMax: 90,
+	/** Most folders the setup program is offered (`/join/…/folders`) and most `folders` choices a join file carries. */
+	joinFoldersMax: 500,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
 	deleteBrakeShare: 0.5,
 	deleteBrakeMin: 20

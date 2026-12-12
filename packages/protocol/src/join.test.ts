@@ -130,6 +130,11 @@ describe("a join file's choices (the setup program's onboarding)", () => {
 		]);
 		// Not a list at all: no choices, so everything is kept as before.
 		expect(joinFileChoices({ folders: { Archive: 'skip' } })).toEqual({});
+		// At most as many entries as the setup program is ever offered folders; the rest are dropped (kept).
+		const many = Array.from({ length: LIMITS.joinFoldersMax + 1 }, (_, i) => ({ path: `F${i}`, mode: 'skip' }));
+		const capped = joinFileChoices({ folders: many }).folders!;
+		expect(capped).toHaveLength(LIMITS.joinFoldersMax);
+		expect(capped.at(-1)).toEqual({ path: `F${LIMITS.joinFoldersMax - 1}`, mode: 'skip' });
 		// Every mode a device knows is accepted, and nothing else.
 		for (const mode of DEVICE_MODES) expect(joinFileChoices({ folders: [{ path: 'A', mode }] }).folders).toEqual([{ path: 'A', mode }]);
 	});

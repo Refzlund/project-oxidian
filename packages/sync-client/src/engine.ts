@@ -39,6 +39,8 @@ const TRASH = '.trash/';
 const NOTE_HEADS_SERVER = '0.1.29';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
+/** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
+const JOIN_CHOICES_FOR = 'join-choices-applied';
 const DAY_MS = 86_400_000;
 
 const noPieces = async function* (): AsyncIterable<Uint8Array> {};
@@ -228,27 +230,45 @@ export class SyncEngine {
 				this.retryRemote.set(fileId, key);
 				this.progressOf.failed.set(key.replace(/^hidden:/, ''), 'Not synced yet; tried again on the next pass.');
 			}
+			await this.applyJoinChoices();
 		})();
-		await this.ready;
-		await this.applyJoinChoices();
+		try {
+			await this.ready;
+		} catch (e) {
+			// PROPAGATE: nothing may sync on a half-loaded engine (or without the join choices): passes see `started`.
+			this.started = false;
+			throw e;
+		}
 		this.conn.start();
 		this.queuePass();
 	}
 
-	private joinChoicesApplied = false;
+	/**
+	 * Whether loading (and the join choices) finished, waiting for it. A full pass asks first, so nothing
+	 * comes down before the choices are in place, nor at all after a failed start (whose caller has the error).
+	 */
+	private async loaded(): Promise<boolean> {
+		// RECOVER: a failed load is `start`'s to report (it threw it to its caller and cleared `started`).
+		await this.ready?.catch(() => undefined);
+		return this.started;
+	}
 
 	/**
-	 * The choices made before joining (`Ports.joinChoices`), once per engine, before the first pass and before the
-	 * socket opens, so nothing comes down under the old choices. Outside the queue on purpose: nothing is queued
-	 * yet, and a failure here fails `start` rather than letting a pass download a folder the person left out.
-	 * @throws what `setDemandDays` or storing the choices throws
+	 * The choices made before joining (`Ports.joinChoices`), as part of loading: before the socket opens and before
+	 * any pass, so nothing comes down under the old choices. Applied at every start until the store marks them done
+	 * for this device (`JOIN_CHOICES_FOR`), so a crash or a failure part-way applies them again next time. Parents
+	 * go before their subfolders, so the nearest setting wins whatever order the file listed them in.
+	 * @throws what `setDemandDays` or storing the choices throws (`start` then fails)
 	 */
 	private async applyJoinChoices(): Promise<void> {
 		const choices = this.ports.joinChoices;
-		if (!choices || this.joinChoicesApplied) return;
+		if (!choices) return;
+		if ((await this.ports.store.get<string>(JOIN_CHOICES_FOR)) === this.ports.device.deviceId) return;
 		if (choices.quietDays !== undefined) await this.setDemandDays(choices.quietDays);
-		for (const { path, mode } of choices.folders ?? []) await this.applyDeviceMode(path, mode);
-		this.joinChoicesApplied = true;
+		const depth = (path: string) => path.split('/').length;
+		const folders = [...(choices.folders ?? [])].sort((a, b) => depth(a.path) - depth(b.path));
+		for (const { path, mode } of folders) await this.applyDeviceModeNow(path, mode);
+		await this.ports.store.set(JOIN_CHOICES_FOR, this.ports.device.deviceId);
 	}
 
 	async stop(): Promise<void> {
@@ -768,6 +788,11 @@ export class SyncEngine {
 	private async applyDeviceMode(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
 		// A choice made while the engine is still loading would overwrite the stored settings with an empty list.
 		await this.ready;
+		return this.applyDeviceModeNow(path, mode);
+	}
+
+	/** `applyDeviceMode` on a loaded engine (or from loading itself, for the join choices). */
+	private async applyDeviceModeNow(path: string, mode: DeviceMode | null): Promise<DeviceModeResult> {
 		const folder = path.replace(/\/+$/, '');
 		if (!folder) throw new Error('Choose a file or folder, not the whole vault.');
 		const before = this.modes;
@@ -1498,7 +1523,7 @@ export class SyncEngine {
 	}
 
 	private async fullPass(): Promise<void> {
-		if (!this.started) return;
+		if (!(await this.loaded())) return;
 		this.ctx.conflicts = 0;
 		await this.pullNow();
 		await this.catchUpDeviceModes();

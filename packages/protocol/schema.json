@@ -838,6 +838,7 @@
 						"invite-used",
 						"already-set-up",
 						"path-taken",
+						"plugin-too-old",
 						"changed",
 						"rate-limited",
 						"server-error",

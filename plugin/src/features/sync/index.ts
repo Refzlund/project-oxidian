@@ -6,7 +6,6 @@ import {
 	setupVault,
 	SyncEngine,
 	type EngineEvents,
-	type Ports,
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
@@ -14,10 +13,10 @@ import { joinUrl, olderVersion, SERVER_VERSION, type Device } from '@oxidian/pro
 import { CALENDARS_NOTE, readCalendarSettings } from '@oxidian/calendar'
 import { phoneFolderChoices, type PhoneFolderChoices } from './phone-folders'
 import type OxidianPlugin from '../../main'
-import { loadDevice, saveDevice, type DeviceState } from './device-store'
+import { engineOptions, loadDevice, saveDevice, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
-import { joinChoicesFor, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
+import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
 import { personNoticeText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
@@ -135,7 +134,11 @@ export class SyncController {
 			this.emit()
 		})
 		app.workspace.onLayoutReady(() => {
-			void this.start()
+			this.start().catch((e: unknown) => {
+				// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
+				console.error('Oxidian: sync could not start', e)
+				new Notice(`Oxidian: sync could not start (${e instanceof Error ? e.message : String(e)}). It tries again when Obsidian next starts.`, 0)
+			})
 			// A ready vault's first start joins by itself; after layout so the settings and notices can open.
 			void this.joinFromFile()
 		})
@@ -150,28 +153,21 @@ export class SyncController {
 
 	/**
 	 * Starts syncing, when this device has joined a vault.
-	 * @param joinChoices - what this device keeps, chosen before it joined (a join file's): only from `paired`, right
-	 *   after joining, so the engine has them before its first sync
+	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
 	 */
-	async start(joinChoices?: Ports['joinChoices']): Promise<void> {
+	async start(): Promise<void> {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
 		const settings = this.plugin.settings.data.sync
 		this.store = new IndexedDbStore(`oxidian-sync/${state.device.vault}/${state.device.personId}`)
 		const engine = new SyncEngine({
+			...engineOptions(state, settings, app.vault.configDir),
 			fs: new ObsidianVaultFs(app),
 			store: this.store,
 			keys: keysFrom(state.keys),
-			device: state.device,
 			fetch: (input, init) => fetch(input, init),
-			socket: (url) => new WebSocket(url) as unknown as SocketLike,
-			configDir: app.vault.configDir,
-			exclusions: settings.exclusions.split('\n').map((l) => l.trim()).filter(Boolean),
-			deviceFiles: settings.deviceFiles.split('\n').map((l) => l.trim()).filter(Boolean),
-			adoptConfig: state.joined === true,
-			joinChoices,
-			presence: { name: settings.displayName || state.deviceName, color: settings.color }
+			socket: (url) => new WebSocket(url) as unknown as SocketLike
 		})
 		this.engine = engine
 		const pluginSync = new PluginSync(app, this.plugin.manifest.id, () => engine.progress.state === 'syncing', {
@@ -242,7 +238,13 @@ export class SyncController {
 			engine.on('note-created', () => void this.bindings.refresh()),
 			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
 		]
-		await engine.start()
+		try {
+			await engine.start()
+		} catch (e) {
+			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine.
+			await this.stop()
+			throw e
+		}
 		await this.bindings.refresh()
 		this.emit()
 	}
@@ -284,13 +286,24 @@ export class SyncController {
 	async join(link: string, deviceName: string, personName?: string): Promise<void> {
 		const invite = parseInvite(link)
 		if (!invite) throw new Error('That is not an Oxidian invite link.')
-		// Read before the code is used: the join file goes once this device has joined.
-		const choices = await joinChoicesFor(this.joinFilePorts(), invite)
-		const keys = await generateKeys()
-		const device = await claimInvite(fetch, invite.server, invite.vault, { code: invite.code, personName, deviceName }, keysFrom(keys))
-		this.pendingInvite = ''
-		this.pendingNames = {}
-		await this.paired({ device, keys, deviceName, joined: true }, choices ?? undefined)
+		await joinWith(
+			{
+				adapter: this.plugin.app.vault.adapter,
+				claim: async (inv, name, person) => {
+					const keys = await generateKeys()
+					const device = await claimInvite(fetch, inv.server, inv.vault, { code: inv.code, personName: person, deviceName: name }, keysFrom(keys))
+					return { device, keys }
+				},
+				paired: (state) => {
+					this.pendingInvite = ''
+					this.pendingNames = {}
+					return this.paired(state)
+				}
+			},
+			invite,
+			deviceName,
+			personName
+		)
 		await this.tidyJoinFile()
 		// A recovery link works once: after using one (or with none), the next is made here.
 		const recovery = await this.engine?.api.recovery().catch(() => null)
@@ -612,10 +625,9 @@ export class SyncController {
 		return Platform.isMacOS ? 'Mac' : 'Computer'
 	}
 
-	/** @param joinChoices - see `start` */
-	private async paired(state: DeviceState, joinChoices?: Ports['joinChoices']): Promise<void> {
+	private async paired(state: DeviceState): Promise<void> {
 		saveDevice(this.plugin.app, state)
-		await this.start(joinChoices)
+		await this.start()
 	}
 
 	private setState(state: SyncState): void {

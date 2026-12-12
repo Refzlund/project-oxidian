@@ -14,6 +14,8 @@ export const ERROR_MESSAGES = {
 	'invite-used': 'That invite has already been used or has expired.',
 	'already-set-up': 'This vault has already been set up.',
 	'path-taken': 'Another file already has that path.',
+	/** The vault's own copy of Oxidian predates `JOIN_CHOICES_PLUGIN`: a join file's choices would be ignored. */
+	'plugin-too-old': "This vault's copy of Oxidian is too old to take choices made while installing.",
 	/** A widget's set-properties found a property it sets changed since the device saw it; the answer carries `current`. */
 	changed: 'That changed on another device since you last saw it.',
 	// Never sent by the server: what the client calls an answer without a code of ours (Cloudflare's own pages).
@@ -48,6 +50,7 @@ export function statusFor(code: ErrorCode): number {
 		case 'path-taken':
 		case 'already-set-up':
 		case 'invite-used':
+		case 'plugin-too-old':
 			return 409;
 		case 'too-large':
 			return 413;

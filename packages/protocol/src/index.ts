@@ -35,6 +35,14 @@ export const PONG = 'pong';
  */
 export const SERVER_VERSION = '0.1.31';
 
+/**
+ * The first release of the plugin that applies a join file's choices (`JoinChoices`: joining by itself with the
+ * name typed in the setup program, and what the device keeps). A ready vault runs the vault's OWN synced copy of
+ * the plugin, so the server offers the setup program those choices (`/join/…/folders`) only when that copy is at
+ * least this; otherwise it answers `plugin-too-old`. Keep it at or below `plugin/manifest.json` (a plugin test checks).
+ */
+export const JOIN_CHOICES_PLUGIN = '0.1.1';
+
 /** Whether release `a` is older than `b` (both "major.minor.patch"). */
 export function olderVersion(a: string, b: string): boolean {
 	const x = a.split('.').map(Number);

@@ -12,6 +12,8 @@ import {
 	InviteRequest,
 	CancelInviteRequest,
 	INSTALLER_ASSET,
+	JOIN_CHOICES_PLUGIN,
+	olderVersion,
 	SERVER_REPO,
 	installerFileName,
 	joinTarget,
@@ -458,7 +460,14 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 	const info = vault ? await ask<JoinInfo>('peekInvite', code) : null;
 	if (what === 'info') return info ? json(info) : fail('invite-used');
 	if (what === 'folders') {
-		const folders = info ? await ask<JoinFolders>('joinFolders', code) : null;
+		if (!info) return fail('invite-used');
+		// The choices are applied by the vault's own copy of Oxidian (the ready vault ships it): offered only when it
+		// takes them, so an older copy never quietly downloads a folder the person left out.
+		const version = await vaultPluginVersion(platform, vaultId, code, ask);
+		if (!version || olderVersion(version, JOIN_CHOICES_PLUGIN)) return fail('plugin-too-old');
+		const reply = await vault!.call('joinFolders', [code]);
+		if (!reply.ok && reply.code === 'forbidden') return fail('forbidden');
+		const folders = reply.ok ? (reply.value as JoinFolders | null) : null;
 		if (!folders) return fail('invite-used');
 		// Folder names are the vault's: never kept by a cache between the setup program and the server.
 		const answer = json(folders);
@@ -509,6 +518,30 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 	return new Response(upstream.body, {
 		headers: { 'content-type': 'application/vnd.microsoft.portable-executable', 'content-disposition': attachment(installerFileName(target)), ...noStore }
 	});
+}
+
+/**
+ * The version in the vault's own synced `manifest.json` of Oxidian, read for a join code that can be used; null
+ * when the vault has none synced, a chunk is missing, or it isn't a manifest with a `major.minor.patch` version.
+ */
+async function vaultPluginVersion(
+	platform: Platform,
+	vaultId: string,
+	code: string,
+	ask: <T>(name: RpcMethod, ...args: unknown[]) => Promise<T | null>
+): Promise<string | null> {
+	const file = await ask<{ chunks: { hash: string; size: number }[] }>('joinPluginFile', code, 'manifest.json');
+	const bytes = file && (await readChunks(platform, vaultId, file.chunks));
+	if (!bytes) return null;
+	let manifest: unknown;
+	try {
+		manifest = JSON.parse(new TextDecoder().decode(bytes));
+	} catch {
+		// RECOVER: an unreadable manifest reads as "no usable copy": the setup program then offers no choices.
+		return null;
+	}
+	const version = (manifest as { version?: unknown } | null)?.version;
+	return typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
 }
 
 /** A file's bytes from its chunks in R2, or null when one is missing. */

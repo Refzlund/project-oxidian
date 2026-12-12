@@ -6,6 +6,7 @@
 	import type { SettingsStore } from '../../settings/settings-store.svelte'
 	import type { SyncController } from './index'
 	import { parseSetupLink } from './invite'
+	import { joinFormNames } from './join-file'
 	import RulesEditor from './RulesEditor.svelte'
 	import SyncStatus from './SyncStatus.svelte'
 	import HeldFiles from './HeldFiles.svelte'
@@ -35,11 +36,7 @@
 	let vault = $state('')
 	let setupKey = $state('')
 	// The form starts from these once; after that it's the user's typing. A join file's names fill it too.
-	const initial = untrack(() => ({
-		personName: sync.pendingNames.personName ?? '',
-		deviceName: sync.pendingNames.deviceName ?? sync.defaultDeviceName(),
-		link: sync.pendingInvite
-	}))
+	const initial = untrack(() => ({ ...joinFormNames(sync.pendingNames, sync.defaultDeviceName()), link: sync.pendingInvite }))
 	let personName = $state(initial.personName)
 	let deviceName = $state(initial.deviceName)
 	let link = $state(initial.link)

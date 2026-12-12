@@ -344,7 +344,7 @@ export class Sharing {
 			const holdEnds = row.created + LIMITS.holdMs;
 			// In its first 30 seconds, or still waiting for its device's live edits (then `write` leaves the timer to
 			// `marked`): held from the newcomer too.
-			if ((holdEnds > now || row.wait_device) && target !== 'hidden') this.write(row.file_id, person, 'hidden', target, Math.max(holdEnds, now + 1), 0);
+			if (this.newFileHeld(row) && target !== 'hidden') this.write(row.file_id, person, 'hidden', target, Math.max(holdEnds, now + 1), 0);
 			else this.write(row.file_id, person, target, null, null, 0);
 		}
 	}
@@ -444,6 +444,14 @@ export class Sharing {
 			device: r.wait_device ? (r.device_name ?? 'a removed device') : null,
 			embedded: this.isNote(r) || this.embedders(r).length > 0
 		}));
+	}
+
+	/**
+	 * Whether a new file is still in its first wait: its first 30 seconds, or waiting for its device's live edits.
+	 * Nobody but its owner sees it yet, and someone joining now wouldn't either.
+	 */
+	newFileHeld(row: Pick<FileRow, 'created' | 'wait_device'>): boolean {
+		return row.created + LIMITS.holdMs > this.now() || !!row.wait_device;
 	}
 
 	/** Whether someone else's change to this file is held back (until its owner shares it). */

@@ -98,9 +98,10 @@ export interface Ports {
 	liveBatchMs?: number;
 	/**
 	 * What this device keeps, chosen before it joined (a ready vault's join file, from the setup program). Applied
-	 * as `setDeviceMode`/`setDemandDays` would, once, by `start` before its first pass, so a folder chosen `skip` never
-	 * comes down and a `demand` folder's files arrive as placeholders. Give it only to the engine that starts right
-	 * after joining; a later start keeps whatever the device has chosen since.
+	 * as `setDeviceMode`/`setDemandDays` would, while `start` loads (before the socket opens and before any pass), so
+	 * a folder chosen `skip` never comes down and a `demand` folder's files arrive as placeholders. Give it at every
+	 * start (the plugin keeps it with the pairing): the store marks it applied for this device, after which it is
+	 * ignored and whatever the device chose since stays.
 	 */
 	joinChoices?: { folders?: DeviceModeSetting[]; quietDays?: number };
 	/** Display name and colour for cursors. */
