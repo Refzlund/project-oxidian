@@ -97,6 +97,17 @@ describe('INTEGRAL', () => {
 		// INTEGRAL answers LN($x), whose slope is 1/$x only for $x > 0.
 		expect(integral('1 / $x')).toBeNull()
 	})
+
+	test('a substitution’s factor is checked as algebra, not only at the sample points it was found at', () => {
+		// 2 $x + P, P zero at the first six sample points: there it looks like 2 $x = du/d$x, and isn't.
+		const roots = ['1829/2500', '16181/10000', '-5773/10000', '12071/5000', '-13027/10000', '3183/10000']
+		const atSamples = roots.map((root) => `($x - ${root})`).join(' * ')
+		const fn = 'calculus.antiderivative'
+		const answer = expression(tree('($x^2 + 1)^3 / 3'))
+		expect(jobWorking({ fn, args: [tree(`($x^2 + 1)^2 * (2 * $x + ${atSamples})`), 'x'], answer })).toBeNull()
+		// Premise: the same shape without P gets its substitution.
+		expect(jobWorking({ fn, args: [tree('($x^2 + 1)^2 * (2 * $x)'), 'x'], answer })).not.toBeNull()
+	})
 })
 
 describe('SOLVE', () => {
@@ -121,6 +132,16 @@ describe('SOLVE', () => {
 			'($x + 1)^2 = 0   (Factor the left side)',
 			'$x + 1 = 0   (A product is 0 where one of its factors is)',
 			'$x = -1   (Solve each)'
+		])
+		// A power of $x in front is the factor $x, as often as its exponent.
+		expect(solve('$x^3', '$x')?.slice(2, 4)).toEqual([
+			'$x($x - 1)($x + 1) = 0   (Factor the left side)',
+			'$x = 0 or $x - 1 = 0 or $x + 1 = 0   (A product is 0 where one of its factors is)'
+		])
+		expect(solve('$x^3 - $x^2', '0')?.slice(1)).toEqual([
+			'$x^2 * ($x - 1) = 0   (Factor the left side)',
+			'$x = 0 or $x - 1 = 0   (A product is 0 where one of its factors is)',
+			'$x = 0 or $x = 1   (Solve each)'
 		])
 		expect(solve('$x^2 + $x - 1', '0')?.[1]).toBe(
 			'$x = (-1 - SQRT(5)) / 2 or $x = (-1 + SQRT(5)) / 2   (Quadratic formula, $x = (-b ± √(b² - 4ac)) / 2a, with a = 1, b = 1, c = -1)'
@@ -200,6 +221,13 @@ describe('a working is shown only when every step holds', () => {
 	const x: SymNode = { type: 'symbol', name: 'x' }
 	const value = (n: number): SymNode => ({ type: 'value', value: n })
 
+	test('multiplying out never drops a point where the equation has no value', () => {
+		// 1/(1/$x) is $x except at 0, where it has no value: read as $x, 0 would be a root brought in unsaid.
+		const fn = 'nerdamer.solve'
+		expect(jobWorking({ fn, args: [tree('1 / (1 / $x)'), tree('$x^2'), 'x'], answer: solutions([0, 1]) })).toBeNull()
+		expect(jobWorking({ fn, args: [tree('$x'), tree('$x^2'), 'x'], answer: solutions([0, 1]) })).not.toBeNull()
+	})
+
 	test('a root added or lost without a step that says why fails', () => {
 		const start = equation(tree('$x^2 - 5 * $x + 6'), value(0))
 		const answer = solutions([2, 3])
@@ -217,7 +245,7 @@ describe('a working is shown only when every step holds', () => {
 		expect(checked(added, solutions([1, 2, 3]))).toBeNull()
 	})
 
-	test('multiplying by a denominator must name it; dropping a root must be one where it is 0', () => {
+	test('multiplying by a denominator must name it; dropping a root must be one where the equation has no value', () => {
 		const start = equation(tree('$x / ($x - 1)'), tree('1 / ($x - 1)'))
 		const multiplied = equation(x, value(1))
 		const none = either([])
@@ -227,21 +255,38 @@ describe('a working is shown only when every step holds', () => {
 			start,
 			steps: [
 				{ rule: ['Multiply'], result: multiplied, check: { kind: 'equivalent', multiplier } },
-				{ rule: ['Drop'], result: none, check: { kind: 'excludes', multiplier } }
+				{ rule: ['Drop'], result: none, check: { kind: 'excludes' } }
 			]
 		}
 		expect(checked(named, answer)).not.toBeNull()
 		expect(checked({ start, steps: [{ ...named.steps[0], check: { kind: 'equivalent' } }, named.steps[1]] }, answer)).toBeNull()
-		// $x = 1 isn't a root of $x + 2: it can't be dropped for that.
-		expect(checked({ start, steps: [named.steps[0], { ...named.steps[1], check: { kind: 'excludes', multiplier: tree('$x + 2') } }] }, answer)).toBeNull()
+	})
+
+	test('a true root can’t be dropped, whatever a step multiplied by', () => {
+		// $x^2 - 4 = 0 has a value at 2: multiplying by $x - 2 brings in no root there that dropping 2 removes.
+		const start = equation(tree('$x^2 - 4'), value(0))
+		const multiplied = {
+			rule: ['Multiply'],
+			result: equation(tree('($x - 2) * ($x^2 - 4)'), value(0)),
+			check: { kind: 'equivalent', multiplier: tree('$x - 2') }
+		} as const
+		const roots = { rule: ['Solve'], result: either([equation(x, value(-2)), equation(x, value(2))]), check: { kind: 'equivalent', powers: [1, 2] } } as const
+		const drop = { rule: ['Drop'], result: equation(x, value(-2)), check: { kind: 'excludes' } } as const
+		// Premise: every step before the drop holds, so only the drop can refuse it.
+		expect(checked({ start, steps: [multiplied, roots] }, solutions([-2, 2]))).not.toBeNull()
+		expect(checked({ start, steps: [multiplied, roots, drop] }, solutions([-2]))).toBeNull()
 	})
 
 	test('dropping roots may not bring in another', () => {
-		const start = either([equation(x, value(1)), equation(x, value(3))])
-		const multiplier = tree('$x - 1')
-		const step = { rule: ['Drop'], result: either([equation(x, value(3)), equation(x, value(7))]), check: { kind: 'excludes', multiplier } } as const
-		expect(checked({ start, steps: [step] }, solutions([3, 7]))).toBeNull()
-		expect(checked({ start, steps: [{ ...step, result: equation(x, value(3)) }] }, solutions([3]))).not.toBeNull()
+		const start = equation(tree('($x^2 - 4 * $x + 3) / ($x - 1)'), value(0))
+		const multiply = {
+			rule: ['Multiply'],
+			result: either([equation(x, value(1)), equation(x, value(3))]),
+			check: { kind: 'equivalent', multiplier: tree('$x - 1') }
+		} as const
+		const drop = { rule: ['Drop'], result: either([equation(x, value(3)), equation(x, value(7))]), check: { kind: 'excludes' } } as const
+		expect(checked({ start, steps: [multiply, drop] }, solutions([3, 7]))).toBeNull()
+		expect(checked({ start, steps: [multiply, { ...drop, result: equation(x, value(3)) }] }, solutions([3]))).not.toBeNull()
 	})
 
 	test('the roots must be SOLVE’s own, not just as many', () => {
@@ -298,6 +343,9 @@ describe('the checks themselves', () => {
 		expect(proportional(tree('($x - 2) * ($x - 3)'), tree('$x^2 - 5 * $x + 6'))).toBe('equal')
 		expect(proportional(tree('$x - 2'), tree('$x^2 - 5 * $x + 6'))).toBe('different')
 		expect(proportional(tree('($x - SQRT(2)) * ($x + SQRT(2))'), tree('$x^2 - 2'))).toBe('equal')
+		// A ratio of 0 is constant, but 0 has every root: worked out exactly, and in floats.
+		expect(proportional(tree('0 * $x'), tree('$x - 2'))).toBe('different')
+		expect(proportional(tree('0 * SIN($x)'), tree('SIN($x) - 2'))).toBe('different')
 	})
 
 	test('slope: equal up to a constant, and an antiderivative counts as its integrand', () => {

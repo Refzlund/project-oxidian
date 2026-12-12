@@ -116,7 +116,10 @@ function rewrite(u: SymNode, variable: string): Rewrite | null {
 				const isVariable = left.type === 'symbol' && left.name === variable
 				return { node: chained(outer, left, variable), rule: isVariable ? 'Power rule' : 'Power rule and chain rule' }
 			}
-			if (!varies(left, variable)) return { node: chained(times(u, call('LN', left)), right, variable), rule: 'Exponential rule' }
+			if (!varies(left, variable)) {
+				const isVariable = right.type === 'symbol' && right.name === variable
+				return { node: chained(times(u, call('LN', left)), right, variable), rule: isVariable ? 'Exponential rule' : 'Exponential rule and chain rule' }
+			}
 			return null
 		}
 		case 'call': {
@@ -170,7 +173,7 @@ const mostPasses = 30
  */
 export function derivativeSteps(tree: SymNode, variable: string, answer: SymNode): Steps | null {
 	const steps = newSteps(derivativeOf(tree, variable))
-	// A rule holds where the function has a value: the first step may give values where it has none.
+	// A rule holds where the function has a value: each step may give values where the step before has none.
 	const onDomain = { kind: 'derivative' } as const
 	for (let round = 0; round < mostPasses && holds(steps.current, statementNames.derivative); round++) {
 		const rules: string[] = []
@@ -180,7 +183,7 @@ export function derivativeSteps(tree: SymNode, variable: string, answer: SymNode
 	}
 	if (holds(steps.current, statementNames.derivative)) return null
 	steps.add(['Work it out'], arrange(steps.current))
-	steps.add(['Simplify'], answer)
+	steps.finish(['Simplify'], answer)
 	return steps
 }
 

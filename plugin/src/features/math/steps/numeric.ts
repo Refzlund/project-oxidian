@@ -400,6 +400,8 @@ export function proportional(a: SymNode, b: SymNode): Verdict {
 			if (!isZero(right)) ratios.push(times(left, exact(right.den, right.num)))
 		}
 		if (ratios.length < fewestDefined) return 'unknown'
+		// A ratio of 0 is constant too, but `a` is then 0 wherever `b` isn't: not the same zeros.
+		if (isZero(ratios[0])) return 'different'
 		return ratios.every((ratio) => ratio.num === ratios[0].num && ratio.den === ratios[0].den) ? 'equal' : 'different'
 	} catch (error) {
 		if (!(error instanceof Uncheckable)) throw error
@@ -415,6 +417,7 @@ export function proportional(a: SymNode, b: SymNode): Verdict {
 			if (right !== 0) ratios.push(left / right)
 		}
 		if (ratios.length < fewestDefined) return 'unknown'
+		if (agree(ratios[0], 0)) return 'different'
 		return ratios.every((ratio) => agree(ratio, ratios[0])) ? 'equal' : 'different'
 	} catch (error) {
 		if (error instanceof Uncheckable) return 'unknown'
@@ -432,6 +435,21 @@ export function vanishesAt(node: SymNode, name: string, value: Exact): boolean {
 	try {
 		const found = exactValueAt(node, new Map([[name, value]]))
 		return found === undefined || isZero(found)
+	} catch (error) {
+		if (error instanceof Uncheckable) return false
+		throw error
+	}
+}
+
+/**
+ * @description Whether a tree has no value where one unknown takes an exact value, worked out exactly: a
+ * denominator in it is 0 there.
+ * @returns false as well for a tree that can't be worked out exactly (a function), or holds other unknowns
+ */
+export function hasNoValueAt(node: SymNode, name: string, value: Exact): boolean {
+	if (unknownsOf(node).some((other) => other !== name)) return false
+	try {
+		return exactValueAt(node, new Map([[name, value]])) === undefined
 	} catch (error) {
 		if (error instanceof Uncheckable) return false
 		throw error

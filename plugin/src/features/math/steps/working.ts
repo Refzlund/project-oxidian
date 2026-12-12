@@ -20,7 +20,7 @@ import type { SymNode } from '../symbolic/node'
 import { isRich } from '../value'
 import { valueKey } from '../value-key'
 import { sameSolutions } from './linear-systems'
-import { proportional, sameSlope, sameValue, unknownsOf, vanishesAt } from './numeric'
+import { hasNoValueAt, proportional, sameSlope, sameValue, unknownsOf } from './numeric'
 import { equationsOf, isCall, isStatement, statementNames, type Equation } from './statements'
 import { exactOf } from './terms'
 
@@ -36,7 +36,8 @@ export type Rule = readonly (string | SymNode)[]
  * - `equivalent`: an equation (or roots joined by "or") with the same roots: the product of each
  *   equation's difference, each raised to its `powers` entry (1 when left out), is a non-zero constant
  *   times the step before's product times `multiplier` (a denominator multiplied by, "where it isn't 0");
- * - `excludes`: the step before's roots less those where `multiplier` is 0, which it brought in;
+ * - `excludes`: the step before's roots less some at which the working's first equation has no value (a
+ *   denominator is 0 there), so they are no roots of it: roots that multiplying by a denominator brought in;
  * - `system`: a system of linear equations in `names` with the same solutions.
  */
 export type StepCheck =
@@ -44,7 +45,7 @@ export type StepCheck =
 	| { kind: 'derivative' }
 	| { kind: 'slope'; variable: string }
 	| { kind: 'equivalent'; multiplier?: SymNode; powers?: readonly number[] }
-	| { kind: 'excludes'; multiplier: SymNode }
+	| { kind: 'excludes' }
 	| { kind: 'system'; names: readonly string[] }
 
 /** One step: the rule used, what it gave, and how it is checked (`equal` when left out). */
@@ -64,21 +65,21 @@ export interface Working {
 /**
  * @description A working whose every step is true and which ends at the answer, or null.
  * @param answer - the function's answer as the job gave it (a number, or an expression)
- * @returns the working when each step equals the one before it at every sample point, there is at least one
- *   step, and the last step written as an answer is exactly `answer`; else null
+ * @returns the working when each step holds of the one before it by its check (`StepCheck`), there is at
+ *   least one step, and the last step written as an answer is exactly `answer`; else null
  */
 export function checked(working: Working, answer: unknown): Working | null {
 	if (working.steps.length === 0) return null
 	let before = working.start
 	for (const step of working.steps) {
-		if (!stepHolds(before, step)) return null
+		if (!stepHolds(working.start, before, step)) return null
 		before = step.result
 	}
 	return endsAt(before, answer) ? working : null
 }
 
-/** Whether a step is true of the one before it, by its check. */
-function stepHolds(before: SymNode, step: Step): boolean {
+/** Whether a step is true of the one before it, by its check; `start` is where the working began. */
+function stepHolds(start: SymNode, before: SymNode, step: Step): boolean {
 	const check = step.check ?? { kind: 'equal' }
 	switch (check.kind) {
 		case 'equal':
@@ -95,7 +96,7 @@ function stepHolds(before: SymNode, step: Step): boolean {
 			return proportional(next, scaled) === 'equal'
 		}
 		case 'excludes':
-			return excludesHolds(before, step.result, check.multiplier)
+			return excludesHolds(start, before, step.result)
 		case 'system': {
 			const old = equationsOf(before)
 			const next = equationsOf(step.result)
@@ -118,7 +119,7 @@ function differenceProduct(node: SymNode, powers?: readonly number[]): SymNode |
 	if (!equations) return null
 	if (equations.length === 0) return { type: 'value', value: 1 }
 	const factors = equations.map((equation, index): SymNode => {
-		const difference: SymNode = { type: 'binary', op: '-', left: equation.left, right: equation.right }
+		const difference = differenceOf(equation)
 		const power = powers?.[index] ?? 1
 		return power === 1 ? difference : { type: 'binary', op: '^', left: difference, right: { type: 'value', value: power } }
 	})
@@ -132,11 +133,16 @@ function exactRoot(equation: Equation): { name: string; value: NonNullable<Retur
 	return value && { name: equation.left.name, value }
 }
 
+/** An equation's difference, left - right: 0 at its roots, and with no value where it has none. */
+const differenceOf = (equation: Equation): SymNode => ({ type: 'binary', op: '-', left: equation.left, right: equation.right })
+
 /**
- * Whether `after` is `before`'s roots with some left out, each of them an exact root where `multiplier` is
- * 0: a root the multiplying brought in, which the first equation never had.
+ * Whether `after` is `before`'s roots with some left out, each of them an exact root at which `start` (the
+ * equation the working began from) has no value: a root the multiplying brought in, which `start` never
+ * had. The test is on `start` itself, not on what a step says it multiplied by, so no step can name a
+ * multiplier that makes a true root look brought in.
  */
-function excludesHolds(before: SymNode, after: SymNode, multiplier: SymNode): boolean {
+function excludesHolds(start: SymNode, before: SymNode, after: SymNode): boolean {
 	const old = alternatives(before)
 	const next = alternatives(after)
 	if (!old || !next) return false
@@ -144,10 +150,11 @@ function excludesHolds(before: SymNode, after: SymNode, multiplier: SymNode): bo
 	const kept = new Set(next.map(key))
 	if (next.some((equation) => !old.some((one) => key(one) === key(equation)))) return false
 	const dropped = old.filter((equation) => !kept.has(key(equation)))
-	if (dropped.length === 0) return false
+	const first = alternatives(start)
+	if (dropped.length === 0 || !first || first.length === 0) return false
 	return dropped.every((equation) => {
 		const root = exactRoot(equation)
-		return !!root && vanishesAt(multiplier, root.name, root.value)
+		return !!root && first.every((one) => hasNoValueAt(differenceOf(one), root.name, root.value))
 	})
 }
 
@@ -207,6 +214,22 @@ export class Steps {
 		this.#current = result
 		this.#currentKey = key
 		return true
+	}
+
+	/**
+	 * @description Ends the working at the answer's own tree: a step to it when it reads differently from
+	 * `current`, else `current` swapped for it in the last step. A tree read from a note holds exact numbers
+	 * where the answer holds plain ones, so the two can read the same and still not be the answer tree for
+	 * tree; the swapped step is checked as before, now against the answer itself.
+	 * Side effect: `current` becomes `answer`.
+	 * @param check - how a step to the answer is checked; `equal` when left out
+	 */
+	finish(rule: Rule, answer: SymNode, check?: StepCheck): void {
+		if (this.add(rule, answer, check)) return
+		const last = this.steps.at(-1)
+		if (!last) return
+		this.steps[this.steps.length - 1] = { ...last, result: answer }
+		this.#current = answer
 	}
 
 	/** The working so far. */

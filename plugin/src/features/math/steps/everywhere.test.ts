@@ -161,13 +161,22 @@ describe('D, INTEGRAL and SOLVE in a note', () => {
 	})
 
 	test('the written steps of a SOLVE hold equations, and still nothing calculates or assigns', async () => {
-		const note = 'SOLVE($x^2 - 5 * $x + 6 == 0, $x) =\n\nD($x^3, $x) ='
+		const note = [
+			'SOLVE($x^2 - 5 * $x + 6 == 0, $x) =',
+			'D($x^3, $x) =',
+			'INTEGRAL(2 * $x * COS($x^2), $x) =',
+			'SOLVE($x / ($x - 1) == 1 / ($x - 1), $x) =',
+			'SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b}) ='
+		].join('\n\n')
 		const before = await evaluated(note)
-		const callouts = before.answers.map((answer) => workingCallout(lineWorking(before, answer.query.start, answer.query.end)!))
+		const workings = before.answers.map((answer) => lineWorking(before, answer.query.start, answer.query.end))
+		// Premise: every kind of callout is written, so each is graded below.
+		expect(workings.map((working) => working !== null)).toEqual([true, true, true, true, true])
+		const callouts = workings.map((working) => workingCallout(working!))
 		expect(callouts[0]).toContain('x = 2 \\text{ or } x = 3')
-		const system = await evaluated('SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b}) =')
-		const systemCallout = workingCallout(lineWorking(system, 0, 60)!)
-		expect(systemCallout).toContain('> & \\begin{cases} a + b = 10 \\\\ a - b = 2 \\end{cases} \\\\')
+		expect(callouts[2]).toContain('\\int')
+		expect(callouts[3]).toContain('\\text{no solution}')
+		expect(callouts[4]).toContain('> & \\begin{cases} a + b = 10 \\\\ a - b = 2 \\end{cases} \\\\')
 		const written = `${note}\n\n${callouts.join('\n\n')}`
 		const after = await evaluated(written)
 		expect(after.answers.map((answer) => answer.query.expression)).toEqual(before.answers.map((answer) => answer.query.expression))

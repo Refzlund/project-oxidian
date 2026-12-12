@@ -11,7 +11,7 @@
 	| sum                   | ∫ u ± ∫ v                                           |
 	| constant factor       | c ∫ u, (∫ u) / c                                    |
 	| power                 | uⁿ⁺¹ / ((n + 1) a) for u = a $x + b; LN(ABS(u)) / a for n = -1 |
-	| standard forms        | SIN, COS, EXP, SEC², 1/(1 + $x²), cᵘ, of a $x + b   |
+	| standard forms        | SIN, COS, EXP, SINH, COSH, SQRT, SEC², cᵘ of a $x + b; 1/(1 + $x²) |
 	| substitution          | k f(g) g′ (k a number): k F(g), with u = g          |
 
 	→ KEY: an antiderivative is fixed only up to a constant, so a step holding one is checked by its slope:
@@ -31,7 +31,7 @@ import { derivativeTree } from './derivative'
 import { newSteps } from './expand'
 import { exactRatio, sameValue, unknownsOf } from './numeric'
 import { holds, integralOf, statementNames } from './statements'
-import { combined, constantNode, exactOf, isOne, isZero, keyOf, plus, termsOf } from './terms'
+import { combined, constantNode, exactOf, isOne, isZero, keyOf, plus, powersKey, termsOf } from './terms'
 import type { Rule, Steps } from './working'
 
 const value = (n: number): SymNode => ({ type: 'value', value: n })
@@ -150,7 +150,7 @@ function substitution(u: SymNode, variable: string): Rewrite | null {
 		const slope = derivativeTree(inner, variable)
 		if (!slope) continue
 		const k = keyOf(arrange(restNode)) === keyOf(slope) ? exact(1n) : exactRatio(restNode, slope)
-		if (!k) continue
+		if (!k || !sameTerms(restNode, { type: 'binary', op: '*', left: constantNode(k), right: slope })) continue
 		const antiderivative = replaced(form, inner)
 		return {
 			node: isOne(k) ? antiderivative : times(constantNode(k), antiderivative),
@@ -158,6 +158,23 @@ function substitution(u: SymNode, variable: string): Rewrite | null {
 		}
 	}
 	return null
+}
+
+/**
+ * Whether two trees multiply out to the same terms, exactly. `exactRatio` finds the factor k from the very
+ * sample points a step is then checked at, so an integrand built to match k·g′ at those points alone would
+ * pass both; this confirms k·g′ is the rest of the product as algebra, not as numbers.
+ * @returns false as well when either can't be multiplied out
+ */
+function sameTerms(a: SymNode, b: SymNode): boolean {
+	const termKeys = (node: SymNode): string[] | null => {
+		const read = termsOf(node)
+		const terms = read && combined(read)
+		return terms && terms.map((term) => `${powersKey(term)}|${term.coefficient.num}/${term.coefficient.den}`).sort()
+	}
+	const left = termKeys(a)
+	const right = termKeys(b)
+	return !!left && !!right && left.join(' + ') === right.join(' + ')
 }
 
 /** A form written in the placeholder u with u replaced by a tree. */
@@ -205,7 +222,13 @@ function rewrite(u: SymNode, variable: string): Rewrite | null {
 				if (!n || varies(exponent, variable)) return null
 				const found = standardOf(powerForm(base, constantNode(exact(-n.num, n.den))), base, variable, 'a power')
 				const one = left.type === 'value' && left.value === 1
-				return found && { node: one ? found.node : times(left, found.node), rule: ['Write it as a power, then the power rule'] }
+				const reciprocal = n.num === 1n && n.den === 1n
+				return (
+					found && {
+						node: one ? found.node : times(left, found.node),
+						rule: [reciprocal ? 'Write it as a power; the power -1 gives LN' : 'Write it as a power, then the power rule']
+					}
+				)
 			}
 			if (u.op === '^') {
 				if (!varies(right, variable)) {
@@ -290,7 +313,7 @@ export function integralSteps(tree: SymNode, variable: string, answer: SymNode):
 	}
 	if (holds(steps.current, statementNames.integral)) return null
 	steps.add(['Work it out'], arrange(steps.current))
-	if (sameValue(steps.current, answer) === 'equal') steps.add(['Simplify'], answer)
-	else steps.add(['Simplify; the two differ by a constant, as antiderivatives may'], answer, slope)
+	if (sameValue(steps.current, answer) === 'equal') steps.finish(['Simplify'], answer)
+	else steps.finish(['Simplify; the two differ by a constant, as antiderivatives may'], answer, slope)
 	return steps
 }

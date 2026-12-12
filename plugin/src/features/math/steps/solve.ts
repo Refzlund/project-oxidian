@@ -157,6 +157,11 @@ function byFactoring(steps: Steps, polynomial: SymNode, name: string): Exact[] |
 	const product = factorization(newSteps(polynomial))?.product
 	if (!product || product.brackets.length === 0) return null
 	const distinct: { bracket: Term[]; count: number }[] = []
+	// A power of the unknown in front (`$x^2 ($x - 1)`) is the factor $x, as often as its exponent.
+	for (const power of product.front.powers) {
+		if (power.base.type !== 'symbol' || power.base.name !== name || power.exponent < 1) return null
+		distinct.push({ bracket: [{ coefficient: exact(1n), powers: [{ ...power, exponent: 1 }] }], count: power.exponent })
+	}
 	for (const bracket of product.brackets) {
 		const known = distinct.find((one) => keyOf(sumNode(one.bracket)) === keyOf(sumNode(bracket)))
 		if (known) known.count++
@@ -168,8 +173,6 @@ function byFactoring(steps: Steps, polynomial: SymNode, name: string): Exact[] |
 		if (!coefficients || coefficients.length !== 2) return null
 		roots.push(times(negative(coefficients[0]), reciprocal(coefficients[1])))
 	}
-	const front = product.front
-	if (front.powers.length > 0) return null
 	steps.add(['Factor the left side'], equation(productNode(product), zeroNode), { kind: 'equivalent' })
 	steps.add(['A product is 0 where one of its factors is'], either(distinct.map(({ bracket }) => equation(sumNode(bracket), zeroNode))), {
 		kind: 'equivalent',
@@ -261,7 +264,7 @@ export function solveSteps(left: SymNode, right: SymNode, name: string, answer: 
 			})
 			rule.push(excluded.length > 1 ? ' make' : ' makes', ' a denominator 0, so ', excluded.length > 1 ? 'they are' : 'it is', ' no solution')
 			const kept = roots.filter((root) => !excluded.includes(root))
-			steps.add(rule, rootsOf(name, kept.map(constantNode)), { kind: 'excludes', multiplier })
+			steps.add(rule, rootsOf(name, kept.map(constantNode)), { kind: 'excludes' })
 		}
 	}
 
