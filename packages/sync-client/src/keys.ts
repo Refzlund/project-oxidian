@@ -44,9 +44,6 @@ function isUnsupported(e: unknown): boolean {
 	return e instanceof Error && (e.name === 'NotSupportedError' || /unrecognized name|not supported/i.test(e.message));
 }
 
-const fromBase64Url = (text: string): Uint8Array =>
-	fromBase64(text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '='));
-
 /** A new Ed25519 key pair for this device. The private key never leaves the device. */
 export async function generateKeys(): Promise<StoredKeys> {
 	if (await webCryptoEd25519()) {
@@ -73,7 +70,7 @@ export function keysFrom(stored: StoredKeys): Keys {
 		async sign(message) {
 			if (!(await webCryptoEd25519())) {
 				if (!stored.privateKey.d) throw new Error('This device key has no private part to sign with.');
-				return toBase64(ed25519.sign(message, fromBase64Url(stored.privateKey.d)));
+				return toBase64(ed25519.sign(message, fromBase64(stored.privateKey.d)));
 			}
 			key ??= crypto.subtle.importKey('jwk', stored.privateKey, { name: 'Ed25519' }, false, ['sign']);
 			const sig = await crypto.subtle.sign({ name: 'Ed25519' }, await key, message as Uint8Array<ArrayBuffer>);
