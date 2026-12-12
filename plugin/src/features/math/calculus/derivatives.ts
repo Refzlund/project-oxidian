@@ -147,24 +147,18 @@ export function taylor(port: NerdamerPort, tree: SymNode, variable: string, poin
 const isZero = (node: SymNode): boolean => node.type === 'value' && node.value === 0
 
 /**
- * A derivative's value at the Taylor point, as a tree free of the variable, never infinite at the sample
- * values of any other unknown and real at one of them at least.
- * @throws Refused when it has no finite value there
+ * A derivative's value at the Taylor point, as a tree free of the variable, checked by `valueAt` at one
+ * round of the other unknowns' values at least.
+ * - No value or an infinite one at some rounds is those values' business, as the function's own is: SQRT($y)
+ *   with $y at -5.2, EXP(1000 $y) past the largest float at $y = 1.3.
+ * @throws Refused when it has no value there, or one that doesn't check out
  */
 function coefficientAt(port: NerdamerPort, derivativeTree: SymNode, variable: string, point: SymNode, names: readonly string[]): SymNode {
-	const notSmooth = new Refused(`It has no Taylor polynomial at $${variable} = ${messageText(point)}: a derivative has no value there.`)
-	let value: SymNode
 	try {
-		value = valueAt(port, derivativeTree, variable, point, names)
+		return valueAt(port, derivativeTree, variable, point, names)
 	} catch (error) {
 		// No value there is no Taylor polynomial; a value that didn't check out is refused as it says.
-		if (error instanceof NoValueThere) throw notSmooth
+		if (error instanceof NoValueThere) throw new Refused(`It has no Taylor polynomial at $${variable} = ${messageText(point)}: a derivative has no value there.`)
 		throw error
 	}
-	// A pole (±∞) at any round is no polynomial; no value at some rounds is those values' business (SQRT($y)
-	// with $y at -5.2), and no value at any round is none at all.
-	const real = realOrNull(value, names)
-	const sizes = real ? parameterSets(names, null).map((values) => real(values)) : []
-	if (sizes.some((size) => !Number.isNaN(size) && !Number.isFinite(size)) || (sizes.length > 0 && sizes.every(Number.isNaN))) throw notSmooth
-	return value
 }

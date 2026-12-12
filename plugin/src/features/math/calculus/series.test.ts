@@ -44,9 +44,11 @@ describe('infinite sums', () => {
 		expect(sumToInfinity((k) => Math.sin((Math.PI * k) / 2) ** 2 / (k + 1) ** 1.5, 0).problem).not.toBe('diverges')
 		// Alternating terms shrinking slowly may tend to 0 (this one) or not ((-1)^k (1 + 1/k)): unknown either way.
 		expect(sumToInfinity((k) => (-1) ** k / k ** 0.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })
-		// The same written with cos(πk), which has values between whole numbers: the integral test, for terms of
-		// one sign, must not be asked.
 		expect(sumToInfinity((k) => Math.cos(Math.PI * k) / k ** 0.01, 1)).toMatchObject({ ok: false, problem: 'unknown' })
+		// Alternating at whole numbers and of one sign between them: the integral test, which is for terms of one
+		// sign, would read that as Σ 1/k^0.01 and call it divergent, so it must not be asked.
+		const oneSignBetween = (k: number) => (Number.isInteger(k) ? (-1) ** k : 1) / k ** 0.01
+		expect(sumToInfinity(oneSignBetween, 1)).toMatchObject({ ok: false, problem: 'unknown' })
 		expect(sumToInfinity((k) => (-1) ** k * (1 + 1 / k), 1)).toMatchObject({ ok: false, problem: 'unknown' })
 	})
 

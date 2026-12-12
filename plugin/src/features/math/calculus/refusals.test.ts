@@ -106,6 +106,11 @@ describe('a wrong symbolic answer is refused', () => {
 		expect(() => definiteIntegral(port, tree('v0', 'x'), 'x', value(0), unknown('a'), false)).toThrow('The exact answer didn’t match the numbers')
 	})
 
+	test('a definite integral in an unknown 10⁻⁹ out, which agrees to 7 digits, is refused', () => {
+		const port = lying(boundsDifference, (truth) => `(${truth})*(1+1/1000000000)`)
+		expect(() => definiteIntegral(port, tree('v0', 'x'), 'x', value(0), unknown('a'), false)).toThrow('The exact answer didn’t match the numbers')
+	})
+
 	test('a limit', () => {
 		expect(() => limit(lying(/^limit\(/, doubled), tree('sin(v0)/v0', 'x'), 'x', value(0), 'both', false)).toThrow('couldn’t be confirmed')
 	})

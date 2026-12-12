@@ -30,6 +30,9 @@ describe('confirming a limit from values approaching the point', () => {
 		expect(confirmsLimit(ratio, Number.POSITIVE_INFINITY, 'left', 1)).toBe(true)
 		// And rounding near the point, settling on 0 after the true 1/2.
 		expect(confirmsLimit((x) => (1 - Math.cos(x)) / (x * x), 0, 'right', 0)).toBe(false)
+		// Values within 1e-7 of each other but 4·10⁻⁷ from the limit (from x = 1e-10 on) haven't settled
+		// clearly elsewhere: this one reaches 1 slowly, within 1e-7 of it from x = 1e-80.
+		expect(confirmsLimit((x) => 1 + 1e-5 / Math.log(1 / x), 0, 'right', 1)).toBe(true)
 	})
 
 	test('±∞: fast growth, overflow, and growth as slow as a logarithm; not a function settling at a large value', () => {

@@ -601,7 +601,11 @@ describe('what a second review found: right answers kept, wrong ones refused', (
 			['LIMIT(LN($y)*SIN($x)/$x, $x, 0)', 'LN($y)'],
 			['TAYLOR(SQRT($y)*EXP($x), $x, 0, 2)', 'SQRT($y) + $x * SQRT($y) + $x^2 * SQRT($y) / 2'],
 			['TAYLOR($a*LN($b + $x), $x, 0, 2)', '$a $x / $b - $a $x^2 / (2 $b^2) + $a * LN($b)'],
-			['INTEGRAL(SQRT($y)*EXP(-$x), $x, 0, ∞)', 'SQRT($y)']
+			['INTEGRAL(SQRT($y)*EXP(-$x), $x, 0, ∞)', 'SQRT($y)'],
+			// No value at any round is no value at all: √(−1 − y²) has none for any real $y.
+			['TAYLOR(SQRT(-1-$y^2)*EXP($x), $x, 0, 2)', 'error: Its value at $x = 0 couldn’t be checked against the numbers, so it isn’t shown.'],
+			// Nor is a coefficient past the largest float at one round (e^1300 at $y = 1.3): it is e^(1000 $y).
+			['TAYLOR(EXP(1000*$y)*EXP($x), $x, 0, 1)', 'EXP(1000 $y) + $x * EXP(1000 $y)']
 		])
 	})
 
