@@ -90,3 +90,12 @@ describe('calendar settings', () => {
 		expect(withDefaults({ calendar: { remindOnThisDevice: 'sometimes', snoozeMinutes: 0, clock: 12 } }).calendar).toEqual(defaultSettings.calendar)
 	})
 })
+
+describe('typeset answers', () => {
+	test('only when it reads better by default; a saved choice is kept, anything else falls back', () => {
+		expect(defaultSettings.math.typesetAnswers).toBe('needed')
+		expect(withDefaults({ math: { typesetAnswers: 'always' } }).math.typesetAnswers).toBe('always')
+		expect(withDefaults({ math: { typesetAnswers: 'never' } }).math.typesetAnswers).toBe('never')
+		expect(withDefaults({ math: { typesetAnswers: 'sometimes' } }).math.typesetAnswers).toBe('needed')
+	})
+})

@@ -7,7 +7,8 @@ import type { Answer } from './evaluate'
 import { formatAnswer, formatValue, pendingJob, type Result } from './expression'
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
-import { unitHover } from './unit-hover'
+import { unitHover, unitHoverOf } from './unit-hover'
+import { readLatex } from './latex/read'
 import { isNoRates } from '../math/units/currency'
 
 export const referenceClass = 'oxidian-ref'
@@ -69,7 +70,11 @@ export function noticeSpan(answer: Answer, text: string): HTMLElement {
  * date (`unit-hover.ts`). Null when there is nothing to say.
  */
 export function answerHover(answer: Answer): string | null {
-	return 'value' in answer.result ? unitHover(answer.query.expression) : null
+	if (!('value' in answer.result)) return null
+	const { query } = answer
+	if (!query.latex) return unitHover(query.expression)
+	const reading = readLatex(query.expression)
+	return 'node' in reading ? unitHoverOf(reading.node) : null
 }
 
 /**

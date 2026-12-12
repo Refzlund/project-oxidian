@@ -139,6 +139,8 @@ const obsidian: Record<string, unknown> = {
 	prepareFuzzySearch: () => () => null,
 	parseYaml: () => ({}),
 	stringifyYaml: () => '',
+	// Answers typeset with MathJax ask for it at load (`variables/index.ts`); Obsidian's returns a promise.
+	loadMathJax: async () => {},
 	editorInfoField: anything('editorInfoField'),
 	editorLivePreviewField: anything('editorLivePreviewField')
 }

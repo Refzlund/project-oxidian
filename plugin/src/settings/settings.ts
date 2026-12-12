@@ -2,6 +2,7 @@ import { pictureStyles, type PictureStyle } from '../features/image-properties/p
 import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
 import { colorNames, opacityLevels } from '../shared/colors'
 import { isOwnRepo } from '../features/updates/server-updater'
+import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 
 export interface ImagePropertiesSettings {
 	enabled: boolean
@@ -45,6 +46,8 @@ export interface MathSettings {
 	 * (`math/units/currency-service.ts`). Off: no request is ever made; rates already on the device still apply.
 	 */
 	currencyRates: boolean
+	/** When an answer is drawn as typeset maths: only when that reads better, always, or never (`variables/typeset.ts`). */
+	typesetAnswers: TypesetMode
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -229,7 +232,8 @@ export const defaultSettings: OxidianSettings = {
 		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".
 		palette: false,
 		// Nothing is fetched until a note converts a currency.
-		currencyRates: true
+		currencyRates: true,
+		typesetAnswers: 'needed'
 	},
 	variables: {
 		enabled: true,
@@ -326,7 +330,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		}),
 		variables: section(data.variables, defaultSettings.variables),
 		math: section(data.math, defaultSettings.math, {
-			conversionsOff: (v) => Array.isArray(v) && v.every((id) => typeof id === 'string')
+			conversionsOff: (v) => Array.isArray(v) && v.every((id) => typeof id === 'string'),
+			typesetAnswers: oneOf(typesetModes)
 		}),
 		locations: section(data.locations, defaultSettings.locations, {
 			openIn: (v) => (mapTargets as readonly unknown[]).includes(v),
