@@ -38,6 +38,7 @@ describe('compilePlot', () => {
 
 		test('the searches: their variables, not a start or what a constraint compares them with', () => {
 			expect(sliders('y = MINIMIZE(($u - $a)^2 + $x, $u, $u >= $b)')).toEqual(['a', 'b'])
+			expect(sliders('y = MAXIMIZE(-($u - $a)^2, $u) * $x')).toEqual(['a'])
 			expect(sliders('y = FINDROOT($u^2 - $x, $u, $c)')).toEqual(['c'])
 			expect(sliders('y = CURVEFIT($p * $u, $u, $p, {1, 2}, {2, 4}) * $x')).toEqual([])
 			expect(sliders('y = SUBS($u * $x, $u, $a)')).toEqual(['a'])
@@ -62,8 +63,11 @@ describe('compilePlot', () => {
 
 		test('nested, and the same name outside the function that binds it', () => {
 			expect(sliders('y = MINIMIZE(INTEGRAL($t * $u, $t, 0, 1) - $a * $u, $u) * $x')).toEqual(['a'])
-			// Outside the INTEGRAL, $t is the note's: a slider.
+			// Outside the INTEGRAL, $t is the note's: a slider. So is it in a bound, a start or a value, which the
+			// function works out where it is written (FINDROOT($u^2 - 2, $u, $u) starts at the note's $u).
 			expect(sliders('y = INTEGRAL($t, $t, 0, $x) + $t')).toEqual(['t'])
+			expect(sliders('y = INTEGRAL($t, $t, 0, $t) * $x')).toEqual(['t'])
+			expect(sliders('y = FINDROOT($u^2 - $x, $u, $u)')).toEqual(['u'])
 		})
 	})
 
