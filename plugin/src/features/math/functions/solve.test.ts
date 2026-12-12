@@ -119,6 +119,9 @@ describe('SOLVE for a list unknown', () => {
 		expect(await answer('SOLVE(MMULT({1, 2; 3, 4; 5, 6}, $v) == {5; 11; 17}, $v) =')).toBe('1, 2')
 		expect(await answer('SOLVE($x * {1; 2} == {3; 6}, $x) =')).toBe('3')
 		expect(await answer('SOLVE($v + {1; 2} == {3; 5}, $v) =')).toBe('2, 3')
+		// A list that opens the equation is read as part of it, not as a list of equations.
+		expect(await answer('SOLVE({1; 2} + $v == {3; 5}, $v) =')).toBe('2, 3')
+		expect(await answer('=SOLVE({1; 2} + $v == {3; 5}, $v)')).toBe('2, 3')
 		// A complex matrix keeps its answer complex, as LINSOLVE's is.
 		expect(await answer('SOLVE(MATMUL({1, 1i; 0, 2}, $v) == {1; 2}, $v) =')).toBe('1 - 1i, 1 + 0i')
 	})

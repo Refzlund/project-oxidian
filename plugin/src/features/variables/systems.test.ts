@@ -40,6 +40,10 @@ describe('a run of bold equations is one system', () => {
 		expect(answers('**$a + $b = 10**\n**$a + $b = 2**\n$a =\n$b =')).toEqual(['error: No solution for $a and $b', 'error: No solution for $a and $b'])
 		expect(answers('**$a + $b = 10**\n**2 $a + 2 $b = 20**\n$a =')).toEqual(['error: No solution for $a and $b'])
 	})
+
+	test('a complex solution is no bold value (Math Q5): none, rather than a number that isn’t one', () => {
+		expect(answers('**$a + $b = 2i**\n**$a - $b = 0**\n$a =\n$b =')).toEqual(['error: No solution for $a and $b', 'error: No solution for $a and $b'])
+	})
 })
 
 describe('only where today gives nothing', () => {
@@ -47,6 +51,11 @@ describe('only where today gives nothing', () => {
 		expect(answers('**$a = 1**\n**$a + $b = 5**\n$b =')).toEqual(['4'])
 		// The second line has one unknown at its place: it gives $a, and the first line stays a lone equation.
 		expect(answers('**$a + $b = 10**\n**$a^2 = 4**\n$a =\n$b =')).toEqual(['2', 'error: $b is not assigned above this line'])
+	})
+
+	test('a one-unknown line ends a run: a system after it doesn’t reach back across it', () => {
+		// $c is 3 from its own line; were the first line still open, the three equations around it would make it 2.
+		expect(answers('**$a + $b + $c = 6**\n**$c^2 = 9**\n**$a - $b = 0**\n**$a + $b = 4**\n$a =\n$b =\n$c =')).toEqual(['2', '2', '3'])
 	})
 
 	test('a lone equation with too many unknowns still gives nothing', () => {
