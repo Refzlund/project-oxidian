@@ -119,10 +119,7 @@ export function targetSize(image: PdfImageInfo, dpi: number): { width: number; h
 	const wantWidth = (placedWidth / 72) * dpi
 	const wantHeight = (placedHeight / 72) * dpi
 	const scale = Math.min(1, Math.max(wantWidth / pixelWidth, wantHeight / pixelHeight))
-	return {
-		width: Math.max(1, Math.min(pixelWidth, Math.round(pixelWidth * scale))),
-		height: Math.max(1, Math.min(pixelHeight, Math.round(pixelHeight * scale)))
-	}
+	return { width: Math.max(1, Math.round(pixelWidth * scale)), height: Math.max(1, Math.round(pixelHeight * scale)) }
 }
 
 /**

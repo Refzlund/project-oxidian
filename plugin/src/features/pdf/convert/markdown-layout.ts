@@ -391,7 +391,9 @@ function findTables(lines: readonly Line[]): { start: number; end: number; table
 			const cells = rows.flatMap((line) => line.segments.filter((s) => s.x0 < column.x1 + 1 && s.x1 > column.x0 - 1))
 			return threeAlign(cells.map((s) => s.x0), 2) || threeAlign(cells.map((s) => s.x1), 2) || threeAlign(cells.map((s) => (s.x0 + s.x1) / 2), 2)
 		}).length
-		if (rows.length >= 3 && aligned >= 2) {
+		// Three aligned cells in one column are three rows (a row never puts two cells in one column), so
+		// this also enforces the three-row minimum.
+		if (aligned >= 2) {
 			const table: TableBlock = {
 				kind: 'table',
 				rows: rows.map((line) => {

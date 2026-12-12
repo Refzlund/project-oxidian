@@ -163,6 +163,8 @@ describe('a list page', () => {
 		t('a stove', 96, 660),
 		t('•', 80, 648),
 		t('water', 96, 648),
+		t('•', 80, 636),
+		t('a map', 96, 636),
 		t('Steps:', 72, 620),
 		t('1.', 80, 604),
 		t('Pack the bag.', 96, 604),
@@ -179,6 +181,7 @@ describe('a list page', () => {
 - a tent that sleeps two people and keeps out the rain
 - a stove
 - water
+- a map
 
 Steps:
 
@@ -241,8 +244,9 @@ Source: national registers.
 		expect(note).not.toContain('|')
 	})
 
-	test('rows with wide gaps whose segments do not line up stay text', () => {
-		const ragged = [t('Name', 72, 700), t('here', 150, 700), t('Other', 90, 686), t('words', 260, 686), t('More', 72, 672), t('text', 330, 672)]
+	test('rows where only one column lines up stay text', () => {
+		// The labels share a left edge; the values after the wide gaps sit anywhere.
+		const ragged = [t('Name', 72, 700), t('here', 150, 700), t('More', 72, 686), t('words', 260, 686), t('Last', 72, 672), t('text', 330, 672)]
 		expect(pdfToMarkdown([{ items: ragged }])).not.toContain('|')
 	})
 })
@@ -257,6 +261,17 @@ describe('hyphenation and joining', () => {
 		expect(join('a soft hyph\u00AD', 'enation')).toBe('a soft hyphenation')
 		expect(join('a dash -', 'then more')).toBe('a dash - then more')
 		expect(join('plain', 'words')).toBe('plain words')
+	})
+
+	test('a short line ending a sentence ends its paragraph, even without an indent or extra space', () => {
+		const items = [...para(['Block paragraphs have no indent at all, so a short last line', 'is the sign.'], 72, 700, { width: 468 }), ...para(['The next paragraph starts at the margin.'], 72, 676, { width: 468 })]
+		expect(pdfToMarkdown([{ items }])).toBe('Block paragraphs have no indent at all, so a short last line is the sign.\n\nThe next paragraph starts at the margin.\n')
+	})
+
+	test('a full line that ends a sentence at a page end does not run into the next page', () => {
+		const sentence = 'This line runs right to the margin and ends its sentence here.'
+		const pages = [{ items: [t('Opening words of the page run on to the next line and', 72, 712, { width: 468 }), t(sentence, 72, 700, { width: 468 })] }, { items: [t('a new paragraph that happens to start in lowercase.', 72, 700)] }]
+		expect(pdfToMarkdown(pages)).toBe(`Opening words of the page run on to the next line and ${sentence}\n\na new paragraph that happens to start in lowercase.\n`)
 	})
 
 	test('a link broken across two lines stays one link', () => {
