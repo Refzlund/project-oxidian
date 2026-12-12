@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as Y from 'yjs';
-import { applyChange, fileOfKey, frontmatterEnd, joinTexts, layoutText, segmentKey, setSegmentsText } from './segments';
+import { applyChange, changesBetween, fileOfKey, frontmatterEnd, joinTexts, layoutText, segmentKey, setSegmentsText } from './segments';
 
 const sizes = { target: 100, splitAt: 200, hardCap: 400 };
 const lines = (n: number, w = 19) => Array.from({ length: n }, (_, i) => `${String(i).padStart(4, '0')}${'x'.repeat(w - 4)}\n`).join('');
@@ -106,4 +106,114 @@ test('changing one emoji to another never splits a character (both halves of a p
 		expect(b.getText('t').toString()).toBe(to);
 		expect(b.getText('t').toString()).not.toContain('\uFFFD');
 	}
+});
+
+/** Two documents that start from the same `base`; each sees the other's updates only when `exchange` runs. */
+function pair(base: string): { a: Y.Text; b: Y.Text; exchange: () => void } {
+	const docA = new Y.Doc();
+	docA.getText('content').insert(0, base);
+	const docB = new Y.Doc();
+	Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+	const exchange = () => {
+		Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB)));
+		Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB, Y.encodeStateVector(docA)));
+	};
+	return { a: docA.getText('content'), b: docB.getText('content'), exchange };
+}
+
+const commentedNote = ['# Title\n', 'line two\n', ...Array.from({ length: 20 }, (_, i) => `body ${i}\n`), '<!-- oxidian-comments\n', 'c1: first\n', 'c2: second\n', '-->\n'].join('');
+
+test('a whole-file write that changed two distant places keeps a concurrent edit between them in place', () => {
+	const { a, b, exchange } = pair(commentedNote);
+	// A drawing view rewrites the file: line two changed, a comment appended before the closing -->.
+	setSegmentsText([a], commentedNote.replace('line two\n', 'line two, edited\n').replace('-->\n', 'c3: from A\n-->\n'), 'disk');
+	// Meanwhile another device replies to the first comment.
+	const replyAt = b.toString().indexOf('c2: second');
+	b.insert(replyAt, 'c1.1: reply from B\n');
+	exchange();
+
+	const expected = commentedNote.replace('line two\n', 'line two, edited\n').replace('c2: second\n-->\n', 'c1.1: reply from B\nc2: second\nc3: from A\n-->\n');
+	expect(a.toString()).toBe(expected);
+	expect(b.toString()).toBe(expected);
+});
+
+test('a whole-file write and a concurrent insert at the same place both survive, once each', () => {
+	const { a, b, exchange } = pair(commentedNote);
+	setSegmentsText([a], commentedNote.replace('line two\n', 'line two, edited\n').replace('-->\n', 'c3: from A\n-->\n'), 'disk');
+	b.insert(b.toString().lastIndexOf('-->'), 'c3: from B\n');
+	exchange();
+
+	expect(a.toString()).toBe(b.toString());
+	const result = a.toString();
+	expect(result).toContain('line two, edited\n');
+	expect(result.split('c3: from A\n').length - 1).toBe(1);
+	expect(result.split('c3: from B\n').length - 1).toBe(1);
+	expect(result.split('body 7\n').length - 1).toBe(1);
+	expect(result.endsWith('-->\n')).toBe(true);
+	// Everything but the three changed lines is the base, in order.
+	expect(result.replace('line two, edited\n', 'line two\n').replace('c3: from A\n', '').replace('c3: from B\n', '')).toBe(commentedNote);
+});
+
+test('a single small edit is one minimal delete and insert', () => {
+	const doc = new Y.Doc();
+	const t = doc.getText('content');
+	t.insert(0, commentedNote);
+	const deltas: unknown[] = [];
+	t.observe((e) => deltas.push(e.delta));
+	setSegmentsText([t], commentedNote.replace('body 7\n', 'body 8\n'), 'disk');
+	const at = commentedNote.indexOf('body 7') + 'body '.length;
+	expect(deltas).toEqual([[{ retain: at }, { delete: 1 }, { insert: '8' }]]);
+});
+
+test('two changed runs in different segments: one update per changed document, none for the others', () => {
+	// Two runs in the first segment, one in the last.
+	const t = segs('one\ntwo\nthree\n', 'four\nfive\n', 'six\nseven\n');
+	const updates = t.map(() => 0);
+	t.forEach((x, i) => x.doc!.on('update', () => updates[i]++));
+	setSegmentsText(t, 'ONE\ntwo\nTHREE\nfour\nfive\nsix\nSEVEN\n', 'disk');
+	expect(t.map((x) => x.toString())).toEqual(['ONE\ntwo\nTHREE\n', 'four\nfive\n', 'six\nSEVEN\n']);
+	expect(updates).toEqual([1, 0, 1]);
+});
+
+test('changesBetween: one change per changed run of lines, in order, in offsets of the old text', () => {
+	expect(changesBetween('a\nb\nc\nd\n', 'a\nB\nc\nD\n')).toEqual([
+		{ at: 2, remove: 1, insert: 'B' },
+		{ at: 6, remove: 1, insert: 'D' }
+	]);
+	// Lines added and removed, no trailing newline, CRLF.
+	expect(changesBetween('a\r\nb\r\nc', 'a\r\nx\r\nb\r\n')).toEqual([
+		{ at: 3, remove: 0, insert: 'x\r\n' },
+		{ at: 6, remove: 1, insert: '' }
+	]);
+	expect(changesBetween('same', 'same')).toEqual([]);
+	expect(changesBetween('', 'new\n')).toEqual([{ at: 0, remove: 0, insert: 'new\n' }]);
+});
+
+test('every changed run applies exactly, whatever the texts (randomised)', () => {
+	let seed = 7;
+	const rnd = (n: number) => {
+		seed = (seed * 1103515245 + 12345) % 2147483648;
+		return seed % n;
+	};
+	const pool = ['a\n', 'b\n', 'c\n', '\n', 'x', '\u{1F600}\n', 'r\r\n'];
+	const make = () => Array.from({ length: rnd(12) }, () => pool[rnd(pool.length)]).join('');
+	for (let round = 0; round < 3000; round++) {
+		const from = make();
+		const to = make();
+		let cut = rnd(from.length + 1);
+		// Segments never split a two-unit character.
+		if (cut > 0 && cut < from.length && /[\uDC00-\uDFFF]/.test(from[cut])) cut--;
+		const t = segs(from.slice(0, cut), from.slice(cut));
+		setSegmentsText(t, to, 'disk');
+		expect(joinTexts(t)).toBe(to);
+	}
+});
+
+test('lines too different to diff cheaply still apply, as one replacement', () => {
+	const from = Array.from({ length: 1500 }, (_, i) => `old ${i}\n`).join('');
+	const to = Array.from({ length: 1500 }, (_, i) => `new ${i}\n`).join('');
+	expect(changesBetween(from, to)).toHaveLength(1);
+	const t = segs(from);
+	setSegmentsText(t, to, 'disk');
+	expect(joinTexts(t)).toBe(to);
 });
