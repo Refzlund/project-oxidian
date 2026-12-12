@@ -435,7 +435,7 @@ describe('in a chart', () => {
 			[valueOf(book, 'A2'), valueOf(book, 'B2')]
 		]
 		const ranged = resolveData({ range: '{{Budget:A1:B2}}' } as never, { position: 0, readRange: () => ({ value: spilled }) })
-		// (Read as a plain range here, the header row is data too: its names are text, which a chart leaves out.)
+		// (Read as a plain range here, the header row is data too: its names are text cells.)
 		expect('table' in ranged && ranged.table.rows.flat()).toEqual(['x', 'maximum', 5, 25])
 
 		const final = evaluateNote(scan('**$r = FINDROOT($x^3 - 8, $x, 1)**'), context).finalValues

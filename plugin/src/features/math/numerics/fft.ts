@@ -11,8 +11,10 @@
 	  (`turn`), so quarter turns are exactly 0 and ±1 and a large k·n never loses digits to 2π·k·n/N:
 	  FFT({1, 0, −1, 0}) is exactly {0, 2, 0, 2}.
 	→ NOTE: what is left is rounding noise, a few ε of the vector's size. `transform` sets a part below that
-	  to exactly 0, so a real signal's spectrum shows −2 rather than −2 − 1.2E−16i (as `math/kinds/complex.ts`
-	  gives exact answers where Sheets shows noise).
+	  to exactly 0, so FFT({1, 2, 3})'s first value is 6 with no imaginary part, where a transform without it
+	  (mathjs's, measured) gives 6.000000000000001 − 9.2E−17i (as `math/kinds/complex.ts` gives exact answers
+	  where Sheets shows noise). A real part far from 0 keeps its last-digit rounding, which a shown answer's 12
+	  digits hide.
 */
 
 /** A complex vector, its real and imaginary parts in two arrays of one length. */

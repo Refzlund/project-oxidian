@@ -117,8 +117,9 @@ describe('FFT against mathjs', () => {
 		(values as (number | { re: number; im: number })[]).map((v): [number, number] => (typeof v === 'number' ? [v, 0] : [v.re, v.im]))
 
 	test('agree within 1E−12 of the vector size for every length 1…40; the only differences are rounding', () => {
-		// mathjs computes 2π·k/N twiddles directly and keeps its noise (−2 − 1.2E−16i); FFT reduces each angle
-		// exactly and sets parts below its accuracy to 0. So the answers differ only below that accuracy.
+		// mathjs keeps its rounding noise (measured: FFT({1, 2, 3}) begins 6.000000000000001 − 9.2E−17i, and
+		// FFT({1, 2, 3, 4}) ends −1.9999999999999998 − 2i); FFT reduces each angle exactly and sets parts below
+		// its accuracy to 0 (6 and −2 there). So the answers differ only below that accuracy.
 		const random = seeded(7)
 		for (let n = 1; n <= 40; n++) {
 			const values = Array.from({ length: n }, () => Math.round((random() * 20 - 10) * 1000) / 1000)
