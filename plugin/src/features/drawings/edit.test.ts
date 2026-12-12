@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, selectionFor, toClipboard, ungroup } from './edit'
+import { bringToFront, canvasElements, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
-import type { BoxElement, Drawing, DrawingElement, PathElement } from './model'
+import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
 
 const rect = (id: string, x = 0, y = 0, over: Partial<BoxElement> = {}): BoxElement => ({ id, type: 'rectangle', x, y, w: 100, h: 50, ...over })
 const arrow = (id: string, start?: string, end?: string): PathElement => ({
@@ -113,5 +114,86 @@ describe('merging two edited copies', () => {
 
 		const quiet = mergeDrawings(base, { version: 1, elements: [rect('a', 10)] }, base)
 		expect(quiet.drawing.elements.map((e) => e.id)).toEqual(['a'])
+	})
+})
+
+describe("arrows attached to a host's things (a PDF's highlights)", () => {
+	// A highlight is no element: the host gives its box (`DrawingHost.attachTargets`), as `targetShape`.
+	const highlight = targetShape({ id: 'h1', x: 400, y: 200, w: 120, h: 20 })
+	const targets: AttachTargets = (id) => (id === highlight.id ? highlight : undefined)
+	/** An arrow from a shape to the highlight, routed as the editor routes it. */
+	const drawn = () => reroute([rect('a'), arrow('x', 'a', 'h1')], targets)
+
+	test("an arrow's end stays on the highlight's outline", () => {
+		const x = drawn()[1] as PathElement
+		expect(x.end).toEqual({ id: 'h1' })
+		const end = absolutePoints(x).at(-1)!
+		// Just outside the highlight's box (a few px off its top edge, along the way to the shape, which is up
+		// and to the left).
+		expect(end.x).toBeGreaterThan(highlight.x)
+		expect(end.x).toBeLessThan(highlight.x + highlight.w)
+		expect(end.y).toBeLessThan(highlight.y)
+		expect(end.y).toBeGreaterThan(highlight.y - 4)
+	})
+
+	test("without the host's things it's an attachment to nothing, and lets go, as for a deleted shape", () => {
+		expect((reroute([rect('a'), arrow('x', 'a', 'h1')])[1] as PathElement).end).toBeUndefined()
+	})
+
+	test('it stays attached while other things move, change or go', () => {
+		const els = drawn()
+		expect((moveBy(els, new Set(['a']), 0, 30, targets)[1] as PathElement).end).toEqual({ id: 'h1' })
+		expect((update(els, new Set(['a']), (el) => ({ ...el, stroke: 'red' }), targets)[1] as PathElement).end).toEqual({ id: 'h1' })
+		expect((remove([...els, rect('b', 900)], new Set(['b']), targets)[1] as PathElement).end).toEqual({ id: 'h1' })
+	})
+
+	test('moving the arrow alone lets go of the highlight, as of a shape', () => {
+		const free = moveBy(drawn(), new Set(['x']), 5, 5, targets)[1] as PathElement
+		expect(free.start).toBeUndefined()
+		expect(free.end).toBeUndefined()
+	})
+
+	test("an arrow's end over a highlight finds it, under the shapes", () => {
+		const shapes = [rect('a'), rect('over', 400, 190, { w: 40, h: 40 })]
+		const over = withTargetsBelow(shapes, [{ id: 'h1', x: 400, y: 200, w: 120, h: 20 }])
+		expect(attachableAt(over, { x: 480, y: 210 }, '')?.id).toBe('h1')
+		// (Where a shape covers it, the shape is what the end meets.)
+		expect(attachableAt(over, { x: 410, y: 210 }, '')?.id).toBe('over')
+		// (Without the host's things, it's the shapes alone.)
+		expect(withTargetsBelow(shapes, undefined)).toBe(shapes)
+	})
+})
+
+describe('comment pins among the elements', () => {
+	const pin = (id: string, over: Partial<CommentElement> = {}): CommentElement => ({ id, type: 'comment', x: 92, y: 7.5, w: 0, h: 0, thread: 'k3a9x2m1', ...over })
+
+	test('the canvas works with every element but pins, in their order', () => {
+		const elements = [rect('a'), pin('p1'), arrow('l'), pin('p2', { on: { id: 'a' } })]
+		expect(canvasElements(elements).map((el) => el.id)).toEqual(['a', 'l'])
+	})
+
+	test('clicking a group holding a pin selects its shapes, not the pin; a pin itself selects nothing', () => {
+		const elements = [rect('a', 0, 0, { groups: ['g'] }), pin('p', { groups: ['g'] }), rect('b', 200, 0, { groups: ['g'] })]
+		expect([...selectionFor(elements, elements[0])]).toEqual(['a', 'b'])
+		expect([...selectionFor(elements, elements[1])]).toEqual([])
+	})
+
+	test('grouping leaves a pin among the ids out, and doesn’t group a single shape with a pin', () => {
+		const elements = [rect('a'), pin('p'), rect('b', 200, 0)]
+		const grouped = group(elements, new Set(['a', 'p', 'b']), 'g')
+		expect(grouped.map((el) => el.groups ?? [])).toEqual([['g'], [], ['g']])
+		expect(group(elements, new Set(['a', 'p']), 'g')).toEqual(elements)
+	})
+
+	test('copies (paste, duplicate) leave pins out, keeping the shapes they were on', () => {
+		const made = copies([rect('a', 0, 0, { groups: ['g'] }), pin('p', { on: { id: 'a', fx: 0.5, fy: 0.5 }, groups: ['g'] }), rect('b', 200, 0, { groups: ['g'] })], 20, 20)
+		expect(made.map((el) => el.type)).toEqual(['rectangle', 'rectangle'])
+		expect(made.map((el) => el.x)).toEqual([20, 220])
+		// (The two copies are still a group of their own.)
+		expect(made[0].groups).toEqual(made[1].groups)
+	})
+
+	test('the clipboard’s own form holds no pins', () => {
+		expect(fromClipboard(toClipboard([rect('a'), pin('p')]))?.map((el) => el.id)).toEqual(['a'])
 	})
 })

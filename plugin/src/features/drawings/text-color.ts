@@ -10,8 +10,12 @@ import { isBox, isPath, type DrawingElement } from './model'
 	  readable text. A text box's line colour IS its text colour, so its opacity stays.
 */
 
-/** Elements whose text can be formatted: text boxes, shapes' labels and lines' labels (not frames, images, icons, charts or pen strokes). */
-export const holdsText = (el: DrawingElement) => el.type === 'text' || isPath(el) || (isBox(el) && el.type !== 'frame' && el.type !== 'image' && el.type !== 'icon' && el.type !== 'chart' && el.type !== 'plot')
+/**
+ * Elements whose text can be formatted: text boxes, shapes' labels and lines' labels (not frames, images,
+ * icons, charts, pen strokes, or PDF parts, whose words are a passage's).
+ */
+export const holdsText = (el: DrawingElement) =>
+	el.type === 'text' || isPath(el) || (isBox(el) && el.type !== 'frame' && el.type !== 'image' && el.type !== 'icon' && el.type !== 'chart' && el.type !== 'plot' && el.type !== 'pdf' && el.type !== 'quote')
 
 /** The colour an element's text is set to; undefined when it follows the line's (or is the default). */
 export function textColorOf(el: DrawingElement): string | undefined {
