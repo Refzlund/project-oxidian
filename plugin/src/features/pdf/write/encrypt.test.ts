@@ -101,7 +101,7 @@ describe('reencryptLike', () => {
 		] as const) {
 			const doc = await PDFDocument.load((await corpusFile('text')).bytes)
 			doc.encrypt({ userPassword: 'pw', ownerPassword: 'owner', algorithm, allowWeakCryptography: true })
-			// Without object streams: with them pdf-lib trips over its own decrypted output (the skipped test below).
+			// Without object streams, so only the cipher is tested here: the object-stream case has its own test below.
 			const original = await doc.save({ useObjectStreams: false })
 			const output = await (await openForWrite(original, 'pw')).doc.save()
 			expect((await readEncryption(await reencryptLike(original, output, { user: 'pw', owner: 'owner' }))).cipher).toBe(expected)

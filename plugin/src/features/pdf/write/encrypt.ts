@@ -98,3 +98,38 @@ export async function reencryptLike(original: Uint8Array, bytes: Uint8Array, pas
 	})
 	return doc.save()
 }
+
+/**
+ * What happens to an encrypted input's password on the output. One of the two must be said: a tool
+ * never decides on its own that a protected file's copy goes out open (Docs/PDFs (design).md →
+ * Changing the original).
+ */
+export interface PasswordChoice {
+	/** Encrypt the output like the input (`reencryptLike`). */
+	keepPassword?: Passwords
+	/** The person chose an output without the password. */
+	dropPassword?: boolean
+}
+
+/** Thrown when an encrypted input comes without a choice of what happens to its password. */
+export class PasswordChoiceError extends Error {
+	constructor(what = 'This PDF') {
+		super(`${what} is protected by a password: say whether the result keeps it (keepPassword) or not (dropPassword)`)
+		this.name = 'PasswordChoiceError'
+	}
+}
+
+/**
+ * Refuses to go on with an encrypted input when nothing says what becomes of its password.
+ *
+ * @throws {PasswordChoiceError}
+ */
+export function requirePasswordChoice(encryption: { encrypted: boolean }, choice: PasswordChoice, what?: string) {
+	if (encryption.encrypted && !choice.keepPassword && !choice.dropPassword) throw new PasswordChoiceError(what)
+}
+
+/** The output as the choice says: encrypted like the original, or as it is. */
+export async function applyPasswordChoice(original: Uint8Array, bytes: Uint8Array, encryption: { encrypted: boolean }, choice: PasswordChoice): Promise<Uint8Array> {
+	requirePasswordChoice(encryption, choice)
+	return encryption.encrypted && choice.keepPassword ? reencryptLike(original, bytes, choice.keepPassword) : bytes
+}

@@ -20,10 +20,10 @@
 */
 
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFPage } from '@cantoo/pdf-lib'
-import type { BookmarkAnnotation, CommentAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnnotation, PageNumber, TextMarkStyle, UserPoint, UserRect } from '../core/types'
-import { reencryptLike, type Passwords } from './encrypt'
+import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnnotation, PageNumber, TextMarkStyle, UserPoint, UserRect } from '../core/types'
+import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite } from './load'
-import { readOutline, remapOutline, writeOutline, type OutlineToWrite } from './objects'
+import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
 
 /*
 	──────────────────────────────
@@ -79,8 +79,8 @@ export type ExportItem =
 	| { kind: 'bookmark'; id: string; page: PageNumber; y: number; name: string; order?: number }
 	| { kind: 'field'; id: string; name: string; value: string | boolean | string[] }
 
-/** How to write. */
-export interface ExportOptions {
+/** How to write. A protected input needs `keepPassword` or `dropPassword` (`encrypt.ts`). */
+export interface ExportOptions extends PasswordChoice {
 	/** Real annotations a reader can edit, or everything drawn into the pages. */
 	mode: 'editable' | 'flatten'
 	/** Writing beside a page: grow the page to hold it, or leave it out. */
@@ -89,9 +89,8 @@ export interface ExportOptions {
 	font?: Uint8Array
 	/** A picture of text the font can't show (PNG), for text boxes and comments drawn flat. */
 	pictureText?: (item: { text: string; fontSize: number; color: string; width: number; height: number }) => Promise<Uint8Array | undefined>
-	/** The input's password, and whether to keep it on the copy. */
+	/** The input's password. */
 	password?: string
-	keepPassword?: Passwords
 	/** Who wrote the annotations (`/T`). */
 	author?: string
 }
@@ -115,22 +114,46 @@ export interface ExportResult {
 */
 
 /**
- * The PDF feature's own annotations as export items. Comments anchored to a highlight sit at its first
- * line's top left; covers are painted in their paper colour.
+ * A comment thread to export. Comments live in the shared comments system (thread lines in the companion
+ * note's comments section), not in `core/types.ts`; the caller turns a thread on a PDF page into this.
+ */
+export interface ExportComment {
+	id: string
+	page: PageNumber
+	/** Where its icon's top left goes, in user space. */
+	at?: UserPoint
+	/** The lines of text it is about: without `at`, the icon sits at the first line's top left. */
+	anchorQuads?: UserRect[]
+	/** Plain text (Markdown as typed); readers show it as it is. */
+	text: string
+	/** ISO time it was written. */
+	time: string
+	author?: string
+	replies?: { text: string; time: string; author?: string }[]
+	resolved?: boolean
+	/** `#rrggbb`; a note yellow when not given. */
+	color?: string
+}
+
+/** Where a comment's icon goes: its point, else its first anchored line's top left, else a corner. */
+const commentPoint = (comment: ExportComment): UserPoint => comment.at ?? (comment.anchorQuads?.[0] ? { x: comment.anchorQuads[0][0], y: comment.anchorQuads[0][3] } : { x: 36, y: 36 })
+
+/**
+ * The PDF feature's own annotations, and the comment threads on its pages, as export items. Covers are
+ * painted in their paper colour.
  *
+ * @param comments - the threads to export (from the shared comments system, resolved by the caller)
  * @param color - a stored colour (a name or `#rrggbb`) as `#rrggbb`, in its light value
  */
-export function companionToExport(annotations: (HighlightAnnotation | CommentAnnotation | BookmarkAnnotation | CoverAnnotation | FieldAnnotation)[], color: (stored: string) => string): ExportItem[] {
-	const byId = new Map(annotations.map((a) => [a.id, a]))
-	return annotations.flatMap((a): ExportItem[] => {
-		if (a.type === 'highlight') return [{ kind: 'markup', id: a.id, page: a.page, style: a.style ?? 'highlight', color: color(a.color), quads: a.quads }]
-		if (a.type === 'bookmark') return [{ kind: 'bookmark', id: a.id, page: a.page, y: a.y, name: a.name, order: a.order }]
-		if (a.type === 'cover') return [{ kind: 'cover', id: a.id, page: a.page, rect: a.rect, color: a.paper }]
-		if (a.type === 'field') return [{ kind: 'field', id: a.id, name: a.name, value: a.value }]
-		const anchor = a.anchor ? byId.get(a.anchor) : undefined
-		const at = a.at ?? (anchor?.type === 'highlight' && anchor.quads[0] ? { x: anchor.quads[0][0], y: anchor.quads[0][3] } : { x: 36, y: 36 })
-		return [{ kind: 'comment', id: a.id, page: a.page, at, text: a.text, time: a.time, replies: a.replies, resolved: a.resolved }]
+export function companionToExport(annotations: (HighlightAnnotation | BookmarkAnnotation | CoverAnnotation | FieldAnnotation)[], comments: ExportComment[], color: (stored: string) => string): ExportItem[] {
+	const items = annotations.map((a): ExportItem => {
+		if (a.type === 'highlight') return { kind: 'markup', id: a.id, page: a.page, style: a.style ?? 'highlight', color: color(a.color), quads: a.quads }
+		if (a.type === 'bookmark') return { kind: 'bookmark', id: a.id, page: a.page, y: a.y, name: a.name, order: a.order }
+		if (a.type === 'cover') return { kind: 'cover', id: a.id, page: a.page, rect: a.rect, color: a.paper }
+		return { kind: 'field', id: a.id, name: a.name, value: a.value }
 	})
+	const threads = comments.map((c): ExportItem => ({ kind: 'comment', id: c.id, page: c.page, at: commentPoint(c), text: c.text, time: c.time, author: c.author, replies: c.replies, resolved: c.resolved, color: c.color }))
+	return [...items, ...threads]
 }
 
 /*
@@ -421,6 +444,20 @@ function resourcesFor(doc: PDFDocument, appearance: Appearance, prefix: string):
 	return { dict, rename }
 }
 
+/** Hands out resource-name prefixes (`Ox0_`, `Ox1_`…) that no name in the page's resources starts with. */
+function freePrefixes(page: PDFPage): () => string {
+	const taken = new Set<string>()
+	for (const [, group] of page.node.Resources()?.entries() ?? []) {
+		const dict = page.doc.context.lookup(group)
+		if (dict instanceof PDFDict) for (const key of dict.keys()) taken.add(key.decodeText())
+	}
+	let next = 0
+	return () => {
+		while ([...taken].some((name) => name.startsWith(`Ox${next}_`))) next++
+		return `Ox${next++}_`
+	}
+}
+
 /** Merges a resource dictionary's groups into a page's resources. */
 function addToPageResources(page: PDFPage, extra: PDFDict) {
 	const resources = page.node.Resources() ?? dictOf(page.doc, {})
@@ -526,7 +563,7 @@ function writeComment(doc: PDFDocument, page: PDFPage, item: ExportItem & { kind
 	const name = (who?: string) => (who ?? author ? { T: PDFHexString.fromText((who ?? author)!) } : {})
 	const note = (text: string, time: string, who: string | undefined, extra: Record<string, unknown>) =>
 		dictOf(doc, { Type: 'Annot', Subtype: 'Text', Rect: rect, P: page.ref, Contents: PDFHexString.fromText(text), M: PDFString.of(pdfDate(time)), Name: 'Comment', Open: false, F: 4, C: rgbOf(item.color ?? '#ffd400'), ...name(who), ...extra })
-	const main = note(item.text, item.time, undefined, { NM: PDFHexString.fromText(item.id), AP: { N: appearance } })
+	const main = note(item.text, item.time, item.author, { NM: PDFHexString.fromText(item.id), AP: { N: appearance } })
 	const mainRef = addAnnotation(page, main)
 	const popup = addAnnotation(page, dictOf(doc, { Type: 'Annot', Subtype: 'Popup', Rect: [x + 20, y - 120, x + 220, y], Parent: mainRef, Open: false, P: page.ref }))
 	main.set(PDFName.of('Popup'), popup)
@@ -588,7 +625,8 @@ async function loadFont(doc: PDFDocument, font: Uint8Array | undefined): Promise
  * @example const { bytes: copy } = await exportAnnotations(bytes, items, { mode: 'editable', outside: 'grow', font })
  */
 export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], options: ExportOptions): Promise<ExportResult> {
-	const { doc } = await openForWrite(bytes, options.password)
+	const { doc, encryption } = await openForWrite(bytes, options.password)
+	requirePasswordChoice(encryption, options)
 	const pages = doc.getPages()
 	const font = await loadFont(doc, options.font)
 	const result: Omit<ExportResult, 'bytes'> = { grown: {}, leftOut: [], pictured: [], unshowable: [] }
@@ -651,18 +689,17 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 	}
 
 	// Each item: an annotation with its appearance, or drawn into the page.
-	const wrapped = new Set<PDFPage>()
-	kept.forEach(({ item, appearance }, index) => {
+	const prefixes = new Map<PDFPage, () => string>()
+	kept.forEach(({ item, appearance }) => {
 		const page = pages[item.page - 1]
-		const prefix = `Ox${index}`
-		const { dict: resources, rename } = resourcesFor(doc, appearance, prefix)
 		const flatten = options.mode === 'flatten' || item.kind === 'image' || item.kind === 'cover'
+		// Flattened items name their resources in the page's own: never a name the page already uses
+		// (an earlier export's would be overwritten, changing how its drawing looks).
+		if (!prefixes.has(page)) prefixes.set(page, freePrefixes(page))
+		const { dict: resources, rename } = resourcesFor(doc, appearance, flatten ? prefixes.get(page)!() : 'Ox')
 		if (flatten) {
-			if (!wrapped.has(page)) {
-				// The page's own content may leave its graphics state changed: wrap it before drawing after it.
-				page.node.wrapContentStreams(doc.context.getPushGraphicsStateContentStream(), doc.context.getPopGraphicsStateContentStream())
-				wrapped.add(page)
-			}
+			// The page's own content may leave its graphics state changed: wrap it before drawing after it.
+			wrapPageContent(page)
 			addToPageResources(page, resources)
 			page.node.addContentStream(doc.context.register(doc.context.flateStream(rename(appearance.ops))))
 			if (item.kind === 'comment') drawCommentText(page, item, font, ctx)
@@ -687,9 +724,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		if (options.mode === 'flatten') form.flatten()
 	}
 
-	const saved = await doc.save()
-	const out = options.keepPassword ? await reencryptLike(bytes, saved, options.keepPassword) : saved
-	return { bytes: out, ...result }
+	return { bytes: await applyPasswordChoice(bytes, await doc.save(), encryption, options), ...result }
 }
 
 /** A flattened comment's words, in a small box beside its icon. */
