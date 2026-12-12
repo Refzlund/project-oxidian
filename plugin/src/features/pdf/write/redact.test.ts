@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDocument, PDFName, PDFString } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFString } from '@cantoo/pdf-lib'
 import { appendContent, corpus, corpusFile, type CorpusFile } from '../testing/corpus'
 import { PasswordChoiceError } from './encrypt'
 import { allShownText, imagesIn, pageObjectsIn } from './file-contents-in-tests'
 import { pageText, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
-import { pictureEngine, rewriteFromScratch, saveRedactedCopy, stripDocument, withoutMarkedProperties, type RedactionArea } from './redact'
+import { pictureEngine, prepareRedaction, rewriteFromScratch, saveRedactedCopy, stripDocument, withoutMarkedProperties, type RedactionArea } from './redact'
 
 const renderer = testRenderer()
 afterAll(() => renderer.close())
@@ -71,6 +71,8 @@ describe('saveRedactedCopy', () => {
 		await pdf.destroy()
 		// Without a word on the password the tool refuses; an open copy is the person's explicit choice.
 		await expect(saveRedactedCopy(file.bytes, options)).rejects.toThrow(PasswordChoiceError)
+		// The engine's half too: its output is open whatever the choice (review, 2026-12-13).
+		await expect(prepareRedaction(file.bytes, options)).rejects.toThrow(PasswordChoiceError)
 		const open = await saveRedactedCopy(file.bytes, { ...options, dropPassword: true })
 		expect((await readWithPdfjs(open.bytes!)).numPages).toBe(3)
 	})
@@ -98,6 +100,22 @@ describe('what a copied page drags along', () => {
 		expect(result.check.checks.flatMap((c) => c.problems)).toEqual([])
 		// The one image left is page 1's picture, at 200 dpi.
 		expect(await imagesIn(result.bytes!)).toEqual([[1700, 2200]])
+	})
+
+	test('a page named by a private key in a form a page draws is not copied either', async () => {
+		// The page-key list can't see inside resources: only the final cut stops this one (review, 2026-12-13).
+		const doc = await PDFDocument.load((await corpusFile('sharedResources')).bytes)
+		const { context } = doc
+		const page = doc.getPage(1)
+		const font = page.node.Resources()!.lookup(PDFName.of('Font'), PDFDict).get(PDFName.of('F1'))!
+		const looseContent = context.register(context.flateStream('BT /F1 12 Tf 72 700 Td (Loose page words) Tj ET'))
+		const loose = context.register(context.obj({ Type: 'Page', MediaBox: [0, 0, 612, 792], Contents: looseContent, Resources: { Font: { F1: font } } }))
+		const form = context.register(context.flateStream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 1, 1], OxPrivate: loose }))
+		page.node.set(PDFName.of('Resources'), context.obj({ Font: { F1: font }, XObject: { Fm0: form } }))
+		appendContent(page, '/Fm0 Do')
+		const bytes = await rewriteFromScratch(doc)
+		expect(await pageObjectsIn(bytes)).toBe(2)
+		expect(await allShownText(bytes)).not.toContain('Loose page words')
 	})
 
 	test('page 1, still named by page 2’s /SeparationInfo, is not copied', async () => {
@@ -130,6 +148,26 @@ describe('stripping', () => {
 		const text = await allShownText(await rewriteFromScratch(doc))
 		expect(text).toContain('Shown body')
 		expect(text).not.toContain('Hidden draft')
+	})
+
+	test('content whose membership dictionary is hidden by its visibility expression (/VE) is removed', async () => {
+		// Review, 2026-12-13: a /VE was treated as visible, so its content was kept and shown.
+		const doc = await PDFDocument.create({ updateMetadata: false })
+		const { context } = doc
+		const page = doc.addPage([612, 792])
+		const off = context.register(context.obj({ Type: 'OCG', Name: PDFString.of('Off') }))
+		const on = context.register(context.obj({ Type: 'OCG', Name: PDFString.of('On') }))
+		doc.catalog.set(PDFName.of('OCProperties'), context.obj({ OCGs: [off, on], D: { OFF: [off] } }))
+		// "On and Off" is hidden (Off is off); "Off, or not Off" is shown.
+		const hidden = context.obj({ Type: 'OCMD', VE: ['And', on, off] })
+		const shown = context.obj({ Type: 'OCMD', VE: ['Or', off, ['Not', off]] })
+		const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }))
+		page.node.set(PDFName.of('Resources'), context.obj({ Font: { F1: font }, Properties: { M0: hidden, M1: shown } }))
+		appendContent(page, '/OC /M0 BDC BT /F1 12 Tf 72 700 Td (Hidden by expression) Tj ET EMC /OC /M1 BDC BT /F1 12 Tf 72 680 Td (Shown by expression) Tj ET EMC')
+		stripDocument(doc)
+		const text = await allShownText(await rewriteFromScratch(doc))
+		expect(text).toContain('Shown by expression')
+		expect(text).not.toContain('Hidden by expression')
 	})
 
 	test('strip leaves what pages show and removes document-level data', async () => {

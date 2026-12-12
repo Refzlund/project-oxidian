@@ -8,7 +8,8 @@
 
 	→ KEY: pdf-lib writes EVERY object in its context, used or not. A page removed with `removePage`
 	  stays in the file, content and all, so "delete page 4" would leave page 4 readable. Every tool that
-	  removes or leaves out pages ends with `dropUnreferenced`.
+	  removes or leaves out pages ends with `cutPagesOutsideTree` and then `dropUnreferenced` (organise
+	  through `finish`, merge and split in `mergePdfs`, redaction in `rewriteFromScratch`).
 	→ KEY: a page's `/Resources` may be shared with other pages (jsPDF and others do this), so it can name
 	  pictures and fonts only ANOTHER page draws. Anything copied with the page, or kept after its
 	  neighbour is deleted, would carry them along: `pruneResources` gives each page (and each form,
@@ -16,6 +17,9 @@
 	→ KEY: page objects are also reachable from places other than the page tree: the structure tree's
 	  `/Pg`, `/SeparationInfo`, threads, actions. `pruneStructTree` and `cutPagesOutsideTree` make sure a
 	  deleted page is really unreachable before `dropUnreferenced` runs.
+	→ GOTCHA: pdf-lib's `lookupMaybe(key, PDFDict)` THROWS when the value is another type. Use it only for
+	  keys whose value can only be that type; `/SMask` in a graphics state is a dictionary OR the name
+	  `/None` (Illustrator, InDesign and Chrome's print write `/None`), so it is read with `lookup`.
 	→ NOTE: a destination is kept as the page's INDEX plus the rest of its array (`/XYZ left top zoom`,
 	  `/Fit`…), so it can be pointed at whichever page object that page becomes in another file.
 */
@@ -129,6 +133,15 @@ export function pointAt(doc: PDFDocument, item: PDFDict, page: PDFRef, view: PDF
 	──────────────────────────────
 */
 
+/** Content reached through a page's resources, with the resources it draws with (its own or its parent's). */
+export interface ReachedContent {
+	/** "form Fm1 in Page 2"… */
+	where: string
+	kind: 'form' | 'pattern' | 'type3' | 'softMask'
+	resources: PDFDict | undefined
+	contents: Uint8Array
+}
+
 /** One resource dictionary, the names the content drawn with it uses, and the dictionary holding it. */
 export interface ResourceUse {
 	/** Where it is, for messages: "page 2", "form Fm1 on page 2"… */
@@ -160,12 +173,23 @@ function mergeUsed(into: Map<string, Set<string>>, from: Map<string, Set<string>
  * forms, tiling patterns, Type 3 fonts and soft masks it draws. Content that has no resources of its own
  * (an old form) uses its parent's, so its names are added to the parent's.
  *
- * @returns the uses, and what couldn't be read (a stream that doesn't decode)
+ * @returns the uses; each content reached (not the given one), with the resources it draws with; and
+ *   what couldn't be read (a stream that doesn't decode)
  */
-export function resourceUses(doc: PDFDocument, owner: PDFDict | undefined, resources: PDFDict | undefined, contents: Uint8Array | undefined, where: string): { uses: ResourceUse[]; problems: string[] } {
+export function resourceUses(
+	doc: PDFDocument,
+	owner: PDFDict | undefined,
+	resources: PDFDict | undefined,
+	contents: Uint8Array | undefined,
+	where: string
+): { uses: ResourceUse[]; reached: ReachedContent[]; problems: string[] } {
 	const uses: ResourceUse[] = []
+	const reached: ReachedContent[] = []
 	const problems: string[] = []
-	const seen = new Set<PDFObject>()
+	// Content with resources of its own is read once. Content without is read once per resources it is
+	// drawn with: a form the page AND another form draw needs its names in both.
+	const seenWithOwn = new Set<PDFObject>()
+	const seenIn = new Map<PDFObject, Set<ResourceUse>>()
 	const visit = (owner: PDFDict | undefined, resources: PDFDict | undefined, contents: Uint8Array | undefined, where: string, into?: ResourceUse) => {
 		if (!contents) {
 			problems.push(`${where}: its content can't be decoded`)
@@ -177,20 +201,28 @@ export function resourceUses(doc: PDFDocument, owner: PDFDict | undefined, resou
 		if (!into) uses.push(use)
 		const lookup = (group: string, name: string) => doc.context.lookup(resources?.lookupMaybe(PDFName.of(group), PDFDict)?.get(PDFName.of(name)))
 		/** Follows content drawn through a resource: with its own resources, or its parent's. */
-		const follow = (target: PDFObject | undefined, dict: PDFDict, content: Uint8Array | undefined, label: string) => {
-			if (!target || seen.has(target)) return
-			seen.add(target)
+		const follow = (target: PDFObject | undefined, dict: PDFDict, content: Uint8Array | undefined, label: string, kind: ReachedContent['kind']) => {
+			if (!target) return
 			const own = dict.lookupMaybe(PDFName.of('Resources'), PDFDict)
+			if (own) {
+				if (seenWithOwn.has(target)) return
+				seenWithOwn.add(target)
+			} else {
+				const parents = seenIn.get(target) ?? new Set<ResourceUse>()
+				if (parents.has(use)) return
+				seenIn.set(target, parents.add(use))
+			}
+			if (content) reached.push({ where: `${label} in ${where}`, kind, resources: own ?? resources, contents: content })
 			if (own) visit(dict, own, content, `${label} in ${where}`)
 			else visit(undefined, resources, content, label, use)
 		}
 		for (const name of used.get('XObject') ?? []) {
 			const xobject = lookup('XObject', name)
-			if (xobject instanceof PDFStream && xobject.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Form') follow(xobject, xobject.dict, safeDecode(xobject), `form ${name}`)
+			if (xobject instanceof PDFStream && xobject.dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText() === 'Form') follow(xobject, xobject.dict, safeDecode(xobject), `form ${name}`, 'form')
 		}
 		for (const name of used.get('Pattern') ?? []) {
 			const pattern = lookup('Pattern', name)
-			if (pattern instanceof PDFStream) follow(pattern, pattern.dict, safeDecode(pattern), `pattern ${name}`)
+			if (pattern instanceof PDFStream) follow(pattern, pattern.dict, safeDecode(pattern), `pattern ${name}`, 'pattern')
 		}
 		for (const name of used.get('Font') ?? []) {
 			const font = lookup('Font', name)
@@ -199,17 +231,18 @@ export function resourceUses(doc: PDFDocument, owner: PDFDict | undefined, resou
 			const procs = font.lookupMaybe(PDFName.of('CharProcs'), PDFDict)
 			const parts = (procs?.entries() ?? []).map(([, proc]) => safeDecode(doc.context.lookup(proc) as PDFObject))
 			const joined = parts.some((p) => !p) ? undefined : new TextEncoder().encode(parts.map((p) => new TextDecoder('latin1').decode(p)).join('\n'))
-			follow(font, font, joined, `Type 3 font ${name}`)
+			follow(font, font, joined, `Type 3 font ${name}`, 'type3')
 		}
 		for (const name of used.get('ExtGState') ?? []) {
-			// A soft mask is a form drawn into the mask: content too.
-			const mask = (lookup('ExtGState', name) as PDFDict | undefined)?.lookupMaybe?.(PDFName.of('SMask'), PDFDict)
-			const group = mask?.lookup(PDFName.of('G'))
-			if (group instanceof PDFStream) follow(group, group.dict, safeDecode(group), `soft mask of ${name}`)
+			// A soft mask is a form drawn into the mask: content too. `/SMask` may also be the name `/None`.
+			const state = lookup('ExtGState', name)
+			const mask = state instanceof PDFDict ? state.lookup(PDFName.of('SMask')) : undefined
+			const group = mask instanceof PDFDict ? mask.lookup(PDFName.of('G')) : undefined
+			if (group instanceof PDFStream) follow(group, group.dict, safeDecode(group), `soft mask of ${name}`, 'softMask')
 		}
 	}
 	visit(owner, resources, contents, where)
-	return { uses, problems }
+	return { uses, reached, problems }
 }
 
 /**
@@ -264,29 +297,50 @@ export function materializeInherited(page: PDFPage) {
 const isPageDict = (object: PDFObject | undefined): object is PDFDict => object instanceof PDFDict && object.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText() === 'Page'
 
 /**
- * Replaces every reference to a page that isn't in the page tree by `null`, wherever it sits (an
- * action, a thread, `/SeparationInfo`, a structure element). Then such a page, its content and its
- * pictures are reachable from nowhere and `dropUnreferenced` removes them.
+ * Makes pages that aren't in the page tree unreachable, wherever they are referred to (an action, a
+ * thread, `/SeparationInfo`, a structure element): a destination or GoTo action leading to one is
+ * removed (an `/OpenAction` to a deleted page goes, rather than pointing at `null`), and any other
+ * reference becomes `null`. Then such a page, its content and its pictures are reachable from nowhere
+ * and `dropUnreferenced` removes them.
  */
 export function cutPagesOutsideTree(doc: PDFDocument) {
 	const inTree = new Set(doc.getPages().map((page) => page.ref.tag))
 	const loose = new Set(doc.context.enumerateIndirectObjects().filter(([ref, object]) => isPageDict(object) && !inTree.has(ref.tag)).map(([ref]) => ref.tag))
 	if (!loose.size) return
-	const cut = (value: PDFObject | undefined) => {
+	const isLoose = (value: PDFObject | undefined) => value instanceof PDFRef && loose.has(value.tag)
+	const resolved = (value: PDFObject | undefined) => (value instanceof PDFRef ? doc.context.lookup(value) : value)
+	const deadDestination = (value: PDFObject | undefined) => {
+		const dest = resolved(value)
+		return dest instanceof PDFArray && isLoose(dest.get(0))
+	}
+	const deadAction = (value: PDFObject | undefined) => {
+		const action = resolved(value)
+		return action instanceof PDFDict && action.lookupMaybe(PDFName.of('S'), PDFName)?.decodeText() === 'GoTo' && deadDestination(action.get(PDFName.of('D')))
+	}
+
+	// Found first, changed after: nulling a destination's page first would hide that it was dead.
+	const deadEntries: [PDFDict, PDFName][] = []
+	const looseInDicts: [PDFDict, PDFName][] = []
+	const looseInArrays: [PDFArray, number][] = []
+	const find = (value: PDFObject | undefined) => {
 		if (value instanceof PDFDict) {
 			for (const [key, v] of value.entries()) {
-				if (v instanceof PDFRef && loose.has(v.tag)) value.set(key, PDFNull)
-				else cut(v)
+				if (isLoose(v)) looseInDicts.push([value, key])
+				else if (deadDestination(v) || deadAction(v)) deadEntries.push([value, key])
+				else find(v)
 			}
 		} else if (value instanceof PDFArray) {
 			for (let i = 0; i < value.size(); i++) {
 				const v = value.get(i)
-				if (v instanceof PDFRef && loose.has(v.tag)) value.set(i, PDFNull)
-				else cut(v)
+				if (isLoose(v)) looseInArrays.push([value, i])
+				else find(v)
 			}
-		} else if (value instanceof PDFStream) cut(value.dict)
+		} else if (value instanceof PDFStream) find(value.dict)
 	}
-	for (const [ref, object] of doc.context.enumerateIndirectObjects()) if (!loose.has(ref.tag)) cut(object)
+	for (const [ref, object] of doc.context.enumerateIndirectObjects()) if (!loose.has(ref.tag)) find(object)
+	for (const [dict, key] of deadEntries) dict.delete(key)
+	for (const [dict, key] of looseInDicts) dict.set(key, PDFNull)
+	for (const [array, index] of looseInArrays) array.set(index, PDFNull)
 }
 
 /**

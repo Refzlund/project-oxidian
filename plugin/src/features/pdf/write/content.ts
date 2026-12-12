@@ -663,7 +663,15 @@ export type ContentEvent =
 			texts: string[]
 	  }
 	| { kind: 'text'; text: string }
-	| { kind: 'problem'; message: string }
+	| {
+			kind: 'problem'
+			message: string
+			/**
+			 * Only a font's glyphs can't be measured (code lengths or widths unknown, as with a predefined
+			 * CJK CMap): what is drawn is still read, but glyph boxes are guesses.
+			 */
+			measuring?: true
+	  }
 
 /** The graphics state the walker tracks (§8.4). */
 interface GraphicsState {
@@ -744,7 +752,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 		if (!info) {
 			info = readFont(doc, font, name)
 			fonts.set(font, info)
-			if (info.uncertain) visit({ kind: 'problem', message: info.uncertain })
+			if (info.uncertain) visit({ kind: 'problem', message: info.uncertain, measuring: true })
 		}
 		return info
 	}
