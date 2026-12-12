@@ -84,6 +84,9 @@ describe('separable: y′ = g(t) h(y)', () => {
 	test('implicit where both signs solve it, or nerdamer solves it for no y', () => {
 		expect(solved('v0/v1')).toBe('Implicit: $y^2 / 2 == $t^2 / 2 + $C')
 		expect(solved('cos(v1)')).toBe('Implicit: LN(ABS(SEC($y) + TAN($y))) == $C + $t')
+		// From a start, the one curve through it: each |u| written by u's sign there.
+		expect(solved('cos(v1)', { t0: 0, y0: 0 })).toBe('Implicit: LN(SEC($y) + TAN($y)) == $t')
+		expect(solved('cos(v1)', { t0: 0, y0: 2 })).toBe('Implicit: LN(-SEC($y) - TAN($y)) == $t + LN(-SEC(2) - TAN(2))')
 	})
 
 	test('from a start where h is 0, the constant solution', () => {
@@ -135,9 +138,15 @@ describe('a nerdamer that lies is never believed', () => {
 	})
 
 	test('a solution with no value where it is checked is not shown', () => {
-		// nerdamer "solves" y′ = y² as √(−1 − t²): no real value anywhere, so nothing agrees and nothing disagrees.
-		const nowhere = lying(/^solve\(/, () => '{(-1-v0^2)^(1/2)}')
+		// nerdamer "solves" y′ = y² as √(−1 − t² − C²): no real value anywhere, so nothing agrees and nothing disagrees.
+		const nowhere = lying(/^solve\(/, () => '{(-1-v0^2-v3^2)^(1/2)}')
 		expect(solved('v1^2', null, { port: nowhere })).toBe('Implicit: -1 / $y == $C + $t')
+	})
+
+	test('a general solution must hold its constant: one particular solution among the roots is not counted', () => {
+		// −1/t (C = 0) solves y′ = y² too; alone with C it is the general solution, −1/(t + C), that is shown.
+		const withParticular = lying(/^solve\(/, () => '{-1/v0, -1/(v0+v3)}')
+		expect(solved('v1^2', null, { port: withParticular })).toBe('-1 / ($C + $t)')
 	})
 
 	test('an unsolved equation is checked as written, so a wrong y′ from it is refused', () => {
