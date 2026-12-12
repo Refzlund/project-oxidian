@@ -60,8 +60,8 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 		// The section's place in the note decides which assignments come before it.
 		const info = ctx.getSectionInfo(el)
 		if (!info) {
-			if (!variables.enabled || !variables.readingView) return
-			return showWithoutPlace(plugin, service, el, ctx, showValues)
+			if (!(variables.enabled && variables.readingView) && !(math.enabled && math.readingView)) return
+			return showWithoutPlace(plugin, service, el, ctx, showValues, showAnswers)
 		}
 		if (!showValues && !showAnswers && !showWarnings) return
 
@@ -100,27 +100,42 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 
 /**
  * Embeds and hover previews: no position in the note, so references show the note's end-of-note values,
- * worked out from its text (never from its `variables` property). Every section, even one with no `{{…}}`
- * (a heading), records where in the note it is when the page tells, for the sections after it.
+ * worked out from its text (never from its `variables` property), and calculations their answers in the
+ * embedded note's own evaluation (`embedAnswers`). Every section, even one with no `{{…}}` (a heading),
+ * records where in the note it is when the page tells, for the sections after it.
  * @param showValues - whether the section holds a `{{…}}` to show
+ * @param showAnswers - whether the section may hold a calculation to answer (it holds an `=`)
  */
 function showWithoutPlace(
 	plugin: OxidianPlugin,
 	service: VariablesService,
 	el: HTMLElement,
 	ctx: MarkdownPostProcessorContext,
-	showValues: boolean
+	showValues: boolean,
+	showAnswers: boolean
 ): Promise<void> | undefined {
 	// The sections of one rendering share its container (an Obsidian field the API doesn't declare).
 	const rendering = (ctx as { containerEl?: HTMLElement }).containerEl ?? null
 	const anchor = sectionStartOnPage(plugin, ctx.sourcePath, el, rendering, !rendering || !runEnds.has(rendering))
 	if (rendering && anchor !== null) runEnds.set(rendering, anchor)
-	if (!showValues) return
+	if (!showValues && !showAnswers) {
+		// (Its place still moves the rendering's later sections' answers on.)
+		if (rendering && anchor !== null) void inTurn(rendering, async () => void answerRunEnds.set(rendering, anchor))
+		return
+	}
 
-	return noteText(plugin, ctx.sourcePath).then((text) => {
+	return inTurn(rendering, async () => {
+		const text = await noteText(plugin, ctx.sourcePath)
 		const noteScan = text === null ? null : service.scan(text, ctx.sourcePath)
 		// (Through the service even with no text: a `{{=…}}` then still reads RAND and NOW as the note's own do.)
 		const evaluation = service.evaluate(noteScan ?? emptyScan, ctx.sourcePath)
+		// From the section's own start when the page tells it, else from where the rendering's earlier sections
+		// left off, else unknown.
+		const from = anchor ?? (rendering ? answerRunEnds.get(rendering) : undefined) ?? null
+		const end = showAnswers && noteScan && text !== null ? embedAnswers(el, evaluation, noteScan, text, from, plugin.settings.data.math.typesetAnswers) : null
+		const leftOff = Math.max(from ?? -1, end ?? -1)
+		if (rendering && leftOff >= 0) answerRunEnds.set(rendering, leftOff)
+		if (!showValues) return
 		const places = noteScan ? bracePlaces(noteScan) : null
 		const braces: SourceBraces = {
 			braces: places?.inPlace ?? null,
@@ -130,6 +145,100 @@ function showWithoutPlace(
 		}
 		replaceReferences(el, service, evaluation, braces, ctx.sourcePath)
 		replaceFootnotes(el, service, evaluation, places, true, ctx.sourcePath)
+	})
+}
+
+/** By rendering (an embed or hover preview), the last of its sections' work on the note's text (`inTurn`). */
+const turns = new WeakMap<object, Promise<void>>()
+
+/**
+ * Runs a section's work on its note's text after its rendering's earlier sections' work: sections render in
+ * order, but the note's text reaches each later, so without this one could pair its answers before an
+ * earlier section moved the run on (`answerRunEnds`). Without a rendering, at once.
+ * @returns the step's own promise: its error reaches the caller (Obsidian), not the sections after it
+ */
+function inTurn(rendering: object | null, step: () => Promise<void>): Promise<void> {
+	if (!rendering) return step()
+	// (The earlier step's error was its own caller's to report; here it only must not stop this one.)
+	const turn = (turns.get(rendering) ?? Promise.resolve()).catch(() => undefined).then(step)
+	turns.set(rendering, turn)
+	return turn
+}
+
+/**
+ * By rendering (an embed or hover preview), where in its note the last answer shown ended: a later section's
+ * answers are looked for after it (see `embedAnswers`).
+ */
+const answerRunEnds = new WeakMap<object, number>()
+
+/**
+ * @description Answers in a section with no place in its note (an embed, a hover preview): the embedded
+ * note's own answers, worked out with its own variables (`evaluation`), shown read-only as on its page. The
+ * section's calculations, formulas, maths and code are paired in order with the note's answers from `from`
+ * on, by their text where they have one. With no place known (`from` null) only a calculation or formula
+ * whose text answers the same wherever it is in the note is shown, and no maths: a wrong answer beside a
+ * calculation is worse than none.
+ * @param evaluation - the embedded note's evaluation
+ * @param text - the embedded note's text
+ * @param from - where in the note the section starts, or its rendering's earlier answers ended; null when unknown
+ * @returns where in the note the last answer shown here ends, or null when none was shown
+ */
+function embedAnswers(el: HTMLElement, evaluation: Evaluation, noteScan: Scan, text: string, from: number | null, mode: TypesetMode): number | null {
+	const after = evaluation.answers.filter(({ query }) => query.start >= (from ?? 0))
+	const answers = from === null ? sameEverywhere(after) : after
+	if (!answers.length) return null
+	let end: number | null = null
+	const shown = (answer: Answer) => {
+		end = Math.max(end ?? 0, answer.query.end)
+	}
+	if (from !== null) embedMathsAnswers(el, noteScan, answers.filter(({ query }) => query.latex && !query.written), mode, shown)
+	const inText = answers.filter(({ query }) => !query.inCode && !query.latex)
+	const lines = renderedLines(el, skipSelector)
+	applyEdits(lines, [
+		...calculationAnswers(lines, inText.filter(({ query }) => !query.written && !query.withEquals), mode, shown),
+		...formulaAnswers(lines, inText.filter(({ query }) => query.formula), mode, shown)
+	])
+	addCodeAnswers(el, answers.filter(({ query }) => query.inCode && !query.written), text, shown)
+	return end
+}
+
+/** The answers whose calculation, wherever else the note writes it, answers the same (as shown). */
+function sameEverywhere(answers: Answer[]): Answer[] {
+	const byExpression = new Map<string, Set<string | null>>()
+	for (const answer of answers) {
+		const key = answer.query.expression
+		byExpression.set(key, (byExpression.get(key) ?? new Set()).add('error' in answer.result && answer.result.job ? `pending ${answer.query.start}` : answerText(answer)))
+	}
+	return answers.filter((answer) => byExpression.get(answer.query.expression)?.size === 1)
+}
+
+/**
+ * Answers to maths in a section with no place in its note (`embedAnswers`): its drawn maths asking for one
+ * (an `=` after it, nothing more on its line) paired in order with the note's maths answers from the
+ * section's place on, which the page draws in that order.
+ * @param answers - the note's answers to maths regions from the section's place on, in order
+ * @param shown - told of each answer shown
+ */
+function embedMathsAnswers(el: HTMLElement, noteScan: Scan, answers: Answer[], mode: TypesetMode, shown: (answer: Answer) => void) {
+	if (!answers.length) return
+	const asking = [...el.querySelectorAll('.math')]
+		// (The section itself sits in its embed: only maths, or an embed, inside it makes maths another's.)
+		.filter((maths) => {
+			const outer = maths.parentElement?.closest('.math, .internal-embed, .markdown-embed')
+			return !outer || !el.contains(outer)
+		})
+		.map((maths) => maths.nextSibling)
+		.filter((after): after is Text => after?.nodeType === 3 && asksAfterMaths.test((after as Text).data))
+	// (Only maths regions ask, so a region's answer is the one whose query starts at it.)
+	const regions = new Set((noteScan.maths ?? []).map((region) => region.from))
+	const ordered = answers.filter(({ query }) => regions.has(query.start))
+	asking.forEach((node, i) => {
+		const answer = ordered[i]
+		if (!answer) return
+		const line: RenderedLine = { text: node.data, parts: [{ node, start: 0, offset: 0, length: node.data.length }] }
+		const at = node.data.indexOf('=') + 1
+		applyEdits([line], answerAfterEquals(answer, mode).map((insert) => ({ line, at, insert })))
+		shown(answer)
 	})
 }
 
@@ -152,8 +261,9 @@ const endsWithEquals = /=\s*(?:\*\*|__)?\s*$/
  * one. A calculation Markdown formats (`2*3*4 =`, italics in the middle) is still found, as the line is
  * read across its elements. Rendering trims spaces (table cells always), so a space is always put between
  * the `=` and the answer.
+ * @param onPlaced - told of each answer placed (`embedAnswers` follows its run by them)
  */
-function calculationAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetMode): LineEdit[] {
+function calculationAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetMode, onPlaced?: (answer: Answer) => void): LineEdit[] {
 	const edits: LineEdit[] = []
 	let next = 0
 	for (const line of lines) {
@@ -163,6 +273,7 @@ function calculationAnswers(lines: RenderedLine[], answers: Answer[], mode: Type
 		next = index + 1
 		const at = line.text.lastIndexOf('=') + 1
 		for (const insert of answerAfterEquals(answers[index], mode)) edits.push({ line, at, insert })
+		onPlaced?.(answers[index])
 	}
 	return edits
 }
@@ -227,8 +338,9 @@ function answerSpan(answer: Answer, text: string, spacing = '', latex: string | 
  * (` = 147`), and a formula whose answer is an error is marked, with the reason on hover. A formula
  * Markdown formats (`=2*3*4`, rendered `=2<em>3</em>4`) is found across its elements. Must run before
  * references are replaced, while the formula's `{{…}}` is still text.
+ * @param onPlaced - told of each formula found on the page (`embedAnswers` follows its run by them)
  */
-function formulaAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetMode): LineEdit[] {
+function formulaAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetMode, onPlaced?: (answer: Answer) => void): LineEdit[] {
 	const edits: LineEdit[] = []
 	// Where the previous formula ended: formulas are found in order, each one moving the search on,
 	// whether it gets an answer here or not.
@@ -253,6 +365,7 @@ function formulaAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetM
 		const [start, end] = match.found
 		index = match.at
 		from = end
+		onPlaced?.(answer)
 		const line = lines[match.at]
 		// An answer still being worked out is no error: it shows where its answer will.
 		if ('error' in result && result.job) {
@@ -286,8 +399,9 @@ function formulaAnswers(lines: RenderedLine[], answers: Answer[], mode: TypesetM
  * them without the markers), so a code block with a language, or a block without answers, is passed by.
  * @param answers - the section's answers in code blocks, in order
  * @param noteText - the note's text, which the answers' places are in
+ * @param onPlaced - told of each answer placed (`embedAnswers` follows its run by them)
  */
-function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
+function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string, onPlaced?: (answer: Answer) => void) {
 	if (!answers.length) return
 	const blocks = [...el.querySelectorAll('pre > code')]
 		.filter((code) => {
@@ -322,7 +436,10 @@ function addCodeAnswers(el: HTMLElement, answers: Answer[], noteText: string) {
 			const notice = answerNotice(answer)
 			const place = placeIn(blocks[index], answer)
 			const insert = text !== null ? answerSpan(answer, text) : notice !== null ? noticeSpan(answer, notice) : pendingAnswerElement(answer)
-			if (insert && place) edits.push({ ...place, insert })
+			if (insert && place) {
+				edits.push({ ...place, insert })
+				onPlaced?.(answer)
+			}
 		}
 		applyEdits(blocks[index], edits)
 	}
