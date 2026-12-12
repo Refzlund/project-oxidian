@@ -29,6 +29,10 @@ const REMOVING = 'device-removing';
 const USED = 'device-used';
 const TO_DOWNLOAD = 'device-to-download';
 const STALE_HEADS = 'device-stale-heads';
+/** Store key: placeholders moved in the vault whose rename the server doesn't have yet ({ file id, its path there }). */
+const PLACEHOLDER_MOVES = 'placeholder-moves';
+/** Obsidian's own trash folder: a placeholder moved there was deleted, never moved. */
+const TRASH = '.trash/';
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
 const NOTE_HEADS_SERVER = '0.1.29';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
@@ -38,10 +42,15 @@ const DAY_MS = 86_400_000;
 
 const noPieces = async function* (): AsyncIterable<Uint8Array> {};
 
-/** A record after its file was renamed on the server: a placeholder keeps the server's new version apart. */
+/**
+ * A record after its file was renamed on the server: a placeholder keeps the server's new version apart.
+ * → GOTCHA: a placeholder keeps its own recorded time and size, never the disk's: the file may have been written into
+ *   since it moved (offline, before the rename went up), and taking the disk's would record that edit as an untouched
+ *   placeholder, so it would never be read, and the next change from elsewhere would overwrite it.
+ */
 function movedRecord(rec: TreeRecord, path: string, version: number, stat: { mtime: number; size: number } | null): TreeRecord {
-	const disk = { path, mtime: stat?.mtime ?? rec.mtime, size: stat?.size ?? rec.size };
-	return rec.placeholder ? { ...rec, ...disk, placeholder: { ...rec.placeholder, version } } : { ...rec, ...disk, version };
+	if (rec.placeholder) return { ...rec, path, placeholder: { ...rec.placeholder, version } };
+	return { ...rec, path, mtime: stat?.mtime ?? rec.mtime, size: stat?.size ?? rec.size, version };
 }
 
 /** What choosing what this device keeps did. */
@@ -115,7 +124,8 @@ export class SyncEngine {
 			ports.store,
 			this.conn,
 			clock,
-			(fileId) => this.enqueue(() => writeNote(this.ctx, fileId)),
+			// A placeholder's note isn't written out by a late remote change: only its download writes it.
+			(fileId) => this.enqueue(async () => (this.tree.byFile(fileId)?.placeholder && !this.fetching.has(fileId) ? undefined : writeNote(this.ctx, fileId))),
 			ports.presence ?? { name: ports.device.deviceId, color: '#7c3aed' }
 		);
 		if (ports.liveBatchMs !== undefined) {
@@ -296,6 +306,9 @@ export class SyncEngine {
 				const target = classify(this.ctx, dest);
 				if (syncs(target) && (target === 'note') === (rec.kind === 'note')) moves.push({ fileId: rec.fileId, version: rec.placeholder?.version ?? rec.version, rec, to: dest });
 			}
+			// Placeholders move here first, written down (see movePlaceholderHere): offline, the scan mustn't take
+			// them for deleted files and new ones.
+			for (const m of moves) if (m.rec?.placeholder) await this.movePlaceholderHere(m.rec, m.to);
 			// This device's choices move with the folder, and so do the files it doesn't keep: they aren't on this
 			// disk, but leaving them on the server at the old place would split the folder for everyone else.
 			const skipsHere = this.modes.some((m) => m.mode === 'skip' && (within(m.path, from) || within(from, m.path)));
@@ -331,6 +344,7 @@ export class SyncEngine {
 					if (!result.ok || !rec) continue;
 					const stat = await this.ports.fs.stat(dest);
 					await this.tree.set(movedRecord(rec, dest, result.version, stat));
+					if (rec.placeholder) await this.ports.store.set(PLACEHOLDER_MOVES, (await this.placeholderMoves()).filter((x) => x.fileId !== rec.fileId));
 				}
 			}
 			for (const m of moves) if (m.rec) await this.syncPath(m.to);
@@ -379,13 +393,12 @@ export class SyncEngine {
 				await this.syncPath(to);
 				return;
 			}
-			// Refused (a read-only shared file): a placeholder goes back where it was, never up as a new file.
-			const refused = await this.sendRename(rec, to);
-			if (refused && rec.placeholder && !(await this.ports.fs.stat(from))) {
-				await this.ports.fs.rename(to, from);
-				this.events.emit('refused', { path: to, code: refused });
-				return;
-			}
+			if (rec.placeholder) {
+				// Written down and moved here first, so a write to it before the server has the rename (offline) is
+				// an edit of this placeholder, never a new file next to a deleted one.
+				await this.movePlaceholderHere(rec, to);
+				await this.resendPlaceholderMoves();
+			} else await this.sendRename(rec, to);
 			await this.syncPath(to);
 		});
 	}
@@ -394,8 +407,9 @@ export class SyncEngine {
 	private async sendRename(rec: TreeRecord, to: string): Promise<ErrorCode | null> {
 		const [result] = await this.api.commit([{ op: 'rename', fileId: rec.fileId, to, base: rec.placeholder?.version ?? rec.version }]);
 		if (!result.ok) return result.code;
-		const stat = await this.ports.fs.stat(to);
-		const moved = movedRecord(rec, to, result.version, stat);
+		// The record as it is now (downloaded or re-recorded meanwhile, perhaps), moved.
+		const now = this.tree.byFile(rec.fileId) ?? rec;
+		const moved = movedRecord({ ...now, path: rec.path }, to, result.version, await this.ports.fs.stat(to));
 		await this.tree.set(moved);
 		await this.wantWholeIfKept(moved);
 		return null;
@@ -403,19 +417,76 @@ export class SyncEngine {
 
 	/**
 	 * A placeholder whose disk file was moved to \`at\` downloads there: put back at its own path, downloaded, and
-	 * moved again. Offline it stays a placeholder, and neither path is sent: the missing placeholder waits for the
-	 * scan, which pairs it with this file again (`movedPlaceholderFor`) and tries once more.
+	 * moved again. Offline it stays a placeholder, and neither path is sent: the scan pairs the two again on the next
+	 * pass (`sortOutPlaceholders`) and tries once more.
 	 */
 	private async bringDownInPlace(rec: TreeRecord, at: string): Promise<void> {
 		if (await this.ports.fs.stat(rec.path)) return;
+		// Reachable first: offline nothing is moved (Obsidian reports every rename back, and a move undone and redone
+		// on each report would loop until the network returns).
+		try {
+			await this.api.file(rec.fileId);
+		} catch (e) {
+			if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: at });
+			return;
+		}
 		await this.ports.fs.rename(at, rec.path);
 		try {
 			await this.downloadPlaceholder(rec);
-		} catch {
-			// Offline or refused: left a placeholder, tried again by the scan (see the comment above).
+		} catch (e) {
+			// Offline: left a placeholder, tried again by the scan (see the comment above). Anything else is reported,
+			// so a file that keeps waiting doesn't do so silently.
+			if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path: at });
 		} finally {
 			if (!(await this.ports.fs.stat(at))) await this.ports.fs.rename(rec.path, at);
 		}
+	}
+
+	private async placeholderMoves(): Promise<{ fileId: string; from: string }[]> {
+		return (await this.ports.store.get<{ fileId: string; from: string }[]>(PLACEHOLDER_MOVES)) ?? [];
+	}
+
+	/**
+	 * A placeholder moved in the vault: its record moves to `to` now, and the move is written down (with its path on
+	 * the server) until the server has it. `resendPlaceholderMoves` sends it, now and at the start of each pass.
+	 */
+	private async movePlaceholderHere(rec: TreeRecord, to: string): Promise<void> {
+		const moves = await this.placeholderMoves();
+		if (!moves.some((m) => m.fileId === rec.fileId)) await this.ports.store.set(PLACEHOLDER_MOVES, [...moves, { fileId: rec.fileId, from: rec.path }]);
+		// Its own time and size (see movedRecord): a write since the move is then read as one.
+		await this.tree.set({ ...rec, path: to });
+	}
+
+	/**
+	 * Sends the placeholder moves the server doesn't have yet. Each goes to wherever the placeholder is now (moved
+	 * twice offline: one rename). Refused (a read-only shared file): it goes back to its path on the server. Stops at
+	 * the first that can't be sent (offline); the scan then leaves those paths alone.
+	 */
+	private async resendPlaceholderMoves(): Promise<void> {
+		for (const m of await this.placeholderMoves()) {
+			// Downloaded since (opened before the move went up): still this device's move to send.
+			const rec = this.tree.byFile(m.fileId);
+			if (rec && rec.path !== m.from) {
+				let refused: ErrorCode | null;
+				try {
+					refused = await this.sendRename({ ...rec, path: m.from }, rec.path);
+				} catch {
+					return;
+				}
+				if (refused) {
+					// Deleted here since: nothing to put back (the delete goes its own way).
+					if ((await this.ports.fs.stat(rec.path)) && !(await this.ports.fs.stat(m.from))) await this.ports.fs.rename(rec.path, m.from);
+					await this.tree.set({ ...rec, path: m.from });
+					this.events.emit('refused', { path: rec.path, code: refused });
+				}
+			}
+			await this.ports.store.set(PLACEHOLDER_MOVES, (await this.placeholderMoves()).filter((x) => x.fileId !== m.fileId));
+		}
+	}
+
+	/** Whether a placeholder's move is written down and not yet on the server. */
+	private async moveWaiting(fileId: string): Promise<boolean> {
+		return (await this.placeholderMoves()).some((m) => m.fileId === fileId);
 	}
 
 	/**
@@ -431,18 +502,26 @@ export class SyncEngine {
 	 *   doesn't sync): the real content is downloaded into it first, then it syncs as an ordinary file.
 	 * - **restored:** still ambiguous (identical placeholders moved and renamed in one go): put back where they were.
 	 *   They are byte for byte the same, so undoing the move loses nothing, where a guess could swap two files.
-	 * Missing placeholders that are none of these are real deletes.
+	 * - **rewritten:** a new file with the same name and the same non-empty content but not the same time, at a path
+	 *   that syncs: as likely as not a move by copying and deleting. The missing placeholder is written again at its
+	 *   own path rather than deleted, and the new file is new.
+	 * Missing placeholders that are none of these are real deletes. Files in Obsidian's `.trash` are never any of
+	 * them: a placeholder moved there was deleted.
+	 *
+	 * → GOTCHA: this is a guess, made only for moves the vault didn't report. Moves Obsidian reports are written
+	 *   down and win (`movePlaceholderHere`). A move made outside Obsidian that also changes the file before the
+	 *   next pass (a git checkout with edits) still reads as a delete plus a new file.
 	 */
 	private async sortOutPlaceholders(
 		gone: TreeRecord[],
 		entries: { path: string; size: number; mtime: number }[]
-	): Promise<{ moved: Map<TreeRecord, string>; carried: Map<TreeRecord, string>; restored: Map<TreeRecord, string> }> {
-		const result = { moved: new Map<TreeRecord, string>(), carried: new Map<TreeRecord, string>(), restored: new Map<TreeRecord, string>() };
+	): Promise<{ moved: Map<TreeRecord, string>; carried: Map<TreeRecord, string>; restored: Map<TreeRecord, string>; rewritten: Set<TreeRecord> }> {
+		const result = { moved: new Map<TreeRecord, string>(), carried: new Map<TreeRecord, string>(), restored: new Map<TreeRecord, string>(), rewritten: new Set<TreeRecord>() };
 		let lost = gone.filter((r) => r.placeholder);
 		if (!lost.length) return result;
+		const fresh = entries.filter((e) => !this.tree.get(e.path) && !e.path.startsWith(TRASH));
 		let found: { path: string; recs: TreeRecord[] }[] = [];
-		for (const e of entries) {
-			if (this.tree.get(e.path)) continue;
+		for (const e of fresh) {
 			const recs = await this.samePlaceholders(e.path, e, lost);
 			if (recs.length) found.push({ path: e.path, recs });
 		}
@@ -470,6 +549,21 @@ export class SyncEngine {
 			if (!place) continue;
 			result.restored.set(r, place.path);
 			found = found.filter((f) => f !== place);
+			lost = lost.filter((x) => x !== r);
+		}
+
+		// Only what a copy-and-delete leaves: the same file name, a path that syncs, and content (an empty placeholder
+		// can't be told from any empty file, so an empty one missing is a delete).
+		const used = new Set([...result.moved.values(), ...result.carried.values(), ...result.restored.values()]);
+		for (const r of lost) {
+			if (r.size === 0) continue;
+			for (const e of fresh) {
+				if (used.has(e.path) || e.size !== r.size || name(e.path) !== name(r.path) || !syncs(classify(this.ctx, e.path))) continue;
+				if ((await this.samePlaceholders(e.path, { size: e.size, mtime: r.mtime }, [r])).length) {
+					result.rewritten.add(r);
+					break;
+				}
+			}
 		}
 		return result;
 	}
@@ -938,6 +1032,8 @@ export class SyncEngine {
 	 * file: downloaded over the empty placeholder.
 	 */
 	private async downloadPlaceholder(rec: TreeRecord): Promise<void> {
+		// A move of it waiting to go up goes first, so the server and this device agree where it is.
+		if (await this.moveWaiting(rec.fileId)) await this.resendPlaceholderMoves();
 		const remote = await this.api.file(rec.fileId);
 		this.fetching.add(rec.fileId);
 		try {
@@ -948,6 +1044,7 @@ export class SyncEngine {
 				await this.notes.sync(rec.fileId);
 				await this.bodyUnderWrittenPlaceholder(rec);
 				await writeNote(this.ctx, rec.fileId, remote);
+				await this.ports.store.delete(`spliced:${rec.fileId}`);
 			} else {
 				await syncBlob(this.ctx, rec.path, remote);
 			}
@@ -972,10 +1069,11 @@ export class SyncEngine {
 		const head = frontmatterBlock(disk);
 		const added = disk.slice(head.length);
 		// Already put back by an earlier try whose merge didn't finish: not again (the body would be doubled).
-		if (body && added.startsWith(body)) return;
+		if (await this.ports.store.get<boolean>(`spliced:${rec.fileId}`)) return;
 		// A line added after a body without a final line break starts a line of its own, not glued onto the last
 		// (the agreed text keeps the server's body as it is, so the merge reads the break as the person's).
 		const joint = added && body && !body.endsWith('\n') ? '\n' : '';
+		await this.ports.store.set(`spliced:${rec.fileId}`, true);
 		await this.ports.fs.writeText(rec.path, head + body + joint + added);
 		await this.ports.store.set(`text:${rec.fileId}`, placed + body);
 	}
@@ -1291,6 +1389,7 @@ export class SyncEngine {
 		for (const path of this.ctx.staging!.takeLeft()) if (!(await this.look(path)).code) await this.ctx.staging!.settled(path);
 		await this.placeStagedPlugins();
 		await this.resendFolderMoves();
+		await this.resendPlaceholderMoves();
 		await this.scan();
 		await this.notes.flush();
 		// The first pass of a device that joined that read the whole log and looked at every file: from now on its
@@ -1428,6 +1527,9 @@ export class SyncEngine {
 		if (!this.tree.byFile(file.fileId) && modeFor(file.path, this.modes) === 'skip') return;
 		// On demand: a placeholder follows the server's file without fetching it; a file this device doesn't have
 		// arrives as a placeholder. Unless it's being downloaded right now (`fetching`).
+		// Moved here and not sent yet: this device's move wins, and goes up at the next pass.
+		const mine = this.tree.byFile(file.fileId);
+		if (mine && !file.deleted && mine.path !== file.path && (await this.moveWaiting(file.fileId))) return this.apply({ ...entry, file: { ...file, path: mine.path } } as LogEntry);
 		if (!this.fetching.has(file.fileId)) {
 			const held = this.tree.byFile(file.fileId);
 			if (held?.placeholder) return this.followPlaceholder(held, file, entry.action === 'note');
@@ -1562,12 +1664,21 @@ export class SyncEngine {
 		let gone = this.tree.all().filter((r) => !onDisk.has(r.path));
 		const sorted = await this.sortOutPlaceholders(gone, entries);
 		// A move the server refuses (a read-only shared file) is undone, like one that can't be told apart.
-		for (const [rec, to] of sorted.moved) if (await this.sendRename(rec, to)) sorted.restored.set(rec, to);
+		for (const [rec, to] of sorted.moved) {
+			const refused = await this.sendRename(rec, to);
+			if (!refused) continue;
+			sorted.restored.set(rec, to);
+			this.events.emit('refused', { path: to, code: refused });
+		}
+		for (const rec of sorted.rewritten) {
+			const head = rec.kind === 'note' ? ((await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '') : '';
+			await this.writePlaceholder(rec.path, rec.fileId, rec.kind, head, rec.placeholder!);
+		}
 		for (const [rec, from] of sorted.restored) if (!(await this.ports.fs.stat(rec.path))) await this.ports.fs.rename(from, rec.path);
 		for (const [rec, to] of sorted.carried) await this.bringDownInPlace(rec, to);
 		// Carried and still a placeholder (offline): neither half is sent; the next scan tries again.
 		const waiting = (r: TreeRecord) => sorted.carried.has(r) && !!this.tree.byFile(r.fileId)?.placeholder;
-		gone = gone.filter((r) => !sorted.moved.has(r) && !sorted.restored.has(r) && !waiting(r));
+		gone = gone.filter((r) => !sorted.moved.has(r) && !sorted.restored.has(r) && !sorted.rewritten.has(r) && !waiting(r));
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
 		const braked = !this.deletesAllowed && brakeTripped(gone.length, this.tree.size, LIMITS.deleteBrakeShare, LIMITS.deleteBrakeMin);
 		this.deletesAllowed = false;

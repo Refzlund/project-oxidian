@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { SyncError } from '@oxidian/protocol';
 import { offline, online, World, type TestDevice } from './harness';
 
 /**
@@ -24,6 +25,27 @@ afterAll(() => world.stop());
 
 const has = (d: TestDevice, path: string) => d.fs.files.has(path);
 const placeholder = (path: string) => phone.engine.placeholderOf(path);
+/**
+ * Runs `act` with the phone unable to reach the server (its calls fail as the network does), then lets one pass try
+ * and fail, then reconnects. The engine stays running, as the plugin does offline.
+ */
+async function offlineWhile(act: () => Promise<void>): Promise<void> {
+	const api = phone.engine.api as unknown as Record<string, unknown>;
+	const real = new Map<string, unknown>();
+	for (const name of ['file', 'commit', 'snapshot', 'noteHeads', 'noteLayout', 'changes', 'noteState', 'noteUpdate']) {
+		real.set(name, api[name]);
+		api[name] = async () => {
+			throw new SyncError('network');
+		};
+	}
+	try {
+		await act();
+		await phone.engine.syncNow().catch(() => {});
+	} finally {
+		for (const [name, fn] of real) api[name] = fn;
+	}
+}
+
 /** A file's entry on a test disk, to set its modified time as a real disk would have it. */
 const mtimeOf = (d: TestDevice, path: string) => d.fs.files.get(path)!;
 const conflicts = (d: TestDevice) => [...d.fs.files.keys()].filter((p) => p.includes('(conflict'));
@@ -109,6 +131,8 @@ describe('placeholders moved outside Obsidian', () => {
 		phone.engine.fileDeleted('Lib/old.md');
 		phone.fs.put('Lib/Meeting.md', '');
 		phone.engine.fileChanged('Lib/Meeting.md');
+		// The engine sees it empty first, as when Obsidian makes a new note.
+		await Bun.sleep(50);
 		phone.fs.put('Lib/Meeting.md', 'my meeting notes\n');
 		phone.engine.fileChanged('Lib/Meeting.md');
 		await world.settle();
@@ -127,7 +151,136 @@ describe('placeholders moved outside Obsidian', () => {
 		phone.engine.fileChanged('Lib/Daily 2.md');
 		await world.settle();
 		expect(laptop.fs.text('Lib/Daily 2.md')).toBe('---\ntype: daily\n---\n');
+		// Obsidian reported the new note, so it went up as one before the scan: the delete is a delete.
 		expect(has(laptop, 'Lib/Daily 1.md')).toBe(false);
+	});
+
+	test('moved by a copy and a delete (a fresh modified time): the original comes back, its body kept', async () => {
+		laptop.fs.put('Lib/q.md', '---\nk: q\n---\nbody of q\n');
+		await world.settle();
+		phone.fs.put('Lib/Moved/q.md', phone.fs.text('Lib/q.md')!);
+		phone.fs.files.delete('Lib/q.md');
+		await world.settle();
+		expect(laptop.fs.text('Lib/q.md')).toBe('---\nk: q\n---\nbody of q\n');
+		expect(placeholder('Lib/q.md')).not.toBeNull();
+	});
+
+	test('an image placeholder deleted into .trash is deleted, not moved back', async () => {
+		laptop.fs.put('Lib/Pics/c.png', 'PNG image c');
+		await world.settle();
+		await phone.fs.rename('Lib/Pics/c.png', '.trash/c.png');
+		await world.settle();
+		expect(has(laptop, 'Lib/Pics/c.png')).toBe(false);
+		expect(has(phone, 'Lib/Pics/c.png')).toBe(false);
+	});
+
+	test('moved in Obsidian offline, then written into: the body is kept and the line merges', async () => {
+		laptop.fs.put('Lib/plan.md', '---\nk: p\n---\nbody of plan\n');
+		await world.settle();
+		await offlineWhile(async () => {
+			// Meanwhile the laptop changes its properties: that reaches the phone before its own move goes up.
+			laptop.fs.put('Lib/plan.md', '---\nk: p2\n---\nbody of plan\n');
+			await laptop.engine.syncNow();
+			await phone.fs.rename('Lib/plan.md', 'Lib/Work/plan.md');
+			phone.engine.fileRenamed('Lib/plan.md', 'Lib/Work/plan.md');
+			await phone.engine.syncNow().catch(() => {});
+			phone.fs.put('Lib/Work/plan.md', '---\nk: p\n---\nadded on the phone\n');
+			phone.engine.fileChanged('Lib/Work/plan.md');
+			// Written a while before the phone is back online, as on a real trip (not within the seconds a fresh
+			// write is still checked by content).
+			mtimeOf(phone, 'Lib/Work/plan.md').mtime -= 5000;
+		});
+		await world.settle();
+		expect(laptop.fs.text('Lib/Work/plan.md')).toBe('---\nk: p2\n---\nbody of plan\nadded on the phone\n');
+		expect(has(laptop, 'Lib/plan.md')).toBe(false);
+	});
+
+	test('archived in Obsidian offline and a fresh note started at the old path: two notes, nothing merged', async () => {
+		laptop.fs.put('Lib/In3.md', '---\ntype: inbox\n---\n- old item\n');
+		await world.settle();
+		await offlineWhile(async () => {
+			// Meanwhile the laptop adds to it: that change reaches the phone before its own move goes up.
+			laptop.fs.put('Lib/In3.md', '---\ntype: inbox\n---\n- old item\n- from the laptop\n');
+			await laptop.engine.syncNow();
+			await phone.fs.rename('Lib/In3.md', 'Lib/Archive/In3 old.md');
+			phone.engine.fileRenamed('Lib/In3.md', 'Lib/Archive/In3 old.md');
+			phone.fs.put('Lib/In3.md', '---\ntype: inbox\n---\n- fresh item\n');
+			phone.engine.fileChanged('Lib/In3.md');
+		});
+		await world.settle();
+		expect(laptop.fs.text('Lib/Archive/In3 old.md')).toBe('---\ntype: inbox\n---\n- old item\n- from the laptop\n');
+		expect(placeholder('Lib/Archive/In3 old.md')).not.toBeNull();
+		expect(laptop.fs.text('Lib/In3.md')).toBe('---\ntype: inbox\n---\n- fresh item\n');
+	});
+
+	test('a folder renamed in Obsidian offline, a placeholder in it rewritten by the link updater: body kept', async () => {
+		laptop.fs.put('Lib/Proj/task.md', '---\nup: "[[Lib/Proj/index]]"\n---\nbody of task\n');
+		await world.settle();
+		await offlineWhile(async () => {
+			await phone.fs.rename('Lib/Proj/task.md', 'Lib/Done/task.md');
+			// Only the folder's event: the engine moves what's inside with it.
+			phone.engine.folderRenamed('Lib/Proj', 'Lib/Done');
+			await phone.engine.syncNow().catch(() => {});
+			phone.fs.put('Lib/Done/task.md', '---\nup: "[[Lib/Done/index]]"\n---\n');
+			phone.engine.fileChanged('Lib/Done/task.md');
+			mtimeOf(phone, 'Lib/Done/task.md').mtime -= 5000;
+		});
+		await world.settle();
+		expect(laptop.fs.text('Lib/Done/task.md')).toBe('---\nup: "[[Lib/Done/index]]"\n---\nbody of task\n');
+		expect(has(laptop, 'Lib/Proj/task.md')).toBe(false);
+	});
+
+	test('moved offline and opened right after reconnecting: the move still goes up, and stays', async () => {
+		laptop.fs.put('Lib/Open.md', '---\nk: o1\n---\nbody of open\n');
+		await world.settle();
+		await offlineWhile(async () => {
+			await phone.fs.rename('Lib/Open.md', 'Lib/Filed/Open.md');
+			phone.engine.fileRenamed('Lib/Open.md', 'Lib/Filed/Open.md');
+		});
+		// Opened before the next pass sends the move.
+		expect(await phone.engine.downloadNow('Lib/Filed/Open.md')).toBe(true);
+		laptop.fs.put('Lib/Filed/Open.md', '---\nk: o2\n---\nbody of open\n');
+		await world.settle();
+		expect(laptop.fs.text('Lib/Filed/Open.md')).toBe('---\nk: o2\n---\nbody of open\n');
+		expect(phone.fs.text('Lib/Filed/Open.md')).toBe('---\nk: o2\n---\nbody of open\n');
+		expect(has(laptop, 'Lib/Open.md')).toBe(false);
+		expect(has(phone, 'Lib/Open.md')).toBe(false);
+		expect(conflicts(phone)).toEqual([]);
+	});
+
+	test('an unrelated empty file elsewhere never undoes deleting an image placeholder', async () => {
+		laptop.fs.put('Lib/Pics/d.png', 'PNG image d');
+		await world.settle();
+		phone.fs.put('.oxidian/keep', '');
+		phone.fs.put('Lib/Other/d.png', '');
+		phone.fs.files.delete('Lib/Pics/d.png');
+		await world.settle();
+		expect(has(laptop, 'Lib/Pics/d.png')).toBe(false);
+		expect(has(phone, 'Lib/Pics/d.png')).toBe(false);
+	});
+
+	test('a deleted placeholder is deleted even when a file with other name holds the same frontmatter', async () => {
+		laptop.fs.put('Lib/Same A.md', '---\nk: same\n---\nbody of a\n');
+		await world.settle();
+		phone.fs.put('Lib/Same B.md', '---\nk: same\n---\n');
+		phone.fs.files.delete('Lib/Same A.md');
+		await world.settle();
+		expect(has(laptop, 'Lib/Same A.md')).toBe(false);
+		expect(laptop.fs.text('Lib/Same B.md')).toBe('---\nk: same\n---\n');
+	});
+
+	test('an image placeholder moved in Obsidian offline and then replaced: moved, and the new image goes up', async () => {
+		laptop.fs.put('Lib/Pics/e.png', 'PNG image e');
+		await world.settle();
+		await offlineWhile(async () => {
+			await phone.fs.rename('Lib/Pics/e.png', 'Lib/Pics/Kept/e.png');
+			phone.engine.fileRenamed('Lib/Pics/e.png', 'Lib/Pics/Kept/e.png');
+			phone.fs.put('Lib/Pics/Kept/e.png', 'PNG image e, redrawn');
+			phone.engine.fileChanged('Lib/Pics/Kept/e.png');
+		});
+		await world.settle();
+		expect(laptop.fs.text('Lib/Pics/Kept/e.png')).toBe('PNG image e, redrawn');
+		expect(has(laptop, 'Lib/Pics/e.png')).toBe(false);
 	});
 
 	test('a note placeholder renamed to .txt outside Obsidian carries its real text', async () => {
@@ -142,20 +295,26 @@ describe('placeholders moved outside Obsidian', () => {
 	test('renamed to .txt in Obsidian while offline: nothing is sent until it can carry its real text', async () => {
 		laptop.fs.put('Lib/o.md', '---\nk: o\n---\nbody of o\n');
 		await world.settle();
-		// Offline: the server can't be reached for the download or a commit.
-		const api = phone.engine.api as unknown as Record<'file' | 'commit', (...a: unknown[]) => Promise<unknown>>;
-		const real = { file: api.file, commit: api.commit };
-		api.file = api.commit = async () => {
-			throw new TypeError('fetch failed');
+		// Obsidian reports every rename back, sync's own too: sync mustn't keep moving it while it can't download.
+		const fs = phone.fs as unknown as { rename: (a: string, b: string) => Promise<void> };
+		const rename = fs.rename.bind(phone.fs);
+		let renames = 0;
+		fs.rename = async (a, b) => {
+			renames++;
+			await rename(a, b);
+			phone.engine.fileRenamed(a, b);
 		};
 		try {
-			await phone.fs.rename('Lib/o.md', 'Lib/o.txt');
-			phone.engine.fileRenamed('Lib/o.md', 'Lib/o.txt');
-			await phone.engine.syncNow().catch(() => {});
-			expect(laptop.fs.text('Lib/o.md')).toBe('---\nk: o\n---\nbody of o\n');
+			await offlineWhile(async () => {
+				await rename('Lib/o.md', 'Lib/o.txt');
+				phone.engine.fileRenamed('Lib/o.md', 'Lib/o.txt');
+				await Bun.sleep(100);
+			});
+			expect(renames).toBeLessThanOrEqual(2);
 		} finally {
-			Object.assign(api, real);
+			fs.rename = rename;
 		}
+		expect(laptop.fs.text('Lib/o.md')).toBe('---\nk: o\n---\nbody of o\n');
 		await world.settle();
 		expect(laptop.fs.text('Lib/o.txt')).toBe('---\nk: o\n---\nbody of o\n');
 		expect(has(laptop, 'Lib/o.md')).toBe(false);
@@ -274,6 +433,26 @@ describe('downloading', () => {
 			fs.readText = read;
 		}
 		expect(reads).toBe(0);
+	});
+
+	test('a download that fails while writing leaves a placeholder, which later changes elsewhere leave alone', async () => {
+		laptop.fs.put('Lib/Fail.md', '---\nk: f\n---\nbody of fail\n');
+		await world.settle();
+		const fs = phone.fs as unknown as { writeText: (p: string, t: string) => Promise<void> };
+		const write = fs.writeText.bind(phone.fs);
+		fs.writeText = async (p, t) => {
+			if (p === 'Lib/Fail.md') throw new Error('disk full');
+			return write(p, t);
+		};
+		try {
+			expect(await phone.engine.downloadNow('Lib/Fail.md')).toBe(false);
+		} finally {
+			fs.writeText = write;
+		}
+		laptop.fs.put('Lib/Fail.md', '---\nk: f\n---\nbody of fail, edited\n');
+		await world.settle();
+		expect(placeholder('Lib/Fail.md')).not.toBeNull();
+		expect(phone.fs.text('Lib/Fail.md')).toBe('---\nk: f\n---\n');
 	});
 
 	test('a large note (in several segments) downloads without a conflict copy', async () => {

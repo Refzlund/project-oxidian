@@ -7,19 +7,19 @@
     (b) the address the browser downloaded it from, kept in the file's `Zone.Identifier` stream;
     (c) the person's own copy of the link, read from the clipboard when they say it's there.
 
-    → NOTE (c) reads the clipboard rather than showing a text box: Windows has no ready-made input dialog,
-      and "copy the link you were sent, then click OK" is one step fewer than copy, paste, OK. The program
-      only looks at the clipboard after that click. In unattended mode the link is `OXIDIAN_SETUP_LINK`.
+    → NOTE (c) reads the clipboard rather than showing a text box: "copy the link you were sent, then click
+      Continue" is one step fewer than copy, paste, Continue. The program only looks at the clipboard after
+      that click (window.rs). In unattended mode the link is `OXIDIAN_SETUP_LINK`.
 */
 
 use std::path::Path;
 
-use crate::failure::{Failure, Result};
+use crate::failure::Result;
 use crate::join::{self, JoinTarget};
 use crate::ui::Ui;
 
 /** @description The join target for this run, from the file name, the download's origin, or the person. */
-pub fn find_join_target(ui: &Ui, exe: &Path) -> Result<JoinTarget> {
+pub fn find_join_target(ui: &dyn Ui, exe: &Path) -> Result<JoinTarget> {
     if let Some(target) = exe.file_name().and_then(|n| join::parse_installer_file_name(&n.to_string_lossy())) {
         return Ok(target);
     }
@@ -42,21 +42,13 @@ fn zone_identifier(exe: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn ask_for_link(ui: &Ui) -> Result<JoinTarget> {
-    if ui.unattended {
-        let link = std::env::var("OXIDIAN_SETUP_LINK").unwrap_or_default();
-        return join::find_join_link(&link).ok_or_else(|| crate::failure::fail("No join link: this file was renamed, and OXIDIAN_SETUP_LINK holds none."));
-    }
-    let mut prompt = "This setup program doesn't know which vault to join: its file was renamed.\n\n\
-        Copy the join link you were sent (it looks like https://…/join/…), then click OK."
-        .to_string();
+/// Asks until the person gives a link (or cancels); unattended, the link comes from `OXIDIAN_SETUP_LINK`.
+fn ask_for_link(ui: &dyn Ui) -> Result<JoinTarget> {
+    let mut again = false;
     loop {
-        if !ui.confirm(&prompt) {
-            return Err(Failure::Cancelled);
-        }
-        if let Some(target) = crate::win::clipboard_text().as_deref().and_then(join::find_join_link) {
+        if let Some(target) = join::find_join_link(&ui.link_text(again)?) {
             return Ok(target);
         }
-        prompt = "The clipboard doesn't hold a join link.\n\nCopy the whole link you were sent (it looks like https://…/join/…), then click OK.".into();
+        again = true;
     }
 }

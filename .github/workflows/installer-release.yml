@@ -80,6 +80,13 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p "$RUNNER_TEMP/dist"
+          # The C runtime is linked in (.cargo/config.toml), so the program starts without the Visual C++
+          # Redistributable. An import of VCRUNTIME*.dll or api-ms-win-crt-*.dll (named in the file as plain
+          # ASCII) would undo that.
+          if grep -aioE 'vcruntime[0-9]*\.dll|api-ms-win-crt-[a-z0-9-]*\.dll' target/release/oxidian-setup.exe; then
+            echo "::error::oxidian-setup.exe imports the C runtime DLLs above; check .cargo/config.toml (+crt-static)."
+            exit 1
+          fi
           cp target/release/oxidian-setup.exe "$RUNNER_TEMP/dist/oxidian-setup.exe"
           sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1 > "$RUNNER_TEMP/dist/version.txt"
           echo "Built oxidian-setup $(cat "$RUNNER_TEMP/dist/version.txt"): $(stat -c %s "$RUNNER_TEMP/dist/oxidian-setup.exe") bytes."

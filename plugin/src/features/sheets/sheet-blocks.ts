@@ -97,6 +97,9 @@ export function turnTableIntoSpreadsheet(editor: Editor) {
 	if (edit) editor.replaceRange(edit.insert, editor.offsetToPos(edit.from), editor.offsetToPos(edit.to))
 }
 
+/** What "Turn into Markdown table" says while a cell's answer is still being worked out. */
+export const answersStillWorking = 'Oxidian: some answers are still being worked out. Turn it into a table once they show.'
+
 /**
  * "Turn into Markdown table" from the editor: the block under the cursor becomes a table of its values,
  * cell looks as marks with their rules in the note's formatting section, as one edit (one undo).
@@ -104,13 +107,16 @@ export function turnTableIntoSpreadsheet(editor: Editor) {
  * @param calculate - a workbook for the block's spreadsheet (its formulas see the note at the block)
  * @param toMarkdown - the spreadsheet's values as a Markdown table, handing out marks for looks through `markersFor` (none: a plain table)
  * @param marks - whether Oxidian's text styles are on; off, the table is plain, with no marks and no section
+ * @returns `waiting`, with nothing written, while a cell waits for a maths answer (`Workbook.waiting`): the
+ *   table would keep `#N/A` for good in its place, and the block, its formula, would be gone
  */
-export function turnBlockIntoTable(editor: Editor, sheetNote: boolean, calculate: (spreadsheet: Spreadsheet, blockFrom: number, noteText: string) => Workbook, toMarkdown: (spreadsheet: Spreadsheet, workbook: Workbook, markersFor: MarkersFor | undefined) => string, marks = true) {
+export function turnBlockIntoTable(editor: Editor, sheetNote: boolean, calculate: (spreadsheet: Spreadsheet, blockFrom: number, noteText: string) => Workbook, toMarkdown: (spreadsheet: Spreadsheet, workbook: Workbook, markersFor: MarkersFor | undefined) => string, marks = true): 'waiting' | undefined {
 	const text = editor.getValue()
 	const block = convertibleBlockAtLine(text, editor.getCursor().line, sheetNote)
 	if (!block?.closed) return
 	const spreadsheet = parseSheet(block.source)
 	const workbook = calculate(spreadsheet, block.from, text)
+	if (workbook.waiting) return 'waiting'
 	const edits = styledTableEdits(text, block.from, block.to, (markersFor) => toMarkdown(spreadsheet, workbook, markersFor), marks)
 	editor.transaction({ changes: edits.map((edit) => ({ from: editor.offsetToPos(edit.from), to: editor.offsetToPos(edit.to), text: edit.insert })) })
 }

@@ -49,6 +49,8 @@ function randomInput(next: () => number): string | undefined {
 		() => undefined,
 		() => String(Math.floor(next() * 6)),
 		() => 'x',
+		// Typed maths, read as the cell's own calculation (`typedValue`).
+		() => `$\\frac{${Math.floor(next() * 6)}}{2}$`,
 		() => `=${cell()}+${cell()}`,
 		() => `=SUM(${range()})`,
 		() => `=SUM(${column()}:${column()})`,

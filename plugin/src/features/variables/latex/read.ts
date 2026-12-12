@@ -24,7 +24,7 @@
 import { greekLetters } from '../../math/notation-symbols'
 import { isUnitProblem, parseUnit } from '../../math/units/unit'
 import { complex } from '../../math/value'
-import type { BinaryOperator, Node } from '../../sheets/engine/parse'
+import { childNodes, type BinaryOperator, type Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
 import { isFunction } from '../spreadsheet-functions'
 import { LatexError, latexTokens, type LatexToken } from './tokens'
@@ -173,6 +173,27 @@ export function readLatex(source: string): LatexReading {
 		if (error instanceof LatexError) return { error: error.message }
 		throw error
 	}
+}
+
+/** The calls calculus reads into, each with the variable it works over as its second argument. */
+const calculusCalls = new Set(['INTEGRAL', 'SUMOF', 'PRODUCTOF', 'LIMIT', 'D'])
+
+/**
+ * The variables the calculus in a formula works over: an integral's, a sum's or a product's index, a limit's,
+ * a derivative's (`x·` where it is bound, `x` where the answer is an expression). Empty when it can't be read.
+ * @example calculusVariables('\\int_0^1 x^2 \\, dx + \\frac{d}{dy} y^3') // Set { 'x·', 'y' }
+ */
+export function calculusVariables(source: string): Set<string> {
+	const names = new Set<string>()
+	const reading = readLatex(source)
+	if ('error' in reading) return names
+	const stack: Node[] = [reading.node]
+	while (stack.length > 0) {
+		const node = stack.pop() as Node
+		if (node.type === 'call' && calculusCalls.has(node.name) && node.args[1]?.type === 'variable') names.add(node.args[1].name)
+		stack.push(...childNodes(node))
+	}
+	return names
 }
 
 /** A unit found after a factor (`LatexReader.unitAhead`): its text, the token after it, and what is left of a number its power split. */
