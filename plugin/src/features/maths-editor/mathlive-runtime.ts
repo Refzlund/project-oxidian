@@ -71,6 +71,9 @@ export interface FieldOptions {
 	readOnly?: boolean
 }
 
+/** The class of a static drawing MathLive couldn't make (`renderStatic`): the formula's LaTeX, as text. */
+export const undrawnClass = 'oxidian-maths-undrawn'
+
 /** The stylesheets the runtime puts into each document that shows maths. */
 export interface RuntimeStyles {
 	/** The fonts' `@font-face` rules (`virtual:mathlive-css`'s `fontCss`). */
@@ -88,8 +91,9 @@ export interface MathRuntime {
 	/** Makes a field for `doc`. Side effect: the first maths in a document adds the stylesheets to it. */
 	createField(doc: Document, options: FieldOptions): MathfieldElement
 	/**
-	 * Draws a formula as static markup (MathLive's own, so a field shows it the same way). Side effect: as
-	 * `createField`, the stylesheets.
+	 * Draws a formula as static markup (MathLive's own, so a field shows it the same way). One MathLive can't
+	 * draw comes back as its LaTeX, as text, with the class `undrawnClass`. Side effect: as `createField`,
+	 * the stylesheets.
 	 */
 	renderStatic(doc: Document, latex: string, display: boolean): HTMLElement
 	/** The stylesheets static maths needs, the fonts as `data:` URLs: for drawing it outside a page (an image). */
@@ -276,6 +280,7 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			} catch (error) {
 				// One formula MathLive can't draw shows its LaTeX; the rest of the note is still drawn.
 				span.textContent = latex
+				span.className = undrawnClass
 				if (!failedDrawings.has(latex)) {
 					failedDrawings.add(latex)
 					console.error('Oxidian: MathLive could not draw a formula; it shows as LaTeX.', latex, error)

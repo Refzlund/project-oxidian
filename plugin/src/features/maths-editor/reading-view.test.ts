@@ -9,6 +9,7 @@ import { useTestDom, window } from './test-dom'
 useTestDom()
 const { drawRenderedMaths, readingViewOrder } = await import('./reading-view')
 const { runtime } = await import('./test-editor')
+const { undrawnClass } = await import('./mathlive-runtime')
 
 /** A rendered section as Obsidian's renderer leaves it, before its post-processors run. */
 function rendered(html: string): HTMLElement {
@@ -29,6 +30,18 @@ describe('rendered Markdown’s maths', () => {
 		// In display style (its limits above and below), not as in a sentence.
 		expect(block.innerHTML).not.toBe(runtime.renderStatic(window.document as unknown as Document, '\\sum_{i=1}^{n} i < 1', false).outerHTML)
 		expect(block.classList.contains('is-loaded')).toBe(true)
+	})
+
+	test('a formula MathLive fails to draw is left to Obsidian’s MathJax, not shown as its LaTeX', () => {
+		const section = rendered('<span class="math math-inline">x^2</span>')
+		const failing = {
+			...runtime,
+			renderStatic: (doc: Document, latex: string) => Object.assign(doc.createElement('span'), { className: undrawnClass, textContent: latex })
+		}
+		drawRenderedMaths(section, failing)
+		const math = section.querySelector<HTMLElement>('.math')!
+		expect(math.classList.contains('is-loaded')).toBe(false)
+		expect(math.querySelector(`.${undrawnClass}`)).toBeNull()
 	})
 
 	test('a formula MathLive can’t carry keeps Obsidian’s drawing', () => {

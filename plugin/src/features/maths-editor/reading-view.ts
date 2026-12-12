@@ -14,10 +14,10 @@
 	  so Obsidian's passes it by. Run after it, Obsidian's would still draw over ours: it collects the
 	  elements at once and draws them later.
 	→ NOTE: formulas MathLive can't carry (`runtime.carries`: comments, definitions, colours…) keep
-	  MathJax's drawing, as they keep Obsidian's in Live Preview.
+	  MathJax's drawing, as they keep Obsidian's in Live Preview; so does one MathLive fails to draw.
 */
 
-import type { MathRuntime } from './mathlive-runtime'
+import { undrawnClass, type MathRuntime } from './mathlive-runtime'
 
 /** Where this post-processor runs among Obsidian's: before its maths (at the default, 0). */
 export const readingViewOrder = -100
@@ -32,7 +32,10 @@ export function drawRenderedMaths(el: HTMLElement, runtime: MathRuntime) {
 	for (const math of el.querySelectorAll<HTMLElement>('.math:not(.is-loaded)')) {
 		const latex = math.textContent ?? ''
 		if (!runtime.carries(latex)) continue
-		math.replaceChildren(runtime.renderStatic(math.ownerDocument, latex, math.classList.contains('math-block')))
+		const drawn = runtime.renderStatic(math.ownerDocument, latex, math.classList.contains('math-block'))
+		// One MathLive can't draw is left to Obsidian's MathJax, which may manage it, rather than shown as LaTeX.
+		if (drawn.classList.contains(undrawnClass)) continue
+		math.replaceChildren(drawn)
 		math.classList.add('is-loaded')
 	}
 }

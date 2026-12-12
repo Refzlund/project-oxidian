@@ -347,13 +347,14 @@ describe('the setting, followed as it changes', () => {
 		expect(editor.leaves[0].view.previewMode.rerender.mock.calls[0]).toEqual([true])
 	})
 
-	test('on at start-up, the editor starts once the workspace is ready, with nothing drawn again', async () => {
+	test('on at start-up, the editor starts once the workspace is ready, and Reading view is drawn again', async () => {
 		const editor = register(true)
 		await editor.settled()
 		expect(editor.plugin.app.workspace.onLayoutReady).toHaveBeenCalledTimes(1)
 		expect(editor.hasEditor()).toBe(true)
 		expect(editor.updateOptions).toHaveBeenCalledTimes(1)
-		expect(editor.redraws()).toEqual([0, 0])
+		// Drawn by Obsidian while MathLive loaded: drawn again, by Oxidian.
+		expect(editor.redraws()).toEqual([1, 0])
 	})
 
 	test('turned off, editors drop it and Reading view is drawn again; on again, without loading twice', async () => {
@@ -362,12 +363,12 @@ describe('the setting, followed as it changes', () => {
 		await editor.turn(false)
 		expect(editor.given).toEqual([])
 		expect(editor.updateOptions).toHaveBeenCalledTimes(2)
-		expect(editor.redraws()).toEqual([1, 0])
+		expect(editor.redraws()).toEqual([2, 0])
 		await editor.turn(true)
 		expect(editor.loads()).toBe(1)
 		expect(editor.hasEditor()).toBe(true)
 		expect(editor.updateOptions).toHaveBeenCalledTimes(3)
-		expect(editor.redraws()).toEqual([2, 0])
+		expect(editor.redraws()).toEqual([3, 0])
 	})
 
 	test('MathLive waits for the workspace to be ready', async () => {
@@ -409,7 +410,25 @@ describe('the setting, followed as it changes', () => {
 		await editor.settled()
 		await editor.turn(true)
 		expect(editor.updateOptions).toHaveBeenCalledTimes(1)
-		expect(editor.redraws()).toEqual([0, 0])
+		expect(editor.redraws()).toEqual([1, 0])
+	})
+
+	test('a failed start is tried again when the setting is next turned on, not on every other change', async () => {
+		const logged = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const options = { fails: true }
+			const editor = register(true, options)
+			await editor.settled()
+			await editor.turn(true)
+			expect(editor.loads()).toBe(1)
+			options.fails = false
+			await editor.turn(false)
+			await editor.turn(true)
+			expect(editor.loads()).toBe(2)
+			expect(editor.hasEditor()).toBe(true)
+		} finally {
+			logged.mockRestore()
+		}
 	})
 
 	test('turned off while MathLive loads: editors get nothing', async () => {

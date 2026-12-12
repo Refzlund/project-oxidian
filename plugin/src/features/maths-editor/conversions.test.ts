@@ -295,6 +295,26 @@ describe('in a note', () => {
 		view.destroy()
 	})
 
+	test('a keyboard that names no key (Android’s, an IME’s): Backspace after its typing deletes one character', async () => {
+		for (const key of ['Unidentified', 'Process']) {
+			const view = editor('Area $x$| now')
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, '+')
+			// The key arrives unnamed; its characters only with the input.
+			const sink = sinkOf(field)
+			sink.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true }) as unknown as Event)
+			sink.textContent = 'ab'
+			sink.dispatchEvent(new window.InputEvent('input', { data: 'ab', inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
+			sink.dispatchEvent(new window.KeyboardEvent('keyup', { key, bubbles: true, composed: true }) as unknown as Event)
+			await settle()
+			expect([key, view.state.doc.toString()]).toEqual([key, 'Area $x+ab$ now'])
+			await keyInField(field, 'Backspace')
+			expect([key, view.state.doc.toString()]).toEqual([key, 'Area $x+a$ now'])
+			view.destroy()
+		}
+	})
+
 	test('Backspace right after `!=` became ≠ gives `!=` back; after ordinary typing it deletes one character', async () => {
 		const view = editor('Area $x$| now')
 		keyInNote(view, 'ArrowLeft')

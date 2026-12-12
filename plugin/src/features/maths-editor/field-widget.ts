@@ -340,10 +340,15 @@ function editAsText(view: EditorView, host: HTMLElement, edge: 'start' | 'end'):
 
 /** A field being edited, and its caret: where something chosen elsewhere (the palette) goes. */
 export interface FieldTarget {
-	/** The formula's element. */
+	/** The formula's element (a floating field's popover, for a formula in a callout). */
 	host: HTMLElement
 	/** The caret's offset in its field. */
 	position: number
+	/**
+	 * Where a floating field's formula starts in the note, null for a field in place. The popover goes when
+	 * its field loses the focus, and the callout closes over the formula, so it is reopened from here.
+	 */
+	anchor: number | null
 }
 
 /**
@@ -355,8 +360,9 @@ export interface FieldTarget {
 export function fieldTarget(view: EditorView): FieldTarget | null {
 	const floating = floatingHosts.get(view)
 	for (const host of [...(floating ? [floating] : []), ...view.contentDOM.querySelectorAll<HTMLElement>(`.${mathsClass}`)]) {
-		const field = hostStates.get(host)?.binding?.field
-		if (field?.hasFocus()) return { host, position: field.position }
+		const state = hostStates.get(host)
+		const field = state?.binding?.field
+		if (field?.hasFocus()) return { host, position: field.position, anchor: state?.anchor ?? null }
 	}
 	return null
 }
@@ -424,6 +430,9 @@ export function closeFloatingField(view: EditorView) {
 	if (!popover) return
 	floatingHosts.delete(view)
 	const state = hostStates.get(popover)
+	// Closed with the focus in it (undo took its formula, a synced delete, the setting turned off): a
+	// browser sends no `focusout` for a removed element, so Obsidian's hotkeys are given back here.
+	if (state?.binding?.field.hasFocus()) state.context.scope?.leave()
 	if (state) Object.assign(state, { binding: null, anchor: null })
 	popover.remove()
 }
@@ -530,15 +539,21 @@ function removeFormula(view: EditorView, formula: Formula) {
  * @param direction - which way the field was left (MathLive's `move-out` directions)
  */
 export function leaveFormula(view: EditorView, formula: Formula, direction: 'forward' | 'backward' | 'upward' | 'downward') {
-	let cursor = EditorSelection.cursor(direction === 'backward' ? formula.from : formula.to)
-	if (direction === 'upward' || direction === 'downward') {
-		const moved = view.moveVertically(EditorSelection.cursor(formula.from), direction === 'downward')
-		// Already on the first or last line: Up and Down go to the formula's edge instead.
-		cursor = moved.head === formula.from ? EditorSelection.cursor(direction === 'downward' ? formula.to : formula.from) : moved
-	}
 	// The focus first: Obsidian keeps a callout open only for a focused editor's selection (a floating
 	// field's formula, in one: `floating-field.ts`).
+	// → GOTCHA: focusing the note sends the field's `focusout` at once, which writes the field into the
+	//   note or deletes an emptied inline formula. Both change the note inside the formula only, so its
+	//   start stays and its end moves by what the note's length did; the cursor is worked out after.
+	const length = view.state.doc.length
 	view.focus()
+	const from = formula.from
+	const to = formula.to + view.state.doc.length - length
+	let cursor = EditorSelection.cursor(direction === 'backward' ? from : to)
+	if (direction === 'upward' || direction === 'downward') {
+		const moved = view.moveVertically(EditorSelection.cursor(from), direction === 'downward')
+		// Already on the first or last line: Up and Down go to the formula's edge instead.
+		cursor = moved.head === from ? EditorSelection.cursor(direction === 'downward' ? to : from) : moved
+	}
 	view.dispatch({ selection: EditorSelection.create([cursor]), scrollIntoView: true, userEvent: 'select' })
 }
 
@@ -597,7 +612,9 @@ function listenToHost(host: HTMLElement) {
 			const undoConversion = binding.converted && event.key === 'Backspace' && !event.ctrlKey && !event.metaKey && !event.altKey
 			binding.converted = false
 			// A shortcut types nothing: what it brings (Ctrl+V's paste) isn't its key's character.
-			binding.lastKey = isShortcut(event) ? '' : event.key
+			// Nor does a key named rather than typed (`Enter`, and an Android keyboard's or an IME's
+			// `Unidentified` and `Process`, whose character comes only with the input).
+			binding.lastKey = isShortcut(event) || [...event.key].length !== 1 ? '' : event.key
 			const history = historyKey(event, context.mac)
 			if (history) {
 				event.preventDefault()

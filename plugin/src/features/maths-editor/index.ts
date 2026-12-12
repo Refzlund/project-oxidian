@@ -64,7 +64,8 @@ async function loadEditor(): Promise<LoadedEditor> {
 /**
  * @description Registers the maths editor, which follows its setting as it changes. Turned on, at start-up
  * or later, MathLive is loaded once the workspace is ready, the editor is started (`startMathsEditor`) and
- * every editor gets it; a failure is logged and shown in a notice, and notes keep Obsidian's own maths.
+ * every editor gets it, and notes open in Reading view are drawn again; a failure is logged and shown in a
+ * notice, notes keep Obsidian's own maths, and the next time the setting is turned on it is tried again.
  * Turned off, every editor drops it and notes open in Reading view are drawn again by Obsidian. Side
  * effects: the command "Insert maths", the editors' extensions (none while off), the editor as started for
  * fields outside notes (`started-editor.ts`, null while off), a settings listener; on unload, what the
@@ -109,9 +110,14 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 			return null
 		}
 	}
-	/** Gives every editor what the setting asks for now; `redraw`: draw Reading view again when that changed. */
-	const follow = async (redraw: boolean) => {
+	/**
+	 * Gives every editor what the setting asks for now, and draws Reading view again when that changed: also
+	 * at start-up, where notes open in it were drawn by Obsidian while MathLive loaded.
+	 */
+	const follow = async () => {
 		if (on()) started ??= start()
+		// A start that failed is tried again the next time the setting is turned on (not on every other change).
+		else if (started && (await started) === null) started = null
 		const loaded = started ? await started : null
 		// The setting as it is now: it may have been turned off while MathLive loaded.
 		const wanted = on() ? loaded : null
@@ -120,10 +126,10 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 		extensions.splice(0, extensions.length, ...(wanted?.extensions ?? []))
 		setStartedMathsEditor(wanted?.editor ?? null)
 		app.workspace.updateOptions()
-		if (redraw) drawReadingViewsAgain(app)
+		drawReadingViewsAgain(app)
 	}
-	void follow(false)
-	plugin.register(settings.onChange(() => void follow(true)))
+	void follow()
+	plugin.register(settings.onChange(() => void follow()))
 	plugin.register(() => setStartedMathsEditor(null))
 }
 

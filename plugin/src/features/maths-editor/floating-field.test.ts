@@ -14,10 +14,15 @@ const { Decoration, EditorView, WidgetType } = await import('@codemirror/view')
 const { EditorSelection, EditorState, StateField } = await import('@codemirror/state')
 const { undo } = await import('@codemirror/commands')
 const { fieldIn, fieldTarget } = await import('./field-widget')
-const { floatingClass } = await import('./floating-field')
+const { fieldScope } = await import('./field-scope')
+const { floatingClass, popoverPlace } = await import('./floating-field')
 const { blocksOf } = await import('./formula-state')
 const { insertMaths } = await import('./insert-maths')
-const { editor, hostsOf, keyInField, pressInField, readOnlySwitch, shown, typeInField, typeInNote } = await import('./test-editor')
+const { editor, focusLeavesFieldsForNote, hostsOf, keyInField, pressInField, readOnlySwitch, runtime, shown, typeInField, typeInNote } = await import('./test-editor')
+const { mathsPalette } = await import('./palette/palette-button')
+const { paletteBarClass } = await import('./palette/palette-css')
+const { paletteGroups } = await import('./palette/palette-items')
+type PaletteItem = import('./palette/palette-items').PaletteItem
 type View = import('./test-editor').View
 type Field = import('./test-editor').Field
 
@@ -62,8 +67,8 @@ afterEach(() => {
 })
 
 /** An editor with the callout stand-in, the note focused and the cursor at `|` (inside the callout, open). */
-function calloutEditor(marked: string): View {
-	const view = editor(marked, { before: [obsidianCallouts] })
+function calloutEditor(marked: string, options: Omit<import('./test-editor').EditorOptions, 'before'> = {}): View {
+	const view = editor(marked, { ...options, before: [obsidianCallouts] })
 	made.push(view)
 	view.focus()
 	// A transaction for the stand-in to draw from (its `create` draws nothing).
@@ -92,6 +97,29 @@ async function clickAway() {
 }
 
 const callout = '> [!note] Area\n> The area is $\\pi r^2$ here.|\n\nAfter'
+
+describe('where the popover goes', () => {
+	const viewport = { width: 800, height: 600 }
+	const size = { width: 200, height: 40 }
+
+	test('under its formula, left-aligned with it, 4 pixels apart', () => {
+		expect(popoverPlace({ left: 100, top: 50, bottom: 70 }, size, viewport)).toEqual({ left: 100, top: 74 })
+	})
+
+	test('kept inside the window: pulled in from its right edge, and never past its left one', () => {
+		expect(popoverPlace({ left: 700, top: 50, bottom: 70 }, size, viewport)).toEqual({ left: 596, top: 74 })
+		expect(popoverPlace({ left: -30, top: 50, bottom: 70 }, size, viewport)).toEqual({ left: 4, top: 74 })
+		// Wider than the window: at its left edge.
+		expect(popoverPlace({ left: 300, top: 50, bottom: 70 }, { width: 900, height: 40 }, viewport).left).toBe(4)
+	})
+
+	test('above its formula when there is no room under it; under it when there is none above either', () => {
+		expect(popoverPlace({ left: 100, top: 560, bottom: 580 }, size, viewport)).toEqual({ left: 100, top: 516 })
+		expect(popoverPlace({ left: 100, top: 20, bottom: 580 }, size, viewport)).toEqual({ left: 100, top: 584 })
+		// Exactly room under it, to the gap at the window's edge.
+		expect(popoverPlace({ left: 100, top: 500, bottom: 552 }, size, viewport).top).toBe(556)
+	})
+})
 
 describe('a callout being edited', () => {
 	test('its formulas are drawn as maths; a closed callout is Obsidian’s widget, over them', () => {
@@ -263,6 +291,84 @@ describe('a callout being edited', () => {
 		press(hostsOf(view)[0])
 		const target = fieldTarget(view)
 		expect(target?.host === popover()).toBe(true)
+	})
+
+	test('Escape out of an emptied formula deletes it, the cursor where it was (not in the next paragraph)', async () => {
+		const view = calloutEditor('> [!note] Area\n> The area is |\n\nAfter')
+		focusLeavesFieldsForNote(view)
+		insertMaths(view)
+		pressInField(floatingField(), 'Escape')
+		await settle()
+		expect(shown(view)).toBe('> [!note] Area\n> The area is |\n\nAfter')
+		expect(!!popover()).toBe(false)
+	})
+
+	test('closed with the focus in it (undo took its formula), Obsidian’s hotkeys are given back', async () => {
+		// Obsidian's keymap, as far as the fields' scope uses it: the scopes pushed.
+		const stack: unknown[] = []
+		const scope = fieldScope({
+			newScope: () => ({ register() {} }) as never,
+			pushScope: (pushed) => stack.push(pushed),
+			popScope: (popped) => stack.splice(stack.indexOf(popped), 1)
+		})
+		const view = calloutEditor('> [!note] Area\n> The area is |\n\nAfter', { scope })
+		insertMaths(view)
+		floatingField().dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
+		expect(stack.length).toBe(1)
+		undo(view)
+		await settle()
+		expect(!!popover()).toBe(false)
+		expect(stack.length).toBe(0)
+	})
+
+	test('closed without the focus, it leaves Obsidian’s hotkeys held for the field that has it', async () => {
+		const stack: unknown[] = []
+		const scope = fieldScope({
+			newScope: () => ({ register() {} }) as never,
+			pushScope: (pushed) => stack.push(pushed),
+			popScope: (popped) => stack.splice(stack.indexOf(popped), 1)
+		})
+		const view = calloutEditor('> [!note] Area\n> The area is |\n\nAfter', { scope })
+		insertMaths(view)
+		// The focus is in another field, which holds the hotkeys.
+		floatingField().hasFocus = () => false
+		scope.enter()
+		undo(view)
+		await settle()
+		expect(!!popover()).toBe(false)
+		expect(stack.length).toBe(1)
+	})
+
+	test('a palette pick after the palette’s search took the focus goes into the formula, though the callout closed', async () => {
+		// The palette, with a stand-in for its popover that keeps how to pick.
+		let pick: ((item: PaletteItem) => void) | null = null
+		const palette = mathsPalette({
+			runtime,
+			enabled: () => true,
+			onSettingsChange: () => () => {},
+			isLivePreview: () => true,
+			openPopover: (_target, picked) => {
+				pick = picked
+				return () => {}
+			}
+		})
+		const view = editor(callout, { before: [obsidianCallouts, palette] })
+		made.push(view)
+		view.focus()
+		view.dispatch({ selection: view.state.selection })
+		press(hostsOf(view)[0])
+		fieldTakesFocus(view)
+		const button = view.dom.querySelector(`.${paletteBarClass} button`)!
+		button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
+		// The search takes the focus: the field closes, and with the note unfocused, the callout over it.
+		await clickAway()
+		view.dispatch({})
+		expect(!!popover()).toBe(false)
+		expect(!!view.contentDOM.querySelector('.callout-stand-in')).toBe(true)
+		pick!(paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Plus or minus')!)
+		await settle()
+		expect(view.state.doc.toString()).toBe('> [!note] Area\n> The area is $\\pi r^2\\pm$ here.\n\nAfter')
+		expect(!!popover()).toBe(true)
 	})
 
 	test('“Insert maths” in a callout writes a formula and opens its floating field', () => {

@@ -20,7 +20,7 @@ const { fieldLatex, writtenLatex } = await import('./latex-edit')
 const { insertMaths, insertMathsChange } = await import('./insert-maths')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
 const harness = await import('./test-editor')
-const { body, editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
+const { body, editor, fieldsOf, focusLeaves, focusLeavesFieldsForNote, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
 const styles = harness.testStyles
 type View = import('./test-editor').View
 type Field = import('./test-editor').Field
@@ -462,6 +462,40 @@ describe('entering and leaving a formula', () => {
 		// (Read past TypeScript's narrowing: the key changed it.)
 		expect(again.mode as string).toBe('math')
 		drawing.destroy()
+	})
+
+	test('→ out of an emptied formula deletes it and leaves the cursor where it was, also at the note’s end', async () => {
+		for (const [marked, left] of [
+			['Area | now', 'Area | now'],
+			['Area |', 'Area |']
+		]) {
+			const view = editor(marked)
+			// (As a browser does: focusing the note first closes the field, which deletes the emptied formula.)
+			focusLeavesFieldsForNote(view)
+			typeInNote(view, '$')
+			typeInNote(view, '$')
+			const [field] = fieldsOf(view)
+			await keyInField(field, 'ArrowRight')
+			expect([marked, shown(view)]).toEqual([marked, left])
+			view.destroy()
+		}
+	})
+
+	test('← out of a formula whose field changed it lands before it; → after it', async () => {
+		for (const [key, left] of [
+			['ArrowLeft', 'Area |$x+1$ now'],
+			['ArrowRight', 'Area $x+1$| now']
+		]) {
+			const view = editor('Area $x$| now')
+			focusLeavesFieldsForNote(view)
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, '+1')
+			field.position = key === 'ArrowLeft' ? 0 : field.lastOffset
+			await keyInField(field, key)
+			expect([key, shown(view)]).toEqual([key, left])
+			view.destroy()
+		}
 	})
 
 	test('a press on static maths opens its field', () => {

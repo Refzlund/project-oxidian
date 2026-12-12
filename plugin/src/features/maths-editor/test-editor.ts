@@ -222,6 +222,22 @@ export async function focusLeaves(view: View, field: Field) {
 	await settle()
 }
 
+/**
+ * @description Makes the note's `focus()` send the focused field's `focusout` first, as a browser does when
+ * the focus moves from a field (in the note or floating) to the note; happy-dom sends none (see
+ * `focusLeaves`). For the editor's whole life.
+ * @param view - the editor
+ */
+export function focusLeavesFieldsForNote(view: View) {
+	const content = view.contentDOM
+	const focus = content.focus.bind(content)
+	content.focus = (options?: FocusOptions) => {
+		const focused = [...(window.document.querySelectorAll('math-field') as unknown as Iterable<Field>)].find((field) => field.hasFocus())
+		focused?.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: content as never }) as unknown as Event)
+		focus(options)
+	}
+}
+
 /** A key through the note editor's keymap; whether a binding took it. */
 export const keyInNote = (view: View, key: string) =>
 	runScopeHandlers(view, new window.KeyboardEvent('keydown', { key }) as unknown as KeyboardEvent, 'editor')

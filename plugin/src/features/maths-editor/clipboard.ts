@@ -117,11 +117,31 @@ function copyText(field: MathfieldElement, text: string, what: string) {
 	clipboard.writeText(text).catch((error: unknown) => copyFailed(what, error))
 }
 
+/** What "Copy as image" draws: the maths, whether as display maths, and at what size. */
+export interface ImageOfField {
+	/** The formula, or its selected part, as the note writes it. */
+	latex: string
+	/** A display formula is drawn as display maths (its selected part too). */
+	display: boolean
+	/** The field's own font size, as CSS: the image is the size the formula shows at. */
+	fontSize: string
+}
+
 /**
- * @description Puts a field's formula, or its selected part, on the clipboard as a PNG (`formula-image.ts`),
- * at the field's own font size. The PNG is handed to the clipboard as a promise, at once, so the copy
- * still counts as the menu click's even though drawing it takes a moment. Side effect: the clipboard, or a
- * report.
+ * @description What "Copy as image" draws for a field (`ImageOfField`).
+ * @param field - the field, on the page
+ */
+export function imageOfField(field: MathfieldElement): ImageOfField {
+	const display = field.defaultMode === 'math'
+	const [start, end] = menuCopyRange(field)
+	const fontSize = field.ownerDocument.defaultView?.getComputedStyle(field).fontSize ?? ''
+	return { latex: writtenLatex(field.getValue(start, end, 'latex'), display), display, fontSize }
+}
+
+/**
+ * @description Puts a field's formula, or its selected part, on the clipboard as a PNG (`imageOfField`,
+ * `formula-image.ts`). The PNG is handed to the clipboard as a promise, at once, so the copy still counts as
+ * the menu click's even though drawing it takes a moment. Side effect: the clipboard, or a report.
  * @param field - the field
  * @param drawing - what draws the formula
  */
@@ -129,10 +149,8 @@ function copyImage(field: MathfieldElement, drawing: FormulaDrawing) {
 	const doc = field.ownerDocument
 	const win = doc.defaultView as (Window & typeof globalThis) | null
 	if (!win?.navigator.clipboard || !('ClipboardItem' in win)) return copyFailed('as an image', new Error('No clipboard for images in this window'))
-	const display = field.defaultMode === 'math'
-	const [start, end] = menuCopyRange(field)
-	const latex = writtenLatex(field.getValue(start, end, 'latex'), display)
-	const png = formulaSvg(drawing, doc, latex, display, win.getComputedStyle(field).fontSize).then((svg) => pngOf(svg, win))
+	const { latex, display, fontSize } = imageOfField(field)
+	const png = formulaSvg(drawing, doc, latex, display, fontSize).then((svg) => pngOf(svg, win))
 	const item = new win.ClipboardItem({ 'image/png': png })
 	win.navigator.clipboard.write([item]).catch((error: unknown) => copyFailed('as an image', error))
 }

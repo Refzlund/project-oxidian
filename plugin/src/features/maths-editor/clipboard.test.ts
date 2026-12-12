@@ -7,7 +7,7 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { configureClipboard, copiedText, pastedMaths } = await import('./clipboard')
+const { configureClipboard, copiedText, imageOfField, pastedMaths } = await import('./clipboard')
 const { body, editor, fieldsOf, keyInField, keyInNote, pressInField, runtime, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
@@ -184,6 +184,16 @@ describe('the field’s menu', () => {
 			errors.restore()
 			clipboard.restore()
 		}
+	})
+
+	test('as an image: the formula or its selected part, as display maths for a display formula, at the field’s size', async () => {
+		const inline = await fieldWith('x^2+1')
+		inline.style.fontSize = '23px'
+		expect(imageOfField(inline)).toEqual({ latex: 'x^2+1', display: false, fontSize: '23px' })
+		const display = await fieldWith('a+b', { display: true })
+		display.style.fontSize = '31px'
+		display.selection = { ranges: [[0, 1]] }
+		expect(imageOfField(display)).toEqual({ latex: 'a', display: true, fontSize: '31px' })
 	})
 
 	test('a copy the clipboard refuses is reported', async () => {

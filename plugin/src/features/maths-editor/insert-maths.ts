@@ -11,8 +11,8 @@
 	→ KEY: both write a formula only where it would be drawn as a field (`opensField`): the note as the
 	  change would leave it must hold a formula exactly over what was written, which Live Preview draws
 	  (`drawsFormula`). That one test covers what each special case would: code, a `$` inside other maths
-	  (the closing `$$` of display maths typed by hand), `\$`, tables and callouts, Source mode, and a
-	  formula a field would damage.
+	  (the closing `$$` of display maths typed by hand), `\$`, tables, Source mode, and a formula a field
+	  would damage. (In a callout, the new formula's field floats under it: `floating-field.ts`.)
 	→ GOTCHA: Obsidian doesn't pair `$` as it types (its auto-pairing covers `( [ { ' "` and `* _ \``,
 	  Obsidian 1.15.1's app.js), so the second `$` is a key Oxidian sees.
 */
@@ -115,7 +115,7 @@ export interface MathsInsertion {
  * @param state - the editor's state
  * @param content - the new formula's LaTeX, `#?` for each empty box; none for "Insert maths"
  * @returns the insertion; null where nothing can be inserted (several lines selected, code, maths,
- *   a table or callout, Source mode, a read-only note, a formula a field would damage)
+ *   a table, Source mode, a read-only note, a formula a field would damage)
  */
 export function insertMathsChange(state: EditorState, content?: string): MathsInsertion | null {
 	const range = state.selection.main
@@ -146,6 +146,26 @@ export function insertMathsChange(state: EditorState, content?: string): MathsIn
 	const { change, formulaFrom } = insertion
 	// The formula ends where the insertion does (a block's opening line may keep marks before it).
 	return opensField(state, change, { from: formulaFrom, to: change.from + change.insert.length }) ? insertion : null
+}
+
+/**
+ * @description Opens again the floating field of a formula whose field closed after the choice began (the
+ * palette's search took the focus, and the callout closed over the formula): the note gets the focus and
+ * its cursor goes to the formula, which opens the callout for it, so the formula's element is there to open
+ * the field from. Side effects: the focus, the selection, the floating field.
+ * @param view - the editor
+ * @param target - the field that had the focus when the choice began
+ * @returns the new field's target, the caret where it was; null when the target was no floating field, or
+ *   its formula is gone
+ */
+function reopenedFloating(view: EditorView, target: FieldTarget | null): FieldTarget | null {
+	if (!target || target.anchor === null) return null
+	const { anchor } = target
+	view.focus()
+	view.dispatch({ selection: EditorSelection.cursor(anchor), userEvent: 'select.maths' })
+	const formula = formulasOf(view.state).find((candidate) => candidate.from === anchor)
+	const host = formula && hostOfFormula(view, formula)
+	return host && openField(host, target.position) ? fieldTarget(view) : null
 }
 
 /**
@@ -184,7 +204,7 @@ export function insertMaths(view: EditorView): boolean {
  * @returns whether it was inserted (not where no field can open: see `insertMathsChange`)
  */
 export function insertLatex(view: EditorView, latex: string, target: FieldTarget | null = null): boolean {
-	const into = target?.host.isConnected ? target : fieldTarget(view)
+	const into = target?.host.isConnected ? target : (reopenedFloating(view, target) ?? fieldTarget(view))
 	if (into && openField(into.host, into.position)) {
 		const field = into.host.querySelector<MathfieldElement>('math-field')
 		// As maths even with the caret in `\text{}` (MathLive inserts in the caret's mode otherwise).
