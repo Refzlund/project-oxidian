@@ -6,9 +6,11 @@
 	Tasks/Maths editor in notes.md; the reader is `variables/latex/read.ts`). Pure: the caller gives the
 	word, what ended it, and the field's LaTeX before it (`conversions.ts` applies the result).
 	- A function's name (any case) typed and then `(`: the function, `\operatorname{SOLVE}`. Its brackets
-	  and `,`-separated arguments are typed as usual, an equation (`x^2=4`) among them.
+	  and `,`-separated arguments are typed as usual, an equation (`x^2=4`) among them. A function that
+	  takes no arguments (`PI()`) isn't one `(` opens.
 	- A unit after a number or a closing bracket, ended by a space or an operator: `5 km` → `5\,\mathrm{km}`.
-	  After `in`, `to` or `→` the unit needs no thin space: `\text{ in }\mathrm{mi}`.
+	  After `in`, `to` or `→` the unit needs no thin space: `\text{ in }\mathrm{mi}`. Only a unit the reader
+	  reads as one: `\mathrm{d}` is its differential, so `5 d` (the day) stays 5·d.
 	- `in` or `to` typed with a space on each side, after a quantity with a unit: the conversion keyword,
 	  `\text{ in }`. After a plain number, `in` is the inch.
 
@@ -16,12 +18,13 @@
 	  So ordinary words, `sin(x)` and `2x` are as before, and a word followed by the pause never becomes a
 	  function or a unit (it could still be the start of a longer word).
 	→ GOTCHA: a single letter is a variable in a maths region (Math Q3), so a one-letter unit converts only
-	  after a typed space (`5 m`), never glued to its number (`2m` is 2·m), and a one-letter function only
-	  in its own case (`D(`, not `d(`).
+	  after a typed space (`5 m`), never glued to its number (`2m` is 2·m), and the only one-letter function
+	  is the derivative, `D(`: the sheets' `N(` and `T(` would turn `N(t+1)` into a number unchanged.
 */
 
 import { isUnitProblem, parseUnit } from '../math/units/unit'
-import { isFunction } from '../variables/spreadsheet-functions'
+import { functionDefinitions } from '../sheets/engine/functions/registry'
+import { readLatex } from '../variables/latex/read'
 
 /**
  * Function names the calculations read as typed, letters before `(` (`sin(x)`: `read.ts`, its
@@ -51,13 +54,17 @@ const endsInKeyword = /(?:\\text\{ (?:in|to) \}|\\to|\\rightarrow)$/
 /**
  * @description The function a word names, for a word typed right before `(`: `solve` → `SOLVE`.
  * @param word - the word typed
- * @returns its LaTeX, `\operatorname{SOLVE}`, or null: no function, or one the calculations read as typed (`sin`)
+ * @returns its LaTeX, `\operatorname{SOLVE}`, or null: no function, one taking no arguments (`pi`), a single
+ *   letter but `D`, or one the calculations read as typed (`sin`)
  */
 export function functionLatex(word: string): string | null {
 	if (plainFunctionWords.has(word)) return null
-	// A single letter is a variable unless written in the function's own case (`D(`).
-	if (word.length === 1 && word !== word.toUpperCase()) return null
-	return isFunction(word) ? `\\operatorname{${word.toUpperCase()}}` : null
+	// A single letter is a variable, but for the derivative (see the file note).
+	if (word.length === 1 && word !== 'D') return null
+	const name = word.toUpperCase()
+	// The registry is read here, when a word is typed, never while modules load (`registry.ts`).
+	const takesArguments = (functionDefinitions.get(name)?.maxArgs ?? 0) > 0
+	return takesArguments ? `\\operatorname{${name}}` : null
 }
 
 /**
@@ -71,6 +78,9 @@ export function unitLatex(typed: TypedWord): string | null {
 	if (typed.word.length === 1 && !typed.spaced) return null
 	const reading = parseUnit(typed.word, false)
 	if (!reading || isUnitProblem(reading) || reading.parts.length === 0) return null
+	// The unit as the reader reads it, in its own case: `\mathrm{d}` is a differential to it.
+	const read = readLatex(`1\\,\\mathrm{${typed.word}}`)
+	if (!('node' in read) || read.node.type !== 'unit') return null
 	const before = typed.before()
 	if (endsInKeyword.test(before)) return `\\mathrm{${typed.word}}`
 	return endsInNumber.test(before) ? `\\,\\mathrm{${typed.word}}` : null

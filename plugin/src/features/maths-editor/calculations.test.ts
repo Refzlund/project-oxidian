@@ -183,9 +183,10 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	 * (`Tab`, `ArrowRight`): what the note then holds, and the answer it shows.
 	 * @param steps - the keys, in order
 	 * @param insert - LaTeX put into the field first, as a palette pick puts it (its first box selected)
+	 * @param above - the note's lines above the formula (assignments)
 	 */
-	async function typed(steps: string[], insert?: string): Promise<{ note: string; answer: string | null }> {
-		const view = note('$x$| =')
+	async function typed(steps: string[], insert?: string, above = ''): Promise<{ note: string; answer: string | null }> {
+		const view = note(`${above}$x$| =`)
 		keyInNote(view, 'ArrowLeft')
 		const [field] = fieldsOf(view)
 		field.executeCommand('selectAll')
@@ -195,7 +196,8 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 			if (/^(Tab|ArrowRight)$/.test(step)) await keyInField(field, step)
 			else await typeInField(field, step)
 		}
-		// An answer a job works out arrives later; the plugin then refreshes the editor (`refreshEditors`), as here.
+		// An answer a job works out arrives later; the plugin then refreshes the editor (`ValuesRefresh`, as a job
+		// settles: `variables/refresh.ts`), as here.
 		for (let wait = 0; wait < 1000 && !answerIn(view); wait++) {
 			await Bun.sleep(5)
 			view.dispatch({ effects: refreshVariables.of(null) })
@@ -205,6 +207,13 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 
 	test('a function typed with `(`, its arguments separated by `,`', async () => {
 		expect(await typed(['max(1,2'])).toEqual({ note: '$\\operatorname{MAX}\\left(1,2\\right)$ =', answer: '2' })
+	})
+
+	test('a one-letter name before `(`, or a unit the reader reads otherwise, stays the note’s variable', async () => {
+		// `N` is a spreadsheet function too (a number unchanged), and `\mathrm{d}` would be a differential.
+		const above = '$N = 100\n\n$t = 2\n\n$d = 3\n\n'
+		expect(await typed(['N(t+1'], undefined, above)).toEqual({ note: `${above}$N\\left(t+1\\right)$ =`, answer: '300' })
+		expect(await typed(['2 d '], undefined, above)).toEqual({ note: `${above}$2d$ =`, answer: '6' })
 	})
 
 	test('an equation inside a function’s arguments', async () => {

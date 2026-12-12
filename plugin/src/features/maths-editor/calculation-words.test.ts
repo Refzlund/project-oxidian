@@ -23,10 +23,16 @@ describe('functions', () => {
 	test('a one-letter function only in its own case: `d` is a variable', () => {
 		expect(functionLatex('D')).toBe('\\operatorname{D}')
 		expect(functionLatex('d')).toBeNull()
+		// The sheets' N and T are registered too, and would turn `N(t+1)` into t+1.
+		expect(functionLatex('N')).toBeNull()
+		expect(functionLatex('T')).toBeNull()
 	})
 
 	test('no function, or one the calculations read as typed: nothing', () => {
 		for (const plain of plainFunctionWords) expect(functionLatex(plain)).toBeNull()
+		// One taking no arguments isn't one `(` opens: `pi(2)` is 2π.
+		expect(functionLatex('pi')).toBeNull()
+		expect(functionLatex('gamma')).toBe('\\operatorname{GAMMA}')
 		expect(functionLatex('hello')).toBeNull()
 		expect(functionLatex('x')).toBeNull()
 	})
@@ -73,6 +79,9 @@ describe('units', () => {
 		expect(unitLatex(word('KM', ' ', '5'))).toBeNull()
 		// `ton` is a unit with a problem (which ton?): left as typed.
 		expect(unitLatex(word('ton', ' ', '5'))).toBeNull()
+		// The day, which the reader reads as a differential: left as typed.
+		expect(unitLatex(word('d', ' ', '5'))).toBeNull()
+		expect(unitLatex(word('d', ' ', '5\\,\\mathrm{h}\\text{ in }'))).toBeNull()
 	})
 })
 

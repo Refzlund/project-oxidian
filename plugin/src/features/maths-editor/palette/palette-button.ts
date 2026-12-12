@@ -30,7 +30,7 @@ import { fieldTarget } from '../field-widget'
 import type { MathfieldElement } from 'mathlive'
 import { insertIntoField, insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
-import { paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
+import { drawingBarClass, paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
 import type { PaletteItem } from './palette-items'
 import { setPaletteOpener, setPalettePopover } from './palette-opener'
 
@@ -184,6 +184,7 @@ export class PaletteControl {
 		const host = this.source.enabled() ? this.place.host() : null
 		if (host && host !== this.host) this.moveTo(host)
 		this.bar.classList.toggle('is-hidden', !host)
+		this.bar.classList.toggle(drawingBarClass, this.host.matches(drawingEditor))
 		if (!host) this.close()
 	}
 

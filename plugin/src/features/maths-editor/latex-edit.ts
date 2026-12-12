@@ -285,13 +285,16 @@ export function writtenLatex(latex: string, display: boolean): string {
 	if (written.trim() === '') return emptyInline
 	// Obsidian reads `$` followed by a space as no maths, and a `$` after a space as no closing one, so
 	// inline maths may neither start nor end with a space.
-	const text = written.trimStart()
-	const trimmed = text.replace(/\s+$/, '')
-	if (trimmed === text) return text
-	// A control space at the end (`\ `: an odd run of backslashes before the space; `\\` is a line break)
-	// goes whole, as it draws nothing there. Written `\ {}`, it came back as an extra box, and the "No more
-	// flickering inline math" plugin took its ` {}` for its own padding and rewrote the note from its start.
-	return /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed) ? trimmed.slice(0, -1) : trimmed
+	let text = written.trimStart()
+	// Control spaces at the end (`\ `: an odd run of backslashes before the space; `\\` is a line break) go
+	// whole, each of them, as they draw nothing there. Written `\ {}`, one came back as an extra box, and the
+	// "No more flickering inline math" plugin took its ` {}` for its own padding and rewrote the note from
+	// its start.
+	for (;;) {
+		const trimmed = text.replace(/\s+$/, '')
+		if (trimmed === text) return text
+		text = /(?:^|[^\\])(?:\\\\)*\\$/.test(trimmed) ? trimmed.slice(0, -1) : trimmed
+	}
 }
 
 /**

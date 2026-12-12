@@ -398,6 +398,18 @@ describe('the setting, followed as it changes', () => {
 		await editor.turn(true)
 		expect(startedMathsEditor()?.runtime === editor.runtimes[0]).toBe(true)
 		expect(startedMathsEditor()?.mathsKeyboard()).toBe(false)
+		// The palette for them (a sheet view's maths cell: `sheets/math-cell.ts`), following its own setting.
+		const palette = startedMathsEditor()?.palette
+		expect(palette?.runtime === editor.runtimes[0]).toBe(true)
+		editor.plugin.settings.data.math.palette = true
+		expect(palette?.enabled()).toBe(true)
+		editor.plugin.settings.data.math.palette = false
+		expect(palette?.enabled()).toBe(false)
+		const followed = mock(() => {})
+		const stop = palette!.onSettingsChange(followed)
+		for (const listener of [...editor.listeners]) listener()
+		expect(followed).toHaveBeenCalled()
+		stop()
 		await editor.turn(false)
 		expect(startedMathsEditor()).toBeNull()
 		await editor.turn(true)

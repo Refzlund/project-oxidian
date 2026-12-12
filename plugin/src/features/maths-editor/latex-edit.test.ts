@@ -161,6 +161,7 @@ describe('what a field writes into the note', () => {
 		// A control space at the end goes whole (never `\ {}`, which the "No more flickering inline math"
 		// plugin takes for its own padding); a line break before a space keeps both its backslashes.
 		expect(writtenLatex('x\\ ', false)).toBe('x')
+		expect(writtenLatex('x\\ \\ ', false)).toBe('x')
 		expect(writtenLatex('x\\\\\\ ', false)).toBe('x\\\\')
 		expect(writtenLatex('x\\\\ ', false)).toBe('x\\\\')
 		expect(writtenLatex('x\\ y', false)).toBe('x\\ y')

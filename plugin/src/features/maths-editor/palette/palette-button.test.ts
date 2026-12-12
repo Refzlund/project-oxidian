@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from '../test-dom'
 
 useTestDom()
 const { mathsPalette } = await import('./palette-button')
-const { drawingPaletteRowRules, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
+const { drawingBarClass, drawingPaletteRowRules, hiddenForDrawing, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
 const { palettePopoverOf } = await import('./palette-opener')
 const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
 const { paletteGroups } = await import('./palette-items')
@@ -355,6 +355,34 @@ describe('where the button stands', () => {
 		doc.body.classList.remove(keyboardShownClass)
 		bar.remove()
 	})
+
+	test('a note’s button hides while a drawing in the note shows its own (its text being edited)', () => {
+		const doc = window.document as unknown as Document
+		const note = doc.createElement('div')
+		note.className = 'cm-editor'
+		const noteBar = doc.createElement('div')
+		noteBar.className = `oxidian-format-bar ${paletteBarClass}`
+		const content = doc.createElement('div')
+		const drawing = doc.createElement('div')
+		drawing.className = 'oxidian-drawing-editor'
+		const drawingBar = doc.createElement('div')
+		drawingBar.className = `oxidian-format-bar ${paletteBarClass} ${drawingBarClass}`
+		drawing.appendChild(drawingBar)
+		content.appendChild(drawing)
+		note.append(content, noteBar)
+		doc.body.appendChild(note)
+		// (Asked of the document: happy-dom's `matches` keeps its first answer after a class changes.)
+		const hidden = () => [...doc.querySelectorAll(hiddenForDrawing)]
+		expect(hidden()).toEqual([noteBar])
+		// The drawing's hidden (the setting off), or gone (editing ended): the note's shows.
+		drawingBar.classList.add('is-hidden')
+		expect(hidden()).toEqual([])
+		drawingBar.classList.remove('is-hidden')
+		drawing.remove()
+		expect(hidden()).toEqual([])
+		expect(paletteCss).toContain(`\n${hiddenForDrawing} {\n\tdisplay: none;`)
+		note.remove()
+	})
 })
 
 describe('in a drawing', () => {
@@ -384,6 +412,8 @@ describe('in a drawing', () => {
 	test('a text being edited shows the button on the drawing, in its column; not with the setting off', async () => {
 		const { view, bar, done } = await drawingText('Area | now')
 		expect(bar()!.classList.contains('is-hidden')).toBe(false)
+		// Marked as the drawing's, for a note holding the drawing to hide its own (`hiddenForDrawing`).
+		expect(bar()!.classList.contains(drawingBarClass)).toBe(true)
 		expect(view.dom.querySelector(`.${paletteBarClass}`)).toBeNull()
 		host.enabled = false
 		settingsChanged()

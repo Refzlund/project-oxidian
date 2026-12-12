@@ -359,6 +359,8 @@ describe('typing in a field', () => {
 		// A template whose first box is a bound gives way (`sum(`), one whose box is the bracket's doesn't.
 		expect(await typed('sum(1')).toBe('\\operatorname{SUM}\\left(1\\right)')
 		expect(await typed('int(2')).toBe('\\operatorname{INT}\\left(2\\right)')
+		// A Greek letter that names a function taking arguments gives way to it; π doesn't (PI takes none).
+		expect(await typed('Gamma(5')).toBe('\\operatorname{GAMMA}\\left(5\\right)')
 		expect(await typed('sqrt(2')).toBe('\\sqrt{\\left(2\\right)}')
 	})
 
@@ -366,6 +368,9 @@ describe('typing in a field', () => {
 		expect(await typed('sin(x')).toBe('sin\\left(x\\right)')
 		expect(await typed('ln(2')).toBe('ln\\left(2\\right)')
 		expect(await typed('d(x')).toBe('d\\left(x\\right)')
+		// The sheets' one-letter functions are variables here: `N(t+1)` is N times the bracket.
+		expect(await typed('N(t+1')).toBe('N\\left(t+1\\right)')
+		expect(await typed('T(2')).toBe('T\\left(2\\right)')
 		expect(await typed('pi(x')).toBe('\\pi\\left(x\\right)')
 		expect(await typed('solve x+')).toBe('solvex+')
 		expect(await typed('max+')).toBe('max+')
@@ -380,6 +385,9 @@ describe('typing in a field', () => {
 		// Glued to a bracket, or to a number typed after a space: still no space before the letter itself.
 		expect(await typed('(2+3)m+')).toBe('\\left(2+3\\right)m+')
 		expect(await typed('1+ 2m+')).toBe('1+2m+')
+		// A unit the reader doesn't read as one stays letters: `\mathrm{d}` is its differential, not the day.
+		expect(await typed('5 d ')).toBe('5d')
+		expect(await typed('5 day ')).toBe('5\\,\\mathrm{day}')
 		expect(await typed('x km ')).toBe('xkm')
 		expect(await typed('5 km->mi ')).toBe('5\\,\\mathrm{km}\\to\\mathrm{mi}')
 	})
@@ -389,6 +397,42 @@ describe('typing in a field', () => {
 		expect(await typed('5 km to mi ')).toBe('5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}')
 		expect(await typed('2 in in cm ')).toBe('2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}')
 		expect(await typed('2 in ')).toBe('2\\,\\mathrm{in}')
+	})
+
+	test('a variable assigned above wins over a function, a unit or the keyword of its name', async () => {
+		expect(await typed('rate(1+n', [], ['rate'])).toBe('\\oxidianName{rate}\\left(1+n\\right)')
+		expect(await typed('5 km+', [], ['km'])).toBe('5\\oxidianName{km}+')
+		expect(await typed('rate(1+n')).toBe('\\operatorname{RATE}\\left(1+n\\right)')
+	})
+
+	test('a word whose caret was moved without a key (a press) is no word: it converts nothing there', async () => {
+		const field = await fieldWith()
+		await typeInField(field, '3m+2 m')
+		// The caret put right after `3m`, as a press puts it.
+		field.position = 2
+		await typeInField(field, '+')
+		expect(field.getValue('latex')).toBe('3m++2m')
+		field.remove()
+		// Letters typed at the new place start a word of their own: `m` after `5k` there is no `km`.
+		const moved = await fieldWith()
+		await typeInField(moved, '5k+2 k')
+		moved.position = 2
+		await typeInField(moved, 'm+')
+		expect(moved.getValue('latex')).toBe('5km++2k')
+		moved.remove()
+		// Backspace in the word takes a letter back from it; after one elsewhere, the word converts nothing.
+		const backed = await fieldWith()
+		await typeInField(backed, '5 kmx')
+		await keyInField(backed, 'Backspace')
+		await typeInField(backed, ' ')
+		expect(backed.getValue('latex')).toBe('5\\,\\mathrm{km}')
+		await typeInField(backed, '+3 km')
+		backed.position = 1
+		await keyInField(backed, 'Backspace')
+		backed.position = backed.lastOffset
+		await typeInField(backed, '+')
+		expect(backed.getValue('latex')).toBe('\\,\\mathrm{km}+3km+')
+		backed.remove()
 	})
 
 	test('the pause converts no function, unit or keyword, and the key after it still can', async () => {
@@ -456,6 +500,17 @@ describe('a keyboard that names no key (Android’s: `Unidentified`, an IME’s:
 		await typedUnnamed(field, '+')
 		expect(field.getValue('latex')).toBe('2\\pi+')
 		field.remove()
+		// A finished word after a space is spaced, as a typed one is: a unit, and then the keyword.
+		const unit = await fieldWith()
+		await typedUnnamed(unit, '5 ')
+		await typedChunk(unit, 'km')
+		await typedUnnamed(unit, ' ')
+		await typedChunk(unit, 'in')
+		await typedUnnamed(unit, ' ')
+		await typedChunk(unit, 'mi')
+		await typedUnnamed(unit, ' ')
+		expect(unit.getValue('latex')).toBe('5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}')
+		unit.remove()
 		const ended = await fieldWith()
 		await typedChunk(ended, 'p, ')
 		await typedUnnamed(ended, 'i ')

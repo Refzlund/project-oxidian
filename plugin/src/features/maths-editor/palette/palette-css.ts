@@ -31,6 +31,16 @@ const rowAbove = ':is(.oxidian-table-bar, .oxidian-image-bar):not(.is-hidden)'
 /** The palette button while the phone's maths keyboard shows, when it hides. */
 export const hiddenUnderKeyboard = `body.${keyboardShownClass} .${paletteBarClass}`
 
+/** The class of a palette button standing on a drawing (`palette-button.ts`). */
+export const drawingBarClass = 'oxidian-maths-palette-on-drawing'
+
+/**
+ * A note's palette button while a drawing in the note has its own shown (its text is being edited), when it
+ * hides: a pick from the note's would go to the note's cursor, not to the text. (By the drawing button's own
+ * class: happy-dom, the tests' page, reads a combinator inside `:has()` wrong.)
+ */
+export const hiddenForDrawing = `.cm-editor:has(.${drawingBarClass}:not(.is-hidden)) > .${paletteBarClass}`
+
 /**
  * How many rows above the formatting button's place the palette button stands, by what its editor shows
  * (none matching: 0, the button takes the formatting button's place). A later rule wins.
@@ -65,6 +75,9 @@ ${paletteRowRules.map(({ when, rows }) => `${when} {\n\t--oxidian-palette-rows: 
 	color: var(--interactive-accent);
 }
 ${hiddenUnderKeyboard} {
+	display: none;
+}
+${hiddenForDrawing} {
 	display: none;
 }
 

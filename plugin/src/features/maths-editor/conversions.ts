@@ -183,8 +183,16 @@ function convertWord(field: MathfieldElement, typed: Omit<TypedWord, 'before'>, 
 const boundFirst = /^\\[a-zA-Z]+_\{#\?\}/
 
 /**
- * @description What a word just typed becomes (see the file note): a symbol word; a function, before
- * `(`; the conversion keyword or a unit, where a quantity is; a variable's name. Undefined for a word
+ * Whether a symbol word gives way to the function of its name before `(`: a plain symbol does
+ * (`gamma(` is GAMMA), and so does a template whose first box is a bound, where the bracket would land
+ * (`sum(` is SUM, not a Σ with `(` as its lower bound). A template whose box is the bracket's doesn't
+ * (`sqrt(`: the root of the bracket).
+ */
+const givesWayToFunction = (symbol: string) => !symbol.includes('#?') || boundFirst.test(symbol)
+
+/**
+ * @description What a word just typed becomes (see the file note): a symbol word; a variable's name; a
+ * function, before `(`; the conversion keyword or a unit, where a quantity is. Undefined for a word
  * that stays as typed.
  * @param field - the field, its caret right after the word
  * @param typed - the word, what ended it, and the LaTeX before it
@@ -197,15 +205,14 @@ function wordLatex(field: MathfieldElement, typed: TypedWord, start: number, end
 	const { word, boundary } = typed
 	const symbol = words.get(word)
 	const call = boundary === '(' ? functionLatex(word) : null
-	// Before `(`, a function's name is the function rather than a template whose first box is a bound, where
-	// the bracket would land (`sum(` is SUM, not a Σ with `(` as its lower bound). A plain symbol stays
-	// (`pi(`), and so does a template whose box is the bracket's (`sqrt(`: the root of the bracket).
-	if (symbol && !(call && boundFirst.test(symbol))) return symbol
-	const calculating = call ?? keywordLatex(typed) ?? unitLatex(typed)
-	if (calculating) return calculating
-	if (word.length < 2 || !names().has(word)) return undefined
-	// A name right beside another's box, before or after: a thin space between (see the file note).
-	return `${boxEndsAt(field, start) ? '\\,' : ''}${nameBoxOf(word)}${boxStartsAt(field, end) ? '\\,' : ''}`
+	if (symbol && !(call && givesWayToFunction(symbol))) return symbol
+	// A variable assigned above means what the note says, over a function, a unit or the keyword of its name
+	// (`rate(1+n)` after `$rate = 0.05`).
+	if (word.length >= 2 && names().has(word)) {
+		// A name right beside another's box, before or after: a thin space between (see the file note).
+		return `${boxEndsAt(field, start) ? '\\,' : ''}${nameBoxOf(word)}${boxStartsAt(field, end) ? '\\,' : ''}`
+	}
+	return call ?? keywordLatex(typed) ?? unitLatex(typed) ?? undefined
 }
 
 /**
@@ -293,6 +300,12 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	let run = ''
 	/** Whether a space was typed right before `run` began (`5 km`: a unit may be one letter, `5 m`). */
 	let runSpaced = false
+	/**
+	 * Where the word's last letter left the caret. Once the caret is elsewhere, moved without a key (a press,
+	 * the maths keyboard's arrows), what was typed is no word any more: its letters may be there, but its
+	 * space before it, say, is another place's.
+	 */
+	let runEnd = -1
 	/** The last key and the one before it, for `!=`. */
 	let previous = ''
 	let beforePrevious = ''
@@ -302,6 +315,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	 * @param boundary - the key that ended it
 	 */
 	const convert = (boundary: string | null) => {
+		if (field.position !== runEnd) run = ''
 		const word = wordOf(run)
 		// (Digits glued before the word, `5km`, take its space away.)
 		const typedWord = { word, boundary, spaced: runSpaced && word === run }
@@ -310,6 +324,19 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		// a space; `max`, a pause, then `(`), and letters typed on are the same word.
 		if (latex !== null || boundary !== null) run = ''
 		return latex
+	}
+	/**
+	 * Letters and digits typed at the caret: the word goes on, or starts with them.
+	 * @param chars - what was typed
+	 * @param last - the key typed before them
+	 */
+	const goOn = (chars: string, last: string) => {
+		if (run !== '' && field.position !== runEnd) run = ''
+		if (run === '') runSpaced = last === ' '
+		run += chars
+		// (Typed over a selection, they take its place.)
+		const [from, to] = field.selection.ranges[0] ?? [field.position, field.position]
+		runEnd = Math.min(from, to) + [...chars].length
 	}
 	/**
 	 * What a typed character or key does to the word: letters and digits go on with it, a boundary converts
@@ -327,8 +354,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			return false
 		}
 		if (/^[a-zA-Z0-9]$/.test(key)) {
-			if (run === '') runSpaced = last === ' '
-			run += key
+			goOn(key, last)
 			// Not once the field has been left (a field taken off the page has no focus either).
 			pause = setTimeout(() => {
 				if (field.hasFocus()) convert(null)
@@ -336,7 +362,9 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			return false
 		}
 		if (key === 'Backspace') {
+			// (Elsewhere, the caret isn't where the word ends: it converts nothing.)
 			run = run.slice(0, -1)
+			runEnd -= 1
 			return false
 		}
 		if (key === 'Enter' || key === 'Tab') {
@@ -385,10 +413,18 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			const data = (event as InputEvent).data ?? ''
 			// (Several characters at once, a word the keyboard finished: the word typed so far ends there.)
 			if ([...data].length !== 1) {
-				run = /^[a-zA-Z0-9]+$/.test(data) ? run + data : ''
+				if (/^[a-zA-Z0-9]+$/.test(data)) goOn(data, previous)
+				else run = ''
+				beforePrevious = previous
+				previous = data.slice(-1)
 				return
 			}
-			if (!typed(data, false)) return
+			const taken = typed(data, false)
+			// MathLive's own space key stops letters typed next taking the style of what is before them (its
+			// `styleBias`); a space from an input method doesn't, so `in` after `5 km` joined the unit, as
+			// `\mathrm{kmin}`. Setting no style does what the key does.
+			if (data === ' ' && !taken && field.mode === 'math' && field.selectionIsCollapsed) field.applyStyle({})
+			if (!taken) return
 			event.preventDefault()
 			event.stopPropagation()
 			// (MathLive empties its sink after each character; this one never reached it.)
