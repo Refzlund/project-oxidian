@@ -25,11 +25,17 @@ mod http;
 mod join;
 mod join_server;
 mod join_source;
+// → TODO(feat/trust-plugins): drop both allows once the setup window's consent box calls
+//   plugin_trust::turn_on_plugins (see that file's header).
+#[allow(dead_code)]
+mod leveldb;
 mod obsidian_app;
 mod obsidian_release;
 mod obsidian_version;
 mod paint;
 mod places;
+#[allow(dead_code)]
+mod plugin_trust;
 mod screens;
 #[cfg(feature = "screenshots")]
 mod shots;
