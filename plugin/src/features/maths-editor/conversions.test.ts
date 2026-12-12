@@ -452,6 +452,15 @@ describe('typing in a field', () => {
 		await typeInField(digits, 'pi ')
 		expect(digits.getValue('latex')).toBe('x2pi+y')
 		digits.remove()
+		// A press outside the field (the maths keyboard), then its arrows: the caret is moved all the same.
+		const keyboard = await fieldWith()
+		await typeInField(keyboard, '3+2 ')
+		window.document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, composed: true }))
+		keyboard.executeCommand('moveToPreviousChar')
+		keyboard.executeCommand('moveToPreviousChar')
+		await typeInField(keyboard, 'm+')
+		expect(keyboard.getValue('latex')).toBe('3m++2')
+		keyboard.remove()
 		// A space typed elsewhere: after a bracket a press put the caret by, `m` is no spaced unit.
 		const bracket = await fieldWith()
 		await typeInField(bracket, '(2)+3 ')
@@ -479,12 +488,19 @@ describe('typing in a field', () => {
 	})
 
 	test('a field taken off the page stops listening for presses in its window', async () => {
-		const field = await fieldWith()
-		const doc = field.ownerDocument
+		const doc = window.document as unknown as Document
+		const added = spyOn(doc, 'addEventListener')
 		const removed = spyOn(doc, 'removeEventListener')
+		const field = await fieldWith()
+		/** The press listeners (capturing `pointerdown`) a spy saw. */
+		const presses = (spy: typeof added) => spy.mock.calls.filter(([type, , capture]) => type === 'pointerdown' && capture === true).map(([, listener]) => listener)
+		const ours = presses(added)
+		expect(ours.length).toBeGreaterThan(0)
 		field.remove()
 		await settle()
-		expect(removed.mock.calls.some(([type, , capture]) => type === 'pointerdown' && capture === true)).toBe(true)
+		// The very listener added, not some other: else every field ever opened stays on the document.
+		for (const listener of ours) expect(presses(removed)).toContain(listener)
+		added.mockRestore()
 		removed.mockRestore()
 	})
 

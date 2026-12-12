@@ -305,33 +305,39 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	/** Whether a space was typed right before `run` began (`5 km`: a unit may be one letter, `5 m`). */
 	let runSpaced = false
 	/**
-	 * The caret, and how many atoms the field held, as the last key left them: taken as the key is seen here,
-	 * and again at each change of the selection that is the key's own (`keyActing`), as MathLive's space
-	 * leaving a box (`moveAfterParent`) adds nothing and moves the caret. Where a key's change moves the
-	 * caret with no change of selection reported, it adds or removes atoms right before the caret, so the
-	 * caret moves with the count (a letter typed after a box takes the box's place). A caret anywhere else
-	 * was moved by a press, and what was typed belongs to another place.
+	 * Where the last key left the caret: taken as the key is seen here, and again at each change of the
+	 * selection that is still the key's own (`keyActing`; MathLive reports every key's, on the key's own call:
+	 * a letter typed after a box taking its place, and its space leaving a box, `moveAfterParent`, which adds
+	 * nothing). A caret anywhere else was moved without a key, and what was typed belongs to another place.
 	 */
-	let lastKey: { caret: number; size: number } | null = null
+	let lastKey: number | null = null
 	/**
 	 * Whether the selection's changes are still the last key's own: no press since (in the field, on the
 	 * maths keyboard, on the palette), nor the field left.
 	 */
 	let keyActing = false
-	/** The field now, as `lastKey` keeps it. */
-	const here = () => ({ caret: field.position, size: field.lastOffset })
 	/** Whether the caret was moved since the last key without one. */
-	const moved = () => lastKey === null || field.position !== lastKey.caret + field.lastOffset - lastKey.size
+	const moved = () => lastKey === null || field.position !== lastKey
+	/** A press, or the field left: what moves the selection next is no key's. */
 	const pressed = () => {
 		keyActing = false
 	}
 	field.addEventListener('selection-change', () => {
-		if (keyActing) lastKey = here()
+		if (keyActing) lastKey = field.position
 	})
 	field.addEventListener('focusout', pressed)
-	// A press anywhere in the window, the maths keyboard's keys among them (they are no keys of the field's).
-	field.addEventListener('mount', () => field.ownerDocument.addEventListener('pointerdown', pressed, true))
-	field.addEventListener('unmount', () => field.ownerDocument.removeEventListener('pointerdown', pressed, true))
+	// A press anywhere in the window, the maths keyboard's keys among them (they are no keys of the field's),
+	// heard in the document the field was put in, and let go of there.
+	let pressesIn: Document | null = null
+	field.addEventListener('mount', () => {
+		pressesIn?.removeEventListener('pointerdown', pressed, true)
+		pressesIn = field.ownerDocument
+		pressesIn.addEventListener('pointerdown', pressed, true)
+	})
+	field.addEventListener('unmount', () => {
+		pressesIn?.removeEventListener('pointerdown', pressed, true)
+		pressesIn = null
+	})
 	/** The plain letters and digits right before the caret: how a word typed straight on from there began. */
 	const lettersBefore = () => {
 		let letters = ''
@@ -382,7 +388,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	 */
 	const typed = (key: string, shortcut: boolean): boolean => {
 		const taken = keyTyped(key, shortcut)
-		lastKey = here()
+		lastKey = field.position
 		keyActing = true
 		return taken
 	}
