@@ -13,6 +13,8 @@ import type { ParsedDrawing } from './format';
  * - Deleted on one side and changed on the other: kept (the change wins over the deletion), reported.
  * - Added on either side: kept. Order follows `ours`, with `theirs`' new elements after the element
  *   they came after.
+ * - Lines that didn't parse (`broken`: an element of a kind this device doesn't know) are kept from both
+ *   sides (`mergeBroken`).
  */
 export interface MergeResult {
 	drawing: ParsedDrawing;
@@ -107,10 +109,32 @@ export function mergeDrawings(base: Drawing, ours: Drawing, theirs: Drawing): Me
 		result.splice(at + 1, 0, t);
 	});
 
-	const { elements: _b, ...baseHeader } = base;
-	const { elements: _o, ...oursHeader } = ours;
-	const { elements: _t, ...theirsHeader } = theirs;
+	// (Lines that didn't parse are merged as lines, not as one header field, which kept only ours.)
+	const { elements: _b, broken: baseBroken, ...baseHeader } = base;
+	const { elements: _o, broken: oursBroken, ...oursHeader } = ours;
+	const { elements: _t, broken: theirsBroken, ...theirsHeader } = theirs;
 	const asElement = (header: object) => header as unknown as DrawingElement;
 	const header = mergeElement(asElement(baseHeader), asElement(oursHeader), asElement(theirsHeader)).el;
-	return { drawing: { ...(header as object), elements: result } as ParsedDrawing, conflicts };
+	const drawing = { ...(header as object), elements: result } as ParsedDrawing;
+	const broken = mergeBroken(linesOf(baseBroken), linesOf(oursBroken), linesOf(theirsBroken));
+	if (broken.length) drawing.broken = broken;
+	return { drawing, conflicts };
+}
+
+/** A drawing's lines that didn't parse (`ParsedDrawing.broken`); none when it has no such list. */
+const linesOf = (broken: unknown): string[] => (Array.isArray(broken) ? broken.filter((line): line is string => typeof line === 'string') : []);
+
+/**
+ * Lines that didn't parse, from both sides: ours in order, then theirs that we don't have. A line one side
+ * removed while the other kept it as it was in `base` stays removed. As `mergeBroken` in the plugin's
+ * `sheets/merge.ts`.
+ *
+ * → KEY: a device that doesn't know an element's kind (a `comment` pin, on a device older than comments)
+ *   holds it here. Keeping only one side's would drop the other device's new pins in every merge.
+ */
+function mergeBroken(base: readonly string[], ours: readonly string[], theirs: readonly string[]): string[] {
+	const inBase = new Set(base);
+	const inOurs = new Set(ours);
+	const inTheirs = new Set(theirs);
+	return [...ours.filter((line) => !(inBase.has(line) && !inTheirs.has(line))), ...theirs.filter((line) => !inOurs.has(line) && !inBase.has(line))];
 }

@@ -14,8 +14,8 @@ export const boxTypes = ['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'im
 export type BoxType = (typeof boxTypes)[number];
 export const pathTypes = ['line', 'arrow'] as const;
 export type PathType = (typeof pathTypes)[number];
-/** Every kind of element a drawing holds: what `isElement` accepts. */
-export const elementTypes = [...boxTypes, ...pathTypes, 'stroke'] as const;
+/** Every kind of element a drawing holds: what `isElement` accepts. A `comment` is a pin, not a box. */
+export const elementTypes = [...boxTypes, ...pathTypes, 'stroke', 'comment'] as const;
 export type ElementType = (typeof elementTypes)[number];
 
 /** Settings of a shape that can be set to an expression instead of a number (see `bindings.ts`). */
@@ -174,7 +174,41 @@ export interface StrokeElement extends Base {
 	highlighter?: boolean;
 }
 
-export type DrawingElement = BoxElement | PathElement | StrokeElement;
+/**
+ * Where a comment's pin is attached (`Comments (design).md` → In drawings): an element, and a point on it.
+ * A shape's is a point in its unrotated box, as fractions of its width and height; a line's or stroke's is
+ * a fraction along its path.
+ */
+export interface CommentTarget {
+	/** The element the pin is on. */
+	id: string;
+	/** Across the element's unrotated box, 0 at its left edge and 1 at its right. */
+	fx?: number;
+	/** Down the element's unrotated box, 0 at its top edge and 1 at its bottom. */
+	fy?: number;
+	/** Along a line or stroke, 0 at its start and 1 at its end. */
+	t?: number;
+}
+
+/**
+ * A comment's pin: where a thread is anchored in the drawing. The thread's messages live in the note's
+ * comments section, not here. A pin has no size (`w` and `h` are 0) and is never a shape: no selection,
+ * snapping, arrow, export or text section takes it in (`canvasElements` in the plugin's `edit.ts`).
+ *
+ * → NOTE: `x`/`y` are kept up to date even when `on` names an element, so a reader that doesn't follow
+ *   `on` still places it roughly right.
+ */
+export interface CommentElement extends Base {
+	type: 'comment';
+	/** The thread's id, as in the comments section's lines. */
+	thread: string;
+	/** The element it's pinned on; on the bare canvas without one. */
+	on?: CommentTarget;
+	/** A PDF's page it's on, in a PDF's companion note. */
+	page?: number;
+}
+
+export type DrawingElement = BoxElement | PathElement | StrokeElement | CommentElement;
 
 export interface Drawing {
 	version: number;
@@ -187,7 +221,9 @@ export const emptyDrawing = (): Drawing => ({ version: drawingVersion, elements:
 
 export const isPath = (el: DrawingElement): el is PathElement => el.type === 'line' || el.type === 'arrow';
 export const isStroke = (el: DrawingElement): el is StrokeElement => el.type === 'stroke';
-export const isBox = (el: DrawingElement): el is BoxElement => !isPath(el) && !isStroke(el);
+/** A comment's pin (`CommentElement`): kept and merged like any element, but never treated as a shape. */
+export const isComment = (el: DrawingElement): el is CommentElement => el.type === 'comment';
+export const isBox = (el: DrawingElement): el is BoxElement => !isPath(el) && !isStroke(el) && !isComment(el);
 /** An image on the canvas (its own element, not one inside a text). */
 export const isImage = (el: DrawingElement): el is BoxElement & { type: 'image' } => el.type === 'image';
 /** An icon or emoji on the canvas, drawn in its line colour (`stroke`; emojis keep their own colours). */
@@ -227,10 +263,23 @@ export function isElement(value: unknown): value is DrawingElement {
 	// (What a PDF part shows comes from its link; a quote's words are its own, kept for when the PDF is away.)
 	if ((el.type === 'pdf' || el.type === 'quote') && typeof el.link !== 'string') return false;
 	if (el.type === 'quote' && typeof el.text !== 'string') return false;
+	if (el.type === 'comment' && !isCommentShape(el)) return false;
 	if (el.type === 'line' || el.type === 'arrow' || el.type === 'stroke') {
 		if (!Array.isArray(el.points) || el.points.some((p) => !Array.isArray(p) || p.some((n) => typeof n !== 'number'))) return false;
 	}
 	return true;
+}
+
+/**
+ * What a pin needs beyond any element's fields: no size, a thread to belong to, and, when it's on an
+ * element, that element's id. Anything else (`fx`, a newer field) is kept as it is.
+ */
+function isCommentShape(el: Record<string, unknown>): boolean {
+	if (el.w !== 0 || el.h !== 0) return false;
+	if (typeof el.thread !== 'string' || !el.thread) return false;
+	if (el.on === undefined) return true;
+	const on = el.on as Record<string, unknown> | null;
+	return typeof on === 'object' && on !== null && !Array.isArray(on) && typeof on.id === 'string';
 }
 
 /*
@@ -245,8 +294,11 @@ export function isElement(value: unknown): value is DrawingElement {
  */
 const ownRulesAtEnd = /(?:^|\n) {0,3}<!-- oxidian-format[ \t]*\r?\n(?:(?![ \t]*-->[ \t]*\r?\n)(?!.*<!-- oxidian-format)[^\n]*\n)*?[ \t]*-->[ \t]*\s*$/;
 
-/** An `<o-N>` or `</o-N>` mark tag (not an escaped `\<o-N>`). */
-const markTag = /(?<!\\)<\/?o-\d{1,6}>/g;
+/**
+ * An `<o-N>` or `</o-N>` mark tag, or a comment's `<oc-id>` or `</oc-id>` (the thread's id, 8 characters
+ * as `@oxidian/comments` makes them); not an escaped `\<o-N>`.
+ */
+const markTag = /(?<!\\)<\/?(?:o-\d{1,6}|oc-[a-z0-9]{8})>/g;
 
 /**
  * A text split into its words and the rules section ending it (see `ownRulesAtEnd`), the blank lines before
@@ -274,6 +326,7 @@ export const hasWords = (text: unknown): text is string => typeof text === 'stri
 
 /**
  * Elements with text in them, in the order they are saved: what Variables scans. Not quotes: their words
- * are a source's, never a calculation (the text section still lists them, `sectionTexts`).
+ * are a source's, never a calculation (the text section still lists them, `sectionTexts`). Not pins: a
+ * thread's words live in the comments section, and a `text` field on a pin is nobody's calculation.
  */
-export const textsOf = (drawing: Drawing) => drawing.elements.filter((el) => el.type !== 'quote' && hasWords(el.text));
+export const textsOf = (drawing: Drawing) => drawing.elements.filter((el) => el.type !== 'quote' && !isComment(el) && hasWords(el.text));
