@@ -27,6 +27,7 @@
 
 import { columnName, formatCell, inRange, maxCols, maxRows, type CellPosition, type CellRange } from './address'
 import { mergesOf } from './edit'
+import { typesetCell } from './cell-typeset'
 import { cellCss, drawnAsMarkdown, effectiveFormat, errorReason, fillHandleRect, horizontalAlign, indexBorders, insetRect, outlineInsets, shownJob, shownText, type BorderIndex, type Rect } from './display'
 import type { JobRef } from '../math/jobs'
 import { coloredRanges } from './formula-editing'
@@ -55,7 +56,7 @@ export interface CellView {
 	overflowLeft: number
 	/** Pixels the text runs over empty cells to the right (0 for none). */
 	overflowRight: number
-	/** What it shows: its value formatted, or a named cell's input as written (`shownText`). */
+	/** What it shows: its value formatted, or a named cell's input as written (`shownText`); a value that reads better typeset, as `$…$` (`typesetCell`). */
 	text: string
 	/** A named cell ending in ` =`: the answer shown after `text`, in a note's answer colour. */
 	answer: string | null
@@ -324,8 +325,9 @@ export class GridView {
 		const window = this.panes[pane]
 		const layout = this.layout
 		const session = this.session
-		// (Not the Markdown cache's version: a cell redraws its own text when a rendering finishes, `cellText`.)
-		const stamp = [layout, session.version, session.spreadsheet, session.sheetId, session.selection, this.metrics]
+		// (Not the Markdown cache's version: a cell redraws its own text when a rendering finishes, `cellText`. The
+		// options: the "Typeset answers" setting decides what a cell draws.)
+		const stamp = [layout, session.version, session.spreadsheet, session.sheetId, session.selection, this.metrics, session.options]
 		if (stamp.some((part, i) => part !== this.#viewsFor[i])) {
 			this.#views.clear()
 			this.#viewsFor = stamp
@@ -433,6 +435,8 @@ export class GridView {
 		const shown = shownText(cell?.input, value, format)
 		const { text, color } = shown
 		const answer = shown.answer ?? null
+		// A value that reads better as maths is drawn typeset, by the path that draws typed maths (`cell-typeset.ts`).
+		const typeset = this.markdown.enabled ? typesetCell(value, shown, format, session.options.typesetAnswers) : null
 		// A named cell's written input reads as text: it lines up and overflows as text does.
 		const align = horizontalAlign(style, shown.written ? text : value)
 		const isText = typeof value === 'string' || shown.written
@@ -473,9 +477,9 @@ export class GridView {
 			height,
 			overflowLeft,
 			overflowRight,
-			text,
+			text: typeset ?? text,
 			answer,
-			markdown: this.markdown.enabled && drawnAsMarkdown(cell?.input, value, shown),
+			markdown: typeset !== null || (this.markdown.enabled && drawnAsMarkdown(cell?.input, value, shown)),
 			align,
 			valign: style?.valign ?? 'bottom',
 			wrap,
