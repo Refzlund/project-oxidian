@@ -33,6 +33,11 @@ export interface Equation {
 	start: number
 	end: number
 	source: AssignmentSource
+	/**
+	 * A bold equation right after the one before it: only spaces and at most one line break between them (the
+	 * next line of the same paragraph, or the same line). Such a run can be one system (`evaluate.ts`).
+	 */
+	followsEquation?: boolean
 }
 
 /** A `{{...}}`: a reference (`{{$x}}`), or a calculation shown as its value (`{{=SUM(1, 2)}}`, `{{$x = 3}}`). */
@@ -307,12 +312,16 @@ export function scan(text: string): Scan {
 		assignments.push({ name, expression, start: from, end: to, source: 'bold' })
 	}
 
+	let lastBoldEquation = -1
 	for (const m of text.matchAll(boldSpan)) {
 		const from = m.index
 		const to = from + m[0].length
 		if (isSkipped(from, to)) continue
 		const equation = parseEquation(m[2])
-		if (equation) equations.push({ ...equation, start: from, end: to, source: 'bold' })
+		if (!equation) continue
+		const follows = lastBoldEquation >= 0 && /^[ \t]*(?:\r?\n)?[ \t]*$/.test(text.slice(lastBoldEquation, from))
+		equations.push({ ...equation, start: from, end: to, source: 'bold', ...(follows && { followsEquation: true }) })
+		lastBoldEquation = to
 	}
 
 	// Obsidian shows a raw HTML block's text as is: `**` there isn't bold, and nothing in it assigns.

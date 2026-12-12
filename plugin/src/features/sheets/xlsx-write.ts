@@ -97,6 +97,8 @@ const notInExcel = new Set(['COUNTUNIQUE', 'SPLIT', 'JOIN', 'REGEXMATCH', 'REGEX
 // The symbolic functions (`math/functions/symbolic.ts`, which can't be imported here: see its header;
 // a test there checks every one is listed). Excel's EXPAND is another function: it pads an array.
 for (const name of ['SIMPLIFY', 'EXPAND', 'FACTOR', 'COLLECT', 'CANCEL', 'SUBS']) notInExcel.add(name)
+// SOLVE and INTERVAL (`math/functions/solve.ts`, likewise not importable here).
+for (const name of ['SOLVE', 'INTERVAL']) notInExcel.add(name)
 
 /**
  * Our error codes Excel doesn't know, and the one written instead. An answer still being worked out

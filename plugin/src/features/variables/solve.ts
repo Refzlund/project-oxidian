@@ -141,3 +141,129 @@ export function solve(f: (x: number) => number | null): number | null {
 
 	return null
 }
+
+/*
+	──────────────────────────────
+	      Systems of equations
+	──────────────────────────────
+	What the engine can't solve exactly: n equations in n unknowns, numerically.
+*/
+
+/** How close to zero every equation must come, beside the size of its terms, for a point to solve the system. */
+const systemTolerance = 1e-9
+
+/**
+ * @description One solution of n equations in n unknowns: Newton's method with a numerical Jacobian and a
+ * halved step whenever a full one doesn't bring the equations closer to 0, from several starting points.
+ * Each equation is `f(x)[i] = 0`; `f` returns null where the equations aren't defined.
+ * @param f - the equations' values at a point (one per equation, as many as unknowns)
+ * @param size - how many unknowns
+ * @param scale - the size each equation's terms add up to at a point, so a solution is judged beside it
+ *   (1 when left out)
+ * @returns the unknowns' values, each with float noise rounded off where the rounded point fits as well;
+ *   null when no start leads to a point where every equation is 0
+ * @example solveSystem(([a, b]) => [a + b - 10, a * b - 21], 2) // [3, 7] or [7, 3]
+ */
+export function solveSystem(f: (x: number[]) => number[] | null, size: number, scale: (x: number[]) => number[] = () => new Array(size).fill(1)): number[] | null {
+	const g = (x: number[]): number[] | null => {
+		if (x.some((value) => !Number.isFinite(value))) return null
+		const y = f(x)
+		return y && y.length === size && y.every(Number.isFinite) ? y : null
+	}
+	const norm = (y: number[]) => Math.hypot(...y)
+	const solves = (x: number[]) => {
+		const y = g(x)
+		if (!y) return false
+		const sizes = scale(x)
+		return y.every((value, i) => Math.abs(value) <= systemTolerance * Math.max(1, sizes[i] ?? 1))
+	}
+
+	const newton = (start: number[]): number[] | null => {
+		let x = start
+		let y = g(x)
+		if (!y) return null
+		for (let iteration = 0; iteration < 100; iteration++) {
+			if (norm(y) === 0) return x
+			const jacobian = jacobianAt(g, x, y)
+			const step = jacobian && linearSolve(jacobian, y.map((value) => -value))
+			if (!step) return null
+			// A full step, halved until it brings the equations closer to 0 (a damped Newton step).
+			let factor = 1
+			let next: number[] | null = null
+			let nextY: number[] | null = null
+			for (let halving = 0; halving < 30; halving++) {
+				const candidate = x.map((value, i) => value + factor * step[i])
+				const candidateY = g(candidate)
+				if (candidateY && norm(candidateY) < norm(y)) {
+					next = candidate
+					nextY = candidateY
+					break
+				}
+				factor /= 2
+			}
+			if (!next || !nextY) return solves(x) ? x : null
+			const settled = next.every((value, i) => Math.abs(value - x[i]) <= 1e-15 * Math.max(1, Math.abs(value)))
+			x = next
+			y = nextY
+			if (settled) break
+		}
+		return solves(x) ? x : null
+	}
+
+	const starts = [0.5, 1, -1, 2, -2, 0.1, 10, -10, 100]
+	for (const start of starts) {
+		// Spread the unknowns apart, so a symmetric system (`$a + $b = …`) doesn't start on its own fold.
+		const point = Array.from({ length: size }, (_, i) => start * (1 + 0.37 * i))
+		const found = newton(point)
+		if (found) return found.map((value, i) => cleanAt(found, i, solves))
+	}
+	return null
+}
+
+/**
+ * One coordinate of a solution with its float noise taken off, where the point still solves the system that
+ * way: 0 for a value that is noise beside the others (`-4e-39`), else the value rounded to 12 digits.
+ */
+function cleanAt(point: number[], i: number, solves: (x: number[]) => boolean): number {
+	const largest = Math.max(1, ...point.map(Math.abs))
+	const candidates = [...(Math.abs(point[i]) <= 1e-12 * largest ? [0] : []), Number(point[i].toPrecision(12))]
+	for (const candidate of candidates) {
+		if (solves(point.map((value, k) => (k === i ? candidate : value)))) return candidate
+	}
+	return point[i]
+}
+
+/** The Jacobian of `g` at x (where g(x) = y), by forward differences; null where g isn't defined nearby. */
+function jacobianAt(g: (x: number[]) => number[] | null, x: number[], y: number[]): number[][] | null {
+	const columns: number[][] = []
+	for (let j = 0; j < x.length; j++) {
+		const step = 1e-7 * Math.max(1, Math.abs(x[j]))
+		const moved = g(x.map((value, k) => (k === j ? value + step : value)))
+		if (!moved) return null
+		columns.push(moved.map((value, i) => (value - y[i]) / step))
+	}
+	return y.map((_, i) => columns.map((column) => column[i]))
+}
+
+/** The x with Ax = b, by Gaussian elimination with partial pivoting; null for a singular A. */
+function linearSolve(matrix: number[][], rhs: number[]): number[] | null {
+	const n = rhs.length
+	const a = matrix.map((row, i) => [...row, rhs[i]])
+	for (let column = 0; column < n; column++) {
+		let pivot = column
+		for (let row = column + 1; row < n; row++) if (Math.abs(a[row][column]) > Math.abs(a[pivot][column])) pivot = row
+		if (a[pivot][column] === 0 || !Number.isFinite(a[pivot][column])) return null
+		;[a[column], a[pivot]] = [a[pivot], a[column]]
+		for (let row = column + 1; row < n; row++) {
+			const factor = a[row][column] / a[column][column]
+			for (let k = column; k <= n; k++) a[row][k] -= factor * a[column][k]
+		}
+	}
+	const x = new Array<number>(n).fill(0)
+	for (let row = n - 1; row >= 0; row--) {
+		let total = a[row][n]
+		for (let k = row + 1; k < n; k++) total -= a[row][k] * x[k]
+		x[row] = total / a[row][row]
+	}
+	return x.every(Number.isFinite) ? x : null
+}

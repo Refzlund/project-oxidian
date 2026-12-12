@@ -16,6 +16,7 @@ import { constantFunctions } from '../../../math/functions/constants'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
 import { linearFunctions } from '../../../math/functions/linear'
+import { solveFunctions } from '../../../math/functions/solve'
 import { symbolicFunctions } from '../../../math/functions/symbolic'
 import { arrayFunctions } from './array'
 import { conditionalFunctions } from './conditional'
@@ -47,6 +48,7 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 	withExactImplementations([
 		...mathFunctions,
 		...symbolicFunctions,
+		...solveFunctions,
 		...trigonometryFunctions,
 		...conditionalFunctions,
 		...statisticsFunctions,

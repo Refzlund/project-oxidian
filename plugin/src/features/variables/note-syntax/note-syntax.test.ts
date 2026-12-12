@@ -172,7 +172,7 @@ describe('equations', () => {
 
 	test('nowhere else, and not twice: in any other function, or outside one, `==` is no maths, as before', () => {
 		const texts = ['$a == 1', '($x == 1)', 'QUOTE(($x == 1))', 'QUOTE(1 == 2 == 3)', '{1 == 2}', 'QUOTE(1 = = 2)', 'QUOTE(1 === 2)', 'QUOTE(1 ==)']
-		for (const text of [...texts, 'IF($a == 1, 1, 2)', 'ABS(1 == 1)', 'SOLVE($x == 1, $x)', 'QUOTE(ABS($x == 1))']) {
+		for (const text of [...texts, 'IF($a == 1, 1, 2)', 'ABS(1 == 1)', 'SUM($x == 1, 2)', 'QUOTE(ABS($x == 1))']) {
 			expect([text, parseStrict(text)]).toEqual([text, null])
 		}
 	})

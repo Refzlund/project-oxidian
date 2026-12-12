@@ -19,7 +19,8 @@
 	→ NOTE: `==` directly in an argument of a function that reads its arguments as trees (`call:
 	  'nodes'`, looked up by name as the formula is parsed) makes an `equation`: `SOLVE($x^2 == 4, $x)`
 	  (Math Q9). Anywhere else it stays the parse error it is in Sheets, so `=IFERROR(IF(A1==5,1,2),0)`
-	  is still `#ERROR!` and no formula changes meaning (decision 2).
+	  is still `#ERROR!` and no formula changes meaning (decision 2). An array literal that is a whole such
+	  argument may hold equations too, a system: `SOLVE({$a + $b == 10, $a - $b == 2}, {$a, $b})`.
 	→ KEY: note maths (`variables/note-syntax/`) builds this same tree, so both dialects share one
 	  evaluator for functions. The node types only note maths writes (`unit`, `prefix`, `postfix`,
 	  `convert`, and op `mod`, the note `%`) are never produced here.
@@ -317,13 +318,39 @@ class Parser {
 		}
 	}
 
-	/** One argument of a function that reads trees: an expression, or two joined by `==` into an equation. */
+	/**
+	 * One argument of a function that reads trees: an expression, two joined by `==` into an equation, or an
+	 * array literal of those that is the whole argument (a system of equations).
+	 */
 	private treeArgument(): Node {
+		const system = this.peekPunctuation('{') ? this.equationArray() : null
+		if (system) return system
 		const left = this.expression(true)
 		if (!this.atEquationMark()) return left
 		this.i += 2
 		const right = this.expression(true)
 		return { type: 'equation', left, right, start: left.start, end: right.end }
+	}
+
+	/**
+	 * An array literal whose elements are tree arguments (`{$a + $b == 10, $a - $b == 2}`), when it is the whole
+	 * argument; null, with nothing read, when it isn't one or something follows it (`{1, 2} * 2`), so the
+	 * argument is read as an expression as before.
+	 */
+	private equationArray(): Node | null {
+		const before = this.i
+		try {
+			const open = this.tokens[this.i++]
+			const array = this.array(open.start, () => this.treeArgument())
+			const next = this.peek()
+			const ends = next?.kind === 'punctuation' && (next.char === ',' || next.char === ';' || next.char === ')')
+			if (ends) return array
+		} catch (error) {
+			// Not an array of tree arguments: read again from its `{` as an expression, which reports the real failure.
+			if (!(error instanceof ParseFailure)) throw error
+		}
+		this.i = before
+		return null
 	}
 
 	/** Whether the next two tokens are `=` written together (`==`). */
@@ -342,11 +369,14 @@ class Parser {
 		return beforeEquation && this.atEquationMark() ? null : this.operatorIn(comparisonOps)
 	}
 
-	/** An array literal after its `{`: `,` separates columns, `;` rows. */
-	private array(start: number): Node {
+	/**
+	 * An array literal after its `{`: `,` separates columns, `;` rows.
+	 * @param element - reads one element (an expression; a tree argument in a system of equations)
+	 */
+	private array(start: number, element: () => Node = () => this.expression()): Node {
 		const rows: Node[][] = [[]]
 		for (;;) {
-			rows[rows.length - 1].push(this.expression())
+			rows[rows.length - 1].push(element())
 			const separator = this.tokens[this.i++]
 			if (separator?.kind !== 'punctuation') throw new ParseFailure(separator?.start ?? this.length)
 			if (separator.char === '}') return { type: 'array', rows, start, end: separator.end }
