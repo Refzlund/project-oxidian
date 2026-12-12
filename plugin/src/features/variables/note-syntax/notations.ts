@@ -10,6 +10,7 @@
 */
 
 import { arrays } from './arrays'
+import { constants } from './constants'
 import { core } from './core'
 import { dates } from './dates'
 import { equations } from './equations'
@@ -23,7 +24,7 @@ import { units } from './units'
 import { words } from './words'
 
 /** Every notation, in no particular order: readers sort by their `order`, and rules may not clash. */
-export const notations = [core, arrays, equations, imaginary, units, dates, notation, percentages, words]
+export const notations = [core, arrays, equations, imaginary, units, dates, notation, percentages, words, constants]
 
 /** The tables, built once. */
 const noteGrammar = grammar(notations)
