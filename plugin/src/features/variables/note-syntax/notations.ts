@@ -18,6 +18,7 @@ import { imaginary } from './imaginary'
 import { notation } from './notation'
 import { percentages } from './percentages'
 import { questionsInWords } from './questions'
+import { times } from './times'
 import type { Node } from '../../sheets/engine/parse'
 import { evaluatorKey, grammar, parseTokens, type NodeEvaluator, type Notation, type NotationNode } from './grammar'
 import { tokenize, type Token } from './tokens'
@@ -32,7 +33,7 @@ import { words } from './words'
  * which file a run imports first. Nothing may read them until first use.
  */
 export function notations(): Notation[] {
-	return [core, arrays, equations, imaginary, units, dates, notation, percentages, words, constants, questionsInWords]
+	return [core, arrays, equations, imaginary, units, dates, times, notation, percentages, words, constants, questionsInWords]
 }
 
 /** The tables, built once, on first use (see `notations`). */

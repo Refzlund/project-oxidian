@@ -68,6 +68,11 @@ export interface DateValue extends Marked {
 	readonly serial: number
 	/** Which parts the value means, so it shows as it was meant: `2026-12-24`, `13:30` or both. */
 	readonly part: 'date' | 'time' | 'datetime'
+	/**
+	 * The time zone its clock is in, as written (`CET`, `Europe/Copenhagen`, `UTC+2`: `math/units/time-zones.ts`);
+	 * absent for a date or time with no zone, which is every one but those a note writes with a zone.
+	 */
+	readonly zone?: string
 }
 
 /** A symbolic expression in unknowns such as `$x`: a plain tree, never a library's object. */
@@ -154,9 +159,13 @@ export function quantity(value: number, unit: string): Quantity {
 	return { [richMark]: true, kind: 'quantity', value, unit }
 }
 
-/** A date, time or date-time from its Sheets serial number. */
-export function dateValue(serial: number, part: DateValue['part']): DateValue {
-	return { [richMark]: true, kind: 'date', serial, part }
+/**
+ * A date, time or date-time from its Sheets serial number.
+ * @param zone - its time zone as written, when it has one; with none the value has no `zone` key at all, so a
+ *   zoneless date is the same object it always was
+ */
+export function dateValue(serial: number, part: DateValue['part'], zone?: string): DateValue {
+	return zone === undefined ? { [richMark]: true, kind: 'date', serial, part } : { [richMark]: true, kind: 'date', serial, part, zone }
 }
 
 /** A symbolic expression from its tree. */
@@ -203,7 +212,9 @@ export function revive(value: unknown): unknown {
 		case 'quantity':
 			return typeof shape.value === 'number' && typeof shape.unit === 'string' ? quantity(shape.value, shape.unit) : value
 		case 'date':
-			return typeof shape.serial === 'number' && isDatePart(shape.part) ? dateValue(shape.serial, shape.part) : value
+			return typeof shape.serial === 'number' && isDatePart(shape.part)
+				? dateValue(shape.serial, shape.part, typeof shape.zone === 'string' ? shape.zone : undefined)
+				: value
 		case 'expression':
 			return typeof shape.node === 'object' && shape.node !== null ? expression(reviveNode(shape.node as SymNode)) : value
 		case 'solutions':

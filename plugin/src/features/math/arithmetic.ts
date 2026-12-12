@@ -19,10 +19,10 @@
 import { err } from '../sheets/engine/values'
 import type { CellError } from '../sheets/model'
 import { complexOperate } from './kinds/complex'
-import { dateOperate } from './kinds/date'
+import { dateOperate, zonedDifference } from './kinds/date'
 import { exactFromInteger, exactOperate, exactToNumber } from './kinds/exact'
 import { quantityInDays, quantityOperate } from './kinds/quantity'
-import { complex, type Complex, type Exact, type Rich, type Scalar } from './value'
+import { complex, type Complex, type DateValue, type Exact, type Rich, type Scalar } from './value'
 
 /** The arithmetic operators. `%` is the note remainder; Sheets formulas have no binary `%`. */
 export type ArithmeticOperator = '+' | '-' | '*' | '/' | '^' | '%'
@@ -77,12 +77,36 @@ function asFloat(value: Operand): number | null {
 
 /** Date arithmetic: date ± days (or a duration: `3 weeks`), date − date; anything else on the serials. */
 function withDates(op: ArithmeticOperator, a: Operand, b: Operand): Scalar {
+	const zoned = [a, b].find((side): side is DateValue => isKind(side, 'date') && side.zone !== undefined)
+	if (zoned) return withZonedTime(op, a, b, zoned)
 	const left = isKind(a, 'date') ? a : days(a)
 	const right = isKind(b, 'date') ? b : days(b)
 	if (left === null || right === null) return err('#VALUE!', `A date can only be used with ${op} together with a number, a duration or another date.`)
 	const answer = dateOperate(op, left, right)
 	if (answer !== null) return answer
 	return floatOperate(op, typeof left === 'number' ? left : left.serial, typeof right === 'number' ? right : right.serial)
+}
+
+/**
+ * Arithmetic with a time that has a zone (`15:00 CET`): two of them subtract (by the moments they mean), and one
+ * moves by a duration, keeping the days it moved (`kinds/date.ts` `shifted`). Anything else is refused: a plain
+ * number (`9:30 CET + 2 + 2`, which notes held as prose before times were read), and a date or time with no zone,
+ * whose clock is the device's own.
+ * @param zoned - the operand that has a zone
+ */
+function withZonedTime(op: ArithmeticOperator, a: Operand, b: Operand, zoned: DateValue): Scalar {
+	const now = Date.now()
+	if (isKind(a, 'date') && isKind(b, 'date')) {
+		const apart = op === '-' ? zonedDifference(a, b, now) : null
+		if (apart !== null) return apart
+		return err('#VALUE!', 'Times with a zone only subtract, and only from each other: write the zone of each, as in 17:00 CET - 08:00 PST.')
+	}
+	const duration = isKind(a, 'quantity') ? a : isKind(b, 'quantity') ? b : null
+	const durationDays = duration && quantityInDays(duration)
+	// `dateOperate` moves it by `+` either way round and by time - duration, and answers null to anything else.
+	const moved = typeof durationDays === 'number' ? dateOperate(op, isKind(a, 'date') ? a : durationDays, isKind(b, 'date') ? b : durationDays) : null
+	if (moved === null || typeof moved === 'number') return err('#VALUE!', 'A time with a zone moves only by a duration, as in 15:00 CET + 2 hours.')
+	return moved
 }
 
 /** A date's partner as days: a number, an exact value's float, or a duration (`3 weeks` is 21); null otherwise. */

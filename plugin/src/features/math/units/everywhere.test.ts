@@ -114,6 +114,20 @@ describe('saving', () => {
 		expect(same(46367, dateValue(46368, 'date'))).toEqual({ variables: { $v: '2026-12-12' }, exact: { $v: '2026-12-12' } })
 	})
 
+	test("**Save variables again** replaces what an older Oxidian saved, and still leaves a newer device's rates alone", () => {
+		const upgrade = { upgradeOlderSaves: true }
+		const again = (stored: unknown, value: unknown, exact?: Record<string, unknown>) =>
+			nextVariables({ variables: { $v: stored }, exact }, new Map([['v', { value }]]), upgrade)
+		expect(again('5 km', quantity(5, 'km'))).toEqual({ variables: { $v: 5 }, exact: { $v: '5 km' } })
+		expect(again('10 km / 2 km', 5)).toEqual({ variables: { $v: 5 }, exact: null })
+		expect(again(46368, dateValue(46368, 'date'))).toEqual({ variables: { $v: '2026-12-12' }, exact: { $v: '2026-12-12' } })
+		// Saved the new way already: nothing to write.
+		expect(again(5, quantity(5, 'km'), { $v: '5 km' })).toBeNull()
+		// Rates of another day are a newer device's save, not an older version's: still left alone.
+		const five = new Map([['x', { value: quantity(5, 'DKK') }]])
+		expect(nextVariables({ variables: { $x: 5 }, exact: { $x: '5 DKK @2026-12-11' } }, five, upgrade)).toBeNull()
+	})
+
 	test('a stamp alone is never rewritten: a device without rates leaves a stamped entry, and one with rates an unstamped one', () => {
 		const five = new Map([['x', { value: quantity(5, 'DKK') }]])
 		const stamped = { variables: { $x: 5 }, exact: { $x: '5 DKK @2026-12-11' } }
