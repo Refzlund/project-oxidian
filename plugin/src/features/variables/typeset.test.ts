@@ -7,7 +7,7 @@ import { evaluateNote, type Answer } from './evaluate'
 import { variablesReadingView } from './reading-view'
 import { scan } from './scan'
 import { VariablesService } from './service'
-import { answerLatex, latexToWrite, setAnswerContent, typesetLatex, typesettingLoader } from './typeset'
+import { answerLatex, latexToWrite, setAnswerContent, setAnswerDrawer, typesetLatex, typesettingLoader } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 
 // MathJax stands in loaded (its global set): the test page's `renderMath` draws a `.math` span holding the LaTeX.
@@ -112,6 +112,33 @@ describe('which answers are typeset', () => {
 		const plain = doc.createElement('span')
 		setAnswerContent(plain, ' 4', ' ', null)
 		expect(plain.innerHTML).toBe(' 4')
+	})
+
+	test('while there is an answer drawer (the maths editor’s), it draws them, in the answer’s document; MathJax draws what it gives up', () => {
+		const asked: [Document, string][] = []
+		setAnswerDrawer((drawDoc, latex) => {
+			asked.push([drawDoc, latex])
+			if (latex === '\\oops') return null
+			const drawn = drawDoc.createElement('span')
+			drawn.className = 'own'
+			drawn.textContent = latex
+			return drawn
+		})
+		try {
+			// (In a document of its own, as in a pop-out window: the drawing is made in the answer's.)
+			const own = doc.implementation.createHTMLDocument('').createElement('span')
+			setAnswerContent(own, ' 1/2', ' ', '\\frac{1}{2}')
+			expect(own.innerHTML).toBe(' <span class="own">\\frac{1}{2}</span>')
+			expect(asked[0][0] === own.ownerDocument).toBe(true)
+			const givenUp = doc.createElement('span')
+			setAnswerContent(givenUp, ' x', ' ', '\\oops')
+			expect(givenUp.innerHTML).toBe(' <span class="math math-inline">\\oops</span>')
+		} finally {
+			setAnswerDrawer(null)
+		}
+		const again = doc.createElement('span')
+		setAnswerContent(again, ' 1/2', ' ', '\\frac{1}{2}')
+		expect(again.innerHTML).toBe(' <span class="math math-inline">\\frac{1}{2}</span>')
 	})
 })
 

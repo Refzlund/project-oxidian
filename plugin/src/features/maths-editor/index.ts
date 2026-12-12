@@ -8,11 +8,12 @@ import { fieldScope } from './field-scope'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
-import { loadMathRuntime, type MathRuntime } from './mathlive-runtime'
+import { loadMathRuntime, undrawnClass, type MathRuntime } from './mathlive-runtime'
 import { mathsPalette, type PaletteConfig } from './palette/palette-button'
 import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type InputDevice } from './phone-keyboard'
 import { drawRenderedMaths, readingViewOrder } from './reading-view'
 import { setStartedMathsEditor, type StartedMathsEditor } from './started-editor'
+import { setAnswerDrawer, type AnswerDrawer } from '../variables/typeset'
 
 /*
 	──────────────────────────────
@@ -125,12 +126,26 @@ export function registerMathsEditor(plugin: OxidianPlugin, load: () => Promise<L
 		if (given === (wanted !== null)) return
 		extensions.splice(0, extensions.length, ...(wanted?.extensions ?? []))
 		setStartedMathsEditor(wanted?.editor ?? null)
+		setAnswerDrawer(wanted ? answersDrawnBy(wanted.editor.runtime) : null)
 		app.workspace.updateOptions()
 		drawReadingViewsAgain(app)
 	}
 	void follow()
 	plugin.register(settings.onChange(() => void follow()))
 	plugin.register(() => setStartedMathsEditor(null))
+	plugin.register(() => setAnswerDrawer(null))
+}
+
+/**
+ * @description Typeset answers drawn by MathLive's static renderer, as the formulas beside them are (part 3);
+ * one it can't draw is left to MathJax.
+ * @param runtime - MathLive, loaded
+ */
+export function answersDrawnBy(runtime: MathRuntime): AnswerDrawer {
+	return (doc, latex) => {
+		const drawn = runtime.renderStatic(doc, latex, false)
+		return drawn.classList.contains(undrawnClass) ? null : drawn
+	}
 }
 
 /**

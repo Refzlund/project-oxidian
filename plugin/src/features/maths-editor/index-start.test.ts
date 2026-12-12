@@ -41,7 +41,8 @@ class StandInNotice {
 mock.module('obsidian', () => ({ ...obsidian, Scope: StandInScope, editorLivePreviewField: livePreview, MarkdownView: StandInMarkdownView, Notice: StandInNotice }))
 const { EditorState } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
-const { registerMathsEditor, startMathsEditor } = await import('./index')
+const { answersDrawnBy, registerMathsEditor, startMathsEditor } = await import('./index')
+const { setAnswerContent } = await import('../variables/typeset')
 const { startedMathsEditor } = await import('./started-editor')
 const { mathsEditorConfig } = await import('./live-preview')
 const { loadMathRuntime } = await import('./mathlive-runtime')
@@ -403,6 +404,42 @@ describe('the setting, followed as it changes', () => {
 		expect(startedMathsEditor()?.runtime === editor.runtimes[0]).toBe(true)
 		for (const [disposer] of editor.plugin.register.mock.calls) disposer()
 		expect(startedMathsEditor()).toBeNull()
+	})
+
+	test('typeset answers are drawn by MathLive while the setting is on, by MathJax again once it is off or unloaded', async () => {
+		/** Whether an answer of ½ is drawn by MathLive now (its static markup); else it is left to MathJax. */
+		const drawnBy = () => {
+			const el = window.document.createElement('span') as unknown as HTMLElement
+			setAnswerContent(el, ' 1/2', ' ', '\\frac{1}{2}')
+			// (Obsidian's MathJax draws nothing on this test page.)
+			return el.querySelector('.ML__latex') ? 'MathLive' : 'MathJax'
+		}
+		const editor = register(false)
+		await editor.settled()
+		expect(drawnBy()).toBe('MathJax')
+		await editor.turn(true)
+		expect(drawnBy()).toBe('MathLive')
+		await editor.turn(false)
+		expect(drawnBy()).toBe('MathJax')
+		await editor.turn(true)
+		for (const [disposer] of editor.plugin.register.mock.calls) disposer()
+		expect(drawnBy()).toBe('MathJax')
+	})
+
+	test('a formula MathLive can’t draw is left to MathJax: the drawer gives nothing for it', async () => {
+		const mathlive = await importMathLive()
+		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), testStyles)
+		started.push(failing)
+		const consoleError = console.error
+		console.error = () => {}
+		try {
+			expect(answersDrawnBy(failing)(window.document as unknown as Document, 'x^2')).toBeNull()
+		} finally {
+			console.error = consoleError
+		}
+		const own = await loadMathRuntime(importMathLive, testStyles)
+		started.push(own)
+		expect(answersDrawnBy(own)(window.document as unknown as Document, 'x^2')?.querySelector('.ML__latex')).not.toBeNull()
 	})
 
 	test('a change to another setting changes nothing', async () => {
