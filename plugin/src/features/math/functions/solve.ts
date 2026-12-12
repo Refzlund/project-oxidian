@@ -10,6 +10,7 @@
 	| `$x^2 + 1, $x` (an expression)                  | the roots of expression == 0: `-1i, 1i`       |
 	| `$x^2 < 4, $x` (`<`, `<=`, `>`, `>=`)            | where it holds: `INTERVAL(-2, 2)`, or a list  |
 	| `{$a + $b == 10, $a - $b == 2}, {$a, $b}`       | each solution a row of the unknowns' values   |
+	| `MMULT($A, $v) == {5; 6}, $v` (reads a list)     | the list $v, if linear (`solve-for-list.ts`)    |
 
 	INTERVAL(lo, hi, [lo_open], [hi_open]) makes the interval SOLVE writes, so an inserted answer calculates
 	again; an end may be ∞ (`math/infinity.ts`).
@@ -30,6 +31,7 @@ import { exactToNumber } from '../kinds/exact'
 import { jobValue } from '../job-function'
 import type { SymNode } from '../symbolic/node'
 import { interval, isRich, type Scalar } from '../value'
+import { readsList, solveForList } from './solve-for-list'
 import { expressionArgument, unknownArgument } from './symbolic'
 
 /** The inequality operators SOLVE takes. */
@@ -73,7 +75,9 @@ function solve([target, unknown]: Node[], bind: Binder): Value {
 		return jobValue('nerdamer.solveInequality', [left, target.op, right, name])
 	}
 	const sides = sidesArgument(target, bind)
-	return isCellError(sides) ? sides : jobValue('nerdamer.solve', [...sides, name])
+	if (!isCellError(sides)) return jobValue('nerdamer.solve', [...sides, name])
+	// nerdamer can't hold a list, so an equation that reads one is solved here, for $x as a list.
+	return readsList(target, bind) ? solveForList(target, name, bind) : sides
 }
 
 /** SOLVE of a system: its equations (each `==`, or an expression that is 0) for the unknowns listed. */

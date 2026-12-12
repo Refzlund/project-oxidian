@@ -121,6 +121,32 @@ export function childNodes(node: Node): readonly Node[] {
 	}
 }
 
+/**
+ * A node with each of its direct parts (those `childNodes` lists) replaced by `map`'s result, everything
+ * else kept; a node without parts as it is. A rewrite of a whole tree recurses through this.
+ */
+export function mapChildNodes(node: Node, map: (child: Node) => Node): Node {
+	switch (node.type) {
+		case 'call':
+			return { ...node, args: node.args.map(map) }
+		case 'array':
+			return { ...node, rows: node.rows.map((row) => row.map(map)) }
+		case 'unary':
+		case 'percent':
+		case 'unit':
+		case 'prefix':
+		case 'postfix':
+		case 'convert':
+			return { ...node, operand: map(node.operand) }
+		case 'range':
+		case 'binary':
+		case 'equation':
+			return { ...node, left: map(node.left), right: map(node.right) }
+		default:
+			return node
+	}
+}
+
 /** A parsed formula, or where and why it failed. */
 export type ParseResult = { ok: true; node: Node } | { ok: false; error: CellError; at: number }
 

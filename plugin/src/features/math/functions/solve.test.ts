@@ -103,6 +103,46 @@ describe('SOLVE in a note', () => {
 	})
 })
 
+describe('SOLVE for a list unknown', () => {
+	test('the matrices task’s example: a vector that solves Ax = b, usable as a vector again', async () => {
+		// Exact, as every SOLVE answer is where the numbers are: the scalar route gives 9/2 too.
+		expect(await answer('**$A = {1, 2; 3, 4}**\nSOLVE(MMULT($A, $v) == {5; 6}, $v) =')).toBe('-4, 9/2')
+		expect(await answer('SOLVE(2 $x == 9, $x) =')).toBe('9/2')
+		expect(await answer('**$A = {1, 2; 3, 4}**\n**$x = SOLVE(MMULT($A, $v) == {5; 6}, $v)**\nMMULT($A, $x) =')).toBe('5, 6')
+		const { finalValues } = await evaluated('**$x = SOLVE(MMULT({1, 2; 3, 4}, $v) == {5; 6}, $v)**')
+		const saved = (finalValues.get('x') as { value: Rich[][] }).value
+		expect(saved.map(([entry]) => exactText(entry))).toEqual(['-4', '9/2'])
+	})
+
+	test('a row, a column, more equations than entries, and an equation one entry already fits', async () => {
+		expect(await answer('SOLVE(MMULT($v, {1, 2; 3, 4}) == {5, 6}, $v) =')).toBe('-1, 2')
+		expect(await answer('SOLVE(MMULT({1, 2; 3, 4; 5, 6}, $v) == {5; 11; 17}, $v) =')).toBe('1, 2')
+		expect(await answer('SOLVE($x * {1; 2} == {3; 6}, $x) =')).toBe('3')
+		expect(await answer('SOLVE($v + {1; 2} == {3; 5}, $v) =')).toBe('2, 3')
+		// A complex matrix keeps its answer complex, as LINSOLVE's is.
+		expect(await answer('SOLVE(MATMUL({1, 1i; 0, 2}, $v) == {1; 2}, $v) =')).toBe('1 - 1i, 1 + 0i')
+	})
+
+	test('without exactly one solution, or linear, it says why', async () => {
+		expect(await answer('SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 2}, $v) =')).toStartWith('error: SOLVE: $v has many solutions here.')
+		expect(await answer('SOLVE(MMULT({1, 2, 3; 4, 5, 6}, $v) == {1; 2}, $v) =')).toStartWith('error: SOLVE: $v has many solutions here.')
+		expect(await answer('SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 3}, $v) =')).toBe('error: SOLVE found no list $v that solves it.')
+		expect(await answer('SOLVE($v^2 == {4; 9}, $v) =')).toStartWith('error: SOLVE solves for a list such as $v only where the equation is linear in it')
+		expect(await answer('SOLVE(ABS($v) == {1; 2}, $v) =')).toStartWith('error: SOLVE solves for a list such as $v only where the equation is linear in it')
+		expect(await answer('SOLVE(MMULT({1, 2; 3, 4}, $v) == $b, $v) =')).toBe('error: SOLVE solves an equation in lists for one unknown; this one also has $b.')
+		expect(await answer('SOLVE(MMULT({1, 2; 3, 4}, $v) == {1; 2; 3}, $v) =')).toStartWith('error: ')
+	})
+
+	test('an equation without a list is refused as before, not tried as one', async () => {
+		expect(await answer('SOLVE(MOD($x, 3) == 1, $x) =')).toStartWith('error: MOD can’t be worked with symbolically'.replace('’', "'"))
+	})
+
+	test('in a formula, the list fills the cells below, exactly though Sheets’ MMULT works in floats', async () => {
+		const list = (await cell('=SOLVE(MMULT({1, 2; 3, 4}, $v) == {5; 6}, $v)')) as Rich[][]
+		expect(list.map(([entry]) => exactText(entry))).toEqual(['-4', '9/2'])
+	})
+})
+
 describe('SOLVE in `=` formulas and cells', () => {
 	test('a formula reads `==` inside SOLVE, a system included, and answers as a note does', async () => {
 		expect(await answer('=SOLVE($x^2 == 4, $x)')).toBe('-2, 2')
