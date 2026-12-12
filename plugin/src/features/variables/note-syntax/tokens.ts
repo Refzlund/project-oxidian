@@ -20,6 +20,10 @@ export type Token = { start: number; end: number } & (
 	| { kind: 'number'; value: number; text?: string }
 	/** A number followed by the imaginary unit, `3i` (`imaginary.ts`): `value` is its imaginary part. */
 	| { kind: 'imaginary'; value: number }
+	/** A superscript power straight after a number, a `)` or a constant, `3²` (`notation.ts`): `value` is the power. */
+	| { kind: 'superscript'; value: number }
+	/** A constant written as its symbol: `π`, `∞`, or `e` beside an operator (`notation.ts`). */
+	| { kind: 'constant'; name: string }
 	| { kind: 'string'; value: string }
 	/** `TRUE` or `FALSE`, in any case. */
 	| { kind: 'boolean'; value: boolean }
