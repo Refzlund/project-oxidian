@@ -139,6 +139,8 @@ pub fn run_installer(installer: &Path, progress: &Progress) -> Result<()> {
     progress.update("Checking Obsidian's signature", None);
     check_signature(installer, crate::win::authenticode_signer(installer))?;
     progress.set_cancellable(false);
+    // A Cancel that came in while the download or the signature check ran still counts: nothing is installed yet.
+    progress.stop_if_cancelled()?;
     progress.update("Installing Obsidian. This takes a minute or two.", None);
     // Command starts the installer directly (CreateProcessW): no shell parses these arguments.
     let status = Command::new(installer).args(["/S", "/currentuser"]).status().context("Couldn't start Obsidian's installer.")?;

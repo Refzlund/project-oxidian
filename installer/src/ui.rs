@@ -8,8 +8,9 @@
 
     → KEY: unattended mode shows nothing: messages go to stderr, a question takes its default, and every
       default is chosen so a test can't loop: "Retry?" answers Cancel, a missing link is an error.
-    → KEY: the texts the person must read (the server line, what to choose in Obsidian) are written here
-      once and shown by both, so the window and the unattended log can't drift apart.
+    → KEY: the sentences the person must read (the server's caption, what setup will do, what to choose in
+      Obsidian, why Obsidian must close) are the constants and functions below, used by both the window
+      (screens.rs) and the unattended log, so the two can't drift apart.
 */
 
 use std::path::PathBuf;
@@ -83,7 +84,13 @@ pub struct Finished {
     pub unlisted: Option<String>,
 }
 
-/** What to choose in Obsidian's trust question, and why: shown on the finish screen and logged unattended. */
+/** The caption over the server's address, the one line the server can't word. */
+pub const SERVER_CAPTION: &str = "The vault's server";
+/** What Set up will do, under the first question. */
+pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, puts the vault in the folder you choose, and opens it in Obsidian, ready to sync.";
+
+/** Obsidian's trust question, what to choose in it, and why: shown on the finish screen and logged unattended. */
+pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";
 pub const TRUST_CHOICE: &str = "Trust author and enable plugins";
 pub const TRUST_WHY: &str = "That turns on Oxidian, which then joins the vault by itself.";
 
@@ -94,15 +101,23 @@ pub const CLOSE_OBSIDIAN_WHY: &str = "Setup needs it closed to add the new vault
 impl Finished {
     /** @description The finish screen's words as one plain text (what unattended mode logs). */
     pub fn plain(&self) -> String {
-        let trust = format!("If Obsidian asks whether you trust the author of this vault, choose \u{ab}{TRUST_CHOICE}\u{bb}: {TRUST_WHY}");
-        match &self.unlisted {
-            None => format!("Your vault \u{ab}{}\u{bb} is ready in\n{}\n\n{trust}", self.vault, self.folder.display()),
-            Some(why) => format!(
-                "Your vault \u{ab}{}\u{bb} is ready in\n{}\n\nbut setup couldn't add it to Obsidian's list of vaults ({why}).\n\nWhen Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder. {trust}",
-                self.vault,
-                self.folder.display()
-            ),
+        let trust = format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}");
+        let ready = format!("{}\n{}", self.ready(), self.folder.display());
+        match self.unlisted_text() {
+            None => format!("{ready}\n\n{trust}"),
+            Some(unlisted) => format!("{ready}\n\n{unlisted}\n\n{trust}"),
         }
+    }
+
+    /** @description "«Family» is in this folder:", the line over the vault's folder. */
+    pub fn ready(&self) -> String {
+        format!("\u{ab}{}\u{bb} is in this folder:", self.vault)
+    }
+
+    /** @description What to do when setup couldn't add the vault to Obsidian's list; None when it did. */
+    pub fn unlisted_text(&self) -> Option<String> {
+        let why = self.unlisted.as_ref()?;
+        Some(format!("Setup couldn't add it to Obsidian's list of vaults ({why}). When Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder."))
     }
 }
 
@@ -335,7 +350,7 @@ mod tests {
     #[test]
     fn the_finish_text_names_the_trust_choice_either_way() {
         let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None };
-        assert!(finished.plain().starts_with("Your vault \u{ab}Family\u{bb} is ready in\nC:\\Docs\\Family\n\n"));
+        assert!(finished.plain().starts_with("\u{ab}Family\u{bb} is in this folder:\nC:\\Docs\\Family\n\n"));
         assert!(finished.plain().contains("\u{ab}Trust author and enable plugins\u{bb}"));
         finished.unlisted = Some("access denied".into());
         assert!(finished.plain().contains("(access denied)") && finished.plain().contains("Open folder as vault"));

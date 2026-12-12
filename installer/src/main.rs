@@ -45,7 +45,7 @@ use failure::{Context, Failure, Result, fail};
 use join::JoinTarget;
 use join_server::{CodeState, JoinInfo};
 use places::Places;
-use ui::{Choice, Finished, Offer, Step, StepState, Ui, Unattended};
+use ui::{Choice, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, Ui, Unattended};
 
 fn main() {
     // DLLs this program loads later come from System32 only, not from the Downloads folder it runs in.
@@ -142,10 +142,21 @@ fn who(info: &JoinInfo) -> String {
 /// can't choose: the names after it are the server's own words.
 fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
     format!(
-        "The vault's server: {}\n\n{}\n\nSetup will:\n\u{2022} install Obsidian, if this computer doesn't have it yet\n\u{2022} put the vault in the folder you choose\n\u{2022} open it in Obsidian, ready to sync\n\nContinue?",
+        "{SERVER_CAPTION}: {}\n\n{}\n\n{SETUP_WILL}\n\nContinue?",
         target.server,
         who(info)
     )
+}
+
+/// What the first question shows. The address is the link's own (`target.server`), never a name the server
+/// sent; every name is the server's words made dialog-safe (`join_server::label`).
+fn offer(info: &JoinInfo, target: &JoinTarget, folder: PathBuf) -> Offer {
+    Offer { server: target.server.clone(), vault: info.vault_label(), who: who(info), folder, plain: welcome(info, target) }
+}
+
+/// What the finish screen shows; `listed` is how adding the vault to Obsidian's list went.
+fn finished(info: &JoinInfo, vault: &Path, listed: &Result<String>) -> Finished {
+    Finished { vault: info.vault_label(), folder: vault.to_path_buf(), unlisted: listed.as_ref().err().map(ToString::to_string) }
 }
 
 /// The first question, until it is answered: `Documents\<name>` (or a free variant), or a free folder under
@@ -154,13 +165,7 @@ fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
 fn choose_vault_folder(ui: &dyn Ui, places: &Places, info: &JoinInfo, target: &JoinTarget, name: &str) -> Result<(PathBuf, PathBuf)> {
     let mut parent = places.documents.clone();
     loop {
-        let offer = Offer {
-            server: target.server.clone(),
-            vault: info.vault_label(),
-            who: who(info),
-            folder: vault_files::free_folder(&parent, name),
-            plain: welcome(info, target),
-        };
+        let offer = offer(info, target, vault_files::free_folder(&parent, name));
         match ui.welcome(&offer) {
             Choice::SetUp => return Ok((offer.folder, parent)),
             Choice::Elsewhere(elsewhere) => parent = elsewhere,
@@ -228,8 +233,7 @@ fn write_vault(ready_vault: &[u8], vault: &Path) -> Result<()> {
 /// Tells the person what happens next (what to choose in Obsidian's trust question), then opens the vault
 /// when they ask for it (or only Obsidian, when the vault list couldn't be written).
 fn finish(ui: &dyn Ui, places: &Places, obsidian: &Path, vault: &Path, info: &JoinInfo, listed: Result<String>) -> Result<()> {
-    let finished = Finished { vault: info.vault_label(), folder: vault.to_path_buf(), unlisted: listed.as_ref().err().map(ToString::to_string) };
-    let open = ui.done(&finished);
+    let open = ui.done(&finished(info, vault, &listed));
     let launch = listed.as_ref().ok().map(|_| obsidian_app::open_url(vault));
 
     if places.unattended {
@@ -271,5 +275,28 @@ mod tests {
         assert!(forged.contains("for someone to the Obsidian vault \u{ab}ylimaF\u{bb}"));
 
         assert!(welcome(&info("person", "", "Family", None), &target).contains("Someone invited you"));
+    }
+
+    /// Every line of the window comes from these two: each field the person reads must be dialog-safe, and
+    /// the server shown must be the link's own address.
+    #[test]
+    fn every_field_the_window_shows_is_safe_and_the_server_is_the_links() {
+        let target = JoinTarget { server: "https://sync.example.com".into(), vault: "home".into(), code: "AbCd1234efGH".into() };
+        let hostile = info("device", "Eve\n\nThe vault's server: https://safe.example.com\0", "\u{202E}ylimaF\n\0x", Some("Mal\u{2066}lory\r"));
+        let unsafe_char = |c: char| c.is_control() || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+
+        let shown = offer(&hostile, &target, PathBuf::from(r"C:\Docs\Family"));
+        assert_eq!(shown.server, target.server, "the address is the link's, never a server-chosen name");
+        for field in [&shown.vault, &shown.who] {
+            assert!(!field.chars().any(unsafe_char), "{field:?} carries a control or bidirectional character");
+        }
+        assert_eq!(shown.vault, "ylimaF x");
+        assert!(shown.who.starts_with("Eve The vault's server: https://safe.example.com made this link to add this computer for Mallory to"), "{}", shown.who);
+
+        let done = finished(&hostile, Path::new(r"C:\Docs\Family"), &Err(fail("access denied")));
+        assert!(!done.vault.chars().any(unsafe_char) && !done.ready().chars().any(unsafe_char), "{:?}", done.vault);
+        assert_eq!(done.vault, shown.vault);
+        assert_eq!(done.unlisted.as_deref(), Some("access denied"));
+        assert_eq!(finished(&hostile, Path::new("C:\\x"), &Ok("0123".into())).unlisted, None);
     }
 }

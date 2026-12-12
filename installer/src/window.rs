@@ -7,10 +7,11 @@
     turns it into Windows controls, paints the shapes, and turns clicks and keys back into answers.
 
     → NOTE (why hand-written Win32): the program must stay a small, single file that runs on any Windows
-      10/11 with nothing installed first. egui/eframe draws through OpenGL, which a virtual machine or a
-      remote desktop session often lacks, and adds ~3 MB; Slint adds a runtime and licence terms; WebView2
-      isn't on every Windows 10. Real Win32 controls (owner-drawn for the look) give Tab order, Enter/Esc,
-      focus rings and screen-reader names from Windows itself, and cost ~100 KB.
+      10/11 with nothing installed first (its C runtime is linked in: .cargo/config.toml). egui/eframe
+      draws through OpenGL, which a virtual machine or a remote desktop session often lacks, and adds ~3 MB;
+      Slint adds a runtime and licence terms; WebView2 isn't on every Windows 10. Real Win32 controls
+      (owner-drawn for the look) give Tab order, Enter/Esc, focus rings and screen-reader names from
+      Windows itself, and cost ~70 KB.
     → KEY: one thread owns the window (this one, the program's first); `Shell` posts screens to it with
       PostMessageW and waits on a channel for the person's answer. Every answer carries the number of the
       question it answers, so a double click can't answer the next question too.
@@ -22,6 +23,7 @@
 */
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -51,8 +53,8 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BS_OWNERDRAW, CW_USEDEFAULT, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, GetClientRect, GetCursorPos, GetMessageW, GetParent, GetWindowRect, HICON, IDCANCEL, IDOK, IsDialogMessageW,
-    IsWindowVisible, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXICON, SM_CXSMICON, SPI_GETHIGHCONTRAST, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP,
+    IsWindowVisible, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXICON, SM_CXSMICON, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY,
     WM_PAINT, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_MINIMIZEBOX,
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -60,7 +62,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::failure::{Failure, Result};
 use crate::paint::{Canvas, Palette, Rect, Rgb, blend};
-use crate::screens::{self, Action, Fit, Font, Ink, Label, Measure, Screen, Shape, Stripe, Surface, View};
+use crate::screens::{self, Action, Decision, Fit, Font, Ink, Label, Measure, Screen, Shape, Stripe, Surface, View};
 use crate::ui::{Choice, Finished, Offer, Progress, Step, StepState, Ui};
 use crate::win::wide;
 
@@ -68,8 +70,11 @@ const TITLE: &str = "Oxidian setup";
 const CLASS: &str = "OxidianSetupWindow";
 /** The resource id of Oxidian's icon (build.rs embeds it). */
 const ICON: u16 = 1;
-/** A `Box<Update>` from the flow's thread; the window frees it. */
+/** "The inbox has updates": a wake-up with no payload; the updates themselves wait in `Inbox`. */
 const WM_UPDATE: u32 = WM_APP + 1;
+
+/** Updates from the flow's thread, in order, until the window takes them. */
+type Inbox = Arc<Mutex<VecDeque<Update>>>;
 /** Animates the spinner and the bar, and follows the running step's progress. */
 const TIMER_TICK: usize = 1;
 /** Controls are numbered from here, in creation order (labels, then buttons in Tab order). */
@@ -112,6 +117,7 @@ enum Waited {
 struct Shell {
     /** The window (an HWND, which isn't Send as a raw pointer). */
     hwnd: isize,
+    inbox: Inbox,
     replies: Mutex<Receiver<Reply>>,
     progress: Arc<Progress>,
     /** The last question's number. */
@@ -124,12 +130,10 @@ struct Shell {
 
 impl Shell {
     fn post(&self, update: Update) {
-        let raw = Box::into_raw(Box::new(update));
-        // SAFETY: the window takes ownership of `raw` when the message arrives; if it can't be posted (the
-        // window is gone), ownership comes straight back here.
-        if unsafe { PostMessageW(self.hwnd as HWND, WM_UPDATE, 0, raw as LPARAM) } == 0 {
-            drop(unsafe { Box::from_raw(raw) });
-        }
+        self.inbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push_back(update);
+        // RECOVER: posting fails only once the window is gone, and then nothing reads the inbox any more.
+        // SAFETY: a payload-free message to our own window.
+        unsafe { PostMessageW(self.hwnd as HWND, WM_UPDATE, 0, 0) };
     }
 
     /// Shows `screen` as a new question; returns its number.
@@ -236,9 +240,10 @@ impl Ui for Shell {
 pub fn run(work: impl FnOnce(&dyn Ui) -> i32 + Send + 'static) -> i32 {
     let (replies_tx, replies_rx) = channel();
     let progress = Arc::new(Progress::default());
-    let hwnd = open(replies_tx, progress.clone(), None);
+    let inbox = Inbox::default();
+    let hwnd = open(replies_tx, inbox.clone(), progress.clone(), None);
 
-    let shell = Shell { hwnd: hwnd as isize, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), retried: AtomicBool::new(false) };
+    let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), retried: AtomicBool::new(false) };
     std::thread::spawn(move || {
         // A panic has already been shown by the panic hook (and ends a release build at once).
         let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&shell))).unwrap_or(1);
@@ -332,6 +337,7 @@ struct State {
     started: Instant,
     progress: Arc<Progress>,
     replies: Sender<Reply>,
+    inbox: Inbox,
     /** The exit code, once the flow (or the person) has ended setup. */
     exit: Option<i32>,
 }
@@ -531,7 +537,7 @@ fn apply_title_bar(hwnd: HWND, theme: &Theme) {
  * @description Creates the window (hidden until its first screen arrives) and its state on this thread.
  * @param forced - a theme (true = dark) and DPI for screenshots, instead of the person's
  */
-fn open(replies: Sender<Reply>, progress: Arc<Progress>, forced: Option<(bool, u32)>) -> HWND {
+fn open(replies: Sender<Reply>, inbox: Inbox, progress: Arc<Progress>, forced: Option<(bool, u32)>) -> HWND {
     let instance = unsafe { GetModuleHandleW(null()) };
     let class = wide(CLASS);
     // SAFETY: registering and creating our own window class; every pointer outlives the calls.
@@ -594,6 +600,7 @@ fn open(replies: Sender<Reply>, progress: Arc<Progress>, forced: Option<(bool, u
         started: Instant::now(),
         progress,
         replies,
+        inbox,
         exit: None,
     };
     state.make_gdi();
@@ -616,12 +623,16 @@ fn work_area(point: POINT) -> RECT {
 /// The title bar's and taskbar's icons, at the sizes Windows uses for this DPI.
 fn set_window_icons(hwnd: HWND) {
     let dpi = with(|state| state.dpi).unwrap_or(96);
-    // SAFETY: icons of our own handed to our window (Windows keeps them for its life; they are small).
+    // SAFETY: icons of our own handed to our window; WM_SETICON hands back the ones they replace (ours too,
+    // from an earlier DPI), which nothing uses any more.
     unsafe {
-        let small = load_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi));
-        let big = load_icon(GetSystemMetricsForDpi(SM_CXICON, dpi));
-        SendMessageW(hwnd, WM_SETICON, 0, small as LPARAM);
-        SendMessageW(hwnd, WM_SETICON, 1, big as LPARAM);
+        for (kind, metric) in [(0, SM_CXSMICON), (1, SM_CXICON)] {
+            let icon = load_icon(GetSystemMetricsForDpi(metric, dpi));
+            let replaced = SendMessageW(hwnd, WM_SETICON, kind, icon as LPARAM) as HICON;
+            if !replaced.is_null() {
+                DestroyIcon(replaced);
+            }
+        }
     }
 }
 
@@ -711,7 +722,7 @@ fn rebuild_controls(hwnd: HWND) {
         // SAFETY: our own controls and fonts (the fonts outlive them: replaced only after a rebuild).
         unsafe { SendMessageW(child, WM_SETFONT, font as WPARAM, 0) };
     }
-    let focus = view.primary.or(view.escape).and_then(|action| {
+    let focus = screens::initial_focus(&view).and_then(|action| {
         controls.iter().find_map(|control| match control {
             Control::Button { hwnd, action: a, .. } if *a == action => Some(*hwnd),
             _ => None,
@@ -728,16 +739,34 @@ fn rebuild_controls(hwnd: HWND) {
     unsafe {
         RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         if IsWindowVisible(hwnd) == 0 {
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
+            show_first_time(hwnd);
         }
-        if let Some(focus) = focus {
-            SetFocus(focus);
-        }
+        // No button to start on: the window itself takes the keys (see `screens::initial_focus`).
+        SetFocus(focus.unwrap_or(hwnd));
     }
     tick(hwnd);
     #[cfg(feature = "screenshots")]
     crate::shots::screen_shown(hwnd);
+}
+
+/// Shows the window in front: the person just started setup and is waiting for it.
+#[cfg(not(feature = "screenshots"))]
+unsafe fn show_first_time(hwnd: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, SetForegroundWindow};
+    // SAFETY: our own window.
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+/// Shows the window without taking the foreground: screenshots are taken while someone else may be using
+/// this desktop, and PrintWindow captures a window that isn't in front.
+#[cfg(feature = "screenshots")]
+unsafe fn show_first_time(hwnd: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+    // SAFETY: our own window.
+    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
 }
 
 /// Sizes the window to a `width` × `height` client area, centred on its monitor the first time.
@@ -904,29 +933,34 @@ fn act(hwnd: HWND, action: Action) {
         if state.picking || state.exit.is_some() {
             return Outcome::Nothing;
         }
-        match (&mut state.screen, action) {
+        let Some(screen) = &mut state.screen else { return Outcome::Nothing };
+        match screens::decide(screen, state.ask != 0, state.answered, state.progress.cancellable(), action) {
+            Decision::Nothing => Outcome::Nothing,
             // Nothing has been written yet: the flow's thread is only waiting for the server, so it can go.
-            (Some(Screen::Checking { .. }), Action::Cancel) => {
+            Decision::Abandon => {
                 state.exit = Some(2);
                 Outcome::Close
             }
-            (Some(Screen::Working { cancelling, .. }), Action::Cancel) => {
-                if !*cancelling && state.progress.request_cancel() {
+            // `request_cancel` decides again atomically: the step may have become uncancellable meanwhile.
+            Decision::RequestCancel => match screen {
+                Screen::Working { cancelling, .. } if state.progress.request_cancel() => {
                     *cancelling = true;
-                    return Outcome::Rebuild;
+                    Outcome::Rebuild
                 }
-                Outcome::Nothing
-            }
-            (Some(screen), action) if state.ask != 0 && !state.answered => {
-                if let (Screen::Welcome(offer), Action::Change) = (&*screen, action) {
+                _ => Outcome::Nothing,
+            },
+            Decision::Pick => match screen {
+                Screen::Welcome(offer) => {
                     state.picking = true;
                     let start = offer.folder.parent().map_or_else(|| offer.folder.clone(), Path::to_path_buf);
-                    return Outcome::Pick { ask: state.ask, start, vault: offer.vault.clone() };
+                    Outcome::Pick { ask: state.ask, start, vault: offer.vault.clone() }
                 }
+                _ => Outcome::Nothing,
+            },
+            Decision::Answer => {
                 state.answered = true;
                 Outcome::Reply(Reply { ask: state.ask, action, folder: None })
             }
-            _ => Outcome::Nothing,
         }
     })
     .unwrap_or(Outcome::Nothing);
@@ -1198,10 +1232,17 @@ unsafe extern "system" fn button_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_UPDATE => {
-            // SAFETY: posted by `Shell::post` as a leaked Box<Update>, received exactly once.
-            apply(*unsafe { Box::from_raw(lparam as *mut Update) });
+            // Every waiting update, in order; the lock is never held while one is applied.
+            while let Some(update) = with(|state| state.inbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).pop_front()).flatten() {
+                apply(update);
+                if with(|state| state.exit.is_some()) != Some(false) {
+                    break;
+                }
+            }
             0
         }
+        // Only clicks (BN_CLICKED, 0): an edit box's or a button's other notifications carry its id too.
+        WM_COMMAND if (wparam >> 16) & 0xFFFF != 0 => 0,
         WM_COMMAND => {
             let id = wparam & 0xFFFF;
             let action = match id as i32 {
@@ -1318,7 +1359,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
 pub fn open_for_screenshots(dark: bool, dpi: u32) -> (HWND, Arc<Progress>) {
     let (replies, _) = channel();
     let progress = Arc::new(Progress::default());
-    (open(replies, progress.clone(), Some((dark, dpi))), progress)
+    (open(replies, Inbox::default(), progress.clone(), Some((dark, dpi))), progress)
 }
 
 /** @description The screen on show (its kind, for a file name) and its primary button, if any. */

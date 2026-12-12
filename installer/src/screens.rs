@@ -14,7 +14,7 @@
 */
 
 use crate::paint::Rect;
-use crate::ui::{CLOSE_OBSIDIAN, CLOSE_OBSIDIAN_WHY, Finished, Offer, Step, StepState, TRUST_CHOICE, TRUST_WHY};
+use crate::ui::{CLOSE_OBSIDIAN, CLOSE_OBSIDIAN_WHY, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
 
 /** The window's client size at 100%; it only grows taller when a screen's text needs it. */
 pub const WIDTH: f32 = 560.0;
@@ -189,6 +189,65 @@ pub struct View {
     pub height: i32,
 }
 
+/** What a click, a key or the close box leads to (window.rs carries it out). */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Nothing,
+    /** Send the action to the flow as the answer to the question on screen. */
+    Answer,
+    /** Open the folder picker (its folder then answers the question). */
+    Pick,
+    /** Ask the running step to stop; the window stays until the flow has stopped. */
+    RequestCancel,
+    /** Close the window at once: only while nothing has been written (the link is being checked). */
+    Abandon,
+}
+
+/** @description The buttons (and close-box action) a screen offers. */
+pub fn actions(screen: &Screen) -> &'static [Action] {
+    match screen {
+        Screen::Checking { .. } | Screen::Working { .. } => &[Action::Cancel],
+        Screen::AskLink { .. } => &[Action::Continue, Action::Cancel],
+        Screen::Welcome(_) => &[Action::Change, Action::SetUp, Action::Cancel],
+        Screen::CloseObsidian { .. } => &[Action::Retry, Action::Cancel],
+        Screen::Done(_) => &[Action::Open, Action::Close],
+        Screen::Failed { .. } => &[Action::Close],
+    }
+}
+
+/**
+ * @description What `action` leads to on `screen`.
+ * @param asked - a question is on screen (the flow waits for its answer)
+ * @param answered - it was answered already (a second click must not answer the next question)
+ * @param cancellable - the running step may be stopped now (`Progress::cancellable`)
+ *
+ * → KEY: on the steps screen Cancel only ever asks the flow to stop; the window never closes under a
+ *   step, since one that can't be cut short (writing the vault, Obsidian's installer) may be running.
+ */
+pub fn decide(screen: &Screen, asked: bool, answered: bool, cancellable: bool, action: Action) -> Decision {
+    if !actions(screen).contains(&action) {
+        return Decision::Nothing;
+    }
+    match screen {
+        Screen::Checking { .. } => Decision::Abandon,
+        Screen::Working { cancelling, .. } => {
+            if cancellable && !cancelling { Decision::RequestCancel } else { Decision::Nothing }
+        }
+        _ if !asked || answered => Decision::Nothing,
+        Screen::Welcome(_) if action == Action::Change => Decision::Pick,
+        _ => Decision::Answer,
+    }
+}
+
+/**
+ * @description The button that has the keyboard focus when a screen appears: its primary one, or none.
+ *   A screen without one (the steps, the link check) focuses no button, so an Enter held down or pressed
+ *   again from the screen before can't press its Cancel.
+ */
+pub fn initial_focus(view: &View) -> Option<Action> {
+    view.primary
+}
+
 /** Measures text in pixels with the window's real fonts. */
 pub trait Measure {
     /**
@@ -267,7 +326,7 @@ impl Builder<'_> {
     /// The server's address under its caption, inside a card.
     fn server_card(&mut self, y: i32, server: &str, warn: bool) -> i32 {
         self.panel(y, Surface::Card, None, |b, x, y, width| {
-            let below = b.text("The vault's server", Font::Small, Ink::Muted, Surface::Card, x, y, width, Fit::End);
+            let below = b.text(SERVER_CAPTION, Font::Small, Ink::Muted, Surface::Card, x, y, width, Fit::End);
             let below = b.text(server, Font::Address, Ink::Text, Surface::Card, x, below + b.px(4.0), width, Fit::Wrap);
             if !warn {
                 return below;
@@ -357,7 +416,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             b.text(&offer.folder.display().to_string(), Font::Body, Ink::Text, Surface::Card, path_x, y + (field.height() - line) / 2, field.right - b.px(12.0) - path_x, Fit::Path);
 
             let y = b.text(
-                "Setup installs Obsidian if this computer doesn't have it yet, then opens the vault in Obsidian, ready to sync.",
+                SETUP_WILL,
                 Font::Small,
                 Ink::Muted,
                 Surface::Window,
@@ -409,17 +468,16 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
         }
         Screen::Done(finished) => {
             let y = b.header("Your vault is ready");
-            let y = b.text(&format!("\u{ab}{}\u{bb} is in this folder:", finished.vault), Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
+            let y = b.text(&finished.ready(), Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
             let y = b.panel(y + b.px(8.0), Surface::Card, None, |b, x, y, width| b.text(&finished.folder.display().to_string(), Font::Strong, Ink::Text, Surface::Card, x, y - b.px(4.0), width, Fit::Path) - b.px(4.0));
             let mut y = y + b.px(16.0);
-            if let Some(why) = &finished.unlisted {
+            if let Some(text) = finished.unlisted_text() {
                 y = b.panel(y, Surface::Danger, Some(Stripe::Danger), |b, x, y, width| {
-                    let text = format!("Setup couldn't add it to Obsidian's list of vaults ({why}). When Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder.");
                     b.text(&text, Font::Body, Ink::Text, Surface::Danger, x, y, width, Fit::Wrap)
                 }) + b.px(12.0);
             }
             let y = b.panel(y, Surface::Tint, Some(Stripe::Accent), |b, x, y, width| {
-                let below = b.text("Obsidian will ask whether you trust the author of this vault. Choose:", Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
+                let below = b.text(TRUST_ASK, Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
                 let below = b.text(TRUST_CHOICE, Font::Address, Ink::Accent, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap);
                 b.text(TRUST_WHY, Font::Small, Ink::Muted, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap)
             });
@@ -518,6 +576,53 @@ mod tests {
         let actions: Vec<Action> = view.buttons.iter().map(|b| b.action).collect();
         assert_eq!(actions, [Action::Change, Action::SetUp, Action::Cancel], "Tab order: the folder's button, then Set up, then Cancel");
         assert!(view.buttons.iter().filter(|b| b.primary).map(|b| b.action).eq([Action::SetUp]));
+    }
+
+    #[test]
+    fn only_a_screen_with_a_primary_button_starts_with_a_button_focused() {
+        let focus: Vec<Option<Action>> = every_screen().iter().map(|screen| initial_focus(&layout(screen, 1.0, &Fixed(1.0)))).collect();
+        assert_eq!(
+            focus,
+            [None, Some(Action::Continue), Some(Action::SetUp), Some(Action::SetUp), None, Some(Action::Retry), Some(Action::Open), Some(Action::Close)],
+            "the link check and the steps focus no button: Enter there must never reach Cancel"
+        );
+    }
+
+    #[test]
+    fn cancel_on_the_steps_never_closes_the_window_and_only_asks_while_allowed() {
+        let working = |cancelling| Screen::Working { vault: "V".into(), steps: [StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting], cancelling };
+        for asked in [false, true] {
+            for answered in [false, true] {
+                for cancellable in [false, true] {
+                    for cancelling in [false, true] {
+                        let decision = decide(&working(cancelling), asked, answered, cancellable, Action::Cancel);
+                        let expected = if cancellable && !cancelling { Decision::RequestCancel } else { Decision::Nothing };
+                        assert_eq!(decision, expected, "asked {asked}, answered {answered}, cancellable {cancellable}, cancelling {cancelling}");
+                    }
+                }
+            }
+        }
+        assert_eq!(decide(&working(false), false, false, true, Action::Close), Decision::Nothing, "no other action does anything there");
+    }
+
+    #[test]
+    fn a_question_is_answered_once_with_its_own_buttons_and_only_the_link_check_closes_at_once() {
+        let screens = every_screen();
+        assert_eq!(decide(&screens[0], false, false, false, Action::Cancel), Decision::Abandon);
+        assert_eq!(decide(&screens[0], false, false, false, Action::SetUp), Decision::Nothing);
+        assert_eq!(decide(&screens[2], true, false, false, Action::Change), Decision::Pick);
+        assert_eq!(decide(&screens[2], true, false, false, Action::SetUp), Decision::Answer);
+        assert_eq!(decide(&screens[6], true, false, false, Action::Close), Decision::Answer);
+        assert_eq!(decide(&screens[6], true, false, false, Action::Retry), Decision::Nothing, "not a button of the finish screen");
+        for screen in &screens {
+            for &action in actions(screen) {
+                assert_ne!(decide(screen, true, true, true, action), Decision::Answer, "{screen:?}: answered already");
+                assert_ne!(decide(screen, true, true, true, action), Decision::Pick);
+                if !matches!(screen, Screen::Checking { .. }) {
+                    assert_ne!(decide(screen, true, false, true, action), Decision::Abandon, "{screen:?}: only the link check may close at once");
+                }
+            }
+        }
     }
 
     #[test]
