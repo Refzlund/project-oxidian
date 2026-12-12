@@ -14,6 +14,8 @@ import { SvelteSet } from 'svelte/reactivity'
 import type { PathSetting, Person, PersonId, RuleInput, SharingTree } from '@oxidian/protocol'
 import { buildTree, findNode, foldersTo, NO_FILTER, toggleOps, visibleRows, type Filter, type FolderNode, type Row, type TreeNode } from './tree'
 import { privateConfirm, shareConfirm, type Names } from './wording'
+import type { DeviceChoice } from './device-choice'
+import type { DeviceMode } from '@oxidian/sync-client'
 
 /** What the model needs from Obsidian and the server. */
 export interface SharingPorts {
@@ -37,6 +39,12 @@ export interface SharingPorts {
 	open(path: string): void
 	/** The reader's clock. */
 	now(): number
+	/** What this device keeps of a path, and where that comes from. */
+	deviceChoice(path: string): DeviceChoice
+	/** Chooses what this device keeps (asks first when files would go); resolves whether it went ahead. */
+	chooseDevice(path: string, mode: DeviceMode | null): Promise<boolean>
+	/** This device's quiet period for files on demand, in days (0: never cleared). */
+	demandDays(): number
 }
 
 export class SharingModel {
@@ -108,6 +116,31 @@ export class SharingModel {
 		const walk = (node: FolderNode): boolean =>
 			node.children.some((c) => (c.kind === 'folder' ? walk(c) : c.status === 'becoming' || c.status === 'new'))
 		return !!this.root && walk(this.root)
+	}
+
+	/** Goes up after each device choice, so rows read the device's settings again. */
+	deviceVersion = $state(0)
+
+	/** This device's quiet period for files on demand (see `demandText`). */
+	demandDays(): number {
+		return this.ports.demandDays()
+	}
+
+	/** What this device keeps of a row (read again after each choice). */
+	deviceChoice(path: string): DeviceChoice {
+		void this.deviceVersion
+		return this.ports.deviceChoice(path)
+	}
+
+	/** Chooses what this device keeps of a row: kept, on demand or not here. */
+	async chooseDevice(node: TreeNode, mode: DeviceMode): Promise<void> {
+		if (this.busy || !node.path) return
+		this.busy = true
+		try {
+			if (await this.ports.chooseDevice(node.path, mode)) this.deviceVersion++
+		} finally {
+			this.busy = false
+		}
 	}
 
 	/** "Share as it is now" for one of the reader's held files. */

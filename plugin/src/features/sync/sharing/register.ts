@@ -4,7 +4,9 @@
 	──────────────────────────────
 	Opens the Sharing view (command, file and folder menus in Obsidian and Notebook Navigator) and keeps the
 	vault's own marks for Private folders up to date (see `guards.ts`): the owner labels, the banner on someone
-	else's file in a Private folder, the notice when such files arrive, and the move warnings.
+	else's file in a Private folder, the notice when such files arrive, and the move warnings. Also "Keep on this
+	device" / "Don't keep on this device" (selective sync, wave 1): one controller, `chooseDeviceMode`, for the
+	menus and the Sharing view, so both confirm the same way.
 */
 
 import { MarkdownView, Notice, TFile, TFolder, type MenuItem, type TAbstractFile } from 'obsidian'
@@ -15,6 +17,9 @@ import { syncRenames } from '../vault-fs'
 import { moveWarning, newArrivals, ownerCss, theirsInPrivate, type TheirsInPrivate } from './guards'
 import { SharingModal, SHARING_SERVER } from './modal'
 import { addedNotice, sharedInPrivateBanner } from './wording'
+import { deviceChoice, menuChoices, resultNotice, skipConfirm } from './device-choice'
+import { confirmChoice } from '../../../shared/confirm-choice'
+import type { DeviceMode } from '@oxidian/sync-client'
 
 /** File ids already announced (v2: ids; v1 held paths, which re-announced a file after every move). */
 const SEEN_KEY = 'oxidian-sharing-seen-v2'
@@ -61,6 +66,7 @@ export class SharingFeature {
 			app.workspace.on('file-menu', (menu, file) => {
 				if (!this.sync.engine) return
 				menu.addItem((item) => this.menuItem(item, file.path))
+				this.deviceItems((fn) => menu.addItem(fn), file.path)
 			})
 		)
 		this.registerNavigatorMenus()
@@ -87,7 +93,7 @@ export class SharingFeature {
 
 	/** Opens the Sharing view, at a file or folder if given. */
 	open(reveal: string | null): void {
-		new SharingModal(this.plugin.app, this.sync, reveal, () => this.refreshSoon(500)).open()
+		new SharingModal(this.plugin.app, this.sync, reveal, () => this.refreshSoon(500), (path, mode) => this.chooseDeviceMode(path, mode)).open()
 	}
 
 	private menuItem(item: MenuItem, path: string): void {
@@ -98,6 +104,55 @@ export class SharingFeature {
 			.onClick(() => this.open(path))
 	}
 
+	/**
+	 * The modes a path can switch to ("Keep on this device", "On demand on this device", "Don't keep on this
+	 * device", less the one it has), and "Download now" when placeholders are under it.
+	 */
+	private deviceItems(add: (fn: (item: MenuItem) => void) => void, path: string): void {
+		const engine = this.sync.engine
+		if (!engine) return
+		if (engine.placeholdersIn(path).length)
+			add((item) =>
+				item
+					.setTitle('Download now')
+					.setIcon('cloud-download')
+					.setSection('info')
+					.onClick(() => void this.sync.onDemand?.downloadAll(path))
+			)
+		for (const choice of menuChoices(deviceChoice(path, engine.deviceModes())))
+			add((item) =>
+				item
+					.setTitle(choice.title)
+					.setIcon(choice.icon)
+					.setSection('info')
+					.onClick(() => void this.chooseDeviceMode(path, choice.mode))
+			)
+	}
+
+	/**
+	 * Chooses what this device keeps of a file or folder. Removing files here asks first, saying how much goes;
+	 * afterwards a notice says what happened, including anything left because it's open or not sent yet.
+	 * Returns whether it went ahead.
+	 */
+	async chooseDeviceMode(path: string, mode: DeviceMode | null): Promise<boolean> {
+		const engine = this.sync.engine
+		if (!engine) return false
+		const next = mode ?? 'keep'
+		if (next === 'skip') {
+			const { files, bytes } = engine.onDevice(path)
+			const text = skipConfirm(path, files, bytes)
+			if (text && !(await confirmChoice(this.plugin.app, { title: "Don't keep on this device?", message: text, confirm: 'Remove from this device' }))) return false
+		}
+		try {
+			const result = await engine.setDeviceMode(path, mode)
+			new Notice(resultNotice(path, result), result.kept.length ? 0 : undefined)
+			return true
+		} catch (e) {
+			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)
+			return false
+		}
+	}
+
 	private registerNavigatorMenus(): void {
 		const { app } = this.plugin
 		const install = () => {
@@ -105,8 +160,16 @@ export class SharingFeature {
 			const menus = api?.menus
 			if (!menus) return
 			const off = [
-				menus.registerFileMenu?.(({ addItem, file }) => this.sync.engine && addItem((item) => this.menuItem(item, file.path))),
-				menus.registerFolderMenu?.(({ addItem, folder }) => this.sync.engine && addItem((item) => this.menuItem(item, folder.path)))
+				menus.registerFileMenu?.(({ addItem, file }) => {
+					if (!this.sync.engine) return
+					addItem((item) => this.menuItem(item, file.path))
+					this.deviceItems(addItem, file.path)
+				}),
+				menus.registerFolderMenu?.(({ addItem, folder }) => {
+					if (!this.sync.engine) return
+					addItem((item) => this.menuItem(item, folder.path))
+					this.deviceItems(addItem, folder.path)
+				})
 			]
 			this.plugin.register(() => off.forEach((fn) => fn?.()))
 		}
