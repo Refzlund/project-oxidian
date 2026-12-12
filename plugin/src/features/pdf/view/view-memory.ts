@@ -6,7 +6,7 @@ import { pdfLayouts, pdfThemeModes, type PdfLayout, type PdfThemeMode } from '..
 	Where each device last looked in a PDF, and how it showed it: the point at the middle of the view, the zoom,
 	the layout, the fit, the page look and the view's turn. Kept in Obsidian's local storage (this vault, this
 	device), not synced: everyone comes back to their own view, as with drawings (`camera-store.ts`). A link with
-	`#page=` overrides it.
+	`#page=` (or any target, `core/link.ts`) overrides it.
 */
 
 /** How the zoom follows the pane: re-applied on resize until the person zooms by hand (then `free`). */
@@ -25,6 +25,11 @@ export interface PdfViewMemory {
 	mode?: PdfThemeMode
 	/** The view's turn of every page, clockwise degrees (0, 90, 180, 270). */
 	rotation?: number
+	/**
+	 * *Room to write* (0, 0.5 or 1 of a page's width) while the PDF has no companion note; the note's header
+	 * keeps it once there is one (design → A PDF without a companion note).
+	 */
+	roomToWrite?: number
 }
 
 const prefix = 'oxidian-pdf-view:'
@@ -32,13 +37,14 @@ const prefix = 'oxidian-pdf-view:'
 /** Reads a stored memory, dropping anything malformed (older versions, hand edits). */
 export function readMemory(value: unknown): PdfViewMemory | null {
 	if (!value || typeof value !== 'object') return null
-	const { cx, cy, zoom, layout, fit, mode, rotation } = value as Record<string, unknown>
+	const { cx, cy, zoom, layout, fit, mode, rotation, roomToWrite } = value as Record<string, unknown>
 	if (![cx, cy, zoom].every((n) => typeof n === 'number' && Number.isFinite(n)) || (zoom as number) <= 0) return null
 	const memory: PdfViewMemory = { cx: cx as number, cy: cy as number, zoom: zoom as number }
 	if (pdfLayouts.includes(layout as PdfLayout)) memory.layout = layout as PdfLayout
 	if (pdfFits.includes(fit as PdfFit)) memory.fit = fit as PdfFit
 	if (pdfThemeModes.includes(mode as PdfThemeMode)) memory.mode = mode as PdfThemeMode
 	if (rotation === 0 || rotation === 90 || rotation === 180 || rotation === 270) memory.rotation = rotation
+	if (roomToWrite === 0.5 || roomToWrite === 1) memory.roomToWrite = roomToWrite
 	return memory
 }
 
@@ -63,15 +69,4 @@ export function registerMemoryStore(plugin: OxidianPlugin): void {
 		})
 	)
 	plugin.registerEvent(app.vault.on('delete', (file) => app.saveLocalStorage(prefix + file.path, null)))
-}
-
-/**
- * The page a link's subpath names (`#page=3`, read as Obsidian's own viewer reads it: the leading whole number,
- * so `#page=3-5` is page 3); null when it names none.
- * → TODO(pdf-integration): pdf-core's `core/link.ts` parses every form (`selection=`, `rect=`, `id=`).
- */
-export function pageOfSubpath(subpath: string): number | null {
-	const params = new URLSearchParams(subpath.replace(/^#/, ''))
-	const page = Number.parseInt(params.get('page') ?? '', 10)
-	return Number.isFinite(page) && page >= 1 ? page : null
 }

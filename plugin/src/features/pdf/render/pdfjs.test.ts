@@ -1,5 +1,4 @@
 import { expect, mock, test } from 'bun:test'
-import type { PageGeometry, UserRect } from '../core/types'
 import type { DocumentParams, LoadingTask, PdfDocument, PdfJsLib } from './pdfjs-types'
 
 let shippedVersion: unknown = '5.3.34'
@@ -139,13 +138,4 @@ test("a 1,000-page PDF opens on page 1's size at once, and the other sizes follo
 	expect(updates).toHaveLength(2)
 	expect((last[699] as { rotate: number }).rotate).toBe(90)
 	stop()
-})
-
-test('a page is shown turned by its own /Rotate plus the view', async () => {
-	const { displaySize } = await import('./pdfjs')
-	const page = (cropBox: UserRect, rotate: PageGeometry['rotate']): PageGeometry => ({ mediaBox: cropBox, cropBox, rotate })
-	expect(displaySize(page([0, 0, 612, 792], 0), 0)).toEqual({ w: 612, h: 792 })
-	expect(displaySize(page([0, 0, 612, 792], 0), 90)).toEqual({ w: 792, h: 612 })
-	expect(displaySize(page([0, 0, 612, 792], 90), 90)).toEqual({ w: 612, h: 792 })
-	expect(displaySize(page([10, 20, 310, 420], 270), 0)).toEqual({ w: 400, h: 300 })
 })

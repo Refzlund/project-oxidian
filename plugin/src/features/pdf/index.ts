@@ -3,12 +3,14 @@ import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { closeDocuments } from './render/pdfjs'
+import { registerCompanionNotes } from './store/pair'
 import { PdfView, pdfViewType } from './view/pdf-view'
 import { registerMemoryStore } from './view/view-memory'
 
 /**
  * PDFs (the PDFs epic): `.pdf` files open in Oxidian's PDF view, the drawing editor over the pages, while
- * `pdf.enabled` is on; otherwise, and per pane on request, in Obsidian's own viewer.
+ * `pdf.enabled` is on; otherwise, and per pane on request, in Obsidian's own viewer. Annotations live in each
+ * PDF's companion note (`store/`), which follows its PDF, is hidden in the file explorer, and opens as its PDF.
  */
 export function registerPdf(plugin: OxidianPlugin): void {
 	const { app } = plugin
@@ -31,6 +33,7 @@ export function registerPdf(plugin: OxidianPlugin): void {
 		enabled
 	})
 	const switcher = modes
+	registerCompanionNotes(plugin, pdfViewType, enabled)
 	registerMemoryStore(plugin)
 	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).
 	statusBarHidingViews.add(pdfViewType)

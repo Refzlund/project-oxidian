@@ -1,9 +1,13 @@
 import type { PdfThemeMode } from '../../../settings/settings'
+import { strokeCss } from '../../../shared/colors'
 import type { DrawingBackground } from '../../drawings/session.svelte'
-import type { UserRect } from '../core/types'
+import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
+import { isScannedPage } from '../core/paper'
+import type { Annotation, PageGeometry, UserRect } from '../core/types'
+import { pageMarkShapes } from './page-marks'
 import { linkAt, linksOf, type PdfLink } from './pdf-links'
 import type { PageViewport, PdfDocument, PdfJsLib, PdfPage, RenderTask, TextContent, TextLayerTask } from './pdfjs-types'
-import { isScannedPage, pictureRects, sizeOf } from './pictures'
+import { pictureRects, sizeOf } from './pictures'
 import { cssColour, paperColour, paperFilter, paperOf, type Paper, type ThemeColours } from './paper'
 import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, viewRange, type Box, type Camera, type Tile } from './visible'
 
@@ -23,6 +27,9 @@ import { currentSlot, pagesIn, renderScale, slotAt, tileAboveZoom, tilesFor, vie
 	  themes never renders again.
 	→ GOTCHA: a render waits until the camera has been still for a moment; meanwhile the last drawing is
 	  stretched. Rendering on every frame of a pinch would queue hundreds of renders.
+	→ KEY: the companion note's highlights and cleared areas are drawn here, in each page's display space
+	  (`core/coords.ts`), inside the world div with the canvases: one stacking context, so a highlight's blend
+	  mixes with the page under it. Ink is the drawing editor's.
 */
 
 /** How the pages look and how much they may cost. */
@@ -56,8 +63,22 @@ interface ShownPage {
 	/** Drawn canvases by `scale:tile`, each with its picture overlay when it has one. */
 	canvases: Map<string, { canvas: HTMLCanvasElement; pictures: HTMLCanvasElement | null; scale: number }>
 	text: { el: HTMLDivElement; task: TextLayerTask } | null
+	/** The companion note's highlights and cleared areas, over the canvases. */
+	annotations: HTMLDivElement
+	/** Find's matches and a link's target flashing, over those. */
 	marks: HTMLDivElement
 }
+
+/** A link's target, flashed on its page for a moment when the view goes there. */
+interface Flash {
+	page: number
+	boxes: DisplayBox[]
+	/** `performance.now()` when it stops being drawn. */
+	until: number
+}
+
+/** How long a link's target flashes (ms); the CSS animation fades it over the same time. */
+const flashFor = 1600
 
 /** What's known about a page's content once it's been looked at. */
 interface PageFacts {
@@ -84,6 +105,10 @@ export class PageLayer implements DrawingBackground {
 	#filterId = `oxidian-pdf-paper-${++layers}`
 	#slots: Box[] = []
 	#rotations: number[] = []
+	#geometries: PageGeometry[] = []
+	#annotations: readonly Annotation[] = []
+	#flash: Flash | null = null
+	#marquee: HTMLDivElement | null = null
 	#camera: Camera = { x: 0, y: 0, zoom: 1 }
 	#size = { width: 0, height: 0 }
 	#shown = new Map<number, ShownPage>()
@@ -107,18 +132,62 @@ export class PageLayer implements DrawingBackground {
 		private options: PageLayerOptions
 	) {}
 
-	/** Places the pages: their slots (world, index i = page i + 1) and each page's view rotation (degrees). */
-	setLayout(slots: Box[], rotations: number[]): void {
-		const moved = slots.some((s, i) => {
+	/**
+	 * Places the pages: their slots (world, index i = page i + 1), each page's view rotation (degrees), and
+	 * each page's boxes and `/Rotate` (for the annotations and marks drawn on it).
+	 */
+	setLayout(slots: Box[], rotations: number[], geometries: PageGeometry[]): void {
+		const resized = slots.some((s, i) => {
 			const old = this.#slots[i]
 			return !old || old.w !== s.w || old.h !== s.h || (rotations[i] ?? 0) !== (this.#rotations[i] ?? 0)
 		})
 		this.#slots = slots
 		this.#rotations = rotations
+		this.#geometries = geometries
 		this.#failed.clear()
 		// A page that changed size or turn is drawn afresh; one that only moved keeps its canvases.
-		if (moved) for (const index of [...this.#shown.keys()]) this.#hide(index)
+		if (resized) for (const index of [...this.#shown.keys()]) this.#hide(index)
+		for (const [index, shown] of this.#shown) {
+			const slot = this.#slots[index]
+			if (slot) Object.assign(shown.el.style, { left: `${slot.x}px`, top: `${slot.y}px` })
+		}
 		this.#update(true)
+	}
+
+	/** The companion note's annotations: highlights and cleared areas are drawn on their pages. */
+	setAnnotations(annotations: readonly Annotation[]): void {
+		this.#annotations = annotations
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
+	}
+
+	/** Shows what cleared areas cover (held U, *Show originals*). */
+	setUncovered(on: boolean): void {
+		this.#root?.toggleClass('is-uncovered', on)
+	}
+
+	/** Flashes boxes on a page (display space of that page) for a moment: a link's target. */
+	flash(page: number, boxes: DisplayBox[]): void {
+		this.#flash = { page, boxes, until: performance.now() + flashFor }
+		const shown = this.#shown.get(page - 1)
+		if (shown) this.#drawMarks(page - 1, shown)
+	}
+
+	/** The rectangle being dragged by *Zoom to area* (world units), or none. */
+	setMarquee(box: DisplayBox | null): void {
+		if (!box) {
+			this.#marquee?.remove()
+			this.#marquee = null
+			return
+		}
+		if (!this.#world) return
+		this.#marquee ??= this.#world.createDiv({ cls: 'oxidian-pdf-marquee' })
+		Object.assign(this.#marquee.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+	}
+
+	/** A page's matrix from user space to its display space (y down, turned as shown); null before its boxes are known. */
+	matrixOf(page: number): Matrix | null {
+		const geometry = this.#geometries[page - 1]
+		return geometry ? displayMatrix(geometry, this.#rotations[page - 1] ?? 0) : null
 	}
 
 	/** The mode or theme changed: only the filter and the paper colour change, nothing is rendered again. */
@@ -136,23 +205,22 @@ export class PageLayer implements DrawingBackground {
 	linkAt(x: number, y: number): PageLink | null {
 		const index = slotAt(this.#slots, x, y)
 		const links = this.#links.get(index)
-		const viewport = index >= 0 ? this.#viewportAt(index) : null
-		if (!links || !viewport) return null
+		const matrix = index >= 0 ? this.matrixOf(index + 1) : null
+		if (!links || !matrix) return null
 		const slot = this.#slots[index]
-		const [ux, uy] = viewport.convertToPdfPoint(x - slot.x, y - slot.y)
-		const link = linkAt(links, ux, uy)
+		const user = toUser(matrix, { x: x - slot.x, y: y - slot.y })
+		const link = linkAt(links, user.x, user.y)
 		return link ? { page: index + 1, link } : null
 	}
 
 	/** A user-space point on a page, in world units (for moving the view to a destination). */
 	worldPoint(page: number, x: number | null, y: number | null): { x: number; y: number } | null {
-		const index = page - 1
-		const slot = this.#slots[index]
-		const viewport = this.#viewportAt(index)
+		const slot = this.#slots[page - 1]
+		const matrix = this.matrixOf(page)
 		if (!slot) return null
-		if (!viewport) return { x: slot.x, y: slot.y }
-		const [vx, vy] = viewport.convertToViewportPoint(x ?? 0, y ?? 0)
-		return { x: x === null ? slot.x : slot.x + vx, y: y === null ? slot.y : slot.y + vy }
+		if (!matrix) return { x: slot.x, y: slot.y }
+		const shown = toDisplay(matrix, { x: x ?? 0, y: y ?? 0 })
+		return { x: x === null ? slot.x : slot.x + shown.x, y: y === null ? slot.y : slot.y + shown.y }
 	}
 
 	/** A page's text (read once, then kept): for find, and its text layer. */
@@ -183,6 +251,7 @@ export class PageLayer implements DrawingBackground {
 		this.#root = el.createDiv({ cls: 'oxidian-pdf-pages' })
 		this.#root.toggleClass('is-selecting-text', this.#textSelection)
 		this.#world = this.#root.createDiv({ cls: 'oxidian-pdf-world' })
+		this.#marquee = null
 		const svg = doc.createElementNS(svgNs, 'svg')
 		svg.setAttribute('class', 'oxidian-pdf-filters')
 		svg.setAttribute('aria-hidden', 'true')
@@ -199,7 +268,11 @@ export class PageLayer implements DrawingBackground {
 		const zoomed = camera.zoom !== this.#camera.zoom
 		this.#camera = { ...camera }
 		this.#size = { ...size }
-		if (this.#world) this.#world.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`
+		if (this.#world) {
+			this.#world.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`
+			// (Outlines drawn in the world, such as the zoom marquee, keep one screen pixel width whatever the zoom.)
+			this.#world.style.setProperty('--oxidian-pdf-zoom', String(camera.zoom))
+		}
 		this.#update(!zoomed)
 	}
 
@@ -232,13 +305,6 @@ export class PageLayer implements DrawingBackground {
 			page.catch(() => this.#pages.delete(index))
 		}
 		return page
-	}
-
-	/** Viewports at scale 1 (world units) by page, kept once a page has loaded. */
-	#viewports = new Map<number, PageViewport>()
-
-	#viewportAt(index: number): PageViewport | null {
-		return this.#viewports.get(index) ?? null
 	}
 
 	#rotationOf(page: PdfPage, index: number): number {
@@ -276,25 +342,26 @@ export class PageLayer implements DrawingBackground {
 		if (!this.#world || !slot) return
 		const el = this.#world.createDiv({ cls: 'oxidian-pdf-page', attr: { 'data-page': String(index + 1) } })
 		Object.assign(el.style, { left: `${slot.x}px`, top: `${slot.y}px`, width: `${slot.w}px`, height: `${slot.h}px` })
-		const shown: ShownPage = { el, canvases: new Map(), text: null, marks: el.createDiv({ cls: 'oxidian-pdf-marks' }) }
+		const shown: ShownPage = { el, canvases: new Map(), text: null, annotations: el.createDiv({ cls: 'oxidian-pdf-annotations' }), marks: el.createDiv({ cls: 'oxidian-pdf-marks' }) }
 		this.#shown.set(index, shown)
+		this.#drawAnnotations(index, shown)
+		this.#drawMarks(index, shown)
 		this.#prepare(index, shown).catch((error: unknown) => {
 			// A page that left while it was being prepared cancels its text layer: expected.
 			if (this.#shown.get(index) === shown) console.error(`[Oxidian] PDFs: page ${index + 1}'s text and links could not be read`, error)
 		})
 	}
 
-	/** Once the page is loaded: its viewport, links and text layer. */
+	/** Once the page is loaded: its links and text layer (at scale 1: world units). */
 	async #prepare(index: number, shown: ShownPage): Promise<void> {
 		const page = await this.#page(index)
 		if (this.#shown.get(index) !== shown) return
-		this.#viewports.set(index, page.getViewport({ scale: 1, rotation: this.#rotationOf(page, index) }))
-		this.#drawMarks(index, shown)
+		const viewport = page.getViewport({ scale: 1, rotation: this.#rotationOf(page, index) })
 		if (!this.#links.has(index)) this.#links.set(index, linksOf(await page.getAnnotations({ intent: 'display' })))
 		const content = await this.textContent(index + 1)
 		if (this.#shown.get(index) !== shown || shown.text) return
 		const el = shown.el.createDiv({ cls: 'textLayer oxidian-pdf-text' })
-		const task = new this.lib.TextLayer({ textContentSource: content, container: el, viewport: this.#viewports.get(index)! })
+		const task = new this.lib.TextLayer({ textContentSource: content, container: el, viewport })
 		shown.text = { el, task }
 		await task.render()
 	}
@@ -389,8 +456,8 @@ export class PageLayer implements DrawingBackground {
 			release(canvas, pictures)
 			return
 		}
-		shown.el.insertBefore(canvas, shown.marks)
-		if (pictures) shown.el.insertBefore(pictures, shown.marks)
+		shown.el.insertBefore(canvas, shown.annotations)
+		if (pictures) shown.el.insertBefore(pictures, shown.annotations)
 		shown.canvases.set(job.key, { canvas, pictures, scale: job.scale })
 
 		// This scale now covers what's in view: older drawings at other scales go.
@@ -441,7 +508,6 @@ export class PageLayer implements DrawingBackground {
 				const [x1, y1, x2, y2] = page.view
 				const pageArea = Math.abs((x2 - x1) * (y2 - y1))
 				const textItems = text.items.filter((item) => typeof (item as { str?: unknown }).str === 'string' && (item as { str: string }).str.trim()).length
-				// → TODO(pdf-integration): pdf-core's `core/paper.ts` isScannedPage (same summary shape).
 				return { pictures, scanned: isScannedPage({ textItems, images: pictures.map(sizeOf), pageArea }) }
 			})
 			this.#facts.set(index, facts)
@@ -451,15 +517,35 @@ export class PageLayer implements DrawingBackground {
 
 	#drawMarks(index: number, shown: ShownPage): void {
 		shown.marks.empty()
-		const viewport = this.#viewportAt(index)
-		if (!viewport) return
+		const matrix = this.matrixOf(index + 1)
+		if (!matrix) return
 		for (const mark of this.#marks) {
 			if (mark.page !== index + 1) continue
-			for (const rect of mark.rects) {
-				const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(rect)
-				const el = shown.marks.createDiv({ cls: ['oxidian-pdf-mark', ...(mark.current ? ['is-current'] : [])] })
-				Object.assign(el.style, { left: `${Math.min(x1, x2)}px`, top: `${Math.min(y1, y2)}px`, width: `${Math.abs(x2 - x1)}px`, height: `${Math.abs(y2 - y1)}px` })
+			for (const rect of mark.rects) at(shown.marks.createDiv({ cls: ['oxidian-pdf-mark', ...(mark.current ? ['is-current'] : [])] }), rectToDisplay(matrix, rect))
+		}
+		const flash = this.#flash
+		if (flash?.page !== index + 1 || performance.now() > flash.until) return
+		for (const box of flash.boxes) {
+			const el = at(shown.marks.createDiv({ cls: 'oxidian-pdf-flash' }), box)
+			// (Started late, when the page came into view after the camera moved: the fade picks up where it is.)
+			el.style.animationDelay = `${performance.now() + flashFor - flash.until}ms`
+		}
+	}
+
+	/** Draws the page's highlights and cleared areas, in the colours and blend of its paper. */
+	#drawAnnotations(index: number, shown: ShownPage): void {
+		shown.annotations.empty()
+		const matrix = this.matrixOf(index + 1)
+		if (!matrix) return
+		const paper = paperOf(this.options.mode, this.options.theme.dark)
+		for (const mark of pageMarkShapes(this.#annotations, index + 1, matrix)) {
+			if (mark.kind === 'cover') {
+				at(shown.annotations.createDiv({ cls: 'oxidian-pdf-cover', attr: { 'data-id': mark.id } }), mark.box).style.background = mark.paper
+				continue
 			}
+			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
+			const el = at(shown.annotations.createDiv({ cls: ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : [])], attr: { 'data-id': mark.id } }), mark.box)
+			el.style.setProperty('--oxidian-pdf-mark-colour', strokeCss(mark.color))
 		}
 	}
 
@@ -490,7 +576,15 @@ export class PageLayer implements DrawingBackground {
 		this.#root.style.setProperty('--oxidian-pdf-filter', filter ? `url(#${this.#filterId})` : 'none')
 		this.#root.style.setProperty('--oxidian-pdf-paper', cssColour(paperColour(mode, theme)))
 		this.#root.dataset.mode = mode
+		// Highlights take the new paper's colours and blend.
+		for (const [index, shown] of this.#shown) this.#drawAnnotations(index, shown)
 	}
+}
+
+/** Places a div at a box in its page's display space (points); returns it. */
+function at(el: HTMLDivElement, box: DisplayBox): HTMLDivElement {
+	Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+	return el
 }
 
 /** Puts a canvas at its place on its page: the whole page, or its tile (world units). */

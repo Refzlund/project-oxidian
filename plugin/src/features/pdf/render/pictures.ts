@@ -72,29 +72,7 @@ export function pictureRects(fnArray: readonly number[], argsArray: readonly unk
 	return rects
 }
 
-/** What tells a scan from a text page (pdf-core's `isScannedPage` shape). */
-export interface ScanSummary {
-	/** Text runs on the page. */
-	textItems: number
-	/** Text runs that are drawn (not OCR's invisible layer); `textItems` when unknown. */
-	visibleTextItems?: number
-	/** Each picture's placed box size, page units. */
-	images: { w: number; h: number }[]
-	/** The page's area, page units². */
-	pageArea: number
-}
-
-/**
- * A page counts as scanned when it has no (visible) text and one picture covers at least 90% of it.
- * → TODO(pdf-integration): replace with pdf-core's `core/paper.ts` `isScannedPage`, which has this signature.
- */
-export function isScannedPage(summary: ScanSummary): boolean {
-	const text = summary.visibleTextItems ?? summary.textItems
-	if (text > 0 || summary.pageArea <= 0) return false
-	return summary.images.some((image) => image.w * image.h >= 0.9 * summary.pageArea)
-}
-
-/** The size of a box, for `ScanSummary.images`. */
+/** The size of a box, for the `images` of `core/paper.ts`'s `PageOpsSummary`. */
 export function sizeOf([left, bottom, right, top]: UserRect): { w: number; h: number } {
 	return { w: right - left, h: top - bottom }
 }

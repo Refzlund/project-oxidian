@@ -5007,3 +5007,117 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	pointer-events: none;
 }
 
+/* The companion note's annotations on the pages (`render/page-layer.ts`), in the world div with the canvases:
+   one stacking context, so a highlight's blend mixes with the page. Named colours come from the paper's own
+   theme class (`oxidian-on-paper theme-light/dark`); light paper multiplies, dark paper screens. */
+.oxidian-pdf-annotations {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.oxidian-pdf-highlight,
+.oxidian-pdf-cover {
+	position: absolute;
+}
+
+.oxidian-pdf-highlight.is-highlight {
+	border-radius: 1px;
+	background: var(--oxidian-pdf-mark-colour);
+	mix-blend-mode: multiply;
+}
+
+.oxidian-pdf-highlight.is-highlight.theme-dark {
+	mix-blend-mode: screen;
+	opacity: 0.7;
+}
+
+.oxidian-pdf-highlight.is-underline,
+.oxidian-pdf-highlight.is-squiggly {
+	border-bottom: 1.5px solid var(--oxidian-pdf-mark-colour);
+}
+
+.oxidian-pdf-highlight.is-squiggly {
+	border-bottom-style: dashed;
+}
+
+.oxidian-pdf-highlight.is-strike {
+	background: linear-gradient(transparent calc(55% - 0.75px), var(--oxidian-pdf-mark-colour) calc(55% - 0.75px), var(--oxidian-pdf-mark-colour) calc(55% + 0.75px), transparent calc(55% + 0.75px));
+}
+
+/* Re-placed by fuzzy matching (*Check this*): marked by a dotted outline, not by colour alone. */
+.oxidian-pdf-highlight.is-unverified {
+	outline: 1px dotted var(--text-muted);
+}
+
+/* A cleared area: the paper colour it was made on, through the page's own filter so it matches the page. */
+.oxidian-pdf-cover {
+	filter: var(--oxidian-pdf-filter);
+}
+
+/* Held U or *Show originals*: what cleared areas cover shows through an outline. */
+.oxidian-pdf-pages.is-uncovered .oxidian-pdf-cover {
+	background: none !important;
+	filter: none;
+	outline: 1px dashed var(--text-muted);
+}
+
+/* A link's target, flashed for a moment as the view goes there. */
+.oxidian-pdf-flash {
+	position: absolute;
+	border-radius: 2px;
+	outline: 2px solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 25%, transparent);
+	animation: oxidian-pdf-flash 1.6s ease-out forwards;
+}
+
+@keyframes oxidian-pdf-flash {
+	0%,
+	60% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.oxidian-pdf-flash {
+		animation-timing-function: steps(1, end);
+	}
+}
+
+/* *Zoom to area*: the rectangle being dragged, one screen pixel wide at any zoom. */
+.oxidian-pdf-marquee {
+	position: absolute;
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+}
+
+/* The PDF's own zoom label (100% is actual size) stands in for the editor's. */
+.oxidian-pdf-view .oxidian-drawing-zoom-level:not(.oxidian-pdf-zoom-level) {
+	display: none;
+}
+
+/* Waiting for the PDF the annotations belong to: they show, read-only, without the tools to change them. */
+.oxidian-pdf-waiting {
+	order: 1;
+	flex-basis: 100%;
+	margin: 4px 0 0;
+	padding: 4px 8px;
+	border-radius: var(--radius-m);
+	background: var(--background-modifier-message);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	text-align: center;
+}
+
+.oxidian-pdf-view.is-read-only :is(.oxidian-drawing-toolbar, .oxidian-drawing-style-bar) {
+	display: none;
+}
+
+/* Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer unless the setting shows them. */
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md']) {
+	display: none;
+}
+

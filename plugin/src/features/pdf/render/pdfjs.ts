@@ -296,10 +296,3 @@ export async function readGeometries(doc: PdfDocument, update: (geometries: Page
 	})
 	return () => (stopped = true)
 }
-
-/** A page's size as shown (points), after its `/Rotate` and the view's turn. → TODO(pdf-integration): pdf-core's `coords.ts` displaySize. */
-export function displaySize(geometry: PageGeometry, viewRotation: number): { w: number; h: number } {
-	const [left, bottom, right, top] = geometry.cropBox
-	const turned = quarterTurn(geometry.rotate + viewRotation) % 180 !== 0
-	return turned ? { w: top - bottom, h: right - left } : { w: right - left, h: top - bottom }
-}
