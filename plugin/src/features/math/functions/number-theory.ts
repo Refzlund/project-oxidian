@@ -180,7 +180,7 @@ function withFactors<R extends Value>(n: bigint, name: string, finish: (powers: 
 	return integerJob<PrimePower[] | null, R | CellError>('integers.factorize', [n], (powers) =>
 		powers
 			? finish(powers)
-			: err('#NUM!', `Function ${name}: no factor of this number was found in a few seconds. Rho finds primes of up to about 20 digits; this number's are larger.`)
+			: err('#NUM!', `Function ${name}: no factor of this number was found in a few seconds. It finds primes of up to about 13 digits in that time; this number's smallest are larger.`)
 	)
 }
 

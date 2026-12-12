@@ -10,8 +10,9 @@
 	  the budget is small, so the caller hands the number to a job; a job's (`jobRhoSteps`) is a few seconds'
 	  work. It must be finite: where workers are refused, jobs run on the main thread, and nothing but
 	  the job itself can end it there (`engines/host.ts`).
-	→ NOTE: rho finds a factor in about √p steps for its smallest prime p, so a number whose two smallest
-	  primes both have 25 digits or more is out of reach within any time limit. Such numbers give up.
+	→ NOTE: rho finds a factor in about √p steps for its smallest prime p, so a job's budget (a few million
+	  steps) splits off primes of up to about 13 digits; a number whose two smallest primes are both
+	  larger answers null, and the formula says no factor was found.
 */
 
 import { divideOutSmallPrimes, isPrime } from './primes'
