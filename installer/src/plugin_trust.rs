@@ -643,14 +643,29 @@ mod tests {
 
     #[test]
     fn a_database_that_changed_after_the_copy_is_left_alone() {
-        // Kills: the comparison under the lock with what was read before the copy removed.
-        let appdata = made("changed");
-        let db = appdata.db();
-        let mut seams = Seams { before_lock: Box::new(|db| append_foreign(db, "000003.log", 50, "theirs")), ..Seams::default() };
-        let refused = turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).unwrap_err().to_string();
-        assert!(refused.contains("changed"), "{refused}");
-        assert_eq!(logged(&db, b"theirs"), Some(b"\x01x".to_vec()));
-        assert_eq!(trust_value(&db, OTHER_VAULT), None, "nothing written over a database the copy doesn't match");
+        // Kills: the comparison under the lock with what was read before the copy removed. The second case is
+        // the one only it sees: a newer live log, so the planned log is no longer the one to add to (the length
+        // check, which also sees the first case, looks at the planned log alone).
+        let cases: [(&str, fn(&Path)); 2] = [
+            ("the log grew", |db| append_foreign(db, "000003.log", 50, "theirs")),
+            ("a newer log appeared", |db| {
+                fs::write(db.join("000004.log"), b"").unwrap();
+                append_foreign(db, "000004.log", 50, "theirs");
+            }),
+        ];
+        for (name, change) in cases {
+            let appdata = made(&name.replace(' ', "-"));
+            let db = appdata.db();
+            let planned_log = fs::read(db.join("000003.log")).unwrap();
+            let mut seams = Seams { before_lock: Box::new(change), ..Seams::default() };
+            let refused = turn_on_plugins_with(&appdata.0, OTHER_VAULT, &mut seams).unwrap_err().to_string();
+            assert!(refused.contains("changed"), "{name}: {refused}");
+            assert_eq!(logged(&db, b"theirs"), Some(b"\x01x".to_vec()), "{name}");
+            assert_eq!(trust_value(&db, OTHER_VAULT), None, "{name}: nothing written over a database the copy doesn't match");
+            if name == "a newer log appeared" {
+                assert_eq!(fs::read(db.join("000003.log")).unwrap(), planned_log, "{name}: the planned log untouched");
+            }
+        }
     }
 
     #[test]
