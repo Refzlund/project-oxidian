@@ -276,12 +276,12 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(view.state.doc.toString()).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
 	})
 
-	// → TODO(campaign 2026-12-12, stream "formulas"): the reader learns `\mathrm{km}/\mathrm{h}` on its branch;
-	//   once that is on next, this answers and moves out of `todo`. (`bun test --todo` runs it meanwhile.)
-	test.todo('… and answered: 100 km/h is 62.13 mph', async () => {
+	test('… and answered: 100 km/h is 62.13 mph, and a speed converts to m/s', async () => {
 		const speed = await typed(['100 km/h to mph '])
 		expect(speed.note).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
 		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
+		const toMetres = await typed(['36 kmh to m/s '])
+		expect(toMetres).toEqual({ note: '$36\\,\\mathrm{kmh}\\text{ to }\\mathrm{m}/\\mathrm{s}$ =', answer: '10 m/s' })
 	}, 20_000)
 
 	test('a speed by its one-word name too (`kmh`, `kph`, `mph`)', async () => {
