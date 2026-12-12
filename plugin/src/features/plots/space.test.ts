@@ -28,9 +28,22 @@ describe('sampling a 3D plot', () => {
 		expect(sample.curves[0].points).toHaveLength(spaceCurveSamples)
 	})
 
-	test("z leaves out the few values near a pole; the block's z from wins", () => {
+	test('shapes keep one scale on all three axes; z = … surfaces fill a square, and z 0.75 of it', () => {
+		const sphere = sampleSpace(figure('x = 2 * COS($u) * SIN($v)\ny = 2 * SIN($u) * SIN($v)\nz = COS($v)'))
+		const spans = (['x', 'y', 'z'] as const).map((axis) => sphere.box[axis][1] - sphere.box[axis][0])
+		expect(spans[1]).toBeCloseTo(spans[0], 9)
+		expect(spans[2]).toBeCloseTo(spans[0], 9)
+		expect(sphere.extent).toEqual({ x: 1, y: 1, z: 1 })
+		const surface = sampleSpace(figure('z = $x * $y'))
+		expect(surface.extent).toEqual({ x: 1, y: 1, z: 0.75 })
+		expect(sampleSpace(figure('x = $t\ny = $t\nz = $t\nz from 0 to 1')).extent.z).toBe(0.75)
+	})
+
+	test("z leaves out the few values near a pole, but never reaches past them; the block's z from wins", () => {
 		const pole = sampleSpace(figure('z = 1 / ($x^2 + $y^2)'))
 		expect(pole.box.z[1]).toBeLessThan(1)
+		// (Every value is above 0: the box's floor is the lowest of them, not below.)
+		expect(pole.box.z[0]).toBeGreaterThan(0)
 		expect(sampleSpace(figure('z = 1 / ($x^2 + $y^2)\nz from 0 to 50')).box.z).toEqual([0, 50])
 	})
 
@@ -159,8 +172,11 @@ describe('a 3D plot on screen', () => {
 		)
 		const p = view.layout.points[Math.floor(view.layout.points.length / 2)]
 		view.press(p.x, p.y)
-		view.release(p.x + 1, p.y)
+		// (A finger shakes: a couple of px is still a tap, and doesn't turn the plot.)
+		view.move(p.x + 2, p.y + 1, false)
+		view.release(p.x + 2, p.y + 1)
 		expect(view.hit).not.toBeNull()
+		expect(view.camera).toEqual(defaultCamera)
 		view.press(p.x, p.y)
 		view.move(p.x + 40, p.y, true)
 		expect(view.hit).toBeNull()

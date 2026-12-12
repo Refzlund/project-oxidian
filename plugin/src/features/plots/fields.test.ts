@@ -151,6 +151,13 @@ describe('laying fields out', () => {
 		expect(layout.colorBar).toBeNull()
 	})
 
+	test('contour labels keep 40 px apart, even where levels crowd together', () => {
+		const layout = layoutPlot(figure('contour SIN($x) * COS($y)\nx from -5 to 5\ny from -5 to 5'), { width: 500, height: 400 })
+		const labels = layout.curves[0].labels
+		expect(labels.length).toBeGreaterThan(3)
+		for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(40)
+	})
+
 	test('vector and slope fields draw thin strokes; a slope field its solution curves as lines', () => {
 		const layout = layoutPlot(figure('vector -$y, $x\ndy/dx = -$x / $y\nthrough (0, 5)'), { width: 400, height: 400 })
 		const [vectors, slopes] = layout.curves
