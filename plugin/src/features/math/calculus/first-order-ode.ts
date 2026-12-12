@@ -167,12 +167,11 @@ function separableSolution(port: NerdamerPort, f: SymNode, request: FirstOrderRe
 	}
 	const relation = minus(minus(H, G), constant)
 
-	// Explicit where exactly one of nerdamer's solutions for y checks out. nerdamer solves few equations with
-	// ABS in them, so each sign of the absolute values is tried too (the check keeps only true ones).
-	const passing = [relation, withoutAbs(relation, 1), withoutAbs(relation, -1)]
-		.flatMap((variant) => solutionsFor(port, variant, y, names))
+	// Explicit where exactly one of nerdamer's solutions for y checks out. (Solving each sign of the absolute
+	// values as well was tried: it found no solution nerdamer's own solve missed, and the same one twice in
+	// another form, which made an explicit answer implicit.)
+	const passing = solutionsFor(port, relation, y, names)
 		.map((candidate) => tidy(simplified(port, candidate, names)))
-		.filter((candidate, i, all) => all.findIndex((other) => Bun.deepEquals(other, candidate)) === i)
 		.filter((candidate) => !freeUnknowns(candidate).has(y) && solves(candidate, f, request, names))
 	if (passing.length === 1) return valueAnswer(passing[0], port, false)
 
@@ -247,24 +246,6 @@ function topLevelParts(text: string): string[] {
 	}
 	parts.push(text.slice(from))
 	return parts.map((part) => part.trim()).filter((part) => part !== '')
-}
-
-/** A tree with each ABS(u) as u (sign 1) or −u (sign −1). */
-function withoutAbs(node: SymNode, sign: 1 | -1): SymNode {
-	switch (node.type) {
-		case 'value':
-		case 'symbol':
-			return node
-		case 'unary':
-			return { ...node, operand: withoutAbs(node.operand, sign) }
-		case 'binary':
-			return { ...node, left: withoutAbs(node.left, sign), right: withoutAbs(node.right, sign) }
-		case 'call': {
-			const args = node.args.map((arg) => withoutAbs(arg, sign))
-			if (node.name !== 'ABS' || args.length !== 1) return { ...node, args }
-			return sign === 1 ? args[0] : negate(args[0])
-		}
-	}
 }
 
 /**

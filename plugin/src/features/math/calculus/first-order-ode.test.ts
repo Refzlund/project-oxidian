@@ -60,8 +60,9 @@ describe('separable: y′ = g(t) h(y)', () => {
 		expect(solved('v0/v1', { t0: 0, y0: 2 })).toBe('SQRT(4 $t^2 + 16) / 2')
 	})
 
-	test("the logistic equation, through the sign of an absolute value nerdamer can't solve with", () => {
+	test('the logistic equation, its solution of the two nerdamer finds that starts at the start', () => {
 		expect(solved('v1*(1-v1)', { t0: 0, y0: 0.5 })).toBe('EXP($t) / (EXP($t) + 1)')
+		expect(solved('v1*(2-v1)*v0', { t0: 0, y0: 1 })).toBe('2 * EXP($t^2) / (EXP($t^2) + 1)')
 	})
 
 	test('implicit where both signs solve it, or nerdamer solves it for no y', () => {
@@ -107,6 +108,12 @@ describe('a nerdamer that lies is never believed', () => {
 		const shifted = (truth: string) => `(${truth})+1/10`
 		expect(solved('-v1+v0', null, { port: lying(/^expand\(/, shifted) })).toEqual(refusal("couldn't check its answer"))
 		expect(solved('v0*v1', { t0: 0, y0: 1 }, { port: lying(/^expand\(/, shifted) })).toEqual(refusal("couldn't check its answer"))
+	})
+
+	test('a wrong implicit solution is refused', () => {
+		// 1/h = y simplified wrongly to y + 1/10: H is a true antiderivative of the wrong thing, so no solution
+		// for y checks out, and the implicit one fails its own check.
+		expect(solved('v0/v1', null, { port: lying(/^simplify\(/, (truth) => `(${truth})+1/10`) })).toEqual(refusal("couldn't check its answer"))
 	})
 
 	test('a wrong factorisation is refused by checking that the parts multiply back', () => {
