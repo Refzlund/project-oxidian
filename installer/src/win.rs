@@ -4,7 +4,8 @@
     ──────────────────────────────
     The few Win32 calls setup needs beyond std, each wrapped once so the rest of the program never
     touches a raw pointer: known folders, random bytes, the process list, the clipboard, the registry's
-    uninstall entries, and opening a URL through the shell.
+    uninstall entries and light/dark setting, and opening a URL through the shell. (The setup window's own
+    calls live in window.rs.)
 
     → GOTCHA: opening a URL goes through ShellExecuteW, never `cmd /c start`: cmd re-parses its command line,
       so a URL carrying `&` or `^` could run something else.
@@ -28,7 +29,7 @@ use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, ShellExecuteW};
@@ -243,6 +244,19 @@ pub fn uninstall_entries(wanted: impl Fn(&str) -> bool) -> Vec<UninstallEntry> {
         unsafe { RegCloseKey(list) };
     }
     entries
+}
+
+/**
+ * @description Whether the person chose the dark look for apps (Settings → Personalization → Colors).
+ *   False when Windows doesn't say (before Windows 10 1809 there is no such setting).
+ */
+pub fn apps_use_dark_theme() -> bool {
+    let (key, value) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("AppsUseLightTheme"));
+    let mut light = 1u32;
+    let mut bytes = size_of::<u32>() as u32;
+    // SAFETY: `light` is a 4-byte buffer and `bytes` says so; both strings are NUL-terminated.
+    let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut light as *mut u32 as *mut c_void, &mut bytes) };
+    status == ERROR_SUCCESS && light == 0
 }
 
 /// A string value (REG_SZ, or REG_EXPAND_SZ expanded) of `parent\sub`, or None.
