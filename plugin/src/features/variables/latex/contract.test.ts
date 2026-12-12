@@ -221,13 +221,15 @@ describe('5. differentials', () => {
 		await expectAnswers([["f'(x)", '2 $x']], '**$f = SIMPLIFY($x^2)**\n**$x = 2**\n')
 	})
 
-	test('but not when the formula also writes \\$x, the note’s x, nor in a call written by name, as in note maths', async () => {
-		const hasValue = (fn: string, name: string) => `error: ${fn} needs an unknown here, but $${name} has a value at this place.`
+	test('and in a call written by name, as in note maths; inside one, \\$x is the calculus’ own x too', async () => {
+		// A function's unknown is its own wherever it is written (`formula-of.ts` `argumentBinder`), as $x is
+		// in `D($x^3 + $x, $x)`: the note's 2 doesn't reach inside it.
 		await expectAnswers(
 			[
-				['\\frac{d}{dx}\\left(x^3+\\$x\\right)', hasValue('D', 'x')],
-				['\\int\\left(x+\\$x\\right)dx', hasValue('INTEGRAL', 'x')],
-				['\\operatorname{D}\\left(x^3,x\\right)', hasValue('D', 'x')]
+				['\\frac{d}{dx}\\left(x^3+\\$x\\right)', '3 $x^2 + 1'],
+				['\\int\\left(x+\\$x\\right)dx', '$x^2'],
+				['\\operatorname{D}\\left(x^3,x\\right)', '3 $x^2'],
+				['\\operatorname{D}\\left(x^3,x,1,2\\right)', '12']
 			],
 			'**$x = 2**\n'
 		)

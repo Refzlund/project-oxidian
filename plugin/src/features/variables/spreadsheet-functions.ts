@@ -95,7 +95,25 @@ function noteBinder(resolver: Resolver): Binder {
 	return {
 		variable: (name) => (resolver.isAssigned?.(name) === false ? undefined : toEngineValue(resolver.variable(name), '#NAME?')),
 		value: (node) => toEngineValue(evaluateNoteNode(node, resolver)),
-		exactly: (node) => toEngineValue(evaluateNoteNode(node, exactResolver(resolver)))
+		exactly: (node) => toEngineValue(evaluateNoteNode(node, exactResolver(resolver))),
+		withUnknowns: (names) => noteBinder(unknownsResolver(resolver, names))
+	}
+}
+
+/**
+ * The same resolver with `names` unknowns nothing assigns: what a function that binds them reads where they
+ * are its own (`Binder.withUnknowns`), so `D($x^3, $x)` below `**$x = 2**` differentiates in x. Built member
+ * by member, as `exactResolver` is.
+ */
+function unknownsResolver(resolver: Resolver, names: readonly string[]): Resolver {
+	const { calculation, isAssigned } = resolver
+	return {
+		variable: (name) => (names.includes(name) ? { error: `$${name} is the unknown of the function it is in, so it has no value here` } : resolver.variable(name)),
+		reference: (target) => resolver.reference(target),
+		...(calculation && { calculation: (target: InlineCalculation) => calculation.call(resolver, target) }),
+		// (Without `isAssigned` a resolver counts every name as assigned.)
+		isAssigned: (name) => !names.includes(name) && (isAssigned ? isAssigned.call(resolver, name) : true),
+		...(resolver.exact && { exact: true })
 	}
 }
 
