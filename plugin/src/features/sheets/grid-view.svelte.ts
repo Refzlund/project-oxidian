@@ -56,8 +56,10 @@ export interface CellView {
 	overflowLeft: number
 	/** Pixels the text runs over empty cells to the right (0 for none). */
 	overflowRight: number
-	/** What it shows: its value formatted, or a named cell's input as written (`shownText`); a value that reads better typeset, as `$…$` (`typesetCell`). */
+	/** What it shows: its value formatted, or a named cell's input as written (`shownText`). */
 	text: string
+	/** A value that reads better typeset: the `$…$` drawn instead of `text`, which shows until it is drawn (`typesetCell`); null otherwise. */
+	typeset: string | null
 	/** A named cell ending in ` =`: the answer shown after `text`, in a note's answer colour. */
 	answer: string | null
 	/** The text has Markdown to render (links, tags, emphasis). */
@@ -477,7 +479,8 @@ export class GridView {
 			height,
 			overflowLeft,
 			overflowRight,
-			text: typeset ?? text,
+			text,
+			typeset,
 			answer,
 			markdown: typeset !== null || (this.markdown.enabled && drawnAsMarkdown(cell?.input, value, shown)),
 			align,

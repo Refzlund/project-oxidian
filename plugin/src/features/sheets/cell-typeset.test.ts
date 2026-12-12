@@ -1,8 +1,8 @@
 /*
 	Typeset answers in cells: which values `typesetCell` draws as maths under each "Typeset answers" mode,
 	that a number format wins, and, through a real `GridView` on a real `SheetSession` (compiled for bun as
-	`editor-assist.test.ts` does), that the grid draws it by the Markdown path while the cell's shown value,
-	which copy, CSV and the values section use, is exactly as before.
+	`editor-assist.test.ts` does), that the grid draws it by the Markdown path while the text the cell shows
+	and copies (`session.shown`) is its value's own, as before.
 */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -13,9 +13,11 @@ import { compileModule } from 'svelte/compiler'
 import { complex, dateValue, exact, interval, quantity } from '../math/value'
 import { readExpression } from '../math/symbolic/read'
 import { typesetCell } from './cell-typeset'
-import { shownText, shownValue, type ShownText } from './display'
+import { cellText } from './attachments'
+import { shownText, type ShownText } from './display'
 import { spreadsheetWith, valueOf, workbookWith } from './engine/workbook-fixture'
 import type { GridView as Grid } from './grid-view.svelte'
+import type { MarkdownCells } from './markdown-cells.svelte'
 import { busyError, type CellValue, type NumberFormat, type Spreadsheet } from './model'
 import type { RenderedMarkdown, SheetHost, SheetSession as Session } from './session.svelte'
 import { sheetOptionsFrom } from './sheet-options'
@@ -114,12 +116,9 @@ beforeAll(async () => {
 
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
 
-/** A host that renders Markdown (as the sheet view and sheets in notes do); what it rendered is kept. */
-function markdownHost(rendered: string[]): SheetHost {
-	const renderMarkdown = (text: string): RenderedMarkdown => {
-		rendered.push(text)
-		return { el: {} as HTMLElement, done: new Promise(() => {}), dispose() {} }
-	}
+/** A host that renders Markdown, as the sheet view and sheets in notes do (a rendering that never finishes). */
+function markdownHost(): SheetHost {
+	const renderMarkdown = (): RenderedMarkdown => ({ el: {} as HTMLElement, done: new Promise(() => {}), dispose() {} })
 	return { openLink() {}, notify() {}, renderMarkdown } as unknown as SheetHost
 }
 
@@ -132,14 +131,14 @@ function gridOn(cells: Record<string, string> | Spreadsheet, host: SheetHost): G
 	return grid
 }
 
-/** What the grid draws in a cell (row and column from 0): its text and whether it goes through Markdown. */
-function drawn(grid: Grid, row: number, col: number): { text: string; markdown: boolean } {
+/** What the grid draws in a cell (row and column from 0): its text, the `$…$` drawn instead, and whether it goes through Markdown. */
+function drawn(grid: Grid, row: number, col: number): { text: string; typeset: string | null; markdown: boolean } {
 	const cell = grid
 		.rowsIn('main')
 		.flatMap((view) => view.cells)
 		.find((view) => view.row === row && view.col === col)
 	if (!cell) throw new Error(`no cell drawn at ${row},${col}`)
-	return { text: cell.text, markdown: cell.markdown }
+	return { text: cell.text, typeset: cell.typeset, markdown: cell.markdown }
 }
 
 describe('the grid draws a typeset cell by the Markdown path, and nothing else changes', () => {
@@ -151,35 +150,47 @@ describe('the grid draws a typeset cell by the Markdown path, and nothing else c
 		expect(valueOf(book, 'B1')).toEqual(exact(1n))
 	})
 
-	test('When it reads better: A1 is drawn as `$\\frac{1}{3}$` through Markdown; its shown value stays 1/3', () => {
-		const rendered: string[] = []
-		const grid = gridOn(cells, markdownHost(rendered))
+	test('When it reads better: A1 is drawn as `$\\frac{1}{3}$` through Markdown; the text it shows and copies stays 1/3', () => {
+		const grid = gridOn(cells, markdownHost())
 		expect(grid.session.options.typesetAnswers).toBe('needed')
-		expect(drawn(grid, 0, 0)).toEqual({ text: '$\\frac{1}{3}$', markdown: true })
-		expect(drawn(grid, 0, 1)).toEqual({ text: '1', markdown: false })
-		expect(drawn(grid, 0, 2)).toEqual({ text: '0.5', markdown: false })
+		expect(drawn(grid, 0, 0)).toEqual({ text: '1/3', typeset: '$\\frac{1}{3}$', markdown: true })
+		expect(drawn(grid, 0, 1)).toEqual({ text: '1', typeset: null, markdown: false })
+		expect(drawn(grid, 0, 2)).toEqual({ text: '0.5', typeset: null, markdown: false })
 		// Typed maths is drawn as before: as written.
-		expect(drawn(grid, 0, 3)).toEqual({ text: '$\\frac12$', markdown: true })
-		// Copy, CSV and the values section read the shown value, which is the fraction's text.
-		expect(shownValue('=EXACTLY(1/3)', third, undefined).text).toBe('1/3')
+		expect(drawn(grid, 0, 3)).toEqual({ text: '$\\frac12$', typeset: null, markdown: true })
+		// Copy, sizing to fit and the values section read the session's shown text.
+		expect(grid.session.shown(0, 0)).toBe('1/3')
 	})
 
 	test('the setting changing redraws: Never draws the text again', () => {
-		const grid = gridOn(cells, markdownHost([]))
-		expect(drawn(grid, 0, 0).text).toBe('$\\frac{1}{3}$')
+		const grid = gridOn(cells, markdownHost())
+		expect(drawn(grid, 0, 0).typeset).toBe('$\\frac{1}{3}$')
 		grid.session.options = { ...grid.session.options, typesetAnswers: 'never' }
-		expect(drawn(grid, 0, 0)).toEqual({ text: '1/3', markdown: false })
+		expect(drawn(grid, 0, 0)).toEqual({ text: '1/3', typeset: null, markdown: false })
 	})
 
-	test('a cell with a number format keeps that format’s text', () => {
-		const spreadsheet = spreadsheetWith({ A1: '=EXACTLY(1/3)' })
+	test('a number format wins: the cell’s own, and one it takes from the cell its formula starts with', () => {
+		const spreadsheet = spreadsheetWith({ A1: '=EXACTLY(1/3)', B1: '=A1' })
 		spreadsheet.cells[0].format = { kind: 'percent', decimals: 1 }
-		const grid = gridOn(spreadsheet, markdownHost([]))
-		expect(drawn(grid, 0, 0)).toEqual({ text: '33.3%', markdown: false })
+		const grid = gridOn(spreadsheet, markdownHost())
+		// (B1's value is the exact 1/3 too: only the format it takes from A1 keeps it from being typeset.)
+		expect(grid.session.value(0, 1)).toEqual(third)
+		expect(drawn(grid, 0, 0)).toEqual({ text: '33.3%', typeset: null, markdown: false })
+		expect(drawn(grid, 0, 1)).toEqual({ text: '33.3%', typeset: null, markdown: false })
 	})
 
 	test('where nothing renders Markdown, the cell shows its text', () => {
 		const grid = gridOn(cells, { openLink() {}, notify() {} } as unknown as SheetHost)
-		expect(drawn(grid, 0, 0)).toEqual({ text: '1/3', markdown: false })
+		expect(drawn(grid, 0, 0)).toEqual({ text: '1/3', typeset: null, markdown: false })
+	})
+
+	test('until the maths is drawn, the cell shows its text, not the LaTeX', () => {
+		const notYet = { version: 0, get: () => null } as unknown as MarkdownCells
+		const el = { textContent: '' } as HTMLElement
+		cellText(notYet, '$\\frac{1}{3}$', '1/3')(el)
+		expect(el.textContent).toBe('1/3')
+		// Other Markdown text shows itself meanwhile, as before.
+		cellText(notYet, '**bold**')(el)
+		expect(el.textContent).toBe('**bold**')
 	})
 })
