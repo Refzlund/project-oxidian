@@ -1,6 +1,7 @@
 <script lang="ts">
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
+	import MathsConversionsSetting from './MathsConversionsSetting.svelte'
 	import type { HideableFormatting, MathSettings, TextStylesSettings, VariablesSettings, WysiwygSettings } from '../settings'
 	import type { SettingsStore } from '../settings-store.svelte'
 
@@ -152,6 +153,10 @@
 >
 	<Toggle label="Maths editor (prototype)" checked={math.editor} onchange={(v) => setMath('editor', v)} />
 </SettingItem>
+
+{#if math.editor}
+	<MathsConversionsSetting {settings} />
+{/if}
 
 <SettingItem name="Variables" heading>
 	<Toggle label="Enable variables" checked={variables.enabled} onchange={(v) => setVariables('enabled', v)} />

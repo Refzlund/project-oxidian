@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { importMathLive, settle, useTestDom, window } from './test-dom'
 
 /*
@@ -9,111 +9,21 @@ import { importMathLive, settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { Decoration, EditorView, keymap, runScopeHandlers, ViewPlugin, WidgetType } = await import('@codemirror/view')
-const { Compartment, EditorSelection, EditorState, Prec, StateField } = await import('@codemirror/state')
+const { Decoration, EditorView, keymap, ViewPlugin, WidgetType } = await import('@codemirror/view')
+const { EditorSelection, EditorState, Prec, StateField } = await import('@codemirror/state')
 type Extension = import('@codemirror/state').Extension
-const { StreamLanguage } = await import('@codemirror/language')
-const { history, historyKeymap, undo, redo } = await import('@codemirror/commands')
-const { Tag } = await import('@lezer/highlight')
-const { mathsEditorExtension } = await import('./live-preview')
+const { historyKeymap, undo, redo } = await import('@codemirror/commands')
 const { commitField, fieldIn, mathsClass } = await import('./field-widget')
 const { formulasOf } = await import('./formula-state')
 const { fieldLatex, writtenLatex } = await import('./latex-edit')
-const { dollarDollar, insertMaths, insertMathsChange } = await import('./insert-maths')
-const { mathsEditorCss } = await import('./maths-css')
+const { insertMaths, insertMathsChange } = await import('./insert-maths')
 const { loadMathRuntime, registeredField, fontStyleClass, staticStyleClass, editorStyleClass, oxidianFieldMark } = await import('./mathlive-runtime')
-
-type View = InstanceType<typeof EditorView>
-type Field = NonNullable<ReturnType<typeof fieldIn>>
-
-interface MathsState {
-	/** The delimiter of the formula being read, or null outside maths. */
-	math: '$' | '$$' | null
-	code: boolean
-}
-
-const classNames = ['formatting', 'formatting-math', 'formatting-math-begin', 'formatting-math-end', 'math', 'math-block', 'hmd-codeblock', 'inline-code']
-const classes = (...list: string[]) => list.sort().join(' ')
-
-/** Obsidian's maths tokens, simplified: `$…$` closes on its line, `$$…$$` may span lines, fences and backticks are code. */
-const obsidianMaths = StreamLanguage.define<MathsState>({
-	startState: () => ({ math: null, code: false }),
-	copyState: (s) => ({ ...s }),
-	tokenTable: Object.fromEntries(classNames.map((c) => [c, Tag.define()])),
-	token(stream, state) {
-		if (stream.sol() && stream.match('```')) {
-			state.code = !state.code
-			stream.skipToEnd()
-			return 'hmd-codeblock'
-		}
-		if (state.code) {
-			stream.skipToEnd()
-			return 'hmd-codeblock'
-		}
-		if (state.math) {
-			if (stream.match(state.math)) {
-				state.math = null
-				return classes('formatting', 'formatting-math', 'formatting-math-end', 'math')
-			}
-			// An escaped `\$` doesn't close maths.
-			while (!stream.eol() && !stream.match(state.math, false)) if (stream.next() === '\\') stream.next()
-			return 'math'
-		}
-		if (stream.match(/^`[^`]*`/)) return 'inline-code'
-		if (stream.match('\\$')) return null
-		if (stream.match('$$')) {
-			state.math = '$$'
-			return classes('formatting', 'formatting-math', 'formatting-math-begin', 'math', 'math-block')
-		}
-		if (stream.peek() === '$' && /^\$[^\s$](?:[^$\\]|\\.)*\$/.test(stream.string.slice(stream.pos))) {
-			stream.next()
-			state.math = '$'
-			return classes('formatting', 'formatting-math', 'formatting-math-begin', 'math')
-		}
-		stream.next()
-		return null
-	}
-})
-
-const styles = { fontCss: '@font-face{font-family:KaTeX_Main;src:url(data:font/woff2;base64,AA==)}', staticCss: '.ML__latex{}', editorCss: mathsEditorCss }
-let runtime: Awaited<ReturnType<typeof loadMathRuntime>>
-
-beforeAll(async () => {
-	useTestDom()
-	runtime = await loadMathRuntime(importMathLive, styles)
-})
-
-/** How an editor is set up. */
-interface EditorOptions {
-	/** Extensions before the maths editor's (stand-ins for Obsidian's and sync's). */
-	before?: Extension[]
-	readOnly?: boolean
-	livePreview?: boolean
-}
-
-const readOnlySwitch = new Compartment()
-
-/** An editor holding `marked`, the cursor at `|` (at the end without one). */
-function editor(marked: string, options: EditorOptions = {}): View {
-	useTestDom()
-	const at = marked.indexOf('|')
-	const doc = marked.replace('|', '')
-	const isLivePreview = () => options.livePreview ?? true
-	const state = EditorState.create({
-		doc,
-		selection: EditorSelection.cursor(at === -1 ? doc.length : at),
-		extensions: [
-			...(options.before ?? []),
-			EditorState.allowMultipleSelections.of(true),
-			readOnlySwitch.of(EditorState.readOnly.of(!!options.readOnly)),
-			history(),
-			obsidianMaths,
-			mathsEditorExtension({ runtime, phone: false, mac: false, isLivePreview }),
-			dollarDollar()
-		]
-	})
-	return new EditorView({ state, parent: window.document.body as unknown as HTMLElement })
-}
+const harness = await import('./test-editor')
+const { body, editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, looseField, obsidianMaths, pressInField, readOnlySwitch, runtime, shown, sinkOf, typeInField, typeInNote } = harness
+const styles = harness.testStyles
+type View = import('./test-editor').View
+type Field = import('./test-editor').Field
+type EditorOptions = import('./test-editor').EditorOptions
 
 /** A stand-in for one of Obsidian's widgets: another extension replacing a range, registered first. */
 class StandIn extends WidgetType {
@@ -137,86 +47,6 @@ const obsidianLivePreview = (precedence: (e: Extension) => Extension) =>
 			{ decorations: (plugin) => plugin.decorations }
 		)
 	)
-
-/** The test document's body, typed as the DOM's. */
-const body = () => window.document.body as unknown as HTMLElement
-
-/** The formulas Oxidian draws in an editor, in order. */
-const hostsOf = (view: View): HTMLElement[] => [...view.contentDOM.querySelectorAll<HTMLElement>(`.${mathsClass}`)]
-
-/** The fields open in an editor, in order. */
-const fieldsOf = (view: View): Field[] => hostsOf(view).map((host) => fieldIn(host)!).filter(Boolean)
-
-/** MathLive's keyboard sink: where a real keystroke in the field lands. */
-const sinkOf = (field: Field) => field.shadowRoot!.querySelector('.ML__keyboard-sink') as unknown as HTMLElement
-
-/**
- * Types into a focused field as a browser would: `keydown` on its keyboard sink, then, unless that was
- * handled (a conversion, a fraction), `keypress` and `input` with the character. Waits for MathLive's
- * deferred notifications only at the end, or after each key with `settleEach`.
- */
-async function typeInField(field: Field, text: string, settleEach = false) {
-	for (const key of text) {
-		const sink = sinkOf(field)
-		const down = new window.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true })
-		sink.dispatchEvent(down as unknown as Event)
-		if (!down.defaultPrevented) {
-			sink.dispatchEvent(new window.KeyboardEvent('keypress', { key, bubbles: true, composed: true, cancelable: true }) as unknown as Event)
-			sink.textContent = key
-			sink.dispatchEvent(new window.InputEvent('input', { data: key, inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
-		}
-		if (settleEach) await settle()
-	}
-	await settle()
-}
-
-/** A key on a focused field's sink (arrows, Backspace, shortcuts), without waiting for anything. */
-const pressInField = (field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) =>
-	sinkOf(field).dispatchEvent(new window.KeyboardEvent('keydown', { key, code: key, bubbles: true, composed: true, cancelable: true, ...modifiers }) as unknown as Event)
-
-/** A key on a focused field's sink, then MathLive's deferred notifications. */
-async function keyInField(field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) {
-	pressInField(field, key, modifiers)
-	await settle()
-}
-
-/**
- * The `focusout` a browser sends when the focus leaves a field for the note. happy-dom never moves the
- * focus out of a shadow root (`field.focus()` doesn't even change `activeElement`), so it sends none.
- */
-async function focusLeaves(view: View, field: Field) {
-	view.focus()
-	const host = field.closest(`.${mathsClass}`)!
-	host.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
-	await settle()
-}
-
-/** A key through the note editor's keymap; whether a binding took it. */
-const keyInNote = (view: View, key: string) =>
-	runScopeHandlers(view, new window.KeyboardEvent('keydown', { key }) as unknown as KeyboardEvent, 'editor')
-
-/** Types `text` at the note's cursor as CodeMirror does: its input handlers first, then plain insertion. */
-function typeInNote(view: View, text: string) {
-	const { from, to } = view.state.selection.main
-	const insert = () => view.state.update({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } })
-	for (const handler of view.state.facet(EditorView.inputHandler)) if (handler(view, from, to, text, insert)) return
-	view.dispatch(insert())
-}
-
-/** The note's text with `|` at the cursor. */
-const shown = (view: View) => {
-	const text = view.state.doc.toString()
-	const at = view.state.selection.main.head
-	return `${text.slice(0, at)}|${text.slice(at)}`
-}
-
-/** A field on its own on the page, mounted, for what MathLive does by itself. */
-async function looseField(): Promise<Field> {
-	const field = runtime.createField(window.document as unknown as Document, { display: false, phone: false })
-	body().appendChild(field)
-	await settle()
-	return field
-}
 
 describe('MathLive in this runtime', () => {
 	test('a field mounts; a placeholder is drawn as a box, but an empty group as nothing', async () => {
@@ -248,6 +78,19 @@ describe('MathLive in this runtime', () => {
 		// `runtime` added them first; this runtime added none, and its dispose takes nothing of the other's.
 		own.dispose()
 		expect(doc.head.querySelectorAll(`style.${fontStyleClass}`).length).toBe(1)
+	})
+
+	test('steps added with `configureField` run on every field made from then on, until taken away', () => {
+		const doc = window.document as unknown as Document
+		const configured: unknown[] = []
+		const remove = runtime.configureField((field) => configured.push(field))
+		const field = runtime.createField(doc, { display: false, phone: false })
+		// (Not `toEqual([field])`: a failing diff of an element takes minutes to print.)
+		expect(configured.length).toBe(1)
+		expect(configured[0] === field).toBe(true)
+		remove()
+		runtime.createField(doc, { display: false, phone: false })
+		expect(configured.length).toBe(1)
 	})
 
 	test('the field has no undo keys of its own, also after being taken out and put back (CodeMirror redraws)', async () => {

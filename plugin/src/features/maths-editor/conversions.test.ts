@@ -1,0 +1,202 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { combiningOperators, symbolWords } from '../math/notation-symbols'
+import { settle, useTestDom } from './test-dom'
+
+/*
+	Typing conversions in a real MathLive field ("Typing maths" in Tasks/Maths editor in notes.md), and in
+	a note's field through the editor (Backspace right after a conversion).
+*/
+
+useTestDom()
+const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
+const { body, editor, fieldsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
+type Field = import('./test-editor').Field
+
+/** A field on its own, with typing set up as the settings say (`off`: the conversions turned off). */
+async function fieldWith(off: string[] = []): Promise<Field> {
+	const field = new runtime.mathlive.MathfieldElement()
+	configureTyping(field, new Set(off))
+	body().appendChild(field)
+	await settle()
+	field.focus()
+	return field
+}
+
+/** What typing `text` into a new field gives (its LaTeX). */
+async function typed(text: string, off: string[] = []): Promise<string> {
+	const field = await fieldWith(off)
+	await typeInField(field, text)
+	const latex = field.getValue('latex')
+	field.remove()
+	return latex
+}
+
+describe('the conversions table', () => {
+	test('MathLive gets the combining operators and its escapes, and no words: those convert only as whole words', () => {
+		const shortcuts = inlineShortcuts(new Set())
+		for (const { typed, latex } of combiningOperators) {
+			const shortcut = shortcuts[typed]
+			expect(typeof shortcut === 'string' ? shortcut : shortcut?.value).toBe(latex)
+		}
+		expect(Object.keys(shortcuts).filter((key) => /[a-z]/i.test(key))).toEqual([])
+		expect(shortcuts['%']).toBe('\\%')
+	})
+
+	test('`!=` isn’t `≠` after a digit, a letter or a closing bracket, where `!` is a factorial', () => {
+		const rule = inlineShortcuts(new Set())['!=']
+		const after = typeof rule === 'string' ? '' : (rule?.after ?? '')
+		for (const operand of ['digit', 'letter', 'closefence']) expect(after.split('+')).not.toContain(operand)
+		expect(after.split('+')).toContain('nothing')
+	})
+
+	test('`in` never converts (the unit keyword); every id is unique; a conversion turned off is left out', () => {
+		const ids = [...combiningOperators, ...symbolWords].map((symbol) => symbol.typed)
+		expect(ids).not.toContain('in')
+		expect(new Set(ids).size).toBe(ids.length)
+		expect(Object.keys(inlineShortcuts(new Set(['>=', '...'])))).not.toContain('>=')
+	})
+})
+
+describe('the settings', () => {
+	test('list every conversion once: fractions, then each operator and word of the shared table', () => {
+		const ids = conversionChoices.map((choice) => choice.id)
+		expect(ids).toEqual([fractionConversion, ...[...combiningOperators, ...symbolWords].map((symbol) => symbol.typed)])
+		expect(new Set(ids).size).toBe(ids.length)
+	})
+
+	test('switching one off adds it once; on takes it out; the list given isn’t changed', () => {
+		const off = ['pi']
+		expect(switchConversion(off, '>=', false)).toEqual(['pi', '>='])
+		expect(switchConversion(['pi', '>='], '>=', false)).toEqual(['pi', '>='])
+		expect(switchConversion(off, 'pi', true)).toEqual([])
+		expect(off).toEqual(['pi'])
+	})
+})
+
+describe('typing in a field', () => {
+	test('combining operators become one symbol; the longest wins', async () => {
+		expect(await typed('a>=b')).toBe('a\\ge b')
+		expect(await typed('a<=b')).toBe('a\\le b')
+		expect(await typed('a<=>b')).toBe('a\\Leftrightarrow b')
+		expect(await typed('x~=y')).toBe('x\\approx y')
+		expect(await typed('a->b')).toBe('a\\to b')
+		expect(await typed('a=>b')).toBe('a\\Rightarrow b')
+		expect(await typed('a+-b')).toBe('a\\pm b')
+		expect(await typed('1,2...')).toBe('1,2\\ldots')
+	})
+
+	test('`!=` stays a factorial and `=` after a digit, a letter or `)`', async () => {
+		expect(await typed('5!=3')).toBe('5!=3')
+		expect(await typed('n!=k')).toBe('n!=k')
+		expect(await typed('(n)!=k')).toBe('\\left(n\\right)!=k')
+		expect(await typed('!=')).toBe('\\ne')
+	})
+
+	test('`/` takes what is before it as the numerator, a bracketed group whole; `^` keeps the caret up', async () => {
+		expect(await typed('a/b')).toBe('\\frac{a}{b}')
+		expect(await typed('x+(a+b)/c')).toBe('x+\\frac{\\left(a+b\\right)}{c}')
+		expect(await typed('x^2+1')).toBe('x^{2+1}')
+		expect(await typed('(a+b)^2')).toBe('\\left(a+b\\right)^2')
+		expect(await typed('x_1')).toBe('x_1')
+	})
+
+	test('a word becomes its symbol or template at a word boundary, only as a whole word', async () => {
+		expect(await typed('pi ')).toBe('\\pi')
+		expect(await typed('2pi+1')).toBe('2\\pi+1')
+		expect(await typed('alpha(x)')).toBe('\\alpha\\left(x\\right)')
+		expect(await typed('x elem A')).toBe('x\\in A')
+		expect(await typed('inf ')).toBe('\\infty')
+		// Part of a longer word: never.
+		expect(await typed('pin+')).toBe('pin+')
+		expect(await typed('alphabet+')).toBe('alphabet+')
+		// Not words that convert: `in` is the unit keyword.
+		for (const kept of ['sin', 'min', 'root', 'in', 'oo']) expect(await typed(`${kept}+`)).toBe(`${kept}+`)
+	})
+
+	test('a template’s word leaves the caret in its first box: the space that converted it stays there', async () => {
+		expect(await typed('sqrt 2')).toBe('\\sqrt2')
+		expect(await typed('int 0')).toBe('\\int_0^{\\placeholder{}}\\placeholder{}\\,\\mathrm{d}\\placeholder{}')
+		expect(await typed('sum k')).toBe('\\sum_{k}^{\\placeholder{}}\\placeholder{}')
+	})
+
+	test('a whole word converts after a short pause, and a word typed on through doesn’t', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'x+beta')
+		expect(field.getValue('latex')).toBe('x+beta')
+		await settle(wordPause + 50)
+		expect(field.getValue('latex')).toBe('x+\\beta')
+		await typeInField(field, '+pi')
+		await typeInField(field, 'n')
+		await settle(wordPause + 50)
+		expect(field.getValue('latex')).toBe('x+\\beta+pin')
+		field.remove()
+	})
+
+	test('a word is the letters typed since the last other key: Backspace takes one back, other letters end it', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'pix')
+		await keyInField(field, 'Backspace')
+		await typeInField(field, ' +')
+		expect(field.getValue('latex')).toBe('\\pi+')
+		field.setValue('')
+		await typeInField(field, 'pi')
+		// Letters reaching the field another way (the phone's keyboard) aren't typed keys.
+		field.executeCommand(['insert', 'x'])
+		await typeInField(field, ' ')
+		expect(field.getValue('latex')).toBe('pix')
+		field.remove()
+	})
+
+	test('a digit or any other key ends a word too', async () => {
+		expect(await typed('x2pi ')).toBe('x2\\pi')
+	})
+
+	test('only in maths: not in text, nor while LaTeX is typed', async () => {
+		const field = await fieldWith()
+		field.setValue('\\text{ab}')
+		field.position = 1
+		expect(field.mode).toBe('text')
+		await typeInField(field, 'pi ')
+		expect(field.getValue('latex')).toBe('\\text{api b}')
+		field.remove()
+		expect(await typed('\\alpha ')).toBe('\\alpha')
+	})
+
+	test('each conversion can be turned off', async () => {
+		expect(await typed('a>=b', ['>='])).toBe('a>=b')
+		expect(await typed('pi ', ['pi'])).toBe('pi')
+		expect(await typed('a/b', [fractionConversion])).toBe('a/b')
+		// The others still convert.
+		expect(await typed('a<=b pi ', ['>=', 'alpha'])).toBe('a\\le b\\pi')
+	})
+})
+
+describe('in a note', () => {
+	let remove: () => void
+	beforeAll(() => {
+		remove = runtime.configureField((field) => configureTyping(field, new Set()))
+	})
+	afterAll(() => remove())
+
+	test('Backspace right after a word’s conversion gives the letters back, and typing goes on after them', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+pi ')
+		expect(view.state.doc.toString()).toBe('Area $x+\\pi$ now')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+pi$ now')
+		await typeInField(field, 'n')
+		expect(view.state.doc.toString()).toBe('Area $x+pin$ now')
+		view.destroy()
+	})
+
+	test('a template typed in a note writes its boxes as empty groups, and filling them writes what was typed', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+sqrt 2')
+		expect(view.state.doc.toString()).toBe('Area $x+\\sqrt2$ now')
+		view.destroy()
+	})
+})

@@ -96,6 +96,12 @@ export interface MathRuntime {
 	carries(latex: string): boolean
 	/** The value (MathLive's `latex` format) a new field holds after `setValue(latex)`, to check one that had another value. */
 	fieldValue(latex: string): string
+	/**
+	 * Adds a step to the making of every field from now on (`createField`), after the runtime's own: how
+	 * typing converts, the phone keyboard, copy and paste. Fields made before aren't changed.
+	 * @returns what removes the step again
+	 */
+	configureField(configure: (field: MathfieldElement) => void): () => void
 	/** Removes what the runtime added to documents (its `<style>`s, the scratch field). */
 	dispose(): void
 }
@@ -227,6 +233,9 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 	/** Formulas whose static drawing failed, reported once each. */
 	const failedDrawings = new Set<string>()
 
+	/** The steps added with `configureField`, in the order they were added. */
+	const configurators = new Set<(field: MathfieldElement) => void>()
+
 	return {
 		mathlive,
 		createField(doc, options) {
@@ -241,6 +250,7 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			field.addEventListener('mount', () => {
 				field.keybindings = field.keybindings.filter((binding) => !historyCommands.has(String(binding.command)))
 			})
+			for (const configure of configurators) configure(field)
 			return field
 		},
 		renderStatic(doc, latex, display) {
@@ -266,6 +276,10 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 				carriesCache.set(latex, known)
 			}
 			return known
+		},
+		configureField(configure) {
+			configurators.add(configure)
+			return () => configurators.delete(configure)
 		},
 		fieldValue(latex) {
 			return inScratch((field) => {

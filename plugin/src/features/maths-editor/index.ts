@@ -2,6 +2,7 @@ import { editorLivePreviewField, Notice, Platform, type Editor } from 'obsidian'
 import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type OxidianPlugin from '../../main'
+import { configureTyping } from './conversions'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
@@ -48,6 +49,7 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 			const { fontCss, staticCss } = await import('virtual:mathlive-css')
 			const runtime = await loadMathRuntime(() => import('mathlive'), { fontCss, staticCss, editorCss: mathsEditorCss })
 			plugin.register(() => runtime.dispose())
+			runtime.configureField((field) => configureTyping(field, new Set(plugin.settings.data.math.conversionsOff)))
 			const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 			plugin.registerEditorExtension([
 				mathsEditorExtension({ runtime, phone: Platform.isPhone, mac: Platform.isMacOS, isLivePreview }),

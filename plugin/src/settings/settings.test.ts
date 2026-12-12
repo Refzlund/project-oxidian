@@ -51,6 +51,13 @@ describe('withDefaults', () => {
 		expect(withDefaults({ typesSetOnce: 'picture' }).typesSetOnce).toEqual([])
 	})
 
+	test('the maths editor’s conversions turned off: a list of ids, else none; the palette is opt-in', () => {
+		expect(withDefaults({ math: { conversionsOff: ['>=', 'pi'] } }).math.conversionsOff).toEqual(['>=', 'pi'])
+		expect(withDefaults({ math: { conversionsOff: '>=' } }).math.conversionsOff).toEqual([])
+		expect(withDefaults({ math: { conversionsOff: ['>=', 3] } }).math.conversionsOff).toEqual([])
+		expect(defaultSettings.math.palette).toBe(false)
+	})
+
 	test('keeps unknown top-level sections for future features', () => {
 		expect(withDefaults({ later: { a: 1 } })).toMatchObject({ later: { a: 1 } })
 	})
