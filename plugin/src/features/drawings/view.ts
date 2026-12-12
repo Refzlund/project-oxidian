@@ -26,13 +26,21 @@ export interface ViewModes {
 	openAsMarkdown(leaf: WorkspaceLeaf): void
 }
 
-/** A drawing note, shown as its drawing. The note's text stays the source: changes are written back into it. */
+/**
+ * A drawing note, shown as its drawing. The note's text stays the source: changes are written back into it.
+ *
+ * → KEY: saves and outside changes take turns (`#serial`), as in the spreadsheet view: a save never writes
+ *   over a change being read in, and a change landing during a save (another device's reply, say) is
+ *   looked at once the save is done, not skipped.
+ */
 export class DrawingView extends TextFileView {
 	#session: DrawingSession
 	#unmount: (() => void) | null = null
 	/** The note's text as last read from or written to disk; the base for merging outside changes. */
 	#onDisk = ''
 	#pending = false
+	/** The last save or outside change under way; the next one waits for it (`#serial`). */
+	#queue: Promise<unknown> = Promise.resolve()
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -149,11 +157,28 @@ export class DrawingView extends TextFileView {
 	}
 
 	async save(clear?: boolean) {
-		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
-		const written = this.data
-		await super.save(clear)
-		this.#onDisk = written
-		this.#pending = this.data !== written
+		await this.#serial(async () => {
+			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
+			const written = this.data
+			await super.save(clear)
+			this.#onDisk = written
+			this.#pending = this.data !== written
+		})
+	}
+
+	/**
+	 * Runs `task` after the save or outside change under way, so they never overlap: a save during
+	 * `#outsideChange`'s read would write over the change being read, and its base for merging would be
+	 * wrong. Returns the task's own outcome.
+	 */
+	#serial(task: () => Promise<void>): Promise<void> {
+		const run = this.#queue.then(task)
+		// The next task waits for this one either way; a failure reaches this task's caller through `run`.
+		this.#queue = run.then(
+			() => undefined,
+			() => undefined
+		)
+		return run
 	}
 
 	onPaneMenu(menu: Menu, source: string) {
@@ -180,13 +205,17 @@ export class DrawingView extends TextFileView {
 	 * the two drawings are merged element by element, so neither side's work is lost.
 	 */
 	onModify(file: TFile) {
-		const internal = this as unknown as { saving?: boolean }
-		if (internal.saving || !this.file || file.path !== this.file.path) return
-		void this.#outsideChange(file)
+		if (!this.file || file.path !== this.file.path) return
+		// Also our own save's write, and a change landing while we save: looked at once the save is done (our
+		// own then matches `#onDisk`). Skipping them during a save lost the other device's change until the next.
+		this.#serial(() => this.#outsideChange(file)).catch((error: unknown) => console.error(`[Oxidian] Drawing: could not read ${file.path} after it changed`, error))
 	}
 
 	async #outsideChange(file: TFile) {
+		if (this.file?.path !== file.path) return
 		const text = await this.app.vault.read(file)
+		// The pane may have moved to another note while reading.
+		if (this.file?.path !== file.path) return
 		if (text === this.data || text === this.#onDisk) return
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
 		const ours = readDrawingNote(this.data).drawing
