@@ -257,7 +257,11 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			ensureStyles(doc)
 			const span = doc.createElement('span')
 			try {
-				span.innerHTML = mathlive.convertLatexToMarkup(fieldLatex(latex), { defaultMode: display ? 'math' : 'inline-math' })
+				// MathLive 0.111.4 draws `inline-math` in display style all the same (`convertLatexToMarkup`
+				// renders its root in the default context's display style, whatever the mode), so inline maths
+				// asks for text style itself: limits beside `\sum`, a fraction the height of a line.
+				const shown = fieldLatex(latex)
+				span.innerHTML = mathlive.convertLatexToMarkup(display ? shown : `\\textstyle ${shown}`, { defaultMode: display ? 'math' : 'inline-math' })
 			} catch (error) {
 				// One formula MathLive can't draw shows its LaTeX; the rest of the note is still drawn.
 				span.textContent = latex

@@ -255,6 +255,16 @@ describe('MathLive in this runtime', () => {
 		expect(calls).toBe(0)
 	})
 
+	test('static maths in a sentence is drawn in text style, a display formula in display style', () => {
+		const doc = window.document as unknown as Document
+		const sum = '\\sum_{i=1}^{n} i'
+		const markup = (latex: string) => runtime.mathlive.convertLatexToMarkup(latex)
+		// MathLive's own `inline-math` mode draws it in display style (see `renderStatic`).
+		expect(runtime.mathlive.convertLatexToMarkup(sum, { defaultMode: 'inline-math' })).toBe(markup(`\\displaystyle ${sum}`))
+		expect(runtime.renderStatic(doc, sum, false).innerHTML).toBe(markup(`\\textstyle ${sum}`))
+		expect(runtime.renderStatic(doc, sum, true).innerHTML).toBe(markup(`\\displaystyle ${sum}`))
+	})
+
 	test('a formula MathLive can’t draw shows its LaTeX, and is reported once', async () => {
 		const mathlive = await importMathLive()
 		const failing = await loadMathRuntime(async () => ({ ...mathlive, convertLatexToMarkup: () => { throw new Error('cannot draw') } }), styles)
