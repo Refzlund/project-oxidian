@@ -13,7 +13,8 @@
 	  Obsidian also leaves alone the maths inside a table or a callout, which it draws as one widget of
 	  their own (app.js tracks `HyperMD-table-row` and `HyperMD-callout` lines and ignores maths tokens
 	  inside them). Those lines don't reach the token names here, so `blockRanges` finds such blocks from
-	  the text, and the editor leaves their maths alone too (`live-preview.ts`).
+	  the text: the editor leaves a table's maths to Obsidian (a cell has an editor of its own), and edits
+	  a callout's in a floating field (`live-preview.ts`).
 */
 
 /** A syntax-tree node: its name (Obsidian's token classes, joined by `_`) and where it is. */
@@ -65,17 +66,26 @@ export function formulasIn(nodes: Iterable<TokenNode>): Formula[] {
 }
 
 /**
- * @description Where a formula's LaTeX is, without the line break a display formula's delimiters
- * usually sit on their own lines with (`$$⏎x⏎$$`): that is layout, not maths, and stays when the maths is rewritten.
+ * @description Where a formula's LaTeX is, without the layout of the lines a display formula's delimiters
+ * usually sit on (`$$⏎x⏎$$`): the line break after the opening `$$` and the marks the next line starts
+ * with, and the line break before the closing `$$` and the marks before it. That is layout, not maths,
+ * and stays when the maths is rewritten.
  * @param formula - the formula
  * @param text - the note's text from `formula.innerFrom` to `formula.innerTo`
+ * @param marks - what a line of the formula starts with that isn't maths: its blocks' marks, a quote's
+ * `>` or a list item's indentation (`contexts.ts`, `blockMarks`); the LaTeX's own indentation is maths
  * @returns the LaTeX's range in the note
  */
-export function latexRange(formula: Formula, text: string): { from: number; to: number } {
+export function latexRange(formula: Formula, text: string, marks = /^/): { from: number; to: number } {
 	let from = formula.innerFrom
 	let to = formula.innerTo
-	if (formula.display && text.startsWith('\n')) from++
-	if (formula.display && text.endsWith('\n') && to - 1 >= from) to--
+	if (!formula.display) return { from, to }
+	if (text.startsWith('\n')) from += 1 + marks.exec(text.slice(1))![0].length
+	const lastBreak = text.lastIndexOf('\n')
+	const closingLine = text.slice(lastBreak + 1)
+	// The closing `$$` on a line of its own, however indented.
+	const closingIsLayout = lastBreak >= 0 && closingLine.replace(marks, '').trim() === ''
+	if (closingIsLayout && to - closingLine.length - 1 >= from) to -= closingLine.length + 1
 	return { from, to }
 }
 

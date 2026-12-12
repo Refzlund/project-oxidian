@@ -158,7 +158,7 @@ export function plotView(figure: PlotFigure): { x: [number, number]; y: [number,
 	if (!x && explicit.length) x = [Math.min(...explicit.map((c) => c.range[0])), Math.max(...explicit.map((c) => c.range[1]))]
 	// (Implicit curves, regions and fields have no samples to fit: with nothing else, they show -10 to 10.)
 	const traced = figure.curves.filter((c) => tracedKinds.has(c.kind))
-	const samples = traced.flatMap((c) => evenSamples(c.point, c.kind === 'explicit' && x ? clip(c.range, x) ?? c.range : c.range))
+	const samples = traced.flatMap((c) => (c.table ? c.table.flat() : evenSamples(c.point, c.kind === 'explicit' && x ? clip(c.range, x) ?? c.range : c.range)))
 	if (!x) x = samples.length ? padded(robustSpan(samples.map((p) => p.x))) : [...defaultRanges.x]
 	const inX = samples.filter((p) => p.x >= x![0] && p.x <= x![1])
 	const y = figure.view.y ?? (inX.length ? padded(robustSpan(inX.map((p) => p.y))) : [...defaultRanges.x])
@@ -364,6 +364,12 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 				fill = rects.join('') + polygons.join('')
 			}
 			layout.curves.push({ ...identity, ...blank, d: pathOf(lines), points: lines.flat(), fill, dashed: relation === '<' || relation === '>' })
+			return
+		}
+		if (curve.table) {
+			// A table (an ODE's answer): its own points, joined, nothing sampled.
+			const lines = curve.table.map((line) => line.map((p) => ({ x: clampX(xScale(p.x)), y: clampY(yScale(p.y)), dataX: p.x, dataY: p.y })))
+			layout.curves.push({ ...identity, ...blank, d: pathOf(lines), points: lines.flat() })
 			return
 		}
 		const range = curve.kind === 'explicit' ? clip(curve.range, xDomain) : curve.range

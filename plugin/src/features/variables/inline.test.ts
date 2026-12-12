@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { inlineSpans, lineCodeSpans } from './inline'
+import { inlineSpans, lineCodeSpans, wholeMaths } from './inline'
 
 /** The pattern `lineCodeSpans` replaces (cubic in a run of backticks): it must find exactly the same spans. */
 const pattern = /(`+)((?:(?!\1)[^\n])+?)\1/g
@@ -78,5 +78,20 @@ describe('inlineSpans and bold or italics, as measured in Obsidian', () => {
 		expect(maths('x * a $b = 1 * `$c`')).toEqual(['`$c`'])
 		// `<strong> Area <maths>w*h</maths> </strong>`: the rule of 3 still holds.
 		expect(maths('** Area $w*h$ **')).toEqual(['$w*h$'])
+	})
+})
+
+describe('wholeMaths', () => {
+	test('the LaTeX of text that is one formula, as a note reads it', () => {
+		expect(wholeMaths('$\\frac12$')).toBe('\\frac12')
+		expect(wholeMaths('$$x^2$$')).toBe('x^2')
+		expect(wholeMaths('$\\$budget$')).toBe('\\$budget')
+		expect(wholeMaths('$$')).toBeNull()
+		expect(wholeMaths('$x$ $y$')).toBeNull()
+		expect(wholeMaths('$$a$$ $$b$$')).toBeNull()
+		// A `$` before a space, or before a digit, doesn't close maths in a note.
+		expect(wholeMaths('$x $')).toBeNull()
+		expect(wholeMaths('$x$5$')).toBeNull()
+		expect(wholeMaths('x$')).toBeNull()
 	})
 })

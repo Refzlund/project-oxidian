@@ -26,7 +26,7 @@
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { fieldLatex, isRefused, lostTokens, withoutPlaceholders } from './latex-edit'
+import { fieldLatex, isRefused, keepsTokens, withoutPlaceholders } from './latex-edit'
 import { RecentCache } from './recent-cache'
 
 /** MathLive's module, as the plugin uses it. */
@@ -65,11 +65,14 @@ const countBoxes = (latex: string) => latex.match(/\\placeholder(?![a-zA-Z])/g)?
 export interface FieldOptions {
 	/** Display maths (`$$`): display style; otherwise text style, as maths in a sentence. */
 	display: boolean
-	/** On a phone: MathLive's maths keyboard shows when the field is focused. */
+	/** MathLive's maths keyboard shows when the field is focused (`showsMathsKeyboard`: a phone, a tablet used by touch). */
 	phone: boolean
 	/** The note can't be edited: the field shows and selects, but takes no input. */
 	readOnly?: boolean
 }
+
+/** The class of a static drawing MathLive couldn't make (`renderStatic`): the formula's LaTeX, as text. */
+export const undrawnClass = 'oxidian-maths-undrawn'
 
 /** The stylesheets the runtime puts into each document that shows maths. */
 export interface RuntimeStyles {
@@ -88,14 +91,29 @@ export interface MathRuntime {
 	/** Makes a field for `doc`. Side effect: the first maths in a document adds the stylesheets to it. */
 	createField(doc: Document, options: FieldOptions): MathfieldElement
 	/**
-	 * Draws a formula as static markup (MathLive's own, so a field shows it the same way). Side effect: as
-	 * `createField`, the stylesheets.
+	 * Draws a formula as static markup (MathLive's own, so a field shows it the same way). One MathLive can't
+	 * draw comes back as its LaTeX, as text, with the class `undrawnClass`. Side effect: as `createField`,
+	 * the stylesheets.
 	 */
 	renderStatic(doc: Document, latex: string, display: boolean): HTMLElement
+	/** The stylesheets static maths needs, the fonts as `data:` URLs: for drawing it outside a page (an image). */
+	readonly staticStyles: string
 	/** Whether a field may take over the formula: nothing in it would be lost on the field's first edit. */
 	carries(latex: string): boolean
+	/**
+	 * Whether fields work in a document: only in the window MathLive was loaded in. A field is styled with
+	 * stylesheets MathLive constructs once, in that window, and a browser won't let another document's
+	 * elements adopt them (a pop-out window: open question 5). Static maths works everywhere.
+	 */
+	editsIn(doc: Document): boolean
 	/** The value (MathLive's `latex` format) a new field holds after `setValue(latex)`, to check one that had another value. */
 	fieldValue(latex: string): string
+	/**
+	 * Adds a step to the making of every field from now on (`createField`), after the runtime's own: how
+	 * typing converts, the phone keyboard, copy and paste. Fields made before aren't changed.
+	 * @returns what removes the step again
+	 */
+	configureField(configure: (field: MathfieldElement) => void): () => void
 	/** Removes what the runtime added to documents (its `<style>`s, the scratch field). */
 	dispose(): void
 }
@@ -143,6 +161,8 @@ export function ensureStyle(doc: Document, className: string, css: string): HTML
  */
 export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModule>, styles: RuntimeStyles): Promise<MathRuntime> {
 	const mathlive = await importMathLive()
+	// The document MathLive was loaded in, whose window holds its constructed stylesheets (`editsIn`).
+	const home = document
 	const { MathfieldElement: Field } = mathlive
 	Field.fontsDirectory = null
 	Field.soundsDirectory = null
@@ -197,13 +217,15 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 
 	const carriesCache = new RecentCache<string, boolean>(carriesCacheSize)
 	/**
-	 * Whether every token of `latex` survives edits (see `latex-edit.ts`, `lostTokens`), measured two ways:
+	 * Whether every token of `latex` survives edits, in its place (see `latex-edit.ts`, `keepsTokens`), measured two ways:
 	 * - An edit writes what it touches from MathLive's model, no longer as typed. MathLive's
 	 *   `latex-without-placeholders` writes the whole model so, keeping styles and macros as they are (not
 	 *   `latex-unstyled`, which drops `\boxed`, nor `latex-expanded`, which writes `\iff` out). It is given
 	 *   the note's own empty groups, not boxes: that format drops a group a box was alone in.
 	 * - An edit at the top level also loses some styles the model keeps further in (`\tiny{x}` → `{x}`),
-	 *   so one such edit is made too: a key typed at the end.
+	 *   so one such edit is made too: a key typed at the end. (The key may land inside the formula, in an
+	 *   environment or a box, so it is no token to find in its place: only the formula's own are.)
+	 * - In their order: a command moved is lost from where it was (`\tiny{x}+1` → `{x}\tiny+12`).
 	 */
 	const survivesEdits = (latex: string) => {
 		const shown = fieldLatex(latex)
@@ -221,11 +243,14 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			// A key typed where a box is fills it, as typing there does: that box isn't lost.
 			return withoutPlaceholders(value) + '{}'.repeat(Math.max(0, boxes - countBoxes(value)))
 		})
-		return lostTokens(latex, modelled).length === 0 && lostTokens(withoutPlaceholders(shown) + probeKey, edited).length === 0
+		return keepsTokens(latex, modelled) && keepsTokens(withoutPlaceholders(shown), edited)
 	}
 
 	/** Formulas whose static drawing failed, reported once each. */
 	const failedDrawings = new Set<string>()
+
+	/** The steps added with `configureField`, in the order they were added. */
+	const configurators = new Set<(field: MathfieldElement) => void>()
 
 	return {
 		mathlive,
@@ -241,16 +266,23 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			field.addEventListener('mount', () => {
 				field.keybindings = field.keybindings.filter((binding) => !historyCommands.has(String(binding.command)))
 			})
+			for (const configure of configurators) configure(field)
 			return field
 		},
+		staticStyles: `${styles.fontCss}\n${styles.staticCss}`,
 		renderStatic(doc, latex, display) {
 			ensureStyles(doc)
 			const span = doc.createElement('span')
 			try {
-				span.innerHTML = mathlive.convertLatexToMarkup(fieldLatex(latex), { defaultMode: display ? 'math' : 'inline-math' })
+				// MathLive 0.111.4 draws `inline-math` in display style all the same (`convertLatexToMarkup`
+				// renders its root in the default context's display style, whatever the mode), so inline maths
+				// asks for text style itself: limits beside `\sum`, a fraction the height of a line.
+				const shown = fieldLatex(latex)
+				span.innerHTML = mathlive.convertLatexToMarkup(display ? shown : `\\textstyle ${shown}`, { defaultMode: display ? 'math' : 'inline-math' })
 			} catch (error) {
 				// One formula MathLive can't draw shows its LaTeX; the rest of the note is still drawn.
 				span.textContent = latex
+				span.className = undrawnClass
 				if (!failedDrawings.has(latex)) {
 					failedDrawings.add(latex)
 					console.error('Oxidian: MathLive could not draw a formula; it shows as LaTeX.', latex, error)
@@ -266,6 +298,11 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 				carriesCache.set(latex, known)
 			}
 			return known
+		},
+		editsIn: (doc) => doc === home,
+		configureField(configure) {
+			configurators.add(configure)
+			return () => configurators.delete(configure)
 		},
 		fieldValue(latex) {
 			return inScratch((field) => {

@@ -32,8 +32,15 @@ export interface MathSettings {
 	enabled: boolean
 	readingView: boolean
 	livePreview: boolean
-	/** The maths editor prototype (`features/maths-editor`): formulas in Live Preview as editable maths. Read at start-up. */
+	/** The maths editor (`features/maths-editor`): formulas drawn as typeset maths and edited as maths. Followed as it changes. */
 	editor: boolean
+	/**
+	 * The ids of the maths editor's typing conversions turned off (`typed` in `math/notation-symbols.ts`, and
+	 * `/` for fractions). Read when a field opens.
+	 */
+	conversionsOff: string[]
+	/** The maths palette: a button above the formatting button, with templates and symbols. Opt-in. */
+	palette: boolean
 	/**
 	 * Fetch currency rates from the European Central Bank when a note first converts a currency, and daily after
 	 * (`math/units/currency-service.ts`). Off: no request is ever made; rates already on the device still apply.
@@ -219,8 +226,12 @@ export const defaultSettings: OxidianSettings = {
 		enabled: true,
 		readingView: true,
 		livePreview: true,
-		// A prototype: off until Maths editor in notes ships.
-		editor: false,
+		// On by default (adopted under the maths goal, 2026-12-12, reversible): Arthur made only the palette opt-in
+		// and called the editor itself a must-have. Settings → Writing → "Maths editor" turns it off.
+		editor: true,
+		conversionsOff: [],
+		// Opt-in (Arthur, 2026-12-11): "to reduce clutter for other users".
+		palette: false,
 		// Nothing is fetched until a note converts a currency.
 		currencyRates: true,
 		typesetAnswers: 'needed'
@@ -319,7 +330,10 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			size: (v) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 10
 		}),
 		variables: section(data.variables, defaultSettings.variables),
-		math: section(data.math, defaultSettings.math, { typesetAnswers: oneOf(typesetModes) }),
+		math: section(data.math, defaultSettings.math, {
+			conversionsOff: (v) => Array.isArray(v) && v.every((id) => typeof id === 'string'),
+			typesetAnswers: oneOf(typesetModes)
+		}),
 		locations: section(data.locations, defaultSettings.locations, {
 			openIn: (v) => (mapTargets as readonly unknown[]).includes(v),
 			mapHeight: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 100 && v <= 2000,

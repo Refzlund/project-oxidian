@@ -112,6 +112,20 @@ export function opensInlineMaths(line: string): boolean {
 	return line.startsWith('$') && mathsClose(line, 0) !== -1
 }
 
+/**
+ * The LaTeX inside text that is wholly one formula: `$$…$$`, or `$…$` as a note's line reads it
+ * (`inlineSpans`, so `$5 and $6` and `$ 5 $` are none). Null for any other text.
+ * @param text - the text, already trimmed
+ * @example wholeMaths('$\\frac12$') // '\\frac12'
+ */
+export function wholeMaths(text: string): string | null {
+	// (Only a quick way out for the text most cells hold: `inlineSpans` decides.)
+	if (text[0] !== '$' || text[text.length - 1] !== '$') return null
+	if (/^\$\$[^$]+\$\$$/.test(text)) return text.slice(2, -2)
+	const spans = inlineSpans(text)
+	return spans[0]?.from === 0 && spans[0].to === text.length ? text.slice(1, -1) : null
+}
+
 /** A text's maximal runs of backticks, in order, and for each length where its runs start. */
 class BacktickRuns {
 	readonly all: { start: number; length: number }[] = []

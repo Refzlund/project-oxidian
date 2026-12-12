@@ -317,7 +317,10 @@ const scopes: Readonly<Record<string, Scope>> = {
 	MAXIMIZE: { names: (i) => i === 1, scoped: (i) => i !== 1 },
 	FINDROOT: { names: (i) => i === 1, scoped: (i) => i === 0 },
 	CURVEFIT: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 },
-	SUBS: { names: (i) => i % 2 === 1, scoped: (i) => i === 0 }
+	SUBS: { names: (i) => i % 2 === 1, scoped: (i) => i === 0 },
+	// (Their unknowns and variable are their own in the equations; the start, values and end are the caller's.)
+	ODE: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 },
+	DSOLVE: { names: (i) => i === 1 || i === 2, scoped: (i) => i === 0 }
 }
 
 /** The names written in a call's name arguments (`$x`, `{$x, $y}`). */

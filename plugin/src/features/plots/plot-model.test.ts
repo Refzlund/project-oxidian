@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Resolver } from '../variables/expression'
-import { compilePlot, defaultSliderRange, figureKey, plotFigure, plotSliders } from './plot-model'
+import { compilePlot, defaultSliderRange, figureKey, plotFigure, plotSliders, tableLines } from './plot-model'
 import { parsePlotSource } from './plot-source'
 
 /** A note's values as a resolver: only these variables are assigned. */
@@ -187,5 +187,37 @@ describe('$x in a cell', () => {
 		const plot = compiled('y = $x\n$x in A2')
 		expect(plot.spec.inputs).toEqual({ x: { cell: 'A2', line: 1 } })
 		expect(plot.problems.map((p) => p.message)).toEqual(['$x in A2 works in a plot on a spreadsheet, whose cells it reads.'])
+	})
+})
+
+describe('tableLines', () => {
+	test('one line per column after the first, through the rows whose first cell is a number', () => {
+		const table = [
+			['t', 'y', 'z'],
+			[0, 1, 5],
+			[1, 2, 'gap'],
+			['total', 3, 6],
+			[2, 4, 7],
+			[3, 8, 8]
+		]
+		expect(tableLines(table)).toEqual([
+			[
+				{ x: 0, y: 1 },
+				{ x: 1, y: 2 },
+				{ x: 2, y: 4 },
+				{ x: 3, y: 8 }
+			],
+			// A cell that isn't a number breaks its line; a stretch of one point draws nothing.
+			[
+				{ x: 2, y: 7 },
+				{ x: 3, y: 8 }
+			]
+		])
+	})
+
+	test('no table: a number, a list, a single row', () => {
+		expect(tableLines(3)).toBeNull()
+		expect(tableLines([1, 2, 3])).toBeNull()
+		expect(tableLines([[0, 1]])).toBeNull()
 	})
 })

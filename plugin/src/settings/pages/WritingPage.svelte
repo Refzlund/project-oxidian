@@ -1,6 +1,7 @@
 <script lang="ts">
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
+	import MathsConversionsSetting from './MathsConversionsSetting.svelte'
 	import Dropdown from '../../ui/Dropdown.svelte'
 	import { typesetChoices } from '../../features/variables/typeset-modes'
 	import type { HideableFormatting, MathSettings, TextStylesSettings, VariablesSettings, WysiwygSettings } from '../settings'
@@ -163,11 +164,22 @@
 {/if}
 
 <SettingItem
-	name="Maths editor (prototype)"
-	description="Formulas in Live Preview become editable typeset maths. A design prototype: turn Oxidian off and on after changing this."
+	name="Maths editor"
+	description="Formulas are drawn as typeset maths, and edited as maths where they are: click one, or move the cursor into it. Notes keep their maths as LaTeX between dollar signs, so other apps read it as before."
 >
-	<Toggle label="Maths editor (prototype)" checked={math.editor} onchange={(v) => setMath('editor', v)} />
+	<Toggle label="Maths editor" checked={math.editor} onchange={(v) => setMath('editor', v)} />
 </SettingItem>
+
+{#if math.editor}
+	<SettingItem
+		name="Maths palette"
+		description="A button above the formatting button, with templates and symbols to insert into maths: fractions, integrals, relations, sets, logic and Greek."
+	>
+		<Toggle label="Maths palette" checked={math.palette} onchange={(v) => setMath('palette', v)} />
+	</SettingItem>
+
+	<MathsConversionsSetting {settings} />
+{/if}
 
 <SettingItem name="Variables" heading>
 	<Toggle label="Enable variables" checked={variables.enabled} onchange={(v) => setVariables('enabled', v)} />
