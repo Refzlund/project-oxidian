@@ -7,16 +7,21 @@
 	  its first; a list item's lines start with its indentation. The field reads the LaTeX without them
 	  (`noteLatex`), and what it writes gets them back at the start of each of its lines. The `$$` lines
 	  keep theirs: they are outside the LaTeX's range.
-	- In a table cell (Obsidian's editor for one cell), a `|` would end the cell: a field writes `\vert`
-	  for it, and `\Vert` for `\|` (`tableCellLatex`).
+	- In a table cell (Obsidian's editor for one cell), a field writes `\Vert` for LaTeX's `\|`, and
+	  `\vert` for `|` (`tableCellLatex`, and the GOTCHA below for why).
 
-	→ NOTE: a field writes line breaks only where the note had them: MathLive keeps a formula's own text,
-	  line breaks and all, until an edit rewrites it as one line. So leaving a field unedited writes the
-	  formula back as it was.
+	→ KEY: only the block's OWN marks are taken out, as the formula's opening line shows them (`> - $$`:
+	  a quote's `>` and a list item's indentation). The LaTeX's own indentation (`\begin{aligned}`'s
+	  rows) stays: it is the user's, and the field gets it back as it was.
+	→ KEY: what a field reads needn't come back the same text (mixed quote marks, a lazy line, a table
+	  cell's `|`), so a field that hasn't been edited writes nothing (`field-widget.ts`, `commitField`).
+	  Once edited, MathLive writes the formula as one line, and a line break it writes gets the marks back
+	  as the opening line has them (`BlockMarks.lineStart`).
 	→ GOTCHA: Obsidian's cell editor writes a bare `|` into the table row as `\|`, and reads every `\|` in
 	  the row back as `|` (app.js of Obsidian 1.15.1, `c7` and `lp`), so LaTeX's `\|` (‖) would come back
 	  as `|`. Hence `\Vert`; and `\vert` keeps the row free of pipes for apps that read the row without
-	  undoing Obsidian's escape.
+	  undoing Obsidian's escape. An array's column rules (`{c|c}`) are left as `|`: `\vert` isn't a
+	  column rule, and Obsidian's escape keeps that `|` in the cell.
 	→ NOTE: a callout's maths stays Obsidian's (`blockRanges`). Obsidian draws a callout as its widget
 	  again as soon as the note's editor doesn't have the focus (app.js: `M=t.hasFocus?E.selection.ranges:[]`,
 	  then the callout's widget unless the selection touches it), and a field taking the focus is exactly
@@ -28,19 +33,44 @@ import type { EditorView } from '@codemirror/view'
 import { latexRange, type Formula } from './formulas'
 import { writtenLatex } from './latex-edit'
 
-/** The marks a line's content starts after: quote markers, list markers and a task's box. */
-const containerMarks = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)]|\[.\])(?=[ \t])))*/
-
-/** How many quotes the text before a formula on its first line opens (`> > $$` → 2, `- > $$` → 1). */
-export function quoteDepth(before: string): number {
-	return (containerMarks.exec(before)![0].match(/>/g) ?? []).length
+/** The marks of the blocks a formula's line opens with (`blockMarks`). */
+export interface BlockMarks {
+	/** The marks at the start of one of the formula's other lines, each optional (a quote's lazy line has none). */
+	marks: RegExp
+	/** The same marks as a line written by a field starts with: `> ` for a quote, a list item's indentation as spaces. */
+	lineStart: string
 }
 
+/** One block's mark at the start of a line: a quote's `>` (and one space), or indentation. */
+const blockMark = /^(?:(>[ \t]?)|([ \t]+)|((?:[-*+]|\d{1,9}[.)])[ \t]+)(?:\[.\][ \t]+)?)/
+
 /**
- * @description The marks at the start of a line inside `depth` quotes: up to that many `>`, each with
- * a space after it, then indentation (a list item's, or the LaTeX's own, which LaTeX ignores).
+ * @description The marks the blocks around a formula put at the start of its lines, read from the text
+ * before the formula on its opening line: each quote's `>`, each list item's indentation (its marker's
+ * width; a task's box is the item's text), and the opening line's own indentation. Text that isn't a
+ * mark (`Area $$`) ends them.
+ * @param before - the note's text from the start of the formula's opening line to its `$` or `$$`
+ * @example blockMarks('> - $$').lineStart // '>   '
  */
-export const lineMarks = (depth: number) => new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${depth}}[ \\t]*`)
+export function blockMarks(before: string): BlockMarks {
+	const patterns: string[] = []
+	let lineStart = ''
+	let rest = before
+	for (let mark = blockMark.exec(rest); mark; mark = blockMark.exec(rest)) {
+		const [whole, quote, indentation, listMarker] = mark
+		rest = rest.slice(whole.length)
+		if (quote !== undefined) {
+			// Up to three spaces may stand before a `>` on the lines after.
+			patterns.push('(?:[ \\t]{0,3}>[ \\t]?)?')
+			lineStart += '> '
+		} else {
+			const width = (indentation ?? listMarker).length
+			patterns.push(`(?:\\t| {0,${width}})`)
+			lineStart += indentation ?? ' '.repeat(width)
+		}
+	}
+	return { marks: new RegExp(`^${patterns.join('')}`), lineStart }
+}
 
 /** A formula's LaTeX in the note (`noteLatex`). */
 export interface NoteLatex {
@@ -48,28 +78,26 @@ export interface NoteLatex {
 	from: number
 	/** Where it ends. */
 	to: number
-	/** What a field reads: the LaTeX with the marks at the start of its lines taken out. */
+	/** What a field reads: the LaTeX with its blocks' marks at the start of its lines taken out. */
 	latex: string
-	/** The marks its lines after the first start with in the note (`> `, a list item's indentation), or ''. */
+	/** What a line the field writes starts with in the note (`BlockMarks.lineStart`). */
 	lineStart: string
 }
 
 /**
  * @description A formula's LaTeX in the note: where it is, without the line breaks and marks of the lines
- * a display formula's `$$` sit on (`latexRange`), and what a field reads there, the marks at the start of
- * its other lines taken out.
+ * a display formula's `$$` sit on (`latexRange`), and what a field reads there, its blocks' marks at the
+ * start of its other lines taken out (`blockMarks`).
  * @param doc - the note's text
  * @param formula - the formula
  */
 export function noteLatex(doc: Text, formula: Formula): NoteLatex {
 	const line = doc.lineAt(formula.from)
-	const marks = lineMarks(quoteDepth(doc.sliceString(line.from, formula.from)))
+	const { marks, lineStart } = blockMarks(doc.sliceString(line.from, formula.from))
 	const { from, to } = latexRange(formula, doc.sliceString(formula.innerFrom, formula.innerTo), marks)
 	const lines = doc.sliceString(from, to).split('\n')
 	const latex = lines.map((text, index) => (index === 0 ? text : text.replace(marks, ''))).join('\n')
-	// The formula's second line in the note, the first after its opening `$$`, shows its block's marks.
-	const second = doc.lines > line.number && formula.to > line.to ? doc.line(line.number + 1).text : ''
-	return { from, to, latex, lineStart: marks.exec(second)![0] }
+	return { from, to, latex, lineStart }
 }
 
 /**
@@ -83,13 +111,17 @@ export const withLineStarts = (written: string, lineStart: string) => written.re
 /** Whether an editor is Obsidian's editor for one table cell (it sits in the cell's wrapper). */
 export const isTableCell = (view: EditorView) => view.dom.closest('.table-cell-wrapper') !== null
 
+/** An environment opening with its column rules (`\begin{array}{c|c}`), whose `|` aren't `\vert`. */
+const columnRules = /\\begin\{(?:array|subarray|tabular)\}\{[^{}]*\}/
+
 /**
  * @description LaTeX as a table cell holds it: `\vert` for `|` and `\Vert` for `\|` (see the file note),
- * with a space after where a letter follows.
+ * with a space after where a letter follows. An array's column rules stay `|`.
  * @example tableCellLatex('|x|') // '\\vert x\\vert'
  */
 export function tableCellLatex(latex: string): string {
-	return latex.replace(/\\(?:[A-Za-z]+|[^A-Za-z])|\|/g, (token: string, at: number) => {
+	const tokens = new RegExp(`${columnRules.source}|\\\\(?:[A-Za-z]+|[^A-Za-z])|\\|`, 'g')
+	return latex.replace(tokens, (token: string, at: number) => {
 		const command = token === '|' ? '\\vert' : token === '\\|' ? '\\Vert' : null
 		if (!command) return token
 		return /[A-Za-z]/.test(latex.charAt(at + token.length)) ? `${command} ` : command

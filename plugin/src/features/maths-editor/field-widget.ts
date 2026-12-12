@@ -9,10 +9,11 @@
 	leave it as if it were text.
 
 	→ KEY: the note's text is the only truth. The field writes into it (`commitField`) as each keystroke
-	  lands; it never keeps a value the note doesn't have. When the note changes under it (undo, sync,
-	  another pane), `updateDOM` gives the field the note's value in place, keeping the element, its focus
-	  and its caret (as far as the new value reaches). Only where MathLive can't take a value in place
-	  (below) does a new field replace it, and the new one gets the focus and the caret.
+	  lands; it never keeps a value the note doesn't have. Until its first edit it writes nothing: what it
+	  read of the note needn't come back the same text (`contexts.ts`). When the note changes under it
+	  (undo, sync, another pane), `updateDOM` gives the field the note's value in place, keeping the
+	  element, its focus and its caret (as far as the new value reaches). Only where MathLive can't take a
+	  value in place (below) does a new field replace it, and the new one gets the focus and the caret.
 	→ KEY: the element's own listeners (keys, focus) are added once, in `toDOM`, and act on whichever
 	  field is open (`HostState.binding`); a field's own listeners act only while it is the open one. (When
 	  each field added listeners to the element, a field left earlier kept writing its old value.)
@@ -32,7 +33,7 @@
 import { redo, undo } from '@codemirror/commands'
 import { EditorSelection } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
-import type { MathfieldElement } from 'mathlive'
+import type { InsertOptions, MathfieldElement } from 'mathlive'
 import { noteLatex, withLineStarts, writtenIn } from './contexts'
 import { drawnRange, formulasOf } from './formula-state'
 import { formulaAt, type Formula } from './formulas'
@@ -45,8 +46,11 @@ export const mathsClass = 'oxidian-maths'
 /** What every maths widget in an editor shares. */
 export interface MathsWidgetContext {
 	runtime: MathRuntime
-	/** On a phone: the maths keyboard shows when a field is focused. */
-	phone: boolean
+	/**
+	 * Whether the maths keyboard shows when a field is focused (`showsMathsKeyboard`): asked as each field
+	 * is made, since a tablet whose keyboard is taken off starts needing it.
+	 */
+	mathsKeyboard: () => boolean
 	/** On macOS: Cmd, not Ctrl, is the undo key. */
 	mac: boolean
 }
@@ -57,10 +61,18 @@ export const fieldUserEvent = 'input.type.maths'
 /** An open field's state. */
 interface FieldBinding {
 	field: MathfieldElement
-	/** The last key pressed in the field, to tell a conversion (`>=` → `\ge`) from the key's own character. */
+	/**
+	 * The last key pressed in the field, to tell a conversion (`>=` → `\ge`) from the key's own character;
+	 * '' after an insertion that no key made (`insertIntoField`), which is never a conversion.
+	 */
 	lastKey: string
 	/** The last edit was a conversion: Backspace now undoes it. Cleared by any other key and by the note's value replacing the field's. */
 	converted: boolean
+	/**
+	 * The field's value as the note last gave it (`getValue('latex')` just after), while it hasn't been
+	 * edited since; null once it has. An unedited field writes nothing (`commitField`).
+	 */
+	given: string | null
 }
 
 /** What a formula's element knows, for its listeners and for `updateDOM`. */
@@ -76,6 +88,12 @@ interface HostState {
 
 const hostStates = new WeakMap<HTMLElement, HostState>()
 
+/** Each open field's state, by its field (for what reaches a field from outside: `commitField`, `insertIntoField`). */
+const bindings = new WeakMap<MathfieldElement, FieldBinding>()
+
+/** Fields whose focus is leaving and coming back at once (`refocusField`): that isn't leaving the formula. */
+const refocusing = new WeakSet<MathfieldElement>()
+
 /** MathLive's keyboard elements already listened to (a field mounted again gets a new one). */
 const boundSinks = new WeakSet<Element>()
 
@@ -85,6 +103,16 @@ const boundSinks = new WeakSet<Element>()
  * @returns its field, or null (the formula is drawn statically)
  */
 export const fieldIn = (host: Element): MathfieldElement | null => host.querySelector('math-field') as MathfieldElement | null
+
+/** Keys that only modify another (Shift before a capital): pressed alone they type nothing. */
+const modifierKeys = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'OS', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'Symbol', 'SymbolLock'])
+
+/**
+ * @description Whether a key event's key is a modifier pressed alone, which neither ends a conversion's
+ * chance to be undone nor a word being typed.
+ * @param key - the event's `key`
+ */
+export const isModifierKey = (key: string): boolean => modifierKeys.has(key)
 
 /** Whether a field holds nothing but empty boxes. */
 const isEmpty = (field: MathfieldElement) => withoutPlaceholders(field.getValue('latex')).trim() === ''
@@ -179,10 +207,11 @@ function giveNoteValue(host: HTMLElement, state: HostState, binding: FieldBindin
 	binding.field.setValue(value, { silenceNotifications: true, mode: 'math' })
 	// A conversion made before the note's value replaced the field's is no longer the last edit.
 	binding.converted = false
+	binding.given = binding.field.getValue('latex')
 	let field = binding.field
 	if (field.getValue('latex') !== state.context.runtime.fieldValue(value)) {
 		const focused = field.hasFocus()
-		field = state.context.runtime.createField(host.ownerDocument, { display: state.display, phone: state.context.phone, readOnly: field.readOnly })
+		field = state.context.runtime.createField(host.ownerDocument, { display: state.display, phone: state.context.mathsKeyboard(), readOnly: field.readOnly })
 		field.value = value
 		state.binding = bindField(host, field)
 		host.replaceChildren(field)
@@ -231,8 +260,8 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x:
 	if (!state || state.view.state.readOnly) return false
 	let field = state.binding?.field
 	if (!field) {
-		const { runtime, phone } = state.context
-		field = runtime.createField(host.ownerDocument, { display: state.display, phone, readOnly: false })
+		const { runtime, mathsKeyboard } = state.context
+		field = runtime.createField(host.ownerDocument, { display: state.display, phone: mathsKeyboard(), readOnly: false })
 		field.value = fieldLatex(state.latex)
 		host.replaceChildren(field)
 		state.binding = bindField(host, field)
@@ -269,6 +298,53 @@ export function fieldTarget(view: EditorView): FieldTarget | null {
 }
 
 /**
+ * @description Makes the next edit of a field an undo step of its own. MathLive joins consecutive edits
+ * that insert the same kind of atom into one step (typed letters and a symbol after them are all
+ * letters to it), so undoing the later one would take the earlier ones with it.
+ * → NOTE: MathLive has no command for this. A command that changes only the selection ends the step
+ *   (mathlive.mjs, `perform`: `stopCoalescingUndo`), and `nextSuggestion` is one that moves nothing
+ *   outside LaTeX entry, where it would cycle the suggestions instead (so it isn't run there).
+ * @param field - the field
+ */
+export function endUndoStep(field: MathfieldElement) {
+	if (field.mode !== 'latex') field.executeCommand('nextSuggestion')
+}
+
+/**
+ * @description Inserts maths that no key typed (a palette pick, a paste) at a field's selection: its own
+ * undo step, and never taken for a conversion (which Backspace would undo, taking the letters typed
+ * before it along: see `endUndoStep`).
+ * @param field - the field
+ * @param latex - what to insert
+ * @param options - MathLive's insert options
+ * @returns whether MathLive inserted it
+ */
+export function insertIntoField(field: MathfieldElement, latex: string, options: InsertOptions): boolean {
+	// MathLive sends the insertion's `input` later (`setTimeout`); until the next key, no key is its key.
+	const binding = bindings.get(field)
+	if (binding) binding.lastKey = ''
+	endUndoStep(field)
+	return field.insert(latex, options)
+}
+
+/**
+ * @description Runs a blur and focus of a field's own input that isn't leaving the formula: the phone's
+ * switch to its system keyboard, which opens only for an input that gets the focus. Without it, the blur
+ * would write the field into the note, close it, and remove an inline formula still empty.
+ * @param field - the field
+ * @param refocus - blurs and focuses the field's input, at once
+ */
+export function refocusField(field: MathfieldElement, refocus: () => void) {
+	refocusing.add(field)
+	// `finally`: a refocus that threw must not leave the field unable to be left.
+	try {
+		refocus()
+	} finally {
+		refocusing.delete(field)
+	}
+}
+
+/**
  * @description Puts the note's cursor at the start of the formula whose field has the focus, so other
  * features (the formatting bar, Variables) know where it is. Side effect: a selection-only transaction.
  */
@@ -289,7 +365,9 @@ function closeField(host: HTMLElement) {
 }
 
 /**
- * @description Writes a field's maths into the note, as one small change, if it differs.
+ * @description Writes a field's maths into the note, as one small change, if it differs: once the field
+ * has been edited. An unedited field writes nothing, since what it read needn't come back the same text
+ * (`contexts.ts`).
  * @param view - the editor
  * @param host - the widget's element
  * @param field - its field
@@ -299,10 +377,17 @@ export function commitField(view: EditorView, host: HTMLElement, field: Mathfiel
 	if (view.state.readOnly) return false
 	const formula = formulaOfHost(view, host)
 	if (!formula) return false
+	const value = field.getValue('latex')
+	const binding = bindings.get(field)
+	if (binding && binding.given !== null) {
+		if (value === binding.given) return false
+		// Edited: from now on even a value equal to the one given is written (the note holds the edit).
+		binding.given = null
+	}
 	const { doc } = view.state
 	const range = noteLatex(doc, formula)
 	const before = doc.sliceString(range.from, range.to)
-	const written = withLineStarts(writtenIn(view, field.getValue('latex'), formula.display), range.lineStart)
+	const written = withLineStarts(writtenIn(view, value, formula.display), range.lineStart)
 	const change = minimalChange(before, written, range.from)
 	if (!change) return false
 	view.dispatch({ changes: change, userEvent: fieldUserEvent })
@@ -372,7 +457,8 @@ function listenToHost(host: HTMLElement) {
 		'keydown',
 		(event) => {
 			const { binding, view: editor, context } = hostState()
-			if (!binding) return
+			// Shift on its way to a character: the character's key is the one that counts.
+			if (!binding || isModifierKey(event.key)) return
 			const { field } = binding
 			// MathLive's own "Backspace after a shortcut undoes it" never fires in 0.111.4 (the snapshot taken
 			// after a shortcut clears `lastOp`), so it is done here: one step back in the field's own stack,
@@ -422,8 +508,9 @@ function listenToHost(host: HTMLElement) {
 		if (!binding) return
 		// A field replaced by a new one (see `giveNoteValue`) losing the focus isn't the formula being left.
 		if (event.target instanceof Element && event.target.localName === 'math-field' && event.target !== binding.field) return
-		// The window losing focus (switching apps) isn't leaving the field.
-		if (!host.ownerDocument.hasFocus()) return
+		// The window losing focus (switching apps) isn't leaving the field, nor is the phone's switch to
+		// its system keyboard, which blurs the field to focus it again (`refocusField`).
+		if (!host.ownerDocument.hasFocus() || refocusing.has(binding.field)) return
 		if (event.relatedTarget instanceof Node && host.contains(event.relatedTarget)) return
 		commitField(editor, host, binding.field)
 		const formula = formulaOfHost(editor, host)
@@ -446,7 +533,8 @@ function listenToHost(host: HTMLElement) {
  * @returns the field's state, for `HostState.binding`
  */
 function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
-	const binding: FieldBinding = { field, lastKey: '', converted: false }
+	const binding: FieldBinding = { field, lastKey: '', converted: false, given: field.getValue('latex') }
+	bindings.set(field, binding)
 	const hostState = () => hostStates.get(host)!
 	/** A field replaced or closed since keeps its listeners, which must then do nothing. */
 	const isOpen = () => hostState().binding === binding
@@ -465,7 +553,9 @@ function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
 	field.addEventListener('input', (event) => {
 		if (!isOpen()) return
 		const { inputType, data } = event as InputEvent
-		binding.converted = inputType === 'insertText' && !!data && data !== binding.lastKey
+		// A key typed, and something other than its own character inserted: a conversion. (An insertion
+		// no key made, `insertIntoField`, has cleared `lastKey`.)
+		binding.converted = inputType === 'insertText' && !!data && binding.lastKey !== '' && data !== binding.lastKey
 		// Changes that didn't come through the keyboard (the phone's maths keyboard, commands) arrive only here.
 		commit()
 		// A taller or shorter formula changes its line's height.

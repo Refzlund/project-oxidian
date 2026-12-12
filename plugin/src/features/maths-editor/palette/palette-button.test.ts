@@ -17,6 +17,14 @@ type PaletteItem = import('./palette-items').PaletteItem
 /** The palette's setting and the editor's mode, as the stand-in host reports them. */
 const host = { enabled: true, livePreview: true }
 
+/** Who follows the stand-in settings (`onSettingsChange`). */
+const settingsListeners = new Set<() => void>()
+
+/** The stand-in settings changed. */
+const settingsChanged = () => {
+	for (const listener of settingsListeners) listener()
+}
+
 /** What the button gave the latest popover: its element and how to pick. */
 let latest: { target: HTMLElement; pick: (item: PaletteItem) => void; closed: boolean } | null = null
 
@@ -25,6 +33,10 @@ const palette = () =>
 	mathsPalette({
 		runtime,
 		enabled: () => host.enabled,
+		onSettingsChange: (listener) => {
+			settingsListeners.add(listener)
+			return () => settingsListeners.delete(listener)
+		},
 		isLivePreview: () => host.livePreview,
 		openPopover: (target, pick) => {
 			const opened = { target, pick, closed: false }
@@ -72,6 +84,35 @@ describe('the palette button', () => {
 		expect(barOf(view).classList.contains('is-hidden')).toBe(true)
 		view.destroy()
 		expect(view.dom.querySelector(`.${paletteBarClass}`)).toBeNull()
+	})
+
+	test('follows the setting as it changes, without waiting for the editor to update', () => {
+		const view = withPalette('Area | now')
+		press(view)
+		host.enabled = false
+		settingsChanged()
+		expect(barOf(view).classList.contains('is-hidden')).toBe(true)
+		expect(view.dom.querySelector(`.${palettePopoverClass}`)).toBeNull()
+		host.enabled = true
+		settingsChanged()
+		expect(barOf(view).classList.contains('is-hidden')).toBe(false)
+		view.destroy()
+		expect(settingsListeners.size).toBe(0)
+	})
+
+	test('its popover stands just above the button', () => {
+		const view = withPalette('Area | now')
+		const box = (top: number, bottom: number) => () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top }) as DOMRect
+		view.dom.getBoundingClientRect = box(0, 600)
+		barOf(view).getBoundingClientRect = box(540, 580)
+		press(view)
+		expect(view.dom.querySelector<HTMLElement>(`.${palettePopoverClass}`)!.style.bottom).toBe('68px')
+		press(view)
+		// A button below the editor's bottom (scrolled away): the popover stays in the editor.
+		barOf(view).getBoundingClientRect = box(610, 650)
+		press(view)
+		expect(view.dom.querySelector<HTMLElement>(`.${palettePopoverClass}`)!.style.bottom).toBe('8px')
+		view.destroy()
 	})
 
 	test('opens a popover; Escape closes it, and so does a press outside', () => {
@@ -141,6 +182,51 @@ describe('a pick from the palette', () => {
 		await settle()
 		expect(view.state.doc.toString()).toBe('Area $x\\pm+y$ now')
 		expect(fieldsOf(view)[0].hasFocus()).toBe(true)
+		view.destroy()
+	})
+
+	test('Backspace after a pick deletes what was picked, not the letters typed before it', async () => {
+		const view = withPalette('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+ab')
+		press(view)
+		latest!.pick(itemNamed('pi'))
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $x+ab\\pi$ now')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+ab$ now')
+		view.destroy()
+	})
+
+	test('with the caret in text, a pick is maths, not its LaTeX as text', async () => {
+		const view = withPalette('Area $x+\\text{ab}$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = 3
+		expect(field.mode).toBe('text')
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		await settle()
+		const note = view.state.doc.toString()
+		expect(note).toContain('\\frac{}{}')
+		expect(note).not.toContain('\\textbackslash')
+		view.destroy()
+	})
+
+	test('in a table cell’s editor with the cursor, a pick is a new formula there', async () => {
+		const view = withPalette('Area | now')
+		const wrapper = view.dom.ownerDocument.createElement('div')
+		wrapper.className = 'table-cell-wrapper'
+		view.dom.appendChild(wrapper)
+		const cell = editor('a |', { parent: wrapper })
+		cell.focus()
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		await settle()
+		expect(cell.state.doc.toString()).toBe('a $\\frac{}{}$')
+		expect(view.state.doc.toString()).toBe('Area  now')
+		cell.destroy()
 		view.destroy()
 	})
 

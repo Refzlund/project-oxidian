@@ -71,18 +71,19 @@ export function formulasIn(nodes: Iterable<TokenNode>): Formula[] {
  * and stays when the maths is rewritten.
  * @param formula - the formula
  * @param text - the note's text from `formula.innerFrom` to `formula.innerTo`
- * @param marks - what a line of the formula starts with that isn't maths: indentation, or in a quote its
- * `>` too (`contexts.ts`, `lineMarks`)
+ * @param marks - what a line of the formula starts with that isn't maths: its blocks' marks, a quote's
+ * `>` or a list item's indentation (`contexts.ts`, `blockMarks`); the LaTeX's own indentation is maths
  * @returns the LaTeX's range in the note
  */
-export function latexRange(formula: Formula, text: string, marks = /^[ \t]*/): { from: number; to: number } {
+export function latexRange(formula: Formula, text: string, marks = /^/): { from: number; to: number } {
 	let from = formula.innerFrom
 	let to = formula.innerTo
 	if (!formula.display) return { from, to }
 	if (text.startsWith('\n')) from += 1 + marks.exec(text.slice(1))![0].length
 	const lastBreak = text.lastIndexOf('\n')
 	const closingLine = text.slice(lastBreak + 1)
-	const closingIsLayout = lastBreak >= 0 && marks.exec(closingLine)![0].length === closingLine.length
+	// The closing `$$` on a line of its own, however indented.
+	const closingIsLayout = lastBreak >= 0 && closingLine.replace(marks, '').trim() === ''
 	if (closingIsLayout && to - closingLine.length - 1 >= from) to -= closingLine.length + 1
 	return { from, to }
 }

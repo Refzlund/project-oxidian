@@ -20,7 +20,7 @@
 import { EditorSelection, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
-import { fieldTarget, hostOfFormula, openField, type FieldTarget } from './field-widget'
+import { fieldTarget, hostOfFormula, insertIntoField, openField, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
 import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
 import { drawsFormula, mathsEditorConfig } from './live-preview'
@@ -180,7 +180,9 @@ export function insertLatex(view: EditorView, latex: string, target: FieldTarget
 	const into = target?.host.isConnected ? target : fieldTarget(view)
 	if (into && openField(into.host, into.position)) {
 		const field = into.host.querySelector<MathfieldElement>('math-field')
-		if (field?.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })) return true
+		// As maths even with the caret in `\text{}` (MathLive inserts in the caret's mode otherwise).
+		const options = { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex', mode: 'math' } as const
+		if (field && insertIntoField(field, latex, options)) return true
 	}
 	const insertion = insertMathsChange(view.state, latex)
 	if (insertion) applyInsertion(view, insertion)

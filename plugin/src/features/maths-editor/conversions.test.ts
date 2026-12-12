@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
-import { settle, useTestDom } from './test-dom'
+import { settle, useTestDom, window } from './test-dom'
 
 /*
 	Typing conversions in a real MathLive field ("Typing maths" in Tasks/Maths editor in notes.md), and in
@@ -9,7 +9,7 @@ import { settle, useTestDom } from './test-dom'
 
 useTestDom()
 const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
-const { body, editor, fieldsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
+const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
 /** A field on its own, with typing set up as the settings say (`off`: the conversions turned off). */
@@ -32,21 +32,16 @@ async function typed(text: string, off: string[] = []): Promise<string> {
 }
 
 describe('the conversions table', () => {
-	test('MathLive gets the combining operators and its escapes, and no words: those convert only as whole words', () => {
+	test('MathLive gets the combining operators but `!=`, and its escapes, and no words: those convert only as whole words', () => {
 		const shortcuts = inlineShortcuts(new Set())
 		for (const { typed, latex } of combiningOperators) {
-			const shortcut = shortcuts[typed]
-			expect(typeof shortcut === 'string' ? shortcut : shortcut?.value).toBe(latex)
+			if (typed === '!=') continue
+			expect([typed, shortcuts[typed]]).toEqual([typed, latex])
 		}
+		// `!=` is the keys' to decide (a space before `!` leaves no trace in the field).
+		expect(shortcuts['!=']).toBeUndefined()
 		expect(Object.keys(shortcuts).filter((key) => /[a-z]/i.test(key))).toEqual([])
 		expect(shortcuts['%']).toBe('\\%')
-	})
-
-	test('`!=` isn’t `≠` after a digit, a letter or a closing bracket, where `!` is a factorial', () => {
-		const rule = inlineShortcuts(new Set())['!=']
-		const after = typeof rule === 'string' ? '' : (rule?.after ?? '')
-		for (const operand of ['digit', 'letter', 'closefence']) expect(after.split('+')).not.toContain(operand)
-		expect(after.split('+')).toContain('nothing')
 	})
 
 	test('`in` never converts (the unit keyword); every id is unique; a conversion turned off is left out', () => {
@@ -85,11 +80,15 @@ describe('typing in a field', () => {
 		expect(await typed('1,2...')).toBe('1,2\\ldots')
 	})
 
-	test('`!=` stays a factorial and `=` after a digit, a letter or `)`', async () => {
+	test('`!=` stays a factorial and `=` when the key typed just before `!` is a digit, a letter or `)`', async () => {
 		expect(await typed('5!=3')).toBe('5!=3')
 		expect(await typed('n!=k')).toBe('n!=k')
 		expect(await typed('(n)!=k')).toBe('\\left(n\\right)!=k')
 		expect(await typed('!=')).toBe('\\ne')
+		expect(await typed('a+!=')).toBe('a+\\ne')
+		// A space leaves no trace in the field, but it was typed.
+		expect(await typed('x != 0')).toBe('x\\ne0')
+		expect(await typed('x != 0', ['!='])).toBe('x!=0')
 	})
 
 	test('`/` takes what is before it as the numerator, a bracketed group whole; `^` keeps the caret up', async () => {
@@ -147,8 +146,90 @@ describe('typing in a field', () => {
 		field.remove()
 	})
 
-	test('a digit or any other key ends a word too', async () => {
-		expect(await typed('x2pi ')).toBe('x2\\pi')
+	test('a word starts at a boundary: digits it starts with are a coefficient, any others are part of it', async () => {
+		expect(await typed('2pi ')).toBe('2\\pi')
+		expect(await typed('x+22alpha ')).toBe('x+22\\alpha')
+		expect(await typed('x2pi ')).toBe('x2pi')
+		expect(await typed('pi2 ')).toBe('pi2')
+		expect(await typed('22 ')).toBe('22')
+	})
+
+	test('Shift and the other modifier keys alone neither end a word nor start one', async () => {
+		// `typeInField` sends Shift's own keydown before a capital, as a browser does.
+		expect(await typed('Delta+')).toBe('\\Delta+')
+		expect(await typed('xDelta+')).toBe('xDelta+')
+		const field = await fieldWith()
+		await typeInField(field, 'x+be')
+		for (const key of ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock']) await keyInField(field, key)
+		await typeInField(field, 'ta+')
+		expect(field.getValue('latex')).toBe('x+\\beta+')
+		field.remove()
+	})
+
+	test('a shortcut (Ctrl, Cmd, Alt) ends a word without converting it', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'p')
+		// Select all, and type a word over it: the word is only what was typed after.
+		await keyInField(field, 'a', { ctrlKey: true })
+		await typeInField(field, 'pi ')
+		expect(field.getValue('latex')).toBe('\\pi')
+		field.remove()
+	})
+
+	test('a word right after `$` (a `$name`) never converts', async () => {
+		expect(await typed('x$sigma+')).toBe('x\\$sigma+')
+		expect(await typed('x$sigma+pi ')).toBe('x\\$sigma+\\pi')
+		const field = await fieldWith()
+		await typeInField(field, '$beta')
+		await settle(wordPause + 50)
+		expect(field.getValue('latex')).toBe('\\$beta')
+		field.remove()
+	})
+
+	test('a `$` typed with AltGr (Windows reports Ctrl and Alt for it, as on a Danish keyboard) starts a `$name` too', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'x')
+		const sink = sinkOf(field)
+		const keys = { key: '$', code: 'Digit4', ctrlKey: true, altKey: true, bubbles: true, composed: true, cancelable: true }
+		sink.dispatchEvent(new window.KeyboardEvent('keydown', keys) as unknown as Event)
+		sink.dispatchEvent(new window.KeyboardEvent('keypress', keys) as unknown as Event)
+		sink.textContent = '$'
+		sink.dispatchEvent(new window.InputEvent('input', { data: '$', inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
+		await settle()
+		await typeInField(field, 'sigma+')
+		const latex = field.getValue('latex')
+		expect(latex).toContain('sigma+')
+		expect(latex).not.toContain('\\sigma')
+		field.remove()
+	})
+
+	test('a word doesn’t convert in a field that became read-only, or once something is selected', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'pi')
+		field.readOnly = true
+		await typeInField(field, ' ')
+		expect(field.getValue('latex')).toBe('pi')
+		field.readOnly = false
+		await typeInField(field, '+beta')
+		field.selection = { ranges: [[3, 7]], direction: 'forward' }
+		await settle(wordPause + 50)
+		expect(field.getValue('latex')).toBe('pi+beta')
+		field.remove()
+	})
+
+	test('the pause converts nothing in a field that has lost the focus, or left the page', async () => {
+		const blurred = await fieldWith()
+		await typeInField(blurred, 'beta')
+		// happy-dom moves no focus out of a field's shadow root (`test-dom.ts`): the field says it has none.
+		blurred.hasFocus = () => false
+		await settle(wordPause + 50)
+		expect(blurred.getValue('latex')).toBe('beta')
+		blurred.remove()
+		const removed = await fieldWith()
+		await typeInField(removed, 'beta')
+		removed.remove()
+		await settle(wordPause + 50)
+		expect(removed.getValue('latex')).toBe('beta')
 	})
 
 	test('only in maths: not in text, nor while LaTeX is typed', async () => {
@@ -188,6 +269,22 @@ describe('in a note', () => {
 		expect(view.state.doc.toString()).toBe('Area $x+pi$ now')
 		await typeInField(field, 'n')
 		expect(view.state.doc.toString()).toBe('Area $x+pin$ now')
+		view.destroy()
+	})
+
+	test('Backspace right after `!=` became ≠ gives `!=` back; after ordinary typing it deletes one character', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, ' !=')
+		expect(view.state.doc.toString()).toBe('Area $x\\ne$ now')
+		// Shift alone (on its way to a capital, say) isn't a key after the conversion.
+		await keyInField(field, 'Shift')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x!=$ now')
+		await typeInField(field, '+ab')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x!=+a$ now')
 		view.destroy()
 	})
 

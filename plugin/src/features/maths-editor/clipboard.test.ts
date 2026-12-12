@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from './test-dom'
 
 useTestDom()
 const { configureClipboard, copiedText, pastedMaths } = await import('./clipboard')
-const { body, editor, fieldsOf, keyInNote, runtime, sinkOf } = await import('./test-editor')
+const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
 /** The fields a test made, taken off the page after it. */
@@ -199,6 +199,20 @@ describe('in a note', () => {
 		clipboardEvent(field, 'paste', clipboardOf({ 'text/plain': '+(a+b)/2' }))
 		await settle()
 		expect(view.state.doc.toString()).toBe('Area $x+\\frac{a+b}{2}$ now')
+		view.destroy()
+	})
+
+	test('Backspace after a paste deletes its last character, not the letters typed before it', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+ab')
+		clipboardEvent(field, 'paste', clipboardOf({ 'text/plain': 'yz' }))
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $x+abyz$ now')
+		// Not undone either (as a conversion is): that would take the whole paste.
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+aby$ now')
 		view.destroy()
 	})
 

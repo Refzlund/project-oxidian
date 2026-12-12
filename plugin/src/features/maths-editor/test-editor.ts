@@ -95,6 +95,8 @@ export interface EditorOptions {
 	livePreview?: boolean
 	/** Where the editor goes (the page's body by default): a table cell's wrapper, say. */
 	parent?: HTMLElement
+	/** Whether a field shows the maths keyboard (`MathsWidgetContext.mathsKeyboard`); never by default. */
+	mathsKeyboard?: () => boolean
 }
 
 /** Switches a test editor's read-only state. */
@@ -102,6 +104,8 @@ export const readOnlySwitch = new Compartment()
 
 /**
  * @description An editor with the maths editor, holding `marked`.
+ * → GOTCHA: the FIRST `|` is the cursor, so a note holding a `|` of its own (`\begin{array}{c|c}`, a
+ *   table) needs the cursor marked before it, or the note dispatched in.
  * @param marked - the note, the cursor at `|` (at the end without one)
  */
 export function editor(marked: string, options: EditorOptions = {}): View {
@@ -118,7 +122,7 @@ export function editor(marked: string, options: EditorOptions = {}): View {
 			readOnlySwitch.of(EditorState.readOnly.of(!!options.readOnly)),
 			history(),
 			obsidianMaths,
-			mathsEditorExtension({ runtime, phone: false, mac: false, isLivePreview }),
+			mathsEditorExtension({ runtime, mathsKeyboard: options.mathsKeyboard ?? (() => false), mac: false, isLivePreview }),
 			dollarDollar()
 		]
 	})
@@ -142,6 +146,7 @@ const usKeys: Record<string, [code: string, shift: boolean]> = {
 	'<': ['Comma', true],
 	'>': ['Period', true],
 	'!': ['Digit1', true],
+	$: ['Digit4', true],
 	'=': ['Equal', false],
 	'+': ['Equal', true],
 	'-': ['Minus', false],
@@ -169,8 +174,8 @@ function physical(key: string): { code: string; shiftKey: boolean } {
 
 /**
  * @description Types into a focused field as a browser would: each key a task of its own, `keydown` on its
- * keyboard sink, then, unless that was handled (a conversion, a fraction), `keypress` and `input` with the
- * character. Waits for MathLive's deferred notifications (`setTimeout`) only at the end, or after each key
+ * keyboard sink (after Shift's own `keydown` for a character that needs it), then, unless that was handled
+ * (a conversion, a fraction), `keypress` and `input` with the character. Waits for MathLive's deferred notifications (`setTimeout`) only at the end, or after each key
  * with `settleEach`.
  */
 export async function typeInField(field: Field, text: string, settleEach = false) {
@@ -179,6 +184,7 @@ export async function typeInField(field: Field, text: string, settleEach = false
 		await Promise.resolve()
 		const sink = sinkOf(field)
 		const keys = { key, ...physical(key), bubbles: true, composed: true, cancelable: true }
+		if (keys.shiftKey) sink.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true, bubbles: true, composed: true, cancelable: true }) as unknown as Event)
 		const down = new window.KeyboardEvent('keydown', keys)
 		sink.dispatchEvent(down as unknown as Event)
 		if (!down.defaultPrevented) {

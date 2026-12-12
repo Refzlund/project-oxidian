@@ -7,8 +7,10 @@
 	into the maths field being edited, at its caret, or else becomes a new formula at the note's cursor,
 	its field open in its first box (`insertLatex`).
 
-	→ KEY: opt-in (the "Maths palette" setting), and only on a note's own editor in Live Preview: not in
-	  table cells, hover previews, Canvas cards or drawings (part 8 gives drawings theirs).
+	→ KEY: opt-in (the "Maths palette" setting, followed as it changes), and only on a note's own editor
+	  in Live Preview: not in hover previews, Canvas cards or drawings (part 8 gives drawings theirs). A
+	  table cell's editor (Obsidian's, inside the note's) gets no button of its own: a pick while it has
+	  the cursor goes into it (`cellEditor`).
 	→ GOTCHA: a press on the button or an item mustn't take the focus: the field being edited would lose
 	  it and close. So both keep it (`mousedown`), and the field to insert into is remembered when the
 	  popover opens, in case the search took the focus since.
@@ -17,7 +19,7 @@
 */
 
 import { setIcon } from 'obsidian'
-import { ViewPlugin, type EditorView, type PluginValue } from '@codemirror/view'
+import { EditorView, ViewPlugin, type PluginValue } from '@codemirror/view'
 import { fieldTarget, type FieldTarget } from '../field-widget'
 import { insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
@@ -30,8 +32,13 @@ const paletteStyleClass = 'oxidian-maths-palette-style'
 /** What the palette needs from the maths editor. */
 export interface PaletteConfig {
 	runtime: MathRuntime
-	/** Whether the palette setting is on (read as the editor updates). */
+	/** Whether the palette setting is on. */
 	enabled: () => boolean
+	/**
+	 * Calls `listener` whenever the settings change, so the button follows the palette setting at once.
+	 * @returns what stops it
+	 */
+	onSettingsChange: (listener: () => void) => () => void
 	/** Whether the editor shows Live Preview. */
 	isLivePreview: (view: EditorView) => boolean
 	/**
@@ -44,11 +51,31 @@ export interface PaletteConfig {
 /** Editors inside these aren't a note's own: they get no button. */
 const notNoteEditors = '.hover-popover, .table-cell-wrapper, .canvas-node, .oxidian-drawing-editor'
 
+/**
+ * @description The editor of a table cell, inside a note's editor, that has the focus: Obsidian's own
+ * editor for one cell (`.table-cell-wrapper`), which loads the plugins' editor extensions (app.js of
+ * Obsidian 1.15.1: `getDynamicExtensions` ends with the workspace's `editorExtensions`).
+ * @param view - the note's editor
+ * @returns the cell's editor, or null when no cell of this note has the focus
+ */
+export function cellEditor(view: EditorView): EditorView | null {
+	// No `instanceof`: in a pop-out window the elements are that window's.
+	const active = view.dom.ownerDocument.activeElement
+	if (!active || !view.dom.contains(active)) return null
+	const cell = active.closest<HTMLElement>('.table-cell-wrapper .cm-editor')
+	return cell ? EditorView.findFromDOM(cell) : null
+}
+
 /** The palette button and popover of one editor. */
 class PaletteButton implements PluginValue {
 	readonly bar: HTMLElement
-	/** The open popover: its element, what takes its content down, and the field a pick goes into. */
-	popover: { dom: HTMLElement; close: () => void; target: FieldTarget | null } | null = null
+	/**
+	 * The open popover: its element, what takes its content down, the field a pick goes into, and the
+	 * editor it goes into (the note's, or the table cell's that had the cursor).
+	 */
+	popover: { dom: HTMLElement; close: () => void; target: FieldTarget | null; editor: EditorView } | null = null
+	/** Stops following the settings. */
+	readonly stopFollowing: () => void
 
 	constructor(
 		readonly view: EditorView,
@@ -74,6 +101,7 @@ class PaletteButton implements PluginValue {
 		view.dom.appendChild(this.bar)
 		doc.addEventListener('pointerdown', this.onPointerDown, true)
 		view.dom.addEventListener('keydown', this.onKeyDown, true)
+		this.stopFollowing = config.onSettingsChange(() => this.refresh())
 		this.refresh()
 	}
 
@@ -102,22 +130,25 @@ class PaletteButton implements PluginValue {
 		const barBox = this.bar.getBoundingClientRect()
 		dom.style.bottom = `${Math.max(0, viewBox.bottom - barBox.top) + 8}px`
 		this.view.dom.appendChild(dom)
-		const target = fieldTarget(this.view)
+		// Read before the popover can take the focus (its search).
+		const editor = cellEditor(this.view) ?? this.view
+		const target = fieldTarget(editor)
 		const close = this.config.openPopover(
 			dom,
 			(item) => this.pick(item),
 			// A box shows as one (an empty group comes back as a box: `latex-edit.ts`).
 			(item) => this.config.runtime.renderStatic(doc, item.latex.replaceAll('#?', '{}'), false)
 		)
-		this.popover = { dom, close, target }
+		this.popover = { dom, close, target, editor }
 		this.bar.classList.add('is-open')
 	}
 
 	/** Inserts an item and closes the popover. */
 	pick(item: PaletteItem) {
 		const target = this.popover?.target ?? null
+		const editor = this.popover?.editor ?? this.view
 		this.close()
-		insertLatex(this.view, item.latex, target)
+		insertLatex(editor, item.latex, target)
 	}
 
 	/** Closes the popover, if open. */
@@ -145,6 +176,7 @@ class PaletteButton implements PluginValue {
 	}
 
 	destroy() {
+		this.stopFollowing()
 		this.close()
 		this.bar.remove()
 		this.view.dom.ownerDocument.removeEventListener('pointerdown', this.onPointerDown, true)

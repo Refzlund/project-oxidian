@@ -65,7 +65,7 @@ const countBoxes = (latex: string) => latex.match(/\\placeholder(?![a-zA-Z])/g)?
 export interface FieldOptions {
 	/** Display maths (`$$`): display style; otherwise text style, as maths in a sentence. */
 	display: boolean
-	/** On a phone: MathLive's maths keyboard shows when the field is focused. */
+	/** MathLive's maths keyboard shows when the field is focused (`showsMathsKeyboard`: a phone, a tablet used by touch). */
 	phone: boolean
 	/** The note can't be edited: the field shows and selects, but takes no input. */
 	readOnly?: boolean

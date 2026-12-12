@@ -7,9 +7,9 @@ import { configureTyping } from './conversions'
 import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
-import { loadMathRuntime } from './mathlive-runtime'
-import { mathsPalette } from './palette/palette-button'
-import { setUpPhoneKeyboard } from './phone-keyboard'
+import { loadMathRuntime, type MathRuntime } from './mathlive-runtime'
+import { mathsPalette, type PaletteConfig } from './palette/palette-button'
+import { mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, type InputDevice } from './phone-keyboard'
 
 /*
 	──────────────────────────────
@@ -27,11 +27,19 @@ import { setUpPhoneKeyboard } from './phone-keyboard'
 /** The CodeMirror editor behind Obsidian's `Editor` (not in Obsidian's typings, present since 1.0). */
 const viewOf = (editor: Editor): EditorView | undefined => (editor as unknown as { cm?: EditorView }).cm
 
+/** The device as the maths keyboard's choice reads it now (`showsMathsKeyboard`). */
+const inputDevice = (): InputDevice => ({
+	phone: !!Platform.isPhone,
+	mobile: !!Platform.isMobile,
+	coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+	touchScreen: window.matchMedia('(any-pointer: coarse)').matches
+})
+
 /**
  * @description Starts the maths editor prototype when its setting is on. Side effects: the command "Insert
- * maths"; once the workspace is ready, MathLive is loaded and the Live Preview extension registered (a
- * failure is logged and shown in a notice, and notes keep Obsidian's own maths); on unload, the stylesheets
- * the editor added are removed.
+ * maths"; once the workspace is ready, MathLive is loaded and the editor started (`startMathsEditor`; a
+ * failure is logged and shown in a notice, and notes keep Obsidian's own maths); on unload, the
+ * stylesheets the editor added are removed.
  */
 export function registerMathsEditor(plugin: OxidianPlugin) {
 	if (!plugin.settings.data.math.editor) return
@@ -52,30 +60,44 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 			const { fontCss, staticCss } = await import('virtual:mathlive-css')
 			const runtime = await loadMathRuntime(() => import('mathlive'), { fontCss, staticCss, editorCss: mathsEditorCss })
 			plugin.register(() => runtime.dispose())
-			runtime.configureField((field) => configureTyping(field, new Set(plugin.settings.data.math.conversionsOff)))
-			runtime.configureField(configureClipboard)
-			// Only a phone shows the maths keyboard (`mathVirtualKeyboardPolicy`), so only a phone sets it up.
-			if (Platform.isPhone) {
-				const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
-				plugin.register(() => keyboard.dispose())
-				runtime.configureField(keyboard.configure)
-			}
-			const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 			// Svelte's popover only once the editor has started (it isn't needed before, and tests can't load it).
 			const { openPalettePopover } = await import('./palette/palette-popover')
-			plugin.registerEditorExtension([
-				mathsEditorExtension({ runtime, phone: Platform.isPhone, mac: Platform.isMacOS, isLivePreview }),
-				dollarDollar(),
-				mathsPalette({
-					runtime,
-					enabled: () => plugin.settings.data.math.palette,
-					isLivePreview: (view) => isLivePreview(view.state),
-					openPopover: openPalettePopover
-				})
-			])
+			startMathsEditor(plugin, runtime, openPalettePopover)
 		} catch (error) {
 			console.error('Oxidian: the maths editor could not start; notes keep Obsidian’s own maths.', error)
 			new Notice('Oxidian: the maths editor could not start (see the console). Notes keep Obsidian’s own maths.')
 		}
 	})
+}
+
+/**
+ * @description Starts each part of the maths editor on a loaded runtime: typing conversions and copy and
+ * paste in every field, the maths keyboard where it may show, and the Live Preview editor, `$$` and the
+ * palette in every editor. Side effects: the runtime's field steps, the keyboard's set-up (undone on
+ * unload), and the plugin's editor extensions.
+ * @param plugin - the plugin (its settings are read as each field is made, and as they change)
+ * @param runtime - MathLive, loaded
+ * @param openPopover - draws the palette's popover (`openPalettePopover`)
+ */
+export function startMathsEditor(plugin: OxidianPlugin, runtime: MathRuntime, openPopover: PaletteConfig['openPopover']) {
+	const { settings } = plugin
+	runtime.configureField((field) => configureTyping(field, new Set(settings.data.math.conversionsOff)))
+	runtime.configureField(configureClipboard)
+	if (mayShowMathsKeyboard(inputDevice())) {
+		const keyboard = setUpPhoneKeyboard(window.mathVirtualKeyboard, document)
+		plugin.register(() => keyboard.dispose())
+		runtime.configureField(keyboard.configure)
+	}
+	const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
+	plugin.registerEditorExtension([
+		mathsEditorExtension({ runtime, mathsKeyboard: () => showsMathsKeyboard(inputDevice()), mac: Platform.isMacOS, isLivePreview }),
+		dollarDollar(),
+		mathsPalette({
+			runtime,
+			enabled: () => settings.data.math.palette,
+			onSettingsChange: (listener) => settings.onChange(listener),
+			isLivePreview: (view) => isLivePreview(view.state),
+			openPopover
+		})
+	])
 }

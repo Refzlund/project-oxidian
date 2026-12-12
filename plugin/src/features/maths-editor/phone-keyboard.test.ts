@@ -7,10 +7,10 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { keyboardLayouts, setUpPhoneKeyboard, systemKeyboardClass } = await import('./phone-keyboard')
+const { keyboardLayouts, mayShowMathsKeyboard, setUpPhoneKeyboard, showsMathsKeyboard, systemKeyboardClass } = await import('./phone-keyboard')
 const { keyboardShownClass } = await import('./palette/palette-css')
 const { paletteGroups } = await import('./palette/palette-items')
-const { body, runtime, sinkOf } = await import('./test-editor')
+const { body, editor, fieldsOf, focusLeaves, keyInNote, runtime, sinkOf, typeInNote } = await import('./test-editor')
 type Field = import('./test-editor').Field
 type Keycap = import('mathlive').VirtualKeyboardKeycap
 /** One of our layouts: MathLive's kind given as rows of keys. */
@@ -257,5 +257,71 @@ describe('the system keyboard', () => {
 		phone.dispose()
 		pressSystemKey()
 		expect(keyboard.hidden).toBe(0)
+	})
+})
+
+describe('in a note', () => {
+	test('the system-keyboard key keeps a new, empty inline formula and its field open', async () => {
+		const { phone } = keyboardOnPage()
+		const remove = runtime.configureField(phone.configure)
+		const view = editor('Area |')
+		typeInNote(view, '$')
+		typeInNote(view, '$')
+		expect(view.state.doc.toString()).toBe('Area ${}$')
+		const [field] = fieldsOf(view)
+		focusIn(field)
+		// The refocus as a phone has it (see above), its events reaching the note's editor.
+		const sink = sinkOf(field)
+		sink.blur = () => focusOut(field)
+		sink.focus = () => focusIn(field)
+		pressSystemKey()
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area ${}$')
+		expect(fieldsOf(view)).toEqual([field])
+		expect(sink.getAttribute('inputmode')).toBe('text')
+		// Leaving it for real still removes it.
+		await focusLeaves(view, field)
+		expect(view.state.doc.toString()).toBe('Area ')
+		view.destroy()
+		remove()
+	})
+})
+
+describe('which devices get the maths keyboard', () => {
+	test('a note’s field asks as it opens (a tablet’s keyboard can come off in between)', async () => {
+		let touch = true
+		const view = editor('Area $x$| now', { mathsKeyboard: () => touch })
+		keyInNote(view, 'ArrowLeft')
+		expect(fieldsOf(view)[0].mathVirtualKeyboardPolicy).toBe('auto')
+		await focusLeaves(view, fieldsOf(view)[0])
+		touch = false
+		keyInNote(view, 'ArrowRight')
+		expect(fieldsOf(view)[0].mathVirtualKeyboardPolicy).toBe('manual')
+		view.destroy()
+	})
+
+	/** A device: by default a desktop with a mouse and no touch screen. */
+	const device = (traits: Partial<import('./phone-keyboard').InputDevice> = {}) => ({ phone: false, mobile: false, coarsePointer: false, touchScreen: false, ...traits })
+
+	test('a phone, and a touch screen used without a mouse or trackpad (a tablet, a folded laptop), show it on focus', () => {
+		expect(showsMathsKeyboard(device({ phone: true, mobile: true, coarsePointer: true, touchScreen: true }))).toBe(true)
+		expect(showsMathsKeyboard(device({ mobile: true, coarsePointer: true, touchScreen: true }))).toBe(true)
+		expect(showsMathsKeyboard(device({ coarsePointer: true, touchScreen: true }))).toBe(true)
+		// A phone with a mouse plugged in is still a phone.
+		expect(showsMathsKeyboard(device({ phone: true, mobile: true, touchScreen: true }))).toBe(true)
+	})
+
+	test('a desktop, and a tablet with a keyboard and trackpad, don’t: they have a keyboard', () => {
+		expect(showsMathsKeyboard(device())).toBe(false)
+		expect(showsMathsKeyboard(device({ touchScreen: true }))).toBe(false)
+		expect(showsMathsKeyboard(device({ mobile: true, touchScreen: true }))).toBe(false)
+	})
+
+	test('it is set up wherever it could come to show: any phone, tablet or touch screen', () => {
+		expect(mayShowMathsKeyboard(device())).toBe(false)
+		expect(mayShowMathsKeyboard(device({ touchScreen: true }))).toBe(true)
+		expect(mayShowMathsKeyboard(device({ mobile: true }))).toBe(true)
+		expect(mayShowMathsKeyboard(device({ coarsePointer: true }))).toBe(true)
+		expect(mayShowMathsKeyboard(device({ phone: true }))).toBe(true)
 	})
 })

@@ -216,6 +216,10 @@ describe('MathLive in this runtime', () => {
 			'5\\,\\mathrm{kg}',
 			'\\int_0^1 x\\,\\mathrm{d}x',
 			'\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}',
+			// Augmented matrices: the column rules (`|`) survive an edit.
+			'\\begin{array}{c|c}1 & 2\\end{array}',
+			'\\left[\\begin{array}{cc|c}1 & 2 & 3\\\\ 4 & 5 & 6\\end{array}\\right]',
+			'\\begin{array}{|l|r|}a & b\\end{array}',
 			'\\begin{align} a &= b \\\\ c &= d \\end{align}',
 			'\\text{if } x > 0',
 			'50\\%',
@@ -482,6 +486,28 @@ describe('editing in a field', () => {
 		expect(fieldsOf(view)[0]).toBe(field)
 		expect(field.isConnected).toBe(true)
 		expect(field.position).toBe(field.lastOffset)
+		view.destroy()
+	})
+
+	test('an edit in an augmented matrix keeps its column rule', async () => {
+		const view = editor('Area |')
+		// Dispatched: the `|` in it would be taken for the cursor (`editor`).
+		view.dispatch({ changes: { from: 5, insert: '$\\begin{array}{c|c}1 & 2\\end{array}$' }, selection: { anchor: 5 } })
+		keyInNote(view, 'ArrowRight')
+		const [field] = fieldsOf(view)
+		field.position = 1
+		await typeInField(field, '9')
+		expect(view.state.doc.toString()).toBe('Area $\\begin{array}{c|c}91 & 2\\end{array}$')
+		view.destroy()
+	})
+
+	test('Backspace after ordinary typing deletes one character (it isn’t a conversion to undo)', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+ab')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+a$ now')
 		view.destroy()
 	})
 

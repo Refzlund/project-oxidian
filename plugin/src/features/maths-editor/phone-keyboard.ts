@@ -3,7 +3,8 @@
 	   The phone's maths keyboard
 	──────────────────────────────
 	MathLive's own on-screen keyboard (`window.mathVirtualKeyboard`, one per window), which shows on a
-	phone when a field is focused (`mathlive-runtime.ts`: `mathVirtualKeyboardPolicy`). Set up here:
+	phone, or a tablet used by touch, when a field is focused (`showsMathsKeyboard`, and
+	`mathlive-runtime.ts`: `mathVirtualKeyboardPolicy`). Set up here:
 	- its layouts: numbers, then the palette's groups (Maple's: calculus, operators, relations, sets,
 	  logic), then letters and Greek;
 	- a key that switches to the system keyboard, for handwriting and input methods: it lets the field's
@@ -24,11 +25,41 @@ import type {
 	VirtualKeyboardLayout,
 	VirtualKeyboardName
 } from 'mathlive'
+import { refocusField } from './field-widget'
 import { keyboardShownClass } from './palette/palette-css'
 import { paletteGroups } from './palette/palette-items'
 
 /** The class of the key that switches to the system keyboard. */
 export const systemKeyboardClass = 'oxidian-system-keyboard'
+
+/** What decides whether a device gets the maths keyboard. */
+export interface InputDevice {
+	/** Obsidian's `Platform.isPhone`. */
+	phone: boolean
+	/** Obsidian's `Platform.isMobile`: a phone or a tablet. */
+	mobile: boolean
+	/** The main pointer is a finger (`(pointer: coarse)`): no mouse or trackpad, and as a rule no keyboard either. */
+	coarsePointer: boolean
+	/** A touch screen, used or not (`(any-pointer: coarse)`). */
+	touchScreen: boolean
+}
+
+/**
+ * @description Whether a field shows the maths keyboard when it is focused: on a phone, and wherever the
+ * main pointer is a finger (a tablet, a laptop folded into one).
+ * → GOTCHA: a field's input never opens the system's on-screen keyboard (MathLive makes it
+ *   `inputmode=none`), so a touch screen without a keyboard that got no maths keyboard could type
+ *   nothing. A tablet with a keyboard and trackpad has a fine pointer, and types on its keyboard.
+ * @param device - the device, as it is now (a tablet's keyboard can be taken off: ask for each field)
+ */
+export const showsMathsKeyboard = (device: InputDevice): boolean => device.phone || device.coarsePointer
+
+/**
+ * @description Whether the maths keyboard's layouts are set up at all (`setUpPhoneKeyboard`): wherever
+ * `showsMathsKeyboard` could ever say yes, since a device's main pointer can change.
+ * @param device - the device
+ */
+export const mayShowMathsKeyboard = (device: InputDevice): boolean => device.mobile || device.touchScreen || showsMathsKeyboard(device)
 
 /** How many keys a row of a palette group's layout has at most. */
 const keysPerRow = 8
@@ -98,13 +129,17 @@ export function setUpPhoneKeyboard(keyboard: Keyboard, doc: Document): PhoneKeyb
 		const sink = field && sinkOf(field)
 		if (!field || !sink) return
 		keyboard.hide()
-		// Blurred BEFORE the switch: blurring leaves the field, and leaving it ends a switch (below), so the
-		// policy read next is the field's own even on a second press.
-		sink.blur()
-		switched.set(field, field.mathVirtualKeyboardPolicy)
-		field.mathVirtualKeyboardPolicy = 'manual'
-		sink.setAttribute('inputmode', 'text')
-		sink.focus()
+		// Not leaving the formula, for the note's editor (which would close the field, and remove an inline
+		// formula still empty).
+		refocusField(field, () => {
+			// Blurred BEFORE the switch: blurring leaves the field, and leaving it ends a switch (below), so
+			// the policy read next is the field's own even on a second press.
+			sink.blur()
+			switched.set(field, field.mathVirtualKeyboardPolicy)
+			field.mathVirtualKeyboardPolicy = 'manual'
+			sink.setAttribute('inputmode', 'text')
+			sink.focus()
+		})
 	}
 	doc.addEventListener('pointerdown', onPress, true)
 
