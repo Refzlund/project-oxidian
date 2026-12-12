@@ -20,7 +20,7 @@ mock.module('obsidian', () => ({
 const { FakeView, editorState, written } = await import('./test-editor')
 const { formattingOf } = await import('./spans')
 const { applyColor, applyHighlight, toggleFormat } = await import('./commands')
-const { formattingExtension, hiddenMarkers } = await import('./live-preview')
+const { deleteBeyondMarkers, formattingExtension, hiddenMarkers } = await import('./live-preview')
 const { hiddenSection, markNotation, placeOf, rememberCopied } = await import('./format-section')
 const { Window } = await import('happy-dom')
 const { EditorView: CodeMirrorView } = await import('@codemirror/view')
@@ -984,7 +984,7 @@ describe('marks stay whole through drags, cuts and pastes', () => {
 	test('cutting from inside a mark to past it in Source mode closes the mark where the cut was', () => {
 		const doc = 'a <o-1>bcd</o-1> efg' + rules
 		const v = new FakeView(editorState(doc, [markNotation.of('marks'), formattingExtension(options)], true))
-		v.dispatch({ changes: { from: doc.indexOf('c'), to: doc.indexOf('f') }, userEvent: 'delete.cut' })
+		v.dispatch({ changes: { from: doc.indexOf('cd'), to: doc.indexOf('f') }, userEvent: 'delete.cut' })
 		expect(v.state.doc.toString()).toBe('a <o-1>b</o-1>fg' + rules)
 	})
 
@@ -1064,5 +1064,218 @@ describe('an editor whose text keeps its own rules (a drawing text box)', async 
 		const [open, close] = writer.markersFor({ cell: { fill: 'yellow' } })
 		v.dispatch({ changes: { from: 0, to: 1, insert: `${open}x${close}` }, effects: writer.effects() })
 		expect(v.state.doc.toString()).toBe('<o-1>x</o-1>' + section('o-1: fill yellow'))
+	})
+})
+
+/*
+	──────────────────────────────
+	   Comment anchors and the stretch of sections
+	──────────────────────────────
+*/
+
+describe('comment anchors (`oc-` tags) in the editor', async () => {
+	const { selectAll } = await import('@codemirror/commands')
+	const A = 'k3a9x2m1'
+	const o = `<oc-${A}>`
+	const c = `</oc-${A}>`
+
+	/** A view whose WYSIWYG and text-style settings are its own (the shared ones above stay as they are). */
+	const viewWith = (doc: string, wys: Partial<WysiwygSettings>, styles: Partial<TextStylesSettings> = {}) => {
+		const own = { wysiwyg: () => ({ ...defaultSettings.wysiwyg, ...wys }), textStyles: () => ({ ...defaultSettings.textStyles, ...styles }) }
+		return { v: new FakeView(editorState(doc, [livePreview, markNotation.of('marks'), formattingExtension(own)], true)), own }
+	}
+
+	test('hidden in Live Preview with every setting on, with text styles off, and with WYSIWYG off', () => {
+		const doc = `x ${o}a${c}`
+		for (const [wys, styles] of [[{}, {}], [{ textStyles: false }, { enabled: false }], [{ enabled: false }, {}]] as const) {
+			const { v, own } = viewWith(doc, wys, styles)
+			expect(hiddenMarkers(v.state, 0, doc.length, own).ranges).toEqual([
+				[2, 2 + o.length],
+				[3 + o.length, doc.length]
+			])
+		}
+	})
+
+	test("never in `styled` (so the format bar and 'Remove marks without a style' never see one)", () => {
+		const v = view(`${o}a <o-9>b</o-9>${c}|` + section('o-1: red'))
+		const f = formattingOf(v.state, 0, v.state.doc.line(1).to)
+		expect(f.styled.map((s) => s.spec)).toEqual(['o-9'])
+		expect(f.anchors.map((s) => s.spec)).toEqual([`oc-${A}`])
+		expect(unstyledMarks(asView(v)).map((m) => v.state.sliceDoc(m.from, m.openTo))).toEqual(['<o-9>'])
+		expect(removeUnstyledMarks(asView(v))).toBe(1)
+		expect(v.state.doc.line(1).text).toBe(`${o}a b${c}`)
+	})
+
+	test('Enter inside commented text closes the anchor before the break and reopens it after, same name', () => {
+		const doc = `x ${o}ab${c} y`
+		const v = view(doc)
+		const at = doc.indexOf('b')
+		v.dispatch({ changes: { from: at, insert: '\n' }, selection: { anchor: at + 1 }, userEvent: 'input' })
+		expect(v.state.doc.toString()).toBe(`x ${o}a${c}\n${o}b${c} y`)
+	})
+
+	test('Enter with WYSIWYG off still keeps both lines anchored', () => {
+		const doc = `${o}ab${c}`
+		const { v } = viewWith(doc, { enabled: false })
+		v.dispatch({ changes: { from: o.length + 1, insert: '\n' }, selection: { anchor: o.length + 2 }, userEvent: 'input' })
+		expect(v.state.doc.toString()).toBe(`${o}a${c}\n${o}b${c}`)
+	})
+
+	test('Backspace just after a hidden closing tag deletes the visible letter, not the tag (WYSIWYG off too)', () => {
+		for (const wys of [{}, { enabled: false }]) {
+			const doc = `x ${o}ab${c} y`
+			const { v, own } = viewWith(doc, wys)
+			v.dispatch({ selection: { anchor: doc.indexOf(' y') } })
+			deleteBeyondMarkers(own, false)(asView(v))
+			expect(v.state.doc.toString()).toBe(`x ${o}a${c} y`)
+		}
+	})
+
+	test('a selection deleted across the end of commented text keeps the anchor on what is left', () => {
+		const doc = `x ${o}abc${c} yz`
+		const v = view(doc)
+		// (From the `c` of `abc`: `indexOf('c')` would find the tag's own.)
+		const from = doc.indexOf('c' + c)
+		v.dispatch({ changes: { from, to: doc.indexOf('z') }, userEvent: 'delete.selection' })
+		expect(v.state.doc.toString()).toBe(`x ${o}ab${c}z`)
+	})
+
+	test('cutting from inside commented text to past it closes the anchor where the cut was', () => {
+		const doc = `a ${o}bcd${c} efg`
+		const v = new FakeView(editorState(doc, extensions(), true))
+		v.dispatch({ changes: { from: doc.indexOf('cd'), to: doc.indexOf('f') }, userEvent: 'delete.cut' })
+		expect(v.state.doc.toString()).toBe(`a ${o}b${c}fg`)
+	})
+
+	test('pasting text holding only an anchor’s closing tag opens it where the paste starts', () => {
+		const v = view('a b')
+		v.dispatch({ changes: { from: 2, insert: `xy${c}` }, userEvent: 'input.paste' })
+		expect(v.state.doc.toString()).toBe(`a ${o}xy${c}b`)
+	})
+
+	test('bold across the end of commented text splits the anchor, each piece keeping its name', () => {
+		const doc = `${o}ab[cd${c} ef]`
+		const v = view(doc)
+		toggleFormat(asView(v), 'bold')
+		expect(v.state.doc.toString()).toBe(`${o}ab${c}**${o}cd${c} ef**`)
+	})
+
+	test('a colour over commented text gets its own mark; the anchor never joins style matching', () => {
+		const v = view(`${o}[ab]${c}`)
+		applyColor(asView(v), 'red')
+		expect(v.state.doc.toString()).toBe(`${o}<o-1>ab</o-1>${c}` + section('o-1: red'))
+		// The whole line recoloured: one new mark (around the anchor, the line's whole text), the anchor kept.
+		v.dispatch({ selection: { anchor: 0, head: v.state.doc.line(1).to } })
+		applyColor(asView(v), 'blue')
+		expect(v.state.doc.line(1).text).toBe(`<o-2>${o}ab${c}</o-2>`)
+	})
+
+	test('Select all over commented text takes in the tags', () => {
+		const doc = `${o}ab${c}`
+		const v = view(doc)
+		selectAll({ state: v.state, dispatch: (tr) => v.dispatch(tr) })
+		expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe(doc)
+	})
+})
+
+describe('the stretch of Oxidian sections that ends a note', async () => {
+	const { cursorDocEnd, selectAll } = await import('@codemirror/commands')
+	const { setHiding } = await import('./format-section')
+	const { newSectionEdit } = await import('@oxidian/comments/section')
+	const T = '{"id":"k3a9x2m1","type":"thread","by":"p","name":"A","at":"1"}'
+	const comments = `\n\n<!-- oxidian-comments\n${T}\n-->`
+	const format = section('o-1: red')
+	const tails = { 'format alone': format, 'comments alone': comments, 'comments, then format': comments + format, 'format, then comments': format + comments }
+	const run = (command: typeof selectAll, v: InstanceType<typeof FakeView>) => command({ state: v.state, dispatch: (tr) => v.dispatch(tr) })
+
+	for (const [name, tail] of Object.entries(tails)) {
+		describe(name, () => {
+			test('hidden from the end of the text to the end of the note', () => {
+				const doc = 'a <o-1>b</o-1>' + tail
+				expect(hiddenSection(view(doc).state)).toEqual([doc.indexOf('\n\n<!--'), doc.length])
+			})
+
+			test('Ctrl+End and Select all stop where the text ends', () => {
+				const text = 'a <o-1>b</o-1>'
+				const v = view('|' + text + tail)
+				run(cursorDocEnd, v)
+				expect(v.state.selection.main.head).toBe(text.length)
+				run(selectAll, v)
+				expect([v.state.selection.main.from, v.state.selection.main.to]).toEqual([0, text.length])
+			})
+
+			test('Delete at the end of the text, and a deleted selection to the end, leave it whole', () => {
+				const doc = 'a <o-1>b</o-1>|' + tail
+				const v = view(doc)
+				deleteCharForward(asView(v))
+				expect(v.state.doc.toString()).toBe(doc.replace('|', ''))
+				v.dispatch({ changes: { from: 0, to: v.state.doc.length }, userEvent: 'delete.selection' })
+				expect(v.state.doc.toString()).toBe(tail)
+			})
+
+			test('a comment write (`oxidian.comments.add`) reaches it; typing does not', () => {
+				const doc = 'a' + tail
+				const close = doc.lastIndexOf('-->')
+				const typed = view(doc)
+				typed.dispatch({ changes: { from: close, insert: 'x\n' }, userEvent: 'input.type' })
+				expect(typed.state.doc.toString()).toBe(doc)
+				const written = view(doc)
+				written.dispatch({ changes: { from: close, insert: 'x\n' }, userEvent: 'oxidian.comments.add' })
+				expect(written.state.doc.toString()).toBe(doc.slice(0, close) + 'x\n' + doc.slice(close))
+			})
+		})
+	}
+
+	test('with text styles off, a format section alone shows; any stretch holding comments stays hidden', () => {
+		for (const [name, tail] of Object.entries(tails)) {
+			const v = view('a' + tail)
+			v.dispatch({ effects: setHiding.of(false) })
+			expect([name, hiddenSection(v.state) !== null]).toEqual([name, tail.includes('oxidian-comments')])
+		}
+	})
+
+	test('a section followed by text is not part of it', () => {
+		expect(hiddenSection(view('a' + comments + '\nmore').state)).toBeNull()
+		expect(hiddenSection(view('a' + comments + '\nmore' + format).state)).toEqual([('a' + comments + '\nmore').length, ('a' + comments + '\nmore' + format).length])
+	})
+
+	test('the format section removed while a comments section is added (two devices, one edit): the comments section is hidden alone', () => {
+		const doc = 'a' + format
+		const v = view(doc)
+		const thread = { id: 'k3a9x2m1', type: 'thread' as const, by: 'p', name: 'A', at: '1' }
+		const added = newSectionEdit(doc, [thread])
+		const removed = { from: 1, to: doc.length, insert: '' }
+		v.dispatch({ changes: [added, removed].sort((x, y) => x.from - y.from || x.to - y.to), userEvent: 'set' })
+		// (The removal takes the format section's blank line; the new section's own line break keeps it off `a`'s line.)
+		expect(v.state.doc.toString()).toBe(`a\n<!-- oxidian-comments\n${T}\n-->\n`)
+		expect(hiddenSection(v.state)).toEqual([1, v.state.doc.length])
+	})
+
+	test('the last mark uncoloured removes the format section; the comments before it stay hidden', () => {
+		const v = view('a [<o-1>b</o-1>]' + comments + format)
+		applyColor(asView(v), null)
+		expect(v.state.doc.toString()).toBe('a b' + comments)
+		expect(hiddenSection(v.state)).toEqual([3, v.state.doc.length])
+	})
+
+	test('a format section added to a note ending with comments goes after them, hidden with them', () => {
+		const v = view('a [b]' + comments)
+		applyColor(asView(v), 'red')
+		expect(v.state.doc.toString()).toBe('a <o-1>b</o-1>' + comments + format)
+		expect(hiddenSection(v.state)).toEqual(['a <o-1>b</o-1>'.length, v.state.doc.length])
+	})
+
+	test('a code fence still open above it keeps it hidden meanwhile', () => {
+		const v = view('a' + comments)
+		v.dispatch({ changes: { from: 1, insert: '\n\n```\nlet x' }, userEvent: 'input.type' })
+		expect(hiddenSection(v.state)).toEqual([v.state.doc.toString().indexOf('\n\n<!--'), v.state.doc.length])
+	})
+
+	test('typed at the start of a note that is only its sections, text keeps them on their own lines', () => {
+		const tail = comments.slice(2) + format
+		const v = view('|' + tail)
+		v.dispatch({ changes: { from: 0, insert: 'x' }, selection: { anchor: 1 }, userEvent: 'input.type' })
+		expect(v.state.doc.toString()).toBe('x\n\n' + tail)
+		expect(hiddenSection(v.state)).toEqual([1, v.state.doc.length])
 	})
 })

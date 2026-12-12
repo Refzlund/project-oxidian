@@ -137,8 +137,11 @@ const syncSection = Prec.highest(
 	format section and any comments sections, in either order. A section with text after it isn't hidden.
 */
 
-/** Whether the section is hidden (Live Preview, with Oxidian's text styles on). Set by the editor plugin. */
-const setHiding = StateEffect.define<boolean>()
+/**
+ * Whether the format section is hidden (Live Preview, with Oxidian's text styles on): set by the editor plugin
+ * (and by tests). Comments sections are hidden either way (`hiddenSection`).
+ */
+export const setHiding = StateEffect.define<boolean>()
 const hidingOn = StateField.define<boolean>({
 	create: () => true,
 	update: (on, tr) => tr.effects.reduce((v, e) => (e.is(setHiding) ? e.value : v), on)
