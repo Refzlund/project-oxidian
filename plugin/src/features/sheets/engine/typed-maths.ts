@@ -7,9 +7,16 @@
 	cell still shows the formula (`display.ts`'s `typedMaths`) and keeps it as its input
 	([[Maths editor in notes]], part 9).
 
-	  readTypedInput(input)   a cell's input as its value: `readLiteral`, plus typed maths
-	  parseTypedInput(text)   the same for text without emphasis: what a filter's condition reads
-	  canBeTypedMaths(input)  whether an input may be typed maths at all (the workbook reads those in a watch)
+	  readTypedInput(input)       a cell's input as its value: `readLiteral`, plus typed maths; asks no maths job
+	  parseTypedInput(text)       the same for text without emphasis: what a filter's condition reads
+	  calculateTypedInput(input)  `readTypedInput` that may ask jobs: the workbook's, in the cell's own watch
+	  canBeTypedMaths(input)      whether an input may be typed maths at all (the workbook reads those in a watch)
+
+	→ KEY: only the workbook asks the maths engine for typed maths, as a cell's own calculation with its budget
+	  (`calculateTypedInput`). Every other reader (a paste's or an import's "does this read back as text", a
+	  filter's condition) asks no job (`asksNoJob`): maths a job would answer is `#BUSY!` there, never posted,
+	  unless its answer is known already (a cell worked it out). So `'$\int…$` is quoted when written as text,
+	  as it would read back as something else, and a condition is text until the answer is known.
 
 	→ KEY: only where a person enters a cell's content: a cell's input as typed or loaded, a filter's
 	  condition, and so a CSV import. Never where a formula turns text into a number (VALUE, text in
@@ -32,7 +39,7 @@
 	  loads as its number.
 */
 
-import { jobWatch, watching } from '../../math/jobs'
+import { defaultJobBudget, jobWatch, watching } from '../../math/jobs'
 import { exactToNumber } from '../../math/kinds/exact'
 import { isRich } from '../../math/value'
 import { pendingJob, type Resolver } from '../../variables/expression'
@@ -43,27 +50,56 @@ import { busyError, type BusyError } from '../model'
 import { readLiteral, unwrapEmphasis } from './input'
 import { parseLiteral, type Literal } from './literal'
 
+/** The job budget of a reader that must not ask the maths engine: a job it would need is held back, never posted. */
+const asksNoJob = 0
+
 /**
  * A cell's input as its value, read inside any emphasis round it: as `readLiteral`, and a formula that is
- * the whole input as the number it works out to (`**$\frac12$**` is 0.5).
+ * the whole input as the number it works out to (`**$\frac12$**` is 0.5). Asks no maths job: one a job
+ * would answer is `#BUSY!` unless its answer is known (see the header).
  * @param input - the cell's input as stored
  */
 export function readTypedInput(input: string | undefined): Literal {
-	if (!input) return readLiteral(input)
-	const { start, end } = unwrapEmphasis(input)
-	return parseTypedInput(start === 0 && end === input.length ? input : input.slice(start, end))
+	return readTyped(input, asksNoJob)
+}
+
+/**
+ * `readTypedInput` as the workbook reads a cell: maths a job answers asks for it, within the budget of the
+ * watch the cell is calculated in (`workbook.ts` `typedValue`).
+ * @param input - the cell's input as stored
+ */
+export function calculateTypedInput(input: string | undefined): Literal {
+	return readTyped(input, defaultJobBudget)
 }
 
 /**
  * Typed input as a value, as `parseLiteral` reads it, and a formula that is the whole text as the number it
- * works out to. Text kept as text by a leading `'` stays text.
+ * works out to. Text kept as text by a leading `'` stays text. Asks no maths job, as `readTypedInput`.
  * @param text - typed input, without emphasis round it
  * @example parseTypedInput('$\\frac12$') // { value: 0.5 }
  */
 export function parseTypedInput(text: string | undefined): Literal {
+	return parseTyped(text, asksNoJob)
+}
+
+/**
+ * A cell's input as its value, inside any emphasis round it.
+ * @param budget - how many maths jobs it may post (`asksNoJob`: none)
+ */
+function readTyped(input: string | undefined, budget: number): Literal {
+	if (!input) return readLiteral(input)
+	const { start, end } = unwrapEmphasis(input)
+	return parseTyped(start === 0 && end === input.length ? input : input.slice(start, end), budget)
+}
+
+/**
+ * Typed input without emphasis as a value.
+ * @param budget - how many maths jobs it may post (`asksNoJob`: none)
+ */
+function parseTyped(text: string | undefined, budget: number): Literal {
 	const literal = parseLiteral(text)
 	if (typeof literal.value !== 'string' || literal.format?.kind === 'text') return literal
-	const maths = typedMathsValue(literal.value.trim())
+	const maths = typedMathsValue(literal.value.trim(), budget)
 	return maths === null ? literal : { value: maths }
 }
 
@@ -87,13 +123,14 @@ function nothingToRead(local: ReadonlySet<string>): Resolver {
 export const canBeTypedMaths = (input: string): boolean => input.includes('$')
 
 /**
- * The number typed maths works out to; `#BUSY!` with the job while a maths job works its answer out; null
- * when the text isn't wholly maths or has no plain number for an answer.
+ * The number typed maths works out to; `#BUSY!` with the job while a maths job works its answer out (or,
+ * past `budget`, would); null when the text isn't wholly maths or has no plain number for an answer.
+ * @param budget - how many maths jobs it may post
  */
-function typedMathsValue(text: string): number | BusyError | null {
+function typedMathsValue(text: string, budget: number): number | BusyError | null {
 	const latex = wholeMaths(text)
 	if (latex === null) return null
-	const watch = jobWatch()
+	const watch = jobWatch(budget)
 	const result = watching(watch, () => calculateLatex(latex, nothingToRead(calculusVariables(latex))))
 	const job = pendingJob(result)
 	if (job) return busyError(job, 'error' in result ? result.error : '')
