@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import type { HtmlParser } from '../sheets/clipboard'
+import { toHtmlTable, type HtmlParser } from '../sheets/clipboard'
 import { cellStyleParts, readCellPart, splitRuleParts } from './cell-look'
 import { parseStyleText, styleText } from './marks'
 import { classRules, declarations, excelCode, isSpreadsheetHtml, readBorder, readSpreadsheetTable, styledTableMarkdown, type StyledTable } from './spreadsheet-table'
@@ -209,6 +209,29 @@ describe('reading LibreOffice cells', () => {
 		const { markdown, rules } = write(readSpreadsheetTable(html, parser)!)
 		expect(markdown.split('\n').slice(0, 2)).toEqual(['| <o-1>1234.5</o-1> | 3 |', '| --: | --: |'])
 		expect(rules).toEqual(['o-1: number "#,##0.00"'])
+	})
+})
+
+describe('cells copied from an Oxidian sheet, end to end', () => {
+	test('what the sheet puts on the clipboard (`toHtmlTable`) pastes with its looks, number and merge', () => {
+		const html = toHtmlTable(
+			[
+				['Item', 'Amount'],
+				['Rent', '1,234.50'],
+				['Total', '']
+			],
+			[],
+			[
+				[undefined, undefined],
+				[{ style: { fill: 'yellow', border: { bottom: { style: 'thick', color: 'red' } } } }, { value: 1234.5, code: '#,##0.00', style: { align: 'right' } }],
+				[{ colspan: 2, style: { color: 'blue', align: 'center' } }, { covered: true }]
+			]
+		)
+		expect(isSpreadsheetHtml(html)).toBe(true)
+		const { markdown, rules } = write(readSpreadsheetTable(html, parser)!)
+		// (The amounts' column is right-aligned in the alignment row; its header keeps lining up left.)
+		expect(markdown).toBe(['| Item | <o-1>Amount</o-1> |', '| --- | --: |', '| <o-2>Rent</o-2> | <o-3>1234.5</o-3> |', '| <o-4>Total</o-4> |  |'].join('\n'))
+		expect(rules).toEqual(['o-1: align left', 'o-2: fill yellow; border bottom thick red', 'o-3: number "#,##0.00"', 'o-4: blue; align center; merge 2x1'])
 	})
 })
 

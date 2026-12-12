@@ -352,10 +352,27 @@ describe('Ctrl/Cmd+B and the style bar', () => {
 		const stand = new SessionStandIn(spreadsheetWith({ A1: 'Head', A2: '**1234.5**', A3: '="**x**"' }), 'A1:A3')
 		const { text, html } = copySelection(asSession(stand), false)
 		expect(text).toBe('Head\n**1234.5**\n**x**')
-		expect(html).toContain('<td><strong>1234.5</strong></td>')
+		expect(html).toContain('<strong>1234.5</strong></td>')
 		// "Paste values only": the formula's text `**x**` goes in quoted, so it stays that text, not a bold x.
 		const copied = stand.copied as { cells: { values: string[][] } }
 		expect(copied.cells.values.flat()).toEqual(['Head', '1234.5', "'**x**"])
+	})
+
+	test('a copy’s HTML carries merges and each cell’s look for a note (mutant: no spans, covered cells written, or no cell data)', () => {
+		const spreadsheet = spreadsheetWith({ A1: 'Head', B1: 'x', A2: '12500', B2: 'y', A3: 'z' })
+		spreadsheet.sheets[0].merges = ['A1:B1']
+		const a2 = spreadsheet.cells.find((cell) => cell.cell === 'A2')!
+		a2.style = { fill: 'yellow', align: 'right' }
+		a2.format = { kind: 'custom', code: '"kr. "#,##0.00' }
+		spreadsheet.cells.find((cell) => cell.cell === 'A1')!.style = { fill: 'orange' }
+		const { html } = copySelection(asSession(new SessionStandIn(spreadsheet, 'A1:B3')), false)
+		// The merge: one header cell spanning two columns, the covered B1 left out.
+		expect(html).toContain('<th colspan="2" data-oxidian-cell="{&quot;style&quot;:{&quot;fill&quot;:&quot;orange&quot;}}" style="font-weight: normal">Head</th></tr>')
+		expect(html).not.toContain('>x</th>')
+		const data = /<td data-oxidian-cell="([^"]*)" style="text-align: right">/.exec(html)?.[1]
+		expect(JSON.parse(data!.replace(/&quot;/g, '"').replace(/&amp;/g, '&'))).toEqual({ style: { fill: 'yellow', align: 'right' }, value: 12500, code: '"kr. "#,##0.00' })
+		// A plain text cell carries nothing extra.
+		expect(html).toContain('<td>z</td>')
 	})
 
 	test('pasting values only keeps a value holding `{{=…}}` as that text, not a calculation', () => {
@@ -384,5 +401,28 @@ describe('a look never deletes a named cell', () => {
 			expect(inputOf(next, 0, 0)).not.toBe('$total =SUM(B1:B2)')
 			expect(new Workbook(next).value('s1', 0, 2)).toBe(10)
 		}
+	})
+})
+
+describe('pasting values only of typed maths and exact values (mutant: the old literal reader, or rich values written as shown)', () => {
+	const pasted = (input: string) => {
+		const stand = new SessionStandIn(spreadsheetWith({ A1: input }), 'A1')
+		copySelection(asSession(stand), false)
+		return (stand.copied as { cells: { values: string[][] } }).cells.values[0][0]
+	}
+
+	test('a text cell holding `$\\frac12$` pastes as that text, not 0.5', () => {
+		expect(pasted("'$\\frac12$")).toBe("'$\\frac12$")
+	})
+
+	test('an exact 1/3 pastes as its number, never as text or a date (no typed form gives an exact 1/3 back)', () => {
+		const value = pasted('=EXACTLY(1/3)')
+		const back = new Workbook(spreadsheetWith({ A1: value })).value('s1', 0, 0)
+		expect(typeof back).toBe('number')
+		expect(back as number).toBeCloseTo(1 / 3, 9)
+	})
+
+	test('a complex number pastes as `3+4i`', () => {
+		expect(pasted('=COMPLEX(3,4)')).toBe('3+4i')
 	})
 })
