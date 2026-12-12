@@ -96,3 +96,22 @@ describe('typing in a cell with Markdown emphasis (the real session)', () => {
 		expect([inputAt(session, 'C1'), inputAt(session, 'C2')]).toEqual(['9', '*9*'])
 	})
 })
+
+describe('outside values', () => {
+	/** A session whose outside variables answer nothing, `bad` being assigned (an error) and every other name unknown. */
+	const withOutside = (cells: Record<string, string>) => {
+		const external = { variable: () => undefined, isUnknown: (name: string) => name !== 'bad', reference: () => null }
+		const session = new SheetSession({ openLink() {}, notify() {}, external } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith(cells), true)
+		return session
+	}
+
+	test('which names are unknown comes from the host: an assigned error stays an error to a symbolic function', () => {
+		const session = withOutside({ A1: '=SIMPLIFY($bad*$x)', A2: '=SIMPLIFY($x)' })
+		expect(session.workbook.value('s1', 0, 0)).toEqual({ error: '#NAME?', message: "Unknown variable: '$bad'." })
+		// An unknown goes to the maths engine (none runs in this test, so the answer is #N/A).
+		expect(session.workbook.value('s1', 1, 0)).toMatchObject({ error: '#N/A', message: 'The maths engine isn’t running.' })
+		// A plot's copy reads the same outside values.
+		expect(session.copyWorkbook().value('s1', 0, 0)).toEqual({ error: '#NAME?', message: "Unknown variable: '$bad'." })
+	})
+})

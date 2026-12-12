@@ -47,6 +47,13 @@ export interface Evaluation {
 	 * note's own list too (a drawing's texts).
 	 */
 	answer(query: Query): Result
+	/**
+	 * The note's values as a calculation at `position` reads them: variables assigned above it, references,
+	 * `{{=…}}`, and which `$name` nothing assigns there, so a symbolic function takes it as an unknown (Math
+	 * Q1). For whatever works out expressions at a place in the note outside its own text: a drawing's shape
+	 * settings, a chart's data, a spreadsheet block's formulas.
+	 */
+	resolverAt(position: number): Resolver
 	/** Each variable's value at the end of the note: what is saved to frontmatter. */
 	finalValues: Map<string, Result>
 }
@@ -209,7 +216,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	const finalValues = new Map<string, Result>()
 	for (const a of evaluated) finalValues.set(a.name, a.result)
 
-	return { assignments: evaluated, answers, valueAt, resolve, answer, finalValues }
+	return { assignments: evaluated, answers, valueAt, resolve, answer, resolverAt, finalValues }
 }
 
 /**

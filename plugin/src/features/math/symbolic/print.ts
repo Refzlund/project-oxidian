@@ -4,16 +4,16 @@
 	──────────────────────────────
 	Three ways to write a `SymNode`:
 
-	| printer          | where                              | `$x^3 + 6 * $x^2` writes        |
+	| printer          | where                              | `$x^3 + 6 $x^2` writes          |
 	|------------------|------------------------------------|---------------------------------|
-	| `noteSyntax`     | a note's answer, the exact form    | `$x^3 + 6 * $x^2`, `\$` as Q4 asks |
-	| `markdownSyntax` | a cell that renders Markdown       | `\$x^3 + 6 \* \$x^2`            |
+	| `noteSyntax`     | a note's answer, the exact form    | `$x^3 + 6 $x^2`, `\$` as Q4 asks   |
+	| `markdownSyntax` | a cell that renders Markdown       | `\$x^3 + 6 \$x^2`               |
 	| `latexSyntax`    | rendered maths                     | `x^{3} + 6 \cdot x^{2}`          |
 
 	→ KEY: `noteSyntax` reads back as the same tree (`read.ts`), which is what makes it an expression's
 	  canonical text: two expressions are equal when it is (`math/compare.ts`).
-	→ NOTE: multiplication is written with an explicit `*` until the Maths notation task makes `6 $x^2`
-	  read as a product, so an inserted answer always calculates again.
+	→ NOTE: products are written as the Maths notation task reads them (`6 $x^2`, `($x - 2)($x - 3)`), with
+	  `*` only where it must stay (`2 * SQRT($x)`); `writesImplicitProducts` switches back to `*` everywhere.
 	→ GOTCHA: a part is bracketed exactly when the parser would otherwise read a different tree. Both
 	  sides of `-` and `/` matter (`a - (b - c)`), and `-$x^2` is `-($x^2)`, so `(-$x)^2` keeps its brackets.
 */
@@ -48,7 +48,7 @@ interface Printed {
 const dollarMark = '\u0000'
 
 /**
- * A tree as note maths: `$x^3 + 6 * $x^2`, in a style (a note's 12 digits, the exact form's every digit).
+ * A tree as note maths: `$x^3 + 6 $x^2`, in a style (a note's 12 digits, the exact form's every digit).
  * @param escapeDollar - for text written into a note: whether a `$` placed after this much of the text
  *   must be written `\$` (Math Q4); the caller joins the line before the answer and asks
  *   `shouldEscapeDollar` (`variables/escape.ts`). Without it every `$` stays as it is.
@@ -86,9 +86,51 @@ function nodeText(node: SymNode, style: TextStyle): Printed {
 				return { text: `${placed(node.left, style, binds + 0.5)}^${placed(node.right, style, unaryPrecedence)}`, binds }
 			}
 			// Left-associative: an equal operator on the right needs brackets (`a - (b - c)`).
-			return { text: `${placed(node.left, style, binds)} ${node.op} ${placed(node.right, style, binds + 0.5)}`, binds }
+			const left = placed(node.left, style, binds)
+			const right = placed(node.right, style, binds + 0.5)
+			const between = node.op === '*' ? productSeparator(node.left, left, node.right, right, writesImplicitProducts) : ` ${node.op} `
+			return { text: `${left}${between}${right}`, binds }
 		}
 	}
+}
+
+/**
+ * → KEY: whether products are written as the Maths notation task reads them (`6 $x^2`, `($x - 2)($x - 3)`)
+ *   rather than with `*`. On since that task's implicit products are on `next`: an answer must calculate
+ *   again where it is inserted, and the round-trip tests hold the parser
+ *   to it.
+ */
+export const writesImplicitProducts = true
+
+/**
+ * @description What goes between a product's two parts. With implicit products, Maths notation's rules
+ * (Math task "Maths notation in calculations"): a space before an unknown or its power after a number, an
+ * unknown or a bracket (`6 $x^2`, `$x $y`, `($x + 1) $y`); nothing before a bracket straight after a
+ * number, an unknown or a bracket (`2($x + 1)`, `($x - 2)($x - 3)`); ` * ` anywhere else, before a function
+ * call above all (`2 * SQRT($x)`: `Chapter 3 ROUND(2.5)` must stay prose).
+ * @param leftText - the left part as written, brackets included (an unknown's `$` may carry a marker first)
+ * @param rightText - the right part likewise
+ * @param implicit - whether implicit products may be written at all
+ */
+export function productSeparator(left: SymNode, leftText: string, right: SymNode, rightText: string, implicit: boolean): string {
+	if (!implicit) return ' * '
+	const ending = operandEnding(left, leftText)
+	const rightIsUnknown = right.type === 'symbol' || (right.type === 'binary' && right.op === '^' && right.left.type === 'symbol' && !rightText.startsWith('('))
+	if (rightIsUnknown && ending) return ' '
+	if (rightText.startsWith('(') && ending && ending !== 'power') return ''
+	return ' * '
+}
+
+/** What a product's left part ends with, as written: a bracket, an unknown, a number, a power; null for anything else (`2i`, `1/3`). */
+function operandEnding(node: SymNode, text: string): 'bracket' | 'unknown' | 'number' | 'power' | null {
+	if (text.endsWith(')')) return 'bracket'
+	if (node.type === 'symbol') return 'unknown'
+	if (node.type === 'value') return typeof node.value === 'number' ? 'number' : null
+	// A sign ends as its operand does: `-2.5` must join as the number `-2.5` it reads back as.
+	if (node.type === 'unary') return operandEnding(node.operand, text)
+	if (node.type === 'binary' && node.op === '*') return operandEnding(node.right, text)
+	if (node.type === 'binary' && node.op === '^') return 'power'
+	return null
 }
 
 /**

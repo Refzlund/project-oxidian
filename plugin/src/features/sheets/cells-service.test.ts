@@ -398,3 +398,52 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 		expect(workbook.value('s1', 0, 0)).toBe('4')
 	})
 })
+
+describe('unknowns in spreadsheets: a $name nothing assigns is an unknown to a symbolic function (Math Q1)', () => {
+	let engine: ReturnType<typeof mathJobsFixture>
+	afterEach(() => engine.dispose())
+	const block = (cells: Record<string, string>) => sheetBlock(spreadsheetWith(cells))
+	/** Whether the engine was sent a job whose tree holds the unknown `name` (started first: the host sends once it is). */
+	const sentUnknown = (name: string) => {
+		engine.start()
+		return engine.sent().some((job) => job.includes(`{"type":"symbol","name":"${name}"}`))
+	}
+
+	test('a spreadsheet note’s cell: its unknown goes to the job; a plain formula still says the name is unknown (Q2)', async () => {
+		engine = mathJobsFixture()
+		const { cell, ready } = setup({ Budget: { cells: { A1: '=SIMPLIFY($x+1)', A2: '=$totl*2', B1: '$a =2', A3: '=SIMPLIFY($a*$x)' } } })
+		await ready()
+		expect(cell('Budget', 'A1')).toMatchObject({ job: expect.anything() })
+		expect(sentUnknown('x')).toBe(true)
+		expect(cell('Budget', 'A2')).toEqual({ error: expect.stringContaining('#NAME?') })
+		// The named cell is its value, not an unknown.
+		cell('Budget', 'A3')
+		engine.start()
+		expect(engine.sent().some((job) => job.includes('{"type":"value","value":2}') && job.includes('{"type":"symbol","name":"x"}'))).toBe(true)
+		expect(sentUnknown('a')).toBe(false)
+	})
+
+	test('a block in a note: a variable assigned above is its value, one assigned an error stays that error', () => {
+		engine = mathJobsFixture()
+		const { service } = setup({ Note: { text: '' } })
+		const text = `**$a = 2**\n\n**$bad = 1/0**\n\n${block({ A1: '$r =SIMPLIFY($a*$x)', A2: '$s =SIMPLIFY($bad*$x)' })}\n`
+		const values = service.evaluate(service.scan(text, 'Note.md'), 'Note.md').finalValues
+		expect(values.get('r')).toMatchObject({ job: expect.anything() })
+		expect(sentUnknown('x')).toBe(true)
+		expect(sentUnknown('a')).toBe(false)
+		expect(sentUnknown('bad')).toBe(false)
+		expect(values.get('s')).toEqual({ error: expect.stringContaining('#NAME?') })
+	})
+
+	test('a block read in Reading view (`resolverAt`): unknown below the block or nowhere, known above it', async () => {
+		engine = mathJobsFixture()
+		const sheet = block({ A1: '=1' })
+		const text = `**$price = 10**\n\n${sheet}\n\n**$after = 5**\n`
+		const { cells, ready } = setup({ Note: { text } })
+		await ready()
+		const resolver = cells.resolverAt('Note.md', text, text.indexOf(sheet))
+		expect(resolver.isUnknown?.('price')).toBe(false)
+		expect(resolver.isUnknown?.('after')).toBe(true)
+		expect(resolver.isUnknown?.('nowhere')).toBe(true)
+	})
+})

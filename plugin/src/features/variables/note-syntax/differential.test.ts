@@ -34,7 +34,7 @@ import { join } from 'node:path'
 import { complex, exact, isRich } from '../../math/value'
 import { valueKey } from '../../math/value-key'
 import { functionDefinitions } from '../../sheets/engine/functions/registry'
-import { childNodes, type Node } from '../../sheets/engine/parse'
+import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
@@ -494,6 +494,15 @@ function callsDialectFunction(node: Node): boolean {
 	return childNodes(node).some(callsDialectFunction)
 }
 
+/**
+ * Whether a tree calls a function that reads its argument trees (`call: 'nodes'`: EXACTLY, SIMPLIFY…),
+ * where an unassigned `$x` is an unknown rather than "not assigned", as the old copy had it.
+ */
+function callsTreeReader(node: Node): boolean {
+	if (node.type === 'call' && functionDefinitions.get(node.name)?.call === 'nodes') return true
+	return childNodes(node).some(callsTreeReader)
+}
+
 /** Whether text parses as note maths holding the new notation. */
 function holdsNewText(text: string | undefined): boolean {
 	const node = text === undefined ? null : parseStrict(text)
@@ -538,7 +547,8 @@ const noteContext = {
 /** One side's scan and evaluation of a note. */
 interface NoteRun {
 	scan: ReturnType<typeof scan>
-	evaluation: ReturnType<typeof evaluateNote>
+	/** (The old copy has no `resolverAt`, which no comparison reads.) */
+	evaluation: Omit<ReturnType<typeof evaluateNote>, 'resolverAt'>
 }
 
 /** A statement, calculation or reference of a scan, as far as these checks read it. */
@@ -611,6 +621,12 @@ function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: 
 		calculation: (target) => after.evaluation.resolve(target, at)
 	}
 	if (texts.some((text) => {
+		// A `=` formula follows Sheets' rules on both sides, so only a function that reads trees can explain its
+		// change (`=SIMPLIFY($x)` reads `$x` as an unknown, where the old copy said it isn't assigned).
+		if (text.startsWith('=')) {
+			const formula = parseFormula(text)
+			return formula.ok && callsTreeReader(formula.node)
+		}
 		const node = parseStrict(text)
 		return node !== null && (operatesOnList(node, values) || callsDialectFunction(node))
 	})) return true

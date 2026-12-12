@@ -36,8 +36,9 @@ import {
 	keepRenderedAttr,
 	renderReference,
 	resizeHandleClass,
-	writtenAnswer
+	answerToWrite
 } from './render'
+import { paragraphAbove } from './escape'
 import { scan, type Scan } from './scan'
 import type { VariablesService } from './service'
 
@@ -215,15 +216,19 @@ class PendingAnswerWidget extends WidgetType {
 	}
 }
 
-/** Writes an answer into the note after its `=`, with `\$` for each `$` outside code (see `writtenAnswer`). */
+/** How many lines above an answer's are read for its paragraph, as auto-escape reads them. */
+const paragraphLookBack = 50
+
+/** Writes an answer into the note after its `=`, with `\$` where the note would read a `$` as maths (see `answerToWrite`). */
 function insertAnswer(view: EditorView, answer: Answer) {
-	const shown = answerText(answer)
-	if (shown === null) return
 	const { answerAt } = answer.query
+	const line = view.state.doc.lineAt(answerAt)
+	const linesAbove: string[] = []
+	for (let n = Math.max(1, line.number - paragraphLookBack); n < line.number; n++) linesAbove.push(view.state.doc.line(n).text)
 	// The editor's code covers inline code and fenced blocks too, where a `\` would show as well.
-	// → NOTE: the symbolic task, whose expression answers are the first to hold `$`, switches this to
-	//   `math/value-text.ts` `insertText` (it escapes only where the note would read maths).
-	const insert = writtenAnswer(shown, !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt))
+	const inCode = !!answer.query.inCode || isInsideSkippedNode(view.state, answerAt)
+	const insert = answerToWrite(answer, line.text.slice(0, answerAt - line.from), paragraphAbove(linesAbove, line.text), inCode)
+	if (insert === null) return
 	view.dispatch({
 		changes: { from: answerAt, insert },
 		selection: { anchor: answerAt + insert.length },
