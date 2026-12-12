@@ -138,6 +138,18 @@ describe('calculus typed into a cell, worked out by the engine', () => {
 		expect(conditionMatches(sixth, value, '0.166666666667')).toBe(true)
 	})
 
+	test('as the maths editor writes it in a cell: \\mathrm{dx} after a filled-in template', async () => {
+		const cells = {
+			A1: '$\\int_0^1x^2\\,\\mathrm{dx}$',
+			A2: '$\\frac{\\mathrm{d}}{\\mathrm{dx}}\\left(3x\\right)$',
+			B1: '=A1*3'
+		}
+		const book = workbookWith(cells)
+		await settled(book, ['A1', 'A2', 'B1'])
+		expect(valueOf(book, 'B1') as number).toBeCloseTo(1, 12)
+		expect(valueOf(book, 'A2')).toBe(3)
+	})
+
 	test('an exact answer asked for with EXACTLY stays text, as `$\\operatorname{EXACTLY}(\\frac13)$` does', async () => {
 		const input = '$\\operatorname{EXACTLY}(\\int_0^1 x^2\\,dx)$'
 		const book = workbookWith({ A1: input })
