@@ -213,8 +213,7 @@ export function complexSqrt(value: Complex): Complex {
 /** e^z. */
 export function complexExp(value: Complex, fn = 'IMEXP'): Complex | CellError {
 	const size = Math.exp(value.re)
-	// A zero imaginary part stays exactly 0 (e^2 is real), rather than size · sin(0) noise.
-	return finiteAnswer(value.im === 0 ? complex(size, 0) : complex(size * Math.cos(value.im), size * Math.sin(value.im)), fn)
+	return finiteAnswer(complex(size * Math.cos(value.im), size * Math.sin(value.im)), fn)
 }
 
 /** The principal natural logarithm; `#NUM!` for 0, which has none. */

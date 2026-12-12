@@ -9,6 +9,7 @@ import { noteText } from '../../math/value-text'
 import { parseFormula } from '../../sheets/engine/parse'
 import { evaluate, formatValue, parseStrict, readsAsNoteMaths } from '../expression'
 import { findQuery } from '../query'
+import { noteTokens } from './notations'
 
 /** The value a note text calculates to, or `error …`; `not maths` when it isn't any. */
 function valueOf(text: string): unknown {
@@ -43,6 +44,14 @@ describe('a number straight before `i` is imaginary', () => {
 describe('`i` anywhere else is not maths', () => {
 	test.each(['i', '5 + i', 'i * 2', '3in', '3i2', '3ix', '3i_', 'xi', '2 items', 'Pi', '3 i', '3 * pi', '1e3i5'])('%p', (text) => {
 		expect(valueOf(text)).toBe('not maths')
+	})
+
+	test('a word or digit straight after the `i` leaves the number a plain number, for the readers after it', () => {
+		// Read as `3` then `i2`, which no reader reads: no tokens at all, so the text is no maths being typed.
+		expect(noteTokens('3i2')).toBeNull()
+		expect(noteTokens('3iTRUE')).toBeNull()
+		expect(noteTokens('3in')).toBeNull()
+		expect(noteTokens('3i + 2')?.map((token) => token.kind)).toEqual(['imaginary', 'operator', 'number'])
 	})
 
 	test('a sentence keeps its words: only the maths before `=` is a calculation', () => {
