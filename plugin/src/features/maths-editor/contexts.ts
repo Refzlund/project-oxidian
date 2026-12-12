@@ -39,6 +39,8 @@ export interface BlockMarks {
 	marks: RegExp
 	/** The same marks as a line written by a field starts with: `> ` for a quote, a list item's indentation as spaces. */
 	lineStart: string
+	/** What the text read has after the marks: '' for a line that is nothing but marks (an empty list item). */
+	after: string
 }
 
 /** One block's mark at the start of a line: a quote's `>` (and one space), or indentation. */
@@ -69,7 +71,7 @@ export function blockMarks(before: string): BlockMarks {
 			lineStart += indentation ?? ' '.repeat(width)
 		}
 	}
-	return { marks: new RegExp(`^${patterns.join('')}`), lineStart }
+	return { marks: new RegExp(`^${patterns.join('')}`), lineStart, after: rest }
 }
 
 /** A formula's LaTeX in the note (`noteLatex`). */

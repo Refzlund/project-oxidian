@@ -512,6 +512,20 @@ describe('editing in a field', () => {
 		view.destroy()
 	})
 
+	test('Backspace after a key of MathLive’s own keyboard deletes what it typed, not the letters typed before', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+ab')
+		// What a keycap does: one of MathLive's commands, with no key of the field's.
+		field.executeCommand(['insert', '\\alpha'])
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $x+ab\\alpha$ now')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+ab$ now')
+		view.destroy()
+	})
+
 	test('Backspace after ordinary typing deletes one character (it isn’t a conversion to undo)', async () => {
 		const view = editor('Area $x$| now')
 		keyInNote(view, 'ArrowLeft')
@@ -796,6 +810,19 @@ describe('the note’s value replacing an open field’s', () => {
 		view.destroy()
 	})
 
+	test('the new field asks again whether the maths keyboard shows (a tablet’s keyboard may be off now)', () => {
+		let touch = false
+		const view = editor('Before\n$$\n\\begin{gather} a \\\\ b \\end{gather}\n$$\n|After', { mathsKeyboard: () => touch })
+		view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('$$') } })
+		keyInNote(view, 'ArrowRight')
+		expect(fieldsOf(view)[0].mathVirtualKeyboardPolicy).toBe('manual')
+		touch = true
+		const from = view.state.doc.toString().indexOf('\\begin')
+		view.dispatch({ changes: { from, to: view.state.doc.toString().indexOf('\n$$\nAfter'), insert: 'q' } })
+		expect(fieldsOf(view)[0].mathVirtualKeyboardPolicy).toBe('auto')
+		view.destroy()
+	})
+
 	test('in LaTeX entry: through undo and from elsewhere, the field isn’t emptied', async () => {
 		const view = editor('Note $x$|')
 		keyInNote(view, 'ArrowLeft')
@@ -1003,5 +1030,24 @@ describe('starting a formula', () => {
 		view = editor('Area | now', { readOnly: true })
 		expect(insertMaths(view)).toBe(false)
 		view.destroy()
+	})
+
+	test('“Insert maths” on an empty line in a list or a quote writes the block inside it', async () => {
+		for (const [marked, written] of [
+			['- Item\n  |', '- Item\n  $$\n  \n  $$'],
+			['- a\n  - b\n    |', '- a\n  - b\n    $$\n    \n    $$'],
+			['- Item\n\t|', '- Item\n\t$$\n\t\n\t$$'],
+			['- |', '- $$\n  \n  $$'],
+			['> |', '> $$\n> \n> $$']
+		]) {
+			const view = editor(marked)
+			expect([marked, insertMaths(view)]).toEqual([marked, true])
+			expect(view.state.doc.toString()).toBe(written)
+			const [field] = fieldsOf(view)
+			await typeInField(field, 'y')
+			// What is typed goes on the block's middle line, after its marks.
+			expect(view.state.doc.toString()).toBe(written.replace(/\$\$\n([^\n]*)\n/, (_, start: string) => `$$\n${start}y\n`))
+			view.destroy()
+		}
 	})
 })

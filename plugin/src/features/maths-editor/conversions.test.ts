@@ -203,6 +203,29 @@ describe('typing in a field', () => {
 		field.remove()
 	})
 
+	test('a word after a `$` that Backspace took away converts', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'x$')
+		await keyInField(field, 'Backspace')
+		await typeInField(field, 'sigma ')
+		expect(field.getValue('latex')).toBe('x\\sigma')
+		field.remove()
+	})
+
+	test('AltGr’s characters (Ctrl and Alt on Windows: a Danish `[`) are characters: a bracket ends a word', async () => {
+		const field = await fieldWith()
+		await typeInField(field, 'pi')
+		const sink = sinkOf(field)
+		const keys = { key: '[', code: 'Digit8', ctrlKey: true, altKey: true, bubbles: true, composed: true, cancelable: true }
+		sink.dispatchEvent(new window.KeyboardEvent('keydown', keys) as unknown as Event)
+		sink.dispatchEvent(new window.KeyboardEvent('keypress', keys) as unknown as Event)
+		sink.textContent = '['
+		sink.dispatchEvent(new window.InputEvent('input', { data: '[', inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
+		await settle()
+		expect(field.getValue('latex')).toStartWith('\\pi')
+		field.remove()
+	})
+
 	test('a word doesn’t convert in a field that became read-only, or once something is selected', async () => {
 		const field = await fieldWith()
 		await typeInField(field, 'pi')
@@ -285,6 +308,33 @@ describe('in a note', () => {
 		await typeInField(field, '+ab')
 		await keyInField(field, 'Backspace')
 		expect(view.state.doc.toString()).toBe('Area $x!=+a$ now')
+		view.destroy()
+	})
+
+	test('Backspace right after a word converted by the pause gives the letters back (no key made it)', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+beta')
+		await settle(wordPause + 50)
+		expect(view.state.doc.toString()).toBe('Area $x+\\beta$ now')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+beta$ now')
+		view.destroy()
+	})
+
+	test('a conversion counts once: the same symbol inserted later another way isn’t one', async () => {
+		const view = editor('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		await typeInField(field, '+pi ')
+		await typeInField(field, '+ab')
+		// As the palette inserts it (MathLive makes it one undo step with the letters).
+		field.insert('\\pi', { format: 'latex' })
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $x+\\pi+ab\\pi$ now')
+		await keyInField(field, 'Backspace')
+		expect(view.state.doc.toString()).toBe('Area $x+\\pi+ab$ now')
 		view.destroy()
 	})
 

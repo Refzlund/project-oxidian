@@ -177,8 +177,8 @@ function physical(key: string): { code: string; shiftKey: boolean } {
 /**
  * @description Types into a focused field as a browser would: each key a task of its own, `keydown` on its
  * keyboard sink (after Shift's own `keydown` for a character that needs it), then, unless that was handled
- * (a conversion, a fraction), `keypress` and `input` with the character. Waits for MathLive's deferred notifications (`setTimeout`) only at the end, or after each key
- * with `settleEach`.
+ * (a conversion, a fraction), `keypress` and `input` with the character, then `keyup`. Waits for
+ * MathLive's deferred notifications (`setTimeout`) only at the end, or after each key with `settleEach`.
  */
 export async function typeInField(field: Field, text: string, settleEach = false) {
 	for (const key of text) {
@@ -194,6 +194,7 @@ export async function typeInField(field: Field, text: string, settleEach = false
 			sink.textContent = key
 			sink.dispatchEvent(new window.InputEvent('input', { data: key, inputType: 'insertText', bubbles: true, composed: true }) as unknown as Event)
 		}
+		sink.dispatchEvent(new window.KeyboardEvent('keyup', keys) as unknown as Event)
 		if (settleEach) await settle()
 	}
 	await settle()
@@ -203,9 +204,10 @@ export async function typeInField(field: Field, text: string, settleEach = false
 export const pressInField = (field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) =>
 	sinkOf(field).dispatchEvent(new window.KeyboardEvent('keydown', { key, ...physical(key), bubbles: true, composed: true, cancelable: true, ...modifiers }) as unknown as Event)
 
-/** A key on a focused field's sink, then MathLive's deferred notifications. */
+/** A key on a focused field's sink, down and up, then MathLive's deferred notifications. */
 export async function keyInField(field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) {
 	pressInField(field, key, modifiers)
+	sinkOf(field).dispatchEvent(new window.KeyboardEvent('keyup', { key, ...physical(key), bubbles: true, composed: true, ...modifiers }) as unknown as Event)
 	await settle()
 }
 

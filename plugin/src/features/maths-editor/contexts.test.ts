@@ -72,6 +72,9 @@ describe('the marks of a quote or a list in a formula’s lines', () => {
 		expect(read(`  $$\n  ${aligned.replaceAll('\n', '\n  ')}\n  $$`)).toBe(aligned)
 		// A lazy line keeps what it has.
 		expect(read('> $$\n  x\n> $$')).toBe('  x')
+		// Up to three spaces may stand before a quote's `>`; a tab is a list item's indentation.
+		expect(read('> $$\n > x\n   > + y\n> $$')).toBe('x\n+ y')
+		expect(read('- $$\n\tx\n\t$$')).toBe('x')
 		// A closing `$$` on a line of its own is layout, however indented.
 		expect(read('$$\nx\n  $$')).toBe('x')
 		expect(read('> $$\nx\n>   $$')).toBe('x')

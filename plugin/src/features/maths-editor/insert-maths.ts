@@ -20,7 +20,8 @@
 import { EditorSelection, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
-import { fieldTarget, hostOfFormula, insertIntoField, openField, type FieldTarget } from './field-widget'
+import { blockMarks } from './contexts'
+import { fieldTarget, hostOfFormula, openField, type FieldTarget } from './field-widget'
 import { drawnRange, formulasOf } from './formula-state'
 import { emptyInline, withoutPlaceholders, type TextChange } from './latex-edit'
 import { drawsFormula, mathsEditorConfig } from './live-preview'
@@ -106,8 +107,9 @@ export interface MathsInsertion {
 }
 
 /**
- * @description What "Insert maths" writes at the main selection: on an empty line a display block, with
- * text selected on one line that text as a formula, otherwise an empty inline formula at the cursor;
+ * @description What "Insert maths" writes at the main selection: on an empty line (nothing but its quotes'
+ * and list items' marks) a display block inside them, with text selected on one line that text as a
+ * formula, otherwise an empty inline formula at the cursor;
  * with `content` (a palette pick), a formula of it in place of the selection. Each only where it would
  * be drawn as a field (`opensField`).
  * @param state - the editor's state
@@ -120,15 +122,19 @@ export function insertMathsChange(state: EditorState, content?: string): MathsIn
 	const line = state.doc.lineAt(range.head)
 	const selected = state.doc.sliceString(range.from, range.to)
 	if (selected.includes('\n')) return null
+	const marks = blockMarks(line.text)
 	let insertion: MathsInsertion
 	if (content !== undefined) {
 		// A box is an empty group in the note, as a field writes it (`latex-edit.ts`).
 		const latex = withoutPlaceholders(content.replaceAll('#?', '\\placeholder{}'))
 		const caret = content.includes('#?') ? 'box' : 'end'
 		insertion = { change: { from: range.from, to: range.to, insert: `$${latex}$` }, formulaFrom: range.from, caret }
-	} else if (range.empty && line.text.trim() === '') {
-		// As Obsidian's own "Insert math block" writes it.
-		insertion = { change: { from: line.from, to: line.to, insert: '$$\n\n$$' }, formulaFrom: line.from, caret: 'start' }
+	} else if (range.empty && marks.after.trim() === '') {
+		// As Obsidian's own "Insert math block" writes it, inside the line's quotes and list items: their
+		// marks stay on the `$$` line, and its other lines start as a field writes them (`blockMarks`).
+		const opening = line.text.slice(0, line.text.length - marks.after.length)
+		const insert = `${opening}$$\n${marks.lineStart}\n${marks.lineStart}$$`
+		insertion = { change: { from: line.from, to: line.to, insert }, formulaFrom: line.from + opening.length, caret: 'start' }
 	} else if (range.empty) {
 		insertion = { change: { from: range.head, to: range.head, insert: `$${emptyInline}$` }, formulaFrom: range.head, caret: 'start' }
 	} else {
@@ -138,7 +144,8 @@ export function insertMathsChange(state: EditorState, content?: string): MathsIn
 		insertion = { change: { from, to: from + selected.trim().length, insert: `$${latex}$` }, formulaFrom: from, caret: 'end' }
 	}
 	const { change, formulaFrom } = insertion
-	return opensField(state, change, { from: formulaFrom, to: formulaFrom + change.insert.length }) ? insertion : null
+	// The formula ends where the insertion does (a block's opening line may keep marks before it).
+	return opensField(state, change, { from: formulaFrom, to: change.from + change.insert.length }) ? insertion : null
 }
 
 /**
@@ -182,7 +189,7 @@ export function insertLatex(view: EditorView, latex: string, target: FieldTarget
 		const field = into.host.querySelector<MathfieldElement>('math-field')
 		// As maths even with the caret in `\text{}` (MathLive inserts in the caret's mode otherwise).
 		const options = { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex', mode: 'math' } as const
-		if (field && insertIntoField(field, latex, options)) return true
+		if (field?.insert(latex, options)) return true
 	}
 	const insertion = insertMathsChange(view.state, latex)
 	if (insertion) applyInsertion(view, insertion)

@@ -32,7 +32,7 @@
 
 import type { InlineShortcutDefinition, MathfieldElement } from 'mathlive'
 import { combiningOperators, symbolWords } from '../math/notation-symbols'
-import { endUndoStep, isModifierKey } from './field-widget'
+import { isModifierKey, isShortcut, markConversion } from './field-widget'
 
 /** The id of the fraction conversion (`/` takes what is before it as the numerator). */
 export const fractionConversion = '/'
@@ -109,6 +109,8 @@ function convertWord(field: MathfieldElement, word: string, words: ReadonlyMap<s
 	// Its own step: undoing the conversion mustn't take the letters (and digits) typed before it along.
 	endUndoStep(field)
 	field.selection = { ranges: [[end - word.length, end]], direction: 'forward' }
+	// Counted as a conversion though no key may have made it (the pause): `field-widget.ts`.
+	markConversion(field, latex)
 	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
 	return latex
 }
@@ -130,6 +132,28 @@ function convertNotEqual(field: MathfieldElement, latex: string): boolean {
 	field.selection = { ranges: [[end - 1, end + 1]], direction: 'forward' }
 	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'after', format: 'latex' })
 	return true
+}
+
+/**
+ * @description Makes the next edit of a field an undo step of its own. MathLive joins consecutive edits
+ * that insert the same kind of atom into one step (typed letters and a symbol after them are all
+ * letters to it), so undoing a conversion would take the letters and digits typed before it along.
+ * → NOTE: MathLive has no command for this. A command that changes only the selection ends the step
+ *   (mathlive.mjs, `perform`: `stopCoalescingUndo`), and `nextSuggestion` is one that moves nothing in
+ *   maths (in LaTeX entry it would cycle the suggestions: the conversions never run there).
+ * @param field - a field in maths
+ */
+const endUndoStep = (field: MathfieldElement) => field.executeCommand('nextSuggestion')
+
+/**
+ * @description Whether what was typed since the last boundary comes right after a `$` in the field (a
+ * `$name`, which never converts). Read from the field, not the keys: a Backspace may have taken the `$` away.
+ * @param field - the field
+ * @param run - the letters and digits typed since the last boundary, just before the caret
+ */
+function afterDollar(field: MathfieldElement, run: string): boolean {
+	const start = field.position - run.length
+	return start > 0 && field.getValue(start - 1, start, 'latex') === '\\$'
 }
 
 /** Whether a key ends a word: a space or any character but a letter or a digit. */
@@ -170,14 +194,12 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	// word after a space) from `xelem`, and `x != 0` from `x!=`.
 	/** The letters and digits typed since the last boundary. */
 	let run = ''
-	/** The run follows a `$` (a `$name`): it never converts. */
-	let afterDollar = false
 	/** The last key and the one before it, for `!=`. */
 	let previous = ''
 	let beforePrevious = ''
 	let pause: ReturnType<typeof setTimeout> | undefined
 	const convert = () => {
-		const latex = afterDollar ? null : convertWord(field, wordOf(run), words)
+		const latex = afterDollar(field, run) ? null : convertWord(field, wordOf(run), words)
 		run = ''
 		return latex
 	}
@@ -193,15 +215,8 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			const afterBang = previous === '!' ? beforePrevious : null
 			beforePrevious = previous
 			previous = key
-			// Before the modifier keys below: a `$` may need AltGr (which reports Ctrl and Alt on Windows).
-			if (key === '$') {
+			if (isShortcut(event)) {
 				run = ''
-				afterDollar = true
-				return
-			}
-			if (event.ctrlKey || event.metaKey || event.altKey) {
-				run = ''
-				afterDollar = false
 				return
 			}
 			if (/^[a-zA-Z0-9]$/.test(key)) {
@@ -218,7 +233,6 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 			}
 			if (!isBoundary(key)) {
 				run = ''
-				afterDollar = false
 				return
 			}
 			const notEqualTyped = key === '=' && notEqual !== null && afterBang !== null && !operandKey.test(afterBang)
@@ -226,11 +240,9 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 				event.preventDefault()
 				event.stopPropagation()
 				run = ''
-				afterDollar = false
 				return
 			}
 			const latex = convert()
-			afterDollar = false
 			if (latex?.includes('#?') && key === ' ') {
 				event.preventDefault()
 				event.stopPropagation()

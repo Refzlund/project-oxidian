@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from './test-dom'
 
 useTestDom()
 const { configureClipboard, copiedText, pastedMaths } = await import('./clipboard')
-const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
+const { body, editor, fieldsOf, keyInField, keyInNote, pressInField, runtime, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
 /** The fields a test made, taken off the page after it. */
@@ -213,6 +213,37 @@ describe('in a note', () => {
 		// Not undone either (as a conversion is): that would take the whole paste.
 		await keyInField(field, 'Backspace')
 		expect(view.state.doc.toString()).toBe('Area $x+aby$ now')
+		view.destroy()
+	})
+
+	test('Backspace after MathLive’s own paste of LaTeX deletes its last character; also pasted with Ctrl+V', async () => {
+		for (const withKeys of [false, true]) {
+			const view = editor('Area $x$| now')
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, '+ab')
+			// Ctrl+V goes down before the paste, and comes up only after it.
+			if (withKeys) pressInField(field, 'v', { ctrlKey: true })
+			clipboardEvent(field, 'paste', clipboardOf({ 'text/plain': '\\alpha+\\beta' }))
+			await settle()
+			expect(view.state.doc.toString()).toBe('Area $x+ab\\alpha+\\beta$ now')
+			await keyInField(field, 'Backspace')
+			expect([withKeys, view.state.doc.toString()]).toEqual([withKeys, 'Area $x+ab\\alpha+$ now'])
+			view.destroy()
+		}
+	})
+
+	test('MathML pasted with the caret in text is maths; plain text there stays text', async () => {
+		const view = editor('Area $x+\\text{ab}$| now')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.position = 3
+		expect(field.mode).toBe('text')
+		clipboardEvent(field, 'paste', clipboardOf({ 'text/plain': '<math><msqrt><mi>y</mi></msqrt></math>' }))
+		await settle()
+		const note = view.state.doc.toString()
+		expect(note).toContain('\\sqrt{y}')
+		expect(note).not.toContain('textbackslash')
 		view.destroy()
 	})
 

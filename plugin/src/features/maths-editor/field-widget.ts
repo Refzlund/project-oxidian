@@ -33,7 +33,7 @@
 import { redo, undo } from '@codemirror/commands'
 import { EditorSelection, MapMode, type ChangeDesc } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
-import type { InsertOptions, MathfieldElement } from 'mathlive'
+import type { MathfieldElement } from 'mathlive'
 import { noteLatex, withLineStarts, writtenIn } from './contexts'
 import type { FieldScope } from './field-scope'
 import { floatingPopover } from './floating-field'
@@ -66,10 +66,14 @@ export const fieldUserEvent = 'input.type.maths'
 interface FieldBinding {
 	field: MathfieldElement
 	/**
-	 * The last key pressed in the field, to tell a conversion (`>=` → `\ge`) from the key's own character;
-	 * '' after an insertion that no key made (`insertIntoField`), which is never a conversion.
+	 * The key being typed, to tell MathLive's own conversions (`>=` → `\ge`) from the key's own character:
+	 * set as it goes down, '' once MathLive has reported what it did for it (`keyDone`), and '' for a
+	 * shortcut (Ctrl+V). So what arrives with no key (MathLive's keyboard, a paste, a command) is never
+	 * taken for a conversion.
 	 */
 	lastKey: string
+	/** Oxidian's own conversion waiting for MathLive's report of it (`markConversion`): what it inserted. */
+	conversion: string | null
 	/** The last edit was a conversion: Backspace now undoes it. Cleared by any other key and by the note's value replacing the field's. */
 	converted: boolean
 	/**
@@ -99,7 +103,7 @@ interface HostState {
 
 const hostStates = new WeakMap<HTMLElement, HostState>()
 
-/** Each open field's state, by its field (for what reaches a field from outside: `commitField`, `insertIntoField`). */
+/** Each open field's state, by its field (for what reaches a field from outside: `commitField`, `markConversion`). */
 const bindings = new WeakMap<MathfieldElement, FieldBinding>()
 
 /** Fields whose focus is leaving and coming back at once (`refocusField`): that isn't leaving the formula. */
@@ -127,6 +131,17 @@ const modifierKeys = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'OS
  * @param key - the event's `key`
  */
 export const isModifierKey = (key: string): boolean => modifierKeys.has(key)
+
+/**
+ * @description Whether a key is a shortcut (with Ctrl, Cmd or Alt) rather than a character typed. AltGr,
+ * which types characters on most European keyboards (a Danish `{` or `$`), reaches a browser on Windows
+ * as Ctrl and Alt together, so that pair is a character.
+ * @param event - the key's event
+ */
+export function isShortcut(event: KeyboardEvent): boolean {
+	const altGr = (event.ctrlKey && event.altKey) || event.getModifierState?.('AltGraph')
+	return (event.ctrlKey || event.metaKey || event.altKey) && !altGr
+}
 
 /** Whether a field holds nothing but empty boxes. */
 const isEmpty = (field: MathfieldElement) => withoutPlaceholders(field.getValue('latex')).trim() === ''
@@ -346,33 +361,15 @@ export function fieldTarget(view: EditorView): FieldTarget | null {
 }
 
 /**
- * @description Makes the next edit of a field an undo step of its own. MathLive joins consecutive edits
- * that insert the same kind of atom into one step (typed letters and a symbol after them are all
- * letters to it), so undoing the later one would take the earlier ones with it.
- * → NOTE: MathLive has no command for this. A command that changes only the selection ends the step
- *   (mathlive.mjs, `perform`: `stopCoalescingUndo`), and `nextSuggestion` is one that moves nothing
- *   outside LaTeX entry, where it would cycle the suggestions instead (so it isn't run there).
- * @param field - the field
+ * @description Marks a word's conversion in a field as one, so Backspace right after it undoes it, as
+ * after MathLive's own: a word the pause converts has no key to tell it apart by. (`!=` needs no mark:
+ * its `=` key is down.) It counts once MathLive reports inserting `latex` (its `input`, sent later).
+ * @param field - the field (a field outside a note has nothing to mark)
+ * @param latex - what the conversion inserted, as given to `insert`
  */
-export function endUndoStep(field: MathfieldElement) {
-	if (field.mode !== 'latex') field.executeCommand('nextSuggestion')
-}
-
-/**
- * @description Inserts maths that no key typed (a palette pick, a paste) at a field's selection: its own
- * undo step, and never taken for a conversion (which Backspace would undo, taking the letters typed
- * before it along: see `endUndoStep`).
- * @param field - the field
- * @param latex - what to insert
- * @param options - MathLive's insert options
- * @returns whether MathLive inserted it
- */
-export function insertIntoField(field: MathfieldElement, latex: string, options: InsertOptions): boolean {
-	// MathLive sends the insertion's `input` later (`setTimeout`); until the next key, no key is its key.
+export function markConversion(field: MathfieldElement, latex: string) {
 	const binding = bindings.get(field)
-	if (binding) binding.lastKey = ''
-	endUndoStep(field)
-	return field.insert(latex, options)
+	if (binding) binding.conversion = latex
 }
 
 /**
@@ -596,7 +593,8 @@ function listenToHost(host: HTMLElement) {
 			// field's) is never reached and needs no reset.
 			const undoConversion = binding.converted && event.key === 'Backspace' && !event.ctrlKey && !event.metaKey && !event.altKey
 			binding.converted = false
-			binding.lastKey = event.key
+			// A shortcut types nothing: what it brings (Ctrl+V's paste) isn't its key's character.
+			binding.lastKey = isShortcut(event) ? '' : event.key
 			const history = historyKey(event, context.mac)
 			if (history) {
 				event.preventDefault()
@@ -667,12 +665,22 @@ function listenToHost(host: HTMLElement) {
  * @returns the field's state, for `HostState.binding`
  */
 function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
-	const binding: FieldBinding = { field, lastKey: '', converted: false, given: field.getValue('latex') }
+	const binding: FieldBinding = { field, lastKey: '', conversion: null, converted: false, given: field.getValue('latex') }
 	bindings.set(field, binding)
 	const hostState = () => hostStates.get(host)!
 	/** A field replaced or closed since keeps its listeners, which must then do nothing. */
 	const isOpen = () => hostState().binding === binding
 	const commit = () => isOpen() && commitField(hostState().view, host, field)
+	/**
+	 * A key let go: MathLive has handled it, and its report of what it did (`input`, from a `setTimeout`
+	 * queued as it handled the key) comes before a `setTimeout` queued now. After that, the key is done.
+	 */
+	const keyDone = (event: Event) => {
+		const { key } = event as KeyboardEvent
+		setTimeout(() => {
+			if (binding.lastKey === key) binding.lastKey = ''
+		}, 0)
+	}
 
 	// Written once MathLive has handled each keystroke, in the same task (see the file note).
 	const listenToSink = () => {
@@ -680,6 +688,7 @@ function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
 		if (!sink || boundSinks.has(sink)) return
 		boundSinks.add(sink)
 		for (const type of ['keydown', 'input', 'compositionend', 'paste', 'cut']) sink.addEventListener(type, commit)
+		sink.addEventListener('keyup', keyDone)
 	}
 	listenToSink()
 	field.addEventListener('mount', listenToSink)
@@ -687,9 +696,11 @@ function bindField(host: HTMLElement, field: MathfieldElement): FieldBinding {
 	field.addEventListener('input', (event) => {
 		if (!isOpen()) return
 		const { inputType, data } = event as InputEvent
-		// A key typed, and something other than its own character inserted: a conversion. (An insertion
-		// no key made, `insertIntoField`, has cleared `lastKey`.)
-		binding.converted = inputType === 'insertText' && !!data && binding.lastKey !== '' && data !== binding.lastKey
+		// Oxidian's conversion (`markConversion`), or a key whose own character isn't what MathLive inserted
+		// for it (its conversions). What no key typed has no `lastKey` (see `FieldBinding`).
+		const marked = binding.conversion !== null && data === binding.conversion
+		if (marked) binding.conversion = null
+		binding.converted = inputType === 'insertText' && !!data && (marked || (binding.lastKey !== '' && data !== binding.lastKey))
 		// Changes that didn't come through the keyboard (the phone's maths keyboard, commands) arrive only here.
 		commit()
 		// A taller or shorter formula changes its line's height.

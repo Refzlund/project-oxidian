@@ -12,10 +12,9 @@
 
 	→ KEY: MathLive hands each paste it will take to the field's own `paste` listeners first, as a
 	  cancellable event on the field (`ModeEditor.onPaste` in mathlive.mjs), after refusing a paste into a
-	  read-only field; cancelling it is how a paste is taken over here. In a `\text{…}`, MathLive's
-	  `insert` writes text whatever the format, so a paste there stays text. The paste is an undo step of
-	  its own and never taken for a conversion (`insertIntoField`), so Backspace after it deletes only
-	  its last character, not the letters typed before it.
+	  read-only field; cancelling it is how a paste is taken over here. MathLive's `insert` writes in the
+	  caret's mode unless told: MathML is maths wherever the caret is, so it is inserted as maths; plain
+	  text pasted in a `\text{…}` stays text.
 	→ GOTCHA: MathLive's export hook is reset when a field is mounted again (as its key bindings are), so
 	  it is set on every mount.
 	→ NOTE: plain text keeps MathLive's reading where it has `\`, `$` or braces: that is LaTeX, and
@@ -23,7 +22,6 @@
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { insertIntoField } from './field-widget'
 import { mathmlToLatex } from './mathml'
 import { writtenLatex } from './latex-edit'
 
@@ -85,6 +83,7 @@ export function configureClipboard(field: MathfieldElement) {
 		const paste = pastedMaths(data, new Parser())
 		if (!paste) return
 		event.preventDefault()
-		insertIntoField(field, paste.text, { format: paste.format, insertionMode: 'replaceSelection', selectionMode: 'placeholder' })
+		const asMaths = paste.format === 'latex' ? ({ mode: 'math' } as const) : {}
+		field.insert(paste.text, { format: paste.format, insertionMode: 'replaceSelection', selectionMode: 'placeholder', ...asMaths })
 	})
 }

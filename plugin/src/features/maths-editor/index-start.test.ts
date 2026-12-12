@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test'
 import { settle, useTestDom, window } from './test-dom'
 
 /*
@@ -32,14 +32,23 @@ const { paletteBarClass } = await import('./palette/palette-css')
 const { keyboardLayouts } = await import('./phone-keyboard')
 const { readingViewOrder } = await import('./reading-view')
 const { importMathLive } = await import('./test-dom')
-const { body, obsidianMaths, testStyles } = await import('./test-editor')
+const { body, fieldsOf, keyInNote, obsidianMaths, testStyles } = await import('./test-editor')
 type Extension = import('@codemirror/state').Extension
 
 /** What a test started, taken down after it. */
 const started: { dispose(): void }[] = []
+/** The pointer queries the stand-in `matchMedia` matches (none: a desktop with a mouse); others are happy-dom's. */
+const media = new Set<string>()
+const matchMedia = window.matchMedia
+;(window as unknown as { matchMedia: (query: string) => unknown }).matchMedia = (query) =>
+	query.includes('pointer') ? { matches: media.has(query) } : matchMedia.call(window, query)
 afterEach(() => {
 	for (const thing of started.splice(0)) thing.dispose()
-	Object.assign(Platform, { isMobile: undefined })
+	Object.assign(Platform, { isMobile: undefined, isPhone: undefined })
+	media.clear()
+})
+afterAll(() => {
+	;(window as unknown as { matchMedia: typeof matchMedia }).matchMedia = matchMedia
 })
 
 /** A plugin stand-in recording what the editor registers, with the settings the editor reads. */
@@ -58,7 +67,19 @@ function fakePlugin() {
 		registerEditorExtension: mock((_extension: Extension) => {}),
 		registerMarkdownPostProcessor: mock((_processor: (el: HTMLElement) => void, _sortOrder?: number) => {}),
 		registerEvent: mock((_event: unknown) => {}),
-		app: { workspace: { on: (name: string, handler: (...args: never[]) => void) => ({ name, handler }) }, scope: { app: true }, keymap: { scopes: [] as StandInScope[], pushScope(scope: StandInScope) { this.scopes.push(scope) }, popScope(scope: StandInScope) { this.scopes.splice(this.scopes.indexOf(scope), 1) } } }
+		app: {
+			workspace: { on: (name: string, handler: (...args: never[]) => void) => ({ name, handler }) },
+			scope: { app: true },
+			keymap: {
+				scopes: [] as StandInScope[],
+				pushScope(scope: StandInScope) {
+					this.scopes.push(scope)
+				},
+				popScope(scope: StandInScope) {
+					this.scopes.splice(this.scopes.indexOf(scope), 1)
+				}
+			}
+		}
 	}
 	started.push({ dispose: () => disposers.forEach((disposer) => disposer()) })
 	return { plugin, listeners }
@@ -71,6 +92,22 @@ async function start() {
 	const fake = fakePlugin()
 	startMathsEditor(fake.plugin as never, runtime, () => () => {})
 	return { ...fake, runtime }
+}
+
+/** A note in Live Preview with the editor's registered extensions, holding `doc` (the cursor at its end). */
+function noteWith(extensions: Extension, doc: string) {
+	const view = new EditorView({ state: EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [livePreview, obsidianMaths, extensions] }), parent: body() })
+	started.push({ dispose: () => view.destroy() })
+	return view
+}
+
+/** The keyboard policy of the field a started editor opens for a formula. */
+async function fieldPolicy() {
+	const { plugin } = await start()
+	const [[extensions]] = plugin.registerEditorExtension.mock.calls
+	const view = noteWith(extensions, 'Area $x$')
+	keyInNote(view, 'ArrowLeft')
+	return fieldsOf(view)[0].mathVirtualKeyboardPolicy
 }
 
 /** A field the started runtime makes, mounted. */
@@ -112,6 +149,34 @@ describe('starting the maths editor', () => {
 		expect(listeners.size).toBe(1)
 		view.destroy()
 		expect(listeners.size).toBe(0)
+	})
+
+	test('the palette shows only with its setting on (opt-in), and follows it as it changes', async () => {
+		const { plugin, listeners } = await start()
+		plugin.settings.data.math.palette = false
+		const [[extensions]] = plugin.registerEditorExtension.mock.calls
+		const view = noteWith(extensions, 'Area ')
+		const hidden = () => view.dom.querySelector(`.${paletteBarClass}`)!.classList.contains('is-hidden')
+		expect(hidden()).toBe(true)
+		plugin.settings.data.math.palette = true
+		for (const listener of listeners) listener()
+		expect(hidden()).toBe(false)
+		plugin.settings.data.math.palette = false
+		for (const listener of listeners) listener()
+		expect(hidden()).toBe(true)
+	})
+
+	test('a field shows the maths keyboard on a phone and with a finger for a pointer; not with a mouse', async () => {
+		expect(await fieldPolicy()).toBe('manual')
+		// A touch screen used with a mouse (a laptop's).
+		media.add('(any-pointer: coarse)')
+		expect(await fieldPolicy()).toBe('manual')
+		media.add('(pointer: coarse)')
+		expect(await fieldPolicy()).toBe('auto')
+		media.clear()
+		// A phone, even with a mouse plugged in.
+		Object.assign(Platform, { isPhone: true, isMobile: true })
+		expect(await fieldPolicy()).toBe('auto')
 	})
 
 	test('a field holds the hotkeys that would change the note, in a scope under the app’s, given back on unload', async () => {
@@ -182,5 +247,10 @@ describe('starting the maths editor', () => {
 		const disposers = plugin.register.mock.calls.map(([disposer]) => disposer)
 		for (const disposer of disposers) disposer()
 		expect(ours()).toBe(false)
+		// A touch screen that has a mouse now may lose it (a laptop folded into a tablet).
+		Object.assign(Platform, { isMobile: undefined })
+		media.add('(any-pointer: coarse)')
+		await start()
+		expect(ours()).toBe(true)
 	})
 })

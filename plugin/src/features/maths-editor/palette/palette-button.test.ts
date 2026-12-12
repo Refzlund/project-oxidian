@@ -230,6 +230,24 @@ describe('a pick from the palette', () => {
 		view.destroy()
 	})
 
+	test('a table cell of another note having the focus doesn’t take this note’s pick', async () => {
+		const view = withPalette('Area | now')
+		const other = withPalette('Other ')
+		const wrapper = other.dom.ownerDocument.createElement('div')
+		wrapper.className = 'table-cell-wrapper'
+		other.dom.appendChild(wrapper)
+		const cell = editor('a |', { parent: wrapper })
+		cell.focus()
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area $\\frac{}{}$ now')
+		expect(cell.state.doc.toString()).toBe('a ')
+		cell.destroy()
+		other.destroy()
+		view.destroy()
+	})
+
 	test('every item, written into a note, is a formula the editor takes over (nothing in it a field would lose)', () => {
 		for (const item of paletteGroups.flatMap((group) => group.items)) {
 			const view = withPalette('Area | now')
