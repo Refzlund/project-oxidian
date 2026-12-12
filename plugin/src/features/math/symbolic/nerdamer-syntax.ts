@@ -52,7 +52,11 @@ const toNerdamer: Readonly<Record<string, string>> = {
 	LN: 'log',
 	EXP: 'exp',
 	SQRT: 'sqrt',
-	ABS: 'abs'
+	ABS: 'abs',
+	// The calculus functions' answers hold these (D(ABS($x)) is SIGN($x), ∫ e^(-x²) has ERF), and must cross
+	// again when an answer is worked with. One argument each: Sheets' two-argument ERF stays out.
+	SIGN: 'sign',
+	ERF: 'erf'
 }
 
 /** How many arguments each function written by hand takes: LOG's base is optional. */
@@ -204,11 +208,17 @@ function constantText(value: Scalar): string {
 	──────────────────────────────
 */
 
+/** nerdamer answered something Oxidian can't read back (`Si(x)`, a list): a caller may take it as no answer. */
+export class UnreadableAnswer extends Error {}
+
 /** nerdamer's names for the functions that come back, and the note name each is read as. */
 const fromNerdamer: Readonly<Record<string, string>> = {
 	...Object.fromEntries(Object.entries(toNerdamer).map(([note, nerd]) => [nerd, note])),
 	// nerdamer writes Euler's number as a power of `e` (read below), but `exp` can come back too.
-	exp: 'EXP'
+	exp: 'EXP',
+	// PRODUCTOF($k, $k, 1, $n) is FACT($n). Read back only: FACT doesn't cross, as nerdamer's `fact` of a
+	// fraction is Γ(x + 1) where Sheets' FACT truncates.
+	fact: 'FACT'
 }
 
 /** One token of nerdamer's answer. */
@@ -224,7 +234,7 @@ function tokens(text: string): Token[] {
 		const match = pattern.exec(text)
 		if (!match) {
 			if (/^\s*$/.test(text.slice(at))) break
-			throw new Error(`nerdamer answered ${text}, which Oxidian can't read.`)
+			throw new UnreadableAnswer(`nerdamer answered ${text}, which Oxidian can't read.`)
 		}
 		if (match[1] !== undefined) found.push({ kind: 'number', text: match[1] })
 		else if (match[2] !== undefined) found.push({ kind: 'name', text: match[2] })
@@ -239,7 +249,7 @@ function tokens(text: string): Token[] {
  * `EXP(1)`, `pi` as `PI()`, `i` as the imaginary unit, nerdamer's functions under their note names. Whole
  * numbers stay exact past 2^53; a decimal is a float; `5/6` stays a division (`arrange.ts` folds it).
  * @param names - the names `writeNerdamer` gave for `v0`, `v1`…
- * @throws Error when the answer holds something Oxidian can't read (a vector, an unknown function, `Infinity`)
+ * @throws UnreadableAnswer when the answer holds something Oxidian can't read (a vector, an unknown function, `Infinity`)
  * @example readNerdamer('(-3+v0)*(-2+v0)', ['x']) // the tree of ($x - 3)($x - 2), as nerdamer orders it
  */
 export function readNerdamer(text: string, names: readonly string[]): SymNode {
@@ -248,7 +258,7 @@ export function readNerdamer(text: string, names: readonly string[]): SymNode {
 	const peek = () => list[at]
 	const isSymbol = (symbol: string) => peek()?.kind === 'symbol' && peek()!.text === symbol
 	const expect = (symbol: string) => {
-		if (!isSymbol(symbol)) throw new Error(`nerdamer answered ${text}, which Oxidian can't read.`)
+		if (!isSymbol(symbol)) throw new UnreadableAnswer(`nerdamer answered ${text}, which Oxidian can't read.`)
 		at++
 	}
 
@@ -291,10 +301,10 @@ export function readNerdamer(text: string, names: readonly string[]): SymNode {
 	}
 	const atom = (): SymNode => {
 		const token = list[at++]
-		if (!token) throw new Error(`nerdamer answered ${text}, which Oxidian can't read.`)
+		if (!token) throw new UnreadableAnswer(`nerdamer answered ${text}, which Oxidian can't read.`)
 		if (token.kind === 'number') return { type: 'value', value: numberValue(token.text) }
 		if (token.kind === 'symbol') {
-			if (token.text !== '(') throw new Error(`nerdamer answered ${text}, which Oxidian can't read.`)
+			if (token.text !== '(') throw new UnreadableAnswer(`nerdamer answered ${text}, which Oxidian can't read.`)
 			const inner = sum()
 			expect(')')
 			return inner
@@ -311,14 +321,14 @@ export function readNerdamer(text: string, names: readonly string[]): SymNode {
 			}
 			expect(')')
 			const name = fromNerdamer[token.text]
-			if (!name) throw new Error(`nerdamer answered with ${token.text}(…), which Oxidian has no function for.`)
+			if (!name) throw new UnreadableAnswer(`nerdamer answered with ${token.text}(…), which Oxidian has no function for.`)
 			return { type: 'call', name, args }
 		}
 		return nameValue(token.text, names, text)
 	}
 
 	const tree = sum()
-	if (at !== list.length) throw new Error(`nerdamer answered ${text}, which Oxidian can't read.`)
+	if (at !== list.length) throw new UnreadableAnswer(`nerdamer answered ${text}, which Oxidian can't read.`)
 	return tree
 }
 
@@ -341,6 +351,6 @@ function nameValue(name: string, names: readonly string[], text: string): SymNod
 		case 'i':
 			return { type: 'value', value: complex(0, 1) }
 		default:
-			throw new Error(`nerdamer answered ${text}, with ${name}, which Oxidian can't read.`)
+			throw new UnreadableAnswer(`nerdamer answered ${text}, with ${name}, which Oxidian can't read.`)
 	}
 }

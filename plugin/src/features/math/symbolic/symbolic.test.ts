@@ -174,11 +174,14 @@ describe('the calling conventions', () => {
 		const byCall = (call: string) => shipped.filter((d) => d.call === call).map((d) => d.name).sort()
 		expect(byCall('thunks')).toEqual(['CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'])
 		// EXACTLY makes its argument's literals exact before working it out (`math/functions/exactly.ts`); the
-		// symbolic functions read unknowns (`math/functions/symbolic.ts`); the searches bind their variables in
-		// the trees (`math/functions/optimise.ts`); ODE and DSOLVE read their equations' D(…) as notation
-		// (`math/functions/differential.ts`).
-		expect(byCall('nodes')).toEqual(['CANCEL', 'COLLECT', 'CURVEFIT', 'DSOLVE', 'EXACTLY', 'EXPAND', 'FACTOR', 'FINDROOT', 'MAXIMIZE', 'MINIMIZE', 'ODE', 'SIMPLIFY', 'SUBS'])
-		expect(byCall('values').length).toBe(shipped.length - 19)
+		// symbolic functions (`math/functions/symbolic.ts`) and the calculus ones (`math/functions/calculus.ts`) read
+		// unknowns; the searches bind their variables in the trees (`math/functions/optimise.ts`); ODE and DSOLVE
+		// read their equations' D(…) as notation (`math/functions/differential.ts`).
+		const calculus = ['D', 'GRADIENT', 'HESSIAN', 'INTEGRAL', 'JACOBIAN', 'LIMIT', 'PRODUCTOF', 'SUMOF', 'TAYLOR']
+		const searches = ['CURVEFIT', 'FINDROOT', 'MAXIMIZE', 'MINIMIZE']
+		const differential = ['DSOLVE', 'ODE']
+		expect(byCall('nodes')).toEqual(['CANCEL', 'COLLECT', 'EXACTLY', 'EXPAND', 'FACTOR', 'SIMPLIFY', 'SUBS', ...searches, ...calculus, ...differential].sort())
+		expect(byCall('values').length).toBe(shipped.length - 28)
 	})
 })
 
