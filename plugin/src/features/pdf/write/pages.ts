@@ -368,13 +368,14 @@ export async function organisePages(bytes: Uint8Array, steps: OrganiseStep[], op
 	const originals = doc.getPages()
 	const outline = readOutline(doc)
 
-	// Sources of inserted pages, opened once each.
+	// Sources of inserted pages, opened once each. Their pages end up under the result's protection, which
+	// only a protected input kept protected has: an open result needs the person's say-so.
 	const sources = new Map<number, PDFDocument>()
+	const resultProtected = encryption.encrypted && Boolean(options.keepPassword)
 	for (const [i, step] of steps.entries()) {
 		if (step.kind !== 'insertFrom') continue
 		const source = await openForWrite(step.source, step.password)
-		// Its pages end up under the result's protection: an open result needs the person's say-so.
-		if (!options.keepPassword) requirePasswordChoice(source.encryption, { dropPassword: step.dropPassword }, 'A PDF to insert')
+		if (!resultProtected) requirePasswordChoice(source.encryption, { dropPassword: step.dropPassword }, 'A PDF to insert')
 		sources.set(i, source.doc)
 	}
 	const counts = Object.fromEntries([...sources].map(([i, source]) => [i, source.getPageCount()]))

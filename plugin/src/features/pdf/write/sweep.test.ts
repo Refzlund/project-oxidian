@@ -124,6 +124,8 @@ describe('a protected input with no word on its password', () => {
 		const locked = await corpusFile('encrypted')
 		const step = { kind: 'insertFrom' as const, before: null, source: locked.bytes, password: locked.password!.user }
 		await expect(organisePages(open.bytes, [step])).rejects.toThrow(PasswordChoiceError)
+		// `keepPassword` on an open file keeps nothing, so it is no say-so for the inserted pages.
+		await expect(organisePages(open.bytes, [step], { keepPassword: locked.password })).rejects.toThrow(PasswordChoiceError)
 		const result = await organisePages(open.bytes, [{ ...step, dropPassword: true }])
 		expect(await pagesOf(result.bytes)).toBe(open.pages + locked.pages)
 	}, 60_000)
