@@ -15,6 +15,7 @@ import { complexFunctions } from '../../../math/functions/complex'
 import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
 import { linearFunctions } from '../../../math/functions/linear'
+import { symbolicFunctions } from '../../../math/functions/symbolic'
 import { arrayFunctions } from './array'
 import { conditionalFunctions } from './conditional'
 import { convertFunctions } from './convert'
@@ -44,6 +45,7 @@ import { trigonometryFunctions } from './trigonometry'
 export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byName(
 	withExactImplementations([
 		...mathFunctions,
+		...symbolicFunctions,
 		...trigonometryFunctions,
 		...conditionalFunctions,
 		...statisticsFunctions,

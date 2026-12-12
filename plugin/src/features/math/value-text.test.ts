@@ -24,7 +24,7 @@ describe('how each kind is written', () => {
 		expect(noteText(dateValue(0.5625, 'time'))).toBe('13:30')
 		expect(noteText(solutions([-7, 7]))).toBe('-7, 7')
 		expect(noteText(interval(-2, 2))).toBe('INTERVAL(-2, 2)')
-		expect(noteText(expression(bin('+', bin('^', x, num(3)), bin('*', num(6), bin('^', x, num(2))))))).toBe('$x^3 + 6 * $x^2')
+		expect(noteText(expression(bin('+', bin('^', x, num(3)), bin('*', num(6), bin('^', x, num(2))))))).toBe('$x^3 + 6 $x^2')
 	})
 
 	test('an expression is bracketed exactly where the parser would read another tree', () => {
@@ -36,7 +36,7 @@ describe('how each kind is written', () => {
 		expect(text(bin('^', x, bin('^', x, num(2))))).toBe('$x^$x^2')
 		expect(text(bin('^', bin('^', x, num(2)), x))).toBe('($x^2)^$x')
 		expect(text(bin('/', x, num(exact(1n, 3n))))).toBe('$x / (1/3)')
-		expect(text(bin('*', num(complex(1, 1)), x))).toBe('(1 + 1i) * $x')
+		expect(text(bin('*', num(complex(1, 1)), x))).toBe('(1 + 1i) $x')
 		expect(text({ type: 'call', name: 'SIN', args: [bin('+', x, num(1))] })).toBe('SIN($x + 1)')
 	})
 
@@ -70,8 +70,8 @@ describe('how each kind is written', () => {
 
 	test('a written answer escapes each `$` the note would read as maths', () => {
 		const answer = expression(bin('*', x, x))
-		expect(insertText(answer, () => false)).toBe('$x * $x')
-		expect(insertText(answer, (before) => before.length > 0)).toBe('$x * \\$x')
+		expect(insertText(answer, () => false)).toBe('$x $x')
+		expect(insertText(answer, (before) => before.length > 0)).toBe('$x \\$x')
 		expect(insertText(exact(1n, 3n), () => true)).toBe('1/3')
 	})
 })
@@ -88,10 +88,10 @@ describe('cells', () => {
 
 	test('an expression with Markdown in it escapes what Markdown would read, so the cell shows it as written', () => {
 		const plain = expression(bin('*', x, x))
-		expect(cellDisplay(plain, undefined).text).toBe('$x * $x')
+		expect(cellDisplay(plain, undefined).text).toBe('$x $x')
 		// `$` would start inline maths, and `_` emphasis (`$_a + $b_`); escaped, each shows as itself.
 		const marked = expression(bin('*', { type: 'symbol', name: 'my_rate' }, x))
-		expect(cellDisplay(marked, undefined).text).toBe('\\$my\\_rate \\* \\$x')
+		expect(cellDisplay(marked, undefined).text).toBe('\\$my\\_rate \\$x')
 	})
 })
 
