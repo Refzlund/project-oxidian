@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view'
-import { foldThreads } from '@oxidian/comments/fold'
+import { foldThreads, type Thread } from '@oxidian/comments/fold'
 import { applyEdits, endsInsideCodeFence, readLines } from '@oxidian/comments/section'
 import { MarkdownView, type App, type Plugin, type TFile, type WorkspaceLeaf } from 'obsidian'
 import { threadOf } from '../../formatting/mark-tags'
@@ -129,12 +129,17 @@ export class ReadingHost implements CommentHost {
 		this.#frame = requestAnimationFrame(() => this.#measure())
 	}
 
+	/** The threads of the text last measured, read once per text (re-renders measure again with the same text). */
+	#looks: { text: string; looks: Map<string, Thread> } | null = null
+
 	#measure(): void {
 		const text = this.view.data
 		if (text !== this.#lastText) {
 			this.#lastText = text
 			this.#emit('text')
 		}
+		// A note without comments, with nothing drawn: nothing to measure (no layout read on each re-render).
+		if (!this.#views.length && !text.includes('oc-') && !text.includes('oxidian-comments')) return
 		const scroller = this.#scroller
 		const S = scroller.getBoundingClientRect()
 		const sizer = (scroller.querySelector('.markdown-preview-sizer') as HTMLElement | null) ?? scroller
@@ -149,7 +154,8 @@ export class ReadingHost implements CommentHost {
 		this.layers.content.style.left = `${left}px`
 		this.layers.content.style.width = `${width}px`
 
-		const looks = new Map(foldThreads(readLines(text)).map((thread) => [thread.id, thread]))
+		if (this.#looks?.text !== text) this.#looks = { text, looks: new Map(foldThreads(readLines(text)).map((thread) => [thread.id, thread])) }
+		const { looks } = this.#looks
 		const settings = this.#ports.settings()
 		const seen = new Set<string>()
 		const views: AnchorView[] = []
@@ -192,6 +198,11 @@ export class ReadingHost implements CommentHost {
 
 	anchors(): readonly AnchorView[] {
 		return this.#views
+	}
+
+	/** The gutter column's width, as last measured. */
+	contentWidth(): number {
+		return this.#column.width
 	}
 
 	subscribe(changed: (what: 'text' | 'layout') => void): () => void {

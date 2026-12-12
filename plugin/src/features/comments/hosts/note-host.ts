@@ -11,7 +11,7 @@ import type { TextEdit } from '../../sync/editor-binding'
 import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../host'
 import { sectionBeforePaste } from './note-clipboard'
 import { commentsWriteGate, noteStateRefusal } from './note-refusal'
-import { anchorField, anchorInsertions, anchorRemovals, commentRefusal, commentSpecs, type AnchorMap } from './note-anchor'
+import { anchorField, anchorInsertions, anchorRemovals, commentRefusal, commentSpecs, commentsPresent, type AnchorMap } from './note-anchor'
 
 /*
 	──────────────────────────────
@@ -75,11 +75,18 @@ interface ThreadLook {
 const looksOf = (text: string): ReadonlyMap<string, ThreadLook> =>
 	new Map(foldThreads(readLines(text)).map((thread) => [thread.id, { by: thread.by, name: thread.name, resolved: thread.resolved }]))
 
-/** The threads' looks, read again only when an edit reaches the sections at the note's end (or could make one). */
-const threadLooks = StateField.define<ReadonlyMap<string, ThreadLook>>({
-	create: (state) => looksOf(state.doc.toString()),
+/** A note without comments has no looks: one map, so nothing that compares it redraws. */
+const NO_LOOKS: ReadonlyMap<string, ThreadLook> = new Map()
+
+/**
+ * The threads' looks, read again only when an edit reaches the sections at the note's end (or could make one).
+ * A note without comments (`commentsPresent`) is never read.
+ */
+export const threadLooks = StateField.define<ReadonlyMap<string, ThreadLook>>({
+	create: (state) => (state.field(commentsPresent) ? looksOf(state.doc.toString()) : NO_LOOKS),
 	update(looks, tr) {
 		if (!tr.docChanged) return looks
+		if (!tr.state.field(commentsPresent)) return NO_LOOKS
 		const watch = noteTail(tr.startState)?.from ?? tr.startState.doc.length
 		let reread = false
 		tr.changes.iterChanges((_fromA, toA, _fromB, _toB, inserted) => {
@@ -248,16 +255,19 @@ export class NoteHost implements CommentHost {
 		this.measure()
 	}
 
-	/** Follows the editor: text changes, spots mapped, and a new measure when anything moved. */
+	/**
+	 * Follows the editor: text changes, spots mapped, and a new measure when anything moved. A note without
+	 * comments, no draft open and nothing drawn is left alone: no text copied, nothing measured (`draftOf` measures).
+	 */
 	update(update: ViewUpdate): void {
-		if (update.docChanged) {
-			for (const spot of this.#spots) {
-				spot.from = update.changes.mapPos(spot.from, 1)
-				spot.to = Math.max(spot.from, update.changes.mapPos(spot.to, -1))
-			}
-			this.#emit('text')
+		for (const spot of this.#spots) {
+			spot.from = update.changes.mapPos(spot.from, 1)
+			spot.to = Math.max(spot.from, update.changes.mapPos(spot.to, -1))
 		}
 		const refreshed = update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshComments)))
+		const involved = update.startState.field(commentsPresent) || update.state.field(commentsPresent)
+		if (!involved && !this.#spots.size && !this.#views.length && !refreshed) return
+		if (update.docChanged) this.#emit('text')
 		if (update.docChanged || update.viewportChanged || update.geometryChanged || update.heightChanged || refreshed) this.measure()
 	}
 
@@ -348,6 +358,11 @@ export class NoteHost implements CommentHost {
 		return this.#views
 	}
 
+	/** The gutter column's width, as the editor's measure cycle last found it (no layout read here). */
+	contentWidth(): number {
+		return this.#column.width
+	}
+
 	subscribe(changed: (what: 'text' | 'layout') => void): () => void {
 		this.#listeners.add(changed)
 		return () => this.#listeners.delete(changed)
@@ -378,6 +393,8 @@ export class NoteHost implements CommentHost {
 		this.#spots.add(spot)
 		// (Abandoned drafts aren't told apart from open ones: the oldest go once there are many.)
 		if (this.#spots.size > 16) this.#spots.delete(this.#spots.values().next().value!)
+		// (A note without comments isn't measured while typing: the column is measured now, for the card.)
+		this.measure()
 		return { at: { x: 0, y: this.#contentY(from) }, spot }
 	}
 
@@ -565,6 +582,7 @@ export function noteComments(services: NoteCommentsServices): Extension {
 	})
 
 	return [
+		commentsPresent,
 		anchorField,
 		threadLooks,
 		emphasisField,

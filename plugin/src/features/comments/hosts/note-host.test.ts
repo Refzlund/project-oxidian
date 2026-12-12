@@ -50,7 +50,8 @@ const { formattingExtension } = await import('../../formatting/live-preview')
 const { markNotation } = await import('../../formatting/format-section')
 const { commentThreadAction, threadButtonState } = await import('../../formatting/format-bar')
 const { writeUntrackedTo } = await import('../../sync/editor-binding')
-const { addComment, canAddComment, noteComments, noteHostOf } = await import('./note-host')
+const { addComment, anchorsOf, canAddComment, noteComments, noteHostOf, threadLooks } = await import('./note-host')
+const { commentsPresent } = await import('./note-anchor')
 type NoteHost = import('./note-host').NoteHost
 type View = InstanceType<typeof EditorView>
 
@@ -163,6 +164,57 @@ describe('adding a comment', () => {
 		expect(told).toHaveLength(4)
 		select(view, 'text')
 		expect(canAddComment(view, defaultSettings.comments)).toBe(true)
+		view.destroy()
+	})
+})
+
+describe('typing in a note', () => {
+	/** Types `count` characters one keystroke at a time; resolves once the editor has measured. */
+	async function typeKeys(view: View, count: number) {
+		for (let i = 0; i < count; i++) typeAtFirstLineEnd(view, 'x')
+		await new Promise((resolve) => setTimeout(resolve, 20))
+	}
+
+	test('without comments: no text copied, no anchor scan, no measure, nothing redrawn per keystroke', async () => {
+		const { view } = noteEditor('A note with no comments at all.\n\nMore text.')
+		const host = await hostOf(view)
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		const events: string[] = []
+		host.subscribe((what) => void events.push(what))
+		const looks = view.state.field(threadLooks)
+		const anchors = anchorsOf(view.state)
+
+		await typeKeys(view, 20)
+		expect(view.state.field(commentsPresent)).toBe(false)
+		expect(events).toEqual([])
+		// The same objects: nothing was read again, and the highlight has nothing to redraw.
+		expect(view.state.field(threadLooks)).toBe(looks)
+		expect(anchorsOf(view.state)).toBe(anchors)
+		view.destroy()
+	})
+
+	test('with comments: each keystroke still reports the text and measures', async () => {
+		const T = 'k3a9x2m1'
+		const section = `\n\n<!-- oxidian-comments\n{"id":"${T}","type":"thread","by":"p1","name":"Ada","at":"2026-12-12T10:00:00.000Z"}\n{"id":"m0000001","type":"message","thread":"${T}","by":"p1","name":"Ada","at":"2026-12-12T10:00:00.000Z","text":"Look"}\n-->\n`
+		const { view } = noteEditor(`Some <oc-${T}>words</oc-${T}> here${section}`)
+		const host = await hostOf(view)
+		const events: string[] = []
+		host.subscribe((what) => void events.push(what))
+		await typeKeys(view, 3)
+		expect(events.filter((what) => what === 'text')).toHaveLength(3)
+		expect(events).toContain('layout')
+		view.destroy()
+	})
+
+	test('typing a mark, or deleting the last one, is noticed without reading the note per keystroke', () => {
+		const { view } = noteEditor('Plain text')
+		expect(view.state.field(commentsPresent)).toBe(false)
+		typeAtFirstLineEnd(view, ' <o')
+		typeAtFirstLineEnd(view, 'c-')
+		expect(view.state.field(commentsPresent)).toBe(true)
+		const at = view.state.doc.toString().indexOf('oc-')
+		view.dispatch({ changes: { from: at, to: at + 3 } })
+		expect(view.state.field(commentsPresent)).toBe(false)
 		view.destroy()
 	})
 })

@@ -64,7 +64,7 @@ export class PaneComments {
 	/** The content layer's width: the free width of a gutter column. Reactive on the host's layout events. */
 	get width(): number {
 		this.#tick()
-		return this.host.layers.content.clientWidth
+		return this.host.contentWidth?.() ?? this.host.layers.content.clientWidth
 	}
 
 	/** Why comments can't be written here now, or null. Reactive on the host's events and the build gate. */
