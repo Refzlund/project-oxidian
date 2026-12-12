@@ -47,6 +47,16 @@ describe('sampling a 3D plot', () => {
 		expect(sampleSpace(figure('z = 1 / ($x^2 + $y^2)\nz from 0 to 50')).box.z).toEqual([0, 50])
 	})
 
+	test('a slow 3D curve gets fewer samples within the time', () => {
+		let ms = 0
+		const f = figure('x = COS($t)\ny = SIN($t)\nz = $t')
+		const slow = { ...f, curves: f.curves.map((c) => ({ ...c, point3: (t: number) => ((ms += 10), c.point3!(t)) })) }
+		const limit = new WorkLimit(300, () => ms)
+		const sample = sampleSpace(slow, limit)
+		expect(sample.curves[0].points.length).toBeLessThan(60)
+		expect(limit.coarser).toBe(true)
+	})
+
 	test('a slow surface gets a coarser mesh within the time', () => {
 		let ms = 0
 		const f = figure('z = $x * $y')
@@ -59,7 +69,7 @@ describe('sampling a 3D plot', () => {
 })
 
 describe('laying a 3D plot out', () => {
-	test('quads and segments are drawn far to near', () => {
+	test('surfaces and curves are both drawn, in the same order every time', () => {
 		const f = figure('z = SIN($x) * COS($y)\nx = 5 * COS($t)\ny = 5 * SIN($t)\nz = 0')
 		const sample = sampleSpace(f)
 		for (const camera of [defaultCamera, { turn: 120, tilt: -30 }, { turn: 10, tilt: 80 }]) {
@@ -82,7 +92,20 @@ describe('laying a 3D plot out', () => {
 		expect(lastOf({ turn: 0, tilt: -60 })).toBe(0)
 	})
 
-	test('turning never zooms: the box fits the plot at every angle', () => {
+	test('turning never zooms: a vertical edge of the box is as long on screen at every turn', () => {
+		const f = figure('z = $x + $y')
+		const sample = sampleSpace(f)
+		const verticals = (camera: Camera) =>
+			layoutSpace(sample, f, camera, box)
+				.lines.filter((l) => l.edge && Math.abs(l.x1 - l.x2) < 1e-6)
+				.map((l) => Math.abs(l.y1 - l.y2))
+		// (Not at a turn of 0 or 90, where the x or y edges are upright on screen too.)
+		const first = verticals({ turn: 10, tilt: 30 })
+		expect(first.length).toBeGreaterThan(0)
+		for (let turn = -170; turn < 180; turn += 25) for (const length of verticals({ turn, tilt: 30 })) expect(length).toBeCloseTo(first[0], 6)
+	})
+
+	test('the box fits the plot at every angle', () => {
 		const f = figure('z = $x + $y')
 		const sample = sampleSpace(f)
 		for (let turn = -180; turn < 180; turn += 30) {
@@ -129,7 +152,8 @@ describe('laying a 3D plot out', () => {
 		const f = figure('z = $x * $y\ntitle: Saddle')
 		const layout = layoutSpace(sampleSpace(f), f, defaultCamera, box)
 		expect(layout.title?.text).toBe('Saddle')
-		expect(describeSpace(layout, 'en-US')).toMatch(/^3D plot of z = \$x \* \$y, showing x from -10 to 10, y from -10 to 10, z from .* Turn it by dragging, or with the arrow keys\.$/)
+		expect(describeSpace(layout, 'en-US', true)).toMatch(/^3D plot of z = \$x \* \$y, showing x from -10 to 10, y from -10 to 10, z from .* Turn it by dragging, or with the arrow keys; Home puts it back\.$/)
+		expect(describeSpace(layout, 'en-US')).not.toContain('Turn')
 		const small = layoutSpace(sampleSpace(f), f, defaultCamera, { width: 50, height: 50 })
 		expect(small.message).toBe('Too small to draw.')
 		const none = figure('z = SQRT(-1 - $x^2)')
@@ -152,9 +176,23 @@ describe('a 3D plot on screen', () => {
 	})
 	afterAll(() => runes.remove())
 
+	test('turning re-projects the samples and never works a surface out again', () => {
+		let calls = 0
+		const f = figure('z = $x * $y')
+		const counted = { ...f, curves: f.curves.map((c) => ({ ...c, surface: (u: number, v: number) => (calls++, c.surface!(u, v)) })) }
+		const view = new SpaceView(() => ({ figure: counted, width: 500, height: 400, turnable: true }))
+		const before = view.layout.items.length
+		const sampled = calls
+		expect(sampled).toBeGreaterThan(0)
+		view.key('ArrowRight')
+		view.key('ArrowUp')
+		expect(view.layout.items.length).toBe(before)
+		expect(calls).toBe(sampled)
+	})
+
 	test('the arrow keys turn it and Home puts it back; other keys are left alone', () => {
 		const f = figure('z = $x * $y')
-		const view = new SpaceView(() => ({ figure: f, width: 500, height: 400 }))
+		const view = new SpaceView(() => ({ figure: f, width: 500, height: 400, turnable: true }))
 		expect(view.key('ArrowRight')).toBe(true)
 		expect(view.camera).toEqual({ turn: defaultCamera.turn + 10, tilt: defaultCamera.tilt })
 		expect(view.key('ArrowUp')).toBe(true)
@@ -167,7 +205,7 @@ describe('a 3D plot on screen', () => {
 	test('a tap shows the point under it; a drag turns the plot instead', () => {
 		const f = figure('z = $x * $y')
 		const view = new SpaceView(
-			() => ({ figure: f, width: 500, height: 400 }),
+			() => ({ figure: f, width: 500, height: 400, turnable: true }),
 			(flush) => flush()
 		)
 		const p = view.layout.points[Math.floor(view.layout.points.length / 2)]

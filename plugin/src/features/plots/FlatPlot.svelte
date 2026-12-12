@@ -83,9 +83,9 @@
 		<g clip-path={`url(#${uid}-clip)`}>
 			<!-- Heat maps, then regions, then fields' strokes, so every line is drawn over every shading. -->
 			{#each layout.curves as c (c.index)}
-				{#if c.cells.length}
+				{#if c.shades.length}
 					<g class="oxidian-plot-heat">
-						{#each c.cells as cell, i (i)}<rect x={cell.x} y={cell.y} width={cell.width} height={cell.height} fill={cell.color} />{/each}
+						{#each c.shades as shade, i (i)}<path d={shade.d} fill={shade.color} />{/each}
 					</g>
 				{/if}
 			{/each}
@@ -100,7 +100,7 @@
 			{/each}
 			{#each layout.curves as c (c.index)}
 				{#each c.labels as label, i (i)}
-					<text class="oxidian-plot-level" x={label.x} y={label.y} text-anchor="middle" dominant-baseline="central" fill={css(c.color)} stroke="var(--background-primary)" stroke-width="3" paint-order="stroke">{label.text}</text>
+					<text class="oxidian-plot-level" x={label.x} y={label.y} text-anchor="middle" dominant-baseline="central" font-size="10" fill={css(c.color)} stroke="var(--background-primary)" stroke-width="3" paint-order="stroke">{label.text}</text>
 				{/each}
 			{/each}
 		</g>
@@ -162,10 +162,3 @@
 		{/if}
 	{/if}
 </svg>
-
-<style>
-	/* (Smaller than tick text: a level is written on its line, and must not hide it.) */
-	.oxidian-plot-level {
-		font-size: 10px;
-	}
-</style>

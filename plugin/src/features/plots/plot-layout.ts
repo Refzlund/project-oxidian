@@ -29,7 +29,7 @@ import type { Mark } from './marks'
 import { defaultRanges, type PlotFigure } from './plot-model'
 import { evenSamples, robustSpan, sampleCurve, type PlanePoint } from './sampling'
 import { affordableGrid, contourSegments, gridSize, joinSegments, regionShapes, sampleGrid, type Grid } from './implicit'
-import { arrowPath, contourLevels, heatCells, rampStops, slopeDashes, solutionCurve, valueSpan, vectorArrows, type Frame } from './fields'
+import { affordableSpacing, arrowPath, contourLevels, heatCells, rampStops, slopeDashes, solutionCurve, valueSpan, vectorArrows, type Frame } from './fields'
 import { limitNotice, type WorkLimit } from './work-limit'
 
 /** A curve's sampled point, on screen and in the plane. */
@@ -44,13 +44,11 @@ export interface PlotPointMark {
 	values?: { name: string; value: number }[]
 }
 
-/** A heat map's cell, on screen. */
-export interface PlacedCell {
-	x: number
-	y: number
-	width: number
-	height: number
+/** A heat map's cells of one colour, on screen: one path of rectangles, so a map draws at most `heatSteps` elements. */
+export interface HeatShade {
 	color: string
+	/** Its cells, as SVG path data. */
+	d: string
 }
 
 /** One curve, placed. */
@@ -69,8 +67,8 @@ export interface CurveMark {
 	dashed: boolean
 	/** Short thin strokes drawn under its line: a vector field's arrows, a slope field's dashes; null for none. */
 	strokes: string | null
-	/** A heat map's coloured cells; empty for the others. */
-	cells: PlacedCell[]
+	/** A heat map's cells, one path per colour; empty for the others. */
+	shades: HeatShade[]
 	/** Text on the curve: a contour line's level. */
 	labels: TextMark[]
 	/** A heat map's sampled grid and colour span, for the value under the pointer; null for the others. */
@@ -227,7 +225,9 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 	layout.legend = layoutLegend(entries, area, 'bottom')
 	if (layout.legend.position === 'bottom') area = { ...area, height: area.height - layout.legend.rect.height - pad / 2 }
 	const firstHeat = figure.curves.findIndex((c) => c.kind === 'heatmap')
-	if (firstHeat >= 0 && area.width > colorBarRoom * 3) area = { ...area, width: area.width - colorBarRoom }
+	// (No colour bar where there is no room for it: a narrow plot reads its values from the tooltip.)
+	const barRoom = firstHeat >= 0 && area.width > colorBarRoom * 3
+	if (barRoom) area = { ...area, width: area.width - colorBarRoom }
 
 	const view = plotView(figure)
 	const top = area.y + fontSize / 2
@@ -282,7 +282,7 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 		toScreen: (p) => ({ x: xScale(p.x), y: yScale(p.y) }),
 		toPlane: (p) => ({ x: xScale.invert(p.x), y: yScale.invert(p.y) })
 	}
-	const blank = { fill: null, dashed: false, strokes: null, cells: [], labels: [], heat: null }
+	const blank = { fill: null, dashed: false, strokes: null, shades: [], labels: [], heat: null }
 	/** A curve's field sampled on its share of the grid (fewer cells when time is short). */
 	const gridOf = (field: NonNullable<PlotFigure['curves'][number]['field']>) => {
 		const size = options.limit ? affordableGrid(field, xDomain, yDomain, grid, options.limit, 1 / fieldsLeft) : grid
@@ -296,16 +296,18 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 		if (curve.kind === 'heatmap' && curve.field) {
 			const sampled = gridOf(curve.field)
 			const span = valueSpan(sampled.values)
-			const cells = span
-				? heatCells(sampled, span).map((cell) => {
-						const [x1, x2] = [xScale(cell.x), xScale(cell.x + cell.width)]
-						const [y1, y2] = [yScale(cell.y), yScale(cell.y + cell.height)]
-						// (A hair wider than the cell, so no seam of the background shows between neighbours.)
-						return { x: round(Math.min(x1, x2)), y: round(Math.min(y1, y2)), width: round(Math.abs(x2 - x1) + 0.5), height: round(Math.abs(y2 - y1) + 0.5), color: cell.color }
-					})
-				: []
-			layout.curves.push({ ...identity, ...blank, d: '', points: [], cells, heat: span ? { grid: sampled, span } : null })
-			if (index === firstHeat && span && area.width > 0) layout.colorBar = colorBarOf(span, plot, number)
+			const byColor = new Map<string, string[]>()
+			for (const cell of span ? heatCells(sampled, span) : []) {
+				const [x1, x2] = [xScale(cell.x), xScale(cell.x + cell.width)]
+				const [y1, y2] = [yScale(cell.y), yScale(cell.y + cell.height)]
+				// (A hair wider than the cell, so no seam of the background shows between neighbours.)
+				const [left, top] = [round(Math.min(x1, x2)), round(Math.min(y1, y2))]
+				const rect = `M${left} ${top}h${round(Math.abs(x2 - x1) + 0.5)}v${round(Math.abs(y2 - y1) + 0.5)}h${-round(Math.abs(x2 - x1) + 0.5)}Z`
+				byColor.set(cell.color, [...(byColor.get(cell.color) ?? []), rect])
+			}
+			const shades = [...byColor].map(([color, rects]) => ({ color, d: rects.join('') }))
+			layout.curves.push({ ...identity, ...blank, d: '', points: [], shades, heat: span ? { grid: sampled, span } : null })
+			if (index === firstHeat && span && barRoom) layout.colorBar = colorBarOf(span, plot, number)
 			return
 		}
 		if (curve.kind === 'contour' && curve.field) {
@@ -330,14 +332,18 @@ export function layoutPlot(figure: PlotFigure, options: PlotLayoutOptions): Plot
 			layout.curves.push({ ...identity, ...blank, d: pathOf(lines), points: lines.flat(), labels })
 			return
 		}
+		// (A field's share of the time left: the curves still to draw share it equally.)
+		const share = 1 / (figure.curves.length - index)
 		if (curve.kind === 'vectors' && curve.vector) {
-			const arrows = vectorArrows(curve.vector, frame)
+			const vector = curve.vector
+			const arrows = vectorArrows(vector, frame, affordableSpacing((p) => vector(p.x, p.y), frame, options.limit, share))
 			const points = arrows.map((a) => ({ x: (a.from.x + a.to.x) / 2, y: (a.from.y + a.to.y) / 2, dataX: a.at.x, dataY: a.at.y, values: [{ name: 'arrow x', value: a.vector.x }, { name: 'arrow y', value: a.vector.y }] }))
 			layout.curves.push({ ...identity, ...blank, d: '', points, strokes: arrows.map(arrowPath).join('') })
 			return
 		}
 		if (curve.kind === 'slopes' && curve.field) {
-			const dashes = slopeDashes(curve.field, frame)
+			const slope = curve.field
+			const dashes = slopeDashes(slope, frame, affordableSpacing((p) => slope(p.x, p.y), frame, options.limit, share / 2))
 			const r = round
 			const strokes = dashes.map((d) => `M${r(d.from.x)} ${r(d.from.y)}L${r(d.to.x)} ${r(d.to.y)}`).join('')
 			const lines = curve.through.map((start) => solutionCurve(curve.field!, start, { x: xDomain, y: yDomain }, plot.width, options.limit).map(toScreen))

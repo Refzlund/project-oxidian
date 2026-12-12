@@ -250,6 +250,13 @@ describe('3D and field plots on a sheet', () => {
 		expect(live.workbook.value('s1', 0, 1)).toBe(1)
 	})
 
+	test('a surface over $u and $v whose lines name only cells: $u in and $v in make it one', () => {
+		const spreadsheet = withPlot({ A1: '0', A2: '0', B1: '=A1', B2: '=A2', B3: '=A1 + A2' }, 'x = {{B1}}\ny = {{B2}}\nz = {{B3}}\n$u in A1\n$v in A2')
+		const parts = sheetPlotParts(source(spreadsheet), plotOf(spreadsheet))
+		expect(parts.problems).toEqual([])
+		expect(parts.figure.curves[0].surface!(1, 2)).toEqual({ x: 1, y: 2, z: 3 })
+	})
+
 	test('a heat map, contour plot or vector field reads cells and puts $x and $y in them too', () => {
 		const spreadsheet = withPlot({ A1: '0', A2: '0', B1: '=A1 - A2', C1: '5' }, 'heat {{B1}}\ncontour {{B1}} * {{C1}}\nvector {{B1}}, {{C1}}\n$x in A1\n$y in A2')
 		const parts = sheetPlotParts(source(spreadsheet), plotOf(spreadsheet))

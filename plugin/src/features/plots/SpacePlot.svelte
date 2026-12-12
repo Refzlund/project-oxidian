@@ -30,7 +30,7 @@
 	let { figure, width, height, mode }: Props = $props()
 
 	const uid = $props.id()
-	const view = new SpaceView(() => ({ figure, width, height }))
+	const view = new SpaceView(() => ({ figure, width, height, turnable: mode === 'interactive' }))
 	const layout = $derived(view.layout)
 	const plot = $derived(layout.plot)
 	const name = $derived(figure.title ?? '3D plot')
@@ -57,9 +57,11 @@
 		const { x, y } = svgPoint(e)
 		view.release(x, y)
 	}
-	/** A key on the focused plot: the arrows turn it, Home puts it back. */
+	/** A key on the focused plot: the arrows turn it, Home puts it back; those keys go no further (a drawing would move the plot). */
 	const key = (e: KeyboardEvent) => {
-		if (view.key(e.key)) e.preventDefault()
+		if (!view.key(e.key)) return
+		e.preventDefault()
+		e.stopPropagation()
 	}
 </script>
 
@@ -67,8 +69,6 @@
 	<text class={className} x={t.x} y={t.y} text-anchor={t.anchor} dominant-baseline="central" transform={turn(t)}>{t.text}</text>
 {/snippet}
 
-<!-- (Focusable when interactive, so the arrow keys can turn it; its description says so.) -->
-<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <svg
 	class={['oxidian-chart', 'oxidian-plot', 'oxidian-plot-space', `is-${mode}`]}
 	{width}
@@ -77,8 +77,6 @@
 	role="figure"
 	aria-label={name}
 	aria-describedby={`${uid}-desc`}
-	tabindex={mode === 'interactive' ? 0 : undefined}
-	onkeydown={mode === 'interactive' ? key : undefined}
 	xmlns="http://www.w3.org/2000/svg"
 >
 	<desc id={`${uid}-desc`}>{view.description}</desc>
@@ -113,10 +111,19 @@
 	</g>
 
 	{#if mode !== 'picture'}
-		<!-- The pointer: interactive, a drag turns the plot and a tap shows a point; hover only, presses go on to whatever holds it. (`can-zoom`, as a zoomable chart's: on a sheet, a double-click here puts the plot back rather than opening the editor.) -->
+		<!-- The pointer: interactive, a drag turns the plot and a tap shows a point; hover only, presses go on to whatever holds it.
+		     Interactive, it is also the focusable surface that takes the arrow keys (`application`, as a chart's
+		     is; a drawing focuses it when the plot is entered). `can-zoom`, as a zoomable chart's: on a sheet, a
+		     double-click here puts the plot back rather than opening the editor. -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<g
 			class={['oxidian-chart-surface', 'oxidian-plot-surface', { 'can-zoom': mode === 'interactive' }]}
-			aria-hidden="true"
+			role={mode === 'interactive' ? 'application' : undefined}
+			tabindex={mode === 'interactive' ? 0 : undefined}
+			aria-label={mode === 'interactive' ? `${name}, interactive` : undefined}
+			aria-roledescription={mode === 'interactive' ? '3D plot' : undefined}
+			aria-hidden={mode === 'interactive' ? undefined : 'true'}
+			onkeydown={mode === 'interactive' ? key : undefined}
 			onpointerdown={mode === 'interactive' ? press : undefined}
 			onpointermove={move}
 			onpointerup={mode === 'interactive' ? release : undefined}

@@ -8,8 +8,9 @@
 
 	→ KEY: no 3D library and no WebGL. A surface is a mesh of at most `maxSpaceCells` quads, drawn far to
 	  near (the painter's order, by each quad's middle), in its curve's colour shaded by how directly it
-	  faces a light beside the viewer. That is exact for one surface whose quads don't cross, and close
-	  enough for two that meet (a crossing shows as a ragged seam, a quad wide). It keeps the plot an SVG
+	  faces a light beside the viewer. Sorting by middles is right for most surfaces at most angles; where
+	  two surfaces cross, or one folds over itself (a torus seen edge-on), a quad can be drawn over one
+	  nearer to the viewer, which shows as a ragged seam a quad wide. It keeps the plot an SVG
 	  like every other: drawn in pictures of a drawing, sharp at any zoom, themed, and light on a phone.
 	→ KEY: the projection is ORTHOGRAPHIC, and its scale depends only on the box, not the angle (the box's
 	  corners all fit at every angle), so turning the plot never zooms it.
@@ -32,7 +33,7 @@ import type { TooltipContent } from '../charts/interaction'
 import { affordableGrid } from './implicit'
 import type { PlotFigure, SpacePoint } from './plot-model'
 import { robustSpan } from './sampling'
-import { limitNotice, type WorkLimit } from './work-limit'
+import { affordableCount, limitNotice, type WorkLimit } from './work-limit'
 
 /** The most mesh cells all a plot's surfaces get together. */
 export const maxSpaceCells = 2400
@@ -78,12 +79,13 @@ export interface SpaceSample {
 
 /**
  * Samples a 3D figure's surfaces and curves, and finds its box (see the header).
- * @param limit - the drawing's time; a slow surface gets a coarser mesh (and `limit.coarser` is set)
+ * @param limit - the drawing's time; a slow surface gets a coarser mesh, a slow curve fewer samples (and
+ *   `limit.coarser` is set)
  */
 export function sampleSpace(figure: PlotFigure, limit?: WorkLimit): SpaceSample {
 	const surfaceCount = figure.curves.filter((c) => c.surface).length
 	const side = Math.max(4, Math.floor(Math.sqrt(maxSpaceCells / Math.max(1, surfaceCount))))
-	let left = surfaceCount
+	let left = figure.curves.filter((c) => c.surface || c.point3).length
 	const surfaces: SampledSurface[] = []
 	const curves: SampledSpaceCurve[] = []
 	figure.curves.forEach((curve, index) => {
@@ -100,8 +102,12 @@ export function sampleSpace(figure: PlotFigure, limit?: WorkLimit): SpaceSample 
 			surfaces.push({ curve: index, cols: size.cols, rows: size.rows, points })
 		} else if (curve.point3) {
 			const [t0, t1] = curve.range
+			const at = curve.point3
+			const tOf = (k: number, count: number) => t0 + ((t1 - t0) * k) / (count - 1)
+			const count = limit ? affordableCount((k) => at(tOf(k, spaceCurveSamples)), spaceCurveSamples, limit, 1 / left) : spaceCurveSamples
+			left--
 			const points: (SpacePoint | null)[] = []
-			for (let k = 0; k < spaceCurveSamples; k++) points.push(finite(curve.point3(t0 + ((t1 - t0) * k) / (spaceCurveSamples - 1))))
+			for (let k = 0; k < count; k++) points.push(finite(at(tOf(k, count))))
 			curves.push({ curve: index, points })
 		}
 	})
@@ -309,7 +315,7 @@ export function layoutSpace(sample: SpaceSample, figure: PlotFigure, camera: Cam
 }
 
 /**
- * How lit a quad is, from 0.35 to 1: by how directly it faces a light above and to the left of the viewer,
+ * How lit a quad is, from 0.3 to 1: by how directly it faces a light above and to the left of the viewer,
  * either side of it (a surface seen from below is lit too).
  */
 function lightOf(a: SpacePoint, b: SpacePoint, c: SpacePoint, d: SpacePoint, cosT: number, sinT: number, cosE: number, sinE: number): number {
@@ -423,12 +429,15 @@ export function spaceTooltip(layout: SpaceLayout, hit: SpacePointMark, locale?: 
 	}
 }
 
-/** A 3D plot in words, for screen readers: what it draws, its box, and how to turn it. */
-export function describeSpace(layout: SpaceLayout, locale?: string): string {
+/**
+ * A 3D plot in words, for screen readers: what it draws, its box, and (where it can be) how to turn it.
+ * @param turnable - whether this plot turns (interactive), so the words say how
+ */
+export function describeSpace(layout: SpaceLayout, locale?: string, turnable = false): string {
 	if (layout.message) return `A 3D plot. ${layout.message}`
 	const value = (v: number) => formatNumber(v, 4, locale)
 	const span = (axis: 'x' | 'y' | 'z') => `${axis} from ${value(layout.box[axis][0])} to ${value(layout.box[axis][1])}`
-	return `3D plot of ${layout.labels.join('; ')}, showing ${span('x')}, ${span('y')}, ${span('z')}. Turn it by dragging, or with the arrow keys.${layout.notice ? ` ${layout.notice}` : ''}`
+	return `3D plot of ${layout.labels.join('; ')}, showing ${span('x')}, ${span('y')}, ${span('z')}.${turnable ? ' Turn it by dragging, or with the arrow keys; Home puts it back.' : ''}${layout.notice ? ` ${layout.notice}` : ''}`
 }
 
 /**

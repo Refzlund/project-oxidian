@@ -21,7 +21,7 @@
 import { ticks } from 'd3-array'
 import type { Grid, PlaneFunction } from './implicit'
 import { robustSpan, type PlanePoint } from './sampling'
-import type { WorkLimit } from './work-limit'
+import { affordableCount, type WorkLimit } from './work-limit'
 
 /** The ramp's colours, evenly spaced from its low end to its high end (viridis, at nine stops). */
 export const rampStops = ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'] as const
@@ -117,15 +117,31 @@ export interface Frame {
 /** How far apart a field's arrows or dashes are, px. */
 export const fieldSpacing = 36
 
-/** The points of the plane a field is drawn at: the centres of `fieldSpacing` px cells over the frame. */
-export function fieldPoints(frame: Frame): PlanePoint[] {
-	const cols = Math.max(2, Math.round(frame.width / fieldSpacing))
-	const rows = Math.max(2, Math.round(frame.height / fieldSpacing))
+/**
+ * The points of the plane a field is drawn at: the centres of `spacing` px cells over the frame.
+ * @param spacing - px between them (`fieldSpacing`, or more for a field too slow to work out in time)
+ */
+export function fieldPoints(frame: Frame, spacing = fieldSpacing): PlanePoint[] {
+	const cols = Math.max(2, Math.round(frame.width / spacing))
+	const rows = Math.max(2, Math.round(frame.height / spacing))
 	const points: PlanePoint[] = []
 	for (let j = 0; j < rows; j++) {
 		for (let i = 0; i < cols; i++) points.push(frame.toPlane({ x: frame.x + ((i + 0.5) * frame.width) / cols, y: frame.y + ((j + 0.5) * frame.height) / rows }))
 	}
 	return points
+}
+
+/**
+ * The spacing a field's points can have in the time left: `fieldSpacing`, or wider for a field too slow
+ * to work out at every point (`limit.coarser` is then set).
+ * @param probe - works the field out at a point, for timing
+ * @param share - the part of the time left this field may use
+ */
+export function affordableSpacing(probe: (p: PlanePoint) => void, frame: Frame, limit: WorkLimit | undefined, share: number): number {
+	if (!limit) return fieldSpacing
+	const points = fieldPoints(frame)
+	const count = affordableCount((k) => probe(points[k % points.length]), points.length, limit, share)
+	return count >= points.length ? fieldSpacing : fieldSpacing * Math.sqrt(points.length / count)
 }
 
 /** One arrow of a vector field: where it starts and ends on screen, and the vector it stands for. */
@@ -141,10 +157,11 @@ export interface Arrow {
  * A vector field's arrows, one per field point where the vector is defined and not zero. The longest is
  * 90 % of the spacing and the others are shorter in proportion, so a field's strength reads at a glance.
  * @param vector - the arrow at a point of the plane, in the plane's units
+ * @param spacing - px between arrows (`affordableSpacing`)
  */
-export function vectorArrows(vector: (x: number, y: number) => PlanePoint | null, frame: Frame): Arrow[] {
+export function vectorArrows(vector: (x: number, y: number) => PlanePoint | null, frame: Frame, spacing = fieldSpacing): Arrow[] {
 	const found: { at: PlanePoint; vector: PlanePoint; screen: PlanePoint }[] = []
-	for (const at of fieldPoints(frame)) {
+	for (const at of fieldPoints(frame, spacing)) {
 		const v = vector(at.x, at.y)
 		if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y) || (v.x === 0 && v.y === 0)) continue
 		// (Its direction on screen: the plane's units can differ between the axes.)
@@ -154,7 +171,7 @@ export function vectorArrows(vector: (x: number, y: number) => PlanePoint | null
 	}
 	const longest = Math.max(0, ...found.map((f) => Math.hypot(f.screen.x, f.screen.y)))
 	if (!(longest > 0) || !Number.isFinite(longest)) return []
-	const scale = (fieldSpacing * 0.9) / longest
+	const scale = (spacing * 0.9) / longest
 	return found.map((f) => {
 		const centre = frame.toScreen(f.at)
 		const half = { x: (f.screen.x * scale) / 2, y: (f.screen.y * scale) / 2 }
@@ -189,14 +206,15 @@ export interface Dash {
  * A slope field's dashes, one per field point where the slope is defined, each 60 % of the spacing long on
  * screen, centred on its point.
  * @param slope - dy/dx at a point of the plane
+ * @param spacing - px between dashes (`affordableSpacing`)
  */
-export function slopeDashes(slope: PlaneFunction, frame: Frame): Dash[] {
+export function slopeDashes(slope: PlaneFunction, frame: Frame, spacing = fieldSpacing): Dash[] {
 	// (Screen px per unit of the plane along each axis; y's is negative, screen y running down.)
 	const origin = frame.toScreen({ x: 0, y: 0 })
 	const perX = frame.toScreen({ x: 1, y: 0 }).x - origin.x
 	const perY = frame.toScreen({ x: 0, y: 1 }).y - origin.y
 	const dashes: Dash[] = []
-	for (const at of fieldPoints(frame)) {
+	for (const at of fieldPoints(frame, spacing)) {
 		const m = slope(at.x, at.y)
 		if (m === null || !Number.isFinite(m)) continue
 		// (The slope's direction on screen: one unit along x, and m along y.)
@@ -204,7 +222,7 @@ export function slopeDashes(slope: PlaneFunction, frame: Frame): Dash[] {
 		const dy = m * perY
 		const length = Math.hypot(dx, dy)
 		if (!(length > 0) || !Number.isFinite(length)) continue
-		const half = (fieldSpacing * 0.3) / length
+		const half = (spacing * 0.3) / length
 		const centre = frame.toScreen(at)
 		dashes.push({ from: { x: centre.x - dx * half, y: centre.y - dy * half }, to: { x: centre.x + dx * half, y: centre.y + dy * half }, at, slope: m })
 	}

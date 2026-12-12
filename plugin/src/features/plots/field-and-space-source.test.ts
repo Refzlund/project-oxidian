@@ -34,9 +34,10 @@ describe('reading field and 3D lines', () => {
 		expect(spec.view.z).toEqual({ from: '-1', to: '1', line: 4 })
 	})
 
-	test('a z = … after a line other than a parametric pair is a surface of its own', () => {
-		const spec = parsePlotSource('x = COS($t)\ny = SIN($t)\n$t from 0 to 1\nz = $t')
-		expect(spec.curves.map((c) => c.kind)).toEqual(['parametric', 'surface'])
+	test('a z = … after a line other than a parametric pair, or after a blank line, is a surface of its own', () => {
+		expect(parsePlotSource('x = COS($t)\ny = SIN($t)\n$t from 0 to 1\nz = $t').curves.map((c) => c.kind)).toEqual(['parametric', 'surface'])
+		expect(parsePlotSource('x = COS($t)\ny = SIN($t)\n\nz = $t').curves.map((c) => c.kind)).toEqual(['parametric', 'surface'])
+		expect(parsePlotSource('x = COS($t)\ny = SIN($t)\n# a helix\nz = $t').curves.map((c) => c.kind)).toEqual(['parametric', 'surface'])
 	})
 
 	test('unreadable field lines are problems, and the rest still reads', () => {
@@ -101,7 +102,29 @@ describe('working fields and 3D lines out', () => {
 		expect(solid.problems.map((p) => p.line)).toEqual([1])
 	})
 
-	test('z from … is the shown z of a 3D plot', () => {
+	test('z from … is the shown z of a 3D plot: its note variables are found, and one that can’t be worked out is a problem', () => {
 		expect(plotFigure(compiled('z = $x\nz from -1 to 1')).view).toEqual({ x: null, y: null, z: [-1, 1] })
+		expect(compiled('z = $x\nz from -$h to $h').variables.map((v) => v.name)).toEqual(['h'])
+		const unreadable = plotFigure(compiled('z = $x\nz from 0 to SQRT(-1)'))
+		expect(unreadable.view.z).toBeNull()
+		expect(unreadable.problems.map((p) => p.line)).toEqual([1])
+	})
+
+	test('z from … in a plot drawn in the plane is a problem', () => {
+		expect(compiled('y = $x\nz from 0 to 1').problems).toEqual([{ line: 1, message: 'z from … to … is for a 3D plot: one with a z = … line.' }])
+	})
+
+	test("x, y and z lines over $t are a curve even beside a note's own $v, which keeps its slider", () => {
+		const plot = compiled('x = COS($t)\ny = SIN($t)\nz = $v * $t', { v: 2 })
+		expect(plot.curves[0].parameters).toEqual(['t'])
+		expect(plot.variables.map((v) => v.name)).toEqual(['v'])
+		expect(plotFigure(plot).curves[0].point3!(1)!.z).toBe(2)
+	})
+
+	test('a level that isn’t maths is one problem, not two', () => {
+		const figure = plotFigure(compiled('contour $x at 1, 2 +'))
+		expect(figure.curves[0].levels).toEqual([1])
+		expect(compiled('contour $x at 1, 2 +').problems).toHaveLength(1)
+		expect(figure.problems).toEqual([])
 	})
 })

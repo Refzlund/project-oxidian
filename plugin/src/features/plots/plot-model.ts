@@ -43,7 +43,7 @@ import type { PlanePoint } from './sampling'
 
 /**
  * The names a curve's own variables can have, by kind of curve. (A 3D `space` curve's are `$t`, or `$u` and
- * `$v` when it uses either: then it is a surface; `spaceParameters`.)
+ * `$v` when it is a surface; `spaceParameters`.)
  */
 const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
 	explicit: [curveParameter.explicit],
@@ -59,11 +59,17 @@ const parameterNames: Record<CurveSpec['kind'], readonly string[]> = {
 	space: ['t']
 }
 
-/** The own variables of three `x = …`, `y = …`, `z = …` lines: `$u` and `$v` (a surface) when they use either, else `$t`. */
-function spaceParameters(nodes: readonly Node[]): readonly string[] {
+/**
+ * The own variables of three `x = …`, `y = …`, `z = …` lines: `$t` (a curve) when they use it; else `$u` and
+ * `$v` (a surface) when they use either, or the block puts either in a cell (`$u in A1`: on a sheet the lines
+ * may name only cells); else `$t`. So a note's own `$v` beside `$t` stays a note variable with a slider.
+ * @param inputs - the names the block's `… in A1` lines give, without `$`
+ */
+function spaceParameters(nodes: readonly Node[], inputs: readonly string[]): readonly string[] {
 	const used = new Set<string>()
 	for (const node of nodes) variablesOf(node, () => false, used)
-	return used.has('u') || used.has('v') ? ['u', 'v'] : ['t']
+	if (used.has('t')) return ['t']
+	return ['u', 'v'].some((name) => used.has(name) || inputs.includes(name)) ? ['u', 'v'] : ['t']
 }
 
 /** The kinds of line a 3D plot draws. */
@@ -199,7 +205,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 			nodes = expressionsOf(spec_).map((text) => parse(text, spec_.line))
 		}
 		if (nodes.some((n) => n === null)) continue
-		const own = spec_.kind === 'space' ? spaceParameters(nodes as Node[]) : parameterNames[spec_.kind]
+		const own = spec_.kind === 'space' ? spaceParameters(nodes as Node[], Object.keys(spec.inputs)) : parameterNames[spec_.kind]
 		// (A plot is 2D or 3D, by its first curve: see the header.)
 		const first = curves[0]
 		if (first && spaceKinds.has(first.spec.kind) !== spaceKinds.has(spec_.kind)) {
@@ -221,9 +227,10 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 	}
 	// A contour plot's levels and a slope field's starting points may use note variables too.
 	for (const curve of curves) {
-		const texts = curve.spec.kind === 'contour' ? (curve.spec.levels ?? []) : curve.spec.kind === 'slopes' ? curve.spec.through.flatMap((p) => [p.x, p.y]) : []
-		for (const text of texts) {
-			const node = parse(text, curve.spec.line)
+		const spec_ = curve.spec
+		const texts = spec_.kind === 'contour' ? (spec_.levels ?? []).map((text) => ({ text, line: spec_.line })) : spec_.kind === 'slopes' ? spec_.through.flatMap((p) => [p.x, p.y].map((text) => ({ text, line: p.line }))) : []
+		for (const { text, line } of texts) {
+			const node = parse(text, line)
 			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
 		}
 	}
@@ -236,7 +243,9 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 		}
 		if (!parameters.has(name) && !Object.keys(defaultRanges).includes(name)) used.add(name)
 	}
-	for (const range of [spec.view.x, spec.view.y]) {
+	const space = curves.length > 0 && spaceKinds.has(curves[0].spec.kind)
+	if (spec.view.z && !space) problems.push({ line: spec.view.z.line, message: 'z from … to … is for a 3D plot: one with a z = … line.' })
+	for (const range of [spec.view.x, spec.view.y, space ? spec.view.z : null]) {
 		for (const text of range ? [range.from, range.to] : []) {
 			const node = parse(text, range!.line)
 			if (node) for (const v of variablesOf(node, () => false)) used.add(v)
@@ -247,7 +256,7 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 
 	// `$x in A2`: only a curve's own variable can stand in a cell, and only where there are cells.
 	for (const [name, input] of Object.entries(spec.inputs)) {
-		if (!parameters.has(name)) problems.push({ line: input.line, message: `Only a curve's own variable ($x, $t, $θ; $x and $y in an implicit curve or region) can be put in a cell, not $${name}.` })
+		if (!parameters.has(name)) problems.push({ line: input.line, message: `Only a curve's own variable can be put in a cell ($x, $t or $θ; $x and $y over the plane; $u and $v in a 3D surface), not $${name}.` })
 		else if (!resolver?.standIn || !resolver.checkStandIn) problems.push({ line: input.line, message: `$${name} in ${input.cell} works in a plot on a spreadsheet, whose cells it reads.` })
 		else {
 			const problem = resolver.checkStandIn(input.cell)
@@ -256,7 +265,6 @@ export function compilePlot(spec: PlotSpec, resolver: PlotResolver | null, volat
 	}
 
 	const variables = [...used].map((name) => ({ name, noteValue: noteNumber(resolver, name), range: spec.ranges[name] ?? null }))
-	const space = curves.length > 0 && spaceKinds.has(curves[0].spec.kind)
 	return { spec, curves, variables, problems, space, resolver, volatileAt: volatileAt ?? null }
 }
 
@@ -539,7 +547,9 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		 */
 		const constant = (text: string, what: string, line: number): number | null => {
 			const node = parseStrict(text)
-			const value = node ? numberOf(evaluated(node, fixed, `curve ${index} ${what} ${text}`)) : null
+			// (Text that isn't maths was listed when the plot was compiled: one problem, not two.)
+			if (!node) return null
+			const value = numberOf(evaluated(node, fixed, `curve ${index} ${what} ${text}`))
 			if (value === null) problems.push({ line, message: `${what[0].toUpperCase()}${what.slice(1)} "${text}" can't be worked out.` })
 			return value
 		}
@@ -626,6 +636,7 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		} }
 	})
 
+	const view = { x: viewX, y: viewY, z: plot.space ? rangeOf(plot.spec.view.z, null) : null }
 	// (Each range is worked out once per curve above; its problem is reported once.)
 	const seen = new Set<string>()
 	const unique = problems.filter((p) => {
@@ -634,7 +645,6 @@ export function plotFigure(plot: CompiledPlot, overrides: Readonly<Record<string
 		seen.add(key)
 		return true
 	})
-	const view = { x: viewX, y: viewY, z: plot.space ? rangeOf(plot.spec.view.z, null) : null }
 	return { title: plot.spec.title, curves, space: plot.space, view, marks: plot.spec.marks, problems: unique, values: Object.fromEntries(values), references: braces, jobs }
 }
 

@@ -130,7 +130,9 @@ describe('laying fields out', () => {
 	test('a heat map fills the plot, keeps room for its colour bar, and the pointer reads its value', () => {
 		const layout = layoutPlot(figure('heat $x + $y\nx from 0 to 10\ny from 0 to 10'), { width: 500, height: 400, locale: 'en-US' })
 		const [heat] = layout.curves
-		expect(heat.cells.length).toBeGreaterThan(10)
+		expect(heat.shades.length).toBeGreaterThan(10)
+		// (One path per colour: a fine, busy map still draws at most heatSteps elements.)
+		expect(layoutPlot(figure('heat SIN(3*$x) * COS(3*$y)'), { width: 1200, height: 900 }).curves[0].shades.length).toBeLessThanOrEqual(heatSteps)
 		expect(layout.colorBar).not.toBeNull()
 		expect(layout.colorBar!.x).toBeGreaterThan(layout.plot.x + layout.plot.width)
 		expect(layout.colorBar!.x + layout.colorBar!.width).toBeLessThan(500)
@@ -156,6 +158,26 @@ describe('laying fields out', () => {
 		const labels = layout.curves[0].labels
 		expect(labels.length).toBeGreaterThan(3)
 		for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(40)
+	})
+
+	test('a narrow plot has no colour bar, and keeps its width for the map', () => {
+		const layout = layoutPlot(figure('heat $x'), { width: 150, height: 300 })
+		expect(layout.colorBar).toBeNull()
+		expect(layout.plot.x + layout.plot.width).toBeGreaterThan(150 - 40)
+	})
+
+	test('slow vector and slope fields are drawn with fewer arrows and dashes within the time, and say so', () => {
+		let ms = 0
+		const f = figure('vector -$y, $x\ndy/dx = $x')
+		const slow = { ...f, curves: f.curves.map((c) => ({ ...c, vector: c.vector && ((x: number, y: number) => ((ms += 5), c.vector!(x, y))), field: c.field && ((x: number, y: number) => ((ms += 5), c.field!(x, y))) })) }
+		const limit = new WorkLimit(300, () => ms)
+		const layout = layoutPlot(slow, { width: 700, height: 400, limit })
+		const full = layoutPlot(f, { width: 700, height: 400 })
+		const count = (d: string | null) => (d ?? '').split('M').length
+		expect(count(layout.curves[0].strokes)).toBeLessThan(count(full.curves[0].strokes))
+		expect(count(layout.curves[1].strokes)).toBeLessThan(count(full.curves[1].strokes))
+		expect(layout.notice).toBe('Slow to work out: drawn coarser.')
+		expect(ms).toBeLessThan(600)
 	})
 
 	test('vector and slope fields draw thin strokes; a slope field its solution curves as lines', () => {

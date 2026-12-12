@@ -33,6 +33,8 @@ export interface SpaceInput {
 	/** The box, in px. */
 	width: number
 	height: number
+	/** Whether it turns (an interactive plot), so its description says how. */
+	turnable: boolean
 }
 
 /** One drawn 3D plot's state; see the section note. */
@@ -74,7 +76,7 @@ export class SpaceView {
 	})
 
 	/** The plot in words, for screen readers. */
-	readonly description = $derived(describeSpace(this.layout))
+	readonly description = $derived.by(() => describeSpace(this.layout, undefined, this.#input().turnable))
 
 	/** The tooltip for the point under the pointer: what it says, its size and where it goes. */
 	readonly tooltip = $derived.by(() => {

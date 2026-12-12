@@ -161,9 +161,10 @@ export function parsePlotSource(source: string): PlotSpec {
 
 	lines.forEach((raw, index) => {
 		const text = raw.trim()
-		if (text === '' || text.startsWith('#') || text.startsWith('//')) return
 		const paired = justPaired
 		justPaired = null
+		// (A blank line or a comment ends an x, y pair: a z = … after it is a surface of its own.)
+		if (text === '' || text.startsWith('#') || text.startsWith('//')) return
 
 		const curve = curveLine.exec(text)
 		if (curve) {
