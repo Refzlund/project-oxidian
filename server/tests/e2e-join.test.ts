@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { installerFileName, JOIN_FILE, LIMITS, parseInstallerFileName, type JoinFile, type JoinInfo } from '@oxidian/protocol';
+import { installerFileName, JOIN_FILE, SERVER_REPO, LIMITS, parseInstallerFileName, type JoinFile, type JoinInfo } from '@oxidian/protocol';
 import { claimInvite, generateKeys, keysFrom } from '@oxidian/sync-client';
 import { online, until, World, type TestDevice } from './harness';
 import { startLocalServer } from '../src/local/server';
@@ -184,7 +184,8 @@ describe('the Windows setup program', () => {
 			const code = server.core('home')['people'].invite({ person: server.core('home')['people'].list().people[0].personId, admin: true }, 'person');
 			const res = await fetch(`${server.url}/join/home/${code}/setup.exe`);
 			expect(res.status).toBe(200);
-			expect(asked).toEqual(['https://github.com/someone/oxidian-server/releases/latest/download/oxidian-setup.exe']);
+			// Always the upstream repository: a deployed copy (`repo`) has no releases of its own.
+			expect(asked).toEqual([`https://github.com/${SERVER_REPO}/releases/latest/download/oxidian-setup.exe`]);
 			const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition')!)![1];
 			expect(name).toBe(installerFileName({ server: server.url, vault: 'home', code }));
 			expect(parseInstallerFileName(name)).toEqual({ server: server.url, vault: 'home', code });

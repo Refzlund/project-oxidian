@@ -472,8 +472,9 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		});
 	}
 
-	// The setup program is the same file for every invite; its download name carries the link (join.ts).
-	const repo = platform.repo && /^[\w.-]+\/[\w.-]+$/.test(platform.repo) ? platform.repo : SERVER_REPO;
+	// The setup program is the same file for every invite; its download name carries the link (join.ts). It is
+	// released on the upstream server repository only: `platform.repo` is this server's own copy, which has none.
+	const repo = SERVER_REPO;
 	const fetchOut = platform.fetchOut ?? ((u: string) => fetch(u, { redirect: 'follow' }));
 	const upstream = await fetchOut(`https://github.com/${repo}/releases/latest/download/${INSTALLER_ASSET}`).catch((e: unknown) => {
 		// REPORT: GitHub unreachable; the page below offers the ready vault instead.
