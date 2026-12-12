@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { partnerMove } from './pair'
+import { followRename, noteOfDeletedPdf, partnerMove } from './pair'
 
 test('a moved PDF takes its note to the note’s name for the new path', () => {
 	expect(partnerMove({ path: 'Read/Paper v2.pdf', extension: 'pdf' }, 'Inbox/Paper.pdf')).toEqual({ from: 'Inbox/Paper.pdf.annotations.md', to: 'Read/Paper v2.pdf.annotations.md' })
@@ -17,4 +17,53 @@ test('following a move stops by itself: the second event finds its partner alrea
 	const second = partnerMove({ path: first.to, extension: 'md' }, first.from)!
 	expect(second).toEqual({ from: 'A/Paper.pdf', to: 'B/Paper.pdf' })
 	// (`from` no longer exists then, so nothing moves.)
+})
+
+/** A vault of paths, and a file manager that renames (or fails to). */
+function fakeApp(paths: string[], failRename = false) {
+	const files = new Map(paths.map((path) => [path, { path, name: path.split('/').pop()! }]))
+	const renamed: [string, string][] = []
+	const app = {
+		vault: {
+			getFileByPath: (path: string) => files.get(path) ?? null,
+			getAbstractFileByPath: (path: string) => files.get(path) ?? null
+		},
+		fileManager: {
+			renameFile: async (file: { path: string }, to: string) => {
+				if (failRename) throw new Error('EBUSY')
+				renamed.push([file.path, to])
+				files.delete(file.path)
+				files.set(to, { path: to, name: to.split('/').pop()! })
+			}
+		}
+	}
+	return { app: app as never, renamed, paths: () => [...files.keys()].sort() }
+}
+
+test('a renamed PDF moves its note; a moved note moves its PDF; then it stops', async () => {
+	const { app, renamed, paths } = fakeApp(['B/Paper.pdf', 'A/Paper.pdf.annotations.md'])
+	const said: string[] = []
+	expect(await followRename(app, { path: 'B/Paper.pdf', extension: 'pdf', name: 'Paper.pdf' }, 'A/Paper.pdf', (m) => said.push(m))).toBe('moved')
+	expect(paths()).toEqual(['B/Paper.pdf', 'B/Paper.pdf.annotations.md'])
+	// The note's own move event: its PDF is already where it should be.
+	expect(await followRename(app, { path: 'B/Paper.pdf.annotations.md', extension: 'md', name: 'Paper.pdf.annotations.md' }, 'A/Paper.pdf.annotations.md', (m) => said.push(m))).toBe('none')
+	expect(renamed).toEqual([['A/Paper.pdf.annotations.md', 'B/Paper.pdf.annotations.md']])
+	expect(said).toEqual([])
+})
+
+test('a partner whose new name is taken stays, and the person is told; a failed move is told too', async () => {
+	const taken = fakeApp(['New.pdf', 'Paper.pdf.annotations.md', 'New.pdf.annotations.md'])
+	const said: string[] = []
+	expect(await followRename(taken.app, { path: 'New.pdf', extension: 'pdf', name: 'New.pdf' }, 'Paper.pdf', (m) => said.push(m))).toBe('taken')
+	expect(taken.renamed).toEqual([])
+	const failing = fakeApp(['New.pdf', 'Paper.pdf.annotations.md'], true)
+	expect(await followRename(failing.app, { path: 'New.pdf', extension: 'pdf', name: 'New.pdf' }, 'Paper.pdf', (m) => said.push(m))).toBe('failed')
+	expect(said).toHaveLength(2)
+})
+
+test('deleting a PDF with a note asks about it; other files and PDFs without one ask nothing', () => {
+	const { app } = fakeApp(['Paper.pdf.annotations.md', 'Notes.md'])
+	expect(noteOfDeletedPdf(app, { path: 'Paper.pdf', extension: 'pdf' })?.path).toBe('Paper.pdf.annotations.md')
+	expect(noteOfDeletedPdf(app, { path: 'Other.pdf', extension: 'pdf' })).toBeNull()
+	expect(noteOfDeletedPdf(app, { path: 'Notes.md', extension: 'md' })).toBeNull()
 })

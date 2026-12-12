@@ -83,12 +83,15 @@ export async function keepsPermissions(original: Uint8Array, passwords: Password
  * @param bytes - the tool's unencrypted output
  * @returns `bytes` encrypted; `bytes` unchanged when the original wasn't encrypted
  * @throws when the original uses certificate (public-key) security, which a password can't recreate
+ * @throws {OwnerPasswordNeededError} when the original has no open password and the owner password
+ *   given doesn't open it: there would be nothing to protect the copy with
  */
 export async function reencryptLike(original: Uint8Array, bytes: Uint8Array, passwords: Passwords): Promise<Uint8Array> {
 	const encryption = await readEncryption(original)
 	if (!encryption.encrypted) return bytes
 	if (encryption.cipher === 'unknown') throw new Error('The original is protected by certificates, not a password; it can only be saved as a new, unprotected PDF')
 	const ownerKnown = await keepsPermissions(original, passwords)
+	if (!passwords.user && !ownerKnown) throw new OwnerPasswordNeededError()
 	const doc = await PDFDocument.load(bytes, { updateMetadata: false, preserveXFA: true })
 	doc.encrypt({
 		userPassword: passwords.user,
@@ -120,12 +123,27 @@ export class PasswordChoiceError extends Error {
 }
 
 /**
- * Refuses to go on with an encrypted input when nothing says what becomes of its password.
+ * Thrown when a file that opens without a password (it only limits printing, copying…) is to keep its
+ * protection, but its owner password isn't known: the limits can only be set again with it.
+ */
+export class OwnerPasswordNeededError extends Error {
+	constructor() {
+		super('This PDF opens without a password and only limits what can be done with it; those limits can only be kept with its owner password')
+		this.name = 'OwnerPasswordNeededError'
+	}
+}
+
+/**
+ * Refuses to go on with an encrypted input when nothing says what becomes of its password, or when the
+ * password to keep is no password at all (checked again, against the file, by `reencryptLike`).
  *
  * @throws {PasswordChoiceError}
+ * @throws {OwnerPasswordNeededError}
  */
 export function requirePasswordChoice(encryption: { encrypted: boolean }, choice: PasswordChoice, what?: string) {
-	if (encryption.encrypted && !choice.keepPassword && !choice.dropPassword) throw new PasswordChoiceError(what)
+	if (!encryption.encrypted) return
+	if (!choice.keepPassword && !choice.dropPassword) throw new PasswordChoiceError(what)
+	if (choice.keepPassword && !choice.keepPassword.user && !choice.keepPassword.owner) throw new OwnerPasswordNeededError()
 }
 
 /** The output as the choice says: encrypted like the original, or as it is. */

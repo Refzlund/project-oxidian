@@ -6,6 +6,7 @@
 */
 
 import { beforeAll, describe, expect, test } from 'bun:test'
+import { PDFDocument } from '@cantoo/pdf-lib'
 import { corpus, corpusFile, type CorpusFile } from '../testing/corpus'
 import { exportAnnotations } from './annotations'
 import { compressPdf, type ReencodeImage } from './compress'
@@ -126,6 +127,11 @@ describe('a protected input with no word on its password', () => {
 		await expect(organisePages(open.bytes, [step])).rejects.toThrow(PasswordChoiceError)
 		// `keepPassword` on an open file keeps nothing, so it is no say-so for the inserted pages.
 		await expect(organisePages(open.bytes, [step], { keepPassword: locked.password })).rejects.toThrow(PasswordChoiceError)
+		// Nor is an EMPTY open password: a file with limits only opens without one (review, 2026-12-13).
+		const limited = await PDFDocument.load(open.bytes)
+		limited.encrypt({ userPassword: '', ownerPassword: 'owner', permissions: { printing: false } })
+		const keepLimits = { keepPassword: { user: '', owner: 'owner' } }
+		await expect(organisePages(await limited.save({ useObjectStreams: false }), [step], keepLimits)).rejects.toThrow(PasswordChoiceError)
 		const result = await organisePages(open.bytes, [{ ...step, dropPassword: true }])
 		expect(await pagesOf(result.bytes)).toBe(open.pages + locked.pages)
 	}, 60_000)

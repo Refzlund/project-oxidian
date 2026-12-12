@@ -5128,7 +5128,7 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 }
 
 /* Companion notes (`Paper.pdf.annotations.md`) are hidden in the file explorer unless the setting shows them. */
-body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md']) {
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]) {
 	display: none;
 }
 

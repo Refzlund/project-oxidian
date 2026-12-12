@@ -24,10 +24,10 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFStream, 
 import { zlibSync } from 'fflate'
 import { isName, pageContentBytes, parseContent, safeDecode } from './content'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
-import { openForWrite, readEncryption, type EncryptionInfo } from './load'
+import { openForWrite, type EncryptionInfo } from './load'
 import type { RenderPage } from './render'
 import { checkRedaction, differsOnlyInside, strippedCatalogKeys, strippedPageKeys, type RedactionCheck, type RedactMark, type RenderArea } from './redact-check'
-import { materializeInherited, pruneResources } from './objects'
+import { cutPagesOutsideTree, dropUnreferenced, materializeInherited, pruneResources } from './objects'
 import { latin1 } from './streams'
 
 /** One area to redact, with how its box looks in the copy. */
@@ -75,7 +75,8 @@ const strippedEverywhere = ['Metadata', 'PieceInfo', 'StructParent', 'StructPare
 
 /**
  * How to tell whether an `/OC` entry (an optional-content group or membership dictionary) is hidden in
- * the document's default view (`/OCProperties /D`: its base state, `/ON` and `/OFF`).
+ * the document's default view (`/OCProperties /D`: its base state, `/ON` and `/OFF`). A membership
+ * dictionary is decided by its visibility expression (`/VE`) when it has one, else by its policy.
  */
 export function hiddenLayers(doc: PDFDocument): (oc: PDFObject | undefined) => boolean {
 	const properties = doc.catalog.lookupMaybe(PDFName.of('OCProperties'), PDFDict)
@@ -86,12 +87,26 @@ export function hiddenLayers(doc: PDFDocument): (oc: PDFObject | undefined) => b
 	const off = tags('OFF')
 	const baseOff = view.lookupMaybe(PDFName.of('BaseState'), PDFName)?.decodeText() === 'OFF'
 	const groupHidden = (ref: PDFObject) => ref instanceof PDFRef && (baseOff ? !on.has(ref.tag) : off.has(ref.tag))
+	/** A visibility expression (ISO 32000-2 §8.11.2.2): `[/And|/Or|/Not operand…]`, operands groups or expressions. */
+	const visibleBy = (expression: PDFArray, depth: number): boolean => {
+		const [operator, ...operands] = expression.asArray()
+		const values = operands.map((operand) => {
+			const inner = doc.context.lookup(operand)
+			return inner instanceof PDFArray && depth < 32 ? visibleBy(inner, depth + 1) : !groupHidden(operand)
+		})
+		const name = operator instanceof PDFName ? operator.decodeText() : ''
+		if (name === 'Not') return !values[0]
+		if (name === 'Or') return values.some(Boolean)
+		return values.every(Boolean)
+	}
 	return (oc) => {
 		const dict = doc.context.lookup(oc)
 		if (!(dict instanceof PDFDict)) return false
 		const type = dict.lookupMaybe(PDFName.of('Type'), PDFName)?.decodeText()
 		if (type === 'OCG') return groupHidden(oc!)
-		if (type !== 'OCMD' || dict.get(PDFName.of('VE'))) return false
+		if (type !== 'OCMD') return false
+		const expression = dict.lookup(PDFName.of('VE'))
+		if (expression instanceof PDFArray) return !visibleBy(expression, 0)
 		const groups = dict.get(PDFName.of('OCGs'))
 		const members = groups instanceof PDFArray ? groups.asArray() : groups ? [groups] : []
 		const hidden = members.map(groupHidden)
@@ -252,11 +267,15 @@ export async function rewriteFromScratch(doc: PDFDocument): Promise<Uint8Array> 
 	for (const page of doc.getPages()) {
 		materializeInherited(page)
 		for (const key of page.node.keys()) if (!keptPageKeys.has(key.decodeText())) page.node.delete(key)
+		// A page whose content can't be read keeps its resources whole; check 3 fails the copy on that
+		// same content (it can't be searched), so nothing is lost by not reporting it here.
 		pruneResources(doc, page)
 	}
 	const fresh = await PDFDocument.create({ updateMetadata: false })
 	const pages = await fresh.copyPages(doc, doc.getPageIndices())
 	for (const page of pages) fresh.addPage(page)
+	cutPagesOutsideTree(fresh)
+	dropUnreferenced(fresh)
 	return fresh.save({ useObjectStreams: false })
 }
 
@@ -367,9 +386,12 @@ export async function drawBoxes(bytes: Uint8Array, areas: RedactionArea[]): Prom
  *
  * @param original - the PDF to redact; never changed
  * @returns the checked-to-be bytes, unencrypted, and how the original was encrypted
+ * @throws {PasswordChoiceError} for a protected original without `keepPassword` or `dropPassword`
  */
-export async function prepareRedaction(original: Uint8Array, options: Pick<RedactOptions, 'areas' | 'engine' | 'password'>): Promise<{ checked: Uint8Array; encryption: EncryptionInfo }> {
+export async function prepareRedaction(original: Uint8Array, options: Pick<RedactOptions, 'areas' | 'engine' | 'password' | 'keepPassword' | 'dropPassword'>): Promise<{ checked: Uint8Array; encryption: EncryptionInfo }> {
 	const { doc, encryption } = await openForWrite(original, options.password)
+	// Its output is open whatever the choice: a protected original still needs the choice said first.
+	requirePasswordChoice(encryption, options)
 	stripDocument(doc)
 	const stripped = await rewriteFromScratch(doc)
 	const engineOutput = await options.engine(stripped, options.areas)
@@ -389,7 +411,6 @@ export async function prepareRedaction(original: Uint8Array, options: Pick<Redac
  * if (result.bytes) await vault.createBinary(path, result.bytes)
  */
 export async function saveRedactedCopy(original: Uint8Array, options: RedactOptions): Promise<RedactResult> {
-	requirePasswordChoice(await readEncryption(original), options)
 	const { checked, encryption } = await prepareRedaction(original, options)
 	const check = await checkRedaction(checked, { marks: options.areas, phrases: options.phrases, renderArea: options.renderArea })
 	if (!check.passed) return { check, finishProblems: [], encryption }

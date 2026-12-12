@@ -75,7 +75,8 @@ export const corpusNames = [
 	'thousand',
 	'sharedResources',
 	'separationInfo',
-	'tagged'
+	'tagged',
+	'adobeGraphicsState'
 ] as const
 export type CorpusName = (typeof corpusNames)[number]
 
@@ -620,6 +621,33 @@ async function buildTagged(): Promise<CorpusFile> {
 	return { name: 'tagged', bytes: await save(doc), pages: 2, marks: [], pageText: words }
 }
 
+/**
+ * Graphics states as Illustrator, InDesign and Chrome's print write them: `/SMask /None` (a NAME, where a
+ * soft mask is a dictionary) on both pages, and a luminosity soft mask drawn through a form on page 1.
+ */
+async function buildAdobeGraphicsState(): Promise<CorpusFile> {
+	const doc = await PDFDocument.create({ updateMetadata: false })
+	const { context } = doc
+	const font = await doc.embedFont(StandardFonts.Helvetica)
+	const plain = context.register(context.obj({ Type: 'ExtGState', SMask: 'None', CA: 1, ca: 1, BM: 'Normal', AIS: false, OP: false, op: false, OPM: 1, SA: true }))
+	const maskGroup = context.register(context.flateStream('0.5 g 0 0 612 792 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 612, 792], Group: { S: 'Transparency', CS: 'DeviceGray' } }))
+	const masked = context.register(context.obj({ Type: 'ExtGState', SMask: { Type: 'Mask', S: 'Luminosity', G: maskGroup } }))
+	const words = ['Account number 1234-5678-9012', 'Graphics state page two']
+	words.forEach((line, i) => {
+		const page = doc.addPage([612, 792])
+		page.node.set(PDFName.of('Resources'), context.obj({ Font: { F1: font.ref }, ExtGState: i === 0 ? { GS0: plain, GS1: masked } : { GS0: plain } }))
+		const maskedSquare = i === 0 ? ' q /GS1 gs 0 0 1 rg 300 300 100 100 re f Q' : ''
+		appendContent(page, `q /GS0 gs BT /F1 12 Tf 72 700 Td (${line}) Tj ET Q${maskedSquare}`)
+	})
+	return {
+		name: 'adobeGraphicsState',
+		bytes: await save(doc),
+		pages: 2,
+		marks: [{ page: 1, rect: textBox(font, words[0], 72, 700, 12), what: 'account number', text: words[0] }],
+		pageText: words
+	}
+}
+
 const builders: Record<CorpusName, () => Promise<CorpusFile>> = {
 	text: buildText,
 	mixed: buildMixed,
@@ -636,7 +664,8 @@ const builders: Record<CorpusName, () => Promise<CorpusFile>> = {
 	thousand: buildThousand,
 	sharedResources: buildSharedResources,
 	separationInfo: buildSeparationInfo,
-	tagged: buildTagged
+	tagged: buildTagged,
+	adobeGraphicsState: buildAdobeGraphicsState
 }
 
 const built = new Map<CorpusName, Promise<CorpusFile>>()
