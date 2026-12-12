@@ -13,6 +13,7 @@
 
 import nerdamer from 'nerdamer'
 import { derivative, hessian, jacobian, taylor } from '../../calculus/derivatives'
+import { solveFirstOrder, type FirstOrderRequest } from '../../calculus/first-order-ode'
 import { antiderivative, definiteIntegral } from '../../calculus/integrals'
 import { limit, type Side } from '../../calculus/limits'
 import { NerdamerFailed, type NerdamerPort } from '../../calculus/port'
@@ -75,6 +76,11 @@ export default {
 	'calculus.taylor': (tree: SymNode, variable: string, point: SymNode, degree: number) => taylor(nerdamerPort, tree, variable, point, degree),
 	/** @description SUMOF. `to` may be ∞ (a value node holding Infinity). */
 	'calculus.sum': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => accumulate(nerdamerPort, 'sum', tree, variable, from, to, exactly),
+	/**
+	 * @description DSOLVE for a first-order equation outside the constant-coefficient forms: linear or separable.
+	 * @returns an expression, a constant, the implicit solution as text, or `#NUM!` saying why there is none
+	 */
+	'calculus.dsolve': (request: FirstOrderRequest) => solveFirstOrder(nerdamerPort, request),
 	/** @description PRODUCTOF. `to` may be ∞. */
 	'calculus.product': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => accumulate(nerdamerPort, 'product', tree, variable, from, to, exactly)
 } satisfies JobTable

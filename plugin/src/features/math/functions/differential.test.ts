@@ -152,20 +152,21 @@ describe('DSOLVE', () => {
 		expect(shown(cell('=DSOLVE(D($C, $t) == $C, $C, $t)'))).toBe('$K * EXP($t)')
 	})
 
-	test('an equation outside these forms is refused, pointing to ODE', () => {
-		for (const formula of ['=DSOLVE(D($y, $t) == $t * $y, $y, $t)', '=DSOLVE(D($y, $t) == $y^2, $y, $t)', '=DSOLVE(D($y, $t) == SIN($t), $y, $t)']) {
+	// (A first-order equation outside the constant-coefficient forms goes to the maths worker, which solves the
+	// linear and separable ones: `dsolve-first-order.test.ts`.)
+	test('a second-order equation outside these forms is refused, pointing to ODE', () => {
+		for (const formula of ['=DSOLVE(D($y, $t, 2) == $t * $y, $y, $t)', '=DSOLVE(D($y, $t, 2) == $y^2, $y, $t)', '=DSOLVE(D($y, $t, 2) == SIN($t), $y, $t)']) {
 			expect(cell(formula)).toMatchObject({ error: '#NUM!', message: expect.stringContaining('ODE solves this one numerically') })
 		}
 		expect(cell('=DSOLVE(D($y, $t, 3) == $y, $y, $t)')).toMatchObject({ error: '#NUM!', message: expect.stringContaining('first and second order') })
 	})
 
-	test('an equation reading its variable is outside the forms, however it hides it', () => {
-		// A 50 Hz forcing, 0 on any grid of hundredths; a step input; a polynomial 0 at round points.
+	test('a second-order equation reading its variable is outside the forms, however it hides it', () => {
+		// A forcing 0 on any grid of tenths; a step input; a polynomial 0 at round points.
 		for (const formula of [
-			'=DSOLVE(D($y, $t) == SIN(2 * PI() * 50 * $t) - $y, $y, $t)',
 			'=DSOLVE(D($y, $t, 2) == SIN(10 * PI() * $t) - $y, $y, $t, 0, {1, 0})',
-			'=DSOLVE(D($y, $t) == IF($t > 5, 1, 0) - $y, $y, $t, 0, 0)',
-			'=DSOLVE($y + ($t + 1.7) * ($t + 0.3) * ($t - 0.6) * ($t - 2.2), $y, $t)'
+			'=DSOLVE(D($y, $t, 2) == IF($t > 5, 1, 0) - $y, $y, $t, 0, {0, 0})',
+			'=DSOLVE(D($y, $t, 2) == -$y + ($t + 1.7) * ($t + 0.3) * ($t - 0.6) * ($t - 2.2), $y, $t)'
 		]) {
 			expect(cell(formula)).toMatchObject({ error: '#NUM!', message: expect.stringContaining('numbers for coefficients') })
 		}
@@ -173,8 +174,8 @@ describe('DSOLVE', () => {
 
 	test('an answer that fails its check is refused: an equation that looks linear only where it is read', () => {
 		// The extra term is 0 at every y the form is read at (`linearForm`: 0, 1, 0.7, −1.9, 1.3), so the form
-		// reads y' = y; the check, along the solution, finds C e^t doesn't satisfy the equation.
-		const disguised = '=DSOLVE($y + $y * ($y - 1) * ($y - 0.7) * ($y + 1.9) * ($y - 1.3), $y, $t)'
+		// reads y'' = −y; the check, along the solution, finds C1 cos t + C2 sin t doesn't satisfy the equation.
+		const disguised = '=DSOLVE(D($y, $t, 2) == -$y + $y * ($y - 1) * ($y - 0.7) * ($y + 1.9) * ($y - 1.3), $y, $t)'
 		expect(cell(disguised)).toMatchObject({ error: '#NUM!', message: expect.stringContaining("couldn't check its answer") })
 	})
 

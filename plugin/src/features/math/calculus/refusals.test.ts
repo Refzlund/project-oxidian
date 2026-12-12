@@ -151,9 +151,10 @@ describe('a wrong symbolic answer is refused', () => {
 })
 
 describe('an antiderivative that jumps', () => {
+	// x³/3 + 5·sign(x − 1) has the derivative x² wherever it has one, and jumps by 10 at 1: F(3) − F(0) is 19.
+	const jumping = lying(/^integrate\(/, (truth) => `${truth}+5*sign(v0-1)`)
+
 	test('gives way to the numbers only when its jumps account for the difference', () => {
-		// x³/3 + 5·sign(x − 1) has the derivative x² wherever it has one, and jumps by 10 at 1: F(3) − F(0) is 19.
-		const jumping = lying(/^integrate\(/, (truth) => `${truth}+5*sign(v0-1)`)
 		expect(definiteIntegral(jumping, tree('v0^2', 'x'), 'x', value(0), value(3), false)).toBe(9)
 		// The same jump with the values at the bounds also 1 out: the jump no longer accounts for the difference.
 		const both: NerdamerPort = {
@@ -161,6 +162,21 @@ describe('an antiderivative that jumps', () => {
 			decimal: nerdamerPort.decimal
 		}
 		expect(() => definiteIntegral(both, tree('v0^2', 'x'), 'x', value(0), value(3), false)).toThrow('The exact answer and the numeric one disagree')
+	})
+
+	test('an exact answer past the largest float is no answer the jumps can account for: ∞ less 10 agrees with no number', () => {
+		const overflowing: NerdamerPort = {
+			run: (text) => (boundsDifference.test(text) ? '10^400' : jumping.run(text)),
+			decimal: nerdamerPort.decimal
+		}
+		expect(() => definiteIntegral(overflowing, tree('v0^2', 'x'), 'x', value(0), value(3), false)).toThrow('The exact answer and the numeric one disagree')
+	})
+})
+
+describe('an exact answer past the largest float', () => {
+	test('a series nerdamer sums to 10^400 that the numbers add up to 2 is refused, not given the numbers', () => {
+		const port = lying(/^sum\(/, () => '10^400')
+		expect(() => accumulate(port, 'sum', tree('2^(-v0)', 'k'), 'k', value(0), infinity, false)).toThrow('The exact sum nerdamer found didn’t match the numbers')
 	})
 })
 

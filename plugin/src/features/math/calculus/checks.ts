@@ -61,16 +61,33 @@ export function realOrNull(tree: SymNode, names: readonly string[]): RealFunctio
 	}
 }
 
-/** Whether two numbers agree to about 7 digits (relative past 1). */
-export const agree = (a: number, b: number, slack = 0): boolean => Math.abs(a - b) <= 1e-7 * Math.max(1, Math.abs(a), Math.abs(b)) + slack
+/**
+ * @description Whether two numbers agree to about 7 digits (relative past 1), give or take `slack`.
+ * - ∞ agrees only with ∞ of the same sign, and NaN with nothing. The tolerance grows with the larger
+ *   number, so measured the plain way ∞ would agree with every number: a side that overflowed at a sample
+ *   point would confirm whatever the other side said there.
+ * - A caller for whom such a point is "too large to compare" skips it before asking, and counts only the
+ *   points left (`derivativeVerdict`, which wants 3).
+ * @param slack - an absolute allowance, such as a numeric value's error; one that isn't finite lets nothing
+ *   agree, as an error that unknown confirms nothing
+ */
+export function agree(a: number, b: number, slack = 0): boolean {
+	if (!Number.isFinite(a) || !Number.isFinite(b)) return a === b
+	if (!Number.isFinite(slack)) return false
+	return Math.abs(a - b) <= 1e-7 * Math.max(1, Math.abs(a), Math.abs(b)) + slack
+}
 
 /**
  * @description Whether an exact answer's number is the numbers' own, to their accuracy rather than to 7
  * digits: a VALUE is shown to 12 digits, so an exact answer 1e-8 out (it missed a small jump) must not
- * pass for one the quadrature knows to 13.
- * @param error - the numeric value's estimated error
+ * pass for one the quadrature knows to 13. ∞ and NaN are read as by `agree`.
+ * @param error - the numeric value's estimated error; one that isn't finite matches nothing
  */
-export const matches = (claimed: number, numeric: number, error: number): boolean => Math.abs(claimed - numeric) <= Math.max(100 * error, 1e-11 * Math.abs(numeric))
+export function matches(claimed: number, numeric: number, error: number): boolean {
+	if (!Number.isFinite(claimed) || !Number.isFinite(numeric)) return claimed === numeric
+	if (!Number.isFinite(error)) return false
+	return Math.abs(claimed - numeric) <= Math.max(100 * error, 1e-11 * Math.abs(numeric))
+}
 
 /**
  * @description Whether `derivative` is the derivative of `original` with respect to `variable`, at the
