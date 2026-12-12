@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { CommentAnnotation, HighlightAnnotation, UserRect } from '../core/types'
+import type { HighlightAnnotation, UserRect } from '../core/types'
+import type { CommentThread } from './markdown'
 import { escapeInline, type PageText, pdfToMarkdown, type TextItem } from './markdown'
 import { joinPieces } from './markdown-layout'
 import { buildRows, isAllowedUrl, listMarker } from './markdown-lines'
@@ -424,10 +425,10 @@ describe('the annotations section', () => {
 		{ ...base, id: 'h2', type: 'highlight', page: 3, color: 'yellow', quads: [[72, 500, 200, 512]], quote: { exact: 'second $quote', prefix: '', suffix: '' } },
 		{ ...base, id: 'h1', type: 'highlight', page: 1, color: 'yellow', quads: [[72, 600, 300, 612]], quote: { exact: 'first line\nsecond line', prefix: '', suffix: '' }, selection: [1, 2, 3, 4] }
 	]
-	const comments: CommentAnnotation[] = [
-		{ ...base, id: 'c2', type: 'comment', page: 1, anchor: 'h1', text: 'Later thought.', time: '2026-02-01T00:00:00Z' },
-		{ ...base, id: 'c1', type: 'comment', page: 1, anchor: 'h1', text: 'First **thought**.', time: '2026-01-01T00:00:00Z', replies: [{ text: 'A reply\nover two lines', time: '2026-01-02T00:00:00Z' }] },
-		{ ...base, id: 'c3', type: 'comment', page: 2, at: { x: 10, y: 10 }, text: 'A loose note.', time: '2026-01-05T00:00:00Z' }
+	const comments: CommentThread[] = [
+		{ id: 'c2', page: 1, anchor: 'h1', text: 'Later thought.', time: '2026-02-01T00:00:00Z' },
+		{ id: 'c1', page: 1, anchor: 'h1', text: 'First **thought**.', time: '2026-01-01T00:00:00Z', replies: [{ text: 'A reply\nover two lines', time: '2026-01-02T00:00:00Z' }] },
+		{ id: 'c3', page: 2, at: { x: 10, y: 10 }, text: 'A loose note.', time: '2026-01-05T00:00:00Z' }
 	]
 
 	test('highlights become quote callouts with links, in page order, with their comments under them', () => {

@@ -17,7 +17,7 @@
 	  matter, as headings.
 */
 
-import type { CommentAnnotation, HighlightAnnotation } from '../core/types'
+import type { HighlightAnnotation, PageNumber, UserPoint } from '../core/types'
 import { bandBlocks, type Block, dropRepeatedRows, endsSentence, joinPieces, layoutPage, measureText, type PageImage, type TextBlock } from './markdown-layout'
 import { buildRows, type FontStyle, isAllowedUrl, type PageLink, type Piece, piecesText, type TextItem } from './markdown-lines'
 
@@ -32,10 +32,29 @@ export interface PageText {
 	images?: readonly PageImage[]
 }
 
+/**
+ * A comment thread to write under its highlight. Comments belong to the shared comments system
+ * (`Docs/Comments (design).md`), not to the PDF's own annotations, so the caller adapts its threads to this.
+ */
+export interface CommentThread {
+	/** Unique within the note's annotations, for a stable order. */
+	id: string
+	page: PageNumber
+	/** The id of the highlight it is about; missing for a comment on the page itself. */
+	anchor?: string
+	/** Where a page comment points, in user space (orders loose comments top to bottom). */
+	at?: UserPoint
+	/** Markdown. */
+	text: string
+	/** ISO time it was written. */
+	time: string
+	replies?: { text: string; time: string }[]
+}
+
 /** The companion note's annotations to write at the end of the note. */
 export interface AnnotationsInput {
 	highlights?: readonly HighlightAnnotation[]
-	comments?: readonly CommentAnnotation[]
+	comments?: readonly CommentThread[]
 	/** The section's heading; `Annotations` by default. */
 	heading?: string
 }
@@ -51,7 +70,7 @@ export interface MarkdownOptions {
 	/** Highlights and comments to add at the end. */
 	annotations?: AnnotationsInput
 	/** Writes the link for an annotation; a `page=` (and `selection=`) wikilink to `file` by default. */
-	annotationLink?: (annotation: HighlightAnnotation | CommentAnnotation) => string
+	annotationLink?: (annotation: HighlightAnnotation | CommentThread) => string
 }
 
 /** A block of the assembled note: a layout block, or a page link. */
@@ -220,10 +239,11 @@ function inline(pieces: readonly Piece[]): string {
 }
 
 /** The default annotation link: `[[file#page=N&selection=…|p. N]]`, or plain `p. N` without a file. */
-function defaultLink(annotation: HighlightAnnotation | CommentAnnotation, file: string | undefined): string {
+function defaultLink(annotation: HighlightAnnotation | CommentThread, file: string | undefined): string {
 	const page = annotation.page
 	if (file === undefined) return `p. ${page}`
-	const selection = annotation.type === 'highlight' && annotation.selection ? `&selection=${annotation.selection.join(',')}` : ''
+	// (A comment thread has no `type`: only a highlight carries a text selection to link to.)
+	const selection = 'type' in annotation && annotation.type === 'highlight' && annotation.selection ? `&selection=${annotation.selection.join(',')}` : ''
 	return `[[${file}#page=${page}${selection}|p. ${page}]]`
 }
 
@@ -237,7 +257,7 @@ const highlightTop = (h: HighlightAnnotation) => Math.max(...h.quads.map((q) => 
  * @returns '' when there is nothing to write.
  */
 function renderAnnotations(input: AnnotationsInput, options: MarkdownOptions): string {
-	const link = (a: HighlightAnnotation | CommentAnnotation) => (options.annotationLink ? options.annotationLink(a) : defaultLink(a, options.file))
+	const link = (a: HighlightAnnotation | CommentThread) => (options.annotationLink ? options.annotationLink(a) : defaultLink(a, options.file))
 	const highlights = [...(input.highlights ?? [])].sort((a, b) => a.page - b.page || highlightTop(b) - highlightTop(a) || (a.quads[0]?.[0] ?? 0) - (b.quads[0]?.[0] ?? 0) || compare(a.id, b.id))
 	const comments = [...(input.comments ?? [])].sort((a, b) => compare(a.time, b.time) || compare(a.id, b.id))
 	const ids = new Set(highlights.map((h) => h.id))
@@ -259,12 +279,12 @@ function renderAnnotations(input: AnnotationsInput, options: MarkdownOptions): s
 }
 
 /** A comment under its highlight: its own Markdown as written, then its replies. */
-function renderComment(comment: CommentAnnotation): string {
+function renderComment(comment: CommentThread): string {
 	return [comment.text.trim(), comment.replies?.length ? renderReplies(comment) : ''].filter(Boolean).join('\n\n')
 }
 
 /** A comment's replies as a list, a reply's later lines indented under it. */
-function renderReplies(comment: CommentAnnotation): string {
+function renderReplies(comment: CommentThread): string {
 	return (comment.replies ?? []).map((reply) => `- ${reply.text.trim().replace(/\r?\n/g, '\n  ')}`).join('\n')
 }
 
