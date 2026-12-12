@@ -15,8 +15,9 @@
 	  space, a bracket, an operator) or after a short pause. A word starts at a boundary, and takes the
 	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
 	  `x2pi ` and `pin` stay as typed. Typed where the caret was put without a key (a press), a word is
-	  what typing straight on there would have made: the letters and digits before the caret begin it. Shift and the other modifier keys alone don't end a word (`Delta`),
-	  and a word right after `$` (a `$name`) never converts. A word that converts to nothing but is the name
+	  what typing straight on there would have made: the letters and digits before the caret begin it.
+	  Shift and the other modifier keys alone don't end a word (`Delta`), and a word right after `$` (a
+	  `$name`) never converts. A word that converts to nothing but is the name
 	  of a variable assigned above the formula becomes that variable's box (`\mathit{budget}` in the note,
 	  which the calculations read as one name, not a product of letters: `latex-edit.ts`); a symbol word
 	  wins over a name.
@@ -304,16 +305,33 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	/** Whether a space was typed right before `run` began (`5 km`: a unit may be one letter, `5 m`). */
 	let runSpaced = false
 	/**
-	 * The caret, and how many atoms the field held, once the last key had been seen here (MathLive acts on it
-	 * after). A key adds or removes atoms right before the caret, so the caret then moves with the count: a
-	 * letter typed after a box takes the box's place and leaves both as they were. A caret anywhere else was
-	 * moved without a key (a press, the maths keyboard's arrows), and what was typed belongs to another place.
+	 * The caret, and how many atoms the field held, as the last key left them: taken as the key is seen here,
+	 * and again at each change of the selection that is the key's own (`keyActing`), as MathLive's space
+	 * leaving a box (`moveAfterParent`) adds nothing and moves the caret. Where a key's change moves the
+	 * caret with no change of selection reported, it adds or removes atoms right before the caret, so the
+	 * caret moves with the count (a letter typed after a box takes the box's place). A caret anywhere else
+	 * was moved by a press, and what was typed belongs to another place.
 	 */
 	let lastKey: { caret: number; size: number } | null = null
+	/**
+	 * Whether the selection's changes are still the last key's own: no press since (in the field, on the
+	 * maths keyboard, on the palette), nor the field left.
+	 */
+	let keyActing = false
 	/** The field now, as `lastKey` keeps it. */
 	const here = () => ({ caret: field.position, size: field.lastOffset })
 	/** Whether the caret was moved since the last key without one. */
 	const moved = () => lastKey === null || field.position !== lastKey.caret + field.lastOffset - lastKey.size
+	const pressed = () => {
+		keyActing = false
+	}
+	field.addEventListener('selection-change', () => {
+		if (keyActing) lastKey = here()
+	})
+	field.addEventListener('focusout', pressed)
+	// A press anywhere in the window, the maths keyboard's keys among them (they are no keys of the field's).
+	field.addEventListener('mount', () => field.ownerDocument.addEventListener('pointerdown', pressed, true))
+	field.addEventListener('unmount', () => field.ownerDocument.removeEventListener('pointerdown', pressed, true))
 	/** The plain letters and digits right before the caret: how a word typed straight on from there began. */
 	const lettersBefore = () => {
 		let letters = ''
@@ -365,6 +383,7 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 	const typed = (key: string, shortcut: boolean): boolean => {
 		const taken = keyTyped(key, shortcut)
 		lastKey = here()
+		keyActing = true
 		return taken
 	}
 	/**

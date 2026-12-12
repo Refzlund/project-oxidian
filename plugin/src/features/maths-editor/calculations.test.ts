@@ -239,6 +239,10 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 	test('units, and `in` or `to` between a quantity and a unit', async () => {
 		expect(await typed(['5 km+3 km '])).toEqual({ note: '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', answer: '8 km' })
 		expect(await typed(['2 in in cm '])).toEqual({ note: '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', answer: '5.08 cm' })
+		// A space leaving the power is the space before `to`.
+		const area = await typed(['3 m^2 to ft^2 '])
+		expect(area.note).toBe('$3\\,\\mathrm{m}^2\\text{ to }\\mathrm{ft}^2$ =')
+		expect(area.answer).toMatch(/^32\.29/)
 		const converted = await typed(['5 km to mi '])
 		expect(converted.note).toBe('$5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}$ =')
 		expect(converted.answer).toMatch(/^3\.10\d* mi$/)
