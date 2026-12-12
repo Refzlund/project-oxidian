@@ -275,7 +275,7 @@ function latexName(name: string): string {
  * Text that LaTeX shows as written inside `\text{…}` or `\mathrm{…}`. There `\^` and `\~` are accents and
  * `\\` a line break, so those three characters have their own commands; the rest take a backslash.
  */
-function latexText(text: string): string {
+export function latexText(text: string): string {
 	return text.replace(/[\\{}$&#%_^~]/g, (char) => latexCharacters[char] ?? `\\${char}`)
 }
 
