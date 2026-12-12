@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseTypedInput, readTypedInput, wholeMaths } from './typed-maths'
+import { parseTypedInput, readTypedInput } from './typed-maths'
 
 describe('typed maths', () => {
 	test.each([
@@ -40,19 +40,6 @@ describe('typed maths', () => {
 	test('a price is still an amount, and a leading quote keeps maths text', () => {
 		expect(parseTypedInput('$5')).toEqual({ value: 5, format: { kind: 'currency', currency: 'USD', decimals: 2 } })
 		expect(parseTypedInput("'$\\frac12$")).toEqual({ value: '$\\frac12$', format: { kind: 'text' } })
-	})
-
-	test('wholeMaths: the LaTeX of text that is one formula, as a note reads it', () => {
-		expect(wholeMaths('$\\frac12$')).toBe('\\frac12')
-		expect(wholeMaths('$$x^2$$')).toBe('x^2')
-		expect(wholeMaths('$\\$budget$')).toBe('\\$budget')
-		expect(wholeMaths('$$')).toBeNull()
-		expect(wholeMaths('$x$ $y$')).toBeNull()
-		expect(wholeMaths('$$a$$ $$b$$')).toBeNull()
-		// A `$` before a space, or before a digit, doesn't close maths in a note.
-		expect(wholeMaths('$x $')).toBeNull()
-		expect(wholeMaths('$x$5$')).toBeNull()
-		expect(wholeMaths('x$')).toBeNull()
 	})
 })
 

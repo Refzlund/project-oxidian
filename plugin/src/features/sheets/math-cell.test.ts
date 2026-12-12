@@ -8,10 +8,14 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 */
 
 useTestDom()
-const { cellFormula, cellInput, mathCellField, mathsEditStart, showsMathsField } = await import('./math-cell')
-const { body, keyInField, runtime, typeInField } = await import('../maths-editor/test-editor')
+const { cellFieldKey, cellFormula, cellInput, cellMathsEditor, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField } = await import('./math-cell')
+const { palettePopoverClass } = await import('../maths-editor/palette/palette-css')
+const { body, keyInField, pressInField, runtime, sinkOf, typeInField } = await import('../maths-editor/test-editor')
 type EditState = import('./session.svelte').EditState
 type Field = import('../maths-editor/test-editor').Field
+
+/** The maths editor as started, on the test runtime. */
+const editor = { runtime, mathsKeyboard: () => false }
 
 /** An edit of A1, as the session holds it: opened on `original` (F2) unless that is null (typed over). */
 function edit(text: string, options: { original?: string | null; place?: 'cell' | 'bar'; maths?: boolean } = {}): EditState {
@@ -62,35 +66,166 @@ describe('a cell’s formula', () => {
 
 describe('which edit is in a maths field', () => {
 	test('one opened on a formula, before anything is typed: with its input', () => {
-		expect(mathsEditStart(edit('$x^2$'))).toBe('$x^2$')
+		expect(mathsEditStart(edit('$x^2$'), editor)).toBe('$x^2$')
 		// Changed in the formula bar, and still a formula; or no longer one.
-		expect(mathsEditStart(edit('$x^3$', { original: '$x^2$' }))).toBe('$x^3$')
-		expect(mathsEditStart(edit('$x^2$+', { original: '$x^2$' }))).toBeNull()
+		expect(mathsEditStart(edit('$x^3$', { original: '$x^2$' }), editor)).toBe('$x^3$')
+		expect(mathsEditStart(edit('$x^2$+', { original: '$x^2$' }), editor)).toBeNull()
 		// Opened on something else that a formula was typed over in the formula bar.
-		expect(mathsEditStart(edit('$x$', { original: 'x' }))).toBeNull()
-		expect(mathsEditStart(edit('=A1'))).toBeNull()
-		expect(mathsEditStart(edit('$x$ cm'))).toBeNull()
+		expect(mathsEditStart(edit('$x$', { original: 'x' }), editor)).toBeNull()
+		expect(mathsEditStart(edit('=A1'), editor)).toBeNull()
+		expect(mathsEditStart(edit('$x$ cm'), editor)).toBeNull()
 		// In the formula bar, the textarea stays.
-		expect(mathsEditStart(edit('$x^2$', { place: 'bar' }))).toBeNull()
+		expect(mathsEditStart(edit('$x^2$', { place: 'bar' }), editor)).toBeNull()
 		// Already in one.
-		expect(mathsEditStart(edit('$x^2$', { maths: true }))).toBeNull()
+		expect(mathsEditStart(edit('$x^2$', { maths: true }), editor)).toBeNull()
 	})
 
 	test('`$$` typed at the start of an empty cell, or over a cell: with nothing yet', () => {
-		expect(mathsEditStart(edit('$$', { original: null }))).toBe('')
-		expect(mathsEditStart(edit('$$', { original: '' }))).toBe('')
+		expect(mathsEditStart(edit('$$', { original: null }), editor)).toBe('')
+		expect(mathsEditStart(edit('$$', { original: '' }), editor)).toBe('')
 		// Typed after what the cell held (F2 then `$$` at its end), or one `$`.
-		expect(mathsEditStart(edit('a$$', { original: 'a' }))).toBeNull()
-		expect(mathsEditStart(edit('$', { original: null }))).toBeNull()
+		expect(mathsEditStart(edit('a$$', { original: 'a' }), editor)).toBeNull()
+		expect(mathsEditStart(edit('$', { original: null }), editor)).toBeNull()
+		// Typed over a cell that held something: that is no empty cell.
+		expect(mathsEditStart(edit('$$', { original: 'abc' }), editor)).toBeNull()
+	})
+
+	test('only on LaTeX a field keeps as written, as in a note: the rest stays in the textarea', () => {
+		for (const latex of ['\\boldsymbol{x}', '\\newcommand{\\R}{x}\\R', 'x % comment', '\\tiny{x}+1']) {
+			expect([latex, mathsEditStart(edit(`$${latex}$`), editor)]).toEqual([latex, null])
+			expect([latex, showsMathsField(edit(`$${latex}$`, { maths: true }), editor)]).toEqual([latex, false])
+		}
+		expect(mathsEditStart(edit('$\\frac{1}{2}$'), editor)).toBe('$\\frac{1}{2}$')
+	})
+
+	test('only with the editor started, in the window MathLive was loaded in (a pop-out keeps the textarea)', () => {
+		const doc = window.document as unknown as Document
+		const popOut = new window.DOMParser().parseFromString('<p></p>', 'text/html') as unknown as Document
+		expect(cellMathsEditor(editor, doc)).toBe(editor)
+		expect(cellMathsEditor(editor, popOut)).toBeNull()
+		expect(cellMathsEditor(editor, undefined)).toBeNull()
+		expect(cellMathsEditor(null, doc)).toBeNull()
+	})
+
+	test('while the edit is in a field, the sheet holds back its look shortcuts, which would wrap the formula', () => {
+		const inField = edit('$x$', { maths: true })
+		expect(['b', 'i', 'u'].map((key) => heldInMathsField(inField, key, false))).toEqual([true, true, true])
+		expect(heldInMathsField(inField, '5', true)).toBe(true)
+		expect(heldInMathsField(inField, '5', false)).toBe(false)
+		expect(heldInMathsField(inField, 'z', false)).toBe(false)
+		expect(heldInMathsField(edit('x'), 'b', false)).toBe(false)
+		expect(heldInMathsField(null, 'b', false)).toBe(false)
 	})
 
 	test('the field shows while the edit is in one, in the cell, and the text is still a formula', () => {
-		expect(showsMathsField(edit('$x$', { maths: true }))).toBe(true)
-		expect(showsMathsField(edit('', { original: null, maths: true }))).toBe(true)
-		expect(showsMathsField(edit('$x$'))).toBe(false)
-		expect(showsMathsField(edit('$x$', { maths: true, place: 'bar' }))).toBe(false)
+		expect(showsMathsField(edit('$x$', { maths: true }), editor)).toBe(true)
+		expect(showsMathsField(edit('', { original: null, maths: true }), editor)).toBe(true)
+		expect(showsMathsField(edit('$x$'), editor)).toBe(false)
+		expect(showsMathsField(edit('$x$', { maths: true, place: 'bar' }), editor)).toBe(false)
 		// The formula bar made it something else.
-		expect(showsMathsField(edit('$x$ cm', { maths: true }))).toBe(false)
+		expect(showsMathsField(edit('$x$ cm', { maths: true }), editor)).toBe(false)
+	})
+})
+
+describe('what a key does in a cell’s field', () => {
+	/** A key as pressed, Ctrl and the rest up unless given. */
+	const press = (key: string, held: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {}) => ({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...held })
+
+	test('Enter commits, Escape cancels, Ctrl/Cmd+Z undoes, Ctrl/Cmd+Y and Ctrl/Cmd+Shift+Z redo', () => {
+		expect(cellFieldKey(press('Enter'), 'math')).toEqual({ commit: 'enter' })
+		expect(cellFieldKey(press('Enter', { shiftKey: true }), 'math')).toEqual({ commit: 'shift-enter' })
+		expect(cellFieldKey(press('Escape'), 'math')).toBe('cancel')
+		expect(cellFieldKey(press('z', { ctrlKey: true }), 'math')).toBe('undo')
+		expect(cellFieldKey(press('Z', { metaKey: true }), 'math')).toBe('undo')
+		expect(cellFieldKey(press('y', { ctrlKey: true }), 'math')).toBe('redo')
+		expect(cellFieldKey(press('z', { ctrlKey: true, shiftKey: true }), 'math')).toBe('redo')
+	})
+
+	test('Tab, Alt+Enter, Alt with Z, other keys and every key in LaTeX entry are MathLive’s', () => {
+		expect(cellFieldKey(press('Tab'), 'math')).toBeNull()
+		expect(cellFieldKey(press('Enter', { altKey: true }), 'math')).toBeNull()
+		expect(cellFieldKey(press('Enter', { ctrlKey: true }), 'math')).toBeNull()
+		expect(cellFieldKey(press('z', { ctrlKey: true, altKey: true }), 'math')).toBeNull()
+		expect(cellFieldKey(press('z'), 'math')).toBeNull()
+		expect(cellFieldKey(press('a', { ctrlKey: true }), 'math')).toBeNull()
+		for (const key of [press('Enter'), press('Escape'), press('z', { ctrlKey: true })]) expect(cellFieldKey(key, 'latex')).toBeNull()
+	})
+
+	test('leaving the formula commits for Tab, and for the maths keyboard’s arrows (which send no key); an arrow key stays', () => {
+		expect(leavingCommits(press('Tab'), 'forward')).toBe('tab')
+		expect(leavingCommits(press('Tab', { shiftKey: true }), 'backward')).toBe('shift-tab')
+		expect(leavingCommits(press('ArrowRight'), 'forward')).toBeNull()
+		expect(leavingCommits(null, 'forward')).toBe('tab')
+		expect(leavingCommits(null, 'backward')).toBe('shift-tab')
+		expect(leavingCommits(null, 'upward')).toBeNull()
+		expect(leavingCommits(null, undefined)).toBeNull()
+	})
+})
+
+describe('losing the focus, as the session hears it', () => {
+	/** A stand-in session editing A1, and what it was told. */
+	function session(hasFocus = false) {
+		const told: string[] = []
+		return {
+			told,
+			session: {
+				editing: edit('$x$', { maths: true }),
+				hasFocus: () => hasFocus,
+				updateEdit: (text: string) => void told.push(`update ${text}`),
+				cancelEdit: () => void told.push('cancel'),
+				commitEdit: (then: unknown) => void told.push(`commit ${String(then)}`)
+			} as unknown as import('./math-cell').CellEditSession
+		}
+	}
+	const doc = window.document as unknown as Document
+	/** Something outside the sheet that takes the focus, inside `within` if given. */
+	function focusOutside(within?: string): HTMLElement {
+		const host = doc.createElement('div')
+		if (within) host.className = within
+		const input = doc.createElement('input')
+		host.appendChild(input)
+		body().appendChild(host as never)
+		input.focus()
+		return host
+	}
+
+	test('ends the typing once the focus has landed outside the sheet, as the textarea’s does', async () => {
+		const { session: open, told } = session()
+		const host = focusOutside()
+		sessionCallbacks(open, () => {}, doc).blur()
+		expect(told).toEqual([])
+		await settle()
+		expect(told).toEqual(['commit null'])
+		host.remove()
+	})
+
+	test('not for the sheet’s own focus (the formula bar), nor the maths palette, nor an edit already over', async () => {
+		// Each with the focus outside the sheet, so only what the case names keeps the edit.
+		const elsewhere = focusOutside()
+		const inSheet = session(true)
+		sessionCallbacks(inSheet.session, () => {}, doc).blur()
+		const over = session()
+		;(over.session as { editing: unknown }).editing = null
+		sessionCallbacks(over.session, () => {}, doc).blur()
+		await settle()
+		elsewhere.remove()
+		const palette = session()
+		const host = focusOutside(palettePopoverClass)
+		sessionCallbacks(palette.session, () => {}, doc).blur()
+		await settle()
+		expect([inSheet.told, palette.told, over.told]).toEqual([[], [], []])
+		host.remove()
+	})
+
+	test('typing, Escape and a commit go to the session', () => {
+		const { session: open, told } = session()
+		const commits: string[] = []
+		const callbacks = sessionCallbacks(open, (then) => commits.push(then), doc)
+		callbacks.update('$x+1$')
+		callbacks.cancel()
+		callbacks.commit('tab')
+		expect(told).toEqual(['update $x+1$', 'cancel'])
+		expect(commits).toEqual(['tab'])
 	})
 })
 
@@ -185,6 +320,72 @@ describe('a cell’s maths field', () => {
 		expect(field.getValue('latex')).toBe('x')
 		await keyInField(field, 'y', { ctrlKey: true })
 		expect(field.getValue('latex')).toBe('x+')
+	})
+
+	test('a commit takes what the field holds, before its own input arrives (MathLive sends that from a timer)', async () => {
+		const events: string[] = []
+		const field = mathCellField(editor, window.document as unknown as Document, 'x', {
+			update: (input) => events.push(`update ${input}`),
+			commit: (then) => events.push(`commit ${then}`),
+			cancel: () => {},
+			blur: () => {}
+		}) as Field
+		body().appendChild(field)
+		made.push(field)
+		await settle()
+		field.insert('+1', { silenceNotifications: true })
+		pressInField(field, 'Enter')
+		expect(events).toEqual(['update $x+1$', 'commit enter'])
+	})
+
+	test('the maths keyboard’s ⏎ commits; the `change` MathLive sends when the field loses the focus doesn’t', async () => {
+		const { field, told } = await cellField('x')
+		field.executeCommand('commit')
+		expect(told.commits).toEqual(['enter'])
+		// MathLive sends it on losing the focus after marking the field as without it (mathlive.mjs, `onBlur`).
+		// happy-dom can't take the focus from a field's keyboard sink, so the field says it has none.
+		const blurred = await cellField('x')
+		blurred.field.hasFocus = () => false
+		blurred.field.dispatchEvent(new window.Event('change', { bubbles: true, composed: true }) as unknown as Event)
+		expect(blurred.told.commits).toEqual([])
+	})
+
+	test('the maths keyboard’s arrows past either end commit and move on, as Tab does', async () => {
+		const { field, told } = await cellField('x')
+		field.executeCommand('moveToNextChar')
+		field.position = 0
+		field.executeCommand('moveToPreviousChar')
+		expect(told.commits).toEqual(['tab', 'shift-tab'])
+	})
+
+	test('once MathLive has had a Tab, the next way out is the maths keyboard’s again', async () => {
+		const { field, told } = await cellField('\\frac{}{}')
+		field.position = 0
+		await keyInField(field, 'Tab')
+		expect(told.commits).toEqual([])
+		field.position = 0
+		field.executeCommand('moveToPreviousChar')
+		expect(told.commits).toEqual(['shift-tab'])
+	})
+
+	test('a key an input method is composing with is the method’s: Enter then commits nothing', async () => {
+		const { field, told } = await cellField('x')
+		// (MathLive leaves the keys alone from the method's `compositionstart` on.)
+		sinkOf(field).dispatchEvent(new window.CompositionEvent('compositionstart') as unknown as Event)
+		await keyInField(field, 'Enter', { isComposing: true })
+		expect(told.commits).toEqual([])
+	})
+
+	test('Alt+Enter commits nothing; Ctrl+Shift+Z redoes', async () => {
+		const alt = await cellField('x')
+		await keyInField(alt.field, 'Enter', { altKey: true })
+		expect(alt.told.commits).toEqual([])
+		const { field } = await cellField('x')
+		await typeInField(field, '+1')
+		await keyInField(field, 'z', { ctrlKey: true })
+		expect(field.getValue('latex')).toBe('x+')
+		await keyInField(field, 'z', { ctrlKey: true, shiftKey: true })
+		expect(field.getValue('latex')).toBe('x+1')
 	})
 
 	test('losing the focus is told; the maths keyboard shows as the editor says', async () => {

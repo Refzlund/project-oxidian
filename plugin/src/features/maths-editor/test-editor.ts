@@ -200,12 +200,19 @@ export async function typeInField(field: Field, text: string, settleEach = false
 	await settle()
 }
 
+/** The keys held with a key (and whether an input method is composing). */
+export type KeyModifiers = { ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; isComposing?: boolean }
+
 /** A key on a focused field's sink (arrows, Backspace, shortcuts), without waiting for anything. */
-export const pressInField = (field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) =>
-	sinkOf(field).dispatchEvent(new window.KeyboardEvent('keydown', { key, ...physical(key), bubbles: true, composed: true, cancelable: true, ...modifiers }) as unknown as Event)
+export function pressInField(field: Field, key: string, modifiers: KeyModifiers = {}) {
+	const down = new window.KeyboardEvent('keydown', { key, ...physical(key), bubbles: true, composed: true, cancelable: true, ...modifiers })
+	// (happy-dom's KeyboardEvent takes no isComposing from its init.)
+	if (modifiers.isComposing) Object.defineProperty(down, 'isComposing', { value: true })
+	return sinkOf(field).dispatchEvent(down as unknown as Event)
+}
 
 /** A key on a focused field's sink, down and up, then MathLive's deferred notifications. */
-export async function keyInField(field: Field, key: string, modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {}) {
+export async function keyInField(field: Field, key: string, modifiers: KeyModifiers = {}) {
 	pressInField(field, key, modifiers)
 	sinkOf(field).dispatchEvent(new window.KeyboardEvent('keyup', { key, ...physical(key), bubbles: true, composed: true, ...modifiers }) as unknown as Event)
 	await settle()

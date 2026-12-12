@@ -24,6 +24,7 @@
 import { isCellShaped } from '../address'
 import { calculationOptionsError, classifyBrace, findBraces, hasOptionBar } from '../../variables/brace'
 import { hasEmphasis } from '../../variables/emphasis'
+import { wholeMaths } from '../../variables/inline'
 import { variableNameSource } from '../../variables/reference'
 import { openBracesAt } from '../../variables/brace-pairing'
 import { parseLiteral, type Literal } from './literal'
@@ -297,7 +298,9 @@ export function splitInput(input: string | undefined): InputShape {
 	// `==` left over (`==$e = 2 ==`, whose closing `==` follows a space) is no highlight, and no formula either: a note shows it as text.
 	if (content.startsWith('==')) return { kind: 'literal', start, end }
 	if (content.startsWith('=')) return { kind: 'formula', start: start + 1, end: expressionEnd(input, start + 1, end) }
-	const named = namedCellPattern.exec(content)
+	// One formula as a note reads it (`$E = mc^2$`, as the maths field writes it) is no assignment. Only a whole
+	// one: a note also reads `$a =$b+1` as maths up to `=$`, but in a cell that has always named `a`.
+	const named = wholeMaths(content.trim()) !== null ? null : namedCellPattern.exec(content)
 	// Emphasis inside the expression (`$c = **SUM(B4:B6)** =`) makes it formatted text, as in a note, not a
 	// formula to fail. The note asks the same rule (see variables/emphasis.ts).
 	// → NOTE: emphasis round the WHOLE input is the cell's look (Ctrl+I, strike, highlight write it), so it never

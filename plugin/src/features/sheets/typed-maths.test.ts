@@ -7,8 +7,9 @@
 
 import { describe, expect, test } from 'bun:test'
 import { parseRange } from './address'
-import { shownText, shownValue, typedMaths } from './display'
+import { drawnAsMarkdown, effectiveFormat, shownText, shownValue, typedMaths } from './display'
 import { cellAt } from './edit'
+import { splitInput } from './engine/input'
 import { valueOf, workbookWith, spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { columnValues, createFilter, filterHiddenRows, setColumnFilter, type FilterReader } from './filter'
@@ -98,6 +99,44 @@ describe('formulas read text as Google Sheets does, never as typed maths', () =>
 	})
 })
 
+describe('an equation typed as maths is no named cell', () => {
+	/** Whether the grid draws a cell as Markdown, as `grid-view.svelte.ts` decides it from the cell's value and shown text. */
+	function drawn(cells: Record<string, string>, address: string): { text: string; markdown: boolean } {
+		const spreadsheet = spreadsheetWith(cells)
+		const book = new Workbook(spreadsheet)
+		const at = range(address).start
+		const cellOf = (row: number, col: number) => cellAt(spreadsheet, 's1', { row, col })
+		const value = book.value('s1', at.row, at.col)
+		const shown = shownText(cellOf(at.row, at.col)?.input, value, effectiveFormat(cellOf(at.row, at.col), cellOf))
+		return { text: shown.text, markdown: drawnAsMarkdown(cellOf(at.row, at.col)?.input, value, shown) }
+	}
+
+	test('$E = mc^2$, as the maths field writes it, is text drawn as maths', () => {
+		expect(splitInput('$E = mc^2$').kind).toBe('literal')
+		expect(splitInput('**$y=mx+b$**').kind).toBe('literal')
+		expect(splitInput(' $x = 2y$ ').kind).toBe('literal')
+		expect(drawn({ A1: '$E = mc^2$' }, 'A1')).toEqual({ text: '$E = mc^2$', markdown: true })
+		// Typed maths with a number is drawn as maths too.
+		expect(drawn({ A1: '$\\frac12$' }, 'A1')).toEqual({ text: '$\\frac12$', markdown: true })
+	})
+
+	test('so it defines no name: another cell may name x', () => {
+		const book = workbookWith({ A1: '$x = 2y$', C1: '$x = 3', B1: '=$x*2' })
+		expect(valueOf(book, 'A1')).toBe('$x = 2y$')
+		expect(valueOf(book, 'C1')).toBe(3)
+		expect(valueOf(book, 'B1')).toBe(6)
+	})
+
+	test('a named cell stays named, a note\'s maths up to `=$` included, and draws what is written', () => {
+		expect(splitInput('$x = 3')).toMatchObject({ kind: 'formula', name: 'x' })
+		expect(splitInput('$a =$b+1')).toMatchObject({ kind: 'formula', name: 'a' })
+		expect(splitInput('$total =SUM(A1:A2)*$rate')).toMatchObject({ kind: 'formula', name: 'total' })
+		expect(drawn({ A1: '$x = 3' }, 'A1')).toEqual({ text: '$x = 3', markdown: false })
+		// Its written input is never Markdown, though a note would read maths in it (`$a =$`) and its value is text.
+		expect(drawn({ A1: '$a =$b&"x"', B1: '$b ="y"' }, 'A1')).toEqual({ text: '$a =$b&"x"', markdown: false })
+	})
+})
+
 describe('typed maths shows as written', () => {
 	test('the cell shows the formula, not its number; other cells show their value', () => {
 		expect(shownText('$\\frac12$', 0.5, undefined)).toEqual({ text: '$\\frac12$', written: false })
@@ -116,8 +155,8 @@ describe('typed maths shows as written', () => {
 		expect(typedMaths('__$x$__')).toBe('$x$')
 		expect(typedMaths("'$\\frac12$")).toBeNull()
 		expect(typedMaths('=1/2')).toBeNull()
-		// (A named cell, whose text a note would also read as one formula.)
-		expect(typedMaths('$x = 3$')).toBeNull()
+		// (A cell worked out from `{{…}}`, whose text a note would also read as one formula.)
+		expect(typedMaths('${{=1+1}}$')).toBeNull()
 		expect(typedMaths('$5')).toBeNull()
 		expect(typedMaths('$a$ and $b$')).toBeNull()
 		expect(typedMaths(undefined)).toBeNull()

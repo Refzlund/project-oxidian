@@ -206,6 +206,8 @@ describe('MathLive in this runtime', () => {
 			'\\emph{a}',
 			// Only an edit at the top level drops it (the model keeps it).
 			'\\tiny{x}',
+			// …or moves it: an edit writes `{x}\tiny+12`, sizing the `+` where it sized the x.
+			'\\tiny{x}+1',
 			// Quotes in text become `''`.
 			'\\text{"a"}'
 		]) {
@@ -462,6 +464,24 @@ describe('entering and leaving a formula', () => {
 		// (Read past TypeScript's narrowing: the key changed it.)
 		expect(again.mode as string).toBe('math')
 		drawing.destroy()
+	})
+
+	test('Escape leaves a field in an editor inside one that asks for it (a table’s cell in a drawing’s text)', async () => {
+		const drawing = editor('Text|', { before: [escapeLeavesField.of(true)] })
+		const note = editor('Text|')
+		for (const [outer, leaves] of [[drawing, true], [note, false]] as const) {
+			// Obsidian's editor for one table cell, inside the text's editor, with only the plugins' extensions.
+			// (In a widget there, which the outer editor leaves alone; here beside its content, for the same reason.)
+			const cell = editor('Area $x$| now', { parent: outer.scrollDOM })
+			keyInNote(cell, 'ArrowLeft')
+			const [field] = fieldsOf(cell)
+			await keyInField(field, 'Escape')
+			// Left, the cursor after the formula; or MathLive's, which starts LaTeX entry.
+			expect([shown(cell), field.mode]).toEqual(leaves ? ['Area $x$| now', 'math'] : ['Area |$x$ now', 'latex'])
+			cell.destroy()
+		}
+		drawing.destroy()
+		note.destroy()
 	})
 
 	test('→ out of an emptied formula deletes it and leaves the cursor where it was, also at the note’s end', async () => {

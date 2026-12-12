@@ -275,6 +275,77 @@ describe('typing in a field', () => {
 	})
 })
 
+describe('a keyboard that names no key (Android’s: `Unidentified`, an IME’s: `Process`)', () => {
+	/** Types each character as such a keyboard does: the key unnamed, its character only with the input. */
+	async function typedUnnamed(field: Field, text: string, key = 'Unidentified') {
+		for (const character of text) {
+			await Promise.resolve()
+			const sink = sinkOf(field)
+			sink.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true }) as unknown as Event)
+			sink.textContent = character
+			sink.dispatchEvent(new window.InputEvent('input', { data: character, inputType: 'insertText', bubbles: true, composed: true, cancelable: true }) as unknown as Event)
+			sink.dispatchEvent(new window.KeyboardEvent('keyup', { key, bubbles: true, composed: true }) as unknown as Event)
+		}
+		await settle()
+	}
+
+	/** A keyboard typing several characters at once, after one unnamed key. */
+	async function typedChunk(field: Field, text: string) {
+		const sink = sinkOf(field)
+		sink.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Unidentified', bubbles: true, composed: true, cancelable: true }) as unknown as Event)
+		sink.textContent = text
+		sink.dispatchEvent(new window.InputEvent('input', { data: text, inputType: 'insertText', bubbles: true, composed: true, cancelable: true }) as unknown as Event)
+		await settle()
+	}
+
+	test('its words convert at a boundary, as typed ones do', async () => {
+		for (const key of ['Unidentified', 'Process']) {
+			const field = await fieldWith()
+			await typedUnnamed(field, '2pi+x', key)
+			expect([key, field.getValue('latex')]).toEqual([key, '2\\pi+x'])
+			field.remove()
+		}
+	})
+
+	test('several letters at once (a word the keyboard finished) go on with the word; anything else ends it', async () => {
+		const field = await fieldWith()
+		await typedUnnamed(field, '2')
+		await typedChunk(field, 'pi')
+		await typedUnnamed(field, '+')
+		expect(field.getValue('latex')).toBe('2\\pi+')
+		field.remove()
+		const ended = await fieldWith()
+		await typedChunk(ended, 'p, ')
+		await typedUnnamed(ended, 'i ')
+		expect(ended.getValue('latex')).toBe('p,i')
+		ended.remove()
+	})
+
+	test('a template’s space and `!=` too', async () => {
+		const field = await fieldWith()
+		await typedUnnamed(field, 'sqrt ')
+		await typedUnnamed(field, 'x')
+		expect(field.getValue('latex')).toBe('\\sqrt{x}')
+		field.remove()
+		const notEqual = await fieldWith()
+		await typedUnnamed(notEqual, 'x !=')
+		expect(notEqual.getValue('latex')).toBe('x\\ne')
+		notEqual.remove()
+	})
+})
+
+describe('Enter and Tab', () => {
+	test('convert the word typed before them, so leaving or committing never keeps `2pi`', async () => {
+		for (const key of ['Enter', 'Tab']) {
+			const field = await fieldWith()
+			await typeInField(field, '2pi')
+			await keyInField(field, key)
+			expect([key, field.getValue('latex')]).toEqual([key, '2\\pi'])
+			field.remove()
+		}
+	})
+})
+
 describe('in a note', () => {
 	let remove: () => void
 	beforeAll(() => {

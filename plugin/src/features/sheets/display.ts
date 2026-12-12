@@ -25,7 +25,7 @@
 import { fillCss, strokeCss } from '../../shared/colors'
 import { parseCell, type CellRange } from './address'
 import { expressionText, keptAsText, readLiteral, splitInput, unwrapEmphasis } from './engine/input'
-import { wholeMaths } from './engine/typed-maths'
+import { wholeMaths } from '../variables/inline'
 import { tokenize } from './engine/tokens'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'
@@ -190,6 +190,18 @@ export function errorReason(value: CellValue): string | null {
  */
 export function shownAsMarkdown(input: string | undefined, text: string): boolean {
 	return !keptAsText(input) && (hasMarkdown(text) || holdsMaths(text))
+}
+
+/**
+ * Whether the grid draws a cell's text as Markdown (`shownAsMarkdown`): text, or typed maths shown as written
+ * whatever its number. Never a named cell's written input: `$x =` would read as a note's assignment.
+ * @param input - the cell's input as written
+ * @param shown - what the cell shows (`shownText`)
+ */
+export function drawnAsMarkdown(input: string | undefined, value: CellValue, shown: ShownText): boolean {
+	if (shown.written) return false
+	const isText = typeof value === 'string' || (typeof value === 'number' && typedMaths(input) !== null)
+	return isText && shownAsMarkdown(input, shown.text)
 }
 
 /**

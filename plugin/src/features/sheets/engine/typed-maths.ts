@@ -9,7 +9,6 @@
 
 	  readTypedInput(input)   a cell's input as its value: `readLiteral`, plus typed maths
 	  parseTypedInput(text)   the same for text without emphasis: what a filter's condition reads
-	  wholeMaths(text)        the LaTeX of text that is wholly one formula
 
 	→ KEY: only where a person enters a cell's content: a cell's input as typed or loaded, a filter's
 	  condition, and so a CSV import. Never where a formula turns text into a number (VALUE, text in
@@ -23,7 +22,7 @@
 */
 
 import type { Resolver } from '../../variables/expression'
-import { inlineSpans } from '../../variables/inline'
+import { wholeMaths } from '../../variables/inline'
 import { calculateLatex } from '../../variables/latex/calculate'
 import { readLiteral, unwrapEmphasis } from './input'
 import { parseLiteral, type Literal } from './literal'
@@ -50,20 +49,6 @@ export function parseTypedInput(text: string | undefined): Literal {
 	if (typeof literal.value !== 'string' || literal.format?.kind === 'text') return literal
 	const maths = typedMathsValue(literal.value.trim())
 	return maths === null ? literal : { value: maths }
-}
-
-/**
- * The LaTeX inside text that is wholly one formula: `$$…$$`, or `$…$` as a note's line reads it
- * (`inlineSpans`, so `$5 and $6` and `$ 5 $` are none). Null for any other text.
- * @param text - typed input, already trimmed
- * @example wholeMaths('$\\frac12$') // '\\frac12'
- */
-export function wholeMaths(text: string): string | null {
-	// (Only a quick way out for the text most cells hold: `inlineSpans` decides.)
-	if (text[0] !== '$' || text[text.length - 1] !== '$') return null
-	if (/^\$\$[^$]+\$\$$/.test(text)) return text.slice(2, -2)
-	const spans = inlineSpans(text)
-	return spans[0]?.from === 0 && spans[0].to === text.length ? text.slice(1, -1) : null
 }
 
 /** What typed maths may read: nothing, so a formula naming a variable or a `{{…}}` has no answer and stays text. */

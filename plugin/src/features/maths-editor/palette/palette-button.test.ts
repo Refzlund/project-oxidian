@@ -185,6 +185,44 @@ describe('a pick from the palette', () => {
 		view.destroy()
 	})
 
+	test('into a field of no formula of the note that had the focus (a sheet cell’s, in a sheet in the note)', async () => {
+		const view = withPalette('Area | now')
+		// A spreadsheet in the note, its cell edited in a field of its own (`sheets/math-cell.ts`).
+		const cell = runtime.createField(window.document as unknown as Document, { display: false, phone: false, readOnly: false })
+		cell.addEventListener('mount', () => {
+			cell.setValue('x', { silenceNotifications: true, mode: 'math' })
+			cell.focus()
+		}, { once: true })
+		view.dom.appendChild(cell as unknown as Node)
+		await settle()
+		const inputs: string[] = []
+		cell.addEventListener('input', () => inputs.push(cell.getValue('latex')))
+		press(view)
+		latest!.pick(itemNamed('Fraction'))
+		await settle()
+		expect(view.state.doc.toString()).toBe('Area  now')
+		expect(cell.getValue('latex')).toBe('x\\frac{\\placeholder{}}{\\placeholder{}}')
+		expect(inputs.length).toBeGreaterThan(0)
+		expect(cell.hasFocus()).toBe(true)
+		cell.remove()
+		view.destroy()
+	})
+
+	test('Escape closes the popover and gives such a field the focus back', async () => {
+		const view = withPalette('Area | now')
+		const cell = runtime.createField(window.document as unknown as Document, { display: false, phone: false, readOnly: false })
+		cell.addEventListener('mount', () => cell.focus(), { once: true })
+		view.dom.appendChild(cell as unknown as Node)
+		await settle()
+		press(view)
+		let focused = 0
+		cell.focus = () => void focused++
+		view.dom.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
+		expect([latest!.closed, focused]).toEqual([true, 1])
+		cell.remove()
+		view.destroy()
+	})
+
 	test('Backspace after a pick deletes what was picked, not the letters typed before it', async () => {
 		const view = withPalette('Area $x$| now')
 		keyInNote(view, 'ArrowLeft')

@@ -13,7 +13,7 @@
 	import { formatItems, formatState, type FormatItem } from '../formatting/format-bar'
 	import { applyColor } from '../formatting/commands'
 	import { themeColors } from '../formatting/extended'
-	import type { TextEditor } from './markdown-editor'
+	import { focusIsText, onFocusLeavingText, type TextEditor } from './markdown-editor'
 	import { runTableOption, tableOptions, tableOptionState, type TableOption } from '../formatting/table-options'
 	import { holdsText, textBackground, textColorOf, textCss, withTextColor } from './text-color'
 	import { toggleTask } from './tasks'
@@ -157,7 +157,6 @@
 	import { defaultLabelSize, defaultLabelStyle, estimateLabelSize, labelAtOf, labelMaxWidth, labelPadding, labelRect, nearestAlong, pointAlong } from './line-label'
 	import { applyBindings, bindingResult, keepBound } from './values'
 	import { textVariables } from './text-variables'
-	import { floatingClass } from '../maths-editor/floating-field'
 	import DrawingChart from './DrawingChart.svelte'
 	import ChartEditor from '../charts/ChartEditor.svelte'
 	import SyncNotice from '../../shared/SyncNotice.svelte'
@@ -1744,8 +1743,8 @@
 		const mind = el && mindOf(el)
 		if (!id || !mind || e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey) return
 		if ((e.target as Element | null)?.closest?.('.cm-table-widget')) return
-		// Enter and Tab in a maths field are the field's (Tab: its next box).
-		if ((e.target as Element | null)?.closest?.('math-field')) return
+		// Enter and Tab in a maths field are the field's (Tab: its next box); the idea keys with Alt are the map's.
+		if ((e.key === 'Enter' || e.key === 'Tab') && (e.target as Element | null)?.closest?.('math-field')) return
 		const handled = () => {
 			e.preventDefault()
 			e.stopPropagation()
@@ -1932,8 +1931,8 @@
 				win.clearTimeout(timer)
 				const lostToNowhere = !e.relatedTarget
 				const check = () => {
-					// (A maths field floating outside the text, for a formula in a callout, is the text's too.)
-					const inText = container.contains(doc.activeElement) || !!doc.activeElement?.closest(`.${floatingClass}`)
+					// (The text's own maths field floating outside it, for a formula in a callout, is the text's too.)
+					const inText = focusIsText(container, created.view, doc.activeElement)
 					if (textEditor !== created || inText || regained()) return
 					if (doc.querySelector('.menu')) {
 						if (lostToNowhere) timer = win.setTimeout(check, 200)
@@ -1943,11 +1942,11 @@
 				}
 				timer = win.setTimeout(check, lostToNowhere ? 150 : 0)
 			}
-			container.addEventListener('focusout', onFocusOut)
+			const stopFollowingFocus = onFocusLeavingText(container, created.view, onFocusOut)
 			return () => {
 				win.cancelAnimationFrame(frame)
 				win.clearTimeout(timer)
-				container.removeEventListener('focusout', onFocusOut)
+				stopFollowingFocus()
 				if (textEditor === created) textEditor = null
 				created.destroy()
 			}

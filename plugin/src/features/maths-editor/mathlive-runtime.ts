@@ -26,7 +26,7 @@
 */
 
 import type { MathfieldElement } from 'mathlive'
-import { fieldLatex, isRefused, lostTokens, withoutPlaceholders } from './latex-edit'
+import { fieldLatex, isRefused, keepsTokens, withoutPlaceholders } from './latex-edit'
 import { RecentCache } from './recent-cache'
 
 /** MathLive's module, as the plugin uses it. */
@@ -217,13 +217,15 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 
 	const carriesCache = new RecentCache<string, boolean>(carriesCacheSize)
 	/**
-	 * Whether every token of `latex` survives edits (see `latex-edit.ts`, `lostTokens`), measured two ways:
+	 * Whether every token of `latex` survives edits, in its place (see `latex-edit.ts`, `keepsTokens`), measured two ways:
 	 * - An edit writes what it touches from MathLive's model, no longer as typed. MathLive's
 	 *   `latex-without-placeholders` writes the whole model so, keeping styles and macros as they are (not
 	 *   `latex-unstyled`, which drops `\boxed`, nor `latex-expanded`, which writes `\iff` out). It is given
 	 *   the note's own empty groups, not boxes: that format drops a group a box was alone in.
 	 * - An edit at the top level also loses some styles the model keeps further in (`\tiny{x}` → `{x}`),
-	 *   so one such edit is made too: a key typed at the end.
+	 *   so one such edit is made too: a key typed at the end. (The key may land inside the formula, in an
+	 *   environment or a box, so it is no token to find in its place: only the formula's own are.)
+	 * - In their order: a command moved is lost from where it was (`\tiny{x}+1` → `{x}\tiny+12`).
 	 */
 	const survivesEdits = (latex: string) => {
 		const shown = fieldLatex(latex)
@@ -241,7 +243,7 @@ export async function loadMathRuntime(importMathLive: () => Promise<MathLiveModu
 			// A key typed where a box is fills it, as typing there does: that box isn't lost.
 			return withoutPlaceholders(value) + '{}'.repeat(Math.max(0, boxes - countBoxes(value)))
 		})
-		return lostTokens(latex, modelled).length === 0 && lostTokens(withoutPlaceholders(shown) + probeKey, edited).length === 0
+		return keepsTokens(latex, modelled) && keepsTokens(withoutPlaceholders(shown), edited)
 	}
 
 	/** Formulas whose static drawing failed, reported once each. */

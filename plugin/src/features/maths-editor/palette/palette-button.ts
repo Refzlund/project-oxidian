@@ -5,7 +5,8 @@
 	A round button at the bottom right of a note, in the formatting button's column and one row above
 	it (`palette-css.ts`), opening a popover of templates and symbols (`Palette.svelte`). A pick goes
 	into the maths field being edited, at its caret, or else becomes a new formula at the note's cursor,
-	its field open in its first box (`insertLatex`).
+	its field open in its first box (`insertLatex`). A field that is no formula of the note (a spreadsheet
+	cell's, in a sheet in the note: `standaloneField`) takes it too.
 
 	→ KEY: opt-in (the "Maths palette" setting, followed as it changes), and only on a note's own editor
 	  in Live Preview: not in hover previews, Canvas cards or drawings (part 8 gives drawings theirs). A
@@ -21,7 +22,8 @@
 import { setIcon } from 'obsidian'
 import { EditorView, ViewPlugin, type PluginValue } from '@codemirror/view'
 import { fieldTarget, type FieldTarget } from '../field-widget'
-import { insertLatex } from '../insert-maths'
+import type { MathfieldElement } from 'mathlive'
+import { insertIntoField, insertLatex } from '../insert-maths'
 import { ensureStyle, type MathRuntime } from '../mathlive-runtime'
 import { paletteBarClass, paletteCss, palettePopoverClass } from './palette-css'
 import type { PaletteItem } from './palette-items'
@@ -66,14 +68,25 @@ export function cellEditor(view: EditorView): EditorView | null {
 	return cell ? EditorView.findFromDOM(cell) : null
 }
 
+/**
+ * @description A maths field in a note's editor, with the focus, that is no formula of the note: a
+ * spreadsheet cell's (`sheets/math-cell.ts`), in a sheet in the note. Asked after the note's own fields.
+ * @param view - the note's editor
+ */
+export function standaloneField(view: EditorView): MathfieldElement | null {
+	for (const field of view.dom.querySelectorAll<MathfieldElement>('math-field')) if (field.hasFocus()) return field
+	return null
+}
+
 /** The palette button and popover of one editor. */
 class PaletteButton implements PluginValue {
 	readonly bar: HTMLElement
 	/**
-	 * The open popover: its element, what takes its content down, the field a pick goes into, and the
-	 * editor it goes into (the note's, or the table cell's that had the cursor).
+	 * The open popover: its element, what takes its content down, the field a pick goes into, the editor
+	 * it goes into (the note's, or the table cell's that had the cursor), or the field of no formula of
+	 * the note that had the focus (`standaloneField`).
 	 */
-	popover: { dom: HTMLElement; close: () => void; target: FieldTarget | null; editor: EditorView } | null = null
+	popover: { dom: HTMLElement; close: () => void; target: FieldTarget | null; editor: EditorView; field: MathfieldElement | null } | null = null
 	/** Stops following the settings. */
 	readonly stopFollowing: () => void
 
@@ -133,13 +146,14 @@ class PaletteButton implements PluginValue {
 		// Read before the popover can take the focus (its search).
 		const editor = cellEditor(this.view) ?? this.view
 		const target = fieldTarget(editor)
+		const field = target ? null : standaloneField(this.view)
 		const close = this.config.openPopover(
 			dom,
 			(item) => this.pick(item),
 			// A box shows as one (an empty group comes back as a box: `latex-edit.ts`).
 			(item) => this.config.runtime.renderStatic(doc, item.latex.replaceAll('#?', '{}'), false)
 		)
-		this.popover = { dom, close, target, editor }
+		this.popover = { dom, close, target, editor, field }
 		this.bar.classList.add('is-open')
 	}
 
@@ -147,8 +161,10 @@ class PaletteButton implements PluginValue {
 	pick(item: PaletteItem) {
 		const target = this.popover?.target ?? null
 		const editor = this.popover?.editor ?? this.view
+		const field = this.popover?.field
 		this.close()
-		insertLatex(editor, item.latex, target)
+		if (field?.isConnected) insertIntoField(field, item.latex)
+		else insertLatex(editor, item.latex, target)
 	}
 
 	/** Closes the popover, if open. */
@@ -167,12 +183,14 @@ class PaletteButton implements PluginValue {
 		this.close()
 	}
 
-	/** Escape closes the popover. */
+	/** Escape closes the popover, giving the focus back to a field of no formula that had it (its cell's edit goes on). */
 	onKeyDown = (event: KeyboardEvent) => {
 		if (event.key !== 'Escape' || !this.popover) return
 		event.preventDefault()
 		event.stopPropagation()
+		const field = this.popover.field
 		this.close()
+		if (field?.isConnected) field.focus()
 	}
 
 	destroy() {

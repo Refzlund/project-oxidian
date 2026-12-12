@@ -10,7 +10,7 @@
 	import Assist from './Assist.svelte'
 	import FormulaInput from './FormulaInput.svelte'
 	import MathCellEditor from './MathCellEditor.svelte'
-	import { mathsEditStart, showsMathsField } from './math-cell'
+	import { cellMathsEditor, mathsEditStart, showsMathsField } from './math-cell'
 	import type { GridInput } from './grid-input'
 	import type { GridView } from './grid-view.svelte'
 
@@ -23,12 +23,12 @@
 	const room = $derived(rect ? Math.max(rect.width, view.viewport.width - rect.x - 4) : 0)
 	const style = $derived(editing ? session.cellAt(editing.row, editing.col)?.style : undefined)
 	// (Read as the edit changes: the maths editor is turned on and off in the settings, not while typing.)
-	const maths = $derived(editing ? startedMathsEditor() : null)
-	const mathsField = $derived(editing && maths && showsMathsField(editing) ? maths : null)
+	const maths = $derived(editing ? cellMathsEditor(startedMathsEditor(), view.scroller?.ownerDocument) : null)
+	const mathsField = $derived(editing && maths && showsMathsField(editing, maths) ? maths : null)
 
 	// A cell opened on one formula, or `$$` typed into an empty one: the edit goes on in a maths field.
 	$effect(() => {
-		const start = editing && maths ? mathsEditStart(editing) : null
+		const start = editing && maths ? mathsEditStart(editing, maths) : null
 		if (start !== null) untrack(() => session.editAsMaths(start))
 	})
 </script>

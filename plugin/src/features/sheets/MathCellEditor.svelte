@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte'
 	import type { StartedMathsEditor } from '../maths-editor/started-editor'
-	import { cellFormula, mathCellField } from './math-cell'
+	import { cellFormula, mathCellField, sessionCallbacks } from './math-cell'
 	import type { CommitKey } from './selection'
 	import type { SheetSession } from './session.svelte'
 
@@ -26,17 +26,8 @@
 
 	onMount(() => {
 		if (!box) return
-		const win = box.ownerDocument.defaultView ?? window
-		const field = mathCellField(maths, box.ownerDocument, cellFormula(session.editing?.text ?? '') ?? '', {
-			update: (input) => session.updateEdit(input, input.length),
-			commit: oncommit,
-			cancel: () => session.cancelEdit(),
-			// Leaving the sheet altogether (not just for the formula bar) finishes typing, as the textarea does.
-			blur: () =>
-				win.setTimeout(() => {
-					if (session.editing && !session.hasFocus()) session.commitEdit(null)
-				}, 0)
-		})
+		const doc = box.ownerDocument
+		const field = mathCellField(maths, doc, cellFormula(session.editing?.text ?? '') ?? '', sessionCallbacks(session, oncommit, doc))
 		field.setAttribute('aria-label', label)
 		box.append(field)
 		return () => field.remove()

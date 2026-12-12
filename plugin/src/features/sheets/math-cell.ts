@@ -9,17 +9,24 @@
 
 	→ KEY: keys in the field. Enter commits (Shift+Enter goes up); Tab moves through the formula's boxes and,
 	  from the last, commits and goes right (Shift+Tab: back, then left); Escape drops the edit. In LaTeX
-	  entry (after `\`), Enter and Escape are MathLive's, which end the entry. Arrows stay in the field.
+	  entry (after `\`), Enter and Escape are MathLive's, which end the entry. Arrow keys stay in the field.
+	  The maths keyboard on a phone sends no keys: its ⏎ commits (MathLive's `change`), and its arrows past
+	  either end commit and go right or left, as Tab does (it has no Tab key).
+	→ KEY: a field takes a cell only on LaTeX it keeps as written (`runtime.carries`), as in a note, and only
+	  in the window MathLive was loaded in (`runtime.editsIn`): elsewhere the cell keeps its textarea.
 	→ NOTE: undo while typing is the field's own (MathLive's history), as the textarea's is its own; the
 	  sheet's history gets one step for the commit. (The runtime takes MathLive's undo keys away from every
 	  field, for notes' sake: a note's undo is the note's. So the field's are put back here.)
+	→ NOTE: the Svelte components (`CellEditor.svelte`, `MathCellEditor.svelte`) only put the field on the
+	  page: every decision is here, where the tests reach it.
 */
 
 import type { MathfieldElement } from 'mathlive'
 import { emptyInline, fieldLatex, writtenLatex } from '../maths-editor/latex-edit'
+import { palettePopoverClass } from '../maths-editor/palette/palette-css'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
 import { inlineSpans } from '../variables/inline'
-import type { EditState } from './session.svelte'
+import type { EditState, SheetSession } from './session.svelte'
 import type { CommitKey } from './selection'
 
 /**
@@ -46,27 +53,58 @@ export function cellInput(latex: string): string {
 }
 
 /**
+ * @description The maths editor a cell's edit may use in a window: the one started, where it can make a
+ * field (not in a pop-out window, `runtime.editsIn`); null while it is off, or in such a window.
+ * @param editor - the maths editor as started (`startedMathsEditor`)
+ * @param doc - the document of the window the sheet is in; none yet, none to use
+ */
+export function cellMathsEditor(editor: StartedMathsEditor | null, doc: Document | null | undefined): StartedMathsEditor | null {
+	return editor && doc && editor.runtime.editsIn(doc) ? editor : null
+}
+
+/** Whether a field may take a cell's text over: one formula, which a field keeps as written (`runtime.carries`). */
+function fieldTakes(editor: StartedMathsEditor, text: string): boolean {
+	const latex = cellFormula(text)
+	return latex !== null && editor.runtime.carries(latex)
+}
+
+/**
  * @description Whether an edit now goes on in a maths field, and with what text: it was opened on a cell
- * holding one formula and the text still is one (its text), or `$$` was typed at the start of an empty
- * cell (nothing yet). In the cell's own editor only: the formula bar keeps its textarea.
+ * holding one formula and the text still is one that a field keeps as written (its text), or `$$` was
+ * typed at the start of an empty cell (nothing yet). In the cell's own editor only: the formula bar keeps
+ * its textarea.
  * @param editing - the edit, not yet in a maths field
+ * @param editor - the maths editor the cell may use (`cellMathsEditor`)
  * @returns the text the edit goes on with, or null when it stays in the textarea
  */
-export function mathsEditStart(editing: EditState): string | null {
+export function mathsEditStart(editing: EditState, editor: StartedMathsEditor): string | null {
 	if (editing.place !== 'cell' || editing.maths) return null
 	const openedOnFormula = editing.original !== null && cellFormula(editing.original) !== null
-	if (openedOnFormula && cellFormula(editing.text) !== null) return editing.text
+	if (openedOnFormula && fieldTakes(editor, editing.text)) return editing.text
 	if (editing.text === '$$' && (editing.original === null || editing.original === '')) return ''
 	return null
 }
 
 /**
  * @description Whether the cell's editor shows the maths field now: the edit is in one, the cell's editor
- * has the typing, and the text is still a formula (the formula bar may have made it something else).
+ * has the typing, and the text is still a formula a field keeps (the formula bar may have changed it).
  * @param editing - the edit
+ * @param editor - the maths editor the cell may use (`cellMathsEditor`)
  */
-export function showsMathsField(editing: EditState): boolean {
-	return !!editing.maths && editing.place === 'cell' && (editing.text === '' || cellFormula(editing.text) !== null)
+export function showsMathsField(editing: EditState, editor: StartedMathsEditor): boolean {
+	return !!editing.maths && editing.place === 'cell' && (editing.text === '' || fieldTakes(editor, editing.text))
+}
+
+/**
+ * @description Whether the sheet's shortcut for a key is held back while the edit is in a maths field: a
+ * look (bold, italic, underline, strikethrough) would wrap the whole input in its marks, which is no
+ * formula then, and the field would close on it. The key does nothing instead.
+ * @param editing - the edit, if any
+ * @param key - the key with Ctrl/Cmd (`b`), or `5` with Alt+Shift
+ * @param alt - whether Alt is down
+ */
+export function heldInMathsField(editing: EditState | null, key: string, alt: boolean): boolean {
+	return !!editing?.maths && (key === 'b' || key === 'i' || key === 'u' || (key === '5' && alt))
 }
 
 /** What a cell's maths field tells the cell editor. */
@@ -79,6 +117,65 @@ export interface MathCellCallbacks {
 	cancel(): void
 	/** The field lost the focus (the cell editor decides, once it has landed, whether typing ended). */
 	blur(): void
+}
+
+/** What of the session a cell's maths field acts on. */
+export type CellEditSession = Pick<SheetSession, 'editing' | 'hasFocus' | 'updateEdit' | 'cancelEdit' | 'commitEdit'>
+
+/**
+ * @description What a cell's maths field tells the session (`MathCellEditor.svelte` passes these). Losing
+ * the focus ends the typing, as the textarea's does, once the focus has landed outside the sheet; the
+ * formula bar keeps the edit, and so does the maths palette, whose pick goes into the field.
+ * @param session - the sheet's session
+ * @param oncommit - commits, and moves on as the key says
+ * @param doc - the document the field is in
+ */
+export function sessionCallbacks(session: CellEditSession, oncommit: (then: CommitKey) => void, doc: Document): MathCellCallbacks {
+	const win = doc.defaultView ?? window
+	return {
+		update: (input) => session.updateEdit(input, input.length),
+		commit: oncommit,
+		cancel: () => session.cancelEdit(),
+		blur: () =>
+			win.setTimeout(() => {
+				const inPalette = !!doc.activeElement?.closest(`.${palettePopoverClass}`)
+				if (session.editing && !session.hasFocus() && !inPalette) session.commitEdit(null)
+			}, 0)
+	}
+}
+
+/**
+ * @description Which way leaving the formula (MathLive's `move-out`) commits, or null when the field keeps
+ * the caret. Tab out of the last box commits and goes right (Shift+Tab, out of the first, left); an arrow
+ * key at an edge stays. The maths keyboard on screen sends no keys, and has no Tab: its arrow past either
+ * end commits, as Tab would.
+ * @param key - the key MathLive is acting on, or null for none (the maths keyboard)
+ * @param direction - the way out, as MathLive tells it (`forward`, `backward`, `upward`, `downward`)
+ */
+export function leavingCommits(key: Pick<KeyboardEvent, 'key' | 'shiftKey'> | null, direction: string | undefined): CommitKey | null {
+	if (key === null) return direction === 'forward' ? 'tab' : direction === 'backward' ? 'shift-tab' : null
+	if (key.key !== 'Tab') return null
+	return key.shiftKey ? 'shift-tab' : 'tab'
+}
+
+/** What a key does in a cell's field before MathLive has it; null leaves it to MathLive. */
+export type CellFieldKey = { commit: CommitKey } | 'cancel' | 'undo' | 'redo' | null
+
+/**
+ * @description What a key does in a cell's field (see the file note): Enter commits, Escape drops the edit,
+ * Ctrl/Cmd+Z undoes and Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z redoes. Every other key is MathLive's: Tab (its next box),
+ * Alt+Enter, and every key in LaTeX entry.
+ * @param event - the key, as pressed
+ * @param mode - the field's mode at the caret (`latex` in LaTeX entry)
+ */
+export function cellFieldKey(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>, mode: string): CellFieldKey {
+	if (mode === 'latex') return null
+	const mod = event.ctrlKey || event.metaKey
+	if (event.key === 'Escape') return 'cancel'
+	if (event.key === 'Enter' && !mod && !event.altKey) return { commit: event.shiftKey ? 'shift-enter' : 'enter' }
+	const letter = event.key.toLowerCase()
+	if (!mod || event.altKey || (letter !== 'z' && letter !== 'y')) return null
+	return letter === 'y' || event.shiftKey ? 'redo' : 'undo'
 }
 
 /**
@@ -103,41 +200,44 @@ export function mathCellField(editor: StartedMathsEditor, doc: Document, latex: 
 	)
 	field.addEventListener('input', () => callbacks.update(cellInput(field.getValue('latex'))))
 	field.addEventListener('focusout', () => callbacks.blur())
+	// What the field holds now goes with a commit: MathLive sends its `input` a moment after a key (from a
+	// timer), so the cell's text may not have caught up yet.
+	const commit = (then: CommitKey) => {
+		callbacks.update(cellInput(field.getValue('latex')))
+		callbacks.commit(then)
+	}
 
-	// Tab is MathLive's (its next box) until there is none: then MathLive tells of leaving (`move-out`),
-	// which commits. An arrow at the formula's edge tells of leaving too, and stays.
-	let tabbing: CommitKey | null = null
+	/** The key MathLive is acting on; null for what the maths keyboard on screen does, which sends none. */
+	let key: KeyboardEvent | null = null
 	field.addEventListener('move-out', (event) => {
+		// (MathLive would move the focus on, to the next thing on the page.)
 		event.preventDefault()
-		if (tabbing) callbacks.commit(tabbing)
+		const leaving = leavingCommits(key, (event as CustomEvent<{ direction?: string }>).detail?.direction)
+		if (leaving) commit(leaving)
+	})
+	// The maths keyboard's ⏎ runs MathLive's `commit`, told as `change`. (MathLive also sends one when the
+	// field loses the focus with its value changed: that is the blur's to decide.)
+	field.addEventListener('change', () => {
+		if (field.hasFocus()) commit('enter')
 	})
 	field.addEventListener(
 		'keydown',
 		(event) => {
+			// (A key confirming what an input method composed is the method's.)
 			if (event.isComposing) return
-			const mod = event.ctrlKey || event.metaKey
-			const handled = () => {
-				event.preventDefault()
-				event.stopPropagation()
-			}
-			if (event.key === 'Tab') {
-				tabbing = event.shiftKey ? 'shift-tab' : 'tab'
-				// (Cleared after MathLive has had the key: it hears it after this listener, on its own input.)
-				setTimeout(() => (tabbing = null), 0)
-				return
-			}
-			if (field.mode === 'latex') return
-			if (event.key === 'Escape') {
-				handled()
-				callbacks.cancel()
-			} else if (event.key === 'Enter' && !mod && !event.altKey) {
-				handled()
-				callbacks.commit(event.shiftKey ? 'shift-enter' : 'enter')
-			} else if (mod && !event.altKey && (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y')) {
-				handled()
-				const redo = event.key.toLowerCase() === 'y' || event.shiftKey
-				field.executeCommand(redo ? 'redo' : 'undo')
-			}
+			key = event
+			// MathLive acts on the key after this listener, within its own event: once that is over, a
+			// `move-out` is the maths keyboard's again.
+			setTimeout(() => {
+				if (key === event) key = null
+			}, 0)
+			const action = cellFieldKey(event, field.mode)
+			if (action === null) return
+			event.preventDefault()
+			event.stopPropagation()
+			if (action === 'cancel') callbacks.cancel()
+			else if (action === 'undo' || action === 'redo') field.executeCommand(action)
+			else commit(action.commit)
 		},
 		{ capture: true }
 	)

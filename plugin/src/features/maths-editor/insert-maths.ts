@@ -194,6 +194,19 @@ export function insertMaths(view: EditorView): boolean {
 }
 
 /**
+ * @description Inserts maths into a field at its caret, the first new box selected, and gives the field the
+ * focus. Side effect: the field's value (its own listeners pass it on: a note's, a cell's).
+ * @param field - the field, on the page
+ * @param latex - the maths, `#?` for each empty box
+ * @returns whether MathLive inserted it
+ */
+export function insertIntoField(field: MathfieldElement, latex: string): boolean {
+	field.focus()
+	// As maths even with the caret in `\text{}` (MathLive inserts in the caret's mode otherwise).
+	return field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex', mode: 'math' })
+}
+
+/**
  * @description Inserts maths (a palette pick) where the user is writing maths: at the caret of the field
  * being edited, or of `target` (the field that was, opened again at its caret), the first new box
  * selected; else as a new formula at the note's cursor (`insertMathsChange`), its field open in its
@@ -207,9 +220,7 @@ export function insertLatex(view: EditorView, latex: string, target: FieldTarget
 	const into = target?.host.isConnected ? target : (reopenedFloating(view, target) ?? fieldTarget(view))
 	if (into && openField(into.host, into.position)) {
 		const field = into.host.querySelector<MathfieldElement>('math-field')
-		// As maths even with the caret in `\text{}` (MathLive inserts in the caret's mode otherwise).
-		const options = { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex', mode: 'math' } as const
-		if (field?.insert(latex, options)) return true
+		if (field && insertIntoField(field, latex)) return true
 	}
 	const insertion = insertMathsChange(view.state, latex)
 	if (insertion) applyInsertion(view, insertion)

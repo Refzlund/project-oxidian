@@ -203,6 +203,51 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		run = ''
 		return latex
 	}
+	/**
+	 * What a typed character or key does to the word: letters and digits go on with it, a boundary converts
+	 * it, Enter and Tab too (so a commit never writes `$2pi$`), anything else ends it.
+	 * @returns whether the key is taken here (`!=`, or the space after a template's word): not passed on
+	 */
+	const typed = (key: string, shortcut: boolean): boolean => {
+		clearTimeout(pause)
+		const afterBang = previous === '!' ? beforePrevious : null
+		beforePrevious = previous
+		previous = key
+		if (shortcut) {
+			run = ''
+			return false
+		}
+		if (/^[a-zA-Z0-9]$/.test(key)) {
+			run += key
+			// Not once the field has been left (a field taken off the page has no focus either).
+			pause = setTimeout(() => {
+				if (field.hasFocus()) convert()
+			}, wordPause)
+			return false
+		}
+		if (key === 'Backspace') {
+			run = run.slice(0, -1)
+			return false
+		}
+		if (key === 'Enter' || key === 'Tab') {
+			convert()
+			return false
+		}
+		if (!isBoundary(key)) {
+			run = ''
+			return false
+		}
+		const notEqualTyped = key === '=' && notEqual !== null && afterBang !== null && !operandKey.test(afterBang)
+		if (notEqualTyped && convertNotEqual(field, notEqual)) {
+			run = ''
+			return true
+		}
+		const latex = convert()
+		return !!latex?.includes('#?') && key === ' '
+	}
+
+	/** An input method's key, which names no character (`Unidentified`, `Process`: Android's keyboards): its character comes with the input. */
+	let unnamedKey = false
 	// Before MathLive's own listener (on its keyboard element, inside the field), so a word converts before
 	// the boundary key is typed after it.
 	field.addEventListener(
@@ -210,43 +255,33 @@ export function configureTyping(field: MathfieldElement, off: ReadonlySet<string
 		(event) => {
 			// Shift before a capital (`Delta`), and the like: the word goes on, and so does its pause.
 			if (isModifierKey(event.key)) return
-			clearTimeout(pause)
-			const key = event.key
-			const afterBang = previous === '!' ? beforePrevious : null
-			beforePrevious = previous
-			previous = key
-			if (isShortcut(event)) {
-				run = ''
+			unnamedKey = event.key === 'Unidentified' || event.key === 'Process'
+			if (unnamedKey) return
+			if (!typed(event.key, isShortcut(event))) return
+			event.preventDefault()
+			event.stopPropagation()
+		},
+		{ capture: true }
+	)
+	// After an unnamed key, the character it typed, before MathLive's own listener on the keyboard sink
+	// inserts it: what the key would have said. (The field's own `input`, which MathLive sends once it has
+	// changed, comes from the field itself, not from inside it.)
+	field.addEventListener(
+		'input',
+		(event) => {
+			if (!unnamedKey || event.composedPath()[0] === field) return
+			unnamedKey = false
+			const data = (event as InputEvent).data ?? ''
+			// (Several characters at once, a word the keyboard finished: the word typed so far ends there.)
+			if ([...data].length !== 1) {
+				run = /^[a-zA-Z0-9]+$/.test(data) ? run + data : ''
 				return
 			}
-			if (/^[a-zA-Z0-9]$/.test(key)) {
-				run += key
-				// Not once the field has been left (a field taken off the page has no focus either).
-				pause = setTimeout(() => {
-					if (field.hasFocus()) convert()
-				}, wordPause)
-				return
-			}
-			if (key === 'Backspace') {
-				run = run.slice(0, -1)
-				return
-			}
-			if (!isBoundary(key)) {
-				run = ''
-				return
-			}
-			const notEqualTyped = key === '=' && notEqual !== null && afterBang !== null && !operandKey.test(afterBang)
-			if (notEqualTyped && convertNotEqual(field, notEqual)) {
-				event.preventDefault()
-				event.stopPropagation()
-				run = ''
-				return
-			}
-			const latex = convert()
-			if (latex?.includes('#?') && key === ' ') {
-				event.preventDefault()
-				event.stopPropagation()
-			}
+			if (!typed(data, false)) return
+			event.preventDefault()
+			event.stopPropagation()
+			// (MathLive empties its sink after each character; this one never reached it.)
+			;(event.composedPath()[0] as HTMLElement).textContent = ''
 		},
 		{ capture: true }
 	)

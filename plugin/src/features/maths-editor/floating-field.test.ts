@@ -20,6 +20,7 @@ const { blocksOf } = await import('./formula-state')
 const { insertMaths } = await import('./insert-maths')
 const { editor, focusLeavesFieldsForNote, hostsOf, keyInField, pressInField, readOnlySwitch, runtime, shown, typeInField, typeInNote } = await import('./test-editor')
 const { mathsPalette } = await import('./palette/palette-button')
+const { focusIsText, onFocusLeavingText } = await import('../drawings/markdown-editor')
 const { paletteBarClass } = await import('./palette/palette-css')
 const { paletteGroups } = await import('./palette/palette-items')
 type PaletteItem = import('./palette/palette-items').PaletteItem
@@ -407,5 +408,57 @@ describe('undo after the field closed', () => {
 		view.focus()
 		undo(view)
 		expect(view.state.doc.toString()).toBe(callout.replace('|', ''))
+	})
+})
+
+describe('a drawing’s text editor and its floating field', () => {
+	/** A callout editor in an element of its own, as a drawing's text editor is, and that element. */
+	function textEditor(): { container: HTMLElement; view: View } {
+		const container = window.document.createElement('div') as unknown as HTMLElement
+		window.document.body.appendChild(container as never)
+		return { container, view: calloutEditor(callout, { parent: container }) }
+	}
+	const popovers = () => [...window.document.body.querySelectorAll(`.${floatingClass}`)] as unknown as HTMLElement[]
+
+	test('the focus in its own floating field is the text’s; in another editor’s, or elsewhere, it isn’t', () => {
+		const own = textEditor()
+		const other = textEditor()
+		press(hostsOf(own.view)[0])
+		press(hostsOf(other.view)[0])
+		const [ownPopover, otherPopover] = popovers()
+		expect(focusIsText(own.container, own.view, ownPopover.firstElementChild)).toBe(true)
+		expect(focusIsText(own.container, own.view, own.view.contentDOM)).toBe(true)
+		expect(focusIsText(own.container, own.view, otherPopover.firstElementChild)).toBe(false)
+		expect(focusIsText(own.container, own.view, window.document.body as unknown as Element)).toBe(false)
+		expect(focusIsText(own.container, own.view, null)).toBe(false)
+		own.container.remove()
+		other.container.remove()
+	})
+
+	test('the focus leaving its own floating field is told, as leaving its element is; another editor’s isn’t', () => {
+		const own = textEditor()
+		const other = textEditor()
+		press(hostsOf(own.view)[0])
+		press(hostsOf(other.view)[0])
+		const [ownPopover, otherPopover] = popovers()
+		// (Told by name: a failing comparison of elements would print the whole page.)
+		const names = new Map<EventTarget, string>([
+			[ownPopover, 'own popover'],
+			[otherPopover, 'other popover'],
+			[own.view.contentDOM, 'text']
+		])
+		const told: string[] = []
+		const stop = onFocusLeavingText(own.container, own.view, (event) => told.push(names.get(event.target!) ?? 'something else'))
+		const leave = (from: HTMLElement) => from.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true }) as unknown as Event)
+		leave(ownPopover)
+		leave(otherPopover)
+		leave(own.view.contentDOM)
+		expect(told).toEqual(['own popover', 'text'])
+		stop()
+		leave(ownPopover)
+		leave(own.view.contentDOM)
+		expect(told.length).toBe(2)
+		own.container.remove()
+		other.container.remove()
 	})
 })

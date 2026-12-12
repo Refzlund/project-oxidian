@@ -35,7 +35,7 @@ import { EditorSelection, MapMode, type ChangeDesc } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
 import type { MathfieldElement } from 'mathlive'
 import { noteLatex, withLineStarts, writtenIn } from './contexts'
-import { escapeLeavesField } from './escape-leaves-field'
+import { escapeLeavesIn } from './escape-leaves-field'
 import type { FieldScope } from './field-scope'
 import { floatingPopover } from './floating-field'
 import { drawnRange, formulasOf } from './formula-state'
@@ -112,6 +112,13 @@ const refocusing = new WeakSet<MathfieldElement>()
 
 /** The open floating field's popover in each editor (one at a time). */
 const floatingHosts = new WeakMap<EditorView, HTMLElement>()
+
+/**
+ * @description The popover of an editor's open floating field (`floating-field.ts`), outside the editor's element, or
+ * null. An editor that ends when the focus leaves it counts the focus in it as its own (a drawing's text).
+ * @param view - the editor
+ */
+export const floatingPopoverOf = (view: EditorView): HTMLElement | null => floatingHosts.get(view) ?? null
 
 /** MathLive's keyboard elements already listened to (a field mounted again gets a new one). */
 const boundSinks = new WeakSet<Element>()
@@ -592,9 +599,9 @@ function listenToHost(host: HTMLElement) {
 			if (!binding || isModifierKey(event.key)) return
 			const { field } = binding
 			// Escape leaves a floating field for the note, after the formula, and a field in place where its
-			// editor asks for that (`escapeLeavesField`: a drawing's text). (In LaTeX entry it is MathLive's,
+			// editor, or one it sits in, asks for that (`escapeLeavesIn`: a drawing's text). (In LaTeX entry it is MathLive's,
 			// which ends the entry; in a note's field in place, MathLive's too: it starts LaTeX entry.)
-			const escapeLeaves = anchor !== null || editor.state.facet(escapeLeavesField)
+			const escapeLeaves = anchor !== null || escapeLeavesIn(editor)
 			if (escapeLeaves && event.key === 'Escape' && field.mode !== 'latex') {
 				event.preventDefault()
 				event.stopPropagation()
