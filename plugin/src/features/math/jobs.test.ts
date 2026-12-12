@@ -430,9 +430,11 @@ describe('watching an evaluation', () => {
 		expect(runs.length).toBeLessThan(30)
 	})
 
-	test('the shipped limits: an evaluation posts 16 new jobs at most, and 64 jobs run at once', () => {
-		// (The defaults, unset here on purpose: a change to either is a change to what ships.)
+	test('the shipped limits: an evaluation posts 16 new jobs at most, 64 jobs run at once, 16 MB is kept', () => {
+		// (The defaults, unset here on purpose: a change to any is a change to what ships.)
 		const { jobs, runs } = setup()
+		expect(jobs.watchBytes).toBe(8_000_000)
+		expect(jobs.watchCapacity).toBe(256)
 		const first = jobWatch()
 		watching(first, () => {
 			for (let i = 0; i < 20; i++) jobs.result('one', [i])
@@ -464,6 +466,19 @@ describe('watching an evaluation', () => {
 })
 
 describe('Try again and the engine\'s limit', () => {
+	test('a miss held back past the quiet period shows "working…" at once when it is posted at last', async () => {
+		const { jobs, runs, advance, settled } = setup({ maxWorking: 1 })
+		jobs.result('a', [])
+		jobs.result('b', [])
+		advance(150)
+		runs[0].resolve(1)
+		await settled()
+		// Asked again (as the evaluation is, hearing it): posted now, and not quiet for another 150 ms.
+		expect(jobs.result('b', [])).toMatchObject({ state: 'working', job: { key: 'b[]' } })
+		expect(runs).toHaveLength(2)
+		expect(jobs.result('b', [])).not.toMatchObject({ job: { quiet: true } })
+	})
+
 	test('Try again on more answers than may run at once posts them as places free up', async () => {
 		const { jobs, runs, settled } = setup({ maxWorking: 2 })
 		for (const fn of ['a', 'b']) jobs.result(fn, [])

@@ -56,7 +56,10 @@ afterEach(() => engine.dispose())
  * A vault of `notes`, each open in a Markdown pane, with the Variables service, Reading view and the
  * `variables` sync wired to the engine. `log` records what the panes and the workspace were told.
  */
-function setup(notes: Record<string, Note>) {
+/**
+ * @param onWrite - called after each write to a note's frontmatter: another device hearing it (`twoDevices`)
+ */
+function setup(notes: Record<string, Note>, onWrite?: (path: string) => void) {
 	const log: string[] = []
 	const files = new Map(Object.keys(notes).map((path) => [path, { path, extension: 'md', basename: path.replace(/\.md$/, '') } as unknown as TFile]))
 	const panes = Object.keys(notes).map((path) => ({
@@ -99,7 +102,9 @@ function setup(notes: Record<string, Note>) {
 			processFrontMatter: async (file: TFile, change: (frontmatter: Record<string, unknown>) => void) => {
 				change(notes[file.path].frontmatter)
 				writes.push(file.path)
-				if (writes.length < 20) setTimeout(() => fireChanged(file.path), 0)
+				if (writes.length >= 20) return
+				setTimeout(() => fireChanged(file.path), 0)
+				onWrite?.(file.path)
 			}
 		},
 		workspace: {
@@ -341,6 +346,56 @@ describe('random numbers while waiting', () => {
 	})
 })
 
+/**
+ * Two devices with one note (`notes` is their shared copy): each hears the other's writes as a change of
+ * the note, as sync delivers them. Each has its own service, so its own RAND.
+ */
+function twoDevices(notes: Record<string, Note>) {
+	const devices: ReturnType<typeof setup>[] = []
+	const hear = (to: number) => (path: string) => void setTimeout(() => devices[to].fireChanged(path), 0)
+	devices.push(setup(notes, hear(1)), setup(notes, hear(0)))
+	return { a: devices[0], b: devices[1] }
+}
+
+/** Lets a chain of writes and the changes they cause run out (each step is a few turns). */
+const settledLong = async () => {
+	for (let i = 0; i < 10; i++) await settled()
+}
+
+describe('two devices saving one note', () => {
+	test('a saved RAND settles: each device draws its own, and neither saves over the other’s write', async () => {
+		// Before: B's write arrived on A as a change to its saved variables alone, A kept its own RAND and
+		// saved it over B's, which arrived on B the same way: back and forth for ever.
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$r = RAND()**', frontmatter: {} } }
+		const { a, b } = twoDevices(notes)
+		const savedOnA = a.startSync()
+		b.startSync()
+		await savedOnA('Here.md')
+		await settledLong()
+		// A saved it; B, seeing the note for the first time, drew its own and saved that once.
+		expect(a.writes).toEqual(['Here.md'])
+		expect(b.writes).toEqual(['Here.md'])
+	})
+
+	test('an edit on one device draws RAND afresh on the other once, then settles', async () => {
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$r = RAND()**', frontmatter: {} } }
+		const { a, b } = twoDevices(notes)
+		const savedOnA = a.startSync()
+		const savedOnB = b.startSync()
+		await savedOnA('Here.md')
+		await settledLong()
+		const [writesOnA, writesOnB] = [a.writes.length, b.writes.length]
+
+		// B edits the note; the edit reaches A (B's save of its variables follows it there).
+		notes['Here.md'].text = '**$r = RAND()** and more'
+		await savedOnB('Here.md')
+		a.fireChanged('Here.md')
+		await settledLong()
+		expect(b.writes.length - writesOnB).toBe(1)
+		expect(a.writes.length - writesOnA).toBe(1)
+	})
+})
+
 describe('saving to `variables` meanwhile', () => {
 	test('a value still being worked out leaves `variables` as it was, and is saved once it arrives', async () => {
 		const notes: Record<string, Note> = { 'Here.md': { text: '**$a = MATHJS.EVALUATE("2+2")** and **$b = 5**', frontmatter: { variables: { $a: 3, $b: 1 } } } }
@@ -419,6 +474,29 @@ describe('saving to `variables` meanwhile', () => {
 		await settled()
 		expect(writes).toEqual(['Here.md', 'Here.md'])
 		expect(stored()).not.toBe(first)
+	})
+
+	test('a change to another property alone (tags) draws RAND afresh, as an edit does', async () => {
+		const notes: Record<string, Note> = { 'Here.md': { text: '**$r = RAND()**', frontmatter: {} } }
+		const { startSync, writes } = setup(notes)
+		const saved = startSync()
+		await saved('Here.md')
+		await settled()
+		expect(writes).toEqual(['Here.md'])
+		notes['Here.md'].frontmatter.tags = ['maths']
+		await saved('Here.md')
+		await settled()
+		expect(writes).toEqual(['Here.md', 'Here.md'])
+	})
+
+	test('an empty properties block counts as none: the first saved variables written into it are saved variables alone', () => {
+		const { service } = setup({ 'Here.md': { text: '', frontmatter: {} } })
+		const verdicts: boolean[] = []
+		service.onNoteChanged((_file, savedOnly) => verdicts.push(savedOnly))
+		const file = { path: 'Here.md', extension: 'md' } as TFile
+		service.noteChanged(file, '---\n---\nThe text', {})
+		service.noteChanged(file, '---\nvariables: {"$r": 1}\n---\nThe text', { variables: { $r: 1 } })
+		expect(verdicts).toEqual([false, true])
 	})
 
 	test('**Save variables again** on a note that hasn’t changed this session saves a RAND once too', async () => {

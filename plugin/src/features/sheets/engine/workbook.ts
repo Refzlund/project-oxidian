@@ -40,7 +40,9 @@
 	  value: `math/jobs.ts` `watching`) is `#BUSY!` itself, whatever its functions did with it (COUNT
 	  skips errors, MATCH looks past one), and waits in `busyCells` until the answer arrives:
 	  `refreshPending` calculates those again, with the random numbers and clock their last calculation
-	  drew (a new RAND would ask a new job, for ever). `refreshExternal` draws new ones.
+	  drew (a new RAND would ask a new job, for ever). `refreshExternal` draws new ones: by place with
+	  `volatileAt` (each cell its own), so a seeded source gives the same ones whatever order the cells
+	  are calculated in, until it is drawn afresh.
 	→ KEY: a template (text with `{{=…}}`, `{{$x = …}}` or `{{$x}}` in it: `Total: {{=SUM(A1:A3)}}`) is
 	  calculated like a formula whose value is its text with each expression's value joined in, as `&`
 	  joins it ("6", "TRUE", blank as ""; an array or range gives its top-left value). It never spills.
@@ -83,6 +85,13 @@ export interface WorkbookOptions {
 	now?: () => Date
 	/** A number in [0, 1) (RAND, RANDBETWEEN). Default: `Math.random`. */
 	random?: () => number
+	/**
+	 * RAND and NOW by place, in place of `random` and `now`: a cell's n-th draw reads the source for
+	 * `<sheet>!<row>:<col> <n>`, so its values don't depend on the order cells are calculated in (a load
+	 * and a later `refreshExternal` calculate different cells, in a different order). Seeded sources
+	 * (`VariablesService.volatileAt`) give a cell the same values until they are drawn afresh.
+	 */
+	volatileAt?: (place: string) => { random(): number; now(): Date }
 }
 
 /** One tab's cells and indexes. */
@@ -229,6 +238,7 @@ export class Workbook {
 	private dynamicReads: { sheet: SheetState; range: CellRange }[] = []
 	private readonly now: () => Date
 	private readonly random: () => number
+	private readonly volatileAt: WorkbookOptions['volatileAt']
 	private readonly context: EvalContext
 
 	constructor(
@@ -238,6 +248,7 @@ export class Workbook {
 	) {
 		this.now = options.now ?? (() => new Date())
 		this.random = options.random ?? Math.random
+		this.volatileAt = options.volatileAt
 		this.context = this.createContext()
 		this.load(spreadsheet)
 	}
@@ -1240,9 +1251,9 @@ export class Workbook {
 	/** RAND's number for the cell being calculated: drawn and recorded, or the recorded one while replaying (`refreshPending`). */
 	private draw(): number {
 		const node = this.current
-		if (!node) return this.random()
+		if (!node) return this.volatileAt ? this.volatileAt('outside a cell').random() : this.random()
 		if (this.replaying && node.draws && this.drawn < node.draws.length) return node.draws[this.drawn++]
-		const value = this.random()
+		const value = this.volatileAt ? this.volatileAt(`${placeOf(node)} ${this.drawn}`).random() : this.random()
 		node.draws ??= []
 		node.draws.push(value)
 		this.drawn++
@@ -1253,7 +1264,7 @@ export class Workbook {
 	private clock(): Date {
 		const node = this.current
 		if (this.replaying && node?.clock) return node.clock
-		const moment = this.now()
+		const moment = this.volatileAt ? this.volatileAt(node ? placeOf(node) : 'outside a cell').now() : this.now()
 		if (node) node.clock = moment
 		return moment
 	}
@@ -1440,4 +1451,9 @@ function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 	const list = map.get(key)
 	if (list) list.push(value)
 	else map.set(key, [value])
+}
+
+/** A cell's place for `WorkbookOptions.volatileAt`: its sheet, row and column. */
+function placeOf(node: CellNode): string {
+	return `${node.sheet.id}!${node.row}:${node.col}`
 }

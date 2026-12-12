@@ -360,6 +360,29 @@ describe('a cell whose answer is still being worked out (a maths job)', () => {
 		expect(engine.jobs.size).toBe(1)
 	})
 
+	test('a block’s RAND stays put when its note is worked out again (each cell its own, whatever order it is calculated in)', async () => {
+		engine = mathJobsFixture()
+		const cells = { A1: '$a =RAND()', A2: '$b =A1 + RAND()', A3: '$c =MATHJS.EVALUATE(RAND())', A4: '$d =RAND()', A5: '$e =RAND() - RAND()', A6: '$t =NOW()' }
+		const text = `${sheetBlock(spreadsheetWith(cells))}\n\n${sheetBlock(spreadsheetWith({ A1: '$other =RAND()' }))}\n`
+		const { service } = setup({ Note: { text } })
+		const values = () => {
+			const { finalValues } = service.evaluate(service.scan(text, 'Note.md'), 'Note.md')
+			return Object.fromEntries(['a', 'b', 'd', 'e', 't', 'other'].map((name) => [name, (finalValues.get(name) as { value: unknown }).value]))
+		}
+		const first = values()
+		expect(Object.values(first).every((value) => typeof value === 'number')).toBe(true)
+		// Worked out again (an answer arrived) a moment later: the block's workbook is kept, and calculates
+		// its RAND and NOW cells again.
+		await Bun.sleep(5)
+		service.invalidatePaths(['Note.md'])
+		expect(values()).toEqual(first)
+		expect(engine.jobs.size).toBe(1)
+		// Each cell, each RAND in it, and another block's A1 read RAND apart.
+		expect(first.d).not.toBe(first.a)
+		expect(first.e).not.toBe(0)
+		expect(first.other).not.toBe(first.a)
+	})
+
 	test('a block reading a note value that waits has it when its cells are calculated again (as an embed does on answers)', async () => {
 		// The block's outside values (`resolverAt`) must read the note's evaluation from after the answer,
 		// not the one it read first.

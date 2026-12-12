@@ -199,17 +199,31 @@ export class VariablesService {
 	 * @description A note's metadata changed: evaluate every note again next time (values come from other
 	 * notes). RAND and NOW are drawn afresh, unless all that changed is the note's own saved variables:
 	 * saving writes those, and drawing afresh then would change the values just saved and save again, for
-	 * ever (each write synced to other devices).
+	 * ever (each write synced to other devices). Side effects: tells `onNoteChanged` listeners which it was.
 	 * @param text - the note's text now
 	 * @param frontmatter - its properties now
 	 */
-	noteChanged(path: string, text: string, frontmatter: Record<string, unknown> | undefined) {
+	noteChanged(file: TFile, text: string, frontmatter: Record<string, unknown> | undefined) {
 		const fingerprint = fingerprintOf(text, frontmatter)
-		const savedOnly = this.#fingerprints.get(path) === fingerprint
-		this.#fingerprints.set(path, fingerprint)
+		const savedOnly = this.#fingerprints.get(file.path) === fingerprint
+		this.#fingerprints.set(file.path, fingerprint)
 		if (savedOnly) this.#generation++
 		else this.invalidate()
+		for (const listener of [...this.#noteListeners]) listener(file, savedOnly)
 	}
+
+	/**
+	 * @description Calls `listener` after each note change `noteChanged` judged (so after evaluations were
+	 * dropped), with whether only the note's own saved variables changed: saving listens here, and writes
+	 * nothing for such a change.
+	 * @returns a function that stops the calls
+	 */
+	onNoteChanged(listener: (file: TFile, savedOnly: boolean) => void): () => void {
+		this.#noteListeners.add(listener)
+		return () => void this.#noteListeners.delete(listener)
+	}
+
+	#noteListeners = new Set<(file: TFile, savedOnly: boolean) => void>()
 
 	/**
 	 * @description Records a note as it is now, so that its next change, if it only writes the saved
@@ -301,7 +315,7 @@ function notingPending(result: Result): Result {
 const freshSeed = () => Math.floor(Math.random() * 2 ** 32)
 
 /** A note's frontmatter block at the start of its text (Obsidian reads only one there). */
-const frontmatterBlock = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/
+const frontmatterBlock = /^---\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(\r?\n|$)/
 
 /**
  * A note as far as anything but its own saved variables tells (`noteChanged`): its text after the

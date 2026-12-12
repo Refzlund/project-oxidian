@@ -9,8 +9,14 @@ import { variablesProperty, type VariablesService } from './service'
 /**
  * Keeps each note's `variables` frontmatter (and `variables exact`, `saved-values.ts`) in step with its
  * text: after a note is saved, the value of every variable at the end of the note is written to the
- * frontmatter, and anything else in it (variables added or changed by hand) is removed. The text is the
- * only source. Notes without assignments or saved variables are never touched.
+ * frontmatter, and anything else in it (variables added or changed by hand) is removed, at the note's next
+ * real change. The text is the only source. Notes without assignments or saved variables are never touched.
+ *
+ * → KEY: a change to nothing but the note's own `variables` / `variables exact` is never saved over
+ *   (`VariablesService.onNoteChanged`'s verdict): saving made it, here or on another device. Each device
+ *   draws its own RAND and NOW, so saving again would write one device's value over the other's, back and
+ *   forth for ever. So a hand edit to them stays until the note's next real edit, and the answers that
+ *   arrive later are still saved (`onRefreshed`, below).
  *
  * → KEY: a value still being worked out (a maths job's, `math/jobs.ts`) is an error, so its stored
  *   entries stay as they were (`nextVariables`). The note is remembered and saved again when the
@@ -68,9 +74,10 @@ export function registerFrontmatterSync(plugin: OxidianPlugin, service: Variable
 			.then((text) => sync(file, text, plugin.app.metadataCache.getFileCache(file)))
 			.catch((error: unknown) => console.error(`[Oxidian] Could not save variables of ${file.path}`, error))
 
-	plugin.registerEvent(
-		plugin.app.metadataCache.on('changed', (file) => {
-			if (file.extension !== 'md') return
+	// (Through the service, not the metadata event: only it knows whether the change was saved variables alone.)
+	plugin.register(
+		service.onNoteChanged((file, savedOnly) => {
+			if (savedOnly || file.extension !== 'md') return
 			// Wait until the note has been quiet for a while (Obsidian saves about 2 s after typing stops),
 			// so values aren't written on every autosave mid-typing, and each write is one YAOS sync.
 			let run = pending.get(file.path)

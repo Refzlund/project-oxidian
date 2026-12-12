@@ -20,9 +20,11 @@
 	  with its job, so the note is refreshed when the answer arrives; the workbooks waiting for it
 	  calculate those cells again then (`refreshPending`), until none changes: one sheet note's cell may
 	  read another's (`={{Budget:A1}}`), which may only be up to date after it.
-	→ KEY: a spreadsheet note's workbook reads RAND and NOW from the note's source
-	  (`VariablesService.volatileAt`): it is built again on every metadata change, saving its own named
-	  cells included, and with new random numbers each time it would save new values for ever.
+	→ KEY: a spreadsheet note's workbook, and a block's, read RAND and NOW from the note's source, each cell
+	  its own (`VariablesService.volatileAt`, `WorkbookOptions.volatileAt`): the first is built again on
+	  every metadata change (saving its own named cells included), the second calculated again on every
+	  evaluation of its note, each in its own order; with new random numbers, or numbers handed out in
+	  calculation order, either would ask new jobs and save new values for ever.
 	→ GOTCHA: two notes can read each other's cells (see `note-loops.ts`).
 	→ NOTE: a range's error cells stay error values (`{error, message}`), so `SUM({{Budget:A1:A3}})` is
 	  the error, a chart shows a gap, and a note's table shows the reason on hover.
@@ -45,7 +47,7 @@ import { parseReference } from '../variables/reference'
 import { isSavedVariablesProperty } from '../variables/saved-values'
 import type { VariablesService } from '../variables/service'
 import type { Scan } from '../variables/scan'
-import { noteNow, noteRandom } from '../variables/volatile'
+import { seedOf } from '../variables/volatile'
 
 /** A spreadsheet note's text and its workbook (built when first asked for). */
 interface Entry {
@@ -226,11 +228,7 @@ export class SheetCells {
 		if (entry.workbook) return entry.workbook
 		return this.#loops.workbook(
 			path,
-			() => {
-				// A new source for each build, so a build reads the same numbers in the same order (see the header).
-				const source = this.service.volatileAt(path, 'sheet')
-				return new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path), { random: () => source.random(), now: () => source.now() })
-			},
+			() => new Workbook(readSheetNote(entry.text).spreadsheet, this.resolver(path), { volatileAt: (place) => this.service.volatileAt(path, `sheet ${place}`) }),
 			(workbook) => (entry.workbook = workbook)
 		)
 	}
@@ -288,7 +286,7 @@ export class SheetCells {
 			memo.resolver = resolver
 			memo.workbook?.refreshExternal()
 		} else {
-			memo = this.#blockMemo(source, resolver)
+			memo = this.#blockMemo(file.path, source, resolver)
 			while (this.#blocks.size >= blockMemoLimit) this.#blocks.delete(this.#blocks.keys().next().value!)
 		}
 		this.#blocks.set(key, memo)
@@ -297,9 +295,10 @@ export class SheetCells {
 	}
 
 	/** A block's workbook, reading through whichever resolver the memo holds at the time (see `blockCells`). */
-	#blockMemo(source: string, resolver: Resolver): BlockMemo {
+	#blockMemo(path: string, source: string, resolver: Resolver): BlockMemo {
 		const memo: BlockMemo = { workbook: null, resolver }
 		const spreadsheet = parseSheet(source)
+		const blockSeed = seedOf(source)
 		if (!namesCells(spreadsheet)) return memo
 		memo.workbook = new Workbook(
 			spreadsheet,
@@ -311,8 +310,9 @@ export class SheetCells {
 					return referenceValue(memo.resolver.reference(target))
 				}
 			},
-			// RAND and NOW as the note's own formulas read them: the same until the note is worked out afresh.
-			{ random: noteRandom, now: noteNow }
+			// RAND and NOW from the note's source, each cell its own (see the header): the same until the note's are
+			// drawn afresh. (The block's text tells two blocks of one note apart.)
+			{ volatileAt: (place) => this.service.volatileAt(path, `block ${blockSeed} ${place}`) }
 		)
 		return memo
 	}

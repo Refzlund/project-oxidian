@@ -135,7 +135,7 @@ describe('drawn again and again, RAND asks for one job', () => {
 		expect(asked()).toBe(4)
 	})
 
-	test('a plot on a spreadsheet; changing the spreadsheet draws afresh', () => {
+	test('a plot on a spreadsheet, RAND in its own expression; changing the spreadsheet draws afresh', () => {
 		const plot: SheetChartData = { chart: 'p1', name: 'Plot', sheet: 's1', anchor: { cell: 'D2', dx: 0, dy: 0, width: 480, height: 300 }, definition: plotDefinition('y = MATHJS.EVALUATE(RAND())') }
 		const spreadsheet: Spreadsheet = { ...spreadsheetWith({ A1: '1' }), charts: [plot] }
 		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof SheetSessionType>[0])
@@ -147,5 +147,16 @@ describe('drawn again and again, RAND asks for one job', () => {
 		session.load({ ...spreadsheet, cells: [] }, false)
 		parts().figure.curves[0].y!(1)
 		expect(asked()).toBe(2)
+	})
+
+	test('a plot on a spreadsheet reading a cell its sample stands in for (RAND in the cell, in the plot’s own copy)', () => {
+		// The copy is made again whenever the spreadsheet's values change, as each arriving answer does.
+		const plot: SheetChartData = { chart: 'p1', name: 'Plot', sheet: 's1', anchor: { cell: 'D2', dx: 0, dy: 0, width: 480, height: 300 }, definition: plotDefinition('y = {{B2}}\n$x in A2') }
+		const spreadsheet: Spreadsheet = { ...spreadsheetWith({ A2: '1', B2: '=MATHJS.EVALUATE(A2 + RAND())' }), charts: [plot] }
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as ConstructorParameters<typeof SheetSessionType>[0])
+		session.load(spreadsheet, true)
+		const before = asked()
+		for (let i = 0; i < 5; i++) sheetPlotParts(session, session.spreadsheet.charts.find(isSheetPlot)!).figure.curves[0].y!(1)
+		expect(asked() - before).toBe(1)
 	})
 })

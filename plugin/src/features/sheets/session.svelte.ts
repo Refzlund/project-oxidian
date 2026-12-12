@@ -245,7 +245,12 @@ export class SheetSession {
 	 * @param spreadsheet - what it holds: this spreadsheet as it is now, or the part of it a plot reads
 	 */
 	copyWorkbook(spreadsheet: Spreadsheet = this.spreadsheet): Workbook {
-		return new Workbook(spreadsheet, this.#external())
+		// RAND and NOW from this spreadsheet's source, a new run of it for each copy: a plot's copy is made again
+		// whenever the spreadsheet's values change (each arriving answer), and samples in the same order, so it
+		// reads the same numbers and asks for the same jobs. (A run, not one per cell: a cell standing in each
+		// sample's value draws anew for each, as a recalculation would.)
+		const source = this.volatileAt('copy')
+		return new Workbook(spreadsheet, this.#external(), { random: () => source.random(), now: () => source.now() })
 	}
 
 	/*

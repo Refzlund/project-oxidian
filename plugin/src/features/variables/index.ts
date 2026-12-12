@@ -92,7 +92,7 @@ export function registerVariables(plugin: OxidianPlugin): VariablesService {
 export function registerNoteChanges(plugin: OxidianPlugin, service: VariablesService, refresh: () => void) {
 	plugin.registerEvent(
 		plugin.app.metadataCache.on('changed', (file, data, cache) => {
-			service.noteChanged(file.path, data, cache.frontmatter)
+			service.noteChanged(file, data, cache.frontmatter)
 			refresh()
 		})
 	)
