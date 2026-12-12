@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDocument, PDFName, PDFString } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFString } from '@cantoo/pdf-lib'
 import { appendContent, corpus, corpusFile, type CorpusFile } from '../testing/corpus'
 import { PasswordChoiceError } from './encrypt'
 import { allShownText, imagesIn, pageObjectsIn } from './file-contents-in-tests'
@@ -102,19 +102,20 @@ describe('what a copied page drags along', () => {
 		expect(await imagesIn(result.bytes!)).toEqual([[1700, 2200]])
 	})
 
-	test('a page named by a private key in a form another page draws is not copied either', async () => {
+	test('a page named by a private key in a form a page draws is not copied either', async () => {
 		// The page-key list can't see inside resources: only the final cut stops this one (review, 2026-12-13).
-		const doc = await PDFDocument.load((await corpusFile('separationInfo')).bytes)
+		const doc = await PDFDocument.load((await corpusFile('sharedResources')).bytes)
 		const { context } = doc
-		const [first, second] = doc.getPages()
-		second.node.delete(PDFName.of('SeparationInfo'))
-		const form = context.register(context.flateStream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 1, 1], OxPrivate: first.ref }))
-		second.node.Resources()!.set(PDFName.of('XObject'), context.obj({ Fm0: form }))
-		appendContent(second, '/Fm0 Do')
-		doc.removePage(0)
+		const page = doc.getPage(1)
+		const font = page.node.Resources()!.lookup(PDFName.of('Font'), PDFDict).get(PDFName.of('F1'))!
+		const looseContent = context.register(context.flateStream('BT /F1 12 Tf 72 700 Td (Loose page words) Tj ET'))
+		const loose = context.register(context.obj({ Type: 'Page', MediaBox: [0, 0, 612, 792], Contents: looseContent, Resources: { Font: { F1: font } } }))
+		const form = context.register(context.flateStream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 1, 1], OxPrivate: loose }))
+		page.node.set(PDFName.of('Resources'), context.obj({ Font: { F1: font }, XObject: { Fm0: form } }))
+		appendContent(page, '/Fm0 Do')
 		const bytes = await rewriteFromScratch(doc)
-		expect(await pageObjectsIn(bytes)).toBe(1)
-		expect(await allShownText(bytes)).not.toContain('Salary')
+		expect(await pageObjectsIn(bytes)).toBe(2)
+		expect(await allShownText(bytes)).not.toContain('Loose page words')
 	})
 
 	test('page 1, still named by page 2’s /SeparationInfo, is not copied', async () => {
