@@ -72,7 +72,10 @@ describe('exact matches', () => {
 		const far = findQuote(quote, doc, 3)
 		expect(far).toMatchObject({ page: 9, fuzzy: true, errors: 0 })
 		expect(far!.context).toBeLessThan(0.5)
-		// And it doesn't decide a page shift over matches that fit.
+		// It never decides a page shift: alone it gives none (it would move every drawing 6 pages), and beside
+		// matches that fit it is outvoted by nothing, it simply doesn't count.
+		expect(far).toMatchObject({ context: 0 })
+		expect(pageShift([{ page: 3, match: far }])).toBeNull()
 		expect(pageShift([{ page: 3, match: far }, { page: 5, match: { page: 5, start: 0, end: 1, fuzzy: false, errors: 0, context: 1 } }])).toBe(0)
 	})
 
@@ -114,6 +117,26 @@ describe('approximate matches', () => {
 		const doc = Array.from({ length: 30 }, (_, i) => (i === 25 ? `Words. ${target.replace('whatever', 'whatevr')} more.` : 'filler text without it'))
 		const match = findQuote({ exact: target, prefix: '', suffix: '' }, doc, 1)
 		expect(match).toMatchObject({ page: 26, fuzzy: true, errors: 1 })
+	})
+
+	test('property: a short quote with two changed letters is found on a far page', () => {
+		const random = seeded(61)
+		for (let round = 0; round < 60; round++) {
+			const doc = Array.from({ length: 12 }, () => 'zz qq xx '.repeat(40))
+			doc[9] = randomPage(random)
+			const start = Math.floor(random() * (doc[9].length - 60))
+			const original = doc[9].slice(start, start + 24 + Math.floor(random() * 16))
+			const chars = [...original]
+			// Exactly two letters changed, at two different places.
+			const letters = chars.map((c, i) => (/[a-z]/.test(c) ? i : -1)).filter((i) => i >= 0)
+			const first = letters.splice(Math.floor(random() * letters.length), 1)[0]
+			const second = letters[Math.floor(random() * letters.length)]
+			for (const at of [first, second]) chars[at] = chars[at] === 'q' ? 'z' : 'q'
+			if (cleaned(chars.join('')).length < 24) continue
+			// Its own page is far from page 10, so only the seeded far search can find it.
+			const match = findQuote({ exact: chars.join(''), prefix: '', suffix: '' }, doc, 1)
+			expect(match).toMatchObject({ page: 10, fuzzy: true })
+		}
 	})
 
 	test('a long quote missing from a long PDF gives up in bounded time', () => {
@@ -225,6 +248,13 @@ describe('pageShift', () => {
 			{ page: 3, match: findQuote({ exact: 'Light is a wave', prefix: '', suffix: '' }, edition, 3) }
 		]
 		expect(pageShift(results)).toBe(1)
+	})
+
+	test('only matches whose context fits decide', () => {
+		const weak = (page: number, found: number, context: number): Refound => ({ page, match: { page: found, start: 0, end: 1, fuzzy: true, errors: 0, context } })
+		expect(pageShift([weak(3, 9, 0.2)])).toBeNull()
+		expect(pageShift([weak(3, 9, 0.49), at(1, 2)])).toBe(1)
+		expect(pageShift([weak(3, 4, 0.5)])).toBe(1)
 	})
 
 	test('disagreeing, missing and approximate results', () => {

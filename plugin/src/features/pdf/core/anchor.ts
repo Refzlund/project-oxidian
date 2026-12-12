@@ -18,9 +18,11 @@ import type { PageNumber, TextQuote } from './types'
 	  weaker than a slightly changed passage on its own or a near page: "the results" on page 9 must not win
 	  over "the result" on page 3. So such a match is taken only when nothing near matches even approximately.
 	→ KEY: `fuzzy` means *Check this*: the text was found only approximately, or exactly but on another page with
-	  context that no longer fits. It never goes in silently, and `pageShift` doesn't trust it.
+	  context that no longer fits. It never goes in silently, and `pageShift` only trusts matches whose
+	  context fits.
 	→ NOTE: approximate matching runs in full on the own and nearby pages. Farther pages are only searched
-	  where two stretches of the quote (8-character seeds) still occur exactly and agree on where it starts.
+	  where stretches of the quote (8-character seeds) still occur exactly: one seed for a short quote, two
+	  agreeing on where it starts for a quote of 5 seeds or more.
 	  At most 8 seeds per quote, spread along it, since each is a scan of every far page. That can miss a far
 	  match changed in all but one seed. Measured on 1,000 pages of 200-word prose: a missing 1,500-character
 	  quote costs about 0.4 s once the pages are prepared (preparing them costs about 0.5 s per form, once).
@@ -64,6 +66,9 @@ const seedLength = 8
 
 /** The most seeds looked for on each far page. */
 const maxSeeds = 8
+
+/** From this many seeds on, two must agree on a start before a far page is searched there. */
+const pairedSeeds = 5
 
 /**
  * How well the text around a match agrees with the quote's context: the share of the prefix's last and the
@@ -185,14 +190,15 @@ function anchoredLength(pattern: string, text: string): number {
 
 /**
  * The stretches of `text` worth matching approximately: where exact occurrences of the pattern's seeds put
- * its start. With three seeds or more, two different seeds must agree on a start (within `k`) before a
- * window opens: in ordinary prose one 8-character seed occurs almost everywhere, two agreeing ones don't.
+ * its start. With `pairedSeeds` seeds or more, two different seeds must agree on a start (within `k`) before
+ * a window opens: in ordinary prose one 8-character seed occurs almost everywhere, two agreeing ones don't.
  */
 function seedWindows(pattern: string, text: string, k: number): [number, number][] {
 	// Each seed is a scan of the whole page, so a long quote uses at most `maxSeeds`, spread along it.
 	const slots = Math.floor(pattern.length / seedLength)
 	const seeds = Math.min(slots, maxSeeds)
-	const needed = seeds >= 3 ? 2 : 1
+	// A short quote (under 5 seeds) can lose all but one seed to two changed letters, so one seed must do.
+	const needed = seeds >= pairedSeeds ? 2 : 1
 	/** Where each seed occurrence says the pattern would start, and which seed said it. */
 	const starts: { start: number; seed: number }[] = []
 	for (let s = 0; s < seeds; s++) {
@@ -312,12 +318,13 @@ export interface Refound {
 
 /**
  * The page shift the re-found quotes agree on, so drawings and bookmarks can follow it (a page inserted at
- * the front moves everything by one). Exact matches decide; approximate ones only when there are no exact
- * ones.
- * @returns the shift (new page − old page), or null when nothing was found or the matches disagree
+ * the front moves everything by one). Only matches whose context still fits may decide: a quote's words
+ * found far away in another passage say nothing about where the pages went, and a shift moves every drawing.
+ * Among those, exact matches decide; approximate ones only when there are no exact ones.
+ * @returns the shift (new page − old page), or null when no fitting match was found or they disagree
  */
 export function pageShift(results: readonly Refound[]): number | null {
-	const found = results.filter((r): r is Refound & { match: QuoteMatch } => r.match !== null)
+	const found = results.filter((r): r is Refound & { match: QuoteMatch } => r.match !== null && r.match.context >= goodContext)
 	const exact = found.filter((r) => !r.match.fuzzy)
 	const deciding = exact.length ? exact : found
 	if (!deciding.length) return null

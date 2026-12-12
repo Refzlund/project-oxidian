@@ -1,3 +1,4 @@
+import { pageShift, type QuoteMatch } from './anchor'
 import type { Annotation, Companion, CompanionHeader, PageNumber, PageRemap, UserRect } from './types'
 
 /*
@@ -279,6 +280,65 @@ export function shiftTable(oldCount: number, newCount: number, shift: number): P
 	})
 }
 
+/** One annotation's quote searched for again in a changed PDF. */
+export interface Refinding {
+	/** Where its quote is now (`findQuote`), or null when it wasn't found. */
+	match: QuoteMatch | null
+	/** Its rectangles on the new page, from the text layer; when missing its old ones are kept. */
+	quads?: UserRect[]
+}
+
+/**
+ * The companion after the PDF itself changed and its text annotations were searched for again by their quotes
+ * (design → When the PDF itself changes). In one step:
+ * - the change is recorded as a remap (`replaced`, the old PDF as `fromSha256`), whose table is the page
+ *   shift the matches that still fit their context agree on (`pageShift`; none agreed: no shift), so every
+ *   device knows the old PDF is behind, and drawings, bookmarks and covers follow that shift;
+ * - every annotation searched for is placed where its quote was found, in the new numbering, marked
+ *   `unverified` (*Check this*) when the match was fuzzy, whatever the shift table says about its old page;
+ *   one not found goes to *Couldn't place* (`not-found`) with its page and map as they were. Annotations
+ *   that couldn't be placed before and are found now come back.
+ * @param refound - by annotation id: the highlights and quotes searched for
+ * @param step - the new PDF: a new remap id, its SHA-256, its page `count` (and size)
+ * @returns the new companion; the input is left as it was
+ */
+export function recordReplacement(companion: Companion, refound: ReadonlyMap<string, Refinding>, step: Omit<RemapStep, 'pages' | 'replaced'> & { count: number }): Companion {
+	const current = companion.header.pageMap
+	const searched = companion.annotations.filter((a) => refound.has(a.id) && a.map === current)
+	const shift = pageShift(searched.map((a) => ({ page: a.page, match: refound.get(a.id)!.match }))) ?? 0
+	const everyPage = [...companion.annotations, ...(companion.unplaced ?? [])].map((a) => a.page)
+	const oldCount = companion.header.pages ?? Math.max(0, ...everyPage)
+	const { header } = recordRemap({ ...companion, annotations: [], unplaced: [] }, { ...step, pages: shiftTable(oldCount, step.count, shift), replaced: true })
+
+	const annotations: Annotation[] = []
+	const unplaced: Annotation[] = []
+	/** Where a searched-for annotation goes: on its found page, or *Couldn't place* as it was. */
+	const place = (annotation: Annotation, found: Refinding) => {
+		if (!found.match) {
+			unplaced.push({ ...annotation, unplaced: 'not-found' })
+			return
+		}
+		const { unplaced: _gone, unverified: _old, ...rest } = annotation
+		annotations.push({ ...rest, page: found.match.page, map: header.pageMap, ...(found.quads ? { quads: found.quads } : {}), ...(found.match.fuzzy ? { unverified: true } : {}) } as Annotation)
+	}
+	for (const annotation of companion.annotations) {
+		const found = refound.get(annotation.id)
+		if (found) {
+			place(annotation, found)
+			continue
+		}
+		const outcome = applyRemaps(annotation, header.remaps, header.pageMap)
+		if (outcome.status === 'page-deleted') unplaced.push({ ...annotation, unplaced: 'page-deleted' })
+		else annotations.push(outcome.annotation)
+	}
+	for (const annotation of companion.unplaced ?? []) {
+		const found = refound.get(annotation.id)
+		if (found) place(annotation, found)
+		else unplaced.push(annotation)
+	}
+	return { ...companion, header, annotations, unplaced }
+}
+
 /** How the local PDF relates to its companion note. */
 export type PdfVersion =
 	/** The PDF the annotations were last placed against. */
@@ -294,10 +354,10 @@ export type PdfVersion =
 
 /**
  * How the local PDF relates to the note (design → When the PDF and its note disagree).
- * → KEY: on `changed`, re-place the annotations by their quotes and then RECORD it, with
- *   `recordRemap(companion, { replaced: true, pages: shiftTable(...), sha256, ... })` before setting re-found
- *   annotations' pages in the new numbering. Otherwise the old PDF is remembered nowhere: a device still
- *   holding it would see `changed` too and re-place against it, and the two devices would undo each other.
+ * → KEY: on `changed`, search for each highlight's and quote's text (`findQuote`) and record the result with
+ *   `recordReplacement`, which places them and records the change as a remap in one step. Re-placing without
+ *   recording leaves the old PDF remembered nowhere: a device still holding it would see `changed` too and
+ *   re-place against it, and the two devices would undo each other.
  * @param pdfSha256 - the local PDF's SHA-256, or null when only a placeholder is here
  */
 export function pdfVersionState(header: CompanionHeader, pdfSha256: string | null): PdfVersion {

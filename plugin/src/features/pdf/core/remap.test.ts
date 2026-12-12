@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from './companion'
-import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, remapFromOrder, remapWinner, shiftTable, type PageOperation } from './remap'
+import { applyRemaps, composeRemap, forwardPage, makeRemap, pdfVersionState, recordRemap, remapConflict, remapCrops, recordReplacement, remapFromOrder, remapWinner, shiftTable, type PageOperation, type Refinding } from './remap'
 import type { Annotation, Companion, CompanionHeader, PageRemap } from './types'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -187,6 +187,70 @@ describe('shiftTable', () => {
 		expect(shiftTable(4, 4, 1)).toEqual([2, 3, 4, null])
 		expect(shiftTable(3, 3, -1)).toEqual([null, 1, 2])
 		expect(shiftTable(3, 2, 0)).toEqual([1, 2, null])
+	})
+})
+
+describe('recordReplacement', () => {
+	const highlight = (id: string, page: number, map = 0, extra: object = {}): Annotation => ({
+		id,
+		type: 'highlight',
+		page,
+		map,
+		color: 'yellow',
+		quads: [[1, 2, 3, 4]],
+		quote: { exact: id, prefix: '', suffix: '' },
+		...extra
+	})
+	const found = (page: number, fuzzy = false, context = 1) => ({ match: { page, start: 0, end: 1, fuzzy, errors: fuzzy ? 1 : 0, context } })
+	const stroke = (id: string, page: number) => ({ id, type: 'stroke', page, map: 0, x: 1, y: 2, w: 3, h: 4, size: 2, points: [[0, 0, 1]] }) as Annotation
+	const companion: Companion = {
+		...emptyCompanion(),
+		header: { version: 1, pageMap: 0, remaps: [], sha256: 'old', pages: 10 },
+		annotations: [highlight('h3', 3), stroke('s1', 1), highlight('h10', 10), bookmark('b5', 5, 0), highlight('gone', 4), highlight('ocr', 6)],
+		unplaced: [highlight('back', 2, 0, { unplaced: 'not-found' })]
+	}
+
+	test('a new edition without its preface: quotes placed where found, the rest follows the shift they agree on', () => {
+		const refound = new Map<string, Refinding>([
+			['h3', found(2)],
+			['h10', { ...found(9), quads: [[5, 6, 7, 8]] }],
+			['gone', { match: null }],
+			['ocr', found(5, true)],
+			['back', found(7)]
+		])
+		const next = recordReplacement(companion, refound, { id: 'q1', sha256: 'new', count: 9 })
+		expect(next.header).toMatchObject({ pageMap: 1, sha256: 'new', pages: 9 })
+		expect(next.header.remaps).toEqual([{ id: 'q1', from: 0, to: 1, pages: [null, 1, 2, 3, 4, 5, 6, 7, 8, 9], sha256: 'new', fromSha256: 'old', replaced: true }])
+		const placed = Object.fromEntries(next.annotations.map((a) => [a.id, a]))
+		expect(placed.h3).toMatchObject({ page: 2, map: 1 })
+		expect(placed.h10).toMatchObject({ page: 9, map: 1, quads: [[5, 6, 7, 8]] })
+		// The bookmark follows the shift the quotes agree on.
+		expect(placed.b5).toMatchObject({ page: 4, map: 1 })
+		// Approximate matches are placed and marked for a look; they don't decide the shift.
+		expect(placed.ocr).toMatchObject({ page: 5, map: 1, unverified: true })
+		// One that couldn't be placed before and is found now comes back.
+		expect(placed.back).toMatchObject({ page: 7, map: 1 })
+		expect(placed.back.unplaced).toBeUndefined()
+		// Not found, and a drawing on the dropped preface: Couldn't place, as they were.
+		expect(next.unplaced).toEqual([{ ...stroke('s1', 1), unplaced: 'page-deleted' }, { ...highlight('gone', 4), unplaced: 'not-found' }])
+		// The old PDF is behind on every other device now, not "changed" again.
+		expect(pdfVersionState(next.header, 'old')).toBe('behind')
+		expect(companion.annotations).toHaveLength(6)
+	})
+
+	test('a re-found highlight on a page the shift table drops is still placed where it was found', () => {
+		// The quotes disagree, so there is no shift; old page 10 is past the new last page, yet h10 was found.
+		const next = recordReplacement(companion, new Map([['h3', found(3)], ['h10', found(9)]]), { id: 'q1', sha256: 'new', count: 9 })
+		expect(next.header.remaps[0].pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, null])
+		expect(next.annotations.find((a) => a.id === 'h10')).toMatchObject({ page: 9, map: 1 })
+		expect(next.unplaced!.map((a) => a.id)).toEqual(['back'])
+	})
+
+	test('a far match whose context no longer fits places its own highlight but moves nothing else', () => {
+		const next = recordReplacement(companion, new Map([['h3', found(9, true, 0)]]), { id: 'q1', sha256: 'new', count: 10 })
+		expect(next.header.remaps[0].pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+		expect(next.annotations.find((a) => a.id === 'b5')).toMatchObject({ page: 5 })
+		expect(next.annotations.find((a) => a.id === 'h3')).toMatchObject({ page: 9, unverified: true })
 	})
 })
 
