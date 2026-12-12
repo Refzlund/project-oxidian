@@ -22,6 +22,8 @@
 import { strToU8, zipSync } from 'fflate'
 import { xlsxForm } from '../math/export-form'
 import { linearFunctions } from '../math/functions/linear'
+import { optimisationFunctions } from '../math/functions/optimise'
+import { sampleFunctions } from '../math/functions/samples'
 import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
@@ -91,9 +93,24 @@ const worksheetFunctions = new Set(['SORT', 'FILTER'])
 
 /**
  * Google Sheets' and Oxidian's functions Excel doesn't have: formulas using them go out as values. The linear
- * algebra functions (MATMUL, DET, EIGENVALUES…) are all Oxidian's, so their list is read from their definitions.
+ * algebra, optimisation and sampled-data functions (MATMUL, MINIMIZE, FFT…) are all Oxidian's, so their lists
+ * are read from their definitions.
  */
-const notInExcel = new Set(['COUNTUNIQUE', 'SPLIT', 'JOIN', 'REGEXMATCH', 'REGEXEXTRACT', 'REGEXREPLACE', 'ARRAYFORMULA', 'FLATTEN', 'IMLOG', 'IMTANH', 'IMCOTH', 'EXACTLY', ...linearFunctions.map(({ name }) => name)])
+const notInExcel = new Set([
+	'COUNTUNIQUE',
+	'SPLIT',
+	'JOIN',
+	'REGEXMATCH',
+	'REGEXEXTRACT',
+	'REGEXREPLACE',
+	'ARRAYFORMULA',
+	'FLATTEN',
+	'IMLOG',
+	'IMTANH',
+	'IMCOTH',
+	'EXACTLY',
+	...[...linearFunctions, ...optimisationFunctions, ...sampleFunctions].map(({ name }) => name)
+])
 // The symbolic functions (`math/functions/symbolic.ts`, which can't be imported here: see its header;
 // a test there checks every one is listed). Excel's EXPAND is another function: it pads an array.
 for (const name of ['SIMPLIFY', 'EXPAND', 'FACTOR', 'COLLECT', 'CANCEL', 'SUBS']) notInExcel.add(name)

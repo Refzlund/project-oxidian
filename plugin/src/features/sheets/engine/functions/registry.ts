@@ -17,6 +17,8 @@ import { withExactImplementations } from '../../../math/functions/exact-impls'
 import { exactlyFunctions } from '../../../math/functions/exactly'
 import { linearFunctions } from '../../../math/functions/linear'
 import { numberTheoryFunctions } from '../../../math/functions/number-theory'
+import { optimisationFunctions } from '../../../math/functions/optimise'
+import { sampleFunctions } from '../../../math/functions/samples'
 import { solveFunctions } from '../../../math/functions/solve'
 import { symbolicFunctions } from '../../../math/functions/symbolic'
 import { arrayFunctions } from './array'
@@ -161,7 +163,9 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = lazy
 		...complexFunctions,
 		...linearFunctions,
 		...numberTheoryFunctions,
-		...constantFunctions
+		...constantFunctions,
+		...optimisationFunctions,
+		...sampleFunctions
 	])
 ))
 
