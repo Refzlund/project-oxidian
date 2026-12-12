@@ -1,6 +1,6 @@
 /*
 	──────────────────────────────
-	   D, GRADIENT, JACOBIAN, HESSIAN
+	   D, INTEGRAL, GRADIENT, JACOBIAN, HESSIAN
 	──────────────────────────────
 	The calculus functions. Like SIMPLIFY (`symbolic.ts`) they read their arguments as the trees written
 	(`call: 'nodes'`), so a `$x` nothing assigns is an unknown in them (Math Q1, Q2), and their work runs as
@@ -8,15 +8,16 @@
 	the answer arrives.
 
 	→ KEY: every symbolic answer is checked numerically in the worker before it is shown (`calculus/checks.ts`):
-	  a wrong derivative is refused rather than given.
-	→ KEY: a VALUE (a derivative at a point) is a number: exact while it is a fraction (`1/3`, `120`), a
-	  decimal otherwise, as everywhere outside EXACTLY (Math Q5); inside EXACTLY the exact form. An answer
-	  still holding an unknown (a derivative) is an expression.
+	  a wrong derivative or integral is refused rather than given.
+	→ KEY: a VALUE (a definite integral, a derivative at a point) is a number: exact while it is a fraction
+	  (`1/3`, `120`), a decimal otherwise (`√π` is 1.77245385091), as everywhere outside EXACTLY (Math Q5);
+	  inside EXACTLY the exact form (`SQRT(PI())`). An answer still holding an unknown (a derivative, an
+	  antiderivative) is an expression.
 	→ KEY: ∞ is read and written by `math/infinity.ts`: `∞` in note maths, the text "∞"/"inf" in a `=`
 	  formula; an infinite answer is ±Infinity in note maths (shown `∞`) and the text "∞" in a formula.
-	→ KEY: where a function no symbolic engine knows stands around the unknown (`GAMMA($x)`), a derivative
-	  at a point is worked out numerically on the main thread, within a budget (`calculus/formula-points.ts`);
-	  the rest is refused as SIMPLIFY refuses it.
+	→ KEY: where a function no symbolic engine knows stands around the unknown (`GAMMA($x)`), a definite
+	  integral and a derivative at a point are worked out numerically on the main thread, within a budget
+	  (`calculus/formula-points.ts`); the rest is refused as SIMPLIFY refuses it.
 	→ KEY: the unknown each one takes must have no value at its place (as SUBS and COLLECT ask): with
 	  `$x = 3` above, `D($x^2, $x)` says so rather than differentiating the number 9.
 	→ NOTE: none of these names is a Google Sheets or Excel function; `registry-names.test.ts` keeps it so,
@@ -31,7 +32,8 @@ import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import type { Node } from '../../sheets/engine/parse'
 import { err, isMulti, toMatrix, toScalar, type Matrix, type Value } from '../../sheets/engine/values'
 import { isCellError, type CellError } from '../../sheets/model'
-import { formulaPointsDerivative } from '../calculus/formula-numerics'
+import { formulaPointsDerivative, formulaPointsIntegral } from '../calculus/formula-numerics'
+import { isKeptIntegral } from '../calculus/port'
 import { infiniteValue, infinityAnswer, infinityOf } from '../infinity'
 import { jobValue } from '../job-function'
 import { symbolic, type CallRule } from '../symbolic/from-tree'
@@ -52,6 +54,15 @@ const symbolicCalls: CallRule = {
 	readsTrees: (name) => functionDefinitions.get(name)?.call === 'nodes'
 }
 
+/**
+ * A definite integral's integrand keeps an inner definite INTEGRAL as a call too, so a multiple integral
+ * reaches the worker whole and can be worked out numerically there when no inner one has an exact form.
+ */
+const integrandCalls: CallRule = {
+	keeps: (name, count) => crossesToNerdamer(name, count) || (name === 'INTEGRAL' && count === 4),
+	readsTrees: symbolicCalls.readsTrees
+}
+
 /** A tree for a job, or why it can't be one: the binding's own error, or a `problem` (a function that can't cross). */
 type TreeArgument = SymNode | CellError | { problem: CellError }
 
@@ -64,8 +75,9 @@ type TreeArgument = SymNode | CellError | { problem: CellError }
 function treeArgument(node: Node, bind: Binder, calls: CallRule): TreeArgument {
 	const tree = symbolic(exactLiterals(node), bind, calls)
 	if (isCellError(tree)) return tree
-	const problem = problemOf(tree)
-	return problem ? { problem: err('#VALUE!', problem) } : tree
+	const normal = withInfiniteBounds(tree)
+	const problem = problemOf(normal)
+	return problem ? { problem: err('#VALUE!', problem) } : normal
 }
 
 /** Whether a tree argument is a tree. */
@@ -74,8 +86,44 @@ const isTree = (argument: TreeArgument): argument is SymNode => !isCellError(arg
 /** A tree argument's error: its own, or its problem. */
 const errorOf = (argument: Exclude<TreeArgument, SymNode>): CellError => ('problem' in argument ? argument.problem : argument)
 
-/** Why a tree can't go to the worker, or null: `writeProblem`'s reasons. */
+/** A SymNode bound written as ∞ (a value ±Infinity or a text form, maybe under a sign), as ±Infinity; else null. */
+function symbolicInfinity(node: SymNode): number | null {
+	if (node.type === 'value') return infiniteValue(node.value)
+	if (node.type === 'unary') {
+		const inner = symbolicInfinity(node.operand)
+		return inner === null ? null : -inner
+	}
+	return null
+}
+
+/** A tree whose kept inner integrals have their ∞ bounds as value nodes holding ±Infinity. */
+function withInfiniteBounds(node: SymNode): SymNode {
+	switch (node.type) {
+		case 'value':
+		case 'symbol':
+			return node
+		case 'unary':
+			return { ...node, operand: withInfiniteBounds(node.operand) }
+		case 'binary':
+			return { ...node, left: withInfiniteBounds(node.left), right: withInfiniteBounds(node.right) }
+		case 'call': {
+			const args = node.args.map(withInfiniteBounds)
+			if (!isKeptIntegral({ ...node, args })) return { ...node, args }
+			const bound = (arg: SymNode): SymNode => {
+				const infinite = symbolicInfinity(arg)
+				return infinite === null ? arg : { type: 'value', value: infinite }
+			}
+			return { ...node, args: [args[0], args[1], bound(args[2]), bound(args[3])] }
+		}
+	}
+}
+
+/** Why a tree can't go to the worker, or null: `writeProblem`'s reasons, a kept inner integral and its ∞ bounds allowed. */
 function problemOf(node: SymNode): string | null {
+	if (node.type === 'call' && isKeptIntegral(node)) {
+		const bound = (arg: SymNode) => (symbolicInfinity(arg) !== null ? null : problemOf(arg))
+		return problemOf(node.args[0]) ?? bound(node.args[2]) ?? bound(node.args[3])
+	}
 	switch (node.type) {
 		case 'value':
 		case 'symbol':
@@ -143,7 +191,7 @@ function wholeArgument(node: Node, bind: Binder, fn: string, what: string, max: 
 
 /**
  * @description A bound or point: ±∞ as a value node holding ±Infinity (`∞` in note maths, "∞"/"inf" in a
- * formula: `math/infinity.ts`), anything else as a tree (it may hold an unknown: `D($x^3, $x, 1, $a)`).
+ * formula: `math/infinity.ts`), anything else as a tree (it may hold an unknown: `INTEGRAL($x, $x, 0, $a)`).
  */
 function boundArgument(node: Node, bind: Binder): SymNode | CellError {
 	const written = infinityOf(node)
@@ -201,6 +249,26 @@ function derivative([node, unknown, orderNode, atNode]: Node[], bind: Binder, ct
 	if (isTree(tree)) return answered(jobValue('calculus.derivative', [tree, name, order, at, Boolean(ctx.exact)]), ctx)
 	// No symbolic derivative can be formed: at a point given as a number, a numeric one.
 	if ('problem' in tree && at && isConstant(at)) return formulaPointsDerivative(node, name, order, at, bind, tree.problem)
+	return errorOf(tree)
+}
+
+/** INTEGRAL: an antiderivative (two arguments), or the integral between two bounds (four). */
+function integral([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: EvalContext): Value {
+	const name = unknownArgument(unknown, bind, 'INTEGRAL')
+	if (isCellError(name)) return name
+	if (leftOut(fromNode) !== leftOut(toNode)) return err('#N/A', 'INTEGRAL takes both bounds, or neither.')
+	if (leftOut(fromNode)) {
+		const tree = treeArgument(node, bind, symbolicCalls)
+		return isTree(tree) ? jobValue('calculus.antiderivative', [tree, name]) : errorOf(tree)
+	}
+	const from = boundArgument(fromNode, bind)
+	if (isCellError(from)) return from
+	const to = boundArgument(toNode, bind)
+	if (isCellError(to)) return to
+
+	const tree = treeArgument(node, bind, integrandCalls)
+	if (isTree(tree)) return answered(jobValue('calculus.definite', [tree, name, from, to, Boolean(ctx.exact)]), ctx)
+	if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsIntegral(node, name, from, to, bind, tree.problem)
 	return errorOf(tree)
 }
 
@@ -269,6 +337,9 @@ function hessian([node, unknowns]: Node[], bind: Binder): Value {
 /** The calculus functions, for the registry. */
 export const calculusFunctions: FunctionDefinition[] = [
 	defineNodes('Math', 'D(expression, unknown, [order], [at])', 'The derivative with respect to an unknown: D($x^3, $x) is 3 $x^2. With at, its value there.', derivative, {
+		engine: 'worker'
+	}),
+	defineNodes('Math', 'INTEGRAL(expression, unknown, [from], [to])', 'The integral: INTEGRAL($x^2, $x) is $x^3 / 3; INTEGRAL($x^2, $x, 0, 3) is 9. A bound may be ∞.', integral, {
 		engine: 'worker'
 	}),
 	defineNodes('Math', 'GRADIENT(expression, unknowns)', 'The first derivatives with respect to each unknown: GRADIENT($x^2 * $y, {$x, $y}) is {2 $x $y, $x^2}.', gradient, { engine: 'worker' }),

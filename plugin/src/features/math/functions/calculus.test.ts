@@ -242,9 +242,124 @@ describe('derivatives', () => {
 	})
 })
 
+describe('integrals', () => {
+	test('a table of antiderivatives, each differentiated back numerically before it is shown', async () => {
+		await expectTable([
+			['INTEGRAL(SIN($x), $x)', '-COS($x)'],
+			['INTEGRAL(COS($x), $x)', 'SIN($x)'],
+			['INTEGRAL(1/$x, $x)', 'LN($x)'],
+			['INTEGRAL(EXP($x), $x)', 'EXP($x)'],
+			['INTEGRAL(1/(1 + $x^2), $x)', 'ATAN($x)'],
+			['INTEGRAL(1/SQRT(1 - $x^2), $x)', 'ASIN($x)'],
+			['INTEGRAL(SEC($x)^2, $x)', 'TAN($x)'],
+			['INTEGRAL($x * EXP($x), $x)', 'EXP($x)($x - 1)'],
+			['INTEGRAL(LN($x), $x)', '$x * LN($x) - $x'],
+			['INTEGRAL(EXP(-$x^2), $x)', 'ERF($x) * SQRT(PI()) / 2'],
+			['INTEGRAL($a * $x, $x)', '$a $x^2 / 2']
+		])
+	})
+
+	test('nerdamer’s complex form of a real antiderivative is made real: ∫ 1/(x² − 1) is −atanh(x), not −i·atan(−ix)', async () => {
+		expect(await answer('INTEGRAL(1/($x^2 - 1), $x) =')).toBe('ATANH(-$x)')
+	})
+
+	test('no antiderivative Oxidian can write is refused, naming what nerdamer found', async () => {
+		expect(await answer('INTEGRAL(SIN($x)/$x, $x) =')).toBe('error: Oxidian found no antiderivative of this that it can write (nerdamer answered Si($x)).')
+		expect(await answer('INTEGRAL($x^$x, $x) =')).toStartWith('error: Oxidian found no antiderivative')
+	})
+
+	test('definite integrals: exact where checked against quadrature, a decimal where only the numbers give one', async () => {
+		await expectTable([
+			['INTEGRAL(SIN($x), $x, 0, π)', '2'],
+			['INTEGRAL($x^2, $x, 0, 1)', '1/3'],
+			['INTEGRAL($x^2, $x, 3, 0)', '-9'],
+			['INTEGRAL(1/$x, $x, 1, e)', '1'],
+			['INTEGRAL(EXP(-$x), $x, 0, ∞)', '1'],
+			['INTEGRAL(1/(1 + $x^2), $x, -∞, ∞)', '3.14159265359'],
+			['EXACTLY(INTEGRAL(1/(1 + $x^2), $x, -∞, ∞))', 'PI()'],
+			['EXACTLY(INTEGRAL(EXP(-$x^2), $x, -∞, ∞))', 'SQRT(PI())'],
+			['INTEGRAL(LN($x), $x, 0, 1)', '-1'],
+			['INTEGRAL(SQRT($x), $x, 0, 1)', '2/3'],
+			['INTEGRAL(SIN($x)/$x, $x, 0, 1)', '0.946083070367'],
+			['INTEGRAL($x, $x, 0, $a)', '$a^2 / 2']
+		])
+	})
+
+	test('an antiderivative that jumps inside the interval gives way to the numbers: ∫ 1/(2 + cos x) over [0, 2π] is 2π/√3', async () => {
+		// nerdamer's antiderivative, 2/√3·atan(tan(x/2)/√3), jumps at π; at the bounds it gives 0.
+		expect(await answer('INTEGRAL(1/(2 + COS($x)), $x, 0, 2π) =')).toBe(String(Number(((2 * Math.PI) / Math.sqrt(3)).toPrecision(12))))
+	})
+
+	test('a divergent integral is #NUM!, never the antiderivative’s difference (∫ 1/x² over [−1, 1] is not −2)', async () => {
+		expect(await answer('INTEGRAL(1/$x^2, $x, -1, 1) =')).toBe('error: The integral doesn’t converge, or converges too slowly to work out.')
+		expect(await answer('INTEGRAL(1/$x, $x, 1, ∞) =')).toBe('error: The integral doesn’t converge, or converges too slowly to work out.')
+		expect(await answer('INTEGRAL(SQRT(1 - $x), $x, 0, 2) =')).toStartWith('error: The integrand has no value at a point between the bounds')
+	})
+
+	test('double and triple integrals, a bound reading the outer unknown, and one only the numbers can do', async () => {
+		await expectTable([
+			['INTEGRAL(INTEGRAL(INTEGRAL($x * $y * $z, $x, 0, 1), $y, 0, 1), $z, 0, 1)', '1/8'],
+			['INTEGRAL(INTEGRAL($x + $y, $x, 0, $y), $y, 0, 1)', '1/2'],
+			// nerdamer leaves ∫ e^(-x² - y²) dx undone, so this one is numeric throughout: π, to the 10 digits a
+			// nested quadrature is trusted with.
+			['INTEGRAL(INTEGRAL(EXP(-$x^2 - $y^2), $x, -∞, ∞), $y, -∞, ∞)', String(Number(Math.PI.toPrecision(10)))]
+		])
+	}, 30_000)
+
+	test('a function nerdamer can’t take is integrated numerically on the main thread: ∫₁² Γ(x) dx', async () => {
+		// 0.92274595068062, as composite Simpson with 200,000 steps over the same GAMMA gives.
+		expect(await answer('INTEGRAL(GAMMA($x), $x, 1, 2) =')).toBe('0.922745950681')
+		expect(await answer('INTEGRAL(GAMMA($x), $x) =')).toStartWith("error: GAMMA can't be worked with symbolically around an unknown.")
+	})
+
+	test('bounds: both or neither, and a bound with no value', async () => {
+		expect(await answer('INTEGRAL($x, $x, 0) =')).toBe('error: INTEGRAL takes both bounds, or neither.')
+		expect(await answer('INTEGRAL($x, $x, 1/0, 2) =')).toStartWith('error: ')
+	})
+
+	test('the task note’s examples', async () => {
+		expect(await answer('INTEGRAL($x^2, $x, 0, 3) =')).toBe('9')
+		expect(await answer('INTEGRAL(EXP(-$x^2), $x, -∞, ∞) =')).toBe('1.77245385091')
+		expect(await answer('INTEGRAL(INTEGRAL($x * $y, $x, 0, 1), $y, 0, 2) =')).toBe('1')
+		expect(await answer('INTEGRAL($x^2, $x) =')).toBe('$x^3 / 3')
+	})
+
+	test('the unknown, a variable assigned above as a parameter, and Math Q2 outside', async () => {
+		expect(await answer('INTEGRAL($x^2, 2) =')).toBe('error: INTEGRAL needs an unknown such as $x here.')
+		expect(await answer('**$a = 3**\n\nINTEGRAL($a * $x, $x, 0, 2) =')).toBe('6')
+		expect(await answer('$totl + INTEGRAL($x, $x, 0, 1) =')).toBe('error: $totl is not assigned above this line')
+	})
+
+	test('a `=` formula in a note, ∞ written as the text "∞" or "inf"', async () => {
+		// Sheets' rules: `-$x^2` is (-$x)^2 there, so this integrand grows without bound.
+		expect(await answer('=INTEGRAL(EXP(-$x^2), $x, "-inf", "inf")')).toBe('error: The integral doesn’t converge, or converges too slowly to work out.')
+		expect(await answer('=INTEGRAL(EXP(-($x^2)), $x, "-inf", "inf")')).toBe('1.77245385091')
+	})
+
+	test('cells: an answer, a bound read from a cell holding "inf", and a numeric one on the main thread', async () => {
+		expect(await cellValue({ A1: '=INTEGRAL($x^2,$x,0,3)' }, 'A1')).toBe(9)
+		expect(await cellValue({ A1: 'inf', A2: '=INTEGRAL(EXP(-$x),$x,0,A1)' }, 'A2')).toBe(1)
+		expect(await cellValue({ A1: '=INTEGRAL(GAMMA($x),$x,1,2)' }, 'A1')).toBeCloseTo(0.92274595068, 10)
+	})
+
+	test('a chart’s data reads a variable holding one', async () => {
+		const note = '**$side = 2**\n\n**$area = INTEGRAL($x^2, $x, 0, $side)**\n'
+		const evaluation = await evaluated(note)
+		const data = resolveData({ rows: [['Area', '$area']] }, { position: note.length, resolverAt: (position) => evaluation.resolverAt(position) })
+		expect('table' in data && data.table.rows).toEqual([['Area', 8 / 3]])
+	})
+
+	test('an antiderivative written in calculates again (D of it is the integrand) and is saved as its exact text', async () => {
+		expect(await written('INTEGRAL(EXP(-\\$x^2), \\$x) =')).toBe(' ERF($x) * SQRT(PI()) / 2')
+		const antiderivative = (await written('INTEGRAL(\\$x * EXP(\\$x), \\$x) =')).trim()
+		expect(await answer(`SIMPLIFY(D(${antiderivative}, $x)) =`)).toBe('$x * EXP($x)')
+		await expectSaved('**$f = INTEGRAL(EXP(-$x^2), $x)**', 'f', 'ERF($x) * SQRT(PI()) / 2')
+	})
+})
+
 describe('names and export', () => {
 	test('each reads trees and runs in the worker; none is a Google Sheets name (registry-names.test.ts)', () => {
-		expect(calculusFunctions.map((d) => d.name)).toEqual(['D', 'GRADIENT', 'JACOBIAN', 'HESSIAN'])
+		expect(calculusFunctions.map((d) => d.name)).toEqual(['D', 'INTEGRAL', 'GRADIENT', 'JACOBIAN', 'HESSIAN'])
 		for (const definition of calculusFunctions) {
 			expect(definition.call).toBe('nodes')
 			expect(definition.engine).toBe('worker')

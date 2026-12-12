@@ -3,21 +3,24 @@
 	   An expression as a real function
 	──────────────────────────────
 	Turns an expression tree (`SymNode`) into a plain function of numbers, compiled once and called
-	thousands of times: by numeric derivatives and by the checks every symbolic
+	thousands of times: by quadrature, by numeric derivatives and limits, and by the checks every symbolic
 	answer of the calculus functions goes through (`calculus/checks.ts`). It imports no library, so it runs
 	in the maths worker and in the tests alike.
 
 	→ KEY: each function means what the spreadsheet's function of that name means, in real numbers: ACOT of
 	  a negative number is negative (Sheets'), SQRT and LN of a negative number have no value. A point with
 	  no value is NaN; a pole may be ±Infinity. Callers decide what either means for them.
-	→ KEY: only the functions that cross to nerdamer can be compiled (`crossesToNerdamer`), plus FACT, which
-	  only an answer holds. Anything else throws: the tree was checked before.
+	→ KEY: only the functions that cross to nerdamer can be compiled (`crossesToNerdamer`), plus the nested
+	  definite INTEGRAL a multiple integral keeps (`isKeptIntegral` in `calculus/port.ts`), which is integrated
+	  numerically at each point it is asked for, and FACT, which only an answer holds. Anything else throws:
+	  the tree was checked before.
 	→ NOTE: complex numbers aren't followed: a complex constant with an imaginary part is NaN, so a real
 	  check never mistakes `2i` for a value.
 */
 
 import type { Scalar } from '../value'
 import type { SymNode } from '../symbolic/node'
+import { integrate } from './quadrature'
 
 /** A compiled expression: its value at the values of its variables, in the order the compile named them. */
 export type RealFunction = (values: readonly number[]) => number
@@ -169,6 +172,8 @@ function compiledCall(node: Extract<SymNode, { type: 'call' }>, index: ReadonlyM
 			const base = node.args[1] ? compiled(node.args[1], index) : () => 10
 			return (values) => logarithm(value(values), base(values))
 		}
+		case 'INTEGRAL':
+			return compiledIntegral(node, index)
 	}
 	throw new NotReal(`${node.name} can't be worked out numerically here.`)
 }
@@ -178,6 +183,37 @@ function logarithm(value: number, base: number): number {
 	if (!(value > 0) || !(base > 0) || base === 1) return Number.NaN
 	return Math.log(value) / Math.log(base)
 }
+
+/**
+ * A definite integral kept inside another (`INTEGRAL(INTEGRAL(f, $x, 0, 1), $y, 0, 2)`), integrated
+ * numerically each time a value is asked for: its own variable takes one more slot, and its bounds may
+ * read the outer variables (`INTEGRAL(f, $x, 0, $y)`).
+ */
+function compiledIntegral(node: Extract<SymNode, { type: 'call' }>, index: ReadonlyMap<string, number>): RealFunction {
+	const [integrand, variable, from, to] = node.args
+	if (node.args.length !== 4 || variable.type !== 'symbol') throw new NotReal('INTEGRAL needs a function, its unknown and two bounds here.')
+	const slot = index.size
+	const inner = compiled(integrand, new Map([...index, [variable.name, slot]]))
+	const lower = compiled(from, index)
+	const upper = compiled(to, index)
+	return (values) => {
+		const point = [...values]
+		while (point.length < slot) point.push(Number.NaN)
+		const result = integrate(
+			(x) => {
+				point[slot] = x
+				return inner(point)
+			},
+			lower(values),
+			upper(values),
+			nestedTolerance
+		)
+		return result.ok ? result.value : Number.NaN
+	}
+}
+
+/** How closely an integral inside another is worked out: looser than the outer one, which repeats it many times. */
+const nestedTolerance = { relative: 1e-11, absolute: 1e-14, maxIntervals: 200, presplit: 1 }
 
 /*
 	──────────────────────────────

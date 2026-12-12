@@ -1,0 +1,42 @@
+import { describe, expect, test } from 'bun:test'
+import { approachingPoints, confirmsLimit } from './limit-check'
+
+describe('confirming a limit from values approaching the point', () => {
+	test('true finite limits are confirmed, rounding near the point notwithstanding', () => {
+		expect(confirmsLimit((x) => Math.sin(x) / x, 0, 'right', 1)).toBe(true)
+		// At x = 1e-8 this is 0 in floats; earlier values settle on 1/2 first.
+		expect(confirmsLimit((x) => (1 - Math.cos(x)) / (x * x), 0, 'left', 0.5)).toBe(true)
+		expect(confirmsLimit((x) => (1 + 1 / x) ** x, Number.POSITIVE_INFINITY, 'left', Math.E)).toBe(true)
+		expect(confirmsLimit((x) => x * Math.log(x), 0, 'right', 0)).toBe(true)
+		expect(confirmsLimit((x) => (x * x - 4) / (x - 2), 2, 'left', 4)).toBe(true)
+	})
+
+	test('wrong limits are not, including nerdamer’s', () => {
+		expect(confirmsLimit((x) => Math.abs(x) / x, 0, 'right', 0)).toBe(false)
+		expect(confirmsLimit((x) => (1 + 0.7 / x) ** x, Number.POSITIVE_INFINITY, 'left', Number.POSITIVE_INFINITY)).toBe(false)
+		expect(confirmsLimit((x) => Math.sin(1 / x), 0, 'right', 0)).toBe(false)
+		// Close but not the limit: one value within 1e-7 is not enough, two in a row are needed.
+		expect(confirmsLimit((x) => Math.sin(x) / x, 0, 'right', 1 + 1e-5)).toBe(false)
+	})
+
+	test('±∞: fast growth, overflow, and growth as slow as a logarithm; not a function settling at a large value', () => {
+		expect(confirmsLimit((x) => 1 / (x * x), 0, 'left', Number.POSITIVE_INFINITY)).toBe(true)
+		expect(confirmsLimit((x) => x * x, Number.NEGATIVE_INFINITY, 'left', Number.POSITIVE_INFINITY)).toBe(true)
+		expect(confirmsLimit(Math.log, 0, 'right', Number.NEGATIVE_INFINITY)).toBe(true)
+		expect(confirmsLimit(Math.log, Number.POSITIVE_INFINITY, 'left', Number.POSITIVE_INFINITY)).toBe(true)
+		expect(confirmsLimit((x) => -1 / (x + 0.001), 0, 'right', Number.NEGATIVE_INFINITY)).toBe(false)
+		expect(confirmsLimit((x) => 1 / x, 0, 'right', Number.NEGATIVE_INFINITY)).toBe(false)
+	})
+
+	test('no values on a side confirms nothing', () => {
+		expect(confirmsLimit(Math.sqrt, 0, 'left', 0)).toBe(false)
+	})
+
+	test('the points: each a different float, stopping where the point can’t be told apart', () => {
+		const near = approachingPoints(2, 'right')
+		expect(near.length).toBeGreaterThan(10)
+		expect(near.every((x) => x > 2)).toBe(true)
+		expect(new Set(near).size).toBe(near.length)
+		expect(approachingPoints(Number.NEGATIVE_INFINITY, 'right').at(-1)).toBe(-(10 ** 300))
+	})
+})

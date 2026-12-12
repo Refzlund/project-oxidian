@@ -86,6 +86,12 @@ describe('compiling', () => {
 		expect(() => compileReal(x, ['y'])).toThrow(NotReal)
 	})
 
+	test('a kept inner definite integral is integrated at each point the outer one asks for', () => {
+		// ∫₀^y x dx = y²/2
+		const inner = call('INTEGRAL', x, { type: 'symbol', name: 'x' }, { type: 'value', value: 0 }, { type: 'symbol', name: 'y' })
+		expect(compileReal(inner, ['y'])([3])).toBeCloseTo(4.5, 12)
+	})
+
 	test('a fraction too big for floats is still the nearest float', () => {
 		expect(exactFloat(10n ** 400n + 1n, 3n * 10n ** 400n)).toBeCloseTo(1 / 3, 15)
 		expect(exactFloat(-(10n ** 500n), 1n)).toBe(Number.NEGATIVE_INFINITY)

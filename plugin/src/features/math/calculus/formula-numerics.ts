@@ -2,10 +2,11 @@
 	──────────────────────────────
 	   Numeric calculus on the main thread
 	──────────────────────────────
-	D at a point, for a formula the maths worker can't take: a function no symbolic engine knows stands
-	around the unknown (`GAMMA($x)`, `BESSELJ($x, 1)`, `NORM.DIST($x, 0, 1, FALSE)`). The formula is worked
-	out at numbers by the call's own binder (`formula-points.ts`, within its budget), and the numeric method
-	is the worker's own (`numeric-derivative.ts`), so an answer means the same either way.
+	D at a point and a definite INTEGRAL with number bounds, for a formula the maths
+	worker can't take: a function no symbolic engine knows stands around the unknown (`GAMMA($x)`,
+	`BESSELJ($x, 1)`, `NORM.DIST($x, 0, 1, FALSE)`). The formula is worked out at numbers by the call's own
+	binder (`formula-points.ts`, within its budget), and the numeric methods are the worker's own
+	(`quadrature.ts`, `numeric-derivative.ts`), so an answer means the same either way.
 
 	→ KEY: only the unknown the function takes may be unknown here; another one has no number to put in, so
 	  the answer is the symbolic refusal it came with (`problem`).
@@ -21,7 +22,11 @@ import type { SymNode } from '../symbolic/node'
 import { pointFunction, runPoints, workerCallReading } from './formula-points'
 import { maxNumericOrder, numericDerivative } from './numeric-derivative'
 import { trustedDigits } from './port'
+import { integrate, type Tolerance } from './quadrature'
 import { compileReal } from './real-function'
+
+/** The quadrature the main thread runs: 12 digits, few enough evaluations for the budget. */
+const mainThreadTolerance: Tolerance = { relative: 1e-12, absolute: 1e-15, maxIntervals: 300, presplit: 4 }
 
 /**
  * Why a formula can't be worked out numerically here, or null: another unknown in it, or a function that
@@ -62,5 +67,25 @@ export function formulaPointsDerivative(node: Node, name: string, order: number,
 		if (!Number.isFinite(result.value)) return f.firstError ?? err('#NUM!', `The function has no value near $${name} = ${x}.`)
 		if (result.error > 1e-6 * Math.max(1, Math.abs(result.value))) return err('#NUM!', 'The derivative couldn’t be worked out reliably there: the function changes too abruptly.')
 		return trustedDigits(result.value, result.error)
+	})
+}
+
+/** @description A definite INTEGRAL numerically, with number bounds (either may be ±∞). */
+export function formulaPointsIntegral(node: Node, name: string, from: SymNode, to: SymNode, bind: Binder, problem: CellError): Value {
+	const refused = refusal(node, name, bind, problem)
+	if (refused) return refused
+	const a = boundNumber(from)
+	const b = boundNumber(to)
+	if (Number.isNaN(a) || Number.isNaN(b)) return err('#VALUE!', 'A bound of the integral has no value.')
+	return runPoints(() => {
+		const f = pointFunction(node, name, bind, 'INTEGRAL')
+		const result = integrate((x) => f.at(x), a, b, mainThreadTolerance)
+		if (result.ok) return trustedDigits(result.value, result.error)
+		if (result.problem === 'no value') {
+			const at = result.at !== undefined && Number.isFinite(result.at) ? ` (at $${name} = ${Number(result.at.toPrecision(6))})` : ''
+			const reason = f.firstError?.message ? `: ${f.firstError.message}` : ''
+			return err('#VALUE!', `The integrand has no value at a point between the bounds${at}${reason}`)
+		}
+		return err('#NUM!', 'The integral doesn’t converge, or converges too slowly to work out.')
 	})
 }

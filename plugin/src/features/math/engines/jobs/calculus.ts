@@ -1,5 +1,5 @@
 /*
-	Calculus jobs: D, GRADIENT, JACOBIAN and HESSIAN, worked out
+	Calculus jobs: D, INTEGRAL, GRADIENT, JACOBIAN and HESSIAN, worked out
 	in the maths worker. Runs only inside the worker (see `worker/main.ts`); importing this file from plugin
 	code would put nerdamer on the main thread.
 
@@ -13,6 +13,7 @@
 
 import nerdamer from 'nerdamer'
 import { derivative, hessian, jacobian } from '../../calculus/derivatives'
+import { antiderivative, definiteIntegral } from '../../calculus/integrals'
 import type { NerdamerPort } from '../../calculus/port'
 import type { SymNode } from '../../symbolic/node'
 import type { JobTable } from '../../worker/serve'
@@ -42,5 +43,12 @@ export default {
 	/** @description JACOBIAN (and GRADIENT): first derivatives, a row per tree, a column per unknown. */
 	'calculus.jacobian': (trees: SymNode[], variables: string[]) => jacobian(nerdamerPort, trees, variables),
 	/** @description HESSIAN: the second derivatives of one tree. */
-	'calculus.hessian': (tree: SymNode, variables: string[]) => hessian(nerdamerPort, tree, variables)
+	'calculus.hessian': (tree: SymNode, variables: string[]) => hessian(nerdamerPort, tree, variables),
+	/** @description INTEGRAL with two arguments: an antiderivative, checked. */
+	'calculus.antiderivative': (tree: SymNode, variable: string) => antiderivative(nerdamerPort, tree, variable),
+	/**
+	 * @description INTEGRAL with bounds. A bound is a tree, ±∞ as a value node holding ±Infinity.
+	 * @returns a number, an expression, or `#NUM!` for an integral that diverges
+	 */
+	'calculus.definite': (tree: SymNode, variable: string, from: SymNode, to: SymNode, exactly: boolean) => definiteIntegral(nerdamerPort, tree, variable, from, to, exactly)
 } satisfies JobTable
