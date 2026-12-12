@@ -4,13 +4,12 @@ import type OxidianPlugin from '../../../main'
 import { hostOf } from '../../formatting/format-section'
 import { writeUntrackedTo } from '../../sync/editor-binding'
 import { addComment, canAddComment, noteComments, noteHostOf, refreshComments, type NoteCommentsServices } from './note-host'
-import { registerCommentRenames } from './note-renames'
 import { registerReadingComments } from './reading-host'
 
 /*
 	Comments in notes, wired to Obsidian: the Live Preview host in every note's editor, the Reading view hosts,
 	"Add comment" in the editor's right-click menu and the command palette (the format bar's button comes with
-	the editor extension), and links in comments kept through this device's renames.
+	the editor extension). (Links in comments follow renames from `../index.ts`, which holds the comment index.)
 */
 
 /** Sets up comments in notes. Call after `registerComments` (it uses `plugin.comments`). */
@@ -93,6 +92,4 @@ export function registerNoteComments(plugin: OxidianPlugin): void {
 			remeasureReading()
 		})
 	)
-
-	registerCommentRenames(plugin)
 }

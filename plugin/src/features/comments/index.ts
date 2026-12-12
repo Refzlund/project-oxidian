@@ -7,6 +7,7 @@ import type { CommentHost, Draft } from './host'
 import { CommentIndex } from './inbox-index'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
+import { registerCommentRenames } from './hosts/note-renames'
 import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
 import { CommentsPanelView, commentsViewType } from './panel-view'
@@ -191,6 +192,8 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	}
 
 	const index = startIndex(plugin)
+	// Links in comments follow this device's renames; the index says which files may hold comments.
+	registerCommentRenames(plugin, () => index.candidates())
 	const openThread = (path: string, thread: string) => openThreadIn(plugin, registry, ui, path, thread)
 	plugin.register(
 		announceMentions(index, {
