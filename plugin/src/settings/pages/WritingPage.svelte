@@ -155,6 +155,13 @@
 </SettingItem>
 
 {#if math.editor}
+	<SettingItem
+		name="Maths palette"
+		description="A button above the formatting button, with templates and symbols to insert into maths: fractions, integrals, relations, sets, logic and Greek."
+	>
+		<Toggle label="Maths palette" checked={math.palette} onchange={(v) => setMath('palette', v)} />
+	</SettingItem>
+
 	<MathsConversionsSetting {settings} />
 {/if}
 

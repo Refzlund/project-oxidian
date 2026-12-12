@@ -7,6 +7,7 @@ import { dollarDollar, insertMaths, insertMathsChange } from './insert-maths'
 import { mathsEditorExtension } from './live-preview'
 import { mathsEditorCss } from './maths-css'
 import { loadMathRuntime } from './mathlive-runtime'
+import { mathsPalette } from './palette/palette-button'
 
 /*
 	──────────────────────────────
@@ -51,9 +52,17 @@ export function registerMathsEditor(plugin: OxidianPlugin) {
 			plugin.register(() => runtime.dispose())
 			runtime.configureField((field) => configureTyping(field, new Set(plugin.settings.data.math.conversionsOff)))
 			const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
+			// Svelte's popover only once the editor has started (it isn't needed before, and tests can't load it).
+			const { openPalettePopover } = await import('./palette/palette-popover')
 			plugin.registerEditorExtension([
 				mathsEditorExtension({ runtime, phone: Platform.isPhone, mac: Platform.isMacOS, isLivePreview }),
-				dollarDollar()
+				dollarDollar(),
+				mathsPalette({
+					runtime,
+					enabled: () => plugin.settings.data.math.palette,
+					isLivePreview: (view) => isLivePreview(view.state),
+					openPopover: openPalettePopover
+				})
 			])
 		} catch (error) {
 			console.error('Oxidian: the maths editor could not start; notes keep Obsidian’s own maths.', error)

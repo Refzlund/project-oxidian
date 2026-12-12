@@ -221,10 +221,11 @@ export function hostOfFormula(view: EditorView, formula: Formula): HTMLElement |
 /**
  * @description Makes a formula's element a field (if it isn't one) and puts the focus in it.
  * @param host - the widget's element
- * @param at - where the caret goes: the start, the end, or the point pressed (viewport coordinates)
+ * @param at - where the caret goes: the start, the end, an offset in the field (clamped to it), or the
+ *   point pressed (viewport coordinates)
  * @returns whether a field took the focus (not in a read-only note)
  */
-export function openField(host: HTMLElement, at: 'start' | 'end' | { x: number; y: number }): boolean {
+export function openField(host: HTMLElement, at: 'start' | 'end' | number | { x: number; y: number }): boolean {
 	const state = hostStates.get(host)
 	if (!state || state.view.state.readOnly) return false
 	let field = state.binding?.field
@@ -238,9 +239,32 @@ export function openField(host: HTMLElement, at: 'start' | 'end' | { x: number; 
 	field.focus()
 	if (at === 'start') field.position = 0
 	else if (at === 'end') field.position = field.lastOffset
+	else if (typeof at === 'number') field.position = Math.min(at, field.lastOffset)
 	else field.position = field.getOffsetFromPoint(at.x, at.y)
 	cursorToFormula(state.view, host)
 	return true
+}
+
+/** A field being edited, and its caret: where something chosen elsewhere (the palette) goes. */
+export interface FieldTarget {
+	/** The formula's element. */
+	host: HTMLElement
+	/** The caret's offset in its field. */
+	position: number
+}
+
+/**
+ * @description The field with the focus in an editor, and its caret, kept for an insertion that comes
+ * after the focus has moved on (the palette's search).
+ * @param view - the editor
+ * @returns the field's element and caret, or null when no field of this editor has the focus
+ */
+export function fieldTarget(view: EditorView): FieldTarget | null {
+	for (const host of view.contentDOM.querySelectorAll<HTMLElement>(`.${mathsClass}`)) {
+		const field = hostStates.get(host)?.binding?.field
+		if (field?.hasFocus()) return { host, position: field.position }
+	}
+	return null
 }
 
 /**
