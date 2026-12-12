@@ -219,13 +219,13 @@ export async function keyInField(field: Field, key: string, modifiers: KeyModifi
 }
 
 /**
- * @description The `focusout` a browser sends when the focus leaves a field for the note. happy-dom never
- * moves the focus out of a shadow root (`field.focus()` doesn't even change `activeElement`), so it sends none.
+ * @description The `focusout` a browser sends when the focus leaves a field for the note: at the field, from
+ * where it bubbles to the widget's element. happy-dom never moves the focus out of a shadow root
+ * (`field.focus()` doesn't even change `activeElement`), so it sends none.
  */
 export async function focusLeaves(view: View, field: Field) {
 	view.focus()
-	const host = field.closest(`.${mathsClass}`)!
-	host.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
+	field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: view.contentDOM as never }) as unknown as Event)
 	await settle()
 }
 

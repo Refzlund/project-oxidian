@@ -24,7 +24,7 @@ const { setAnswerDrawer } = await import('../variables/typeset')
 const { answersDrawnBy, namesAbove } = await import('./index')
 const { configureTyping } = await import('./conversions')
 const { refreshVariables } = await import('../variables/live-preview')
-const { editor, fieldsOf, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
+const { editor, fieldsOf, focusLeaves, hostsOf, keyInField, keyInNote, runtime, typeInField } = await import('./test-editor')
 const { fieldIn } = await import('./field-widget')
 const { floatingClass } = await import('./floating-field')
 const { paletteGroups } = await import('./palette/palette-items')
@@ -193,7 +193,8 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		await keyInField(field, 'Backspace')
 		if (insert) field.insert(insert, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
 		for (const step of steps) {
-			if (/^(Tab|ArrowRight)$/.test(step)) await keyInField(field, step)
+			if (step === 'focusout') await focusLeaves(view, field)
+			else if (/^(Tab|ArrowRight|Escape)$/.test(step)) await keyInField(field, step)
 			else await typeInField(field, step)
 		}
 		// An answer a job works out arrives later; the plugin then refreshes the editor (`ValuesRefresh`, as a job
@@ -234,6 +235,22 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(derived).toEqual({ note: '$\\operatorname{D}\\left(x^3,x\\right)$ =', answer: '3 \\cdot x^{2}' })
 		const summed = await typed(['k', 'Tab', 'k', 'Tab', '1', 'Tab', '4'], latexOf('Sum of terms'))
 		expect(summed).toEqual({ note: '$\\operatorname{SUMOF}\\left(k,k,1,4\\right)$ =', answer: '10' })
+	}, 20_000)
+
+	test('a unit typed last, the formula then left by →, by a click elsewhere, or after a space', async () => {
+		// No key after the last word but the one leaving the formula: that is its boundary.
+		expect(await typed(['2 in in cm', 'ArrowRight'])).toEqual({ note: '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', answer: '5.08 cm' })
+		expect(await typed(['5 km+3 km', 'ArrowRight'])).toEqual({ note: '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', answer: '8 km' })
+		const clicked = await typed(['5 km to mi', 'focusout'])
+		expect(clicked.note).toBe('$5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}$ =')
+		expect(clicked.answer).toMatch(/^3\.10\d* mi$/)
+		// A one-letter unit after the keyword, ended by a space: no stray text after it.
+		expect(await typed(['5 km to m '])).toEqual({ note: '$5\\,\\mathrm{km}\\text{ to }\\mathrm{m}$ =', answer: '5000 m' })
+		expect(await typed(['5 km in m', 'ArrowRight'])).toEqual({ note: '$5\\,\\mathrm{km}\\text{ in }\\mathrm{m}$ =', answer: '5000 m' })
+		// A speed: `km/h` can't be typed as one unit (`/` makes a fraction), but its one-word names can.
+		const speed = await typed(['100 kmh to mph', 'ArrowRight'])
+		expect(speed.note).toBe('$100\\,\\mathrm{kmh}\\text{ to }\\mathrm{mph}$ =')
+		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
 	}, 20_000)
 
 	test('units, and `in` or `to` between a quantity and a unit', async () => {
