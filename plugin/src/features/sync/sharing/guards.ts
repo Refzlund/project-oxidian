@@ -117,5 +117,5 @@ export function ownerCss(files: readonly TheirsInPrivate[], label: (t: TheirsInP
  * escape: names and paths come from other people, and a stray quote, backslash or line break (\r, \f too) could
  * otherwise end the string and add rules of their own.
  */
-const cssString = (s: string) => s.replace(/[^A-Za-z0-9 _.,\/-]/gu, (c) => `\\${c.codePointAt(0)!.toString(16)} `)
+export const cssString = (s: string) => s.replace(/[^A-Za-z0-9 _.,\/-]/gu, (c) => `\\${c.codePointAt(0)!.toString(16)} `)
 

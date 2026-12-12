@@ -122,6 +122,9 @@ export type RuleInput = v.InferOutput<typeof RuleSchema>;
  * Marks one of the caller's files (by id) or folders (by path) Private, or clears that mark (`level` null). A
  * setting covers only the caller's own files (0.1.23+).
  */
+/** Notes' frontmatter blocks, for on-demand placeholders (0.1.28+). */
+export const NoteHeadsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(1), v.maxLength(200)) });
+
 export const PathSettingRequest = v.object({
 	kind: v.picklist(['file', 'folder']),
 	target: v.union([id, path]),

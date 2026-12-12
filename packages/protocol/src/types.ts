@@ -139,6 +139,16 @@ export interface SharingTree {
 	settings: PathSetting[];
 }
 
+/**
+ * A note's frontmatter block, exactly as written (empty when it has none), at its current version: what an on-demand
+ * placeholder holds of the note on a device that hasn't downloaded it.
+ */
+export interface NoteHead {
+	fileId: FileId;
+	version: number;
+	head: string;
+}
+
 export type CommitResult =
 	| { ok: true; fileId: FileId; version: number }
 	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta };

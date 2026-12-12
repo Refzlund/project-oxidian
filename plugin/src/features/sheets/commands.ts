@@ -12,7 +12,8 @@
 */
 
 import { formatCell, formatRange, maxCols, maxRows, parseSheetRangeReference, quoteSheetName, rangeOf, type CellPosition, type CellRange } from './address'
-import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv } from './clipboard'
+import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv, type CopiedCell } from './clipboard'
+import { numberFormatCode } from './xlsx-styles'
 import { copyCells, pasteCopied, type PasteMode } from './copy'
 import { cellAt, clearRanges, mergeCells, mergesOf, overlaps, pasteBlock, restyleBorders, setBorders, setFormat, setFrozen, setHidden, setInputs, setSizes, setStyle, unmergeCells, type BlockCell, type ClearWhat } from './edit'
 import { shiftFormula } from './engine/refs'
@@ -24,6 +25,11 @@ import type { BorderSide, CellStyle, CellValue, NumberFormat, Spreadsheet } from
 import { moveCells } from './move'
 import { formatCodeDecimals, withFormatCodeDecimals } from './format-code'
 import { formatCellValue } from './number-format'
+import { readTypedInput } from './engine/typed-maths'
+import { isRich, type Rich } from '../math/value'
+import { exactText } from '../math/value-text'
+import { sameValue } from '../math/compare'
+import { plainNumber } from '../math/coerce'
 import { currentRange, selectCell, type Selection } from './selection'
 import type { SheetSession } from './session.svelte'
 import { sortRange } from './sort'
@@ -415,7 +421,47 @@ export function copySelection(session: SheetSession, cut: boolean): { text: stri
 	const copied = copyCells(session.spreadsheet, session.sheetId, range, mergesOf(session.sheet), (row, col) => valueInput(session, row, col))
 	const cells = hidden.size ? skipHiddenRows(copied, hidden) : copied
 	session.copied = { cells, text, cut }
-	return { text, html: toHtmlTable(shown, looks) }
+	return { text, html: toHtmlTable(shown, looks, copiedLooks(session, range, hidden)) }
+}
+
+/**
+ * Each copied cell's merge, style, number and format code, row by row as `copySelection` copies them
+ * (hidden rows left out), for the HTML a note reads its looks from (`toHtmlTable`).
+ * → NOTE: a merge cut by the copied range spans only its part inside; its anchor is its top-left cell there.
+ */
+function copiedLooks(session: SheetSession, range: CellRange, hidden: ReadonlySet<number>): CopiedCell[][] {
+	const rows: number[] = []
+	for (let row = range.start.row; row <= range.end.row; row++) if (!hidden.has(row)) rows.push(row)
+	const out: CopiedCell[][] = rows.map((row) => {
+		const line: CopiedCell[] = []
+		for (let col = range.start.col; col <= range.end.col; col++) {
+			const cell = session.cellAt(row, col)
+			const value = session.value(row, col)
+			const code = numberFormatCode(cell?.format)
+			line.push({
+				...(cell?.style && Object.keys(cell.style).length ? { style: cell.style } : {}),
+				...(typeof value === 'number' ? { value } : {}),
+				...(code && cell?.format?.kind !== 'automatic' ? { code } : {})
+			})
+		}
+		return line
+	})
+	for (const merge of mergesOf(session.sheet)) {
+		if (!overlaps(merge, range)) continue
+		const top = Math.max(merge.start.row, range.start.row)
+		const left = Math.max(merge.start.col, range.start.col)
+		const right = Math.min(merge.end.col, range.end.col)
+		const inside = rows.map((row, r) => ({ row, r })).filter(({ row }) => row >= top && row <= Math.min(merge.end.row, range.end.row))
+		if (!inside.length) continue
+		inside.forEach(({ r }, i) => {
+			for (let col = left; col <= right; col++) {
+				const c = col - range.start.col
+				if (i === 0 && col === left) out[r][c] = { ...out[r][c], colspan: right - left + 1, rowspan: inside.length }
+				else out[r][c] = { ...out[r][c], covered: true }
+			}
+		})
+	}
+	return out
 }
 
 /** The text a cell shows on the tab shown (its value in its number format). */
@@ -427,8 +473,22 @@ export function shownText(session: SheetSession, row: number, col: number): stri
 function valueInput(session: SheetSession, row: number, col: number): string {
 	const value = session.value(row, col)
 	if (value === null) return ''
-	if (typeof value === 'string') return value && (readLiteral(value).value !== value || splitInput(value).kind !== 'literal') ? `'${value}` : value
+	// (Read as typing reads it, typed maths included: `$\frac12$` kept as text would otherwise paste as 0.5.)
+	if (typeof value === 'string') return value && (readTypedInput(value).value !== value || splitInput(value).kind !== 'literal') ? `'${value}` : value
+	if (isRich(value)) return richInput(value)
 	return formatCellValue(value, undefined, 'en-US')
+}
+
+/**
+ * An exact or complex value written so it types back as itself (`1/3`, `3+4i`). When its exact text would
+ * read as something else (`1/3` can read as 3 January), its plain number instead; with no plain number,
+ * its shown text kept as text.
+ */
+function richInput(value: Rich): string {
+	const exact = exactText(value)
+	if (sameValue(readTypedInput(exact).value, value)) return exact
+	const plain = plainNumber(value)
+	return plain === null ? `'${formatCellValue(value, undefined, 'en-US')}` : formatCellValue(plain, undefined, 'en-US')
 }
 
 /** Line ends and a final line end don't count when comparing clipboard text with our own copy. */

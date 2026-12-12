@@ -42,6 +42,8 @@ import { borrowedRules, defineRules, docLines, forgetRules, knownStyles, pending
 const ownEditEvent = 'oxidian.format'
 /** Rules written into a note for marks a table cell's editor is about to add (no clean-up on these). */
 const rulesEvent = 'oxidian.format-rules'
+/** Older formatting moved into the section (`convertOpenNote`): it rewrites the section on purpose. */
+export const convertEvent = 'oxidian-convert'
 
 /** Mark numbers in the text a transaction inserts. */
 function insertedIds(tr: Transaction): Set<number> {
@@ -195,14 +197,36 @@ const keepOutOfSection = EditorState.transactionFilter.of((tr) => {
 })
 
 /**
- * Edits a person makes (typing, deleting, pasting, dragging, Oxidian's formatting) don't reach the hidden
- * section. Delete at the end of the text would otherwise take all of it at once: CodeMirror stretches a
- * deletion over an atomic range. Undo, redo and changes from elsewhere (the file changed on disk, other
- * plugins) aren't held back; Source mode shows the section and can edit it.
+ * Edits that may reach the hidden section: the file read again from disk (`set`), Oxidian's own rule writes
+ * and conversions, and edits without a name (a plugin writing through Obsidian's editor API without an
+ * origin). Every other named edit is held back (`protectSection`): a person's (typing, deleting, pasting,
+ * dragging, Oxidian's formatting) and another plugin's own (Easy Typing's `EasyTyping.change`, say). (Undo and
+ * redo aren't filtered at all.)
+ *
+ * → GOTCHA: Easy Typing (by default) puts spaces between digits and letters in whatever changes within half a
+ *   second of a paste, which is when a pasted table's rules are written: `merge 2x1` became `merge 2 x 1`,
+ *   `#3b82f6` became `#3 b 82 f 6`. Its edits name themselves, so they're held back here. Its "Format current
+ *   article" command writes the whole note without a name, so it isn't.
+ */
+export function mayReachSection(tr: Transaction): boolean {
+	if (!tr.annotation(Transaction.userEvent)) return true
+	return ['set', rulesEvent, convertEvent].some((event) => tr.isUserEvent(event))
+}
+
+/** A person's own edits, as opposed to another plugin's named ones. */
+const byPerson = (tr: Transaction) => tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move') || tr.isUserEvent(ownEditEvent)
+
+/**
+ * Edits held back (`mayReachSection`) don't reach the hidden section. Delete at the end of the text would
+ * otherwise take all of it at once: CodeMirror stretches a deletion over an atomic range. Source mode shows
+ * the section and can edit it.
+ *
+ * → GOTCHA: another plugin's change that starts above the section and runs into it (a rewrite of the whole
+ *   note) goes through whole: clipped, CodeMirror keeps its whole insertion before the section, and the note
+ *   would end with two sections. (Such an edit goes through entirely; an edit only inside the section doesn't.)
  */
 const protectSection = EditorState.changeFilter.of((tr) => {
-	const person = tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move') || tr.isUserEvent(ownEditEvent)
-	if (!person) return true
+	if (mayReachSection(tr)) return true
 	const hidden = hiddenSection(tr.startState)
 	if (!hidden) return true
 	// Moving a line swaps two lines: half a swap would duplicate one, so one that reaches the section doesn't happen.
@@ -210,6 +234,11 @@ const protectSection = EditorState.changeFilter.of((tr) => {
 		let reaches = false
 		tr.changes.iterChangedRanges((_fromA, toA) => (reaches ||= toA > hidden[0]))
 		if (reaches) return false
+	}
+	if (!byPerson(tr)) {
+		let crosses = false
+		tr.changes.iterChangedRanges((fromA, toA) => (crosses ||= fromA < hidden[0] && toA > hidden[0]))
+		if (crosses) return true
 	}
 	return [hidden[0], tr.startState.doc.length]
 })

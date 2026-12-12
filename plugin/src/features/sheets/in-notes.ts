@@ -8,6 +8,8 @@ import { Workbook } from './engine/workbook'
 import { hasSheetFlag, sheetLanguage } from './format'
 import { blockAsMarkdown, BlockSheet, SheetEmbed } from './inline-sheet'
 import { blockUnderCursor, insertSpreadsheet, tableUnderCursor, turnBlockIntoTable, turnTableIntoSpreadsheet } from './sheet-blocks'
+import { turnIntoTableQuestion } from './table-convert'
+import { marksOn } from '../formatting/commands'
 
 /**
  * Spreadsheets inside other notes: `![[Budget]]` embeds (Obsidian's embed of a spreadsheet note, replaced),
@@ -46,12 +48,9 @@ export function registerSheetsInNotes(plugin: OxidianPlugin, cells: SheetCells, 
 	/** Whether the editor's note is a spreadsheet note (its own sheet, the first block, is never turned into a table). */
 	const isSheetNote = (file: TFile | null | undefined) => !!file && hasSheetFlag(app.metadataCache.getFileCache(file)?.frontmatter)
 	const blockToTable = async (editor: Editor, file: TFile | null | undefined) => {
-		const ok = await confirmChoice(app, {
-			title: 'Turn into Markdown table',
-			message: 'The table keeps the values the cells show now. Formulas, styles, other sheets’ names and charts are lost (undo brings the spreadsheet back).',
-			confirm: 'Turn into table'
-		})
-		if (ok) turnBlockIntoTable(editor, isSheetNote(file), calculate(file?.path ?? ''), blockAsMarkdown)
+		const marks = marksOn()
+		const ok = await confirmChoice(app, turnIntoTableQuestion(marks))
+		if (ok) turnBlockIntoTable(editor, isSheetNote(file), calculate(file?.path ?? ''), blockAsMarkdown, marks)
 	}
 
 	plugin.addCommand({

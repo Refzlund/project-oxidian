@@ -13,12 +13,13 @@
 	  every scroll would be the grid's most expensive step.
 	→ NOTE: a `custom` format is an Excel code (`format-code.ts`). Its `.` and `,` mean decimal point
 	  and grouping, as in Excel's codes, but what shows is the locale's marks and month names, as for
-	  the other kinds; only TEXT, whose result is data, always writes English (`formatWithCode`).
+	  the other kinds, unless the code names its own language (`[$kr.-414]`, `format-code-locale.ts`); only TEXT, whose result is data, always writes English (`formatWithCode`).
 */
 
 import { isRich } from '../math/value'
 import { cellDisplay } from '../math/value-text'
 import { applyFormatCode, formatCodeShows, parseFormatCode, type FormatMarks } from './format-code'
+import { codeLanguage } from './format-code-locale'
 import { isCellError, type CellError, type CellValue, type ColorName, type NumberFormat } from './model'
 
 /** Midnight of 1899-12-30 (UTC), Sheets' day 0. */
@@ -78,7 +79,8 @@ export function formatCellDisplay(value: CellValue, format: NumberFormat | undef
 	if (typeof value === 'number' && !Number.isFinite(value)) return { text: '#NUM!' }
 	if (format?.kind === 'custom' && typeof format.code === 'string') {
 		const code = parseFormatCode(format.code)
-		if (code.ok) return applyFormatCode(code.code, value, localeMarks(validLocale(locale), 'typographic'))
+		// A language tag in the code (`[$kr.-414]`) sets its marks and names, whatever Obsidian's language is.
+		if (code.ok) return applyFormatCode(code.code, value, localeMarks(validLocale(codeLanguage(format.code) ?? locale), 'typographic'))
 	}
 	if (typeof value === 'string') return { text: value }
 	return { text: formatNumber(value, format, locale) }

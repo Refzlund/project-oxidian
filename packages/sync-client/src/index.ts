@@ -1,4 +1,5 @@
-export { SyncEngine } from './engine';
+export { SyncEngine, type DeviceModeResult } from './engine';
+export { modeFor, settingFor, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 export { Api, setupVault, claimInvite, type FileVersion, type HeldFile } from './api';
 export { generateKeys, keysFrom, type StoredKeys } from './keys';
 export { MemoryFs, MemoryStore } from './memory';
