@@ -125,6 +125,7 @@ function skipLineBreak(text: string, at: number): number {
 	return j
 }
 
+/** Whether a UTF-16 unit is the second half of a character outside the Basic Multilingual Plane. */
 const isLowSurrogate = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff
 
 /**

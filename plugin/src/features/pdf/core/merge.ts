@@ -37,6 +37,7 @@ export interface AnnotationMergeResult {
 /** The one key `page`, `map` and `unplaced` are merged under. */
 const placeKey = '\u0000place'
 
+/** Whether a value is a plain JSON object (not an array or null). */
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** A value as JSON with object keys sorted, so the order fields happen to be in never counts as a change. */
@@ -47,6 +48,7 @@ const canonical = (value: unknown): string =>
 			: v
 	)
 
+/** Whether two values are the same JSON, whatever order their fields are in. */
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b)
 
 /**

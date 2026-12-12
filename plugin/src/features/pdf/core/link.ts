@@ -64,6 +64,7 @@ export interface FoundLink {
 /** The most pages one range may expand to: a typo like `page=1-99999999` must not freeze the app. */
 export const maxRangePages = 10000
 
+/** A whole number; a number as links write one; a `page=` list of pages and ranges. */
 const integer = /^\d+$/
 const number = /^[-+]?(?:\d+\.?\d*|\.\d+)$/
 const pageList = /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/

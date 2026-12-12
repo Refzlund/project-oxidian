@@ -20,6 +20,7 @@ import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type 
 	  and sharing see.
 */
 
+/** The fence language, the frontmatter key naming the PDF, and the text section's start and end markers. */
 export const companionLanguage = 'oxidian-pdf'
 export const companionProperty = 'oxidian-pdf'
 export const companionTextStart = '<!-- oxidian-pdf-text -->'
@@ -48,6 +49,11 @@ export const emptyCompanion = (): Companion => ({ header: { version: 1, pageMap:
 	──────────────────────────────
 */
 
+/**
+ * Shape checks for one parsed value each: a plain object, a finite number, a string, an optional field, a user-space
+ * rectangle (four finite numbers) or a list of them, a point, a `selection=` (four whole numbers), a quote, a
+ * `#rrggbb` colour, a reply, a form field's value.
+ */
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const isString = (value: unknown): value is string => typeof value === 'string'
@@ -150,6 +156,7 @@ export function parseCompanion(source: string): Companion {
 	return companion
 }
 
+/** A coordinate, or each of a rectangle's, rounded to 1/100 pt. */
 const round = (n: number) => Math.round(n * 100) / 100
 const roundRect = (rect: number[]) => rect.map(round)
 

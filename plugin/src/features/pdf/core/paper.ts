@@ -41,6 +41,7 @@ export interface PageOpsSummary {
 /** The share of the page one picture must cover for the page to count as a scan. */
 export const scanCover = 0.9
 
+/** A byte as two hex digits. */
 const hex2 = (n: number) => n.toString(16).padStart(2, '0')
 
 /** The middle value of 256 buckets' counts (the mean of the two middle ones for an even total). */
