@@ -7,12 +7,16 @@ import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
 import { isSavedVariablesProperty } from './saved-values'
 import { solve } from './solve'
 import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
+import { solveBoldSystem } from './systems'
+import type { Scalar } from '../sheets/engine/values'
 import { calculateLatex } from './latex/calculate'
 
 export interface EvaluatedAssignment extends Assignment {
 	result: Result
 	/** Set when the value came from solving an equation. */
 	equation?: Equation
+	/** Set when it came from a run of bold equations solved as one system (`systems.ts`). */
+	fromSystem?: true
 }
 
 export interface Answer {
@@ -87,6 +91,18 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		return null
 	}
 
+	/**
+	 * `assignedBefore` as it was before runs of bold equations were solved as systems: a value a run gave
+	 * (`fromSystem`) is passed over. A bold equation counts its unknowns this way (`equationParts`).
+	 */
+	const assignedBeforeSystems = (name: string, position: number): Result | null => {
+		for (let i = evaluated.length - 1; i >= 0; i--) {
+			const a = evaluated[i]
+			if (a.name === name && a.end <= position && !a.fromSystem) return a.result
+		}
+		return null
+	}
+
 	const valueAt = (name: string, position: number): Result =>
 		assignedBefore(name, position) ?? { error: `$${name} is not assigned above this line` }
 
@@ -119,15 +135,21 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		isAssigned: (name) => assignedBefore(name, position) !== null
 	})
 
-	const definingResolver = (position: number, unknown?: { name: string; value: number }): Resolver => {
-		const variable = (name: string): Result =>
-			unknown && name === unknown.name ? { value: unknown.value } : valueAt(name, position)
+	/**
+	 * What an assignment or equation at `position` reads: the values above it, and the unknowns being
+	 * solved for at the values the search tries.
+	 */
+	const definingResolver = (position: number, unknowns?: ReadonlyMap<string, Scalar>): Resolver => {
+		const variable = (name: string): Result => {
+			const tried = unknowns?.get(name)
+			return tried !== undefined ? { value: tried } : valueAt(name, position)
+		}
 		return {
 			variable,
 			// `{{$x}}` and `{{ThisNote$x}}` are both this note's variable.
 			reference: (target) => (isOwnVariable(target) ? variable(target.name) : resolve(target, position)),
 			calculation: (target) => resolve(target, position),
-			isAssigned: (name) => (unknown !== undefined && name === unknown.name) || assignedBefore(name, position) !== null
+			isAssigned: (name) => unknowns?.has(name) === true || assignedBefore(name, position) !== null
 		}
 	}
 
@@ -139,7 +161,26 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		...(context.sheetBlock ? (scan.sheets ?? []).map((item) => ({ kind: 'sheet' as const, item })) : [])
 	].sort((a, b) => a.item.end - b.item.end || b.item.start - a.item.start)
 
+	// A run of bold equations with too many unknowns each, being gathered into one system (see `joinsSystem`).
+	let system: PendingSystem | null = null
+
 	for (const statement of statements) {
+		const parts = statement.kind === 'equation' ? equationParts(statement.item) : null
+		const joins = system !== null && parts !== null && joinsSystem(system, statement.item as Equation, parts.unknowns)
+		// The run ends before anything else: its unknowns take their values there, before the next line's.
+		if (system && !joins) {
+			solveRun(system)
+			system = null
+		}
+		if (statement.kind === 'equation' && parts && parts.unknowns.length >= 2) {
+			if (system) {
+				system.equations.push({ equation: statement.item, difference: parts.difference })
+				for (const name of parts.unknowns) system.unknowns.add(name)
+			} else {
+				system = { equations: [{ equation: statement.item, difference: parts.difference }], unknowns: new Set(parts.unknowns) }
+			}
+			continue
+		}
 		if (statement.kind === 'sheet') {
 			// A spreadsheet block's named cells: worked out with what's assigned above the block, and seen
 			// from the block's end on, like any assignment.
@@ -167,20 +208,51 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		}
 
 		const equation = statement.item
-		const solved = solveEquation(equation)
+		const solved = parts && solveEquation(equation, parts)
 		if (solved) evaluated.push(solved)
 	}
+	if (system) solveRun(system)
 
-	function solveEquation(equation: Equation): EvaluatedAssignment | null {
+	/**
+	 * An equation's difference (left minus right) and its unknowns: the variables in it nothing assigns
+	 * above it. Null when a side isn't note maths.
+	 * → GOTCHA: a run's values don't count here (`assignedBeforeSystems`), so a bold equation anywhere after
+	 *   a run has the unknowns it had before systems, and answers as it did (the task's rule, Math Q10):
+	 *   `$a + 1 = 8` still solves $a as 7 after a run that gives $a = 6, whatever stands between them.
+	 */
+	function equationParts(equation: Equation): EquationParts | null {
 		const left = parseStrict(equation.left)
 		const right = parseStrict(equation.right)
 		if (!left || !right) return null
 		// Built, not written: its sides come from two texts, so it has no place in either.
 		const difference: Node = { type: 'binary', op: '-', left, right, start: 0, end: 0 }
-
-		// The unknown is the one variable in the equation that isn't assigned above it.
 		const used = variablesOf(difference, isOwnVariable)
-		const unknowns = [...used].filter((name) => assignedBefore(name, equation.start) === null)
+		return { difference, unknowns: [...used].filter((name) => assignedBeforeSystems(name, equation.start) === null) }
+	}
+
+	/**
+	 * Solves a run of equations as one system when it has as many equations as unknowns; its unknowns take
+	 * their values at the run's end. Any other run gives nothing, as each of its equations did alone.
+	 */
+	function solveRun({ equations, unknowns }: PendingSystem): void {
+		if (equations.length < 2 || equations.length !== unknowns.size) return
+		const names = [...unknowns]
+		const first = equations[0].equation
+		const last = equations[equations.length - 1].equation
+		const outcome = solveBoldSystem(
+			equations.map(({ difference }) => difference),
+			names,
+			(node, values) => evaluate(node, definingResolver(first.start, values))
+		)
+		const expression = equations.map(({ equation }) => `${equation.left} = ${equation.right}`).join(', ')
+		names.forEach((name, k) => {
+			const result: Result = outcome.kind === 'solved' ? { value: outcome.values[k] } : outcome.kind === 'pending' ? outcome.result : { error: outcome.problem }
+			evaluated.push({ name, expression, start: first.start, end: last.end, source: last.source, result, equation: last, fromSystem: true })
+		})
+	}
+
+	function solveEquation(equation: Equation, { difference, unknowns }: EquationParts): EvaluatedAssignment | null {
+		// The unknown is the one variable in the equation that isn't assigned above it.
 		if (unknowns.length !== 1) return null
 		const [name] = unknowns
 
@@ -194,7 +266,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 		let pending: Result | null = null
 		const root = solve((x) => {
 			if (pending) return null
-			const r = evaluate(difference, definingResolver(equation.start, { name, value: x }))
+			const r = evaluate(difference, definingResolver(equation.start, new Map([[name, x]])))
 			if ('error' in r) {
 				if (r.job) pending = r
 				problem ??= r.error
@@ -231,6 +303,32 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	for (const a of evaluated) finalValues.set(a.name, a.result)
 
 	return { assignments: evaluated, answers, valueAt, resolve, answer, resolverAt, finalValues }
+}
+
+/** An equation as solving reads it: left minus right, and the variables nothing assigns above it. */
+interface EquationParts {
+	/** The left side minus the right, as one tree. */
+	readonly difference: Node
+	/** Its unknowns, without `$`. */
+	readonly unknowns: string[]
+}
+
+/** Bold equations being gathered into one system, in order, with every unknown they have between them. */
+interface PendingSystem {
+	/** Each equation with its difference. */
+	readonly equations: { equation: Equation; difference: Node }[]
+	/** The unknowns, in the order they first appear. */
+	readonly unknowns: Set<string>
+}
+
+/**
+ * Whether an equation with too many unknowns of its own joins the run being gathered (Every solution, Rules):
+ * it is the next bold equation, on the next line or the same one, and shares an unknown with the run. A
+ * one-unknown equation never joins: it is solved where it stands, as before systems.
+ */
+function joinsSystem(system: PendingSystem, equation: Equation, unknowns: readonly string[]): boolean {
+	const last = system.equations[system.equations.length - 1].equation
+	return equation.followsEquation === true && equation.source === last.source && unknowns.length >= 2 && unknowns.some((name) => system.unknowns.has(name))
 }
 
 /**

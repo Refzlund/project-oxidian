@@ -48,7 +48,7 @@ describe('virtual:math-worker', () => {
 	})
 
 	test('collects every job file', () => {
-		expect(jobFiles()).toEqual(['calculus.ts', 'integers.ts', 'mathjs.ts', 'nerdamer.ts'])
+		expect(jobFiles()).toEqual(['calculus.ts', 'integers.ts', 'mathjs.ts', 'nerdamer-solve.ts', 'nerdamer.ts'])
 	})
 
 	test('answers the smoke jobs in a Blob-URL worker', async () => {

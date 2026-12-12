@@ -59,7 +59,7 @@ export function expressionArgument(node: Node, bind: Binder): SymNode | CellErro
  * a `$name`, and nothing may assign it at the call's place.
  * @param fn - the function's name, for the message
  */
-function unknownArgument(node: Node, bind: Binder, fn: string): string | CellError {
+export function unknownArgument(node: Node, bind: Binder, fn: string): string | CellError {
 	if (node.type !== 'variable') return err('#VALUE!', `${fn} needs an unknown such as $x here.`)
 	if (bind.variable(node.name) !== undefined) return err('#VALUE!', `${fn} needs an unknown here, but $${node.name} has a value at this place.`)
 	return node.name

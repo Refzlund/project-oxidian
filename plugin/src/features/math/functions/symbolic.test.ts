@@ -11,14 +11,12 @@ import { inlineSpans } from '../../variables/inline'
 import { answerToWrite } from '../../variables/render'
 import { scan } from '../../variables/scan'
 import { evaluateFormula } from '../../variables/spreadsheet-functions'
-import { MathHost, type EngineThread, type HostPlatform } from '../engines/host'
 import nerdamerJobs from '../engines/jobs/nerdamer'
-import { installMathJobs, MathJobs } from '../jobs'
+import { inProcessEngine } from '../jobs-fixture'
+import { jobTable, serve } from '../worker/serve'
 import { readExpression } from '../symbolic/read'
 import { exact, expression, isRich, type Expression } from '../value'
 import { exactText, noteText, readExact } from '../value-text'
-import type { JobRequest, JobScope, WorkerMessage } from '../worker/protocol'
-import { jobTable, serve } from '../worker/serve'
 import { expressionArgument, symbolicFunctions } from './symbolic'
 
 /*
@@ -28,53 +26,10 @@ import { expressionArgument, symbolicFunctions } from './symbolic'
 	messages are), so an answer arrives later exactly as in Obsidian.
 */
 
-/** A worker that runs the jobs on this thread, a turn later, its messages cloned as a real worker's are. */
-class InProcessWorker implements EngineThread {
-	onmessage: ((event: { data: WorkerMessage }) => void) | null = null
-	onerror: ((event: { message?: string }) => void) | null = null
-	readonly #scope: JobScope = {
-		onmessage: null,
-		postMessage: (message) => {
-			const data = structuredClone(message)
-			setTimeout(() => this.onmessage?.({ data }))
-		}
-	}
-
-	constructor() {
-		serve(this.#scope, jobTable([nerdamerJobs]))
-	}
-
-	postMessage(request: JobRequest) {
-		const data = structuredClone(request)
-		setTimeout(() => void this.#scope.onmessage?.({ data }))
-	}
-
-	terminate() {
-		this.#scope.onmessage = null
-	}
-}
-
 let disposeEngine: () => void = () => {}
 
 beforeAll(() => {
-	const platform: HostPlatform = {
-		startWorker: () => new InProcessWorker(),
-		startMainThread: () => {
-			throw new Error('The test engine always has a worker.')
-		},
-		setTimer: (callback, ms) => setTimeout(callback, ms),
-		clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-		now: () => performance.now(),
-		warn: () => {}
-	}
-	const host = new MathHost('', platform, { timeLimitMs: 30_000, idleMs: 60 * 60 * 1000 })
-	const jobs = new MathJobs(host, platform, { timeLimitMs: 30_000 })
-	const uninstall = installMathJobs(jobs)
-	disposeEngine = () => {
-		uninstall()
-		jobs.dispose()
-		host.dispose()
-	}
+	disposeEngine = inProcessEngine((scope) => serve(scope, jobTable([nerdamerJobs]))).dispose
 })
 afterAll(() => disposeEngine())
 

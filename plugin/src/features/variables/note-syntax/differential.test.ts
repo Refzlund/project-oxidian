@@ -608,7 +608,11 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 	const problems: string[] = []
 	const kinds = ['assignments', 'equations', 'queries', 'references'] as const
 	for (const kind of kinds) {
-		const byPlace = (items: readonly Item[]) => new Map(items.map((item) => [`${item.start}`, item]))
+		// The new scan marks a bold equation that follows another (`followsEquation`), so a run of them can be one
+		// system; the old copy has no such mark. That is what the equation is next to, not how it reads, and
+		// `systems.test.ts` grades it, so it is left out here.
+		const comparable = ({ followsEquation: _mark, ...item }: Item & { followsEquation?: boolean }): Item => item
+		const byPlace = (items: readonly Item[]) => new Map(items.map((item) => [`${item.start}`, comparable(item)]))
 		const old = byPlace(before.scan[kind])
 		const now = byPlace(after.scan[kind])
 		for (const place of new Set([...old.keys(), ...now.keys()])) {
@@ -818,6 +822,12 @@ describe('the old note parser against the new one', () => {
 		// is one that is simply gone.
 		expect(noteDifferences(oldRun('Then x 1 + 2 ='), newRun('Then 0 + 1 + 2 ='))).toHaveLength(2)
 		expect(noteDifferences(oldRun('Then 1 + 2 ='), newRun('Then 1 + 2'))).toHaveLength(1)
+		// A run of bold equations is now one system: its mark and the answers it gives are explained, but a changed
+		// equation in it is still caught.
+		const system = '**$a + $b = 10**\n**$a - $b = 2**\nThen $a ='
+		expect(newRun(system).scan.equations[1]).toMatchObject({ followsEquation: true })
+		expect(noteDifferences(oldRun(system), newRun(system))).toEqual([])
+		expect(noteDifferences(oldRun(system), newRun(system.replace('2**', '4**')))).not.toEqual([])
 		// A formula gone because the cell it reads sits inside an equation is explained; one gone without one
 		// isn't, nor is one with an equation that reads no cell.
 		const hidden = '=DSOLVE(D($y, $t) == B1 * $y, $y, $t)'

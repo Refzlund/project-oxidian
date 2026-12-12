@@ -60,9 +60,11 @@ export const arrays: Notation = {
 		{
 			symbol: '{',
 			parse(open, parser) {
+				// Starting an argument of a function that reads trees, its elements may be equations (a system).
+				const equations = parser.startsTreeArgument(open)
 				const rows: Node[][] = [[]]
 				for (;;) {
-					const element = parser.expression(0)
+					const element = equations ? parser.argument(true) : parser.expression(0)
 					if (!element) return null
 					rows[rows.length - 1].push(element)
 					const close = parser.take('}')
