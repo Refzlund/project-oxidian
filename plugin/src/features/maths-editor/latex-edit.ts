@@ -258,6 +258,13 @@ const nameBoxLatex = new RegExp(`\\\\${nameBox}\\{([^{}]*)\\}`, 'g')
 export const nameBoxOf = (name: string): string => `\\${nameBox}{${name}}`
 
 /**
+ * @description The names of the boxes in a field's LaTeX, in order.
+ * @param latex - a field's LaTeX, or a part of it
+ * @example nameBoxNames('\\oxidianName{rate}\\,\\oxidianName{budget}') // ['rate', 'budget']
+ */
+export const nameBoxNames = (latex: string): string[] => Array.from(latex.matchAll(nameBoxLatex), (match) => match[1])
+
+/**
  * @description What a field's maths is written as in the note.
  * @param latex - the field's value in MathLive's `latex` format (placeholders, names' boxes and all)
  * @param display - whether the formula is display maths (`$$…$$`), which may be empty
