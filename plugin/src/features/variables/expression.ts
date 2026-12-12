@@ -33,6 +33,11 @@ export interface Resolver {
 	 * SOLVE) takes a `$name` without one as an unknown (Math Q1). Without it, every name counts as assigned.
 	 */
 	isAssigned?(name: string): boolean
+	/**
+	 * Exact mode: the calculation is inside EXACTLY, so the functions it calls answer through their `exact`
+	 * implementations (`math/functions/exact-impls.ts`). Absent: they answer as usual.
+	 */
+	readonly exact?: boolean
 }
 
 /** Values that parse as maths but are meant as text: dates (2026-12-08, 08/12/2026) and numbers with leading zeros (01234). */

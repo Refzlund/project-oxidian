@@ -12,9 +12,14 @@
 
 	→ KEY: the only differences allowed are the new notation's own: text the old parser refused that now
 	  holds an array literal (`{1, 2}`), an equation (`==` in an argument of a function that reads
-	  trees), a unit, currency or conversion (`5 km`, `$5`, `in mi`), or an ISO date (`2026-12-24 - 1`;
-	  Unit conversions); a date function's answer (`TODAY()`), now a date with the same serial; and a value, the text read alike, where an arithmetic operator meets a list with no text on
-	  the other side (`$list * 2`), which now works element by element. In a note, a value may also change because a variable it reads did.
+	  trees), an imaginary number (`3i`, the Complex numbers task), a unit, currency or conversion (`5 km`,
+	  `$5`, `in mi`), or an ISO date (`2026-12-24 - 1`; Unit conversions); a date function's answer
+	  (`TODAY()`), now a date with the same serial; and a value, the text read alike, where an arithmetic
+	  operator meets a list with no text on the other side (`$list * 2`), which now works element by element.
+	  In a note, a value may also change because a variable it reads did. A value may also differ where the
+	  text calls a function whose answer depends on the dialect (`sheetsForm`, as the IM functions) or that
+	  reads trees (`call: 'nodes'`, as EXACTLY): the old copy calls every function in Sheets' dialect through
+	  placeholders, so it can't give note maths' answer.
 	  Each one is checked to be exactly that; anything else is a regression and fails with the inputs listed.
 	→ NOTE: the comparators are first run against a deliberately broken parser, so a comparator that could
 	  only ever pass is caught (see "the oracle notices").
@@ -26,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:
 import { join } from 'node:path'
 import { complex, exact, isRich } from '../../math/value'
 import { valueKey } from '../../math/value-key'
+import { functionDefinitions } from '../../sheets/engine/functions/registry'
 import { childNodes, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
@@ -241,18 +247,26 @@ function fromOld(node: old.Node): unknown {
 	}
 }
 
-/** A new tree without its positions. */
+/**
+ * A new tree without its positions, nor a number's `text`: the digits of a literal longer than a float holds,
+ * which only EXACTLY reads (`math/functions/exactly.ts`). The number's value is the old float, so the
+ * reading is the same; the parser's own tests check `text`.
+ */
 function withoutSpans(node: unknown): unknown {
 	if (Array.isArray(node)) return node.map(withoutSpans)
 	if (typeof node !== 'object' || node === null || !('type' in node)) return node
-	const { start: _start, end: _end, ...rest } = node as Node
+	const { start: _start, end: _end, ...withText } = node as Node
+	const { text: _text, ...rest } = withText as typeof withText & { text?: string }
 	return Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, key === 'target' ? value : withoutSpans(value)]))
 }
 
-/** Whether a tree holds notation the old parser didn't have: an array literal, an equation, a unit or a conversion. */
+/**
+ * Whether a tree holds notation the old parser didn't have: an array literal, an equation, a value written as
+ * itself (`3i`, an ISO date; the old parser made no `value` node at all), a unit or a conversion.
+ */
 function holdsNewNotation(node: Node): boolean {
-	const date = node.type === 'value' && isRich(node.value) && node.value.kind === 'date'
-	return date || node.type === 'array' || node.type === 'equation' || node.type === 'unit' || node.type === 'convert' || childNodes(node).some(holdsNewNotation)
+	const units = node.type === 'unit' || node.type === 'convert'
+	return units || node.type === 'array' || node.type === 'equation' || node.type === 'value' || childNodes(node).some(holdsNewNotation)
 }
 
 /**
@@ -363,12 +377,12 @@ function readNew(text: string, parse: (text: string) => Node | null = parseStric
 }
 
 /**
- * Whether text has the new notation's pieces: `==`, a unit, currency or conversion token, or a `{` or `}`
- * that isn't part of a `{{…}}`.
- * Only such text may answer differently at all.
+ * Whether text has the new notation's pieces: `==`, a digit straight before an `i` that ends a word (`3i`),
+ * a unit, currency, conversion or date token, or a `{` or `}` that isn't part of a `{{…}}`. Only such text
+ * may answer differently at all.
  */
 function hasNewCharacters(text: string): boolean {
-	if (text.includes('==') || hasUnitTokens(text)) return true
+	if (text.includes('==') || /\di(?![\p{L}\p{N}_])/u.test(text) || hasUnitTokens(text)) return true
 	let rest = text
 	for (let before = ''; before !== rest; ) {
 		before = rest
@@ -389,7 +403,7 @@ function explained(text: string, before: Reading, after: Reading, parse: (text: 
 		// list or array and no text, which now works element by element (`$list * 2`) instead of failing or
 		// joining text.
 		const sameReading = before.maths === after.maths && Bun.deepEquals(before.tree, after.tree, true) && Bun.deepEquals(before.facts, after.facts, true)
-		return sameReading && node !== null && (operatesOnList(node, resolver) || onlyDatesForSerials(text, node))
+		return sameReading && node !== null && (operatesOnList(node, resolver) || callsDialectFunction(node) || onlyDatesForSerials(text, node))
 	}
 	if (node) return holdsNewNotation(node)
 	// Not maths either way, but its pieces now read: only the new pieces (`{`, `}`, `==`) can make that so.
@@ -413,6 +427,20 @@ function operatesOnList(node: Node, values: Resolver): boolean {
 		if (!text && (Array.isArray(left) || Array.isArray(right))) return true
 	}
 	return childNodes(node).some((child) => operatesOnList(child, values))
+}
+
+/**
+ * Whether a tree calls a function the old copy can't call as note maths does: one with a Sheets form of its
+ * answer (`sheetsForm`, the IM functions), which the copy's Sheets-dialect call gets, or one that reads its
+ * argument trees (EXACTLY), which the copy hands placeholders. Both answer differently there by
+ * construction, never because the parser changed.
+ */
+function callsDialectFunction(node: Node): boolean {
+	if (node.type === 'call') {
+		const definition = functionDefinitions.get(node.name)
+		if (definition && (definition.call === 'nodes' || definition.sheetsForm !== undefined)) return true
+	}
+	return childNodes(node).some(callsDialectFunction)
 }
 
 /** Whether text parses as note maths holding the new notation. */
@@ -465,6 +493,12 @@ interface NoteRun {
 /** A statement, calculation or reference of a scan, as far as these checks read it. */
 type Item = { start: number } & Partial<Record<'expression' | 'left' | 'right' | 'raw', string>>
 
+/** Whether a new item holding the new notation covers an old item's whole span, as a longer calculation does. */
+function grownOver(old: Item, items: Iterable<Item>): boolean {
+	const end = (item: Item) => (item as { end?: number }).end ?? item.start
+	return [...items].some((item) => item.start < old.start && end(item) >= end(old) && itemText(item).some(holdsNewText))
+}
+
 /** The text a statement or calculation is written as, for the new-notation check. */
 function itemText(item: Item): string[] {
 	return [item.expression, item.left, item.right, item.raw].filter((text): text is string => text !== undefined)
@@ -483,6 +517,9 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			const is = now.get(place)
 			if (Bun.deepEquals(was, is, true)) continue
 			if (is && itemText(is).some(holdsNewText)) continue
+			// A calculation is the longest stretch of maths before its `=` (Math Q10): new notation before it
+			// (`(2 + 3i) * $z =`) makes it start earlier, so the old one is gone from its place but covered.
+			if (was && !is && grownOver(was, now.values())) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
 		}
 	}
@@ -502,7 +539,11 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 	return problems
 }
 
-/** Whether an item's changed value comes from the new notation, from list arithmetic, or from a variable that changed. */
+/**
+ * Whether an item's changed value comes from the new notation, from list arithmetic, from a function the old
+ * copy calls in another dialect (`callsDialectFunction`), from a date function's answer now being a date with
+ * the same serial, or from a variable that changed.
+ */
 function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: Result, is: Result): boolean {
 	const texts = itemText(item)
 	if (texts.some(holdsNewText)) return true
@@ -520,7 +561,7 @@ function valueChangeExplained(item: Item, before: NoteRun, after: NoteRun, was: 
 	}
 	if (texts.some((text) => {
 		const node = parseStrict(text)
-		return node !== null && operatesOnList(node, values)
+		return node !== null && (operatesOnList(node, values) || callsDialectFunction(node))
 	})) return true
 	const names = texts.flatMap((text) => [...text.matchAll(/\\?\$([\p{L}_][\p{L}\p{N}_]*)/gu)].map((m) => m[1]))
 	return names.some((name) => resultKey(before.evaluation.valueAt(name, at)) !== resultKey(after.evaluation.valueAt(name, at)))
@@ -635,6 +676,14 @@ describe('the old note parser against the new one', () => {
 		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 2**\nThen $a + 2 ='))).toHaveLength(2)
 		// A changed assignment is caught (its text and its value); the answer reading it is put down to it.
 		expect(noteDifferences(oldRun('**$a = 2**\nThen $a + 1 ='), newRun('**$a = 3**\nThen $a + 1 ='))).toHaveLength(2)
+		// A calculation that now starts earlier, over an imaginary number, is explained (Math Q10)…
+		const grown = '**$z = 2**\n(2 + 3i) * $z ='
+		expect(oldRun(grown).scan.queries[0]?.expression).toBe('$z')
+		expect(noteDifferences(oldRun(grown), newRun(grown))).toEqual([])
+		// …but one that starts earlier with no new notation is caught (both the one gone and the one new), and so
+		// is one that is simply gone.
+		expect(noteDifferences(oldRun('Then x 1 + 2 ='), newRun('Then 0 + 1 + 2 ='))).toHaveLength(2)
+		expect(noteDifferences(oldRun('Then 1 + 2 ='), newRun('Then 1 + 2'))).toHaveLength(1)
 	})
 
 	test('whole notes scan and evaluate as they did, but where the new notation explains a difference', () => {

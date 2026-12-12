@@ -16,7 +16,10 @@ import { findBraces, type BraceMatch } from '../brace'
 
 /** What a stretch of note maths is, and where it is in the text (`start` inclusive, `end` exclusive). */
 export type Token = { start: number; end: number } & (
-	| { kind: 'number'; value: number }
+	/** A number; `text` as written when it has more digits than a float holds (`literalText`). */
+	| { kind: 'number'; value: number; text?: string }
+	/** A number followed by the imaginary unit, `3i` (`imaginary.ts`): `value` is its imaginary part. */
+	| { kind: 'imaginary'; value: number }
 	| { kind: 'string'; value: string }
 	/** `TRUE` or `FALSE`, in any case. */
 	| { kind: 'boolean'; value: boolean }

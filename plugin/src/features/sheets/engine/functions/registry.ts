@@ -11,6 +11,9 @@
 	  used is checked against Google Sheets' answers in the tests; see `formulajs.ts`.
 */
 
+import { complexFunctions } from '../../../math/functions/complex'
+import { withExactImplementations } from '../../../math/functions/exact-impls'
+import { exactlyFunctions } from '../../../math/functions/exactly'
 import { arrayFunctions } from './array'
 import { conditionalFunctions } from './conditional'
 import { convertFunctions } from './convert'
@@ -38,7 +41,7 @@ import { trigonometryFunctions } from './trigonometry'
 
 /** Every function, by its upper-case name. */
 export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byName(
-	[
+	withExactImplementations([
 		...mathFunctions,
 		...trigonometryFunctions,
 		...conditionalFunctions,
@@ -61,8 +64,10 @@ export const functionDefinitions: ReadonlyMap<string, FunctionDefinition> = byNa
 		...discreteDistributionFunctions,
 		...hypothesisTestFunctions,
 		...leastSquaresFunctions,
-		...matrixFunctions
-	]
+		...matrixFunctions,
+		...exactlyFunctions,
+		...complexFunctions
+	])
 )
 
 /** Definitions by name; a name defined twice is a bug (the later one would silently win), so it throws. */

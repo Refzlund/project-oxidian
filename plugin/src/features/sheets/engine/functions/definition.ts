@@ -63,6 +63,12 @@ export interface Binder {
 	variable(name: string): Value | undefined
 	/** An argument tree's value, worked out as the dialect works out any argument. */
 	value(node: Node): Value
+	/**
+	 * An argument tree's value worked out exactly (EXACTLY, `math/functions/exactly.ts`): in the dialect, but
+	 * in exact mode, so the functions it calls answer through their `exact` implementations. The tree's
+	 * literals are made exact by the caller (`exactLiterals`), not here.
+	 */
+	exactly(node: Node): Value
 }
 
 /** A function that takes values the caller has worked out. */

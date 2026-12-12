@@ -181,11 +181,28 @@ function formulaBinder(ctx: EvalContext): Binder {
 	if (!binder) {
 		binder = {
 			variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)),
-			value: (node) => evaluate(node, ctx)
+			value: (node) => evaluate(node, ctx),
+			exactly: (node) => evaluate(node, inExactMode(ctx))
 		}
 		binders.set(ctx, binder)
 	}
 	return binder
+}
+
+/**
+ * The same context in exact mode (inside EXACTLY), so each function it calls answers through its `exact`
+ * implementation. A proxy rather than a copy: a workbook's context may be a class whose methods read its own
+ * fields, which a spread object would lose; each method is called on the original.
+ */
+function inExactMode(ctx: EvalContext): EvalContext {
+	if (ctx.exact) return ctx
+	return new Proxy(ctx, {
+		get(target, key) {
+			if (key === 'exact') return true
+			const member = Reflect.get(target, key, target)
+			return typeof member === 'function' ? member.bind(target) : member
+		}
+	})
 }
 
 /**

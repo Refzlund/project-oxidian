@@ -17,7 +17,7 @@
 	  cup, not 1 divided by 2 cups), as recipes write it.
 	→ NOTE: only a number takes a unit: `(2 + 3) km` and `$x km` are not maths; write `$x * 1 km`.
 	→ KEY: a unit written with no space after its number must be a symbol of two characters or more
-	  (`5km`, `2GB`) or a sign (`30°`, `20€`), and not `st` or `pt`: `1st`, `4K`, `2B`, `12pt` are words,
+	  (`5km`, `2GB`) or a sign (`30°`, `20€`), and not `st`, `pt` or `in`: `1st`, `4K`, `2B`, `12pt` are words,
 	  and assignments of them stay text (`gluedWords`).
 	→ NOTE: a node keeps its unit as written (`kilometres`, `KB`), so the hover can say how it was read;
 	  its value is in the canonical unit (`km`, `kB`).
@@ -25,6 +25,7 @@
 	  calculation (`expression.ts` `isCalculation`), so "I ran 5 km =" asks for nothing, as before.
 */
 
+import { exactToNumber } from '../../math/kinds/exact'
 import { convertAmount } from '../../math/units/convert'
 import { currencyCodes, symbolsBefore } from '../../math/units/currency-units'
 import { isUnitProblem, parseUnit, readUnitAt } from '../../math/units/unit'
@@ -61,10 +62,10 @@ const unitReader: TokenReader = {
 
 /**
  * Unit names that aren't read straight after a number with no space, because text writes them so for
- * other things: `1st`, `12pt` (a font size). A single letter isn't either (`4K`, `2B`, `3A`, `24h`, `60s`):
+ * other things: `1st`, `12pt` (a font size), and `3in`, which is one letter from the imaginary `3i`. A single letter isn't either (`4K`, `2B`, `3A`, `24h`, `60s`):
  * those need the space, `4 K`. Notes written before units existed hold such text, and it must not change.
  */
-const gluedWords: ReadonlySet<string> = new Set(['st', 'pt'])
+const gluedWords: ReadonlySet<string> = new Set(['st', 'pt', 'in'])
 
 /** Whether `in` ending at `end` is the keyword: a space, then a unit other than `in` itself (`3 in in cm`). */
 function keywordFollows(text: string, end: number): boolean {
@@ -142,9 +143,11 @@ const unitEvaluator: NodeEvaluator = {
 		const unit = parseUnit(unitText(node))
 		if (!unit) return failed(`${unitText(node)} is not a unit`)
 		if (isUnitProblem(unit)) return failed(unit.problem)
-		if (typeof operand !== 'number') return failed(`Only a number takes a unit: write ${unitText(node)} after a number`)
-		if (unit.parts.length === 0) return { value: operand }
-		return { value: quantity(operand, unit.text) }
+		// Inside EXACTLY the number is exact (`exactly.ts` `exactLiterals`); a quantity's amount is a float.
+		const amount = isRich(operand) && operand.kind === 'exact' ? exactToNumber(operand) : operand
+		if (typeof amount !== 'number') return failed(`Only a number takes a unit: write ${unitText(node)} after a number`)
+		if (unit.parts.length === 0) return { value: amount }
+		return { value: quantity(amount, unit.text) }
 	}
 }
 
