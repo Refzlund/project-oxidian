@@ -194,6 +194,8 @@ function quotientTerms(left: Term[], right: SymNode): Term[] | null {
 	if (!bottom) return null
 	if (bottom.length === 1) {
 		const [only] = bottom
+		// A denominator divided by would move up and lose its zero: 1/(1/$x) isn't $x at 0.
+		if (only.powers.some((power) => power.exponent < 0)) throw new DropsPoints()
 		const inverse: Term = { coefficient: reciprocal(only.coefficient), powers: only.powers.map((power) => ({ ...power, exponent: -power.exponent })) }
 		return left.map((term) => readTimes(term, inverse))
 	}
