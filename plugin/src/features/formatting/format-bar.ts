@@ -2,6 +2,7 @@ import { syntaxTree } from '@codemirror/language'
 import type { EditorState, Extension } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { editorInfoField, editorLivePreviewField, Menu, setIcon, type Events } from 'obsidian'
+import { openPalette } from '../maths-editor/palette/palette-opener'
 import { calloutsIn, type Callout } from './callouts'
 import { addSwatch, fillColorMenu } from './color-menu'
 import { applyColor, applyHighlight, toggleFormat, writesMarks, type FormatKind } from './commands'
@@ -221,7 +222,8 @@ const items: Item[] = [
 		}
 	},
 	{ id: 'code', label: 'Inline code', icon: 'code', group: 'inline', active: (s) => s.code, run: toggle('code') },
-	{ id: 'math', label: 'Maths', icon: 'sigma', group: 'inline', active: (s) => s.math, run: (view) => editorOf(view)?.toggleMarkdownFormatting?.('math') },
+	// The maths palette opens instead while it is on (`palette-opener.ts`).
+	{ id: 'math', label: 'Maths', icon: 'sigma', group: 'inline', active: (s) => s.math, run: (view) => openPalette(view) || editorOf(view)?.toggleMarkdownFormatting?.('math') },
 	{ id: 'comment', label: 'Comment', icon: 'percent', group: 'inline', active: (s) => s.comment, run: (view) => editorOf(view)?.toggleComment?.() },
 	{
 		id: 'heading',
