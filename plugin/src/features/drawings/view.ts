@@ -224,7 +224,7 @@ export class DrawingView extends TextFileView {
 			confirm: (message, action) => confirmChoice(this.app, { title: 'Delete comment pin', message, confirm: action }),
 			notify: (message) => new Notice(`Oxidian: ${message}`),
 			writer: {
-				text: () => this.data,
+				text: () => this.data ?? '',
 				cannotWrite: () => this.cannotWriteComments(),
 				write: (section, block) => this.writeComments(section, block),
 				onText: (changed) => {

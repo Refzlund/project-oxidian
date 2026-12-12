@@ -251,3 +251,16 @@ test("hosts of one file share its threads; the file is dropped when the last one
 	detachSecond()
 	expect(store.fileFor('Note.md')).toBeNull()
 })
+
+test('a host whose view has not loaded its file yet (text null) attaches without throwing, then reads the file when it arrives', () => {
+	const fake = fakeHost('')
+	let loaded: string | null = null
+	const host: CommentHost = { ...fake.host, text: () => loaded as unknown as string }
+	const store = new CommentsStore({ author: () => ({ by: 'me', name: 'Me' }), gate: () => null, now: () => new Date(0), makeId: () => 'id000001' })
+	expect(() => store.attach(host)).not.toThrow()
+	const file = store.fileFor('Note.md') as File
+	expect(file.threads).toEqual([])
+	loaded = 'Text\n\n<!-- oxidian-comments\n{"id":"t0000001","type":"thread","by":"a","name":"A","at":"1"}\n-->\n'
+	for (const listener of fake.listeners) listener('text')
+	expect(file.threads.map((t) => t.id)).toEqual(['t0000001'])
+})

@@ -68,7 +68,7 @@ export class FileThreads {
 		const reason = host.cannotWrite() ?? this.#deps.gate(this.path)
 		if (reason) return { ok: false, reason }
 		await host.write(change)
-		this.text = host.text()
+		this.text = host.text() ?? ''
 		return thread === undefined ? { ok: true } : { ok: true, thread }
 	}
 
@@ -168,9 +168,9 @@ export class CommentsStore {
 		}
 		const { file, hosts } = entry
 		hosts.add(host)
-		file.text = host.text()
+		file.text = host.text() ?? ''
 		const unsubscribe = host.subscribe((what) => {
-			if (what === 'text') file.text = host.text()
+			if (what === 'text') file.text = host.text() ?? ''
 		})
 
 		return () => {

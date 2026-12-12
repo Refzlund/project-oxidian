@@ -258,7 +258,7 @@ export class SheetView extends TextFileView {
 			session: this.#session,
 			layers: { content, pane },
 			path: () => this.file?.path ?? '',
-			text: () => this.data,
+			text: () => this.data ?? '',
 			cannotWrite: () => this.#commentsRefusal(),
 			write: (change) => this.writeComments(change)
 		})
