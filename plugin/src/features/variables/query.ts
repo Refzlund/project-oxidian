@@ -17,6 +17,8 @@ export interface QueryMatch {
 
 // What may follow the `=`: spaces, a closing bold/italic marker, a table cell border.
 const trailing = /^(\s*)(?:\*\*|__|\*|_)?\s*\|?\s*$/
+/** What may follow a calculation's asking `=` (see `trailing`); group 1 is the spaces right after it. LaTeX formulas share it (`latex/calculate.ts`). */
+export const answerTrailing = trailing
 /**
  * List, quote, heading and task markers at the start of a line (without the `^`): not part of a
  * calculation, and what may come before a plain assignment (`- $x = 3`, see `scan.ts`).
