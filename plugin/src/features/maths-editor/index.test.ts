@@ -4,8 +4,9 @@ import { Window } from 'happy-dom'
 
 /*
 	With its setting off, the maths editor must cost nothing: no layout-ready callback (where MathLive is
-	loaded), no command, and nothing of MathLive's on the page. A window of its own, so MathLive loaded by
-	the other test files (on their window) can't hide anything here.
+	loaded), no editor extension, and nothing of MathLive's on the page. A window of its own, so MathLive
+	loaded by the other test files (on their window) can't hide anything here. Following the setting as it
+	changes is graded in `index-start.test.ts`, which loads MathLive.
 */
 
 const window = new Window()
@@ -15,7 +16,7 @@ const { registerMathsEditor } = await import('./index')
 /** A plugin stand-in recording what the feature asks of Obsidian. */
 function fakePlugin(editor: boolean) {
 	return {
-		settings: { data: { math: { editor } } },
+		settings: { data: { math: { editor } }, onChange: mock(() => () => {}) },
 		addCommand: mock(() => {}),
 		register: mock(() => {}),
 		registerEditorExtension: mock(() => {}),
@@ -24,12 +25,13 @@ function fakePlugin(editor: boolean) {
 }
 
 describe('the maths editor with its setting off', () => {
-	test('asks nothing of Obsidian and puts nothing of MathLive on the page', () => {
+	test('loads nothing, gives editors nothing, and puts nothing of MathLive on the page', () => {
 		const plugin = fakePlugin(false)
 		registerMathsEditor(plugin as never)
 		expect(plugin.app.workspace.onLayoutReady).not.toHaveBeenCalled()
-		expect(plugin.addCommand).not.toHaveBeenCalled()
-		expect(plugin.registerEditorExtension).not.toHaveBeenCalled()
+		// The list editors load, empty until the setting is turned on; and the setting is followed.
+		expect(plugin.registerEditorExtension.mock.calls as unknown[]).toEqual([[[]]])
+		expect(plugin.settings.onChange).toHaveBeenCalledTimes(1)
 		expect(window.customElements.get('math-field')).toBeUndefined()
 		expect((window as unknown as Record<symbol, unknown>)[Symbol.for('io.cortexjs.mathlive')]).toBeUndefined()
 		expect('mathVirtualKeyboard' in window).toBe(false)
@@ -53,7 +55,7 @@ describe('the maths editor with its setting off', () => {
 		expect(command.editorCheckCallback(true, editor)).toBe(false)
 	})
 
-	test('MathLive and its stylesheets are imported by value only in the layout-ready callback (`import(…)`)', async () => {
+	test('MathLive and its stylesheets are imported by value only in index.ts’s loader (`import(…)`)', async () => {
 		const offenders: string[] = []
 		for (const file of new Glob('*.ts').scanSync(import.meta.dir)) {
 			if (file.endsWith('.test.ts') || file === 'test-dom.ts') continue

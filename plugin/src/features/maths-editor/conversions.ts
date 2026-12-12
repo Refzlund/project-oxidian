@@ -1,0 +1,288 @@
+/*
+	──────────────────────────────
+	   Typing conversions
+	──────────────────────────────
+	What typing does in a maths field, as "Typing maths" in Tasks/Maths editor in notes.md lists it.
+	- `/` takes what is before it as the numerator (`(a + b) /` the whole group); `^` and `_` do the same
+	  for powers and subscripts. MathLive's own; only `/` can be turned off (`^` and `_` are how a power
+	  and a subscript are typed at all).
+	- Combining operators become one symbol at once (`>=` → ≥), through MathLive's inline shortcuts. A
+	  longer one replaces a shorter one it starts with as its last key is typed (`<=` → ≤, then `>` → ⇔).
+	  `!=` is done here instead (`convertNotEqual`): it is ≠ unless the key typed just before `!` was a
+	  digit, a letter or `)`, where `!` is a factorial (`5!=` stays). MathLive's own rule reads the field,
+	  where a space leaves no trace, so it can't tell `x != 0` (≠) from `x!=`.
+	- Words become symbols and templates only as whole words, when a boundary is typed after them (a
+	  space, a bracket, an operator) or after a short pause. A word starts at a boundary, and takes the
+	  letters and digits typed since, less any digits it starts with (`2pi ` → 2π, a coefficient); so
+	  `x2pi ` and `pin` stay as typed. Shift and the other modifier keys alone don't end a word (`Delta`),
+	  and a word right after `$` (a `$name`) never converts.
+	Every conversion comes from `math/notation-symbols.ts`, and each can be turned off: the settings hold
+	the ids (`typed` forms) of those turned off.
+
+	→ GOTCHA: MathLive's own table is replaced, not added to. It converts `in` (the unit keyword in
+	  calculations), `oo`, `sin`, `min` and Greek names as soon as they are typed, breaking words
+	  (`pin` → p∈), and `~=` to `≅`.
+	→ GOTCHA: in MathLive a space in maths moves the caret out of the box it is in ("moveAfterParent").
+	  The space that converts a template's word would take the caret out of the template's first box,
+	  so it isn't passed on.
+	→ NOTE: Backspace right after a conversion undoes it, for these too (`field-widget.ts`).
+	→ NOTE: the pause can't know a word goes on: `pi`, a pause, then `n` gives πn (Backspace right after
+	  the conversion gives `pi` back).
+*/
+
+import type { InlineShortcutDefinition, MathfieldElement } from 'mathlive'
+import { combiningOperators, symbolWords } from '../math/notation-symbols'
+import { isModifierKey, isShortcut, markConversion } from './field-widget'
+
+/** The id of the fraction conversion (`/` takes what is before it as the numerator). */
+export const fractionConversion = '/'
+
+/** The id of the not-equal conversion, which is done here, not by MathLive (see the file note). */
+const notEqualConversion = '!='
+
+/** How long the caret must rest after a whole word before it converts without a boundary, in ms. */
+export const wordPause = 600
+
+/** A key typed just before `!` that makes it a factorial: a digit, a letter or a closing bracket. */
+const operandKey = /^[0-9A-Za-z)]$/
+
+/** MathLive's shortcuts that are kept: they type a character that LaTeX would otherwise read as syntax. */
+const escapes: Record<string, string> = { '&': '\\&', '%': '\\%', $: '\\$' }
+
+/** A conversion as the settings list it. */
+export interface ConversionChoice {
+	/** What the settings store while it is off. */
+	id: string
+	/** What is typed. */
+	typed: string
+	/** What it becomes. */
+	becomes: string
+}
+
+/** Every conversion that can be turned off, in the order the settings list them. */
+export const conversionChoices: readonly ConversionChoice[] = [
+	{ id: fractionConversion, typed: 'a /', becomes: 'a fraction, a on top' },
+	...[...combiningOperators, ...symbolWords].map(({ typed, symbol }) => ({ id: typed, typed, becomes: symbol }))
+]
+
+/**
+ * @description The conversions turned off after turning one on or off.
+ * @param off - the ids turned off now
+ * @param id - the conversion switched
+ * @param on - whether it is now on
+ * @returns a new list (the settings' own isn't changed in place)
+ */
+export function switchConversion(off: readonly string[], id: string, on: boolean): string[] {
+	const others = off.filter((other) => other !== id)
+	return on ? others : [...others, id]
+}
+
+/**
+ * @description MathLive's inline shortcuts for a field: the combining operators that are on, and the
+ * escapes it needs. Words (`convertWord`) and `!=` (`convertNotEqual`) aren't among them.
+ * @param off - the ids of the conversions turned off
+ */
+export function inlineShortcuts(off: ReadonlySet<string>): Record<string, InlineShortcutDefinition> {
+	const shortcuts: Record<string, InlineShortcutDefinition> = { ...escapes }
+	for (const { typed, latex } of combiningOperators) {
+		if (!off.has(typed) && typed !== notEqualConversion) shortcuts[typed] = latex
+	}
+	return shortcuts
+}
+
+/**
+ * @description Replaces a word just typed (the letters right before the caret) with its symbol or
+ * template, when it is a word that converts. Side effects: the field's value (one undo step of MathLive's
+ * own, so Backspace can take it back) and its selection (a template's first box, or after the symbol).
+ * @param field - a focused field, its selection collapsed
+ * @param word - the word typed (`wordOf`)
+ * @param words - the words that convert, to their LaTeX
+ * @returns the LaTeX written, or null when nothing converted (not a word that converts, not in maths,
+ *   or the letters before the caret aren't those any more)
+ */
+function convertWord(field: MathfieldElement, word: string, words: ReadonlyMap<string, string>): string | null {
+	const latex = words.get(word)
+	if (!latex || field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return null
+	const end = field.position
+	// Still one letter per atom, right before the caret, as typed.
+	if (end < word.length || field.getValue(end - word.length, end, 'latex') !== word) return null
+	// Its own step: undoing the conversion mustn't take the letters (and digits) typed before it along.
+	endUndoStep(field)
+	field.selection = { ranges: [[end - word.length, end]], direction: 'forward' }
+	// Counted as a conversion though no key may have made it (the pause): `field-widget.ts`.
+	markConversion(field, latex)
+	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex' })
+	return latex
+}
+
+/**
+ * @description Types `=` after the `!` before the caret, then replaces both with the not-equal sign: two
+ * undo steps, so Backspace right after gives `!=` back, as after MathLive's own conversions. Side
+ * effects: the field's value and its selection (after the sign).
+ * @param field - a focused field, its selection collapsed, its `=` key not passed on to MathLive
+ * @param latex - the sign's LaTeX (`\ne`)
+ * @returns whether it converted (not when the `!` isn't right before the caret any more, or not in maths)
+ */
+function convertNotEqual(field: MathfieldElement, latex: string): boolean {
+	const end = field.position
+	if (field.mode !== 'math' || field.readOnly || !field.selectionIsCollapsed) return false
+	if (end < 1 || field.getValue(end - 1, end, 'latex') !== '!') return false
+	field.insert('=', { insertionMode: 'replaceSelection', format: 'latex' })
+	endUndoStep(field)
+	field.selection = { ranges: [[end - 1, end + 1]], direction: 'forward' }
+	field.insert(latex, { insertionMode: 'replaceSelection', selectionMode: 'after', format: 'latex' })
+	return true
+}
+
+/**
+ * @description Makes the next edit of a field an undo step of its own. MathLive joins consecutive edits
+ * that insert the same kind of atom into one step (typed letters and a symbol after them are all
+ * letters to it), so undoing a conversion would take the letters and digits typed before it along.
+ * → NOTE: MathLive has no command for this. A command that changes only the selection ends the step
+ *   (mathlive.mjs, `perform`: `stopCoalescingUndo`), and `nextSuggestion` is one that moves nothing in
+ *   maths (in LaTeX entry it would cycle the suggestions: the conversions never run there).
+ * @param field - a field in maths
+ */
+const endUndoStep = (field: MathfieldElement) => field.executeCommand('nextSuggestion')
+
+/**
+ * @description Whether what was typed since the last boundary comes right after a `$` in the field (a
+ * `$name`, which never converts). Read from the field, not the keys: a Backspace may have taken the `$` away.
+ * @param field - the field
+ * @param run - the letters and digits typed since the last boundary, just before the caret
+ */
+function afterDollar(field: MathfieldElement, run: string): boolean {
+	const start = field.position - run.length
+	return start > 0 && field.getValue(start - 1, start, 'latex') === '\\$'
+}
+
+/** Whether a key ends a word: a space or any character but a letter or a digit. */
+const isBoundary = (key: string) => key.length === 1 && !/[a-zA-Z0-9]/.test(key)
+
+/**
+ * @description The word in what was typed since the last boundary: without the digits it starts with
+ * (`2pi` → `pi`, a coefficient), unless it is all digits.
+ * @param run - the letters and digits typed since the last boundary
+ */
+export const wordOf = (run: string): string => run.replace(/^\d+/, '')
+
+/**
+ * @description Sets up how typing converts in a new field (see the file note). Side effects: the field's
+ * options and its `/` key binding (when the fraction conversion is off) on every mount, and its listeners
+ * for words and `!=`.
+ * @param field - a field just made, not yet mounted
+ * @param off - the ids of the conversions turned off, read now
+ */
+export function configureTyping(field: MathfieldElement, off: ReadonlySet<string>) {
+	const shortcuts = inlineShortcuts(off)
+	const words = new Map(symbolWords.filter((word) => !off.has(word.typed)).map((word) => [word.typed, word.latex]))
+	const notEqual = off.has(notEqualConversion) ? null : (combiningOperators.find((symbol) => symbol.typed === notEqualConversion)?.latex ?? null)
+
+	// These can only be set while the field is mounted, and are MathLive's own again after every mount
+	// (CodeMirror redrawing a line takes the field out and puts it back: `mathlive-runtime.ts`).
+	field.addEventListener('mount', () => {
+		// `x^2` keeps the caret up in the power, as on paper (MathLive's "smart superscript" leaves after a digit).
+		field.smartSuperscript = false
+		field.inlineShortcuts = shortcuts
+		if (!off.has(fractionConversion)) return
+		field.keybindings = field.keybindings.map((binding) =>
+			/^(\/|\[NumpadDivide\])$/.test(binding.key) ? { ...binding, command: ['insert', '/'] } : binding
+		)
+	})
+
+	// What was typed, from the keys: in maths a space leaves no trace, so only the keys tell `x elem` (a
+	// word after a space) from `xelem`, and `x != 0` from `x!=`.
+	/** The letters and digits typed since the last boundary. */
+	let run = ''
+	/** The last key and the one before it, for `!=`. */
+	let previous = ''
+	let beforePrevious = ''
+	let pause: ReturnType<typeof setTimeout> | undefined
+	const convert = () => {
+		const latex = afterDollar(field, run) ? null : convertWord(field, wordOf(run), words)
+		run = ''
+		return latex
+	}
+	/**
+	 * What a typed character or key does to the word: letters and digits go on with it, a boundary converts
+	 * it, Enter and Tab too (so a commit never writes `$2pi$`), anything else ends it.
+	 * @returns whether the key is taken here (`!=`, or the space after a template's word): not passed on
+	 */
+	const typed = (key: string, shortcut: boolean): boolean => {
+		clearTimeout(pause)
+		const afterBang = previous === '!' ? beforePrevious : null
+		beforePrevious = previous
+		previous = key
+		if (shortcut) {
+			run = ''
+			return false
+		}
+		if (/^[a-zA-Z0-9]$/.test(key)) {
+			run += key
+			// Not once the field has been left (a field taken off the page has no focus either).
+			pause = setTimeout(() => {
+				if (field.hasFocus()) convert()
+			}, wordPause)
+			return false
+		}
+		if (key === 'Backspace') {
+			run = run.slice(0, -1)
+			return false
+		}
+		if (key === 'Enter' || key === 'Tab') {
+			convert()
+			return false
+		}
+		if (!isBoundary(key)) {
+			run = ''
+			return false
+		}
+		const notEqualTyped = key === '=' && notEqual !== null && afterBang !== null && !operandKey.test(afterBang)
+		if (notEqualTyped && convertNotEqual(field, notEqual)) {
+			run = ''
+			return true
+		}
+		const latex = convert()
+		return !!latex?.includes('#?') && key === ' '
+	}
+
+	/** An input method's key, which names no character (`Unidentified`, `Process`: Android's keyboards): its character comes with the input. */
+	let unnamedKey = false
+	// Before MathLive's own listener (on its keyboard element, inside the field), so a word converts before
+	// the boundary key is typed after it.
+	field.addEventListener(
+		'keydown',
+		(event) => {
+			// Shift before a capital (`Delta`), and the like: the word goes on, and so does its pause.
+			if (isModifierKey(event.key)) return
+			unnamedKey = event.key === 'Unidentified' || event.key === 'Process'
+			if (unnamedKey) return
+			if (!typed(event.key, isShortcut(event))) return
+			event.preventDefault()
+			event.stopPropagation()
+		},
+		{ capture: true }
+	)
+	// After an unnamed key, the character it typed, before MathLive's own listener on the keyboard sink
+	// inserts it: what the key would have said. (The field's own `input`, which MathLive sends once it has
+	// changed, comes from the field itself, not from inside it.)
+	field.addEventListener(
+		'input',
+		(event) => {
+			if (!unnamedKey || event.composedPath()[0] === field) return
+			unnamedKey = false
+			const data = (event as InputEvent).data ?? ''
+			// (Several characters at once, a word the keyboard finished: the word typed so far ends there.)
+			if ([...data].length !== 1) {
+				run = /^[a-zA-Z0-9]+$/.test(data) ? run + data : ''
+				return
+			}
+			if (!typed(data, false)) return
+			event.preventDefault()
+			event.stopPropagation()
+			// (MathLive empties its sink after each character; this one never reached it.)
+			;(event.composedPath()[0] as HTMLElement).textContent = ''
+		},
+		{ capture: true }
+	)
+}

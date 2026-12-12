@@ -15,7 +15,7 @@
 	  placeholder was alone in (`{\placeholder{}}^{14}C` → `^{14}C`). Its `latex` format is used, and
 	  `\placeholder{}` taken out here. Neither keeps a formula as written: the first edit rewrites the
 	  whole formula from MathLive's model (spaces go; comments, definitions and colours are lost), hence
-	  `isRefused` and `lostTokens` below.
+	  `isRefused` and `keepsTokens` below.
 	→ GOTCHA: an inline formula can't be empty: `$$` opens display maths. While its field is empty the
 	  note holds `${}$` (an empty group, which every renderer reads as nothing), and leaving the field
 	  removes the formula.
@@ -32,7 +32,7 @@
 	drawing and its LaTeX stay). Measured on MathLive 0.111.4 (`maths-editor.test.ts`).
 
 	→ NOTE: what is respelled without changing the drawing isn't a loss: spaces, grouping braces, and
-	  primes (`f''` is written `f^{\doubleprime}`), which `latexTokens` counts as MathLive writes them.
+	  primes (`f''` is written `f^{\doubleprime}`), which `latexTokens` reads as MathLive writes them.
 */
 
 /** Commands that define or comment, which MathLive can't keep through an edit (and `%`, unescaped). */
@@ -45,49 +45,74 @@ const refused = /(?<!\\)%|\\(?:newcommand|renewcommand|providecommand|def|gdef|e
 export const isRefused = (latex: string): boolean => refused.test(latex)
 
 /**
- * @description The tokens of a piece of LaTeX that must survive a rewrite, counted: each command (`\frac`,
+ * @description The tokens of a piece of LaTeX that must survive a rewrite, in order: each command (`\frac`,
  * `\{`), each empty group (an empty box), and each other character except spaces and braces (MathLive
- * may add or drop grouping braces and spaces without changing the maths). A run of primes counts as
- * MathLive writes it: `f'''` as `f^{\doubleprime\prime}`.
+ * may add or drop grouping braces and spaces without changing the maths). A run of primes is written as
+ * MathLive writes it: `f'''` as `f^{\doubleprime\prime}`. A power and a subscript on one base come
+ * subscript first, in whichever order they were written (`x^2_1` as `x_1^2`, as MathLive writes them).
  * @param latex - the LaTeX
- * @returns each token with how often it occurs
  */
-export function latexTokens(latex: string): Map<string, number> {
-	const counts = new Map<string, number>()
-	const add = (token: string, times = 1) => {
-		if (times > 0) counts.set(token, (counts.get(token) ?? 0) + times)
-	}
+export function latexTokens(latex: string): string[] {
+	const tokens: string[] = []
 	for (let i = 0; i < latex.length; i++) {
 		const c = latex[i]
 		if (c === "'") {
 			const primes = /^'+/.exec(latex.slice(i))![0].length
-			add('^')
-			add('\\doubleprime', Math.floor(primes / 2))
-			add('\\prime', primes % 2)
+			tokens.push('^', '{', ...new Array<string>(Math.floor(primes / 2)).fill('\\doubleprime'), ...(primes % 2 ? ['\\prime'] : []), '}')
 			i += primes - 1
 		} else if (c === '\\') {
 			const command = /^\\(?:[a-zA-Z]+|[\s\S])?/.exec(latex.slice(i))![0]
-			add(command)
+			tokens.push(command)
 			i += command.length - 1
 		} else if (c === '{' && latex[i + 1] === '}') {
-			add('{}')
+			tokens.push('{}')
 			i++
-		} else if (c !== '{' && c !== '}' && !/\s/.test(c)) {
-			add(c)
+		} else if (!/\s/.test(c)) {
+			tokens.push(c)
 		}
 	}
-	return counts
+	return subscriptsFirst(tokens).filter((token) => token !== '{' && token !== '}')
+}
+
+/** Tokens with each power that a subscript follows moved after that subscript (`^ 2 _ 1` → `_ 1 ^ 2`). */
+function subscriptsFirst(tokens: string[]): string[] {
+	const ordered = [...tokens]
+	for (let i = 0; i < ordered.length; i++) {
+		if (ordered[i] !== '^') continue
+		const powerEnd = argumentEnd(ordered, i + 1)
+		if (ordered[powerEnd] !== '_') continue
+		const subscriptEnd = argumentEnd(ordered, powerEnd + 1)
+		ordered.splice(i, subscriptEnd - i, ...ordered.slice(powerEnd, subscriptEnd), ...ordered.slice(i, powerEnd))
+	}
+	return ordered
+}
+
+/** Where a script's argument starting at `at` ends (just after it): a group at its closing brace, else one token. */
+function argumentEnd(tokens: readonly string[], at: number): number {
+	if (tokens[at] !== '{') return at + 1
+	let depth = 0
+	for (let i = at; i < tokens.length; i++) {
+		if (tokens[i] === '{') depth++
+		else if (tokens[i] === '}' && --depth === 0) return i + 1
+	}
+	return tokens.length
 }
 
 /**
- * @description The tokens of `source` that a rewrite lost (fewer of them in `rewritten`).
+ * @description Whether a rewrite kept every token of `source` (`latexTokens`), in the same order: it may add
+ * tokens between them, but not lose one or move one (`\tiny{x}+1` written `{x}\tiny+1` moves `\tiny`).
  * @param source - the LaTeX the note holds
  * @param rewritten - the same maths as MathLive writes it from its model
- * @returns the lost tokens, in the order they first occur in `source`; empty when nothing is lost
  */
-export function lostTokens(source: string, rewritten: string): string[] {
+export function keepsTokens(source: string, rewritten: string): boolean {
 	const kept = latexTokens(rewritten)
-	return [...latexTokens(source)].filter(([token, count]) => (kept.get(token) ?? 0) < count).map(([token]) => token)
+	let at = 0
+	for (const token of latexTokens(source)) {
+		at = kept.indexOf(token, at)
+		if (at === -1) return false
+		at++
+	}
+	return true
 }
 
 /** `\placeholder{}` as MathLive writes it, optionally with an id (`\placeholder[id]{}`). */

@@ -60,10 +60,11 @@ import { busyError, busyIn, isCellError, type CellError, type CellValue, type Sp
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
-import { expressionText, readLiteral, splitInput, type InputShape } from './input'
+import { expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
+import { readTypedInput } from './typed-maths'
 import { err, isRange, sameValue, simplify, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
 /** Where a spreadsheet reads values it doesn't define itself. */
@@ -494,7 +495,7 @@ export class Workbook {
 			resolvesReferences: false,
 			dependencies: { cells: [], ranges: [], variables: [], dynamic: [] }
 		}
-		if (shape.kind === 'literal') node.value = readLiteral(input).value
+		if (shape.kind === 'literal') node.value = readTypedInput(input).value
 		else if (shape.kind === 'template') {
 			node.isFormula = true
 			node.name = shape.parts.find((part) => part.name !== undefined)?.name

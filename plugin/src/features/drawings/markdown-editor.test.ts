@@ -21,12 +21,14 @@ Object.assign(globalThis, {
 const { EditorView } = await import('@codemirror/view')
 const { createTextEditor } = await import('./markdown-editor')
 const { suppliedBraceVariables } = await import('../variables/brace-editor')
+const { escapeLeavesField } = await import('../maths-editor/escape-leaves-field')
 
 /** Obsidian's Markdown editor class, as far as `createTextEditor` uses it. */
 class MarkdownEditorStandIn {
 	editor: { cm: InstanceType<typeof EditorView> }
 	constructor(_app: unknown, container: HTMLElement) {
-		this.editor = { cm: new EditorView({ parent: container }) }
+		// As Obsidian's does: its extensions are built in its constructor (see markdown-editor.ts).
+		this.editor = { cm: new EditorView({ parent: container, extensions: this.buildLocalExtensions() }) }
 	}
 	set(text: string) {
 		const { cm } = this.editor
@@ -74,6 +76,12 @@ describe('a drawing text’s editor', () => {
 		const opened = createTextEditor(app as never, container(), { value: 'Price: ', sourcePath: 'Note.md', onUpdate() {}, onDone() {}, variables })
 		expect(opened).not.toBeNull()
 		expect(suppliedBraceVariables(opened!.view)).toBe(variables)
+		opened!.destroy()
+	})
+
+	test('Escape in a maths field leaves the field, so the next one ends editing (`escapeLeavesField`)', () => {
+		const opened = createTextEditor(app as never, container(), { value: '$x$', sourcePath: 'Note.md', onUpdate() {}, onDone() {} })
+		expect(opened!.view.state.facet(escapeLeavesField)).toBe(true)
 		opened!.destroy()
 	})
 

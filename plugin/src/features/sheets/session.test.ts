@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { parseRange } from './address'
-import { fillTyped } from './commands'
+import { copySelection, fillTyped } from './commands'
 import { cellAt } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { Spreadsheet } from './model'
@@ -62,6 +62,14 @@ describe('what a cell draws, for fitting a column or row to it', () => {
 		const session = sessionOn(spreadsheetWith({ A1: '$total = 2+3', A2: '**$asks = 2+3 =**', A3: '=2+3', A4: '{{$set = 2+3}}' }), 'A1')
 		expect(['A1', 'A2', 'A3', 'A4'].map((cell) => session.drawn(parseRange(cell)!.start.row, 0))).toEqual(['$total = 2+3', '$asks = 2+3 = 5', '5', '5'])
 		expect(session.shown(0, 0)).toBe('5')
+	})
+
+	test('typed maths shows, draws and copies as written, while its value is its number', () => {
+		const session = sessionOn(spreadsheetWith({ A1: '$\\frac12$', B1: '=A1*2' }), 'A1')
+		expect(session.value(0, 0)).toBe(0.5)
+		expect([session.shown(0, 0), session.drawn(0, 0), session.shown(0, 1)]).toEqual(['$\\frac12$', '$\\frac12$', '1'])
+		session.extendSelection(parseRange('B1')!.start)
+		expect(copySelection(session, false).text).toBe('$\\frac12$\t1')
 	})
 })
 

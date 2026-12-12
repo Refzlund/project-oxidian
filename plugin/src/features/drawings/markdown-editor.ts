@@ -2,6 +2,8 @@ import { Prec } from '@codemirror/state'
 import { keymap, type EditorView, type ViewUpdate } from '@codemirror/view'
 import type { App, Editor, EventRef, Events, MarkdownFileInfo, TFile } from 'obsidian'
 import { tableCellOf, type TableCell } from '../formatting/table-options'
+import { escapeLeavesField } from '../maths-editor/escape-leaves-field'
+import { floatingPopoverOf } from '../maths-editor/field-widget'
 import { clickTarget, endsEditing } from './table-cells'
 import { supplyBraceVariables, type BraceVariables } from '../variables/brace-editor'
 
@@ -17,6 +19,39 @@ import { supplyBraceVariables, type BraceVariables } from '../variables/brace-ed
 	→ GOTCHA: the class builds its extensions (`buildLocalExtensions`) inside its own constructor, before a
 	  subclass has set anything; the key bindings read the callbacks when a key is pressed, not when built.
 */
+
+/**
+ * @description Whether the focus is the text editor's: in its element, or in its own floating maths field
+ * (a formula in a callout), whose popover is on the window's body. Another editor's popover isn't.
+ * @param container - the element the text editor is in
+ * @param view - the text editor's CodeMirror view
+ * @param active - the element with the focus
+ */
+export function focusIsText(container: HTMLElement, view: EditorView, active: Element | null): boolean {
+	if (!active) return false
+	return container.contains(active) || !!floatingPopoverOf(view)?.contains(active)
+}
+
+/**
+ * @description Calls `listener` when the focus leaves somewhere it is the text editor's (`focusIsText`): its
+ * element, or its own floating maths field's popover, from which no `focusout` reaches the element.
+ * @param container - the element the text editor is in
+ * @param view - the text editor's CodeMirror view
+ * @param listener - told each time, to decide once the focus has landed
+ * @returns what stops it
+ */
+export function onFocusLeavingText(container: HTMLElement, view: EditorView, listener: (event: FocusEvent) => void): () => void {
+	const doc = container.ownerDocument
+	const fromPopover = (event: FocusEvent) => {
+		if (floatingPopoverOf(view)?.contains(event.target as Node | null)) listener(event)
+	}
+	container.addEventListener('focusout', listener)
+	doc.addEventListener('focusout', fromPopover, true)
+	return () => {
+		container.removeEventListener('focusout', listener)
+		doc.removeEventListener('focusout', fromPopover, true)
+	}
+}
 
 /** What a drawing asks of the text editor it opens. */
 export interface TextEditorOptions {
@@ -153,7 +188,9 @@ export function createTextEditor(app: App, container: HTMLElement, options: Text
 						{ key: 'Escape', run: done },
 						{ key: 'Mod-Enter', run: done }
 					])
-				)
+				),
+				// Escape in a maths field leaves the field first, so the next one ends editing.
+				escapeLeavesField.of(true)
 			)
 			return extensions
 		}
