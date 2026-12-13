@@ -1,4 +1,5 @@
 import { loadPdfJs, Platform } from 'obsidian'
+import { plainLine } from '../core/markdown-escape'
 import type { PageGeometry, UserRect } from '../core/types'
 import { RefCache, RefCacheFull } from './ref-cache'
 import type { OutlineNode, PdfDocument, PdfJsLib, PdfPage } from './pdfjs-types'
@@ -325,10 +326,13 @@ export interface PdfMetadata {
 	pages: number
 }
 
-/** The PDF's title and author (from its info dictionary, else its XMP metadata), and its page count. */
-export async function readMetadata(doc: PdfDocument): Promise<PdfMetadata> {
+/**
+ * The PDF's title and author (from its info dictionary, else its XMP metadata), each one plain line (the PDF's
+ * text: `core/markdown-escape.ts` `plainLine`), and its page count.
+ */
+export async function readMetadata(doc: Pick<PdfDocument, 'getMetadata' | 'numPages'>): Promise<PdfMetadata> {
 	const { info, metadata } = await doc.getMetadata()
-	const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null)
+	const text = (value: unknown) => (typeof value === 'string' && plainLine(value).trim() ? plainLine(value).trim() : null)
 	return {
 		title: text(info.Title) ?? text(metadata?.get('dc:title')),
 		author: text(info.Author) ?? text(metadata?.get('dc:creator')),

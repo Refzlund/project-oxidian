@@ -246,6 +246,29 @@ describe('the text section', () => {
 		expect(note.split('<!-- /oxidian-pdf-text -->')).toHaveLength(2)
 	})
 
+	test("a quote's words are the PDF's: escaped, so nothing in them embeds, links, loads or runs in the note", () => {
+		// Words a PDF can carry invisibly (text in render mode 3), meant to act in the note they're written to.
+		const hostile = 'see ![](https://example.invalid/p.png) and <iframe src="https://example.invalid/f"></iframe> [[Secret]] `$= dv.page()` as in [12]'
+		const quoted: Companion = {
+			...emptyCompanion(),
+			annotations: [
+				{ id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: hostile, prefix: '', suffix: '' } },
+				{ id: 'q1', type: 'quote', page: 2, map: 0, quads: [[72, 640, 410, 652]], quote: { exact: `one\rtwo ![](https://example.invalid/q.png)\u2028<b>three</b>`, prefix: '', suffix: '' } }
+			]
+		}
+		const words = companionTextSection(quoted)
+		// No `![`, `](`, `<i`/`<b`, `[[` or backtick that no backslash escapes.
+		const unescaped = (pattern: string) => new RegExp(`(^|[^\\\\])(\\\\\\\\)*${pattern}`, 'm')
+		for (const pattern of ['!\\[', '\\]\\(', '<[a-z]', '\\[\\[', '`']) expect(words).not.toMatch(unescaped(pattern))
+		// A citation stays as written, so a search finds it; a line break of any kind starts a quote line of its own.
+		expect(words).toContain(' as in [12]')
+		expect(words).toContain('> one\n> two \\!\\[\\](https://example.invalid/q.png)\n> \\<b>three\\</b>')
+		// Read back: the annotations as they were, and the section written once, save after save.
+		const note = writeCompanionNote(writeCompanionNote(null, quoted, 'Paper.pdf'), quoted, 'Paper.pdf')
+		expect(readCompanionNote(note).companion.annotations.map((x) => (x as { quote: { exact: string } }).quote.exact)).toEqual([hostile, `one\rtwo ![](https://example.invalid/q.png)\u2028<b>three</b>`])
+		expect(note).toBe(writeCompanionNote(null, quoted, 'Paper.pdf'))
+	})
+
 	test("a text box holding the start marker can't move the section into the block", () => {
 		const tricky: Companion = { ...emptyCompanion(), annotations: [textBox('c', 1, 0, 'see <!-- oxidian-pdf-text --> here')] }
 		let note = writeCompanionNote(null, tricky, 'Paper.pdf')

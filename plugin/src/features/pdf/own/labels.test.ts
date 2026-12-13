@@ -43,3 +43,9 @@ describe('pageForLabel', () => {
 		expect(pageForLabel(null, '3', 6)).toBe(3)
 	})
 })
+
+describe("a PDF's page labels are its text", () => {
+	test('one plain line each: line breaks and control characters are spaces, direction controls go', () => {
+		expect(pageLabelsOf(['i', 'iv\r<img src="https://example.invalid/l.png">', '\u202Eii'], 3)).toEqual(['i', 'iv <img src="https://example.invalid/l.png">', 'ii'])
+	})
+})

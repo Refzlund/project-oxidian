@@ -121,6 +121,13 @@ describe('notesMarkdown', () => {
 		])
 	})
 
+	test('Copy all as Markdown: a label with a lone carriage return stays one line in every link', () => {
+		const labelled = { linkpath: 'Paper.pdf', sourceLabel: () => 'T\r<img src="https://example.invalid/b.png">, p. 1' }
+		const md = notesMarkdown({ ours: [note({ id: 'h1', text: 'Words' }), note({ id: 'b1', kind: 'bookmark', text: 'Mark' })], pdf: [] }, labelled)
+		expect(md).not.toMatch(/[\r\u2028\u2029]/)
+		expect(md).toContain('|T <img src="https://example.invalid/b.png">, p. 1]]')
+	})
+
 	test('a highlight with no words is a list item; no notes is empty', () => {
 		expect(notesMarkdown({ ours: [note({ id: 'h2', text: '  ' })], pdf: [] }, source)).toBe('- [[Paper.pdf#page=1&id=h2|*Paper*, p. 1]]: Highlight')
 		expect(notesMarkdown({ ours: [], pdf: [] }, source)).toBe('')

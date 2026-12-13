@@ -38,3 +38,9 @@ test("a label from the PDF's page labels or title can't embed, link or load in a
 	// A wikilink's alias shows its Markdown as written: only its brackets go.
 	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|Paper, p. 1) !()(https://t.example/x) (x]]')
 })
+
+test('Copy link and Save image: a label with a lone carriage return stays one line, in either link format', () => {
+	const label = 'T\r<img src="https://example.invalid/b.png">, p. 1'
+	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|T <img src="https://example.invalid/b.png">, p. 1]]')
+	expect(pdfLink(appWith(true), file, { page: 3 }, label)).toBe('[T \\<img src="https://example.invalid/b.png">, p. 1](Read/Paper.pdf#page=3)')
+})

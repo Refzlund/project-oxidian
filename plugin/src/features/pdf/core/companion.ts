@@ -1,5 +1,6 @@
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
+import { escapeQuoted } from './markdown-escape'
 import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
 /*
@@ -22,6 +23,10 @@ import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type 
 	  `oxidian-pdf` property right); anything else the user wrote in the note stays.
 	→ NOTE: redaction marks' covered text is never written into the text section: that section is what search
 	  and sharing see.
+	→ KEY: the section's quotes are the PDF's words, so they're escaped as every copy of them is
+	  (`markdown-escape.ts` `escapeQuoted`): Obsidian renders this note when it's opened, previewed or embedded,
+	  and a hidden `![](https://…)`, `<iframe>`, `[[link]]` or code span in a PDF would act there. Text boxes
+	  are the person's own Markdown, written as they are. Nothing reads the section back but by its markers.
 */
 
 /** The fence language, the frontmatter key naming the PDF, and the text section's start and end markers. */
@@ -267,14 +272,14 @@ function placeOf(a: Annotation): { top: number; left: number } {
 	return { top: Infinity, left: -Infinity }
 }
 
-/** The searchable words of one annotation, as Markdown lines; empty when it has none. */
+/** The searchable words of one annotation, as Markdown lines (a quote's escaped: the PDF's words); empty when it has none. */
 function wordsOf(a: Annotation): string[] {
 	const r = a as Record<string, unknown>
 	if ((a.type === 'highlight' || a.type === 'quote') && isQuote(r.quote)) {
 		return (r.quote as { exact: string }).exact
-			.split(/\r?\n/)
+			.split(/\r\n?|\n|\u2028|\u2029/)
 			.filter((line) => line.trim())
-			.map((line) => `> ${escapeLine(line)}`)
+			.map((line) => `> ${escapeLine(escapeQuoted(line))}`)
 	}
 	if (!isPdfKind(a) && isString(r.text) && r.text.trim()) {
 		return withoutFormatting(r.text).trim().split(/\r?\n/).map(escapeLine)
