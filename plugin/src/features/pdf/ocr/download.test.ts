@@ -55,6 +55,8 @@ describe('OCR’s files', () => {
 		expect(await matchesPin(contents['worker.js'], asset)).toBe(true)
 		expect(await matchesPin(new TextEncoder().encode('worker!'), asset)).toBe(false)
 		expect(await matchesPin(new TextEncoder().encode('workeR'), asset)).toBe(false)
+		// A pin whose length disagrees with its hash (a typo when publishing) refuses the file too.
+		expect(await matchesPin(contents['worker.js'], { ...asset, size: asset.size + 1 })).toBe(false)
 	})
 
 	test('download nothing while the release isn’t published', async () => {
@@ -100,10 +102,11 @@ describe('OCR’s files', () => {
 		expect(asked.some((url) => url.endsWith('/worker.js'))).toBe(true)
 	})
 
-	test('say the connection failed when a download does', async () => {
-		const { adapter } = memoryAdapter()
+	test('say the connection failed when a download does, and keep no changed file meanwhile', async () => {
+		const { adapter, files } = memoryAdapter(new Map([['plugin/ocr/eng.traineddata.gz', new TextEncoder().encode('tampered')]]))
 		const failure = await ocrFiles(adapter, 'plugin/ocr', needed, async () => Promise.reject(new Error('offline')), undefined, manifest).catch((error: unknown) => error)
 		expect((failure as OcrUnavailable).reason).toBe('offline')
 		expect((failure as OcrUnavailable).cause).toBeInstanceOf(Error)
+		expect(files.has('plugin/ocr/eng.traineddata.gz')).toBe(false)
 	})
 })

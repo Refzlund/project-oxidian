@@ -62,6 +62,13 @@ describe('recognised words on the page', () => {
 		expect(placeWords([word('ok', 10, 40, 50), word('thin', 50, 50, 50), flat], { width: 612, height: 792 }, geometry).map((p) => p.word)).toEqual(['ok'])
 	})
 
+	test('scale each direction by the picture’s own size', () => {
+		const geometry = { mediaBox: [0, 0, 612, 792] as [number, number, number, number], cropBox: [0, 0, 612, 792] as [number, number, number, number], rotate: 0 as const }
+		// A picture squeezed to half the page's width: each pixel across is two points, each pixel down one.
+		const [placed] = placeWords([word('Wide', 100, 300, 100, 0, 40)], { width: 306, height: 792 }, geometry)
+		expect({ origin: placed.origin, width: placed.width, size: placed.size }).toEqual({ origin: { x: 200, y: 692 }, width: 400, size: 40 })
+	})
+
 	test('give PDF to Markdown text items as PDF.js reports a word drawn there', () => {
 		const geometry = { mediaBox: [0, 0, 612, 792] as [number, number, number, number], cropBox: [0, 0, 612, 792] as [number, number, number, number], rotate: 0 as const }
 		const [item] = textItemsOf(placeWords([word('Title', 100, 300, 100, 0, 40)], { width: 1224, height: 1584 }, geometry))

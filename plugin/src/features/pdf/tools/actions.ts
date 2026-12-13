@@ -406,11 +406,11 @@ function nothingRead(name: string, result: SearchableResult): string {
 export async function searchableAction(app: App, input: InputPdf, choice: { pages: PageNumber[]; languages: string[] }, progress: (text: string) => void): Promise<TFile | null> {
 	const result = await searchableCopy(app, input.bytes, choice.pages, choice.languages, keep(input), progress)
 	if (!result) return null
-	showWriterNotes(input.file.name, result)
 	if (!result.bytes) {
 		new Notice(nothingRead(input.file.name, result))
 		return null
 	}
+	showWriterNotes(input.file.name, result)
 	const file = await saveCopy(app, input, result.bytes, outputLabels.searchable)
 	const read = result.recognised.length
 	const kept = result.skipped.length

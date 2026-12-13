@@ -18,13 +18,16 @@ const word = (text: string, x0: number, x1: number, baseline: number, line: numb
 const readWords: OcrWord[] = [word('Invisible', 300, 760, 600, 0), word('words', 800, 1080, 600, 0), word('under', 1120, 1400, 600, 0), word('Second', 300, 640, 700, 1), word('line', 680, 860, 700, 1)]
 const letterPicture = { width: 2550, height: 3300 }
 
-/** PDF.js's text items of a page: their text, origin and advance width. */
-async function itemsOf(bytes: Uint8Array, page: number, password?: string) {
+/** PDF.js's text items of a page, spaces included: their text, origin and advance width. */
+async function allItemsOf(bytes: Uint8Array, page: number, password?: string) {
 	const pdf = await readWithPdfjs(bytes, password)
 	const content = await (await pdf.getPage(page)).getTextContent()
 	await pdf.destroy()
-	return content.items.flatMap((item) => ('str' in item && item.str.trim() ? [{ str: item.str, transform: item.transform as number[], width: item.width }] : []))
+	return content.items.flatMap((item) => ('str' in item ? [{ str: item.str, transform: item.transform as number[], width: item.width }] : []))
 }
+
+/** PDF.js's text items of a page that hold more than spaces. */
+const itemsOf = async (bytes: Uint8Array, page: number, password?: string) => (await allItemsOf(bytes, page, password)).filter((item) => item.str.trim())
 
 describe('an invisible OCR layer', () => {
 	test('makes a scanned page searchable, each word where it was read', async () => {
@@ -35,6 +38,8 @@ describe('an invisible OCR layer', () => {
 
 		const items = await itemsOf(bytes, 1)
 		expect(items.map((item) => item.str.trim()).join(' ')).toBe('Invisible words under Second line')
+		// Copied text keeps its spaces: each word but a line's last carries one (PDF.js reports it as its own item).
+		expect((await allItemsOf(bytes, 1)).map((item) => item.str).join('')).toStartWith('Invisible words under')
 		// 72 / 300 points per pixel; y counts up from the page's bottom (792).
 		const scale = 72 / 300
 		for (const w of readWords) {
@@ -52,12 +57,15 @@ describe('an invisible OCR layer', () => {
 		const scanned = await corpusFile('scanned')
 		const { bytes } = await addOcrLayer(scanned.bytes, [{ page: 1, picture: letterPicture, words: readWords }])
 		const doc = await PDFDocument.load(bytes)
-		const glyphs: boolean[] = []
+		const glyphs: { invisible: boolean; unicode: string }[] = []
 		walkPage(doc.getPage(0), (event) => {
-			if (event.kind === 'glyph') glyphs.push(event.invisible)
+			if (event.kind === 'glyph') glyphs.push({ invisible: event.invisible, unicode: event.unicode })
 		})
 		expect(glyphs.length).toBeGreaterThan(20)
-		expect(glyphs.every(Boolean)).toBe(true)
+		expect(glyphs.every((glyph) => glyph.invisible)).toBe(true)
+		// The file itself carries the spaces between a line's words (not only a reader's guess from the gaps):
+		// two on the first line, one on the second.
+		expect(glyphs.filter((glyph) => glyph.unicode === ' ')).toHaveLength(3)
 
 		const renderer = testRenderer()
 		try {

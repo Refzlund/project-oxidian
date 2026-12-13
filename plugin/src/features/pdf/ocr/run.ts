@@ -66,8 +66,9 @@ export async function startOcr(app: App, languages: readonly string[], progress:
 	const needed = assetsNeeded(languages, wasmSimd())
 	const folder = ocrFolder(place.pluginDir)
 
-	const missing = await missingAssets(app.vault.adapter, folder, needed)
-	if (missing.length && Platform.isAndroidApp && onMeteredConnection()) {
+	// Only a metered connection asks, so only then is what's missing worked out (it reads every file).
+	const missing = Platform.isAndroidApp && onMeteredConnection() ? await missingAssets(app.vault.adapter, folder, needed) : []
+	if (missing.length) {
 		const size = formatSize(missing.reduce((sum, asset) => sum + asset.size, 0))
 		const go = await confirmChoice(app, {
 			title: 'Download text recognition?',
