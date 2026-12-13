@@ -74,6 +74,15 @@ export type CompanionListener = (companion: Companion, origin: unknown) => void
 /** The stores open now, by PDF (a `TFile` keeps its identity through renames). */
 const open = new Map<TFile, CompanionStore>()
 
+/**
+ * The page of an annotation in a PDF's companion, when a store has the note open now (a view of the PDF, or an
+ * embed of it edited in place); null otherwise. Reads nothing: for what an unaliased `#id=` link reads
+ * (`link-labels/label.ts`).
+ */
+export function openAnnotationPage(pdf: TFile, id: string): number | null {
+	return open.get(pdf)?.companion.annotations.find((a) => a.id === id && !a.unplaced)?.page ?? null
+}
+
 /** One of the PDF's notes as this store knows it on disk. */
 interface KnownNote {
 	/** Its file; the path follows renames. */

@@ -4,14 +4,16 @@ import { toUser, visibleBox, type DisplayPoint } from '../core/coords'
 import type { PdfTarget, UserRect } from '../core/types'
 import { labelOf } from '../own/labels'
 import { currentSlot } from '../render/visible'
-import type { PdfViewContext, PdfViewExtension } from '../view/extensions'
+import type { PdfKeyHandler, PdfViewContext, PdfViewExtension } from '../view/extensions'
+import { boxBetween, minDrag } from '../view/host-tools'
+import { bareKey } from '../view/keys'
 import { pdfLink } from '../view/link-format'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { labelFor, type QuoteSource } from '../view/quote-text'
 import { regionOf } from '../view/selection-items'
 import { watch } from '../view/watch.svelte'
 import { embedChoice, imageFileName, isCopyEmbedKey, savedImageText } from './copy-text'
-import { boxBetween, pictureAt, placedAt, regionFromDrag, type PageRegion, type PlacedPage } from './geometry'
+import { pictureAt, placedAt, regionFromDrag, type PageRegion, type PlacedPage } from './geometry'
 import { saveRegionImage } from './save-image'
 
 /*
@@ -21,11 +23,12 @@ import { saveRegionImage } from './save-image'
 	The PDF view's *Region* pointer tool and *Copy embed* key (design → The controls, Keys; Rectangles, pages and
 	page ranges; Quotes → Images), added through the view's extension API:
 	- **Drag** a rectangle on a page: its embed (`![[Paper.pdf#page=3&rect=72,300,410,460]]`) is copied, and the
-	  region stays outlined as "the region just drawn" while the tool is in use.
+	  region stays outlined as "the region just drawn" while the tool is in use (Escape lets go of it).
 	- **Hover** a picture on the page: it is outlined. **Click** it: its exact box becomes the region, and a menu
 	  offers *Copy image* (an embed of that box) and *Save image* (a PNG attachment, its embed and source copied).
 	- **Ctrl/Cmd+Shift+C**, in any tool: an embed of the region just drawn, else of the text selected, else of
-	  the page the view is on.
+	  the page the view is on. Over selected text the selection pop-up hears the key first and runs its own
+	  *Copy region* (`view/highlighter.ts`), which copies the same embed.
 
 	→ KEY: pictures are found where the page layer already read them (`PageLayer.pictures`, the operator list's
 	  image placements, `render/pictures.ts`), so nothing is read twice.
@@ -33,19 +36,24 @@ import { saveRegionImage } from './save-image'
 	  frame-embed copy through the view's Obsidian scope, which Obsidian asks first (it listens on the window, in
 	  the capture phase); the PDF view ends that search for this key before the editor's shortcuts are registered
 	  (`view/keys.ts` `takeSharedKeys`), so the key reaches the view's element and only this copy runs.
-	→ NOTE: the outline is the view's one marquee (`PageLayer.setMarquee`), shared with *Zoom to area*: only one
-	  of the two tools is in use at a time, and this tool clears it when another tool is picked.
+	→ NOTE: the outline is the view's one marquee (`PageLayer.setMarquee`), shared with *Zoom to area*, *Clear
+	  area* and *Redact*: only one of these tools is in use at a time, and this tool clears it when another
+	  tool is picked.
+	→ KEY: both work in an embed edited in place too (`view/pdf-view.ts` `mountPdfEditor`), as every view
+	  extension does: what they copy is a link to the PDF itself, so it is the same in a note as in the view.
+	  Only the embed's own pages count there (the others are placed out of sight, `hidden`), and the key is
+	  heard only while the embed's editor has the focus: its scope is pushed then, and the note around it
+	  hears none of its keys (`PdfEditor`'s `#keepToItself`), so the note's own Ctrl/Cmd+Shift+C is untouched
+	  everywhere else. Escape with a region outlined lets go of the region first; the next Escape leaves the
+	  embed (*Done*).
 */
 
-/** A drag shorter than this many screen pixels each way is a click (as *Zoom to area* counts it). */
-const minDrag = 6
-
-/** The pages as the view places them now, for the pure geometry (`geometry.ts`). */
+/** The pages as the view places them now, for the pure geometry (`geometry.ts`); an embed's own pages only. */
 function placedPages(pdf: OpenedPdf): PlacedPage[] {
 	return pdf.arrangement.slots.flatMap((slot, i) => {
 		const matrix = pdf.arrangement.matrices[i]
 		const geometry = pdf.geometries[i]
-		return matrix && geometry ? [{ page: i + 1, slot: slot.page, matrix, visible: visibleBox(geometry) }] : []
+		return matrix && geometry && !slot.hidden ? [{ page: i + 1, slot: slot.page, matrix, visible: visibleBox(geometry) }] : []
 	})
 }
 
@@ -80,9 +88,12 @@ export class RegionTool {
 		label: 'Copy region (drag, or click a picture)',
 		group: 'pointer',
 		cursor: 'crosshair',
+		// (Free in `keys.ts` and the editor's tools: `keys.test.ts` checks it. S, as in *snip*.)
+		key: 's',
 		down: (p) => {
 			this.#from = p
 			this.#hovered = null
+			this.#dropTextSelection()
 		},
 		move: (p) => {
 			if (this.#from) this.#outline(boxBetween(this.#from, p))
@@ -106,6 +117,17 @@ export class RegionTool {
 	reset(): void {
 		this.#pictures.clear()
 		this.leave()
+	}
+
+	/**
+	 * Escape: lets go of the region just drawn (the tool stays in use).
+	 * @returns whether there was one, so Escape went no further (the editor would pick *Select*, or leave an embed)
+	 */
+	clear(): boolean {
+		if (!this.#region) return false
+		this.#region = null
+		this.#show()
+		return true
 	}
 
 	/** Another tool was picked: the region just drawn is let go. */
@@ -136,12 +158,14 @@ export class RegionTool {
 		const part = this.ctx.selection()?.parts[0]
 		const selectedRect = part ? regionOf(part.quads) : null
 		const selected = part && selectedRect ? { page: part.page, rect: selectedRect } : null
+		// (An embed's own pages only: the others are placed out of sight.)
+		const shown = pdf.arrangement.slots.flatMap((slot, i) => (slot.hidden ? [] : [{ box: slot.page, page: i + 1 }]))
 		const index = currentSlot(
-			pdf.arrangement.slots.map((s) => s.page),
+			shown.map((s) => s.box),
 			this.ctx.session.camera,
 			{ width: this.ctx.el.clientWidth, height: this.ctx.el.clientHeight }
 		)
-		const choice = embedChoice(this.#region, selected, index >= 0 ? index + 1 : null)
+		const choice = embedChoice(this.#region, selected, shown[index]?.page ?? null)
 		if (!choice) return false
 		this.ctx.copy(this.#embed(file, choice.target), choice.what)
 		return true
@@ -249,14 +273,38 @@ export class RegionTool {
 		return reading
 	}
 
+	/**
+	 * A press of this tool lets go of text selected before it was picked, as a press beside text does in any
+	 * reader: the selection pop-up (which hears Ctrl/Cmd+Shift+C first) then closes, so the key copies the region
+	 * about to be drawn, not that text.
+	 */
+	#dropTextSelection(): void {
+		const selection = this.ctx.el.ownerDocument.getSelection()
+		if (selection && !selection.isCollapsed && selection.anchorNode && this.ctx.el.contains(selection.anchorNode)) selection.removeAllRanges()
+	}
+
 	/** Outlines what the tool shows now: the picture hovered, else the region just drawn. */
 	#show(): void {
 		const shown = this.#hovered ?? this.#region
 		this.#outline(shown && this.ctx.worldBox(shown.page, shown.rect))
 	}
 
+	/** Shows a world box as the view's marquee; null takes it away. */
 	#outline(box: { x: number; y: number; w: number; h: number } | null): void {
 		this.ctx.pdf?.layer.setMarquee(box)
+	}
+}
+
+/**
+ * What the tool hears before the editor (`PdfViewContext.onKey`): Ctrl/Cmd+Shift+C copies an embed (in any
+ * tool), Escape lets go of the region just drawn. Keys it doesn't take go on to the editor.
+ * @param mac - Cmd is the modifier on macOS (`Platform.isMacOS`)
+ */
+export function regionKeys(region: Pick<RegionTool, 'copyEmbed' | 'clear'>, mac: boolean): PdfKeyHandler {
+	return (e, down) => {
+		if (!down) return false
+		if (isCopyEmbedKey(e, mac)) return region.copyEmbed()
+		return bareKey(e, 'escape') && region.clear()
 	}
 }
 
@@ -289,7 +337,7 @@ export const regionExtension: PdfViewExtension = {
 			() => ctx.pdf,
 			() => region.reset()
 		)
-		const stopKey = ctx.onKey((e, down) => down && isCopyEmbedKey(e, Platform.isMacOS) && region.copyEmbed())
+		const stopKey = ctx.onKey(regionKeys(region, Platform.isMacOS))
 		const stopPointer = ctx.onPagePointer({ hover: (_e, world) => region.hover(world) })
 		return () => {
 			stopTool()

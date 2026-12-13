@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type OxidianPlugin from '../../../main'
 import { doc } from '../../../testing/obsidian-dom'
+import { emptyCompanion, writeCompanionNote } from '../core/companion'
+import type { Annotation } from '../core/types'
 import { saveMemory } from '../view/view-memory'
 import { PdfEmbeds } from './service'
 
@@ -14,12 +16,21 @@ import { PdfEmbeds } from './service'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()))
 
-/** The embeds service over a stand-in app; `theme()` fires Obsidian's theme change. */
-function service() {
+/**
+ * The embeds service over a stand-in app; `theme()` fires Obsidian's theme change.
+ * @param notes - the vault's notes, by path, as text
+ */
+function service(notes: Record<string, string> = {}) {
 	const stored = new Map<string, unknown>()
 	const themeListeners: (() => void)[] = []
+	const file = (path: string) => ({ path, stat: { mtime: 1, size: notes[path]?.length ?? 0 } })
 	const app = {
-		vault: { on: () => ({}) },
+		vault: {
+			on: () => ({}),
+			getFileByPath: (path: string) => (path in notes ? file(path) : null),
+			getFiles: () => Object.keys(notes).map(file),
+			cachedRead: async (f: { path: string }) => notes[f.path] ?? ''
+		},
 		workspace: { on: (name: string, listener: () => void) => (name === 'css-change' && themeListeners.push(listener), {}) },
 		loadLocalStorage: (key: string) => stored.get(key) ?? null,
 		saveLocalStorage: (key: string, value: unknown) => stored.set(key, value)
@@ -56,5 +67,18 @@ describe('embedded pages’ look', () => {
 		stop()
 		saveMemory(app, 'Paper.pdf', { cx: 0, cy: 0, zoom: 1, mode: 'original' })
 		expect(heard).toHaveLength(3)
+	})
+})
+
+describe('what an `#id=` link reads', () => {
+	test("its annotation's page once embeds have read the PDF's note, and nothing is read for it", async () => {
+		const highlight = { id: 'h1', type: 'highlight', page: 4, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: 'x', prefix: '', suffix: '' } } as Annotation
+		const note = writeCompanionNote(null, { ...emptyCompanion(), annotations: [highlight] }, 'Paper.pdf')
+		const { embeds } = service({ 'Paper.pdf.annotations.md': note })
+		const pdf = { path: 'Paper.pdf' } as never
+		expect(embeds.annotationPage(pdf, 'h1')).toBeNull()
+		await embeds.annotations(pdf)
+		expect(embeds.annotationPage(pdf, 'h1')).toBe(4)
+		expect(embeds.annotationPage(pdf, 'h2')).toBeNull()
 	})
 })

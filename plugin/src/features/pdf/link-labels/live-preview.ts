@@ -1,7 +1,7 @@
 import { syntaxTree } from '@codemirror/language'
 import { RangeSetBuilder, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, ViewPlugin, WidgetType, type DecorationSet, type EditorView, type ViewUpdate } from '@codemirror/view'
-import { editorInfoField, editorLivePreviewField, Keymap, type App } from 'obsidian'
+import { editorInfoField, editorLivePreviewField, Keymap, type App, type TFile } from 'obsidian'
 import { notePath } from '../../../shared/editor'
 import { linksToLabel, pdfLinkLabel } from './label'
 
@@ -64,11 +64,15 @@ class LabelWidget extends WidgetType {
 	}
 }
 
+/** An annotation's page in a PDF's companion note, when one is already read (`register.ts`). */
+type PageOfAnnotation = (pdf: TFile, id: string) => number | null
+
 /**
  * The Live Preview extension labelling unaliased PDF links.
  * @param enabled - read on each change, so turning PDFs off stops it without a reload
+ * @param pageOfId - what an unaliased `#id=` link reads, when its PDF's companion note is already read
  */
-export function pdfLinkLabelExtension(app: App, enabled: () => boolean): Extension {
+export function pdfLinkLabelExtension(app: App, enabled: () => boolean, pageOfId: PageOfAnnotation): Extension {
 	return ViewPlugin.fromClass(
 		class {
 			decorations: DecorationSet
@@ -76,7 +80,7 @@ export function pdfLinkLabelExtension(app: App, enabled: () => boolean): Extensi
 
 			constructor(view: EditorView) {
 				this.#path = notePath(view.state)
-				this.decorations = labels(app, view, enabled)
+				this.decorations = labels(app, view, enabled, pageOfId)
 			}
 
 			update(update: ViewUpdate) {
@@ -87,7 +91,7 @@ export function pdfLinkLabelExtension(app: App, enabled: () => boolean): Extensi
 				const modeChanged = update.startState.field(editorLivePreviewField, false) !== update.state.field(editorLivePreviewField, false)
 				// The parser works in the background: a link is only known not to be code once it gets there.
 				const parsed = syntaxTree(update.startState) !== syntaxTree(update.state)
-				if (update.docChanged || update.viewportChanged || update.selectionSet || modeChanged || parsed || noteChanged) this.decorations = labels(app, update.view, enabled)
+				if (update.docChanged || update.viewportChanged || update.selectionSet || modeChanged || parsed || noteChanged) this.decorations = labels(app, update.view, enabled, pageOfId)
 			}
 		},
 		{ decorations: (value) => value.decorations }
@@ -95,7 +99,7 @@ export function pdfLinkLabelExtension(app: App, enabled: () => boolean): Extensi
 }
 
 /** The labels for the unaliased PDF links in the visible part of the note, except the one being edited. */
-function labels(app: App, view: EditorView, enabled: () => boolean): DecorationSet {
+function labels(app: App, view: EditorView, enabled: () => boolean, pageOfId: PageOfAnnotation): DecorationSet {
 	const { state } = view
 	if (!enabled() || !state.field(editorLivePreviewField, false)) return Decoration.none
 	const sourcePath = notePath(state)
@@ -111,7 +115,7 @@ function labels(app: App, view: EditorView, enabled: () => boolean): DecorationS
 			if (isBeingEdited(state, start, end) || !isLinkText(state, textFrom)) continue
 			const file = app.metadataCache.getFirstLinkpathDest(link.linkpath, sourcePath)
 			if (file?.extension.toLowerCase() !== 'pdf') continue
-			const widget = new LabelWidget(app, pdfLinkLabel(file.name, link.subpath), link.linkpath + link.subpath, sourcePath, hoverParent)
+			const widget = new LabelWidget(app, pdfLinkLabel(file.name, link.subpath, (id) => pageOfId(file, id)), link.linkpath + link.subpath, sourcePath, hoverParent)
 			builder.add(textFrom, textTo, Decoration.replace({ widget }))
 		}
 	}

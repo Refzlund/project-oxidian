@@ -8,6 +8,7 @@ import { regionExtension } from './region/region-tool'
 import { formsExtension } from './forms/register'
 import { closeDocuments, untestedPdfJsNotice, watchPdfJsVersion } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
+import { openAnnotationPage } from './store/companion-store.svelte'
 import { registerCompanionNotes } from './store/pair'
 import { clearAreaExtension } from './view/clear-area'
 import { registerPdfViewExtension } from './view/extensions'
@@ -105,8 +106,9 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	const embeds = registerPdfEmbeds(plugin)
 	// An embed's pencil: the view's editor in its place, limited to its pages.
 	embeds.editInPlace = (el, file, embed) => mountPdfEditor(plugin, variables, el, file, embed)
-	// Unaliased links to places in PDFs read `Paper, p. 3` in Reading view and Live Preview.
-	registerPdfLinkLabels(plugin)
+	// Unaliased links to places in PDFs read `Paper, p. 3` in Reading view and Live Preview; an `#id=` link reads
+	// its annotation's page when a view, an embed being edited or an embed has the PDF's note read already.
+	registerPdfLinkLabels(plugin, (pdf, id) => openAnnotationPage(pdf, id) ?? embeds.annotationPage(pdf, id))
 	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).
 	statusBarHidingViews.add(pdfViewType)
 	plugin.register(() => statusBarHidingViews.delete(pdfViewType))

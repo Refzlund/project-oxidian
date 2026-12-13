@@ -16,24 +16,34 @@ import { defaultSourceTemplate, sourceLabel } from '../core/source'
 	→ KEY: pages are the PDF's physical page numbers, as the link writes them, never its page labels (`iii`):
 	  those are known only while some pane has the PDF open, and a note must read the same whether or not one
 	  does. Upgrade path: a vault-wide cache of page labels, read once per PDF, could feed `page` here.
-	→ NOTE: a link naming no page (`#id=h1`, `#rect=…` alone) reads as the file's name: an annotation's page is
-	  in its companion note, which isn't read just to draw a link.
+	→ NOTE: a link naming no page reads as the file's name (`#rect=…` alone, `#id=h1`), except an `#id=` whose
+	  annotation is in a companion note already read: one open in a view or an embed edited in place, or read
+	  for an embed (`pageOfId`). A companion note is never read just to draw a link, so the same `#id=` link
+	  reads `Paper` until something has the PDF's note open, and isn't drawn again when one opens.
 */
+
+/** The page of an annotation by its id, from a companion note already read; null when none has it. */
+export type PageOfId = (id: string) => number | null
 
 /**
  * What an unaliased link to a place in a PDF reads: `Paper, p. 3`; `Paper, pp. 3–5` for a range,
  * `Paper, pp. 3, 5, 9–11` for a list; the file's name alone when the subpath names no page.
  * @param file - the PDF's file name or path (`Papers/Paper.pdf`); only its name is shown
  * @param subpath - the link's subpath, with or without its `#`, read with `core/link.ts`
+ * @param pageOfId - for a link naming no page but an `id=`: its annotation's page, when a note already read
+ *   has it. A page the link names wins, so a link that names one reads the same whatever is open.
  * @example pdfLinkLabel('Paper.pdf', '#page=3&selection=12,0,14,30') === 'Paper, p. 3'
  */
-export function pdfLinkLabel(file: string, subpath: string): string {
+export function pdfLinkLabel(file: string, subpath: string, pageOfId?: PageOfId): string {
 	const target = parseTarget(subpath)
 	const pages = target.pages && target.pages.length > 1 ? target.pages : null
-	if (!pages) return sourceLabel(defaultSourceTemplate, { file, page: target.page })
+	if (!pages) {
+		const page = target.page ?? (target.id ? pageOfId?.(target.id) : null) ?? undefined
+		return sourceLabel(defaultSourceTemplate, { file, page })
+	}
 	// En dashes between a range's ends, a space after each comma: as a page range is typeset.
-	const page = writePageList(pages).replace(/-/g, '–').replace(/,/g, ', ')
-	return sourceLabel(defaultSourceTemplate.replace('p. {page}', 'pp. {page}'), { file, page })
+	const list = writePageList(pages).replace(/-/g, '–').replace(/,/g, ', ')
+	return sourceLabel(defaultSourceTemplate.replace('p. {page}', 'pp. {page}'), { file, page: list })
 }
 
 /** A link's path and subpath from an `href` as Obsidian writes it on a rendered link (`Paper.pdf#page=3`). */

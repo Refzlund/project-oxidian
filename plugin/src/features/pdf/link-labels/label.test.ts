@@ -16,6 +16,15 @@ describe('pdfLinkLabel', () => {
 		expect(pdfLinkLabel('Paper.pdf', '#page=3-3')).toBe('Paper, p. 3')
 	})
 
+	test("an `id=` naming no page reads as its annotation's page when a note already read has it", () => {
+		const pageOfId = (id: string) => (id === 'h1' ? 4 : null)
+		expect(pdfLinkLabel('Paper.pdf', '#id=h1', pageOfId)).toBe('Paper, p. 4')
+		// Not in any note read yet: the file name, as without a lookup.
+		expect(pdfLinkLabel('Paper.pdf', '#id=h9', pageOfId)).toBe('Paper')
+		// A page the link names wins, so the label doesn't change with what's open.
+		expect(pdfLinkLabel('Paper.pdf', '#page=3&id=h1', pageOfId)).toBe('Paper, p. 3')
+	})
+
 	test('a subpath naming no page reads as the file name', () => {
 		expect(pdfLinkLabel('Paper.pdf', '#id=h1')).toBe('Paper')
 		expect(pdfLinkLabel('Paper.pdf', '#rect=1,2,3,4')).toBe('Paper')

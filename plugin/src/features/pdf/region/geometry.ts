@@ -1,5 +1,6 @@
 import { normalizeRect, rectToUser, type DisplayBox, type DisplayPoint, type Matrix } from '../core/coords'
 import type { UserPoint, UserRect } from '../core/types'
+import { boxBetween } from '../view/host-tools'
 
 /*
 	──────────────────────────────
@@ -40,9 +41,6 @@ function clip(a: UserRect, b: UserRect): UserRect | null {
 	const rect: UserRect = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]
 	return rect[0] < rect[2] && rect[1] < rect[3] ? rect : null
 }
-
-/** The world box between two corners, whichever way they were dragged. */
-export const boxBetween = (a: DisplayPoint, b: DisplayPoint): DisplayBox => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) })
 
 /** The page whose slot holds a world point; null beside every page. */
 export const placedAt = (pages: readonly PlacedPage[], world: DisplayPoint): PlacedPage | null =>
