@@ -272,6 +272,13 @@ test("a note's metadata: only plain sections can't hold a comments section; none
 	expect(sectionsMayHoldComments(undefined)).toBe(true)
 })
 
+test('a note ending in a math block may hold one: a `$$` never closed takes in a comments section after it (mutant: math always plain)', async () => {
+	const { sectionsMayHoldComments } = await import('./inbox-index')
+	expect(sectionsMayHoldComments([{ type: 'paragraph' }, { type: 'math' }])).toBe(true)
+	// A math block with text after it was closed.
+	expect(sectionsMayHoldComments([{ type: 'math' }, { type: 'paragraph' }])).toBe(false)
+})
+
 test('the index follows the Comments setting: off at the start reads nothing; turned on it reads; off it stops', async () => {
 	const { runWhile } = await import('./inbox-index')
 	const vault = fakeVault({ 'A.md': withLines('Note A', started('t22', 'dev', 1, 'hi')) })

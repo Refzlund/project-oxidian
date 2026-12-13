@@ -1,10 +1,9 @@
-import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, TFile, WorkspaceLeaf, type TAbstractFile } from 'obsidian'
+import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
 import { syncBuilds } from './gate'
 import type { CommentHost, Draft } from './host'
-import { CommentIndex, runWhile, sectionsMayHoldComments } from './inbox-index'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
 import { claimOffers } from './claim-local'
@@ -13,6 +12,7 @@ import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
 import { CommentsPanelView, commentsViewType } from './panel-view'
 import { CommentsRegistry } from './registry.svelte'
+import { startIndex } from './vault-index'
 
 /*
 	──────────────────────────────
@@ -245,43 +245,6 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	})
 
 	return ui
-}
-
-/** Whether a vault entry is a Markdown file, the only kind a comments section lives in. */
-const isNote = (file: TAbstractFile): file is TFile => file instanceof TFile && file.extension === 'md'
-
-/**
- * @description The vault's comment index, fed by its create, modify, delete and rename events, and running only
- *   while Comments is on: it starts once the vault is ready (the first full read, in idle time, of only the notes
- *   whose metadata may hold a comments section) and stops when the setting is turned off.
- * @returns the index, stopped when the plugin unloads
- */
-function startIndex(plugin: OxidianPlugin): CommentIndex {
-	const { vault, workspace, metadataCache } = plugin.app
-	const index = new CommentIndex({
-		files: () => vault.getMarkdownFiles().map((file) => file.path),
-		read: (path) => {
-			const file = vault.getFileByPath(path)
-			return file ? vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
-		},
-		mayHold: (path) => sectionsMayHoldComments(metadataCache.getCache(path)?.sections),
-		pause: () => new Promise((resolve) => (window.requestIdleCallback ? window.requestIdleCallback(() => resolve(), { timeout: 1000 }) : window.setTimeout(resolve, 16)))
-	})
-	plugin.register(() => index.dispose())
-	workspace.onLayoutReady(() => {
-		// (Ignored while the index doesn't run: the first read after a start covers them.)
-		plugin.registerEvent(vault.on('create', (file) => isNote(file) && index.changed(file.path)))
-		plugin.registerEvent(vault.on('modify', (file) => isNote(file) && index.changed(file.path)))
-		plugin.registerEvent(vault.on('delete', (file) => isNote(file) && index.deleted(file.path)))
-		plugin.registerEvent(
-			vault.on('rename', (file, oldPath) => {
-				if (isNote(file)) index.renamed(oldPath, file.path)
-				else if (oldPath.endsWith('.md')) index.deleted(oldPath)
-			})
-		)
-		plugin.register(runWhile(index, () => plugin.settings.data.comments.enabled, plugin.settings.onChange))
-	})
-	return index
 }
 
 /** How long a file just opened has to show its comments host before opening a thread in it gives up. */
