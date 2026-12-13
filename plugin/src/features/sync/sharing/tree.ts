@@ -13,6 +13,7 @@
 */
 
 import type { Level, PathSetting, PersonId, SharingEntry, SharingTree } from '@oxidian/protocol'
+import type { DeviceMode } from '@oxidian/sync-client'
 
 /** What a row says about who sees it. */
 export type Status =
@@ -273,22 +274,29 @@ export function toggleOps(node: TreeNode): { makePrivate: boolean; ops: ToggleOp
 
 // ── Filtering and rows ──
 
+/** How a file is shared, as the filter sorts it: the reader's own Private or Shared files, or someone else's. */
+export const SHARING_KINDS = ['private', 'shared', 'theirs'] as const
+export type SharingKind = (typeof SHARING_KINDS)[number]
+
+/**
+ * What the list shows. Checked options within one group widen it (Private or Shared); the groups narrow each other
+ * (Private, and On demand). An empty group doesn't filter.
+ */
 export interface Filter {
 	/** Matches a file's or folder's name or path, any letter case. */
 	query: string
-	/** Only the reader's files. */
-	mine: boolean
-	/** Only files that only their owner sees. */
-	private: boolean
-	/** Only other people's files. */
-	theirs: boolean
-	/** Only folders holding both private and shared files, or files of several people. */
-	mixed: boolean
+	/** How files are shared. */
+	sharing: SharingKind[]
+	/** What this device keeps of them. */
+	device: DeviceMode[]
 }
 
-export const NO_FILTER: Filter = { query: '', mine: false, private: false, theirs: false, mixed: false }
+export const NO_FILTER: Filter = { query: '', sharing: [], device: [] }
 
-export const isFiltered = (f: Filter) => !!f.query.trim() || f.mine || f.private || f.theirs || f.mixed
+export const isFiltered = (f: Filter) => !!f.query.trim() || f.sharing.length > 0 || f.device.length > 0
+
+/** How one file is shared, for the filter. */
+export const sharingKindOf = (file: FileNode): SharingKind => (!file.mine ? 'theirs' : file.status === 'private' ? 'private' : 'shared')
 
 /** A row on screen: a node and how deep it sits. */
 export interface Row {
@@ -300,11 +308,11 @@ export interface Row {
  * The rows to show: expanded folders' contents, or with a filter, every match and the folders leading to it
  * (opened, so matches are never hidden in a closed folder).
  */
-export function visibleRows(root: FolderNode, expanded: ReadonlySet<string>, filter: Filter): Row[] {
+export function visibleRows(root: FolderNode, expanded: ReadonlySet<string>, filter: Filter, modeOf: (path: string) => DeviceMode = () => 'keep'): Row[] {
 	const rows: Row[] = []
 	const filtered = isFiltered(filter)
 	const query = filter.query.trim().toLowerCase()
-	const keep = filtered ? kept(root, filter, query) : null
+	const keep = filtered ? kept(root, filter, query, modeOf) : null
 	const walk = (node: FolderNode, depth: number) => {
 		for (const child of node.children) {
 			if (keep && !keep.has(child)) continue
@@ -317,41 +325,30 @@ export function visibleRows(root: FolderNode, expanded: ReadonlySet<string>, fil
 }
 
 /** The nodes a filter keeps: matching files and folders, everything inside a matching folder, and their folders. */
-function kept(root: FolderNode, filter: Filter, query: string): Set<TreeNode> {
+function kept(root: FolderNode, filter: Filter, query: string, modeOf: (path: string) => DeviceMode): Set<TreeNode> {
 	const keep = new Set<TreeNode>()
-	const visit = (node: FolderNode, matchedAbove: boolean, mixedAbove: boolean): boolean => {
+	const visit = (node: FolderNode, matchedAbove: boolean): boolean => {
 		let any = false
-		// The vault itself isn't a folder anyone marks: only real folders count as mixed.
-		const mixedHere = mixedAbove || (!!node.path && node.summary === 'mixed')
 		const nameHere = matchedAbove || (!!query && !!node.path && node.name.toLowerCase().includes(query))
 		for (const child of node.children) {
-			let hit: boolean
-			if (child.kind === 'folder') hit = visit(child, nameHere, mixedHere)
-			else hit = fileMatches(child, filter, query, nameHere, mixedHere)
+			const hit = child.kind === 'folder' ? visit(child, nameHere) : fileMatches(child, filter, query, nameHere, modeOf)
 			if (hit) {
 				keep.add(child)
 				any = true
 			}
 		}
-		// A marked folder with nothing in it still answers a search for its name.
-		if (!any && nameHere && node.children.length === 0 && passesChips(null, filter, mixedHere)) any = true
+		// A marked folder with nothing in it still answers a search for its name (no other filter can say anything of it).
+		if (!any && nameHere && node.children.length === 0 && !filter.sharing.length && !filter.device.length) any = true
 		return any
 	}
-	visit(root, false, false)
+	visit(root, false)
 	return keep
 }
 
-function fileMatches(file: FileNode, filter: Filter, query: string, nameAbove: boolean, mixed: boolean): boolean {
+function fileMatches(file: FileNode, filter: Filter, query: string, nameAbove: boolean, modeOf: (path: string) => DeviceMode): boolean {
 	if (query && !nameAbove && !file.path.toLowerCase().includes(query)) return false
-	return passesChips(file, filter, mixed)
-}
-
-function passesChips(file: FileNode | null, filter: Filter, mixed: boolean): boolean {
-	if (filter.mixed && !mixed) return false
-	if (!file) return !filter.mine && !filter.private && !filter.theirs
-	if (filter.mine && !file.mine) return false
-	if (filter.theirs && file.mine) return false
-	if (filter.private && file.status !== 'private') return false
+	if (filter.sharing.length && !filter.sharing.includes(sharingKindOf(file))) return false
+	if (filter.device.length && !filter.device.includes(modeOf(file.path))) return false
 	return true
 }
 

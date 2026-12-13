@@ -27,6 +27,7 @@ import { formatCellDisplay } from '../sheets/number-format'
 import { typedNumber } from './cell-render'
 import { borderSides, writableCode, type BorderLine, type CellBorder, type CellLook } from './cell-look'
 import type { TextStyle } from './extended'
+import { anchorClose, anchorOpen, isThreadId } from './mark-tags'
 import { parseStyleText, styleText } from './marks'
 
 /** One cell of a pasted table. */
@@ -40,6 +41,8 @@ export interface TableCell {
 	asText?: boolean
 	/** Everything a mark's rule carries: text colour, underline and the cell's look. Absent: no mark. */
 	style?: TextStyle
+	/** Thread ids of comments on the cell, written as anchors around all of it (outside the mark), first outermost. */
+	anchors?: string[]
 }
 
 /** A pasted table: rows of cells (the first the header row), every row as wide as the widest. */
@@ -470,11 +473,12 @@ function tidy(cell: TableCell) {
 }
 
 /**
- * A cell's text as a table cell: escaped (a literal `<o-1>` too, so it can't become a mark; text kept as text as
- * words, `escapeTextCell`), with its emphasis.
+ * A cell's text as a table cell: escaped (a literal `<o-1>` or `<oc-…>` too, so it can't become a mark or a
+ * comment anchor; text kept as text as words, `escapeTextCell`, which escapes every `<` before a letter), with
+ * its emphasis.
  */
 function cellMarkdown(cell: TableCell): string {
-	const text = cell.asText ? escapeTextCell(cell.text) : escapeTableCell(cell.text).replace(/<(?=\/?o-\d)/g, '\\<')
+	const text = cell.asText ? escapeTextCell(cell.text) : escapeTableCell(cell.text).replace(/<(?=\/?oc?-[a-z0-9])/g, '\\<')
 	if (!text.trim()) return ''
 	const stars = (cell.bold ? '**' : '') + (cell.italic ? '*' : '')
 	const tilde = cell.strike ? '~~' : ''
@@ -484,19 +488,22 @@ function cellMarkdown(cell: TableCell): string {
 const alignmentMarkers = { left: ':--', center: ':-:', right: '--:' } as const
 
 /**
- * The table as Markdown, each styled cell wrapped in the mark `markersFor` gives its style.
+ * The table as Markdown, each styled cell wrapped in the mark `markersFor` gives its style, and each commented
+ * cell in its comment anchors (outside the mark). Anchors need no rule, so they're written whatever
+ * `markersFor` does; an id that isn't a thread id's shape is left out.
  * @param markersFor - A style's opening and closing tags (`StyleWriter.markersFor`), which also records the rule.
  */
 export function styledTableMarkdown(table: StyledTable, markersFor: (style: TextStyle) => [string, string]): string {
-	const line = (row: TableCell[]) =>
-		`| ${row
-			.map((cell) => {
-				const content = cellMarkdown(cell)
-				if (!cell.style) return content
-				const [open, close] = markersFor(cell.style)
-				return `${open}${content}${close}`
-			})
-			.join(' | ')} |`
+	const cellText = (cell: TableCell) => {
+		let text = cellMarkdown(cell)
+		if (cell.style) {
+			const [open, close] = markersFor(cell.style)
+			text = `${open}${text}${close}`
+		}
+		for (const thread of [...(cell.anchors ?? [])].reverse()) if (isThreadId(thread)) text = `${anchorOpen(thread)}${text}${anchorClose(thread)}`
+		return text
+	}
+	const line = (row: TableCell[]) => `| ${row.map(cellText).join(' | ')} |`
 	const markers = `| ${table.align.map((a) => (a ? alignmentMarkers[a] : '---')).join(' | ')} |`
 	const [head, ...body] = table.rows
 	if (!head?.length) return ''

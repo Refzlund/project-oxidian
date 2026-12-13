@@ -11,10 +11,11 @@
 	→ NOTE: names are unique without regard to case, as formulas read them (`'budget'!A1`).
 */
 
-import type { ColorName, SheetChartData, SheetData, Spreadsheet } from './model'
+import type { CellData, ColorName, SheetChartData, SheetData, Spreadsheet } from './model'
 import { renameSheet as renameInFormula } from './engine/refs'
 import { dropSheetReferences, rewriteRangeText, withRewrittenRanges } from './relocate'
-import { sheetById } from './edit'
+import { hasContent, sheetById } from './edit'
+import { copiedComments, type CopyThread } from './comment-cells'
 
 /** Characters a sheet name can't have: they would break `![[Note#Sheet]]` links. */
 const unsafeName = /[|#^[\]\\]/
@@ -114,8 +115,14 @@ export function deleteSheet(spreadsheet: Spreadsheet, sheetId: string): Spreadsh
 	return { ...spreadsheet, sheets, cells, names, charts }
 }
 
-/** Copies a sheet with its cells, merges, sizes and charts into a new tab right after it, named `Copy of …`. */
-export function duplicateSheet(spreadsheet: Spreadsheet, sheetId: string, random?: () => number): { spreadsheet: Spreadsheet; sheetId: string } {
+/**
+ * Copies a sheet with its cells, merges, sizes and charts into a new tab right after it, named `Copy of …`.
+ * The copied cells' comments go on new threads (`copyThread`): a thread placed twice would be one
+ * conversation on two cells. Without `copyThread` they are left behind, and a cell that held nothing but
+ * comments isn't copied.
+ * @param copyThread - makes each copied comment's new thread (`comment-cells.ts`)
+ */
+export function duplicateSheet(spreadsheet: Spreadsheet, sheetId: string, random?: () => number, copyThread?: CopyThread): { spreadsheet: Spreadsheet; sheetId: string } {
 	const sheet = sheetById(spreadsheet, sheetId)
 	const copyId = newSheetId(spreadsheet, random)
 	let name = `Copy of ${sheet.name}`
@@ -127,7 +134,15 @@ export function duplicateSheet(spreadsheet: Spreadsheet, sheetId: string, random
 	ordered.splice(index + 1, 0, copy)
 	const sheets = ordered.map((s, order) => (s.order === order ? s : { ...s, order }))
 
-	const cells = [...spreadsheet.cells, ...spreadsheet.cells.filter((c) => c.sheet === sheetId).map((c) => ({ ...structuredClone(c), sheet: copyId }))]
+	const copiedCells = spreadsheet.cells
+		.filter((c) => c.sheet === sheetId)
+		.map((c): CellData => {
+			const { comments, ...copy } = structuredClone(c)
+			const copies = copyThread && copiedComments(comments, copyThread)
+			return { ...copy, sheet: copyId, ...(copies && { comments: copies }) }
+		})
+		.filter(hasContent)
+	const cells = [...spreadsheet.cells, ...copiedCells]
 	const takenCharts = new Set(spreadsheet.charts.map((c) => c.chart))
 	// Chart names are unique too (`![[Budget#Spending]]` finds one): copies are `Copy of Spending`.
 	const takenNames = new Set(spreadsheet.charts.map((c) => c.name?.trim().toLowerCase()).filter(Boolean))

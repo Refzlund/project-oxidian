@@ -3,7 +3,8 @@
 	   What a sheet takes from settings
 	──────────────────────────────
 	The plugin's settings as a spreadsheet follows them (`SheetSession.options`): the style bar's, the
-	fill handle's custom lists and languages and Flash Fill's preview, and when answers are typeset. Pure;
+	fill handle's custom lists and languages and Flash Fill's preview, when answers are typeset, and whether
+	comments are on. Pure;
 	the sheet view and sheets in notes read them (`view.ts`, `inline-sheet.ts`).
 */
 
@@ -18,6 +19,8 @@ export interface SheetOptions {
 	fill: FillSettings
 	/** When a cell's value is drawn as typeset maths (`cell-typeset.ts`): the maths "Typeset answers" setting, Never while maths is off. */
 	typesetAnswers: TypesetMode
+	/** The Comments setting: off, a sheet shows no comment UI (its buttons, menu items, Shift+F2, pins). */
+	comments: boolean
 }
 
 /** What the fill handle and Flash Fill follow. */
@@ -32,7 +35,7 @@ export interface FillSettings {
 
 /** The options before the host sets any. */
 export function defaultSheetOptions(): SheetOptions {
-	return { menusOnHover: true, showActiveStyle: true, fill: { lists: [], languages: ['en'], flashFillPreview: true }, typesetAnswers: 'needed' }
+	return { menusOnHover: true, showActiveStyle: true, fill: { lists: [], languages: ['en'], flashFillPreview: true }, typesetAnswers: 'needed', comments: true }
 }
 
 /**
@@ -72,6 +75,7 @@ export interface SheetSettingsSource {
 	wysiwyg?: { formatBarHover?: boolean; formatBarActive?: boolean }
 	spreadsheets?: { fillLists?: string; flashFillPreview?: boolean }
 	math?: { enabled?: boolean; typesetAnswers?: TypesetMode }
+	comments?: { enabled?: boolean }
 }
 
 /** The options a sheet follows, from the plugin's settings and the app's locale. */
@@ -86,6 +90,7 @@ export function sheetOptionsFrom(settings: SheetSettingsSource, locale: string |
 			flashFillPreview: settings.spreadsheets?.flashFillPreview ?? defaults.fill.flashFillPreview
 		},
 		// (The setting shows only while maths is on, as notes typeset nothing without it.)
-		typesetAnswers: settings.math?.enabled === false ? 'never' : (settings.math?.typesetAnswers ?? defaults.typesetAnswers)
+		typesetAnswers: settings.math?.enabled === false ? 'never' : (settings.math?.typesetAnswers ?? defaults.typesetAnswers),
+		comments: settings.comments?.enabled ?? defaults.comments
 	}
 }

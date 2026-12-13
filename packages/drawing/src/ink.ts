@@ -22,8 +22,13 @@ import { fitCurves, pointOn } from './curve-fit';
 	  until the pen is `outlineSize` wide, and scales the outline back.
 */
 
-/** What a stroke's width follows: the pen's pressure, its speed, and a brush pen's wander. None: even. */
-export type WidthSource = 'pressure' | 'speed' | 'varied';
+/**
+ * What a stroke's width follows: the pen's pressure, its speed, a brush pen's wander, and the way it's
+ * going (`nib`: a calligraphy pen held at 45°, broad across that slant, thin along it). None: even.
+ * → NOTE: `nib` came after the companion app's Kotlin port of this file; until it's ported there, the
+ *   app draws such strokes with their other width sources (or evenly).
+ */
+export type WidthSource = 'pressure' | 'speed' | 'varied' | 'nib';
 /** What a stroke looks like drawn: clean ink, grainy pencil, or a loose, hand-drawn double line. */
 export type Brush = 'clean' | 'pencil' | 'rough';
 
@@ -73,6 +78,7 @@ export function inkPath(points: readonly (readonly number[])[], options: InkOpti
 	let line = smoothLine(points, step);
 	if (!recorded(options.widthBy)) line = line.map(([x, y]) => [x, y, 0.5]);
 	if (options.widthBy.includes('varied')) line = varied(line, options.seed, options.size);
+	if (options.widthBy.includes('nib')) line = nibbed(line);
 
 	if (options.brush === 'rough') {
 		// Two loose passes over the line, as a quick hand would draw it.
@@ -100,6 +106,8 @@ export function inkReach(points: readonly (readonly number[])[], options: Pick<I
 	let widest = recorded(options.widthBy) ? Math.max(0.5, ...points.map((p) => p[2] ?? 0.5)) : 0.5;
 	// `varied` swells a width up to 1.9 times (`varied`), never past 1.
 	if (options.widthBy.includes('varied')) widest = Math.min(1, widest * 1.9);
+	// A nib's broad stroke is the whole pen wide (`nibbed`).
+	if (options.widthBy.includes('nib')) widest = 1;
 	return reachAtWidth(widest, options);
 }
 
@@ -448,6 +456,27 @@ function varied(line: number[][], seed: string, size: number): number[][] {
 	const along = distances(line);
 	const span = 30 + size * 4;
 	return line.map(([x, y, p], i) => [x, y, Math.min(1, Math.max(0.05, p * (0.3 + 1.6 * noise(start, along[i] / span))))]);
+}
+
+/** The slant a calligraphy nib is held at, in radians (up and to the right, as a right hand holds it). */
+const nibSlant = -Math.PI / 4;
+
+/**
+ * The line with the widths a calligraphy nib gives: broad where it goes across the nib's slant, thin where
+ * it goes along it (on top of any recorded width, which still thins or swells it). The way it goes is
+ * read over a few points either side, so a shaky hand doesn't flicker the width.
+ */
+function nibbed(line: number[][]): number[][] {
+	const reach = 3;
+	return line.map(([x, y, p], i) => {
+		const a = line[Math.max(0, i - reach)];
+		const b = line[Math.min(line.length - 1, i + reach)];
+		const dx = b[0] - a[0];
+		const dy = b[1] - a[1];
+		// (A dot, with no way it goes, is drawn broad.)
+		const across = dx || dy ? Math.abs(Math.sin(Math.atan2(dy, dx) - nibSlant)) : 1;
+		return [x, y, Math.min(1, Math.max(0.03, p * 2 * (0.05 + 0.95 * across)))];
+	});
 }
 
 /** The line moved a little to and fro, slowly along its length. */

@@ -225,10 +225,12 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(await typed(['gamma(1+3'], undefined, greek)).toEqual({ note: `${greek}$\\gamma\\left(1+3\\right)$ =`, answer: '8' })
 	})
 
-	test('an equation inside a function’s arguments', async () => {
-		const solved = await typed(['solve(x^2', 'ArrowRight', '=4,x'])
+	test('an equation inside a function’s arguments, typed straight through: `=` leaves the power first', async () => {
+		const solved = await typed(['solve(x^2=4,x'])
 		expect(solved.note).toBe('$\\operatorname{SOLVE}\\left(x^2=4,x\\right)$ =')
 		expect(solved.answer).toBe('-2, 2')
+		// → out of the power first, as before, comes to the same.
+		expect(await typed(['solve(x^2', 'ArrowRight', '=4,x'])).toEqual(solved)
 	}, 20_000)
 
 	test('the palette’s functions, their boxes filled in', async () => {
@@ -242,24 +244,59 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(summed).toEqual({ note: '$\\operatorname{SUMOF}\\left(k,k,1,4\\right)$ =', answer: '10' })
 	}, 20_000)
 
-	test('a unit typed last, the formula then left by →, by a click elsewhere, or after a space', async () => {
-		// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
-		// Escape leaves the formula; a one-letter unit after the keyword ended by a space leaves no text after it.
-		const drawing = [escapeLeavesField.of(true)]
-		for (const [steps, note, answer, extra] of [
-			[['2 in in cm', 'ArrowRight'], '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', '5.08 cm', []],
-			[['5 km+3 km', 'ArrowRight'], '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', '8 km', []],
-			[['2 in in cm', 'Escape'], '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', '5.08 cm', drawing],
-			[['5 km to m '], '$5\\,\\mathrm{km}\\text{ to }\\mathrm{m}$ =', '5000 m', []],
-			[['5 km in m', 'ArrowRight'], '$5\\,\\mathrm{km}\\text{ in }\\mathrm{m}$ =', '5000 m', []]
-		] as const) {
-			const found = await typed([...steps], undefined, '', [...extra])
-			expect([steps.join(' · '), found]).toEqual([steps.join(' · '), { note, answer }])
-		}
+	test('a function written by name answers in its own unknown below an assignment of that letter, as the templates do', async () => {
+		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
+		const latexOf = (name: string) => functions.find((entry) => entry.name === name)!.latex
+		const above = '$x = 2\n\n'
+		const solved = await typed(['x^2', 'ArrowRight', '=9', 'Tab', 'x'], latexOf('Solve'), above)
+		expect(solved).toEqual({ note: `${above}$\\operatorname{SOLVE}\\left(x^2=9,x\\right)$ =`, answer: '-3, 3' })
+		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('Derivative of'), above)
+		expect(derived).toEqual({ note: `${above}$\\operatorname{D}\\left(x^3,x\\right)$ =`, answer: '3 \\cdot x^{2}' })
+		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('Antiderivative'), above)
+		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\frac{x^{3}}{3}' })
+	}, 20_000)
+
+	// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
+	// Escape leaves the formula; a one-letter unit after the keyword ended by a space leaves no text after it.
+	// One test each, so a failure names its case. (Each waits for its answer: a wrong one takes over 5 s.)
+	for (const [steps, leaving, note, answer] of [
+		[['2 in in cm', 'ArrowRight'], '→', '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', '5.08 cm'],
+		[['5 km+3 km', 'ArrowRight'], '→', '$5\\,\\mathrm{km}+3\\,\\mathrm{km}$ =', '8 km'],
+		[['2 in in cm', 'Escape'], 'Escape in a drawing', '$2\\,\\mathrm{in}\\text{ in }\\mathrm{cm}$ =', '5.08 cm'],
+		[['5 km to m '], 'a space, then nothing', '$5\\,\\mathrm{km}\\text{ to }\\mathrm{m}$ =', '5000 m'],
+		[['5 km in m', 'ArrowRight'], '→', '$5\\,\\mathrm{km}\\text{ in }\\mathrm{m}$ =', '5000 m']
+	] as const) {
+		test(`a unit typed last (\`${steps[0]}\`), the formula then left by ${leaving}`, async () => {
+			const drawing = leaving === 'Escape in a drawing' ? [escapeLeavesField.of(true)] : []
+			expect(await typed([...steps], undefined, '', drawing)).toEqual({ note, answer })
+		}, 20_000)
+	}
+
+	test('a unit typed last, the formula then left by a click elsewhere', async () => {
 		const clicked = await typed(['5 km to mi', 'focusout'])
 		expect(clicked.note).toBe('$5\\,\\mathrm{km}\\text{ to }\\mathrm{mi}$ =')
 		expect(clicked.answer).toMatch(/^3\.10\d* mi$/)
-		// A speed: `km/h` can't be typed as one unit (`/` makes a fraction), but its one-word names can.
+	}, 20_000)
+
+	test('a speed typed with its units’ slash, `100 km/h`, is written as the units over a slash', async () => {
+		const view = note('$x$| =')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.executeCommand('selectAll')
+		await keyInField(field, 'Backspace')
+		await typeInField(field, '100 km/h to mph ')
+		expect(view.state.doc.toString()).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
+	})
+
+	test('… and answered: 100 km/h is 62.13 mph, and a speed converts to m/s', async () => {
+		const speed = await typed(['100 km/h to mph '])
+		expect(speed.note).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
+		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
+		const toMetres = await typed(['36 kmh to m/s '])
+		expect(toMetres).toEqual({ note: '$36\\,\\mathrm{kmh}\\text{ to }\\mathrm{m}/\\mathrm{s}$ =', answer: '10 m/s' })
+	}, 20_000)
+
+	test('a speed by its one-word name too (`kmh`, `kph`, `mph`)', async () => {
 		const speed = await typed(['100 kmh to mph', 'ArrowRight'])
 		expect(speed.note).toBe('$100\\,\\mathrm{kmh}\\text{ to }\\mathrm{mph}$ =')
 		expect(speed.answer).toMatch(/^62\.13\d* mph$/)

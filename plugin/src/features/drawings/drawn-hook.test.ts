@@ -15,7 +15,8 @@ test("only the pen's lift asks the host to reshape a stroke drawn", async () => 
 	expect(asks).toHaveLength(2)
 	const line = source.slice(source.lastIndexOf('\n', asks[0].index) + 1, source.indexOf('\n', asks[0].index))
 	expect(line.trim()).toBe('commit([...elements, hostCreated(host.drawn ? host.drawn(stroke) : stroke)])')
-	// The pastes and duplicates go through `created` alone.
-	expect(source).toMatch(/copies\(selectionWithIdeas\(\), 20, 20\)\.map\(hostCreated\)/)
-	expect(source).toMatch(/copies\(pasted, 20, 20\)\)\.map\(hostCreated\)/)
+	// The pastes and duplicates go through `created` alone (with the comment pins they carry, when they carry any).
+	expect(source).toMatch(/\(copied\?\.elements \?\? copies\(source, 20, 20\)\)\.map\(hostCreated\)/)
+	expect(source).toMatch(/const source = selectionWithIdeas\(\)/)
+	expect(source).toMatch(/\(copied\?\.elements \?\? copies\(pasted, dx, dy\)\)\.map\(hostCreated\)/)
 })

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { LIMITS } from '@oxidian/protocol'
 import { downloadedNotice, marksCss, quietLabel, QUIET_DAY_CHOICES } from './on-demand-words'
 
 describe('on demand marks', () => {
@@ -25,8 +26,8 @@ describe('on demand marks', () => {
 
 describe('on demand words', () => {
 	test('quiet-period choices stay within what the engine takes', () => {
-		expect(QUIET_DAY_CHOICES.every((d) => d >= 0 && d <= 90)).toBe(true)
-		expect(QUIET_DAY_CHOICES).toContain(7)
+		expect(QUIET_DAY_CHOICES.every((d) => d >= 0 && d <= LIMITS.demandDaysMax)).toBe(true)
+		expect(QUIET_DAY_CHOICES).toContain(LIMITS.demandDays)
 		expect(quietLabel(0)).toBe('Never')
 		expect(quietLabel(1)).toBe('After 1 day')
 		expect(quietLabel(7)).toBe('After 7 days')

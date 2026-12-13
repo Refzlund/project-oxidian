@@ -10,7 +10,10 @@ import { settle, useTestDom, window } from './test-dom'
 useTestDom()
 const { configureTyping, conversionChoices, fractionConversion, inlineShortcuts, switchConversion, wordPause } = await import('./conversions')
 const { refocusField } = await import('./field-widget')
-const { body, editor, fieldsOf, keyInField, keyInNote, runtime, sinkOf, typeInField } = await import('./test-editor')
+const { escapeLeavesField } = await import('./escape-leaves-field')
+const { insertIntoField } = await import('./insert-maths')
+const { paletteGroups } = await import('./palette/palette-items')
+const { body, editor, fieldsOf, keyInField, keyInNote, pressInField, runtime, shown, sinkOf, typeInField } = await import('./test-editor')
 type Field = import('./test-editor').Field
 
 /**
@@ -110,6 +113,51 @@ describe('typing in a field', () => {
 		expect(await typed('x^2+1')).toBe('x^{2+1}')
 		expect(await typed('(a+b)^2')).toBe('\\left(a+b\\right)^2')
 		expect(await typed('x_1')).toBe('x_1')
+	})
+
+	test('`=`, `<`, `>`, `,` and `)` typed straight on in a power or a subscript leave it first; other keys stay in it', async () => {
+		expect(await typed('x^2=4')).toBe('x^2=4')
+		expect(await typed('x_1=3')).toBe('x_1=3')
+		expect(await typed('a^2<b')).toBe('a^2<b')
+		expect(await typed('a^2>b')).toBe('a^2>b')
+		// MathLive's combining operators still form after the power: `>=` is ≥.
+		expect(await typed('a^2>=b')).toBe('a^2\\ge b')
+		expect(await typed('f(x^2,y)')).toBe('f\\left(x^2,y\\right)')
+		// `)` closes the bracket the power is in; a bracket opened in the power closes there.
+		expect(await typed('solve(x^2=4,x)')).toBe('\\operatorname{SOLVE}\\left(x^2=4,x\\right)')
+		expect(await typed('x^(a+b)=2')).toBe('x^{\\left(a+b\\right)}=2')
+		// Every power the caret is in, nested ones too; `+` goes on in the power, as before.
+		expect(await typed('e^x^2=1')).toBe('e^{x^2}=1')
+		expect(await typed('x^n+1=0')).toBe('x^{n+1}=0')
+	})
+
+	test('the bounds of ∑, ∏ and ∫ aren’t a power: `=` and `,` stay in them', async () => {
+		expect(await typed('sum k=1')).toBe('\\sum_{k=1}^{\\placeholder{}}\\placeholder{}')
+		expect(await typed('prod k=1')).toBe('\\prod_{k=1}^{\\placeholder{}}\\placeholder{}')
+		// The palette's template, its lower bound typed into.
+		const field = await fieldWith()
+		insertIntoField(field, paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Sum')!.latex)
+		await typeInField(field, 'k=1')
+		expect(field.getValue('latex')).toMatch(/^\\sum_\{k=1\}/)
+		field.remove()
+	})
+
+	test('a power keeps them when nothing was typed into it yet, or the caret was put there (an arrow key, a press)', async () => {
+		expect(await typed('x^=1')).toBe('x^{=1}')
+		const arrows = await fieldWith()
+		await typeInField(arrows, 'x^2')
+		await keyInField(arrows, 'ArrowLeft')
+		await keyInField(arrows, 'ArrowRight')
+		await typeInField(arrows, '=1')
+		expect(arrows.getValue('latex')).toBe('x^{2=1}')
+		arrows.remove()
+		const pressed = await fieldWith()
+		await typeInField(pressed, 'x^2=1')
+		// Right after the `2`, in the power.
+		pressAt(pressed, 3)
+		await typeInField(pressed, ',3')
+		expect(pressed.getValue('latex')).toBe('x^{2,3}=1')
+		pressed.remove()
 	})
 
 	test('a word becomes its symbol or template at a word boundary, only as a whole word', async () => {
@@ -412,6 +460,30 @@ describe('typing in a field', () => {
 		expect(await typed('2 in ')).toBe('2\\,\\mathrm{in}')
 	})
 
+	test('`/` right after a quantity’s unit is a plain slash, and the unit after it is what the first is per', async () => {
+		expect(await typed('100 km/h ')).toBe('100\\,\\mathrm{km}/\\mathrm{h}')
+		expect(await typed('9.8 m/s^2')).toBe('9.8\\,\\mathrm{m}/\\mathrm{s}^2')
+		expect(await typed('3 kg/m^3 ')).toBe('3\\,\\mathrm{kg}/\\mathrm{m}^3')
+		// A unit's power typed straight on ends at the slash; any other power keeps its fraction.
+		expect(await typed('3 m^2/s ')).toBe('3\\,\\mathrm{m}^2/\\mathrm{s}')
+		expect(await typed('x^2/3')).toBe('x^{\\frac23}')
+		expect(await typed('1 m/s/s ')).toBe('1\\,\\mathrm{m}/\\mathrm{s}/\\mathrm{s}')
+		// The keyword after it, and a unit fraction as the unit converted to.
+		expect(await typed('100 km/h to mph ')).toBe('100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}')
+		expect(await typed('100 kmh to m/s ')).toBe('100\\,\\mathrm{kmh}\\text{ to }\\mathrm{m}/\\mathrm{s}')
+		// Left by an arrow, the unit ends as any word does.
+		const left = await fieldWith()
+		await typeInField(left, '100 km/h')
+		await keyInField(left, 'ArrowRight')
+		expect(left.getValue('latex')).toBe('100\\,\\mathrm{km}/\\mathrm{h}')
+		left.remove()
+		// After anything but a unit, `/` is MathLive's fraction; after a unit, what isn't one stays letters.
+		expect(await typed('1/2')).toBe('\\frac12')
+		expect(await typed('x/2')).toBe('\\frac{x}{2}')
+		expect(await typed('5 km/2')).toBe('5\\,\\mathrm{km}/2')
+		expect(await typed('5 km/x+')).toBe('5\\,\\mathrm{km}/x+')
+	})
+
 	test('a variable assigned above wins over a function, a unit or the keyword of its name', async () => {
 		expect(await typed('rate(1+n', [], ['rate'])).toBe('\\oxidianName{rate}\\left(1+n\\right)')
 		expect(await typed('5 km+', [], ['km'])).toBe('5\\oxidianName{km}+')
@@ -591,10 +663,14 @@ describe('typing in a field', () => {
 		backed.remove()
 	})
 
-	test('the pause converts no function, unit or keyword, and the key after it still can', async () => {
+	test('the pause converts no function, unit or keyword, nor `sum` or `int` (`(` may come next), and the key after it still can', async () => {
 		for (const [before, paused, after, latex] of [
 			['5 km', '5km', ' ', '5\\,\\mathrm{km}'],
 			['max', 'max', '(1', '\\operatorname{MAX}\\left(1\\right)'],
+			['sum', 'sum', '(1', '\\operatorname{SUM}\\left(1\\right)'],
+			['int', 'int', '(1', '\\operatorname{INT}\\left(1\\right)'],
+			['sum', 'sum', ' k', '\\sum_{k}^{\\placeholder{}}\\placeholder{}'],
+			['int', 'int', ' 0', '\\int_0^{\\placeholder{}}\\placeholder{}\\,\\mathrm{d}\\placeholder{}'],
 			['5 km in', '5\\,\\mathrm{km}in', ' mi ', '5\\,\\mathrm{km}\\text{ in }\\mathrm{mi}'],
 			['5 d', '5d', 'ay ', '5\\,\\mathrm{day}']
 		]) {
@@ -705,6 +781,26 @@ describe('in a note', () => {
 		remove = runtime.configureField((field) => configureTyping(field, new Set()))
 	})
 	afterAll(() => remove())
+
+	test('Escape that leaves the field (a drawing’s text) ends the last word, and writes it, before the note has the focus', async () => {
+		// The focus leaving sends the field its `focusout`, which ends a word and writes the field too; held back
+		// here, as when the focus wasn't in the field, so only the key can.
+		const doc = window.document as unknown as Document
+		const held = (event: Event) => event.stopPropagation()
+		doc.addEventListener('focusout', held, true)
+		try {
+			const view = editor('Area $5$| now', { before: [escapeLeavesField.of(true)] })
+			keyInNote(view, 'ArrowLeft')
+			const [field] = fieldsOf(view)
+			await typeInField(field, ' km')
+			// Nothing waited for: the unit is in the note as the cursor lands after the formula.
+			pressInField(field, 'Escape')
+			expect(shown(view)).toBe('Area $5\\,\\mathrm{km}$| now')
+			view.destroy()
+		} finally {
+			doc.removeEventListener('focusout', held, true)
+		}
+	})
 
 	test('Backspace right after a word’s conversion gives the letters back, and typing goes on after them', async () => {
 		const view = editor('Area $x$| now')

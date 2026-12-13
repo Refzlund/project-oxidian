@@ -124,3 +124,37 @@ describe('how far a stroke\'s ink reaches from its line (what the eraser measure
 		}
 	});
 });
+
+describe('a calligraphy nib: broad across its slant, thin along it', () => {
+	/** A straight stroke from (0, 0) along (dx, dy), in eleven points. */
+	const along = (dx: number, dy: number) => Array.from({ length: 11 }, (_, i) => [(dx * i) / 10, (dy * i) / 10, 0.5]);
+	/** How thick the outline is across a stroke going along (dx, dy): its spread along the stroke's normal. */
+	function across(d: string, dx: number, dy: number): number {
+		const n = Math.hypot(dx, dy);
+		const spread = pointsOf(d).map(([x, y]) => (x * -dy + y * dx) / n);
+		return Math.max(...spread) - Math.min(...spread);
+	}
+	const pen = 8;
+	const draw = (dx: number, dy: number, widthBy: ('nib' | 'pressure')[]) => inkPath(along(dx, dy), { size: pen, widthBy, brush: 'clean', seed: 's' });
+
+	test('down to the right (across a nib held up to the right) is broad; up to the right is thin', () => {
+		const broad = across(draw(100, 100, ['nib']), 100, 100);
+		const thin = across(draw(100, -100, ['nib']), 100, -100);
+		expect(broad / thin).toBeGreaterThan(2.5);
+		// The broad stroke is wider than the pen's even width; the thin one narrower.
+		expect(broad).toBeGreaterThan(pen);
+		expect(thin).toBeLessThan(pen * 0.6);
+	});
+
+	test('the reach the eraser measures covers the broadest nib stroke', () => {
+		const broad = across(draw(100, 100, ['nib']), 100, 100);
+		// (Within the outline's rounding: its numbers are written to two decimals.)
+		expect(inkReach(along(100, 100), { size: pen, widthBy: ['nib'], brush: 'clean' }) * 2).toBeGreaterThanOrEqual(broad - 0.05);
+	});
+
+	test('without the nib, the way a stroke goes changes nothing', () => {
+		const a = across(draw(100, 100, []), 100, 100);
+		const b = across(draw(100, -100, []), 100, -100);
+		expect(a).toBeCloseTo(b, 1);
+	});
+});

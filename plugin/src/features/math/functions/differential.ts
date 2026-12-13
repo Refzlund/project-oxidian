@@ -51,7 +51,7 @@ import { symbolic, type CallRule } from '../symbolic/from-tree'
 import { crossesToNerdamer, writeProblem } from '../symbolic/nerdamer-syntax'
 import { linearForm, linearSolution, satisfies, type EquationFunction } from '../symbolic/linear-ode'
 import { exactLiterals } from './exactly'
-import { formulaOf, numberOf, runSearch, variablesArgument, type Search } from './formula-of'
+import { formulaOf, numberOf, ownBinder, runSearch, variablesArgument, type Search } from './formula-of'
 import { checkLinear, derivativeName, readOdeSystem, reads, systemFunction, type OdeSystem } from './ode-system'
 
 /** The most rows (intervals) an ODE table may have. */
@@ -223,11 +223,7 @@ function firstOrderJob(system: OdeSystem, unknown: string, variable: string, bin
 	const slope = derivativeName(unknown, 1)
 	const own = new Set([variable, unknown, slope])
 	// The equation's own names stay unknowns whatever a note assigns above the call.
-	const ownBind: Binder = {
-		variable: (name) => (own.has(name) ? undefined : bind.variable(name)),
-		value: (node) => bind.value(node),
-		exactly: (node) => bind.exactly(node)
-	}
+	const ownBind = ownBinder(bind, [...own])
 	const [equation] = system.equations
 	const tree = symbolic(exactLiterals(equation.tree), ownBind, symbolicCalls)
 	if (isCellError(tree)) return tree

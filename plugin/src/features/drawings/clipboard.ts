@@ -1,9 +1,10 @@
 import { chartBlock } from '../charts/block-source'
 import { calloutWithSource } from '../pdf/core/source'
 import { plotBlock } from '../plots/plot-source'
-import { fromClipboard, insideFrame, toClipboard } from './edit'
+import { canvasElements, commentsFromClipboard, fromClipboard, insideFrame, toClipboard, type ClipboardComments } from './edit'
 import { boundsOf, contains } from './geometry'
 import { withoutFormatting } from './format'
+import { embedMarkdown, isWebSrc } from './embed'
 import { isEmoji } from './icon-search'
 import { mindOf, mindTrees, type MindTree } from './mindmap'
 import { isChart, isPath, isPdf, isPlot, isQuote, isStroke, type BoxElement, type DrawingElement } from './model'
@@ -49,9 +50,11 @@ const sameRow = 12
 
 /**
  * The elements as Markdown for a note, in reading order (top to bottom, then left to right), separated
- * by blank lines. Empty when none of them has any.
+ * by blank lines. Empty when none of them has any. Comment pins bring nothing: a drawing pasted into a
+ * note (or a sheet) brings no comments along.
  */
-export function elementsAsMarkdown(elements: readonly DrawingElement[], links: MarkdownLinks): string {
+export function elementsAsMarkdown(all: readonly DrawingElement[], links: MarkdownLinks): string {
+	const elements = canvasElements(all)
 	const pieces: Piece[] = []
 	const covered = new Set<string>()
 
@@ -93,6 +96,15 @@ function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
 	if (isChart(el)) return chartBlock(el.chart)
 	if (isPlot(el)) return typeof el.plot === 'string' ? plotBlock(el.plot) : ''
 	if (el.type === 'image') return typeof el.src === 'string' && el.src ? links.embed(el.src) : ''
+	// An embed: its note or block embedded the same way (`![[Note#^id|caption]]`); a video Obsidian embeds in
+	// notes too as `![caption](url)`; any other site as its link (a note would draw `![](…)` as a broken picture).
+	if (el.type === 'embed') {
+		if (typeof el.src !== 'string' || !el.src) return ''
+		const embed = { src: el.src, caption: typeof el.caption === 'string' ? el.caption : undefined }
+		if (!isWebSrc(el.src) || notesEmbed(el.src)) return embedMarkdown(embed)
+		const caption = embed.caption?.replace(/[\[\]\n]/g, ' ').trim()
+		return caption ? `[${caption}](${el.src.trim()})` : el.src.trim()
+	}
 	if (el.type === 'icon') return typeof el.icon === 'string' && isEmoji(el.icon) ? el.icon : ''
 	// A PDF's parts as *Copy quote* and a region's embed write them, their links as they were pasted (a vault's
 	// Markdown links stay Markdown links): the source is what a quote exists to keep, and the same text pastes
@@ -137,17 +149,19 @@ function oneLine(text: string): string {
 /** The elements' own clipboard type, beside the Markdown, which only drawings read. */
 export const drawingClipboardType = 'application/x-oxidian-drawing'
 
-/** The last copy: the text put on the clipboard (line endings evened out), and the elements it was made from. */
-let lastCopy: { text: string; elements: readonly DrawingElement[] } | null = null
+/** The last copy: the text put on the clipboard (line endings evened out), the elements it was made from, and their comments. */
+let lastCopy: { text: string; elements: readonly DrawingElement[]; comments: ClipboardComments | null } | null = null
 
 /**
  * The clipboard text for copied elements, remembered so pasting it into a drawing gives the elements
  * back. Their Markdown; where they have none (shapes, ink), the drawing's own form of them, which only
- * drawings read.
+ * drawings read. Comment pins are left out of both; `comments` (the pins on them, with their threads'
+ * lines) are remembered with the copy, for a paste into a drawing that only gets the text back.
  */
-export function copyText(elements: readonly DrawingElement[], links: MarkdownLinks): string {
-	const text = elementsAsMarkdown(elements, links) || toClipboard(elements)
-	lastCopy = { text: evenLines(text), elements }
+export function copyText(all: readonly DrawingElement[], links: MarkdownLinks, comments?: ClipboardComments): string {
+	const elements = canvasElements(all)
+	const text = elementsAsMarkdown(elements, links) || toClipboard(elements, comments)
+	lastCopy = { text: evenLines(text), elements, comments: comments?.pins.length ? comments : null }
 	return text
 }
 
@@ -163,6 +177,30 @@ export function pastedFrom(text: string, own?: string): DrawingElement[] | null 
 	return fromClipboard(text)
 }
 
+/** The comments the same paste carries (`pastedFrom`'s elements' pins and their threads' lines), or null. */
+export function pastedComments(text: string, own?: string): ClipboardComments | null {
+	if (own && fromClipboard(own)) return commentsFromClipboard(own)
+	if (lastCopy && text && evenLines(text) === lastCopy.text) return lastCopy.comments
+	return commentsFromClipboard(text)
+}
+
+/** The cuts pasted once already (by their token), in any drawing: a second paste of the same cut copies. */
+const pastedCuts = new Set<string>()
+
+/**
+ * @description Which of a paste's comment threads keep their ids (Docs/Comments (design).md → Cut and copy): on
+ *   a cut's first paste, every thread not already anchored where it's pasted (in the same drawing, that's the
+ *   thread moving); on a copy, or a cut pasted before, none. Records the cut as pasted.
+ * @param anchored - the threads anchored in the file pasted into
+ * @returns undefined when every thread is copied
+ */
+export function keptByPaste(comments: ClipboardComments, anchored: ReadonlySet<string>): ((thread: string) => boolean) | undefined {
+	const cut = comments.cut
+	if (!cut || pastedCuts.has(cut.token)) return undefined
+	pastedCuts.add(cut.token)
+	return (thread) => !anchored.has(thread)
+}
+
 /** Text with `\r\n` (and lone `\r`) line endings as `\n`, and no line breaks at the end. */
 const evenLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
 
@@ -173,4 +211,15 @@ const evenLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+$/,
 export function textSelectedIn(el: Node | null | undefined, selection: Selection | null): boolean {
 	if (!el || !selection || selection.isCollapsed || !selection.rangeCount) return false
 	return el.contains(selection.getRangeAt(0).commonAncestorContainer)
+}
+
+/** Web addresses a note embeds itself when written `![](url)`: YouTube's and X's (Obsidian 1.15). */
+function notesEmbed(src: string): boolean {
+	try {
+		const host = new URL(src.trim()).hostname.replace(/^(www|m)\./, '')
+		return ['youtube.com', 'youtu.be', 'twitter.com', 'x.com'].includes(host)
+	} catch {
+		// (Recovered: an address the browser can't read isn't one a note would embed.)
+		return false
+	}
 }

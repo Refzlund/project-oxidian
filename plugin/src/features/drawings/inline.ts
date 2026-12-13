@@ -14,11 +14,18 @@ import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } f
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
 import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
-import { draggedImages, imageUrl, pickImage, saveImage } from './media'
+import { draggedImages, draggedNotes, imageUrl, pickImage, saveImage } from './media'
+import { askMermaid, askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from './embed-host'
 import { pickIcon } from './icon-picker'
-import { drawingViewType } from './view'
+import { drawingViewType } from './view-type'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { chartContextFor, findSheetChart } from './chart-host'
+import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
+import { confirmChoice } from '../../shared/confirm-choice'
+import { DrawingCommentHost } from './comment-host'
+import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
+import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
@@ -37,6 +44,33 @@ interface Source {
 	moveToNote?(drawing: ParsedDrawing): Promise<void>
 	/** The drawing is a note of its own (embeds), whose properties can be edited on it. */
 	ownNote?: boolean
+	/**
+	 * Where the drawing's comment threads are written (the note holding the comments section: the drawing
+	 * note of an embed, the note around a block). Without it, the editor here shows no comments.
+	 */
+	comments?: InlineComments
+	/** What the comments pane is remembered by (the embed's or block's `Component`). */
+	owner?: object
+}
+
+/** How an in-place drawing writes its comments into the note holding them. */
+interface InlineComments {
+	/** That note's text, as last read or written. */
+	text(): string
+	/** Why comments can't be written there now, or null. */
+	cannotWrite(): string | null
+	/**
+	 * Applies section edits to the note, worked out against its text then.
+	 * @throws when the note can't be written
+	 */
+	write(section: (text: string) => readonly Edit[]): Promise<void>
+	/**
+	 * A block in a note: writes the drawing as it is now (a pin just added or taken away) and the thread's
+	 * section edits into the note as ONE undo step, then is drawn anew editing, the thread's card open
+	 * (`block-redraw.ts`). Absent for an embed, which saves its drawing note as it goes.
+	 * @throws when the note can't be written; nothing is written then
+	 */
+	writeWithBlock?(drawing: ParsedDrawing, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<void>
 }
 
 /**
@@ -59,6 +93,10 @@ export class InlineDrawing {
 	#toolbar: HTMLElement
 	#scope: Scope
 	#scopePushed = false
+	/** Who follows the note's text for its comments section (`comment-host.ts`). */
+	#textListeners = new Set<() => void>()
+	/** This drawing's comments host, when it shows comments. */
+	#comments: DrawingCommentHost | null = null
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -94,7 +132,7 @@ export class InlineDrawing {
 		// Where Obsidian keeps the open preview, so hovering again doesn't stack a second one.
 		const hoverParent: { hoverPopover: unknown } = { hoverPopover: null }
 		const host: DrawingHost = {
-			renderText: (el, text, id) => renderDrawingText(plugin.app, plugin, service, el, text, id, source.path, this.#session.values),
+			renderText: (el, text, id, edit) => renderDrawingText(plugin.app, plugin, service, el, text, id, source.path, this.#session.values, edit),
 			createTextEditor: (el, options) => createTextEditor(plugin.app, el, { ...options, sourcePath: source.path }),
 			plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(plugin.settings.data)),
 			imageUrl: (src) => imageUrl(plugin.app, src, source.path),
@@ -102,6 +140,16 @@ export class InlineDrawing {
 			pickImage: () => pickImage(plugin.app),
 			pickIcon: () => pickIcon(plugin.app),
 			draggedImages: () => draggedImages(plugin.app),
+			draggedNotes: () => draggedNotes(plugin.app, source.path),
+			renderEmbed: (el, link) => renderVaultEmbed(plugin.app, el, link, source.path),
+			pickEmbed: () => pickEmbedTarget(plugin.app, source.path),
+			askWebAddress: (initial) => askWebAddress(plugin.app, initial),
+			askMermaid: (initial) => askMermaid(plugin.app, initial),
+			askName: (title, initial, options) => askName(plugin.app, title, initial, options),
+			saveBrushes: (brushes) => {
+				plugin.settings.data.drawings.brushes = brushes
+				plugin.settings.changed()
+			},
 			sheetChart: (note, name) => findSheetChart(plugin.app, note, name, source.path),
 			openLink: (href, newTab) => openLink(plugin.app, href, source.path, newTab),
 			embedLink: (path) => embedLink(plugin.app, path, source.path),
@@ -111,6 +159,13 @@ export class InlineDrawing {
 			done: () => void this.done()
 		}
 		if (source.moveToNote) host.moveToNote = () => void this.#moveToNote()
+		// Comments show while editing in place (a picture embed shows no pins: the overlay is the editor's).
+		if (plugin.comments && source.comments) {
+			const comments = this.#commentsHost(source.comments, source.owner ?? this)
+			this.#comments = comments
+			host.overlay = comments
+			host.comments = comments
+		}
 		if (source.ownNote) {
 			const app = plugin.app
 			host.renderProperties = (el) => renderProperties(app, el, source.path, [drawingProperty])
@@ -179,6 +234,7 @@ export class InlineDrawing {
 			this.#session.drawing = loaded.drawing
 		}
 		if (settled) this.#base = loaded.drawing
+		this.#textChanged()
 		const values = valuesFor(this.plugin, this.service, loaded.noteText, this.source.path, loaded.blockFrom)
 		this.#session.values = values
 		this.#session.chartContext = chartContextFor(this.plugin.app, this.service, this.source.path, loaded.noteText, values, loaded.blockFrom)
@@ -218,6 +274,82 @@ export class InlineDrawing {
 		if (this.#dirty) void this.#save(true)
 		this.#unmount?.()
 		this.#unmount = null
+	}
+
+	/** This drawing's comments host, writing through `comments` (`comment-host.ts`). */
+	#commentsHost(comments: InlineComments, owner: object): DrawingCommentHost {
+		const app = this.plugin.app
+		return new DrawingCommentHost({
+			ui: this.plugin.comments,
+			owner,
+			path: () => this.source.path,
+			session: () => this.#session,
+			confirm: (message, action) => confirmChoice(app, { title: 'Delete comment pin', message, confirm: action }),
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			writer: {
+				text: () => comments.text(),
+				cannotWrite: () => comments.cannotWrite(),
+				write: async (section, block, anchor) => {
+					const reason = comments.cannotWrite()
+					if (reason) throw new Error(reason)
+					// (Never into sync's placeholder of the note: the pin's save below writes it on disk too.)
+					await ensureWholeOnDevice(this.plugin, this.source.path)
+					if (block && anchor && comments.writeWithBlock) {
+						await this.#writeWithBlock(comments.writeWithBlock, section, block, anchor)
+						return
+					}
+					// The pin (an undo step in the editor). An embed saves its drawing now, before the lines.
+					block?.()
+					if (this.source.saveWhileEditing && this.#dirty) {
+						this.#saveSoon.cancel()
+						await this.#save(false)
+						if (this.#dirty) throw new Error('the drawing could not be saved')
+					}
+					await comments.write(section)
+					this.#textChanged()
+				},
+				onText: (changed) => {
+					this.#textListeners.add(changed)
+					return () => this.#textListeners.delete(changed)
+				}
+			}
+		})
+	}
+
+	/**
+	 * A block's new or deleted thread: the pin (an undo step in the editor here), then the drawing as it is now
+	 * and the thread's lines into the note as one undo step there. What was drawn here since the last save goes
+	 * with it, as Done would save it.
+	 */
+	async #writeWithBlock(write: NonNullable<InlineComments['writeWithBlock']>, section: (text: string) => readonly Edit[], block: () => void, anchor: { kind: 'add' | 'remove'; thread: string }) {
+		this.#saveSoon.cancel()
+		block()
+		const drawing = this.#session.drawing
+		// (Saved by this write: the block is destroyed while it lands, and must not save again on its way out.)
+		this.#dirty = false
+		this.#saves++
+		try {
+			await write(drawing, section, anchor)
+		} catch (error) {
+			this.#dirty = true
+			throw error
+		}
+		this.#base = drawing
+		this.#textChanged()
+	}
+
+	/**
+	 * Goes on after a block was drawn anew for its comment (`block-redraw.ts`): editing in place, and the
+	 * thread's card open to reply.
+	 */
+	async resume(thread: string | null) {
+		await this.edit()
+		if (thread) this.#comments?.openToReply(thread)
+	}
+
+	/** The note's text changed: what follows its comments section reads it again. */
+	#textChanged() {
+		for (const changed of [...this.#textListeners]) changed()
 	}
 
 	#pushScope() {
@@ -291,6 +423,8 @@ export class DrawingEmbed extends Component {
 	containerEl: HTMLElement
 	#inline: InlineDrawing | null = null
 	#written: string | null = null
+	/** The drawing note's text as last read or written, for its comments. */
+	#text = ''
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -322,14 +456,29 @@ export class DrawingEmbed extends Component {
 					load: async () => {
 						if (!app.vault.getFileByPath(this.file.path)) return null
 						const text = await app.vault.cachedRead(this.file)
+						this.#text = text
 						return { drawing: readDrawingNote(text).drawing, noteText: text }
+					},
+					owner: this,
+					comments: {
+						text: () => this.#text,
+						cannotWrite: () => {
+							// (`writeDrawingNote` drops everything after an unclosed block, the comments section with it.)
+							if (findDrawingBlocks(this.#text)[0]?.closed === false) return unclosedBlockReason('drawing')
+							if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
+							return noteEditorRefusal(app, this.file.path)
+						},
+						// Through the drawing note's editor when it is also open as Markdown, outside its undo (`comments/hosts/note-comments.ts`).
+						write: async (section) => {
+							this.#text = this.#written = await writeNoteComments(this.plugin, this.file.path, section)
+						}
 					},
 					// Merged with what's on disk now, so a change made elsewhere meanwhile (sync, another pane) stays.
 					save: async (drawing, base) => {
 						let saved: ParsedDrawing = drawing
 						await app.vault.process(this.file, (text) => {
 							saved = mergeDrawings(base, drawing, readDrawingNote(text).drawing).drawing
-							return (this.#written = writeDrawingNote(text, saved))
+							return (this.#text = this.#written = writeDrawingNote(text, saved))
 						})
 						return serializeDrawing(saved) === serializeDrawing(drawing) ? drawing : saved
 					}
@@ -365,6 +514,8 @@ export class DrawingEmbed extends Component {
 export class BlockDrawing extends MarkdownRenderChild {
 	#inline: InlineDrawing
 	#source: string
+	/** The note's text as last read or written, for its comments (a block's threads are the note's). */
+	#text = ''
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -381,6 +532,7 @@ export class BlockDrawing extends MarkdownRenderChild {
 			load: async () => {
 				const text = await this.#noteText()
 				const drawing = parseDrawing(this.#source)
+				this.#text = text ?? ''
 				if (text === null) return { drawing, noteText: drawingBlock(drawing) }
 				const block = this.#locate(text)
 				return { drawing, noteText: text, blockFrom: block?.from }
@@ -391,12 +543,51 @@ export class BlockDrawing extends MarkdownRenderChild {
 				if (text !== null && this.#locate(text)) return null
 				return 'this drawing is inside a callout, quote or list, so it can\u2019t be saved back here. Move it out of there (or into a drawing note) to edit it.'
 			},
-			moveToNote: (drawing) => this.#moveToNote(drawing)
+			moveToNote: (drawing) => this.#moveToNote(drawing),
+			owner: this,
+			comments: {
+				text: () => this.#text,
+				cannotWrite: () => {
+					if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
+					if (!this.#locate(this.#text)) return 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
+					return noteEditorRefusal(plugin.app, ctx.sourcePath)
+				},
+				// Through the note's open editor outside its undo, or on disk (`comments/hosts/note-comments.ts`).
+				write: async (section) => {
+					this.#text = await writeNoteComments(plugin, ctx.sourcePath, section)
+				},
+				// A new or deleted thread: the block (its pin) and the thread's lines, one undo step of the note.
+				writeWithBlock: async (drawing, section, anchor) => {
+					const source = innerSource(drawing)
+					// (Left before writing: Live Preview draws the block anew while the write lands.)
+					expectRedraw(ctx.sourcePath, source, { thread: anchor.kind === 'add' ? anchor.thread : null })
+					const isDrawingNote = this.#isDrawingNote()
+					try {
+						this.#text = await writeNoteComments(plugin, ctx.sourcePath, section, {
+							kind: anchor.kind,
+							edits: (text) => {
+								const next = this.#rewritten(text, drawing, isDrawingNote)
+								return next === null ? null : [changedRange(text, next)]
+							}
+						})
+					} catch (error) {
+						forgetRedraw(ctx.sourcePath, source)
+						throw error
+					}
+					this.#source = source
+				}
+			}
 		})
+		this.#redraw = takeRedraw(ctx.sourcePath, source)
 	}
 
+	/** Set when this block is the one drawn anew after its comment was written: it goes on from there. */
+	#redraw: Redraw | null = null
+
 	onload() {
-		void this.#inline.reload()
+		const redraw = this.#redraw
+		this.#redraw = null
+		void this.#inline.reload().then(() => redraw && this.#inline.resume(redraw.thread))
 		this.registerEvent(this.plugin.app.metadataCache.on('changed', () => this.#refresh()))
 		this.registerEvent(onValuesArrived(this.plugin.app, () => this.#refresh()))
 	}
@@ -458,22 +649,32 @@ export class BlockDrawing extends MarkdownRenderChild {
 		return done
 	}
 
-	async #write(drawing: ParsedDrawing, final: boolean) {
+	/** Whether the note is a drawing note (its first block is its own drawing, shown here as Markdown). */
+	#isDrawingNote(): boolean {
 		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		const isDrawingNote = hasDrawingFlag(file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter : null)
+		return hasDrawingFlag(file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter : null)
+	}
+
+	/** The note's text with this block holding `drawing`, or null when the block isn't found (or isn't closed). */
+	#rewritten(text: string, drawing: ParsedDrawing, isDrawingNote: boolean): string | null {
+		const block = this.#locate(text)
+		if (!block) return null
+		const blocks = findDrawingBlocks(text)
+		const fenced = blocks.find((b) => b.from === block.from)
+		if (!fenced?.closed) return null
+		// A drawing note's own drawing (shown as Markdown): its text section is kept in step too.
+		if (isDrawingNote && blocks[0] === fenced) return writeDrawingNote(text, drawing)
+		return text.slice(0, block.from) + drawingBlock(drawing) + text.slice(block.to)
+	}
+
+	async #write(drawing: ParsedDrawing, final: boolean) {
+		const isDrawingNote = this.#isDrawingNote()
 		// Going away (the note closing, or redrawn): straight to disk, since a closing editor may already
 		// have saved for the last time. Obsidian merges it into the editor if that's still open.
 		const onDisk = final
-		const ok = await this.#replace((text, block) => {
-			const blocks = findDrawingBlocks(text)
-			const fenced = blocks.find((b) => b.from === block.from)
-			if (!fenced?.closed) return null
-			// A drawing note's own drawing (shown as Markdown): its text section is kept in step too.
-			if (isDrawingNote && blocks[0] === fenced) return writeDrawingNote(text, drawing)
-			return text.slice(0, block.from) + drawingBlock(drawing) + text.slice(block.to)
-		}, onDisk)
+		const ok = await this.#replace((text) => this.#rewritten(text, drawing, isDrawingNote), onDisk)
 		if (!ok) throw new Error('The drawing block was not found in the note any more')
-		this.#source = drawingBlock(drawing).split('\n').slice(1, -1).join('\n')
+		this.#source = innerSource(drawing)
 	}
 
 	async #moveToNote(drawing: ParsedDrawing) {
@@ -484,6 +685,11 @@ export class BlockDrawing extends MarkdownRenderChild {
 		const ok = await this.#replace((text, block) => text.slice(0, block.from) + `!${link}` + text.slice(block.to))
 		if (!ok) new Notice(`Oxidian: created ${file.basename}, but the block couldn't be replaced in this note.`)
 	}
+}
+
+/** A drawing's block text between its fences, as the code block processor passes it. */
+function innerSource(drawing: ParsedDrawing): string {
+	return drawingBlock(drawing).split('\n').slice(1, -1).join('\n')
 }
 
 function waitForMetadata(plugin: OxidianPlugin, file: TFile, timeoutMs = 3000): Promise<void> {

@@ -15,9 +15,15 @@ let basia: TestDevice;
 const CALENDAR = { id: 'cal', filter: 'file.inFolder("Calendar") && note["Start Date"]', props: ['Start Date', 'title'], sort: { prop: 'Start Date' } };
 const note = (date: string, title = 'x', extra = '') => `---\nStart Date: ${date}\ntitle: ${title}\n${extra}---\nbody\n`;
 const paths = (items: SubscriptionItem[]) => items.map((i) => i.path);
+/**
+ * Where the server's clock starts: Sunday 13 December 2026, noon UTC, the day the `today()` test first failed. It
+ * ran on the real date, so a fixture's date (Basia's lunch on the 14th) became "tomorrow" and joined its answer.
+ * The `today()` test must also pass with any other start; its filter matches only its own two notes.
+ */
+const START = Date.UTC(2026, 11, 13, 12);
 
 beforeAll(async () => {
-	world = new World();
+	world = new World(undefined, false, { startAt: START });
 	laptop = await world.setup('Arthur');
 	await online(laptop);
 	// The widget app: one of Arthur's devices, using HTTP only, with a push token.
@@ -115,13 +121,14 @@ test('a device with a socket gets the changes on it; sorted and limited answers 
 test('filters with today() are checked again at midnight', async () => {
 	// The server's clock (earlier tests moved it on).
 	const start = (world.server.core(world.vault) as unknown as { now(): number }).now();
-	// In this machine's time zone, as the server works out today() for a subscription without one.
-	const today = new Date(start).toLocaleDateString('sv-SE');
-	const tomorrow = new Date(start + 86_400_000).toLocaleDateString('sv-SE');
+	// In UTC, as the server works out today() for a subscription with no zone. (A local date agreed only because
+	// `bun test` runs in UTC; under another zone it would be a day off for part of each day.)
+	const today = new Date(start).toISOString().slice(0, 10);
+	const tomorrow = new Date(start + 86_400_000).toISOString().slice(0, 10);
 	laptop.fs.put('Calendar/today.md', note(today, 'Today'));
 	laptop.fs.put('Calendar/tomorrow.md', note(tomorrow, 'Tomorrow'));
 	await world.settle(2, false);
-	const a = await widget.engine.api.subscribe({ id: 'upcoming', filter: 'file.inFolder("Calendar") && note["Start Date"] == today() && note.title != "Party"', props: ['title'] });
+	const a = await widget.engine.api.subscribe({ id: 'upcoming', filter: 'file.inFolder("Calendar") && note["Start Date"] == today() && (note.title == "Today" || note.title == "Tomorrow")', props: ['title'] });
 	expect(paths(a.items)).toEqual(['Calendar/today.md']);
 	world.server.advance(86_400_000);
 	const b = await widget.engine.api.subscription('upcoming');
@@ -129,6 +136,9 @@ test('filters with today() are checked again at midnight', async () => {
 });
 
 test('typing in a note the widget shows wakes it once, then once more when the gap ends, not per keystroke', async () => {
+	// Twice: the first sends any wake an earlier test left waiting (which starts a gap of its own), the second ends
+	// that gap, so the first keystroke below wakes the widget at once.
+	world.server.advance(60_000);
 	world.server.advance(60_000);
 	const live = (await laptop.engine.openNote('Calendar/party.md'))!;
 	await until(() => (laptop.engine as unknown as { notes: { isLive(id: string): boolean } }).notes.isLive(live.fileId));

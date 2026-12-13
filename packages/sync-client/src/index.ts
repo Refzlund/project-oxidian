@@ -1,10 +1,12 @@
-export { SyncEngine, type DeviceModeResult } from './engine';
+export { StoreOfAnotherDevice, SyncEngine, type DeviceModeResult } from './engine';
+export { FOLDER_ID_FILE } from './folder-identity';
 export { modeFor, settingFor, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 export { Api, setupVault, claimInvite, type FileVersion, type HeldFile } from './api';
 export { generateKeys, keysFrom, type StoredKeys } from './keys';
 export { MemoryFs, MemoryStore } from './memory';
 export { plan, brakeTripped, type DiskState, type Step } from './planner';
 export { REMOTE, type LiveNote } from './live-notes';
+export { willSync, type PathScope } from './context';
 export type { EngineEvents } from './events';
 export type { SyncProgress } from './progress';
 export type { TreeRecord } from './tree';

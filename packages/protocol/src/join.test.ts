@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { appJoinLink, installerFileName, joinTarget, joinUrl, parseAppJoinLink, parseInstallerFileName, parseJoinUrl, vaultFolderName } from './join';
+import { appJoinLink, installerFileName, joinFileChoices, joinTarget, joinUrl, parseAppJoinLink, parseInstallerFileName, parseJoinUrl, vaultFolderName } from './join';
+import { LIMITS } from './limits';
+import { DEVICE_MODES } from './types';
 
 /**
  * → KEY: the Windows setup program (Rust, `installer/`) parses the same file names. Its tests use these
@@ -63,5 +65,83 @@ describe('join links', () => {
 		expect(vaultFolderName('x'.repeat(200))).toHaveLength(80);
 		// An emoji straddling the cut is dropped whole, never halved.
 		expect(vaultFolderName('x'.repeat(79) + '😀😀')).toBe('x'.repeat(79) + '😀');
+	});
+});
+
+describe("a join file's choices (the setup program's onboarding)", () => {
+	/** The example `JOIN_FILE`'s doc-comment shows; the setup program is briefed from it. */
+	const documented = {
+		server: 'https://sync.example.com',
+		vault: 'family',
+		code: 'AbCd1234efGH',
+		vaultName: 'Family',
+		personName: 'Basia',
+		deviceName: 'BASIA-LAPTOP',
+		folders: [
+			{ path: 'Archive', mode: 'skip' },
+			{ path: 'Library', mode: 'demand' }
+		],
+		quietDays: 7
+	};
+
+	test('the documented example reads in full', () => {
+		expect(joinFileChoices(documented)).toEqual({
+			personName: 'Basia',
+			deviceName: 'BASIA-LAPTOP',
+			folders: [
+				{ path: 'Archive', mode: 'skip' },
+				{ path: 'Library', mode: 'demand' }
+			],
+			quietDays: 7
+		});
+	});
+
+	test('the old shape (join page, phone app) has no choices, and no undefined fields', () => {
+		expect(joinFileChoices({ server: documented.server, vault: 'family', code: 'AbCd1234efGH', vaultName: 'Family' })).toEqual({});
+		expect(Object.keys(joinFileChoices({}))).toEqual([]);
+	});
+
+	test('names are trimmed as the server trims them, and refused past its limit', () => {
+		expect(joinFileChoices({ personName: '  Basia  ', deviceName: '\tPC ' })).toEqual({ personName: 'Basia', deviceName: 'PC' });
+		expect(joinFileChoices({ personName: 'x'.repeat(LIMITS.nameMax) }).personName).toHaveLength(LIMITS.nameMax);
+		for (const bad of ['', '   ', 'x'.repeat(LIMITS.nameMax + 1), 42, null, ['Basia']]) expect(joinFileChoices({ personName: bad, deviceName: bad })).toEqual({});
+	});
+
+	test('a bad folder entry drops only itself; hidden folders are never a choice', () => {
+		const folders = [
+			{ path: 'Archive/', mode: 'skip' },
+			{ path: 'Projects/Old', mode: 'demand' },
+			{ path: 'Keep', mode: 'keep' },
+			{ path: '../outside', mode: 'skip' },
+			{ path: '/Rooted', mode: 'skip' },
+			{ path: 'A//B', mode: 'skip' },
+			{ path: '', mode: 'skip' },
+			{ path: '.obsidian', mode: 'skip' },
+			{ path: '.trash/x', mode: 'skip' },
+			{ path: 'Music', mode: 'sometimes' },
+			{ path: 7, mode: 'skip' },
+			'Archive',
+			null
+		];
+		expect(joinFileChoices({ folders }).folders).toEqual([
+			{ path: 'Archive', mode: 'skip' },
+			{ path: 'Projects/Old', mode: 'demand' },
+			{ path: 'Keep', mode: 'keep' }
+		]);
+		// Not a list at all: no choices, so everything is kept as before.
+		expect(joinFileChoices({ folders: { Archive: 'skip' } })).toEqual({});
+		// At most as many entries as the setup program is ever offered folders; the rest are dropped (kept).
+		const many = Array.from({ length: LIMITS.joinFoldersMax + 1 }, (_, i) => ({ path: `F${i}`, mode: 'skip' }));
+		const capped = joinFileChoices({ folders: many }).folders!;
+		expect(capped).toHaveLength(LIMITS.joinFoldersMax);
+		expect(capped.at(-1)).toEqual({ path: `F${LIMITS.joinFoldersMax - 1}`, mode: 'skip' });
+		// Every mode a device knows is accepted, and nothing else.
+		for (const mode of DEVICE_MODES) expect(joinFileChoices({ folders: [{ path: 'A', mode }] }).folders).toEqual([{ path: 'A', mode }]);
+	});
+
+	test('the quiet period is a whole number of days from 0 (never) to the most a device may choose', () => {
+		expect(joinFileChoices({ quietDays: 0 })).toEqual({ quietDays: 0 });
+		expect(joinFileChoices({ quietDays: LIMITS.demandDaysMax })).toEqual({ quietDays: LIMITS.demandDaysMax });
+		for (const bad of [-1, LIMITS.demandDaysMax + 1, 1.5, '7', null, Number.NaN]) expect(joinFileChoices({ quietDays: bad })).toEqual({});
 	});
 });

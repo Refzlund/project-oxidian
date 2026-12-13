@@ -29,9 +29,12 @@ import { language } from '@codemirror/language'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from '@codemirror/view'
 import { editorInfoField, editorLivePreviewField, Notice } from 'obsidian'
 import { closeMarker, openMarker, specOf, type TextStyle } from './extended'
+import { hasMarkTag } from './mark-tags'
 import { wrapOnce, type TokenParser } from './mark-tokens'
+import { clipboardStarting, clipboardText, pastePlan } from '../comments/hosts/note-clipboard'
+import { commentsWriteGate, writeRefusal } from '../comments/hosts/note-refusal'
 import { findSection, highlightEmoji, inlineSkips, lineKinds, loneTagsOf, MarkAllocator, mendMarks, renumberMarks, rulesText, sectionEdit, stringLines, styleText, usedMarkIds } from './marks'
-import { borrowedRules, defineRules, docLines, forgetRules, knownStyles, pendingRules, sectionField, sectionStillThere, setBorrowed } from './section-state'
+import { borrowedRules, defineRules, docLines, forgetRules, knownStyles, noteTail, pendingRules, sectionField, sectionStillThere, setBorrowed, tailField } from './section-state'
 
 /*
 	──────────────────────────────
@@ -44,6 +47,11 @@ const ownEditEvent = 'oxidian.format'
 const rulesEvent = 'oxidian.format-rules'
 /** Older formatting moved into the section (`convertOpenNote`): it rewrites the section on purpose. */
 export const convertEvent = 'oxidian-convert'
+/**
+ * Comment writes (a new thread, a reply, a resolve): they edit the hidden comments section on purpose. Its
+ * sub-events (`oxidian.comments.add`) count too.
+ */
+export const commentsEvent = 'oxidian.comments'
 
 /** Mark numbers in the text a transaction inserts. */
 function insertedIds(tr: Transaction): Set<number> {
@@ -127,10 +135,15 @@ const syncSection = Prec.highest(
 	──────────────────────────────
 	   Hiding the section in Live Preview
 	──────────────────────────────
+	What's hidden and protected is the whole stretch of Oxidian sections that ends the note (`noteTail`): the
+	format section and any comments sections, in either order. A section with text after it isn't hidden.
 */
 
-/** Whether the section is hidden (Live Preview, with Oxidian's text styles on). Set by the editor plugin. */
-const setHiding = StateEffect.define<boolean>()
+/**
+ * Whether the format section is hidden (Live Preview, with Oxidian's text styles on): set by the editor plugin
+ * (and by tests). Comments sections are hidden either way (`hiddenSection`).
+ */
+export const setHiding = StateEffect.define<boolean>()
 const hidingOn = StateField.define<boolean>({
 	create: () => true,
 	update: (on, tr) => tr.effects.reduce((v, e) => (e.is(setHiding) ? e.value : v), on)
@@ -139,16 +152,19 @@ const hidingOn = StateField.define<boolean>({
 const isLivePreview = (state: EditorState) => state.field(editorLivePreviewField, false) ?? false
 
 /**
- * The hidden stretch: from the end of the note's last line of text to the end of the section. Blank lines
- * before the section that hold a cursor stay visible (after Enter at the end of the note, say).
+ * The hidden stretch: from the end of the note's last line of text to the end of the note, over the Oxidian
+ * sections that end it (format and comments, in any order: `noteTail`). Hidden in Live Preview when Oxidian's
+ * text styles are on, and always when it holds a comments section (comments are hidden whatever those
+ * settings say). Blank lines before it that hold a cursor stay visible (after Enter at the end of the note,
+ * say).
  */
 export function hiddenSection(state: EditorState): [number, number] | null {
-	if (!isLivePreview(state) || !state.field(hidingOn, false)) return null
-	const section = state.field(sectionField, false)
-	if (!section || state.doc.sliceString(section.to).trim()) return null
-	let from = section.hideFrom
+	if (!isLivePreview(state)) return null
+	const tail = noteTail(state)
+	if (!tail || !(tail.comments || state.field(hidingOn, false))) return null
+	let from = tail.hideFrom
 	for (const r of state.selection.ranges) {
-		if (r.head > from && r.head < section.from) from = Math.max(from, state.doc.lineAt(r.head).to)
+		if (r.head > from && r.head < tail.from) from = Math.max(from, state.doc.lineAt(r.head).to)
 	}
 	return [from, state.doc.length]
 }
@@ -197,8 +213,8 @@ const keepOutOfSection = EditorState.transactionFilter.of((tr) => {
 })
 
 /**
- * Edits that may reach the hidden section: the file read again from disk (`set`), Oxidian's own rule writes
- * and conversions, and edits without a name (a plugin writing through Obsidian's editor API without an
+ * Edits that may reach the hidden sections: the file read again from disk (`set`), Oxidian's own rule writes,
+ * conversions and comment writes (`commentsEvent`), and edits without a name (a plugin writing through Obsidian's editor API without an
  * origin). Every other named edit is held back (`protectSection`): a person's (typing, deleting, pasting,
  * dragging, Oxidian's formatting) and another plugin's own (Easy Typing's `EasyTyping.change`, say). (Undo and
  * redo aren't filtered at all.)
@@ -210,7 +226,7 @@ const keepOutOfSection = EditorState.transactionFilter.of((tr) => {
  */
 export function mayReachSection(tr: Transaction): boolean {
 	if (!tr.annotation(Transaction.userEvent)) return true
-	return ['set', rulesEvent, convertEvent].some((event) => tr.isUserEvent(event))
+	return ['set', rulesEvent, convertEvent, commentsEvent].some((event) => tr.isUserEvent(event))
 }
 
 /** A person's own edits, as opposed to another plugin's named ones. */
@@ -298,7 +314,7 @@ export const keepMarksWhole = EditorState.transactionFilter.of((tr): Transaction
 		if (kinds[n] !== 'text') continue
 		const skip = inlineSkips(line.text, comment)
 		const cuts = cutLines.get(n)
-		if (!cuts || !line.text.includes('o-')) continue
+		if (!cuts || !hasMarkTag(line.text)) continue
 		const brokenNow = (tag: { from: number }) => {
 			const pos = line.from + tag.from
 			return inserted.some(([a, b]) => pos >= a && pos < b) || pairedBefore(pos)
@@ -339,13 +355,12 @@ const dropAboveSection = EditorState.transactionFilter.of((tr): TransactionSpec 
 })
 
 /**
- * In a note with nothing before its section, text typed at the start would join the section's first line
- * and end the section: a line break goes after it.
+ * In a note with nothing before its sections, text typed at the start would join the first section's first
+ * line and end it: a line break goes after it.
  */
 const keepSectionOnItsLine = EditorState.transactionFilter.of((tr): TransactionSpec | readonly TransactionSpec[] => {
 	if (!tr.docChanged || !tr.isUserEvent('input')) return tr
-	const section = tr.startState.field(sectionField, false)
-	if (!section || section.from !== 0) return tr
+	if (noteTail(tr.startState)?.from !== 0) return tr
 	let atStart = false
 	tr.changes.iterChanges((fromA, _toA, _fromB, _toB, inserted) => (atStart ||= fromA === 0 && inserted.length > 0 && !inserted.toString().endsWith('\n')))
 	if (!atStart) return tr
@@ -552,14 +567,69 @@ export function rememberCopied(text: string, state: EditorState): string {
 	return text
 }
 
-/** Copy, cut and drag all pass the text through here (whole lines too, when nothing is selected). */
-const copyHandlers: Extension = EditorView.clipboardOutputFilter
-	? EditorView.clipboardOutputFilter.of((text, state) => rememberCopied(text, state))
-	: // (An older CodeMirror without the filter: copy and cut only, with the text as selected.)
-		EditorView.domEventHandlers({
-			copy: (_event, view) => void rememberCopied(selectedText(view.state), view.state),
-			cut: (_event, view) => void rememberCopied(selectedText(view.state), view.state)
-		})
+/**
+ * Copy, cut and drag all pass the text through here (whole lines too, when nothing is selected). Comment
+ * anchors first (`note-clipboard.ts`): a copy's clipboard holds no anchors, so the marks remembered are those
+ * of the text as pasted. Which of the three it is comes from the editor's own events, which run first.
+ */
+const copyHandlers: Extension = [
+	EditorView.domEventHandlers({
+		copy: () => void clipboardStarting('copy'),
+		cut: () => void clipboardStarting('cut'),
+		dragstart: () => void clipboardStarting('drag')
+	}),
+	EditorView.clipboardOutputFilter
+		? EditorView.clipboardOutputFilter.of((text, state) => rememberCopied(clipboardText(text, state.doc.toString()), state))
+		: // (An older CodeMirror without the filter: copy and cut only, with the text as selected.)
+			EditorView.domEventHandlers({
+				copy: (_event, view) => void rememberCopied(clipboardText(selectedText(view.state), view.state.doc.toString()), view.state),
+				cut: (_event, view) => void rememberCopied(clipboardText(selectedText(view.state), view.state.doc.toString()), view.state)
+			})
+]
+
+/** Tells the person a cut's comments stayed behind, and why (after the paste: never inside a transaction filter). */
+function tellPasteRefused(state: EditorState, reason: string): void {
+	const gate = state.facet(commentsWriteGate)
+	if (gate) queueMicrotask(() => gate.tell(`Pasted without its comments, which stay detached in the note they were cut from. ${reason}`))
+}
+
+/**
+ * A paste or a drop from elsewhere into a note: the first paste of a cut keeps its comment anchors and brings
+ * their threads' lines into this note's section, in the same transaction (one undo step); any other loses its
+ * anchors (see `pastePlan`). A note that refuses comment lines (`writeRefusal`: read-only, an unclosed code block
+ * at its end, the build gate) takes a cut's text without its anchors, and the person is told why. After `renumberPaste`, which compares the text with what was copied.
+ */
+const commentsPaste = EditorState.transactionFilter.of((tr): TransactionSpec | readonly TransactionSpec[] => {
+	if (!tr.docChanged || !(tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop'))) return tr
+	if (!tr.startState.field(isNoteHost, false)) return tr
+	const changes: { from: number; to: number; insert: string }[] = []
+	tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => changes.push({ from: fromA, to: toA, insert: inserted.toString() }))
+	if (!changes.some((c) => c.insert.includes('oc-'))) return tr
+
+	const noteText = tr.startState.doc.toString()
+	const refusal = () => writeRefusal(tr.startState)
+	let section: { from: number; to: number; insert: string } | null = null
+	let changed = false
+	let refused: string | null = null
+	for (const change of changes) {
+		const plan = pastePlan(change.insert, noteText, refusal)
+		if (plan.text !== change.insert) changed = true
+		change.insert = plan.text
+		section ??= plan.section
+		refused ??= plan.refused
+	}
+	if (refused) tellPasteRefused(tr.startState, refused)
+	if (!changed && !section) return tr
+	const set = ChangeSet.of(section ? [...changes, section] : changes, tr.startState.doc.length)
+	const last = changes[changes.length - 1]
+	return {
+		changes: set,
+		selection: EditorSelection.cursor(set.mapPos(last.from, -1) + last.insert.length),
+		effects: tr.effects,
+		userEvent: tr.annotation(Transaction.userEvent),
+		scrollIntoView: true
+	}
+})
 
 /**
  * Where the note's section is in the text a copy of the selection holds (the selected ranges joined by line
@@ -692,6 +762,7 @@ const wrapParser = ViewPlugin.define((view) => {
 export function formatSectionExtension(hide: () => boolean): Extension {
 	return [
 		sectionField,
+		tailField,
 		pendingRules,
 		borrowedRules,
 		hidingOn,
@@ -703,6 +774,8 @@ export function formatSectionExtension(hide: () => boolean): Extension {
 		keepSectionOnItsLine,
 		// (After it, so it runs before it: a drop moved to a note's start still gets its own line.)
 		dropAboveSection,
+		// (Before it, so it runs after it: anchors are dealt with once marks have this note's numbers.)
+		commentsPaste,
 		renumberPaste,
 		copyHandlers,
 		borrowFromHost,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { allowMarkTags, renderedMarks, renderStyledText, styleRenderedMarks, type Purifier } from './reading-view'
+import { allowMarkTags, isAnchorElement, isMarkElement, renderedMarks, renderStyledText, styleRenderedMarks, type Purifier } from './reading-view'
 
 function render(html: string): string {
 	const window = new Window()
@@ -76,9 +76,19 @@ describe('marks in rendered Markdown', () => {
 		}
 		const undo = allowMarkTags(purifier)
 		const allowed: Record<string, boolean> = {}
-		for (const tagName of ['o-1', 'o-123456', 'o-x', 'object', 'script']) hooks.forEach((h) => h({} as Node, { tagName, allowedTags: allowed }))
-		expect(allowed).toEqual({ 'o-1': true, 'o-123456': true })
+		for (const tagName of ['o-1', 'o-123456', 'o-x', 'oc-k3a9x2m1', 'oc-short', 'oc-k3a9x2m1x', 'object', 'script']) hooks.forEach((h) => h({} as Node, { tagName, allowedTags: allowed }))
+		expect(allowed).toEqual({ 'o-1': true, 'o-123456': true, 'oc-k3a9x2m1': true })
 		undo()
 		expect(hooks.length).toBe(0)
+	})
+	test('a comment anchor is an anchor element, not a mark (it has no number to style it by)', () => {
+		const doc = new Window().document
+		const anchor = doc.createElement('oc-k3a9x2m1') as unknown as Element
+		const mark = doc.createElement('o-1') as unknown as Element
+		expect([isAnchorElement(anchor), isMarkElement(anchor)]).toEqual([true, false])
+		expect([isAnchorElement(mark), isMarkElement(mark)]).toEqual([false, true])
+		const root = doc.createElement('p')
+		root.innerHTML = '<oc-k3a9x2m1><o-1>a</o-1></oc-k3a9x2m1>'
+		expect(renderedMarks(root as unknown as Element).map((el) => el.localName)).toEqual(['o-1'])
 	})
 })

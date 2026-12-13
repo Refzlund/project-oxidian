@@ -13,11 +13,20 @@ describe("the editor's tool keys and a host's", () => {
 	})
 
 	test("the keys the PDF view uses aren't the editor's", () => {
-		// `PDFs (design).md` → Keys: Z goes back to the previous zoom (the host's own key, not a tool), Q
-		// holds originals up, and X, S and U pick the PDF's own tools. Read from the editor's list, not copied.
+		// `PDFs (design).md` → Keys: Z goes back to the previous zoom (the host's own key, not a tool), held U
+		// shows originals, and X, S and U pick the PDF's own tools. Read from the editor's list, not copied.
 		const own = new Set(tools.map((t) => t.key))
-		for (const key of ['z', 'q', 'x', 's', 'u']) expect(own.has(key)).toBe(false)
-		expect(clashingKeys(['z', 'q', 'x', 's', 'u'].map((key) => hostTool(`pdf-${key}`, key)))).toEqual([])
+		for (const key of ['z', 'x', 's', 'u']) expect(own.has(key)).toBe(false)
+		expect(clashingKeys(['z', 'x', 's', 'u'].map((key) => hostTool(`pdf-${key}`, key)))).toEqual([])
+	})
+
+	test('Q is the Comment tool, in drawings and in the PDF view alike', () => {
+		// (`Comments (design).md` → Turning comments on and off: Figma's C is the Chart tool here.)
+		expect(toolForKey('q', [], [])).toBe('comment')
+		expect(toolForKey('Q', [], [])).toBe('comment')
+		expect(clashingKeys([hostTool('pdf-comment', 'q')])).toEqual(['q'])
+		// Where the host shows no comments the editor hides the tool, and Q picks nothing.
+		expect(toolForKey('q', [], ['comment'])).toBeNull()
 	})
 
 	test("a host key the editor uses clashes, in any case, and so does one two host tools share", () => {
@@ -39,7 +48,7 @@ describe("the editor's tool keys and a host's", () => {
 		expect(toolForKey('f', host, [])).toBe('frame')
 		expect(toolForKey('f', host, ['frame'])).toBe('region')
 		expect(toolForKey('n', host, ['mindmap'])).toBeNull()
-		expect(toolForKey('q', host, [])).toBeNull()
+		expect(toolForKey('z', host, [])).toBeNull()
 	})
 })
 
@@ -51,17 +60,21 @@ describe("the bottom bar with a host's tools", () => {
 			{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
 			{ tool: 'arrow' },
 			{ tool: 'mindmap' },
-			{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
+			{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 			{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-			{ tool: 'frame' }
+			{ tool: 'frame' },
+			// (Added with comments in drawings; hidden where the host shows none.)
+			{ tool: 'comment' }
 		]
 		expect(toolbar).toEqual(before)
 		expect(toolbarWith([], [])).toEqual(before)
 		// And the keys, as they were.
 		expect(Object.fromEntries(tools.map((t) => [t.id, t.key]))).toEqual({
 			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'c', plot: 'y', arrow: 'a', line: 'l',
-			mindmap: 'n', text: 't', table: 'g', image: 'i', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f'
+			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'q'
 		})
+		// (Without comments the bar is exactly the one before them.)
+		expect(toolbarWith([], ['comment'])).toEqual(before.slice(0, -1))
 	})
 
 	test('host tools join their group after its own tools, or stand alone at the end', () => {

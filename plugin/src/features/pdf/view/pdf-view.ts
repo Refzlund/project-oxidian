@@ -7,6 +7,7 @@ import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import type { DrawingElement } from '../../drawings/model'
+import { askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from '../../drawings/embed-host'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import type { VariablesService } from '../../variables/service'
@@ -85,8 +86,16 @@ export interface PdfViewModes {
 	openOriginal(leaf: WorkspaceLeaf): void
 }
 
-/** Drawing tools that have no place on a PDF (charts, plots, mind maps, tables, pictures, icons, frames). */
-const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'table', 'image', 'icon', 'frame']
+/**
+ * Drawing tools that have no place on a PDF (charts, plots, mind maps, Mermaid diagrams, tables, pictures,
+ * icons, frames): each makes a thing of its own rather than a mark on the page. A Mermaid diagram is a mind
+ * map's kind: a block of shapes laid out in the view's middle, over the page's words.
+ *
+ * → NOTE: *Note, block or spreadsheet* (B) and *Website or video* (W) stay: an embed beside a passage (the
+ *   note about it, the lecture that explains it) is an annotation. Neither can be drawn into a saved copy,
+ *   which leaves them out and says so (`write/drawing-items.ts`), and a PDF embed in a note draws one as its box.
+ */
+const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'mermaid', 'table', 'image', 'icon', 'frame']
 
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
@@ -199,7 +208,17 @@ export class PdfEditor extends Component {
 			}
 		}
 		const host: DrawingHost = {
-			renderText: (el, text, id) => this.#renderText(el, text, id),
+			renderText: (el, text, id, edit) => this.#renderText(el, text, id, edit),
+			// The embed tools (B and W): links are read from the companion note, as text boxes' are.
+			renderEmbed: (el, link) => renderVaultEmbed(this.app, el, link, this.#notePath()),
+			pickEmbed: () => pickEmbedTarget(this.app, this.#notePath()),
+			askWebAddress: (initial) => askWebAddress(this.app, initial),
+			// An embed's caption, and a pen saved as a brush (brushes are the drawings' own, shared with them).
+			askName: (title, initial, options) => askName(this.app, title, initial, options),
+			saveBrushes: (brushes) => {
+				this.plugin.settings.data.drawings.brushes = brushes
+				this.plugin.settings.changed()
+			},
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 			loadView: () => this.#nav.savedView(),
 			saveView: (saved) => this.#nav.remember(saved),
@@ -1036,9 +1055,13 @@ export class PdfEditor extends Component {
 	 * properties. Returns the cleanup, which removes what it drew (the editor draws a text again into the same
 	 * element whenever the text or its values change).
 	 */
-	#renderText(el: HTMLElement, text: string, id: string): () => void {
-		const source = this.#opened.current?.store.path ?? (this.file ? companionPathFor(this.file.path) : '')
-		return renderDrawingText(this.app, this.plugin, this.service, el, text, id, source, this.#session.values)
+	#renderText(el: HTMLElement, text: string, id: string, edit?: (change: (text: string) => string | null) => void): () => void {
+		return renderDrawingText(this.app, this.plugin, this.service, el, text, id, this.#notePath(), this.#session.values, edit)
+	}
+
+	/** The note the elements live in, which their links are read from: the open PDF's companion note. */
+	#notePath(): string {
+		return this.#opened.current?.store.path ?? (this.file ? companionPathFor(this.file.path) : '')
 	}
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */

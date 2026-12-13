@@ -9,7 +9,7 @@ import { solve } from './solve'
 import { evaluateFormula, isFormulaValue } from './spreadsheet-functions'
 import { solveBoldSystem } from './systems'
 import type { Scalar } from '../sheets/engine/values'
-import { calculateLatex } from './latex/calculate'
+import { calculateQuery } from './latex/calculate'
 
 export interface EvaluatedAssignment extends Assignment {
 	result: Result
@@ -294,7 +294,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	const answer = (query: Query): Result => {
 		const resolver = resolverAt(query.start)
 		if (query.formula) return evaluateFormula(query.expression, resolver)
-		if (query.latex) return calculateLatex(query.expression, resolver)
+		if (query.latex || query.maths) return calculateQuery(query, resolver)
 		const node = parseStrict(query.expression)
 		return node ? evaluate(node, resolver) : { error: 'Not a calculation' }
 	}

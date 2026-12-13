@@ -3,6 +3,7 @@ import type OxidianPlugin from '../../main'
 import { answerClass, answerHover, answerSpacing, answerText, pendingAnswerElement, renderReference } from '../variables/render'
 import { setAnswerContent, typesetLatex } from '../variables/typeset'
 import { renderWithSource } from '../variables/own-render'
+import { bindAnswerMenu, drawingTextSite } from '../variables/answer-menu'
 import { scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
@@ -31,6 +32,8 @@ const marks = /\uE000(\d+)\uE001|\uE002(\d+)\uE003/g
  * Renders a text's Markdown into `el` with Obsidian's renderer (so links, formatting and the theme
  * work), with `{{…}}` replaced by values and answers after each `... =`, as seen at the text's place in
  * the note. Returns a function that removes it again.
+ * @param edit - changes the text through the drawing, for an answer's menu (`variables/answer-menu.ts`);
+ *   without it the menu only reads (its steps, copying the value)
  */
 export function renderDrawingText(
 	app: App,
@@ -40,7 +43,8 @@ export function renderDrawingText(
 	text: string,
 	id: string,
 	sourcePath: string,
-	values: DrawingValues | null
+	values: DrawingValues | null,
+	edit?: (change: (text: string) => string | null) => void
 ): () => void {
 	const component = new Component()
 	component.load()
@@ -52,6 +56,8 @@ export function renderDrawingText(
 	const showValues = !!placed && plugin.settings.data.variables.enabled
 	const showAnswers = !!placed && plugin.settings.data.math.enabled
 	let markdown = text
+	// (The answers below name their own `text`; the menu edits this one.)
+	const elementText = text
 	const local = showValues || showAnswers ? scan(text) : null
 	if (local && placed) {
 		const edits: { at: number; to: number; insert: string }[] = []
@@ -93,6 +99,8 @@ export function renderDrawingText(
 						// The hover says what it says in a note: units read, steps worked.
 						const hover = answerHover(answer)
 						if (hover) span.setAttr('aria-label', hover)
+						const query = local.queries[Number(m[2])]
+						bindAnswerMenu(span, answer, () => drawingTextSite(answer, { text: elementText, query, evaluation: values?.evaluation, sourcePath, edit }))
 						fragment.append(span)
 					} else if (answer) {
 						const pending = pendingAnswerElement(answer)

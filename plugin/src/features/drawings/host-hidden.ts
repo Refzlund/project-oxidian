@@ -1,3 +1,4 @@
+import { selectableIds as selectableAnywhere } from './edit'
 import type { DrawingElement } from './model'
 
 /*
@@ -21,14 +22,14 @@ function notHidden<T extends DrawingElement>(elements: readonly T[], hides: Hide
 }
 
 /**
- * The ids of the elements *Select all* and the host's `select` may choose: those the host doesn't hide.
+ * The ids of the elements *Select all* and the host's `select` may choose: those the host doesn't hide, and of
+ * those what *Select all* selects anywhere (`edit.ts` `selectableIds`: never a comment pin).
  * @param ids - the ids asked for; all the elements' when missing (*Select all*)
  */
 export function selectableIds(elements: readonly DrawingElement[], hides: HidesElement, ids?: readonly string[]): Set<string> {
-	const allowed = notHidden(elements, hides).map((el) => el.id)
-	if (!ids) return new Set(allowed)
-	const known = new Set(allowed)
-	return new Set(ids.filter((id) => known.has(id)))
+	const allowed = selectableAnywhere(notHidden(elements, hides))
+	if (!ids) return allowed
+	return new Set(ids.filter((id) => allowed.has(id)))
 }
 
 /**

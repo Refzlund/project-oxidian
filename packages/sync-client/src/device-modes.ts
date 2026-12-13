@@ -12,8 +12,10 @@
 	→ Paths match in any letter case, as files do on Windows and macOS.
 */
 
-/** What a device keeps of a part of the vault. */
-export type DeviceMode = 'keep' | 'skip' | 'demand';
+import type { DeviceMode } from '@oxidian/protocol';
+
+/** What a device keeps of a part of the vault (declared in `protocol`, so a ready vault's join file can carry it). */
+export type { DeviceMode };
 
 /** One choice: a file or folder path (no trailing slash) and its mode. */
 export interface DeviceModeSetting {

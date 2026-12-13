@@ -102,3 +102,13 @@ export class TreeStore {
 		this.byId.set(rec.fileId, rec.path);
 	}
 }
+
+/** A record's own keys in a store: by path and by file id (to keep or copy a record without loading the list). */
+export function recordKeys(rec: Pick<TreeRecord, 'path' | 'fileId'>): string[] {
+	return [P + rec.path, F + rec.fileId];
+}
+
+/** The paths a store's list holds, without loading it (to tell whose folder it describes before using it). */
+export async function trackedPaths(store: LocalStore): Promise<string[]> {
+	return (await store.keys(P)).map((key) => key.slice(P.length));
+}

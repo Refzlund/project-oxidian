@@ -100,6 +100,83 @@ describe('merge3', () => {
 		expect(merge3('a\r\nb\r\nc\r\n', 'A\r\nb\r\nc\r\n', 'a\r\nb\r\nC\r\n')).toEqual({ text: 'A\r\nb\r\nC\r\n' }));
 });
 
+describe('merge3 comments rule', () => {
+	const T1 = '{"id":"t1","type":"thread","by":"a","name":"A","at":"1"}\n';
+	const M1 = '{"id":"m1","type":"message","thread":"t1","by":"a","name":"A","at":"1","text":"hi"}\n';
+	const T2 = '{"id":"t2","type":"thread","by":"b","name":"B","at":"2"}\n';
+	const R1 = '{"id":"r1","type":"message","thread":"t1","by":"a","name":"A","at":"3","text":"one"}\n';
+	const R2 = '{"id":"r2","type":"message","thread":"t1","by":"b","name":"B","at":"4","text":"two"}\n';
+	const section = (...lines: string[]) => `<!-- oxidian-comments\n${lines.join('')}-->\n`;
+	const format = '<!-- oxidian-format\no-1: red\n-->\n';
+
+	test('two replies appended in one section are both kept, ours first', () => {
+		const base = `Note\n\n${section(T1, M1)}`;
+		expect(merge3(base, `Note\n\n${section(T1, M1, R1)}`, `Note\n\n${section(T1, M1, R2)}`)).toEqual({ text: `Note\n\n${section(T1, M1, R1, R2)}` });
+	});
+
+	test('the first comments section created on both sides: two sections', () => {
+		const ours = `Note\n\n${section(T1, M1)}`;
+		const theirs = `Note\n\n${section(T2)}`;
+		expect(merge3('Note\n', ours, theirs)).toEqual({ text: `Note\n\n${section(T1, M1)}\n${section(T2)}` });
+	});
+
+	test('the first comments section created on both sides, before a format section', () => {
+		const ours = `Note\n\n${section(T1)}\n${format}`;
+		const theirs = `Note\n\n${section(T2)}\n${format}`;
+		expect(merge3(`Note\n\n${format}`, ours, theirs)).toEqual({ text: `Note\n\n${section(T1)}\n${section(T2)}\n${format}` });
+	});
+
+	test('a section added on one side, note text appended on the other: the text, then the section', () => {
+		const withSection = `Note\n\n${section(T1, M1)}`;
+		const expected = { text: `Note\nMore\n\n${section(T1, M1)}` };
+		expect(merge3('Note\n', withSection, 'Note\nMore\n')).toEqual(expected);
+		expect(merge3('Note\n', 'Note\nMore\n', withSection)).toEqual(expected);
+	});
+
+	test('a note with no final line ending: first comments on both sides, and text on the other side', () => {
+		expect(merge3('Note', `Note\n\n${section(T1)}`, `Note\n\n${section(T2)}`)).toEqual({ text: `Note\n\n${section(T1)}\n${section(T2)}` });
+		expect(merge3('Note', 'Note\nMore', `Note\n\n${section(T1)}`)).toEqual({ text: `Note\nMore\n\n${section(T1)}` });
+		expect(merge3('Note', `Note\n\n${section(T1)}`.slice(0, -1), 'Note\nMore')).toEqual({ text: `Note\nMore\n\n${section(T1)}`.slice(0, -1) });
+	});
+
+	test('everything else at one place still conflicts', () => {
+		// Plain lines on both sides.
+		expect(merge3('a\n', 'a\nx\n', 'a\ny\n')).toEqual({ conflict: true });
+		// A JSON line that isn't a comment line.
+		expect(merge3('a\n', 'a\n{"id":"x","type":"other","by":"a","name":"A","at":"1"}\n', 'a\ny\n')).toEqual({ conflict: true });
+		// A section with a non-comment line in it, and one with no end.
+		expect(merge3('a\n', `a\n${section('note text\n')}`, 'a\ny\n')).toEqual({ conflict: true });
+		expect(merge3('a\n', `a\n<!-- oxidian-comments\n${T1}`, 'a\ny\n')).toEqual({ conflict: true });
+		// Comment lines beside a line the other side changed, when this side also changed that line.
+		expect(merge3('a\nb\n', `a\nb2\n${T1}`, 'a\nB\n')).toEqual({ conflict: true });
+	});
+
+	test('comment lines added beside lines the other side changed are kept around the change', () => {
+		// A reply below a message edited on the other device.
+		const edited = M1.replace('"hi"', '"hi!"');
+		expect(merge3(section(T1, M1), section(T1, M1, R1), section(T1, edited))).toEqual({ text: section(T1, edited, R1) });
+		expect(merge3(section(T1, M1), section(T1, edited), section(T1, M1, R1))).toEqual({ text: section(T1, edited, R1) });
+		// A first comments section below a last paragraph edited on the other device, line ending or not.
+		expect(merge3('Note\n', `Note\n\n${section(T1)}`, 'Note, edited\n')).toEqual({ text: `Note, edited\n\n${section(T1)}` });
+		expect(merge3('Note', `Note\n\n${section(T1)}`, 'Note, edited')).toEqual({ text: `Note, edited\n\n${section(T1)}` });
+		// Comment lines before a changed line.
+		expect(merge3('a\nb\n', `a\n${T1}b\n`, 'a\nB\n')).toEqual({ text: `a\n${T1}B\n` });
+	});
+
+	test('one message edited on two offline devices keeps both lines; an edit racing a deleted thread keeps the edit', () => {
+		const ours = M1.replace('"hi"', '"hi from ours"');
+		const theirs = M1.replace('"hi"', '"hi from theirs"');
+		expect(merge3(section(T1, M1), section(T1, ours), section(T1, theirs))).toEqual({ text: section(T1, ours, theirs) });
+		// The thread was deleted on one side (every line of it gone) while the message was edited on the other:
+		// no conflict copy, and the edited message survives (folding brings its thread back).
+		const merged = merge3(section(T1, M1, R1), section(), section(T1, ours, R1));
+		expect('text' in merged && merged.text.includes(ours)).toBe(true);
+	});
+
+	test('the line-ending retry is used only for comments: other merges are unchanged', () =>
+		expect(merge3('a\nb', 'a\nbX', 'a\nb\nc')).toEqual({ conflict: true }));
+});
+
 test('structured checks', () => {
 	expect(checkStructured('a.json', '{"a":1}')).toBe(true);
 	expect(checkStructured('a.canvas', '{"a":')).toBe(false);
