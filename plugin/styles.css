@@ -5127,6 +5127,75 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	display: none;
 }
 
+/* The snippets palette (`features/pdf/snippets`): a row above the editor's tools, at its left, the tools'
+   look. Snippets are pictures in square buttons; one being dragged onto the page follows the pointer. */
+.oxidian-pdf-snippets {
+	position: absolute;
+	z-index: 3;
+	left: var(--oxidian-drawing-inset, 8px);
+	/* Above the toolbar: its buttons (28px), its padding and a gap. */
+	bottom: calc(var(--oxidian-drawing-bottom, 8px) + 52px);
+	max-width: calc(100% - 2 * var(--oxidian-drawing-inset, 8px));
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	overflow-x: auto;
+	scrollbar-width: none;
+	padding: 4px 6px;
+	border-radius: var(--radius-l);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-pdf-snippet {
+	flex: none;
+	width: 40px;
+	height: 32px;
+	padding: 2px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	/* The press is the drag: the page mustn't scroll or zoom under it. */
+	touch-action: none;
+}
+
+/* A photographed signature keeps its ink's own colour, often dark: shown on paper, as it will be on a page. */
+.oxidian-pdf-snippets .oxidian-pdf-snippet.is-image {
+	background: #f4f1ea;
+}
+
+.oxidian-pdf-snippet.is-dragged {
+	opacity: 0.4;
+}
+
+.oxidian-pdf-snippet .oxidian-drawing-picture,
+.oxidian-pdf-snippet-ghost .oxidian-drawing-picture {
+	width: auto;
+	max-width: 100% !important;
+	max-height: 100%;
+	pointer-events: none;
+}
+
+.oxidian-pdf-snippets-empty {
+	padding: 0 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+.oxidian-pdf-snippet-ghost {
+	position: fixed;
+	z-index: var(--layer-dragged-item, 1000);
+	width: 80px;
+	height: 48px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+	opacity: 0.8;
+}
+
 
 
 /* PDF sidebar: the PDF view's left column (`features/pdf/view/sidebar`): page thumbnails, outline, bookmarks

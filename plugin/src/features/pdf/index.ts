@@ -2,7 +2,9 @@ import { TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
+import { registerPdfEmbeds } from './embed/register'
 import { closeDocuments } from './render/pdfjs'
+import { registerSnippets } from './snippets/register'
 import { registerCompanionNotes } from './store/pair'
 import { PdfView, pdfViewType } from './view/pdf-view'
 import { registerMemoryStore } from './view/view-memory'
@@ -34,7 +36,11 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	})
 	const switcher = modes
 	registerCompanionNotes(plugin, pdfViewType, enabled)
+	// → TODO(pdf view extensions): hand its API (palette, *Sign*) to the view once `registerPdfViewExtension` lands.
+	registerSnippets(plugin)
 	registerMemoryStore(plugin)
+	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
+	registerPdfEmbeds(plugin)
 	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).
 	statusBarHidingViews.add(pdfViewType)
 	plugin.register(() => statusBarHidingViews.delete(pdfViewType))

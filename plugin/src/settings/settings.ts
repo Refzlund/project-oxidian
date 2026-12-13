@@ -171,6 +171,8 @@ export interface PdfSettings {
 	copyFormats: string
 	/** The folder holding snippets (signatures, stamps). */
 	snippetsFolder: string
+	/** The snippet *Sign* places (a note path); empty for the snippet named "Signature". */
+	signatureSnippet: string
 	/** The layers `![[x.pdf…]]` embeds show by default: a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`. */
 	embedLayers: string
 	/** OCR languages (Tesseract codes), comma-separated. */
@@ -353,9 +355,10 @@ export const defaultSettings: OxidianSettings = {
 		layout: 'column',
 		hideCompanions: true,
 		coreBookmarks: true,
-		sourceLabel: '{author}, *{title}*, p. {page}',
+		sourceLabel: '{author}, {title}, p. {page}',
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',
+		signatureSnippet: '',
 		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',
 		ocrLanguages: 'dan,eng'
 	},
