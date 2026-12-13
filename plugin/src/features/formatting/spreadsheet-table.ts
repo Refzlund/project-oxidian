@@ -37,7 +37,7 @@ export interface TableCell {
 	bold?: boolean
 	italic?: boolean
 	strike?: boolean
-	/** Its text is a PDF's words (a sheet's quote cell, `PastedCell.plain`): written escaped as words, never Markdown. */
+	/** Its text is words, never Markdown (a sheet's risky text from another note, `table-convert.ts`): written escaped as words. */
 	asText?: boolean
 	/** Everything a mark's rule carries: text colour, underline and the cell's look. Absent: no mark. */
 	style?: TextStyle
@@ -55,7 +55,7 @@ export interface StyledTable {
 /** Whether clipboard HTML is cells copied from a spreadsheet (not just any table, such as a web page's). */
 export function isSpreadsheetHtml(html: string): boolean {
 	if (!/<table[\s>]/i.test(html)) return false
-	return /google-sheets-html-origin|data-sheets-value|urn:schemas-microsoft-com:office:excel|ProgId"?\s+content="?Excel|content="LibreOffice|data-oxidian-cell/i.test(html)
+	return /google-sheets-html-origin|data-sheets-value|urn:schemas-microsoft-com:office:excel|ProgId"?\s+content="?Excel|content="LibreOffice|data-oxidian-cell|data-oxidian-sheet/i.test(html)
 }
 
 /*
@@ -137,8 +137,6 @@ function readCell(el: Element, pasted: PastedCell, css: Map<string, string>, col
 	const look: CellLook = {}
 	const style: TextStyle = {}
 	const cell: TableCell = { text: pasted.text }
-	// (A PDF's words, as the copy said: `PastedCell.plain`.)
-	if (pasted.plain) cell.asText = true
 
 	// Text: emphasis and colour.
 	const weight = css.get('font-weight')
@@ -475,12 +473,12 @@ function tidy(cell: TableCell) {
 }
 
 /**
- * A cell's text as a table cell: escaped (a literal `<o-1>` or `<oc-…>` too, so it can't become a mark or a
- * comment anchor; text kept as text as words, `escapeTextCell`, which escapes every `<` before a letter), with
+ * A cell's text as a table cell: escaped (a literal `<o-1>` or `<oc-…>` too, unless a backslash escapes it already, so it can't become a mark or a
+ * comment anchor; words that are never Markdown as words, `escapeTextCell`, which escapes every `<` before a letter), with
  * its emphasis.
  */
 function cellMarkdown(cell: TableCell): string {
-	const text = cell.asText ? escapeTextCell(cell.text) : escapeTableCell(cell.text).replace(/<(?=\/?oc?-[a-z0-9])/g, '\\<')
+	const text = cell.asText ? escapeTextCell(cell.text) : escapeTableCell(cell.text).replace(/(?<!\\)((?:\\\\)*)<(?=\/?oc?-[a-z0-9])/g, '$1\\<')
 	if (!text.trim()) return ''
 	const stars = (cell.bold ? '**' : '') + (cell.italic ? '*' : '')
 	const tilde = cell.strike ? '~~' : ''

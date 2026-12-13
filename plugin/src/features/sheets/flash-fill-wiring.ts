@@ -122,7 +122,7 @@ class Edge {
 
 /** What Flash Fill writes: each empty cell's value, and the pattern in words. */
 export interface FlashWrites {
-	writes: FlashWrite[]
+	writes: { row: number; value: string }[]
 	describe: string
 }
 
@@ -198,20 +198,9 @@ export function plainInput(value: string): string {
 
 /**
  * Writes Flash Fill's values into a column: into empty cells only (a cell holding anything, even typed
- * since the values were worked out, stays), each as plain input (`plainInput`). A value a write marks
- * `plain` is made from a PDF's words (`plainFlashWrites`): written kept as text and marked (`CellData.plain`).
+ * since the values were worked out, stays), each as plain input (`plainInput`).
  */
-export function writeFlashFill(spreadsheet: Spreadsheet, sheetId: string, col: number, writes: readonly FlashWrite[]): Spreadsheet {
-	const entries = writes
-		.filter(({ row }) => !cellAt(spreadsheet, sheetId, { row, col })?.input)
-		.map(({ row, value, plain }) => ({ row, col, input: plain ? `'${value}` : plainInput(value), plain: plain === true }))
+export function writeFlashFill(spreadsheet: Spreadsheet, sheetId: string, col: number, writes: readonly { row: number; value: string }[]): Spreadsheet {
+	const entries = writes.filter(({ row }) => !cellAt(spreadsheet, sheetId, { row, col })?.input).map(({ row, value }) => ({ row, col, input: plainInput(value) }))
 	return entries.length ? setInputs(spreadsheet, sheetId, entries) : spreadsheet
-}
-
-/** One value Flash Fill writes. */
-export interface FlashWrite {
-	row: number
-	value: string
-	/** Made from a PDF's words (a source cell `Workbook.readsPlainText`), so written as them (`writeFlashFill`). */
-	plain?: boolean
 }

@@ -1012,6 +1012,7 @@ describe('marks stay whole through drags, cuts and pastes', () => {
 
 describe('pasting spreadsheet cells', async () => {
 	const { pasteTable } = await import('./table-paste')
+	const { toHtmlTable } = await import('../sheets/clipboard')
 	const parser = new new Window().DOMParser() as unknown as import('../sheets/clipboard').HtmlParser
 	const sheets = (rows: string[]) => `<google-sheets-html-origin><table>${rows.map((r) => `<tr>${r}</tr>`).join('')}</table>`
 	const html = sheets(['<td>Item</td><td>Cost</td>', '<td style="background-color:#ffff00">Rent</td><td style="color:#ff0000">x</td>'])
@@ -1053,11 +1054,11 @@ describe('pasting spreadsheet cells', async () => {
 		expect(pasteTable(asView(legacy), html, parser)).toBe(false)
 	})
 
-	describe('a copy holding a PDF’s words (a sheet’s quote cell) is taken wherever it lands', () => {
-		const words = 'Results <img src="https://example.invalid/t.png"> shown'
-		const escapedWords = words.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-		// As a sheet copies a quote cell with its page beside it (`toHtmlTable`: `"text":true` on the quote).
-		const quoteHtml = `<table><tbody><tr><td data-oxidian-cell="{&quot;text&quot;:true}">${escapedWords}</td><td data-oxidian-cell="{&quot;value&quot;:3}">3</td></tr></tbody></table>`
+	describe('an Oxidian sheet’s copy holding escaped words (a quote cell) is taken wherever it lands', () => {
+		// A quote cell holds its words escaped (`sheets/quote-words.ts`); Obsidian's own conversion would double the backslash.
+		const words = 'Results \\<img src="https://example.invalid/t.png"> shown'
+		// As a sheet copies a quote cell with its page beside it (`toHtmlTable`).
+		const quoteHtml = toHtmlTable([[words, '3']], [], [[undefined, { value: 3 }]])
 		/** The tags a note's text opens as raw HTML, read as CommonMark reads them (nothing is rendered). */
 		const liveTags = (markdown: string) => [...markdown.matchAll(/(?<!\\)((?:\\\\)*)<([A-Za-z/!?][^\s>]*)/g)].map((m) => m[2]).filter((tag) => tag !== '!--')
 
@@ -1093,7 +1094,7 @@ describe('pasting spreadsheet cells', async () => {
 		test('in a Live Preview table cell’s editor: one cell’s text, rows joined by <br>, no line break or bare |', () => {
 			const v = view('|', 'legacy')
 			Object.assign(v, { dom: { closest: (selector: string) => (selector === '.table-cell-wrapper' ? {} : null) } })
-			const html = quoteHtml.replace('</tr></tbody>', '</tr><tr><td>a | b</td><td>4</td></tr></tbody>')
+			const html = toHtmlTable([[words, '3'], ['a | b', '4']])
 			expect(pasteTable(asView(v), html, parser)).toBe(true)
 			expect(v.state.doc.toString()).toBe('Results \\<img src="https://example.invalid/t.png"> shown\t3<br>a \\| b\t4')
 		})
@@ -1120,11 +1121,14 @@ describe('pasting spreadsheet cells', async () => {
 			expect(v.state.doc.toString()).toContain('| 3 |')
 		})
 
-		test('a copy without a PDF’s words is still left to Obsidian there', () => {
+		test('a copy without a backslash, or not an Oxidian sheet’s, is still left to Obsidian there', () => {
 			expect(pasteTable(asView(view('|')), html, parser, false)).toBe(false)
 			expect(pasteTable(asView(view('```\n|\n```')), html, parser)).toBe(false)
+			expect(pasteTable(asView(view('|')), toHtmlTable([['plain', '3']]), parser, false)).toBe(false)
+			expect(pasteTable(asView(view('|')), quoteHtml.replace(' data-oxidian-sheet', '').replace('<table', '<google-sheets-html-origin><table'), parser, false)).toBe(false)
 		})
 	})
+
 })
 
 describe('an editor whose text keeps its own rules (a drawing text box)', async () => {

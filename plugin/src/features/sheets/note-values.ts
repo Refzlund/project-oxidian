@@ -35,10 +35,10 @@ export function displayText(spreadsheet: Spreadsheet, workbook: Workbook): Displ
 
 /** The values section for a spreadsheet, as its workbook calculates it. */
 export function sheetValuesSection(spreadsheet: Spreadsheet, workbook: Workbook): string {
-	// (A PDF's words, a quote cell's or a formula's passing them on, are written escaped as plain text:
-	// `escapeTextCell`, `Workbook.readsPlainText`. A person's own `'[[Note]]` stays a link.)
-	const plainText = (sheetId: string, row: number, col: number) => workbook.readsPlainText(sheetId, row, col)
-	return valuesSection(spreadsheet, displayText(spreadsheet, workbook), (sheetId) => workbook.usedRange(sheetId), { plainText })
+	// (Risky text read from another note, and a formula passing it on, are written escaped as words:
+	// `escapeTextCell`, `Workbook.readsOutsideText`. A PDF quote's words are stored escaped already.)
+	const outsideText = (sheetId: string, row: number, col: number) => workbook.readsOutsideText(sheetId, row, col)
+	return valuesSection(spreadsheet, displayText(spreadsheet, workbook), (sheetId) => workbook.usedRange(sheetId), { outsideText })
 }
 
 /** A spreadsheet note's text with the spreadsheet written into it and its values section made afresh. */

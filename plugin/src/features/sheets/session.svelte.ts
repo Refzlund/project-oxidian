@@ -398,7 +398,7 @@ export class SheetSession {
 		else {
 			const changes = changedInputs(previous, next)
 			if (changes.length > reloadAfter) this.workbook.load(next)
-			else for (const { sheet, cell, input, plain } of changes) this.workbook.setInput(sheet, cell, input, plain)
+			else for (const { sheet, cell, input } of changes) this.workbook.setInput(sheet, cell, input)
 		}
 		this.version++
 	}
@@ -773,28 +773,24 @@ function sameStructure(a: Spreadsheet, b: Spreadsheet): boolean {
 	return namesA.every((key, i) => key === namesB[i])
 }
 
-/**
- * The cells whose input, or PDF mark (`CellData.plain`), differs between two spreadsheets (cell lines kept as
- * the same objects are skipped quickly).
- */
-function changedInputs(a: Spreadsheet, b: Spreadsheet): { sheet: string; cell: string; input: string | undefined; plain: boolean }[] {
+/** The cells whose input differs between two spreadsheets (cell lines kept as the same objects are skipped quickly). */
+function changedInputs(a: Spreadsheet, b: Spreadsheet): { sheet: string; cell: string; input: string | undefined }[] {
 	const kept = new Set<CellData>(b.cells)
-	const before = new Map<string, CellData>()
-	for (const cell of a.cells) if (!kept.has(cell)) before.set(`${cell.sheet}!${cell.cell}`, cell)
-	const changes: { sheet: string; cell: string; input: string | undefined; plain: boolean }[] = []
+	const before = new Map<string, string | undefined>()
+	for (const cell of a.cells) if (!kept.has(cell)) before.set(`${cell.sheet}!${cell.cell}`, cell.input)
+	const changes: { sheet: string; cell: string; input: string | undefined }[] = []
 	const previous = new Set<CellData>(a.cells)
 	for (const cell of b.cells) {
 		if (previous.has(cell)) continue
 		const key = `${cell.sheet}!${cell.cell}`
 		const old = before.get(key)
 		before.delete(key)
-		const plain = cell.plain === true
-		if ((old?.input ?? '') !== (cell.input ?? '') || (old?.plain === true) !== plain) changes.push({ sheet: cell.sheet, cell: cell.cell, input: cell.input, plain })
+		if ((old ?? '') !== (cell.input ?? '')) changes.push({ sheet: cell.sheet, cell: cell.cell, input: cell.input })
 	}
-	for (const [key, { input: old }] of before) {
+	for (const [key, old] of before) {
 		if (!old) continue
 		const bang = key.indexOf('!')
-		changes.push({ sheet: key.slice(0, bang), cell: key.slice(bang + 1), input: undefined, plain: false })
+		changes.push({ sheet: key.slice(0, bang), cell: key.slice(bang + 1), input: undefined })
 	}
 	return changes
 }

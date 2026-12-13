@@ -8,7 +8,7 @@
 */
 
 import type { CellPosition } from './address'
-import { flashBlock, flashFillBlock, writeFlashFill, type FlashBlock, type FlashGrid, type FlashWrite } from './flash-fill-wiring'
+import { flashBlock, flashFillBlock, writeFlashFill, type FlashGrid } from './flash-fill-wiring'
 import type { SheetSession } from './session.svelte'
 
 /** The shown tab as Flash Fill reads it: the text each cell shows. */
@@ -40,18 +40,9 @@ export function flashFillColumn(session: SheetSession, at: CellPosition = sessio
 		return false
 	}
 	const { sheetId } = session
-	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, plainFlashWrites(session, block, writes)))
+	const changed = session.apply((s) => writeFlashFill(s, sheetId, block.col, writes))
 	if (changed) session.host.notify(`Flash Fill: ${found.describe}`)
 	return changed
-}
-
-/**
- * Flash Fill's writes, each marked `plain` when a source cell of its row holds a PDF's words
- * (`Workbook.readsPlainText`): what Flash Fill makes from them is made of them.
- */
-export function plainFlashWrites(session: SheetSession, block: Pick<FlashBlock, 'sourceCols'>, writes: readonly FlashWrite[]): FlashWrite[] {
-	const plain = (row: number) => block.sourceCols.some((col) => session.workbook.readsPlainText(session.sheetId, row, col))
-	return writes.map((write) => (plain(write.row) ? { ...write, plain: true } : write))
 }
 
 /**

@@ -86,13 +86,6 @@ export interface CellData {
 	 * section. An empty list says nothing and is never written (`withoutEmptyComments`).
 	 */
 	comments?: CellComment[]
-	/**
-	 * The input is words from a PDF (a pasted quote, `pdf-parts.ts`), so it and every value made from it are
-	 * plain text, never Markdown: drawn as written, and escaped as words wherever they are written
-	 * (`Workbook.readsPlainText`). Never set by typing `'`, which keeps the person's own Markdown working.
-	 * Copying, pasting, Paste values and filling carry it with the words; other words drop it (`edit.ts` `withInput`).
-	 */
-	plain?: true
 	[key: string]: unknown
 }
 

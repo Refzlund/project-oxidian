@@ -151,19 +151,15 @@ export function planSplit(texts: ReadonlyMap<number, string>, col: number, separ
  * Writes a planned split: each row's parts into its cell and the cells to its right, as many columns as
  * the widest row needs (a shorter row's missing parts clear those cells). Each cell keeps its Markdown
  * emphasis, as typing over it would; a part that would read as a formula (`=x`) is written as text.
- * @param plainRows - rows whose text is a PDF's words (`Workbook.readsPlainText`): their parts are written
- *   kept as text and marked (`CellData.plain`), with no emphasis round them
  */
-export function applySplit(spreadsheet: Spreadsheet, sheetId: string, col: number, plan: SplitPlan, plainRows: ReadonlySet<number> = new Set()): Spreadsheet {
-	const entries: { row: number; col: number; input: string | undefined; plain: boolean }[] = []
+export function applySplit(spreadsheet: Spreadsheet, sheetId: string, col: number, plan: SplitPlan): Spreadsheet {
+	const entries: { row: number; col: number; input: string | undefined }[] = []
 	for (const { row, parts } of plan.rows) {
-		const plain = plainRows.has(row)
 		for (let i = 0; i < plan.width; i++) {
 			const part = parts[i] ?? ''
 			const at = { row, col: col + i }
-			const text = !plain && splitInput(part).kind === 'literal' ? part : `'${part}`
-			const input = !part ? undefined : plain ? text : keepingEmphasis(cellAt(spreadsheet, sheetId, at)?.input, text)
-			entries.push({ ...at, input, plain: plain && !!part })
+			const text = splitInput(part).kind === 'literal' ? part : `'${part}`
+			entries.push({ ...at, input: part ? keepingEmphasis(cellAt(spreadsheet, sheetId, at)?.input, text) : undefined })
 		}
 	}
 	return setInputs(spreadsheet, sheetId, entries)
