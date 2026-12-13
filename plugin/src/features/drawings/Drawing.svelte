@@ -21,6 +21,7 @@
 	import { drawIcon } from './icon-picker'
 	import { iconStyle, isEmoji } from './icon-search'
 	import { touchedBy } from './marquee'
+	import { selectableIds, withoutHidden } from './host-hidden'
 	import { initialImageSize, isImagePath, isShownImage, pastedImageName } from './images'
 	import { alphaOf, colorNames, fillCss, parseColor, strokeCss, withAlpha } from '../../shared/colors'
 	import { drawSwatch, opacitySection } from '../../shared/picker-swatches'
@@ -208,6 +209,8 @@
 		return all.filter((t) => !taken.includes(t.id))
 	})()
 	const hiddenTools: readonly string[] = host.hiddenTools ?? []
+	/** The host's test for elements it hides now (`DrawingHost.hides`, `host-hidden.ts`). */
+	const hostHides = host.hides ? (el: DrawingElement) => host.hides!(el) : undefined
 	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
 	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
 	/** The bottom bar (`toolbarWith`). */
@@ -513,6 +516,8 @@
 		// Ideas under collapsed ideas aren't drawn (nor picked, nor in a marquee).
 		const hidden = hiddenIdeas(out)
 		if (hidden.size) out = out.filter((el) => !hidden.has(el.id))
+		// Nor what the host hides (a PDF's ink turned off): drawn, picked, boxed by a marquee, all go by `shown`.
+		if (hostHides) out = out.filter((el) => !hostHides(el))
 		// Arrows follow their shapes as shown, including shapes moved by values.
 		return out.some((el) => isPath(el) && (el.start || el.end)) ? reroute(out) : out
 	})
@@ -695,9 +700,14 @@
 	}
 
 	function hostSelect(ids: string[]) {
-		const known = new Set(elements.map((el) => el.id))
-		selected = new Set(ids.filter((id) => known.has(id)))
+		selected = selectableIds(elements, hostHides, ids)
 	}
+
+	// What the host hides while it's selected leaves the selection, so no key or menu acts on what can't be seen.
+	$effect(() => {
+		const kept = withoutHidden(selected, elements, hostHides)
+		if (kept !== selected) selected = kept
+	})
 
 	$effect(() => {
 		if (mode !== 'edit') return
@@ -1557,6 +1567,11 @@
 		let changed = false
 		const next: DrawingElement[] = []
 		for (const el of elements) {
+			// What the host hides can't be seen, so it isn't erased.
+			if (hostHides?.(el)) {
+				next.push(el)
+				continue
+			}
 			// Value-driven strokes are erased whole, hit where their values put them (`shownById`), which
 			// `eraseFromStroke` can't see.
 			if (isStroke(el) && !el.bind) {
@@ -2876,7 +2891,7 @@
 			case 'a':
 				// (While a host's tool passes presses through, select all is the background's: a page's text.)
 				if (hostTool?.passThrough) return false
-				selected = new Set(elements.map((el) => el.id))
+				selected = selectableIds(elements, hostHides)
 				return true
 			case 'd':
 				duplicateSelected()
@@ -3076,7 +3091,7 @@
 			menu.addItem((i) => i.setTitle('Ungroup').setIcon('lucide-ungroup').onClick(() => commit(ungroup(elements, selected))))
 		}
 		menu.addSeparator()
-		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!elements.length).onClick(() => (selected = new Set(elements.map((el) => el.id)))))
+		menu.addItem((i) => i.setTitle('Select all').setIcon('lucide-box-select').setDisabled(!elements.length).onClick(() => (selected = selectableIds(elements, hostHides))))
 		if (fromKeyboard) menu.showAtPosition({ x: r.left + size.w / 2, y: r.top + size.h / 2 }, root!.ownerDocument)
 		else menu.showAtMouseEvent(e)
 	}

@@ -66,6 +66,11 @@ export interface HighlighterHost {
 	context: PdfViewContext
 	/** The editor's elements as it shows them (world units): a click on one is the editor's. */
 	elements(): readonly DrawingElement[]
+	/**
+	 * Whether the view hides a mark now (`PdfViewContext.hide`): a hidden one can't be clicked, and a clicked one
+	 * is let go when it's hidden. Reads `$state`.
+	 */
+	hides(mark: Annotation): boolean
 	/** A change was refused: the note waits for its PDF. */
 	refused(): void
 }
@@ -119,6 +124,15 @@ export class Highlighter {
 		owner.register(watch(() => session.camera, () => this.#place()))
 		// A selected highlight changed or went elsewhere (undo in another pane, the note edited): the pop-up follows.
 		owner.register(watch(() => this.host.opened()?.store.companion, () => this.#followHighlight()))
+		// A clicked mark hidden (a *Show* toggle turned off) is let go: Delete never deletes what can't be seen.
+		owner.register(
+			watch(
+				() => this.#clickedHidden(),
+				(hidden) => {
+					if (hidden) this.close()
+				}
+			)
+		)
 	}
 
 	/** Closes the pop-up and lets go of a selected highlight; `clearText` also clears the selected text. */
@@ -297,11 +311,18 @@ export class Highlighter {
 		this.popup.style = now.style ?? 'highlight'
 	}
 
+	/** Whether the highlight, cleared area or redaction mark clicked is hidden now. */
+	#clickedHidden(): boolean {
+		const mark = this.popup.area ?? this.popup.selection?.highlight
+		return !!mark && this.host.hides(mark)
+	}
+
 	/* ── Highlights, cleared areas and redaction marks on the pages ────────── */
 
 	/**
 	 * The highlight (else the cleared area or redaction mark) under a world point, while a tool that selects, or
 	 * selects text, or makes areas, is in use; null over a shape, which is the editor's (see the file's notes).
+	 * Marks the view hides aren't under it.
 	 */
 	#markUnder(world: DisplayPoint): HighlightAnnotation | AreaAnnotation | null {
 		const tool = this.host.session.activeTool
@@ -310,7 +331,7 @@ export class Highlighter {
 		const at = this.host.context.pageAt(world)
 		const opened = this.host.opened()
 		if (!at || !opened) return null
-		const annotations = opened.store.companion.annotations
+		const annotations = opened.store.companion.annotations.filter((a) => !this.host.hides(a))
 		return highlightAt(annotations, at.page, at.point) ?? areaAt(annotations, at.page, at.point)
 	}
 

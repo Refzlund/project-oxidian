@@ -3,6 +3,7 @@ import type OxidianPlugin from '../../../main'
 import type { DrawingSession, HostTool } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
 import type { UserPoint, UserRect } from '../core/types'
+import type { HideTest } from './hidden-marks.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import type { PagePointerHandler } from './page-pointer'
 import type { PdfTextSelection } from './text-selection'
@@ -58,6 +59,11 @@ export interface PdfViewContext {
 	readonly session: DrawingSession
 	/** The element the editor is mounted in: an extension's own overlays go in it (it's positioned). */
 	readonly el: HTMLElement
+	/**
+	 * The editor runs in an embed's place in a note (`mountPdfEditor`), not in the PDF view: it has no display
+	 * menu, no *PDF tools* button and no sidebar, so what lives in those leaves it alone.
+	 */
+	readonly embed: boolean
 	/** The world point (the editor's canvas, PDF points) under client coordinates; null before the pages show. */
 	worldAt(clientX: number, clientY: number): DisplayPoint | null
 	/** The page whose box holds a world point, and the point in that page's user space; null beside the pages. */
@@ -83,6 +89,13 @@ export interface PdfViewContext {
 	pickArea(): Promise<DisplayBox | null>
 	/** Back to the zoom before the last zoom to area; false when there's none. */
 	zoomBack(): boolean
+	/**
+	 * Hides marks while a test is true for them (the display menu's *Show* toggles), until the returned function
+	 * is called: drawing elements aren't drawn, picked, selected or erased by the editor, and highlights, cleared
+	 * areas and redaction marks can't be clicked on the pages. What the page layer draws, the caller hides itself.
+	 * Give a new test when what it hides changes (or let it read `$state`: `hidden-marks.svelte.ts`).
+	 */
+	hide(test: HideTest): () => void
 }
 
 /** An item of the selection pop-up, shown over text selected on the pages (and over a highlight clicked). */

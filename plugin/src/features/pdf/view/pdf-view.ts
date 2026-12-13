@@ -6,6 +6,7 @@ import { isModifierAlone } from '../../../shared/modifier-keys'
 import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
+import type { DrawingElement } from '../../drawings/model'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import type { VariablesService } from '../../variables/service'
@@ -36,6 +37,7 @@ import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey, takeSharedKeys } from './keys'
 import { KeyCapture } from './keys-capture'
 import { LineBoxes } from './line-snap'
+import { HiddenMarks } from './hidden-marks.svelte'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
@@ -136,6 +138,8 @@ export class PdfEditor extends Component {
 	/** The pages' text lines, read ahead for highlighter strokes to snap to (`line-snap.ts`). */
 	#lines = new LineBoxes()
 	#opened = new OpenedRef()
+	/** What extensions hide (`PdfViewContext.hide`): the editor, the clicks on the pages and hovers all leave it be. */
+	#hidden = new HiddenMarks()
 	#context: PdfViewContext
 	/** Counts loads, so a slow one that's been overtaken drops its result. */
 	#loads = 0
@@ -210,7 +214,8 @@ export class PdfEditor extends Component {
 				// (Read so arrows are routed again when the pages move or the highlights change.)
 				void this.#controls.paper
 				return this.#bridge.attachTargets(opened())
-			}
+			},
+			hides: (el) => this.#hidden.hides(el)
 		}
 		// (The editor shows *Done*, and takes Escape with nothing selected for it.)
 		if (embed) host.done = () => embed.done()
@@ -269,6 +274,7 @@ export class PdfEditor extends Component {
 			},
 			session: this.#session,
 			el: this.#editor,
+			embed: !!embed,
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
 			worldBox: (page, rect) => this.#worldBox(page, rect),
@@ -281,7 +287,8 @@ export class PdfEditor extends Component {
 				return view.file ? (passwords.get(view.file.path) ?? null) : null
 			},
 			pickArea: () => this.#pickArea(),
-			zoomBack: () => this.#zoomArea.back()
+			zoomBack: () => this.#zoomArea.back(),
+			hide: (test) => this.#hidden.add(test)
 		}
 		this.#host = host
 
@@ -315,7 +322,8 @@ export class PdfEditor extends Component {
 			session: this.#session,
 			el: this.#editor,
 			context: this.#context,
-			elements: () => this.#bridge.canvasElements(),
+			elements: () => this.#shownElements(),
+			hides: (mark) => this.#hidden.hides(mark),
 			refused: () => this.#refused()
 		})
 		this.#textHover = new TextHover(this.#editor, {
@@ -323,8 +331,13 @@ export class PdfEditor extends Component {
 			session: this.#session,
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
-			elements: () => this.#bridge.canvasElements()
+			elements: () => this.#shownElements()
 		})
+	}
+
+	/** The editor's elements but those hidden (`#hidden`): a hidden shape over a highlight or text doesn't take its click. */
+	#shownElements(): DrawingElement[] {
+		return this.#bridge.canvasElements().filter((el) => !this.#hidden.hides(el))
 	}
 
 	/** What extensions are given (`extensions.ts`); the view's more menu reads its items with it. */

@@ -6551,13 +6551,10 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	justify-content: center;
 }
 
-/* The display menu's *Show* toggles (`view/layer-toggles.ts`): a hidden layer is left undrawn, nothing else. */
+/* The display menu's *Show* toggles (`view/layer-toggles.ts`): what the page layer draws, and the form fields,
+   left undrawn. (The editor leaves hidden ink out itself: `DrawingHost.hides`.) */
 .oxidian-pdf-hide-highlights .oxidian-pdf-highlight,
 .oxidian-pdf-hide-covers .oxidian-pdf-cover,
 .oxidian-pdf-hide-forms .oxidian-pdf-forms {
 	display: none;
-}
-
-.oxidian-pdf-hide-ink .oxidian-drawing-el {
-	visibility: hidden;
 }

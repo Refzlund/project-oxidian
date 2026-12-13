@@ -1,4 +1,4 @@
-import { Menu, Notice, setIcon, type App, type TFile } from 'obsidian'
+import { Menu, Notice, type App, type TFile } from 'obsidian'
 import { printPdf } from '../save/print'
 import type { SaveContext } from '../save/save-context'
 import { openSaveCopyDialog } from '../save/save-copy'
@@ -9,6 +9,7 @@ import { activePdfView, menuItemsFor, type PdfMenuItem, type PdfViewContext, typ
 import type { OpenedPdf } from './opened-pdf.svelte'
 import { PdfView } from './pdf-view'
 import { saveContext } from './save-wiring'
+import { mountToolsButton } from './tools-button'
 import { watch } from './watch.svelte'
 
 /*
@@ -21,8 +22,8 @@ import { watch } from './watch.svelte'
 	page and the commands: *Sign* and *Redact* open the PDF and run the view's own command for the tool; *Save a
 	copy* and *Print* open it and, once it has opened, the save dialogs (`features/pdf/save`).
 
-	→ NOTE: the button is this extension's (`mount`): the view places its display button before extensions are
-	  mounted, and this one goes right after it.
+	→ NOTE: the button is this extension's (`mount`, `tools-button.ts`): the view places its display button
+	  before extensions are mounted, and this one goes right after it. An embed's editor has neither.
 */
 
 /** The view's command for a tool that works in the view (`sign-pdf` is the snippets' Sign; `redact-pdf` the Redact tool). */
@@ -72,26 +73,8 @@ function showToolsMenu(e: MouseEvent, ctx: PdfViewContext): void {
 	menu.showAtMouseEvent(e)
 }
 
-/**
- * Puts the *PDF tools* button in a view's top right, right after the display menu's button.
- * @returns its removal
- */
-function mountToolsButton(ctx: PdfViewContext): () => void {
-	const display = ctx.el.querySelector<HTMLElement>('.oxidian-pdf-display')
-	if (!display) {
-		// REPORT: the view places its display button before mounting extensions; without it there is no top right.
-		console.error('[Oxidian] PDF tools: the PDF view has no display button to put the PDF tools button after')
-		return () => {}
-	}
-	const button = createEl('button', { cls: 'clickable-icon oxidian-pdf-tools-button', attr: { type: 'button', 'aria-label': 'PDF tools: organise, merge, split, convert, save a copy, print…' } })
-	setIcon(button, 'lucide-file-cog')
-	button.addEventListener('click', (e) => showToolsMenu(e, ctx))
-	display.after(button)
-	return () => button.remove()
-}
-
 /** The tools in every PDF view: the *PDF tools* button and its menu. */
-export const toolsExtension: PdfViewExtension = { id: 'pdf-tools', mount: mountToolsButton }
+export const toolsExtension: PdfViewExtension = { id: 'pdf-tools', mount: (ctx) => mountToolsButton(ctx, (e) => showToolsMenu(e, ctx)) }
 
 /**
  * The PDF view showing a file: the one in front when it does, else the active pane, opened on it.

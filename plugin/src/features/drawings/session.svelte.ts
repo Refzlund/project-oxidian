@@ -110,6 +110,16 @@ export interface DrawingHost {
 	 *   change, and is saved that way, as an arrow does from a deleted shape.
 	 */
 	attachTargets?(): { id: string; x: number; y: number; w: number; h: number }[]
+	/**
+	 * Whether the host hides an element now (a PDF's *Show ink* turned off, `host-hidden.ts`). A hidden element
+	 * isn't drawn, picked, caught by a marquee, chosen by *Select all* or the host's `select`, or touched by the
+	 * eraser, and it leaves the selection, so nothing acts on what can't be seen; it's kept and saved as it is.
+	 * Asked as the elements are shown, so `$state` it reads shows them again when it changes.
+	 *
+	 * → NOTE: a PDF hides all its drawing elements together. Hiding only some would draw an arrow attached to a
+	 *   hidden shape as if the shape weren't there.
+	 */
+	hides?(el: DrawingElement): boolean
 }
 
 /** Where the editor's camera is: world to screen is `screen = world * zoom + (x, y)`, in CSS pixels of the editor. */

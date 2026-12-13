@@ -18,7 +18,7 @@
 	  `organise-panel.ts`, so this module holds no Svelte components.
 */
 
-import type { App, TFile } from 'obsidian'
+import { Notice, type App, type TFile } from 'obsidian'
 import type { PageNumber } from '../core/types'
 import type { SidebarSource } from '../view/sidebar/source'
 import { extractAction } from './actions'
@@ -29,7 +29,9 @@ import { loadInput, loadUnlocked } from './session.svelte'
 
 /** The PDF a view shows and the password it opened it with, as the sidebar's tab and menu need them. */
 export interface ViewLink {
+	/** The PDF the view shows now. */
 	file: TFile
+	/** The password the view opened it with (its open or owner password); null when it asked for none. */
 	password: string | null
 	/** On a phone: the scan screen uses the camera through the file picker. */
 	phone: boolean
@@ -49,32 +51,56 @@ export class SidebarOrganise {
 	error = $state('')
 	/** What the session's file was when it was read (`path:mtime:size`). */
 	#stamp = ''
-	#loading: Promise<OrganiseSession> | null = null
+	/** The file last asked for (`path:mtime:size`): a read for any other finds it isn't wanted when it ends. */
+	#wanted = ''
+	/** The read under way, and the file it reads; a read of another file starts its own. */
+	#loading: { stamp: string; read: Promise<OrganiseSession | null> } | null = null
 
 	constructor(readonly app: App) {}
 
 	/**
 	 * The session for the PDF the view shows: the one held, unless its file changed on disk and nothing is
 	 * collected, or it is another file.
+	 * @returns null when the view moved on to another PDF (or file version) while this one was read: its session
+	 *   is never installed, so *Apply* can't write the PDF the view no longer shows
 	 */
-	current(link: ViewLink): Promise<OrganiseSession> {
+	current(link: ViewLink): Promise<OrganiseSession | null> {
 		const stamp = `${link.file.path}:${link.file.stat.mtime}:${link.file.stat.size}`
 		const held = this.session
 		const samePdf = held?.input.file.path === link.file.path
+		// (Asked for even when the held session answers: a read of another file still under way is then not wanted.)
+		this.#wanted = stamp
 		if (held && samePdf && (stamp === this.#stamp || held.grid.steps.length)) return Promise.resolve(held)
-		this.#loading ??= this.#read(link, stamp).finally(() => (this.#loading = null))
-		return this.#loading
+		if (this.#loading?.stamp !== stamp) {
+			const read = this.#read(link, stamp).finally(() => {
+				if (this.#loading?.read === read) this.#loading = null
+			})
+			this.#loading = { stamp, read }
+		}
+		return this.#loading.read
 	}
 
-	async #read(link: ViewLink, stamp: string): Promise<OrganiseSession> {
+	/**
+	 * Reads a PDF into a new session, which replaces the one held, unless another file was asked for meanwhile.
+	 * @returns the session; null when it was no longer wanted
+	 * @throws when the PDF can't be read (and says why in `error`) while it is still wanted
+	 */
+	async #read(link: ViewLink, stamp: string): Promise<OrganiseSession | null> {
 		try {
 			const input = await loadInput(this.app, link.file, link.password ?? undefined)
-			this.session?.close()
+			if (this.#wanted !== stamp) return null
+			const left = this.session
+			// (The tab follows the view: what was collected for the PDF it showed before goes, and the person is told.)
+			const dropped = !!left?.grid.steps.length && left.input.file.path !== input.file.path
+			if (dropped && left) new Notice(`Organise pages: the changes collected for ${left.input.file.name} were let go, as the view shows ${input.file.name} now.`)
+			left?.close()
 			this.session = new OrganiseSession(this.app, input)
 			this.#stamp = stamp
 			this.error = ''
 			return this.session
 		} catch (error) {
+			// RECOVER: a PDF the view no longer shows has nothing to say in the tab; the newer read speaks for it.
+			if (this.#wanted !== stamp) return null
 			this.error = error instanceof Error ? error.message : String(error)
 			throw error
 		}
@@ -104,10 +130,13 @@ export function organiseFor(app: App, source: SidebarSource): SidebarOrganise {
  * @param pages - the pages the menu was opened on, as the PDF has them now (1-based)
  * @param scanPages - the scan screen, for `insert-scan`
  * @returns `collected`; `locked` (the PDF waits for its password in the tab); `gone` (the collected changes
- *   deleted every one of those pages already); `cancelled` (an insert given up)
+ *   deleted every one of those pages already); `cancelled` (an insert given up, or the view moved on to
+ *   another PDF before this one was read)
  */
 export async function collect(app: App, source: SidebarSource, link: ViewLink, pages: readonly PageNumber[], action: PageAction, scanPages?: () => Promise<Uint8Array | null>): Promise<CollectOutcome> {
 	const session = await organiseFor(app, source).current(link)
+	// (The view showed another PDF before this one was read: the action was for a PDF no longer there.)
+	if (!session) return 'cancelled'
 	if (session.input.locked) {
 		return 'locked'
 	}
