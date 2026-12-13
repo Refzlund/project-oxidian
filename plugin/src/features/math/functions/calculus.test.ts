@@ -495,6 +495,18 @@ describe('sums and products', () => {
 		])
 	})
 
+	test('inside EXACTLY, an infinite one is the decimal it is outside, within the budget; a finite one keeps exact terms', async () => {
+		const e = String(Number(Math.E.toPrecision(12)))
+		await expectTable([
+			// Its terms in decimals (`inDecimals`): exact factorials to k = 4,096 ran out of the 150 ms.
+			['EXACTLY(SUMOF(1/FACT($k), $k, 0, ∞))', e],
+			// Exact terms past FACT(170), which overflows a float: outside EXACTLY this one has no answer.
+			['EXACTLY(SUMOF(1/FACT($k), $k, 0, 200))', e],
+			['SUMOF(1/FACT($k), $k, 0, 200)', 'error: FACT produced a result that is not a finite number.'],
+			['EXACTLY(SUMOF(1/$k, $k, 1, 10))', '7381/2520']
+		])
+	})
+
 	test('only the last bound may be ∞', async () => {
 		expect(await answer('SUMOF($k, $k, -∞, 0) =')).toBe('error: SUMOF counts up from a number: only its last value may be ∞.')
 	})

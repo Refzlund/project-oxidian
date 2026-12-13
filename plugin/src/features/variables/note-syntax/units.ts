@@ -37,11 +37,15 @@ import type { Node } from '../../sheets/engine/parse'
 import { isCellError } from '../../sheets/model'
 import type { Result } from '../expression'
 import type { NodeEvaluator, Notation, NotationNode } from './grammar'
+import { writtenFractionAt } from './fractions'
 import { inZoneResult } from './times'
 import type { Token, TokenReader } from './tokens'
 
-/** Whether a token list ends with a number, so a unit may follow it. */
-const afterNumber = (before: readonly Token[]): boolean => before[before.length - 1]?.kind === 'number'
+/** Whether a token list ends with a number or a set fraction (`2¾ cups`), so a unit may follow it. */
+const afterNumber = (before: readonly Token[]): boolean => {
+	const kind = before[before.length - 1]?.kind
+	return kind === 'number' || kind === 'fraction'
+}
 
 /** Spaces and tabs from `at`, and where they end. */
 function skipSpaces(text: string, at: number): number {
@@ -229,8 +233,11 @@ export const units: Notation = {
 		{
 			symbol: 'unit',
 			power: 45,
-			parse(left, token) {
-				if (left.type !== 'number' || token.kind !== 'unit') return null
+			parse(left, token, parser) {
+				// (A set fraction is one number, though its tree is a division: `2¾ cups`, `fractions.ts`. Bracketed, it
+				// isn't, as `(2) cups` is no maths.)
+				const number = left.type === 'number' || writtenFractionAt(parser.source(0, left.end), left.start)?.end === left.end
+				if (!number || token.kind !== 'unit') return null
 				return { type: 'unit', operand: left, unit: token.unit, start: left.start, end: token.end }
 			}
 		},

@@ -115,6 +115,7 @@ function endsOperand(token: Token | undefined): boolean {
 	if (!token) return false
 	switch (token.kind) {
 		case 'number':
+		case 'fraction':
 		case 'imaginary':
 		case 'variable':
 		case 'superscript':
@@ -150,7 +151,7 @@ const implicitReader: TokenReader = {
 		const char = text[at]
 		const glued = last.end === at
 		const bracketMayFollow =
-			last.kind === 'number' || last.kind === 'variable' || (last.kind === 'constant' && last.name === pi) || (last.kind === 'punctuation' && last.char === ')')
+			last.kind === 'number' || last.kind === 'fraction' || last.kind === 'variable' || (last.kind === 'constant' && last.name === pi) || (last.kind === 'punctuation' && last.char === ')')
 		const startsOperand = variableAt(text, at) || char === pi || roots.has(char) || (char === '(' && glued && bracketMayFollow)
 		return startsOperand ? { kind: 'operator', op: implicitTimes, start: at, end: at } : null
 	}
@@ -161,12 +162,12 @@ const superscriptCharacters = `${superscripts.digits}${superscripts.minus}${supe
 
 const superscriptPattern = new RegExp(`[${superscripts.minus}${superscripts.plus}]?[${superscripts.digits}]+`, 'uy')
 
-/** `²`, `⁻³`: a power straight after a number, a `)` or a constant (never after a `$variable`'s name). */
+/** `²`, `⁻³`: a power straight after a number, a set fraction, a `)` or a constant (never after a `$variable`'s name). */
 const superscriptReader: TokenReader = {
 	order: 205,
 	read({ text }, at, before) {
 		const last = lastOf(before)
-		const after = last && last.end === at && (last.kind === 'number' || last.kind === 'constant' || (last.kind === 'punctuation' && last.char === ')'))
+		const after = last && last.end === at && (last.kind === 'number' || last.kind === 'fraction' || last.kind === 'constant' || (last.kind === 'punctuation' && last.char === ')'))
 		if (!after) return null
 		superscriptPattern.lastIndex = at
 		const match = superscriptPattern.exec(text)

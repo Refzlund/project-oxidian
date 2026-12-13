@@ -89,3 +89,25 @@ describe('an older version’s text for what only the one maths language reads (
 		expect(savedByOlderVersion('2 + 3', 5)).toBe(false)
 	})
 })
+
+describe('an older version’s text for a value holding a formula that asks for its answer', () => {
+	test('is left alone where it is the assignment’s own text; any other text is not', () => {
+		expect(savedByOlderVersion('$\\frac12$ =', 0.5, '$\\frac12$ =')).toBe(true)
+		expect(savedByOlderVersion('$\\frac12$ = 0.5', 0.5, '$\\frac12$ = 0.5')).toBe(true)
+		// A hand edit, or no text to compare with, is not an older version's save.
+		expect(savedByOlderVersion('$\\frac13$ =', 0.5, '$\\frac12$ =')).toBe(false)
+		expect(savedByOlderVersion('$\\frac12$ =', 0.5)).toBe(false)
+		// Nor is any other text holding a `$`: it is rewritten once its value changes, as an older text is.
+		expect(savedByOlderVersion('$a × 2', 999, '$a × 2')).toBe(false)
+		expect(savedByOlderVersion('$\\frac12$', 0.5, '$\\frac12$')).toBe(false)
+		expect(savedByOlderVersion('$\\alpha$ = angle', 0.5, '$\\alpha$ = angle')).toBe(false)
+	})
+
+	test('a set fraction an older version saved as its text means the same: `½` is 0.5', () => {
+		// The premise: the older parser read no set fraction.
+		expect(old.parseStrict('½')).toBeNull()
+		expect(savedByOlderVersion('½', 0.5)).toBe(true)
+		expect(savedByOlderVersion('1½', 1.5)).toBe(true)
+		expect(savedByOlderVersion('½', 0.25)).toBe(false)
+	})
+})

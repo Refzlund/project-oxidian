@@ -1,6 +1,6 @@
 import { Component, MarkdownRenderer, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { answerClass, answerHover, answerSpacing, answerText, pendingAnswerElement, renderReference } from '../variables/render'
+import { answerClass, answerHover, answerNotice, answerSpacing, answerText, noticeSpan, pendingAnswerElement, renderReference } from '../variables/render'
 import { setAnswerContent, typesetLatex } from '../variables/typeset'
 import { bindAnswerMenu, drawingTextSite } from '../variables/answer-menu'
 import { scan } from '../variables/scan'
@@ -86,8 +86,9 @@ export function renderDrawingText(
 					if (!ref || !at) continue
 					fragment.append(renderReference(service, values!.evaluation.resolve(ref.target, at.start), ref.raw, ref.target, sourcePath))
 				} else {
-					// As in notes: the spacing (` = ` after a formula), Sheets' TRUE/FALSE, nothing for errors or written
-					// answers, and "working…" or "gave up" for an answer still being worked out.
+					// As in notes: the spacing (` = ` after a formula), Sheets' TRUE/FALSE, nothing for written answers,
+					// "working…" or "gave up" for an answer still being worked out, and the muted "?" (or "no rates yet")
+					// of one that asked and failed, its reason on hover (`answerNotice`).
 					const answer = answers[Number(m[2])]
 					const text = answer ? answerText(answer) : null
 					if (answer && text !== null) {
@@ -102,7 +103,9 @@ export function renderDrawingText(
 						fragment.append(span)
 					} else if (answer) {
 						const pending = pendingAnswerElement(answer)
+						const notice = pending ? null : answerNotice(answer)
 						if (pending) fragment.append(pending)
+						else if (notice !== null) fragment.append(noticeSpan(answer, notice))
 					}
 				}
 			}

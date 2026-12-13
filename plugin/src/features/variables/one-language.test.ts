@@ -46,6 +46,9 @@ const noteForms: Form[] = ['calculation', 'formula', 'bold', 'bold =', '{{=}}', 
 /** The cell forms run by default (the census's `=X`, `X =` and named cell). */
 const cellForms: Form[] = ['cell =X', 'cell X =', 'cell $v =X']
 
+/** Every form that reads maths: the note forms, a plain assignment, the cell forms and LaTeX. */
+const everyForm: Form[] = [...noteForms, 'plain', ...cellForms, 'latex']
+
 /** The census's "calculation" side: note maths, whose answers today are the calculation's. */
 const calculationSide: Form[] = ['calculation', 'bold', 'plain']
 
@@ -394,6 +397,20 @@ const rows: Row[] = [
 	{ rule: '8', text: '2π', expect: is(2 * Math.PI), unchanged: calculationSide },
 	{ rule: '8', text: 'half of 900', expect: is(450), unchanged: calculationSide },
 	{ rule: '8', text: 'c₀ * 2', expect: is(quantity(599584916, 'm/s')), unchanged: calculationSide, inferred: 'c₀ is the speed of light as a quantity in m/s, as a calculation reads it today' },
+	// Set fractions (Arthur, 2026-12-13: "It IS just a set fraction"), read as a bracketed `(1/2)` in every form.
+	{ rule: '8', text: '½ * 6', expect: is(3), forms: everyForm },
+	{ rule: '8', text: '2^½', expect: is(Math.SQRT2), forms: everyForm },
+	{ rule: '8', text: '½ + ⅓', expect: is(5 / 6), forms: everyForm },
+	{ rule: '8', text: 'EXACTLY(½ + ⅓)', expect: is(5 / 6), forms: everyForm },
+	{ rule: '8', text: '1½ * 2', expect: is(3), forms: everyForm },
+	{ rule: '8', text: '-1½', expect: is(-1.5), forms: everyForm },
+	{ rule: '8', text: '3 ½ * 2', expect: is(7), forms: everyForm, inferred: 'a whole number, spaces, then a one-character fraction is the mixed number, as recipes write it (fractions.ts)' },
+	{ rule: '8', text: '3⁄4 * 4', expect: is(3), forms: everyForm },
+	{ rule: '8', text: '¹⁄₂ * 4', expect: is(2), forms: everyForm },
+	{ rule: '8', text: '↉ + 1', expect: is(1), forms: everyForm },
+	{ rule: '8', text: '½²', expect: is(0.25), forms: [...noteForms, 'plain', ...cellForms] },
+	{ rule: '8', text: '2¾ cups in mL', expect: is(quantity(650.617650375, 'mL')), forms: [...noteForms, 'plain', ...cellForms] },
+	{ rule: '8', text: '½', expect: is('½'), forms: ['cell typed'], unchanged: ['cell typed'], inferred: 'typed into a cell without =, a value as Sheets reads it: text' },
 
 	// 9. Units, dates, times, money, complex numbers and ∞, read everywhere.
 	{ rule: '9', text: '5 km in mi', expect: is(quantity(3.10685596118667, 'mi')), unchanged: calculationSide },

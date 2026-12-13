@@ -196,10 +196,12 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 			const resolver = definingResolver(assignment.start)
 			// `{{$x = …}}` follows the formula rules, as `{{=…}}` and spreadsheet cells do, and so does a value
 			// written as a formula with its own `=` (`**$tax = =10%**`, see `formulaValue`); the others note
-			// maths. Other text starting with `=` (`$x = ==3`) is no formula: it stays text.
+			// maths. Other text starting with `=` (`$x = ==3`) is no formula: it stays text. A value that is a formula
+			// asking for its answer (`**$r = $\frac12$ =**`) takes that answer, as `**$r = 1/2 =**` does.
 			const { expression } = assignment
-			const result =
-				assignment.source === 'brace'
+			const result = assignment.asking
+				? calculateQuery(assignment.asking, resolver)
+				: assignment.source === 'brace'
 					? calculatedValue(expression, resolver)
 					: expression.startsWith('=') && isFormulaValue(expression)
 						? calculatedValue(expression.slice(1), resolver)

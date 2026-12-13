@@ -19,7 +19,7 @@ import { childNodes, type Node } from '../../sheets/engine/parse'
 import { err, type Value } from '../../sheets/engine/values'
 import type { CellError } from '../../sheets/model'
 import type { SymNode } from '../symbolic/node'
-import { pointFunction, runPoints, workerCallReading } from './formula-points'
+import { inDecimals, pointFunction, runPoints, workerCallReading } from './formula-points'
 import { maxNumericOrder, numericDerivative } from './numeric-derivative'
 import { trustedDigits } from './port'
 import { integrate, missedPeakReason, type Tolerance } from './quadrature'
@@ -106,8 +106,11 @@ export function formulaPointsSeries(kind: 'sum' | 'product', node: Node, name: s
 	const last = boundNumber(to)
 	if (!Number.isSafeInteger(first) || !(Number.isSafeInteger(last) || last === Number.POSITIVE_INFINITY)) return err('#VALUE!', `${fn} counts in whole numbers: its bounds must be whole numbers.`)
 	return runPoints(() => {
-		const f = pointFunction(node, name, bind, fn)
-		if (last === Number.POSITIVE_INFINITY) {
+		const infinite = last === Number.POSITIVE_INFINITY
+		// An infinite one's answer is a decimal however its terms come out; a finite one's exact terms may be
+		// numbers a float has none for (`1/FACT(500)`), so only it keeps exact mode (`inDecimals`).
+		const f = pointFunction(node, name, infinite ? inDecimals(bind) : bind, fn)
+		if (infinite) {
 			const result = kind === 'sum' ? sumToInfinity((k) => f.at(k), first) : productToInfinity((k) => f.at(k), first)
 			if (result.ok) return trustedDigits(result.value, result.error)
 			if (result.problem === 'diverges') return err('#NUM!', kind === 'sum' ? 'The series diverges.' : 'The product diverges.')

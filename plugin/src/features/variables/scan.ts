@@ -25,6 +25,11 @@ export interface Assignment {
 	start: number
 	end: number
 	source: AssignmentSource
+	/**
+	 * The calculation that is the whole value and asks for its answer, where it holds LaTeX (`**$r = $\frac12$ =**`,
+	 * `**$r = $\frac12=$**`): the assignment takes that answer, as `**$r = 1/2 =**` takes 0.5 (`linkAskingFormulas`).
+	 */
+	asking?: Query
 }
 
 /** An equation like `**$x + 2 = 3**`; it defines the one variable not assigned above it. */
@@ -516,6 +521,8 @@ export function scan(text: string): Scan {
 		}
 	}
 
+	linkAskingFormulas(text, assignments, queries)
+
 	const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start
 	assignments.sort(byStart)
 	equations.sort(byStart)
@@ -529,6 +536,61 @@ export function scan(text: string): Scan {
 		if (sheets.length) result.sheets = sheets
 	}
 	return result
+}
+
+/**
+ * Gives each assignment whose whole value is a calculation holding LaTeX that asks for its answer (`**$r =
+ * $\frac12$ =**`), or did and has it written after it (`**$r = $\frac12$ = 0.5**`), that calculation
+ * (`Assignment.asking`), so the variable takes the answer the line shows, as `**$r = 1/2 =**` and
+ * `**$r = 1/2 = 0.5**` give 0.5. Its text is no note maths (the `$` of the maths ends it), so without this the
+ * variable held the text while the line answered 0.5.
+ * @param queries - the note's calculations, any order
+ */
+function linkAskingFormulas(text: string, assignments: Assignment[], queries: readonly Query[]): void {
+	const withLatex = new Map(queries.filter((query) => query.latex || query.maths).map((query) => [query.start, query]))
+	for (const assignment of assignments) {
+		const { expression } = assignment
+		if (assignment.source === 'brace' || !expression.includes('$')) continue
+		const valueStart = text.indexOf(expression, assignment.start)
+		if (valueStart === -1 || valueStart + expression.length > assignment.end) continue
+		const query = withLatex.get(valueStart)
+		const asks = query && text.slice(query.start, query.end).trim() === expression
+		const asking = asks ? query : answeredFormula(expression, valueStart)
+		if (asking) assignment.asking = asking
+	}
+}
+
+/**
+ * Whether an assignment's value (its text after `=`, as `Assignment.expression` holds it) is a calculation holding
+ * LaTeX that asks for its answer, or has it written after it, so the variable takes that answer
+ * (`linkAskingFormulas`): `$\frac12$ =`, `$\frac12=$`, `$\frac12$ = 0.5`, but not `$\frac12$` or `$a × 2`.
+ */
+export function asksForFormulaAnswer(value: string): boolean {
+	const asks = scan(value).queries.some((query) => query.start === 0 && query.end === value.length && (query.latex || query.maths))
+	return asks || answeredFormula(value, 0) !== undefined
+}
+
+/**
+ * The calculation holding LaTeX that a value asked for before its answer was written after it (`$\frac12$ = 0.5`
+ * asked `$\frac12$ =`), placed where the value starts; undefined for any other value. What follows its ` = ` must
+ * read as maths, as a written answer does: `$\alpha$ = angle` is a description, and stays text.
+ * @param at - where the value starts in the note
+ */
+function answeredFormula(value: string, at: number): Query | undefined {
+	const split = lastAnswerSplit(value)
+	if (split === -1 || parseStrict(value.slice(split + 1).trim()) === null) return undefined
+	const asked = `${value.slice(0, split).trimEnd()} =`
+	const query = scan(asked).queries.find((found) => found.start === 0 && (found.latex || found.maths))
+	if (!query || query.end !== asked.length) return undefined
+	const moved = ({ from, to }: { from: number; to: number }) => ({ from: from + at, to: to + at })
+	return {
+		...query,
+		start: query.start + at,
+		end: query.end + at,
+		answerAt: query.answerAt + at,
+		...(query.maths && { maths: query.maths.map((region) => ({ ...region, ...moved(region) })) }),
+		...(query.equalsInMaths && { equalsInMaths: moved(query.equalsInMaths) })
+	}
 }
 
 /**
@@ -747,8 +809,7 @@ function formulaCalculation(content: string, lineStart: number, formulas: MathsR
 	if (inLine.some(({ from, to }) => from < end && to > start && (from < start || to > end))) return null
 	const inside = inLine.filter(({ from, to }) => from >= start && to <= end)
 	if (!inside.length || (inside.length === 1 && inside[0].from === start && inside[0].to === end)) return null
-	// Right after an assignment's `=` (`**$r = $\frac12$ + 1 =**`) the formulas would show a value the variable never gets.
-	if (/\\?\$[\p{L}_][\p{L}\p{N}_]*[ \t]*=[ \t]*$/u.test(content.slice(0, start))) return null
+	// (Right after an assignment's `=`, `**$r = $\frac12$ + 1 =**`, the variable takes the answer: `linkAskingFormulas`.)
 	const maths = inside.map((region) => ({ ...region, from: region.from + lineStart, to: region.to + lineStart }))
 	const query = { ...toQuery({ ...match, expression: content.slice(start, end) }, lineStart), maths }
 	if (end !== last.to || !asking) return query

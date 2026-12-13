@@ -15,11 +15,14 @@
 import type { ReferenceText } from '../../sheets/engine/reference-text'
 import type { CellError } from '../../sheets/model'
 import { findBraces, type BraceMatch } from '../brace'
+import type { WrittenFraction } from './fractions'
 
 /** What a stretch of note maths is, and where it is in the text (`start` inclusive, `end` exclusive). */
 export type Token = { start: number; end: number } & (
 	/** A number; `text` as written when it has more digits than a float holds (`literalText`). */
 	| { kind: 'number'; value: number; text?: string }
+	/** A set fraction, `½`, `1½`, `3⁄4`, `¹⁄₂` (`fractions.ts`): one operand, as a number is. */
+	| { kind: 'fraction'; fraction: WrittenFraction }
 	/** A number followed by the imaginary unit, `3i` (`imaginary.ts`): `value` is its imaginary part. */
 	| { kind: 'imaginary'; value: number }
 	/** A superscript power straight after a number, a `)` or a constant, `3²` (`notation.ts`): `value` is the power. */
