@@ -15,7 +15,7 @@
 import { arrays } from './arrays'
 import { cells } from './cells'
 import { constants } from './constants'
-import { core } from './core'
+import { commaInNumber, core } from './core'
 import { dates } from './dates'
 import { equations } from './equations'
 import { fractions } from './fractions'
@@ -73,7 +73,11 @@ export function readMaths(text: string, options: ReadOptions = {}): Reading {
 	const tables = tablesOf(options.place ?? 'note')
 	const { tokens, stoppedAt } = readTokens(text, tables.readers, options.from ?? 0)
 	if (stoppedAt !== null) return { node: null, at: stoppedAt }
-	return tokens.length > 0 ? parseTokens(text, tokens, tables, options) : { node: null, at: text.length }
+	if (tokens.length === 0) return { node: null, at: text.length }
+	const reading = parseTokens(text, tokens, tables, options)
+	// A number written with a separator (`=1,000+1`) says how to write it, in a cell as in a note (rule 16).
+	const separated = reading.node === null && reading.why === undefined ? commaInNumber(text, reading.at) : null
+	return separated ? { node: null, why: separated.why, at: separated.start } : reading
 }
 
 /**

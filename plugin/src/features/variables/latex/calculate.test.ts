@@ -317,3 +317,24 @@ describe('percentages and dates read as in a calculation (One maths language, ru
 		expect(answers('$2026-13-24$ =')).toEqual([['2026-13-24', 1989]])
 	})
 })
+
+describe('a function written in lower case', () => {
+	test('as italic letters it is letters, each a variable: refused with how to write the function', () => {
+		const reason = (name: string) => `${name} is letters in maths, each a variable: write ${name.toUpperCase()} in capitals, or \\operatorname{${name}}, for the function`
+		expect(answers('$solve(x^2=4, x)$ =')).toEqual([['solve(x^2=4, x)', reason('solve')]])
+		expect(answers('$round(2.5)$ =')).toEqual([['round(2.5)', reason('round')]])
+		expect(answers('$Round(2.5)$ =')).toEqual([['Round(2.5)', reason('Round')]])
+		// Letters that spell no function, a single letter, and the function names LaTeX writes plain stay as they were.
+		expect(answers('**$a = 2**\n**$b = 3**\n$ab(2)$ =')).toEqual([['ab(2)', 12]])
+		expect(answers('**$x = 2**\n$x(1+1)$ =')).toEqual([['x(1+1)', 4]])
+		expect(answers('$sin(0)$ =')).toEqual([['sin(0)', 0]])
+	})
+
+	test('upright, in any case, it is the function, as \\operatorname{round} is', () => {
+		expect(answers('$\\mathrm{round}(2.5)$ =')).toEqual([['\\mathrm{round}(2.5)', 3]])
+		expect(answers('$\\text{Round}(2.5)$ =')).toEqual([['\\text{Round}(2.5)', 3]])
+		expect(answers('$\\mathrm{ROUND}(2.5)$ =')).toEqual([['\\mathrm{ROUND}(2.5)', 3]])
+		// Not before its bracket, an upright word is still no maths.
+		expect(answers('$\\mathrm{round} 2.5$ =')[0][1]).toBe("\\mathrm{round} isn't maths")
+	})
+})

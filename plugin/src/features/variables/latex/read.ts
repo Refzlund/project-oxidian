@@ -82,6 +82,8 @@ const plainFunctionNames = new Set(['sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh',
 const longestFunctionName = Math.max(...[...plainFunctionNames].map((name) => name.length))
 /** A name note maths' functions could have, in capitals: `EXACTLY` (`capitalsCallAt`). Two letters at least, so `X(…)` stays x times. */
 const capitalsName = /^[A-Z]{2,}$/
+/** A function's name written upright in any case, `\mathrm{solve}` or `\text{EXACTLY}`: two letters at least, as above. */
+const uprightName = /^[A-Za-z]{2,}$/
 /** Longer than any function's name: a run of capitals past it is letters, however long it goes on. */
 const longestCapitalsName = 32
 /** What `^{-1}` after a function makes of it: its inverse (`\sin^{-1} x` is arcsin x, not 1/sin x). */
@@ -475,6 +477,8 @@ class LatexReader {
 			this.at = run.next
 			return this.functionCall(functionCommands.get(run.text)!, token)
 		}
+		const spelled = this.functionSpelledAt(this.at - 1)
+		if (spelled) throw new LatexError(`${spelled} is letters in maths, each a variable: write ${spelled.toUpperCase()} in capitals, or \\operatorname{${spelled}}, for the function`)
 		if (token.text === pi) return constant('PI', token)
 		const subscript = this.subscript()
 		if (subscript === null && token.text === 'e') return constant('EXP', token)
@@ -764,8 +768,10 @@ class LatexReader {
 		const { text, next } = this.groupText(this.at)
 		this.at = next
 		const content = text.trim()
-		// `\mathrm{EXACTLY}(…)` and `\text{SOLVE}(…)`: a function's name in capitals, upright, before its bracket.
-		if (capitalsName.test(content) && isFunction(content) && this.bracketAhead(this.at)) return this.functionCall(content, token)
+		// `\mathrm{EXACTLY}(…)`, `\text{SOLVE}(…)` and `\mathrm{solve}(…)`: a function's name upright, in any case, as
+		// `\operatorname{solve}` is, before its bracket. Upright, a run of letters is a word, never a product.
+		const upright = content.toUpperCase()
+		if (uprightName.test(content) && isFunction(upright) && this.bracketAhead(this.at)) return this.functionCall(upright, token)
 		if (content === 'e') return constant('EXP', token)
 		if (content === 'i') return { type: 'value', value: complex(0, 1), start: token.start, end: this.lastEnd() }
 		if (content === 'd')
@@ -1286,6 +1292,30 @@ class LatexReader {
 		const after = this.tokens[next]
 		if (name.length < 2 || name.length > longestCapitalsName || (after?.kind === 'letter' && after.start === this.tokens[next - 1].end)) return null
 		return isFunction(name) && this.bracketAhead(next) ? { name, next } : null
+	}
+
+	/**
+	 * A function's name written as italic letters not all capitals, before its bracket (`solve(…)`, `Round(…)`):
+	 * maths letters, each a variable (Math Q3), so it is refused with how to write the function. A whole run of two or
+	 * more adjacent letters; null for anything else (`ab(x)` is a·b·x, `x(2)` x times 2).
+	 * @returns the name as written
+	 */
+	private functionSpelledAt(index: number): string | null {
+		const first = this.tokens[index]
+		if (first?.kind !== 'letter' || !/^[A-Za-z]$/.test(first.text)) return null
+		const before = this.tokens[index - 1]
+		if (before?.kind === 'letter' && before.end === first.start) return null
+		let name = ''
+		let next = index
+		for (let end = first.start; next < this.tokens.length && name.length <= longestCapitalsName; next++) {
+			const t = this.tokens[next]
+			if (t.kind !== 'letter' || t.start !== end || !/^[A-Za-z]$/.test(t.text)) break
+			name += t.text
+			end = t.end
+		}
+		const after = this.tokens[next]
+		if (name.length < 2 || capitalsName.test(name) || (after?.kind === 'letter' && after.start === this.tokens[next - 1].end)) return null
+		return isFunction(name.toUpperCase()) && this.bracketAhead(next) ? name : null
 	}
 
 	/** Whether a function's bracket opens at token `index`: `(`, or `\left(`. */
