@@ -49,6 +49,9 @@ export function simplify(points: readonly InkPoint[], tolerance = 0.6): InkPoint
 	return points.filter((_, i) => keep[i])
 }
 
+/** A highlighter stroke's opacity as drawn: see-through, so the page or ink under it shows. */
+export const highlighterOpacity = 0.35
+
 /** A stroke from absolute points drawn on screen. */
 export function strokeFrom(
 	points: readonly InkPoint[],
@@ -75,7 +78,7 @@ export function strokeFrom(
 	if (options.brush && options.brush !== 'clean') el.brush = options.brush
 	if (options.highlighter) {
 		el.highlighter = true
-		el.opacity = 0.35
+		el.opacity = highlighterOpacity
 	}
 	return el
 }

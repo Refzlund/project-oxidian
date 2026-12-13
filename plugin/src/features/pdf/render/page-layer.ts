@@ -1,5 +1,6 @@
 import type { PdfThemeMode } from '../../../settings/settings'
 import { strokeCss } from '../../../shared/colors'
+import { highlightCss } from '../../../shared/highlight-colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingBackground } from '../../drawings/session.svelte'
 import { displayMatrix, rectToDisplay, toDisplay, toUser, type DisplayBox, type Matrix } from '../core/coords'
@@ -691,7 +692,8 @@ export class PageLayer implements DrawingBackground {
 			// (Obsidian's theme class for the paper: named colours take the paper's values, `paper.ts` of drawings.)
 			const cls = ['oxidian-pdf-highlight', `is-${mark.style}`, 'oxidian-on-paper', `theme-${paper}`, ...(mark.unverified ? ['is-unverified'] : []), ...(mark.id === this.#selected ? ['is-selected'] : [])]
 			const el = at(shown.annotations.createDiv({ cls, attr: { 'data-id': mark.id } }), mark.box)
-			el.style.setProperty('--oxidian-pdf-mark-colour', strokeCss(mark.color))
+			// (A highlight's box in dark paper's own palette, `shared/highlight-colors.ts`; a line's in the ink's.)
+			el.style.setProperty('--oxidian-pdf-mark-colour', mark.style === 'highlight' ? highlightCss(mark.color, paper) : strokeCss(mark.color))
 			if (mark.line) line(mark.line.d, mark.line.width, strokeCss(mark.color), `is-${mark.style}`)
 		}
 		for (const mark of redactionMarks(this.#annotations, index + 1, matrix)) {

@@ -1,6 +1,8 @@
 import type { DrawingElement } from '@oxidian/drawing/model'
 import { isPath, isStroke } from '@oxidian/drawing/model'
 import { fillCss, strokeCss } from '../../../shared/colors'
+import { highlightCss } from '../../../shared/highlight-colors'
+import { highlighterPaint } from '../../drawings/paper'
 import { strokePath } from '../../drawings/pen'
 import type { DisplayBox } from '../core/coords'
 import type { PageMarks } from './layers'
@@ -57,14 +59,19 @@ function wave(x: number, y: number, w: number, amplitude: number): string {
 	return d
 }
 
+/** The paper an overlay's class names (`OverlayOptions.paperClass`). */
+const paperIn = (paperClass: string) => (/\btheme-dark\b/.test(paperClass) ? 'dark' : 'light')
+
 /** One drawing element (display space). */
 function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, options: OverlayOptions): void {
-	const g = make(doc, 'g', { transform: turn(el), opacity: (el.opacity as number | undefined) ?? undefined }, parent)
+	// (A highlighter's paint follows the paper, as in the view: on dark paper its opacity is its fill's, `drawings/paper.ts`.)
+	const highlighter = isStroke(el) && el.highlighter ? highlighterPaint(el, paperIn(options.paperClass)) : null
+	const g = make(doc, 'g', { transform: turn(el), opacity: highlighter?.opacity ?? (el.opacity as number | undefined) ?? undefined }, parent)
 	const stroke = strokeCss(el.stroke)
 	const width = el.strokeWidth ?? 2
 	if (isStroke(el)) {
 		const points = el.points.map((p) => [el.x + p[0], el.y + p[1], ...p.slice(2)] as typeof p)
-		make(doc, 'path', { d: strokePath({ ...el, points }), fill: stroke, class: el.highlighter ? 'is-highlighter' : undefined }, g)
+		make(doc, 'path', { d: strokePath({ ...el, points }), fill: highlighter?.fill ?? stroke, 'fill-opacity': highlighter?.fillOpacity, class: el.highlighter ? 'is-highlighter' : undefined }, g)
 		return
 	}
 	if (isPath(el)) {
@@ -135,7 +142,8 @@ export function drawMarks(doc: Document, marks: PageMarks, options: OverlayOptio
 		const { x, y, w, h } = mark.box
 		const colour = strokeCss(mark.color)
 		const thick = Math.max(0.75, h * 0.08)
-		if (mark.style === 'highlight') make(doc, 'rect', { x, y, width: w, height: h, fill: colour, class: 'oxidian-pdf-embed-highlight' }, svg)
+		// (A highlight's box in dark paper's own palette, as the view draws it: `shared/highlight-colors.ts`.)
+		if (mark.style === 'highlight') make(doc, 'rect', { x, y, width: w, height: h, fill: highlightCss(mark.color, paperIn(options.paperClass)), class: 'oxidian-pdf-embed-highlight' }, svg)
 		else if (mark.style === 'underline') make(doc, 'line', { x1: x, y1: y + h, x2: x + w, y2: y + h, stroke: colour, 'stroke-width': thick }, svg)
 		else if (mark.style === 'strike') make(doc, 'line', { x1: x, y1: y + h / 2, x2: x + w, y2: y + h / 2, stroke: colour, 'stroke-width': thick }, svg)
 		else make(doc, 'path', { d: wave(x, y + h, w, Math.max(1, h * 0.12)), fill: 'none', stroke: colour, 'stroke-width': thick }, svg)

@@ -1077,13 +1077,18 @@ body:not(.is-mobile) .oxidian-format-bar {
 
 /* The highlighter's blend follows the paper under it: `multiply` on light, `screen` on dark. Set on Obsidian's
    theme classes, so the nearest wins: the app's (`body`), or a page's under an element (`DrawingHost.paperAt`,
-   which gives the element the class). */
+   which gives the element the class). A PDF's dark paper has its own: `lighten`, with its own palette, so the
+   text under a highlight stays as it was (`shared/highlight-colors.ts`). */
 .theme-light {
 	--oxidian-highlighter-blend: multiply;
 }
 
 .theme-dark {
 	--oxidian-highlighter-blend: screen;
+}
+
+.oxidian-on-paper.theme-dark {
+	--oxidian-highlighter-blend: lighten;
 }
 
 .oxidian-drawing-el .is-highlighter {
@@ -5015,7 +5020,8 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 
 /* The companion note's annotations on the pages (`render/page-layer.ts`), in the world div with the canvases:
    one stacking context, so a highlight's blend mixes with the page. Named colours come from the paper's own
-   theme class (`oxidian-on-paper theme-light/dark`); light paper multiplies, dark paper screens. */
+   theme class (`oxidian-on-paper theme-light/dark`); light paper multiplies, dark paper lightens with its own
+   palette (`shared/highlight-colors.ts`). */
 .oxidian-pdf-annotations {
 	position: absolute;
 	inset: 0;
@@ -5030,12 +5036,7 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 .oxidian-pdf-highlight.is-highlight {
 	border-radius: 1px;
 	background: var(--oxidian-pdf-mark-colour);
-	mix-blend-mode: multiply;
-}
-
-.oxidian-pdf-highlight.is-highlight.theme-dark {
-	mix-blend-mode: screen;
-	opacity: 0.7;
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
 }
 
 /* Underlines, strikethroughs and squiggles: SVG paths along the text (`render/page-marks.ts` `markLine`), in
@@ -5912,10 +5913,15 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	pointer-events: none;
 }
 
-/* A highlight mixes with the page under it: `multiply` on light paper, `screen` on dark (the paper's class). */
+/* A highlight mixes with the page under it: `multiply` on light paper, `lighten` on dark (the paper's class),
+   where its colour is dark paper's own, drawn in full as in the view (`shared/highlight-colors.ts`). */
 .oxidian-pdf-embed-highlight {
 	opacity: 0.4;
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+.oxidian-pdf-embed-marks.theme-dark .oxidian-pdf-embed-highlight {
+	opacity: 1;
 }
 
 .oxidian-pdf-embed-marks .is-highlighter {
