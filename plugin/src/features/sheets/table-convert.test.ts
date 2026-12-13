@@ -8,7 +8,7 @@ import { cellAt, mergeCells, setFormat, setStyle } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
 import { findSheetBlocks, parseSheet, sheetBlock } from './format'
-import type { CellStyle, NumberFormat, Spreadsheet } from './model'
+import type { CellComment, CellStyle, NumberFormat, Spreadsheet } from './model'
 import { tableToBlockEdit } from './sheet-blocks'
 import { applyEdits, type MarkersFor, noteStyles, sheetReading, spreadsheetToMarkdown, styledTableEdits, tableToSpreadsheet, turnIntoTableQuestion } from './table-convert'
 
@@ -347,5 +347,45 @@ describe('round trip', () => {
 		const note = ['| a | b |', '| --- | --: |', '| x |  |', ''].join('\n')
 		const withBlock = applyEdits(note, [tableToBlockEdit(note, findTables(note)[0])!])
 		expect(tableNote(importedSheet(note), withBlock)).toBe(note)
+	})
+})
+
+describe('comments on table cells and sheet cells', () => {
+	const A = 'k3a9x2m1'
+	const B = 'zz00aa11'
+
+	test('table → sheet: anchors (whole cell or some words) become the cell’s comments; the input loses the tags', () => {
+		const table = parseMarkdownTable(`| Item | n |\n| --- | --- |\n| <oc-${A}><o-1>Rent</o-1></oc-${A}> | a <oc-${B}>b</oc-${B}> |`)!
+		const s = tableToSpreadsheet(table, noteStyles(section({ color: 'red' })))
+		expect(cell(s, 'A2')).toMatchObject({ input: 'Rent', style: { color: 'red' }, comments: [{ thread: A }] })
+		expect(cell(s, 'B2')).toMatchObject({ input: 'a b', comments: [{ thread: B }] })
+		expect(cell(s, 'A1')?.comments).toBeUndefined()
+	})
+
+	test('table → sheet: a cell holding only a commented empty anchor still gets its line', () => {
+		const table = parseMarkdownTable(`| Item | n |\n| --- | --- |\n| x | <oc-${A}></oc-${A}> |`)!
+		expect(cell(tableToSpreadsheet(table), 'B2')).toMatchObject({ comments: [{ thread: A }] })
+	})
+
+	test('sheet → table: comments become anchors around the whole cell, outside its mark, with text styles on or off', () => {
+		const s = sheetWith({ fill: 'blue' })
+		const commented: Spreadsheet = { ...s, cells: s.cells.map((c) => (c.cell === 'B2' ? { ...c, comments: [{ thread: A, x: ['left', 3] }] } : c)) }
+		expect(tableNote(commented)).toContain(`| x | <oc-${A}><o-1>7</o-1></oc-${A}> |`)
+		expect(tableNote(commented, noteAround(commented), false)).toContain(`| x | <oc-${A}>7</oc-${A}> |`)
+	})
+
+	test('sheet → table: a comment-only cell outside the values is in the table; a malformed thread id is left out', () => {
+		const s = spreadsheetWith({ A1: 'Item', A2: 'x' })
+		const commented: Spreadsheet = { ...s, cells: [...s.cells, { sheet: 's1', cell: 'B3', comments: [{ thread: B }, { thread: 'nope' }, 'junk' as unknown as CellComment] }] }
+		const markdown = spreadsheetToMarkdown(commented, sheetReading(commented, new Workbook(commented)))
+		expect(markdown.split('\n')[3]).toBe(`|  | <oc-${B}></oc-${B}> |`)
+	})
+
+	test('round trip: a whole-cell comment comes back where it was; one on some words comes back on the whole cell', () => {
+		const note = [`| Item | n |`, '| --- | --- |', `| <oc-${A}>Rent</oc-${A}> | a <oc-${B}>b</oc-${B}> |`, ''].join('\n')
+		const table = parseMarkdownTable(note.trim())!
+		const s = tableToSpreadsheet(table)
+		const markdown = spreadsheetToMarkdown(s, sheetReading(s, new Workbook(s)))
+		expect(markdown.split('\n')[2]).toBe(`| <oc-${A}>Rent</oc-${A}> | <oc-${B}>a b</oc-${B}> |`)
 	})
 })

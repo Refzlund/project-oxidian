@@ -7,7 +7,8 @@
 */
 
 import type { Level, PersonId } from '@oxidian/protocol'
-import { filesIn, type FileNode, type FolderNode, type Reason, type Status, type TreeNode } from './tree'
+import { filesIn, type FileNode, type Filter, type FolderNode, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
+import type { DeviceMode } from '@oxidian/sync-client'
 
 /** Display names by person id; someone missing is "someone". */
 export type Names = ReadonlyMap<PersonId, string>
@@ -129,4 +130,31 @@ const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 function listNames(names: string[]): string {
 	if (names.length < 2) return names.join('')
 	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
+// ── The filter ──
+
+/** The filter's options, in the order its menu lists them, with their words. */
+export const SHARING_FILTERS: readonly { kind: SharingKind; label: string }[] = [
+	{ kind: 'private', label: 'Private' },
+	{ kind: 'shared', label: 'Shared' },
+	{ kind: 'theirs', label: 'Shared with me' }
+]
+export const DEVICE_FILTERS: readonly { mode: DeviceMode; label: string }[] = [
+	{ mode: 'keep', label: 'On this device' },
+	{ mode: 'demand', label: 'On demand' },
+	{ mode: 'skip', label: 'Not on this device' }
+]
+
+/**
+ * What the filter shows, in words beside its button ("Private or Shared, On demand"), or '' when it shows
+ * everything. Options in one group are joined with "or"; the groups with a comma.
+ */
+export function filterText(filter: Pick<Filter, 'sharing' | 'device'>): string {
+	const sharing = SHARING_FILTERS.filter((f) => filter.sharing.includes(f.kind)).map((f) => f.label)
+	const device = DEVICE_FILTERS.filter((f) => filter.device.includes(f.mode)).map((f) => f.label)
+	return [sharing, device]
+		.filter((group) => group.length)
+		.map((group) => group.join(' or '))
+		.join(', ')
 }

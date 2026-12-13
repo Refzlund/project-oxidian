@@ -99,3 +99,15 @@ describe('typeset answers', () => {
 		expect(withDefaults({ math: { typesetAnswers: 'sometimes' } }).math.typesetAnswers).toBe('needed')
 	})
 })
+
+describe('comments', () => {
+	test('on by default, gutter on the right, highlight on, resolved hidden', () => {
+		expect(defaultSettings.comments).toEqual({ enabled: true, side: 'right', highlight: true, showResolved: false })
+		expect(withDefaults({}).comments).toEqual(defaultSettings.comments)
+	})
+
+	test('keeps valid saved values and drops a side that is neither right nor left', () => {
+		expect(withDefaults({ comments: { side: 'left', showResolved: true } }).comments).toEqual({ enabled: true, side: 'left', highlight: true, showResolved: true })
+		expect(withDefaults({ comments: { side: 'top', enabled: 'no' } }).comments).toEqual(defaultSettings.comments)
+	})
+})

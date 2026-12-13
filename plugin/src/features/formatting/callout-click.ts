@@ -23,7 +23,8 @@ export function visiblePositions(
 	for (const kind of Object.keys(nativeKinds) as NativeKind[]) {
 		for (const s of formatting.native[kind]) marks.push([s.from, s.openTo], [s.closeFrom, s.to])
 	}
-	for (const s of formatting.styled) marks.push([s.from, s.openTo], [s.closeFrom, s.to])
+	// (Hidden comment anchors are hidden markers too.)
+	for (const s of [...formatting.styled, ...formatting.anchors]) marks.push([s.from, s.openTo], [s.closeFrom, s.to])
 	const positions: number[] = []
 	for (let n = firstLine; n <= lastLine; n++) {
 		const line = doc.line(n)

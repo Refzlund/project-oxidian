@@ -11,12 +11,13 @@
 		"test": "bun test"
 	},
 	"dependencies": {
-		"@oxidian/protocol": "workspace:*",
-		"@oxidian/paths": "workspace:*",
+		"@noble/curves": "^2.5.0",
 		"@oxidian/content": "workspace:*",
 		"@oxidian/metadata": "workspace:*",
 		"@oxidian/notes": "workspace:*",
-		"yjs": "^13.6.33",
-		"y-protocols": "^1.0.7"
+		"@oxidian/paths": "workspace:*",
+		"@oxidian/protocol": "workspace:*",
+		"y-protocols": "^1.0.7",
+		"yjs": "^13.6.33"
 	}
 }

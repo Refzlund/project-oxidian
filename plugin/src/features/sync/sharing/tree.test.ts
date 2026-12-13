@@ -195,11 +195,25 @@ describe('rows and filters', () => {
 		expect(rows).toEqual(['Journal', 'Journal/Deep', 'Journal/Deep/Tuesday.md'])
 	})
 
-	test('the chips', () => {
-		const paths = (f: Partial<typeof NO_FILTER>) => visibleRows(root, new Set(), { ...NO_FILTER, ...f }).filter((r) => r.node.kind === 'file').map((r) => r.node.path)
-		expect(paths({ theirs: true })).toEqual(['Carls/Read.md', 'Journal/Hers.md'])
-		expect(paths({ private: true })).toEqual(['Journal/Deep/Tuesday.md', 'Journal/Monday.md', 'Notes/Plan.md', 'Notes/Secret.md'])
-		expect(paths({ mixed: true })).toEqual(['Journal/Deep/Tuesday.md', 'Journal/Hers.md', 'Journal/Monday.md', 'Notes/Open.md', 'Notes/Plan.md', 'Notes/Secret.md'])
-		expect(paths({ mine: true, query: 'notes' })).toEqual(['Notes/Open.md', 'Notes/Plan.md', 'Notes/Secret.md'])
+	test('the filter: options in one group widen it, the groups narrow each other', () => {
+		// This device keeps Notes on demand and nothing of Carls.
+		const modeOf = (path: string): 'keep' | 'demand' | 'skip' => (path.startsWith('Notes/') ? 'demand' : path.startsWith('Carls/') ? 'skip' : 'keep')
+		const paths = (f: Partial<typeof NO_FILTER>) =>
+			visibleRows(root, new Set(), { ...NO_FILTER, ...f }, modeOf)
+				.filter((r) => r.node.kind === 'file')
+				.map((r) => r.node.path)
+		const privateOnes = ['Journal/Deep/Tuesday.md', 'Journal/Monday.md', 'Notes/Plan.md', 'Notes/Secret.md']
+		const theirs = ['Carls/Read.md', 'Journal/Hers.md']
+		expect(paths({ sharing: ['theirs'] })).toEqual(theirs)
+		expect(paths({ sharing: ['private'] })).toEqual(privateOnes)
+		const shared = paths({ sharing: ['shared'] })
+		expect(shared).toContain('Notes/Open.md')
+		expect(shared.some((p) => privateOnes.includes(p) || theirs.includes(p))).toBe(false)
+		expect(paths({ sharing: ['private', 'theirs'] }).sort()).toEqual([...privateOnes, ...theirs].sort())
+		expect(paths({ device: ['demand'] })).toEqual(['Notes/Open.md', 'Notes/Plan.md', 'Notes/Secret.md'])
+		expect(paths({ device: ['skip'] })).toEqual(['Carls/Read.md'])
+		expect(paths({ sharing: ['private'], device: ['demand'] })).toEqual(['Notes/Plan.md', 'Notes/Secret.md'])
+		expect(paths({ sharing: ['private'], device: ['demand'], query: 'secret' })).toEqual(['Notes/Secret.md'])
+		expect(paths({ device: ['keep'] })).not.toContain('Notes/Open.md')
 	})
 })

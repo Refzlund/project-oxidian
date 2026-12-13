@@ -155,3 +155,63 @@ describe('outside values', () => {
 		expect(session.copyWorkbook().value('s1', 0, 0)).toEqual({ error: '#NAME?', message: "Unknown variable: '$bad'." })
 	})
 })
+
+/*
+	The cells' comment anchors through undo and redo: the session tells its comments host which threads'
+	anchors an undo or redo takes away or brings back (`travelled`), and which an ordinary edit takes away
+	(`anchorsTaken`), so a thread's lines can follow its anchor (`drawings/thread-undo.ts`).
+*/
+describe('comment anchors through undo and redo (mutant: the comments never told)', () => {
+	/** A real session whose comments host records what it was told. */
+	function withComments() {
+		const told: string[] = []
+		const comments = {
+			following: true,
+			travelled: (gone: readonly string[], back: readonly string[]) => void told.push(`travelled -${gone.join(',')} +${back.join(',')}`),
+			anchorsTaken: (threads: readonly string[]) => void told.push(`taken ${threads.join(',')}`)
+		}
+		const session = new SheetSession({ openLink() {}, notify() {}, comments } as unknown as ConstructorParameters<typeof Session>[0])
+		session.load(spreadsheetWith({ A1: '1' }), true)
+		return { session, comments, told }
+	}
+	const withThread = (spreadsheet: Spreadsheet, thread: string): Spreadsheet => ({ ...spreadsheet, cells: [...spreadsheet.cells, { sheet: 's1', cell: 'B2', comments: [{ thread }] }] })
+	const withoutThreads = (spreadsheet: Spreadsheet): Spreadsheet => ({ ...spreadsheet, cells: spreadsheet.cells.filter((cell) => !cell.comments) })
+
+	test('undoing a comment’s anchor takes it away; redoing brings it back', () => {
+		const { session, told } = withComments()
+		session.apply((s) => withThread(s, 't0000001'))
+		session.undo()
+		session.redo()
+		expect(told).toEqual(['travelled -t0000001 +', 'travelled - +t0000001'])
+	})
+
+	test('an edit taking an anchor away says so; one that doesn’t, nothing', () => {
+		const { session, told } = withComments()
+		session.apply((s) => withThread(s, 't0000001'))
+		session.apply((s) => s)
+		session.apply((s) => withoutThreads(s))
+		expect(told).toEqual(['taken t0000001'])
+	})
+
+	test('while no thread follows its anchor, nothing is worked out or told', () => {
+		const { session, comments, told } = withComments()
+		comments.following = false
+		session.apply((s) => withThread(s, 't0000001'))
+		session.undo()
+		session.apply((s) => withoutThreads(withThread(s, 't0000002')))
+		expect(told).toEqual([])
+	})
+})
+
+describe('the Comment tool and the Comments setting', () => {
+	test('armed, then comments turned off: no longer armed (its button is hidden); never armed while off', () => {
+		const session = new SheetSession({ openLink() {}, notify() {}, comments: {} } as unknown as ConstructorParameters<typeof Session>[0])
+		session.options = { ...session.options, comments: true }
+		session.commentTool = true
+		expect(session.commentTool).toBe(true)
+		session.options = { ...session.options, comments: false }
+		expect(session.commentTool).toBe(false)
+		session.commentTool = true
+		expect(session.commentTool).toBe(false)
+	})
+})

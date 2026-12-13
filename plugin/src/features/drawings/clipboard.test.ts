@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { chartBlock } from '../charts/block-source'
 import { defaultChart } from '../charts/definition'
-import { copyText, elementsAsMarkdown, pastedFrom, type MarkdownLinks } from './clipboard'
+import { copyText, elementsAsMarkdown, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
 import { toClipboard } from './edit'
-import type { BoxElement, DrawingElement, PathElement, StrokeElement } from './model'
+import type { BoxElement, CommentElement, DrawingElement, PathElement, StrokeElement } from './model'
 
 /** Links as a vault with wikilinks writes them; frames embeddable (the drawing is a note). */
 const links: MarkdownLinks = { embed: (path) => `![[${path}]]`, frame: (name) => `![[Draw#${name}]]` }
@@ -147,5 +147,53 @@ describe('pasting a copy back', () => {
 		expect(pastedFrom('Label', toClipboard(shapes))?.map((el) => el.id)).toEqual(['r', 's'])
 		// Something that isn't the drawing's form under that type is passed over.
 		expect(pastedFrom('hello', 'nonsense')).toBeNull()
+	})
+})
+
+describe('comment pins in a copy', () => {
+	const label: BoxElement = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 100, h: 50, text: 'Label' }
+	const pin: DrawingElement = { id: 'pz81q0ad', type: 'comment', x: 92, y: 7.5, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r', fx: 0.92, fy: 0.15 } }
+
+	test("pasted into a note or a sheet, a copy brings no comments, even a pin carrying a text", () => {
+		expect(elementsAsMarkdown([label, { ...pin, text: 'Not the drawing’s words' }], links)).toBe('Label')
+	})
+
+	test("the drawing's own form of a copy, and the copy remembered for pasting back, leave pins out", () => {
+		const shape: BoxElement = { ...label, text: undefined }
+		const text = copyText([shape, pin], links)
+		expect(pastedFrom(text)?.map((el) => el.id)).toEqual(['r'])
+		expect(pastedFrom('', text)?.map((el) => el.id)).toEqual(['r'])
+	})
+})
+
+describe('comments carried by a copy (Docs/Comments (design).md → Cut and copy)', () => {
+	const shape: BoxElement = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 100, h: 50 }
+	const pin: CommentElement = { id: 'pz81q0ad', type: 'comment', x: 92, y: 7.5, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r', fx: 0.92, fy: 0.15 } }
+	const lines = ['{"id":"k3a9x2m1","type":"thread","by":"a","name":"A","at":"2026-01-01T00:00:00.000Z"}']
+
+	test('the pins on copied shapes and their threads’ lines come back with the paste, by either way it arrives', () => {
+		const text = copyText([shape], links, { pins: [pin], lines })
+		// Plain text only (the menu's Paste): the copy remembered.
+		expect(pastedComments(text)).toEqual({ pins: [pin], lines })
+		// The drawing's own type (after a restart, say).
+		expect(pastedComments('', toClipboard([shape], { pins: [pin], lines }))).toEqual({ pins: [pin], lines })
+		// A copy without pins carries none.
+		const plain = copyText([shape], links)
+		expect(pastedComments(plain)).toBeNull()
+	})
+
+	test('a cut’s first paste keeps threads not anchored where it lands; its second paste copies', () => {
+		const cut = { pins: [pin], lines, cut: { token: 'cut-one', from: 'Sketch.md' } }
+		const first = keptByPaste(cut, new Set(['already1']))
+		expect(first?.('k3a9x2m1')).toBe(true)
+		// (A thread already anchored where it's pasted is copied even on the first paste.)
+		expect(first?.('already1')).toBe(false)
+		expect(keptByPaste(cut, new Set())).toBeUndefined()
+		// Another cut is a first paste of its own.
+		expect(keptByPaste({ ...cut, cut: { token: 'cut-two', from: 'Sketch.md' } }, new Set())?.('k3a9x2m1')).toBe(true)
+	})
+
+	test('a copy keeps nothing: every paste of it copies', () => {
+		expect(keptByPaste({ pins: [pin], lines }, new Set())).toBeUndefined()
 	})
 })

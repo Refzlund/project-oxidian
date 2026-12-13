@@ -1,7 +1,8 @@
 import { syntaxTree } from '@codemirror/language'
 import type { EditorState } from '@codemirror/state'
 import { findStyledSpans, type StyledSpan } from './extended'
-import { findMarkSpans } from './marks'
+import { hasMarkTag } from './mark-tags'
+import { findMarkSpans, type AnchorSpan } from './marks'
 import { knownStyles } from './section-state'
 import type { Span } from './toggle'
 
@@ -98,6 +99,12 @@ export interface LineFormatting {
 	 * styled by the note's formatting section) and the older `~={…}…=~`.
 	 */
 	styled: StyledSpan[]
+	/**
+	 * Comment anchors (`<oc-k3a9x2m1>…</oc-k3a9x2m1>`), in document positions, in the order they open. Kept
+	 * apart from `styled`: they have no look, and what reads styles (the format bar, "Remove marks without a
+	 * style") must never see them.
+	 */
+	anchors: AnchorSpan[]
 	/** Heading marks (`## `), in document positions. */
 	headings: [number, number][]
 }
@@ -107,6 +114,7 @@ export function formattingOf(state: EditorState, from: number, to: number): Line
 	const result: LineFormatting = {
 		native: { bold: [], italic: [], strikethrough: [], highlight: [], code: [] },
 		styled: [],
+		anchors: [],
 		headings: []
 	}
 	// Bold and italic can run over several lines of a paragraph, so the whole paragraphs are read.
@@ -146,26 +154,25 @@ export function formattingOf(state: EditorState, from: number, to: number): Line
 	for (let pos = from; pos <= to; ) {
 		const line = state.doc.lineAt(pos)
 		const legacy = line.text.includes('~={')
-		const marks = line.text.includes('o-')
+		const marks = hasMarkTag(line.text)
 		if (legacy || marks) {
 			const skipped = tokens
 				.filter((t) => t.from >= line.from && t.to <= line.to && [...t.classes].some((c) => skipClass.test(c)))
 				.map((t) => [t.from - line.from, t.to - line.from] as const)
 			const skip = (i: number) => skipped.some(([a, b]) => a <= i && i < b)
 			const known = marks ? knownStyles(state) : null
-			const found = [
-				...(legacy ? findStyledSpans(line.text, skip) : []),
-				...(known ? findMarkSpans(line.text, (id) => known.get(id), skip) : [])
-			].sort((a, b) => a.from - b.from)
-			for (const s of found) {
-				result.styled.push({
-					...s,
-					from: s.from + line.from,
-					openTo: s.openTo + line.from,
-					closeFrom: s.closeFrom + line.from,
-					to: s.to + line.from
-				})
-			}
+			// Both families in one pass (they pair and nest by the same rules), then split.
+			const tags = known ? findMarkSpans(line.text, (id) => known.get(id), skip, 'all') : []
+			const placed = <S extends StyledSpan>(s: S): S => ({
+				...s,
+				from: s.from + line.from,
+				openTo: s.openTo + line.from,
+				closeFrom: s.closeFrom + line.from,
+				to: s.to + line.from
+			})
+			const found = [...(legacy ? findStyledSpans(line.text, skip) : []), ...tags.filter((s) => s.thread === null)].sort((a, b) => a.from - b.from)
+			for (const s of found) result.styled.push(placed(s))
+			for (const s of tags) if (s.thread !== null) result.anchors.push(placed(s))
 		}
 		pos = line.to + 1
 	}

@@ -15,7 +15,7 @@
 import { Notice } from 'obsidian'
 import { columnName, formatRange, inRange, type CellRange } from './address'
 import { parseHtmlTable, parseMarkdownTable } from './clipboard'
-import { blockFromClipboard, sameClipboardText } from './commands'
+import { blockFromClipboard, copyThreadOf, sameClipboardText } from './commands'
 import { askWith } from './component-modal'
 import { transposeCopied, transposeRows } from './copy'
 import { mergeCells, mergesOf, overlaps, pasteBlock, setInputs, type BlockCell } from './edit'
@@ -179,7 +179,7 @@ export function pasteTransposed(session: SheetSession, data: { text: string; htm
 		session.host.notify('Cut cells paste only as they are. Copy them to paste transposed.')
 		return
 	}
-	const transposed = own ? transposeCopied(own.cells, at) : { block: transposeRows(blockFromClipboard(data, 'all', parser), {} as BlockCell), merges: [] }
+	const transposed = own ? transposeCopied(own.cells, at, copyThreadOf(session)) : { block: transposeRows(blockFromClipboard(data, 'all', parser), {} as BlockCell), merges: [] }
 	const { block, merges } = transposed
 	if (!block.length) return
 	const height = block.length

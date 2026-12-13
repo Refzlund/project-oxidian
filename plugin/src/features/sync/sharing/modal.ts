@@ -31,7 +31,7 @@ export class SharingModal extends Modal {
 	}
 
 	onOpen() {
-		this.setTitle('Sharing')
+		this.setTitle('Sharing and Sync settings')
 		this.modalEl.addClass('oxidian-sharing-modal')
 		const ports = sharingPorts(this.app, this.sync, this.changed, this.chooseDevice)
 		if (!ports) {
@@ -94,6 +94,10 @@ export function sharingPorts(
 		now: () => Date.now(),
 		deviceChoice: (path) => deviceChoice(path, engine.deviceModes()),
 		chooseDevice,
-		demandDays: () => engine.demandDays()
+		demandDays: () => engine.demandDays(),
+		placeholders: (path) => engine.placeholdersIn(path).length,
+		download: async (path) => {
+			await sync.onDemand?.downloadAll(path)
+		}
 	}
 }

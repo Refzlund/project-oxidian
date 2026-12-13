@@ -20,6 +20,7 @@
 	  under the merged cell, there but unseen. A merge can't take in both the header row and body rows
 	  (a table draws its header apart from its body).
 */
+import { anchorClose, anchorOpen } from './mark-tags'
 import { findMarkSpans, styleText } from './marks'
 import type { BorderChoice } from '../sheets/edit'
 import { borderSides, type BorderSideName, type CellBorder, type CellLook } from './cell-look'
@@ -66,6 +67,11 @@ export interface CellContent {
 	highlight: boolean
 	/** The look of the mark around all of the content (empty without one). */
 	style: TextStyle
+	/**
+	 * Thread ids of the comment anchors around all of the content, outermost first: kept through a restyle and
+	 * written back outside the mark.
+	 */
+	anchors: string[]
 }
 
 /** Emphasis peeled off a cell's content, outermost first: each marker and what it says. */
@@ -82,12 +88,21 @@ const emphasisMarkers: readonly { marker: string; set: (c: CellContent) => void 
  * Reads a cell's text into its content.
  * @param styleOf - A mark number's look (from the note's rules).
  * @example readCell('<o-3>**12**</o-3>', styleOf) // { inner: '12', bold: true, style: styleOf(3), … }
+ * @example readCell('<oc-k3a9x2m1><o-3>12</o-3></oc-k3a9x2m1>', styleOf) // { inner: '12', anchors: ['k3a9x2m1'], … }
  */
 export function readCell(text: string, styleOf: (id: number) => TextStyle | undefined): CellContent {
-	const content: CellContent = { inner: text.trim(), bold: false, italic: false, strike: false, highlight: false, style: {} }
-	const whole = findMarkSpans(content.inner, styleOf).find((span) => span.from === 0 && span.to === content.inner.length)
-	if (whole) {
-		content.style = structuredClone(styleOf(whole.id) ?? {})
+	const content: CellContent = { inner: text.trim(), bold: false, italic: false, strike: false, highlight: false, style: {}, anchors: [] }
+	// Comment anchors around all of it first (outside the mark, as `writeCell` puts them), then the mark, then
+	// anchors that were inside it.
+	let marked = false
+	for (;;) {
+		const whole = findMarkSpans(content.inner, styleOf, undefined, 'all').find((span) => span.from === 0 && span.to === content.inner.length && (span.thread !== null || !marked))
+		if (!whole) break
+		if (whole.thread !== null) content.anchors.push(whole.thread)
+		else {
+			content.style = structuredClone(styleOf(whole.id) ?? {})
+			marked = true
+		}
 		content.inner = content.inner.slice(whole.openTo, whole.closeFrom)
 	}
 	peelEmphasis(content)
@@ -117,8 +132,8 @@ function peelEmphasis(content: CellContent) {
 const hasStyle = (style: TextStyle) => Object.keys(style).length > 0
 
 /**
- * A cell's content written back: the emphasis around the text, and the mark `markersFor` gives its look
- * around that (none when it has no look).
+ * A cell's content written back: the emphasis around the text, the mark `markersFor` gives its look
+ * around that (none when it has no look), and its comment anchors around all of it.
  */
 export function writeCell(content: CellContent, markersFor: (style: TextStyle) => [string, string]): string {
 	let text = content.inner
@@ -139,9 +154,13 @@ export function writeCell(content: CellContent, markersFor: (style: TextStyle) =
 		if (content.highlight) text = `==${text}==`
 	}
 	const style = tidyStyle(content.style)
-	if (!hasStyle(style)) return text
-	const [open, close] = markersFor(style)
-	return `${open}${text}${close}`
+	if (hasStyle(style)) {
+		const [open, close] = markersFor(style)
+		text = `${open}${text}${close}`
+	}
+	// Comment anchors go outermost, the first read outermost again.
+	for (const thread of [...content.anchors].reverse()) text = `${anchorOpen(thread)}${text}${anchorClose(thread)}`
+	return text
 }
 
 /**

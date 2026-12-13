@@ -1,0 +1,449 @@
+import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { join } from 'node:path'
+import type { TFile } from 'obsidian'
+import { compileRunes } from '../../testing/rune-modules'
+import type { CommentsStore as Store } from '../comments/store.svelte'
+import { defaultSettings } from '../../settings/settings'
+import { drawingBlock, readDrawingNote, type ParsedDrawing } from './format'
+import type { DrawingElement } from './model'
+
+/*
+	`DrawingView` against a stand-in for Obsidian's `TextFileView`, whose `save`, `loadFile`,
+	`onUnloadFile` and `setData` copy Obsidian 1.15.1's own (as `sheets/view.test.ts`'s do), over a vault
+	held in memory. The editor (`mount.ts`) and the session's runes can't run here, so `DrawingSession`
+	is a stand-in holding a drawing.
+*/
+
+/** What Obsidian's `TextFileView` does that the drawing view relies on (Obsidian 1.15.1). */
+class TextFileViewStandIn {
+	app: FakeApp
+	file: TFile | null = null
+	data: string | null = ''
+	lastSavedData: string | null = null
+	savePromise: Promise<void> | null = null
+	dirty = false
+	contentEl = { addClass() {}, empty() {} }
+	scope: unknown = null
+	constructor(public leaf: { app: FakeApp }) {
+		this.app = leaf.app
+	}
+	get saving() {
+		return this.savePromise !== null
+	}
+	registerEvent(ref: unknown) {
+		void ref
+	}
+	register(cleanup: () => void) {
+		void cleanup
+	}
+	requestSave() {
+		this.dirty = true
+	}
+	getViewData(): string {
+		return this.data ?? ''
+	}
+	setViewData(_data: string, _clear: boolean) {}
+	clear() {}
+	setEphemeralState(_state: unknown) {}
+	async onRename(_file: TFile) {}
+	async save(clear?: boolean) {
+		this.dirty = false
+		while (this.savePromise !== null) await this.savePromise.catch(() => {})
+		const file = this.file
+		if (!file) return
+		const text = this.getViewData()
+		if (this.lastSavedData !== text && this.lastSavedData !== null) {
+			this.data = text
+			this.lastSavedData = text
+			this.savePromise = this.app.vault.modify(file, text)
+			try {
+				await this.savePromise
+			} finally {
+				this.savePromise = null
+			}
+			if (clear) {
+				this.data = null
+				this.lastSavedData = null
+				this.clear()
+			}
+		}
+	}
+	async loadFile(file: TFile | null) {
+		const previous = this.file
+		if (previous === file) return false
+		if (previous) await this.onUnloadFile(previous)
+		this.file = null
+		if (file) {
+			this.file = file
+			await this.onLoadFile(file)
+		}
+		return true
+	}
+	async onUnloadFile(_file: TFile) {
+		await this.save(true)
+	}
+	async onLoadFile(file: TFile) {
+		const text = await this.app.vault.read(file)
+		this.lastSavedData = text
+		this.setData(text, true)
+	}
+	setData(text: string, clear: boolean) {
+		if (this.data === text && !clear) return
+		this.data = text
+		this.setViewData(text, clear)
+	}
+}
+
+/** The session, without runes: the drawing shown, and a change made in the editor. */
+class SessionStandIn {
+	drawing: ParsedDrawing = { version: 1, elements: [] }
+	file: string | null = null
+	path: string | null = null
+	values: unknown = null
+	chartContext: unknown = null
+	valuesVersion = 0
+	options: unknown = null
+	syncNotice: unknown = null
+	/** The session the last view made (its own field is private). */
+	static last: SessionStandIn | null = null
+	constructor(
+		public host: unknown,
+		public onChange: (drawing: ParsedDrawing) => void
+	) {
+		SessionStandIn.last = this
+	}
+	/** A change made in the editor. */
+	edit(change: (elements: DrawingElement[]) => DrawingElement[]) {
+		this.drawing = { ...this.drawing, elements: change(this.drawing.elements) }
+		this.onChange(this.drawing)
+	}
+}
+
+// (On top of the preload's stand-in, whose names the view's other imports reach for: `testing/obsidian-module.ts`.)
+const preloaded = await import('obsidian')
+mock.module('obsidian', () => ({
+	...preloaded,
+	TextFileView: TextFileViewStandIn,
+	Component: class {},
+	Scope: class {},
+	Notice: class {},
+	MarkdownRenderer: {},
+	Menu: class {},
+	Modal: class {},
+	Setting: class {},
+	setIcon: () => {},
+	// Runs at once: the waits don't matter here.
+	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
+}))
+mock.module('./mount', () => ({ mountDrawing: () => () => {} }))
+// (Every other export as it is: other test files read `drawingOptions` from it.)
+const realSession = await import('./session.svelte')
+mock.module('./session.svelte', () => ({ ...realSession, DrawingSession: SessionStandIn, registerShortcuts: () => {} }))
+
+const { DrawingView } = await import('./view')
+
+const rect: DrawingElement = { id: 'r1', type: 'rectangle', x: 0, y: 0, w: 100, h: 50 }
+const pin: DrawingElement = { id: 'pz81q0ad', type: 'comment', x: 92, y: 7.5, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r1', fx: 0.92, fy: 0.15 } }
+
+/** A drawing note's text holding `elements`, with `after` following the block (a comments section, say). */
+const noteText = (elements: DrawingElement[], after = '') => `---\noxidian-drawing: true\n---\n${drawingBlock({ version: 1, elements })}\n${after}`
+
+/** The elements a note's text holds. */
+const elementsIn = (text: string) => readDrawingNote(text).drawing.elements
+
+type FakeApp = ReturnType<typeof fakeApp>['app']
+
+/**
+ * A vault in memory: `outside()` writes a note as sync or another pane would. `duringWrite` runs while a
+ * save's write is under way (after the text landed, before the save finishes).
+ */
+function fakeApp(notes: Record<string, string>) {
+	const disk = new Map(Object.entries(notes).map(([name, text]) => [`${name}.md`, text]))
+	const files = new Map([...disk.keys()].map((path) => [path, { path, basename: path.replace(/\.md$/, ''), extension: 'md' } as unknown as TFile]))
+	let views: { onModify(file: TFile): void }[] = []
+	const state = { duringWrite: null as (() => Promise<void>) | null }
+	const modified = (file: TFile) => {
+		for (const view of views) view.onModify(file)
+	}
+	const noEvents = { on: () => ({ off() {} }) }
+	const app = {
+		vault: {
+			read: async (file: TFile) => disk.get(file.path)!,
+			modify: async (file: TFile, text: string) => {
+				// Obsidian writes through the adapter before it says the file changed (the save is under way then).
+				await Promise.resolve()
+				disk.set(file.path, text)
+				modified(file)
+				const during = state.duringWrite
+				state.duringWrite = null
+				await during?.()
+			}
+		},
+		metadataCache: noEvents,
+		workspace: { ...noEvents, trigger: () => {} },
+		scope: {},
+		loadLocalStorage: () => null,
+		saveLocalStorage: () => {}
+	}
+	return {
+		app,
+		state,
+		file: (name: string) => files.get(`${name}.md`)!,
+		disk: (name: string) => disk.get(`${name}.md`)!,
+		/** Another device or pane writes the note. */
+		outside: (name: string, text: string) => {
+			disk.set(`${name}.md`, text)
+			modified(files.get(`${name}.md`)!)
+		},
+		watch: (view: { onModify(file: TFile): void }) => void (views = [view])
+	}
+}
+
+/** What `TextFileView` has at run time beyond Obsidian's typings (`loadFile` opens a note in the view). */
+type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
+
+/** A drawing view in the stand-in vault, with the note `name` open. */
+async function openView(notes: Record<string, string>, name: string, extra: Record<string, unknown> = {}) {
+	const vault = fakeApp(notes)
+	const settings = { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }
+	const plugin = { settings: { data: settings, onChange: () => () => {} }, ...extra }
+	const view = new DrawingView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} })
+	await view.onOpen()
+	vault.watch(view)
+	const opened = view as typeof view & LoadsFiles
+	await opened.loadFile(vault.file(name))
+	return { vault, view: opened, session: SessionStandIn.last! }
+}
+
+/** Lets queued saves and outside changes run. */
+const settle = () => Bun.sleep(5)
+
+describe('saving while a change arrives from elsewhere', () => {
+	test('a change landing while our save is under way is taken in once the save is done', async () => {
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+		// Another device saw our save and added a pin (with its thread's line) before ours had finished.
+		const section = '\n<!-- oxidian-comments\n{"id":"k3a9x2m1","type":"thread"}\n-->\n'
+		vault.state.duringWrite = async () => vault.outside('Sketch', noteText([{ ...rect, x: 40 }, pin], section))
+		await view.save()
+		await settle()
+		expect(session.drawing.elements).toEqual([{ ...rect, x: 40 }, pin])
+		// What's on disk still holds both, and the thread's line.
+		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }, pin])
+		expect(vault.disk('Sketch')).toContain('{"id":"k3a9x2m1","type":"thread"}')
+	})
+
+	test('our own save’s write isn’t taken for an outside change', async () => {
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+		const edited = session.drawing
+		await view.save()
+		await settle()
+		// (Taken in, it would be a new drawing object, which clears the editor's undo history.)
+		expect(session.drawing).toBe(edited)
+		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }])
+	})
+
+	test('a change from elsewhere with no unsaved change here is shown as it is', async () => {
+		const { vault, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		vault.outside('Sketch', noteText([rect, pin]))
+		await settle()
+		expect(session.drawing.elements).toEqual([rect, pin])
+	})
+})
+
+/*
+	Comments through the view's own save path (U6, impl-plan §1 "Drawing view"): `writeComments` runs in
+	turn with saves and outside changes, saves a pending drawing change on its own first, and refuses an
+	unclosed block.
+*/
+
+const thread = (id: string, by = 'a') => `{"id":"${id}","type":"thread","by":"${by}","name":"${by}","at":"2026-01-01T00:00:00.000Z"}`
+const reply = (id: string, of: string, by: string) => `{"id":"${id}","type":"message","thread":"${of}","by":"${by}","name":"${by}","at":"2026-01-01T00:01:00.000Z","text":"hi"}`
+const comments = (...lines: string[]) => `\n<!-- oxidian-comments\n${lines.join('\n')}\n-->\n`
+/** A section edit appending `line` before the first comments section's closing line. */
+const appending = (line: string) => (text: string) => {
+	const at = text.lastIndexOf('-->\n')
+	return [{ from: at, to: at, insert: `${line}\n` }]
+}
+
+/** A drawing view over the stand-in vault, with every write it makes recorded. */
+async function openRecording(notes: Record<string, string>, name: string) {
+	const opened = await openView(notes, name)
+	const writes: string[] = []
+	const modify = opened.vault.app.vault.modify
+	opened.vault.app.vault.modify = async (file: TFile, text: string) => {
+		writes.push(text)
+		await modify(file, text)
+	}
+	return { ...opened, writes }
+}
+
+describe('writing comments through the drawing view', () => {
+	test('a reply with a drawing change pending: the drawing is saved on its own first, then the reply', async () => {
+		const { vault, view, session, writes } = await openRecording({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => (el.id === 'r1' ? { ...el, x: 40 } : el)))
+		await view.writeComments(appending(reply('m1aaaaaa', 'k3a9x2m1', 'a')))
+		expect(writes).toHaveLength(2)
+		expect(elementsIn(writes[0])[0]).toMatchObject({ x: 40 })
+		expect(writes[0]).not.toContain('m1aaaaaa')
+		expect(writes[1]).toContain('m1aaaaaa')
+		expect(vault.disk('Sketch')).toBe(writes[1])
+	})
+
+	test('a new pin and its thread’s first lines go out in one save', async () => {
+		const { view, session, writes } = await openRecording({ Sketch: noteText([rect]) }, 'Sketch')
+		await view.writeComments(
+			(text) => [{ from: text.length, to: text.length, insert: comments(thread('k3a9x2m1')) }],
+			() => session.edit((elements) => [...elements, pin])
+		)
+		expect(writes).toHaveLength(1)
+		expect(elementsIn(writes[0])).toEqual([rect, pin])
+		expect(writes[0]).toContain(thread('k3a9x2m1'))
+	})
+
+	test('an unclosed block refuses, and nothing is written', async () => {
+		const unclosed = `---\noxidian-drawing: true\n---\n\`\`\`oxidian-drawing\n{"version":1}\n${JSON.stringify(rect)}\n`
+		const { view, session, writes } = await openRecording({ Sketch: unclosed }, 'Sketch')
+		expect(view.cannotWriteComments()).toContain("isn't closed")
+		let blockRan = false
+		await expect(view.writeComments(appending(thread('k3a9x2m1')), () => (blockRan = true))).rejects.toThrow("isn't closed")
+		expect(blockRan).toBe(false)
+		expect(writes).toEqual([])
+		expect(session.drawing.elements).toEqual([rect])
+	})
+
+	test('two devices replying, each through its own view: both replies end up on both', async () => {
+		const start = noteText([rect, pin], comments(thread('k3a9x2m1')))
+		const a = await openRecording({ Sketch: start }, 'Sketch')
+		const b = await openRecording({ Sketch: start }, 'Sketch')
+		// Each replies on its own device; B also moves a shape, not yet saved.
+		b.session.edit((elements) => elements.map((el) => (el.id === 'r1' ? { ...el, y: 90 } : el)))
+		await a.view.writeComments(appending(reply('maaaaaaa', 'k3a9x2m1', 'a')))
+		await b.view.writeComments(appending(reply('mbbbbbbb', 'k3a9x2m1', 'b')))
+		// Sync brings each device the other's file, merged as sync merges comment lines (both kept, in order).
+		const merged = b.vault.disk('Sketch').replace('-->\n', `${reply('maaaaaaa', 'k3a9x2m1', 'a')}\n-->\n`)
+		a.vault.outside('Sketch', merged)
+		b.vault.outside('Sketch', merged)
+		await settle()
+		for (const device of [a, b]) {
+			const text = device.view.getViewData()
+			expect(text).toContain('maaaaaaa')
+			expect(text).toContain('mbbbbbbb')
+			expect(elementsIn(text)[0]).toMatchObject({ y: 90 })
+		}
+		// And a third reply on A builds on what it now has.
+		await a.view.writeComments(appending(reply('mccccccc', 'k3a9x2m1', 'a')))
+		for (const id of ['maaaaaaa', 'mbbbbbbb', 'mccccccc']) expect(a.vault.disk('Sketch')).toContain(id)
+	})
+
+	test('a reply landing from elsewhere during our comment save is taken in once the save is done', async () => {
+		const { vault, view } = await openRecording({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		vault.state.duringWrite = async () => vault.outside('Sketch', noteText([rect, pin], comments(thread('k3a9x2m1'), reply('mours000', 'k3a9x2m1', 'a'), reply('mtheirs0', 'k3a9x2m1', 'b'))))
+		await view.writeComments(appending(reply('mours000', 'k3a9x2m1', 'a')))
+		await settle()
+		expect(view.getViewData()).toContain('mtheirs0')
+	})
+})
+
+describe("the view's drawing and comments", () => {
+	test('without the comments UI the drawing gets no overlay and no comments (the editor as it was)', async () => {
+		const { session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		const host = session.host as { overlay?: unknown; comments?: unknown }
+		expect(host.overlay).toBeUndefined()
+		expect(host.comments).toBeUndefined()
+	})
+
+	test('with it, one comments host is both, reading the note’s text and hearing it change', async () => {
+		const attached: unknown[] = []
+		const ui = { attach: (host: unknown) => (attached.push(host), () => {}), gate: () => null }
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch', { comments: ui })
+		const host = session.host as { overlay?: { mount(el: unknown): void }; comments?: { text(): string; subscribe(f: (what: string) => void): () => void } }
+		expect(host.overlay).toBe(host.comments as never)
+		host.overlay!.mount({ clientWidth: 100, clientHeight: 100 })
+		expect(attached).toEqual([host.comments])
+		const heard: string[] = []
+		host.comments!.subscribe((what) => heard.push(what))
+		const changed = noteText([rect], comments(thread('k3a9x2m1')))
+		vault.outside('Sketch', changed)
+		await settle()
+		expect(host.comments!.text()).toBe(view.getViewData())
+		expect(host.comments!.text()).toContain('k3a9x2m1')
+		expect(heard).toContain('text')
+	})
+})
+
+describe('a note ending inside an unclosed code block', () => {
+	test('refuses comments even though the drawing block is closed', async () => {
+		const { view, writes } = await openRecording({ Sketch: noteText([rect], '\n```js\nlet a = 1\n') }, 'Sketch')
+		expect(view.cannotWriteComments()).toContain('code block')
+		await expect(view.writeComments(appending(thread('k3a9x2m1')))).rejects.toThrow('code block')
+		expect(writes).toEqual([])
+	})
+})
+
+/*
+	The comments store keys a host by its path when it attaches (`CommentsStore.attach`), and Obsidian opens a
+	view (and the editor mounts its overlay) before it reads the note into it: these use the REAL store, so a
+	host attached under '' (or under the old name after a rename) shows and saves nothing.
+*/
+
+const runes = await compileRunes(join(import.meta.dir, '../comments'), ['store'])
+const { CommentsStore } = await runes.load<{ CommentsStore: typeof Store }>('store')
+afterAll(() => runes.remove())
+
+/** A drawing view whose overlay is mounted when Obsidian opens it (before its note is read), over the real store. */
+async function openWithStore(notes: Record<string, string>, name: string) {
+	const store = new CommentsStore({ author: () => ({ by: 'a', name: 'a' }), gate: () => null })
+	const attached: string[] = []
+	const ui = {
+		attach: (host: { path: string }) => {
+			attached.push(host.path)
+			return store.attach(host as never)
+		},
+		gate: () => null
+	}
+	const vault = fakeApp(notes)
+	const settings = { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }
+	const plugin = { settings: { data: settings, onChange: () => () => {} }, comments: ui }
+	const view = new DrawingView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} }) as InstanceType<typeof DrawingView> & LoadsFiles
+	await view.onOpen()
+	vault.watch(view)
+	const host = SessionStandIn.last!.host as { overlay: { mount(el: unknown): void; unmount(): void } }
+	// (What `mountDrawing` does in `onOpen`: the editor mounts, and gives the host its layer.)
+	host.overlay.mount({ clientWidth: 100, clientHeight: 100 })
+	await view.loadFile(vault.file(name))
+	/** The ids of the threads the store holds for `path`, or null when it holds nothing there. */
+	const threadsAt = (path: string) => store.fileFor(path)?.threads.map((t) => t.id) ?? null
+	return { vault, view, host, store, attached, threadsAt }
+}
+
+describe('the comments of the note shown (mutant: the host attached under the path it had when the overlay mounted)', () => {
+	test('a pin’s thread is found under the note’s path once it is read, and nothing is kept under no path', async () => {
+		const { threadsAt, attached } = await openWithStore({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		expect(threadsAt('Sketch.md')).toEqual(['k3a9x2m1'])
+		expect(threadsAt('')).toBeNull()
+		expect(attached).toEqual(['Sketch.md'])
+	})
+
+	test('renamed, its threads follow it to the new path', async () => {
+		const { vault, view, threadsAt } = await openWithStore({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		const file = vault.file('Sketch') as unknown as { path: string; basename: string }
+		file.path = 'Plans/Sketch 2.md'
+		file.basename = 'Sketch 2'
+		await view.onRename(file as never)
+		expect(threadsAt('Plans/Sketch 2.md')).toEqual(['k3a9x2m1'])
+		expect(threadsAt('Sketch.md')).toBeNull()
+	})
+
+	test('another note opened in the same tab shows its own threads, and the first note’s are let go untouched', async () => {
+		const notes = { Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))), Other: noteText([rect], comments(thread('q7w8e9r0'))) }
+		const { vault, view, store, threadsAt } = await openWithStore(notes, 'Sketch')
+		const first = store.fileFor('Sketch.md')!
+		await view.loadFile(vault.file('Other'))
+		expect(threadsAt('Other.md')).toEqual(['q7w8e9r0'])
+		expect(threadsAt('Sketch.md')).toBeNull()
+		// (Never fed the other note's text while it was still attached under the first one's path.)
+		expect(first.threads.map((t) => t.id)).toEqual(['k3a9x2m1'])
+	})
+})

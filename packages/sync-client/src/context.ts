@@ -1,6 +1,6 @@
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
-import { classifyPath, conflictName, parseConflictName, type PathClass } from '@oxidian/paths';
+import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
 import { LIMITS, utf8 } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter } from './events';
@@ -57,8 +57,17 @@ export interface Ctx {
 
 export const CONFIG_BACKUP = '.oxidian/config-backup/';
 
-export const classify = (ctx: Ctx, path: string): PathClass =>
+/** What deciding a path's class needs of the context: the settings folder, exclusions, git repositories, per-device files. */
+export type PathScope = Pick<Ctx, 'configDir' | 'exclusions' | 'gitRepos' | 'deviceFiles'>;
+
+export const classify = (ctx: PathScope, path: string): PathClass =>
 	classifyPath(path, { configDir: ctx.configDir, exclusions: ctx.exclusions, gitRepos: ctx.gitRepos, deviceFiles: ctx.deviceFiles });
+
+/**
+ * Whether sync sends `path` to the server at all, by the same rule its passes use: a file in a git repository
+ * (as of the last scan), a per-device file or an excluded one never leaves this device.
+ */
+export const willSync = (ctx: PathScope, path: string): boolean => syncs(classify(ctx, path));
 
 export const textHash = (text: string) => sha256(utf8.encode(text));
 

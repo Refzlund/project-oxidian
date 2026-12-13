@@ -14,6 +14,7 @@ use ureq::Agent;
 use crate::failure::{Result, fail};
 use crate::http::{self, Downloaded, JsonReply};
 use crate::join::JoinTarget;
+use crate::join_choices::Folder;
 use crate::ui::Progress;
 
 /** What a join code is for (`JoinInfo` in packages/protocol/src/types.ts). */
@@ -101,6 +102,80 @@ pub fn code_state(agent: &Agent, target: &JoinTarget) -> Result<CodeState> {
     }
 }
 
+/** What the server's `/folders` answer means for setup's questions (`JoinFolders` in packages/protocol/src/types.ts). */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderOffer {
+    /** 200: the vault's Oxidian applies choices: ask the names, and about these folders (none: no folder question). */
+    Folders(Vec<Folder>),
+    /** 403 `forbidden`: a device code made for someone else's device: the names only, no folder question. */
+    NamesOnly,
+    /**
+     * Ask nothing, and write the join file as the server sent it: 409 `plugin-too-old` (the vault's Oxidian would
+     * ignore the choices), 404 (a server older than the step), any other answer, or no answer at all.
+     */
+    Nothing,
+    /** 409 `invite-used`: the code can't be used. */
+    Unusable,
+}
+
+/** The `/folders` answer's body: the folders, or a refusal's reason. */
+#[derive(Deserialize)]
+struct FoldersBody {
+    folders: Option<Vec<FolderEntry>>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FolderEntry {
+    name: String,
+    files: u64,
+    bytes: u64,
+}
+
+/**
+ * @description What a `/folders` answer means. Folders whose name the vault's Oxidian would refuse as a top-level
+ *   choice (empty, holding a `/` or `\`, hidden, `.`/`..`) are left out; at most `FOLDERS_MAX` are kept.
+ * @param status - the HTTP status
+ * @param body - the answer's body (JSON, or anything for a server that doesn't know the step)
+ */
+pub fn folder_offer(status: u16, body: &str) -> FolderOffer {
+    let parsed = serde_json::from_str::<FoldersBody>(body).ok();
+    let error = parsed.as_ref().and_then(|b| b.error.as_deref());
+    match (status, error) {
+        (200, _) => match parsed.and_then(|b| b.folders) {
+            Some(entries) => FolderOffer::Folders(
+                entries
+                    .into_iter()
+                    .filter(|f| !f.name.is_empty() && !f.name.starts_with('.') && !f.name.contains(['/', '\\']))
+                    .take(crate::join_choices::FOLDERS_MAX)
+                    .map(|f| Folder { name: f.name, files: f.files, bytes: f.bytes })
+                    .collect(),
+            ),
+            None => FolderOffer::Nothing,
+        },
+        (409, Some("invite-used")) => FolderOffer::Unusable,
+        (403, Some("forbidden")) => FolderOffer::NamesOnly,
+        _ => FolderOffer::Nothing,
+    }
+}
+
+/**
+ * @description `GET <server>/join/<vault>/<code>/folders`: whether to ask the newcomer's questions, and about
+ *   which folders. Never fails: a server that can't be reached (or reads it wrong) means asking nothing, as an
+ *   older server does; the download that follows reports a real problem.
+ */
+pub fn folders(agent: &Agent, target: &JoinTarget) -> FolderOffer {
+    let what = format!("the vault's server ({})", target.server);
+    match http::get_text(agent, &format!("{}/folders", target.page_url()), &what) {
+        Ok((status, body)) => folder_offer(status, &body),
+        Err(e) => {
+            // RECOVER: the questions are a convenience; without them the plugin asks the name itself.
+            eprintln!("[oxidian-setup] no folder list: {e}");
+            FolderOffer::Nothing
+        }
+    }
+}
+
 /**
  * @description `GET <server>/join/<vault>/<code>/vault.zip`: the ready vault's bytes.
  * @param by - who made the link (a dialog-safe label), named in the "no plugin files yet" message
@@ -146,6 +221,36 @@ mod tests {
         assert_eq!(long.chars().count(), MAX_LABEL + 1);
         assert!(long.ends_with('\u{2026}'));
         assert_eq!(label("Ærø Øst", "x"), "Ærø Øst");
+    }
+
+    #[test]
+    fn each_folders_answer_decides_what_is_asked() {
+        let ok = r#"{"folders":[{"name":"Archive","files":12,"bytes":3400000},{"name":"Notes","files":2,"bytes":0}]}"#;
+        assert_eq!(
+            folder_offer(200, ok),
+            FolderOffer::Folders(vec![Folder { name: "Archive".into(), files: 12, bytes: 3_400_000 }, Folder { name: "Notes".into(), files: 2, bytes: 0 }])
+        );
+        assert_eq!(folder_offer(200, r#"{"folders":[]}"#), FolderOffer::Folders(vec![]), "an empty vault: names only");
+        assert_eq!(folder_offer(409, r#"{"error":"invite-used"}"#), FolderOffer::Unusable);
+        assert_eq!(folder_offer(409, r#"{"error":"plugin-too-old"}"#), FolderOffer::Nothing, "the vault's Oxidian would ignore the answers");
+        assert_eq!(folder_offer(403, r#"{"error":"forbidden"}"#), FolderOffer::NamesOnly);
+        assert_eq!(folder_offer(404, "<html>not found</html>"), FolderOffer::Nothing, "an older server");
+        assert_eq!(folder_offer(500, r#"{"error":"internal"}"#), FolderOffer::Nothing);
+        assert_eq!(folder_offer(200, "not json"), FolderOffer::Nothing);
+        assert_eq!(folder_offer(409, "{}"), FolderOffer::Nothing, "only a code the server calls used stops setup");
+        assert_eq!(folder_offer(403, "{}"), FolderOffer::Nothing);
+    }
+
+    #[test]
+    fn a_folder_the_plugin_would_refuse_is_never_offered_and_at_most_500_are() {
+        let names = ["", ".obsidian", "a/b", "a\\b", "..", "Fine"];
+        let body = serde_json::json!({ "folders": names.iter().map(|n| serde_json::json!({ "name": n, "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
+        let FolderOffer::Folders(kept) = folder_offer(200, &body) else { panic!("200 offers folders") };
+        assert_eq!(kept.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Fine"]);
+
+        let many = serde_json::json!({ "folders": (0..600).map(|i| serde_json::json!({ "name": format!("F{i:03}"), "files": 1, "bytes": 0 })).collect::<Vec<_>>() }).to_string();
+        let FolderOffer::Folders(kept) = folder_offer(200, &many) else { panic!("200 offers folders") };
+        assert_eq!(kept.len(), 500);
     }
 
     #[test]

@@ -35,7 +35,20 @@ export interface LocalServer {
  * WebSockets. End-to-end tests run several sync engines against it.
  */
 export function startLocalServer(
-	options: { secret?: string; setupKey?: string; port?: number; repo?: string; noteLogMs?: number; fetchOut?: (url: string) => Promise<Response> } = {}
+	options: {
+		secret?: string;
+		setupKey?: string;
+		port?: number;
+		repo?: string;
+		noteLogMs?: number;
+		fetchOut?: (url: string) => Promise<Response>;
+		/**
+		 * Where the vaults' clock starts (ms since the epoch); it runs on in real time from there, and `advance` moves
+		 * it further. Unset: today's real time. A test whose answers depend on the date (`today()`, midnight) pins it,
+		 * or it passes or fails with the calendar.
+		 */
+		startAt?: number;
+	} = {}
 ): LocalServer {
 	const vaults = new Map<string, VaultCore>();
 	const sockets = new Map<string, Set<ServerWebSocket<SocketData>>>();
@@ -48,7 +61,9 @@ export function startLocalServer(
 	};
 
 	const pushes: { device: string; token: string }[] = [];
-	let offset = 0;
+	// → NOTE: this clock (vaults and invites) is the one that moves; sign-in tokens and request times are still
+	//   checked against the real one.
+	let offset = options.startAt === undefined ? 0 : options.startAt - Date.now();
 	const now = () => Date.now() + offset;
 	const core = (id: string) => {
 		let v = vaults.get(id);

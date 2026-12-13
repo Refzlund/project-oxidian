@@ -9,6 +9,49 @@ import type { LiveNote, SyncEngine } from '@oxidian/sync-client'
 import { segmentsExtension, segmentSyncAnnotation } from './segment-sync'
 import { SEGMENT_CURSOR, segmentCursors } from './segment-cursors'
 
+/*
+	Comment writes that must stay out of undo (replies, resolves, reopens, edits: Docs/Comments (design).md → Undo)
+	go through `writeUntracked`. In a note bound in one segment they are written to the Y.Text with
+	`commentsOrigin`, which Yjs's undo manager doesn't track (it tracks yCollab's own origin); yCollab mirrors
+	them into the editor with `ySyncAnnotation`, which the extender in `configure` keeps out of the editor's
+	history too.
+*/
+
+/** The Yjs origin of comment writes kept out of undo: never a tracked origin of any `Y.UndoManager`. */
+export const commentsOrigin = { name: 'oxidian.comments' }
+
+/** One edit to a note's text, in the text's offsets before any edit. */
+export interface TextEdit {
+	from: number
+	to: number
+	insert: string
+}
+
+/**
+ * @description Writes `edits` so that neither the editor's undo nor Yjs's undo can take them back. With `ytext`
+ *   (the note's one bound segment), through the Y.Text in one Yjs transaction with `commentsOrigin`; without it,
+ *   through the editor with `addToHistory` off, user event `oxidian.comments` (a note in several segments, or
+ *   no sync).
+ * @param cm - the note's editor
+ * @param ytext - the Y.Text yCollab binds the editor to, or null
+ * @param edits - edits against the editor's text now (the Y.Text holds the same text while bound)
+ */
+export function writeUntrackedTo(cm: EditorView, ytext: Y.Text | null, edits: readonly TextEdit[]): void {
+	if (!edits.length) return
+	if (ytext?.doc) {
+		// From the end, so each edit's offsets still hold.
+		const ordered = [...edits].sort((a, b) => b.from - a.from || b.to - a.to)
+		ytext.doc.transact(() => {
+			for (const { from, to, insert } of ordered) {
+				if (to > from) ytext.delete(from, to - from)
+				if (insert) ytext.insert(from, insert)
+			}
+		}, commentsOrigin)
+		return
+	}
+	cm.dispatch({ changes: [...edits], annotations: Transaction.addToHistory.of(false), userEvent: 'oxidian.comments' })
+}
+
 interface Binding {
 	path: string
 	live: LiveNote
@@ -147,6 +190,18 @@ export class EditorBindings {
 		}
 		binding.undo?.destroy()
 		binding.live.close()
+	}
+
+	/** Writes comment edits that stay out of undo, through the note's Y.Text when it is bound in one segment. */
+	writeUntracked(cm: EditorView, edits: readonly TextEdit[]): void {
+		const binding = this.bound.get(cm)
+		const segments = binding?.undo ? binding.live.segments() : []
+		writeUntrackedTo(cm, segments.length === 1 ? (segments[0] as Y.Text) : null, edits)
+	}
+
+	/** Ends Yjs's current undo step for the note, so the next write is a step of its own (a new comment). */
+	startUndoStep(cm: EditorView): void {
+		this.bound.get(cm)?.undo?.stopCapturing()
 	}
 
 	unbindAll(): void {

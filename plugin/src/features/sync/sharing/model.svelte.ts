@@ -2,7 +2,7 @@
 	──────────────────────────────
 	   The Sharing view's state
 	──────────────────────────────
-	What the modal shows (the tree, which folders are open, the selection, the filter) and what its toggles do.
+	What the modal shows (the tree, which folders are open, the selection, the filter) and what its menus do.
 	Obsidian and the server stay behind `SharingPorts`, so this runs in tests without either.
 
 	→ Making something Private applies at once; making it Shared asks first (the server then waits 30 quiet
@@ -12,7 +12,7 @@
 
 import { SvelteSet } from 'svelte/reactivity'
 import type { PathSetting, Person, PersonId, RuleInput, SharingTree } from '@oxidian/protocol'
-import { buildTree, findNode, foldersTo, NO_FILTER, toggleOps, visibleRows, type Filter, type FolderNode, type Row, type TreeNode } from './tree'
+import { buildTree, findNode, foldersTo, NO_FILTER, toggleOps, visibleRows, type Filter, type FolderNode, type Row, type SharingKind, type TreeNode } from './tree'
 import { privateConfirm, shareConfirm, type Names } from './wording'
 import type { DeviceChoice } from './device-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
@@ -45,6 +45,10 @@ export interface SharingPorts {
 	chooseDevice(path: string, mode: DeviceMode | null): Promise<boolean>
 	/** This device's quiet period for files on demand, in days (0: never cleared). */
 	demandDays(): number
+	/** How many placeholders (files on demand not downloaded) are under a path. */
+	placeholders(path: string): number
+	/** Downloads every placeholder under a path ("Download now"). */
+	download(path: string): Promise<void>
 }
 
 export class SharingModel {
@@ -54,7 +58,7 @@ export class SharingModel {
 	ruleNames = $state<ReadonlyMap<string, string>>(new Map())
 	readonly expanded = new SvelteSet<string>()
 	selected = $state<string | null>(null)
-	filter = $state<Filter>({ ...NO_FILTER })
+	filter = $state<Filter>({ ...NO_FILTER, sharing: [], device: [] })
 	error = $state<string | null>(null)
 	busy = $state(false)
 	loaded = $state(false)
@@ -62,7 +66,7 @@ export class SharingModel {
 	skew = $state(0)
 	now = $state(0)
 
-	readonly rows: Row[] = $derived(this.root ? visibleRows(this.root, this.expanded, this.filter) : [])
+	readonly rows: Row[] = $derived(this.root ? visibleRows(this.root, this.expanded, this.filter, (path) => this.deviceChoice(path).mode) : [])
 	readonly selectedNode: TreeNode | null = $derived(this.root && this.selected !== null ? findNode(this.root, this.selected) : null)
 
 	constructor(private readonly ports: SharingPorts) {
@@ -141,6 +145,44 @@ export class SharingModel {
 		} finally {
 			this.busy = false
 		}
+	}
+
+	/** Turns one filter option on or off. */
+	toggleFilter(group: 'sharing', value: SharingKind): void
+	toggleFilter(group: 'device', value: DeviceMode): void
+	toggleFilter(group: 'sharing' | 'device', value: string): void {
+		const list = this.filter[group] as string[]
+		const next = list.includes(value) ? list.filter((v) => v !== value) : [...list, value]
+		this.filter = { ...this.filter, [group]: next }
+	}
+
+	/** Shows everything again (the search stays). */
+	clearFilter(): void {
+		this.filter = { ...this.filter, sharing: [], device: [] }
+	}
+
+	/** How many files on demand under a row aren't downloaded (read again after each choice). */
+	placeholders(path: string): number {
+		void this.deviceVersion
+		return this.ports.placeholders(path)
+	}
+
+	/** "Download now" on a row. */
+	async download(node: TreeNode): Promise<void> {
+		if (this.busy) return
+		this.busy = true
+		try {
+			await this.ports.download(node.path)
+			this.deviceVersion++
+		} finally {
+			this.busy = false
+		}
+	}
+
+	/** Makes a row Private or Shared, as chosen from its menu; nothing when it already is (or can't be changed). */
+	async setPrivate(node: TreeNode, makePrivate: boolean): Promise<void> {
+		if (toggleOps(node)?.makePrivate !== makePrivate) return
+		await this.toggle(node)
 	}
 
 	/** "Share as it is now" for one of the reader's held files. */
