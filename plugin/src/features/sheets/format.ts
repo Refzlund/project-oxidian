@@ -23,7 +23,7 @@
 */
 
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
-import { escapeTableCell } from './clipboard'
+import { escapeTableCell, escapeTextCell } from './clipboard'
 import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
 import { linkLabel } from '../drawings/pdf-element'
@@ -372,6 +372,11 @@ export type UsedRange = (sheetId: string) => CellRange | null
 export interface ValuesSectionOptions {
 	/** Past this many cells in all used areas together, only cells with text are listed. Default 5000. */
 	maxCells?: number
+	/**
+	 * Whether a cell keeps its input as text (a leading `'`, as a quote from a PDF has): its text is written
+	 * escaped as words (`escapeTextCell`), not as the Markdown a cell's text otherwise is. None, by default.
+	 */
+	keptAsText?(sheetId: string, row: number, col: number): boolean
 }
 
 /** A cell's text worth listing for search and backlinks once the section is too big for tables: it has letters, a link or a tag. */
@@ -401,7 +406,11 @@ export function valuesSection(spreadsheet: Spreadsheet, display: DisplayText, us
 	for (const sheet of sheets) {
 		blocks.push(`**${escapeName(sheet.name)}**`)
 		const range = ranges.get(sheet.sheet) ?? null
-		const body = tables ? (range ? sheetTable(sheet.sheet, range, display) : '') : cellList(spreadsheet, sheet.sheet, display)
+		const cellText = (row: number, col: number) => {
+			const text = display(sheet.sheet, row, col)
+			return options.keptAsText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
+		}
+		const body = tables ? (range ? sheetTable(range, cellText) : '') : cellList(spreadsheet, sheet.sheet, display, cellText)
 		if (body) blocks.push(body)
 		const charts = spreadsheet.charts.filter((chart) => chart.sheet === sheet.sheet).sort((a, b) => compareText(a.chart, b.chart))
 		if (charts.length) blocks.push(charts.map(chartLine).join('\n'))
@@ -414,19 +423,25 @@ function areaOf(range: CellRange): number {
 	return (range.end.row - range.start.row + 1) * (range.end.col - range.start.col + 1)
 }
 
-/** A sheet's used area as a Markdown table, with column letters as the header and row numbers as the first column. */
-function sheetTable(sheetId: string, range: CellRange, display: DisplayText): string {
+/**
+ * A sheet's used area as a Markdown table, with column letters as the header and row numbers as the first column.
+ * @param cellText - a cell's text as a table cell, escaped
+ */
+function sheetTable(range: CellRange, cellText: (row: number, col: number) => string): string {
 	const cols: number[] = []
 	for (let col = range.start.col; col <= range.end.col; col++) cols.push(col)
 	const lines = [`| | ${cols.map(columnName).join(' | ')} |`, `| --- | ${cols.map(() => '---').join(' | ')} |`]
 	for (let row = range.start.row; row <= range.end.row; row++) {
-		lines.push(`| ${row + 1} | ${cols.map((col) => escapeTableCell(display(sheetId, row, col))).join(' | ')} |`)
+		lines.push(`| ${row + 1} | ${cols.map((col) => cellText(row, col)).join(' | ')} |`)
 	}
 	return lines.join('\n')
 }
 
-/** A sheet's stored cells worth listing, as `B3: text` lines in row then column order. */
-function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText): string {
+/**
+ * A sheet's stored cells worth listing, as `B3: text` lines in row then column order.
+ * @param cellText - a cell's text as a table cell, escaped
+ */
+function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayText, cellText: (row: number, col: number) => string): string {
 	return spreadsheet.cells
 		.filter((cell) => cell.sheet === sheetId)
 		.map((cell) => parseCell(cell.cell))
@@ -434,7 +449,7 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
 		.sort((a, b) => a.row - b.row || a.col - b.col)
 		.map((at) => ({ at, text: display(sheetId, at.row, at.col) }))
 		.filter(({ text }) => worthListing(text))
-		.map(({ at, text }) => `${formatCell(at)}: ${escapeTableCell(text)}`)
+		.map(({ at }) => `${formatCell(at)}: ${cellText(at.row, at.col)}`)
 		.join('\n')
 }
 

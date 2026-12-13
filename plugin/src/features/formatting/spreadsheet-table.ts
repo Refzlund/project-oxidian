@@ -20,7 +20,7 @@
 	→ GOTCHA: sources write their defaults on every cell (black text, white fill, `vertical-align: bottom`).
 	  Those are dropped: black text would stay black in a dark theme.
 */
-import { escapeTableCell, parseColor as parseCssColor, parseHtmlTableCells, type HtmlParser, type PastedCell } from '../sheets/clipboard'
+import { escapeTableCell, escapeTextCell, parseColor as parseCssColor, parseHtmlTableCells, type HtmlParser, type PastedCell } from '../sheets/clipboard'
 import { formatCodeShows } from '../sheets/format-code'
 import type { CellStyle } from '../sheets/model'
 import { formatCellDisplay } from '../sheets/number-format'
@@ -36,6 +36,8 @@ export interface TableCell {
 	bold?: boolean
 	italic?: boolean
 	strike?: boolean
+	/** Its text is words kept as text (a spreadsheet cell starting `'`, a quote from a PDF): written escaped as words. */
+	asText?: boolean
 	/** Everything a mark's rule carries: text colour, underline and the cell's look. Absent: no mark. */
 	style?: TextStyle
 }
@@ -467,9 +469,12 @@ function tidy(cell: TableCell) {
 	if (cell.style && !Object.keys(cell.style).length) delete cell.style
 }
 
-/** A cell's text as a table cell: escaped (a literal `<o-1>` too, so it can't become a mark), with its emphasis. */
+/**
+ * A cell's text as a table cell: escaped (a literal `<o-1>` too, so it can't become a mark; text kept as text as
+ * words, `escapeTextCell`), with its emphasis.
+ */
 function cellMarkdown(cell: TableCell): string {
-	const text = escapeTableCell(cell.text).replace(/<(?=\/?o-\d)/g, '\\<')
+	const text = cell.asText ? escapeTextCell(cell.text) : escapeTableCell(cell.text).replace(/<(?=\/?o-\d)/g, '\\<')
 	if (!text.trim()) return ''
 	const stars = (cell.bold ? '**' : '') + (cell.italic ? '*' : '')
 	const tilde = cell.strike ? '~~' : ''
