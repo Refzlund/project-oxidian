@@ -10,6 +10,9 @@
 
 	→ KEY: set once, when the PDF feature loads (`features/pdf/index.ts`), from the plugin's sync engine; none
 	  without sync. Asked through a getter, so sync turned on or off later is followed.
+	→ NOTE: sync clears a file unused for its quiet period (7 days by default), even a note whose PDF is open.
+	  What opens or reads a PDF's notes says it uses them (`markUsed`); what only shows them (embeds,
+	  previews) doesn't.
 */
 
 /** What the PDF feature asks of sync's files on demand (the plugin's sync engine). */
@@ -18,6 +21,8 @@ export interface OnDemandFiles {
 	placeholderOf(path: string): unknown
 	/** Downloads a placeholder; resolves false when it couldn't be (offline). */
 	downloadNow(path: string): Promise<boolean>
+	/** The file was used here: its quiet period, after which sync turns it back into a placeholder, starts again. */
+	markUsed(path: string): Promise<void>
 }
 
 /** Where sync's files on demand are asked: none until the feature sets it. */
@@ -50,4 +55,15 @@ export async function downloaded(path: string): Promise<boolean> {
  */
 export function downloadQueued(path: string): Promise<boolean> {
 	return onDemand()?.downloadNow(path) ?? Promise.resolve(true)
+}
+
+/**
+ * Tells sync a file is in use here (an open PDF's notes, a tool's read), so the quiet period after which it
+ * turns the file back into a placeholder starts again. Nothing without sync. Not waited for: a failure is
+ * logged, and costs only that the file may be cleared sooner (it is downloaded again when needed).
+ */
+export function markUsed(path: string): void {
+	const files = onDemand()
+	if (!files) return
+	files.markUsed(path).catch((error: unknown) => console.error(`[Oxidian] PDFs: sync couldn’t be told ${path} is in use`, error))
 }

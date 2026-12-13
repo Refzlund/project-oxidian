@@ -2,7 +2,7 @@ import type { App, TFile, Vault } from 'obsidian'
 import { emptyCompanion, holdsOwnText, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
 import type { Companion } from '../core/types'
-import { downloaded, isPlaceholder } from './on-demand'
+import { downloaded, isPlaceholder, markUsed } from './on-demand'
 import { moveToTrash } from './vault-trash'
 
 /*
@@ -72,8 +72,10 @@ export const writtenTimes = (notes: ReadonlyMap<PartKey, { file: TFile }>): Map<
  * notes).
  *
  * @param read - how a note is read: `vault.read`, or `vault.cachedRead` where a slightly older text is fine
- * @param whole - `refuse` (tools, which write, carry or trash): a note that isn't whole here, after trying to
- *   download it, throws; `skip` (what only shows annotations: embeds, previews): it's left out, nothing downloaded
+ * @param whole - `refuse` (tools that write, carry, trash or make files from the annotations): a note that isn't
+ *   whole here, after trying to download it, throws, and each note is marked in use for sync; `skip` (what only
+ *   shows annotations on screen: embeds, the tools' page previews): it's left out, nothing downloaded or marked.
+ *   A tool making pictures with annotations reads with `refuse` first (`imagesAction`).
  * @returns each note read, and the companion they hold together; null when the PDF has none
  * @throws NotesNotHere when `whole` is `refuse` and a note isn't whole here
  */
@@ -86,6 +88,8 @@ export async function readCompanionFiles(
 	const notes = new Map<PartKey, CompanionNoteFile>()
 	const notHere: string[] = []
 	for (const [key, file] of companionFiles(vault, pdfPath)) {
+		// (In use while a tool works with it: sync doesn't turn it back into a placeholder in between.)
+		if (whole === 'refuse') markUsed(file.path)
 		const here = whole === 'skip' || (await downloaded(file.path))
 		const text = here ? await read(file) : null
 		if (text === null || !wholeHere(key, file.path, text)) notHere.push(file.name)

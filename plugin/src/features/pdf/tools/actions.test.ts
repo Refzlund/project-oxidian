@@ -25,7 +25,8 @@ mock.module('obsidian', () => ({
 	requestUrl: async () => ({ arrayBuffer: new ArrayBuffer(0) })
 }))
 
-const { extractAction, mergeAction, splitAction, rotateAction } = await import('./actions')
+const { extractAction, imagesAction, markdownAction, mergeAction, splitAction, rotateAction } = await import('./actions')
+const { paintAnnotations } = await import('./annotation-painter')
 const { retireOriginal } = await import('./apply')
 
 /** A tool's input as `session.svelte.ts` holds it, for a file in the fake vault. */
@@ -113,11 +114,15 @@ describe('notes sync keeps on demand, in the tools', () => {
 	const part = 'A.pdf.annotations 51-100.md'
 	const partText = writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], part: '51-100' }, annotations: [{ id: 'b60', type: 'bookmark', page: 60, map: 0, y: 100, name: 'Later' } as Annotation] }, 'A.pdf')
 
-	/** A fake app with A.pdf whose notes in `held` are sync's placeholders; online, a download writes their whole text. */
+	/**
+	 * A fake app with A.pdf whose notes in `held` are sync's placeholders; online, a download writes their whole
+	 * text. `used` lists the paths the tools said they use.
+	 */
 	async function vaultWith(held: Record<string, string>, online: boolean) {
 		const { bytes } = await corpusFile('text')
 		const v = fakeApp({ 'A.pdf': bytes, 'B.pdf': bytes, ...Object.fromEntries(Object.entries(held).map(([path, text]) => [path, standIn(text)])) })
 		const waiting = new Set(Object.keys(held))
+		const used: string[] = []
 		setOnDemandFiles(() => ({
 			placeholderOf: (path: string) => (waiting.has(path) ? { size: held[path].length } : null),
 			downloadNow: async (path: string) => {
@@ -126,12 +131,13 @@ describe('notes sync keeps on demand, in the tools', () => {
 				waiting.delete(path)
 				await v.app.vault.modify(v.file(path) as never, held[path])
 				return true
-			}
+			},
+			markUsed: async (path: string) => void used.push(path)
 		}))
 		const a = await inputOf(v.file('A.pdf'), bytes, 3)
 		const b = await inputOf(v.file('B.pdf'), bytes, 3)
 		v.record.writes.length = 0
-		return { v, bytes, a, b }
+		return { v, bytes, a, b, used }
 	}
 	afterEach(() => setOnDemandFiles(() => null))
 
@@ -179,6 +185,36 @@ describe('notes sync keeps on demand, in the tools', () => {
 			expect(v.record.writes).toEqual([])
 			expect(v.bytesOf('A.pdf')).toEqual(bytes)
 		}
+	})
+
+	test('*PDF to images* with annotations refuses before any picture is written; pictures would leave the annotations out', async () => {
+		for (const held of [{ [main]: note(false) }, { [part]: partText }]) {
+			const { v, a } = await vaultWith(held, false)
+			await expect(imagesAction(v.app as never, a as never, { pages: [1], format: 'png', dpi: 72, annotations: true }, () => {})).rejects.toThrow('isn’t on this device')
+			expect(v.record.writes).toEqual([])
+		}
+	})
+
+	test('*PDF to Markdown* with highlights refuses before it reads the PDF or saves a picture', async () => {
+		const { v, a } = await vaultWith({ [main]: note(false) }, false)
+		const progress: string[] = []
+		const choices = { pageLinks: true, pictures: true, highlights: true, recognise: false }
+		await expect(markdownAction(v.app as never, a as never, choices, (text) => progress.push(text))).rejects.toThrow('isn’t on this device')
+		expect(progress).toEqual([])
+		expect(v.record.writes).toEqual([])
+	})
+
+	test('a tool’s read tells sync the notes are in use, so they aren’t cleared while it works', async () => {
+		const { v, a, used } = await vaultWith({ [main]: note(false), [part]: partText }, true)
+		await extractAction(v.app as never, a as never, [1])
+		expect(used).toEqual(expect.arrayContaining([main, part]))
+	})
+
+	test('a page preview leaves out the annotations of a note that isn’t here, and never refuses', async () => {
+		const { v } = await vaultWith({ [main]: note(false) }, false)
+		const viewport = { width: 100, height: 100, scale: 1, rotation: 0, viewBox: [0, 0, 100, 100], transform: [1, 0, 0, -1, 0, 100] }
+		await expect(paintAnnotations(v.app as never, {} as never, { path: 'A.pdf', page: 1, viewport: viewport as never })).resolves.toBeUndefined()
+		expect(v.record.writes).toEqual([])
 	})
 })
 

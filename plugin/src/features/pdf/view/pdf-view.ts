@@ -175,7 +175,12 @@ export class PdfEditor extends Component {
 			actualSize: () => this.#nav.zoomTo(actualSize),
 			zoomMenu: (e) => this.#nav.zoomMenu(e),
 			back: () => this.#zoomArea.back(),
-			showOriginals: (on) => this.#showOriginals(on)
+			showOriginals: (on) => this.#showOriginals(on),
+			retryNotes: () =>
+				void this.#opened.current?.store.retry().catch((error: unknown) => {
+					console.error('[Oxidian] PDFs: the notes couldn’t be asked for again', error)
+					new Notice(`The notes couldn’t be asked for again: ${error instanceof Error ? error.message : String(error)}`)
+				})
 		})
 		this.#zoomArea = new ZoomArea({
 			marquee: (box) => opened()?.layer.setMarquee(box),
@@ -569,9 +574,11 @@ export class PdfEditor extends Component {
 			if (origin !== opened && this.#opened.current === opened) this.#bridge.storeChanged(opened)
 		})
 		const unwatchStatus = watch(() => store.status, (status) => this.#statusChanged(status))
+		const unwatchNotes = watch(() => store.notesMissing, (missing) => (this.#controls.notesMissing = missing))
 		opened.unfollow = () => {
 			unfollowStore()
 			unwatchStatus()
+			unwatchNotes()
 		}
 		this.#controls.pages = doc.numPages
 		// (An embed starts on its first page: the fit is the page in view's.)
@@ -662,10 +669,12 @@ export class PdfEditor extends Component {
 		this.contentEl.removeClass('is-waiting')
 	}
 
-	/** A change to the annotations was refused: they wait for the PDF they belong to (said once per PDF). */
+	/** A change to the annotations was refused: said once per PDF, with why (notes not here, or the PDF behind). */
 	#refused(): void {
-		if (!this.#saidReadOnly) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+		if (this.#saidReadOnly) return
 		this.#saidReadOnly = true
+		if (this.#opened.current?.store.notesMissing) new Notice('These annotations can’t be changed until all the notes holding them are on this device (sync keeps them on demand). Choose “Try again” above the pages once you’re online.')
+		else new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
 	}
 
 	/**

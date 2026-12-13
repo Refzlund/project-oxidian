@@ -2,6 +2,7 @@ import { Platform, TFile, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { pdfPathForCompanion } from '../core/companion'
 import { companionFiles, companionStamp, readCompanionFiles } from '../store/companion-files'
+import { downloadQueued, isPlaceholder } from '../store/on-demand'
 import type { Annotation, PdfTarget } from '../core/types'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, releaseDocument } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
@@ -176,7 +177,8 @@ export class PdfEmbeds {
 	/**
 	 * The PDF's annotations from its companion note (all its parts, when it is split by pages), placed in the
 	 * note's current page numbering; none when it has no note. Read once per change of the notes, shared by every
-	 * embed of the PDF.
+	 * embed of the PDF. A note sync keeps on demand is left out and asked for: its download's change reads them
+	 * again, with it.
 	 */
 	annotations(pdf: TFile): Promise<Annotation[]> {
 		const notes = companionFiles(this.app.vault, pdf.path)
@@ -184,6 +186,7 @@ export class PdfEmbeds {
 		const stamp = companionStamp(notes)
 		const held = this.#annotations.get(pdf.path)
 		if (held?.stamp === stamp) return held.annotations
+		for (const note of notes.values()) if (isPlaceholder(note.path)) this.#download(note.path)
 		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file), 'skip').then(({ companion }) => (companion ? placedAnnotations(companion) : []))
 		const entry: { stamp: string; annotations: Promise<Annotation[]>; read?: Annotation[] } = { stamp, annotations }
 		// (A failed read is reported by the embeds awaiting it; it's forgotten here so the next one tries again.)
@@ -195,6 +198,14 @@ export class PdfEmbeds {
 		)
 		this.#annotations.set(pdf.path, entry)
 		return annotations
+	}
+
+	/**
+	 * Asks sync for a note it keeps on demand (in its own queue). On success its change event reaches the
+	 * listeners above, which read the annotations again; offline, embeds go on without it until the notes change.
+	 */
+	#download(path: string): void {
+		downloadQueued(path).catch((error: unknown) => console.error(`[Oxidian] PDFs: ${path} could not be downloaded for its PDF’s embeds`, error))
 	}
 
 	/**

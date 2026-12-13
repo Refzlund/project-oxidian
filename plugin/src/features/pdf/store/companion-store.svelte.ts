@@ -1,6 +1,7 @@
 import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
+import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
-import { companionPathFor, emptyCompanion, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { companionPathFor, emptyCompanion, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import type { Annotation, Companion, UserRect } from '../core/types'
@@ -8,7 +9,7 @@ import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
 import { companionFiles, wholeHere, writtenTimes } from './companion-files'
-import { downloaded, downloadQueued, isPlaceholder } from './on-demand'
+import { downloaded, downloadQueued, markUsed } from './on-demand'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
@@ -51,6 +52,14 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	  annotations are read-only and nothing is written or trashed. Read as empty, a placeholder main note let
 	  ink be drawn against a fresh numbering (saved on the wrong page once the note came down), and a
 	  placeholder part was trashed and deleted by sync on every device.
+	→ GOTCHA: sync can turn a note back into a placeholder while its PDF is open, and writes it before it
+	  records it, so the change can be read while sync still calls the note whole. A main note whose block
+	  vanished is therefore always waited for (`#lostBlock`), whatever else it holds: the placeholder keeps the
+	  note's properties. Opening the PDF tells sync its notes are in use (`markUsed`), which keeps them from
+	  being cleared at all unless the PDF stays open past sync's quiet period.
+	→ NOTE: a note that can't be downloaded is asked for again on *Try again* (`retry`), or comes in when sync
+	  downloads it for any other reason (its change event); `notesMissing` tells it apart from a PDF the note
+	  has moved on from, for what the view says.
 */
 
 /** The longest wait between attempts at a save that keeps failing (ms). */
@@ -137,8 +146,11 @@ export class CompanionStore {
 	#closed = false
 	/** Saves that failed in a row (the next waits longer). */
 	#failures = 0
-	/** Notes on disk that aren't whole here (placeholders of sync's on demand): nothing is written meanwhile. */
-	#missing = new Set<PartKey>()
+	/**
+	 * Notes on disk that aren't whole here (placeholders of sync's on demand): nothing is written meanwhile.
+	 * Reactive, for `notesMissing`.
+	 */
+	#missing = new SvelteSet<PartKey>()
 	/** The person was told some annotations aren't on this device yet. */
 	#saidMissing = false
 	/** Parts kept for text of their own, said once each. */
@@ -193,6 +205,14 @@ export class CompanionStore {
 	/** Changes are refused: the annotations wait for their PDF, or are still being read. */
 	get readOnly(): boolean {
 		return this.status !== 'ready'
+	}
+
+	/**
+	 * Some of the PDF's notes aren't whole on this device (sync keeps them on demand, and they haven't come
+	 * down): why the annotations are read-only, when they are for this reason (*Try again*: `retry`).
+	 */
+	get notesMissing(): boolean {
+		return this.#missing.size > 0
 	}
 
 	/** The PDF's page texts, from a pane showing it; null when none can read them. */
@@ -319,10 +339,23 @@ export class CompanionStore {
 		return this.#checkVersion()
 	}
 
+	/**
+	 * *Try again*: asks sync again for the notes that couldn't be downloaded, and says so when some still can't
+	 * be (an explicit request is always answered). Not asked on its own: the view awaits `pdfChanged` on every
+	 * open, right after the store's own load asked, and a download that can't reach the server may take long.
+	 */
+	async retry(): Promise<void> {
+		await this.#fetchMissing()
+		await this.#checkVersion()
+		if (this.#missing.size) this.#say(`Some notes of “${this.pdf.name}” still couldn’t be downloaded, so its annotations stay read-only. Check that this device is online, then try again.`)
+	}
+
 	/* ── Reading ─────────────────────────────────────────────────────────── */
 
 	async #load(): Promise<void> {
 		for (const [key, file] of companionFiles(this.app.vault, this.pdf.path)) {
+			// In use while the PDF is open: sync doesn't turn them back into placeholders meanwhile.
+			markUsed(file.path)
 			const text = (await downloaded(file.path)) ? await this.app.vault.read(file) : null
 			if (text === null || !wholeHere(key, file.path, text)) this.#missing.add(key)
 			else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
@@ -344,18 +377,46 @@ export class CompanionStore {
 		// (Asked of sync's queue, whether or not sync has recorded the placeholder yet: it runs after the eviction.)
 		void downloadQueued(file.path).then(
 			async (done) => {
-				if (!done) return console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
-				// Downloaded: its change event brings it in. A main note sync never held is whole as it is (its block
-				// was taken out): taken so.
-				if (!this.#missing.has(key) || isPlaceholder(file.path)) return
-				const text = await this.app.vault.read(file)
-				if (key !== mainPart && !wholeHere(key, file.path, text)) return
-				this.#missing.delete(key)
-				if (text !== this.#notes.get(key)?.text) this.#take(key, file, text)
-				if (!this.#missing.size) await this.#checkVersion()
+				if (!done) {
+					console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
+					return this.#sayMissing()
+				}
+				if (await this.#arrive(key, file)) await this.#checkVersion()
 			},
 			(error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded`, error)
 		)
+	}
+
+	/**
+	 * A note waited for that should be whole now (downloaded, or never sync's): read, and taken when it is. Its
+	 * download's change event usually brought it in already; a main note sync never held, whose block was taken
+	 * out by hand, arrives only here (no download writes it).
+	 * @returns whether it was the last note waited for (the PDF is to be checked again)
+	 */
+	async #arrive(key: PartKey, file: TFile): Promise<boolean> {
+		if (!this.#missing.has(key)) return false
+		const text = await this.app.vault.read(file)
+		// (A main note is whole as it is, block or none; a part needs its block. Asked after the read: a note
+		// cleared again meanwhile is waited for still.)
+		if (!this.#missing.has(key) || !wholeHere(key, file.path, text)) return false
+		this.#missing.delete(key)
+		if (text !== this.#notes.get(key)?.text) this.#take(key, file, text)
+		return !this.#missing.size
+	}
+
+	/** Asks sync again for each note that isn't whole here, and takes those that come down. */
+	async #fetchMissing(): Promise<void> {
+		for (const key of [...this.#missing]) {
+			const file = this.app.vault.getFileByPath(partPath(this.pdf.path, key))
+			if (file && (await downloaded(file.path))) await this.#arrive(key, file)
+		}
+	}
+
+	/** Says once why the annotations are read-only while some notes aren't on this device. */
+	#sayMissing(): void {
+		if (this.#saidMissing) return
+		this.#saidMissing = true
+		this.#say(`Some notes holding the annotations of “${this.pdf.name}” aren’t on this device yet (sync keeps them on demand) and couldn’t be downloaded, so the annotations can’t be changed until they are. Choose “Try again” above the pages once you’re online.`)
 	}
 
 	/**
@@ -368,13 +429,16 @@ export class CompanionStore {
 	}
 
 	/**
-	 * Whether the main note's new text is sync's placeholder of it before sync says so: the block it had is gone
-	 * and nothing of the person's is left (an eviction's change can be read before sync records the placeholder).
+	 * Whether the main note's new text has lost the annotations block it had: sync's placeholder of it, read before
+	 * sync records it as one (properties and all: it is the note's frontmatter), or the block taken out by hand.
+	 * Either way it is waited for (`#notHere`), never taken for every annotation deleted: the download asked runs
+	 * after the eviction in sync's queue, and resolves at once for a note sync doesn't hold, whose text is then
+	 * taken (`#arrive`).
 	 */
 	#lostBlock(key: PartKey, text: string): boolean {
 		const known = this.#notes.get(key)
-		if (key !== mainPart || !known || readCompanionNote(text).block || holdsOwnText(text)) return false
-		return readCompanionNote(known.text).block !== null
+		if (key !== mainPart || !known || findFencedBlocks(text).length) return false
+		return findFencedBlocks(known.text).length > 0
 	}
 
 	/** Whether the notes are in parts now. */
@@ -388,8 +452,7 @@ export class CompanionStore {
 		// A note not whole here: what's shown may lack its annotations, so nothing changes until it is.
 		if (this.#missing.size) {
 			this.status = 'waiting'
-			if (!this.#saidMissing) this.#say(`Some of the notes holding the annotations of “${this.pdf.name}” aren’t whole on this device, so the annotations can’t be changed until they are (sync may keep them on demand: they come down when you’re online).`)
-			this.#saidMissing = true
+			this.#sayMissing()
 			return
 		}
 		const header = this.companion.header
@@ -604,10 +667,11 @@ export class CompanionStore {
 		}
 		if (!(await downloaded(known.file.path))) throw notHere()
 		let theirs: string | null = null
-		let whole = true
 		const written = await this.app.vault.process(known.file, (current) => {
-			whole = wholeHere(key, known.file.path, current)
-			if (!whole || (current !== known.text && current !== known.lastWritten)) {
+			// Cleared since the download check (sync's eviction, recorded or not yet): never written, not even with
+			// its own text, and never taken for every annotation in it deleted.
+			if (!wholeHere(key, known.file.path, current) || this.#lostBlock(key, current)) throw notHere()
+			if (current !== known.text && current !== known.lastWritten) {
 				theirs = current
 				// (Left as it is, but written back all the same: its modify event is this write's, merged below.)
 				known.lastWritten = current
@@ -617,7 +681,6 @@ export class CompanionStore {
 			known.lastWritten = text
 			return text
 		})
-		if (!whole) throw notHere()
 		if (theirs !== null) return theirs
 		known.text = written
 		known.companion = companion
@@ -673,6 +736,7 @@ export class CompanionStore {
 			if (!(await downloaded(known.file.path))) {
 				this.#missing.add(key)
 				this.status = 'waiting'
+				this.#sayMissing()
 				continue
 			}
 			const current = await this.app.vault.read(known.file)
