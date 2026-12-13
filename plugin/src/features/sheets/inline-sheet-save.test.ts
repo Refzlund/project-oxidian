@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
+import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import * as format from './format'
@@ -98,14 +99,16 @@ mock.module('obsidian', () => ({
 	// Runs at once: the waits don't matter here.
 	debounce: (fn: () => void) => { const d: { pending: boolean } = { pending: false }; const call = Object.assign(() => { d.pending = true; queued.add(run) }, { cancel() { d.pending = false; queued.delete(run) }, run() { run() } }); const run = () => { if (!d.pending) return; d.pending = false; queued.delete(run); fn() }; return call }
 }))
-mock.module('C:\\Users\\Arthur\\Documents\\Vault\\Projects\\Oxidian\\.code\\plugin\\src\\features\\sheets\\mount.ts', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
-mock.module(String.raw`C:\Users\Arthur\Documents\Vault\Projects\Oxidian\.code\plugin\src\features\sheets\session.svelte.ts`, () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
-mock.module('C:\\Users\\Arthur\\Documents\\Vault\\Projects\\Oxidian\\.code\\plugin\\src\\features\\sheets\\SheetChartView.svelte', () => ({ default: {} }))
+// (By their full paths, from this file's folder: whichever checkout the tests run in.)
+const here = (path: string) => join(import.meta.dir, path)
+mock.module(here('mount.ts'), () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
+mock.module(here('session.svelte.ts'), () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+mock.module(here('SheetChartView.svelte'), () => ({ default: {} }))
 // A chart embed mounts its component through Svelte; nothing is drawn here.
 mock.module('svelte', () => ({ mount: () => ({}), unmount: () => {}, flushSync: () => {}, untrack: <T>(fn: () => T) => fn() }))
 /** What the rename notices said (Obsidian's `Notice`, with an undo button, needs the page). */
 const notices: string[] = []
-mock.module('C:\\Users\\Arthur\\Documents\\Vault\\Projects\\Oxidian\\.code\\plugin\\src\\features\\drawings\\rename-notice.ts', () => ({ renameNotice: (text: string) => void notices.push(text) }))
+mock.module(here('../drawings/rename-notice.ts'), () => ({ renameNotice: (text: string) => void notices.push(text) }))
 
 const { SheetEmbed } = await import('./inline-sheet')
 
@@ -209,6 +212,37 @@ describe('saving an embed while things change elsewhere', () => {
 		const disk = readSheetNote(vault.text('Budget')).spreadsheet
 		expect(disk.cells.find((c) => c.cell === 'C1')?.input).toBe('mine')
 		expect(b1(disk)).toBe('theirs')
+	})
+
+	test('a save that throws keeps the change unsaved: the save as the embed goes away writes it', async () => {
+		const vault = fakeVault({ Budget: { text: plainSheet({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
+		// The first write fails (a full disk, a file locked by sync); later ones work.
+		let failures = 1
+		const realProcess = vault.app.vault.process
+		vault.app.vault.process = async (file: TFile, fn: (text: string) => string) => {
+			if (failures-- > 0) throw new Error('EBUSY: resource busy or locked')
+			return realProcess(file, fn)
+		}
+		const shown = new SheetEmbed(vault.plugin as never, vault.cells as never, { containerEl: new ElementStandIn() as never }, vault.file('Budget'), '')
+		await shown.loadFile()
+		const session = sessions.at(-1)! as SessionStandIn & { onChange: () => void }
+		const a1 = (s: Spreadsheet) => s.cells.find((c) => c.cell === 'A1')?.input
+		const errors = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			// We type A1; its save fails.
+			session.spreadsheet = setInput(session.spreadsheet, 's1', { row: 0, col: 0 }, 'ours')
+			session.onChange()
+			flush()
+			await settle()
+			expect(a1(readSheetNote(vault.text('Budget')).spreadsheet)).toBe('1')
+			expect(errors).toHaveBeenCalledTimes(1)
+		} finally {
+			errors.mockRestore()
+		}
+		// Nothing else is typed; the note closes.
+		shown.onunload()
+		await settle()
+		expect(a1(readSheetNote(vault.text('Budget')).spreadsheet)).toBe('ours')
 	})
 
 	test('a reload overlapping a save still shows another device’s change later', async () => {
