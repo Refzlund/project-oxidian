@@ -273,6 +273,26 @@ describe('undo and redo of a thread made or deleted here (mutant: only the pin i
 		expect(threadsIn(state.text)).toEqual(['t1aaaaaa', 'newthrd1'])
 	})
 
+	test("the editor's own undo and redo tell the host (`DrawingHistory`), so the lines follow without anyone calling `travelled`", async () => {
+		const { host, state } = await started()
+		const { DrawingHistory } = await import('./comment-pins')
+		const history = new DrawingHistory(() => host)
+		const pinEl = (t: string) => ({ id: `p${t}`, type: 'comment' as const, x: 0, y: 0, w: 0, h: 0, thread: t })
+		const before = [pinEl('t1aaaaaa')]
+		const after = [pinEl('t1aaaaaa'), pinEl('newthrd1')]
+		history.push(before)
+		expect(history.undo(after)).toEqual(before)
+		host.view([pinOf('t1aaaaaa')], camera)
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa'])
+		expect(history.redo(before)).toEqual(after)
+		host.view([pinOf('t1aaaaaa'), pinOf('newthrd1')], camera)
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa', 'newthrd1'])
+		// The editor keeps its history in one: a plain `History` there would undo pins alone.
+		expect(await Bun.file(new URL('./Drawing.svelte', import.meta.url)).text()).toContain('const history = new DrawingHistory(() => host.comments)')
+	})
+
 	test('a thread placed again (its lines were there) is never taken away by an undo', async () => {
 		const { host, state } = setup()
 		await host.write({ section: () => [], anchor: { kind: 'add', thread: 't1aaaaaa', draft }, undoable: true })

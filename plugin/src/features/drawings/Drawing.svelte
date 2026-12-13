@@ -38,7 +38,6 @@
 		toClipboard,
 		type ClipboardComments,
 		group,
-		History,
 		moveBy as moveElements,
 		movingIds,
 		remove as removeElements,
@@ -50,7 +49,7 @@
 		type AttachTargets
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
-	import { followTargets, movedPin, pinFor, pinsOn, pinSpotAt, pinThreadsMoved, placePins, type PinSpot } from './comment-pins'
+	import { DrawingHistory, followTargets, movedPin, pinFor, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -329,7 +328,8 @@
 	// The style new elements get; changed by the style bar.
 	let style = $state({ stroke: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, flow: 0, route: 'straight' as Route, fontSize: 20, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
 
-	const history = new History<DrawingElement[]>()
+	// (Its undo and redo tell the comments which pins they take away and bring back.)
+	const history = new DrawingHistory(() => host.comments)
 	let historyVersion = $state(0)
 	const palm = new PalmRejection(untrack(() => session.options.palmRejection))
 	/**
@@ -495,26 +495,16 @@
 		if (!previous) return
 		// (The chart editor's next change is a step of its own.)
 		chartEditRemembered = false
-		pinsTravelled(elements, previous)
 		elements = previous
 		historyVersion++
 		selected = new Set([...selected].filter((id) => previous.some((el) => el.id === id)))
 		save()
 	}
 
-	/** Tells the host's comments which pins an undo or redo takes away and brings back: their threads' lines follow. */
-	function pinsTravelled(before: DrawingElement[], after: DrawingElement[]) {
-		const comments = host.comments
-		if (!comments) return
-		const { gone, back } = pinThreadsMoved(before, after)
-		if (gone.length || back.length) comments.travelled(gone, back)
-	}
-
 	function redo() {
 		const next = history.redo(elements)
 		if (!next) return
 		chartEditRemembered = false
-		pinsTravelled(elements, next)
 		elements = next
 		historyVersion++
 		save()
