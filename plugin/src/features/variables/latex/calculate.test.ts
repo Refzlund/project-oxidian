@@ -233,6 +233,17 @@ describe('a calculation that asked and failed shows why, quietly', () => {
 		expect(notices('$E$=')).toEqual([' ?'])
 	})
 
+	test('a calculation going on from a time without its zone, or a ratio, is marked with how to write it', () => {
+		expect(notices('12:30 + 1 =')).toEqual([' ?'])
+		expect(answers('12:30 + 1 =')).toEqual([['12:30 + 1', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour']])
+		expect(notices('Ratio 3:4 + 1 =')).toEqual([' ?'])
+		// A sentence with a time in it answers what follows; one asking nothing is quiet.
+		expect(answers('At 12:30 the total was 2 + 2 =')).toEqual([['2 + 2', 4]])
+		expect(notices('At 12:30 the total was 2 + 2 =')).toEqual([null])
+		expect(answers('Meet at 12:30 tomorrow')).toEqual([])
+		expect(answers('Lunch 12:30 - bring food =')).toEqual([])
+	})
+
 	test('no marker for prose ending in =, a = formula (its text is marked), an answer, or one written', () => {
 		expect(notices('The meeting is at noon =')).toEqual([])
 		expect(notices('Is this right? =')).toEqual([])
@@ -281,5 +292,28 @@ describe('an assignment whose value is a formula asking for its answer takes tha
 		expect(assigned('**$r = $\\frac12$**').r).toBe('$\\frac12$')
 		expect(assigned('**$r = $\\alpha$ = angle**').r).toBe('$\\alpha$ = angle')
 		expect(assigned('**$r = 2 * $\\frac12$ = see below**').r).toBe('2 * $\\frac12$ = see below')
+	})
+})
+
+describe('percentages and dates read as in a calculation (One maths language, rules 3, 4 and 9)', () => {
+	test('a trailing percentage adds a share only where its \\% ends the formula, brackets aside', () => {
+		expect(answers('$150 + 20\\%$ =')).toEqual([['150 + 20\\%', 180]])
+		expect(answers('$(150 + 20\\%)$ =')).toEqual([['(150 + 20\\%)', 150.2]])
+		expect(answers('$\\left(150 + 20\\%\\right)$ =')).toEqual([['\\left(150 + 20\\%\\right)', 150.2]])
+		expect(answers('$\\operatorname{EXACTLY}(150 + 20\\%)$ =')[0][1]).toMatchObject({ kind: 'exact', num: 180n, den: 1n })
+		expect(answers('$170 < 150 + 20\\%$ =')).toEqual([['170 < 150 + 20\\%', true]])
+	})
+
+	test('a value right after \\% is refused naming MOD; \\text{ of } takes a percentage of what follows', () => {
+		expect(answers('$10\\%3$ =')).toEqual([['10\\%3', '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)']])
+		expect(answers('**$a = 3**\n$50\\% a$ =')).toEqual([['50\\% a', '% is a percentage (50% is 0.5). For the remainder, write MOD(50, a)']])
+		expect(answers('$20\\% \\text{ of } 150 + 5$ =')).toEqual([['20\\% \\text{ of } 150 + 5', 35]])
+	})
+
+	test('an ISO date is a date, not a subtraction', () => {
+		expect(answers('$2026-12-24 - 2026-12-01$ =')).toEqual([['2026-12-24 - 2026-12-01', 23]])
+		expect(answers('$2026-12-24 + 1$ =')[0][1]).toMatchObject({ kind: 'date', serial: 46381 })
+		// Not a real day: the numbers it was.
+		expect(answers('$2026-13-24$ =')).toEqual([['2026-13-24', 1989]])
 	})
 })
