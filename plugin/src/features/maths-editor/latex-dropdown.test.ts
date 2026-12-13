@@ -79,6 +79,14 @@ describe('opening', () => {
 		expect(rows().length).toBe(100)
 	})
 
+	test('the rows follow the caret in the entry: back over a letter, they are for the letters before it', async () => {
+		const field = await focusedField()
+		await typeInField(field, '\\al')
+		expect(titles()[0]).toBe('Alpha')
+		await keyInField(field, 'ArrowLeft')
+		expect([field.mode, upToCaret(field), titles()[0]]).toEqual(['latex', '\\a', 'Inverse sine'])
+	})
+
 	test('typing narrows it; letters matching nothing close it, and it opens again for letters that match', async () => {
 		const field = await focusedField()
 		await typeInField(field, '\\f')

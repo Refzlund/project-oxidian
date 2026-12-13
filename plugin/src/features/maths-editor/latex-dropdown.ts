@@ -137,11 +137,11 @@ export function latexSuggest(source: LatexSuggestSource): (field: MathfieldEleme
 			},
 			{ capture: true }
 		)
-		// What was typed changed (MathLive reports it from a timer, after the key): the rows follow it.
+		// What was typed changed (MathLive reports it from a timer, after the key), or the caret moved (an arrow
+		// key in the entry): the rows follow what is before the caret. Either also tells the entry's end (Space,
+		// a press elsewhere in the field), which closes it.
 		field.addEventListener('input', () => show(false))
-		// The entry ended (Space, a click elsewhere in the field, MathLive's own Enter): the field's mode is
-		// set again after this event, so it is read once the event is over.
-		field.addEventListener('mode-change', () => setTimeout(() => field.mode !== 'latex' && reset(), 0))
+		field.addEventListener('selection-change', () => show(false))
 		field.addEventListener('focusout', reset)
 	}
 }
