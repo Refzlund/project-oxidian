@@ -705,7 +705,6 @@ export class CompanionStore {
 				if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 				this.#take(key, file as TFile, text)
 			}
-			this.#announceText()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
 		})

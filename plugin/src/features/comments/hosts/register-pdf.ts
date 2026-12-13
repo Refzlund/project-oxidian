@@ -1,9 +1,10 @@
 import { Notice, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { confirmChoice } from '../../../shared/confirm-choice'
-import { pdfPathForCompanion } from '../../pdf/core/companion'
 import { registerPdfViewExtension, type PdfViewContext, type PdfViewExtension } from '../../pdf/view/extensions'
 import type { PdfTextSelection } from '../../pdf/view/text-selection'
+import { selectsText } from '../../pdf/view/host-tools'
+import type { PagePointerHandler } from '../../pdf/view/page-pointer'
 import { watch } from '../../pdf/view/watch.svelte'
 import { PdfCommentHost } from './pdf-host'
 
@@ -24,13 +25,18 @@ import { PdfCommentHost } from './pdf-host'
 */
 
 /**
- * @description What the build gate asks about for a PDF's companion note that doesn't exist yet: its PDF, whose
- *   devices are those that will sync the note once a first comment makes it (`gate.ts`'s KEY). Any other path,
- *   or a note that exists, is asked about itself (null).
- * @param exists - whether the vault has a file at a path
+ * @description Hovers and clicks on commented text, with the tools that select or select text: the comment's
+ *   card opens (`PdfCommentHost.clickComment`).
  */
-export function companionStandIn(exists: (path: string) => boolean): (path: string) => string | null {
-	return (path) => (exists(path) ? null : pdfPathForCompanion(path))
+export function commentClicks(ctx: Pick<PdfViewContext, 'session'>, host: Pick<PdfCommentHost, 'commentAt' | 'clickComment'>): PagePointerHandler {
+	const selecting = () => {
+		const tool = ctx.session.activeTool
+		return tool === 'select' || tool === 'hand' || selectsText(tool)
+	}
+	return {
+		hover: (_e, world) => selecting() && host.commentAt(world) !== null,
+		click: (_e, world) => selecting() && host.clickComment(world)
+	}
 }
 
 /** The leaf whose view holds the editor; null for an embed edited in place. */
@@ -99,6 +105,8 @@ export function pdfCommentsExtension(plugin: OxidianPlugin): PdfViewExtension {
 					() => host.pagesPlaced()
 				),
 				plugin.settings.onChange(() => host.pagesPlaced()),
+				// A click on commented text opens its card (the highlighter leaves a comment's highlight alone).
+				ctx.onPagePointer(commentClicks(ctx, host)),
 				// (A renamed note is attached again under its new path at once, not at the next camera move.)
 				(() => {
 					const ref = ctx.app.vault.on('rename', () => host.pdfChanged())

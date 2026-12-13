@@ -276,3 +276,13 @@ export function movedPin(pin: CommentElement, spot: PinSpot): CommentElement {
 	else delete next.on
 	return next
 }
+
+/**
+ * @description What a paste or a duplicate adds to the editor, and the copied pins it hands its host instead: all
+ *   of `made` for a drawing, but the pins for a host that keeps them itself (`DrawingComments.ownPins`, a PDF),
+ *   which writes their threads' lines before it adds them. The same array when there is nothing to hand over.
+ */
+export function pinsHandedOver(made: DrawingElement[], ownPins: boolean | undefined): { elements: DrawingElement[]; pins: CommentElement[] } {
+	if (!ownPins || !made.some(isComment)) return { elements: made, pins: [] }
+	return { elements: made.filter((el) => !isComment(el)), pins: made.filter(isComment) }
+}

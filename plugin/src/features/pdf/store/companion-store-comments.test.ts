@@ -55,7 +55,7 @@ function fakeVault() {
 			files.set(path, file)
 			texts.set(path, text)
 			saves.push(text)
-			emit('create', file)
+			if (!silent.on) emit('create', file)
 			return file
 		},
 		process: async (file: FakeFile, edit: (text: string) => string) => {
@@ -84,6 +84,13 @@ function fakeVault() {
 			texts.set(path, text)
 			stamp(file)
 			emit(existed ? 'modify' : 'create', file)
+		},
+		/** Another device (or the person) deletes a file. */
+		remove: (path: string) => {
+			const file = files.get(path)
+			files.delete(path)
+			texts.delete(path)
+			emit('delete', file)
 		},
 		/** Another device's write landed, its event not heard yet. */
 		quiet: (path: string, text: string) => void texts.set(path, text),
@@ -199,12 +206,110 @@ describe("the companion store's comment writes", () => {
 		// The pin's save is locked (the write after the lines'): rejected, the pin taken back, never saved later by
 		// the store's retry.
 		Object.assign(vault.locked, { after: 1, writes: 1 })
-		await expect(write('newthrd2')).rejects.toThrow(/EBUSY/)
+		// (The thread is saved: the write succeeds, its pin couldn't be placed, and the thread is detached.)
+		await write('newthrd2')
 		expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1', 'pin1'])
 		await store.flush()
 		const disk = vault.text(note)!
 		expect(readCompanionNote(disk).companion.annotations.map((a) => a.id)).toEqual(['s1', 'pin1'])
 		expect(readLines(disk).map((line) => line.id)).toContain('newthrd2')
+		await store.close(from)
+	})
+
+	test("pinned shapes pasted from a drawing, the note locked: never a pin on disk without its thread's lines", async () => {
+		const arrangement = { slots: [{ page: { x: 0, y: 0, w: 600, h: 800 }, extent: { x: 0, y: 0, w: 600, h: 800 } }], matrices: [displayMatrix({ mediaBox: [0, 0, 600, 800], cropBox: [0, 0, 600, 800], rotate: 0 })] }
+		const lines = [threadLine('oldthrd1'), message('oldmsg01', 'oldthrd1', 'arthur', 'On the box')].map(serializeLine)
+		/**
+		 * Pastes one pinned shape (the shape is the editor's change; its pin is handed over) with `lock` on the note:
+		 * its writes are the shape's save, the lines', then the pin's.
+		 */
+		async function paste(lock: { after: number; writes: number }) {
+			const { vault, store, from } = await opened()
+			const notices: string[] = []
+			const pdf = { store, arrangement }
+			const host = new PdfCommentHost({ ui: () => null, owner: () => ({}), pdf: () => pdf, embed: false, goTo: () => {}, session: () => ({ commentTarget: null, hostSteps: 0 }), side: () => 'right', bare: () => false, typing: () => false, confirm: async () => true, notify: (m) => void notices.push(m) })
+			store.add({ id: 'r9', type: 'rectangle', page: 1, map: 0, x: 100, y: 100, w: 100, h: 50 } as Annotation, 'editor')
+			Object.assign(vault.locked, lock)
+			const pin = { id: 'pz', type: 'comment', x: 150, y: 675, w: 0, h: 0, thread: 'newthrd1', on: { id: 'r9', fx: 0.5, fy: 0.5 }, page: 1, map: 0 } as never
+			host.copied({ threads: new Map([['oldthrd1', 'newthrd1']]), kept: new Set(), lines, pins: [pin] })
+			await settle()
+			await settle()
+			// (The store's own retry: whatever it kept unsaved goes out now.)
+			await store.flush()
+			const disk = vault.text(note)!
+			await store.close(from)
+			const threads = new Set(readLines(disk).filter((line) => line.type === 'thread').map((line) => line.id))
+			const pins = readCompanionNote(disk).companion.annotations.filter((a) => a.type === 'comment') as { thread: string }[]
+			return { pins, threads, notices }
+		}
+
+		const plain = await paste({ after: 0, writes: 0 })
+		expect(plain.pins.map((p) => p.thread)).toEqual(['newthrd1'])
+		expect(plain.threads.has('newthrd1')).toBe(true)
+		// The shape's save (the flush before the lines) is locked: neither lines nor pin.
+		const first = await paste({ after: 0, writes: 1 })
+		expect(first.pins).toEqual([])
+		// The shape is saved, the lines' write is locked: no pin.
+		const lines2 = await paste({ after: 1, writes: 1 })
+		expect(lines2.pins).toEqual([])
+		expect(lines2.threads.has('newthrd1')).toBe(false)
+		// The lines are written, the pin's save is locked: the thread, detached, and no pin.
+		const second = await paste({ after: 2, writes: 1 })
+		expect(second.pins).toEqual([])
+		expect(second.threads.has('newthrd1')).toBe(true)
+		expect(second.notices.at(-1)).toMatch(/copied, but their pins couldn’t be placed/)
+	})
+
+	test("the text is told by the store itself, whatever the vault's events: load, its own saves, a note made, a merge, a note gone", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from = source('abc')
+		vault.silent.on = true
+		// A first note made by a block save, then by a comment, each told.
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		let told = 0
+		store.onNoteText(() => told++)
+		await store.ready
+		store.add(stroke('s1'))
+		await store.flush()
+		expect([told, store.noteText]).toEqual([1, vault.text(note)])
+		await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])
+		expect([told, store.noteText]).toEqual([2, vault.text(note)])
+		store.add(stroke('s2'))
+		await store.flush()
+		expect([told, store.noteText]).toEqual([3, vault.text(note)])
+		// Changed on disk with no event, met by the next save: merged, and told.
+		const now = vault.text(note)!
+		vault.quiet(note, applyEdits(now, [appendLines(now, [message('m000000h', 'newthrd1', 'dev', 'Quiet')])]))
+		store.add(stroke('s3'))
+		await store.flush()
+		expect(told).toBeGreaterThanOrEqual(4)
+		expect(readLines(store.noteText).map((line) => line.id)).toContain('m000000h')
+		await store.close(from)
+
+		// Read when opened: told to a listener there before it was ready.
+		const reopened = CompanionStore.open(vault.app as never, pdf as never, from)
+		let heard = 0
+		reopened.onNoteText(() => heard++)
+		await reopened.ready
+		expect([heard, reopened.noteText]).toEqual([1, vault.text(note)])
+		// Deleted: told, with nothing left.
+		vault.silent.on = false
+		vault.remove(note)
+		await settle()
+		expect([heard, reopened.noteText]).toEqual([2, ''])
+		await reopened.close(from)
+	})
+
+	test("a first comment's note is made with the PDF there only: a PDF deleted meanwhile gets none", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		vault.remove('Paper.pdf')
+		await expect(store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])).rejects.toThrow(/no longer in the vault/)
+		expect(vault.text(note)).toBeNull()
 		await store.close(from)
 	})
 

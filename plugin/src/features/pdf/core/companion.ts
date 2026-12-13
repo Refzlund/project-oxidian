@@ -436,5 +436,15 @@ export function pdfPathForCompanion(path: string): string | null {
 	return companionName.exec(path)?.[1] ?? null
 }
 
+/**
+ * @description What the comments' build gate asks about for a PDF's companion note that doesn't exist yet: its
+ *   PDF, which a first comment makes the note beside (`comments/gate.ts`'s KEY). Any other path, or a note that
+ *   exists, is asked about itself (null).
+ * @param exists - whether the vault has a file at a path
+ */
+export function companionStandIn(exists: (path: string) => boolean): (path: string) => string | null {
+	return (path) => (exists(path) ? null : pdfPathForCompanion(path))
+}
+
 /** Whether a path is a companion note's. */
 export const isCompanionPath = (path: string) => companionName.test(path)

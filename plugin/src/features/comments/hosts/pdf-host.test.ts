@@ -14,7 +14,11 @@ import type { CommentsUI } from '../index'
 import type { CommentsRegistry as Registry } from '../registry.svelte'
 import { PdfCommentHost, type PdfCommentStore, type PdfOpen } from './pdf-host'
 import type { PageArrangement, PdfPinSpot } from './pdf-pins'
-import { companionStandIn, pdfCommentsExtension } from './register-pdf'
+import { commentClicks, pdfCommentsExtension } from './register-pdf'
+import { pinsHandedOver } from '../../drawings/comment-pins'
+import { highlightAt } from '../../pdf/view/highlights'
+import { markdownHighlights } from '../../pdf/tools/actions'
+import { companionStandIn } from '../../pdf/core/companion'
 import { BuildGate, syncBuilds, UNREGISTERED } from '../gate'
 import { DrawingHistory } from '../../drawings/comment-pins'
 import { giveEditorComments, extensionTargets } from '../../pdf/view/extensions'
@@ -420,7 +424,7 @@ describe('the inbox finds the PDF view by its companion note', () => {
 
 describe('never a pin without its thread', () => {
 	test("a failed save never leaves a pin without its thread: lines first; a pin not saved is taken back", async () => {
-		const { host, store, drafts } = setup({ annotations: [highlight('h1')] })
+		const { host, store, drafts, notices } = setup({ annotations: [highlight('h1')] })
 		host.view([], { x: 0, y: 0, zoom: 1 })
 		host.place({ x: 300, y: 240 }, { x: 300, y: 240 })
 		// The lines can't be written: nothing at all is, pin included.
@@ -429,13 +433,13 @@ describe('never a pin without its thread', () => {
 		expect(pins(store)).toEqual([])
 		expect(threadIds(store.noteText)).toEqual([])
 		// The lines are written, the pin's save fails: the pin is taken back, the thread left detached.
+		// The comment IS saved, so the write succeeds (the card closes its draft: sending again can't make it
+		// twice), and the person is told its pin couldn't be placed.
 		store.fail.block = 1
-		await expect(host.write(start('second02', drafts[0]))).rejects.toThrow(/EBUSY/)
+		await host.write(start('second02', drafts[0]))
 		expect(pins(store)).toEqual([])
 		expect(threadIds(store.noteText)).toEqual(['second02', 'secomsg1'])
-		// Sent again (a new thread id, as the comments store makes): one pin, of the thread that has lines.
-		await host.write(start('third003', drafts[0]))
-		expect(pins(store).map((p) => p.thread)).toEqual(['third003'])
+		expect(notices.at(-1)).toMatch(/^Comment saved; its pin couldn’t be placed \(EBUSY.*Place again\.$/)
 	})
 
 	test('Delete thread whose lines can’t be taken: its pin goes back to them', async () => {
@@ -624,7 +628,7 @@ describe('the build gate, for a PDF with no companion note yet', () => {
 		expect(asked).toEqual(['f-pdf'])
 		expect(gate.reason(note)).toBeNull()
 		// Without it, the note sync can't register until something makes it, which the refusal never lets happen.
-		expect(new BuildGate(syncBuilds(() => engine)).reason(note)).toBe(UNREGISTERED)
+		expect(new BuildGate(syncBuilds(() => engine, () => null)).reason(note)).toBe(UNREGISTERED)
 	})
 
 	test('once the note is made, it is asked about itself: waiting a moment for sync to register it, then its own devices', async () => {
@@ -638,5 +642,134 @@ describe('the build gate, for a PDF with no companion note yet', () => {
 		expect(gate.reason(note)).toBeNull()
 		gate.dispose()
 		expect(companionStandIn(() => false)('Notes/Other.md')).toBeNull()
+	})
+})
+
+describe('round 2: every way a pin comes back asks for its thread', () => {
+	const shape = { id: 'r1', type: 'rectangle', page: 1, map: 0, x: 100, y: 100, w: 100, h: 50 } as Annotation
+	const onShape: CommentAnnotation = { id: 'p1', type: 'comment', page: 1, map: 0, x: 150, y: 125, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r1', fx: 0.5, fy: 0.5 } }
+	const withThread = () => applyEdits('Note\n', [appendLines('Note\n', [threadLine('k3a9x2m1'), message('k3a9msg1', 'k3a9x2m1')])])
+
+	test('a target brought back after its detached thread was deleted brings no pin', async () => {
+		const { host, store } = setup({ annotations: [shape, onShape], text: withThread() })
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== 'r1') }), 'editor')
+		await settle()
+		expect(store.companion.annotations).toEqual([])
+		await host.write({ section: (t) => removeLines(t, ['k3a9x2m1', 'k3a9msg1']), anchor: { kind: 'remove', thread: 'k3a9x2m1' }, undoable: true })
+		expect(threadIds(store.noteText)).toEqual([])
+		store.change((c) => ({ ...c, annotations: [...c.annotations, shape] }), 'editor')
+		await settle()
+		expect(store.companion.annotations).toEqual([shape])
+	})
+
+	test("…nor after its lines were deleted on another device (sync)", async () => {
+		const { store } = setup({ annotations: [shape, onShape], text: withThread() })
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== 'r1') }), 'editor')
+		await settle()
+		store.noteText = 'Note\n'
+		store.change((c) => ({ ...c, annotations: [...c.annotations, shape] }), 'editor')
+		await settle()
+		expect(store.companion.annotations).toEqual([shape])
+	})
+
+	test('redo of a new comment whose thread is gone (deleted elsewhere) brings no pin', async () => {
+		const { host, store, drafts, notices } = setup()
+		host.view([], { x: 0, y: 0, zoom: 1 })
+		host.place({ x: 300, y: 240 }, { x: 300, y: 240 })
+		await host.write(start('k3a9x2m1', drafts[0], [threadLine('k3a9x2m1'), message('k3a9msg1', 'k3a9x2m1'), message('k3a9msg2', 'k3a9x2m1', 'dev')]))
+		expect(host.undo()).toBe(true)
+		await settle()
+		// (Someone else wrote in it, so undo left its lines; then they go on another device.)
+		store.noteText = 'Note\n'
+		expect(host.redo()).toBe(true)
+		await settle()
+		expect(pins(store)).toEqual([])
+		expect(notices.at(-1)).toMatch(/its thread is gone/)
+	})
+
+	test("undo's rollbacks: a pin that can't be saved back is taken back; lines that can't be taken leave the pin", async () => {
+		const { host, store, drafts } = setup()
+		host.view([], { x: 0, y: 0, zoom: 1 })
+		host.place({ x: 300, y: 240 }, { x: 300, y: 240 })
+		await host.write(start('k3a9x2m1', drafts[0]))
+		// Undo: the pin goes, then the lines can't: the pin comes back to them.
+		store.fail.section = 1
+		expect(host.undo()).toBe(true)
+		await settle()
+		expect(pins(store)).toHaveLength(1)
+		expect(threadIds(store.noteText)).toEqual(['k3a9x2m1', 'k3a9msg1'])
+		// (A fresh step to try the other way: made, undone, then redo meets a locked pin save.)
+		const second = setup()
+		second.host.view([], { x: 0, y: 0, zoom: 1 })
+		second.host.place({ x: 300, y: 240 }, { x: 300, y: 240 })
+		await second.host.write(start('k3a9x2m1', second.drafts[0]))
+		expect(second.host.undo()).toBe(true)
+		await settle()
+		second.store.fail.block = 1
+		expect(second.host.redo()).toBe(true)
+		await settle()
+		expect(pins(second.store)).toEqual([])
+		expect(threadIds(second.store.noteText)).toEqual(['k3a9x2m1', 'k3a9msg1'])
+	})
+
+	test('pasted pins: lines first, then the pins on their shapes’ pages; none for a thread without lines', async () => {
+		const { host, store } = setup({ text: 'Note\n' })
+		const pasted = { id: 'pz', type: 'comment', x: 300, y: 240, w: 0, h: 0, thread: 'newthrd1', on: { id: 'r9', fx: 0.5, fy: 0.5 }, page: 1, map: 3 } as never
+		const orphan = { id: 'po', type: 'comment', x: 300, y: 240, w: 0, h: 0, thread: 'nolines1', page: 1, map: 3 } as never
+		const lines = [threadLine('oldthrd1'), message('oldmsg01', 'oldthrd1')].map(serializeLine)
+		host.copied({ threads: new Map([['oldthrd1', 'newthrd1']]), kept: new Set(), lines, pins: [pasted, orphan] })
+		await settle()
+		expect(store.saves).toEqual(['section', 'block'])
+		expect(pins(store)).toEqual([{ id: 'pz', type: 'comment', page: 1, map: 3, x: 200, y: 610, w: 0, h: 0, thread: 'newthrd1', on: { id: 'r9', fx: 0.5, fy: 0.5 } }])
+	})
+
+	test('the editor hands copied pins to a host that keeps them, and keeps them itself for a drawing', () => {
+		const made = [{ id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1 }, { id: 'p', type: 'comment', x: 0, y: 0, w: 0, h: 0, thread: 't' }] as never[]
+		expect(pinsHandedOver(made, true)).toEqual({ elements: [made[0]], pins: [made[1]] })
+		expect(pinsHandedOver(made, undefined).elements).toBe(made)
+		expect(new PdfCommentHost({} as never).ownPins).toBe(true)
+	})
+})
+
+describe('round 2: a click on commented text', () => {
+	const none: HighlightAnnotation = { ...highlight('n1', 'none'), comment: 'k3a9x2m1' }
+	const pinOn: CommentAnnotation = { id: 'p1', type: 'comment', page: 1, map: 0, x: 100, y: 620, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'n1', fx: 0, fy: 0 } }
+	const text = () => applyEdits('Note\n', [appendLines('Note\n', [threadLine('k3a9x2m1'), message('k3a9msg1', 'k3a9x2m1')])])
+
+	test("isn't a highlight's: the highlighter finds nothing there, a coloured highlight still is", () => {
+		expect(highlightAt([none], 1, { x: 200, y: 610 })).toBeNull()
+		expect(highlightAt([none, highlight('y1')], 1, { x: 200, y: 610 })?.id).toBe('y1')
+	})
+
+	test("opens the comment's card, with the tools that select; not with a pen", () => {
+		const { host, calls } = setup({ annotations: [none, pinOn], text: text() })
+		host.view([], { x: 0, y: 0, zoom: 1 })
+		const session = { activeTool: 'select' }
+		const handler = commentClicks({ session } as never, host)
+		const click = (x: number, y: number) => handler.click!({} as MouseEvent, { x, y })
+		expect(handler.hover!({} as PointerEvent, { x: 300, y: 240 })).toBe(true)
+		expect(click(300, 240)).toBe(true)
+		expect(calls).toContain('open k3a9x2m1')
+		expect(click(300, 400)).toBe(false)
+		session.activeTool = 'pen'
+		expect(click(300, 240)).toBe(false)
+	})
+})
+
+describe('round 2: wires', () => {
+	test("the app's gate gets the companion stand-in (round 1's first comment on an unannotated PDF)", async () => {
+		const source = await Bun.file(join(import.meta.dir, '../index.ts')).text()
+		expect(source).toMatch(/builds: syncBuilds\(\s*\(\) => plugin\.sync\?\.engine \?\? null,\s*companionStandIn\(\(path\) => !!app\.vault\.getAbstractFileByPath\(path\)\)\s*\)/)
+	})
+
+	test("the view tells extensions a link's place (`#id=` opening a pin's card)", async () => {
+		const source = await Bun.file(join(import.meta.dir, '../../pdf/view/pdf-view.ts')).text()
+		const goTo = source.slice(source.indexOf('	goToTarget(target: PdfTarget): void {'))
+		expect(goTo.slice(0, goTo.indexOf('\n	}'))).toContain('extensionTargets(target, this.#context)')
+	})
+
+	test('PDF to Markdown writes the highlights people see, never a comment’s', () => {
+		const companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [{ ...highlight('n1', 'none'), comment: 't' }, highlight('y1')], unplaced: [], broken: [] } as Companion
+		expect(markdownHighlights(companion).map((h) => h.id)).toEqual(['y1'])
 	})
 })

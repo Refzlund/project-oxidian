@@ -115,7 +115,7 @@ test("a note in a git repository or a per-device folder isn't waited for: sync's
 		willSync: (path: string) => willSync(scope, path),
 		api: { fileBuilds: () => Promise.reject(new Error('never asked')) }
 	}
-	const gate = new BuildGate(syncBuilds(() => engine), Date.now, 5)
+	const gate = new BuildGate(syncBuilds(() => engine, () => null), Date.now, 5)
 	for (const path of ['Code/tool/README.md', 'Private/diary.md']) {
 		await gate.check(path)
 		expect(gate.reason(path)).toBeNull()
@@ -125,7 +125,7 @@ test("a note in a git repository or a per-device folder isn't waited for: sync's
 	expect(gate.reason('Notes/new.md')).toBe(UNREGISTERED)
 	gate.dispose()
 	// Without sync, nothing waits.
-	expect(new BuildGate(syncBuilds(() => null)).reason('Notes/new.md')).toBeNull()
+	expect(new BuildGate(syncBuilds(() => null, () => null)).reason('Notes/new.md')).toBeNull()
 })
 
 test('a file still only sync’s placeholder here (opened offline) refuses in every host, until it is downloaded (mutant: placeholders not asked)', async () => {
@@ -137,7 +137,7 @@ test('a file still only sync’s placeholder here (opened offline) refuses in ev
 		placeholderOf: () => placeholder,
 		api: { fileBuilds: async () => (asked++, { devices: 2, behind: 0 }) }
 	}
-	const gate = new BuildGate(syncBuilds(() => engine), Date.now, 5)
+	const gate = new BuildGate(syncBuilds(() => engine, () => null), Date.now, 5)
 	expect(gate.reason('Lib/Board.md')).toBe(NOT_DOWNLOADED)
 	await gate.check('Lib/Board.md')
 	// Nothing to ask the server for while the file isn't here.

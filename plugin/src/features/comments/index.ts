@@ -2,7 +2,7 @@ import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, WorkspaceL
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
-import { companionStandIn } from './hosts/register-pdf'
+import { companionStandIn } from '../pdf/core/companion'
 import { syncBuilds } from './gate'
 import type { CommentHost, Draft } from './host'
 import { announceMentions } from './inbox-notice'

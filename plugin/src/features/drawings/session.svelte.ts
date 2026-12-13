@@ -202,9 +202,17 @@ export interface DrawingComments {
 	/**
 	 * Pins were added by a duplicate or a paste: writes their threads' lines (after the pins, saved first).
 	 * `threads`: old → new id of threads copied; `kept`: threads moved as they are (a cut's first paste);
-	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
+	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent;
+	 * `pins`: with `ownPins`, the pins themselves (world coordinates, `on` naming the copies), which the editor
+	 * did NOT add: the host adds them, after their lines.
 	 */
-	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[]; pins?: readonly CommentElement[] }): void
+	/**
+	 * The host keeps comment pins itself, outside the editor's elements (a PDF: they are its own kind). A paste
+	 * or a duplicate then hands the copied pins to `copied` instead of adding them, so the host can write their
+	 * threads' lines before them: a pin never reaches the file without its thread.
+	 */
+	readonly ownPins?: boolean
 	/**
 	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
 	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).

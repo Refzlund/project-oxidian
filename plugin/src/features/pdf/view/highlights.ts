@@ -1,4 +1,4 @@
-import type { Annotation, Companion, HighlightAnnotation, TextMarkStyle, UserPoint } from '../core/types'
+import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation, type TextMarkStyle, type UserPoint } from '../core/types'
 import type { PdfTextSelection } from './text-selection'
 
 /*
@@ -51,11 +51,13 @@ const reach = 1
 
 /**
  * The highlight under a user-space point on a page: the last drawn (topmost) whose lines hold it; null when none.
+ * A comment's highlight (`isCommentMark`) is never one: nobody sees it, so a click there is the comment's (its card
+ * opens, `comments/hosts/pdf-host.ts` `clickComment`), never a highlight pop-up for something invisible.
  */
 export function highlightAt(annotations: readonly Annotation[], page: number, point: UserPoint): HighlightAnnotation | null {
 	for (let i = annotations.length - 1; i >= 0; i--) {
 		const a = annotations[i]
-		if (a.type !== 'highlight' || a.page !== page || a.unplaced) continue
+		if (!isShownHighlight(a) || a.page !== page || a.unplaced) continue
 		const hit = (a as HighlightAnnotation).quads.some(([l, b, r, t]) => point.x >= l - reach && point.x <= r + reach && point.y >= b - reach && point.y <= t + reach)
 		if (hit) return a as HighlightAnnotation
 	}

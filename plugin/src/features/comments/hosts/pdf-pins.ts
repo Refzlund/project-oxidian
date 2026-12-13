@@ -227,8 +227,20 @@ export function pdfSpotAt(annotations: readonly Annotation[], arrangement: PageA
 	return spot
 }
 
-/** The topmost highlight under a page point; a quoted passage isn't drawn, so it takes no comment. */
-const markAt = (annotations: readonly Annotation[], page: PageNumber, point: UserPoint): HighlightAnnotation | null => highlightAt(annotations, page, point)
+/**
+ * The topmost highlight under a page point, else a comment's highlight there (another comment on commented
+ * text); a quoted passage isn't drawn, so it takes no comment.
+ */
+function markAt(annotations: readonly Annotation[], page: PageNumber, point: UserPoint): HighlightAnnotation | null {
+	const shown = highlightAt(annotations, page, point)
+	if (shown) return shown
+	for (let i = annotations.length - 1; i >= 0; i--) {
+		const a = annotations[i]
+		if (!isCommentMark(a) || a.page !== page || a.unplaced) continue
+		if ((a as HighlightAnnotation).quads.some(([l, b, r, t]) => point.x >= l && point.x <= r && point.y >= b && point.y <= t)) return a as HighlightAnnotation
+	}
+	return null
+}
 
 /**
  * @description The spot for a comment on selected text (or on the highlight clicked): the start of its first

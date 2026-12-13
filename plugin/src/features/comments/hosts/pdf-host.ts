@@ -1,7 +1,7 @@
 import { foldThreads, type Thread } from '@oxidian/comments/fold'
 import { parseLine, serializeLine } from '@oxidian/comments/lines'
 import { readLines, type Edit } from '@oxidian/comments/section'
-import { newId } from '@oxidian/drawing/model'
+import { newId, type CommentElement } from '@oxidian/drawing/model'
 import { copiedSectionEdits } from '../../drawings/comment-host'
 import type { PinSpot, PlacedPin } from '../../drawings/comment-pins'
 import type { DrawingCamera, DrawingComments, DrawingOverlay } from '../../drawings/session.svelte'
@@ -25,6 +25,8 @@ import {
 	placePdfPins,
 	screenRect,
 	selectionSpot,
+	pageAtWorld,
+	worldToUser,
 	userToWorld,
 	withAnnotations,
 	withoutPin,
@@ -121,6 +123,8 @@ const revealAbove = 72
 export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOverlay {
 	readonly kind = 'pdf' as const
 	readonly presentation: 'gutter' | 'pins'
+	/** The editor never holds a PDF's pins: a paste or duplicate hands them over (`copied`). */
+	readonly ownPins = true
 
 	#deps: PdfCommentsDeps
 	/** The editor's overlay: the pane layer, and the content layer in pins mode. */
@@ -284,26 +288,35 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	}
 
 	/**
-	 * Pins came into the editor with a paste or a duplicate (a drawing's pinned shapes): their threads' lines are
-	 * written into the companion note's section (`copiedSectionEdits`, as a drawing's host does), so each pasted
-	 * pin has its thread. The pins themselves reach the companion through the editor's change, as the PDF's pins.
+	 * A paste or a duplicate brought pins (a drawing's pinned shapes): their threads' lines are written first
+	 * (`copiedSectionEdits`, as a drawing's host does), then the pins, which the editor handed over instead of
+	 * holding (`ownPins`), each on its copied shape's page. A pin whose save fails is taken back: its thread is
+	 * left detached, never the pin alone. The editor's paste is gated already (`writable`).
 	 */
-	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void {
-		const store = this.#deps.pdf()?.store
-		if (!store) return
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[]; pins?: readonly CommentElement[] }): void {
+		const pdf = this.#deps.pdf()
+		if (!pdf) return
+		const store = pdf.store
 		const source = copy.lines ? copy.lines.flatMap((raw) => parseLine(raw) ?? []) : readLines(this.text())
-		const gate = this.#deps.ui()?.gate(this.path)
-		if (gate) {
-			this.#deps.notify(`The pasted comments weren't copied: ${gate}`)
-			return
+		const pins = (copy.pins ?? []).flatMap((el) => this.#storedPin(pdf, el) ?? [])
+		const write = async () => {
+			await store.writeComments((text) => copiedSectionEdits(text, source, copy.threads, copy.kept))
+			const threads = this.#threadsById()
+			const carried = pins.filter((pin) => threads.has(pin.thread))
+			if (!carried.length) return
+			const ids = new Set(carried.map((pin) => pin.id))
+			try {
+				await store.saveChange((companion) => withAnnotations(companion, carried), this)
+			} catch (error) {
+				// RECOVER: the pins are taken back; their threads, copied already, are left detached.
+				store.change((companion) => ({ ...companion, annotations: companion.annotations.filter((a) => !ids.has(a.id)) }), this)
+				throw new Error(`the comments were copied, but their pins couldn’t be placed (Place again, in the comments panel): ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+			}
 		}
-		this.#writeOrReport(
-			store.writeComments((text) => copiedSectionEdits(text, source, copy.threads, copy.kept)),
-			"Couldn't copy the comments of what was pasted"
-		)
+		this.#writeOrReport(write(), "Couldn't copy the comments of what was pasted")
 	}
 
-	/** The editor's undo never reaches a PDF's own pins (`undo`, below, is theirs): nothing follows it. */
+	/** The editor's undo never reaches a PDF's pins: they are never its elements (`ownPins`). Nothing follows it. */
 	travelled(): void {}
 
 	// ── The selection pop-up's *Comment* ─────────────────────────────────────
@@ -397,8 +410,12 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 				await store.saveChange(block, this)
 			} catch (error) {
 				// RECOVER: the pin is taken back, so it is never saved later without the thread it was refused with.
+				// The thread IS saved: the write succeeded, detached (resolving closes the draft, so sending again
+				// can't make it twice), and the person is told where it is.
 				store.change((companion) => withoutPin(companion, anchor.thread).companion, this)
-				throw error
+				console.error(`[Oxidian] PDF comments: a comment's pin couldn't be saved in ${this.path}`, error)
+				this.#deps.notify(`Comment saved; its pin couldn’t be placed (${error instanceof Error ? error.message : String(error)}). It is under Detached in the comments panel: Place again.`)
+				return
 			}
 			this.#record(step)
 			return
@@ -419,6 +436,8 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 			throw error
 		}
 		this.#threads.wrote(anchor, before)
+		// (A pin taken away with its target never comes back for a thread that's gone: `#followTargets` asks too.)
+		for (const [target, pins] of this.#orphaned) if (pins.some((a) => isPin(a) && a.thread === anchor.thread)) this.#orphaned.delete(target)
 		const pin = removed.find(isPin)
 		if (pin) this.#record({ kind: 'remove', pin, with: removed.filter((a) => !isPin(a)) })
 	}
@@ -501,6 +520,49 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		return { kind: 'add', pin: pinAnnotation({ ...spot, on }, thread, this.#makeId(), companion.header.pageMap), with: made }
 	}
 
+	/**
+	 * A pin the editor handed over (world coordinates, `on` naming a copied shape) as the PDF stores it: on its
+	 * shape's page (stamped by the view as it was made, else the page under it), in that page's user space.
+	 */
+	#storedPin(pdf: PdfOpen, el: CommentElement): CommentAnnotation | null {
+		const { page: stamped, map: stampedMap } = el as { page?: unknown; map?: unknown }
+		const page = typeof stamped === 'number' ? stamped : pageAtWorld(pdf.arrangement, el)
+		const point = page === null ? null : worldToUser(pdf.arrangement, page, el)
+		if (page === null || !point) return null
+		const map = typeof stampedMap === 'number' ? stampedMap : pdf.store.companion.header.pageMap
+		return pinAnnotation({ page, x: point.x, y: point.y, on: el.on }, el.thread, el.id, map)
+	}
+
+	/**
+	 * The thread whose commented text is under a world point, when its comment is shown (a pin, lines, not
+	 * resolved): a click there opens its card, rather than the highlight pop-up of a highlight nobody sees.
+	 */
+	commentAt(world: Point): string | null {
+		const pdf = this.#deps.pdf()
+		const ui = this.#deps.ui()
+		if (!pdf || !ui || !this.#attached || !ui.shown(this)) return null
+		const page = pageAtWorld(pdf.arrangement, world)
+		const point = page === null ? null : worldToUser(pdf.arrangement, page, world)
+		if (page === null || !point) return null
+		const threads = this.#threadsById()
+		for (const pin of this.#pins) {
+			const thread = threads.get(pin.thread)
+			if (!thread || thread.resolved || !pin.world) continue
+			const marks = pdf.store.companion.annotations.filter((a) => isCommentMark(a) && !a.unplaced && a.page === page && ((a as HighlightAnnotation).comment === thread.id || a.id === pin.target))
+			const inside = marks.some((mark) => (mark as HighlightAnnotation).quads.some(([l, b, r, t]) => point.x >= l && point.x <= r && point.y >= b && point.y <= t))
+			if (inside) return thread.id
+		}
+		return null
+	}
+
+	/** A click on commented text: opens its comment's card. True when there was one. */
+	clickComment(world: Point): boolean {
+		const thread = this.commentAt(world)
+		if (!thread) return false
+		this.#deps.ui()?.open(this, thread)
+		return true
+	}
+
 	/** A thread made or deleted here: a step of undo, and the editor's buttons told. */
 	#record(step: PinStep): void {
 		this.#history.record(step)
@@ -543,11 +605,13 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	#followTargets(store: PdfCommentStore): void {
 		if (this.#deps.pdf()?.store !== store || store.readOnly) return
 		const present = new Set(idsOf(store.companion))
+		const threads = this.#threadsById()
 		const back: Annotation[] = []
 		for (const [target, pins] of this.#orphaned) {
 			if (!present.has(target)) continue
 			this.#orphaned.delete(target)
-			back.push(...pins)
+			// Only for a thread that still has lines: one deleted meanwhile (here, or on another device) stays gone.
+			if (pins.some((a) => isPin(a) && threads.has(a.thread))) back.push(...pins)
 		}
 		const gone = store.companion.annotations.filter((a): a is CommentAnnotation => isPin(a) && !!a.on && !present.has(a.on.id) && this.#present.has(a.on.id))
 		this.#present = present
@@ -726,6 +790,8 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		const travel = bringsBack(step, direction)
 			? (async () => {
 					await store.writeComments((text) => threads.putBack(text, [thread]))
+					// (A thread whose lines are gone, deleted elsewhere and not this host's to put back, gets no pin.)
+					if (!this.#threadsById().has(thread)) throw new Error('its thread is gone, so its pin wasn’t brought back')
 					try {
 						await store.saveChange((companion) => withAnnotations(companion, [...step.with, step.pin]), this)
 					} catch (error) {
