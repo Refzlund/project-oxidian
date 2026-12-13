@@ -21,8 +21,11 @@ import type { PasswordOptions } from '../write/encrypt'
 import type { OrganiseStep, PageChoice, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
 import { applyInPlace, retireOriginal, saveNewPdf, type CompanionChange, type CompanionPlan } from './apply'
 import { takeCrops, withCropsKept } from './companion-ops'
-import type { PageMap } from './map'
+
 import { firstCover, retireBlockers } from './retire'
+import { prepareKeptNotes } from './kept-on-demand'
+import { joinFollowed, showFollowNotice, type FollowResult } from './links'
+import { isIdentity, type PageMap } from './map'
 import { mainPart } from '../core/companion-parts'
 import * as engine from './engine'
 import { extractPdf, maxPictures, savedOnce, type ExtractedPdf, type ReadScan, type SavePicture } from './markdown-extract'
@@ -55,7 +58,9 @@ export type PagesTarget = 'apply' | 'new'
 async function finishPages(app: App, input: InputPdf, output: engine.PagesOutput, pages: number, target: PagesTarget, label: string, companionChange?: CompanionChange): Promise<void> {
 	showWriterNotes(input.file.name, output)
 	if (target === 'apply') {
-		await applyInPlace(app, input.file, input.bytes, { ...output, pages }, companionChange)
+		// Pages renumbered: notes kept on demand are dealt with before anything is written (it may ask, or cancel).
+		const kept = isIdentity(output.map) ? undefined : await prepareKeptNotes(app, input.file.name)
+		await applyInPlace(app, input.file, input.bytes, { ...output, pages }, companionChange, kept)
 		new Notice(`Changed ${input.file.name}. Its old version is in the trash.`)
 		return
 	}
@@ -177,29 +182,39 @@ export async function mergeAction(app: App, entries: MergeEntry[], name: string,
 	const { bytes, maps } = merged
 	const originals = originalsOf(entries, maps)
 	if (retire) await refuseLossyRetire(app, originals, 'Trash the originals')
+	// Before anything is written: the notes kept on demand whose links follow the originals (it may ask, or cancel).
+	const keptNotes = retire ? await prepareKeptNotes(app, originals.map((original) => original.file.name).join(', ')) : undefined
 	showWriterNotes(name, merged)
 	const pages = entries.reduce((sum, entry) => sum + entry.pages.length, 0)
 	const { folder } = besideOf(entries[0].input.file)
 	const file = await saveNewPdf(app, { folder, base: name, bytes, pages }, { kind: 'pages', sources: entries.map((entry, i) => ({ file: entry.input.file, map: maps[i] })) })
-	const kept: string[] = []
-	if (retire) {
-		for (const { file: original, map } of originals) {
-			const { retired } = await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)))
-			if (!retired) kept.push(original.name)
-		}
+	if (!retire) {
+		new Notice(`Saved ${file.name}.`)
+		return
 	}
-	new Notice([`Saved ${file.name}.`, ...(retire ? [retireSentence(kept, originals.length, 'it')] : [])].join(' '))
+	const kept: string[] = []
+	const followed: FollowResult[] = []
+	for (const { file: original, map } of originals) {
+		const outcome = await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)), keptNotes)
+		followed.push(outcome.followed)
+		if (!outcome.retired) kept.push(original.name)
+	}
+	const links = joinFollowed(followed)
+	showFollowNotice(originals.length === 1 ? originals[0].file.name : null, links, { undo: false, lead: `Saved ${file.name}. ${retireSentence(kept, originals.length, 'it', links)}` })
 }
 
 /**
- * What the notice says about trashing originals: done, or which were kept because links to them
- * couldn't all be checked (the links notice names where).
+ * What the notice says about trashing originals: done, or which were kept and why: notes kept on demand
+ * weren't downloaded (the notice names them), or links somewhere couldn't be checked.
  *
  * @param target - how the sentence names the new files: `it`, `the parts`
+ * @param links - what following the links did, for why
  */
-function retireSentence(kept: readonly string[], originals: number, target: string): string {
+function retireSentence(kept: readonly string[], originals: number, target: string, links: Pick<FollowResult, 'unchecked'>): string {
 	if (!kept.length) return `${originals === 1 ? 'The original is' : 'The originals are'} in the trash, and links point at ${target}.`
-	return `${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept: some links to ${kept.length === 1 ? 'it' : 'them'} couldn’t be checked.`
+	const them = kept.length === 1 ? 'it' : 'them'
+	const why = links.unchecked.length ? `links to ${them} in notes kept on demand weren’t updated, and would point at a file in the trash` : `some links to ${them} couldn’t be checked`
+	return `${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept, not trashed: ${why}.`
 }
 
 /** Each original of a merge once, however often it was added, with one map: its pages follow to where they first went. */
@@ -239,15 +254,21 @@ export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, re
 	const map = firstCover(parts.map((part) => part.map), input.pages)
 	const partOf = map.map((_, old) => parts.findIndex((part) => part.map[old] != null))
 	if (retire) await refuseLossyRetire(app, [{ file: input.file, map }], 'Trash the original')
+	// Before anything is written: the notes kept on demand whose links follow the original (it may ask, or cancel).
+	const keptNotes = retire ? await prepareKeptNotes(app, input.file.name) : undefined
 	for (const part of parts) showWriterNotes(input.file.name, part)
 	const { folder, base } = besideOf(input.file)
 	const files: TFile[] = []
 	for (const [i, part] of parts.entries()) {
 		files.push(await saveNewPdf(app, { folder, base: splitPartBase(base, i + 1, part.title), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] }, i === 0))
 	}
-	const retired = retire ? (await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)))).retired : false
 	const said = `Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}.`
-	new Notice(retire ? `${said} ${retireSentence(retired ? [] : [input.file.name], 1, 'the parts')}` : said)
+	if (!retire) {
+		new Notice(said)
+		return
+	}
+	const { followed, retired } = await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)), keptNotes)
+	showFollowNotice(input.file.name, followed, { undo: false, lead: `${said} ${retireSentence(retired ? [] : [input.file.name], 1, 'the parts', followed)}` })
 }
 
 /**

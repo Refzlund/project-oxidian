@@ -22,6 +22,11 @@ export interface OnDemandFiles {
 	placeholderOf(path: string): unknown
 	/** Downloads a placeholder; resolves false when it couldn't be (offline). */
 	downloadNow(path: string): Promise<boolean>
+	/**
+	 * Sync's id for a path; null when it has no record there: a file new on this device, or one whose move its
+	 * queue hasn't recorded yet (its record is still at the old path).
+	 */
+	fileIdOf?(path: string): string | null
 	/** The file was used here: its quiet period, after which sync turns it back into a placeholder, starts again. */
 	markUsed(path: string): Promise<void>
 	/** Whether sync is connected to its server now. */
@@ -41,6 +46,22 @@ export function setOnDemandFiles(get: () => OnDemandFiles | null): void {
 /** Whether a file is only sync's placeholder of itself on this device. */
 export function isPlaceholder(path: string): boolean {
 	return !!onDemand()?.placeholderOf(path)
+}
+
+/** The size of the file a placeholder stands for, in bytes, by sync's record; null when the path isn't one. */
+export function placeholderSize(path: string): number | null {
+	const held = onDemand()?.placeholderOf(path) as { size?: unknown } | null | undefined
+	if (!held) return null
+	return typeof held.size === 'number' ? held.size : 0
+}
+
+/**
+ * Whether sync is on and has no record at a path (`fileIdOf`): a file new on this device, or one moved there whose
+ * move sync's queue hasn't recorded yet, which is then a placeholder its record still keeps at the old path.
+ */
+export function unknownToSync(path: string): boolean {
+	const files = onDemand()
+	return !!files?.fileIdOf && files.fileIdOf(path) === null
 }
 
 /**

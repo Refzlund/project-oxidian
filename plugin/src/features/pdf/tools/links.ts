@@ -15,25 +15,26 @@
 	→ GOTCHA: one holder failing doesn't stop the others: the notice names the place it failed in (its
 	  label) and the error is logged, so the PDF change (already written) isn't reported as failed.
 	→ GOTCHA: a note or canvas sync keeps on demand is, on this device, only its placeholder (a note's
-	  frontmatter, an empty canvas), so no holder would see the links in it. Up to `keptOnDemandCap` are
-	  downloaded before the holders run (`store/on-demand.ts`). The rest, and any that can't be downloaded
-	  (offline), are left whole, and the change is recorded as owed by them (`pending-checks.ts`). Every
-	  later page change leaves them whole too and adds itself, and *Download and check them*
-	  (`checkPendingNotes`) applies what they owe in order: each link moves once per change, in the order the
-	  changes were made. Merge and split keep the original out of the trash while anything is owed.
+	  frontmatter, an empty canvas), so no holder would see the links in it. They are found and dealt with
+	  BEFORE the page tool writes anything (`findKeptOnDemand`, `kept-on-demand.ts`): up to
+	  `keptOnDemandCap` are downloaded without a question; past that, the person chooses to download them
+	  all, to skip them, or to cancel. The change is then applied once, in the same run, to text just
+	  downloaded. Those not downloaded (skipped, stopped, offline) are left exactly as they are and named in
+	  the notice, as links that may now point at the wrong pages. Nothing is deferred to a later run, which
+	  would apply an old change to text written since. Merge and split keep the original then.
 	→ GOTCHA: sync's record of what is a placeholder lags a move (it is kept by path, and its queue records
-	  the move later). So a note whose text is its frontmatter alone (a canvas: empty) is asked of sync's
-	  queue too (`downloadQueued`), which answers after any move it holds.
+	  the move later). So a note no more than a placeholder at a path sync has no record of
+	  (`unknownToSync`) is counted too, and asked of sync's queue (`downloadQueued`), which answers after any
+	  move it holds: never `isPlaceholder` alone.
 */
 
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { Notice, TFile, type App } from 'obsidian'
 import type { PageNumber } from '../core/types'
 import type { LinkChange, LinkRemap } from '../core/rewrite'
-import { downloadQueued, isPlaceholder } from '../store/on-demand'
+import { downloadQueued, placeholderSize, unknownToSync } from '../store/on-demand'
 import { builtInHolders } from './link-holders'
 import { mentionsFile } from './link-texts'
-import { pendingPaths, settled, updatePending, withChange, withoutGone, type PendingChange } from './pending-checks'
 
 /** A link the notice lists: its page is gone, or only part of it could follow. */
 export interface FollowProblem {
@@ -83,12 +84,10 @@ export interface FollowContext {
 	/** A file's text as it is now: one just downloaded is read from disk, as the vault's cache may still hold its placeholder. */
 	read(file: TFile): Promise<string>
 	/**
-	 * Whether this pass follows links in a file. A file kept on demand that wasn't downloaded is left whole,
-	 * frontmatter included, so the later pass that follows it changes each of its links exactly once.
+	 * Whether links in a file are followed. A file kept on demand that wasn't downloaded is left exactly as it
+	 * is, frontmatter included, so the notice's "weren't updated" is true of all of it.
 	 */
 	covers(path: string): boolean
-	/** False in that later pass over files kept on demand: places that aren't files (Bookmarks) were followed already. */
-	wholeVault: boolean
 }
 
 /** A place PDF links live, which rewrites its own after a page change. */
@@ -145,46 +144,30 @@ export interface FollowResult {
 	/** Where links couldn’t be checked: a holder that failed (its label), or a file a holder couldn’t rewrite (its path). */
 	failed: string[]
 	/**
-	 * Notes and canvases sync keeps on demand here that this change wasn't applied to: past
-	 * `keptOnDemandCap`, not downloaded (offline), or still owed an earlier change. No holder touched them;
-	 * each now owes this change (`pending-checks.ts`).
+	 * Notes and canvases sync keeps on demand here that weren't downloaded (skipped, stopped part way, or
+	 * offline): left exactly as they are, so their links to the PDF may now point at the wrong pages.
 	 */
 	unchecked: string[]
 	undo(): Promise<void>
-	/**
-	 * Downloads `unchecked` and applies every change each owes, in order (the notice's *Download and check
-	 * them*): `checkPendingNotes` for these paths.
-	 *
-	 * @param notify - as `followPageChanges`'s; the same as this result's when left out
-	 */
-	checkUnchecked(notify?: { undo: boolean } | false): Promise<FollowResult>
 }
-
-/** Which files one pass over a change follows links in. */
-export type FollowScope =
-	/** The whole vault but these: notes and canvases kept on demand, left whole for a later pass. */
-	| { except: ReadonlySet<string> }
-	/** A later pass: only these files (those kept on demand, downloaded since). */
-	| { only: ReadonlySet<string> }
 
 /**
  * Builds what holders are told about a change.
  *
- * @param downloadedPaths - notes and canvases sync kept on demand, downloaded for this pass
- * @param scope - the files this pass follows; the whole vault when left out
+ * @param downloadedPaths - notes and canvases sync kept on demand, downloaded for this change
+ * @param leftAlone - notes and canvases kept on demand that weren't downloaded: no holder touches them
  */
-export function followContext(app: App, change: PageChange, downloadedPaths: ReadonlySet<string> = new Set(), scope: FollowScope = { except: new Set() }): FollowContext {
+export function followContext(app: App, change: PageChange, downloadedPaths: ReadonlySet<string> = new Set(), leftAlone: ReadonlySet<string> = new Set()): FollowContext {
 	const { pdf, remap, newFiles, wholeFile } = change
 	let mentioning: Promise<TFile[]> | undefined
 	const fileAt = (path: string) => app.vault.getAbstractFileByPath(path)
 	const read = (file: TFile) => (downloadedPaths.has(file.path) ? app.vault.read(file) : app.vault.cachedRead(file))
-	const covers = (path: string) => ('only' in scope ? scope.only.has(path) : !scope.except.has(path))
+	const covers = (path: string) => !leftAlone.has(path)
 	return {
 		app,
 		downloaded: downloadedPaths,
 		read,
 		covers,
-		wholeVault: !('only' in scope),
 		pdfPath: pdf.path,
 		pdfName: pdf.name,
 		pages: remap,
@@ -219,9 +202,10 @@ export function followContext(app: App, change: PageChange, downloadedPaths: Rea
 }
 
 /**
- * The most notes and canvases kept on demand that one page change downloads by itself. Sync's server can't
+ * The most notes and canvases kept on demand that a page change downloads without asking. Sync's server can't
  * say which could link the PDF (its link facts skip fenced blocks, where drawings, sheets and companion notes
- * keep theirs), so only downloading tells; past this many, a crop on a phone would wait on the whole vault.
+ * keep theirs), so only downloading tells; past this many the person is asked first, as on a phone that can be
+ * the whole vault.
  */
 export const keptOnDemandCap = 25
 
@@ -230,114 +214,103 @@ const textKinds = new Set(['md', 'canvas'])
 
 /**
  * Whether a text is no more than sync's placeholder of its file would be: a note's frontmatter alone, an
- * empty canvas. Such a file may be a placeholder whose record lags a move.
+ * empty canvas.
  */
 function mayBePlaceholder(text: string, extension: string): boolean {
 	return extension === 'canvas' ? text.trim() === '' : text.slice(frontmatterEnd(text)).trim() === ''
 }
 
-/** The notes and canvases a page change can't read as they are on this device. */
-interface KeptOnDemand {
-	/** Sync's placeholders, by path: each one downloaded is a whole note fetched. */
-	held: string[]
-	/** Whole by sync's record but no more than a placeholder would be (`mayBePlaceholder`), by path. */
-	suspect: string[]
+/** The notes and canvases a page change can only follow once they are downloaded. */
+export interface KeptOnDemand {
+	/**
+	 * Sync's placeholders, and files no more than a placeholder at a path sync has no record of (a move its
+	 * queue hasn't recorded yet), by path.
+	 */
+	paths: string[]
+	/** About how many bytes downloading them all takes (the sizes sync records for its placeholders). */
+	bytes: number
 }
 
-/** Finds them, leaving out `skip` (notes already owed a change). */
-async function keptOnDemand(app: App, skip: ReadonlySet<string>): Promise<KeptOnDemand> {
-	const held: string[] = []
-	const suspect: string[] = []
+/** Finds them, before the page tool changes anything. Nothing without sync. */
+export async function findKeptOnDemand(app: App): Promise<KeptOnDemand> {
+	const paths: string[] = []
+	let bytes = 0
 	for (const file of app.vault.getFiles()) {
-		if (!textKinds.has(file.extension) || skip.has(file.path)) continue
-		if (isPlaceholder(file.path)) held.push(file.path)
-		else if (mayBePlaceholder(await app.vault.cachedRead(file), file.extension)) suspect.push(file.path)
+		if (!textKinds.has(file.extension)) continue
+		const size = placeholderSize(file.path)
+		if (size !== null) {
+			paths.push(file.path)
+			bytes += size
+		} else if (unknownToSync(file.path) && mayBePlaceholder(await app.vault.cachedRead(file), file.extension)) paths.push(file.path)
 	}
-	return { held: held.sort(), suspect: suspect.sort() }
+	return { paths: paths.sort(), bytes }
 }
 
-/** How a long download is followed and stopped. */
+/** How a download is followed and stopped. */
 export interface DownloadWatch {
 	/** Told after each file: how many have been asked for, of how many. */
 	progress?(done: number, total: number): void
 	/** Asked before each file: true stops there, and the rest count as not downloaded. */
-	cancelled?(): boolean
+	stopped?(): boolean
+}
+
+/** The notes kept on demand, dealt with before a page tool writes: what a page change then follows. */
+export interface KeptNotesReady {
+	/** Downloaded: whole here now, though Obsidian's caches may not have caught up. */
+	here: ReadonlySet<string>
+	/** Not downloaded (skipped, stopped, offline): left exactly as they are, and named in the notice. */
+	unchecked: readonly string[]
 }
 
 /**
- * Asks sync's queue for each file in turn, which downloads it if it is a placeholder, even one sync's record
- * hasn't caught up with yet (`downloadQueued`). The queue runs one task at a time, so asking in turn is no
- * slower than asking at once, and it lets the download be followed and stopped.
- *
- * @returns the paths whole here now, and those that aren't (offline, or not asked once stopped)
+ * Asks sync's queue for each file in turn, which downloads it if it is a placeholder, even one whose move
+ * sync's record hasn't caught up with yet (`downloadQueued`). The queue runs one task at a time, so asking in
+ * turn is no slower than asking at once, and it lets the download be followed and stopped.
  */
-async function askQueue(paths: readonly string[], watch: DownloadWatch = {}): Promise<{ here: Set<string>; notHere: string[] }> {
+export async function downloadKept(paths: readonly string[], watch: DownloadWatch = {}): Promise<KeptNotesReady> {
 	const here = new Set<string>()
-	const notHere: string[] = []
+	const unchecked: string[] = []
 	for (const [i, path] of paths.entries()) {
-		if (watch.cancelled?.()) {
-			notHere.push(...paths.slice(i))
+		if (watch.stopped?.()) {
+			unchecked.push(...paths.slice(i))
 			break
 		}
 		const whole = await downloadQueued(path).catch((error: unknown) => {
-			// RECOVER as "not here": the file stays owed, and is listed, rather than the page tool failing.
+			// RECOVER as "not downloaded": the note is named in the notice rather than the page tool failing.
 			console.error(`[Oxidian] PDF tools: ${path} couldn’t be downloaded`, error)
 			return false
 		})
 		if (whole) here.add(path)
-		else notHere.push(path)
+		else unchecked.push(path)
 		watch.progress?.(i + 1, paths.length)
 	}
-	return { here, notHere }
+	return { here, unchecked }
 }
 
-/** A page change as it is recorded for the notes that owe it (paths, not files). */
-const recorded = (change: PageChange): Omit<PendingChange, 'id'> => ({
-	pdf: change.pdf.path,
-	remap: [...change.remap],
-	...(change.newFiles ? { newFiles: change.newFiles.map((path) => path ?? null) } : {}),
-	...(change.wholeFile !== undefined ? { wholeFile: change.wholeFile } : {})
-})
-
-/** Drops what's owed by notes no longer in the vault (deleted, or renamed while Oxidian wasn't running). */
-const pendingNow = (app: App) => updatePending(app, (state) => withoutGone(state, (path) => !!app.vault.getAbstractFileByPath(path)))
+/**
+ * What a page change follows when the tool dealt with nothing beforehand (no one to ask): every note kept on
+ * demand downloaded when there are at most `keptOnDemandCap`, else none, and those named in the notice.
+ */
+async function readyWithoutAsking(app: App): Promise<KeptNotesReady> {
+	const kept = await findKeptOnDemand(app)
+	return kept.paths.length <= keptOnDemandCap ? downloadKept(kept.paths) : { here: new Set(), unchecked: kept.paths }
+}
 
 /**
  * Asks every place PDF links live to rewrite its links to `pdf` after its pages changed, and shows one
- * notice with the count, the links whose page was deleted, and *Undo link changes*.
- *
- * Notes and canvases sync keeps on demand are downloaded first, up to `keptOnDemandCap`. The rest, those
- * that can't be downloaded, and those still owed an earlier change are left whole; this change is recorded as
- * owed by them, and the notice offers *Download and check them*.
+ * notice with the count, the links whose page was deleted, the notes kept on demand that weren't updated,
+ * and *Undo link changes*.
  *
  * @param notify - the notice and whether it offers *Undo link changes*; false shows none (tests and
  *   batch callers collect the result instead)
+ * @param kept - the notes kept on demand as the tool dealt with them before writing (`kept-on-demand.ts`);
+ *   left out, they are dealt with here without asking (`readyWithoutAsking`)
  * @example await followPageChanges(app, { pdf, remap: [1, 2, null, 3] })
  */
-export async function followPageChanges(app: App, change: PageChange, notify: { undo: boolean } | false = { undo: true }): Promise<FollowResult> {
-	const owed = pendingPaths(pendingNow(app))
-	const kept = await keptOnDemand(app, new Set(owed))
-	const suspects = await askQueue(kept.suspect)
-	const held = await askQueue(kept.held.slice(0, keptOnDemandCap))
-	const left = [...suspects.notHere, ...held.notHere, ...kept.held.slice(keptOnDemandCap)]
-	// Recorded before any holder runs: a note left whole owes this change even if the app stops part way.
-	updatePending(app, (state) => withChange(state, recorded(change), left))
-	const skipped = [...owed, ...left].sort()
-	const context = followContext(app, change, new Set([...suspects.here, ...held.here]), { except: new Set(skipped) })
-	const result = resultOf(app, [await runHolders(context)], skipped, notify)
-	if (notify) showFollowNotice(app, change.pdf.name, result, notify.undo)
-	return result
-}
-
-/** What every holder did in one pass. */
-interface HolderRun {
-	results: HolderResult[]
-	/** Holders that failed, by label. */
-	failed: string[]
-}
-
-/** Runs every holder over one pass. */
-async function runHolders(context: FollowContext): Promise<HolderRun> {
+export async function followPageChanges(app: App, change: PageChange, notify: { undo: boolean } | false = { undo: true }, kept?: KeptNotesReady): Promise<FollowResult> {
+	const ready = kept ?? (await readyWithoutAsking(app))
+	const unchecked = [...ready.unchecked].sort()
+	const context = followContext(app, change, ready.here, new Set(unchecked))
 	const results: HolderResult[] = []
 	const failed: string[] = []
 	for (const holder of activeHolders()) {
@@ -349,85 +322,33 @@ async function runHolders(context: FollowContext): Promise<HolderRun> {
 			failed.push(holder.label)
 		}
 	}
-	return { results, failed }
+	const result: FollowResult = {
+		changed: results.reduce((sum, r) => sum + r.changed, 0),
+		files: results.reduce((sum, r) => sum + r.files, 0),
+		problems: results.flatMap((r) => r.problems),
+		failed: [...failed, ...results.flatMap((r) => r.failed ?? [])],
+		unchecked,
+		async undo() {
+			// Last changed, first put back: a file two holders edited returns through both in reverse.
+			for (const r of [...results].reverse()) await r.undo()
+		}
+	}
+	if (notify) showFollowNotice(change.pdf.name, result, { undo: notify.undo })
+	return result
 }
 
-/**
- * What one or more passes did, as one result.
- *
- * @param unchecked - notes kept on demand that are still owed a change
- * @param notify - what `checkUnchecked` does by default
- */
-function resultOf(app: App, runs: HolderRun[], unchecked: string[], notify: { undo: boolean } | false): FollowResult {
-	const results = runs.flatMap((run) => run.results)
+/** Several follows as one (a merge's originals), for one notice. */
+export function joinFollowed(results: readonly FollowResult[]): FollowResult {
 	return {
 		changed: results.reduce((sum, r) => sum + r.changed, 0),
 		files: results.reduce((sum, r) => sum + r.files, 0),
 		problems: results.flatMap((r) => r.problems),
-		failed: [...runs.flatMap((run) => run.failed), ...results.flatMap((r) => r.failed ?? [])],
-		unchecked,
+		failed: [...new Set(results.flatMap((r) => r.failed))],
+		unchecked: [...new Set(results.flatMap((r) => r.unchecked))].sort(),
 		async undo() {
-			// Last changed, first put back: a file two holders (or two changes) edited returns through each in reverse.
 			for (const r of [...results].reverse()) await r.undo()
-		},
-		checkUnchecked: (notifyLater = notify) => checkPendingNotes(app, { paths: unchecked, notify: notifyLater })
+		}
 	}
-}
-
-/** What `checkPendingNotes` is asked to do. */
-export interface PendingCheckOptions extends DownloadWatch {
-	/** The notes to check; every note owed something when left out. */
-	paths?: readonly string[]
-	/** As `followPageChanges`'s. */
-	notify?: { undo: boolean } | false
-}
-
-/**
- * Downloads notes kept on demand that are owed page changes, and applies to each what it owes, in the order
- * the changes were made: each change runs over the notes that owe it alone (`FollowScope.only`), so nothing
- * followed before moves again. Notes that can't be downloaded stay owed, and are listed.
- *
- * @returns what the passes did; `unchecked` holds the notes still owed something
- */
-export function checkPendingNotes(app: App, options: PendingCheckOptions = {}): Promise<FollowResult> {
-	const run = checking.then(() => checkNow(app, options))
-	// Only the order is kept here; the caller gets `run`'s own failure.
-	checking = run.then(
-		() => undefined,
-		() => undefined
-	)
-	return run
-}
-
-/** The check running now, if any: checks run one after another, as two at once would both apply what the same notes owe. */
-let checking: Promise<void> = Promise.resolve()
-
-/** One check (`checkPendingNotes`), once any before it has finished. */
-async function checkNow(app: App, options: PendingCheckOptions): Promise<FollowResult> {
-	const notify = options.notify ?? { undo: true }
-	const state = pendingNow(app)
-	const targets = (options.paths ?? pendingPaths(state)).filter((path) => path in state.notes)
-	const { here, notHere } = await askQueue(targets, options)
-	const runs: HolderRun[] = []
-	const names = new Set<string>()
-	for (const change of state.changes) {
-		const owing = new Set([...here].filter((path) => state.notes[path] <= change.id))
-		if (!owing.size) continue
-		const pdf = app.vault.getFileByPath(change.pdf)
-		// A PDF deleted since: no link can name it now, so nothing of this change can be followed.
-		if (!pdf) continue
-		names.add(pdf.name)
-		const page: PageChange = { pdf, remap: change.remap, ...(change.newFiles ? { newFiles: change.newFiles } : {}), ...(change.wholeFile !== undefined ? { wholeFile: change.wholeFile } : {}) }
-		runs.push(await runHolders(followContext(app, page, here, { only: owing })))
-	}
-	// Only through the changes applied: one a page tool made meanwhile is still owed.
-	const last = state.changes.at(-1)?.id ?? 0
-	const after = updatePending(app, (now) => settled(now, here, last))
-	const result = resultOf(app, runs, notHere.filter((path) => path in after.notes), notify)
-	if (!notify) return result
-	if (!here.size && notHere.length) new Notice(`Couldn’t download ${countOf(notHere)} kept on demand (offline?). ${notHere.length === 1 ? 'It still waits' : 'They still wait'} to follow the page changes: try again with “Check notes kept on demand”.`, 0)
-	else showFollowNotice(app, names.size === 1 ? [...names][0] : null, result, notify.undo)
-	return result
 }
 
 /** "3 notes", or "3 files" when any is a canvas. */
@@ -439,7 +360,7 @@ function countOf(paths: readonly string[]): string {
 /**
  * The notice's sentences, without the DOM: tested, and shared by the notice and its undo.
  *
- * @param pdfName - the PDF the links lead to; null when they lead to several (a check of notes kept on demand)
+ * @param pdfName - the PDF the links lead to; null when they lead to several (a merge's originals)
  */
 export function followSummary(
 	pdfName: string | null,
@@ -449,21 +370,26 @@ export function followSummary(
 	if (!result.changed && !result.problems.length && !result.failed.length && !unchecked.length) return null
 	const links = (n: number) => `${n} ${n === 1 ? 'link' : 'links'}`
 	const to = pdfName ? ` to ${pdfName}` : ''
-	const headline = result.changed ? `Updated ${links(result.changed)}${to} in ${result.files} ${result.files === 1 ? 'place' : 'places'}.` : `No links${to} needed updating.`
+	// With notes not downloaded, "none needed updating" is true only of the notes read.
+	const none = `No links${to} needed updating${unchecked.length ? ' in the notes on this device' : ''}.`
+	const headline = result.changed ? `Updated ${links(result.changed)}${to} in ${result.files} ${result.files === 1 ? 'place' : 'places'}.` : none
 	const deleted = result.problems.filter((p) => p.status === 'deleted').length
 	const partly = result.problems.length - deleted
 	const parts: string[] = []
 	if (deleted) parts.push(`${links(deleted)} pointed at deleted pages and ${deleted === 1 ? 'was' : 'were'} left as ${deleted === 1 ? 'it was' : 'they were'}`)
 	if (partly) parts.push(`${links(partly)} could only partly follow`)
+	const one = unchecked.length === 1
 	return {
 		headline,
 		...(parts.length ? { problemsLine: `${parts.join('; ')}:` } : {}),
 		...(result.failed.length ? { failedLine: `Links in ${result.failed.join(', ')} couldn’t be checked; see the developer console.` } : {}),
-		...(unchecked.length ? { uncheckedLine: `${countOf(unchecked)} kept on demand on this device ${unchecked.length === 1 ? 'wasn’t' : 'weren’t'} checked:` } : {})
+		...(unchecked.length
+			? { uncheckedLine: `${countOf(unchecked)} kept on demand on this device ${one ? 'wasn’t' : 'weren’t'} downloaded, so ${one ? 'its' : 'their'} links${pdfName ? ` to ${pdfName}` : ''} weren’t updated and may now point at the wrong pages:` }
+			: {})
 	}
 }
 
-/** The most problem links (or unchecked files) the notice lists by name; the rest are counted. */
+/** The most problem links (or notes not updated) the notice lists by name; the rest are counted. */
 const listedProblems = 8
 
 /** Lists items under a notice line, the first few by name and the rest counted. */
@@ -474,20 +400,30 @@ function listInto(el: HTMLElement, items: readonly string[]) {
 }
 
 /**
- * How long the notice stays: until it's clicked while it lists problems, failures or notes still owed a
- * change (those need the person, and its button is the way to follow them), else 15 seconds.
+ * How long the notice stays: until it's clicked while it lists problems, failures or notes not updated (those
+ * need the person), else 15 seconds.
  */
 export const noticeDuration = (result: Pick<FollowResult, 'problems' | 'failed' | 'unchecked'>) => (result.problems.length || result.failed.length || result.unchecked.length ? 0 : 15_000)
 
+/** What a links notice shows besides the summary. */
+export interface FollowNoticeOptions {
+	/** Offer *Undo link changes*. */
+	undo: boolean
+	/** A sentence before the summary: what the tool did (a merge's or a split's, with why an original was kept). */
+	lead?: string
+}
+
 /**
- * Fills the notice for a followed change: the summary, the lists, *Download and check them* when notes
- * kept on demand were left, and *Undo link changes*.
+ * Fills the notice for a followed change: the lead, the summary, the lists, and *Undo link changes*.
  *
- * @param hide - hides the notice (a button's click does, before acting)
+ * @param hide - hides the notice (the button's click does, before acting)
+ * @returns false when there is nothing to say
  */
-export function fillFollowNotice(el: HTMLElement, app: App, pdfName: string | null, result: FollowResult, undoable: boolean, hide: () => void): boolean {
+export function fillFollowNotice(el: HTMLElement, pdfName: string | null, result: FollowResult, options: FollowNoticeOptions, hide: () => void): boolean {
 	const summary = followSummary(pdfName, result)
-	if (!summary) return false
+	if (!summary && !options.lead) return false
+	if (options.lead) el.createDiv({ text: options.lead })
+	if (!summary) return true
 	el.createDiv({ text: summary.headline })
 	if (summary.problemsLine) {
 		el.createDiv({ text: summary.problemsLine })
@@ -497,19 +433,8 @@ export function fillFollowNotice(el: HTMLElement, app: App, pdfName: string | nu
 	if (summary.uncheckedLine) {
 		el.createDiv({ text: summary.uncheckedLine })
 		listInto(el, result.unchecked)
-		const check = el.createEl('button', { text: result.unchecked.length === 1 ? 'Download and check it' : 'Download and check them' })
-		check.addEventListener('click', (event) => {
-			event.stopPropagation()
-			hide()
-			void import('./pending-check-ui')
-				.then((ui) => ui.startPendingCheck(app, { paths: result.unchecked, undo: undoable }))
-				.catch((error: unknown) => {
-					console.error('[Oxidian] PDF tools: checking links in notes kept on demand failed', error)
-					new Notice('Links in the notes kept on demand couldn’t be checked; see the developer console.')
-				})
-		})
 	}
-	if (result.changed && undoable) {
+	if (result.changed && options.undo) {
 		const button = el.createEl('button', { text: 'Undo link changes', cls: 'mod-cta' })
 		button.addEventListener('click', (event) => {
 			event.stopPropagation()
@@ -527,10 +452,10 @@ export function fillFollowNotice(el: HTMLElement, app: App, pdfName: string | nu
 }
 
 /** Shows the notice for a followed change (`fillFollowNotice`), for as long as `noticeDuration` says. */
-function showFollowNotice(app: App, pdfName: string | null, result: FollowResult, undoable: boolean) {
+export function showFollowNotice(pdfName: string | null, result: FollowResult, options: FollowNoticeOptions): void {
 	let notice: Notice | undefined
 	const el = createEl('div')
-	if (!fillFollowNotice(el, app, pdfName, result, undoable, () => notice?.hide())) return
+	if (!fillFollowNotice(el, pdfName, result, options, () => notice?.hide())) return
 	const message = el.ownerDocument.createDocumentFragment()
 	message.append(el)
 	notice = new Notice(message, noticeDuration(result))

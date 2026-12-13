@@ -60,7 +60,6 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 	const objects = new Map<string, FakeFile>()
 	const folders = new Set<string>()
 	const adapterFiles = new Map<string, string | Uint8Array>()
-	const local = new Map<string, string>()
 	const record: FakeVaultRecord = { trashed: [], trashedFiles: [], fileManagerTrash: [], opened: [], writes: [] }
 	const fileAt = (path: string) => {
 		if (!contents.has(path)) return null
@@ -178,10 +177,7 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 			getActiveFile: () => null,
 			getLeaf: () => ({ openFile: async (file: FakeFile) => void record.opened.push(file.path) })
 		},
-		internalPlugins: { getEnabledPluginById: (id: string) => (id === 'bookmarks' ? bookmarks : null) },
-		// This device's local storage: values are stored as JSON, as Obsidian's are, so a stored object is a copy.
-		loadLocalStorage: (key: string) => (local.has(key) ? JSON.parse(local.get(key)!) : null),
-		saveLocalStorage: (key: string, value: unknown) => (value === null || value === undefined ? local.delete(key) : local.set(key, JSON.stringify(value)))
+		internalPlugins: { getEnabledPluginById: (id: string) => (id === 'bookmarks' ? bookmarks : null) }
 	}
 
 	return {
@@ -196,14 +192,6 @@ export function fakeApp(files: Record<string, string | Uint8Array>, options: { t
 		/** A file's bytes now. */
 		bytesOf: (path: string) => contents.get(path) as Uint8Array | undefined,
 		file: (path: string) => fileAt(path)!,
-		paths: () => [...contents.keys()].sort(),
-		/** Moves a file, as a rename does (no event: a test tells what follows renames itself). */
-		rename(from: string, to: string) {
-			const value = contents.get(from)
-			if (value === undefined) throw new Error(`No file ${from}`)
-			contents.delete(from)
-			objects.delete(from)
-			contents.set(to, value)
-		}
+		paths: () => [...contents.keys()].sort()
 	}
 }

@@ -113,3 +113,23 @@ describe('the in-place check', () => {
 		expect(state.check).toBeNull()
 	})
 })
+
+describe('a dialog’s run', () => {
+	test('a cancel before anything was written shows its message and logs nothing; a failure is logged', async () => {
+		const { ToolCancelled } = await import('./cancelled')
+		const logged: unknown[] = []
+		const error = console.error
+		console.error = (...args: unknown[]) => void logged.push(args)
+		try {
+			const run = new session.ToolRun()
+			expect(await run.run('organising A.pdf', async () => Promise.reject(new ToolCancelled()))).toBe(false)
+			expect(run.error).toBe('Nothing was changed.')
+			expect(logged).toEqual([])
+			expect(await run.run('organising A.pdf', async () => Promise.reject(new Error('disk full')))).toBe(false)
+			expect(run.error).toBe('disk full')
+			expect(logged).toHaveLength(1)
+		} finally {
+			console.error = error
+		}
+	})
+})
