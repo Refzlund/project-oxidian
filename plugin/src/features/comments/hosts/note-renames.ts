@@ -22,8 +22,12 @@ import { NotOnDevice, writeNoteComments, type NoteCommentsPlugin } from './note-
 	→ A file is written only when its text has a comments section AND names a renamed file's name; the check is
 	  on text already read, so it costs no extra read.
 	→ KEY: written through the note writer (`writeNoteComments`): outside the undo of an editor showing the note,
-	  as whole-line edits. A note that is only sync's placeholder here is never written: its renames wait until
-	  the file changes (downloaded), and are applied then.
+	  as whole-line edits. A note that is only sync's placeholder here is never written.
+	→ GOTCHA: a note that is ALREADY a placeholder when a pass reads it is just skipped: its frontmatter is all
+	  `cachedRead` gives, so it names no renamed file, and its comment links still name the old file once it is
+	  downloaded (as Obsidian's own links in its body do). Only a note that turns into a placeholder between the
+	  read and the write is refused there; its renames then wait in memory, applied when the file next changes
+	  (downloaded), and are lost if the plugin unloads first.
 */
 
 /** One rename: the path before and after. */
@@ -132,7 +136,8 @@ export async function rewriteCommentLinks(vault: RenameVault, renames: readonly 
 			await vault.write(path, (current) => renameEdits(current, renames))
 			pass.written.push(path)
 		} catch (error) {
-			// RECOVER: sync's placeholder here; the batcher applies these renames once the file is downloaded.
+			// RECOVER: it turned into sync's placeholder after it was read; the batcher applies these renames when
+			// the file next changes (downloaded), unless the plugin unloads first (see the header).
 			if (!(error instanceof NotOnDevice)) throw error
 			pass.notHere.push(path)
 		}

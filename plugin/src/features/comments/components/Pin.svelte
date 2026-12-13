@@ -18,7 +18,8 @@
 		active: boolean
 		/** A whole-cell sheet comment: a corner triangle instead of a pin. */
 		cell?: boolean
-		onopen: () => void
+		/** Pressed, by what (`PointerEvent.pointerType`: `mouse`, `pen`, `touch`; empty for a key). */
+		onopen: (pointer: string) => void
 		onhover: (inside: boolean) => void
 		/**
 		 * The pin can be dragged (drawings): called when it's dropped, with how far it moved (CSS px). A press
@@ -80,7 +81,7 @@
 			dragged = false
 			return
 		}
-		onopen()
+		onopen((event as MouseEvent & { pointerType?: string }).pointerType ?? '')
 	}}
 	onpointerdown={onPointerDown}
 	onpointermove={onPointerMove}

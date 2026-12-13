@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { Transaction } from '@codemirror/state'
+import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
 import { appendLines, applyEdits, readLines, type Edit } from '@oxidian/comments/section'
 import { defaultSettings } from '../../settings/settings'
 import { drawingBlock, findDrawingBlocks, type ParsedDrawing } from './format'
@@ -42,7 +42,11 @@ class SessionStandIn {
 	valuesVersion = 0
 	options: unknown = null
 	static last: SessionStandIn | null = null
-	constructor(public host: unknown) {
+	constructor(
+		public host: unknown,
+		/** The block's own listener: the editor calls it with each drawing it makes. */
+		public changed: (drawing: ParsedDrawing) => void = () => {}
+	) {
 		SessionStandIn.last = this
 	}
 }
@@ -81,14 +85,43 @@ function editorWith(text: string, readOnly: boolean) {
 	}
 }
 
-/** A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked, or none when `closed`) and comments set up. */
-async function blockInOpenNote(readOnly = false, closed = false) {
+/**
+ * A real editor state holding `text`, as Live Preview's editor: each dispatch applied, then `landed` told the
+ * new text (where the test unloads the block Live Preview would draw anew).
+ */
+function liveEditorWith(text: string) {
+	let state = EditorState.create({ doc: text })
+	const editor = {
+		dispatches: 0,
+		landed: (_text: string) => {},
+		get state() {
+			return state
+		},
+		dispatch(...specs: TransactionSpec[]) {
+			state = state.update(...specs).state
+			editor.dispatches++
+			editor.landed(state.doc.toString())
+		}
+	}
+	return editor
+}
+
+/** What sync's files on demand answer, for a note that is only its placeholder here. */
+const placeholderEngine = { placeholderOf: () => ({ size: 10 }), placeholderMayChange: () => false, downloadNow: async () => false }
+
+/**
+ * A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked, or none when `closed`) and
+ * comments set up; `live`: the editor a real editor state, `engine`: sync's files on demand.
+ */
+async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine }: { live?: boolean; engine?: typeof placeholderEngine } = {}) {
 	const onDisk = `# Plan\n\n${drawingBlock({ version: 1, elements: [] })}\n`
 	const disk = { text: onDisk, writes: 0 }
 	const scopes: string[] = []
 	const cm = editorWith(onDisk, readOnly)
+	const live = isLive ? liveEditorWith(onDisk) : null
+	const shown = live ?? cm
 	const file = { path: 'Plan.md', basename: 'Plan', extension: 'md' }
-	const view = Object.assign(new MarkdownViewStandIn(), { file, getMode: () => 'source', editor: { cm, getValue: () => cm.state.doc.toString() } })
+	const view = Object.assign(new MarkdownViewStandIn(), { file, getMode: () => 'source', editor: { cm: shown, getValue: () => shown.state.doc.toString() } })
 	const noEvents = { on: () => ({}) }
 	const app = {
 		vault: {
@@ -107,7 +140,7 @@ async function blockInOpenNote(readOnly = false, closed = false) {
 		scope: {}
 	}
 	const settings = { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }
-	const plugin = { app, settings: { data: settings, onChange: () => () => {} }, comments: { attach: () => () => {}, gate: () => null } }
+	const plugin = { app, settings: { data: settings, onChange: () => () => {} }, comments: { attach: () => () => {}, gate: () => null }, sync: engine ? { engine } : undefined }
 	const block = findDrawingBlocks(onDisk)[0]
 	const source = onDisk.slice(block.from, block.to).split('\n').slice(1, -1).join('\n')
 	const ctx = { sourcePath: 'Plan.md', getSectionInfo: () => ({ text: onDisk, lineStart: onDisk.slice(0, block.from).split('\n').length - 1 }) }
@@ -121,7 +154,7 @@ async function blockInOpenNote(readOnly = false, closed = false) {
 		new BlockDrawing(plugin as never, {} as never, new ElementStandIn() as never, text, ctx as never).onload()
 		await Bun.sleep(5)
 	}
-	return { disk, onDisk, cm, comments, session, scopes, redrawn }
+	return { disk, onDisk, cm, comments, session, scopes, redrawn, drawn, source, live }
 }
 
 const thread = { type: 'thread' as const, id: 't0000001', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
@@ -147,7 +180,7 @@ describe('a drawing block’s comments with its note open in an editor (mutant: 
 	})
 })
 
-describe("a drawing block's new comment (mutant: its pin left for Done, or written as an edit of its own)", () => {
+describe("a drawing block's new comment (mutant: its pin left for Done; one undo step with an editor: note-comments.test.ts)", () => {
 	test('its pin goes into the note at once, with the first lines in the same write; the block drawn anew goes on editing', async () => {
 		const { disk, comments, session, scopes, redrawn } = await blockInOpenNote(false, true)
 		// The editor's pins, as the drawing editor gives them: each change makes the session's drawing.
@@ -172,5 +205,58 @@ describe("a drawing block's new comment (mutant: its pin left for Done, or writt
 		// Once only: the same text drawn again later is just a picture.
 		await redrawn(drawn.split('\n').slice(1, -1).join('\n'))
 		expect(scopes.length).toBe(pushed + 1)
+	})
+})
+
+/** Gives the session the editor's pins: each change makes the session's drawing and tells the block, as the editor does. */
+function editorPins(session: SessionStandIn) {
+	Object.assign(session, {
+		pins: {
+			add: (pin: { thread: string }) => session.changed({ ...session.drawing, elements: [...session.drawing.elements, pin as never] }),
+			remove: () => {}
+		}
+	})
+}
+
+const newPin = { kind: 'add', thread: 't0000001', draft: { at: { x: 0, y: 0 }, spot: { x: 5, y: 6 } } }
+
+describe("a drawing block's new comment with its note open in Live Preview (mutant: the block still unsaved when it goes)", () => {
+	test('one editor step carries its pin and lines; the old block, unloaded while that lands, saves nothing on its way out', async () => {
+		const { disk, onDisk, comments, session, drawn, live } = await blockInOpenNote(false, false, { live: true })
+		editorPins(session)
+		const blockOf = (text: string) => {
+			const [block] = findDrawingBlocks(text)
+			return text.slice(block.from, block.to)
+		}
+		// Live Preview: the change that rewrites the block destroys the old one while it lands.
+		let unloaded = false
+		live!.landed = (text) => {
+			if (unloaded || blockOf(text) === blockOf(onDisk)) return
+			unloaded = true
+			drawn.onunload()
+		}
+		await comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: newPin, undoable: true })
+		await Bun.sleep(5)
+
+		expect(unloaded).toBe(true)
+		// Nothing on disk: the old block's way out would write the drawing there, then merged into the editor.
+		expect([disk.writes, disk.text]).toEqual([0, onDisk])
+		const text = live!.state.doc.toString()
+		expect(findDrawingBlocks(text)).toHaveLength(1)
+		expect(text).toContain('"thread":"t0000001"')
+		expect(readLines(text).map((line) => line.id)).toEqual(['t0000001'])
+	})
+})
+
+describe("a drawing block's comment into a note that is only sync's placeholder (mutant: the block's own guard dropped)", () => {
+	test('refuses before the pin is placed, so the block has nothing to save into the placeholder when it goes', async () => {
+		const { disk, onDisk, comments, session, drawn } = await blockInOpenNote(false, true, { engine: placeholderEngine })
+		editorPins(session)
+		const before = session.drawing
+		await expect(comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: newPin, undoable: true })).rejects.toMatchObject({ name: 'NotOnDevice' })
+		expect(session.drawing).toBe(before)
+		drawn.onunload()
+		await Bun.sleep(5)
+		expect([disk.writes, disk.text]).toEqual([0, onDisk])
 	})
 })

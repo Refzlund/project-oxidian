@@ -21,6 +21,10 @@ import type { IndexedFile } from './inbox'
 	  and events are ignored. The first read reads only files that may hold a comments section by Obsidian's
 	  metadata (`mayHold`, `sectionsMayHoldComments`), a few at a time with a pause between, so a big vault
 	  doesn't hold up the start (or a phone).
+	→ GOTCHA: that filter misses a note whose metadata is stale at the start (`vault-index.ts` reads it when its
+	  metadata is read anew), and a comments section indented by hand under a list item, which Markdown makes
+	  part of the list: the index finds that one only when the note next changes. Comments write the section
+	  unindented, after a blank line.
 */
 
 /** What the index reads the vault through. */
@@ -41,11 +45,14 @@ const PLAIN_SECTIONS: ReadonlySet<string> = new Set(['paragraph', 'heading', 'li
 /**
  * @description Whether a note may hold a comments section, by Obsidian's metadata for it: a comments section is an
  *   HTML comment block (`<!-- oxidian-comments`), which CommonMark never makes part of a paragraph, so a note
- *   whose every section is a plain kind (`PLAIN_SECTIONS`) holds none. True when there is no metadata yet.
+ *   whose every section is a plain kind (`PLAIN_SECTIONS`) holds none. True when there is no metadata yet, and
+ *   when the note ends in a math block: a `$$` never closed takes in everything after it, a comments section too
+ *   (which `findSections` still reads, as it tracks only code fences).
  * @param sections - the note's sections (`CachedMetadata.sections`), or undefined when unknown
  */
 export function sectionsMayHoldComments(sections: readonly { type: string }[] | undefined): boolean {
 	if (!sections) return true
+	if (sections.at(-1)?.type === 'math') return true
 	return sections.some((section) => !PLAIN_SECTIONS.has(section.type))
 }
 

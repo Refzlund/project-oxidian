@@ -146,11 +146,14 @@ export class PaneComments {
 
 	/**
 	 * A pin pressed: its card opens with the reply box focused (the press leaves the focus on the pin, so what was
-	 * typed next went nowhere), or closes when it was open.
+	 * typed next went nowhere), or closes when it was open. A finger's tap opens it without the focus: on a phone
+	 * that would raise the keyboard over a thread opened only to be read.
+	 * @param pointer - what pressed it (`PointerEvent.pointerType`; empty for a key)
 	 */
-	pinPressed = (thread: string): void => {
+	pinPressed = (thread: string, pointer = 'mouse'): void => {
 		if (this.open === thread) return this.close()
-		this.openToReply(thread)
+		if (pointer === 'touch') this.openCard(thread)
+		else this.openToReply(thread)
 	}
 
 	/** Opens a thread's card with its reply box focused (a pin pressed, or a block drawn anew after its comment). */

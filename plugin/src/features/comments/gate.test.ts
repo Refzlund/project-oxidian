@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { buildAtLeast, type FileBuilds } from '@oxidian/protocol'
-import { BuildGate, COMMENTS_MIN_BUILD, gateReason, syncBuilds, UNREGISTERED } from './gate'
+import { BuildGate, COMMENTS_MIN_BUILD, gateReason, NOT_DOWNLOADED, syncBuilds, UNREGISTERED } from './gate'
 
 /** The last release whose devices don't keep comments: every device on it reports this build. */
 const LAST_WITHOUT_COMMENTS = '0.1.0'
@@ -111,6 +111,7 @@ test("a note in a git repository or a per-device folder isn't waited for: sync's
 	const scope = { configDir: '.obsidian', exclusions: [], gitRepos: ['Code/tool'], deviceFiles: deviceFilesOf('.obsidian', ['Private']) }
 	const engine = {
 		fileIdOf: () => null,
+		placeholderOf: () => null,
 		willSync: (path: string) => willSync(scope, path),
 		api: { fileBuilds: () => Promise.reject(new Error('never asked')) }
 	}
@@ -125,4 +126,28 @@ test("a note in a git repository or a per-device folder isn't waited for: sync's
 	gate.dispose()
 	// Without sync, nothing waits.
 	expect(new BuildGate(syncBuilds(() => null)).reason('Notes/new.md')).toBeNull()
+})
+
+test('a file still only sync’s placeholder here (opened offline) refuses in every host, until it is downloaded (mutant: placeholders not asked)', async () => {
+	let placeholder: { size: number } | null = { size: 40 }
+	let asked = 0
+	const engine = {
+		fileIdOf: () => 'f1',
+		willSync: () => true,
+		placeholderOf: () => placeholder,
+		api: { fileBuilds: async () => (asked++, { devices: 2, behind: 0 }) }
+	}
+	const gate = new BuildGate(syncBuilds(() => engine), Date.now, 5)
+	expect(gate.reason('Lib/Board.md')).toBe(NOT_DOWNLOADED)
+	await gate.check('Lib/Board.md')
+	// Nothing to ask the server for while the file isn't here.
+	expect(asked).toBe(0)
+	expect(gate.reason('Lib/Board.md')).toBe(NOT_DOWNLOADED)
+
+	// Sync downloads it (back online): the next look asks the server, and the gate follows its answer.
+	placeholder = null
+	await new Promise((resolve) => setTimeout(resolve, 30))
+	expect(asked).toBe(1)
+	expect(gate.reason('Lib/Board.md')).toBeNull()
+	gate.dispose()
 })

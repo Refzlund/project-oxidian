@@ -1,5 +1,5 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
-import { Transaction } from '@codemirror/state'
+import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
 import { appendLines, applyEdits, readLines, type Edit } from '@oxidian/comments/section'
 import type { TFile } from 'obsidian'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -21,6 +21,7 @@ class ElementStandIn {
 	toggle() {}
 	empty() {}
 	addEventListener() {}
+	remove() {}
 	querySelector() {
 		return null
 	}
@@ -63,7 +64,13 @@ class SessionStandIn {
 	refreshExternal() {
 		this.refreshes++
 	}
-	commitEdit() {}
+	/** A cell being typed in, not committed yet: `commitEdit` puts it into the spreadsheet, as the grid does. */
+	pendingEdit: ((spreadsheet: Spreadsheet) => Spreadsheet) | null = null
+	commitEdit() {
+		const edit = this.pendingEdit
+		this.pendingEdit = null
+		if (edit) this.apply(edit)
+	}
 	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet) {
 		this.spreadsheet = change(this.spreadsheet)
 		this.onChange()
@@ -200,6 +207,25 @@ const naming = (name: string) => `See [[${name}#Old]], ![[${name}#Old]] and {{${
 
 /** Lets fire-and-forget work (saves, renames) finish. */
 const settle = () => Bun.sleep(5)
+
+/**
+ * A real editor state holding `text`, as Live Preview's editor: each dispatch applied, then `landed` told the
+ * new text (where the test unloads the block Live Preview would draw anew).
+ */
+function liveEditorWith(text: string) {
+	let state = EditorState.create({ doc: text })
+	const editor = {
+		landed: (_text: string) => {},
+		get state() {
+			return state
+		},
+		dispatch(...specs: TransactionSpec[]) {
+			state = state.update(...specs).state
+			editor.landed(state.doc.toString())
+		}
+	}
+	return editor
+}
 
 /** `![[Budget]]` (or `![[Budget#subpath]]`) shown in a note. */
 async function embed(vault: ReturnType<typeof fakeVault>, subpath = '') {
@@ -361,18 +387,20 @@ describe('a block’s comments with its note open in an editor (mutant: written 
 		return cm
 	}
 
-	/** A block in `Plan`, with `Plan` open in an editor (read-only when asked) and comments set up. */
-	async function blockInOpenNote(readOnly = false) {
+	/** A block in `Plan`, with `Plan` open in an editor (read-only when asked; `live`: a real editor state) and comments set up. */
+	async function blockInOpenNote(readOnly = false, isLive = false) {
 		const vault = fakeVault({ Plan: { text: `# Plan\n\n${format.sheetBlock(spreadsheetWith({ A1: '1' }))}\n` } })
 		const onDisk = vault.text('Plan')
 		const cm = editorWith(onDisk, readOnly)
-		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Plan.md' }, getMode: () => 'source', editor: { cm, getValue: () => cm.state.doc.toString() } })
+		const live = isLive ? liveEditorWith(onDisk) : null
+		const shown = live ?? cm
+		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Plan.md' }, getMode: () => 'source', editor: { cm: shown, getValue: () => shown.state.doc.toString() } })
 		vault.app.workspace.getLeavesOfType = ((type: string) => (type === 'markdown' ? [{ view }] : [])) as never
 		Object.assign(vault.plugin, { comments: { attach: () => () => {}, gate: () => null } })
 		Object.assign(globalThis, { createDiv: () => new ElementStandIn() })
-		const { session } = await block(vault, 'Plan')
+		const { drawn, session } = await block(vault, 'Plan')
 		const comments = (session.host as { comments?: { write(change: unknown): Promise<void>; cannotWrite(): string | null } }).comments!
-		return { vault, onDisk, cm, comments }
+		return { vault, onDisk, cm, comments, drawn, session, live }
 	}
 
 	const thread = { type: 'thread' as const, id: 't0000001', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
@@ -392,6 +420,53 @@ describe('a block’s comments with its note open in an editor (mutant: written 
 		expect(comments.cannotWrite()).toBe('This note is read-only.')
 		await expect(comments.write({ section: (text: string) => [appendLines(text, [thread])], undoable: false })).rejects.toThrow('read-only')
 		expect(cm.dispatched).toEqual([])
+		expect(vault.text('Plan')).toBe(onDisk)
+	})
+
+	test('in Live Preview, one step carries its cell, the cell being typed in and its lines; the old block, unloaded as that lands, saves nothing (mutant: the block still unsaved when it goes, or the typing left out)', async () => {
+		const { vault, onDisk, comments, drawn, session, live } = await blockInOpenNote(false, true)
+		// A cell being typed in when Send is pressed: the write takes it, as Done would.
+		session.pendingEdit = (spreadsheet) => ({ ...spreadsheet, cells: [...spreadsheet.cells, { sheet: 's1', cell: 'B1', input: 'typed' }] })
+		const blockOf = (text: string) => format.findSheetBlocks(text)[0].source
+		// Live Preview: the change that rewrites the block destroys the old one while it lands.
+		let unloaded = false
+		live!.landed = (text) => {
+			if (unloaded || blockOf(text) === blockOf(onDisk)) return
+			unloaded = true
+			drawn.onunload()
+		}
+		const thread = { type: 'thread' as const, id: 't0000003', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
+		await comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: { kind: 'add', thread: 't0000003', draft: { at: { x: 0, y: 0 }, spot: { sheet: session.sheetId, cell: 'A1' } } }, undoable: true })
+		await settle()
+
+		expect(unloaded).toBe(true)
+		// Nothing on disk: the old block's way out would write the sheet there, then merged into the editor.
+		expect(vault.text('Plan')).toBe(onDisk)
+		const text = live!.state.doc.toString()
+		expect(blockOf(text)).toContain('t0000003')
+		expect(blockOf(text)).toContain('"cell":"B1","input":"typed"')
+		expect(readLines(text).map((line) => line.id)).toEqual(['t0000003'])
+	})
+})
+
+/** What sync's files on demand answer, for a note that is only its placeholder here. */
+const placeholderEngine = { placeholderOf: () => ({ size: 10 }), placeholderMayChange: () => false, downloadNow: async () => false }
+
+describe("a sheet block's comment into a note that is only sync's placeholder (mutant: the block's own guard dropped)", () => {
+	test('refuses before its cell is changed, so the block has nothing to save into the placeholder when it goes', async () => {
+		const vault = fakeVault({ Plan: { text: `# Plan\n\n${format.sheetBlock(spreadsheetWith({ A1: '1' }))}\n` } })
+		const onDisk = vault.text('Plan')
+		Object.assign(vault.plugin, { comments: { attach: () => () => {}, gate: () => null }, sync: { engine: placeholderEngine } })
+		Object.assign(globalThis, { createDiv: () => new ElementStandIn() })
+		const { drawn, session } = await block(vault, 'Plan')
+		const comments = (session.host as { comments?: { write(change: unknown): Promise<void> } }).comments!
+		const before = session.spreadsheet
+		const thread = { type: 'thread' as const, id: 't0000004', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
+		const write = comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: { kind: 'add', thread: 't0000004', draft: { at: { x: 0, y: 0 }, spot: { sheet: session.sheetId, cell: 'A1' } } }, undoable: true })
+		await expect(write).rejects.toMatchObject({ name: 'NotOnDevice' })
+		expect(session.spreadsheet).toBe(before)
+		drawn.onunload()
+		await settle()
 		expect(vault.text('Plan')).toBe(onDisk)
 	})
 })
