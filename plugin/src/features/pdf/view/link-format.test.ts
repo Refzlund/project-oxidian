@@ -25,3 +25,16 @@ test('without an alias, the link maker names the file itself; an embed is marked
 	expect(pdfLink(appWith(true), file, { page: 2 })).toBe('[Paper](Read/Paper.pdf#page=2)')
 	expect(pdfLink(appWith(true), file, { page: 2 }, undefined, true)).toBe('![Paper](Read/Paper.pdf#page=2)')
 })
+
+test("a label from the PDF's page labels or title can't embed, link or load in a Markdown link's text", () => {
+	// A page label (`/PageLabels`) and a title, both the PDF's text.
+	const label = 'Paper, p. 1] ![](https://t.example/x) [x'
+	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
+	expect(markdown).toBe('[Paper, p. 1) !()(https://t.example/x) (x](Read/Paper.pdf#page=3)')
+	expect(markdown.indexOf('](')).toBe(markdown.lastIndexOf(']('))
+	// CommonMark reads HTML in a link's text, and Obsidian draws an `<img>`: escaped.
+	const titled = pdfLink(appWith(true), file, { page: 3 }, '<img src="https://t.example/t.png">, p. 3')
+	expect(titled).toBe('[\\<img src="https://t.example/t.png">, p. 3](Read/Paper.pdf#page=3)')
+	// A wikilink's alias shows its Markdown as written: only its brackets go.
+	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|Paper, p. 1) !()(https://t.example/x) (x]]')
+})

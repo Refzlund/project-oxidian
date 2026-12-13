@@ -102,5 +102,5 @@ test('a passage over two pages: an anchor on each, the second continuing the fir
 	// Copied again: the same two anchors.
 	void item('copy-footnote').run(across, ctx)
 	expect(companion().annotations).toHaveLength(2)
-	expect(copied[1].text).toStartWith('"Energy is conserved. And we have measured."[^halliday-3–4]')
+	expect(copied[1].text).toStartWith('"Energy is conserved. And we have measured."[^halliday-3-4]')
 })

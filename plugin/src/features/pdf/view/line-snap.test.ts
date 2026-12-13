@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import type { DrawingElement, StrokeElement } from '../../drawings/model'
+import type { StrokeElement } from '../../drawings/model'
 import { displayMatrix } from '../core/coords'
 import type { PageGeometry } from '../core/types'
 import { pageText } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
-import { LineBoxes, lineUnder, snappedStroke, textLines } from './line-snap'
+import { drawnStroke, LineBoxes, lineUnder, snappedStroke, textLines, wayOf } from './line-snap'
 import type { OpenedPdf } from './opened-pdf.svelte'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
@@ -14,7 +14,14 @@ const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ 
 
 /** Two lines of 12 pt text: their boxes run from 3 pt below the baseline to the type's top (15 pt tall). */
 const page = pageText({ items: [run('The importance of being', 72, 700), run(' earnest', 210, 700, true), run('is a test sentence.', 72, 680, true)], styles: {} })
-const lines = textLines(page)
+const ways = textLines(page)
+const lines = ways[0].lines
+
+/** A run drawn sideways, its baseline running up the page from (x, y): as a page turned by its `/Rotate 90` has it. */
+const upRun = (str: string, x: number, y: number): TextItem => ({ str, dir: 'ltr', transform: [0, 12, -12, 0, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL: true })
+
+/** Three lines of sideways text (a landscape table, a scan turned upright), at user x 100, 120 and 140. */
+const sideways = pageText({ items: [upRun('The first line of a landscape page', 100, 280), upRun('and the second line, as long as it', 120, 280), upRun('and a third line to close the page', 140, 280)], styles: {} })
 
 /** A highlighter stroke through world points, made as the editor makes one (points relative to its box). */
 function stroke(points: [number, number][], extra: Partial<StrokeElement> = {}): StrokeElement {
@@ -40,9 +47,31 @@ function stroke(points: [number, number][], extra: Partial<StrokeElement> = {}):
 
 describe('text lines', () => {
 	test('a page’s runs merge into one box per line, as tall as a text highlight', () => {
-		expect(lines).toEqual([
-			[72, 697, 258, 712],
-			[72, 677, 186, 692]
+		expect(ways).toEqual([
+			{
+				way: 0,
+				lines: [
+					[72, 697, 258, 712],
+					[72, 677, 186, 692]
+				]
+			}
+		])
+	})
+
+	test('text drawn sideways: one line per run, in space turned so they run left to right', () => {
+		expect(wayOf(upRun('x', 0, 0))).toBe(1)
+		expect(wayOf({ transform: [-12, 0, 0, -12, 0, 0] })).toBe(2)
+		expect(wayOf({ transform: [0, -12, 12, 0, 0, 0] })).toBe(3)
+		// Turned back a quarter, user (x, y) is (y, −x): each run's box, 3 pt below its baseline to 12 above.
+		expect(textLines(sideways)).toEqual([
+			{
+				way: 1,
+				lines: [
+					[280, -103, 484, -88],
+					[280, -123, 484, -108],
+					[280, -143, 484, -128]
+				]
+			}
 		])
 	})
 })
@@ -83,7 +112,7 @@ describe('snappedStroke', () => {
 			[150, 90],
 			[90, 87]
 		])
-		const snapped = snappedStroke(drawn, { x: 0, y: 0 }, matrix, lines)!
+		const snapped = snappedStroke(drawn, { x: 0, y: 0 }, matrix, ways)!
 		// The line's middle is user y 704.5: shown at 87.5.
 		expect(snapped).toMatchObject({ id: 's1', x: 90, y: 87.5, w: 110, h: 0, size: 15, widthBy: [], highlighter: true, opacity: 0.35, stroke: 'yellow' })
 		expect(snapped.points).toEqual([
@@ -102,14 +131,34 @@ describe('snappedStroke', () => {
 			[705, 150],
 			[704, 200]
 		])
-		const snapped = snappedStroke(drawn, { x: 0, y: 0 }, matrix, lines)!
+		const snapped = snappedStroke(drawn, { x: 0, y: 0 }, matrix, ways)!
 		expect(snapped).toMatchObject({ x: 704.5, y: 90, w: 0, h: 110, size: 15 })
 	})
 
 	test('a stroke not over a line, or turned, stays as drawn', () => {
 		const matrix = displayMatrix(letter)
-		expect(snappedStroke(stroke([[90, 300], [200, 300]]), { x: 0, y: 0 }, matrix, lines)).toBeNull()
-		expect(snappedStroke(stroke([[90, 88], [200, 88]], { angle: 10 }), { x: 0, y: 0 }, matrix, lines)).toBeNull()
+		expect(snappedStroke(stroke([[90, 300], [200, 300]]), { x: 0, y: 0 }, matrix, ways)).toBeNull()
+		expect(snappedStroke(stroke([[90, 88], [200, 88]], { angle: 10 }), { x: 0, y: 0 }, matrix, ways)).toBeNull()
+	})
+
+	test('on a page whose /Rotate turns sideways text upright: along its middle line, level on screen', () => {
+		const turned: PageGeometry = { ...letter, rotate: 90 }
+		const matrix = displayMatrix(turned)
+		// User (x, y) is shown at (y, x): the middle line (user x 120, its box 108 to 123) runs across the screen
+		// at 108 to 123 down, its middle at 115.5.
+		const drawn = stroke([
+			[300, 114],
+			[360, 117],
+			[420, 113]
+		])
+		const snapped = snappedStroke(drawn, { x: 0, y: 0 }, matrix, textLines(sideways))!
+		expect(snapped).toMatchObject({ x: 300, y: 115.5, w: 120, h: 0, size: 15 })
+		expect(snapped.points).toEqual([
+			[0, 0, 0.5],
+			[120, 0, 0.5]
+		])
+		// Drawn down the screen, across the lines: not along any of them.
+		expect(snappedStroke(stroke([[350, 90], [352, 150], [351, 200]]), { x: 0, y: 0 }, matrix, textLines(sideways))).toBeNull()
 	})
 })
 
@@ -155,8 +204,16 @@ describe('LineBoxes', () => {
 		expect((boxes.snap(pdf, onLine) as StrokeElement).size).toBe(15)
 		const pen = { ...onLine, highlighter: undefined }
 		expect(boxes.snap(pdf, pen)).toBe(pen)
-		const box = { id: 'r', type: 'rectangle', x: 110, y: 100, w: 100, h: 10 } as DrawingElement
-		expect(boxes.snap(pdf, box)).toBe(box)
 		expect(boxes.snap(null, onLine)).toBe(onLine)
+	})
+
+	test('a stroke drawn snaps only while *Snap the highlighter to text lines* is on', async () => {
+		const pdf = opened()
+		const boxes = new LineBoxes()
+		boxes.warm(pdf, 1)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(drawnStroke({ snapToLines: false }, boxes, pdf, onLine)).toBe(onLine)
+		expect(drawnStroke({ snapToLines: true }, boxes, pdf, onLine)).toMatchObject({ y: 107.5, size: 15, h: 0 })
 	})
 })

@@ -108,6 +108,19 @@ describe('notesMarkdown', () => {
 		])
 	})
 
+	test("the PDF's words and page labels can't embed or link; our own notes keep their Markdown", () => {
+		// A page label (`/PageLabels`) is the PDF's text.
+		const labelled = { linkpath: 'Paper.pdf', sourceLabel: () => '*Paper*, p. 1] ![](https://t.example/l) [x' }
+		const ours = [note({ id: 'h1', text: 'Look ![](https://t.example/h)' }), note({ id: 'c1', kind: 'comment', text: 'See **[[Notes]]**' })]
+		const pdf = [note({ id: 'p1', kind: 'comment', origin: 'pdf', text: '![](https://t.example/p)', author: '<img src=x>', target: { page: 1, annotation: '12R' } })]
+		expect(notesMarkdown({ ours, pdf }, labelled).split('\n\n')).toEqual([
+			'> [!quote]\n> Look \\!\\[\\](https://t.example/h)\n> — [[Paper.pdf#page=1&id=h1|*Paper*, p. 1) !()(https://t.example/l) (x]]',
+			'- [[Paper.pdf#page=1&id=c1|*Paper*, p. 1) !()(https://t.example/l) (x]]: See **[[Notes]]**',
+			'**From the PDF**',
+			'- [[Paper.pdf#page=1&annotation=12R|*Paper*, p. 1) !()(https://t.example/l) (x]]: \\!\\[\\](https://t.example/p) (\\<img src=x>)'
+		])
+	})
+
 	test('a highlight with no words is a list item; no notes is empty', () => {
 		expect(notesMarkdown({ ours: [note({ id: 'h2', text: '  ' })], pdf: [] }, source)).toBe('- [[Paper.pdf#page=1&id=h2|*Paper*, p. 1]]: Highlight')
 		expect(notesMarkdown({ ours: [], pdf: [] }, source)).toBe('')

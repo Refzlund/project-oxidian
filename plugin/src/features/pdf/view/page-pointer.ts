@@ -81,6 +81,11 @@ export class PagePointer {
 		return this.el.ownerDocument.defaultView as Window
 	}
 
+	/**
+	 * A press starts: where it is, for telling a click from a drag, and, for a mouse's or pen's main button over
+	 * the pages, a timer that offers it to the handlers as a hold once it has been held still (`holdFor`). Lets
+	 * go of any hold before it first.
+	 */
 	#pressed(e: PointerEvent): void {
 		this.#letGo()
 		this.#press = { x: e.clientX, y: e.clientY }

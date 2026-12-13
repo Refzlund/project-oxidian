@@ -3,7 +3,7 @@ import { emptyCompanion } from '../core/companion'
 import { parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
-import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, unescapeQuoted, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 const part: PdfSelectionPart = { page: 3, selection: [12, 0, 14, 30], start: 100, end: 160, quads: [[72, 697, 400, 712]], quote: { exact: 'Energy is conserved in every closed system we have measured.', prefix: '', suffix: '' } }
@@ -96,6 +96,9 @@ test('quoted in N notes: each note that links a passage by its id counts once, l
 	expect(splitCachedLink('Physics.pdf')).toEqual({ linkpath: 'Physics.pdf', subpath: '' })
 })
 
+/** Whether Markdown could embed or link anything from this: an `![`, or a `](`, that no backslash escapes. */
+const acts = (markdown: string) => /(^|[^\\])(\\\\)*(!\[|\]\()/.test(markdown)
+
 describe('words from a PDF are escaped before they go into a note', () => {
 	/** Text a PDF could carry, invisibly (white on white, or off the page), meant to act in the note it is quoted into. */
 	const hostile = 'See ![](https://tracker.example/x.png) and [[Secret]] <iframe src="https://e.example"></iframe> %%hidden%% $x^2$ `code` \\ #tag a|b'
@@ -115,6 +118,18 @@ describe('words from a PDF are escaped before they go into a note', () => {
 		const copied = footnoteMarkdown(evil, target, source)
 		expect(copied.startsWith('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')).toBe(true)
 		expect(footnotePaste(copied, '')?.inline).toBe('"Look \\!\\[\\](https://tracker.example/x.png)"[^halliday-3]')
+	})
+
+	test('a numeric citation stays as written, so a search finds it; brackets that could link are escaped', () => {
+		expect(escapeQuoted('as shown in [12] and [3, 5–7].')).toBe('as shown in [12] and [3, 5–7].')
+		// A link, a reference, a link's definition, an embed, an inline footnote, a wikilink: escaped.
+		expect(escapeQuoted('[12](https://t.example) [12][r] [12]: https://t.example ![12] ^[12] [[12]]')).toBe(
+			'\\[12\\](https://t.example) \\[12\\]\\[r\\] \\[12\\]: https://t.example \\!\\[12\\] ^\\[12\\] \\[\\[12\\]\\]'
+		)
+	})
+
+	test('unescaping gives back the words as the PDF has them', () => {
+		for (const words of [hostile, 'as shown in [12]', 'a \\[b\\] c', '\\', '100% of 5$ <b> #1']) expect(unescapeQuoted(escapeQuoted(words))).toBe(words)
 	})
 
 	test("custom formats escape the PDF's words and metadata (and | for table rows), never the link made here", () => {
@@ -146,4 +161,30 @@ test('the pages a selection runs over: one, or the first to the last', () => {
 	expect(labelFor(source, [3, 5])).toBe('David Halliday, *Physics*, p. 3–5')
 	// Each end by the PDF's own label, where it has one.
 	expect(labelFor({ ...source, labels: ['i', 'ii', '1'] }, [2, 4])).toBe('David Halliday, *Physics*, p. ii–4')
+})
+
+describe("a PDF's own page labels are its text too: safe wherever they go into a note", () => {
+	/** A page label a crafted PDF could carry (`/PageLabels` prefixes are any text). */
+	const label = '1] ![](https://t.example/x) [x'
+	const labelled: QuoteSource = { ...source, labels: [label, label, label] }
+	const target = passageTarget(part, 'q7')
+
+	test('Copy as footnote: the name keeps letters and digits only, the label goes in as an alias; it still pastes', () => {
+		const copied = footnoteMarkdown(selection, target, labelled)
+		expect(copied.startsWith('"Energy is conserved in every closed system we have measured."[^halliday-1-https-t-example-x-x]\n\n')).toBe(true)
+		expect(acts(copied)).toBe(false)
+		expect(footnotePaste(copied, '')?.inline).toBe('"Energy is conserved in every closed system we have measured."[^halliday-1-https-t-example-x-x]')
+	})
+
+	test('Copy quote: the label in the source line can’t embed or link', () => {
+		const copied = quoteMarkdown(selection, target, labelled)
+		expect(copied.split('\n').at(-1)).toBe('> — [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|David Halliday, *Physics*, p. 1) !()(https://t.example/x) (x]]')
+		expect(acts(copied)).toBe(false)
+	})
+
+	test('custom formats: {page} and {source} are escaped', () => {
+		const filled = fillCopyFormat('Cite: {text} (p. {page}; {source})', { text: 'words', link: '', source: labelFor(labelled, 3), page: pagesLabel(labelled.labels, 3), file: 'Physics.pdf' })
+		expect(filled).toBe('Cite: words (p. 1\\] \\!\\[\\](https://t.example/x) \\[x; David Halliday, *Physics*, p. 1\\] \\!\\[\\](https://t.example/x) \\[x)')
+		expect(acts(filled)).toBe(false)
+	})
 })

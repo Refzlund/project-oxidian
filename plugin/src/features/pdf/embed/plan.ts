@@ -171,11 +171,15 @@ export function layersFromSetting(setting: string): EmbedLayer[] {
 }
 
 /**
- * Which kind of embed a link makes, for its default layers: a region (`rect=`), one page, several (a range or a
- * list), or the whole PDF (no page named).
+ * Which kind of embed a link makes, for its default layers: a region (`rect=`), one page (a page, or a passage:
+ * `id=`, or `selection=` on a page, shows the one page it's on), several (a range or a list), or the whole PDF
+ * (no page named).
+ * → NOTE: decided from the link alone, before the companion is read: an `id=` whose annotation is gone shows
+ *   what the rest of the link names (`embedPlan`), with one page's layers still.
  */
 export function embedKindOf(target: PdfTarget): EmbedKind {
 	if (target.rect) return 'region'
+	if (target.id || (target.selection && target.page !== undefined)) return 'page'
 	if (target.pages && target.pages.length > 1) return 'range'
 	return target.page !== undefined || target.pages?.length ? 'page' : 'whole'
 }

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { App } from 'obsidian'
-import { onModeChosen, pageMode, pageTurnsFor, readMemory, saveMemory, turnedPage } from './view-memory'
+import { onModeChosen, pageMode, pageTurnsFor, readMemory, saveMemory, shownTurns, turnedPage } from './view-memory'
 
 test("a stored view is read back, and what doesn't fit is dropped", () => {
 	expect(readMemory({ cx: 300, cy: 4000, zoom: 1.5, layout: 'spread', fit: 'width', mode: 'sepia', rotation: 90 })).toEqual({ cx: 300, cy: 4000, zoom: 1.5, layout: 'spread', fit: 'width', mode: 'sepia', rotation: 90 })
@@ -58,4 +58,10 @@ test('a page look chosen is told to listeners; a view kept with the same look is
 	stop()
 	saveMemory(app, 'A.pdf', { cx: 7, cy: 9, zoom: 2, mode: 'theme' })
 	expect(heard).toHaveLength(2)
+})
+
+test('an embed edited in place shows its pages upright, whatever the view turned; the view shows its turns', () => {
+	const memory = { rotation: 90, pageTurns: { '2': 180 } }
+	expect(shownTurns(memory, 3, false)).toEqual([90, 270, 90])
+	expect(shownTurns(memory, 3, true)).toEqual([0, 0, 0])
 })

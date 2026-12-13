@@ -1,6 +1,9 @@
 import { formatCell, type CellPosition } from './address'
 import { linkLabel, pdfPartFromPaste, pdfPartTarget } from '../drawings/pdf-element'
 import { mountPdfPart } from '../pdf/embed/part'
+import { unescapeQuoted } from '../pdf/view/quote-text'
+import { holdsMaths } from './display'
+import { hasMarkdown } from './markdown-text'
 import { updateCells } from './edit'
 import { pdfPartDefinition, type CellData, type SheetChartData, type Spreadsheet } from './model'
 import { addChart, newChartId } from './sheet-charts'
@@ -20,6 +23,10 @@ import { addChart, newChartId } from './sheet-charts'
 	Pasting a PDF embed or a quote callout into a sheet makes them.
 
 	→ NOTE: a PDF part has no name, so `![[Budget#…]]` never names one (only charts can be embedded by name).
+	→ NOTE: a quote's words come escaped (*Copy quote*: `escapeQuoted`, so a PDF's `![](…)` can't load in a
+	  note). A cell draws its text as Markdown only when it looks like Markdown (`hasMarkdown`), so words that
+	  wouldn't go in as the PDF has them, without backslashes (`cellWords`); words that would stay escaped,
+	  whose backslashes the cell's Markdown reads away where it draws them as Markdown.
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
 	  cell's input, style and format only. Clearing a cell's contents drops its source with its words.
 */
@@ -43,13 +50,24 @@ export function quoteSourceOf(cell: Pick<CellData, 'input'> & { source?: unknown
 export type SheetPdfPaste = { kind: 'part'; link: string; width: number; height: number } | { kind: 'quote'; text: string; source: string }
 
 /**
+ * A quote's escaped words as a cell's input: as the PDF has them when the cell will draw them as written (no
+ * Markdown or maths in them), so no `\` shows and a search finds them; else as escaped, so an image or link in
+ * them can't act (where the cell draws them as Markdown, it reads the backslashes away).
+ */
+function cellWords(escaped: string): string {
+	const words = unescapeQuoted(escaped)
+	return hasMarkdown(words) || holdsMaths(words) ? escaped : words
+}
+
+/**
  * Reads pasted text that is one PDF embed (a region or page) or one quote callout with a source line.
- * A quote's lines are joined into one cell's text (paragraphs stay apart).
+ * A quote's lines are joined into one cell's text (paragraphs stay apart), its words unescaped where the cell
+ * shows them as written (`cellWords`).
  */
 export function sheetPdfPaste(text: string): SheetPdfPaste | null {
 	const part = pdfPartFromPaste(text)
 	if (!part) return null
-	if (part.type === 'quote') return { kind: 'quote', text: part.text.replace(/(?<!\n)\n(?!\n)/g, ' '), source: part.link }
+	if (part.type === 'quote') return { kind: 'quote', text: cellWords(part.text.replace(/(?<!\n)\n(?!\n)/g, ' ')), source: part.link }
 	return { kind: 'part', link: part.link, width: part.w, height: part.h }
 }
 

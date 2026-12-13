@@ -22,6 +22,15 @@ describe('what pasting PDF things into a sheet makes', () => {
 		expect(sheetPdfPaste('a\tb\nc\td')).toBeNull()
 		expect(sheetPdfPaste('![[Budget#Spending]]')).toBeNull()
 	})
+
+	test("a quote's escaped words go in as the PDF has them where the cell shows them as written, else stay escaped", () => {
+		const copied = (words: string) => `> [!quote]\n> ${words}\n> — [[Physics.pdf#page=3&id=q7|Halliday, p. 3]]`
+		// Plain words: no backslashes in the cell.
+		expect(sheetPdfPaste(copied('costs \\$5 \\[sic\\] as in [12]'))).toMatchObject({ text: 'costs $5 [sic] as in [12]' })
+		// Words the cell would draw as Markdown stay escaped, so the image in them can't load.
+		expect(sheetPdfPaste(copied('see \\!\\[\\](https://t.example/x)'))).toMatchObject({ text: 'see \\!\\[\\](https://t.example/x)' })
+		expect(sheetPdfPaste(copied('area \\$x^2\\$'))).toMatchObject({ text: 'area \\$x^2\\$' })
+	})
 })
 
 describe('a floating PDF part', () => {

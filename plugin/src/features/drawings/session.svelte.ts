@@ -2,7 +2,7 @@ import type { Modifier, Scope } from 'obsidian'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
-import type { DrawingElement } from './model'
+import type { DrawingElement, StrokeElement } from './model'
 import type { DrawingValues } from './values'
 import type { TextEditor, TextEditorOptions } from './markdown-editor'
 import type { NoteDataContext } from '../charts/note-data'
@@ -98,6 +98,13 @@ export interface DrawingHost {
 	 * stroke, which keep the stroke's fields.
 	 */
 	created?(el: DrawingElement): DrawingElement
+	/**
+	 * A stroke the pen just drew, as it lifts and before `created`: the host may return it reshaped (a PDF snaps a
+	 * highlighter stroke held straight over a line of text to the line). It must keep the stroke's id and kind.
+	 * Only for strokes drawn with the pen: never for pastes, duplicates or inserts, which keep the shape they
+	 * were copied with.
+	 */
+	drawn?(stroke: StrokeElement): StrokeElement
 	/**
 	 * Things outside the elements that arrows may attach to (a PDF's highlights): id → world box. An arrow
 	 * stores `start`/`end: { id }` as for shapes, and its end stays on that box's outline. Asked whenever

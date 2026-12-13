@@ -33,14 +33,14 @@ import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey } from './keys'
 import { KeyCapture } from './keys-capture'
-import { LineBoxes } from './line-snap'
+import { drawnStroke, LineBoxes } from './line-snap'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
-import { loadMemory, onModeChosen, pageMode, pageTurnsFor, saveMemory, turnedPage, type PdfViewMemory } from './view-memory'
+import { loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
 
 /*
@@ -201,7 +201,8 @@ export class PdfEditor extends Component {
 				return opened()?.layer.paperAt(x, y) ?? null
 			},
 			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
-			created: (el) => this.#bridge.created(opened(), this.plugin.settings.data.pdf.snapToLines ? this.#lines.snap(opened(), el) : el),
+			drawn: (stroke) => drawnStroke(this.plugin.settings.data.pdf, this.#lines, opened(), stroke),
+			created: (el) => this.#bridge.created(opened(), el),
 			attachTargets: () => {
 				// (Read so arrows are routed again when the pages move or the highlights change.)
 				void this.#controls.paper
@@ -753,12 +754,9 @@ export class PdfEditor extends Component {
 		return this.#memory?.rotation ?? 0
 	}
 
-	/**
-	 * Each page's turn as shown (index 0 = page 1): every page's, and its own (`view-memory.ts`). None in an
-	 * embed, as for the view's turn: its picture shows the pages upright, so editing it in place mustn't turn them.
-	 */
+	/** Each page's turn as shown (index 0 = page 1): the view memory's, none in an embed (`shownTurns`). */
 	#turns(): number[] {
-		return pageTurnsFor(this.options.embed ? null : this.#memory, this.#opened.current?.geometries.length ?? 0)
+		return shownTurns(this.#memory, this.#opened.current?.geometries.length ?? 0, !!this.options.embed)
 	}
 
 	/** *Room to write*: the companion note's, else this device's until the PDF has a note. */
