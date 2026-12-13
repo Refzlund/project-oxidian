@@ -106,6 +106,14 @@ describe('placing a comment (mutant: the point stored from the wrong corner, or 
 		expect(note.writes).toEqual([])
 	})
 
+	test('placing a draft puts the Comment tool down, so the next click selects again (mutant: the tool stays armed)', () => {
+		const { host, asked, session } = setUp()
+		session.commentTool = true
+		host.commentAt({ row: 1, col: 1 }, { x: 90, y: 4 })
+		expect(asked.drafts).toHaveLength(1)
+		expect(session.commentTool).toBe(false)
+	})
+
 	test('on the whole cell: no edges, pointed at the top-right corner', () => {
 		const { host, asked } = setUp()
 		host.commentAt({ row: 0, col: 0 }, null)

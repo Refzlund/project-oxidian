@@ -174,6 +174,8 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 		const draft: Draft = { at: screen, spot }
 		const picking = this.#picking
 		this.#picking = null
+		// (Placed, the tool goes back to Select, so the next click selects rather than starting another thread.)
+		this.#deps.session().setTool?.('select')
 		if (picking) picking(draft)
 		else this.#deps.ui.draft(this, draft)
 	}

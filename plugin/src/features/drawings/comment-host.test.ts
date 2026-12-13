@@ -113,6 +113,16 @@ describe('a drawing as a comments host', () => {
 		expect(drafts).toHaveLength(1)
 	})
 
+	test('placing a draft, or a thread placed again, puts the tool back to Select (mutant: the Comment tool stays)', async () => {
+		const { host, calls } = setup()
+		host.place({ x: 1, y: 2 }, { x: 10, y: 20 })
+		expect(calls).toEqual(['tool select'])
+		const picked = host.pick()
+		host.place({ x: 3, y: 4 }, { x: 30, y: 40 })
+		await picked
+		expect(calls).toEqual(['tool select', 'tool comment', 'tool select'])
+	})
+
 	test('a new thread adds its pin through the editor and its lines in the same save', async () => {
 		const { host, calls, pins, state } = setup()
 		await host.write({ section: (text) => [{ from: text.length, to: text.length, insert: 'x' }], anchor: { kind: 'add', thread: 'newthrd1', draft: { at: { x: 0, y: 0 }, spot: { x: 7, y: 8, on: { id: 'r', fx: 0.5, fy: 0.5 } } } }, undoable: true })
@@ -172,6 +182,18 @@ describe('a drawing as a comments host', () => {
 		const { host, calls } = setup()
 		host.movePin('a', { x: 3, y: 4 })
 		expect(calls).toEqual(['move a 3,4'])
+	})
+
+	test('a dropped pin is moved through the editor (an undo step, saved as any edit); outside editing nothing moves', () => {
+		const { host, calls, session, state } = setup()
+		const before = state.text
+		host.movePin('t1aaaaaa', { x: 30, y: 40 })
+		// (The editor's own save path writes the moved pin: no comments-section write, so the thread's lines stay.)
+		expect(calls).toEqual(['move t1aaaaaa 30,40'])
+		expect(state.text).toBe(before)
+		session.pins = null
+		host.movePin('t1aaaaaa', { x: 50, y: 60 })
+		expect(calls).toEqual(['move t1aaaaaa 30,40'])
 	})
 
 	test('copies of pins write their threads’ lines; the clipboard’s lines when given', async () => {

@@ -137,7 +137,7 @@ export interface DrawingHost {
 	 */
 	overlay?: DrawingOverlay
 	/**
-	 * The drawing's comments (`comment-host.ts`): the Comment tool (Q), Shift+C, pins kept through copies and
+	 * The drawing's comments (`comment-host.ts`): the Comment tool (C), Shift+C, pins kept through copies and
 	 * pastes. Without it there is no Comment tool, and copies leave pins behind.
 	 */
 	comments?: DrawingComments
