@@ -64,7 +64,7 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { formatCell } from './address'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { endsInsideCodeFence } from '@oxidian/comments/section'
-import { noteReadOnly, writeNoteComments } from '../drawings/note-comments'
+import { noteEditorRefusal, writeNoteComments } from '../drawings/note-comments'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -243,7 +243,7 @@ export class InlineSheet {
 			cannotWrite: () => {
 				// (A comments section written inside a code block left open would be read by nobody.)
 				if (endsInsideCodeFence(this.#noteText)) return "This note ends inside a code block that is never closed, so comments can't be saved here."
-				return noteReadOnly(this.plugin.app, this.source.path)
+				return noteEditorRefusal(this.plugin.app, this.source.path)
 			},
 			write: (change) => this.#writeComments(change),
 			notify: (message) => new Notice(`Oxidian: ${message}`)

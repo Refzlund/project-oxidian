@@ -3,6 +3,7 @@ import { MarkdownView, type App } from 'obsidian'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
 import type OxidianPlugin from '../../main'
 import { writeToEditor } from '../comments/hosts/note-host'
+import { noteStateRefusal } from '../comments/hosts/note-refusal'
 import { writeUntrackedTo } from '../sync/editor-binding'
 
 /*
@@ -23,9 +24,6 @@ import { writeUntrackedTo } from '../sync/editor-binding'
 	  on a note open in an editor reaches it as Obsidian's own external change, an undoable one again.
 */
 
-/** NoteHost's refusal for a read-only note (a share this person may only read), in the same words. */
-export const readOnlyNote = 'This note is read-only.'
-
 /** What writing into a note needs from the plugin: its app, and sync's bound editors when sync runs. */
 export type NoteCommentsPlugin = Pick<OxidianPlugin, 'app'> & { sync?: Pick<OxidianPlugin['sync'], 'bindings'> | null }
 
@@ -41,11 +39,13 @@ export function noteEditorOf(app: App, path: string): EditorView | null {
 }
 
 /**
- * @description Why comments can't be written into the note at `path` because of who may edit it: its editor is
- *   read-only (sync binds a share this person may only read that way, as the note host refuses), or null.
+ * @description Why comments can't be written into the note at `path` as its open editor has it, in the note
+ *   host's own words (`noteStateRefusal`): read-only (sync binds a share this person may only read that way),
+ *   or ending inside an unclosed code block. Null when it can, or no editor shows it.
  */
-export function noteReadOnly(app: App, path: string): string | null {
-	return noteEditorOf(app, path)?.state.readOnly ? readOnlyNote : null
+export function noteEditorRefusal(app: App, path: string): string | null {
+	const cm = noteEditorOf(app, path)
+	return cm ? noteStateRefusal(cm.state) : null
 }
 
 /**
@@ -53,13 +53,14 @@ export function noteReadOnly(app: App, path: string): string | null {
  *   editor when there is one (`writeToEditor`, as a write that is not undoable), on disk otherwise.
  * @param section - the section edits, worked out against the note's text when they are applied
  * @returns the note's text afterwards
- * @throws when the note is read-only, or can't be found (nothing is written then)
+ * @throws when its editor refuses (`noteEditorRefusal`), or the note can't be found (nothing is written then)
  */
 export async function writeNoteComments(plugin: NoteCommentsPlugin, path: string, section: (text: string) => readonly Edit[]): Promise<string> {
 	const { app } = plugin
 	const cm = noteEditorOf(app, path)
 	if (cm) {
-		if (cm.state.readOnly) throw new Error(readOnlyNote)
+		const refusal = noteStateRefusal(cm.state)
+		if (refusal) throw new Error(refusal)
 		const bindings = plugin.sync?.bindings
 		writeToEditor(cm, { section, undoable: false }, {
 			writeUntracked: (view, edits) => (bindings ? bindings.writeUntracked(view, edits) : writeUntrackedTo(view, null, edits)),

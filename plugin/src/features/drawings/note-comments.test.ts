@@ -50,7 +50,9 @@ const Y = await import('yjs')
 const { Awareness } = await import('y-protocols/awareness')
 const { yCollab } = await import('y-codemirror.next')
 const { writeUntrackedTo } = await import('../sync/editor-binding')
-const { noteReadOnly, readOnlyNote, writeNoteComments } = await import('./note-comments')
+const { noteEditorRefusal, writeNoteComments } = await import('./note-comments')
+/** The note host's refusal for a read-only note (`noteStateRefusal`). */
+const readOnlyNote = 'This note is read-only.'
 type View = InstanceType<typeof EditorView>
 
 const me = { by: 'p1', name: 'Ada' }
@@ -163,7 +165,7 @@ describe('a read-only note (mutant: a share this person may only read taking com
 		const view = new EditorView({ state: EditorState.create({ doc: NOTE, extensions: [history(), EditorState.readOnly.of(true)] }), parent: window.document.body as unknown as HTMLElement })
 		const { plugin, disk } = pluginWith(view)
 		const { app } = plugin as unknown as { app: never }
-		expect(noteReadOnly(app, 'Plan.md')).toBe(readOnlyNote)
+		expect(noteEditorRefusal(app, 'Plan.md')).toBe(readOnlyNote)
 		await expect(writeNoteComments(plugin, 'Plan.md', newThread('First').section)).rejects.toThrow(readOnlyNote)
 		expect(view.state.doc.toString()).toBe(NOTE)
 		expect(disk.writes).toBe(0)
@@ -172,8 +174,8 @@ describe('a read-only note (mutant: a share this person may only read taking com
 
 	test('an editable note open, or none open: nothing refuses', () => {
 		const view = new EditorView({ state: EditorState.create({ doc: NOTE }), parent: window.document.body as unknown as HTMLElement })
-		expect(noteReadOnly((pluginWith(view).plugin as unknown as { app: never }).app, 'Plan.md')).toBeNull()
-		expect(noteReadOnly((pluginWith(null).plugin as unknown as { app: never }).app, 'Plan.md')).toBeNull()
+		expect(noteEditorRefusal((pluginWith(view).plugin as unknown as { app: never }).app, 'Plan.md')).toBeNull()
+		expect(noteEditorRefusal((pluginWith(null).plugin as unknown as { app: never }).app, 'Plan.md')).toBeNull()
 		view.destroy()
 	})
 })

@@ -23,7 +23,7 @@ import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
-import { noteReadOnly, writeNoteComments } from './note-comments'
+import { noteEditorRefusal, writeNoteComments } from './note-comments'
 
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
@@ -408,7 +408,7 @@ export class DrawingEmbed extends Component {
 							// (`writeDrawingNote` drops everything after an unclosed block, the comments section with it.)
 							if (findDrawingBlocks(this.#text)[0]?.closed === false) return unclosedBlockReason('drawing')
 							if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
-							return noteReadOnly(app, this.file.path)
+							return noteEditorRefusal(app, this.file.path)
 						},
 						// Through the drawing note's editor when it is also open as Markdown, outside its undo (`note-comments.ts`).
 						write: async (section) => {
@@ -492,7 +492,7 @@ export class BlockDrawing extends MarkdownRenderChild {
 				cannotWrite: () => {
 					if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
 					if (!this.#locate(this.#text)) return 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
-					return noteReadOnly(plugin.app, ctx.sourcePath)
+					return noteEditorRefusal(plugin.app, ctx.sourcePath)
 				},
 				// Through the note's open editor outside its undo, or on disk (`note-comments.ts`).
 				write: async (section) => {
