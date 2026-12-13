@@ -147,7 +147,7 @@ describe('Reading view', () => {
 	test('a code-block answer goes at its own line, also when an earlier line reads the same and has none', () => {
 		const note = '```\n\\$k * 2 =\n$k = 3\n\\$k * 2 =\n```'
 		expect(render(note, 0, '<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =\n</code></pre>', 4)).toBe(
-			'<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =<span class="oxidian-answer"> 6</span>\n</code></pre>'
+			'<pre><code>\\$k * 2 =<span class="oxidian-answer oxidian-answer--notice" aria-label="$k is not assigned above this line"> ?</span>\n$k = 3\n\\$k * 2 =<span class="oxidian-answer"> 6</span>\n</code></pre>'
 		)
 		// A block without answers, or with a language, before it is passed by.
 		const two = '```js\nx = 2 + 2 =\n```\n```\nx = 2 + 2 =\n```'

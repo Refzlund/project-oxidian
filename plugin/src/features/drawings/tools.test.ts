@@ -48,7 +48,7 @@ describe("the editor's tool keys and a host's", () => {
 		expect(toolForKey('f', host, [])).toBe('frame')
 		expect(toolForKey('f', host, ['frame'])).toBe('region')
 		expect(toolForKey('n', host, ['mindmap'])).toBeNull()
-		expect(toolForKey('w', host, [])).toBeNull()
+		expect(toolForKey('z', host, [])).toBeNull()
 	})
 })
 
@@ -60,7 +60,7 @@ describe("the bottom bar with a host's tools", () => {
 			{ group: 'shapes', label: 'Shapes', tools: ['rectangle', 'ellipse', 'diamond', 'line', 'chart', 'plot'] },
 			{ tool: 'arrow' },
 			{ tool: 'mindmap' },
-			{ group: 'text', label: 'Text, tables, images and icons', tools: ['text', 'table', 'image', 'icon'] },
+			{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 			{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
 			{ tool: 'frame' },
 			// (Added with comments in drawings; hidden where the host shows none.)
@@ -71,7 +71,7 @@ describe("the bottom bar with a host's tools", () => {
 		// And the keys, as they were.
 		expect(Object.fromEntries(tools.map((t) => [t.id, t.key]))).toEqual({
 			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'c', plot: 'y', arrow: 'a', line: 'l',
-			mindmap: 'n', text: 't', table: 'g', image: 'i', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'q'
+			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'q'
 		})
 		// (Without comments the bar is exactly the one before them.)
 		expect(toolbarWith([], ['comment'])).toEqual(before.slice(0, -1))

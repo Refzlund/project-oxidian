@@ -16,6 +16,15 @@ describe('copied elements as Markdown', () => {
 		expect(elementsAsMarkdown([image], links)).toBe('![[People/Avatars/Arthur Refslund.png]]')
 	})
 
+	test('an embed pastes as the same embed in a note (a video too), or as its web address', () => {
+		expect(elementsAsMarkdown([box('n', { type: 'embed', src: 'Plans#^a1b2' })], links)).toBe('![[Plans#^a1b2]]')
+		expect(elementsAsMarkdown([box('w', { type: 'embed', src: 'https://youtu.be/dQw4w9WgXcQ' })], links)).toBe('![](https://youtu.be/dQw4w9WgXcQ)')
+		expect(elementsAsMarkdown([box('c', { type: 'embed', src: 'Plans', caption: 'Our plan' })], links)).toBe('![[Plans|Our plan]]')
+		// A site a note can't embed is written as its link.
+		expect(elementsAsMarkdown([box('v', { type: 'embed', src: 'https://vimeo.com/1', caption: 'Talk' })], links)).toBe('[Talk](https://vimeo.com/1)')
+		expect(elementsAsMarkdown([box('p', { type: 'embed', src: 'https://pinterest.com/pin/1' })], links)).toBe('https://pinterest.com/pin/1')
+	})
+
 	test('texts, labels, tables and line labels keep their Markdown; emoji icons are the emoji', () => {
 		const table = '| A | B |\n| --- | --- |\n| 1 | 2 |'
 		const line: PathElement = { id: 'l', type: 'arrow', x: 0, y: 300, w: 100, h: 0, points: [[0, 0], [100, 0]], text: 'leads to' }

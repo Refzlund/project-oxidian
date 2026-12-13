@@ -19,7 +19,8 @@ import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } f
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
 import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
-import { draggedImages, imageUrl, pickImage, saveImage } from './media'
+import { draggedImages, draggedNotes, imageUrl, pickImage, saveImage } from './media'
+import { askMermaid, askName, askWebAddress, pickEmbedTarget, renderVaultEmbed } from './embed-host'
 import { pickIcon } from './icon-picker'
 import { chartContextFor, findSheetChart } from './chart-host'
 
@@ -59,7 +60,7 @@ export class DrawingView extends TextFileView {
 		super(leaf)
 		this.#session = new DrawingSession(
 			{
-				renderText: (el, text, id) => renderDrawingText(this.app, plugin, service, el, text, id, this.file?.path ?? '', this.#session.values),
+				renderText: (el, text, id, edit) => renderDrawingText(this.app, plugin, service, el, text, id, this.file?.path ?? '', this.#session.values, edit),
 				createTextEditor: (el, options) => createTextEditor(this.app, el, { ...options, sourcePath: this.file?.path ?? '' }),
 				plainFieldTyping: (before, typed) => plainFieldTyping(before, typed, typingRulesOf(plugin.settings.data)),
 				imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? ''),
@@ -67,6 +68,16 @@ export class DrawingView extends TextFileView {
 				pickImage: () => pickImage(this.app),
 				pickIcon: () => pickIcon(this.app),
 				draggedImages: () => draggedImages(this.app),
+				draggedNotes: () => draggedNotes(this.app, this.file?.path ?? ''),
+				renderEmbed: (el, link) => renderVaultEmbed(this.app, el, link, this.file?.path ?? ''),
+				pickEmbed: () => pickEmbedTarget(this.app, this.file?.path ?? ''),
+				askWebAddress: (initial) => askWebAddress(this.app, initial),
+				askMermaid: (initial) => askMermaid(this.app, initial),
+				askName: (title, initial, options) => askName(this.app, title, initial, options),
+				saveBrushes: (brushes) => {
+					plugin.settings.data.drawings.brushes = brushes
+					plugin.settings.changed()
+				},
 				sheetChart: (note, name) => findSheetChart(this.app, note, name, this.file?.path ?? ''),
 				openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 				embedLink: (path) => embedLink(this.app, path, this.file?.path ?? ''),

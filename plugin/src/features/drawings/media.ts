@@ -63,3 +63,15 @@ export function draggedImages(app: App): string[] {
 	const files = drag?.type === 'file' ? [drag.file] : drag?.type === 'files' ? (drag.files ?? []) : []
 	return files.filter((f): f is TFile => f instanceof TFile && isImagePath(f.path)).map((f) => f.path)
 }
+
+/**
+ * The notes (and spreadsheet notes) being dragged from Obsidian's file list, as links written as this
+ * vault writes them from `sourcePath`; empty when none are (or only other files are).
+ */
+export function draggedNotes(app: App, sourcePath: string): string[] {
+	const drag = (app as unknown as { dragManager?: { draggable?: { type?: string; file?: unknown; files?: unknown[] } | null } }).dragManager?.draggable
+	const files = drag?.type === 'file' ? [drag.file] : drag?.type === 'files' ? (drag.files ?? []) : []
+	return files
+		.filter((f): f is TFile => f instanceof TFile && f.extension === 'md' && f.path !== sourcePath)
+		.map((f) => app.metadataCache.fileToLinktext(f, sourcePath, true))
+}

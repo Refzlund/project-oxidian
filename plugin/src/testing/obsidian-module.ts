@@ -60,6 +60,7 @@ mock.module('obsidian', () => ({
 	Setting: Inert,
 	setIcon: () => {},
 	stringifyYaml: (value: unknown) => JSON.stringify(value),
+	SuggestModal: Inert,
 	TextFileView: Inert,
 	TFile: Inert,
 	TFolder: Inert

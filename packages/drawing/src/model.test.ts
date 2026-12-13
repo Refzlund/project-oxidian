@@ -26,11 +26,11 @@ describe('PDF parts in drawings', () => {
 
 	test('the element kinds are the ones drawings had, the two PDF parts and comment pins; an unknown kind is refused', () => {
 		// (Written out: a kind dropped from the list would turn every element of it into a broken line.)
-		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'pdf', 'quote', 'line', 'arrow', 'stroke', 'comment']);
+		expect([...elementTypes]).toEqual(['rectangle', 'ellipse', 'diamond', 'frame', 'text', 'image', 'icon', 'chart', 'plot', 'embed', 'pdf', 'quote', 'line', 'arrow', 'stroke', 'comment']);
 		for (const type of elementTypes) {
 			// (A pin has no size and belongs to a thread.)
 			const size = type === 'comment' ? { w: 0, h: 0, thread: 'k3a9x2m1' } : { w: 1, h: 1 };
-			const el = { id: 'e', type, x: 0, y: 0, ...size, points: [[0, 0]], plot: '', chart: {}, link: '', text: '' };
+			const el = { id: 'e', type, x: 0, y: 0, ...size, points: [[0, 0]], plot: '', chart: {}, src: '', link: '', text: '' };
 			expect(isElement(el)).toBe(true);
 		}
 		expect(isElement({ ...region, type: 'pdf-page' })).toBe(false);

@@ -3,6 +3,7 @@ import { plotBlock } from '../plots/plot-source'
 import { canvasElements, commentsFromClipboard, fromClipboard, insideFrame, toClipboard, type ClipboardComments } from './edit'
 import { boundsOf, contains } from './geometry'
 import { withoutFormatting } from './format'
+import { embedMarkdown, isWebSrc } from './embed'
 import { isEmoji } from './icon-search'
 import { mindOf, mindTrees, type MindTree } from './mindmap'
 import { isChart, isPath, isPlot, isStroke, type BoxElement, type DrawingElement } from './model'
@@ -93,6 +94,15 @@ function elementMarkdown(el: DrawingElement, links: MarkdownLinks): string {
 	if (isChart(el)) return chartBlock(el.chart)
 	if (isPlot(el)) return typeof el.plot === 'string' ? plotBlock(el.plot) : ''
 	if (el.type === 'image') return typeof el.src === 'string' && el.src ? links.embed(el.src) : ''
+	// An embed: its note or block embedded the same way (`![[Note#^id|caption]]`); a video Obsidian embeds in
+	// notes too as `![caption](url)`; any other site as its link (a note would draw `![](…)` as a broken picture).
+	if (el.type === 'embed') {
+		if (typeof el.src !== 'string' || !el.src) return ''
+		const embed = { src: el.src, caption: typeof el.caption === 'string' ? el.caption : undefined }
+		if (!isWebSrc(el.src) || notesEmbed(el.src)) return embedMarkdown(embed)
+		const caption = embed.caption?.replace(/[\[\]\n]/g, ' ').trim()
+		return caption ? `[${caption}](${el.src.trim()})` : el.src.trim()
+	}
 	if (el.type === 'icon') return typeof el.icon === 'string' && isEmoji(el.icon) ? el.icon : ''
 	// A frame here wasn't embedded (no name, or no note to embed it from): its contents are written instead.
 	if (el.type === 'frame') return ''
@@ -186,3 +196,14 @@ export function keptByPaste(comments: ClipboardComments, anchored: ReadonlySet<s
 
 /** Text with `\r\n` (and lone `\r`) line endings as `\n`, and no line breaks at the end. */
 const evenLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+
+/** Web addresses a note embeds itself when written `![](url)`: YouTube's and X's (Obsidian 1.15). */
+function notesEmbed(src: string): boolean {
+	try {
+		const host = new URL(src.trim()).hostname.replace(/^(www|m)\./, '')
+		return ['youtube.com', 'youtu.be', 'twitter.com', 'x.com'].includes(host)
+	} catch {
+		// (Recovered: an address the browser can't read isn't one a note would embed.)
+		return false
+	}
+}

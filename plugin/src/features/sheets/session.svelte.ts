@@ -159,6 +159,8 @@ export interface EditState {
 	completion?: { text: string; entry: string } | null
 	/** Typed in a maths field from now until the edit ends (`math-cell.ts`): the cell's input is one formula, `$…$`. */
 	maths?: boolean
+	/** A maths palette pick that started the edit (`math-cell.ts`, `startWithPick`): the maths field takes it as it opens, once (`takePick`). */
+	pick?: string
 }
 
 /** What was copied, kept beside the clipboard so pasting it again keeps formulas and styles. */
@@ -565,9 +567,10 @@ export class SheetSession {
 
 	/**
 	 * Starts typing in the active cell: `text` replaces what it holds (a key typed on the grid), or
-	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar).
+	 * without it the cell's own input is edited in place (F2, a double-click, the formula bar). `pick`: a
+	 * maths palette pick the edit starts with (`math-cell.ts`, `startWithPick`).
 	 */
-	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number } = {}) {
+	startEdit(options: { text?: string; place?: 'cell' | 'bar'; caret?: number; pick?: string } = {}) {
 		const { row, col } = this.selection.active
 		// (A spilled cell shows its value: leaving it unchanged mustn't write that value into it.)
 		const shown = this.inputText(row, col)
@@ -585,8 +588,18 @@ export class SheetSession {
 			caret,
 			caretEnd: caret,
 			picked: null,
-			point: null
+			point: null,
+			...(options.pick === undefined ? {} : { pick: options.pick })
 		}
+	}
+
+	/** The maths palette pick the edit started with, once: the maths field takes it as it opens (`MathCellEditor.svelte`). */
+	takePick(): string | null {
+		const editing = this.editing
+		if (editing?.pick === undefined) return null
+		const { pick, ...rest } = editing
+		this.editing = rest
+		return pick
 	}
 
 	/** The editor's text or caret changed. Typing ends any picking (the next pick goes at the caret). */

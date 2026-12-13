@@ -1,6 +1,7 @@
 import { pictureStyles, type PictureStyle } from '../features/image-properties/parse'
 import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, mindSpacings, nodeStyles, type BranchStyle, type CenterStyle, type MindColors, type MindLayout, type MindSpacing, type NodeStyle } from '../features/drawings/mindmap'
 import { colorNames, opacityLevels } from '../shared/colors'
+import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 
@@ -48,6 +49,8 @@ export interface MathSettings {
 	currencyRates: boolean
 	/** When an answer is drawn as typeset maths: only when that reads better, always, or never (`variables/typeset.ts`). */
 	typesetAnswers: TypesetMode
+	/** Where "Open maths examples" wrote its note (`variables/examples-note.ts`); '' before it first did. Not shown in settings. */
+	examplesNote: string
 }
 
 export const mapTargets = ['split', 'sidebar', 'browser'] as const
@@ -129,6 +132,8 @@ export interface DrawingsSettings {
 	mindLineColour: string
 	/** And its opacity, in percent: one of `opacityLevels`. */
 	mindLineOpacity: number
+	/** The person's own brushes, picked from the pen's style menu (`drawings/brushes.ts`). */
+	brushes: SavedBrush[]
 }
 
 export interface SpreadsheetsSettings {
@@ -285,7 +290,8 @@ export const defaultSettings: OxidianSettings = {
 		palette: false,
 		// Nothing is fetched until a note converts a currency.
 		currencyRates: true,
-		typesetAnswers: 'needed'
+		typesetAnswers: 'needed',
+		examplesNote: ''
 	},
 	variables: {
 		enabled: true,
@@ -351,7 +357,8 @@ export const defaultSettings: OxidianSettings = {
 		mindColours: defaultLook.colors,
 		// (The text colour at 40%: `singleColour`, as a name and an opacity.)
 		mindLineColour: 'default',
-		mindLineOpacity: 40
+		mindLineOpacity: 40,
+		brushes: []
 	},
 	spreadsheets: {
 		enabled: true,
@@ -408,17 +415,21 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		}),
 		wysiwyg: section(data.wysiwyg, defaultSettings.wysiwyg),
 		textStyles: section(data.textStyles, defaultSettings.textStyles),
-		drawings: section(data.drawings, defaultSettings.drawings, {
-			gridSize: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 4 && v <= 200,
-			mindLayout: oneOf(mindLayouts),
-			mindBranch: oneOf(branchStyles),
-			mindIdeas: oneOf(nodeStyles),
-			mindCentre: oneOf(centerStyles),
-			mindSpacing: oneOf(mindSpacings),
-			mindColours: oneOf(mindColorModes),
-			mindLineColour: oneOf(colorNames),
-			mindLineOpacity: oneOf(opacityLevels)
-		}),
+		drawings: {
+			...section(data.drawings, defaultSettings.drawings, {
+				gridSize: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 4 && v <= 200,
+				mindLayout: oneOf(mindLayouts),
+				mindBranch: oneOf(branchStyles),
+				mindIdeas: oneOf(nodeStyles),
+				mindCentre: oneOf(centerStyles),
+				mindSpacing: oneOf(mindSpacings),
+				mindColours: oneOf(mindColorModes),
+				mindLineColour: oneOf(colorNames),
+				mindLineOpacity: oneOf(opacityLevels)
+			}),
+			// (Each brush checked on its own: one a newer version wrote doesn't lose the others.)
+			brushes: savedBrushesOf(isRecord(data.drawings) ? data.drawings.brushes : undefined)
+		},
 		spreadsheets: section(data.spreadsheets, defaultSettings.spreadsheets, {
 			embedRows: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 3 && v <= 200
 		}),

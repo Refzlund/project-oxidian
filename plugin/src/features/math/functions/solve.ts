@@ -31,6 +31,7 @@ import { exactToNumber } from '../kinds/exact'
 import { jobValue } from '../job-function'
 import type { SymNode } from '../symbolic/node'
 import { interval, isRich, type Scalar } from '../value'
+import { argumentBinder } from './formula-of'
 import { readsList, solveForList } from './solve-for-list'
 import { expressionArgument, unknownArgument } from './symbolic'
 
@@ -47,12 +48,12 @@ function sidesArgument(node: Node, bind: Binder): [SymNode, SymNode] | CellError
 	return isCellError(right) ? right : [left, right]
 }
 
-/** The unknowns of `{$a, $b}` (or one `$a`), in order, or an error: each a `$name` nothing assigns, none twice. */
-function unknownsArgument(node: Node, bind: Binder): string[] | CellError {
+/** The unknowns of `{$a, $b}` (or one `$a`), in order, or an error: each a `$name`, none twice. */
+function unknownsArgument(node: Node): string[] | CellError {
 	const written = node.type === 'array' ? node.rows.flat() : [node]
 	const names: string[] = []
 	for (const element of written) {
-		const name = unknownArgument(element, bind, 'SOLVE')
+		const name = unknownArgument(element, 'SOLVE')
 		if (isCellError(name)) return name
 		if (names.includes(name)) return err('#VALUE!', `SOLVE is given $${name} twice.`)
 		names.push(name)
@@ -61,10 +62,13 @@ function unknownsArgument(node: Node, bind: Binder): string[] | CellError {
 }
 
 /** SOLVE: every solution of an equation, an inequality or a system (see the header). */
-function solve([target, unknown]: Node[], bind: Binder): Value {
+function solve(args: Node[], outer: Binder): Value {
+	const [target, unknown] = args
+	// The unknowns are SOLVE's own in what it solves, whatever the note assigns (`argumentBinder`).
+	const bind = argumentBinder({ name: 'SOLVE', args }, 0, outer)
 	if (target.type === 'array') return solveSystem(target.rows.flat(), unknown, bind)
 	if (unknown.type === 'array') return err('#VALUE!', 'SOLVE takes one unknown for one equation; give a list of equations to solve for several.')
-	const name = unknownArgument(unknown, bind, 'SOLVE')
+	const name = unknownArgument(unknown, 'SOLVE')
 	if (isCellError(name)) return name
 
 	if (target.type === 'binary' && inequalities.has(target.op)) {
@@ -82,7 +86,7 @@ function solve([target, unknown]: Node[], bind: Binder): Value {
 
 /** SOLVE of a system: its equations (each `==`, or an expression that is 0) for the unknowns listed. */
 function solveSystem(written: Node[], unknown: Node, bind: Binder): Value {
-	const names = unknownsArgument(unknown, bind)
+	const names = unknownsArgument(unknown)
 	if (isCellError(names)) return names
 	const equations: [SymNode, SymNode][] = []
 	for (const node of written) {

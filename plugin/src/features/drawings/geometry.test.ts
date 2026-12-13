@@ -18,6 +18,8 @@ describe('hit testing', () => {
 		expect(hits(rect({ type: 'image', src: 'a.png' }), { x: 50, y: 25 })).toBe(true)
 		expect(hits(rect({ type: 'image', src: 'a.png' }), { x: 150, y: 25 })).toBe(false)
 		expect(hits(rect({ type: 'icon', icon: 'lucide-star' }), { x: 50, y: 25 })).toBe(true)
+		// (An embed draws no outline to pick it by: its whole box is it.)
+		expect(hits(rect({ type: 'embed', src: 'Note' }), { x: 50, y: 25 })).toBe(true)
 	})
 
 	test('ellipses and diamonds use their real outline', () => {
