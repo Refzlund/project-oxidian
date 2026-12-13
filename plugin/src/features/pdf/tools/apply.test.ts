@@ -22,6 +22,7 @@ mock.module('obsidian', () => ({
 const { applyInPlace, retireOriginal, saveNewPdf } = await import('./apply')
 const engine = await import('./engine')
 const { sha256Hex } = await import('./vault-io')
+const { setOnDemandFiles } = await import('../store/on-demand')
 
 /** A companion note with bookmarks on pages 1–3, made against the PDF with SHA `sha`. */
 function companionNote(sha: string): string {
@@ -211,6 +212,26 @@ describe('retiring an original after a split', () => {
 			{ path: 'Paper.pdf', system: true }
 		])
 		expect(v.record.fileManagerTrash).toEqual([])
+	})
+
+	test('kept out of the trash while a note sync keeps on demand wasn’t checked, since its links would point at it', async () => {
+		const v = fakeApp({ 'Paper.pdf': new Uint8Array([1]), 'Paper (part 1).pdf': new Uint8Array([2]), 'Notes/Held.md': '---\ntags: reading\n---\n' })
+		// Offline: the held note can't be downloaded, so whatever it links stays unchecked.
+		setOnDemandFiles(() => ({
+			placeholderOf: (path: string) => (path === 'Notes/Held.md' ? { size: 1 } : null),
+			downloadNow: async () => false,
+			markUsed: async () => {},
+			connected: false,
+			events: { on: () => () => {} }
+		}))
+		try {
+			const { followed, retired } = await retireOriginal(v.app as never, v.file('Paper.pdf') as never, [1], ['Paper (part 1).pdf'])
+			expect(followed.unchecked).toEqual(['Notes/Held.md'])
+			expect(retired).toBe(false)
+			expect(v.record.trashedFiles).toEqual([])
+		} finally {
+			setOnDemandFiles(() => null)
+		}
 	})
 
 	test('never deleted outright: with Obsidian set to delete permanently, they go to the vault’s trash', async () => {

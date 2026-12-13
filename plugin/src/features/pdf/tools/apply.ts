@@ -153,7 +153,8 @@ async function carriedCompanion(app: App, plan: CompanionPlan, facts: PdfFacts):
  * @param newFiles - for each of its pages, the vault path of the file it went to
  * @param map - for each of its pages, its page number in that file
  * @returns what following the links did, and whether the original went to the trash: it is kept when
- *   links somewhere couldn't be checked, since they would point at a file that is gone
+ *   links somewhere couldn't be checked, or notes kept on demand weren't (`FollowResult.unchecked`),
+ *   since their links would point at a file that is gone
  * @throws NotesNotHere, before anything is done, when a note of it is only sync's placeholder here
  */
 export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<{ followed: FollowResult; retired: boolean }> {
@@ -162,7 +163,7 @@ export async function retireOriginal(app: App, original: TFile, map: PageMap, ne
 	if (standIns.length) throw new NotesNotHere(standIns.map((note) => note.name))
 	const wholeFile = newFiles.find((path): path is string => !!path)
 	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, { undo: false })
-	if (followed.failed.length) return { followed, retired: false }
+	if (followed.failed.length || followed.unchecked.length) return { followed, retired: false }
 	// The notes first (a big one is in parts): the PDF's own deletion would otherwise ask whether to delete them too.
 	for (const note of companionFiles(app.vault, original.path).values()) await moveToTrash(app, note)
 	await moveToTrash(app, original)
