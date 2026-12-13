@@ -32,7 +32,7 @@ import { SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { offerSelfUpdates } from './self-update'
-import { desktopPorts, removeSetupBackup } from './setup-backup'
+import { desktopPorts, removeSetupBackup, type SetupBackupPorts } from './setup-backup'
 import { OnDemand } from './on-demand'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
@@ -47,6 +47,8 @@ export class SyncController {
 	sharing: SharingFeature | null = null
 	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
 	onDemand: OnDemand | null = null
+	/** What removing setup's copy of localStorage goes through, or null off the desktop (see setup-backup.ts). Tests replace it. */
+	setupBackupPorts: () => SetupBackupPorts | null = () => (Platform.isDesktopApp ? desktopPorts() : null)
 	state: SyncState = 'off'
 	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
@@ -147,11 +149,9 @@ export class SyncController {
 			this.emit()
 		})
 		app.workspace.onLayoutReady(() => {
-			// Before joining: a device record here now was saved in an earlier session, so Obsidian's localStorage
-			// opened whole and setup's copy of it can go (see setup-backup.ts).
-			if (Platform.isDesktopApp && this.device) {
-				removeSetupBackup(desktopPorts()).catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
-			}
+			// Setup's copy of Obsidian's localStorage goes once setup's own item reads back (see setup-backup.ts).
+			const backupPorts = this.setupBackupPorts()
+			if (backupPorts) removeSetupBackup(backupPorts).catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
 			this.start().catch((e: unknown) => {
 				// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
 				console.error('Oxidian: sync could not start', e)

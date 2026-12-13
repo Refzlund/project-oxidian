@@ -53,8 +53,11 @@
       what was read before the copy.
     → GOTCHA: setup only appends, checks what it wrote, and cuts the log back to its old length if the check
       fails. The copy, `Local Storage\leveldb-before-oxidian-setup`, holds every vault's localStorage
-      (private keys too), so it doesn't stay: Oxidian removes it on the first start that reads its device
-      record back (plugin/src/features/sync/setup-backup.ts), and setup removes one older than 30 days.
+      (private keys too), so it doesn't stay. Setup writes the item `oxidian-setup-backup` in the same batch
+      as the answer; Oxidian reading it back at a start proves that batch survived (the database wasn't
+      emptied), and only then removes the copy, then the item (plugin/src/features/sync/setup-backup.ts).
+      Otherwise the copy stays until setup removes it at 30 days. A database setup makes new gets no item:
+      there was nothing to copy, and a copy left from before may be all that's left of one Chromium emptied.
     → NOTE: newer Chromium can keep localStorage in SQLite instead (the file `LocalStorage`, with
       `LocalStorage-wal` beside it, under Obsidian's settings folder; off by default as of 2026); setup
       leaves that alone.
@@ -104,14 +107,35 @@ pub enum Trusted {
 }
 
 /**
+ * The localStorage item setup writes beside the answer when it made a copy (see the file's header).
+ * → GOTCHA: plugin/src/features/sync/setup-backup.ts reads it by this name (`MARKER`); a test checks they agree.
+ */
+const MARKER: &str = "oxidian-setup-backup";
+
+/**
+ * @description A localStorage item's name as Chromium stores it: its LevelDB key (the origin, 0x00, then
+ *   0x01 for a Latin-1 name).
+ * @param item - an ASCII name, as the page passes it to `localStorage.setItem`
+ */
+fn local_storage_key(item: &str) -> Vec<u8> {
+    [format!("_{ORIGIN}").as_bytes(), b"\x00\x01", item.as_bytes()].concat()
+}
+
+/**
  * @description The localStorage item Obsidian reads, as Chromium stores it: its LevelDB key.
  * @param vault_id - the vault's 16-hex-digit id in obsidian.json
  */
 fn storage_key(vault_id: &str) -> Vec<u8> {
-    let mut key = format!("_{ORIGIN}").into_bytes();
-    key.extend_from_slice(b"\x00\x01enable-plugin-");
-    key.extend_from_slice(vault_id.as_bytes());
-    key
+    local_storage_key(&format!("enable-plugin-{vault_id}"))
+}
+
+/**
+ * @description The marker item's value: when the copy was made, in milliseconds since 1970, as Latin-1
+ *   digits (only its being there is read; the time is for a person looking).
+ */
+fn marker_value(now: SystemTime) -> Vec<u8> {
+    let millis = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+    [&[1u8][..], millis.to_string().as_bytes()].concat()
 }
 
 /** The sentence for a database setup won't touch because it isn't as expected. */
@@ -282,9 +306,10 @@ fn add(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
     // Taken and let go at once: an open Obsidian stops setup before it copies anything.
     drop(lock(db)?);
     let planned_on = OnDisk::read(db)?;
-    let op = Op::Put(key.to_vec(), TRUE.to_vec());
+    // The answer, and in the same batch the item that tells Oxidian the batch survived (see the file's header).
+    let ops = vec![Op::Put(key.to_vec(), TRUE.to_vec()), Op::Put(local_storage_key(MARKER), marker_value(SystemTime::now()))];
     // Planned before the copy: a database setup won't add to is never copied.
-    let append = leveldb::plan_append(&planned_on.manifest, &planned_on.log_slices(), vec![op]).context(UNKNOWN)?;
+    let append = leveldb::plan_append(&planned_on.manifest, &planned_on.log_slices(), ops).context(UNKNOWN)?;
     let before = &planned_on.logs.iter().find(|(number, _)| *number == append.log_number).expect("planned for a log that was read").1;
     let backup = back_up(db)?;
 
@@ -518,6 +543,45 @@ mod tests {
     #[test]
     fn the_key_is_chromiums_for_obsidians_origin() {
         assert_eq!(storage_key(VAULT), b"_app://obsidian.md\x00\x01enable-plugin-0123456789abcdef");
+        assert_eq!(local_storage_key(MARKER), b"_app://obsidian.md\x00\x01oxidian-setup-backup");
+    }
+
+    #[test]
+    fn the_marker_goes_in_the_answers_batch_and_only_when_a_copy_was_made() {
+        // Kills: the marker left out of add's batch (Oxidian would never remove the copy, or would have to go
+        // by something weaker), or written in a batch of its own, or by create (a copy left from an earlier
+        // run may be all that's left of a database Chromium emptied).
+        let appdata = AppData::new("marker");
+        let db = appdata.db();
+        let marker = local_storage_key(MARKER);
+        turn_on_plugins(&appdata.0, VAULT).unwrap();
+        assert_eq!(logged(&db, &marker), None, "a new database: nothing copied, no marker");
+
+        let before = SystemTime::now();
+        turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap();
+        let log = fs::read(db.join("000003.log")).unwrap();
+        let last = WriteBatch::decode(leveldb::read_log(&log).unwrap().last().unwrap()).unwrap();
+        assert_eq!(last.ops.len(), 2, "one batch: the answer and the marker");
+        assert_eq!(last.ops[0], Op::Put(storage_key(OTHER_VAULT), TRUE.to_vec()));
+        let Op::Put(key, value) = &last.ops[1] else { panic!("a put") };
+        assert_eq!(key, &marker);
+        assert_eq!(value[0], 1, "Latin-1");
+        let millis: u128 = std::str::from_utf8(&value[1..]).unwrap().parse().unwrap();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_millis(millis as u64);
+        assert!(at.duration_since(before - Duration::from_secs(1)).is_ok() && SystemTime::now().duration_since(at).is_ok(), "the copy's time");
+    }
+
+    /**
+     * The plugin removes setup's copy by its folder's name and reads setup's marker by its item's name
+     * (plugin/src/features/sync/setup-backup.ts): copies of `BACKUP` and `MARKER` here. Read from the
+     * plugin's source, so a rename on either side fails here until the other follows.
+     */
+    #[test]
+    fn the_names_are_the_plugins() {
+        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/src/features/sync/setup-backup.ts")).unwrap();
+        for (name, value) in [("BACKUP", BACKUP), ("MARKER", MARKER)] {
+            assert!(source.contains(&format!("const {name} = '{value}'")), "setup-backup.ts doesn't say {name} = '{value}'");
+        }
     }
 
     #[test]
