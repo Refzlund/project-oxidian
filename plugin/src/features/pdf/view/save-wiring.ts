@@ -2,7 +2,7 @@ import { printPdf } from '../save/print'
 import { openRedactDialog } from '../save/redact-every-match'
 import type { SaveContext } from '../save/save-context'
 import { openSaveCopyDialog, saveRedactedCopyDialog } from '../save/save-copy'
-import type { PdfMenuItem, PdfViewContext, PdfViewExtension } from './extensions'
+import { extensionExportComments, type PdfMenuItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 
 /*
 	*Save a copy*, *Save a redacted copy*, *Print* and *Redact every match* (`features/pdf/save`) in the PDF
@@ -16,7 +16,7 @@ export function saveContext(ctx: PdfViewContext): SaveContext | null {
 	const pdf = ctx.pdf
 	if (!pdf) return null
 	const { redactColour, redactLabel } = ctx.plugin.settings.data.pdf
-	return { app: ctx.app, pdfFile: pdf.file, store: pdf.store, redaction: { color: redactColour, label: redactLabel }, ...(ctx.password ? { password: ctx.password } : {}) }
+	return { app: ctx.app, pdfFile: pdf.file, store: pdf.store, redaction: { color: redactColour, label: redactLabel }, comments: () => extensionExportComments(ctx), ...(ctx.password ? { password: ctx.password } : {}) }
 }
 
 /** A menu item running a save tool on the open PDF, in the menu's `section`. */

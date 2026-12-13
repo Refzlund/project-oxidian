@@ -1,7 +1,7 @@
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
 import { escapeQuoted, noteJson } from './markdown-escape'
-import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
+import { isCommentMark, isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
 /*
 	──────────────────────────────
@@ -12,9 +12,10 @@ import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type 
 	section between `<!-- oxidian-pdf-text -->` markers so Obsidian's search, links and backlinks see quotes and
 	text boxes. It is the drawing format's shape (`@oxidian/drawing/format`), with page-pinned annotations.
 
-	→ KEY: comments are not stored here. They belong to the shared comments system, which keeps its own
+	→ KEY: comment threads are not stored here. They belong to the shared comments system, which keeps its own
 	  `<!-- oxidian-comments -->` section in this note; the writer never touches it (nor anything else it
-	  doesn't own). A `comment` line from before that change is an unknown kind now, kept as a broken line.
+	  doesn't own). Only their pins are, as `comment` lines naming a `thread` (`types.ts`). A `comment` line
+	  from before that change (no `thread`) fails the kind's check, so it is kept as a broken line.
 
 	→ KEY: reading never throws and never loses a line. A line that doesn't parse, an annotation of a kind
 	  this version doesn't know, or a second line with an id already read, is kept in `broken` and written
@@ -73,6 +74,8 @@ const isSelection = (value: unknown) => Array.isArray(value) && value.length ===
 const isQuote = (value: unknown) => isRecord(value) && isString(value.exact) && isString(value.prefix) && isString(value.suffix)
 const isHex = (value: unknown) => isString(value) && /^#[0-9a-f]{6}$/i.test(value)
 const isFieldValue = (value: unknown) => isString(value) || typeof value === 'boolean' || (Array.isArray(value) && value.every(isString))
+/** A comment pin's `on`: the id of what it's on, and optional fractions on it (`fx`/`fy` of its box, `t` along a line). */
+const isPinTarget = (value: unknown) => isRecord(value) && isString(value.id) && value.id !== '' && ['fx', 'fy', 't'].every((key) => isOptional(value[key], isFiniteNumber))
 
 /** What each PDF kind needs beyond the common fields (newer optional fields are simply kept). */
 const kindChecks: Record<string, (a: Record<string, unknown>) => boolean> = {
@@ -81,7 +84,8 @@ const kindChecks: Record<string, (a: Record<string, unknown>) => boolean> = {
 	bookmark: (a) => isString(a.name) && isFiniteNumber(a.y) && isOptional(a.order, isFiniteNumber),
 	cover: (a) => isRect(a.rect) && isHex(a.paper),
 	redaction: (a) => isRects(a.rects) && isOptional(a.color, isString) && isOptional(a.label, isString) && isOptional(a.text, isString),
-	field: (a) => isString(a.name) && isFieldValue(a.value)
+	field: (a) => isString(a.name) && isFieldValue(a.value),
+	comment: (a) => isString(a.thread) && a.thread !== '' && isFiniteNumber(a.x) && isFiniteNumber(a.y) && isOptional(a.on, isPinTarget)
 }
 
 /**
@@ -279,6 +283,8 @@ function placeOf(a: Annotation): { top: number; left: number } {
 /** The searchable words of one annotation, as Markdown lines (a quote's escaped: the PDF's words); empty when it has none. */
 function wordsOf(a: Annotation): string[] {
 	const r = a as Record<string, unknown>
+	// (A comment's highlight isn't one: the commented words are the thread's business, not the PDF's notes.)
+	if (isCommentMark(a)) return []
 	if ((a.type === 'highlight' || a.type === 'quote') && isQuote(r.quote)) {
 		return (r.quote as { exact: string }).exact
 			.split(/\r\n?|\n|\u2028|\u2029/)
@@ -428,6 +434,16 @@ const companionName = /^(.*\.pdf)\.annotations(?: \d+-\d+)?\.md$/i
 /** The PDF a companion note belongs to, or null when the path isn't a companion note's. */
 export function pdfPathForCompanion(path: string): string | null {
 	return companionName.exec(path)?.[1] ?? null
+}
+
+/**
+ * @description What the comments' build gate asks about for a PDF's companion note that doesn't exist yet: its
+ *   PDF, which a first comment makes the note beside (`comments/gate.ts`'s KEY). Any other path, or a note that
+ *   exists, is asked about itself (null).
+ * @param exists - whether the vault has a file at a path
+ */
+export function companionStandIn(exists: (path: string) => boolean): (path: string) => string | null {
+	return (path) => (exists(path) ? null : pdfPathForCompanion(path))
 }
 
 /** Whether a path is a companion note's. */

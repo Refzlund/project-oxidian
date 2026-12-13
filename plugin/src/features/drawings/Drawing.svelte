@@ -52,7 +52,7 @@
 		type AttachTargets
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
-	import { DrawingHistory, followTargets, movedPin, pinFor, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
+	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -2684,9 +2684,10 @@
 		// (after the shapes, so `made[i]` is still the copy of `source[i]`).
 		const comments = host.comments?.writable() ? host.comments : null
 		const copied = comments ? copiesWithPins([...source, ...pinsOn(elements, new Set(source.map((el) => el.id)))], 20, 20) : null
-		const made = (copied?.elements ?? copies(source, 20, 20)).map(hostCreated)
+		// (A host keeping pins itself gets them handed over, to add after their lines: `pinsHandedOver`.)
+		const { elements: made, pins } = pinsHandedOver((copied?.elements ?? copies(source, 20, 20)).map(hostCreated), comments?.ownPins)
 		commit([...elements, ...made])
-		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept })
+		if (comments && copied?.threads.size) comments.copied({ threads: copied.threads, kept: copied.kept, ...(pins.length ? { pins } : {}) })
 		// (The copies of what was selected; ideas copied along with them aren't.)
 		const copyOf = new Map(source.map((el, i) => [el.id, made[i].id]))
 		selected = new Set([...selected].map((id) => copyOf.get(id)!).filter(Boolean))
@@ -3998,14 +3999,14 @@
 				// other paste copies them under new ids (`keptByPaste`).
 				copied = copiesWithPins([...pasted, ...carried.pins], dx, dy, { keep: keptByPaste(carried, comments.anchored()) })
 			}
-			const made = (copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated)
+			const { elements: made, pins } = pinsHandedOver((copied?.elements ?? copies(pasted, dx, dy)).map(hostCreated), comments?.ownPins)
 			const madeIds = new Set(made.filter((el) => !isComment(el)).map((el) => el.id))
 			const tops = made.filter((el) => mindOf(el) && !madeIds.has(mindOf(el)!.parent ?? '')).map((el) => el.id)
 			const next = [...elements, ...made]
 			commit(into && tops.length ? attach(next, tops, into, measureIdea) : next)
 			selected = into && tops.length ? new Set(tops) : madeIds
 			// (Lines of a thread moved within this file are already here; the host adds only what's missing.)
-			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines })
+			if (comments && copied && (copied.threads.size || copied.kept.size)) comments.copied({ threads: copied.threads, kept: copied.kept, lines: carried!.lines, ...(pins.length ? { pins } : {}) })
 			return
 		}
 		// A PDF region or page embed, or a quote callout with its source: a `pdf` or `quote` element.
@@ -5956,8 +5957,8 @@
 
 		<div class="oxidian-drawing-corner is-top-left">
 			<div class="oxidian-drawing-bar" role="toolbar" aria-labelledby={`${uid}-history`}>
-				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
-				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && session.hostSteps >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && session.hostSteps >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
 			</div>
 		</div>
 

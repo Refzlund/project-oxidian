@@ -13,6 +13,7 @@ import { registerCalendar } from './features/calendar'
 import { registerCharts } from './features/charts'
 import { registerComments } from './features/comments'
 import { registerNoteComments } from './features/comments/hosts/register-notes'
+import { registerPdfComments } from './features/comments/hosts/register-pdf'
 import { registerDrawings } from './features/drawings'
 import { registerFormatting } from './features/formatting'
 import { registerImageBar } from './features/image-bar'
@@ -66,6 +67,8 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerPlots(plugin, variables)
 	registerMathsEditor(plugin)
 	registerSheets(plugin, variables)
+	// (Before the PDF view type: a view reads its extensions as it opens. It asks for `plugin.comments` when it needs it.)
+	registerPdfComments(plugin)
 	registerPdf(plugin, variables)
 	registerAutoScroll(plugin)
 	plugin.sync = registerSync(plugin)

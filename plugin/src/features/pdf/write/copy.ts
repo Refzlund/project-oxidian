@@ -18,7 +18,7 @@
 */
 
 import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/types'
-import { isPdfKind } from '../core/types'
+import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
 import { drawingItems, type DrawingItemDeps } from './drawing-items'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
@@ -156,7 +156,10 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 			notes.push(...mapped.notes)
 			continue
 		}
-		if (annotation.type === 'highlight' && include.highlights) own.push(annotation)
+		// (A comment's highlight is drawn by the comments layer alone: never in a copy, `isCommentMark`.)
+		if (annotation.type === 'highlight' && include.highlights) {
+			if (isShownHighlight(annotation)) own.push(annotation)
+		}
 		else if (annotation.type === 'bookmark' && include.bookmarks) own.push(annotation)
 		else if (annotation.type === 'field' && include.fields) own.push(annotation)
 		else if (annotation.type === 'cover' && include.covers) {

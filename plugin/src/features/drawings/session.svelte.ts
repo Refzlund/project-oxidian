@@ -202,14 +202,31 @@ export interface DrawingComments {
 	/**
 	 * Pins were added by a duplicate or a paste: writes their threads' lines (after the pins, saved first).
 	 * `threads`: old → new id of threads copied; `kept`: threads moved as they are (a cut's first paste);
-	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
+	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent;
+	 * `pins`: with `ownPins`, the pins themselves (world coordinates, `on` naming the copies), which the editor
+	 * did NOT add: the host adds them, after their lines.
 	 */
-	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[]; pins?: readonly CommentElement[] }): void
+	/**
+	 * The host keeps comment pins itself, outside the editor's elements (a PDF: they are its own kind). A paste
+	 * or a duplicate then hands the copied pins to `copied` instead of adding them, so the host can write their
+	 * threads' lines before them: a pin never reaches the file without its thread.
+	 */
+	readonly ownPins?: boolean
 	/**
 	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
 	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
 	 */
 	travelled(gone: readonly string[], back: readonly string[]): void
+	/**
+	 * A host keeping comment steps of its own (a PDF's pins, which the editor doesn't hold): its last one taken back
+	 * or done again, asked before the editor's own history (`DrawingHistory`); true when it was. With `canUndo` and
+	 * `canRedo` for the toolbar's buttons, which follow `DrawingSession.hostSteps`.
+	 */
+	undo?(): boolean
+	redo?(): boolean
+	canUndo?(): boolean
+	canRedo?(): boolean
 }
 
 /** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */
@@ -435,6 +452,8 @@ export class DrawingSession {
 	pins: PinEditing | null = null
 	/** The element a hovered or open comment is on: the editor outlines it. Set by the host's comments. */
 	commentTarget: string | null = $state(null)
+	/** Goes up whenever a host's own comment steps change (`DrawingComments.undo`), so the Undo and Redo buttons follow. */
+	hostSteps = $state(0)
 
 	constructor(
 		public host: DrawingHost,

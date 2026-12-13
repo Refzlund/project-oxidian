@@ -1,4 +1,4 @@
-import type { DrawingElement } from '@oxidian/drawing/model'
+import type { CommentElement, DrawingElement } from '@oxidian/drawing/model'
 
 /*
 	──────────────────────────────
@@ -129,6 +129,11 @@ export interface HighlightAnnotation extends AnnotationBase {
 	selection?: [number, number, number, number]
 	/** Set when it was re-placed by fuzzy matching and needs a look (*Check this*). */
 	unverified?: boolean
+	/**
+	 * Set on a highlight made to hold a comment (`color: 'none'`): the thread it was made for. Every page of a
+	 * comment on text across pages has one, so all of them go with the comment (`isCommentMark`).
+	 */
+	comment?: string
 }
 
 /** A passage someone copied as a quote: invisible unless quoted passages are shown. */
@@ -184,7 +189,15 @@ export interface FieldAnnotation extends AnnotationBase {
 }
 
 /** A drawing-engine element (stroke, shape, line, text box, image) pinned to a page, in user space. */
-export type InkAnnotation = DrawingElement & { page: PageNumber; map: number }
+export type InkAnnotation = Exclude<DrawingElement, CommentElement> & { page: PageNumber; map: number }
+
+/**
+ * A comment's pin (the drawing `comment` element) on a page: `x`/`y` in that page's user space, `w`/`h` 0, the
+ * thread's id, and `on` naming what it's on (a highlight, a shape, a text box) with where on it. The thread's
+ * messages live in the shared comments system's `<!-- oxidian-comments -->` section of the note, never here
+ * (`features/comments/hosts/pdf-pins.ts`). A PDF kind, so nothing reads it as ink.
+ */
+export type CommentAnnotation = CommentElement & { page: PageNumber; map: number }
 
 /** Every kind of stored annotation. */
 export type Annotation =
@@ -194,18 +207,30 @@ export type Annotation =
 	| CoverAnnotation
 	| RedactionAnnotation
 	| FieldAnnotation
+	| CommentAnnotation
 	| InkAnnotation
 
 /**
  * The annotation kinds that are the PDF feature's own (everything else is a drawing element).
- * → NOTE: comments aren't stored here: they belong to the shared comments system, which keeps its own
- *   `<!-- oxidian-comments -->` section in the note. A `comment` line left from before is kept as a broken line.
+ * → NOTE: a comment's THREAD isn't stored here: it belongs to the shared comments system, which keeps its own
+ *   `<!-- oxidian-comments -->` section in the note. Only its pin is (`comment`, with a `thread`); a `comment`
+ *   line left from before comments moved (no `thread`) doesn't pass its kind's check, so it is kept as a broken line.
  */
-export const pdfKinds = ['highlight', 'quote', 'bookmark', 'cover', 'redaction', 'field'] as const
+export const pdfKinds = ['highlight', 'quote', 'bookmark', 'cover', 'redaction', 'field', 'comment'] as const
 export type PdfKind = (typeof pdfKinds)[number]
 
 /** Whether an annotation is one of the PDF feature's own kinds rather than a drawing element. */
 export const isPdfKind = (a: { type: unknown }): a is Exclude<Annotation, InkAnnotation> => (pdfKinds as readonly unknown[]).includes(a.type)
+
+/**
+ * Whether a highlight only holds a comment's place: text commented on, made a highlight with no colour
+ * (`color: 'none'`). The comments layer alone draws it (a faint tint); every other reader leaves it out: the
+ * page, thumbnails, embeds, the Notes tab, the text section, *PDF to Markdown*, arrows and copies.
+ */
+export const isCommentMark = (a: { type: unknown; color?: unknown }): boolean => a.type === 'highlight' && a.color === 'none'
+
+/** A highlight as people see it: any but a comment's (`isCommentMark`). */
+export const isShownHighlight = (a: Annotation): a is HighlightAnnotation => a.type === 'highlight' && !isCommentMark(a)
 
 /** A parsed companion note block. */
 export interface Companion {

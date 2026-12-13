@@ -3,7 +3,7 @@ import type { ParsedDrawing } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { rectToDisplay } from '../core/coords'
-import type { Annotation, Companion, HighlightAnnotation } from '../core/types'
+import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation } from '../core/types'
 import { hasCovers } from '../render/page-marks'
 import type { PageSlot } from '../core/layout'
 import { arrange, inkOnCanvas, isInk, movedWith, pageMoves, pageOfNew, samePages, storedFrom, type Shown } from './canvas-elements'
@@ -140,7 +140,7 @@ export class EditorBridge {
 		const { slots, matrices } = opened.arrangement
 		const targets: WorldTarget[] = []
 		for (const annotation of opened.store.companion.annotations) {
-			if (annotation.type !== 'highlight' || annotation.unplaced) continue
+			if (!isShownHighlight(annotation) || annotation.unplaced) continue
 			const slot = slots[annotation.page - 1]
 			const matrix = matrices[annotation.page - 1]
 			const box = slot && matrix ? boxAround((annotation as HighlightAnnotation).quads.map((quad) => rectToDisplay(matrix, quad))) : null

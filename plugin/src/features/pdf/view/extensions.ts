@@ -1,8 +1,9 @@
 import type { App, TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import type { DrawingSession, HostTool } from '../../drawings/session.svelte'
+import type { DrawingComments, DrawingOverlay, DrawingSession, HostTool } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
-import type { UserPoint, UserRect } from '../core/types'
+import type { PdfTarget, UserPoint, UserRect } from '../core/types'
+import type { ExportComment } from '../write/annotations'
 import type { HideTest } from './hidden-marks.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import type { PagePointerHandler } from './page-pointer'
@@ -162,6 +163,20 @@ export interface PdfViewExtension {
 	 */
 	onComment?(selection: PdfTextSelection, ctx: PdfViewContext): void
 	/**
+	 * The editor's comments and the layer over it (`DrawingHost.comments`, `DrawingHost.overlay`), made once per
+	 * view, before the editor mounts: the editor's own *Comment* tool (Q, hidden while the Comments setting is
+	 * off), Shift+C, and a layer fixed over the editor for pins and cards. The comments adapter's; the first
+	 * extension that gives them is used. Read once, as `hostTools` are (see the file's notes).
+	 */
+	editorComments?(ctx: PdfViewContext): { comments: DrawingComments; overlay: DrawingOverlay } | null
+	/** The comment threads on the PDF's pages, for *Save a copy* (`SaveContext.comments`). */
+	exportComments?(ctx: PdfViewContext): ExportComment[]
+	/**
+	 * A link's place was asked for (`#page=`, `&id=` …), after the view moved there: an `id` naming a comment's
+	 * pin opens its card.
+	 */
+	onTarget?(target: PdfTarget, ctx: PdfViewContext): void
+	/**
 	 * Runs when a view opens (and for views already open when the extension is registered): listeners,
 	 * overlays, keys. Returns its cleanup, run when the view closes or the extension is unregistered.
 	 */
@@ -263,6 +278,49 @@ export function selectionItemsFor(selection: PdfTextSelection, ctx: PdfViewConte
 /** The menu items of one kind offered now. */
 export function menuItemsFor(kind: 'moreMenu' | 'displayMenu' | 'toolsMenu', ctx: PdfViewContext): PdfMenuItem[] {
 	return extensions.flatMap((e) => e[kind] ?? []).filter((item) => !item.when || item.when(ctx))
+}
+
+/** The first extension's editor comments and layer (`PdfViewExtension.editorComments`), made for one view; null when none gives them. */
+export function extensionEditorComments(ctx: PdfViewContext): { comments: DrawingComments; overlay: DrawingOverlay } | null {
+	for (const e of extensions) {
+		try {
+			const made = e.editorComments?.(ctx)
+			if (made) return made
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: the view extension “${e.id}” could not make its comments`, error)
+		}
+	}
+	return null
+}
+
+/**
+ * Gives the editor the first extension's comments and layer (`extensionEditorComments`): call it before the
+ * editor mounts, which reads `DrawingHost.comments` and `.overlay` once. Without them the editor has no Comment
+ * tool, no Shift+C and no layer for pins and cards.
+ * @returns whether an extension gave them
+ */
+export function giveEditorComments(host: { comments?: DrawingComments; overlay?: DrawingOverlay }, ctx: PdfViewContext): boolean {
+	const made = extensionEditorComments(ctx)
+	if (!made) return false
+	host.comments = made.comments
+	host.overlay = made.overlay
+	return true
+}
+
+/** Every extension's comment threads for *Save a copy* (`PdfViewExtension.exportComments`). */
+export function extensionExportComments(ctx: PdfViewContext): ExportComment[] {
+	return extensions.flatMap((e) => e.exportComments?.(ctx) ?? [])
+}
+
+/** Tells every extension that a link's place was asked for (`PdfViewExtension.onTarget`); one that throws is reported. */
+export function extensionTargets(target: PdfTarget, ctx: PdfViewContext): void {
+	for (const e of extensions) {
+		try {
+			e.onTarget?.(target, ctx)
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: the view extension “${e.id}” could not follow a link`, error)
+		}
+	}
 }
 
 /** The comment hooks registered (the comments adapter's); *Comment* is offered when there's one. */
