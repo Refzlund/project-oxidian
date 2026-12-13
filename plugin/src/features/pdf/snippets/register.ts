@@ -1,10 +1,11 @@
-import { Notice, type App } from 'obsidian'
+import { debounce, Notice, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { companionPathFor } from '../core/companion'
 import { askTextSnippet, newDrawnSnippet, newImageSnippet, newTextSnippet, pickPhoto } from './create'
 import { defaultSignature, type SnippetKind } from './model'
 import { mountSnippetPalette, type PaletteView } from './palette'
 import { sign, type SignResult, type SignView } from './sign'
+import { accountKey, SnippetsSharing } from './sharing'
 import { SnippetStore } from './store.svelte'
 import type { SnippetTextContext } from './text'
 
@@ -14,7 +15,8 @@ import type { SnippetTextContext } from './text'
 	──────────────────────────────
 	One snippet store for every PDF view, the *New snippet* commands, and what a PDF view calls to show the
 	palette and to sign (`SnippetsApi`). The view's side (its tools, its palette slot, the *Sign* command
-	that needs the active view) is wired where the view is.
+	that needs the active view) is wired where the view is. And the snippets folder is kept out of sharing
+	(`sharing.ts`), through sync's public side only (`plugin.sync`: its engine, device and changes).
 */
 
 /** What PDF views use of snippets. */
@@ -57,6 +59,7 @@ export function registerSnippets(plugin: OxidianPlugin): SnippetsApi {
 		['image', 'new-snippet-photo', 'New snippet: from a photo']
 	]
 	for (const [kind, id, name] of commands) plugin.addCommand({ id, name, callback: () => void newSnippet(kind) })
+	keepSnippetsPrivate(plugin)
 
 	return {
 		store,
@@ -75,6 +78,62 @@ export function registerSnippets(plugin: OxidianPlugin): SnippetsApi {
 				}
 			})
 	}
+}
+
+/** How long the folder setting must be left alone before its new folder is made Private. */
+const settleMs = 5000
+
+/**
+ * Keeps the snippets folder Private on sync's server (`sharing.ts`): looked at on every change of sync's
+ * state and once the folder setting has settled, so a half-typed folder is never marked.
+ */
+function keepSnippetsPrivate(plugin: OxidianPlugin): void {
+	const pdf = () => plugin.settings.data.pdf
+	let settled = pdf().snippetsFolder
+	const sharing = new SnippetsSharing({
+		connection: () => {
+			const engine = plugin.sync?.engine
+			const device = plugin.sync?.device?.device
+			if (!engine?.connected || !device) return null
+			return {
+				serverVersion: engine.serverVersion,
+				account: accountKey(device),
+				pathSettings: () => engine.api.pathSettings(),
+				setPathSetting: (kind, target, level) => engine.api.setPathSetting(kind, target, level)
+			}
+		},
+		folder: () => settled,
+		records: () => pdf().snippetsSharing,
+		remember: (records) => {
+			pdf().snippetsSharing = records
+			plugin.settings.changed()
+		},
+		marksChanged: () => void plugin.sync?.sharing?.refresh(),
+		log: (message, error) => {
+			if (error === undefined) console.info(`[Oxidian] PDF snippets: ${message}`)
+			else console.error(`[Oxidian] PDF snippets: ${message}`, error)
+		}
+	})
+
+	const settle = () => {
+		settled = pdf().snippetsFolder
+		void sharing.sync()
+	}
+	const settleLater = debounce(settle, settleMs, true)
+	plugin.register(
+		plugin.settings.onChange(() => {
+			if (pdf().snippetsFolder !== settled) settleLater()
+		})
+	)
+	// (The settings tab closed: the text is final.)
+	plugin.register(plugin.settings.onClose(settle))
+	// `plugin.sync` is made after PDFs are registered, in the same run of `onload`: followed once that's done.
+	plugin.app.workspace.onLayoutReady(() =>
+		queueMicrotask(() => {
+			plugin.register(plugin.sync.onChange(() => void sharing.sync()))
+			void sharing.sync()
+		})
+	)
 }
 
 /**
