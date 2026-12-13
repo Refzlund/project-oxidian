@@ -132,11 +132,11 @@ describe('integrals', () => {
 		)
 	})
 
-	test('the variable it binds never takes the note’s value; \\$x still does', async () => {
+	test('the variable it binds never takes the note’s value, written x or \\$x', async () => {
 		await expectAnswers(
 			[
 				['\\int_0^1 x^2 \\, dx', '1/3'],
-				['\\int_0^1 \\$x \\, dx', '3']
+				['\\int_0^1 \\$x \\, dx', '1/2']
 			],
 			'**$x = 3**\n'
 		)
@@ -218,6 +218,64 @@ describe('derivatives', () => {
 	})
 })
 
+describe('one rule for the variable the calculus binds', () => {
+	// As `D($x^3, $x)` below `**$x = 2**` is `3 $x^2` (`formula-of.ts` `argumentBinder`): the variable a
+	// derivative, an integral, a sum, a product or a limit binds is its own, written `x` or `\$x`, in the
+	// expression it binds and where it is named. Its bounds and every other letter are the note's.
+	const above = '**$x = 2**\n**$k = 7**\n**$a = 3**\n'
+
+	test('written x or \\$x, each answers the same, never the note’s value', async () => {
+		await expectAnswers(
+			[
+				['\\frac{d}{dx} x^3', '3 $x^2'],
+				['\\frac{d}{dx} \\$x^3', '3 $x^2'],
+				['\\frac{d}{d\\$x} x^3', '3 $x^2'],
+				['\\int x \\, dx', '$x^2 / 2'],
+				['\\int \\$x \\, dx', '$x^2 / 2'],
+				['\\int_0^1 x \\, dx', '1/2'],
+				['\\int_0^1 \\$x \\, dx', '1/2'],
+				['\\int_0^1 x \\, d\\$x', '1/2'],
+				['\\sum_{k=1}^{3} k', '6'],
+				['\\sum_{k=1}^{3} \\$k', '6'],
+				['\\sum_{\\$k=1}^{3} k', '6'],
+				['\\sum_{\\$k=1}^{3} \\$k', '6'],
+				['\\prod_{k=1}^{3} \\$k', '6'],
+				['\\lim_{x \\to 1} x^2', '1'],
+				['\\lim_{x \\to 1} \\$x^2', '1'],
+				['\\lim_{\\$x \\to 1} x^2', '1']
+			],
+			above
+		)
+	})
+
+	test('its bounds, point and every other letter are the note’s', async () => {
+		await expectAnswers(
+			[
+				['\\int_0^{\\$x} t \\, dt', '2'],
+				['\\int_0^{x} t \\, dt', '2'],
+				// The upper bound is the note's x, 2; the integrand's x is the integral's own.
+				['\\int_0^{\\$x} \\$x \\, dx', '2'],
+				['\\int_0^1 a x \\, dx', '3/2'],
+				['\\int_0^1 \\$a \\, \\$x \\, dx', '3/2'],
+				['\\sum_{k=1}^{\\$x} k', '3'],
+				['\\lim_{t \\to \\$x} t^2', '4'],
+				['\\$x \\cdot \\int_0^1 x \\, dx', '1']
+			],
+			above
+		)
+	})
+
+	test("f'(\\$x) is f'(x)", async () => {
+		await expectAnswers(
+			[
+				["f'(x)", '2 $x'],
+				["f'(\\$x)", '2 $x']
+			],
+			'**$f = SIMPLIFY($x^2)**\n**$x = 2**\n'
+		)
+	})
+})
+
 describe('what is read, as a tree', () => {
 	test('the bound variable is renamed where the answer is a value, and kept where it is an expression', () => {
 		const call = (latex: string) => {
@@ -227,7 +285,10 @@ describe('what is read, as a tree', () => {
 		}
 		const names = (latex: string) => call(latex).args.map((arg) => (arg.type === 'variable' ? arg.name : arg.type))
 		expect(names('\\int_0^1 x \\, dx')).toEqual(['x·', 'x·', 'number', 'number'])
-		expect(names('\\int_0^1 \\$x \\, dx')).toEqual(['x', 'x·', 'number', 'number'])
+		expect(names('\\int_0^1 \\$x \\, dx')).toEqual(['x·', 'x·', 'number', 'number'])
+		expect(names('\\sum_{\\$k=1}^{3} k')).toEqual(['k·', 'k·', 'number', 'number'])
+		// A bound is the note's, the bound variable's name included.
+		expect(names('\\int_0^{x} x \\, dx')).toEqual(['x·', 'x·', 'number', 'x'])
 		expect(names('\\int x \\, dx')).toEqual(['x', 'x'])
 		expect(names('\\sum_{k=1}^{n} k')).toEqual(['k·', 'k·', 'number', 'n'])
 		expect(names('\\lim_{x \\to 1^+} x')).toEqual(['x·', 'x·', 'number', 'string'])

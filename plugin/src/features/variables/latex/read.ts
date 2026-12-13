@@ -16,9 +16,9 @@
 	  `\sin 2x \cos x` is sin(2x)·cos(x), `\sin 30°` the sine of 30°.
 	→ KEY: integrals, sums, products, limits and derivatives are the calculus functions (INTEGRAL, SUMOF,
 	  PRODUCTOF, LIMIT, D; see *Calculus* below). The variable they bind (`dx`, `\sum_{k=1}`, `x \to 0`)
-	  never takes the note's value (Math Q3). A differential is read however the maths editor writes it:
-	  `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{d}\mathrm{x}`, and `\mathrm{dx}`, which MathLive
-	  writes once a template's box is filled (it gives a typed letter the upright style before it).
+	  never takes the note's value, written `x` or `\$x` (Math Q3). A differential is read however the maths
+	  editor writes it: `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{d}\mathrm{x}`, and `\mathrm{dx}`,
+	  which MathLive writes once a template's box is filled (it gives a typed letter the upright style before it).
 	→ KEY: what the maths editor writes is a contract with this reader ([[Maths editor (design)]]):
 	  `\operatorname{NAME}(…)` is a call; `=` (or `==`) directly in an argument of a function that reads trees
 	  (SOLVE, DSOLVE, ODE…) is an equation, as F4 has `==`, and anywhere else an error (a system isn't read);
@@ -41,7 +41,8 @@ import { LatexError, latexTokens, type LatexToken } from './tokens'
 /**
  * A formula read: its tree and `locals`, the variables its calculus works over (an integral's, a sum's, a
  * product's, a limit's, a derivative's), which are the calculus' own (`calculate.ts` `withLocals`). A name the
- * formula also writes as `\$name`, the note's own, is none of them. Or why it can't be read.
+ * formula also writes as `\$name` is none of them, so a `\$x` outside the calculus keeps the note's value (inside
+ * it, the calculus function takes it as its own all the same). Or why it can't be read.
  */
 export type LatexReading = { node: Node; locals: ReadonlySet<string> } | { error: string }
 
@@ -213,9 +214,7 @@ class LatexReader {
 	private bars = 0
 	/** How many integrands are being read: inside one, `dx` ends it rather than multiplying (`differentialAhead`). */
 	private integrands = 0
-	/** Variables written `\$name`: the note's own, never the variable an integral or a sum binds. */
-	private readonly written = new WeakSet<Node>()
-	/** The names of those (`localNames` leaves them out). */
+	/** The names of variables written `\$name` (`localNames` leaves them out). */
 	private readonly writtenNames = new Set<string>()
 	/** The variables the calculus read so far works over (`localNames`). */
 	private readonly locals = new Set<string>()
@@ -410,10 +409,8 @@ class LatexReader {
 			case 'number':
 				return { type: 'number', value: Number(token.text), start: token.start, end: token.end }
 			case 'variable': {
-				const node: Node = { type: 'variable', name: token.name, start: token.start, end: token.end }
-				this.written.add(node)
 				this.writtenNames.add(token.name)
-				return node
+				return { type: 'variable', name: token.name, start: token.start, end: token.end }
 			}
 			case 'reference': {
 				const target = braceTarget(token.raw)
@@ -790,12 +787,15 @@ class LatexReader {
 		  \sum_{k=a}^{b} f        SUMOF(f, k, a, b)         \prod          PRODUCTOF(f, k, a, b)
 		  \lim_{x \to a^+} f      LIMIT(f, x, a, "+")       \frac{d^n}{dx^n} f, f'(x)   D(f, x, n)
 
-		→ KEY: where the answer is a value (a definite integral, a sum, a product, a limit), the bound variable
-		  is renamed (`boundName`) in the expression it binds, so it never takes the note's value (Math Q3),
-		  while a `\$x` written there still does. An antiderivative and a derivative answer an expression in
-		  that variable, so it keeps its name, and is the calculus' own all the same (`locals`): below `$x = 2`,
-		  `\frac{d}{dx} x^3` is 3x². Unless the formula also writes `\$x`: then x is the note's, and D says so.
-		  A call written by name (`\operatorname{D}(x^3, x)`) is as `D($x^3, $x)` in note maths: no locals.
+		→ KEY: one rule, as for a function written by name (`D($x^3, $x)` below `$x = 2` is `3 $x^2`,
+		  `formula-of.ts` `argumentBinder`): the variable a construct binds is its own, written `x` or `\$x`,
+		  both where it is named (`dx`, `d\$x`, `\sum_{\$k=1}`) and in the expression it binds. Its bounds and
+		  every other letter are the note's. Where the answer is a value (a definite integral, a sum, a product,
+		  a limit), the bound variable is renamed (`boundName`) in the expression it binds, so it never takes
+		  the note's value (Math Q3). An antiderivative and a derivative answer an expression in that variable,
+		  so it keeps its name; D and INTEGRAL take it as their own unknown, and it is in `locals` too: below
+		  `$x = 2`, `\frac{d}{dx} x^3` and `\frac{d}{dx} \$x^3` are both 3x². A call written by name
+		  (`\operatorname{D}(x^3, x)`) is as `D($x^3, $x)` in note maths: no locals.
 		→ NOTE: an integrand reaches as far as its `dx`, a sum's, product's or limit's terms as far as a
 		  product does (`\sum_{k=1}^{3} 2k + 1` is (Σ 2k) + 1), and a derivative written `\frac{d}{dx}` takes
 		  the product after it.
@@ -969,7 +969,7 @@ class LatexReader {
 
 	/**
 	 * Whether an integral's differential comes next: `dx`, `d x`, `\mathrm{d}x`, `\mathrm{d}{x}`, `\mathrm{dx}`
-	 * (as the maths editor writes it filled in) or `\mathrm{d}\mathrm{x}`, a d and then a variable. A plain `d`
+	 * (as the maths editor writes it filled in), `\mathrm{d}\mathrm{x}` or `d\$x`, a d and then a variable. A plain `d`
 	 * reaches its variable over spaces alone, so in `\int_0^1 d\,dt` the first d is a factor (a variable
 	 * called d) and `dt` the differential.
 	 */
@@ -982,7 +982,7 @@ class LatexReader {
 		if (!upright && (!this.tokens[after] || this.source.slice(mark.end, this.tokens[after].start).trim() !== '')) return false
 		if (this.isSymbol(this.tokens[after], '{')) after++
 		const variable = this.tokens[after]
-		if (variable?.kind === 'letter') return true
+		if (variable?.kind === 'letter' || variable?.kind === 'variable') return true
 		if (variable?.kind !== 'command') return false
 		return greek.has(variable.name) || variable.name === 'mathit' || (variable.name === 'mathrm' && this.uprightLetterAt(after))
 	}
@@ -999,7 +999,10 @@ class LatexReader {
 		return this.boundVariableName()
 	}
 
-	/** A variable a calculus construct binds: a letter, a Greek letter or `\mathit{name}`, with its subscript. */
+	/**
+	 * A variable a calculus construct binds: a letter, a Greek letter or `\mathit{name}`, with its subscript, or
+	 * `\$name`, which binds the same variable as the letter does (`\sum_{\$k=1}^{3} k` is 6).
+	 */
 	private boundVariableName(): Node & { type: 'variable' } {
 		// In a box of its own, as the maths editor writes it: `\mathrm{d}{x}`, `\lim_{{x}\to{0}}`.
 		if (this.isSymbol(this.peek(), '{')) {
@@ -1009,6 +1012,7 @@ class LatexReader {
 			return inner
 		}
 		const token = this.next()
+		if (token.kind === 'variable') return { type: 'variable', name: token.name, start: token.start, end: token.end }
 		let name: string | null = null
 		if (token.kind === 'letter' && token.text !== pi) name = token.text
 		else if (token.kind === 'command' && greek.has(token.name) && token.name !== 'pi') name = greek.get(token.name)!
@@ -1030,9 +1034,9 @@ class LatexReader {
 		return { ...variable, name: boundName(variable.name) }
 	}
 
-	/** `expression` with each letter `name` (not a `\$name`) renamed to the bound variable's name. */
+	/** `expression` with each `name`, written as a letter or as `\$name`, renamed to the bound variable's name. */
 	private boundTo(expression: Node, name: string): Node {
-		return renamed(expression, name, boundName(name), this.written)
+		return renamed(expression, name, boundName(name))
 	}
 
 	/**
@@ -1048,11 +1052,13 @@ class LatexReader {
 		const open = this.peek()
 		const close = this.tokens[this.at + 2]
 		const variable = this.tokens[this.at + 1]
-		const named = this.isSymbol(open, '(') && this.isSymbol(close, ')') && variable?.kind === 'letter'
+		// (`f'(\$x)` is `f'(x)`: the variable a derivative binds is its own however it is written.)
+		const name = variable?.kind === 'letter' ? variable.text : variable?.kind === 'variable' ? variable.name : null
+		const named = this.isSymbol(open, '(') && this.isSymbol(close, ')') && name !== null
 		if (node.type !== 'variable' || !named) throw new LatexError("A prime needs its variable in brackets, as in f'(x); or write \\frac{d}{dx} f")
 		this.at += 3
-		const unknown: Node = { type: 'variable', name: variable.text, start: variable.start, end: variable.end }
-		this.locals.add(variable.text)
+		const unknown: Node = { type: 'variable', name: name!, start: variable!.start, end: variable!.end }
+		this.locals.add(name!)
 		const args: Node[] = [node, unknown]
 		if (order !== 1) args.push({ type: 'number', value: order, start: node.start, end: close!.end })
 		return { type: 'call', name: 'D', args, start: node.start, end: close!.end }
@@ -1312,7 +1318,8 @@ class LatexReader {
 		// (dy, \partial f), or before one bracketed expression (d(x^2)). Anything else is an ordinary fraction:
 		// `\frac{d+1}{dx}` and `\frac{d_1}{dx}` divide.
 		const top = new RegExp(String.raw`^${differential}\s*(?:\^\s*(?:\d|\{\s*\d+\s*\}))?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\(.*\)|\\left\s*\(.*\\right\s*\)|\|.*\|)?\s*$`)
-		const bottom = new RegExp(String.raw`^(?:${differential}\s*\{?\s*(?:[a-zA-Z]|\\[a-zA-Z]+)|${upright})`)
+		// (`\frac{d}{d\$x}` too: the variable binds the same written as `\$x`.)
+		const bottom = new RegExp(String.raw`^(?:${differential}\s*\{?\s*(?:[a-zA-Z]|\\[a-zA-Z]+|\\\$(?!\d))|${upright})`)
 		return top.test(numerator.text) && bottom.test(denominator)
 	}
 
@@ -1455,12 +1462,12 @@ function isMinusOne(node: Node): boolean {
 }
 
 /**
- * `node` with each variable `from` renamed `to`, except those in `keep` (written `\$name`, the note's own).
- * Returns the same node where nothing changes.
+ * `node` with each variable `from` renamed `to`, written `x` or `\$x` alike (the bound variable is the calculus'
+ * own either way). Returns the same node where nothing changes.
  */
-function renamed(node: Node, from: string, to: string, keep: WeakSet<Node>): Node {
-	if (node.type === 'variable') return node.name === from && !keep.has(node) ? { ...node, name: to } : node
-	const swap = (child: Node) => renamed(child, from, to, keep)
+function renamed(node: Node, from: string, to: string): Node {
+	if (node.type === 'variable') return node.name === from ? { ...node, name: to } : node
+	const swap = (child: Node) => renamed(child, from, to)
 	switch (node.type) {
 		case 'call':
 			return { ...node, args: node.args.map(swap) }
