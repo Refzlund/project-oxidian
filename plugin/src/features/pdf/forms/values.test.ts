@@ -50,7 +50,16 @@ describe('what a changed control means for its field', () => {
 	test('text and check boxes', () => {
 		expect(valueFrom(text, { value: 'Ada' })).toBe('Ada')
 		expect(valueFrom(text, {})).toBe('')
-		expect([valueFrom(checkbox, { value: true }), valueFrom(checkbox, { value: false })]).toEqual([true, false])
+		// A check box keeps its state name: its own on state, or Off.
+		expect([valueFrom(checkbox, { value: true }), valueFrom(checkbox, { value: false })]).toEqual(['Yes', 'Off'])
+	})
+
+	test('check boxes of one field with different on states: only the one ticked shows ticked', () => {
+		const yes = widget({ id: '4R', fieldName: 'married', fieldType: 'Btn', checkBox: true, exportValue: '1' })
+		const no = widget({ id: '5R', fieldName: 'married', fieldType: 'Btn', checkBox: true, exportValue: '2' })
+		const kept = valueFrom(no, { value: true })
+		expect(kept).toBe('2')
+		expect([storedFor(yes, kept!).value, storedFor(no, kept!).value]).toEqual([false, true])
 	})
 
 	test('only the radio button that is on says the group’s value', () => {
@@ -64,7 +73,7 @@ describe('what a changed control means for its field', () => {
 	})
 
 	test('round trip: what’s kept shows as the same value', () => {
-		const cases: [WidgetData, FieldValue][] = [[text, 'x'], [checkbox, true], [small, 'small'], [combo, 'Norway'], [list, ['a', 'b']]]
+		const cases: [WidgetData, FieldValue][] = [[text, 'x'], [checkbox, 'Yes'], [checkbox, 'Off'], [small, 'small'], [combo, 'Norway'], [list, ['a', 'b']]]
 		for (const [w, v] of cases) expect(valueFrom(w, storedFor(w, v))).toEqual(v)
 	})
 })

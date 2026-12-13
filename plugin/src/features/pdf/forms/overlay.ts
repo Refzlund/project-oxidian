@@ -3,7 +3,7 @@ import type { PageViewport, PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import type { PdfViewContext } from '../view/extensions'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { watch } from '../view/watch.svelte'
-import { fieldChange, formWidgets, storedFields, storedFor, valueFrom, type WidgetData } from './values'
+import { fieldChange, formWidgets, sameFields, storedFields, storedFor, valueFrom, type WidgetData } from './values'
 
 /*
 	──────────────────────────────
@@ -22,6 +22,9 @@ import { fieldChange, formWidgets, storedFields, storedFor, valueFrom, type Widg
 	→ NOTE: the page's canvas still draws each field as the PDF last saved it, so the controls are opaque
 	  white, and take the page's own look (`--oxidian-pdf-filter`, copied from the pages) so they match it.
 	→ GOTCHA: the wheel over a field would stop at it (the editor pans and zooms on its canvas): it's passed on.
+	→ NOTE: only a change to the companion's FIELD values draws the fields again (each stroke saved would redraw
+	  every shown page's fields otherwise), and a field whose value went is given the PDF's own back: the
+	  overlay's storage outlives the companion's values.
 */
 
 /** PDF.js's annotation layer, as far as this uses it (`pdfjsLib.AnnotationLayer`). */
@@ -34,8 +37,12 @@ export type FormsLib = PdfJsLib & { AnnotationLayer?: new (options: Record<strin
 
 /** PDF.js's storage of values typed into its form controls, by widget id. */
 interface AnnotationStorageLike {
+	/** The widget's entry merged into `defaultValue` (which is returned), or `defaultValue` when it has none. */
 	getValue(key: string, defaultValue: Record<string, unknown>): { value?: unknown }
+	/** Merges `value` into the widget's entry. */
 	setValue(key: string, value: Record<string, unknown>): void
+	/** Forgets the widget's entry: its control shows the PDF's own value (`fieldValue`) again. */
+	remove(key: string): void
 }
 
 /** What PDF.js's annotation elements ask of the viewer's link service; nothing here follows links. */
@@ -58,7 +65,9 @@ const typingMs = 400
 
 /** One page's fields: its section in the overlay's world, and its widgets by id. */
 interface ShownPage {
+	/** The page's element in the overlay's world, holding PDF.js's annotation layer. */
 	section: HTMLElement
+	/** The page's form widgets, by their id (the controls' `data-element-id`). */
 	widgets: Map<string, WidgetData>
 	/** The page's turn its layer was drawn for. */
 	rotation: number
@@ -66,26 +75,44 @@ interface ShownPage {
 
 /** The form-field overlay of one PDF view (see the file's notes). */
 export class FormsOverlay {
+	/** The view the overlay is in. */
 	#ctx: PdfViewContext
+	/** Obsidian's PDF.js, with its annotation layer. */
 	#lib: FormsLib
+	/** The overlay's element, over the editor's canvas: as big as the view, it clips the fields. */
 	#container: HTMLElement
+	/** The pages' world, moved and scaled with the camera: page sections are placed in it in world units. */
 	#world: HTMLElement
+	/** The PDF shown; null while none is. */
 	#pdf: OpenedPdf | null = null
+	/** The values PDF.js's controls show and take (the overlay's own: `storageFor`); null while no PDF is shown. */
 	#storage: AnnotationStorageLike | null = null
+	/** The field values the companion held when last seen: a change to anything else draws nothing again. */
+	#fields: ReturnType<typeof storedFields> = new Map()
+	/** The pages whose fields are drawn now, by page number. */
 	#shown = new Map<number, ShownPage>()
 	/** Pages being read or drawn now. */
 	#busy = new Set<number>()
 	/** Pages without fields: never read again for this PDF. */
 	#empty = new Set<number>()
+	/** The frame placing waits for (`requestAnimationFrame`); 0 when none is asked for. */
 	#frame = 0
+	/** A text field typed in, whose value is kept once the typing pauses (`typingMs`), on leaving it, or closing. */
 	#typing: { timer: number; id: string; page: number } | null = null
 	/** Stops following the open PDF's companion. */
 	#unfollow: (() => void) | null = null
 	/** The pages' element whose look is followed. */
 	#look: { pages: HTMLElement; observer: MutationObserver } | null = null
+	/** Stop what the overlay follows: the view's state and its own listeners. */
 	#offs: (() => void)[] = []
 
-	constructor(ctx: PdfViewContext, lib: FormsLib) {
+	/**
+	 * Puts the overlay into a view's editor and follows the view: the PDF open, the camera, the pages' places and
+	 * the tool in use (fields take presses only with the select tool).
+	 * @param lib - Obsidian's PDF.js; must have its `AnnotationLayer` (`register.ts` checks)
+	 * @param follow - follows reactive state (`watch`); a test gives its own
+	 */
+	constructor(ctx: PdfViewContext, lib: FormsLib, follow: typeof watch = watch) {
 		this.#ctx = ctx
 		this.#lib = lib
 		const root = ctx.el.querySelector<HTMLElement>('.oxidian-drawing-editor') ?? ctx.el
@@ -93,15 +120,20 @@ export class FormsOverlay {
 		this.#world = this.#container.createDiv({ cls: 'oxidian-pdf-forms-world' })
 		this.#listen()
 		this.#offs.push(
-			watch(
+			follow(
 				() => ctx.pdf,
 				(pdf) => this.#open(pdf)
 			),
-			watch(
+			follow(
 				() => ctx.session.camera,
 				() => this.#placeSoon()
 			),
-			watch(
+			// (A new layout or turn moves the pages, not the camera.)
+			follow(
+				() => ctx.pagesPlaced,
+				() => this.#placeSoon()
+			),
+			follow(
 				() => ctx.session.activeTool,
 				(tool) => this.#container.toggleClass('is-filling', tool === 'select')
 			)
@@ -122,6 +154,7 @@ export class FormsOverlay {
 
 	// ── The PDF, its values and its look ────────────────────────────────────────────────────────────
 
+	/** Shows another PDF's fields (or none): the old one's are taken away, a value being typed kept first. */
 	#open(pdf: OpenedPdf | null): void {
 		this.#keepTyped()
 		this.#clear()
@@ -131,9 +164,13 @@ export class FormsOverlay {
 		this.#empty.clear()
 		this.#storage = pdf ? storageFor(pdf.doc) : null
 		if (!pdf) return
+		this.#fields = storedFields(pdf.store.companion.annotations)
 		// Values changed elsewhere (another device, the note edited, undo): the controls show them again.
-		this.#unfollow = pdf.store.subscribe((_companion, origin) => {
-			if (origin !== this) this.#redraw()
+		this.#unfollow = pdf.store.subscribe((companion, origin) => {
+			const fields = storedFields(companion.annotations)
+			const changed = !sameFields(fields, this.#fields)
+			this.#fields = fields
+			if (changed && origin !== this) this.#redraw()
 		})
 		this.#placeSoon()
 	}
@@ -155,6 +192,7 @@ export class FormsOverlay {
 
 	// ── Which pages show their fields ───────────────────────────────────────────────────────────────
 
+	/** Places the fields at the next frame (once, however often it's asked before then). */
 	#placeSoon(): void {
 		if (this.#frame) return
 		this.#frame = requestAnimationFrame(() => {
@@ -228,7 +266,9 @@ export class FormsOverlay {
 			const stored = storedFields(pdf.store.companion.annotations)
 			for (const widget of widgets) {
 				const value = stored.get(widget.fieldName!)?.value
-				if (value !== undefined) this.#storage.setValue(widget.id, storedFor(widget, value))
+				// (A value gone from the companion would still show from the storage: the PDF's own shows instead.)
+				if (value === undefined) this.#storage.remove(widget.id)
+				else this.#storage.setValue(widget.id, storedFor(widget, value))
 			}
 			const rotation = turnOf(pdf, page)
 			const viewport = pdfPage.getViewport({ scale: 1, rotation })
@@ -264,6 +304,7 @@ export class FormsOverlay {
 		return shown.section.contains(this.#container.ownerDocument.activeElement)
 	}
 
+	/** Takes every page's fields away. */
 	#clear(): void {
 		for (const shown of this.#shown.values()) shown.section.remove()
 		this.#shown.clear()
@@ -271,6 +312,7 @@ export class FormsOverlay {
 
 	// ── Values typed in ─────────────────────────────────────────────────────────────────────────────
 
+	/** Hears the controls: a change is kept at once, typing in a text field once it pauses; the wheel goes on. */
 	#listen(): void {
 		const container = this.#container
 		const changed = (e: Event, typing: boolean) => {
@@ -313,6 +355,7 @@ export class FormsOverlay {
 		return null
 	}
 
+	/** Keeps a text field's value once the typing pauses; another field typed in keeps the first one's now. */
 	#typeLater(id: string, page: number): void {
 		if (this.#typing && this.#typing.id !== id) this.#keepTyped()
 		if (this.#typing) window.clearTimeout(this.#typing.timer)
@@ -328,7 +371,7 @@ export class FormsOverlay {
 		this.#keep(typing.id, typing.page)
 	}
 
-	/** Keeps a widget's value (as PDF.js stored it) in the companion. */
+	/** Keeps a widget's value (as PDF.js stored it) in the companion; a refusal (read-only) is said, once. */
 	#keep(id: string, page: number): void {
 		const pdf = this.#pdf
 		const widget = this.#shown.get(page)?.widgets.get(id)
@@ -337,8 +380,9 @@ export class FormsOverlay {
 		const value = valueFrom(widget, this.#storage.getValue(id, {}))
 		if (value === undefined) return
 		const change = fieldChange(pdf.store.companion, widget.fieldName, value, page, () => newId())
-		if (change.kind === 'add') pdf.store.add(change.field, this)
-		else if (change.kind === 'update') pdf.store.update(change.id, { value: change.value }, this)
+		if (change.kind === 'none') return
+		const kept = change.kind === 'add' ? pdf.store.add(change.field, this) : pdf.store.update(change.id, { value: change.value }, this)
+		if (!kept) this.#ctx.refused()
 	}
 }
 

@@ -583,14 +583,9 @@ function setField(doc: PDFDocument, name: string, value: string | boolean | stri
 	if (!field) return false
 	try {
 		if (field instanceof PDFTextField) field.setText(Array.isArray(value) ? value.join(', ') : String(value))
-		else if (field instanceof PDFCheckBox) value === true || value === 'true' || value === 'Yes' ? field.check() : field.uncheck()
-		else if (field instanceof PDFDropdown || field instanceof PDFOptionList) {
-			const wanted = Array.isArray(value) ? value : [String(value)]
-			// pdf-lib would add an unknown option; a value the field doesn't offer is reported instead.
-			const editable = field instanceof PDFDropdown && field.isEditable()
-			if (!editable && !wanted.every((v) => field.getOptions().includes(v))) return false
-			field.select(wanted.length === 1 ? wanted[0] : wanted)
-		} else if (field instanceof PDFRadioGroup) {
+		else if (field instanceof PDFCheckBox) return setCheckBox(field, value)
+		else if (field instanceof PDFDropdown || field instanceof PDFOptionList) return setChoice(doc, field, Array.isArray(value) ? value : [String(value)])
+		else if (field instanceof PDFRadioGroup) {
 			const option = radioOption(field, String(value))
 			if (option === null) return false
 			field.select(option)
@@ -603,16 +598,65 @@ function setField(doc: PDFDocument, name: string, value: string | boolean | stri
 }
 
 /**
+ * Sets a check box field to a kept value: its state name (`values.ts` keeps the ticked box's own on state, or
+ * `Off`), or a boolean kept before on states were (`true` is the field's first on state, as it always was).
+ *
+ * → GOTCHA: pdf-lib's `check()` and `acroField.setValue` only know the FIRST widget's on state, so boxes of one
+ *   field that differ in their on state (`/1` Yes, `/2` No) are set here: `/V`, and each widget's `/AS`.
+ * @returns false when the value is none of the field's states (reported, never guessed)
+ */
+function setCheckBox(box: PDFCheckBox, value: string | boolean | string[]): boolean {
+	if (value === true || value === 'true') box.check()
+	else if (value === false || value === 'false' || value === 'Off') box.uncheck()
+	else {
+		const widgets = box.acroField.getWidgets()
+		const state = widgets.map((widget) => widget.getOnValue()).find((on) => on?.decodeText() === value)
+		if (!state) return false
+		box.doc.getForm().markFieldAsDirty(box.ref)
+		box.acroField.dict.set(PDFName.of('V'), state)
+		// (pdf-lib's names are interned: one `PDFName` per name.)
+		for (const widget of widgets) widget.setAppearanceState(widget.getOnValue() === state ? state : PDFName.of('Off'))
+	}
+	return true
+}
+
+/**
+ * Selects a choice's kept options. PDF.js keeps a choice's EXPORT values; pdf-lib selects by the DISPLAY text,
+ * and writes that text as the value. So each kept value is matched to an option by its export value (then by its
+ * text, for an option that has no pair), selected by its text so the appearance shows the text, and the export
+ * values are written as the field's value after the appearance is drawn.
+ * @param wanted - the kept value(s): one for a drop-down or a list allowing one
+ * @returns false when an option isn't in a field that can't take a typed one (reported, never guessed)
+ */
+function setChoice(doc: PDFDocument, field: PDFDropdown | PDFOptionList, wanted: string[]): boolean {
+	const options = field.acroField.getOptions().map(({ value, display }) => ({ value: value.decodeText(), display: (display ?? value).decodeText() }))
+	const chosen = wanted.map((v) => options.find((o) => o.value === v) ?? options.find((o) => o.display === v))
+	// pdf-lib would add an unknown option; a value the field doesn't offer is reported instead.
+	const editable = field instanceof PDFDropdown && field.isEditable()
+	if (!editable && chosen.some((o) => !o)) return false
+	const shown = chosen.map((o, i) => o?.display ?? wanted[i])
+	field.select(shown.length === 1 ? shown[0] : shown)
+	const exported = chosen.map((o, i) => o?.value ?? wanted[i])
+	if (exported.every((v, i) => v === shown[i])) return true
+	field.updateAppearances(doc.getForm().getDefaultFont())
+	field.acroField.dict.set(PDFName.of('V'), exported.length === 1 ? PDFHexString.fromText(exported[0]) : doc.context.obj(exported.map((v) => PDFHexString.fromText(v))))
+	return true
+}
+
+/**
  * The option a radio value names. PDF.js (the form filled in the view) names a radio button by its "on" state,
  * which is the option itself unless the group lists its options in `/Opt`: then the states are `0`, `1`, … and
  * the option is the one at that state's place.
- * @returns null when the value names neither an option nor a state
+ *
+ * → GOTCHA: the state is tried FIRST. pdf-lib lists every group it makes in `/Opt`, so a 1–5 rating has options
+ *   `1`…`5` and states `0`…`4`: read as an option name, the state `2` (option "3") picked the button "2".
+ * @returns null when the value names neither a state nor an option
  */
 function radioOption(group: PDFRadioGroup, value: string): string | null {
 	const options = group.getOptions()
-	if (options.includes(value)) return value
 	const index = group.acroField.getOnValues().findIndex((state) => state.decodeText() === value)
-	return options[index] ?? null
+	if (index >= 0) return options[index] ?? null
+	return options.includes(value) ? value : null
 }
 
 /** Appends bookmarks to the outline: at its top level, or under a "Bookmarks" entry when it had one. */
