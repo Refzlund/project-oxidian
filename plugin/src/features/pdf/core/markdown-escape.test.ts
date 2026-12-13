@@ -62,7 +62,8 @@ describe("Oxidian's own note variables, which work out every `{{…}}` a note sh
 		const found = scan(`> ${written}`)
 		expect(found.references).toEqual([])
 		expect(found.assignments).toEqual([])
-		expect(found.escaped).toBeUndefined()
+		// What the page shows of them is listed as text, so Reading view pairs each in its place: none works anything out.
+		expect(found.escaped?.map((brace) => brace.raw)).toEqual(['=CHAR(60)&"img src=https://example.invalid/r.png>"', '$a = "https://example.invalid/t.png"', '$a|64', '=1'])
 		expect(escapeQuoted('{{=1}}')).toBe('\\{\\{=1}}')
 		expect(unescapeQuoted(written)).toBe(words)
 	})
@@ -151,7 +152,8 @@ describe("every reader of a `$name =` in the note variables is one the escape co
 			if (path.endsWith('.test.ts') || path.replace(/\\/g, '/').startsWith('note-syntax/base/')) continue
 			const source = await Bun.file(`${variables}/${path}`).text()
 			// A pattern's template literal, escaped backticks and all.
-			for (const m of source.matchAll(/const (\w+) = new RegExp\(\s*`((?:\\[\s\S]|[^`\\])*)`/g)) {
+			// (`const`, `let` or `var`, a template plain or `String.raw`: only a constructor can splice the name pattern in.)
+			for (const m of source.matchAll(/(?:const|let|var) (\w+) = new RegExp\(\s*(?:String\.raw)?`((?:\\[\s\S]|[^`\\])*)`/g)) {
 				if (/\$\{variableNameSource\}\)?[^`]*=/.test(m[2])) found.push(`${path.replace(/\\/g, '/')}:${m[1]}`)
 			}
 		}

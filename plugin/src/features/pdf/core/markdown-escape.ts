@@ -25,8 +25,9 @@ import { variableNameSource } from '../../variables/reference'
 	  Every `{`, not only a pair's: two pieces of words written side by side (a custom format's `{text}{title}`)
 	  can't then make one. An assignment's or a bold equation's `=` is written `\=` (`escapeStatements`).
 	→ GOTCHA: the scanner is one of two readers of `{{…}}`. Reading view reads the RENDERED page, where `\{\{`
-	  shows as `{{` again; it leaves a `{{…}}` the note's own text doesn't hold as text
-	  (`variables/reading-view.ts` `replaceReferences`), and that is what keeps these escaped ones text there.
+	  shows as `{{` again. It pairs each page `{{…}}` in order with one its source writes, the scanner listing
+	  these escaped ones as text (`Scan.escaped`), and leaves one with no pair as text, as it leaves all of them
+	  when no source can be read (`variables/reading-view.ts` `replaceReferences`, `bracesWithoutPlace`).
 	→ KEY: `noteJson` is for a JSON line in a note (a companion's block): `<` before `%` (and before `!--`, a
 	  comment's start) is written `\u003c`, the same JSON value.
 	→ KEY: `plainLine` is for one line of metadata (a label, an alias, a title): line breaks of every kind
@@ -123,6 +124,47 @@ export function escapeEqualsAt(text: string, offsets: readonly number[]): string
  * metadata are written as wherever bold can wrap them.
  */
 export const escapeStatements = (text: string) => escapeEqualsAt(text, statementEquals(text))
+
+/** A piece of text Oxidian writes into a note, already Markdown: from the PDF (already escaped) or not. */
+export interface WrittenPiece {
+	text: string
+	/** Whether it is the PDF's (its words or metadata, `escapeQuoted`'d), so nothing it helps make may act. */
+	fromPdf: boolean
+}
+
+/**
+ * A piece from the PDF's last character when it is one that starts a two-character Markdown or Templater opener
+ * `escapeQuoted` escapes whole (`![`, `%%`, `~~`, `<%`, `<tag`) and no backslash escapes it (an even run of them
+ * before it is escaped backslashes): what follows it could finish the opener. Group 1 what comes before the run,
+ * 2 the run, 3 the character.
+ */
+const openEnd = /(^|[^\\])((?:\\\\)*)([<!%~])$/
+
+/**
+ * Pieces joined into one text, so that what two pieces from the PDF make together, or one makes with what is
+ * written around it, can't act either: the `=` of each assignment or equation the joined text holds is escaped
+ * where it lies in a piece from the PDF (`statementEquals`; one the other pieces wrote stays theirs), and so is
+ * each such piece's last `<`, `!`, `%` or `~` (`openEnd`). Each piece alone was escaped already, but the note
+ * variables read the line they make (`**$total` and `= 0**`; a comment and its author).
+ * → KEY: wherever two of the PDF's strings meet on one line, join them here, never with `+`.
+ * @example joinEscaped([{ text: '**\\$total', fromPdf: true }, { text: ' = 0**', fromPdf: true }]) === '**\\$total \\= 0**'
+ */
+export function joinEscaped(pieces: readonly WrittenPiece[]): string {
+	let joined = ''
+	/** Where each piece from the PDF sits in `joined`: from its first character to just after its last. */
+	const fromPdf: { from: number; to: number }[] = []
+	for (const piece of pieces) {
+		if (!piece.fromPdf) {
+			joined += piece.text
+			continue
+		}
+		const text = piece.text.replace(openEnd, '$1$2\\$3')
+		fromPdf.push({ from: joined.length, to: joined.length + text.length })
+		joined += text
+	}
+	const inPdfPiece = (at: number) => fromPdf.some(({ from, to }) => at >= from && at < to)
+	return escapeEqualsAt(joined, statementEquals(joined).filter(inPdfPiece))
+}
 
 /**
  * A numeric citation in a PDF's words (`[12]`, `[3, 5–7]`) that can't become anything but text: no `!`, `^`,

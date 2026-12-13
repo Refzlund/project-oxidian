@@ -179,4 +179,18 @@ describe("Copy all as Markdown: the PDF's own comments give no note variable a v
 		const ours = [note({ id: 'h1', text: code })]
 		expect(readByVariables(notesMarkdown({ ours, pdf: [own(code)] }, source)).code).toBe(0)
 	})
+
+	test('a comment and its author written on one line make no statement together', () => {
+		// Inert text shaped as the scanner reads a bold equation once the two meet (nothing here solves anything).
+		const words = 'Approved **$total + 1 *'
+		const author = '2) = 7**'
+		// The premise: each alone is nothing, and the two as the line joins them, only `$` escaped, are an equation.
+		expect(readByVariables(notesMarkdown({ ours: [], pdf: [own(words)] }, source)).statements).toEqual([])
+		expect(readByVariables(notesMarkdown({ ours: [], pdf: [own('Approved', author)] }, source)).statements).toEqual([])
+		expect(scan('- x: Approved **\\$total + 1 * (2) = 7**)').equations).toHaveLength(1)
+		expect(readByVariables(notesMarkdown({ ours: [], pdf: [own(words, author)] }, source)).statements).toEqual([])
+		// Our own comment keeps its Markdown: its statement is the person's.
+		const mine = note({ id: 'c1', kind: 'comment', text: 'so **$rate + 1 = 3**', author: 'Arthur' })
+		expect(readByVariables(notesMarkdown({ ours: [mine], pdf: [] }, source)).statements).toHaveLength(1)
+	})
 })

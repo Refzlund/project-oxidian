@@ -7,6 +7,7 @@ import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backli
 import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
 import { pdfPartFromPaste } from '../../drawings/pdf-element'
+import { readBlocks } from '../../variables/blocks'
 import { scan } from '../../variables/scan'
 import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, unescapeQuoted, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
@@ -270,10 +271,10 @@ describe("Oxidian's own note variables never work out a `{{…}}` from a PDF's w
 	const target = passageTarget(part, 'q1')
 	const titled: QuoteSource = { ...source, title: template, author: undefined, labels: ['i', 'ii', `{{=1}}`] }
 
-	/** What the note variables would read in `markdown`: every `{{…}}` it holds and the assignments they make. */
+	/** What the note variables would work out in `markdown`: every `{{…}}` they count and the assignments made. */
 	const readByVariables = (markdown: string) => {
 		const found = scan(markdown)
-		return [...found.references, ...found.assignments, ...(found.escaped ?? [])]
+		return [...found.references, ...found.assignments]
 	}
 
 	test('the premise: as the PDF has them, the scanner reads them', () => {
@@ -395,6 +396,9 @@ describe("custom formats: two of the PDF's fields side by side make nothing eith
 		expect(tag).not.toMatch(/(^|[^\\])(\\\\)*<img/)
 		expect(fill('{author}{title}', { author: 'a <', title: '% tp.file.title %>' })).not.toMatch(/(^|[^\\])(\\\\)*<%/)
 		expect(fill('{author}{title}', { author: 'a %', title: '% hidden' })).not.toMatch(/(^|[^\\])(\\\\)*%%/)
+		// Three fields each a `~`, starting a line, would open a code block that runs to the note's end.
+		expect(readBlocks('~~~\nx').code).toHaveLength(1)
+		expect(readBlocks(`${fill('{author}{title}{text}', { author: '~', title: '~', text: '~' })}\nx`).code).toEqual([])
 		// A field's last character already escaped isn't escaped twice; a backslash of the PDF's own before it is text.
 		expect(fill('{title}', { title: 'Up 5%%' })).toBe('Up 5\\%\\%')
 		expect(fill('{title}', { title: 'a\\<' })).toBe('a\\\\\\<')

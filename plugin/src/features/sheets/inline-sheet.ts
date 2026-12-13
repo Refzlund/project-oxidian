@@ -30,6 +30,7 @@ import { changedRange, lineOffset } from '../drawings/format'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { renameNotice } from '../drawings/rename-notice'
 import type { CellRange } from './address'
+import { renderCellMarkdown } from './cell-markdown'
 import type { SheetCells } from './cells-service'
 import { resolveEmbedTarget, shownArea, type EmbedTarget } from './embed-target'
 import { Workbook, type ExternalResolver } from './engine/workbook'
@@ -439,11 +440,7 @@ export class InlineSheet {
 		const component = new Component()
 		component.load()
 		this.#component.addChild(component)
-		const el = createDiv()
-		const done = MarkdownRenderer.render(this.plugin.app, text, el, this.source.path, component).catch((error: unknown) => {
-			console.error('[Oxidian] Spreadsheet: could not render a cell', error)
-			el.setText(text)
-		})
+		const { el, done } = renderCellMarkdown(this.plugin.app, text, this.source.path, component)
 		return { el, done, dispose: () => this.#component.removeChild(component) }
 	}
 }

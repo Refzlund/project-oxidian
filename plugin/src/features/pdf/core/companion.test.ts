@@ -304,7 +304,8 @@ describe('the text section', () => {
 		const found = scan(note)
 		expect(found.references.map((r) => r.raw)).toEqual(['$total'])
 		expect(found.assignments).toEqual([])
-		expect(found.escaped).toBeUndefined()
+		// (What the page shows of the quote's is listed as text, so Reading view pairs each in its place.)
+		expect(found.escaped?.length).toBe(3)
 		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(template)
 	})
 
