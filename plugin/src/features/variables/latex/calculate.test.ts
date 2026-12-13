@@ -209,8 +209,8 @@ describe('a formula inside a calculation is the value it works out to', () => {
 		// `$a+$` is maths to Obsidian, but the `$` after it is the variable's: the line stays the calculation it was.
 		expect(answers('**$a = 3** **$b = 4**\n$a+$b =')).toEqual([['$a+$b', 7]])
 		expect(answers('**$a = 3**\n$a$ and $a * 2 =')).toEqual([['$a * 2', 6]])
-		// Right after an assignment's `=` the formula isn't read into the calculation: the variable would never get it.
-		expect(answers('**$r = $\\frac12$ + 1 =**').filter(([expression]) => String(expression).includes('+ 1'))).toEqual([])
+		// Right after an assignment's `=` the formula is read into the calculation, and the variable takes its answer.
+		expect(answers('**$r = $\\frac12$ + 1 =**')).toEqual([['$\\frac12$ + 1', 1.5]])
 		// A formula's stand-in never runs into a name written straight after it, which would read as another variable.
 		expect(answers('**$b = 3**\n$\\frac12$b + 1 =')).toEqual([])
 	})
@@ -244,5 +244,40 @@ describe('a calculation that asked and failed shows why, quietly', () => {
 	test('no marker while an answer is still being worked out', () => {
 		const answer = { query: scan('1 + 1 =').queries[0], result: { error: 'Working', job: { key: 'k', state: 'working', quiet: false } } }
 		expect(answerNotice(answer as never)).toBeNull()
+	})
+})
+
+describe('an assignment whose value is a formula asking for its answer takes that answer', () => {
+	/** `$r`'s value at the note's end, and every answer the note shows. */
+	function assigned(note: string): { r: unknown; shown: [string, unknown][] } {
+		const evaluation = evaluateNote(scan(note), context)
+		const r = evaluation.valueAt('r', note.length)
+		return { r: 'value' in r ? r.value : r.error, shown: answers(note) }
+	}
+
+	test('as **$r = 1/2 =** does: the line shows 0.5 and $r is 0.5', () => {
+		// The premise: what a plain calculation does, which the formula forms must match.
+		expect(assigned('**$r = 1/2 =**')).toEqual({ r: 0.5, shown: [['1/2', 0.5]] })
+		expect(assigned('**$r = $\\frac12$ =**')).toEqual({ r: 0.5, shown: [['\\frac12', 0.5]] })
+		expect(assigned('**$r = $\\frac12=$**')).toEqual({ r: 0.5, shown: [['\\frac12', 0.5]] })
+		expect(assigned('$r = $\\frac12$ =')).toEqual({ r: 0.5, shown: [['\\frac12', 0.5]] })
+		expect(assigned('**$r = 1 + $\\frac12=$**')).toEqual({ r: 1.5, shown: [['1 + $\\frac12=$', 1.5]] })
+	})
+
+	test('later lines read the value, and it is worked out with what is assigned above', () => {
+		expect(answers('**$r = $\\frac12$ =**\n$r * 4 =')).toEqual([['\\frac12', 0.5], ['$r * 4', 2]])
+		expect(answers('**$a = 3**\n**$r = $a^2=$**\n$r + 1 =')).toEqual([['a^2', 9], ['$r + 1', 10]])
+	})
+
+	test('it keeps the value once the answer is written after it, as **$r = 1/2 = 0.5** does', () => {
+		expect(assigned('**$r = 1/2 = 0.5**').r).toBe(0.5)
+		expect(assigned(written('**$r = $\\frac12$ =**'))).toEqual({ r: 0.5, shown: [] })
+		expect(written('**$r = $\\frac12=$**')).toBe('**$r = $\\frac12$ = 0.5**')
+		expect(assigned('**$r = $\\frac12$ = 0.5**').r).toBe(0.5)
+		expect(assigned('**$r = 1 + $\\frac12$ = 1.5**').r).toBe(1.5)
+	})
+
+	test('a formula without the asking = stays the text it was, as before', () => {
+		expect(assigned('**$r = $\\frac12$**').r).toBe('$\\frac12$')
 	})
 })

@@ -853,8 +853,9 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 	for (const kind of kinds) {
 		// The new scan marks a bold equation that follows another (`followsEquation`), so a run of them can be one
 		// system; the old copy has no such mark. That is what the equation is next to, not how it reads, and
-		// `systems.test.ts` grades it, so it is left out here.
-		const comparable = ({ followsEquation: _mark, ...item }: Item & { followsEquation?: boolean }): Item => item
+		// `systems.test.ts` grades it, so it is left out here. Likewise an assignment's link to the formula asking
+		// for its answer that is its value (`asking`): its value is graded below, as that answer.
+		const comparable = ({ followsEquation: _mark, asking: _asking, ...item }: Item & { followsEquation?: boolean; asking?: unknown }): Item => item
 		const byPlace = (items: readonly Item[]) => new Map(items.map((item) => [`${item.start}`, comparable(item)]))
 		const old = byPlace(before.scan[kind])
 		const now = byPlace(after.scan[kind])
@@ -910,6 +911,11 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 		}
 		if (!was || !is || resultKey(was) === resultKey(is)) continue
 		if (valueChangeExplained(item, before, after, was, is)) continue
+		// An assignment whose value is a formula asking for its answer (`**$r = $\frac12$ =**`) takes that answer now,
+		// where it held its text: exactly the answer the line shows.
+		const asking = (item as { asking?: { start: number } }).asking
+		const shown = asking && after.evaluation.answers.find((answer) => answer.query.start === asking.start)?.result
+		if (key.startsWith('assignment') && shown && resultKey(shown) === resultKey(is)) continue
 		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
 	}
 	return problems

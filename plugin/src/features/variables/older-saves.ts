@@ -20,7 +20,9 @@ import { holdsPaperNotation } from './note-syntax/notation'
 	  `10 km / 2 km` as that text, and of `TODAY()` as its serial number. Those stay as they are: other
 	  notes read them as that older version does, and they are rewritten once the value changes. Likewise
 	  `3²`, `2 · 3`, `20% of 150`, `5!` or `half of 10`, which an older version saves as their text, and what
-	  only the one maths language reads in a note (rule 27): `50%`, `2 & 3`, `5.`, `ROUND(2.5,)`.
+	  only the one maths language reads in a note (rule 27): `50%`, `2 & 3`, `5.`, `ROUND(2.5,)`. And a value
+	  holding a formula that asks for its answer (`$\frac12$ =`, `$\frac12$ = 0.5`), whose answer this version
+	  gives the variable (`scan.ts` `Assignment.asking`).
 	- An older Oxidian, which reads no ISO dates, answers an assignment of date arithmetic wrongly as a number:
 	  `2026-12-24 - 2026-12-01` as 2026 - 12 - 24 - 2026 - 12 - 1, that is -49, where this version saves 23.
 	  That number is told by working the assignment's text out the older way (`olderDateReading`: each date
@@ -110,6 +112,10 @@ export function savedByOlderVersion(stored: unknown, value: unknown, written?: s
 		return written !== undefined && olderDateReading(written) === stored
 	}
 	if (typeof stored !== 'string') return false
+	// An older version saved a value holding a formula that asks for its answer (`**$r = $\frac12$ =**`), or has it
+	// written after it (`$\frac12$ = 0.5`), as its text, where this one gives the variable the answer: a text exactly
+	// as written, holding maths, that this version works out to anything but text.
+	if (written !== undefined && stored === written && written.includes('$') && typeof value !== 'string') return true
 	const node = parseStrict(stored)
 	if (!node || !holdsNewerNotation(node, stored)) return false
 	const read = evaluate(node, nothing)
