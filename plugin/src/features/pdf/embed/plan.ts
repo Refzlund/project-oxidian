@@ -88,6 +88,23 @@ export function canvasPlan(box: DisplayBox, pixelsPerPoint: number, maxPixels = 
 /** Pixels a canvas may hold, on a computer and on a phone (as the view's own budget). */
 export const canvasBudget = { desktop: 16_777_216, mobile: 4_194_304 }
 
+/** How each layer is named to people (the embed's menu, the settings page). */
+export const layerNames: Record<EmbedLayer, string> = {
+	highlights: 'Highlights',
+	ink: 'Ink',
+	shapes: 'Shapes',
+	text: 'Text and snippets',
+	comments: 'Comments',
+	bookmarks: 'Bookmarks',
+	covers: 'Cleared areas'
+}
+
+/** Layers as the `embedLayers` setting writes them: a comma list in the canonical order, or `none`. */
+export function layersSetting(layers: readonly EmbedLayer[]): string {
+	const ordered = embedLayers.filter((layer) => layers.includes(layer))
+	return ordered.length ? ordered.join(',') : 'none'
+}
+
 /**
  * The layers a setting names (`highlights,ink`, `none`); unknown names are ignored, and an empty or unreadable
  * setting means every layer (the design's default).

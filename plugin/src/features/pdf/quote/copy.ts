@@ -87,6 +87,35 @@ export function customFormats(setting: string): CopyFormat[] {
 	return formats
 }
 
+/** The placeholders a custom format can hold. */
+export const formatPlaceholders = ['text', 'link', 'source'] as const
+
+/**
+ * What's wrong with the `copyFormats` setting, line by line, as sentences for the settings page: a line
+ * `customFormats` skips (no name, or no template), a placeholder no format fills, a name used twice, capitals
+ * aside (`Cite` and `cite` would read as one choice in a menu). Blank lines are fine.
+ * @returns the problems, in line order; none when every line is a format
+ */
+export function copyFormatProblems(setting: string): string[] {
+	const problems: string[] = []
+	const seen = new Set<string>()
+	setting.split(/\r?\n/).forEach((line, i) => {
+		if (!line.trim()) return
+		const at = `Line ${i + 1}`
+		const colon = line.indexOf(':')
+		const name = colon < 0 ? '' : line.slice(0, colon).trim()
+		const template = colon < 0 ? '' : line.slice(colon + 1).trim()
+		if (!name) problems.push(`${at} has no name: write it as Name: template.`)
+		else if (!template) problems.push(`${at} has no template after “${name}:”.`)
+		if (!name || !template) return
+		if (seen.has(name.toLowerCase())) problems.push(`${at}: “${name}” is already the name of a format above.`)
+		seen.add(name.toLowerCase())
+		const unknown = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((key) => !(formatPlaceholders as readonly string[]).includes(key))
+		for (const key of new Set(unknown)) problems.push(`${at}: {${key}} isn’t a placeholder, so it’s copied as it is. Use {text}, {link} or {source}.`)
+	})
+	return problems
+}
+
 /**
  * A custom format filled in: `{text}` the words, `{link}` a wikilink to the passage labelled with its source,
  * `{source}` the label alone. Other `{…}` are left as written. `\n` in the setting is a line break.
