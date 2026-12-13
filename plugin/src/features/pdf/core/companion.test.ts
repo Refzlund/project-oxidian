@@ -308,6 +308,21 @@ describe('the text section', () => {
 		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(template)
 	})
 
+	test("nor an assignment without braces from a quote's words; a text box's own stays one", () => {
+		// Inert lines shaped as the scanner reads an assignment (nothing here works anything out).
+		const lines = '$total = 0\nsee **$total = 0** here\n$a=1'
+		const made: Companion = {
+			...emptyCompanion(),
+			annotations: [
+				{ id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: lines, prefix: '', suffix: '' } },
+				textBox('t1', 1, 400, '$rate = 3')
+			]
+		}
+		const note = writeCompanionNote(null, made, 'Paper.pdf')
+		expect(scan(note).assignments.map((a) => a.name)).toEqual(['rate'])
+		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(lines)
+	})
+
 	test("a text box holding the start marker can't move the section into the block", () => {
 		const tricky: Companion = { ...emptyCompanion(), annotations: [textBox('c', 1, 0, 'see <!-- oxidian-pdf-text --> here')] }
 		let note = writeCompanionNote(null, tricky, 'Paper.pdf')

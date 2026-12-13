@@ -1,3 +1,5 @@
+import { variableNameSource } from '../../variables/reference'
+
 /*
 	──────────────────────────────
 	   A PDF's text, made safe
@@ -9,8 +11,9 @@
 	note as it's created, when its "Trigger Templater on new file creation" is on, and Oxidian creates notes
 	holding a PDF's text (the companion note, *PDF to Markdown*). And so could `{{…}}`: Oxidian's own note
 	variables work out every one a note shows: with the default settings `{{$a = "https://…/t.png"}} {{$a|64}}`
-	shows a remote picture, and `{{$total = 0}}` changes what the note's own calculations say below it. Helpers
-	used wherever that text is written:
+	shows a remote picture, and `{{$total = 0}}` changes what the note's own calculations say below it. So does
+	an assignment without braces: `$total = 0` starting a line, or `**$total = 0**` anywhere. Helpers used
+	wherever that text is written:
 
 	→ KEY: `escapeQuoted` is for words written as Markdown text: they read as written and can't act. `<%` is
 	  written `<\%`: Markdown shows `<%`, and Templater, whose parser has no escape character, sees no opener.
@@ -18,13 +21,33 @@
 	  `readBraces`) finds no `{{` run to open one. Not `\{{`: the scanner reads that as text only for a
 	  calculation, never for a reference (`{{$a|64}}`), and an odd run (`{{{`) puts the `\` before a lone `{`.
 	  Every `{`, not only a pair's: two pieces of words written side by side (a custom format's `{text}{title}`)
-	  can't then make one.
+	  can't then make one. An `=` after a variable's name (`$total =`) is written `\=` (`escapeAssignments`).
 	→ KEY: `noteJson` is for a JSON line in a note (a companion's block): `<` before `%` (and before `!--`, a
 	  comment's start) is written `\u003c`, the same JSON value.
 	→ KEY: `plainLine` is for one line of metadata (a label, an alias, a title): line breaks of every kind
 	  (a lone `\r` is one to Obsidian's editor), other control characters and direction controls go, so it can't
 	  end the line, the link label or the table cell it's written into, or show one thing and say another.
 */
+
+/**
+ * The `=` after a variable's name and any spaces (`$total =`, `\$a=`), where Oxidian's note variables read an
+ * assignment: a plain one starting a line, a bold one (`**$x = 3**`) and one in braces (`variables/scan.ts`
+ * `plainAssignment` and `boldAssignmentHead`, `variables/brace.ts` `assignment`). Group 1 is what comes before
+ * the `=`. Built from the variables' own name pattern, so a name they read is a name this finds.
+ * → NOTE: every such `=`, also one before `>` or `=` (`$a => b`, `$a == b`), which the plain and brace patterns
+ *   refuse and the bold one doesn't: an escape too many shows nothing, one too few assigns.
+ */
+const assignmentEquals = new RegExp(String.raw`(\$${variableNameSource}[ \t]*)=`, 'gu')
+
+/**
+ * Text with each `=` after a variable's name written `\=` (see `assignmentEquals`), so Oxidian's note variables
+ * read no assignment in it and Markdown still shows `=`. Any other `=` stays plain (`a = b`).
+ * @param text - Markdown text, its `$` written `\$` or not (the variables read both)
+ * @example escapeAssignments('\\$total = 0, a = b') === '\\$total \\= 0, a = b'
+ */
+export function escapeAssignments(text: string): string {
+	return text.replace(assignmentEquals, '$1\\=')
+}
 
 /**
  * A numeric citation in a PDF's words (`[12]`, `[3, 5–7]`) that can't become anything but text: no `!`, `^`,
@@ -40,12 +63,12 @@ const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
  * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
  * load, hide, typeset or work anything out. Escapes backslashes, square brackets (and the `!` of an embed) but
  * for a numeric citation's (`[12]`, which stays searchable), backticks, `$`, `{` (so no `{{…}}` is a note
- * variable's), `%%`, `<` before a tag name, `<%` (Templater's opener, as `<\%`), and `#` before a tag.
- * `unescapeQuoted` undoes it.
+ * variable's), `=` after a variable's name (so nothing assigns one: `escapeAssignments`), `%%`, `<` before a
+ * tag name, `<%` (Templater's opener, as `<\%`), and `#` before a tag. `unescapeQuoted` undoes it.
  * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
  */
 export function escapeQuoted(text: string): string {
-	return text
+	const escaped = text
 		.replace(/\\/g, '\\\\')
 		.replace(/!(?=\[)/g, '\\!')
 		.replace(bracketOrCitation, (found, cited: string | undefined) => cited ?? `\\${found}`)
@@ -54,6 +77,7 @@ export function escapeQuoted(text: string): string {
 		.replace(/<%/g, '<\\%')
 		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
 		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
+	return escapeAssignments(escaped)
 }
 
 /**
@@ -72,7 +96,7 @@ export function noteJson(value: unknown): string {
  * @example unescapeQuoted(escapeQuoted(words)) === words
  */
 export function unescapeQuoted(text: string): string {
-	return text.replace(/\\([\\!\[\]`$%<#{])/g, '$1')
+	return text.replace(/\\([\\!\[\]`$%<#{=])/g, '$1')
 }
 
 /** Line breaks of every kind and the other control characters (C0, DEL, C1, U+2028/2029), with the spaces around them. */

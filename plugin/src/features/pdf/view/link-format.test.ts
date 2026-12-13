@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { App, TFile } from 'obsidian'
 import { findBraces } from '../../variables/brace'
+import { scan } from '../../variables/scan'
 import { pdfLink } from './link-format'
 
 /** A vault writing Markdown links (or wikilinks), with Obsidian's link maker as it writes `[alias](path#sub)`. */
@@ -64,4 +65,15 @@ test("Copy link: a `{{…}}` in a label from the PDF is no template for Oxidian'
 	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
 	expect(markdown).toBe('[\\{\\{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. \\{\\{\\{\\$a|64}}}](Read/Paper.pdf#page=3)')
 	for (const written of [wikilink, markdown]) expect(findBraces(written)).toEqual([])
+})
+
+test("Copy link: a bold assignment in a label from the PDF assigns nothing, in either link format; another `=` stays", () => {
+	// Inert text shaped as the scanner reads an assignment (nothing here works anything out).
+	const label = '**$total = 0**, p. __$a=1__'
+	expect(scan(`see [[Paper.pdf#page=3|${label}]]`).assignments).toHaveLength(2)
+	const wikilink = pdfLink(appWith(false), file, { page: 3 }, label)
+	expect(wikilink).toBe('[[Paper.pdf#page=3|**$total \\= 0**, p. __$a\\=1__]]')
+	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
+	for (const written of [wikilink, markdown]) expect(scan(`see ${written}`).assignments).toEqual([])
+	expect(pdfLink(appWith(false), file, { page: 3 }, 'E = mc^2, p. 3')).toBe('[[Paper.pdf#page=3|E = mc^2, p. 3]]')
 })
