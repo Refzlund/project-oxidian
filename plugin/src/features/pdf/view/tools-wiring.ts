@@ -2,7 +2,7 @@ import { Notice, type App, type TFile } from 'obsidian'
 import { toolList } from '../tools/catalog'
 import { registerViewActions, runTool } from '../tools/register'
 import { PdfView } from './pdf-view'
-import type { PdfMenuItem, PdfViewExtension } from './extensions'
+import type { PdfMenuItem, PdfViewContext, PdfViewExtension } from './extensions'
 
 /*
 	The *PDF tools* (`features/pdf/tools`) in the PDF view's more menu, one item per tool in their own section,
@@ -25,9 +25,21 @@ const items: PdfMenuItem[] = toolList.map((tool) => ({
 	when: (ctx) => !!ctx.pdf,
 	run: (ctx) => {
 		const pdf = ctx.pdf
-		if (pdf) void runTool(tool.id, ctx.app, [pdf.file], ctx.password ? { password: ctx.password } : {})
+		if (!pdf) return
+		const currentPage = pageInMiddle(ctx)
+		void runTool(tool.id, ctx.app, [pdf.file], { ...(ctx.password ? { password: ctx.password } : {}), ...(currentPage ? { currentPage } : {}) })
 	}
 }))
+
+/**
+ * The page in the middle of the view, which crop, PDF to images and the page-numbers preview start from;
+ * null when the middle is beside the pages.
+ */
+function pageInMiddle(ctx: PdfViewContext): number | null {
+	const box = ctx.el.getBoundingClientRect()
+	const world = ctx.worldAt(box.left + box.width / 2, box.top + box.height / 2)
+	return world ? (ctx.pageAt(world)?.page ?? null) : null
+}
 
 /** The tools in every PDF view's more menu. */
 export const toolsExtension: PdfViewExtension = { id: 'pdf-tools', moreMenu: items }
