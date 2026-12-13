@@ -763,6 +763,21 @@ mod tests {
     }
 
     #[test]
+    fn a_log_chromium_split_over_three_blocks_reads_whole() {
+        // Chromium 150's own live log (Windows Sandbox, 2026-12-12) after Obsidian stored a 70 000-character
+        // value: that batch starts in the first block and runs through the second (MIDDLE, type 3) into the
+        // third (LAST, type 4).
+        let log = include_bytes!("../tests/fixtures/local-storage-chromium-150-big-log/000004.log");
+        assert_eq!((log[32_768 + 6], log[65_536 + 6]), (3, 4));
+        let big = b"_app://obsidian.md\x00\x01big2".as_slice();
+        let value = read_log(log).unwrap().iter().flat_map(|record| WriteBatch::decode(record).unwrap().ops).find_map(|op| match op {
+            Op::Put(key, value) if key == big => Some(value),
+            _ => None,
+        });
+        assert_eq!(value, Some([&[1u8][..], &[b'y'; 70_000]].concat()));
+    }
+
+    #[test]
     fn seven_bytes_left_starts_with_an_empty_first_fragment() {
         // doc/log_format.md: with exactly 7 bytes left, the writer emits a FIRST record of zero bytes.
         let added = log_record((BLOCK_SIZE - 7) as u64, b"abc");

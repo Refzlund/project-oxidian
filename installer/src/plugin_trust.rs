@@ -35,6 +35,9 @@
       never started before (setup made the database) and after running (setup added to Chromium's own
       database; `language` and a UTF-16 value stored before it were still there). With Obsidian open, setup
       refused and left the files as they were. Without setup's write, the same vault showed the prompt.
+      Again on 1.15.1 (2026-12-13) with the lock as it is now: made for a never-started Obsidian (lock held
+      5.7 ms), then added to Chromium's own compacted database (a table and log 4; 1.8 ms) and to a 70 KB live
+      log (1.8 ms), each opened without the prompt and with the values stored before intact.
       tests/fixtures/local-storage-chromium-* are databases from those runs.
     → GOTCHA: Obsidian must be closed, and stay closed until setup is done: call this after Obsidian has
       fully exited and strictly before setup opens the vault (`obsidian://open`). Setup takes the
@@ -44,7 +47,8 @@
       env_chromium.cc `kMaxRetryDuration`), then counts the database as unopenable and DESTROYS it
       (local_storage_impl.cc `DeleteAndRecreateDatabase` → leveldb `DestroyDB`, which deletes every file
       once it gets the lock), losing everything kept there, this device's Oxidian key among it. So the lock
-      is held only to read the database, append and read it back (`Trusted::locked_for`, a few ms); the
+      is held only to read the database, append and read it back (`Trusted::locked_for`: 6 to 25 ms on this
+      machine's disk with 1 to 64 KiB live logs, 1.8 to 5.7 ms in Windows Sandbox); the
       copy and every slow step happen before it, and what is read under the lock must equal, byte for byte,
       what was read before the copy.
     → GOTCHA: setup only appends, checks what it wrote, and cuts the log back to its old length if the check
@@ -646,7 +650,9 @@ mod tests {
         // Kills: the comparison under the lock with what was read before the copy removed. The second case is
         // the one only it sees: a newer live log, so the planned log is no longer the one to add to (the length
         // check, which also sees the first case, looks at the planned log alone).
-        let cases: [(&str, fn(&Path)); 2] = [
+        /** A case's name and the change it makes between the copy and the lock. */
+        type Case = (&'static str, fn(&Path));
+        let cases: [Case; 2] = [
             ("the log grew", |db| append_foreign(db, "000003.log", 50, "theirs")),
             ("a newer log appeared", |db| {
                 fs::write(db.join("000004.log"), b"").unwrap();
@@ -907,7 +913,7 @@ mod tests {
     }
 
     /** A database's name and its files (name, bytes): CURRENT, its MANIFEST and its log. */
-    type Fixture = (&'static str, [(&'static str, &'static [u8]); 3]);
+    type Fixture<const FILES: usize> = (&'static str, [(&'static str, &'static [u8]); FILES]);
 
     /**
      * Databases exactly as Chromium left them, from Windows Sandbox (2026-12-12), each after Obsidian stored
@@ -915,7 +921,7 @@ mod tests {
      * - Obsidian 1.7.6 (Electron 32.2.3, Chromium 128) on its first start made its own database;
      * - Obsidian 1.15.1 (Electron 43.8.9, Chromium 150) started on one setup had made, and added to it.
      */
-    const CHROMIUM: [Fixture; 2] = [
+    const CHROMIUM: [Fixture<3>; 2] = [
         (
             // One batch: VERSION, META, METAACCESS, language, marker, numbered 1 to 5.
             "chromium-128",
@@ -966,6 +972,54 @@ mod tests {
             let first_free = if name == "chromium-128" { 6 } else { 7 };
             assert_eq!((used, batches.last().unwrap().sequence), (first_free, first_free), "{name}");
             assert!(batches.iter().any(|batch| batch.ops.is_empty()) == (name == "chromium-150"), "{name}: the empty batch is read");
+        }
+    }
+
+    #[test]
+    fn a_database_chromium_compacted_takes_the_answer_at_its_live_log() {
+        // Chromium 150's own, from Windows Sandbox (2026-12-12): after a 70 000-character value outgrew its
+        // 64 KiB write buffer, the next start moved log 3 into table 000003.ldb, started log 4 and added to the
+        // MANIFEST. "compacted" is that, as copied (in the Sandbox setup then added a vault to it, and Obsidian
+        // opened that vault without asking); "big-log" is the same database later, setup's batch in log 4
+        // followed by a second 70 000-character value over three blocks.
+        let fixtures: [Fixture<4>; 2] = [
+            (
+                "compacted",
+                [
+                    ("CURRENT", include_bytes!("../tests/fixtures/local-storage-chromium-150-compacted/CURRENT")),
+                    ("MANIFEST-000001", include_bytes!("../tests/fixtures/local-storage-chromium-150-compacted/MANIFEST-000001")),
+                    ("000003.ldb", include_bytes!("../tests/fixtures/local-storage-chromium-150-compacted/000003.ldb")),
+                    ("000004.log", include_bytes!("../tests/fixtures/local-storage-chromium-150-compacted/000004.log")),
+                ],
+            ),
+            (
+                "big-log",
+                [
+                    ("CURRENT", include_bytes!("../tests/fixtures/local-storage-chromium-150-big-log/CURRENT")),
+                    ("MANIFEST-000001", include_bytes!("../tests/fixtures/local-storage-chromium-150-big-log/MANIFEST-000001")),
+                    ("000003.ldb", include_bytes!("../tests/fixtures/local-storage-chromium-150-big-log/000003.ldb")),
+                    ("000004.log", include_bytes!("../tests/fixtures/local-storage-chromium-150-big-log/000004.log")),
+                ],
+            ),
+        ];
+        for (name, fixture) in fixtures {
+            let appdata = AppData::new(&format!("chromium-{name}"));
+            let db = appdata.db();
+            fs::create_dir_all(&db).unwrap();
+            for (file, bytes) in fixture {
+                fs::write(db.join(file), bytes).unwrap();
+            }
+            let before = files(&db);
+            let on_disk = OnDisk::read(&db).unwrap();
+            assert!(on_disk.manifest.log_number > 0, "{name}: Chromium moved its first log into a table");
+
+            assert!(matches!(turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap(), Trusted::Added { .. }), "{name}");
+            let after = files(&db);
+            for file in ["CURRENT", "MANIFEST-000001", "000003.ldb"] {
+                assert_eq!(after[file], before[file], "{name}: {file} untouched");
+            }
+            assert!(after["000004.log"].starts_with(&before["000004.log"]) && after["000004.log"].len() > before["000004.log"].len(), "{name}");
+            assert_eq!(trust_value(&db, OTHER_VAULT), Some(TRUE.to_vec()), "{name}");
         }
     }
 
