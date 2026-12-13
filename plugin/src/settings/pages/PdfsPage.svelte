@@ -9,9 +9,10 @@
 	import TextArea from '../../ui/TextArea.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
-	import { embedLayers, type EmbedLayer } from '../../features/pdf/core/types'
+	import { hasDrawingFlag } from '../../features/drawings/format'
+	import { embedLayers } from '../../features/pdf/core/types'
 	import { sourceLabel } from '../../features/pdf/core/source'
-	import { layerNames, layersFromSetting, layersSetting } from '../../features/pdf/embed/plan'
+	import { layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
@@ -52,9 +53,31 @@
 	const formatProblems = $derived(copyFormatProblems(pdf.copyFormats))
 	const layers = $derived(new Set(layersFromSetting(pdf.embedLayers)))
 
-	/** Shows or hides one layer in embeds; with the last one off the setting reads `none`. */
-	function setLayer(layer: EmbedLayer, on: boolean) {
-		setPdf('embedLayers', layersSetting(embedLayers.filter((l) => (l === layer ? on : layers.has(l)))))
+	/** Whether a note can be a snippet: a drawing note in the snippets folder (what the snippet store reads). */
+	function isSnippetNote(file: TFile): boolean {
+		return inFolder(file.path, settings.data.pdf.snippetsFolder) && hasDrawingFlag(app.metadataCache.getFileCache(file)?.frontmatter)
+	}
+
+	/** Whether *Sign* finds the chosen signature; it compares the exact path, as `defaultSignature` does. */
+	const signatureFound = $derived.by(() => {
+		if (!pdf.signatureSnippet) return true
+		const file = app.vault.getFileByPath(pdf.signatureSnippet)
+		return !!file && isSnippetNote(file)
+	})
+
+	/**
+	 * Wires the snippets folder field: suggestions, and a save once the folder is typed (Enter, leaving the
+	 * field, or the page closing). Saving on every key would reload the snippets each time, and the empty
+	 * field on the way to a new name is the vault's root, which reads every note.
+	 * @returns the save, run when the field goes away
+	 */
+	function snippetsFolderField(input: HTMLInputElement): () => void {
+		folderSuggest(app, input, (path) => setPdf('snippetsFolder', path))
+		const save = () => {
+			if (input.value !== settings.data.pdf.snippetsFolder) setPdf('snippetsFolder', input.value)
+		}
+		input.addEventListener('change', save)
+		return save
 	}
 </script>
 
@@ -84,7 +107,7 @@
 		<Dropdown label="Page layout" value={pdf.layout} options={layoutOptions} onchange={(v) => setPdf('layout', v)} />
 	</SettingItem>
 
-	<SettingItem name="Hide annotation notes" description="Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md) in the file explorer and Notebook Navigator.">
+	<SettingItem name="Hide annotation notes" description="Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md) in the file explorer.">
 		<Toggle label="Hide annotation notes" checked={pdf.hideCompanions} onchange={(v) => setPdf('hideCompanions', v)} />
 	</SettingItem>
 
@@ -96,19 +119,19 @@
 
 	<SettingItem
 		name="Source label"
-		description={`The source under a copied quote. {author}, {title}, {file} and {page} are filled in from the PDF; the title is the file's name when the PDF has none, and a part whose fields are empty is left out. Example: ${example || '(nothing)'}`}
+		description={`The source under a quote, as when the sidebar's Notes tab copies a PDF's notes as Markdown. {author}, {title}, {file} and {page} are filled in from the PDF; the title is the file's name when the PDF has none, and a part whose fields are empty is left out. Example: ${example || '(nothing)'}`}
 	>
 		<TextInput label="Source label" placeholder={'{author}, {title}, p. {page}'} value={pdf.sourceLabel} onchange={(v) => setPdf('sourceLabel', v)} />
 	</SettingItem>
 
 	<SettingItem
 		name="Copy formats"
-		description={'More ways to copy selected text, shown in the selection pop-up: one per line, as Name: template. {text} is the selected text, {link} a link to the passage and {source} the source label.'}
+		description={"More ways to copy selected text: one per line, as Name: template. {text} is the selected text, {link} a link to the passage and {source} the source label. Copying from a selection isn't available yet; these are the formats it will offer."}
 	>
-		<div class="oxidian-pdf-formats">
+		<div class="oxidian-pdf-field">
 			<TextArea label="Copy formats" placeholder={'Cite: "{text}" ({source})\nLinked: {text} {link}'} value={pdf.copyFormats} onchange={(v) => setPdf('copyFormats', v)} />
 			{#if formatProblems.length}
-				<ul class="oxidian-pdf-format-problems" role="status">
+				<ul class="oxidian-pdf-problems" role="status">
 					{#each formatProblems as problem (problem)}<li>{problem}</li>{/each}
 				</ul>
 			{/if}
@@ -124,21 +147,25 @@
 			aria-label="Snippets folder"
 			placeholder="Oxidian/Snippets"
 			value={pdf.snippetsFolder}
-			oninput={(event) => setPdf('snippetsFolder', event.currentTarget.value)}
-			{@attach (input) => void folderSuggest(app, input as HTMLInputElement, (path) => setPdf('snippetsFolder', path))}
+			{@attach (input) => snippetsFolderField(input as HTMLInputElement)}
 		/>
 	</SettingItem>
 
-	<SettingItem name="Signature" description="The snippet Sign places. Leave empty to use the snippet named Signature.">
-		<input
-			type="text"
-			spellcheck="false"
-			aria-label="Signature"
-			placeholder="Signature"
-			value={pdf.signatureSnippet}
-			oninput={(event) => setPdf('signatureSnippet', event.currentTarget.value)}
-			{@attach (input) => void noteSuggest(app, input as HTMLInputElement, (file: TFile) => inFolder(file.path, settings.data.pdf.snippetsFolder), (path) => setPdf('signatureSnippet', path))}
-		/>
+	<SettingItem name="Signature" description="The snippet Sign places: pick one from the snippets folder. Leave empty to use the snippet named Signature.">
+		<div class="oxidian-pdf-field">
+			<input
+				type="text"
+				spellcheck="false"
+				aria-label="Signature"
+				placeholder="Signature"
+				value={pdf.signatureSnippet}
+				oninput={(event) => setPdf('signatureSnippet', event.currentTarget.value)}
+				{@attach (input) => void noteSuggest(app, input as HTMLInputElement, isSnippetNote, (path) => setPdf('signatureSnippet', path))}
+			/>
+			{#if !signatureFound}
+				<p class="oxidian-pdf-problems" role="status">No snippet has this path, so Sign uses the snippet named Signature.</p>
+			{/if}
+		</div>
 	</SettingItem>
 
 	<SettingItem name="Embeds" heading />
@@ -149,7 +176,7 @@
 	>
 		<div class="oxidian-pdf-layers" role="group" aria-label="Shown in embeds">
 			{#each embedLayers as layer (layer)}
-				<label><input type="checkbox" checked={layers.has(layer)} onchange={(event) => setLayer(layer, event.currentTarget.checked)} />{layerNames[layer]}</label>
+				<label><input type="checkbox" checked={layers.has(layer)} onchange={() => setPdf('embedLayers', layersSetting(toggledLayers(layers, layer)))} />{layerNames[layer]}</label>
 			{/each}
 			<label><input type="checkbox" checked={layers.size === 0} onchange={(event) => setPdf('embedLayers', layersSetting(event.currentTarget.checked ? [] : [...embedLayers]))} />None</label>
 		</div>
@@ -166,20 +193,24 @@
 {/if}
 
 <style>
-	.oxidian-pdf-formats {
+	/* A field with what's wrong with it underneath. */
+	.oxidian-pdf-field {
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
 		gap: var(--size-4-1);
 	}
 
-	.oxidian-pdf-format-problems {
+	.oxidian-pdf-problems {
 		max-width: 26em;
 		margin: 0;
-		padding-left: 1.2em;
 		color: var(--text-error);
 		font-size: var(--font-ui-smaller);
 		text-align: left;
+	}
+
+	ul.oxidian-pdf-problems {
+		padding-left: 1.2em;
 	}
 
 	/* Two even columns: a wrapping row left the boxes in ragged lines of one, two or three. */

@@ -92,8 +92,8 @@ export const formatPlaceholders = ['text', 'link', 'source'] as const
 
 /**
  * What's wrong with the `copyFormats` setting, line by line, as sentences for the settings page: a line
- * `customFormats` skips (no name, or no template), a placeholder no format fills, a name used twice (both
- * would show in the pop-up under one name). Blank lines are fine.
+ * `customFormats` skips (no name, or no template), a placeholder no format fills, a name used twice, capitals
+ * aside (`Cite` and `cite` would read as one choice in a menu). Blank lines are fine.
  * @returns the problems, in line order; none when every line is a format
  */
 export function copyFormatProblems(setting: string): string[] {
