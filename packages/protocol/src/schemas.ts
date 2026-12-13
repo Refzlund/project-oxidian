@@ -14,7 +14,11 @@ const path = v.pipe(
 	v.maxLength(1024),
 	v.check((p) => !p.startsWith('/') && !p.split('/').some((s) => s === '' || s === '.' || s === '..'), 'bad path')
 );
-const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80));
+const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(LIMITS.nameMax));
+/** A person's or a device's name as the server takes it (trimmed, 1 to `LIMITS.nameMax`). */
+export const NameSchema = name;
+/** A path inside the vault as the server takes it (relative, no empty, `.` or `..` parts). */
+export const VaultPathSchema = path;
 const count = v.pipe(v.number(), v.integer(), v.minValue(0));
 
 export const ChunkRefSchema = v.object({ hash, size: count });
@@ -64,13 +68,13 @@ export const SessionRequest = v.object({
 	signature: b64,
 	/**
 	 * This device's build: Oxidian's version (its manifest's) for a full device, the companion app's own for a
-	 * widget key. Stored per device (0.1.30+; older servers drop it). Any short text is taken, so an odd build
+	 * widget key. Stored per device (0.1.32+; older servers drop it). Any short text is taken, so an odd build
 	 * never stops a sign-in; one that isn't `major.minor.patch` counts as older than every build (see `buildAtLeast`).
 	 */
 	build: v.optional(v.pipe(v.string(), v.maxLength(40)))
 });
 
-/** The caller's own sync colour, as their "Cursor colour" setting holds it (0.1.30+). */
+/** The caller's own sync colour, as their "Cursor colour" setting holds it (0.1.32+). */
 export const ColorRequest = v.object({ color: v.pipe(v.string(), v.regex(/^#[0-9a-fA-F]{6}$/)) });
 
 export const MissingRequest = v.object({

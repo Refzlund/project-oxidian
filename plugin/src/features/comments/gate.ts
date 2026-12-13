@@ -4,7 +4,7 @@ import { SvelteMap } from 'svelte/reactivity'
 /*
 	The build gate: a device writes comments into a file only when every device that syncs it keeps them
 	(Docs/Comments (design).md → Rolling it out, release 2). The server counts the devices behind
-	(`GET files/<id>/builds`, 0.1.30+); without sync there is nobody to wait for.
+	(`GET files/<id>/builds`, 0.1.32+); without sync there is nobody to wait for.
 
 	→ GOTCHA: an unknown answer (never asked, or the server unreachable before the first answer) REFUSES, with
 	  its own message: writing then could put comments into a file an older device drops when it merges. A

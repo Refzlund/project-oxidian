@@ -159,11 +159,11 @@ export class Api {
 
 	people = () => this.authed<{ people: Person[]; devices: Device[] }>('people');
 
-	/** Sets the caller's own sync colour (`#rrggbb`), which everyone then sees with their name (servers 0.1.30+). */
+	/** Sets the caller's own sync colour (`#rrggbb`), which everyone then sees with their name (servers 0.1.32+). */
 	setColor = (color: string) => this.authed('people/color', { method: 'POST', body: JSON.stringify({ color }) });
 
 	/**
-	 * How many devices sync a file and how many of them are on a build older than `min` (servers 0.1.30+).
+	 * How many devices sync a file and how many of them are on a build older than `min` (servers 0.1.32+).
 	 * `companion`: the oldest companion app build that qualifies, to count the phone apps that see the file too.
 	 */
 	fileBuilds = (fileId: string, min: string, companion?: string) =>

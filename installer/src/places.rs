@@ -11,11 +11,14 @@
       `OXIDIAN_SETUP_DRY_RUN=1` launches nothing: no Obsidian installer, no Obsidian.
       `OXIDIAN_SETUP_UNATTENDED=1` shows no dialog: messages go to stderr and every question takes its
       default; a link the program would ask for comes from `OXIDIAN_SETUP_LINK`.
+      `OXIDIAN_SETUP_RELEASES=<url>` (read ONLY with OXIDIAN_SETUP_SANDBOX) replaces Obsidian's release list
+      on GitHub with a test's own, so tests never ask api.github.com.
 */
 
 use std::path::PathBuf;
 
 use crate::failure::{Result, fail};
+use crate::obsidian_release::RELEASES;
 
 /** Every folder setup uses, and how it runs. */
 #[derive(Debug, Clone)]
@@ -36,6 +39,8 @@ pub struct Places {
     pub dry_run: bool,
     /** Show no dialog (`OXIDIAN_SETUP_UNATTENDED=1`). */
     pub unattended: bool,
+    /** Obsidian's release list: GitHub's, or in a test sandbox the test's own (`OXIDIAN_SETUP_RELEASES`). */
+    pub releases: String,
 }
 
 fn flag(name: &str) -> bool {
@@ -67,6 +72,7 @@ impl Places {
                 sandboxed: true,
                 dry_run,
                 unattended,
+                releases: std::env::var("OXIDIAN_SETUP_RELEASES").ok().filter(|url| !url.is_empty()).unwrap_or_else(|| RELEASES.to_string()),
             });
         }
 
@@ -77,7 +83,7 @@ impl Places {
         let documents = crate::win::documents_folder()
             .or_else(|| env_dir("USERPROFILE").map(|home| home.join("Documents")))
             .ok_or_else(|| fail("Windows didn't say where your Documents folder is."))?;
-        Ok(Places { appdata, local_appdata, program_files, documents, temp: std::env::temp_dir(), sandboxed: false, dry_run, unattended })
+        Ok(Places { appdata, local_appdata, program_files, documents, temp: std::env::temp_dir(), sandboxed: false, dry_run, unattended, releases: RELEASES.to_string() })
     }
 
     /** Obsidian's vault list. */

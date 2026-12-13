@@ -183,6 +183,11 @@ export class People {
 		return info;
 	}
 
+	/** Who made an invite (person id), or null for an unknown code. Says nothing about whether it can be used. */
+	inviteMaker(code: string): string | null {
+		return this.sql.all<{ created_by: string }>('SELECT created_by FROM invites WHERE code = ?', code)[0]?.created_by ?? null;
+	}
+
 	/**
 	 * Records that a device signed in, at most once a minute (a write per sign-in would be wasted), and the build it
 	 * reported, when that changed.
