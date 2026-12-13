@@ -4940,7 +4940,8 @@ button.oxidian-comments-card:hover {
 	box-shadow: var(--shadow-l);
 }
 
-.oxidian-comments-card.is-resolved {
+/* A resolved thread's card is dimmed but stays opaque: a pop-over must not let the text under it show through. */
+.oxidian-comments-card.is-resolved > * {
 	opacity: 0.7;
 }
 

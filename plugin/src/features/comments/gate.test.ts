@@ -1,6 +1,24 @@
 import { expect, test } from 'bun:test'
-import type { FileBuilds } from '@oxidian/protocol'
-import { BuildGate, gateReason } from './gate'
+import { join } from 'node:path'
+import { buildAtLeast, type FileBuilds } from '@oxidian/protocol'
+import { BuildGate, COMMENTS_MIN_BUILD, gateReason, UNREGISTERED } from './gate'
+
+/** The last release whose devices don't keep comments: every device on it reports this build. */
+const LAST_WITHOUT_COMMENTS = '0.1.0'
+
+test('the minimum build is newer than every release without comments', () => {
+	// Equal to it, every old device would count as up to date and the gate would be open by construction.
+	expect(buildAtLeast(LAST_WITHOUT_COMMENTS, COMMENTS_MIN_BUILD)).toBe(false)
+})
+
+test('once manifest.json is bumped for a release, that release is at least the minimum build', async () => {
+	const { version } = (await Bun.file(join(import.meta.dir, '../../../manifest.json')).json()) as { version: string }
+	// Still the last release's version: not bumped for the next release yet (release.ts refuses to publish it
+	// again), so there is nothing to compare. Any newer version is the one about to ship, and its own devices
+	// must count as up to date: a release older than the minimum would refuse every comment on every device.
+	if (!buildAtLeast(LAST_WITHOUT_COMMENTS, version)) expect(buildAtLeast(version, COMMENTS_MIN_BUILD)).toBe(true)
+	expect(buildAtLeast(version, LAST_WITHOUT_COMMENTS)).toBe(true)
+})
 
 test("the message names how many devices haven't updated", () => {
 	expect(gateReason(null)).toBeNull()
@@ -60,4 +78,29 @@ test('an unreachable server keeps a known answer, and refuses when there is none
 	} finally {
 		console.warn = warn
 	}
+})
+
+test('a file sync hasn’t registered yet waits, then is asked about once sync has it', async () => {
+	let registered = false
+	let asked = 0
+	const gate = new BuildGate(
+		{ synced: () => registered, pending: () => !registered, builds: async () => (asked++, { devices: 2, behind: 0 }) },
+		Date.now,
+		5
+	)
+	expect(gate.reason('new.md')).toBe(UNREGISTERED)
+	await gate.check('new.md')
+	expect(asked).toBe(0)
+	expect(gate.reason('new.md')).toBe(UNREGISTERED)
+
+	registered = true
+	await new Promise((resolve) => setTimeout(resolve, 30))
+	expect(asked).toBe(1)
+	expect(gate.reason('new.md')).toBeNull()
+	gate.dispose()
+})
+
+test('a file sync leaves out (not pending) has nobody to wait for', () => {
+	const gate = new BuildGate({ synced: () => false, pending: () => false, builds: () => Promise.reject(new Error('never asked')) })
+	expect(gate.reason('Excluded/a.md')).toBeNull()
 })

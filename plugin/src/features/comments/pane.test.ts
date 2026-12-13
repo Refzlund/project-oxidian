@@ -25,6 +25,10 @@ afterAll(() => runes.remove())
 
 const line = (type: string, id: string, extra: Record<string, unknown> = {}) => ({ id, type, by: 'dev', name: 'Dev', at: `2026-12-12T10:00:0${id.at(-1)}Z`, ...extra })
 
+/** Stands in for the element holding a pane's layers: it contains the nodes marked as inside it. */
+const inside = { inPane: true } as unknown as EventTarget
+const paneRoot = { contains: (node: unknown) => (node as { inPane?: boolean } | null)?.inPane === true }
+
 /** A note with three threads (t3 resolved), anchored as `anchors` says, on a host `width` wide. */
 function setup(anchors: AnchorView[], options: { width?: number; showResolved?: boolean; presentation?: 'gutter' | 'pins' } = {}) {
 	let text = applyEdits('Text\n', [
@@ -41,7 +45,7 @@ function setup(anchors: AnchorView[], options: { width?: number; showResolved?: 
 	const host: CommentHost = {
 		kind: 'note',
 		path: 'Note.md',
-		layers: { content: { clientWidth: options.width ?? 300 } as HTMLElement, pane: {} as HTMLElement },
+		layers: { content: { clientWidth: options.width ?? 300 } as HTMLElement, pane: { parentElement: paneRoot } as unknown as HTMLElement },
 		presentation: options.presentation ?? 'gutter',
 		contentToPane: (p) => ({ x: p.x + 1000, y: p.y }),
 		visible: () => ({ x: 0, y: 0, w: 2000, h: 2000 }),
@@ -143,4 +147,31 @@ test('pins: a pop-over points at the open pin\'s tip, in pane coordinates', () =
 	const { pane } = setup([at('tttttt1', 50, { at: { x: 30, y: 50 } })], { presentation: 'pins' })
 	pane.openCard('tttttt1')
 	expect(pane.popoverTarget).toEqual({ x: 1030, y: 50 })
+})
+
+test('Escape closes the open card wherever focus is, but not while a menu, modal or suggestion list has it', () => {
+	const { pane } = setup([at('tttttt1', 10)])
+	const outside = (selector: string | null) => ({ closest: (s: string) => (selector && s.includes(selector) ? {} : null) }) as unknown as EventTarget
+	expect(pane.escape(outside(null))).toBe(false)
+
+	pane.openCard('tttttt1')
+	expect(pane.escape(outside('.menu'))).toBe(false)
+	expect(pane.open).toBe('tttttt1')
+	// Focus still in the comments panel, where the card was opened from.
+	expect(pane.escape(outside(null))).toBe(true)
+	expect(pane.open).toBeNull()
+
+	pane.startDraft({ at: { x: 0, y: 0 }, spot: null })
+	expect(pane.escape(null)).toBe(true)
+	expect(pane.draft).toBeNull()
+})
+
+test('a hover preview ends once the pointer leaves the pane, and stays while it is inside', () => {
+	const { pane } = setup([at('tttttt1', 10)])
+	pane.setHover('tttttt1')
+	pane.pointerOver(inside)
+	expect(pane.hover).toBe('tttttt1')
+	// Onto the comments panel, in the sidebar.
+	pane.pointerOver({ inPane: false } as unknown as EventTarget)
+	expect(pane.hover).toBeNull()
 })

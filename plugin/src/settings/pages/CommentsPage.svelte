@@ -30,7 +30,7 @@
 
 <SettingItem
 	name="How it works"
-	description="Comment threads on text in notes, on spots in drawings and PDFs, and on cells in spreadsheets. Conversations are kept inside the file they're about, so they sync with it. Turned off, Oxidian shows no comments anywhere and leaves the comments in files untouched. Toggle comments (command palette, or Shift+C in drawings, sheets and PDFs) hides them in one pane."
+	description="Comment threads on text in notes, on spots in drawings, and on cells in spreadsheets; PDFs get them when Oxidian's PDF view ships. Conversations are kept inside the file they're about, so they sync with it. Turned off, Oxidian shows no comments anywhere and leaves the comments in files untouched. Toggle comments (command palette, or Shift+C in drawings) hides them in one pane."
 />
 
 {#if comments.enabled}

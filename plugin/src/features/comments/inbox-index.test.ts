@@ -206,3 +206,19 @@ test('my own message mentioning me, and a mention already seen here, are silent'
 	await index.flush()
 	expect(shown).toEqual([])
 })
+
+test('the paths that may hold comments: files with threads and files whose change is still waiting; unknown before loading', async () => {
+	const vault = fakeVault({ 'A.md': withLines('Note A', started('t9', 'dev', 1, 'hi')), 'B.md': 'Just text', 'C.md': 'More text' })
+	const index = new CommentIndex(vault, 10_000)
+	expect(index.candidates()).toBeNull()
+	await index.load()
+	expect(index.candidates()).toEqual(['A.md'])
+
+	// B just gained a comment: until the index reads it again, it is listed anyway.
+	vault.texts.set('B.md', withLines('Just text', started('t8', 'dev', 2, 'new')))
+	index.changed('B.md')
+	expect(index.candidates()?.sort()).toEqual(['A.md', 'B.md'])
+	await index.flush()
+	expect(index.candidates()?.sort()).toEqual(['A.md', 'B.md'])
+	index.dispose()
+})

@@ -48,9 +48,10 @@ const { Awareness } = await import('y-protocols/awareness')
 const { yCollab } = await import('y-codemirror.next')
 const { formattingExtension } = await import('../../formatting/live-preview')
 const { markNotation } = await import('../../formatting/format-section')
-const { commentThreadAction } = await import('../../formatting/format-bar')
+const { commentThreadAction, threadButtonState } = await import('../../formatting/format-bar')
 const { writeUntrackedTo } = await import('../../sync/editor-binding')
-const { addComment, canAddComment, noteComments, noteHostOf } = await import('./note-host')
+const { addComment, anchorsOf, canAddComment, noteComments, noteHostOf, threadLooks } = await import('./note-host')
+const { commentsPresent } = await import('./note-anchor')
 type NoteHost = import('./note-host').NoteHost
 type View = InstanceType<typeof EditorView>
 
@@ -60,11 +61,11 @@ let ids = 0
 const makeId = () => `id${String(++ids).padStart(6, '0')}`
 
 /** A note editor with comments, and what its host asked of the UI. */
-function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }) {
+function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; undo: InstanceType<typeof Y.UndoManager> }, settings = () => defaultSettings.comments) {
 	const drafts: Draft[] = []
 	const told: string[] = []
 	const services = {
-		settings: () => defaultSettings.comments,
+		settings,
 		gate: () => null,
 		color: () => '#ff0000',
 		writeUntracked: (view: View, edits: readonly { from: number; to: number; insert: string }[]) => writeUntrackedTo(view, sync?.ytext ?? null, edits),
@@ -163,6 +164,80 @@ describe('adding a comment', () => {
 		expect(told).toHaveLength(4)
 		select(view, 'text')
 		expect(canAddComment(view, defaultSettings.comments)).toBe(true)
+		view.destroy()
+	})
+})
+
+describe('typing in a note', () => {
+	/**
+	 * Types `count` characters one keystroke at a time, half at the first line's end and half at the note's end
+	 * (where a comments section would start); resolves once the editor has measured.
+	 */
+	async function typeKeys(view: View, count: number) {
+		for (let i = 0; i < count; i++) {
+			if (i % 2) typeAtFirstLineEnd(view, 'x')
+			else view.dispatch({ changes: { from: view.state.doc.length, insert: 'y' }, userEvent: 'input.type' })
+		}
+		await new Promise((resolve) => setTimeout(resolve, 20))
+	}
+
+	test('without comments: no text copied, no anchor scan, no measure, nothing redrawn per keystroke', async () => {
+		const { view } = noteEditor('A note with no comments at all.\n\nMore text.')
+		const host = await hostOf(view)
+		await new Promise((resolve) => setTimeout(resolve, 20))
+		const events: string[] = []
+		host.subscribe((what) => void events.push(what))
+		const looks = view.state.field(threadLooks)
+		const anchors = anchorsOf(view.state)
+
+		await typeKeys(view, 20)
+		expect(view.state.field(commentsPresent)).toBe(false)
+		expect(events).toEqual([])
+		// The same objects: nothing was read again, and the highlight has nothing to redraw.
+		expect(view.state.field(threadLooks)).toBe(looks)
+		expect(anchorsOf(view.state)).toBe(anchors)
+		view.destroy()
+	})
+
+	test('with comments: each keystroke still reports the text and measures', async () => {
+		const T = 'k3a9x2m1'
+		const section = `\n\n<!-- oxidian-comments\n{"id":"${T}","type":"thread","by":"p1","name":"Ada","at":"2026-12-12T10:00:00.000Z"}\n{"id":"m0000001","type":"message","thread":"${T}","by":"p1","name":"Ada","at":"2026-12-12T10:00:00.000Z","text":"Look"}\n-->\n`
+		const { view } = noteEditor(`Some <oc-${T}>words</oc-${T}> here${section}`)
+		const host = await hostOf(view)
+		const events: string[] = []
+		host.subscribe((what) => void events.push(what))
+		await typeKeys(view, 4)
+		expect(events.filter((what) => what === 'text')).toHaveLength(4)
+		expect(events).toContain('layout')
+		view.destroy()
+	})
+
+	test('typing a mark, or deleting the last one, is noticed without reading the note per keystroke', () => {
+		const { view } = noteEditor('Plain text')
+		expect(view.state.field(commentsPresent)).toBe(false)
+		typeAtFirstLineEnd(view, ' <o')
+		typeAtFirstLineEnd(view, 'c-')
+		expect(view.state.field(commentsPresent)).toBe(true)
+		const at = view.state.doc.toString().indexOf('oc-')
+		view.dispatch({ changes: { from: at, to: at + 3 } })
+		expect(view.state.field(commentsPresent)).toBe(false)
+		view.destroy()
+	})
+})
+
+describe('with comments turned off', () => {
+	test('the format bar shows no "Add comment thread" button, and the action does nothing', async () => {
+		let comments = defaultSettings.comments
+		const { view, drafts } = noteEditor('Some text here', undefined, () => comments)
+		await hostOf(view)
+		select(view, 'text')
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: false })
+
+		comments = { ...defaultSettings.comments, enabled: false }
+		expect(threadButtonState(view)).toEqual({ hidden: true, disabled: true })
+		expect(canAddComment(view, comments)).toBe(false)
+		view.state.facet(commentThreadAction)!.run(view)
+		expect(drafts).toHaveLength(0)
 		view.destroy()
 	})
 })
@@ -296,7 +371,7 @@ describe('a note ending inside an unclosed code block', () => {
 	test('refuses every write (a section there would be code), and allows them again once it is closed', async () => {
 		const { view } = noteEditor('Some words\n```\ncode')
 		const host = await hostOf(view)
-		const { unclosedFence } = await import('./note-host')
+		const { unclosedFence } = await import('./note-refusal')
 		expect(host.cannotWrite()).toBe(unclosedFence)
 		await expect(host.write(replyWrite('k3a9x2m1', 'hi'))).rejects.toThrow(unclosedFence)
 		expect(view.state.doc.toString()).toBe('Some words\n```\ncode')

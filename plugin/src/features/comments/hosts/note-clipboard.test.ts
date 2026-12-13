@@ -41,7 +41,9 @@ const { history, undo } = await import('@codemirror/commands')
 const { formattingExtension } = await import('../../formatting/live-preview')
 const { markNotation } = await import('../../formatting/format-section')
 const { resetClipboard, withoutAnchors } = await import('./note-clipboard')
+const { commentsWriteGate, unclosedFence } = await import('./note-refusal')
 type View = InstanceType<typeof EditorView>
+type Extension = import('@codemirror/state').Extension
 
 const options = { wysiwyg: () => defaultSettings.wysiwyg, textStyles: () => defaultSettings.textStyles }
 const T = 'k3a9x2m1'
@@ -51,8 +53,8 @@ const threadLine = `{"id":"${T}","type":"thread","by":"p1","name":"Ada","at":"20
 const messageLine = `{"id":"m0000001","type":"message","thread":"${T}","by":"p1","name":"Ada","at":"2026-12-12T10:00:00.000Z","text":"Look"}`
 const section = `\n\n<!-- oxidian-comments\n${threadLine}\n${messageLine}\n-->\n`
 
-function editor(doc: string): View {
-	const extensions = [livePreview, markNotation.of('marks'), formattingExtension(options), history()]
+function editor(doc: string, more: Extension[] = []): View {
+	const extensions = [livePreview, markNotation.of('marks'), formattingExtension(options), history(), ...more]
 	return new EditorView({ state: EditorState.create({ doc, extensions }), parent: window.document.body as unknown as HTMLElement })
 }
 
@@ -155,6 +157,47 @@ describe('cutting commented text', () => {
 		expect(after.split('\n')[0]).toBe(`Some  here${o}words${c}`)
 		expect(readLines(after)).toHaveLength(2)
 		view.destroy()
+	})
+})
+
+describe('a cut’s paste into a note that refuses comment lines', () => {
+	/** A gate that refuses (or not) and records what the person is told. */
+	function gate(reason: string | null) {
+		const told: string[] = []
+		return { told, extension: commentsWriteGate.of({ gate: () => reason, tell: (message) => void told.push(message) }) }
+	}
+	const settle = () => new Promise<void>((resolve) => queueMicrotask(resolve))
+
+	test('the build gate holding back: the text arrives without its tags or lines, the person is told why, and the cut still pastes elsewhere', async () => {
+		const from = editor(`Some ${o}words${c} here${section}`)
+		const text = clip(from, 'cut', `${o}words${c}`)
+		const held = gate('Waiting for 1 device to update')
+		const to = editor('Other note: ', [held.extension])
+		paste(to, text)
+		await settle()
+		expect(to.state.doc.toString()).toBe('Other note: words')
+		expect(held.told).toHaveLength(1)
+		expect(held.told[0]).toContain('Waiting for 1 device to update')
+
+		const open = editor('Third note: ')
+		paste(open, text)
+		expect(readLines(open.state.doc.toString()).map((line) => line.id)).toEqual([T, 'm0000001'])
+		for (const view of [from, to, open]) view.destroy()
+	})
+
+	test('a note ending inside an unclosed code block: no section goes into the code, and the person is told why', async () => {
+		const from = editor(`Some ${o}words${c} here${section}`)
+		const text = clip(from, 'cut', `${o}words${c}`)
+		const told = gate(null)
+		const to = editor('Other note: \n\n```js\nlet x = 1\n', [told.extension])
+		paste(to, text)
+		await settle()
+		const after = to.state.doc.toString()
+		expect(after).toBe('Other note: words\n\n```js\nlet x = 1\n')
+		expect(after).not.toContain('oxidian-comments')
+		expect(told.told).toEqual([expect.stringContaining(unclosedFence)])
+		from.destroy()
+		to.destroy()
 	})
 })
 

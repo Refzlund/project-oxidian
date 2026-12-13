@@ -34,6 +34,53 @@ export type AnchorMap = ReadonlyMap<string, readonly AnchorRange[]>
 
 const anchorTags = /<(\/?)oc-([a-z0-9]{8})>/g
 
+/** Each text's line kinds (code, maths, frontmatter, text), worked out once per text: texts are immutable. */
+const kindsByDoc = new WeakMap<Text, LineKind[]>()
+
+/** The line kinds of `doc` (`lineKinds`), read once per text however often the format bar and anchors ask. */
+export function kindsOf(doc: Text): LineKind[] {
+	let kinds = kindsByDoc.get(doc)
+	if (!kinds) {
+		kinds = lineKinds(docLines(doc))
+		kindsByDoc.set(doc, kinds)
+	}
+	return kinds
+}
+
+/*
+	Whether a note has anything to do with comments at all: an anchor tag or a comments section. Most notes have
+	neither, and then nothing below reads the whole note on a keystroke.
+*/
+
+/** Text that marks a note as having comments: an anchor tag's `oc-`, or a section's `oxidian-comments`. */
+const commentMarks = ['oc-', 'oxidian-comments']
+/** How far around an edit a mark could have been made or broken (the longest mark's length). */
+const MARK_REACH = 'oxidian-comments'.length
+
+const holdsMark = (text: string) => commentMarks.some((mark) => text.includes(mark))
+
+/**
+ * Whether the note's text holds an anchor tag or a comments section (or text that looks like one). Kept up to
+ * date by looking only around each edit; the whole text is read again only when an edit removed a mark.
+ */
+export const commentsPresent = StateField.define<boolean>({
+	create: (state) => holdsMark(state.doc.toString()),
+	update(present, tr) {
+		if (!tr.docChanged) return present
+		let added = false
+		let removed = false
+		tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+			const after = tr.state.doc
+			added ||= holdsMark(after.sliceString(Math.max(0, fromB - MARK_REACH), Math.min(after.length, toB + MARK_REACH)))
+			const before = tr.startState.doc
+			if (present) removed ||= holdsMark(before.sliceString(Math.max(0, fromA - MARK_REACH), Math.min(before.length, toA + MARK_REACH)))
+		})
+		if (added) return true
+		if (!present || !removed) return present
+		return holdsMark(tr.state.doc.toString())
+	}
+})
+
 /**
  * @description Every thread anchored in the note's text: each `<oc-id>` paired with the next `</oc-id>` on its
  *   line. Lines in code, maths blocks and the frontmatter hold text, not tags, and are skipped (as
@@ -43,7 +90,8 @@ const anchorTags = /<(\/?)oc-([a-z0-9]{8})>/g
  */
 export function findAnchors(doc: Text, end = doc.length): Map<string, AnchorRange[]> {
 	const found = new Map<string, AnchorRange[]>()
-	const kinds = lineKinds(docLines(doc))
+	if (!doc.sliceString(0, end).includes('oc-')) return found
+	const kinds = kindsOf(doc)
 	const last = doc.lineAt(Math.min(end, doc.length)).number
 	for (let n = 1; n <= last; n++) {
 		if (kinds[n] !== 'text') continue
@@ -88,6 +136,8 @@ export const anchorField = StateField.define<AnchorMap>({
 			reread = inserted.toString().includes('oc-') || (toA > fromA && removed.includes('oc-')) || touchesTag(anchors, fromA, toA)
 		})
 		if (reread) return findAnchors(tr.state.doc, anchorsEnd(tr.state))
+		// (No anchors: the same empty map, so nothing that compares it redraws.)
+		if (!anchors.size) return anchors
 		const mapped = new Map<string, AnchorRange[]>()
 		for (const [thread, ranges] of anchors) {
 			mapped.set(
@@ -166,7 +216,7 @@ export function commentRefusal(state: EditorState, from: number, to: number): st
 	const tail = noteTail(state)
 	if (tail && to > tail.hideFrom) return 'Select text in the note to comment on.'
 
-	const kinds = lineKinds(docLines(doc))
+	const kinds = kindsOf(doc)
 	const first = doc.lineAt(from).number
 	const last = doc.lineAt(to).number
 	for (let n = first; n <= last; n++) {
