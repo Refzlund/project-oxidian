@@ -5,7 +5,7 @@
 	What the command "Open maths examples" writes (`examples-note.ts`): the vault's Playground note
 	"Maths showcase", without its saved variables (they are written again when the note is first saved).
 
-	→ NOTE: copied from Projects/Oxidian/Playground/Maths showcase.md on 2026-12-12, with its first lines
+	→ NOTE: copied from Projects/Oxidian/Playground/Maths showcase.md on 2026-12-13, with its first lines
 	  written for a user rather than for the project, and two lines about the answer menu and Insert
 	  function. Copy it again when the showcase grows.
 */
@@ -38,6 +38,16 @@ Every section uses only variables assigned above it, so the unknowns further dow
 2·3 × 4 ÷ 8 =
 
 5 ± 2 =
+
+½ * 6 =
+
+1½ + ¾ =
+
+EXACTLY(½ + ⅓) =
+
+½ of 150 =
+
+sin(pi/2) =
 
 1.26765060023e+30 / 2 =
 
@@ -342,11 +352,29 @@ DSOLVE(D(\\$y, \\$t) == \\$y * (1 - \\$y), \\$y, \\$t, 0, 0.5) =
 
 ODE(D(\\$y, \\$t, 2) == -\\$y, \\$y, \\$t, 0, {1, 0}, 2*PI(), 4) =
 
-## 16. Formulas, written as in Google Sheets
+## 16. One language: a leading \`=\` is optional
 
-=SUM(123+24)
+Maths is one language everywhere, in notes, cells, drawings, plots and charts. It is Google Sheets' language, plus the notation on paper, with maths winning where the two disagree. Each pair below gives the same answer:
+
+-2^2 =
+
+=-2^2
+
+2^3^2 =
+
+=2^3^2
+
+150 + 20% =
+
+=150 + 20%
+
+"Total: " & \\$total =
 
 ="Total: " & \\$total
+
+Anyone used to spreadsheets can keep writing formulas the spreadsheet way:
+
+=SUM(123+24)
 
 =NORM.DIST(1.96, 0, 1, TRUE)
 
@@ -378,6 +406,24 @@ $5\\,\\mathrm{km} \\to \\mathrm{mi}$ =
 
 $\\operatorname{SOLVE}(x^2=4, x)$ =
 
+$\\operatorname{SOLVE}(\\{x+y=10, x-y=2\\}, \\{x, y\\})$ =
+
+$100\\,\\mathrm{km}/\\mathrm{h} \\to \\mathrm{mph}$ =
+
+The \`=\` may also go inside the formula, and a function may be written in capitals:
+
+$\\frac{1}{2} + \\frac{1}{4}=$
+
+$EXACTLY(\\frac12 \\cdot \\frac13)$ =
+
+A formula inside a calculation counts as its value:
+
+EXACTLY($\\frac12$ * $\\frac13$) =
+
+A calculation that can't be worked out shows a faint **?**; hover it to see why:
+
+\\$nothing * 2 =
+
 ## 18. The maths editor
 
 Every formula in this note is drawn as maths. Click one to edit it as maths, never as LaTeX. To write a new one, type \`$$\` in a line, or run **Insert maths**. Then try typing these inside the new formula:
@@ -388,7 +434,9 @@ Every formula in this note is drawn as maths. Click one to edit it as maths, nev
 - \`sqrt\` and a space give √ with a box. \`int\` and a space give ∫ with boxes for the bounds and the dx: fill in 0, 1, x^2 and x, leave the formula, and type \` =\`. The answer is 1/3.
 - \`5 km+3 km\`, then →, then \` =\` gives 8 km.
 - \`2 in in cm\`, then →, then \` =\` gives 5.08 cm.
-- \`solve(x^2\`, then →, then \`=4, x)\`, then → and \` =\` gives -2, 2.
+- \`solve(x^2=4,x)\`, typed straight through, then → and \` =\` gives -2, 2. The \`=\` leaves the power by itself.
+- \`100 km/h to mph\`, then → and \` =\` gives 62.14 mph.
+- \`exactly(1/2\` → \`*1/3)\`, then → and \` =\` gives 1/6.
 
 Try them on this line: 
 
@@ -491,5 +539,23 @@ Its cells use the note's variables and maths functions:
 
 ## 21. In a spreadsheet
 
-[[Maths showcase sheet]] shows the same maths in cells: SOLVE filling a column, a typed formula, calculus and exact fractions.
+Spreadsheet cells read the same maths. Type \`=SOLVE($x^2 == 9, $x)\` into a cell, and the two solutions fill the cell and the one below it.
+
+## 22. A function's letter is its own
+
+Below an assignment of \`$x\`, the functions that work over a letter still treat it as their own:
+
+**\\$x = 2**
+
+\\$x^3 =
+
+D(\\$x^3, \\$x) =
+
+D(\\$x^3, \\$x, 1, \\$x) =
+
+SOLVE(\\$x^2 == 9, \\$x) =
+
+INTEGRAL(\\$x^2, \\$x, 0, 3) =
+
+$\\frac{d}{dx} x^3$ =
 `
