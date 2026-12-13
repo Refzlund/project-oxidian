@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { frontmatterBlock } from '@oxidian/metadata'
 import type OxidianPlugin from '../../../main'
 import { doc } from '../../../testing/obsidian-dom'
 import { emptyCompanion, writeCompanionNote } from '../core/companion'
 import type { Annotation } from '../core/types'
+import { setOnDemandFiles } from '../store/on-demand'
 import { saveMemory } from '../view/view-memory'
 import { PdfEmbeds } from './service'
 
@@ -80,5 +82,34 @@ describe('what an `#id=` link reads', () => {
 		await embeds.annotations(pdf)
 		expect(embeds.annotationPage(pdf, 'h1')).toBe(4)
 		expect(embeds.annotationPage(pdf, 'h2')).toBeNull()
+	})
+})
+
+describe('notes sync keeps on demand, in embeds', () => {
+	afterEach(() => setOnDemandFiles(() => null))
+
+	test('a note that is only a placeholder is left out and asked for; the others are shown, and nothing refuses', async () => {
+		const highlight = { id: 'h1', type: 'highlight', page: 4, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: 'x', prefix: '', suffix: '' } } as Annotation
+		const part = 'Paper.pdf.annotations 51-100.md'
+		const later = { ...emptyCompanion(), header: { version: 1 as const, pageMap: 0, remaps: [], part: '51-100' }, annotations: [{ ...highlight, id: 'h60', page: 60 } as Annotation] }
+		const { embeds } = service({
+			'Paper.pdf.annotations.md': writeCompanionNote(null, { ...emptyCompanion(), annotations: [highlight] }, 'Paper.pdf'),
+			[part]: frontmatterBlock(writeCompanionNote(null, later, 'Paper.pdf'))
+		})
+		// Offline: the download fails, and the embed goes on without the part.
+		const asked: string[] = []
+		setOnDemandFiles(() => ({
+			placeholderOf: (path: string) => (path === part ? { size: 1 } : null),
+			downloadNow: async (path: string) => {
+				asked.push(path)
+				return false
+			},
+			markUsed: async () => {},
+			connected: false,
+			events: { on: () => () => {} }
+		}))
+		const shown = await embeds.annotations({ path: 'Paper.pdf' } as never)
+		expect(shown.map((a) => a.id)).toEqual(['h1'])
+		expect(asked).toEqual([part])
 	})
 })

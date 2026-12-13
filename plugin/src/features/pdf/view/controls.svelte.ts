@@ -16,6 +16,8 @@ export interface PdfControlActions {
 	back(): void
 	/** Shows or hides what cleared areas cover. */
 	showOriginals(on: boolean): void
+	/** Asks sync again for the notes that couldn't be downloaded (*Try again*). */
+	retryNotes(): void
 }
 
 /**
@@ -49,8 +51,10 @@ export class PdfControls {
 	hasCovers = $state(false)
 	/** What cleared areas cover is shown. */
 	uncovered = $state(false)
-	/** The annotations wait for the PDF they belong to, and can't be changed. */
+	/** The annotations can't be changed: they wait for the PDF they belong to, or for the notes (`notesMissing`). */
 	waiting = $state(false)
+	/** Some of the notes holding the annotations aren't on this device yet (sync keeps them on demand). */
+	notesMissing = $state(false)
 	/** Why the companion note couldn't be saved (the store tries again); null while saving works. */
 	saveError: string | null = $state(null)
 

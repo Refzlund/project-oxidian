@@ -5170,7 +5170,7 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	display: none;
 }
 
-/* Waiting for the PDF the annotations belong to: they show, read-only, without the tools to change them. */
+/* Waiting for the PDF the annotations belong to, or for their notes to download: they show, read-only, without the tools to change them. */
 .oxidian-pdf-waiting {
 	order: 1;
 	flex-basis: 100%;
@@ -5181,6 +5181,12 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
 	text-align: center;
+}
+
+/* *Try again* when notes sync keeps on demand couldn't be downloaded: beside the sentence, not under it. */
+.oxidian-pdf-waiting button {
+	margin-left: 8px;
+	font-size: inherit;
 }
 
 /* The pointer tool over a PDF's text, away from shapes (`view/text-hover.ts`): presses select the text. */

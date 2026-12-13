@@ -275,8 +275,15 @@ export interface ImagesOptions {
 	annotations: boolean
 }
 
-/** *PDF to images*: each page a picture in a new folder next to the PDF (`Paper p3.png`); the first one opens. */
+/**
+ * *PDF to images*: each page a picture in a new folder next to the PDF (`Paper p3.png`); the first one opens.
+ * @throws NotesNotHere, before any picture is written, when the annotations are asked for and a note of them
+ *   isn't on this device and can't be downloaded
+ */
 export async function imagesAction(app: App, input: InputPdf, options: ImagesOptions, progress: (text: string) => void): Promise<TFile[]> {
+	// Every note whole here first: the painter that draws each page reads them as previews do, leaving out what
+	// isn't downloaded (`annotation-painter.ts`), and pictures written without some annotations say nothing.
+	if (options.annotations) await readCompanion(app, input.file.path)
 	const { folder, base } = besideOf(input.file)
 	// The folder is made with the first picture (`writeNewFile`), so a run that fails first leaves nothing.
 	const target = freePath(app, folder, `${base} (pages)`, '')
@@ -313,8 +320,13 @@ export interface MarkdownChoices {
 /** Pictures in a note are rendered at this resolution: sharp on screen, not huge. */
 const pictureDpi = 150
 
-/** *PDF to Markdown*: a new note next to the PDF, opened. */
+/**
+ * *PDF to Markdown*: a new note next to the PDF, opened.
+ * @throws NotesNotHere, before the PDF is read or any picture saved, when highlights are asked for and a note
+ *   holding them isn't on this device and can't be downloaded
+ */
 export async function markdownAction(app: App, input: InputPdf, choices: MarkdownChoices, progress: (text: string) => void): Promise<TFile> {
+	const highlights = choices.highlights ? await companionHighlights(app, input.file) : []
 	const { folder, base } = besideOf(input.file)
 	const notePath = freePath(app, folder, base, 'md')
 	const lib = await loadPdfLib()
@@ -335,7 +347,6 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 			return app.metadataCache.fileToLinktext(file, notePath, false)
 		}
 		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`), scans?.read)
-		const highlights = choices.highlights ? await companionHighlights(app, input.file) : []
 		const file = app.metadataCache.fileToLinktext(input.file, notePath, false)
 		const text = pdfToMarkdown(extracted.pages, { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(highlights.length ? { annotations: { highlights } } : {}) })
 		const note = await app.vault.create(notePath, text)
