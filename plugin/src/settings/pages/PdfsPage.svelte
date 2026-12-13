@@ -11,6 +11,7 @@
 	import Toggle from '../../ui/Toggle.svelte'
 	import { hasDrawingFlag } from '../../features/drawings/format'
 	import { embedLayers } from '../../features/pdf/core/types'
+	import { ocrAvailable, ocrManifest, readLanguages } from '../../features/pdf/ocr/assets'
 	import { sourceLabel } from '../../features/pdf/core/source'
 	import { layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
@@ -52,6 +53,8 @@
 	const example = $derived(sourceLabel(pdf.sourceLabel, { author: 'David Halliday', title: 'Physics', page: 3, file: 'Physics.pdf' }))
 	const formatProblems = $derived(copyFormatProblems(pdf.copyFormats))
 	const layers = $derived(new Set(layersFromSetting(pdf.embedLayers)))
+	/** What's wrong with the OCR languages (a code Oxidian has no model for, or none), if anything. */
+	const languagesProblem = $derived(readLanguages(pdf.ocrLanguages).error)
 
 	/** Whether a note can be a snippet: a drawing note in the snippets folder (what the snippet store reads). */
 	function isSnippetNote(file: TFile): boolean {
@@ -186,9 +189,14 @@
 
 	<SettingItem
 		name="Languages"
-		description="The languages scanned pages are read in, as Tesseract codes separated by commas (eng, dan, deu). Text recognition isn't available yet; this is what it will use."
+		description={`The languages scanned pages are read in, as Tesseract codes separated by commas (${Object.keys(ocrManifest.languages).join(', ')}).${ocrAvailable() ? ' Each is downloaded once, the first time it is used.' : " Text recognition isn't available yet; this is what it will use."}`}
 	>
-		<TextInput label="Languages" placeholder="dan,eng" value={pdf.ocrLanguages} onchange={(v) => setPdf('ocrLanguages', v)} />
+		<div class="oxidian-pdf-field">
+			<TextInput label="Languages" placeholder="dan,eng" value={pdf.ocrLanguages} onchange={(v) => setPdf('ocrLanguages', v)} />
+			{#if languagesProblem}
+				<p class="oxidian-pdf-problems" role="status">{languagesProblem}</p>
+			{/if}
+		</div>
 	</SettingItem>
 {/if}
 

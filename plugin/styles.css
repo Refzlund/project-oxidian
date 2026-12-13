@@ -6327,6 +6327,14 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	margin: var(--size-4-2) 0;
 }
 
+/* *Make searchable* beside the scan's buttons, pushed to the bar's end. */
+.oxidian-pdf-scan-ocr {
+	display: inline-flex;
+	gap: var(--size-4-2);
+	align-items: center;
+	margin-left: auto;
+}
+
 .oxidian-pdf-scan {
 	display: flex;
 	gap: var(--size-4-3);

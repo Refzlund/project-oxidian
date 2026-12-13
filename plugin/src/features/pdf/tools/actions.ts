@@ -24,14 +24,20 @@ import { takeCrops, withCropsKept } from './companion-ops'
 import type { PageMap } from './map'
 import { firstCover, retireBlockers } from './retire'
 import * as engine from './engine'
-import { extractPdf, type SavePicture } from './markdown-extract'
+import { extractPdf, type ReadScan, type SavePicture } from './markdown-extract'
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
 import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
 import { canvasReencoder } from './reencode'
 import type { InputPdf } from './session.svelte'
 import { besideOf, ensureFolder, freePath, openResult, readCompanion, writeNewFile } from './vault-io'
-import { loadPdfLib } from '../render/pdfjs'
+import { loadPdfLib, pageGeometry, readLiberationSans } from '../render/pdfjs'
+import { ocrAvailable } from '../ocr/assets'
+import { placeWords, textItemsOf } from '../ocr/placement'
+import { pageHasText, pagePicture, settingLanguages, startOcr, type OcrSession } from '../ocr/run'
+import { makeSearchable, type SearchableResult } from '../ocr/searchable'
+import { OcrUnavailable } from '../ocr/download'
+import type { PdfDocument } from '../render/pdfjs-types'
 
 /** The passwords a result of `input` is written with: kept, as the original had them. */
 const keep = (input: InputPdf) => engine.passwordChoice(input.encryption.encrypted, input.passwords, true)
@@ -294,6 +300,8 @@ export interface MarkdownChoices {
 	pictures: boolean
 	/** The companion note's highlights, as quote callouts with their links. */
 	highlights: boolean
+	/** Read the text of pages that have none (scans) with OCR, when OCR is available; otherwise they are pictures. */
+	recognise: boolean
 }
 
 /** Pictures in a note are rendered at this resolution: sharp on screen, not huge. */
@@ -305,6 +313,8 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 	const notePath = freePath(app, folder, base, 'md')
 	const lib = await loadPdfLib()
 	const preview = await openPreview(input.bytes, input.password)
+	// OCR starts at the first page without text, if any; `finally` stops it once it has started.
+	const scans = choices.recognise && ocrAvailable() ? scanReader(app, preview.doc, progress) : undefined
 	try {
 		const savePicture: SavePicture = async (page, rect, index) => {
 			const rendered = await renderPage(preview.doc, page, { scale: pictureDpi / 72, turn: 0, annotations: false })
@@ -318,17 +328,59 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 			const file = await app.vault.createBinary(path, bytes.slice().buffer as ArrayBuffer)
 			return app.metadataCache.fileToLinktext(file, notePath, false)
 		}
-		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`))
+		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`), scans?.read)
 		const highlights = choices.highlights ? await companionHighlights(app, input.file) : []
 		const file = app.metadataCache.fileToLinktext(input.file, notePath, false)
 		const text = pdfToMarkdown(extracted.pages, { file, pageLinks: choices.pageLinks, fonts: extracted.fonts, ...(highlights.length ? { annotations: { highlights } } : {}) })
 		const note = await app.vault.create(notePath, text)
 		openResult(app, note)
-		const scans = extracted.textless.length
-		new Notice(`Saved ${note.name}.${scans ? ` ${scans === 1 ? 'One page has' : `${scans} pages have`} no text and ${scans === 1 ? 'is' : 'are'} included as ${scans === 1 ? 'a picture' : 'pictures'}.` : ''}`)
+		new Notice(markdownOutcome(note.name, extracted, scans?.problem()), extracted.recognised.length ? 10_000 : undefined)
 		return note
 	} finally {
 		preview.close()
+		// A session that failed to start already failed the run (`scanReader`): only a started one is stopped.
+		await scans?.session?.then((session) => session?.stop(), () => undefined)
+	}
+}
+
+/** What *PDF to Markdown* says when the note is saved: the scanned pages read, and those that stay pictures. */
+function markdownOutcome(name: string, extracted: { textless: number[]; recognised: number[] }, problem: string | undefined): string {
+	const parts = [`Saved ${name}.`]
+	const read = extracted.recognised.length
+	if (read) parts.push(`The text of ${read === 1 ? 'one scanned page was' : `${read} scanned pages was`} read by text recognition; check it against the PDF.`)
+	const scans = extracted.textless.length
+	if (scans) parts.push(`${scans === 1 ? 'One page has' : `${scans} pages have`} no text and ${scans === 1 ? 'is' : 'are'} included as ${scans === 1 ? 'a picture' : 'pictures'}${problem ? ` (${problem})` : ''}.`)
+	return parts.join(' ')
+}
+
+/**
+ * Reads scanned pages for *PDF to Markdown*: OCR starts at the first page without text, so a PDF with
+ * none never downloads or starts it.
+ *
+ * @returns the reader, the session once started (to stop it), and why OCR couldn't run, if it couldn't
+ */
+function scanReader(app: App, doc: PdfDocument, progress: (text: string) => void) {
+	let session: Promise<OcrSession | null> | undefined
+	let problem: string | undefined
+	const read: ReadScan = async (page) => {
+		// Offline, or not the pinned files: the scans come in as pictures and the notice says why.
+		session ??= startOcr(app, settingLanguages(), progress).catch((error: unknown) => {
+			if (!(error instanceof OcrUnavailable)) throw error
+			problem = error.message
+			return null
+		})
+		const started = await session
+		if (!started) return []
+		const picture = await pagePicture(doc, page)
+		const words = await started.recognise(picture.png)
+		return textItemsOf(placeWords(words, picture, pageGeometry(await doc.getPage(page))))
+	}
+	return {
+		read,
+		get session() {
+			return session
+		},
+		problem: () => problem
 	}
 }
 
@@ -353,6 +405,71 @@ function cropCanvas(source: HTMLCanvasElement, rect: number[]): HTMLCanvasElemen
 	canvas.height = height
 	canvas.getContext('2d')?.drawImage(source, x, y, width, height, 0, 0, width, height)
 	return canvas
+}
+
+/**
+ * Reads the text of a PDF's pages that have none and writes it under them, in a copy: the shared part of
+ * *Make searchable* and *Scan to PDF*.
+ *
+ * @param pages - 1-based; null for every page
+ * @param languages - Tesseract codes Oxidian has models for
+ * @returns null when the person declined the download (on a metered connection)
+ */
+async function searchableCopy(app: App, bytes: Uint8Array, pages: PageNumber[] | null, languages: readonly string[], passwords: engine.ToolPasswords, progress: (text: string) => void): Promise<SearchableResult | null> {
+	const session = await startOcr(app, languages, progress)
+	if (!session) return null
+	try {
+		const preview = await openPreview(bytes, passwords.password)
+		try {
+			const doc = preview.doc
+			const chosen = pages ?? Array.from({ length: doc.numPages }, (_, i) => i + 1)
+			const deps = { picture: (page: PageNumber) => pagePicture(doc, page), hasText: (page: PageNumber) => pageHasText(doc, page), recognise: session.recognise, progress }
+			return await makeSearchable(bytes, chosen, deps, { ...passwords, font: await readLiberationSans() })
+		} finally {
+			preview.close()
+		}
+	} finally {
+		await session.stop()
+	}
+}
+
+/** What *Make searchable* says when nothing was written: every page had text, or none showed any. */
+function nothingRead(name: string, result: SearchableResult): string {
+	if (!result.recognised.length) return `Every chosen page of ${name} already has text, so nothing was saved.`
+	return `No text was found on the chosen pages of ${name}, so nothing was saved.`
+}
+
+/**
+ * *Make searchable*: a copy next to the PDF whose scanned pages carry their text, invisibly, with the
+ * companion note copied (`Paper (searchable).pdf`).
+ *
+ * @returns the copy; null when nothing was written (declined, or nothing to read)
+ */
+export async function searchableAction(app: App, input: InputPdf, choice: { pages: PageNumber[]; languages: string[] }, progress: (text: string) => void): Promise<TFile | null> {
+	const result = await searchableCopy(app, input.bytes, choice.pages, choice.languages, keep(input), progress)
+	if (!result) return null
+	if (!result.bytes) {
+		new Notice(nothingRead(input.file.name, result))
+		return null
+	}
+	showWriterNotes(input.file.name, result)
+	const file = await saveCopy(app, input, result.bytes, outputLabels.searchable)
+	const read = result.recognised.length
+	const kept = result.skipped.length
+	new Notice(`Saved ${file.name}: the text of ${read === 1 ? 'one page' : `${read} pages`} was read${kept ? `; ${kept === 1 ? 'one page' : `${kept} pages`} already had text` : ''}.`)
+	return file
+}
+
+/**
+ * *Scan to PDF* with *Make searchable*: the scan's text read and written under its pages, in the
+ * *Languages* setting's languages.
+ *
+ * @returns the searchable scan; the scan as it was when the person declined the download or nothing was read
+ */
+export async function searchableScan(app: App, bytes: Uint8Array, progress: (text: string) => void): Promise<Uint8Array> {
+	const result = await searchableCopy(app, bytes, null, settingLanguages(), {}, progress)
+	if (result?.notes.length) new Notice(`Scan: ${result.notes.join(' ')}`, 15_000)
+	return result?.bytes ?? bytes
 }
 
 /** *Scan to PDF*: the PDF saved in the attachments folder (as for a pasted file) and opened. */

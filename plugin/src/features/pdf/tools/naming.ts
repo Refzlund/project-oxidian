@@ -114,5 +114,6 @@ export const outputLabels = {
 	removePassword: 'unlocked',
 	organise: 'organised',
 	crop: 'cropped',
-	rotate: 'rotated'
+	rotate: 'rotated',
+	searchable: 'searchable'
 } as const

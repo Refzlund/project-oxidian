@@ -29,6 +29,23 @@ const assets = {
 	iccUrl: '/lib/pdfjs/iccs/'
 }
 
+/**
+ * Liberation Sans (SIL OFL 1.1) as Obsidian's PDF.js ships it: Latin, Greek, Cyrillic and maths signs.
+ * Written PDFs embed a subset of it, so Oxidian bundles no font of its own.
+ *
+ * @returns the font file; undefined when it can't be read (the caller writes Helvetica and says so)
+ */
+export async function readLiberationSans(): Promise<Uint8Array | undefined> {
+	try {
+		const response = await fetch(`${assets.standardFontDataUrl}LiberationSans-Regular.ttf`)
+		if (response.ok) return new Uint8Array(await response.arrayBuffer())
+		console.warn(`[Oxidian] PDFs: Liberation Sans couldn’t be read (HTTP ${response.status}); writing Helvetica instead`)
+	} catch (error) {
+		console.warn('[Oxidian] PDFs: Liberation Sans couldn’t be read; writing Helvetica instead', error)
+	}
+	return undefined
+}
+
 /** Obsidian's PDF.js is too old to open PDFs safely. */
 export class PdfJsTooOld extends Error {
 	constructor(public version: string) {

@@ -6,6 +6,7 @@
 	import type { App } from 'obsidian'
 	import SettingItem from '../../../../ui/SettingItem.svelte'
 	import Toggle from '../../../../ui/Toggle.svelte'
+	import { ocrAvailable } from '../../ocr/assets'
 	import { markdownAction } from '../actions'
 	import { MarkdownForm } from '../forms.svelte'
 	import { ToolRun, type InputPdf } from '../session.svelte'
@@ -21,10 +22,12 @@
 
 	const form = new MarkdownForm()
 	const run = new ToolRun()
+	/** Text recognition is offered once its files are published (`ocr/assets.ts`). */
+	const canRecognise = ocrAvailable()
 
 	async function save() {
 		const done = await run.run(`turning ${input.file.name} into a note`, async () => {
-			await markdownAction(app, input, { pageLinks: form.pageLinks, pictures: form.pictures, highlights: form.highlights }, (text) => (run.progress = text))
+			await markdownAction(app, input, { pageLinks: form.pageLinks, pictures: form.pictures, highlights: form.highlights, recognise: canRecognise && form.recognise }, (text) => (run.progress = text))
 		})
 		if (done) finish(true)
 	}
@@ -35,7 +38,9 @@
 	{run}
 	notes={[
 		'Headings, paragraphs, lists and links come from the text’s sizes and positions; tables only when their columns line up clearly.',
-		'Scanned pages have no text to read, so each comes in as a picture of the page.'
+		canRecognise && form.recognise
+			? 'Scanned pages are read by text recognition (downloaded once, the first time): check what it read against the PDF.'
+			: 'Scanned pages have no text to read, so each comes in as a picture of the page.'
 	]}
 	actions={[
 		{ label: 'Make note', cta: true, onclick: () => void save() },
@@ -51,4 +56,9 @@
 	<SettingItem name="Highlights" description="Your highlights, as quotes with links, at the end of the note. Comments stay with the PDF.">
 		<Toggle label="Highlights" checked={form.highlights} onchange={(value) => (form.highlights = value)} />
 	</SettingItem>
+	{#if canRecognise}
+		<SettingItem name="Read scanned pages" description="Pages with no text are read by text recognition, in the languages set under Settings → PDFs.">
+			<Toggle label="Read scanned pages" checked={form.recognise} onchange={(value) => (form.recognise = value)} />
+		</SettingItem>
+	{/if}
 </ToolFrame>

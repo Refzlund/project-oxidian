@@ -14,6 +14,13 @@ import { decodePhoto, encodePage, grabFrame, startCamera, stopCamera, thumbnailO
 /** The size the corner editor shows a photo at, in CSS pixels on its longer side. */
 export const editorSize = 460
 
+/**
+ * What the scan screen does with the PDF it made: saves it (or hands it to Organise).
+ *
+ * @param ocr - present when the person asked for the scan to be made searchable: told each stage of reading
+ */
+export type ScanSave = (bytes: Uint8Array, ocr?: { progress: (text: string) => void }) => Promise<void>
+
 /** One photo on the scan screen. */
 export class ScanPhoto {
 	/** Set from the photo in the constructor. */

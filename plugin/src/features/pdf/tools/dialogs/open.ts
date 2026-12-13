@@ -11,9 +11,10 @@ import { Notice, type App, type TFile } from 'obsidian'
 import { askWith } from '../../../sheets/component-modal'
 import type { ToolId } from '../catalog'
 import { tools } from '../catalog'
-import { saveScan } from '../actions'
+import { saveScan, searchableScan } from '../actions'
 import { askPassword } from '../pick'
 import { loadInput, loadUnlocked, PreviewHolder, type InputPdf } from '../session.svelte'
+import type { ScanSave } from '../scan-state.svelte'
 import CompressDialog from './CompressDialog.svelte'
 import CropDialog from './CropDialog.svelte'
 import ImagesDialog from './ImagesDialog.svelte'
@@ -24,6 +25,7 @@ import OrganiseDialog from './OrganiseDialog.svelte'
 import PasswordDialog from './PasswordDialog.svelte'
 import RotateDialog from './RotateDialog.svelte'
 import ScanDialog from './ScanDialog.svelte'
+import SearchableDialog from './SearchableDialog.svelte'
 import SplitDialog from './SplitDialog.svelte'
 import WatermarkDialog from './WatermarkDialog.svelte'
 
@@ -46,9 +48,15 @@ export interface ToolStart {
 const modalClass = 'oxidian-pdf-tool-modal'
 const wideClass = 'oxidian-pdf-tool-wide'
 
-/** Opens the scan screen; resolves with the PDF it made, or null. */
-function scanScreen(app: App, phone: boolean, doneLabel: string, save: (bytes: Uint8Array) => Promise<void>, photos: File[] = []): Promise<Uint8Array | null> {
-	return askWith(app, tools.scan.name, ScanDialog, { doneLabel, phone, save, photos }, wideClass)
+/**
+ * Opens the scan screen; resolves with the PDF it made, or null.
+ *
+ * @param save - gets the PDF, and whether the person asked for it to be made searchable (offered only
+ *   with `offerOcr`)
+ * @param offerOcr - offer *Make searchable* (when OCR is available): Scan to PDF does, Organise's added pages don't
+ */
+function scanScreen(app: App, phone: boolean, doneLabel: string, save: ScanSave, photos: File[] = [], offerOcr = false): Promise<Uint8Array | null> {
+	return askWith(app, tools.scan.name, ScanDialog, { doneLabel, phone, save, photos, offerOcr }, wideClass)
 }
 
 /** The scan screen for adding scanned pages to a PDF (organise): resolves with the pages as a PDF, or null. */
@@ -73,7 +81,8 @@ export async function openToolDialog(id: ToolId, start: ToolStart): Promise<void
 	const { app, files, phone } = start
 	const title = tools[id].name
 	if (id === 'scan') {
-		await scanScreen(app, phone, 'Make PDF', async (bytes) => void (await saveScan(app, bytes)), start.photos)
+		const save: ScanSave = async (bytes, ocr) => void (await saveScan(app, ocr ? await searchableScan(app, bytes, ocr.progress) : bytes))
+		await scanScreen(app, phone, 'Make PDF', save, start.photos, true)
 		return
 	}
 	if (id === 'merge') {
@@ -120,6 +129,9 @@ export async function openToolDialog(id: ToolId, start: ToolStart): Promise<void
 			return
 		case 'markdown':
 			await askWith(app, title, MarkdownDialog, { app, input }, modalClass)
+			return
+		case 'searchable':
+			await askWith(app, title, SearchableDialog, { app, input }, modalClass)
 			return
 		case 'sign':
 		case 'redact':

@@ -14,6 +14,7 @@
 
 import { FileView, Notice, Platform, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import { registerOcrPlace } from '../ocr/place'
 import { toolList, tools, type ToolId } from './catalog'
 import { forgetPasswords } from './passwords'
 import { pickPdf } from './pick'
@@ -112,4 +113,6 @@ export function registerPdfTools(plugin: OxidianPlugin): void {
 	plugin.register(registerAnnotationPainter((context, target) => import('./annotation-painter').then((painter) => painter.paintAnnotations(app, context, target))))
 	// The view's sidebar organises pages: its *Organise pages* tab and the Pages tab's page menu.
 	registerOrganiseInSidebar(plugin)
+	// OCR keeps its downloaded files in the plugin's folder and reads the *Languages* setting when it runs.
+	plugin.register(registerOcrPlace(() => ({ pluginDir: plugin.manifest.dir ?? `${app.vault.configDir}/plugins/${plugin.manifest.id}`, languages: plugin.settings.data.pdf.ocrLanguages })))
 }
