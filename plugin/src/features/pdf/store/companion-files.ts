@@ -2,6 +2,7 @@ import type { App, TFile, Vault } from 'obsidian'
 import { emptyCompanion, holdsOwnText, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
 import type { Companion } from '../core/types'
+import { downloaded, isPlaceholder } from './on-demand'
 import { moveToTrash } from './vault-trash'
 
 /*
@@ -17,9 +18,12 @@ import { moveToTrash } from './vault-trash'
 	  if it still holds the text read for the change (`NoteChangedMeanwhile` otherwise, and the tool reads
 	  again: `tools/vault-io.ts` `updateCompanion`), so a save of the open view landing in between is never
 	  overwritten.
-	→ GOTCHA: a part with no annotations block isn't whole here (sync's on demand turned it back into a
-	  placeholder: its properties only). Read, it looks empty; written or trashed, sync takes it for a real
-	  change and loses its annotations on every device. A tool refuses such a PDF (`partsNotHere`).
+	→ GOTCHA: a note sync keeps on demand is only a placeholder here: its frontmatter. Read, it looks like a
+	  note with no annotations; written or trashed, sync takes it for a real change and loses its annotations
+	  on every device. So the reader downloads every such note first, the main note too, and refuses the PDF
+	  (`NotesNotHere`) when it can't: before a tool rewrites a PDF, makes a new one, carries annotations or
+	  trashes anything. Without sync to ask, a part without its annotations block is the only sign
+	  (`wholeHere`); a main note can lack one (made for comments before any annotation).
 */
 
 /** One of a PDF's notes as read: the file, its text and what it holds. */
@@ -31,6 +35,14 @@ export interface CompanionNoteFile {
 
 /** A note changed on disk between a tool's read and its write: nothing more was written; read again. */
 export class NoteChangedMeanwhile extends Error {}
+
+/** Some of a PDF's notes aren't whole on this device (sync keeps them on demand) and couldn't be downloaded. */
+export class NotesNotHere extends Error {
+	constructor(readonly names: readonly string[]) {
+		super(`${names.join(', ')} isn’t on this device yet (sync keeps it on demand), and couldn’t be downloaded: its annotations can’t be read or changed until it is, so nothing was done. Try again when you’re online.`)
+		this.name = 'NotesNotHere'
+	}
+}
 
 /**
  * A PDF's notes in the vault: the main note and its parts, by key, the main note first, then the parts by page.
@@ -56,21 +68,30 @@ export function companionFiles(vault: Pick<Vault, 'getFileByPath' | 'getFiles'>,
 export const writtenTimes = (notes: ReadonlyMap<PartKey, { file: TFile }>): Map<PartKey, number> => new Map([...notes].map(([key, note]) => [key, note.file.stat.mtime]))
 
 /**
- * Reads a PDF's notes.
+ * Reads a PDF's notes, every one whole: a placeholder of sync's on demand is downloaded first (see the file's
+ * notes).
  *
  * @param read - how a note is read: `vault.read`, or `vault.cachedRead` where a slightly older text is fine
+ * @param whole - `refuse` (tools, which write, carry or trash): a note that isn't whole here, after trying to
+ *   download it, throws; `skip` (what only shows annotations: embeds, previews): it's left out, nothing downloaded
  * @returns each note read, and the companion they hold together; null when the PDF has none
+ * @throws NotesNotHere when `whole` is `refuse` and a note isn't whole here
  */
 export async function readCompanionFiles(
 	vault: Pick<Vault, 'getFileByPath' | 'getFiles' | 'read'>,
 	pdfPath: string,
-	read: (file: TFile) => Promise<string> = (file) => vault.read(file)
+	read: (file: TFile) => Promise<string> = (file) => vault.read(file),
+	whole: 'refuse' | 'skip' = 'refuse'
 ): Promise<{ notes: Map<PartKey, CompanionNoteFile>; companion: Companion | null }> {
 	const notes = new Map<PartKey, CompanionNoteFile>()
+	const notHere: string[] = []
 	for (const [key, file] of companionFiles(vault, pdfPath)) {
-		const text = await read(file)
-		notes.set(key, { file, text, companion: readCompanionNote(text).companion })
+		const here = whole === 'skip' || (await downloaded(file.path))
+		const text = here ? await read(file) : null
+		if (text === null || !wholeHere(key, file.path, text)) notHere.push(file.name)
+		else notes.set(key, { file, text, companion: readCompanionNote(text).companion })
 	}
+	if (notHere.length && whole === 'refuse') throw new NotesNotHere(notHere)
 	const companions = new Map([...notes].map(([key, note]) => [key, note.companion]))
 	return { notes, companion: notes.size ? joinCompanion(companions, writtenTimes(notes)) : null }
 }
@@ -80,12 +101,11 @@ export function companionStamp(files: ReadonlyMap<PartKey, TFile>): string {
 	return [...files].map(([key, file]) => `${key}:${file.stat.mtime}:${file.stat.size}`).join('|')
 }
 
-/** Whether a note's text is one this reader can take at its word: a part always has its annotations block. */
-export const wholeHere = (key: PartKey, text: string): boolean => key === mainPart || readCompanionNote(text).block !== null
-
-/** The parts among a PDF's notes as read that aren't whole here (`wholeHere`), by file name. */
-export const partsNotHere = (notes: ReadonlyMap<PartKey, CompanionNoteFile>): string[] =>
-	[...notes].filter(([key, note]) => !wholeHere(key, note.text)).map(([, note]) => note.file.name)
+/**
+ * Whether a note's text, as read, is the note itself and not sync's placeholder of it: sync is asked; without
+ * sync, a part always has its annotations block (a main note may have none: made for comments first).
+ */
+export const wholeHere = (key: PartKey, path: string, text: string): boolean => !isPlaceholder(path) && (key === mainPart || readCompanionNote(text).block !== null)
 
 /**
  * Writes a companion to a PDF's notes (a tool's write; the live store writes its own): split or joined by
@@ -93,11 +113,12 @@ export const partsNotHere = (notes: ReadonlyMap<PartKey, CompanionNoteFile>): st
  * holds the text read (see the file's notes). A part left empty goes to the trash, or, holding text of its
  * own, keeps it with its annotations block emptied.
  *
- * @param before - the PDF's notes as read for this change (`readCompanionFiles`); empty for a new PDF
+ * @param before - the PDF's notes as read for this change (`readCompanionFiles`, which refuses a PDF whose notes
+ *   aren't whole here); empty for a new PDF
  * @param linkpath - the PDF as the notes' frontmatter links it
  * @param fromText - for a new PDF's main note, the text to start from (a copy keeps its source note's comments)
  * @throws NoteChangedMeanwhile when a note changed since `before` was read (what was written stays: every
- *   annotation is still in some note); Error when a part isn't whole here
+ *   annotation is still in some note)
  */
 export async function writeCompanionFiles(
 	app: Pick<App, 'vault'>,
@@ -107,8 +128,6 @@ export async function writeCompanionFiles(
 	linkpath: string,
 	fromText: string | null = null
 ): Promise<void> {
-	const notHere = partsNotHere(before)
-	if (notHere.length) throw new Error(`${notHere.join(', ')} isn’t whole on this device yet (sync may hold it on demand), so the annotations weren’t changed. Open the PDF to download its notes, then try again.`)
 	const wasSplit = [...before.keys()].some((key) => key !== mainPart)
 	const bytes = before.size ? [...before.values()].reduce((sum, note) => sum + note.text.length, 0) : serializeCompanion(companion).length
 	const layout = layoutCompanion(companion, keepsSplit(bytes, wasSplit))

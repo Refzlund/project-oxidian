@@ -30,7 +30,7 @@ const copiedStyles = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'strok
  * @param context - the canvas the page was rendered into, at `viewport`
  */
 export async function paintAnnotations(app: App, context: CanvasRenderingContext2D, target: { path: string; page: number; viewport: ViewportShape }): Promise<void> {
-	const { companion } = await readCompanionFiles(app.vault, target.path, (file) => app.vault.cachedRead(file))
+	const { companion } = await readCompanionFiles(app.vault, target.path, (file) => app.vault.cachedRead(file), 'skip')
 	if (!companion) return
 	const marks = pageMarks(placedAnnotations(companion), target.page, viewportGeometry(target.viewport), paintedLayers)
 	if (!hasMarks(marks)) return

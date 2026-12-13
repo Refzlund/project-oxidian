@@ -5293,9 +5293,9 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
    hidden in the file explorer unless the setting shows them. CSS can't ask for digits, so a note the person
    named `….pdf.annotations something.md` would be hidden too; never a conflict copy
    (`Paper.pdf.annotations (conflict 2026-12-12 1405).md`), which is left beside them to be compared.
-   (`conflict ` without its parenthesis: the tests' happy-dom misreads a `(` quoted inside `:not()`.) */
+   (The test reads the `:not()` on its own: happy-dom misreads a `(` quoted inside one.) */
 body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pdf.annotations.md' i]),
-body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pdf.annotations ' i][data-path$='.md' i]:not([data-path*='conflict ' i])) {
+body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pdf.annotations ' i][data-path$='.md' i]:not([data-path*='.pdf.annotations (conflict ' i])) {
 	display: none;
 }
 

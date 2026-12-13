@@ -1,0 +1,53 @@
+/*
+	──────────────────────────────
+	   Notes sync holds on demand
+	──────────────────────────────
+	Sync's on demand keeps a file as a placeholder on a device: a note another device made arrives as one,
+	and a note unused for a while goes back to one. A note's placeholder is its frontmatter alone. Read, it
+	looks like a companion note with no annotations; written into or trashed, sync takes it for a real change,
+	and the annotations are lost on every device. So whatever reads a PDF's notes asks here first: the live
+	store, and the shared reader every tool uses (`companion-files.ts` `readCompanionFiles`).
+
+	→ KEY: set once, when the PDF feature loads (`features/pdf/index.ts`), from the plugin's sync engine; none
+	  without sync. Asked through a getter, so sync turned on or off later is followed.
+*/
+
+/** What the PDF feature asks of sync's files on demand (the plugin's sync engine). */
+export interface OnDemandFiles {
+	/** Whether a path is only a placeholder on this device (nullish when the file is whole here). */
+	placeholderOf(path: string): unknown
+	/** Downloads a placeholder; resolves false when it couldn't be (offline). */
+	downloadNow(path: string): Promise<boolean>
+}
+
+/** Where sync's files on demand are asked: none until the feature sets it. */
+let onDemand: () => OnDemandFiles | null = () => null
+
+/** Sets where sync's files on demand are asked (the plugin's sync engine, when sync is on; tests' stand-ins). */
+export function setOnDemandFiles(get: () => OnDemandFiles | null): void {
+	onDemand = get
+}
+
+/** Whether a file is only sync's placeholder of itself on this device. */
+export function isPlaceholder(path: string): boolean {
+	return !!onDemand()?.placeholderOf(path)
+}
+
+/**
+ * Makes a file whole on this device: a placeholder is downloaded; anything else is whole already.
+ * @returns false when it is a placeholder that couldn't be downloaded (offline)
+ */
+export async function downloaded(path: string): Promise<boolean> {
+	const files = onDemand()
+	if (!files?.placeholderOf(path)) return true
+	return files.downloadNow(path)
+}
+
+/**
+ * Asks sync to download a file in its own queue, whether or not it has recorded it as a placeholder yet: one
+ * asked while sync is turning the file into a placeholder runs after that, and brings it back.
+ * @returns false when it couldn't be downloaded (offline); true when it is whole here after, or without sync
+ */
+export function downloadQueued(path: string): Promise<boolean> {
+	return onDemand()?.downloadNow(path) ?? Promise.resolve(true)
+}

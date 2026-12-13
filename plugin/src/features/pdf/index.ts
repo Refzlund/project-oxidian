@@ -9,6 +9,7 @@ import { formsExtension } from './forms/register'
 import { closeDocuments, untestedPdfJsNotice, watchPdfJsVersion } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
 import { openAnnotationPage } from './store/companion-store.svelte'
+import { setOnDemandFiles } from './store/on-demand'
 import { registerCompanionNotes } from './store/pair'
 import { clearAreaExtension } from './view/clear-area'
 import { registerPdfViewExtension } from './view/extensions'
@@ -37,6 +38,9 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
+	// Notes sync keeps on demand are downloaded before anything reads them (`store/on-demand.ts`).
+	setOnDemandFiles(() => plugin.sync?.engine ?? null)
+	plugin.register(() => setOnDemandFiles(() => null))
 	// A PDF.js newer than any Oxidian was tested with is named once, the first time a PDF opens with it.
 	plugin.register(
 		watchPdfJsVersion((version) => {

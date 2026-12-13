@@ -153,7 +153,7 @@ const companionTries = 4
  *   meanwhile (the open view saved) stops the write, and the notes are read again and the change made again on
  *   what they hold now. `change` must then see its own change half-made: a page tool's remap is recorded in
  *   the main note, written last, and applies to each annotation by its own numbering (`recordRemap`).
- * @throws when the notes keep changing, or a part isn't whole on this device (sync on demand)
+ * @throws when the notes keep changing; NotesNotHere when a note isn't whole on this device (sync on demand)
  */
 export async function updateCompanion(app: App, pdf: TFile, change: (companion: Companion | null) => Companion | null): Promise<void> {
 	for (let attempt = 1; ; attempt++) {
@@ -167,8 +167,7 @@ export async function updateCompanion(app: App, pdf: TFile, change: (companion: 
 			})
 			return
 		}
-		// (A try cut short may have recorded the change already: what it wrote is then laid out to the end.)
-		const next = change(companion) ?? (attempt > 1 ? companion : null)
+		const next = change(companion)
 		if (!next) return
 		try {
 			await writeCompanionFiles(app, pdf.path, next, notes, linkFor(app, pdf))

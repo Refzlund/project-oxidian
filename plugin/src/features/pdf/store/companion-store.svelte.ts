@@ -8,6 +8,7 @@ import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
 import { companionFiles, wholeHere, writtenTimes } from './companion-files'
+import { downloaded, downloadQueued, isPlaceholder } from './on-demand'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
@@ -45,9 +46,11 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	  annotations changed, in the order that never leaves an annotation in no note (`noteWrites`). A part left
 	  empty goes to the trash (kept with its block emptied when it holds text of its own), unless it changed
 	  elsewhere first: its change is merged when its event arrives, and the next save empties it.
-	→ GOTCHA: a note that sync's on demand holds as a placeholder (its properties only) is downloaded before it
-	  is read (`onDemand`), and while any note isn't whole here the annotations are read-only and nothing is
-	  written or trashed: read as empty, a placeholder part was trashed, and sync deleted it on every device.
+	→ GOTCHA: a note that sync's on demand holds as a placeholder (its frontmatter only) is downloaded before
+	  it is read, the main note first (`store/on-demand.ts`), and while any note isn't whole here the
+	  annotations are read-only and nothing is written or trashed. Read as empty, a placeholder main note let
+	  ink be drawn against a fresh numbering (saved on the wrong page once the note came down), and a
+	  placeholder part was trashed and deleted by sync on every device.
 */
 
 /** The longest wait between attempts at a save that keeps failing (ms). */
@@ -72,16 +75,6 @@ export interface CompanionSource {
 	texts(): PageTexts | null
 	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
 	say(message: string): void
-	/** Sync's files on demand, when sync is on (the plugin's sync engine): its placeholders are downloaded first. */
-	onDemand?(): OnDemandFiles | null
-}
-
-/** What the store asks of sync's files on demand. */
-export interface OnDemandFiles {
-	/** Whether a path is only a placeholder on this device (nullish when the file is whole here). */
-	placeholderOf(path: string): unknown
-	/** Downloads a placeholder; resolves false when it couldn't be (offline). */
-	downloadNow(path: string): Promise<boolean>
 }
 
 /** Passes one save may make: each after a note found changed elsewhere, whose merge the next one writes. */
@@ -216,6 +209,8 @@ export class CompanionStore {
 		this.#sources.delete(source)
 		await this.flush()
 		if (this.#sources.size || this.#closed) return
+		// (A save that met changes made elsewhere pass after pass has more to write: written now, while it can be.)
+		for (let more = 0; this.#pending && !this.error && more < 2; more++) await this.flush()
 		this.#closed = true
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = null
@@ -328,8 +323,8 @@ export class CompanionStore {
 
 	async #load(): Promise<void> {
 		for (const [key, file] of companionFiles(this.app.vault, this.pdf.path)) {
-			const text = (await this.#download(file)) ? await this.app.vault.read(file) : null
-			if (text === null || !wholeHere(key, text)) this.#missing.add(key)
+			const text = (await downloaded(file.path)) ? await this.app.vault.read(file) : null
+			if (text === null || !wholeHere(key, file.path, text)) this.#missing.add(key)
 			else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
 		}
 		if (this.#notes.size) {
@@ -339,19 +334,6 @@ export class CompanionStore {
 		await this.#checkVersion()
 	}
 
-	/** Sync's files on demand, from a view showing the PDF; null without sync. */
-	#onDemand(): OnDemandFiles | null {
-		for (const source of this.#sources) return source.onDemand?.() ?? null
-		return null
-	}
-
-	/** Downloads a note that is only a placeholder of sync's on demand; false when it couldn't be (offline). */
-	async #download(file: TFile): Promise<boolean> {
-		const onDemand = this.#onDemand()
-		if (!onDemand?.placeholderOf(file.path)) return true
-		return onDemand.downloadNow(file.path)
-	}
-
 	/**
 	 * A note that isn't whole here any more (sync's on demand cleared it): never taken for a note emptied. The
 	 * annotations are read-only until it is downloaded again; its download's change brings it back.
@@ -359,18 +341,40 @@ export class CompanionStore {
 	#notHere(key: PartKey, file: TFile): void {
 		this.#missing.add(key)
 		this.status = 'waiting'
-		void this.#download(file).then(
-			(done) => {
-				if (!done) console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
+		// (Asked of sync's queue, whether or not sync has recorded the placeholder yet: it runs after the eviction.)
+		void downloadQueued(file.path).then(
+			async (done) => {
+				if (!done) return console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
+				// Downloaded: its change event brings it in. A main note sync never held is whole as it is (its block
+				// was taken out): taken so.
+				if (!this.#missing.has(key) || isPlaceholder(file.path)) return
+				const text = await this.app.vault.read(file)
+				if (key !== mainPart && !wholeHere(key, file.path, text)) return
+				this.#missing.delete(key)
+				if (text !== this.#notes.get(key)?.text) this.#take(key, file, text)
+				if (!this.#missing.size) await this.#checkVersion()
 			},
 			(error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded`, error)
 		)
 	}
 
-	/** The companion the notes on disk hold together, as last read or written (empty with no note). */
-	#base(): Companion {
-		if (!this.#notes.size) return emptyCompanion()
-		return joinCompanion(new Map([...this.#notes].map(([key, note]) => [key, note.companion])), writtenTimes(this.#notes))
+	/**
+	 * The companion the notes on disk hold together (empty with no note).
+	 * @param notes - what each holds: as last read or written, unless given
+	 */
+	#base(notes: ReadonlyMap<PartKey, Companion> = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))): Companion {
+		if (!notes.size) return emptyCompanion()
+		return joinCompanion(notes, writtenTimes(this.#notes))
+	}
+
+	/**
+	 * Whether the main note's new text is sync's placeholder of it before sync says so: the block it had is gone
+	 * and nothing of the person's is left (an eviction's change can be read before sync records the placeholder).
+	 */
+	#lostBlock(key: PartKey, text: string): boolean {
+		const known = this.#notes.get(key)
+		if (key !== mainPart || !known || readCompanionNote(text).block || holdsOwnText(text)) return false
+		return readCompanionNote(known.text).block !== null
 	}
 
 	/** Whether the notes are in parts now. */
@@ -384,7 +388,7 @@ export class CompanionStore {
 		// A note not whole here: what's shown may lack its annotations, so nothing changes until it is.
 		if (this.#missing.size) {
 			this.status = 'waiting'
-			if (!this.#saidMissing) this.#say(`Some annotations of “${this.pdf.name}” aren’t on this device yet, so they can’t be changed until they’re downloaded.`)
+			if (!this.#saidMissing) this.#say(`Some of the notes holding the annotations of “${this.pdf.name}” aren’t whole on this device, so the annotations can’t be changed until they are (sync may keep them on demand: they come down when you’re online).`)
 			this.#saidMissing = true
 			return
 		}
@@ -454,13 +458,14 @@ export class CompanionStore {
 	}
 
 	#diskChanged(file: TAbstractFile): void {
-		if (this.#keyOf(file) === null || this.#closed) return
+		// (A change while the constructor is still reading, a download it asked for: `#load` reads the file after it.)
+		if (this.#keyOf(file) === null || this.#closed || !this.ready) return
 		void this.ready.then(async () => {
 			const key = this.#keyOf(file)
 			if (key === null) return
 			const text = await this.app.vault.read(file as TFile)
 			// Not whole here (sync's on demand cleared it): waited for, never taken for a note emptied.
-			if (this.#onDemand()?.placeholderOf(file.path) || !wholeHere(key, text)) return this.#notHere(key, file as TFile)
+			if (!wholeHere(key, file.path, text) || this.#lostBlock(key, text)) return this.#notHere(key, file as TFile)
 			const arrived = this.#missing.delete(key)
 			const known = this.#notes.get(key)
 			if (text === (known?.text ?? '') || text === known?.lastWritten) {
@@ -479,11 +484,13 @@ export class CompanionStore {
 	 * Takes a note's text as changed elsewhere: shown as is, or merged with unsaved changes here. It is that
 	 * note's own change (`withNoteChange`), against what the store knew of it, made to the whole: never the notes
 	 * joined again, which let a copy in another note shadow an edit or a deletion made in this one.
+	 * @param held - met inside a save: what the notes held before it began. The other device changed the disk
+	 *   as it was then; the notes this save wrote since are ours, and go to the conflict copy when theirs stands.
 	 */
-	#take(key: PartKey, file: TFile, text: string): void {
+	#take(key: PartKey, file: TFile, text: string, held?: ReadonlyMap<PartKey, Companion>): void {
 		const before = this.companion.header
 		const theirs = readCompanionNote(text).companion
-		const base = this.#base()
+		const base = this.#base(held)
 		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs)
 		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
@@ -568,7 +575,7 @@ export class CompanionStore {
 			}
 			const theirs = await this.#writeNote(key, known, note, linkpath)
 			if (theirs === null) continue
-			this.#take(key, known.file, theirs)
+			this.#take(key, known.file, theirs, held)
 			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
 			if (!this.#pending && this.#behind(split)) this.#pending = true
 			return this.#pending
@@ -595,11 +602,11 @@ export class CompanionStore {
 			this.#notHere(key, known.file)
 			return new Error(`${known.file.name} isn’t on this device yet (sync on demand)`)
 		}
-		if (!(await this.#download(known.file))) throw notHere()
+		if (!(await downloaded(known.file.path))) throw notHere()
 		let theirs: string | null = null
 		let whole = true
 		const written = await this.app.vault.process(known.file, (current) => {
-			whole = wholeHere(key, current)
+			whole = wholeHere(key, known.file.path, current)
 			if (!whole || (current !== known.text && current !== known.lastWritten)) {
 				theirs = current
 				// (Left as it is, but written back all the same: its modify event is this write's, merged below.)
@@ -661,9 +668,15 @@ export class CompanionStore {
 	 */
 	async #emptyParts(layout: ReadonlyMap<PartKey, Companion>, linkpath: string): Promise<void> {
 		for (const [key, known] of [...this.#notes]) {
-			if (key === mainPart || layout.has(key) || !(await this.#download(known.file))) continue
+			if (key === mainPart || layout.has(key)) continue
+			// One sync holds as a placeholder that can't come down now: waited for, so saves stop asking.
+			if (!(await downloaded(known.file.path))) {
+				this.#missing.add(key)
+				this.status = 'waiting'
+				continue
+			}
 			const current = await this.app.vault.read(known.file)
-			if ((current !== known.text && current !== known.lastWritten) || !wholeHere(key, current)) continue
+			if ((current !== known.text && current !== known.lastWritten) || !wholeHere(key, known.file.path, current)) continue
 			const emptied = writeCompanionNote(current, { ...emptyCompanion(), header: known.companion.header }, linkpath)
 			if (!holdsOwnText(emptied)) {
 				this.#notes.delete(key)

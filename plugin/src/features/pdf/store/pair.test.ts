@@ -94,10 +94,16 @@ test('the file explorer hides a PDF’s notes and their parts, never the conflic
 		const title = doc.createElement('div')
 		title.className = 'nav-file-title'
 		title.setAttribute('data-path', path)
-		return titles.some((selector) => title.matches(selector))
+		// (happy-dom misreads a `(` quoted inside `:not()`, which a browser doesn't: the `:not()` is matched on its own.)
+		return titles.some((selector) => {
+			const [, matched, not] = /^(.*?)(?::not\((.*)\))?$/.exec(selector)!
+			return title.matches(matched) && !(not && title.matches(`.nav-file-title${not}`))
+		})
 	}
 	expect(hidden('Papers/Paper.pdf.annotations.md')).toBe(true)
 	expect(hidden('Papers/Paper.pdf.annotations 51-100.md')).toBe(true)
 	expect(hidden('Papers/Paper.pdf.annotations (conflict 2026-12-12 1405).md')).toBe(false)
 	expect(hidden('Papers/Paper.md')).toBe(false)
+	// The parts of a PDF whose name or folder says "conflict" stay hidden too.
+	expect(hidden('Conflict studies/Conflict of laws.pdf.annotations 51-100.md')).toBe(true)
 })
