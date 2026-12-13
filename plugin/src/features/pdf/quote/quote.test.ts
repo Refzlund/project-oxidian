@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
 import { fillCopyFormat, parseCopyFormats } from '../view/quote-text'
-import { applyFormat, copyFootnote, copyFormatProblems, copyQuote, customFormats, formatPlaceholders, passageLink, withFootnoteDefinition, type QuoteOrigin } from './copy'
+import { copyFootnote, copyFormatProblems, formatPlaceholders, passageLink, withFootnoteDefinition, type QuoteOrigin } from './copy'
 import { quoteBlocks } from './footer'
 import { drawQuoteFooters } from './rendering'
 
@@ -13,10 +13,7 @@ const origin: QuoteOrigin = {
 }
 
 describe('copying a quote', () => {
-	test('a callout whose last line is the source, the words joined into a paragraph', () => {
-		expect(copyQuote('Energy is con-\nserved in every closed\nsystem.', origin)).toBe(
-			'> [!quote]\n> Energy is conserved in every closed system.\n> — [[Physics.pdf#page=3&selection=12,0,14,30&id=q7|David Halliday, *Physics*, p. 3]]'
-		)
+	test('the passage is named by the PDF’s link path and the target', () => {
 		expect(passageLink(origin)).toBe('Physics.pdf#page=3&selection=12,0,14,30&id=q7')
 	})
 
@@ -35,13 +32,6 @@ describe('copying a quote', () => {
 		const other = copyFootnote('b', { ...origin, target: { page: 3, selection: [20, 0, 21, 4], id: 'q8' } }, note)
 		expect(other.key).toBe('halliday-3-2')
 		expect(withFootnoteDefinition(note, other).endsWith(`]]\n${other.definition}\n`)).toBe(true)
-	})
-
-	test('custom formats from the setting, filled in', () => {
-		const formats = customFormats('Cite: {text} ({source})\nbroken line\n: no name\nLinked: “{text}” {link}')
-		expect(formats.map((f) => f.name)).toEqual(['Cite', 'Linked'])
-		expect(applyFormat(formats[0].template, 'Energy is con-\nserved.', origin)).toBe('Energy is conserved. (David Halliday, *Physics*, p. 3)')
-		expect(applyFormat('{link} {year}', 'x', origin)).toBe('[[Physics.pdf#page=3&selection=12,0,14,30&id=q7|David Halliday, *Physics*, p. 3]] {year}')
 	})
 })
 
