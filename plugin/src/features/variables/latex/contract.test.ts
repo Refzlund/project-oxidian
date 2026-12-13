@@ -10,6 +10,7 @@ import type { JobRequest, JobScope, WorkerMessage } from '../../math/worker/prot
 import { jobTable, serve } from '../../math/worker/serve'
 import { evaluateNote } from '../evaluate'
 import { formatAnswer, type Result } from '../expression'
+import { answerNotice } from '../render'
 import { scan } from '../scan'
 
 /*
@@ -221,13 +222,15 @@ describe('5. differentials', () => {
 		await expectAnswers([["f'(x)", '2 $x']], '**$f = SIMPLIFY($x^2)**\n**$x = 2**\n')
 	})
 
-	test('but not when the formula also writes \\$x, the note’s x, nor in a call written by name, as in note maths', async () => {
-		const hasValue = (fn: string, name: string) => `error: ${fn} needs an unknown here, but $${name} has a value at this place.`
+	test('and in a call written by name, as in note maths; inside one, \\$x is the calculus’ own x too', async () => {
+		// A function's unknown is its own wherever it is written (`formula-of.ts` `argumentBinder`), as $x is
+		// in `D($x^3 + $x, $x)`: the note's 2 doesn't reach inside it.
 		await expectAnswers(
 			[
-				['\\frac{d}{dx}\\left(x^3+\\$x\\right)', hasValue('D', 'x')],
-				['\\int\\left(x+\\$x\\right)dx', hasValue('INTEGRAL', 'x')],
-				['\\operatorname{D}\\left(x^3,x\\right)', hasValue('D', 'x')]
+				['\\frac{d}{dx}\\left(x^3+\\$x\\right)', '3 $x^2 + 1'],
+				['\\int\\left(x+\\$x\\right)dx', '$x^2'],
+				['\\operatorname{D}\\left(x^3,x\\right)', '3 $x^2'],
+				['\\operatorname{D}\\left(x^3,x,1,2\\right)', '12']
 			],
 			'**$x = 2**\n'
 		)
@@ -240,6 +243,90 @@ describe('5. differentials', () => {
 		await expectAnswers([
 			['\\int_0^1\\int_0^1 x y\\,\\mathrm{dx}\\,\\mathrm{dy}', '1/4'],
 			['\\int_0^1 \\left(s+1\\right)\\mathrm{ds}', '3/2']
+		])
+	})
+})
+
+describe('6. a function named in capitals', () => {
+	test('a run of capitals that is a function, before its bracket, is that function', async () => {
+		await expectAnswers([
+			['EXACTLY(\\frac12*\\frac13)', '1/6'],
+			['EXACTLY\\left(\\frac12+\\frac13\\right)', '5/6'],
+			['\\mathrm{EXACTLY}(\\frac12)', '1/2'],
+			['\\text{EXACTLY}\\left(\\frac14\\right)', '1/4'],
+			['ROUND(2.567, 1)', '2.6'],
+			['SOLVE(x^2=4, x)', '-2, 2'],
+			['2\\cdot ROUND(2.567, 1)', '5.2'],
+			// Lower case stays letters, but for the whole-word functions already read.
+			['\\sin(0)', '0']
+		])
+	})
+
+	test('anything else stays letters: one capital, a run that is no function, one with no bracket or in a longer word', async () => {
+		const above = '**$A = 2**\n**$B = 3**\n**$E = 5**\n**$X = 7**\n**$P = 2**\n**$I = 3**\n'
+		await expectAnswers(
+			[
+				['AB(2)', '12'],
+				['X(2)', '14'],
+				['AE', '10'],
+				// PI is a function, but not without its bracket.
+				['PI', '6'],
+				['AEXACTLY(1)', 'error: $C is not assigned above this line']
+			],
+			above
+		)
+	})
+})
+
+describe('6b. a formula asking with its own =, worked out by the engine', () => {
+	test('calculus answers, and its own variable never makes a failure typeset text', async () => {
+		expect(await answer('$\\int_0^1 x^2 \\, dx=$')).toBe('1/3')
+		expect(await answer('$\\sum_{k=1}^{4} k=$')).toBe('10')
+		// The sum's k is unassigned by design: the failure is real, so it says why.
+		const note = '$\\sum_{k=1}^{3} \\frac{k}{0}=$'
+		expect(await answer(note)).toStartWith('error: ')
+		expect(evaluateNote(scan(note), { external: () => ({ error: 'No such note' }), isThisNote: () => false }).answers.map(answerNotice)).toEqual([' ?'])
+	})
+})
+
+describe('7. a system of equations in one argument', () => {
+	test('\\{…\\}, \\left\\{…\\right\\}, cases and aligned are a list of equations, as note maths’ {…}', async () => {
+		await expectAnswers([
+			['\\operatorname{SOLVE}(\\{x+y=10, x-y=2\\}, \\{x, y\\})', '6, 4'],
+			['\\operatorname{SOLVE}\\left(\\left\\{x+y=10, x-y=2\\right\\}, \\left\\{x, y\\right\\}\\right)', '6, 4'],
+			['\\operatorname{SOLVE}\\left(\\begin{cases} x+y=10 \\\\ x-y=2 \\end{cases}, \\{x, y\\}\\right)', '6, 4'],
+			['\\operatorname{SOLVE}\\left(\\begin{aligned} x+y &= 10, \\\\ x-y &= 2 \\\\ \\end{aligned}, \\{x, y\\}\\right)', '6, 4']
+		])
+	})
+
+	test('outside SOLVE and its kin a list is no maths, and a broken one says what is wrong', async () => {
+		await expectAnswers([
+			['\\begin{cases} x=1 \\\\ x=2 \\end{cases}', "error: The cases environment isn't calculated"],
+			['\\operatorname{SOLVE}(\\{x+y=10, x-y=2, \\{x, y\\})', 'error: Expected \\} before )']
+		])
+	})
+})
+
+describe('8. units with a /', () => {
+	test('\\mathrm{km}/\\mathrm{h}, as the editor writes it, with powers and more than one /', async () => {
+		await expectAnswers([
+			['100\\,\\mathrm{km}/\\mathrm{h}', '100 km/h'],
+			['9.8\\,\\mathrm{m}/\\mathrm{s}^2', '9.8 m/s^2'],
+			['1\\,\\mathrm{J}/\\mathrm{kg}/\\mathrm{K}', '1 J/(kg·K)'],
+			['100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}', '62.1371192237 mph'],
+			['100\\,\\mathrm{km}/\\mathrm{h}\\text{ in }\\mathrm{mph}', '62.1371192237 mph'],
+			['100\\,\\mathrm{km}/\\mathrm{h}\\to\\mathrm{mph}', '62.1371192237 mph'],
+			['36\\,\\mathrm{km}\\to\\mathrm{m}/\\mathrm{s}', "error: Can't convert km to m/s: km is a length and m/s is a speed."]
+		])
+	})
+
+	test('\\frac{\\mathrm{km}}{\\mathrm{h}} after a number, \\mathrm{km/h} as one group, and a / between quantities still divides', async () => {
+		await expectAnswers([
+			['100\\,\\frac{\\mathrm{km}}{\\mathrm{h}} \\to \\mathrm{mph}', '62.1371192237 mph'],
+			['9.8\\,\\frac{\\mathrm{m}}{\\mathrm{s}^2}', '9.8 m/s^2'],
+			['100\\,\\mathrm{km/h}\\to\\mathrm{mph}', '62.1371192237 mph'],
+			['10\\,\\mathrm{km}/2\\,\\mathrm{h}', '5 km/h'],
+			['36\\,\\mathrm{km}\\to\\frac{\\mathrm{m}}{\\mathrm{s}}', "error: Can't convert km to m/s: km is a length and m/s is a speed."]
 		])
 	})
 })

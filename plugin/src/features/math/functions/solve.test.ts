@@ -82,8 +82,11 @@ describe('SOLVE in a note', () => {
 		expect(await answer('SOLVE({$x^2 + $y^2 == 25, $x + $y == 7}, {$x, $y}) =')).toBe('{3, 4; 4, 3}')
 	})
 
+	test('the unknown is SOLVE’s own, whatever the note assigns', async () => {
+		expect(await answer('**$x = 2**\n\nSOLVE($x^2 == 4, $x) =')).toBe('-2, 2')
+	})
+
 	test('what can’t be solved says why', async () => {
-		expect(await answer('**$x = 2**\n\nSOLVE($x^2 == 4, $x) =')).toBe('error: SOLVE needs an unknown here, but $x has a value at this place.')
 		expect(await answer('SOLVE($x^2 == 4, 2) =')).toBe('error: SOLVE needs an unknown such as $x here.')
 		expect(await answer('SOLVE($x == 1, {$x, $y}) =')).toBe('error: SOLVE takes one unknown for one equation; give a list of equations to solve for several.')
 		expect(await answer('SOLVE({$x + $y == 1, $x - $y == 0}, {$x, $x}) =')).toBe('error: SOLVE is given $x twice.')
@@ -129,6 +132,8 @@ describe('SOLVE for a list unknown', () => {
 
 	test('without exactly one solution, or linear, it says why', async () => {
 		expect(await answer('SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 2}, $v) =')).toStartWith('error: SOLVE: $v has many solutions here.')
+		// A shape MMULT refuses gives a list of errors once `- {1; 2}` meets it, as in Sheets: still a refusal of that shape, in a cell too.
+		expect(await cell('=SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 2}, $v)')).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('SOLVE: $v has many solutions here.') })
 		expect(await answer('SOLVE(MMULT({1, 2, 3; 4, 5, 6}, $v) == {1; 2}, $v) =')).toStartWith('error: SOLVE: $v has many solutions here.')
 		expect(await answer('SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 3}, $v) =')).toBe('error: SOLVE found no list $v that solves it.')
 		expect(await answer('SOLVE($v^2 == {4; 9}, $v) =')).toStartWith('error: SOLVE solves for a list such as $v only where the equation is linear in it')

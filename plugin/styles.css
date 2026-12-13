@@ -302,13 +302,6 @@
 	cursor: help;
 }
 
-/* A variable named like a cell (`**$Q1 = 3**`): it works, but reads as a cell inside formulas. */
-.oxidian-assignment--cell-name {
-	text-decoration: underline dotted var(--text-warning);
-	text-decoration-thickness: 2px;
-	cursor: help;
-}
-
 /* {{Budget:A1:C4}}: a range shown as a small table, with Obsidian's table styles (`markdown-rendered`). */
 .oxidian-ref--range {
 	display: inline-block;
@@ -2558,6 +2551,182 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	font-size: 12px;
 }
 
+/* Cropping an image: the whole picture faintly behind the part kept, which is outlined with handles. */
+.oxidian-drawing-crop-whole {
+	opacity: 0.35;
+	pointer-events: none;
+}
+
+.oxidian-drawing-crop-box {
+	fill: transparent;
+	stroke: var(--interactive-accent);
+	stroke-width: 1.5;
+	cursor: move;
+}
+
+.oxidian-drawing-crop-handle {
+	fill: var(--background-primary);
+	stroke: var(--interactive-accent);
+	stroke-width: 1.5;
+	rx: 2;
+}
+
+/* A note, block, sheet or website on the canvas: a title bar over its content, which scrolls (`DrawingEmbed.svelte`). */
+.oxidian-drawing-embed-card {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	background: var(--background-primary);
+	font-family: var(--font-text);
+	font-size: var(--font-text-size);
+	color: var(--text-normal);
+}
+
+/* Without its border: only the content (and caption), on the canvas itself. */
+.oxidian-drawing-embed-card.is-bare {
+	border-color: transparent;
+	border-radius: 0;
+	background: transparent;
+}
+
+/* Its title bar hidden: a grip shows at the top on hover, to move it by. */
+.oxidian-drawing-embed-card {
+	position: relative;
+}
+
+.oxidian-drawing-embed-grip {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 2px 0 6px;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary);
+	box-shadow: var(--shadow-s);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	cursor: grab;
+	opacity: 0;
+	transition: opacity 120ms ease;
+}
+
+.oxidian-drawing-embed-card:hover .oxidian-drawing-embed-grip {
+	opacity: 1;
+}
+
+/* The line under the content. */
+.oxidian-drawing-embed-caption {
+	flex: none;
+	padding: 4px 10px 6px;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	text-align: center;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.oxidian-drawing-embed-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	padding: 4px 6px 4px 10px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	font-family: var(--font-interface);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.oxidian-drawing-embed-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-drawing-embed-open {
+	flex: none;
+	padding: 0 6px;
+	height: auto;
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-drawing-embed-body {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+.oxidian-drawing-embed-body iframe {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: none;
+	background: var(--background-primary);
+}
+
+/* (Zoomed content is laid out at the box's size divided by its zoom, so it still fills the box.) */
+.oxidian-drawing-embed-scroll {
+	height: 100%;
+	overflow: auto;
+	padding: 8px 14px;
+	box-sizing: border-box;
+}
+
+.oxidian-drawing-embed-scroll .markdown-embed,
+.oxidian-drawing-embed-scroll .internal-embed {
+	border: none;
+	padding: 0;
+	margin: 0;
+}
+
+.oxidian-drawing-embed-scroll .markdown-embed-content {
+	max-height: none;
+	overflow: visible;
+}
+
+.oxidian-drawing-embed-scroll .markdown-embed-link,
+.oxidian-drawing-embed-scroll .embed-title,
+.oxidian-drawing-embed-scroll .markdown-embed-title {
+	/* (The title bar already names it.) */
+	display: none;
+}
+
+.oxidian-drawing-embed-message {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	padding: 12px;
+	color: var(--text-muted);
+	text-align: center;
+}
+
+/* Over the content while a drawing tool is in hand: presses and the wheel are the canvas's. */
+.oxidian-drawing-embed-cover {
+	position: absolute;
+	inset: 0;
+}
+
+/* The Mermaid code field. */
+.oxidian-drawing-mermaid-input {
+	width: 100%;
+	min-height: 12em;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+	resize: vertical;
+}
+
 /*
 	The editor keeps an empty line box either side of a table (somewhere for the cursor to go round it),
 	which a drawn table doesn't have: the table sat a line lower while edited, with a line of space under
@@ -4706,4 +4875,36 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 /* (Only a mount point: the bar inside it is placed against the drawing editor.) */
 .oxidian-drawing-table-style-host {
 	display: contents;
+}
+
+/* The ⋯ beside an answer the mouse is over: opens its menu (`variables/answer-menu.ts`). Placed by its script. */
+.oxidian-answer-more {
+	position: fixed;
+	z-index: var(--layer-tooltip);
+	display: none;
+	height: auto;
+	padding: 0 var(--size-2-2);
+	transform: translateY(-50%);
+	border: none;
+	border-radius: var(--radius-s);
+	background-color: var(--background-modifier-hover);
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.oxidian-answer-more.is-shown {
+	display: inline-block;
+}
+
+.oxidian-answer-more:hover {
+	color: var(--text-normal);
+	background-color: var(--background-modifier-active-hover);
+}
+
+/* A press and hold on an answer opens its menu, not the system's text callout. */
+.oxidian-answer {
+	-webkit-touch-callout: none;
 }

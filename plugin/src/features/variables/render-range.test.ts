@@ -105,10 +105,10 @@ describe('Reading view', () => {
 			'<p>Total: =2<em>3</em>4 =<span class="oxidian-answer"> 24</span></p>'
 		)
 		// An error marks each part of the formula, the formatting kept.
-		expect(render('=$Q1*2*3', 0, '<p>=$Q1<em>2</em>3</p>')).toBe(
-			'<p><span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">=$Q1</span>' +
-				'<em><span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">2</span></em>' +
-				'<span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">3</span></p>'
+		expect(render('=$missing*2*3', 0, '<p>=$missing<em>2</em>3</p>')).toBe(
+			'<p><span class="oxidian-formula--error" aria-label="$missing is not assigned above this line">=$missing</span>' +
+				'<em><span class="oxidian-formula--error" aria-label="$missing is not assigned above this line">2</span></em>' +
+				'<span class="oxidian-formula--error" aria-label="$missing is not assigned above this line">3</span></p>'
 		)
 	})
 
@@ -147,7 +147,7 @@ describe('Reading view', () => {
 	test('a code-block answer goes at its own line, also when an earlier line reads the same and has none', () => {
 		const note = '```\n\\$k * 2 =\n$k = 3\n\\$k * 2 =\n```'
 		expect(render(note, 0, '<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =\n</code></pre>', 4)).toBe(
-			'<pre><code>\\$k * 2 =\n$k = 3\n\\$k * 2 =<span class="oxidian-answer"> 6</span>\n</code></pre>'
+			'<pre><code>\\$k * 2 =<span class="oxidian-answer oxidian-answer--notice" aria-label="$k is not assigned above this line"> ?</span>\n$k = 3\n\\$k * 2 =<span class="oxidian-answer"> 6</span>\n</code></pre>'
 		)
 		// A block without answers, or with a language, before it is passed by.
 		const two = '```js\nx = 2 + 2 =\n```\n```\nx = 2 + 2 =\n```'
@@ -185,10 +185,8 @@ describe('Reading view', () => {
 	})
 
 	test('an error marks the formula, with the reason on hover', () => {
-		const html = render('=$Q1 + 1', 0, '<p>=$Q1 + 1</p>')
-		expect(html).toBe(
-			'<p><span class="oxidian-formula--error" aria-label="Q1 is a cell; write {{$Q1}} for a variable of that name">=$Q1 + 1</span></p>'
-		)
+		const html = render('=$missing + 1', 0, '<p>=$missing + 1</p>')
+		expect(html).toBe('<p><span class="oxidian-formula--error" aria-label="$missing is not assigned above this line">=$missing + 1</span></p>')
 	})
 
 	test('a range on its own is a table; inside a formula it is part of the formula', () => {
@@ -271,31 +269,14 @@ describe('Reading view', () => {
 		expect(render('plain text', 0, '<p>{{=1 + 1}}</p>')).toBe('<p>{{=1 + 1}}</p>')
 	})
 
-	test('an assignment of a cell-shaped name is marked with a warning', () => {
-		const html = render('**$Q1 = 3**', 0, '<p><strong>$Q1 = 3</strong></p>')
-		expect(html).toContain('class="oxidian-assignment--cell-name"')
-		expect(html).toContain('aria-label="$Q1 reads as a cell inside formulas; write {{$Q1}} there"')
-		// Obsidian shows `aria-label` as its own tooltip; a `title` too would add the browser's on top.
-		expect(html).not.toContain('title=')
-		expect(render('**$total = 3**', 0, '<p><strong>$total = 3</strong></p>')).toBe('<p><strong>$total = 3</strong></p>')
-	})
-
-	test('a plain assignment of a cell-shaped name is marked, starting its line in a paragraph, list or task', () => {
-		const warning = 'aria-label="$Q1 reads as a cell inside formulas; write {{$Q1}} there"'
-		expect(render('$Q1 = 3', 0, '<p>$Q1 = 3</p>')).toContain(warning)
-		expect(render('intro\n$Q1 = 3', 0, '<p>intro<br>\n$Q1 = 3</p>', 1)).toContain(warning)
-		expect(render('- [ ] $Q1 = 3', 0, '<ul><li><input type="checkbox">$Q1 = 3</li></ul>')).toContain(warning)
-		expect(render('$total = 3', 0, '<p>$total = 3</p>')).toBe('<p>$total = 3</p>')
-		// Mid-line it is prose, and the scan agrees: nothing is marked.
-		expect(render('Price: $Q1 = 3', 0, '<p>Price: $Q1 = 3</p>')).toBe('<p>Price: $Q1 = 3</p>')
-		// Only the text that starts the plain assignment's line: not text after other text, nor inside bold.
-		const marks = (note: string, html: string) => render(note, 0, html, 1).split('oxidian-assignment--cell-name').length - 1
-		expect(marks('$Q1 = 3\n*x*\\$Q1 = 4', '<p>$Q1 = 3<br>\n<em>x</em>$Q1 = 4</p>')).toBe(1)
-		// As auto-escape types it, and unescaped: maths opened by `**$Q1` can't run past the bold's end (as measured).
-		expect(marks('**\\$Q1 = 3**\n$Q1 = 4', '<p><strong>$Q1 = 3</strong><br>\n$Q1 = 4</p>')).toBe(2)
-		expect(marks('**$Q1 = 3**\n$Q1 = 4', '<p><strong>$Q1 = 3</strong><br>\n$Q1 = 4</p>')).toBe(2)
-		// A line that only looks like one: with inline code it is no assignment, so it stays unmarked.
-		expect(marks('$Q1 = 3\n\\$Q2 = `x`', '<p>$Q1 = 3<br>\n$Q2 = <code>x</code></p>')).toBe(1)
+	test('a variable named like a cell is an ordinary variable in a note, formulas too (rule 14): nothing is marked', () => {
+		expect(render('**$Q1 = 3**', 0, '<p><strong>$Q1 = 3</strong></p>')).toBe('<p><strong>$Q1 = 3</strong></p>')
+		expect(render('$Q1 = 3', 0, '<p>$Q1 = 3</p>')).toBe('<p>$Q1 = 3</p>')
+		expect(render('- [ ] $Q1 = 3', 0, '<ul><li><input type="checkbox">$Q1 = 3</li></ul>')).toBe('<ul><li><input type="checkbox">$Q1 = 3</li></ul>')
+		// Written as auto-escape types it: with two plain `$`, Obsidian reads the maths `$Q1 = 3\n=$`.
+		expect(render('\\$Q1 = 3\n=$Q1 + 1', 0, '<p>$Q1 = 3<br>\n=$Q1 + 1</p>', 1)).toBe(
+			'<p>$Q1 = 3<br>\n=$Q1 + 1<span class="oxidian-answer"> = 4</span></p>'
+		)
 	})
 
 	/** The values shown in `html` (the section's page), in order, as text. */

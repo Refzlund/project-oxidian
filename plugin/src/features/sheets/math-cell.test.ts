@@ -427,24 +427,30 @@ describe('the maths palette on a sheet', () => {
 	}
 	const fraction = paletteGroups.flatMap((group) => group.items).find((item) => item.name === 'Fraction')!
 
-	/** A sheet's element (inside a note's editor, when `inNote`) holding a cell edited in a maths field. */
-	async function sheetCell(latex: string, inNote = false) {
+	/**
+	 * A sheet's element holding a cell edited in a maths field: on the page, or inside a note's editor
+	 * (`cm-editor`), or one inside a hover preview or a Canvas card (`hover-popover cm-editor`, …).
+	 */
+	async function sheetCell(latex: string, around: false | true | string = false) {
 		const doc = window.document as unknown as Document
+		const outer = doc.createElement('div')
+		if (typeof around === 'string') outer.className = around
 		const page = doc.createElement('div')
-		if (inNote) page.className = 'cm-editor'
+		if (around) page.className = 'cm-editor'
+		if (typeof around === 'string') outer.appendChild(page)
 		const sheet = doc.createElement('div')
 		sheet.className = 'oxidian-sheet'
 		const box = doc.createElement('span')
 		page.appendChild(sheet)
 		sheet.appendChild(box)
-		body().appendChild(page)
+		body().appendChild(typeof around === 'string' ? outer : page)
 		const told = { cancels: 0 }
 		const field = mathCellField(editor, doc, latex, { update: () => {}, commit: () => {}, cancel: () => told.cancels++, blur: () => {} }) as Field
 		box.appendChild(field)
 		await settle()
 		const bar = () => sheet.querySelector<HTMLElement>(`:scope > .${paletteBarClass}`)
 		const press = () => bar()!.querySelector('button')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
-		return { page, sheet, field, told, bar, press }
+		return { page: typeof around === 'string' ? outer : page, sheet, field, told, bar, press }
 	}
 
 	test('while a cell is edited in a maths field, the button stands on the sheet; with the setting off, not', async () => {
@@ -487,6 +493,33 @@ describe('the maths palette on a sheet', () => {
 		expect([latest!.closed, focused, told.cancels]).toEqual([true, 1, 0])
 		stop()
 		page.remove()
+	})
+
+	test('the pick that started the edit (`startWithPick`) goes in as the field mounts, after the cell’s formula, its first box selected', async () => {
+		const doc = window.document as unknown as Document
+		const sheet = doc.createElement('div')
+		sheet.className = 'oxidian-sheet'
+		body().appendChild(sheet)
+		const field = mathCellField(editor, doc, 'x', { update: () => {}, commit: () => {}, cancel: () => {}, blur: () => {} }) as Field
+		// As `MathCellEditor.svelte` does: put on the page, then the palette's part, before it has mounted.
+		sheet.appendChild(field)
+		const stop = cellPalette(withPalette, field, fraction.latex)
+		// (Until it has mounted, or a while.)
+		for (let wait = 0; wait < 100 && !field.getValue('latex').includes('frac'); wait++) await settle()
+		expect(field.getValue('latex')).toBe('x\\frac{\\placeholder{}}{\\placeholder{}}')
+		expect(field.selectionIsCollapsed).toBe(false)
+		stop()
+		sheet.remove()
+	})
+
+	test('in a hover preview’s or a Canvas card’s editor, which have no button of their own, the sheet’s shows', async () => {
+		for (const around of ['hover-popover', 'canvas-node']) {
+			const { page, field, bar } = await sheetCell('x', around)
+			const stop = cellPalette(withPalette, field)
+			expect([around, bar()?.classList.contains('is-hidden')]).toEqual([around, false])
+			stop()
+			page.remove()
+		}
 	})
 
 	test('none in a note’s editor (the note’s button takes the pick), nor without the palette', async () => {

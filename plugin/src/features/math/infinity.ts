@@ -6,21 +6,18 @@
 	gives an end that may be infinite: INTERVAL's ends, SOLVE's intervals, LIMIT's point and answer, the
 	bounds of an integral or a sum.
 
-	| dialect      | written as an argument            | answered as                    |
-	|--------------|-----------------------------------|--------------------------------|
-	| note maths   | `∞`, `-∞` (read by `notation.ts`) | the number ±Infinity, shown ∞  |
-	| `=` formulas | the text "∞", "-∞", "inf", "-inf" | the text "∞" or "-∞"           |
+	Everywhere (a note, a formula, a cell; Tasks/One maths language, rule 22) ∞ is written `∞` or `-∞` (read by
+	`notation.ts`) and answered as the number ±Infinity, shown `∞`. The texts "∞", "-∞", "inf" and "-inf" are
+	read as a bound too, as formulas wrote one before the one language read `∞`.
 
 	→ KEY: ∞ is a bound, never a number to work with: arithmetic with it stays an error ("∞ can only be
-	  compared", `variables/expression.ts`), and a function that doesn't read its argument with
+	  compared", `sheets/engine/evaluate.ts`), and a function that doesn't read its argument with
 	  `infinityArgument` gets that error, as SUM(∞) does. A function that takes a bound reads its argument
-	  trees (`call: 'nodes'`), so the bound reaches it before note maths works it out.
-	→ KEY: `=` formulas follow Sheets, which has no ∞ literal, so there the text form stands in for it both
-	  ways: an answer written into a cell or formula calculates again, and is never `#NUM!`.
+	  trees (`call: 'nodes'`), so the bound reaches it before the evaluator works it out.
+	→ NOTE: Excel has no ∞: a cell holding one goes out as the text "∞" (`sheets/xlsx-write.ts`).
 	→ NOTE: the texts are read trimmed and in any case (`" INF "` is ∞); a leading `+` is allowed (`"+∞"`).
 */
 
-import type { EvalContext } from '../sheets/engine/evaluate'
 import type { Binder } from '../sheets/engine/functions/definition'
 import type { Node } from '../sheets/engine/parse'
 import { isMulti, toScalar, type Value } from '../sheets/engine/values'
@@ -57,7 +54,7 @@ export function infiniteValue(value: unknown): number | null {
 }
 
 /**
- * @description An argument of a function that takes a bound, in either dialect: ±Infinity when it is
+ * @description An argument of a function that takes a bound: ±Infinity when it is
  * written as ∞ (note maths' `∞`/`-∞`, or a text form that `infiniteValue` reads), otherwise its value as
  * the caller's binder works it out (an error stays the error). A single cell holding a text form is ∞ too.
  * @param node - the argument as written (the function reads trees, `call: 'nodes'`)
@@ -70,17 +67,6 @@ export function infinityArgument(node: Node, bind: Binder): Value {
 	const value = bind.value(node)
 	// One cell holding the text (`=LIMIT(…, A1)` with A1 "inf") counts as written in place; a range never does.
 	return (isMulti(value) ? null : infiniteValue(toScalar(value))) ?? value
-}
-
-/**
- * @description ±∞ as an answer in the caller's dialect: the number ±Infinity in note maths (shown `∞`,
- * which reads back), the text "∞" or "-∞" in a `=` formula, so a cell never shows `#NUM!` for it.
- * @param sign - which ∞: positive for ∞, negative for -∞
- * @param ctx - the call's context; its `dialect` is `note` in note maths
- */
-export function infinityAnswer(sign: number, ctx: Pick<EvalContext, 'dialect'>): Value {
-	if (ctx.dialect === 'note') return sign < 0 ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY
-	return sign < 0 ? '-∞' : '∞'
 }
 
 /**

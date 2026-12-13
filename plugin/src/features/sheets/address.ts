@@ -7,8 +7,9 @@
 
 	→ KEY: every place that reads or writes "B3", "$A$1", "A:A", "2:2" or "'Sheet 2'!A1" goes
 	  through this module, so the rules for what counts as a cell exist once.
-	→ GOTCHA: a `$name` in a note is a variable unless it reads as a cell (1–3 letters, then a
-	  row number). `$Q1` is a cell, `$tax` is a variable (see "One formula language").
+	→ GOTCHA: a `$name` shaped like a cell (1–3 letters, then a row number) is the cell in a spreadsheet
+	  and the variable in a note, which has no cells (rule 14 of "One maths language"). A named cell
+	  still can't take such a name.
 */
 
 /** The largest row and column the grid allows, as in Google Sheets' limits for one sheet. */
@@ -165,5 +166,5 @@ export function parseSheetRangeReference(text: string): SheetRangeReference | nu
 	return sheet === undefined ? { range, text: trimmed } : { sheet, range, text: trimmed }
 }
 
-/** Whether a `$name` (without the `$`) reads as a cell, so it means a cell and not a variable inside a formula. */
+/** Whether a name (without any `$`) reads as a cell (`Q1`), so a spreadsheet's named cell can't take it. */
 export const isCellShaped = (name: string) => parseCell(name) !== null

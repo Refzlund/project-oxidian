@@ -459,12 +459,12 @@ describe('in a note', () => {
 			[-2, 1],
 			[1.5, -0.5]
 		])
-		// Text in it is quoted, with its own quotes and backslashes escaped.
+		// Text in it is quoted as Sheets writes it (rule 10): a quote doubled, a backslash an ordinary character.
 		const texts = [
 			['say "hi"', 1],
 			['a\\b', 3]
 		]
-		expect(formatAnswer(texts)).toBe('{"say \\"hi\\"", 1; "a\\\\b", 3}')
+		expect(formatAnswer(texts)).toBe('{"say ""hi""", 1; "a\\b", 3}')
 		// A list keeps its flat form, a column too (Math Q10), and so do rows of different lengths, which no literal holds.
 		expect(formatAnswer([[1], [2], [3]])).toBe('1, 2, 3')
 		expect(

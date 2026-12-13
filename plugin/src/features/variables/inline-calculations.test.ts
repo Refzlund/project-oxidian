@@ -75,10 +75,11 @@ describe('{{$x = …}} assigns and shows the value', () => {
 		expect(run('{{\\$t = 10%}}').evaluation.finalValues.get('t')).toEqual({ value: 0.1 })
 	})
 
-	test('bold and plain assignments keep note maths: % is the remainder there', () => {
-		const { evaluation } = run('**\\$r = 10 % 4**\n\n$p = 10 % 3')
-		expect(evaluation.finalValues.get('r')).toEqual({ value: 2 })
-		expect(evaluation.finalValues.get('p')).toEqual({ value: 1 })
+	test('bold and plain assignments read as everything else: `%` between operands names MOD (rule 3)', () => {
+		const { evaluation } = run('**\\$r = 10 % 4**\n\n$p = 10 % 3\n\n**\\$q = 10%**')
+		expect(evaluation.finalValues.get('r')).toEqual({ error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 4)', code: '#ERROR!' })
+		expect(evaluation.finalValues.get('p')).toEqual({ error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)', code: '#ERROR!' })
+		expect(evaluation.finalValues.get('q')).toEqual({ value: 0.1 })
 	})
 
 	test('a trailing = means nothing more: the value is shown, as without it', () => {
@@ -152,8 +153,8 @@ describe('a calculation inside maths goes to the resolver’s calculation, never
 
 	test('a resolver with no place in a note (a drawing’s shape setting, a chart) has none', () => {
 		const none = { error: 'A {{…}} calculation can only be worked out in a note' }
-		expect(evaluate(parseExpression('{{=1 + 2}}'), resolver())).toEqual(none)
-		expect(evaluateFormula('={{=1 + 2}}', resolver())).toEqual(none)
+		expect(evaluate(parseExpression('{{=1 + 2}}'), resolver())).toMatchObject(none)
+		expect(evaluateFormula('={{=1 + 2}}', resolver())).toMatchObject(none)
 	})
 })
 

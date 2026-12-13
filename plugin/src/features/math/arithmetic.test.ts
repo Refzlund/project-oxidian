@@ -156,21 +156,22 @@ describe('the evaluators hand rich operands to the value core', () => {
 		expect(note('$z * $z')).toEqual({ value: complex(-7, 24) })
 		expect(note('$d * 2')).toEqual({ value: quantity(10, 'km') })
 		expect(note('"Total: " + $third')).toEqual({ value: 'Total: 1/3' })
-		expect(note('$third / 0')).toEqual({ error: 'Division by zero' })
-		expect(note('"a" * $third')).toEqual({ error: 'Not a number: a' })
+		expect(note('$third / 0')).toEqual({ error: 'Division by zero', code: '#DIV/0!' })
+		expect(note('"a" * $third')).toEqual({ error: 'Not a number: a', code: '#VALUE!' })
 	})
 
 	test('plain numbers keep their own float path and results', () => {
 		expect(note('1 / 3 * 3')).toEqual({ value: 1 })
 		expect(note('$n / 3')).toEqual({ value: 4 / 3 })
-		expect(note('10 % 3')).toEqual({ value: 1 })
+		expect(note('50% * 4')).toEqual({ value: 2 })
 		expect(note('$n * 2')).toEqual({ value: 8 })
 	})
 
-	test('sheet formulas, with Sheets coercion of the plain side', () => {
+	test('the one evaluator, with Sheets coercion of the plain side, and `+` joining text where Sheets errs', () => {
 		expect(binary('+', '5', exact(1n, 3n))).toEqual(exact(16n, 3n))
 		expect(binary('*', true, exact(1n, 3n))).toEqual(exact(1n, 3n))
-		expect(outcome(binary('+', 'abc', exact(1n, 3n)))).toBe('#VALUE!')
+		expect(binary('+', 'abc', exact(1n, 3n))).toBe('abc1/3')
+		expect(outcome(binary('*', 'abc', exact(1n, 3n)))).toBe('#VALUE!')
 		expect(binary('&', exact(1n, 3n), '')).toBe('1/3')
 		expect(binary('=', exact(1n, 3n), 1 / 3)).toBe(true)
 		expect(binary('<', exact(1n, 3n), 0.5)).toBe(true)

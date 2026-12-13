@@ -30,7 +30,9 @@ describe('expressions', () => {
 		expect(calc('2 + 3 * 4')).toEqual({ value: 14 })
 		expect(calc('(2 + 3) * 4')).toEqual({ value: 20 })
 		expect(calc('2 ^ 3 ^ 2')).toEqual({ value: 512 })
-		expect(calc('-3 + 10 % 4')).toEqual({ value: -1 })
+		expect(calc('-3 + MOD(10, 4)')).toEqual({ value: -1 })
+		// A trailing percentage adds that share of what is before it (rule 4).
+		expect(calc('-3 + 50%')).toEqual({ value: -4.5 })
 		expect(calc('.5 * 4')).toEqual({ value: 2 })
 		expect(calc('-2 ^ 2')).toEqual({ value: -4 })
 		expect(calc('2 ^ -1')).toEqual({ value: 0.5 })
@@ -58,9 +60,10 @@ describe('expressions', () => {
 	})
 
 	test('errors', () => {
-		expect(calc('$nope + 1')).toEqual({ error: 'Unknown $nope' })
-		expect(calc('1 / 0')).toEqual({ error: 'Division by zero' })
-		expect(calc('$name * 2', { name: 'Arthur' })).toEqual({ error: 'Not a number: Arthur' })
+		// Each with its Sheets code (rule 23): an unknown name is #NAME? where the resolver gives no code of its own.
+		expect(calc('$nope + 1')).toEqual({ error: 'Unknown $nope', code: '#NAME?' })
+		expect(calc('1 / 0')).toEqual({ error: 'Division by zero', code: '#DIV/0!' })
+		expect(calc('$name * 2', { name: 'Arthur' })).toEqual({ error: 'Not a number: Arthur', code: '#VALUE!' })
 	})
 
 	test('formatting removes floating-point noise', () => {
@@ -235,7 +238,7 @@ describe('evaluateNote', () => {
 
 	test('a variable used in an assignment before it is assigned is an error', () => {
 		const ev = evaluateNote(scan('**$a = $b + 1** **$b = 1**'), context())
-		expect(ev.finalValues.get('a')).toEqual({ error: '$b is not assigned above this line' })
+		expect(ev.finalValues.get('a')).toEqual({ error: '$b is not assigned above this line', code: '#NAME?' })
 	})
 
 	test('assignments never read the stored value, so saving cannot feed back into itself', () => {

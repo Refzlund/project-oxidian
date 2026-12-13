@@ -45,9 +45,12 @@ import { isRich } from '../../math/value'
 import { pendingJob, type Resolver } from '../../variables/expression'
 import { wholeMaths } from '../../variables/inline'
 import { calculateLatex } from '../../variables/latex/calculate'
+import { toEngineValue } from '../../variables/value-crossing'
 import { busyError, type BusyError } from '../model'
+import { functionDefinitions } from './functions/registry'
 import { readLiteral, unwrapEmphasis } from './input'
 import { parseLiteral, type Literal } from './literal'
+import type { Value } from './values'
 
 /** The job budget of a reader that must not ask the maths engine: a job it would need is held back, never posted. */
 const asksNoJob = 0
@@ -69,6 +72,52 @@ export function readTypedInput(input: string | undefined): Literal {
  */
 export function calculateTypedInput(input: string | undefined): Literal {
 	return readTyped(input, defaultJobBudget)
+}
+
+/**
+ * `calculateTypedInput` as the workbook reads a cell, with a typed formula's answer as a `=` formula's is
+ * (`isTypedFormula`): SOLVE's solutions or a list as they are, for the cell to spill; an expression as itself;
+ * an error as the cell's error, saying why. Any other typed maths is `calculateTypedInput`'s value.
+ * @param input - the cell's input as stored
+ */
+export function calculateTypedValue(input: string | undefined): Value {
+	if (!input || !isTypedFormula(input)) return calculateTypedInput(input).value
+	const { start, end } = unwrapEmphasis(input)
+	const latex = wholeMaths(input.slice(start, end).trim())
+	if (latex === null) return calculateTypedInput(input).value
+	return toEngineValue(calculateLatex(latex, unknownsToRead))
+}
+
+/**
+ * The functions written by name that make typed maths a typed formula (`isTypedFormula`): those that take
+ * unknowns (they read trees, `call: 'nodes'`), but EXACTLY, which reads them only to make literals exact, and
+ * INTERVAL, which only reads ∞ there.
+ */
+function takesUnknowns(name: string): boolean {
+	const upper = name.toUpperCase()
+	return upper !== 'EXACTLY' && upper !== 'INTERVAL' && functionDefinitions.get(upper)?.call === 'nodes'
+}
+
+/** `\operatorname{NAME}`, as a function written by name in LaTeX (`latex/read.ts`); the name in group 1. */
+const namedFunction = /\\operatorname\s*\{\s*([A-Za-z][A-Za-z0-9.]*)\s*\}/g
+
+/**
+ * @description Whether a cell's input is a typed formula: one whole `$…$` or `$$…$$` formula (inside any
+ * emphasis round it) that calls by name a function taking unknowns, `\operatorname{SOLVE}(x^2=4, x)` or
+ * `\operatorname{SIMPLIFY}(x+x)`. It is the cell's calculation as `=SOLVE($x^2 == 4, $x)` is: its letters are
+ * unknowns, it shows its answer (an expression, or a list spilling down the column) rather than the formula,
+ * and its error shows as a formula's does. Typed maths of notation alone (`$\frac12$`, `$\int_0^1 x^2\,dx$`)
+ * stays as the header says.
+ * @param input - the cell's input as stored
+ */
+export function isTypedFormula(input: string | undefined): boolean {
+	// (A leading `'` keeps it text: `'$…$` is no whole formula to `wholeMaths`.)
+	if (!input?.includes('operatorname')) return false
+	const { start, end } = unwrapEmphasis(input)
+	const latex = wholeMaths(input.slice(start, end).trim())
+	if (latex === null) return false
+	for (const match of latex.matchAll(namedFunction)) if (takesUnknowns(match[1])) return true
+	return false
 }
 
 /**
@@ -111,6 +160,12 @@ const nothingToRead: Resolver = {
 	variable: (name) => ({ error: `${name} has no value in typed maths` }),
 	reference: () => ({ error: 'Typed maths reads no references' })
 }
+
+/**
+ * What a typed formula reads (`isTypedFormula`): nothing either, but every letter is an unknown, as an
+ * unassigned `$x` is in `=SIMPLIFY($x + $x)`, so `\operatorname{SIMPLIFY}(x+x)` is `2 $x`.
+ */
+const unknownsToRead: Resolver = { ...nothingToRead, isAssigned: () => false }
 
 /**
  * Whether an input may be typed maths: every formula has a `$` (a price such as `$5` has one too). The

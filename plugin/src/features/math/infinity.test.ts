@@ -4,7 +4,7 @@ import { calc } from '../sheets/engine/workbook-fixture'
 import { evaluateNote } from '../variables/evaluate'
 import { formatValue, parseStrict } from '../variables/expression'
 import { scan } from '../variables/scan'
-import { infiniteValue, infinityAnswer, infinityArgument, infinityOf, infinityWritten, isInfinite } from './infinity'
+import { infiniteValue, infinityArgument, infinityOf, infinityWritten, isInfinite } from './infinity'
 import { installFunction } from './job-function'
 
 /*
@@ -38,13 +38,6 @@ describe('reading ∞', () => {
 })
 
 describe('writing ∞', () => {
-	test('an answer is ±Infinity in note maths and the text "∞" / "-∞" in a formula', () => {
-		expect(infinityAnswer(1, { dialect: 'note' })).toBe(Number.POSITIVE_INFINITY)
-		expect(infinityAnswer(-1, { dialect: 'note' })).toBe(Number.NEGATIVE_INFINITY)
-		expect(infinityAnswer(1, {})).toBe('∞')
-		expect(infinityAnswer(-1, {})).toBe('-∞')
-	})
-
 	test('inside an answer’s text it is `∞` in note maths and `"∞"` in formula text', () => {
 		expect(infinityWritten(Number.NEGATIVE_INFINITY, false)).toBe('-∞')
 		expect(infinityWritten(Number.POSITIVE_INFINITY, true)).toBe('"∞"')
@@ -54,14 +47,13 @@ describe('writing ∞', () => {
 	})
 })
 
-describe('a function that takes a bound, in both dialects', () => {
-	// BOUND(x): x read as a bound, answered back; ∞ as its dialect writes it, anything else as itself.
+describe('a function that takes a bound, in a note and a cell alike (rule 22)', () => {
+	// BOUND(x): x read as a bound, answered back as it is: ∞ is ±Infinity everywhere.
 	let uninstall: () => void
 	beforeAll(() => {
 		uninstall = installFunction(
-			defineNodes('Math', 'BOUND(x)', 'Test only: its argument read as a bound.', ([node], bind, ctx) => {
-				const value = infinityArgument(node, bind)
-				return isInfinite(value) ? infinityAnswer(value, ctx) : value
+			defineNodes('Math', 'BOUND(x)', 'Test only: its argument read as a bound.', ([node], bind) => {
+				return infinityArgument(node, bind)
 			})
 		)
 	})
@@ -89,12 +81,15 @@ describe('a function that takes a bound, in both dialects', () => {
 		expect(note('SUM(∞, 1) =')).toStartWith('error: ∞ can only be compared')
 	})
 
-	test('a formula: the text forms reach it, and its infinite answer is the text "∞", never #NUM!', () => {
-		expect(calc('=BOUND("inf")')).toBe('∞')
-		expect(calc('=BOUND("-∞")')).toBe('-∞')
-		expect(calc('=BOUND(A1)', { A1: '-inf' })).toBe('-∞')
+	test('a cell: `∞` and the text forms reach it, and its infinite answer is ∞ there too, never #NUM!', () => {
+		expect(calc('=BOUND(∞)')).toBe(Number.POSITIVE_INFINITY)
+		expect(calc('=BOUND("inf")')).toBe(Number.POSITIVE_INFINITY)
+		expect(calc('=BOUND("-∞")')).toBe(Number.NEGATIVE_INFINITY)
+		expect(calc('=BOUND(A1)', { A1: '-inf' })).toBe(Number.NEGATIVE_INFINITY)
 		expect(calc('=BOUND(2)')).toBe(2)
 		// Only one cell counts as written in place; a range is never a bound.
-		expect(calc('=BOUND(A1:A2)', { A1: 'inf', A2: 'inf' })).not.toBe('∞')
+		expect(calc('=BOUND(A1:A2)', { A1: 'inf', A2: 'inf' })).not.toBe(Number.POSITIVE_INFINITY)
+		// Arithmetic with it is the same error as in a note.
+		expect(calc('=BOUND(∞) + 1')).toMatchObject({ error: '#VALUE!' })
 	})
 })

@@ -366,7 +366,8 @@ function cellsToWrite(sheetId: string, context: WorksheetContext): CellToWrite[]
 		if (at) targets.set(cell.cell, { at: { row: at.row, col: at.col }, cell })
 	}
 	for (const target of [...targets.values()]) {
-		if (!target.cell?.input || splitInput(target.cell.input).kind !== 'formula') continue
+		// (By what the workbook spilled, not by the input's look: a typed formula, `$\operatorname{SOLVE}(…)$`, spills too.)
+		if (!target.cell?.input) continue
 		const spill = spillOf(sheetId, target.at, context.values)
 		if (!spill) continue
 		target.spill = spill

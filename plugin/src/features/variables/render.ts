@@ -8,7 +8,7 @@ import { formatAnswer, formatValue, pendingJob, type Result } from './expression
 import { isInlineCalculation, type BraceTarget } from './brace'
 import type { RenderInfo, VariablesService } from './service'
 import { unitHover, unitHoverOf } from './unit-hover'
-import { readLatex } from './latex/read'
+import { isTypesetText, readQuery } from './latex/calculate'
 import { answerWorking } from '../math/steps/answer-steps'
 import { workingLines } from '../math/steps/print'
 import { isNoRates } from '../math/units/currency'
@@ -29,8 +29,6 @@ export const keepRenderedAttr = 'data-oxidian-keep'
 
 /** A formula's text while its answer is an error; the reason shows on hover. */
 export const formulaErrorClass = 'oxidian-formula--error'
-/** An assignment whose name reads as a cell inside formulas (`**$Q1 = 3**`); the warning shows on hover. */
-export const cellNameWarningClass = 'oxidian-assignment--cell-name'
 
 /**
  * How a calculation's answer is shown after its `=`, with a leading space when the `=` has none. A formula
@@ -48,15 +46,24 @@ export function answerSpacing({ query }: Answer): string {
 }
 
 /**
- * What an answer that can't be given yet shows instead, muted and never written into the note: "no rates
- * yet" for a currency conversion before any rates are on the device ([[Unit conversions]]), spaced as
- * `answerText` spaces an answer. Null for any other answer; its reason is the error, for the hover.
+ * What an answer that can't be given shows instead, muted and never written into the note, spaced as
+ * `answerText` spaces an answer: "no rates yet" for a currency conversion before any rates are on the device
+ * ([[Unit conversions]]), and a "?" (`failureMark`) for any other calculation that asked and failed. Null for
+ * an answer, one still being worked out, one already written, and a failure that says why elsewhere (a `=`
+ * formula marks its own text) or is no question at all (typeset maths ending in `=`, `isTypesetText`). Its
+ * reason is the error, for the hover.
  */
 export function answerNotice(answer: Answer): string | null {
-	if (!('error' in answer.result) || !isNoRates(answer.result.error) || answer.query.written) return null
-	const { needsSpace, withEquals } = answer.query
-	return `${withEquals ? ' = ' : needsSpace ? ' ' : ''}no rates yet`
+	const { query, result } = answer
+	if (!('error' in result) || result.job || query.written) return null
+	const spacing = query.withEquals ? ' = ' : query.needsSpace ? ' ' : ''
+	if (isNoRates(result.error)) return `${spacing}no rates yet`
+	if (query.formula || isTypesetText(result.error)) return null
+	return `${spacing}${failureMark}`
 }
+
+/** What a calculation that asked for its answer and failed shows in its place: its reason is on hover (`answerNotice`). */
+export const failureMark = '?'
 
 /** The muted span showing an answer's notice (`answerNotice`), its reason on hover. */
 export function noticeSpan(answer: Answer, text: string): HTMLElement {
@@ -76,11 +83,11 @@ export function answerHover(answer: Answer): string | null {
 	return parts.length > 0 ? parts.join('\n\n') : null
 }
 
-/** How an answer's unit names were read (a LaTeX formula's through its reading), or null. */
+/** How an answer's unit names were read (LaTeX through its reading, a calculation holding formulas too), or null. */
 function unitsHover(answer: Answer): string | null {
 	const { query } = answer
-	if (!query.latex) return unitHover(query.expression)
-	const reading = readLatex(query.expression)
+	if (!query.latex && !query.maths) return unitHover(query.expression)
+	const reading = readQuery(query)
 	return 'node' in reading ? unitHoverOf(reading.node) : null
 }
 
@@ -193,9 +200,6 @@ export function answerToWrite(answer: Answer, lineBefore: string, above: string,
 	const spacing = answerSpacing(answer)
 	return spacing + insertText(answer.result.value, (written) => shouldEscapeDollar(lineBefore + spacing + written, above))
 }
-
-/** The hover text for an assignment of a variable named like a cell (`$Q1`). */
-export const cellNameWarning = (name: string) => `$${name} reads as a cell inside formulas; write {{$${name}}} there`
 
 /** Whether a value is a range of cells: a list of rows (`{{Budget:A1:C4}}`). */
 export const isRangeValue = (value: unknown): value is unknown[][] =>

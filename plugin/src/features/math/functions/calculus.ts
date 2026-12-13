@@ -18,8 +18,10 @@
 	→ KEY: where a function no symbolic engine knows stands around the unknown (`GAMMA($x)`), a definite
 	  integral, a derivative at a point and a sum with number bounds are worked out numerically on the main
 	  thread, within a budget (`calculus/formula-points.ts`); the rest is refused as SIMPLIFY refuses it.
-	→ KEY: the unknown each one takes must have no value at its place (as SUBS and COLLECT ask): with
-	  `$x = 3` above, `D($x^2, $x)` says so rather than differentiating the number 9.
+	→ KEY: the unknown each one takes is its own in its expression, whatever the caller assigns (Math Q3,
+	  `formula-of.ts` `argumentBinder`): with `$x = 3` above, `D($x^2, $x)` is `2 $x`, never the derivative
+	  of the number 9. A bound, point, order or degree is the caller's: `D($x^2, $x, 1, $x)` is 6 there. An
+	  answer holding $x stays an expression; SUBS puts the note's value in when that is what is meant.
 	→ NOTE: none of these names is a Google Sheets or Excel function (`SUM` and `PRODUCT` are, with another
 	  meaning, hence SUMOF and PRODUCTOF); `registry-names.test.ts` keeps it so, and xlsx export writes them
 	  as values (`sheets/xlsx-write.ts`).
@@ -35,13 +37,14 @@ import { err, isMulti, toMatrix, toScalar, type Matrix, type Value } from '../..
 import { isCellError, type CellError } from '../../sheets/model'
 import { formulaPointsDerivative, formulaPointsIntegral, formulaPointsSeries } from '../calculus/formula-numerics'
 import { isKeptIntegral } from '../calculus/port'
-import { infiniteValue, infinityAnswer, infinityOf } from '../infinity'
+import { infiniteValue, infinityOf } from '../infinity'
 import { jobValue } from '../job-function'
 import { symbolic, type CallRule } from '../symbolic/from-tree'
 import { crossesToNerdamer, writeProblem } from '../symbolic/nerdamer-syntax'
 import type { SymNode } from '../symbolic/node'
 import { isRich } from '../value'
 import { exactLiterals } from './exactly'
+import { argumentBinder } from './formula-of'
 
 /*
 	──────────────────────────────
@@ -145,14 +148,16 @@ function problemOf(node: SymNode): string | null {
 
 /**
  * @description The unknown an argument names (`$x` in `D(…, $x)`), or an error: it must be written as a
- * `$name` with no value at the call's place.
+ * `$name`. A value the caller gives that name doesn't matter: the unknown is the function's own.
  * @param fn - the function's name, for the message
  */
-function unknownArgument(node: Node, bind: Binder, fn: string): string | CellError {
+function unknownArgument(node: Node, fn: string): string | CellError {
 	if (node.type !== 'variable') return err('#VALUE!', `${fn} needs an unknown such as $x here.`)
-	if (bind.variable(node.name) !== undefined) return err('#VALUE!', `${fn} needs an unknown here, but $${node.name} has a value at this place.`)
 	return node.name
 }
+
+/** The binder a calculus function reads its expression (its first argument) with: its unknowns its own there. */
+const ownIn = (fn: string, args: readonly Node[], bind: Binder): Binder => argumentBinder({ name: fn, args }, 0, bind)
 
 /** Several unknowns, `{$x, $y}` (or one `$x`), with how they were laid out: across (a row) or down (a column). */
 interface UnknownList {
@@ -160,14 +165,14 @@ interface UnknownList {
 	down: boolean
 }
 
-/** The unknowns GRADIENT, JACOBIAN and HESSIAN take, each with no value at the call's place and none twice. */
-function unknownListArgument(node: Node, bind: Binder, fn: string): UnknownList | CellError {
+/** The unknowns GRADIENT, JACOBIAN and HESSIAN take, each a `$name`, none twice. */
+function unknownListArgument(node: Node, fn: string): UnknownList | CellError {
 	const rows = node.type === 'array' ? node.rows : [[node]]
 	const down = rows.length > 1
 	if (rows.length > 1 && rows.some((row) => row.length !== 1)) return err('#VALUE!', `${fn} takes its unknowns as one row or one column: {$x, $y}.`)
 	const names: string[] = []
 	for (const item of rows.flat()) {
-		const name = unknownArgument(item, bind, fn)
+		const name = unknownArgument(item, fn)
 		if (isCellError(name)) return name
 		if (names.includes(name)) return err('#VALUE!', `${fn} is given $${name} twice.`)
 		names.push(name)
@@ -224,12 +229,6 @@ function isConstant(node: SymNode): boolean {
 	──────────────────────────────
 */
 
-/** A job's answer as the function gives it: ±Infinity in its dialect (`infinityAnswer`), anything else as it is (`#BUSY!` while pending). */
-function answered(value: Value, ctx: EvalContext): Value {
-	if (typeof value === 'number' && !Number.isFinite(value) && !Number.isNaN(value)) return infinityAnswer(value, ctx)
-	return value
-}
-
 /*
 	──────────────────────────────
 	       The functions
@@ -237,8 +236,9 @@ function answered(value: Value, ctx: EvalContext): Value {
 */
 
 /** D: the derivative of an order (1 by default) with respect to an unknown; with `at`, its value there. */
-function derivative([node, unknown, orderNode, atNode]: Node[], bind: Binder, ctx: EvalContext): Value {
-	const name = unknownArgument(unknown, bind, 'D')
+function derivative(args: Node[], bind: Binder, ctx: EvalContext): Value {
+	const [node, unknown, orderNode, atNode] = args
+	const name = unknownArgument(unknown, 'D')
 	if (isCellError(name)) return name
 	const order = leftOut(orderNode) ? 1 : wholeArgument(orderNode, bind, 'D', 'order', 100)
 	if (isCellError(order)) return order
@@ -246,20 +246,21 @@ function derivative([node, unknown, orderNode, atNode]: Node[], bind: Binder, ct
 	if (isCellError(at)) return at
 	if (at && isInfiniteBound(at)) return err('#VALUE!', 'D takes its value at a number, not at ∞.')
 
-	const tree = treeArgument(node, bind, symbolicCalls)
-	if (isTree(tree)) return answered(jobValue('calculus.derivative', [tree, name, order, at, Boolean(ctx.exact)]), ctx)
+	const tree = treeArgument(node, ownIn('D', args, bind), symbolicCalls)
+	if (isTree(tree)) return jobValue('calculus.derivative', [tree, name, order, at, Boolean(ctx.exact)])
 	// No symbolic derivative can be formed: at a point given as a number, a numeric one.
-	if ('problem' in tree && at && isConstant(at)) return formulaPointsDerivative(node, name, order, at, bind, tree.problem)
+	if ('problem' in tree && at && isConstant(at)) return formulaPointsDerivative(node, name, order, at, ownIn('D', args, bind), tree.problem)
 	return errorOf(tree)
 }
 
 /** INTEGRAL: an antiderivative (two arguments), or the integral between two bounds (four). */
-function integral([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: EvalContext): Value {
-	const name = unknownArgument(unknown, bind, 'INTEGRAL')
+function integral(args: Node[], bind: Binder, ctx: EvalContext): Value {
+	const [node, unknown, fromNode, toNode] = args
+	const name = unknownArgument(unknown, 'INTEGRAL')
 	if (isCellError(name)) return name
 	if (leftOut(fromNode) !== leftOut(toNode)) return err('#N/A', 'INTEGRAL takes both bounds, or neither.')
 	if (leftOut(fromNode)) {
-		const tree = treeArgument(node, bind, symbolicCalls)
+		const tree = treeArgument(node, ownIn('INTEGRAL', args, bind), symbolicCalls)
 		return isTree(tree) ? jobValue('calculus.antiderivative', [tree, name]) : errorOf(tree)
 	}
 	const from = boundArgument(fromNode, bind)
@@ -267,9 +268,9 @@ function integral([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: 
 	const to = boundArgument(toNode, bind)
 	if (isCellError(to)) return to
 
-	const tree = treeArgument(node, bind, integrandCalls)
-	if (isTree(tree)) return answered(jobValue('calculus.definite', [tree, name, from, to, Boolean(ctx.exact)]), ctx)
-	if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsIntegral(node, name, from, to, bind, tree.problem)
+	const tree = treeArgument(node, ownIn('INTEGRAL', args, bind), integrandCalls)
+	if (isTree(tree)) return jobValue('calculus.definite', [tree, name, from, to, Boolean(ctx.exact)])
+	if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsIntegral(node, name, from, to, ownIn('INTEGRAL', args, bind), tree.problem)
 	return errorOf(tree)
 }
 
@@ -277,8 +278,9 @@ function integral([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: 
 const sides: Readonly<Record<string, 'both' | 'left' | 'right'>> = { '+': 'right', right: 'right', '-': 'left', left: 'left', both: 'both' }
 
 /** LIMIT: the limit as the unknown approaches a point (or ±∞), from both sides or one ("+", "-"). */
-function limit([node, unknown, pointNode, sideNode]: Node[], bind: Binder, ctx: EvalContext): Value {
-	const name = unknownArgument(unknown, bind, 'LIMIT')
+function limit(args: Node[], bind: Binder, ctx: EvalContext): Value {
+	const [node, unknown, pointNode, sideNode] = args
+	const name = unknownArgument(unknown, 'LIMIT')
 	if (isCellError(name)) return name
 	const point = boundArgument(pointNode, bind)
 	if (isCellError(point)) return point
@@ -290,46 +292,50 @@ function limit([node, unknown, pointNode, sideNode]: Node[], bind: Binder, ctx: 
 		if (!found) return err('#VALUE!', 'LIMIT’s side is "+" (from the right, above) or "-" (from the left, below).')
 		side = found
 	}
-	const tree = treeArgument(node, bind, symbolicCalls)
-	return isTree(tree) ? answered(jobValue('calculus.limit', [tree, name, point, side, Boolean(ctx.exact)]), ctx) : errorOf(tree)
+	const tree = treeArgument(node, ownIn('LIMIT', args, bind), symbolicCalls)
+	// (A limit at ∞ answers ±Infinity everywhere, shown ∞: rule 22.)
+	return isTree(tree) ? jobValue('calculus.limit', [tree, name, point, side, Boolean(ctx.exact)]) : errorOf(tree)
 }
 
 /** TAYLOR: the Taylor polynomial of a degree at a point, in rising powers of ($x - point). */
-function taylor([node, unknown, pointNode, degreeNode]: Node[], bind: Binder): Value {
-	const name = unknownArgument(unknown, bind, 'TAYLOR')
+function taylor(args: Node[], bind: Binder): Value {
+	const [node, unknown, pointNode, degreeNode] = args
+	const name = unknownArgument(unknown, 'TAYLOR')
 	if (isCellError(name)) return name
 	const point = boundArgument(pointNode, bind)
 	if (isCellError(point)) return point
 	if (isInfiniteBound(point)) return err('#VALUE!', 'TAYLOR needs a point that is a number, not ∞.')
 	const degree = wholeArgument(degreeNode, bind, 'TAYLOR', 'degree', 30)
 	if (isCellError(degree)) return degree
-	const tree = treeArgument(node, bind, symbolicCalls)
+	const tree = treeArgument(node, ownIn('TAYLOR', args, bind), symbolicCalls)
 	return isTree(tree) ? jobValue('calculus.taylor', [tree, name, point, degree]) : errorOf(tree)
 }
 
 /** SUMOF and PRODUCTOF: the terms for each whole value of the counter from `from` to `to` (which may be ∞). */
 function accumulation(kind: 'sum' | 'product') {
 	const fn = kind === 'sum' ? 'SUMOF' : 'PRODUCTOF'
-	return ([node, unknown, fromNode, toNode]: Node[], bind: Binder, ctx: EvalContext): Value => {
-		const name = unknownArgument(unknown, bind, fn)
+	return (args: Node[], bind: Binder, ctx: EvalContext): Value => {
+		const [node, unknown, fromNode, toNode] = args
+		const name = unknownArgument(unknown, fn)
 		if (isCellError(name)) return name
 		const from = boundArgument(fromNode, bind)
 		if (isCellError(from)) return from
 		const to = boundArgument(toNode, bind)
 		if (isCellError(to)) return to
 		if (isInfiniteBound(from) || (isInfiniteBound(to) && (to as { value: number }).value < 0)) return err('#VALUE!', `${fn} counts up from a number: only its last value may be ∞.`)
-		const tree = treeArgument(node, bind, symbolicCalls)
+		const tree = treeArgument(node, ownIn(fn, args, bind), symbolicCalls)
 		if (isTree(tree)) return jobValue(`calculus.${kind}`, [tree, name, from, to, Boolean(ctx.exact)])
-		if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsSeries(kind, node, name, from, to, bind, tree.problem)
+		if ('problem' in tree && isConstant(from) && isConstant(to)) return formulaPointsSeries(kind, node, name, from, to, ownIn(fn, args, bind), tree.problem)
 		return errorOf(tree)
 	}
 }
 
 /** GRADIENT: the first derivatives of an expression, laid out as its unknowns are. */
-function gradient([node, unknowns]: Node[], bind: Binder): Value {
-	const list = unknownListArgument(unknowns, bind, 'GRADIENT')
+function gradient(args: Node[], bind: Binder): Value {
+	const [node, unknowns] = args
+	const list = unknownListArgument(unknowns, 'GRADIENT')
 	if (isCellError(list)) return list
-	const tree = treeArgument(node, bind, symbolicCalls)
+	const tree = treeArgument(node, ownIn('GRADIENT', args, bind), symbolicCalls)
 	if (!isTree(tree)) return errorOf(tree)
 	return answeredLayout(jobValue('calculus.jacobian', [[tree], list.names]), list.down)
 }
@@ -371,19 +377,21 @@ function expressionListArgument(node: Node, bind: Binder): SymNode[] | CellError
 }
 
 /** JACOBIAN: the first derivatives of several expressions, a row per expression, a column per unknown. */
-function jacobian([node, unknowns]: Node[], bind: Binder): Value {
-	const list = unknownListArgument(unknowns, bind, 'JACOBIAN')
+function jacobian(args: Node[], bind: Binder): Value {
+	const [node, unknowns] = args
+	const list = unknownListArgument(unknowns, 'JACOBIAN')
 	if (isCellError(list)) return list
-	const trees = expressionListArgument(node, bind)
+	const trees = expressionListArgument(node, ownIn('JACOBIAN', args, bind))
 	if (isCellError(trees)) return trees
 	return jobValue('calculus.jacobian', [trees, list.names])
 }
 
 /** HESSIAN: the second derivatives of an expression, row i column j being ∂²/∂xᵢ∂xⱼ. */
-function hessian([node, unknowns]: Node[], bind: Binder): Value {
-	const list = unknownListArgument(unknowns, bind, 'HESSIAN')
+function hessian(args: Node[], bind: Binder): Value {
+	const [node, unknowns] = args
+	const list = unknownListArgument(unknowns, 'HESSIAN')
 	if (isCellError(list)) return list
-	const tree = treeArgument(node, bind, symbolicCalls)
+	const tree = treeArgument(node, ownIn('HESSIAN', args, bind), symbolicCalls)
 	return isTree(tree) ? jobValue('calculus.hessian', [tree, list.names]) : errorOf(tree)
 }
 

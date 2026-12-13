@@ -36,6 +36,7 @@ mock.module('obsidian', () => ({
 	editorInfoField: {},
 	editorLivePreviewField: {},
 	finishRenderMath: async () => {},
+	FuzzySuggestModal: Inert,
 	getFrontMatterInfo: () => ({ exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 }),
 	getLinkpath: (linktext: string) => linktext,
 	loadMathJax: async () => {},

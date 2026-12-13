@@ -16,6 +16,7 @@ import type { Scalar } from '../../sheets/engine/values'
 import { isRich } from '../../math/value'
 import { evaluate, toNumber, type Resolver, type Result } from '../expression'
 import { elementwise } from '../spreadsheet-functions'
+import { toEngineValue } from '../value-crossing'
 
 /** A resolver for trees that read no variable and no reference: the two-leaf trees `noteOperate` builds. */
 const readsNothing: Resolver = {
@@ -23,9 +24,12 @@ const readsNothing: Resolver = {
 	reference: () => ({ error: "A reference can't be read here" })
 }
 
-/** A tree leaf holding a value as it is (a list included: the note evaluator hands a `value` node's value back unchanged). */
+/**
+ * A tree leaf holding a value: the evaluator hands a `value` node's value back unchanged, so a list goes in as
+ * the engine holds one (a row; `value-crossing.ts`).
+ */
 function leaf(value: unknown): Node {
-	return { type: 'value', value: value as Scalar, start: 0, end: 0 }
+	return { type: 'value', value: toEngineValue({ value }) as Scalar, start: 0, end: 0 }
 }
 
 /**

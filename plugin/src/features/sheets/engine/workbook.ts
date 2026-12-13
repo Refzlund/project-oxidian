@@ -68,7 +68,7 @@ import { expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
-import { calculateTypedInput, canBeTypedMaths, readTypedInput } from './typed-maths'
+import { calculateTypedValue, canBeTypedMaths, isTypedFormula, readTypedInput } from './typed-maths'
 import { withVolatile, type VolatileSource } from '../../variables/volatile'
 import { err, isRange, sameValue, simplify, solutionsColumn, toMatrix, toText, type Matrix, type RangeValue, type Scalar, type Value } from './values'
 
@@ -514,7 +514,11 @@ export class Workbook {
 		}
 		if (shape.kind === 'literal' && canBeTypedMaths(input)) {
 			node.typed = true
-			node.value = this.typedValue(node)
+			// A typed formula (`$\operatorname{SOLVE}(x^2=4, x)$`) is calculated in the pass, as a formula is, so a
+			// list it answers can spill; other typed maths has its value at once, as before.
+			if (isTypedFormula(input)) node.isFormula = true
+			// (Only a typed formula answers a list: `calculateTypedValue`.)
+			else node.value = this.typedValue(node) as CellValue
 		} else if (shape.kind === 'literal') node.value = readTypedInput(input).value
 		else if (shape.kind === 'template') {
 			node.isFormula = true
@@ -523,7 +527,7 @@ export class Workbook {
 		} else if (shape.refused) node.parseError = node.value = err('#ERROR!', shape.refused)
 		else {
 			node.name = shape.name
-			const parsed = parseExpression(expressionText(input, shape), shape.start)
+			const parsed = parseExpression(expressionText(input, shape), shape.start, { comparesAtTop: comparesAtTop(shape) })
 			if (parsed.ok) node.formula = parsed.node
 			else node.parseError = node.value = parsed.error
 		}
@@ -951,12 +955,12 @@ export class Workbook {
 	}
 
 	/**
-	 * A literal that may be typed maths, read as typing reads it (`calculateTypedInput`) as the cell's own
+	 * A literal that may be typed maths, read as typing reads it (`calculateTypedValue`) as the cell's own
 	 * calculation: in a job watch, so its jobs count against a watch's budget and one still working makes it
 	 * `#BUSY!` and waits in `busyCells`, and with its own RAND and NOW, which `refreshPending` gives again.
 	 * Side effects: records the jobs it waits for and the numbers it drew on the node.
 	 */
-	private typedValue(node: CellNode): CellValue {
+	private typedValue(node: CellNode): Value {
 		this.busyCells.delete(node)
 		this.current = node
 		this.drawn = 0
@@ -965,11 +969,11 @@ export class Workbook {
 			node.clock = undefined
 		}
 		const watch = jobWatch()
-		let value: CellValue
+		let value: Value
 		try {
 			// (Pending whatever its functions did with an answer still working: note maths sees to that, per call.)
 			// The jobs it used are its step-by-step working, as a formula's are.
-			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => calculateTypedInput(node.input).value)))
+			const recorded = recordingJobs(() => watching(watch, () => withVolatile(this.cellVolatile, () => calculateTypedValue(node.input))))
 			value = recorded.value
 			node.jobs = recorded.jobs.length > 0 ? recorded.jobs : undefined
 		} finally {
@@ -984,7 +988,12 @@ export class Workbook {
 	private compute(node: CellNode, pass: Pass): void {
 		this.busyCells.delete(node)
 		if (node.typed) {
-			this.setValue(node, this.typedValue(node), pass)
+			// A typed formula's list spills as a formula's does (SOLVE's solutions down the column).
+			const value = this.typedValue(node)
+			const matrix = solutionsColumn(value) ?? (isRange(value) || Array.isArray(value) ? toMatrix(value) : null)
+			const simple = matrix ? simplify(matrix) : (value as CellValue)
+			if (Array.isArray(simple)) this.setArray(node, simple, pass)
+			else this.setValue(node, simple, pass)
 			return
 		}
 		if (!node.formula && !node.template) {
@@ -1455,7 +1464,10 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	let named = false
 	for (const part of shape.parts) {
 		if (part.from > at) pieces.push(input.slice(at, part.from))
-		const parsed: ParseResult = part.refused ? { ok: false, error: err('#ERROR!', part.refused), at: part.start } : parseExpression(input.slice(0, part.end), part.start)
+		// (`{{$x = …}}` assigns, as in a note: only `{{=…}}` is a formula whose top-level `=` compares.)
+		const parsed: ParseResult = part.refused
+			? { ok: false, error: err('#ERROR!', part.refused), at: part.start }
+			: parseExpression(input.slice(0, part.end), part.start, { comparesAtTop: part.name === undefined })
 		// (Only the first `{{$x = …}}` names the cell; a later one shows its value without setting it.)
 		const sets = part.name !== undefined && !named
 		if (sets) named = true
@@ -1464,6 +1476,15 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	}
 	if (shape.end > at) pieces.push(input.slice(at, shape.end))
 	return pieces
+}
+
+/**
+ * Whether a cell's expression is a formula's, after its own `=`, so a top-level `=` compares (`=A1=B1`, and a
+ * named cell `$ok =A1=B1`; rule 7). A cell asking as a note does (`A1 = 3 =`) and a `{{$x = …}}` assignment
+ * have no such `=`: there, as in a note, a top-level `=` isn't maths.
+ */
+function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
+	return !shape.query && !(shape.braced && shape.name !== undefined)
 }
 
 /** The value a named cell gives its name, as one value: a template's part's, else the cell's own. */

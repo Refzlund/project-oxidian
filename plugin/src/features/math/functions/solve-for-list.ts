@@ -76,8 +76,9 @@ export function solveForList(target: Node, name: string, bind: Binder): Value {
 		for (const shape of shapesOf(length)) {
 			const origin = valueAt(zeros(length), shape)
 			if (isBusy(origin)) return origin
-			if (isCellError(origin)) {
-				refusals.push(origin)
+			const refusal = errorIn(origin)
+			if (refusal) {
+				refusals.push(refusal)
 				continue
 			}
 			// The first shape that can be worked out bounds the search: no longer than it and the equations it gives.
@@ -94,6 +95,15 @@ export function solveForList(target: Node, name: string, bind: Binder): Value {
 		}
 	}
 	return noSolution(name, outcomes, refusals)
+}
+
+/**
+ * The first error in a value, a lone one or an entry of a list: a shape whose origin holds one can't be worked
+ * out. An error meeting a list is a list of errors (`MMULT(…) - {1; 2}` where MMULT refuses the shape), as in
+ * Sheets, so a lone-error test alone would take the shape for one that isn't linear.
+ */
+function errorIn(value: Value): CellError | undefined {
+	return isCellError(value) ? value : toMatrix(value).flat().find(isCellError)
 }
 
 /** The shapes a list of `length` entries may take: a column, and (longer than one) a row. */

@@ -5,7 +5,11 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { CellValue } from '../model'
+import { dateValue } from '../../math/value'
 import { calc, type CellInputs } from './workbook-fixture'
+
+/** A date a date function answers (rule 20): matched by its serial. */
+const day = (serial: number) => dateValue(serial, 'date')
 
 /** An expected error, matched by code only. */
 const error = (code: string) => ({ error: code })
@@ -31,18 +35,21 @@ function table(name: string, cases: Case[]) {
 /** Criteria data: A1:A6 = 1, 5, 10, apple, Banana, (blank); B1:B6 = 10…60. */
 const criteriaData: CellInputs = { A1: '1', A2: '5', A3: '10', A4: 'apple', A5: 'Banana', B1: '10', B2: '20', B3: '30', B4: '40', B5: '50', B6: '60' }
 
+// Where Sheets contradicts maths, maths wins (Tasks/One maths language, rules 1 and 2): a sign binds looser
+// than `^`, and powers in a row go right to left. Excel files translate (`sheets/excel-formula.ts`).
 table('operators and precedence', [
-	['=-2^2', 4],
+	['=-2^2', -4],
 	['=2^-1', 0.5],
 	['=1+2&3', '33'],
 	['=50%', 0.5],
-	['=2^3^2', 64],
+	['=2^3^2', 512],
 	['=2*3+4', 10],
 	['=2*(3+4)', 14],
 	['=10/4', 2.5],
 	['=1/0', error('#DIV/0!')],
 	['="3"+4', 7],
-	['="a"+1', error('#VALUE!')],
+	// `+` joins text where Sheets gives an error (rule 6).
+	['="a"+1', 'a1'],
 	['=TRUE+1', 2],
 	['=A1+1', 1],
 	['=A1&"x"', 'x'],
@@ -294,10 +301,10 @@ table('text', [
 ])
 
 table('dates', [
-	['=DATE(2026,12,10)', 46366],
-	['=DATE(2026,13,1)', 46388],
-	['=DATE(126,1,1)', 46023],
-	['=DATE(2026,1,0)', 46022],
+	['=DATE(2026,12,10)', day(46366)],
+	['=DATE(2026,13,1)', day(46388)],
+	['=DATE(126,1,1)', day(46023)],
+	['=DATE(2026,1,0)', day(46022)],
 	['=TIME(12,0,0)', 0.5],
 	['=TIME(25,0,0)', 1 / 24],
 	['=YEAR(46366)', 2026],
@@ -316,10 +323,10 @@ table('dates', [
 	['=WEEKNUM(DATE(2026,12,10))', 50],
 	['=WEEKNUM(DATE(2026,12,10),21)', 50],
 	['=WEEKNUM(DATE(2027,1,1),21)', 53],
-	['=EDATE(DATE(2026,1,31),1)', 46081],
-	['=EDATE(DATE(2026,3,31),-1)', 46081],
-	['=EOMONTH(DATE(2026,1,15),0)', 46053],
-	['=EOMONTH(DATE(2026,1,15),1)', 46081],
+	['=EDATE(DATE(2026,1,31),1)', day(46081)],
+	['=EDATE(DATE(2026,3,31),-1)', day(46081)],
+	['=EOMONTH(DATE(2026,1,15),0)', day(46053)],
+	['=EOMONTH(DATE(2026,1,15),1)', day(46081)],
 	['=DATEDIF(DATE(2020,1,15),DATE(2026,12,10),"Y")', 6],
 	['=DATEDIF(DATE(2020,1,15),DATE(2026,12,10),"M")', 82],
 	['=DATEDIF(DATE(2020,1,15),DATE(2026,12,10),"D")', 2521],
@@ -331,8 +338,8 @@ table('dates', [
 	['=NETWORKDAYS(DATE(2026,12,1),DATE(2026,12,31))', 23],
 	['=NETWORKDAYS(DATE(2026,12,1),DATE(2026,12,31),DATE(2026,12,25))', 22],
 	['=NETWORKDAYS(DATE(2026,12,31),DATE(2026,12,1))', -23],
-	['=DATEVALUE("2026-12-10")', 46366],
-	['=DATEVALUE("10/12/2026")', 46366],
+	['=DATEVALUE("2026-12-10")', day(46366)],
+	['=DATEVALUE("10/12/2026")', day(46366)],
 	['=A1+1', 46367, { A1: '2026-12-10' }]
 ])
 
@@ -591,8 +598,9 @@ table('names and errors', [
 
 test('TODAY, NOW and RAND read the clock and random source given to the workbook', () => {
 	const options = { now: () => new Date(2026, 11, 10, 18, 0, 0), random: () => 0.5 }
-	expect(calc('=TODAY()', {}, options)).toBe(46366)
-	expect(calc('=NOW()', {}, options)).toBeCloseTo(46366.75, 9)
+	// A date function answers a date, calculating as its serial (rule 20).
+	expect(calc('=TODAY()', {}, options)).toEqual(dateValue(46366, 'date'))
+	expect((calc('=NOW()', {}, options) as { serial: number }).serial).toBeCloseTo(46366.75, 9)
 	expect(calc('=RAND()', {}, options)).toBe(0.5)
 	expect(calc('=RANDBETWEEN(1,10)', {}, options)).toBe(6)
 })

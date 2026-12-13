@@ -225,10 +225,12 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(await typed(['gamma(1+3'], undefined, greek)).toEqual({ note: `${greek}$\\gamma\\left(1+3\\right)$ =`, answer: '8' })
 	})
 
-	test('an equation inside a function’s arguments', async () => {
-		const solved = await typed(['solve(x^2', 'ArrowRight', '=4,x'])
+	test('an equation inside a function’s arguments, typed straight through: `=` leaves the power first', async () => {
+		const solved = await typed(['solve(x^2=4,x'])
 		expect(solved.note).toBe('$\\operatorname{SOLVE}\\left(x^2=4,x\\right)$ =')
 		expect(solved.answer).toBe('-2, 2')
+		// → out of the power first, as before, comes to the same.
+		expect(await typed(['solve(x^2', 'ArrowRight', '=4,x'])).toEqual(solved)
 	}, 20_000)
 
 	test('the palette’s functions, their boxes filled in', async () => {
@@ -240,6 +242,18 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(derived).toEqual({ note: '$\\operatorname{D}\\left(x^3,x\\right)$ =', answer: '3 \\cdot x^{2}' })
 		const summed = await typed(['k', 'Tab', 'k', 'Tab', '1', 'Tab', '4'], latexOf('Sum of terms'))
 		expect(summed).toEqual({ note: '$\\operatorname{SUMOF}\\left(k,k,1,4\\right)$ =', answer: '10' })
+	}, 20_000)
+
+	test('a function written by name answers in its own unknown below an assignment of that letter, as the templates do', async () => {
+		const functions = paletteGroups.find((group) => group.name === 'Functions')!.items
+		const latexOf = (name: string) => functions.find((entry) => entry.name === name)!.latex
+		const above = '$x = 2\n\n'
+		const solved = await typed(['x^2', 'ArrowRight', '=9', 'Tab', 'x'], latexOf('Solve'), above)
+		expect(solved).toEqual({ note: `${above}$\\operatorname{SOLVE}\\left(x^2=9,x\\right)$ =`, answer: '-3, 3' })
+		const derived = await typed(['x^3', 'Tab', 'x'], latexOf('Derivative of'), above)
+		expect(derived).toEqual({ note: `${above}$\\operatorname{D}\\left(x^3,x\\right)$ =`, answer: '3 \\cdot x^{2}' })
+		const integrated = await typed(['x^2', 'Tab', 'x'], latexOf('Antiderivative'), above)
+		expect(integrated).toEqual({ note: `${above}$\\operatorname{INTEGRAL}\\left(x^2,x\\right)$ =`, answer: '\\frac{x^{3}}{3}' })
 	}, 20_000)
 
 	// No key after the last word but the one leaving the formula: that is its boundary. In a drawing's text,
@@ -264,7 +278,25 @@ describe('what is typed calculates (the editor writes what the reader reads)', (
 		expect(clicked.answer).toMatch(/^3\.10\d* mi$/)
 	}, 20_000)
 
-	test('a speed by its one-word name (`km/h` can’t be typed as one unit: `/` makes a fraction)', async () => {
+	test('a speed typed with its units’ slash, `100 km/h`, is written as the units over a slash', async () => {
+		const view = note('$x$| =')
+		keyInNote(view, 'ArrowLeft')
+		const [field] = fieldsOf(view)
+		field.executeCommand('selectAll')
+		await keyInField(field, 'Backspace')
+		await typeInField(field, '100 km/h to mph ')
+		expect(view.state.doc.toString()).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
+	})
+
+	test('… and answered: 100 km/h is 62.13 mph, and a speed converts to m/s', async () => {
+		const speed = await typed(['100 km/h to mph '])
+		expect(speed.note).toBe('$100\\,\\mathrm{km}/\\mathrm{h}\\text{ to }\\mathrm{mph}$ =')
+		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
+		const toMetres = await typed(['36 kmh to m/s '])
+		expect(toMetres).toEqual({ note: '$36\\,\\mathrm{kmh}\\text{ to }\\mathrm{m}/\\mathrm{s}$ =', answer: '10 m/s' })
+	}, 20_000)
+
+	test('a speed by its one-word name too (`kmh`, `kph`, `mph`)', async () => {
 		const speed = await typed(['100 kmh to mph', 'ArrowRight'])
 		expect(speed.note).toBe('$100\\,\\mathrm{kmh}\\text{ to }\\mathrm{mph}$ =')
 		expect(speed.answer).toMatch(/^62\.13\d* mph$/)
