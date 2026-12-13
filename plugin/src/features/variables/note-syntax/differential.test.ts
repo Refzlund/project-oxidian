@@ -57,8 +57,9 @@ import { childNodes, parseFormula, type Node } from '../../sheets/engine/parse'
 import type { BraceTarget } from '../brace'
 import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
-import { findQuery, remainderRefusal } from '../query'
-import type { ReferenceTarget } from '../reference'
+import { findQuery, mistakeRefusal, refusedValue } from '../query'
+import { equationRefused } from './equations'
+import { variableNameSource, type ReferenceTarget } from '../reference'
 import { calculateQuery } from '../latex/calculate'
 import { asksForFormulaAnswer, assignedExpression, parseEquation, scan, type Query } from '../scan'
 import { evaluateNote as oldEvaluateNote } from './base/evaluate'
@@ -453,7 +454,7 @@ function holdsQuotedQuote(tree: unknown): boolean {
  */
 function oneLanguageChange(text: string, before: Reading, after: Reading, node: Node | null): boolean {
 	if (!after.parsed) {
-		const remainder = holdsRemainder(before.tree) && remainderRefusal(text, { place: 'note' }) !== null
+		const remainder = holdsRemainder(before.tree) && mistakeRefusal(text, { place: 'note' }) !== null
 		const escapedQuote = holdsQuotedQuote(before.tree) && /\\["']/.test(text)
 		return remainder || escapedQuote
 	}
@@ -488,7 +489,8 @@ function writtenAsNewNotation(node: Node, text: string): boolean {
 		case 'postfix':
 			return true
 		case 'call':
-			return written(node, text).slice(0, node.name.length).toUpperCase() !== node.name
+			// (A constant written as a symbol or word, `π`, `pi`, `e`, keeps it as its `symbol`.)
+			return node.symbol !== undefined || written(node, text).slice(0, node.name.length).toUpperCase() !== node.name
 		case 'unary':
 			return written(node, text)[0] !== node.op
 		case 'binary':
@@ -754,7 +756,7 @@ function zeroToNegativePower(node: Node, before: Reading, after: Reading): boole
 
 /** Whether a calculation or formula's text (a leading `=` allowed) is a remainder the one language refuses, naming MOD (rule 3). */
 function refusesRemainder(text: string): boolean {
-	return remainderRefusal(text.replace(/^\s*=/, ''), { place: 'note' }) !== null
+	return mistakeRefusal(text.replace(/^\s*=/, ''), { place: 'note' }) !== null
 }
 
 /**
@@ -766,17 +768,22 @@ function changedRefusal(old: string): boolean {
 	return / is a cell; write \{\{\$/.test(old) || old === 'A note has no cells to refer to.'
 }
 
+/** A `$variable` and the spaces after it, ending a text: what the variable-then-number refusal covers (`query.ts`). */
+const variableThenSpace = new RegExp(String.raw`\\?\$(?:${variableNameSource})[ \t]+$`, 'u')
+
 /**
  * Whether a calculation the one language refuses (`now`, rules 3 and 16) replaces only what the refusal is
  * for: the old parser answered nothing, or a remainder (`10 % 3`), or the stretch straight after a number's
- * comma (`5 + 1` of `1,5 + 1`), which the refusal now covers to the same end.
+ * comma (`5 + 1` of `1,5 + 1`), or after a `$variable` and a space (`2 + 1` of `$a 2 + 1`, which answered
+ * without the variable), which the refusal now covers to the same end.
  */
-function refusalReplaces(old: Item | null | undefined, now: Item): boolean {
+function refusalReplaces(old: Item | null | undefined, now: Item & { refused?: string }): boolean {
 	if (!old) return true
 	const [oldExpression, nowExpression] = [old.expression ?? '', now.expression ?? '']
 	if (refusedRemainder(oldExpression)) return true
 	const lead = nowExpression.slice(0, old.start - now.start)
-	return old.start > now.start && /\d,$/.test(lead) && nowExpression.endsWith(oldExpression)
+	const afterVariable = variableThenSpace.test(lead) && /^A number after /.test(now.refused ?? '')
+	return old.start > now.start && (/\d,$/.test(lead) || afterVariable) && nowExpression.endsWith(oldExpression)
 }
 
 /**
@@ -791,14 +798,22 @@ function startedInsideTime(text: string, start: number | undefined): boolean {
 /** `refusalReplaces` for a line's calculation found, old and new (`findQuery`'s matches); false when the new one isn't refused. */
 function refusalExplains(old: ReturnType<typeof oldFindQuery>, now: ReturnType<typeof findQuery>): boolean {
 	if (!now?.refused) return false
-	const asItem = (match: { expression: string; expressionStart: number }): Item => ({ start: match.expressionStart, expression: match.expression })
+	const asItem = (match: { expression: string; expressionStart: number; refused?: string }) => ({ start: match.expressionStart, expression: match.expression, refused: match.refused })
 	return refusalReplaces(old && asItem(old), asItem(now))
+}
+
+/**
+ * Whether an assignment's value is refused for `==` written to compare (`equations.ts`), so it is that refusal now,
+ * as a refused remainder is, where the old copy kept the whole text: the value's own reason, nothing else's.
+ */
+function refusesEquationSign(text: string): boolean {
+	return refusedValue(text) === equationRefused
 }
 
 /** Whether text the old parser read held a remainder (`10 % 3`) that the one language refuses (rule 3). */
 function refusedRemainder(text: string | undefined): boolean {
 	const node = text === undefined ? null : old.parseStrict(text)
-	return node !== null && text !== undefined && holdsRemainder(fromOld(node)) && remainderRefusal(text, { place: 'note' }) !== null
+	return node !== null && text !== undefined && holdsRemainder(fromOld(node)) && mistakeRefusal(text, { place: 'note' }) !== null
 }
 
 /** How many inputs differed in a way the new notation explains, for the summary. */
@@ -1048,6 +1063,12 @@ describe('the old note parser against the new one', () => {
 		expect(refusalReplaces({ start: 0, expression: '10 % 3' }, { start: 0, expression: '10 % 3' })).toBe(true)
 		expect(refusalReplaces({ start: 13, expression: '$total' }, { start: 11, expression: '5 $total' })).toBe(false)
 		expect(refusalReplaces({ start: 0, expression: '2 + 2' }, { start: 0, expression: '2 + 2' })).toBe(false)
+		const besideRefused = "A number after $a isn't multiplied by it: write $a * 2"
+		expect(refusalReplaces({ start: 3, expression: '2 + 1' }, { start: 0, expression: '$a 2 + 1', refused: besideRefused })).toBe(true)
+		expect(refusalReplaces({ start: 5, expression: '2 + 1' }, { start: 0, expression: '2 $a 2 + 1', refused: besideRefused })).toBe(true)
+		expect(refusalReplaces({ start: 5, expression: '2 + 1' }, { start: 0, expression: '$a + 2 + 1', refused: besideRefused })).toBe(false)
+		// Only that refusal: another at the same place explains nothing.
+		expect(refusalReplaces({ start: 3, expression: '2 + 1' }, { start: 0, expression: '$a 2 + 1', refused: 'Some other reason' })).toBe(false)
 		// A date explains a changed tree only where it stands in for the old subtractions; `5 * 2026-12-24`
 		// regrouped the 5 too (it was (5 * 2026) - 12 - 24), so it must be looked at, not waved through. A sign on a
 		// date stands in for them too (`- 2026-12-01` was (-2026) - 12 - 1), but not past an operator before it.
@@ -1116,7 +1137,7 @@ describe('the old note parser against the new one', () => {
 			// `1,5 + 1`: rules 3 and 16): a calculation found and refused, an old expression a remainder.
 			const explainedParts = [
 				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression) || refusalExplains(before[0], query) || startedInsideTime(line, before[0]?.expressionStart),
-				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned) || refusedRemainder(before[1]),
+				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned) || refusedRemainder(before[1]) || refusesEquationSign(assigned),
 				Bun.deepEquals(before[2], equation, true) || holdsNewText(equation?.left) || holdsNewText(equation?.right)
 			]
 			if (explainedParts.every(Boolean)) continue

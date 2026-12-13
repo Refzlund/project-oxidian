@@ -212,22 +212,35 @@ const constantReader: TokenReader = {
 const operatorStart = new RegExp(`[-+*/%^<>!${[...operatorCharacters].join('')}]`, 'u')
 
 /**
- * `e`, the constant, only beside an operator or as a function's argument (see the KEY above): never after a
- * digit or `.`, never followed by a letter, decimal digit, `_`, `.` or `(` (`exp(`, `e.g.`, `e2`); a
- * superscript may follow (`2 * e²`).
+ * `e` and `pi`, the constants, only beside an operator or as a function's argument (see the KEY above): never
+ * after a digit or `.` (nor `pi` after a letter or `_`), never followed by a letter, decimal digit, `_`, `.` or
+ * `(` (`exp(`, `e.g.`, `e2`, `pi(`); a superscript may follow (`2 * e²`). `pi` is π, in any case, as a function's
+ * name is (`sin(pi/2)`, `2 * Pi`); its token is the `π` constant, keeping the word as written for a spreadsheet's
+ * named range (`constantNode`).
  */
 const eReader: TokenReader = {
 	order: 660,
-	read: ({ text }, at, before) => (readsConstantE(text, at, before) ? { kind: 'constant', name: 'e', start: at, end: at + 1 } : null)
+	read({ text }, at, before) {
+		const word = constantWordAt(text, at, before)
+		return word && { kind: 'constant', name: word.name, start: at, end: word.end }
+	}
 }
 
+/** `pi` in any case, as a whole word (`constantWordAt` checks what stands around it). */
+const piWord = /pi/iy
+
 /**
- * Whether the `e` at `at` is the constant (see `eReader`). A spreadsheet's name reader asks too (`cells.ts`), so
- * an `e` the constant doesn't take is the named range `e`.
+ * The constant a word at `at` stands for (see `eReader`): `e`, or π for `pi`, with where the word ends; null
+ * where it is no constant. A spreadsheet's name reader asks too (`cells.ts`), so a word the constant doesn't
+ * take is a named range.
  * @param before - the tokens read so far
  */
-export function readsConstantE(text: string, at: number, before: readonly Token[]): boolean {
-	if (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? '') || /[\p{L}\p{Nd}_.(]/u.test(text[at + 1] ?? '')) return false
+export function constantWordAt(text: string, at: number, before: readonly Token[]): { name: string; end: number } | null {
+	piWord.lastIndex = at
+	const isPi = piWord.test(text) && !/[\p{L}\p{Nd}_.]/u.test(text[at - 1] ?? '')
+	if (!isPi && (text[at] !== 'e' || /[\d.]/.test(text[at - 1] ?? ''))) return null
+	const end = at + (isPi ? 2 : 1)
+	if (/[\p{L}\p{Nd}_.(]/u.test(text[end] ?? '')) return null
 	const last = lastOf(before)
 	const operatorBefore =
 		last !== undefined &&
@@ -237,10 +250,10 @@ export function readsConstantE(text: string, at: number, before: readonly Token[
 	// The next character after a superscript power (`e² + 1`) and any spaces, found by hand: slicing the rest
 	// of the line at every `e` would make a line full of them quadratic (`findQuery` tokenizes from every
 	// place a calculation could start).
-	let next = at + 1
+	let next = end
 	while (superscriptCharacters.includes(text[next] ?? ' ')) next++
 	while (text[next] === ' ' || text[next] === '\t') next++
-	return operatorBefore || operatorStart.test(text[next] ?? '')
+	return operatorBefore || operatorStart.test(text[next] ?? '') ? { name: isPi ? pi : 'e', end } : null
 }
 
 /*
@@ -290,12 +303,15 @@ const plusMinusInfix: InfixRule = {
 	}
 }
 
-/** A constant as a call of the function that gives it, so symbolic functions keep it exact (`PI()`, `EXP(1)`). */
-function constantNode(token: Token): Node | null {
+/**
+ * A constant as a call of the function that gives it, so symbolic functions keep it exact (`PI()`, `EXP(1)`).
+ * @param written - the token's text: `π`, or `pi` as a word
+ */
+function constantNode(token: Token, written: string): Node | null {
 	if (token.kind !== 'constant') return null
 	const span = { start: token.start, end: token.end }
-	// (`symbol`: a spreadsheet's named range called `π` or `e` wins over the constant, rule 8.)
-	if (token.name === pi) return { type: 'call', name: 'PI', args: [], symbol: pi, ...span }
+	// (`symbol`: a spreadsheet's named range called `π`, `pi` or `e`, as written, wins over the constant, rule 8.)
+	if (token.name === pi) return { type: 'call', name: 'PI', args: [], symbol: written, ...span }
 	if (token.name === 'e')
 		return {
 			type: 'call',
@@ -310,7 +326,7 @@ function constantNode(token: Token): Node | null {
 }
 
 const prefix: PrefixRule[] = [
-	{ symbol: 'constant', parse: (token) => constantNode(token) },
+	{ symbol: 'constant', parse: (token, parser) => constantNode(token, parser.source(token.start, token.end)) },
 	...[...roots.keys()].map((symbol) =>
 		prefixOperator(symbol, (operand, token) => ({
 			type: 'prefix',

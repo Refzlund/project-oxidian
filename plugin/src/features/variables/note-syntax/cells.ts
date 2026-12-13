@@ -16,12 +16,12 @@
 	  numbers, a `$` reference before money (`$5`) and variables, `'…'!` before text in quotes, and words after
 	  everything that reads words (functions, TRUE and FALSE, units, `in`/`to`, `half of`, constants), so a
 	  named range never takes a word the maths language already reads. `e` is the constant where `notation.ts`
-	  reads it, and a named range anywhere else (`=e`).
+	  reads it, and a named range anywhere else (`=e`); so is `pi`, which is π beside an operator (`=2*pi`).
 */
 
 import { matchReference, sheetReference, toReferenceText } from '../../sheets/engine/tokens'
 import type { InfixRule, Notation, PrefixRule } from './grammar'
-import { readsConstantE } from './notation'
+import { constantWordAt } from './notation'
 import type { Token, TokenReader } from './tokens'
 
 /** A word as Sheets reads one: a name, a sheet's name before `!`, or the start of a reference. */
@@ -84,7 +84,7 @@ const readers: TokenReader[] = [
 			if (text[end] === '!') return afterSheetName(text, at, word, end + 1)
 			const reference = matchReference(text, at)
 			if (reference) return { kind: 'cell', ref: toReferenceText(reference.parts), start: at, end: reference.end }
-			if (word === 'e' && readsConstantE(text, at, before)) return null
+			if (constantWordAt(text, at, before)?.end === end) return null
 			return { kind: 'name', name: word, start: at, end }
 		}
 	},

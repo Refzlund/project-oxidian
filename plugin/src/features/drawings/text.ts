@@ -1,9 +1,10 @@
 import { Component, MarkdownRenderer, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { answerClass, answerHover, answerNotice, answerSpacing, answerText, noticeSpan, pendingAnswerElement, renderReference } from '../variables/render'
+import { answerClass, answerHover, answerNotice, answerSpacing, answerText, formulaErrorClass, noticeSpan, pendingAnswerElement, renderReference } from '../variables/render'
+import type { Answer } from '../variables/evaluate'
 import { setAnswerContent, typesetLatex } from '../variables/typeset'
 import { bindAnswerMenu, drawingTextSite } from '../variables/answer-menu'
-import { scan } from '../variables/scan'
+import { scan, type Query } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
 import { styleMarksByOwnRules } from '../formatting/section-commands'
@@ -26,6 +27,61 @@ export function valuesFor(plugin: OxidianPlugin, service: VariablesService, note
 const refMark = (i: number) => `\uE000${i}\uE001`
 const answerMark = (i: number) => `\uE002${i}\uE003`
 const marks = /\uE000(\d+)\uE001|\uE002(\d+)\uE003/g
+// Around a failed `=` formula's text, so it can be marked as a note marks it (`markFailedFormulas`).
+const formulaOpenMark = (i: number) => `\uE004${i}\uE005`
+const formulaCloseMark = (i: number) => `\uE006${i}\uE007`
+const formulaMarks = /\uE004\d+\uE005|\uE006\d+\uE007/g
+
+/**
+ * Why a `=` formula failed, when its text is to be marked with that reason as a note marks it
+ * (`formulaErrorDecorations` in `live-preview.ts`, `reading-view.ts`). Null for an answer, for one still being
+ * worked out, and for a calculation, whose failure shows as a "?" after its `=` instead (`answerNotice`).
+ * @param query - the formula as scanned in the text itself, whose span is marked
+ *   (→ GOTCHA: the answer's own query is placed in the note, where its span is empty)
+ */
+function formulaFailure(answer: Answer | undefined, query: Query | undefined): string | null {
+	if (!answer?.query.formula || !query || query.end <= query.start) return null
+	const { result } = answer
+	return 'error' in result && !result.job ? result.error : null
+}
+
+/**
+ * Wraps the rendered text between each failed formula's marks in a span with `formulaErrorClass` and its
+ * reason on hover, then takes every formula mark out of the text. Works on a DOM range, so a formula whose
+ * text the Markdown renderer split into several elements (`=$a*2*3` holds an italic `2`) is still wrapped whole.
+ * @param failures - each failed formula's reason, by its index among the text's calculations
+ */
+function markFailedFormulas(target: HTMLElement, failures: Map<number, string>): void {
+	const doc = target.doc
+	/** The text node holding `mark`, and where in it the mark starts. */
+	const find = (mark: string): [Text, number] | null => {
+		const walker = doc.createTreeWalker(target, NodeFilter.SHOW_TEXT)
+		for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+			const at = (n as Text).data.indexOf(mark)
+			if (at >= 0) return [n as Text, at]
+		}
+		return null
+	}
+
+	for (const [i, reason] of failures) {
+		const open = find(formulaOpenMark(i))
+		const close = find(formulaCloseMark(i))
+		if (!open || !close) continue
+		const range = doc.createRange()
+		range.setStart(open[0], open[1] + formulaOpenMark(i).length)
+		range.setEnd(close[0], close[1])
+		const marked = createSpan({ cls: formulaErrorClass, attr: { 'aria-label': reason } })
+		marked.append(range.extractContents())
+		range.insertNode(marked)
+	}
+
+	// (A mark whose partner the renderer dropped is taken out too, wrapped or not.)
+	const walker = doc.createTreeWalker(target, NodeFilter.SHOW_TEXT)
+	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+		const node = n as Text
+		if (/[\uE004\uE006]/.test(node.data)) node.data = node.data.replace(formulaMarks, '')
+	}
+}
 
 /**
  * Renders a text's Markdown into `el` with Obsidian's renderer (so links, formatting and the theme
@@ -58,10 +114,21 @@ export function renderDrawingText(
 	// (The answers below name their own `text`; the menu edits this one.)
 	const elementText = text
 	const local = showValues || showAnswers ? scan(text) : null
+	// A failed `=` formula's text is marked, as in a note: it has no "?" of its own (`answerNotice`).
+	const failures = new Map<number, string>()
 	if (local && placed) {
 		const edits: { at: number; to: number; insert: string }[] = []
 		if (showValues) local.references.forEach((r, i) => edits.push({ at: r.start, to: r.end, insert: refMark(i) }))
 		if (showAnswers) local.queries.forEach((q, i) => edits.push({ at: q.end, to: q.end, insert: answerMark(i) }))
+		if (showAnswers) {
+			local.queries.forEach((q, i) => {
+				const reason = formulaFailure(answers[i], q)
+				if (reason === null) return
+				failures.set(i, reason)
+				// (Pushed after the answer mark at the same place, so it lands before it: edits at one place go in in reverse.)
+				edits.push({ at: q.end, to: q.end, insert: formulaCloseMark(i) }, { at: q.start, to: q.start, insert: formulaOpenMark(i) })
+			})
+		}
 		edits.sort((a, b) => b.at - a.at)
 		for (const e of edits) markdown = markdown.slice(0, e.at) + e.insert + markdown.slice(e.to)
 	}
@@ -112,6 +179,7 @@ export function renderDrawingText(
 			fragment.append(node.data.slice(last))
 			node.replaceWith(fragment)
 		}
+		if (failures.size) markFailedFormulas(target, failures)
 	})
 
 	return () => {

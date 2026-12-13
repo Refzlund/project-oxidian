@@ -6,6 +6,7 @@ import { separatesArguments } from '../function-context'
 import { findQuery } from '../query'
 import { assignedExpression, scan } from '../scan'
 import { evaluateFormula, isFormula } from '../spreadsheet-functions'
+import { equationRefused } from './equations'
 import { grammar, parseTokens, type Notation } from './grammar'
 import { notations } from './notations'
 import { tokenize } from './tokens'
@@ -186,9 +187,9 @@ describe('equations', () => {
 		}
 	})
 
-	test('in `=` formulas too: only a function that reads trees takes one, so IFERROR still meets the parse error', () => {
+	test('in `=` formulas too: only a function that reads trees takes one, so IFERROR still meets the refusal, which says how to compare', () => {
 		const resolver = { variable: missing, reference: () => ({ error: 'none' }) }
-		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: 'Formula parse error.', code: '#ERROR!' })
+		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: equationRefused, code: '#ERROR!' })
 		expect(evaluateFormula('=QUOTE($x == 1)', { ...resolver, isAssigned: () => false })).toMatchObject({ value: { kind: 'expression' } })
 		// A resolver that can't say what is assigned counts every name as assigned: `$x` is its own error.
 		expect(evaluateFormula('=QUOTE($x == 1)', resolver)).toEqual({ error: '$x is not assigned above this line', code: '#NAME?' })
@@ -202,8 +203,9 @@ describe('equations', () => {
 		expect(assignedExpression(' QUOTE($x^2 == 4) =')).toBe('QUOTE($x^2 == 4)')
 		expect(assignedExpression(' QUOTE($x^2 == 4) = 2')).toBe('QUOTE($x^2 == 4)')
 		expect(assignedExpression(' QUOTE({1, 2} == {3, 4}) =')).toBe('QUOTE({1, 2} == {3, 4})')
-		// As before: what isn't maths before its `=` stays whole.
-		expect(assignedExpression(' IF($a == 1, 2, 3) =')).toBe('IF($a == 1, 2, 3) =')
+		// `==` written to compare asks too, and the value is its refusal, as a remainder's is (`$a %3 + 1 =`).
+		expect(assignedExpression(' IF($a == 1, 2, 3) =')).toBe('IF($a == 1, 2, 3)')
+		// As before: what isn't maths before its `=` stays whole (a top-level `==` is no comparison either).
 		expect(assignedExpression(' $a == $b =')).toBe('$a == $b =')
 		// `=` compares inside an argument (rule 7), so this is maths asking for its answer.
 		expect(assignedExpression(' IF($a = 1, 2, 3) =')).toBe('IF($a = 1, 2, 3)')
@@ -268,5 +270,32 @@ describe('whole notes', () => {
 		const evaluation = evaluateNote(scan(note), context)
 		expect(evaluation.answers.map((a) => a.result)).toEqual([{ value: 10 }])
 		expect(evaluation.finalValues.get('m')).toEqual({ value: [[1, 2], [3, 4]] })
+	})
+})
+
+describe('common input that used to get nothing, through a whole note', () => {
+	const context: NoteContext = { external: () => ({ error: 'none' }), isThisNote: () => false }
+	/** Each line's answer in a note with `$a` = 3 and `$rent` = 900 above them: its value, or `error` and why. */
+	const answers = (...lines: string[]) =>
+		evaluateNote(scan(['**$a = 3**', '**$rent = 900**', ...lines].join('\n')), context).answers.map(({ query, result }) => [
+			query.expression,
+			'value' in result ? result.value : `error ${result.error}`
+		])
+
+	test('pi beside an operator, a fraction of a whole, and == written to compare', () => {
+		expect(answers('sin(pi/2) =', '½ of 150 =', '⅓ of $rent =', 'IF($a == 3, 1, 2) =', '=IF($a == 3, 1, 2)')).toEqual([
+			['sin(pi/2)', 1],
+			['½ of 150', 75],
+			['⅓ of $rent', 300],
+			['IF($a == 3, 1, 2)', `error ${equationRefused}`],
+			['=IF($a == 3, 1, 2)', `error ${equationRefused}`]
+		])
+	})
+
+	test('a refusal names an inline formula as written, never the stand-in it was read as', () => {
+		expect(answers('$\\frac12$ 2 + 1 =', '$\\frac12$ % 3 + 1 =')).toEqual([
+			['$\\frac12$ 2 + 1', "error A number after $\\frac12$ isn't multiplied by it: write $\\frac12$ * 2"],
+			['$\\frac12$ % 3 + 1', 'error % is a percentage (50% is 0.5). For the remainder, write MOD($\\frac12$, 3)']
+		])
 	})
 })

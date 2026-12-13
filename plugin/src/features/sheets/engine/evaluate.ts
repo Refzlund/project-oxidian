@@ -162,10 +162,10 @@ const infinityHasNoArithmetic = '∞ can only be compared (as in $x < ∞): arit
 /** Whether an operator compares. */
 const isComparison = (op: string) => op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>='
 
-/** The constant a bare `e` or `π` is where no named range has that name; undefined for any other name. */
+/** The constant a bare `e`, `π` or `pi` (any case) is where no named range has that name; undefined for any other name. */
 function namedConstant(node: Extract<Node, { type: 'name' }>, ctx: EvalContext): Value | undefined {
 	if (node.name === 'e') return call('EXP', [{ type: 'number', value: 1, start: node.start, end: node.end }], ctx)
-	if (node.name === 'π') return call('PI', [], ctx)
+	if (node.name === 'π' || node.name.toLowerCase() === 'pi') return call('PI', [], ctx)
 	return undefined
 }
 

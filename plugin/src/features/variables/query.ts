@@ -1,8 +1,10 @@
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
-import { readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
+import { noteTokens, readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
+import type { Token } from './note-syntax/tokens'
 import { holdsQuestionInWords } from './note-syntax/words'
+import { variableNameSource } from './reference'
 import { isFormula, readsTrees } from './spreadsheet-functions'
 
 /** A calculation asking for its answer: `2 + 2 =`, `$variable + 5 =`, `$x =`. Offsets are within the line. */
@@ -153,7 +155,7 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 			continue
 		}
 		if (!node) {
-			const why = remainderRefusal(expression, { readsTrees, place })
+			const why = mistakeRefusal(expression, { readsTrees, place })
 			// Refused even inside a sentence (`About 50% $a =`): giving way to the shorter `$a` would also answer
 			// `Total 10 % $b + 1 =` with `$b + 1`, a wrong answer where the writer meant the remainder.
 			if (why !== null) return placed(i, why)
@@ -162,6 +164,12 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		// `f(2) + 3 * 4 =` answers `3 * 4`: an unknown function is part of the sentence, not the maths. In a cell,
 		// a bare word is prose too (`Total: 2 * 3 =`), as it is in a note: only a formula reads named ranges.
 		if (!isCalculation(node) || callsUnknownFunction(node) || holdsName(node)) continue
+		// A `$variable` in maths, then a number (`$a 2 + 1 =`, `$a ½ =`, `2 $a ½ of 4 =`): implicit × never goes before
+		// a number, so the maths would start after the variable and answer without it. Refused with how to write the
+		// product. With words before the variable it is the sentence's, as `Week 3 $sales =` is the other way round.
+		const beside = variableBeside(before, i, from)
+		const besideFrom = beside && mathsReachingVariable(before, from, beside.start, beside.end)
+		if (beside && besideFrom !== null) return placed(besideFrom, beside.why)
 		const match = placed(i)
 		if (startsLine(before, from, i)) return match
 		if (holdsQuestionInWords(node)) continue
@@ -169,6 +177,45 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		proseLike ??= match
 	}
 	return proseLike
+}
+
+// A `$variable` (or `\$variable`, as typed) and the spaces after it, ending the text.
+const variableThenSpace = new RegExp(String.raw`\\?\$(${variableNameSource})[ \t]+$`, 'u')
+
+/** The tokens a number may start the maths with after a `$variable`: a number, a set fraction or a date. */
+const numberKinds: ReadonlySet<Token['kind']> = new Set(['number', 'fraction', 'date'])
+
+/**
+ * Where the maths that a `$variable` (from `start` to `end`) ends starts, when nothing but maths comes before it:
+ * the variable itself when it starts the line or a table cell (markup aside) or an assignment's value, or the
+ * start of the line's or cell's text when all of it up to the variable is maths (`2 $a`). Null when words come
+ * first ("Rent $a"): the variable is then the sentence's.
+ * @param from - where the line's text starts (after list, quote and heading markers)
+ */
+function mathsReachingVariable(text: string, from: number, start: number, end: number): number | null {
+	if (startsLine(text, from, start)) return start
+	const lead = text.slice(from, start)
+	const cell = from + lead.lastIndexOf('|') + 1
+	const own = text.slice(cell, start).trimEnd()
+	if (own.endsWith('=') && assignmentEquals.test(own.slice(0, -1))) return start
+	const begin = cell + (/^[\s*_]*/.exec(text.slice(cell, start))?.[0].length ?? 0)
+	return parseStrict(text.slice(begin, end)) ? begin : null
+}
+
+/**
+ * The `$variable` written straight before `i`, a space between, when a number, a set fraction or a date starts the
+ * maths at `i` (`$a 2`, `$a ½`, `$a 5 km`): where the variable starts and ends, and how to write the product meant,
+ * the number with its unit. Null otherwise.
+ * @param from - where the line's text starts (after list, quote and heading markers)
+ */
+function variableBeside(text: string, i: number, from: number): { start: number; end: number; why: string } | null {
+	const tokens = noteTokens(text.slice(i)) ?? []
+	if (!numberKinds.has(tokens[0]?.kind)) return null
+	const end = i + (tokens[1]?.kind === 'unit' ? tokens[1].end : tokens[0].end)
+	const variable = variableThenSpace.exec(text.slice(from, i))
+	if (!variable) return null
+	const start = from + variable.index
+	return { start, end: start + variable[0].trimEnd().length, why: `A number after $${variable[1]} isn't multiplied by it: write $${variable[1]} * ${text.slice(i, end)}` }
 }
 
 /**
@@ -214,17 +261,18 @@ function operatorFollows(text: string, at: number): boolean {
 }
 
 /**
- * Why `text` is no maths when it would be but for `%` between two operands (`10 % 3`, `$a%3 + $b`), which was
- * the remainder in notes and is a percentage in the one language (rule 3): the grammar's reason, naming MOD.
- * Null for anything else, prose with a `%` in it included ("growth of 10% 3 years running"): the refusal holds
- * only when reading each such `%` as an operator makes the whole text a calculation.
+ * Why `text` is no maths when it would be but for a mistake the grammar names: `%` between two operands
+ * (`10 % 3`, `$a%3 + $b`), which was the remainder in notes and is a percentage in the one language (rule 3),
+ * naming MOD; or `==` written to compare (`IF($a == 3, 1, 2)`), which makes an equation, for SOLVE
+ * (`equations.ts`). Null for anything else, prose with a `%` in it included ("growth of 10% 3 years
+ * running"): the refusal holds only when reading each such mistake as what was meant makes the whole text maths.
  */
-export function remainderRefusal(text: string, options: ReadOptions): string | null {
-	if (!text.includes('%')) return null
-	// One reading with every such `%` read as `*`: `findQuery` asks this at each place a calculation may start,
+export function mistakeRefusal(text: string, options: ReadOptions): string | null {
+	if (!text.includes('%') && !text.includes('==')) return null
+	// One reading with every such mistake read on: `findQuery` asks this at each place a calculation may start,
 	// so reading the text again for each `%` grew with the cube of a long line's length.
-	const reading = readMaths(text, { ...options, remaindersAsTimes: true })
-	return reading.node && reading.remainder ? reading.remainder.why : null
+	const reading = readMaths(text, { ...options, setsMistakesAside: true })
+	return reading.node && reading.mistake ? reading.mistake.why : null
 }
 
 /** Whether a tree reads a named range (a bare word, in a spreadsheet's grammar only). */
@@ -329,7 +377,7 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 	const asking = /\s=$/.test(text)
 	if (asking) {
 		const expression = text.slice(0, -1).trimEnd()
-		const refused = isFormula(expression) ? undefined : (remainderRefusal(expression, formulaOptions) ?? null)
+		const refused = isFormula(expression) ? undefined : (mistakeRefusal(expression, formulaOptions) ?? null)
 		if (refused === null) return null
 		const spaces = /^\s*/.exec(line.slice(textEnd))?.[0].length ?? 0
 		const answerAt = textEnd + spaces
@@ -366,7 +414,7 @@ function formulaAt(line: string, at: number, limit: number): FormulaMatch | null
 		}
 	}
 
-	const refused = isFormula(text) ? undefined : (remainderRefusal(text, formulaOptions) ?? null)
+	const refused = isFormula(text) ? undefined : (mistakeRefusal(text, formulaOptions) ?? null)
 	if (refused === null) return null
 	return {
 		expression: text,
@@ -387,12 +435,12 @@ const formulaOptions: ReadOptions = { readsTrees, comparesAtTop: true, from: 1 }
 
 /**
  * Why a value written in a note is no maths, when it would be but for a mistake the grammar names
- * (`remainderRefusal`): an assignment's value (`**$r = 10 % 3**`, or `= =10 % 3` with its own `=`) is that
+ * (`mistakeRefusal`): an assignment's value (`**$r = 10 % 3**`, or `= =10 % 3` with its own `=`) is that
  * error rather than the text, as its meaning changed from the remainder it was.
  * @param text - the value as written, its own leading `=` included when it has one
  */
 export function refusedValue(text: string): string | null {
-	return remainderRefusal(text, text.startsWith('=') ? formulaOptions : { readsTrees })
+	return mistakeRefusal(text, text.startsWith('=') ? formulaOptions : { readsTrees })
 }
 
 /** The offset of the last ` = ` (spaces around it) outside quotes, `{{…}}` and brackets; -1 when there is none. */

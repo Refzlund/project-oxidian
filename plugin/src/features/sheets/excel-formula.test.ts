@@ -213,7 +213,7 @@ describe('a one-language formula going out is written so Excel reads the same', 
 	})
 
 	test('note-only maths has no Excel formula, so the formula goes out as its value', () => {
-		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', 'what is 2 km in m', 'half of 2 km']) {
+		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', 'what is 2 km in m', 'half of 2 km', '½ of 150']) {
 			expect([text, toExcel(text)]).toEqual([text, null])
 		}
 	})
@@ -234,6 +234,12 @@ describe('a cell’s formula on its way to an xlsx file', () => {
 		// A bare `e` is the constant unless the workbook has a range of that name, which it then is (rule 8).
 		expect(excelFormula('=e', 1, new Map())).toBe('EXP(1)')
 		expect(excelFormula('=e', 1, new Map(), { hasNamedRange: (name) => name === 'e' })).toBe('e')
+		// So is `e` or `pi` beside an operator (rule 8): the range's name goes out, which Excel reads as the range.
+		expect(excelFormula('=2*pi', 1, new Map())).toBe('2*PI()')
+		expect(excelFormula('=2*pi', 1, new Map(), { hasNamedRange: (name) => name === 'pi' })).toBe('2*pi')
+		expect(excelFormula('=2*e', 1, new Map(), { hasNamedRange: (name) => name === 'e' })).toBe('2*e')
+		expect(excelFormula('=pi', 1, new Map())).toBe('PI()')
+		expect(excelFormula('=pi', 1, new Map(), { hasNamedRange: (name) => name === 'pi' })).toBe('pi')
 	})
 
 	test('prefixes and renamed sheets still follow a rebuilt formula', () => {

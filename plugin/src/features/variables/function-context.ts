@@ -5,7 +5,7 @@
 	Decides, from the text of a line before the cursor, whether a function name is being typed
 	(for autocomplete) and which function call the cursor is inside (for the argument hint). The hint
 	also shows for a call written in capitals that starts a calculation (`EXACTLY(` at a line's start),
-	where the name list never opens.
+	where the name list opens only on Ctrl+Space (`forcedFunctionName`), never unasked.
 	Pure, so it is tested without an editor; `function-suggest.ts` wires it into Obsidian.
 
 	→ GOTCHA: prose is full of `x = word`, and code of `done = True`. A word only counts as a
@@ -71,12 +71,18 @@ export function typedFunctionName(before: string): TypedName | null {
  * Where Ctrl+Space may open the function list, for `before` (the line up to the cursor): over a function
  * name being typed (as `typedFunctionName`), or with nothing typed yet where a function could start in
  * maths, such as straight after a formula's or assignment's `=` (`=` alone, `**$v =`) or after `(`, `,`
- * or an operator there. Null elsewhere, so prose keeps Ctrl+Space for whatever else uses it.
+ * or an operator there. Also where a calculation can start with a call (`callCanStart`): at a line's start,
+ * after a label's `:` or a cell's `|`, with a name begun there or nothing yet. The list never opens there
+ * unasked, because a capital at a line's start is often prose; Ctrl+Space is asking. Null elsewhere, so
+ * prose keeps Ctrl+Space for whatever else uses it.
  */
 export function forcedFunctionName(before: string): TypedName | null {
 	const typed = typedFunctionName(before)
 	if (typed) return typed
-	if (wordBeforeCursor.test(before)) return null
+	const word = wordBeforeCursor.exec(before)
+	const at = word?.index ?? before.length
+	if (canStartCall(before, at)) return { start: at, prefix: word?.[0] ?? '' }
+	if (word) return null
 	const lead = before.trimEnd()
 	// A formula's `=` that nothing follows yet, which `mathsStart` can't see (it wants the formula after it).
 	const bareFormula = /(?:^|[\s*_|]|\{\{)=$/.test(before) && !/[=!<>]=$/.test(before)
@@ -119,6 +125,12 @@ function capitalsCallStart(before: string): number | null {
 		if (name && functionDefinitions.has(name)) return at
 	}
 	return null
+}
+
+/** Whether a calculation can start with a call at `at` in `before`, as `callCanStart` reads one. */
+function canStartCall(before: string, at: number): boolean {
+	for (const match of before.matchAll(callCanStart)) if (match.index + match[0].length === at) return true
+	return false
 }
 
 /**

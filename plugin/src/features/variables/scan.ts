@@ -811,7 +811,9 @@ function formulaCalculation(content: string, lineStart: number, formulas: MathsR
 	if (!inside.length || (inside.length === 1 && inside[0].from === start && inside[0].to === end)) return null
 	// (Right after an assignment's `=`, `**$r = $\frac12$ + 1 =**`, the variable takes the answer: `linkAskingFormulas`.)
 	const maths = inside.map((region) => ({ ...region, from: region.from + lineStart, to: region.to + lineStart }))
-	const query = { ...toQuery({ ...match, expression: content.slice(start, end) }, lineStart), maths }
+	// A refusal names the maths as written: each formula, not the stand-in variable it was read as (`$\frac12$ * 2`).
+	const refused = match.refused === undefined ? undefined : [...operands].reduce((why, [name, latex]) => why.split(`$${name}`).join(`$${latex}$`), match.refused)
+	const query = { ...toQuery({ ...match, expression: content.slice(start, end), ...(refused !== undefined && { refused }) }, lineStart), maths }
 	if (end !== last.to || !asking) return query
 	const at = (offset: number) => lineStart + offset
 	return {

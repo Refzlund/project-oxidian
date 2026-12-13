@@ -179,9 +179,11 @@ describe('in LaTeX, a whole number written straight before a fraction of whole n
 })
 
 describe('a fraction after a $variable', () => {
-	test('is no product, as no number after a variable is: the calculation after it answers, as `$a 2 + 1 =` does', () => {
-		expect(shown('**$a = 3**\n$a 2 + 1 =')).toBe('3')
-		expect(shown('**$a = 3**\n$a ½ =')).toBe('0.5')
+	test('is no product, as no number after a variable is: starting a line, it is refused with how to write one, as `$a 2 + 1 =` is', () => {
+		expect(shown('**$a = 3**\n$a 2 + 1 =')).toBe("error A number after $a isn't multiplied by it: write $a * 2")
+		expect(shown('**$a = 3**\n$a ½ =')).toBe("error A number after $a isn't multiplied by it: write $a * ½")
 		expect(shown('**$a = 3**\n$a * ½ =')).toBe('1.5')
+		// With words before the variable, the calculation after it is the sentence's, as `Week 3 $sales =` is.
+		expect(shown('**$a = 3**\nRent $a ½ =')).toBe('0.5')
 	})
 })

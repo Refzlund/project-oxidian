@@ -42,7 +42,7 @@ describe('a number straight before `i` is imaginary', () => {
 })
 
 describe('`i` anywhere else is not maths', () => {
-	test.each(['i', '5 + i', 'i * 2', '3in', '3i2', '3ix', '3i_', 'xi', '2 items', 'Pi', '3 i', '3 * pi', '1e3i5'])('%p', (text) => {
+	test.each(['i', '5 + i', 'i * 2', '3in', '3i2', '3ix', '3i_', 'xi', '2 items', 'Pi', '3 i', '1e3i5'])('%p', (text) => {
 		expect(valueOf(text)).toBe('not maths')
 	})
 

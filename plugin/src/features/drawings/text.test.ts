@@ -74,6 +74,13 @@ describe('drawing text boxes', () => {
 		expect(await drawn('EXACTLY(1/3 + 1/6) =', 'needed')).toBe('EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> <span class="math math-inline">\\frac{1}{2}</span></span>')
 		expect(await drawn('EXACTLY(1/3 + 1/6) =', 'never')).toBe('EXACTLY(1/3 + 1/6) =<span class="oxidian-answer"> 1/2</span>')
 	})
+
+	test('a failed `=` formula marks its own text with the reason, as in a note; a calculation shows "?"', async () => {
+		expect(await drawn('=$nope + 1', 'never')).toBe('<span class="oxidian-formula--error" aria-label="$nope is not assigned above this line">=$nope + 1</span>')
+		expect(await drawn('=1/0', 'never')).toMatch(/^<span class="oxidian-formula--error" aria-label="[^"]+">=1\/0<\/span>$/)
+		expect(await drawn('$nope + 1 =', 'never')).toBe('$nope + 1 =<span class="oxidian-answer oxidian-answer--notice" aria-label="$nope is not assigned above this line"> ?</span>')
+		expect(await drawn('=SUM(1, 2)', 'never')).toBe('=SUM(1, 2)<span class="oxidian-answer"> = 3</span>')
+	})
 })
 
 describe('an answer’s menu in a text box', () => {
