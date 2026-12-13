@@ -7,10 +7,18 @@
 	would embed a page, `[[…]]` would link into the vault, `%%` would hide what follows, and a code span could be
 	code a plugin runs (Dataview's inline queries). So could `<%`: Templater runs `<% … %>` as JavaScript in a
 	note as it's created, when its "Trigger Templater on new file creation" is on, and Oxidian creates notes
-	holding a PDF's text (the companion note, *PDF to Markdown*). Helpers used wherever that text is written:
+	holding a PDF's text (the companion note, *PDF to Markdown*). And so could `{{…}}`: Oxidian's own note
+	variables work out every one a note shows: with the default settings `{{$a = "https://…/t.png"}} {{$a|64}}`
+	shows a remote picture, and `{{$total = 0}}` changes what the note's own calculations say below it. Helpers
+	used wherever that text is written:
 
 	→ KEY: `escapeQuoted` is for words written as Markdown text: they read as written and can't act. `<%` is
 	  written `<\%`: Markdown shows `<%`, and Templater, whose parser has no escape character, sees no opener.
+	  Every `{` is written `\{`: Markdown shows `{`, and the variables' scanner (`variables/brace.ts`
+	  `readBraces`) finds no `{{` run to open one. Not `\{{`: the scanner reads that as text only for a
+	  calculation, never for a reference (`{{$a|64}}`), and an odd run (`{{{`) puts the `\` before a lone `{`.
+	  Every `{`, not only a pair's: two pieces of words written side by side (a custom format's `{text}{title}`)
+	  can't then make one.
 	→ KEY: `noteJson` is for a JSON line in a note (a companion's block): `<` before `%` (and before `!--`, a
 	  comment's start) is written `\u003c`, the same JSON value.
 	→ KEY: `plainLine` is for one line of metadata (a label, an alias, a title): line breaks of every kind
@@ -30,9 +38,10 @@ const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
 
 /**
  * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
- * load, hide or typeset anything. Escapes backslashes, square brackets (and the `!` of an embed) but for a
- * numeric citation's (`[12]`, which stays searchable), backticks, `$`, `%%`, `<` before a tag name, `<%`
- * (Templater's opener, as `<\%`), and `#` before a tag. `unescapeQuoted` undoes it.
+ * load, hide, typeset or work anything out. Escapes backslashes, square brackets (and the `!` of an embed) but
+ * for a numeric citation's (`[12]`, which stays searchable), backticks, `$`, `{` (so no `{{…}}` is a note
+ * variable's), `%%`, `<` before a tag name, `<%` (Templater's opener, as `<\%`), and `#` before a tag.
+ * `unescapeQuoted` undoes it.
  * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
  */
 export function escapeQuoted(text: string): string {
@@ -40,7 +49,7 @@ export function escapeQuoted(text: string): string {
 		.replace(/\\/g, '\\\\')
 		.replace(/!(?=\[)/g, '\\!')
 		.replace(bracketOrCitation, (found, cited: string | undefined) => cited ?? `\\${found}`)
-		.replace(/([`$])/g, '\\$1')
+		.replace(/([`${])/g, '\\$1')
 		.replace(/%%/g, '\\%\\%')
 		.replace(/<%/g, '<\\%')
 		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
@@ -63,7 +72,7 @@ export function noteJson(value: unknown): string {
  * @example unescapeQuoted(escapeQuoted(words)) === words
  */
 export function unescapeQuoted(text: string): string {
-	return text.replace(/\\([\\!\[\]`$%<#])/g, '$1')
+	return text.replace(/\\([\\!\[\]`$%<#{])/g, '$1')
 }
 
 /** Line breaks of every kind and the other control characters (C0, DEL, C1, U+2028/2029), with the spaces around them. */

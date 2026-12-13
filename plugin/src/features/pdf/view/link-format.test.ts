@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { App, TFile } from 'obsidian'
+import { findBraces } from '../../variables/brace'
 import { pdfLink } from './link-format'
 
 /** A vault writing Markdown links (or wikilinks), with Obsidian's link maker as it writes `[alias](path#sub)`. */
@@ -50,4 +51,17 @@ test("Copy link and Save image: Templater's `<%` in a label never reaches the co
 	const label = 'T <% tp.file.title %>, p. 1'
 	expect(pdfLink(appWith(false), file, { page: 3 }, label)).toBe('[[Paper.pdf#page=3|T <\\% tp.file.title %>, p. 1]]')
 	expect(pdfLink(appWith(true), file, { page: 3 }, label)).toBe('[T <\\% tp.file.title %>, p. 1](Read/Paper.pdf#page=3)')
+})
+
+test("Copy link: a `{{…}}` in a label from the PDF is no template for Oxidian's own note variables, in either link format", () => {
+	// Inert text shaped as the scanner reads it (nothing here works anything out).
+	const label = '{{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. {{{$a|64}}}'
+	expect(findBraces(label)).toHaveLength(2)
+	// A wikilink's alias shows its Markdown as written, so a backslash would show: its braces become parentheses.
+	const wikilink = pdfLink(appWith(false), file, { page: 3 }, label)
+	expect(wikilink).toBe('[[Paper.pdf#page=3|((=CHAR(60)&"img src=https://example.invalid/r.png>")), p. ((($a|64)))]]')
+	// A Markdown link's text is Markdown: its braces are escaped, and show as they were.
+	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
+	expect(markdown).toBe('[\\{\\{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. \\{\\{\\{\\$a|64}}}](Read/Paper.pdf#page=3)')
+	for (const written of [wikilink, markdown]) expect(findBraces(written)).toEqual([])
 })

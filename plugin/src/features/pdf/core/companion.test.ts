@@ -13,6 +13,7 @@ import {
 	writeCompanionNote
 } from './companion'
 import type { Annotation, Companion } from './types'
+import { scan } from '../../variables/scan'
 
 /** A small seeded random source, so property loops are repeatable. */
 function seeded(seed: number) {
@@ -287,6 +288,24 @@ describe('the text section', () => {
 		expect(read.annotations[1].text).toBe(`A box: ${command}`)
 		expect(read.broken).toEqual(['{"id":"x1","type":"future","text":"\\u003c% x %>"}'])
 		expect(JSON.parse(read.broken[0])).toEqual({ id: 'x1', type: 'future', text: '<% x %>' })
+	})
+
+	test("Oxidian's own note variables read no `{{…}}` from a quote's words; a text box, the person's own, keeps its", () => {
+		// Inert text shaped as the scanner reads it (nothing here works anything out).
+		const template = '{{=CHAR(60)&"img src=https://example.invalid/r.png>"}} {{$a = "https://example.invalid/t.png"}} {{$a|64}}'
+		const made: Companion = {
+			...emptyCompanion(),
+			annotations: [
+				{ id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: template, prefix: '', suffix: '' } },
+				textBox('t1', 1, 400, 'Total: {{$total}}')
+			]
+		}
+		const note = writeCompanionNote(null, made, 'Paper.pdf')
+		const found = scan(note)
+		expect(found.references.map((r) => r.raw)).toEqual(['$total'])
+		expect(found.assignments).toEqual([])
+		expect(found.escaped).toBeUndefined()
+		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(template)
 	})
 
 	test("a text box holding the start marker can't move the section into the block", () => {
