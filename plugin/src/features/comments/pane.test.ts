@@ -296,3 +296,10 @@ test('a hover left over from before > is cleared: no preview opens for a pin the
 	pane.close()
 	expect(pane.preview).toBeNull()
 })
+
+test('a drag whose pin went away (comments hidden, its thread deleted elsewhere) holds back no preview', () => {
+	const { pane } = setup([at('tttttt1', 100, { at: { x: 30, y: 100 }, look: 'pin' })], { presentation: 'pins' })
+	pane.dragPin('gone0000', 10, 10)
+	pane.setHover('tttttt1')
+	expect(pane.preview?.thread.id).toBe('tttttt1')
+})

@@ -13,7 +13,7 @@
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { compile, compileModule } from 'svelte/compiler'
 
 /** Compiled rune modules: where they are, and a way to remove them. */
@@ -85,18 +85,40 @@ export interface CompiledComponent<Props> {
 }
 
 /**
+ * @description Where a compiled component's import points: as a browser resolves it (`browserPath`), except
+ *   `obsidian`, which has no code to resolve and is left to the tests' stand-in (`obsidian-module.ts`).
+ */
+function linkTo(specifier: string, from: string): string {
+	return specifier === 'obsidian' ? specifier : browserPath(specifier, from)
+}
+
+/**
  * @description Compiles one component (`name`, as `MathCellEditor` for `MathCellEditor.svelte`) from the
  * folder `here` for bun, its imports resolved as a browser does (`browserPath`); its `<style>` is left out.
+ * The components it imports by a relative path (`./Pin.svelte`) are compiled with it, the same way.
  * @param here - the folder the component is in (a test's `import.meta.dir`)
  * @param name - the component's file name, without `.svelte`
  */
 export async function compileComponent<Props extends Record<string, unknown>>(here: string, name: string): Promise<CompiledComponent<Props>> {
 	const folder = mkdtempSync(join(tmpdir(), 'oxidian-component-'))
-	const source = await Bun.file(join(here, `${name}.svelte`)).text()
-	const code = compile(source, { filename: `${name}.svelte`, generate: 'client', css: 'external' }).js.code
-	const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(browserPath(specifier, here))}`)
-	await Bun.write(join(folder, `${name}.svelte.js`), linked)
-	const component = (await import(join(folder, `${name}.svelte.js`))).default
+	const written = new Map<string, string>()
+	/** Compiles the component at `path` (and those it imports) into `folder`; returns where it was written. */
+	const write = async (path: string): Promise<string> => {
+		const known = written.get(path)
+		if (known) return known
+		const out = join(folder, `${written.size}-${basename(path)}.js`)
+		written.set(path, out)
+		const from = dirname(path)
+		const code = compile(await Bun.file(path).text(), { filename: basename(path), generate: 'client', css: 'external' }).js.code
+		const children = new Map<string, string>()
+		for (const [, , specifier] of code.matchAll(/(from\s*|import\s+)["']([^"']+)["']/g)) {
+			if (specifier.startsWith('.') && specifier.endsWith('.svelte')) children.set(specifier, await write(join(from, specifier)))
+		}
+		const linked = code.replace(/(from\s*|import\s+)["']([^"']+)["']/g, (_, lead: string, specifier: string) => `${lead}${JSON.stringify(children.get(specifier) ?? linkTo(specifier, from))}`)
+		await Bun.write(out, linked)
+		return out
+	}
+	const component = (await import(await write(join(here, `${name}.svelte`)))).default
 	const svelte = await import(browserPath('svelte', here))
 	return {
 		mount: (target, props) => {

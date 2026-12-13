@@ -144,7 +144,10 @@ export class PaneComments {
 	 * Its `tip` is the pin's, in pane coordinates.
 	 */
 	get preview(): { thread: Thread; unread: boolean; tip: { x: number; y: number } } | null {
-		if (this.mode === 'gutter' || this.hover === null || this.hover === this.open || this.dragging) return null
+		if (this.mode === 'gutter' || this.hover === null || this.hover === this.open) return null
+		const drag = this.dragging
+		// (A drag of a pin no longer drawn holds nothing back: its pin went away mid-drag.)
+		if (drag && this.placed.some((p) => p.id === drag.id)) return null
 		const placed = this.placed.find((p) => p.id === this.hover)
 		if (!placed?.thread) return null
 		return { thread: placed.thread, unread: placed.unread, tip: this.host.contentToPane({ x: placed.x, y: placed.y + PIN_SIZE }) }

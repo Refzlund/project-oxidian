@@ -7,6 +7,7 @@ import type { CommentHost, Draft } from './host'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
 import { claimOffers } from './claim-local'
+import { followSync, peopleOf } from './follow-sync'
 import { registerCommentRenames } from './hosts/note-renames'
 import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
@@ -91,10 +92,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 			displayName: plugin.settings.data.sync.displayName || plugin.sync?.device?.deviceName || plugin.sync?.defaultDeviceName() || 'Me',
 			color: plugin.settings.data.sync.color
 		}),
-		people: async () => {
-			const engine = plugin.sync?.engine
-			return engine ? (await engine.api.people()).people : null
-		},
+		people: () => peopleOf(plugin.sync),
 		builds: syncBuilds(() => plugin.sync?.engine ?? null),
 		render: (el, markdown, path) => {
 			el.empty()
@@ -126,9 +124,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 
 	plugin.register(() => ctx.gate.dispose())
 	// Sync starts after comments mount: who the user is, their colour and the people list follow it as it comes.
-	plugin.register(plugin.settings.onChange(ctx.syncChanged))
-	const offSyncPeople = plugin.sync?.onChange(ctx.syncChanged)
-	if (offSyncPeople) plugin.register(offSyncPeople)
+	followSync(plugin, ctx.syncChanged)
 
 	const registry = new CommentsRegistry<object>({
 		inMainArea: (leaf) => {

@@ -61,6 +61,10 @@
 		if (wasDragging) ondragcancel?.()
 	}
 
+	// Taken away mid-drag (comments hidden, or its thread deleted elsewhere): no pointerup will come, so the drag
+	// is given up here, or the pane would keep placing a pin that's gone and hold back every preview.
+	$effect(() => giveUp)
+
 	function onPointerMove(event: PointerEvent) {
 		if (!press || event.pointerId !== press.id) return
 		// No button held: the press ended where this pin never heard it (its pointerup lost). A hover is never a

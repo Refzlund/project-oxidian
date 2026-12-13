@@ -132,8 +132,7 @@ export class CommentsContext {
 
 	/**
 	 * @description The people an `@` being typed offers: everyone not removed whose name holds `query`, the user
-	 *   included (mentioning yourself is allowed: a reminder in your own inbox). The user is offered even before
-	 *   the list has loaded, by their own name.
+	 *   included (by their own name even before the list has loaded).
 	 * @param query - what follows the `@`, any case
 	 * @param limit - the most to list
 	 */
