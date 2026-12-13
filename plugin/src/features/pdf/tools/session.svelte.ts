@@ -237,11 +237,12 @@ export class PreviewHolder {
  * person gives up.
  *
  * @param ask - asks for the password (`pick.ts` `askPassword`), saying `input.prompt`
- * @param readOnly - the tool only reads it (`InputPdf`)
+ * @param options - `readOnly`: the tool only reads it (`InputPdf`); `password`: the one the PDF view opened
+ *   it with, tried first
  * @returns the input, unlocked; null when the person gave up
  */
-export async function loadUnlocked(app: App, file: TFile, ask: (input: InputPdf) => Promise<string | null>, readOnly = false): Promise<InputPdf | null> {
-	const input = await loadInput(app, file, undefined, readOnly)
+export async function loadUnlocked(app: App, file: TFile, ask: (input: InputPdf) => Promise<string | null>, options: { readOnly?: boolean; password?: string } = {}): Promise<InputPdf | null> {
+	const input = await loadInput(app, file, options.password, options.readOnly)
 	while (input.locked) {
 		const password = await ask(input)
 		if (password === null) return null

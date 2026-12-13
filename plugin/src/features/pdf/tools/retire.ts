@@ -15,6 +15,7 @@ import { companionProperty, companionTextEnd, companionTextStart, readCompanionN
 import { applyRemaps } from '../core/remap'
 import type { PageNumber } from '../core/types'
 import type { PageMap } from './map'
+import { pageListText } from './naming'
 
 /** Old pages (from 1) that no new file holds. */
 export function uncoveredPages(map: PageMap): PageNumber[] {
@@ -55,18 +56,6 @@ export function noteKeepsMore(text: string): boolean {
 	const sectionEnd = rest.indexOf(companionTextEnd, sectionStart)
 	if (sectionStart >= 0 && sectionEnd >= 0) rest = rest.slice(0, sectionStart) + rest.slice(sectionEnd + companionTextEnd.length)
 	return rest.trim() !== ''
-}
-
-/** Pages as a reader says them: `4`, `4 and 6`, `2–5, 9 and 12`. */
-export function pageListText(pages: readonly PageNumber[]): string {
-	const runs: string[] = []
-	for (let i = 0; i < pages.length; i++) {
-		let last = i
-		while (last + 1 < pages.length && pages[last + 1] === pages[last] + 1) last++
-		runs.push(last > i ? `${pages[i]}–${pages[last]}` : `${pages[i]}`)
-		i = last
-	}
-	return runs.length > 1 ? `${runs.slice(0, -1).join(', ')} and ${runs.at(-1)}` : (runs[0] ?? '')
 }
 
 /**

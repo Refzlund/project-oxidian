@@ -25,7 +25,7 @@ import type { PageMap } from './map'
 import { firstCover, retireBlockers } from './retire'
 import * as engine from './engine'
 import { extractPdf, type SavePicture } from './markdown-extract'
-import { derivedBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
+import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
 import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
 import { canvasReencoder } from './reencode'
@@ -238,6 +238,23 @@ export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, re
 	const retired = retire ? (await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)))).retired : false
 	const said = `Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}.`
 	new Notice(retire ? `${said} ${retireSentence(retired ? [] : [input.file.name], 1, 'the parts')}` : said)
+}
+
+/**
+ * *Extract to a new PDF* (the view's page menu): the pages, in order, as a new PDF next to the original
+ * with their annotations; the original is left as it is.
+ *
+ * @param pages - 1-based, as the PDF has them now
+ * @returns the new file
+ */
+export async function extractAction(app: App, input: InputPdf, pages: readonly PageNumber[]): Promise<TFile> {
+	const [part] = await engine.split(input.bytes, { kind: 'ranges', ranges: [[...pages]] }, keep(input))
+	if (!part) throw new Error(`${input.file.name} has none of those pages`)
+	showWriterNotes(input.file.name, part)
+	const { folder, base } = besideOf(input.file)
+	const file = await saveNewPdf(app, { folder, base: extractBase(base, pages), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] })
+	new Notice(`Saved ${file.name}.`)
+	return file
 }
 
 /** What *PDF to images* writes. */

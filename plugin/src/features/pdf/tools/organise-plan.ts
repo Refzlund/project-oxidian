@@ -42,8 +42,17 @@ export function moveIsNoOp(count: number, moving: readonly PageNumber[], before:
 	return before === null ? end === count : before === end + 1
 }
 
-/** The positions (1-based, ascending) of a selection, from the slots the person picked. */
-export const positionsOf = (selected: ReadonlySet<number>) => [...selected].sort((a, b) => a - b)
+/**
+ * Where pages of the PDF as it is on disk are in the grid now (the sidebar's Pages tab shows those numbers):
+ * each one's position, ascending; pages the collected changes deleted are left out.
+ *
+ * @param map - each original page's position in the grid (`organised`'s `map`)
+ * @example gridPositions([2, null, 1], [1, 2, 3]) // [1, 2]
+ */
+export function gridPositions(map: PageMap, pages: readonly PageNumber[]): PageNumber[] {
+	const positions = pages.map((page) => map[page - 1]).filter((position): position is PageNumber => position !== null && position !== undefined)
+	return [...new Set(positions)].sort((a, b) => a - b)
+}
 
 /** What the grid shows for a list of steps: the pages in order, and each original page's new number. */
 export function organised(pageCount: number, steps: readonly OrganiseStep[], insertedCounts: Record<number, number> = {}): { slots: Slot[]; map: PageMap } {

@@ -51,6 +51,9 @@ function scanScreen(app: App, phone: boolean, doneLabel: string, save: (bytes: U
 	return askWith(app, tools.scan.name, ScanDialog, { doneLabel, phone, save, photos }, wideClass)
 }
 
+/** The scan screen for adding scanned pages to a PDF (organise): resolves with the pages as a PDF, or null. */
+export const scanPagesFor = (app: App, phone: boolean) => () => scanScreen(app, phone, 'Add pages', async () => {})
+
 /** Opens a dialog that previews its one input, and closes the preview with it. */
 async function withPreview<T>(open: (preview: PreviewHolder) => Promise<T>): Promise<T> {
 	const preview = new PreviewHolder()
@@ -88,7 +91,7 @@ export async function openToolDialog(id: ToolId, start: ToolStart): Promise<void
 	switch (id) {
 		case 'organise':
 			await withPreview((preview) =>
-				askWith(app, title, OrganiseDialog, { app, input, preview, scanPages: () => scanScreen(app, phone, 'Add pages', async () => {}) }, wideClass)
+				askWith(app, title, OrganiseDialog, { app, input, preview, scanPages: scanPagesFor(app, phone) }, wideClass)
 			)
 			return
 		case 'crop':

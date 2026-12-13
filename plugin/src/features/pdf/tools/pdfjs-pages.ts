@@ -6,9 +6,9 @@
 	(`render/pdfjs.ts`: eval off, no XFA, no scripting). A dialog opens its own document and closes it
 	when it closes: the documents are throwaway copies of bytes the tool is about to change.
 
-	→ KEY: Oxidian's own annotations (highlights, ink) belong to the annotation layer, which another part
-	  of the PDF feature draws. It registers an `AnnotationPainter` here; until it does, *With annotations*
-	  draws the PDF's own annotations only (Acrobat's comments and stamps), and the dialogs say so.
+	→ KEY: Oxidian's own annotations (the companion note's) are drawn by the `AnnotationPainter` registered
+	  here (`annotation-painter.ts`, from `registerPdfTools`); without one, *With annotations* draws the
+	  PDF's own annotations only (Acrobat's comments and stamps), and the dialogs say so.
 	→ GOTCHA: PDF.js takes over the buffer it is given, so it always gets a copy of the bytes.
 */
 

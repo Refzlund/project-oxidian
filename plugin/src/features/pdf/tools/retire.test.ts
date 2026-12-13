@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion, writeCompanionNote } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
-import { firstCover, noteKeepsMore, pageListText, retireBlockers, uncoveredPages } from './retire'
+import { pageListText } from './naming'
+import { firstCover, noteKeepsMore, retireBlockers, uncoveredPages } from './retire'
 
 /** A companion note as the store writes it: a bookmark on page 1, nothing else. */
 function plainNote(change: (companion: Companion) => Companion = (c) => c): string {

@@ -70,6 +70,21 @@ export function availablePath(folder: string, base: string, extension: string, e
 	}
 }
 
+/** Pages as a reader says them: `4`, `4 and 6`, `2–5, 9 and 12`. */
+export function pageListText(pages: readonly PageNumber[]): string {
+	const runs: string[] = []
+	for (let i = 0; i < pages.length; i++) {
+		let last = i
+		while (last + 1 < pages.length && pages[last + 1] === pages[last] + 1) last++
+		runs.push(last > i ? `${pages[i]}–${pages[last]}` : `${pages[i]}`)
+		i = last
+	}
+	return runs.length > 1 ? `${runs.slice(0, -1).join(', ')} and ${runs.at(-1)}` : (runs[0] ?? '')
+}
+
+/** The base name of pages extracted into a new PDF: `Paper (page 3)`, `Paper (pages 2–5 and 9)`. */
+export const extractBase = (inputBase: string, pages: readonly PageNumber[]) => `${inputBase} (${pages.length === 1 ? 'page' : 'pages'} ${pageListText(pages)})`
+
 /** A tool's output name from its input's base name and what it did: `Paper (compressed)`. */
 export const derivedBase = (inputBase: string, label: string) => `${inputBase} (${label})`
 

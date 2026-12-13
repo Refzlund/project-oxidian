@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { availablePath, derivedBase, pageImageBase, pathParts, safeFileName, splitPartBase } from './naming'
+import { availablePath, derivedBase, extractBase, pageImageBase, pathParts, safeFileName, splitPartBase } from './naming'
 
 describe('output names', () => {
 	test('a tool’s output is named after its input and the tool, numbered as Obsidian numbers copies when taken', () => {
@@ -36,5 +36,10 @@ describe('output names', () => {
 		expect(pathParts('Papers/Sub/Paper.v2.pdf')).toEqual({ folder: 'Papers/Sub', base: 'Paper.v2', extension: 'pdf' })
 		expect(pathParts('Paper')).toEqual({ folder: '', base: 'Paper', extension: '' })
 		expect(pathParts('.hidden')).toEqual({ folder: '', base: '.hidden', extension: '' })
+	})
+
+	test('extracted pages are named by the pages they hold', () => {
+		expect(extractBase('Paper', [3])).toBe('Paper (page 3)')
+		expect(extractBase('Paper', [2, 3, 4, 5, 9])).toBe('Paper (pages 2–5 and 9)')
 	})
 })

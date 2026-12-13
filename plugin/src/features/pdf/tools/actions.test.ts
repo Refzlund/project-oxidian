@@ -23,7 +23,7 @@ mock.module('obsidian', () => ({
 	requestUrl: async () => ({ arrayBuffer: new ArrayBuffer(0) })
 }))
 
-const { mergeAction, splitAction, rotateAction } = await import('./actions')
+const { extractAction, mergeAction, splitAction, rotateAction } = await import('./actions')
 
 /** A tool's input as `session.svelte.ts` holds it, for a file in the fake vault. */
 async function inputOf(file: FakeFile, bytes: Uint8Array, pages: number, passwords?: { user: string; owner?: string }) {
@@ -100,6 +100,25 @@ describe('trashing the originals after merge and split', () => {
 		await splitAction(v.app as never, (await inputOf(v.file('A.pdf'), bytes, 3)) as never, { kind: 'every', size: 2 }, true)
 		expect(v.paths()).toEqual(['A (part 1).pdf', 'A (part 2).pdf', 'Notes/R.md'])
 		expect(v.textOf('Notes/R.md')).toBe('[[A (part 2).pdf#page=1]] [[A (part 1).pdf#page=1]]')
+	})
+})
+
+describe('extracting pages (the view’s page menu)', () => {
+	test('the pages, in order, as a new PDF with their annotations; the original is left as it is', async () => {
+		const { bytes } = await corpusFile('text')
+		const marks = { ...emptyCompanion(), annotations: [1, 2, 3].map((page) => ({ id: `b${page}`, type: 'bookmark', page, map: 0, y: 100, name: `p${page}` }) as Annotation) }
+		const v = fakeApp({ 'A.pdf': bytes, [companionPathFor('A.pdf')]: writeCompanionNote(null, marks, 'A.pdf') })
+		const file = await extractAction(v.app as never, (await inputOf(v.file('A.pdf'), bytes, 3)) as never, [1, 3])
+		expect(file.path).toBe('A (pages 1 and 3).pdf')
+		const pdf = await readWithPdfjs(v.bytesOf(file.path)!)
+		expect(pdf.numPages).toBe(2)
+		await pdf.destroy()
+		const carried = readCompanionNote(v.textOf(companionPathFor(file.path))!).companion.annotations
+		expect(carried.map((a) => [a.id, a.page])).toEqual([
+			['b1', 1],
+			['b3', 2]
+		])
+		expect(v.bytesOf('A.pdf')).toEqual(bytes)
 	})
 })
 
