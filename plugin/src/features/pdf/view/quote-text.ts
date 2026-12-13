@@ -2,7 +2,7 @@ import { footnote, footnoteKey, quoteCallout, sourceLabel, type SourceMeta } fro
 import { writeTarget } from '../core/link'
 import { escapeQuoted, joinEscaped, plainLine, type WrittenPiece } from '../core/markdown-escape'
 import { labelOf } from '../own/labels'
-import type { Annotation, Companion, HighlightAnnotation, PdfTarget, QuoteAnnotation } from '../core/types'
+import { isShownHighlight, type Annotation, type Companion, type HighlightAnnotation, type PdfTarget, type QuoteAnnotation } from '../core/types'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
 /*
@@ -47,7 +47,8 @@ const sameQuads = (a: readonly number[][], b: readonly number[][]) => a.length =
 export function anchorFor(companion: Companion, part: PdfSelectionPart, newId: () => string, clicked?: HighlightAnnotation, continues?: string): { companion: Companion; id: string } {
 	if (clicked) return { companion, id: clicked.id }
 	const covers = (a: Annotation) =>
-		(a.type === 'highlight' || a.type === 'quote') && !a.unplaced && a.page === part.page && (sameNumbers((a as QuoteAnnotation).selection, part.selection) || sameQuads((a as QuoteAnnotation).quads, part.quads))
+		// (A comment's highlight is the comment's, never a passage's anchor: deleting the comment would take the link's.)
+		(isShownHighlight(a) || a.type === 'quote') && !a.unplaced && a.page === part.page && (sameNumbers((a as QuoteAnnotation).selection, part.selection) || sameQuads((a as QuoteAnnotation).quads, part.quads))
 	const existing = companion.annotations.find(covers)
 	if (existing) return { companion, id: existing.id }
 	const quote: QuoteAnnotation = {

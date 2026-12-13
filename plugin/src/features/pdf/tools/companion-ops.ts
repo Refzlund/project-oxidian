@@ -54,20 +54,21 @@ export function companionAfterRewrite(companion: Companion, map: PageMap, pdf: P
 }
 
 /**
- * Whether an annotation belongs to a comment (its pin, or the highlight a comment on text made): what a new file
- * made from a PDF leaves behind. The threads stay in the original's note (its comments section, which a new note
- * doesn't get), so pins carried over would be pins of nothing; the original isn't retired while its note holds
- * threads (`retire.ts`), so nothing is lost.
+ * Whether an annotation belongs to a comment (its pin, or the highlight a comment on text made): what a file made
+ * from OTHER pages (a merge, a split, organise as new: `companionForPages`) leaves behind. Its note is made from
+ * nothing, without the original's comments section, so pins carried over would be pins of nothing; the original
+ * isn't retired while its note holds threads (`retire.ts`), so nothing is lost.
  */
 const ofComment = (a: Annotation) => a.type === 'comment' || isCommentMark(a)
 
 /**
- * The companion for a new file with the same pages (password, compress, page numbers, watermark): the
- * same annotations, but comments (`ofComment`), its header pointing at the new file.
+ * The companion for a new file with the same pages (password, compress, page numbers, watermark): the same
+ * annotations, comments' pins and highlights included, its header pointing at the new file.
+ * → KEY: its note is the original's copied (`writeCompanionFiles`' `fromText`), comments section and all: the same
+ *   threads under the same ids, so its pins, under their ids too, anchor them as in the original.
  */
 export function companionForCopy(companion: Companion, pdf: PdfFacts): Companion {
-	const keep = (list: readonly Annotation[]) => list.filter((a) => !ofComment(a))
-	return { ...companion, annotations: keep(companion.annotations), unplaced: keep(companion.unplaced ?? []), header: { ...companion.header, sha256: pdf.sha256, size: pdf.size, pages: pdf.pages } }
+	return { ...companion, header: { ...companion.header, sha256: pdf.sha256, size: pdf.size, pages: pdf.pages } }
 }
 
 /** One source PDF's companion and where its pages went in a new file. */

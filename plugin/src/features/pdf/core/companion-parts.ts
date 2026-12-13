@@ -76,8 +76,7 @@ export const isEmptyCompanion = (companion: Companion) => !companion.annotations
  * The notes a companion is written to: one, or (split) the main note and each part that has annotations.
  *
  * → KEY: a comment's pin stays in the main note whatever its page: its thread is in the main note's comments
- *   section, which tells what is anchored from that note's text alone (`features/comments/anchored.ts`), and a
- *   comment's first save writes its pin and its thread to that one note.
+ *   section, which tells what is anchored from that note's text alone (`features/comments/anchored.ts`).
  *
  * @returns by key, the main note first, then the parts by page; a part holds a header naming its range
  */

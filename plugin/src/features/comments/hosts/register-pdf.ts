@@ -39,6 +39,10 @@ export function commentClicks(ctx: Pick<PdfViewContext, 'session'>, host: Pick<P
 	}
 }
 
+/** Whether a vault rename moves the comments' note (or the PDF it follows): their paths, before and after. */
+export const renames = (notePath: string, pdfPath: string | null, path: string, oldPath: string): boolean =>
+	oldPath === notePath || path === notePath || (pdfPath !== null && (path === pdfPath || oldPath === pdfPath))
+
 /** The leaf whose view holds the editor; null for an embed edited in place. */
 function leafOf(ctx: PdfViewContext): WorkspaceLeaf | null {
 	let found: WorkspaceLeaf | null = null
@@ -109,7 +113,10 @@ export function pdfCommentsExtension(plugin: OxidianPlugin): PdfViewExtension {
 				ctx.onPagePointer(commentClicks(ctx, host)),
 				// (A renamed note is attached again under its new path at once, not at the next camera move.)
 				(() => {
-					const ref = ctx.app.vault.on('rename', () => host.pdfChanged())
+					// (Only the note's own rename, or its PDF's: a folder renamed sends one event per file.)
+					const ref = ctx.app.vault.on('rename', (file, oldPath) => {
+						if (renames(host.path, ctx.pdf?.file.path ?? null, file.path, oldPath)) host.pdfChanged()
+					})
 					return () => ctx.app.vault.offref(ref)
 				})()
 			]

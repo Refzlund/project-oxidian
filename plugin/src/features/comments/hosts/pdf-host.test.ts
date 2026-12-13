@@ -14,7 +14,7 @@ import type { CommentsUI } from '../index'
 import type { CommentsRegistry as Registry } from '../registry.svelte'
 import { PdfCommentHost, type PdfCommentStore, type PdfOpen } from './pdf-host'
 import type { PageArrangement, PdfPinSpot } from './pdf-pins'
-import { commentClicks, pdfCommentsExtension } from './register-pdf'
+import { commentClicks, pdfCommentsExtension, renames } from './register-pdf'
 import { pinsHandedOver } from '../../drawings/comment-pins'
 import { highlightAt } from '../../pdf/view/highlights'
 import { markdownHighlights } from '../../pdf/tools/actions'
@@ -771,5 +771,64 @@ describe('round 2: wires', () => {
 	test('PDF to Markdown writes the highlights people see, never a comment’s', () => {
 		const companion = { header: { version: 1, pageMap: 0, remaps: [] }, annotations: [{ ...highlight('n1', 'none'), comment: 't' }, highlight('y1')], unplaced: [], broken: [] } as Companion
 		expect(markdownHighlights(companion).map((h) => h.id)).toEqual(['y1'])
+	})
+})
+
+describe('the PDF session’s review: guards graded', () => {
+	const shape = { id: 'r1', type: 'rectangle', page: 1, map: 0, x: 100, y: 100, w: 100, h: 50 } as Annotation
+	const onShape: CommentAnnotation = { id: 'p1', type: 'comment', page: 1, map: 0, x: 150, y: 125, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r1', fx: 0.5, fy: 0.5 } }
+	const withThread = (resolved = false) =>
+		applyEdits('Note\n', [appendLines('Note\n', [threadLine('k3a9x2m1'), message('k3a9msg1', 'k3a9x2m1'), ...(resolved ? [{ id: 'res00001', type: 'resolve', thread: 'k3a9x2m1', by: 'arthur', name: 'arthur', at } as CommentLine] : [])])])
+
+	test("pins taken away with their target in one PDF never come back into another shown after it (a copy, ids kept)", async () => {
+		const { host, store, current } = setup({ annotations: [shape, onShape], text: withThread() })
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== 'r1') }), 'editor')
+		await settle()
+		expect(pins(store)).toEqual([])
+		// Its compressed copy: the same shape id, the same thread's lines, no pin taken.
+		const copy = fakeStore([shape], withThread())
+		current.pdf = { store: copy as PdfCommentStore, arrangement: arrangementOf() }
+		host.pdfChanged()
+		copy.change((c) => ({ ...c }), 'editor')
+		await settle()
+		expect(pins(copy)).toEqual([])
+	})
+
+	test('Save a copy leaves out a pin whose page was deleted (it would land on whatever page has its number now)', () => {
+		const lost: CommentAnnotation = { id: 'p1', type: 'comment', page: 1, map: 0, x: 10, y: 20, w: 0, h: 0, thread: 'k3a9x2m1', unplaced: 'page-deleted' }
+		const { host } = setup({ annotations: [lost], text: withThread() })
+		expect(host.exported()).toEqual([])
+	})
+
+	test("a click on a resolved comment's text opens nothing (no mark is drawn there)", () => {
+		const none: HighlightAnnotation = { ...highlight('n1', 'none'), comment: 'k3a9x2m1' }
+		const pinOn: CommentAnnotation = { id: 'p1', type: 'comment', page: 1, map: 0, x: 100, y: 620, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'n1', fx: 0, fy: 0 } }
+		const open = setup({ annotations: [none, pinOn], text: withThread() })
+		open.host.view([], { x: 0, y: 0, zoom: 1 })
+		expect(open.host.commentAt({ x: 300, y: 240 })).toBe('k3a9x2m1')
+		const resolved = setup({ annotations: [none, pinOn], text: withThread(true) })
+		resolved.host.view([], { x: 0, y: 0, zoom: 1 })
+		expect(resolved.host.commentAt({ x: 300, y: 240 })).toBeNull()
+	})
+
+	test('a pin save refused because the note left this device says the pin waits for it, not "Place again"', async () => {
+		const { host, store, drafts, notices } = setup()
+		host.view([], { x: 0, y: 0, zoom: 1 })
+		host.place({ x: 300, y: 240 }, { x: 300, y: 240 })
+		// (The pin's save fails as the note is evicted: the store turns read-only, so it can't be taken back.)
+		store.saveChange = async (edit, origin) => {
+			store.change(edit, origin)
+			store.readOnly = true
+			throw new Error('Paper.pdf.annotations.md isn’t on this device yet (sync on demand)')
+		}
+		await host.write(start('k3a9x2m1', drafts[0]))
+		expect(notices.at(-1)).toMatch(/pin will be saved once this PDF’s notes are back/)
+	})
+
+	test('only a rename of the note or its PDF re-attaches the host (a folder renamed sends one event per file)', () => {
+		const note = 'Papers/Paper.pdf.annotations.md'
+		expect(renames(note, 'Papers/Paper.pdf', 'Archive/Paper.pdf.annotations.md', note)).toBe(true)
+		expect(renames(note, 'Papers/Paper.pdf', 'Archive/Paper.pdf', 'Papers/Paper.pdf')).toBe(true)
+		expect(renames(note, 'Papers/Paper.pdf', 'Archive/Other.md', 'Papers/Other.md')).toBe(false)
 	})
 })

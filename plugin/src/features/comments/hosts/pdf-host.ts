@@ -1,6 +1,6 @@
 import { foldThreads, type Thread } from '@oxidian/comments/fold'
 import { parseLine, serializeLine } from '@oxidian/comments/lines'
-import { readLines, type Edit } from '@oxidian/comments/section'
+import { applyEdits, readLines, type Edit } from '@oxidian/comments/section'
 import { newId, type CommentElement } from '@oxidian/drawing/model'
 import { copiedSectionEdits } from '../../drawings/comment-host'
 import type { PinSpot, PlacedPin } from '../../drawings/comment-pins'
@@ -52,8 +52,11 @@ import {
 	→ KEY: pins are the PDF feature's own kind, kept by the companion store; the editor says where its camera is
 	  (`view`) and where its Comment tool clicked (`place`). A thread made writes its LINES first and its pin
 	  after; a thread deleted takes its pin out first and its lines after (`write`, `#travel`). Whatever fails
-	  then leaves a thread without a pin (detached: the panel places it again), never a pin without a thread,
-	  which nothing would show and nothing could delete.
+	  on this device then leaves a thread without a pin (detached: the panel places it again), never a pin
+	  without a thread, which nothing would show and nothing could delete. The store checks it once more as it
+	  writes (`linelessNewPins`), against the note as it is on disk then.
+	→ NOTE: two devices at once (one placing a detached thread again, the other deleting it) can still meet in
+	  sync's merge as a pin without lines: each saved a consistent note. No writer on one device closes that.
 	→ KEY: the gutter: the content layer is a column over the editor, beside the pages shown now (`gutterColumn`),
 	  at the pages' own heights; in an embed, pins on their spots with pop-over cards (`presentation: 'pins'`).
 	  Anchors on pages not shown are `offscreen`. In the gutter the spot is marked on the page as well: a pin, and
@@ -412,9 +415,16 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 				// RECOVER: the pin is taken back, so it is never saved later without the thread it was refused with.
 				// The thread IS saved: the write succeeded, detached (resolving closes the draft, so sending again
 				// can't make it twice), and the person is told where it is.
-				store.change((companion) => withoutPin(companion, anchor.thread).companion, this)
+				// (Refused when the note just left this device: the pin then waits, unsaved, and goes out with the note
+				// once it's back, where its lines already are. Said so, rather than "Place again".)
+				const takenBack = store.change((companion) => withoutPin(companion, anchor.thread).companion, this)
+				const why = error instanceof Error ? error.message : String(error)
 				console.error(`[Oxidian] PDF comments: a comment's pin couldn't be saved in ${this.path}`, error)
-				this.#deps.notify(`Comment saved; its pin couldn’t be placed (${error instanceof Error ? error.message : String(error)}). It is under Detached in the comments panel: Place again.`)
+				this.#deps.notify(
+					takenBack
+						? `Comment saved; its pin couldn’t be placed (${why}). It is under Detached in the comments panel: Place again.`
+						: `Comment saved; its pin will be saved once this PDF’s notes are back on this device (${why}).`
+				)
 				return
 			}
 			this.#record(step)
@@ -436,8 +446,6 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 			throw error
 		}
 		this.#threads.wrote(anchor, before)
-		// (A pin taken away with its target never comes back for a thread that's gone: `#followTargets` asks too.)
-		for (const [target, pins] of this.#orphaned) if (pins.some((a) => isPin(a) && a.thread === anchor.thread)) this.#orphaned.delete(target)
 		const pin = removed.find(isPin)
 		if (pin) this.#record({ kind: 'remove', pin, with: removed.filter((a) => !isPin(a)) })
 	}
@@ -789,9 +797,16 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		const threads = this.#threads
 		const travel = bringsBack(step, direction)
 			? (async () => {
-					await store.writeComments((text) => threads.putBack(text, [thread]))
+					// (Checked against the text the lines were put back into: the store's own copy may lag a change
+					// made elsewhere until its event comes.)
+					let seen = ''
+					await store.writeComments((text) => {
+						const edits = threads.putBack(text, [thread])
+						seen = applyEdits(text, edits)
+						return edits
+					})
 					// (A thread whose lines are gone, deleted elsewhere and not this host's to put back, gets no pin.)
-					if (!this.#threadsById().has(thread)) throw new Error('its thread is gone, so its pin wasn’t brought back')
+					if (!foldThreads(readLines(seen)).some((t) => t.id === thread)) throw new Error('its thread is gone, so its pin wasn’t brought back')
 					try {
 						await store.saveChange((companion) => withAnnotations(companion, [...step.with, step.pin]), this)
 					} catch (error) {

@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { anchoredThreads } from '../anchored'
 import { displayMatrix } from '../../pdf/core/coords'
-import { companionTextStart, parseCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../../pdf/core/companion'
+import { companionTextStart, linelessNewPins, parseCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../../pdf/core/companion'
+import { applyEdits, readLines } from '@oxidian/comments/section'
+import { serializeLine } from '@oxidian/comments/lines'
+import { writeCompanionFiles } from '../../pdf/store/companion-files'
+import { anchorFor } from '../../pdf/view/quote-text'
+import { quoteBadges } from '../../pdf/render/page-marks'
 import { layoutCompanion, mainPart } from '../../pdf/core/companion-parts'
 import { isPdfKind, pdfKinds, type Annotation, type CommentAnnotation, type Companion, type HighlightAnnotation, type PageGeometry } from '../../pdf/core/types'
 import { layerOf } from '../../pdf/embed/layers'
@@ -204,11 +209,46 @@ describe("a comment's highlight is the comments layer's alone", () => {
 		expect(companionNote(pinOn, () => 0)).toBeNull()
 	})
 
-	test('PDF tools making a new file leave comments behind: pins and their highlights (the threads stay with the original)', () => {
+	test('a file made from other pages (merge, split, organise as new) leaves comments behind: its note gets no threads', () => {
 		const pdf = { sha256: 'new', size: 1, pages: 1 }
 		const companion = companionOf(none, pinOn, highlight('y1'))
-		expect(companionForCopy(companion, pdf).annotations.map((a) => a.id)).toEqual(['y1'])
 		expect(companionForPages([{ companion, map: [1] }], pdf)!.annotations.map((a) => a.id)).toEqual(['y1'])
+	})
+
+	test('a copy with the same pages (compress, password, page numbers, watermark) keeps every comment anchored', async () => {
+		const pdf = { sha256: 'new', size: 1, pages: 1 }
+		const source = companionOf(none, pinOn, highlight('y1'))
+		const sourceText = applyEdits(writeCompanionNote(null, source, 'Paper.pdf'), [])
+		const withThread = sourceText + '\n<!-- oxidian-comments\n' + serializeLine({ id: 'k3a9x2m1', type: 'thread', by: 'a', name: 'Ann', at: '2026-01-01T00:00:00Z' }) + '\n-->\n'
+		const written = new Map<string, string>()
+		const vault = { getFileByPath: () => null, create: async (path: string, text: string) => void written.set(path, text) }
+		// (As `saveNewPdf` writes a copy's note: from the original's text, with `companionForCopy`.)
+		await writeCompanionFiles({ vault } as never, 'Copy.pdf', companionForCopy(source, pdf), new Map(), 'Copy.pdf', withThread)
+		const copy = written.get('Copy.pdf.annotations.md')!
+		const threads = new Set(readLines(copy).filter((line) => line.type === 'thread').map((line) => line.id))
+		expect(threads).toEqual(new Set(['k3a9x2m1']))
+		expect(anchoredThreads(copy)).toEqual(threads)
+		expect(readCompanionNote(copy).companion.annotations.map((a) => a.id)).toEqual(['n1', 'p1', 'y1'])
+	})
+
+	test('a link copied from commented text, and its *quoted in* badge, never take the comment’s highlight as their anchor', () => {
+		const part = { page: 1, selection: [0, 0, 0, 5] as [number, number, number, number], quads: none.quads, quote: none.quote }
+		const made = anchorFor(companionOf(none), part, () => 'q1')
+		expect(made.id).toBe('q1')
+		expect(quoteBadges([none], 1, displayMatrix(page()), 600, new Map([['n1', 1]]))).toEqual([])
+	})
+
+	test("a comment's highlight on a deleted page goes with its pin too", () => {
+		const lostMark = { ...none, id: 'n9', unplaced: 'page-deleted' as const }
+		const companion = { ...companionOf(none, pinOn), unplaced: [lostMark] }
+		expect(withoutPin(companion, 'k3a9x2m1').companion.unplaced).toEqual([])
+	})
+
+	test("a save leaves out a new pin whose thread has no lines in the note it writes over, never one already there", () => {
+		const text = writeCompanionNote(null, companionOf(pin('old', 'gone0001', 1, 1)), 'Paper.pdf') + '\n<!-- oxidian-comments\n' + serializeLine({ id: 'here0001', type: 'thread', by: 'a', name: 'Ann', at: '2026-01-01T00:00:00Z' }) + '\n-->\n'
+		const next = companionOf(pin('old', 'gone0001', 1, 1), pin('new1', 'here0001', 1, 1), pin('new2', 'gone0002', 1, 1))
+		expect(linelessNewPins(next, text)).toEqual(new Set(['new2']))
+		expect(linelessNewPins(next, null)).toEqual(new Set(['old', 'new1', 'new2']))
 	})
 
 	test('every page of a comment on text goes with its pin, never one another pin is on', () => {
