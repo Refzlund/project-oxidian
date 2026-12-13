@@ -3,7 +3,7 @@ import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
-import { companionPathFor, emptyCompanion, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import type { Annotation, Companion, UserRect } from '../core/types'
@@ -349,8 +349,9 @@ export class CompanionStore {
 	 *   store's other changes: the caller takes it back when it must not stay)
 	 */
 	async saveChange(edit: (companion: Companion) => Companion, origin: unknown = null): Promise<void> {
+		// (`change` refuses exactly when `#refuseChanges` throws, so its answer needs no second check.)
 		this.#refuseChanges()
-		if (!this.change(edit, origin)) throw new Error('The annotations can’t be changed now')
+		this.change(edit, origin)
 		await this.flush()
 		if (this.error) throw new Error(`the annotations couldn’t be saved: ${this.error}`)
 	}
@@ -373,7 +374,7 @@ export class CompanionStore {
 			this.#notHere(mainPart, file)
 			return new Error(`${file.name} isn’t on this device yet (sync on demand)`)
 		}
-		if (this.#missing.size) throw new Error('some of its notes aren’t on this device yet (sync on demand)')
+		// (A part not here doesn't matter: only the main note's section is written, and it is checked below.)
 		const known = this.#notes.get(mainPart) ?? this.#arrived(mainPart)
 		if (!known) return this.#createForComments(section)
 		if (!(await downloaded(known.file.path))) throw notHere(known.file)
@@ -400,8 +401,6 @@ export class CompanionStore {
 		const file = await this.app.vault.create(this.path, text)
 		this.#notes.set(mainPart, { file, text, lastWritten: text, companion: empty })
 		this.exists = true
-		// (Annotations made meanwhile are saved into the note now there: they were waiting for one.)
-		if (this.#pending) this.#schedule()
 		this.#announceText()
 	}
 
@@ -836,6 +835,7 @@ export class CompanionStore {
 		}
 		if (!(await downloaded(known.file.path))) throw notHere()
 		let theirs: string | null = null
+		let note = companion
 		const written = await this.app.vault.process(known.file, (current) => {
 			// Cleared since the download check (sync's eviction, recorded or not yet): never written, not even with
 			// its own text, and never taken for every annotation in it deleted.
@@ -846,15 +846,39 @@ export class CompanionStore {
 				known.lastWritten = current
 				return current
 			}
-			const text = writeCompanionNote(current, companion, linkpath)
+			if (key === mainPart) note = this.#pinsWithThreads(companion, current)
+			const text = writeCompanionNote(current, note, linkpath)
 			known.lastWritten = text
 			return text
 		})
 		if (theirs !== null) return theirs
 		known.text = written
-		known.companion = companion
+		known.companion = note
+		this.#dropUnwritten(companion, note)
 		this.#announceText()
 		return null
+	}
+
+	/**
+	 * The main note's companion without the pins it would add for a thread with no lines in `text`, the note it is
+	 * written over (`linelessNewPins`): the one place every pin passes on its way to disk, checked in the same turn
+	 * as the write, so a thread deleted on another device just before is never given a pin of nothing.
+	 * → NOTE: two devices placing and deleting one thread at the same moment can still meet in sync's merge as a
+	 *   pin without lines; no writer on one device can prevent that.
+	 */
+	#pinsWithThreads(companion: Companion, text: string | null): Companion {
+		const lineless = linelessNewPins(companion, text)
+		if (!lineless.size) return companion
+		console.warn(`[Oxidian] PDFs: ${lineless.size} comment pin(s) not saved into ${this.path}: their threads have no lines there`)
+		return { ...companion, annotations: companion.annotations.filter((a) => !lineless.has(a.id)) }
+	}
+
+	/** Pins a save left out (`#pinsWithThreads`) leave what's shown too, so it doesn't save them again. */
+	#dropUnwritten(meant: Companion, written: Companion): void {
+		if (meant === written) return
+		const kept = new Set(written.annotations.map((a) => a.id))
+		const dropped = new Set(meant.annotations.filter((a) => !kept.has(a.id)).map((a) => a.id))
+		this.#set({ ...this.companion, annotations: this.companion.annotations.filter((a) => !dropped.has(a.id)) }, null)
 	}
 
 	/**
@@ -888,9 +912,12 @@ export class CompanionStore {
 	 * pages). Its create event is handled after this, and finds the text written.
 	 */
 	async #createNote(key: PartKey, companion: Companion, linkpath: string): Promise<void> {
-		const text = writeCompanionNote(null, companion, linkpath)
+		// (A main note made by a save has no comments section yet: no pin it holds would have its thread.)
+		const note = key === mainPart ? this.#pinsWithThreads(companion, null) : companion
+		const text = writeCompanionNote(null, note, linkpath)
 		const file = await this.app.vault.create(partPath(this.pdf.path, key), text)
-		this.#notes.set(key, { file, text, lastWritten: text, companion })
+		this.#notes.set(key, { file, text, lastWritten: text, companion: note })
+		this.#dropUnwritten(companion, note)
 		this.#announceText()
 	}
 

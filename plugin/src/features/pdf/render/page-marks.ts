@@ -177,7 +177,7 @@ export const badgeSize = { w: 30, h: 13, gap: 4 }
 export function quoteBadges(annotations: readonly Annotation[], page: number, matrix: Matrix, pageWidth: number, quoted: ReadonlyMap<string, number>): QuoteBadge[] {
 	const placed: QuoteBadge[] = []
 	const wanted = annotations
-		.filter((a) => a.page === page && !a.unplaced && (a.type === 'quote' || a.type === 'highlight') && (quoted.get(a.id) ?? 0) > 0)
+		.filter((a) => a.page === page && !a.unplaced && (a.type === 'quote' || isShownHighlight(a)) && (quoted.get(a.id) ?? 0) > 0)
 		.map((a) => {
 			const boxes = (a as HighlightAnnotation | QuoteAnnotation).quads.map((quad) => rectToDisplay(matrix, quad))
 			return { id: a.id, count: quoted.get(a.id)!, top: boxes.length ? Math.min(...boxes.map((b) => b.y)) : 0 }

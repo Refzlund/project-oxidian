@@ -346,8 +346,10 @@ export function withoutPin(companion: Companion, thread: string): { companion: C
 	const under = new Set(pins.flatMap((pin) => (pin.on ? [pin.on.id] : [])))
 	const marks = companion.annotations.filter((a) => isCommentMark(a) && ((a as HighlightAnnotation).comment === thread || under.has(a.id)) && !stillOn.has(a.id))
 	const gone = new Set([...pins, ...marks].map((a) => a.id))
+	// (One on a page since deleted (*Couldn't place*) goes too: invisible there, and listed nowhere.)
+	const lost = (a: Annotation) => ofThread(a) || (isCommentMark(a) && (a as HighlightAnnotation).comment === thread)
 	return {
-		companion: { ...companion, annotations: companion.annotations.filter((a) => !gone.has(a.id)), unplaced: unplaced.filter((a) => !ofThread(a)) },
+		companion: { ...companion, annotations: companion.annotations.filter((a) => !gone.has(a.id)), unplaced: unplaced.filter((a) => !lost(a)) },
 		removed: [...pins, ...marks]
 	}
 }

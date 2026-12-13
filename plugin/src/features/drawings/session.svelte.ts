@@ -210,7 +210,8 @@ export interface DrawingComments {
 	/**
 	 * The host keeps comment pins itself, outside the editor's elements (a PDF: they are its own kind). A paste
 	 * or a duplicate then hands the copied pins to `copied` instead of adding them, so the host can write their
-	 * threads' lines before them: a pin never reaches the file without its thread.
+	 * threads' lines before them: whatever fails on this device, a pin never reaches the file without its thread
+	 * (two devices acting on one thread at once can still meet in sync's merge).
 	 */
 	readonly ownPins?: boolean
 	/**

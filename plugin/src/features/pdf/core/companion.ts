@@ -1,3 +1,5 @@
+import { foldThreads } from '@oxidian/comments/fold'
+import { readLines } from '@oxidian/comments/section'
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
 import { escapeQuoted, noteJson } from './markdown-escape'
@@ -448,3 +450,19 @@ export function companionStandIn(exists: (path: string) => boolean): (path: stri
 
 /** Whether a path is a companion note's. */
 export const isCompanionPath = (path: string) => companionName.test(path)
+
+/**
+ * @description The comment pins a save would ADD to a main note whose thread has no lines in that note's text: a
+ *   pin written then would be a pin of nothing (the pane draws no anchor without lines, and nothing could delete
+ *   it). Asked inside the write, against the very text it writes over, so lines deleted on another device a
+ *   moment before (sync) are seen. Pins the note already holds are left alone: they are another writer's.
+ * @param text - the note as it is on disk now; null for a note not made yet
+ * @returns the ids of the pins to leave out
+ */
+export function linelessNewPins(companion: Companion, text: string | null): Set<string> {
+	const pins = companion.annotations.filter((a) => a.type === 'comment') as (Annotation & { thread: string })[]
+	if (!pins.length) return new Set()
+	const held = new Set(text === null ? [] : readCompanionNote(text).companion.annotations.filter((a) => a.type === 'comment').map((a) => a.id))
+	const threads = new Set(text === null ? [] : foldThreads(readLines(text)).map((thread) => thread.id))
+	return new Set(pins.filter((pin) => !held.has(pin.id) && !threads.has(pin.thread)).map((pin) => pin.id))
+}

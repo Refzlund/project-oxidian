@@ -4,7 +4,7 @@ import { PdfCommentHost } from '../../comments/hosts/pdf-host'
 import { displayMatrix } from '../core/coords'
 import { setOnDemandFiles } from './on-demand'
 import { serializeLine, type CommentLine } from '@oxidian/comments/lines'
-import { appendLines, applyEdits, readLines } from '@oxidian/comments/section'
+import { appendLines, applyEdits, readLines, removeLines } from '@oxidian/comments/section'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { readCompanionNote, writeCompanionNote } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
@@ -360,6 +360,57 @@ describe("the companion store's comment writes", () => {
 		await store.close(from)
 	})
 
+	test("a pin brought back with its target, its thread deleted on another device before the save: no pin on disk", async () => {
+		const { vault, store, from } = await opened()
+		const arrangement = { slots: [{ page: { x: 0, y: 0, w: 600, h: 800 }, extent: { x: 0, y: 0, w: 600, h: 800 } }], matrices: [displayMatrix({ mediaBox: [0, 0, 600, 800], cropBox: [0, 0, 600, 800], rotate: 0 })] }
+		const pdf = { store, arrangement }
+		const host = new PdfCommentHost({ ui: () => null, owner: () => ({}), pdf: () => pdf, embed: false, goTo: () => {}, session: () => ({ commentTarget: null, hostSteps: 0 }), side: () => 'right', bare: () => false, typing: () => false, confirm: async () => true, notify: () => {} })
+		host.pdfChanged()
+		const shape = { id: 'r1', type: 'rectangle', page: 1, map: 0, x: 100, y: 100, w: 100, h: 50 } as Annotation
+		const pin = { id: 'p1', type: 'comment', page: 1, map: 0, x: 150, y: 125, w: 0, h: 0, thread: 'k3a9x2m1', on: { id: 'r1', fx: 0.5, fy: 0.5 } } as Annotation
+		store.change((c) => ({ ...c, annotations: [...c.annotations, shape, pin] }), 'editor')
+		await store.flush()
+		// The shape is deleted: its pin goes with it, and that is saved.
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== 'r1') }), 'editor')
+		await settle()
+		await store.flush()
+		expect(readCompanionNote(vault.text(note)!).companion.annotations.map((a) => a.id)).toEqual(['s1'])
+		// Ctrl+Z brings the shape back, and the host its pin (unsaved yet)…
+		store.change((c) => ({ ...c, annotations: [...c.annotations, shape] }), 'editor')
+		await settle()
+		expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1', 'r1', 'p1'])
+		// …and before the save, the phone deletes the detached thread.
+		const disk = vault.text(note)!
+		vault.put(note, applyEdits(disk, removeLines(disk, ['k3a9x2m1', 'm0000001'])))
+		await settle()
+		await store.flush()
+		const saved = readCompanionNote(vault.text(note)!).companion.annotations
+		expect(saved.map((a) => a.id)).toEqual(['s1', 'r1'])
+		expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1', 'r1'])
+		await store.close(from)
+	})
+
+	test("a note made by a save never holds a pin: it has no comments section yet", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		store.change((c) => ({ ...c, annotations: [stroke('s1'), { id: 'p1', type: 'comment', page: 1, map: 0, x: 1, y: 2, w: 0, h: 0, thread: 'newthrd1' } as Annotation] }))
+		await store.flush()
+		expect(readCompanionNote(vault.text(note)!).companion.annotations.map((a) => a.id)).toEqual(['s1'])
+		expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1'])
+		await store.close(from)
+	})
+
+	test('a closed store writes no comment', async () => {
+		const { vault, store, from } = await opened()
+		await store.close(from)
+		const before = vault.text(note)
+		await expect(store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])).rejects.toThrow(/no longer open/)
+		expect(vault.text(note)).toBe(before)
+	})
+
 	describe("while the note is only sync's placeholder", () => {
 		afterEach(() => setOnDemandFiles(() => null))
 		const onDemand = (held: Set<string>) =>
@@ -389,6 +440,17 @@ describe("the companion store's comment writes", () => {
 			await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])
 			expect(held.size).toBe(0)
 			expect(readLines(vault.text(note)!).map((line) => line.id)).toContain('newthrd1')
+			await store.close(from)
+		})
+
+		test('one sync makes a placeholder between the download check and the write is never written into', async () => {
+			const { vault, store, from } = await opened()
+			// (Whole when the write asks whether to download it; a placeholder from the next question on.)
+			let asked = 0
+			setOnDemandFiles(() => ({ placeholderOf: (path: string) => (path === note && asked++ > 0 ? { size: 100 } : null), downloadNow: async () => false, markUsed: async () => {}, connected: true, events: { on: () => () => {} } }))
+			const before = vault.text(note)
+			await expect(store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])).rejects.toThrow(/isn’t on this device/)
+			expect(vault.text(note)).toBe(before)
 			await store.close(from)
 		})
 
