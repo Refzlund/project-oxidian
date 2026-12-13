@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 // Obsidian's DOM helpers (`createFragment`), for the links notice the in-place rewrite shows.
 import '../../../testing/obsidian-dom'
 import { companionPathFor, emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
+import { pdfVersionState } from '../core/remap'
 import type { Annotation, Companion } from '../core/types'
 import { corpusFile } from '../testing/corpus'
 import { FakeFile, fakeApp } from './fake-app'
@@ -84,6 +85,37 @@ describe('Apply in place', () => {
 		const { companion, pdf } = readCompanionNote(v.textOf('Paper.pdf.annotations.md')!)
 		expect(pdf).toBe('Paper.pdf')
 		expect(companion.header.crops).toEqual({ '1': [0, 0, 612, 792] })
+		// The note is new, but its remap still names the PDF replaced: a device holding that one waits for this one.
+		expect(companion.header.remaps[0]).toMatchObject({ fromSha256: await sha256Hex(bytes), sha256: await sha256Hex(output.bytes) })
+		expect(pdfVersionState(companion.header, await sha256Hex(bytes))).toBe('behind')
+	})
+
+	test('a note held for a moment is written on a later try, once', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'Paper.pdf': bytes, [companionPathFor('Paper.pdf')]: companionNote(await sha256Hex(bytes)) })
+		const process = v.app.vault.process
+		let fails = 1
+		v.app.vault.process = async (file, change) => {
+			if (fails-- > 0) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+			return process(file, change)
+		}
+		const output = await engine.rotate(bytes, [1], 90, {})
+		await applyInPlace(v.app as never, v.file('Paper.pdf') as never, bytes, { ...output, pages: 3 })
+		expect(readCompanionNote(v.textOf(companionPathFor('Paper.pdf'))!).companion.header.remaps).toHaveLength(1)
+	})
+
+	test('a note that can’t be written at all: the PDF is changed and links followed, and the error says the note wasn’t', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'Paper.pdf': bytes, [companionPathFor('Paper.pdf')]: companionNote(await sha256Hex(bytes)), 'Reading.md': '[[Paper.pdf#page=3]]' })
+		const process = v.app.vault.process
+		v.app.vault.process = async (file, change) => {
+			if (file.path === companionPathFor('Paper.pdf')) throw new Error('EPERM: operation not permitted')
+			return process(file, change)
+		}
+		const output = await engine.organise(bytes, [{ kind: 'delete', pages: [1] }], {})
+		await expect(applyInPlace(v.app as never, v.file('Paper.pdf') as never, bytes, { ...output, pages: 2 })).rejects.toThrow('its annotations note couldn’t be updated')
+		expect(v.bytesOf('Paper.pdf')).toEqual(output.bytes)
+		expect(v.textOf('Reading.md')).toBe('[[Paper.pdf#page=2]]')
 	})
 })
 

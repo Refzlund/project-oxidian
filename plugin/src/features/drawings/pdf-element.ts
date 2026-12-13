@@ -1,13 +1,12 @@
-import { findFencedBlocks } from '../pdf/core/companion'
 import { parseLinkText } from '../pdf/core/link'
-import { applyEdits, type LinkProblem, type RewriteResult, type TextEdit } from '../pdf/core/rewrite'
 import { quoteBlocks } from '../pdf/quote/footer'
 import { isPdf, isQuote, type DrawingElement, type PdfElement, type QuoteElement } from './model'
 
 /*
 	The PDF parts a drawing holds (`@oxidian/drawing` `pdf` and `quote`): what their source line says, what a
-	paste of one looks like, where they open, and how their links follow a PDF's page changes. A `pdf` element
-	is drawn as the region or page it links to (`DrawingPdf.svelte`, through `features/pdf/embed/part.ts`).
+	paste of one looks like and where they open. A `pdf` element is drawn as the region or page it links to
+	(`DrawingPdf.svelte`, through `features/pdf/embed/part.ts`); its links follow a PDF's page changes through
+	the PDF tools' drawings holder (`features/pdf/tools/link-holders.ts`).
 */
 
 /**
@@ -83,40 +82,4 @@ export function pdfPartFromPaste(text: string): PastedPdfPart | null {
 	if (!words || !/\.pdf$/i.test(block.footer.link.linkpath)) return null
 	const rows = words.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 38)), 0)
 	return { type: 'quote', text: words, link: block.footer.link.text, w: quoteWidth, h: rows * quoteLine + quoteLine + 16 }
-}
-
-/** Whether a drawing block's line is a `pdf` or `quote` element (other lines, broken ones included, aren't). */
-function isPdfPartLine(line: string): boolean {
-	if (!/\.pdf/i.test(line)) return false
-	try {
-		const value: unknown = JSON.parse(line)
-		return typeof value === 'object' && value !== null && ['pdf', 'quote'].includes((value as { type?: unknown }).type as string)
-	} catch {
-		// Not JSON: a broken line the drawing keeps as it is, never a part.
-		return false
-	}
-}
-
-/**
- * Rewrites the PDF links of `pdf` and `quote` elements in every `oxidian-drawing` block of a note (a drawing
- * note, or any note holding blocks), for the PDF tools' link following (design → When pages change, links
- * follow). Only those elements' lines are handed to `rewrite`; other lines are never touched.
- * @param rewrite - rewrites one JSON line (`core/rewrite.ts` `rewriteJsonLinks` with the PDF and its remap)
- * @returns the note's new text, the edits (offsets in `text`) and the links the notice should list (at their line)
- */
-export function rewriteDrawingPdfLinks(text: string, rewrite: (json: string) => RewriteResult): RewriteResult {
-	const edits: TextEdit[] = []
-	const problems: LinkProblem[] = []
-	for (const block of findFencedBlocks(text, 'oxidian-drawing')) {
-		let offset = block.contentFrom
-		for (const line of block.source.split('\n')) {
-			const at = offset
-			offset += line.length + 1
-			if (!isPdfPartLine(line)) continue
-			const result = rewrite(line)
-			for (const edit of result.edits) edits.push({ ...edit, from: edit.from + at, to: edit.to + at })
-			for (const problem of result.problems) problems.push({ ...problem, from: problem.from + at, to: problem.to + at })
-		}
-	}
-	return { text: applyEdits(text, edits).text, edits, problems }
 }

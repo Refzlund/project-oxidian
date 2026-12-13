@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { applyEdits, invertEdits, type LinkRemap } from '../core/rewrite'
-import { commentRanges, jsonObjects, mentionsFile, rewriteBlockLinks, rewriteBookmarks, rewriteCanvasLinks, rewriteNoteLinks, type BookmarkItem } from './link-texts'
+import { jsonObjects, mentionsFile, rewriteBlockLinks, rewriteBookmarks, rewriteCanvasLinks, rewriteNoteLinks, type BookmarkItem } from './link-texts'
 
 /** Page 2 deleted, page 3 moved to the front: old 1 → 2, 2 → gone, 3 → 1. */
 const remap: LinkRemap = { pages: [2, null, 1] }
@@ -14,11 +14,10 @@ describe('notes', () => {
 		expect(result.problems).toEqual([expect.objectContaining({ text: '[[Paper.pdf#page=2]]', status: 'deleted' })])
 	})
 
-	test('the comments system’s sections are left to its own holder', () => {
+	test('links in the comments system’s sections follow too: only their link text changes', () => {
 		const text = 'Body [[Paper.pdf#page=3]]\n<!-- oxidian-comments -->\n- [[Paper.pdf#page=3&id=h1|p. 3]] a comment\n<!-- /oxidian-comments -->\nAfter [[Paper.pdf#page=1]]'
 		const result = rewriteNoteLinks(text, isPaper, remap)
-		expect(result.text).toBe('Body [[Paper.pdf#page=1]]\n<!-- oxidian-comments -->\n- [[Paper.pdf#page=3&id=h1|p. 3]] a comment\n<!-- /oxidian-comments -->\nAfter [[Paper.pdf#page=2]]')
-		expect(commentRanges(text)).toHaveLength(1)
+		expect(result.text).toBe('Body [[Paper.pdf#page=1]]\n<!-- oxidian-comments -->\n- [[Paper.pdf#page=1&id=h1|p. 3]] a comment\n<!-- /oxidian-comments -->\nAfter [[Paper.pdf#page=2]]')
 	})
 
 	test('undo puts every link back, even after the note was edited around them', () => {

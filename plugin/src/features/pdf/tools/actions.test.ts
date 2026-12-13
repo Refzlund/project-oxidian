@@ -63,6 +63,37 @@ describe('trashing the originals after merge and split', () => {
 		expect(readCompanionNote(v.textOf(companionPathFor('Again.pdf'))!).companion.annotations.map((a) => a.page)).toEqual([2])
 	})
 
+	test('links to the whole PDF follow it into the merged file: wikilinks, embeds, Markdown links, canvas nodes, bookmarks', async () => {
+		const { bytes } = await corpusFile('text')
+		const canvas = JSON.stringify({ nodes: [{ id: 'n', type: 'file', file: 'A.pdf' }], edges: [] })
+		const bookmarks = [{ type: 'file', path: 'A.pdf', title: 'Whole' }]
+		const v = fakeApp({ 'A.pdf': bytes, 'B.pdf': bytes, 'R.md': 'See [[A.pdf]], ![[A.pdf]] and [the paper](A.pdf).', 'Board.canvas': canvas }, { bookmarks })
+		const entries = [
+			{ input: await inputOf(v.file('A.pdf'), bytes, 3), pages: [1, 2, 3] },
+			{ input: await inputOf(v.file('B.pdf'), bytes, 3), pages: [1, 2, 3] }
+		]
+		await mergeAction(v.app as never, entries as never, 'Both', true)
+		expect(v.textOf('R.md')).toBe('See [[Both.pdf]], ![[Both.pdf]] and [the paper](Both.pdf).')
+		expect(JSON.parse(v.textOf('Board.canvas')!).nodes[0]).toEqual({ id: 'n', type: 'file', file: 'Both.pdf' })
+		expect(bookmarks[0]).toEqual({ type: 'file', path: 'Both.pdf', title: 'Whole' })
+		expect(v.paths()).not.toContain('A.pdf')
+	})
+
+	test('an original whose links couldn’t all be checked stays, and the notice says so', async () => {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'A.pdf': bytes, 'R.md': '[[A.pdf#page=2]]', 'S.md': '[[A.pdf#page=1]]' })
+		const process = v.app.vault.process
+		v.app.vault.process = async (file, change) => {
+			if (file.path === 'S.md') throw new Error('EPERM: operation not permitted')
+			return process(file, change)
+		}
+		notices.length = 0
+		await mergeAction(v.app as never, [{ input: await inputOf(v.file('A.pdf'), bytes, 3), pages: [1, 2, 3] }] as never, 'Copy', true)
+		expect(v.paths()).toContain('A.pdf')
+		expect(v.textOf('R.md')).toBe('[[Copy.pdf#page=2]]')
+		expect(notices.at(-1)).toContain('A.pdf was kept')
+	})
+
 	test('a split into every page trashes the original, links following each page to its part', async () => {
 		const { bytes } = await corpusFile('text')
 		const v = fakeApp({ 'A.pdf': bytes, 'Notes/R.md': '[[A.pdf#page=3]] [[A.pdf#page=1]]' })

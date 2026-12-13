@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
+import { pdfVersionState } from '../core/remap'
 import { companionAfterRewrite, companionForCopy, companionForPages, takeCrops, withCropsKept } from './companion-ops'
 
 const facts = { sha256: 'new', size: 10, pages: 3 }
@@ -13,7 +14,7 @@ const companion = (annotations: Annotation[], pageMap = 0, sha = 'old'): Compani
 
 describe('a page tool that rewrote the original', () => {
 	test('records the remap with the new PDF, and annotations on deleted pages can’t be placed', () => {
-		const after = companionAfterRewrite(companion([mark('a', 1), mark('b', 2), mark('c', 3)]), [1, null, 2], facts, 'r1')
+		const after = companionAfterRewrite(companion([mark('a', 1), mark('b', 2), mark('c', 3)]), [1, null, 2], facts, 'old', 'r1')
 		expect(after.header).toMatchObject({ pageMap: 1, sha256: 'new', size: 10, pages: 3 })
 		expect(after.header.remaps).toEqual([{ id: 'r1', from: 0, to: 1, pages: [1, null, 2], sha256: 'new', fromSha256: 'old' }])
 		expect(after.annotations.map((a) => [a.id, a.page, a.map])).toEqual([
@@ -24,9 +25,17 @@ describe('a page tool that rewrote the original', () => {
 	})
 
 	test('a crop or a turn records a remap too, pages unchanged, so a device with the old PDF waits for the new one', () => {
-		const after = companionAfterRewrite(companion([mark('a', 2)]), [1, 2, 3], facts, 'r1')
+		const after = companionAfterRewrite(companion([mark('a', 2)]), [1, 2, 3], facts, 'old', 'r1')
 		expect(after.header.remaps[0]).toMatchObject({ pages: [1, 2, 3], fromSha256: 'old', sha256: 'new' })
 		expect(after.annotations[0]).toMatchObject({ page: 2, map: 1 })
+	})
+
+	test('the remap names the bytes replaced, even for a note made by this rewrite or naming an older PDF', () => {
+		const fresh = companionAfterRewrite(emptyCompanion(), [1, 2, 3], facts, 'replaced', 'r1')
+		expect(fresh.header.remaps[0]).toMatchObject({ fromSha256: 'replaced', sha256: 'new' })
+		expect(pdfVersionState(fresh.header, 'replaced')).toBe('behind')
+		const stale = companionAfterRewrite(companion([], 0, 'older'), [1, 2, 3], facts, 'replaced', 'r1')
+		expect(stale.header.remaps[0].fromSha256).toBe('replaced')
 	})
 })
 

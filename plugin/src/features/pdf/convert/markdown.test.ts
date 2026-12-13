@@ -365,6 +365,20 @@ describe('links', () => {
 		expect(pdfToMarkdown([{ items, links }])).toBe('Read [the docs](https://example.com/a%20b) or [mail us](mailto:us@example.com) or run this.\n')
 	})
 
+	test('text that spells an image or a link stays text: no remote picture loads, no link the allowlist never saw', () => {
+		const items = [t('See ![](https://tracker.example/p.png) and [click](https://evil.example) here.', 72, 700)]
+		const note = pdfToMarkdown([{ items }])
+		expect(note).toBe('See !\\[\\](https://tracker.example/p.png) and \\[click\\](https://evil.example) here.\n')
+		// No unescaped bracket is left to open a link or an embed.
+		expect(note.replace(/\\[[\]]/g, '')).not.toMatch(/[[\]]/)
+	})
+
+	test('a real link’s words keep their brackets escaped once', () => {
+		const items = [t('See [1] here.', 72, 700)]
+		const links = [{ rect: span(items[0], '[1]'), url: 'https://example.com/ref' }]
+		expect(pdfToMarkdown([{ items, links }])).toBe('See [\\[1\\]](https://example.com/ref) here.\n')
+	})
+
 	test('only http, https and mailto pass', () => {
 		expect(isAllowedUrl('HTTPS://example.com')).toBe(true)
 		expect(isAllowedUrl('mailto:a@b.c')).toBe(true)
