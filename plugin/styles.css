@@ -1008,6 +1008,34 @@ body:not(.is-mobile) .oxidian-format-bar {
 	cursor: default;
 }
 
+/* A host's layer under the elements (`DrawingHost.background`: a PDF's pages). The canvas is positioned too,
+   so it stays above the layer; neither gets a `z-index` or `isolation`, which would make a stacking context
+   between them and stop the elements' blends (the highlighter's) mixing with the pages. */
+.oxidian-drawing-background {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+	/* (The editor takes no text selection; a PDF's text layer does, under a tool passing presses through.) */
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.oxidian-drawing-editor.has-background > .oxidian-drawing-canvas {
+	position: relative;
+}
+
+/* A host's tool that passes presses through (selecting a PDF's text): the canvas lets them by, and so does
+   anything in it that takes presses of its own (lines' labels). */
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas,
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-canvas * {
+	pointer-events: none;
+}
+
+.oxidian-drawing-editor.is-pass-through > .oxidian-drawing-background {
+	pointer-events: auto;
+}
+
 .oxidian-drawing-editor.is-tool-hand .oxidian-drawing-canvas {
 	cursor: grab;
 }
@@ -1047,12 +1075,32 @@ body:not(.is-mobile) .oxidian-format-bar {
 	stroke-width: 12;
 }
 
-.oxidian-drawing-el .is-highlighter {
-	mix-blend-mode: multiply;
+/* The highlighter's blend follows the paper under it: `multiply` on light, `screen` on dark. Set on Obsidian's
+   theme classes, so the nearest wins: the app's (`body`), or a page's under an element (`DrawingHost.paperAt`,
+   which gives the element the class). */
+.theme-light {
+	--oxidian-highlighter-blend: multiply;
 }
 
-.theme-dark .oxidian-drawing-el .is-highlighter {
-	mix-blend-mode: screen;
+.theme-dark {
+	--oxidian-highlighter-blend: screen;
+}
+
+.oxidian-drawing-el .is-highlighter {
+	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);
+}
+
+/* Ink over a page follows the page's paper (`DrawingHost.paperAt`): the element, and the stroke being drawn,
+   get Obsidian's `theme-light` or `theme-dark` class with `oxidian-on-paper` (`paper.ts`). Obsidian 1.15 sets
+   its palette on those classes (`--color-red`, the `--color-base-*` greys, `--color-accent`), so named colours
+   follow; but it sets the text, accent and background colours on `body`, from the body's palette, so here
+   they're derived again from the element's, as Obsidian derives them. (No specificity: a theme's own
+   `.theme-dark { --text-normal: … }` still wins.) */
+:where(.oxidian-on-paper) {
+	--text-normal: var(--color-base-100);
+	--text-muted: var(--color-base-70);
+	--interactive-accent: var(--color-accent-1);
+	--background-primary: var(--color-base-00);
 }
 
 .oxidian-drawing-el.has-error > * {
@@ -2556,6 +2604,31 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	stroke: none;
 	font-family: var(--font-interface);
 	font-size: 12px;
+}
+
+/* A region of a PDF's page, until it's drawn from the PDF: a place naming what it links to. */
+.oxidian-drawing-pdf rect {
+	fill: var(--background-secondary);
+	stroke: var(--text-faint);
+	stroke-width: 1;
+}
+
+.oxidian-drawing-pdf text {
+	fill: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: 12px;
+}
+
+/* A quote: its words as a text box shows them, and its source in a muted line under them. */
+.oxidian-drawing-quote-source {
+	margin-top: 0.4em;
+	color: var(--text-muted);
+	font-family: var(--font-interface);
+	font-size: 0.75em;
+}
+
+.oxidian-drawing-quote-source::before {
+	content: "— ";
 }
 
 /* Cropping an image: the whole picture faintly behind the part kept, which is outlined with handles. */
@@ -4882,6 +4955,689 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 /* (Only a mount point: the bar inside it is placed against the drawing editor.) */
 .oxidian-drawing-table-style-host {
 	display: contents;
+}
+
+/* ──────────────────────────────
+   Comments (features/comments)
+   ──────────────────────────────
+   Pins, cards, the gutter and the comments panel. Placed by the code in the host's layers; colours are
+   the theme's, except an author's own (--oxidian-comments-author, set per element). */
+
+.oxidian-comments-gutter-cards {
+	position: relative;
+	pointer-events: none;
+	--oxidian-comments-card-width: 280px;
+}
+
+.oxidian-comments-slot {
+	position: absolute;
+	left: 0;
+	width: var(--oxidian-comments-card-width);
+	pointer-events: auto;
+}
+
+.oxidian-comments-leaders {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 1px;
+	height: 1px;
+	overflow: visible;
+}
+
+.oxidian-comments-leaders polyline {
+	fill: none;
+	stroke: var(--background-modifier-border-hover);
+	stroke-width: 1;
+}
+
+.oxidian-comments-leaders polyline.is-emphasised {
+	stroke: var(--interactive-accent);
+}
+
+/* The pin: a circle whose bottom-left corner points at the spot. */
+.oxidian-comments-pin {
+	position: absolute;
+	box-sizing: border-box;
+	min-width: 24px;
+	height: 24px;
+	padding: 0 6px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	border-radius: 12px 12px 12px 0;
+	border: 2px solid var(--background-primary);
+	background: var(--oxidian-comments-author, var(--interactive-accent));
+	color: #fff;
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+	line-height: 1;
+	box-shadow: var(--shadow-s);
+	pointer-events: auto;
+	cursor: pointer;
+	transition: transform 80ms ease-out;
+	transform-origin: bottom left;
+}
+
+/* Obsidian paints every button (`button:not(.clickable-icon)`, and its `:hover`) in the theme's button colours, which
+   beat the rule above: a pin and a cell's corner triangle would be white in light themes and #333 in dark. These
+   outrank both, so a pin is always its author's colour. */
+button.oxidian-comments-pin:not(.clickable-icon),
+button.oxidian-comments-pin:not(.clickable-icon):hover {
+	background: var(--oxidian-comments-author, var(--interactive-accent));
+	color: #fff;
+}
+
+.oxidian-comments-pin:not(.has-replies) {
+	width: 24px;
+	padding: 0;
+}
+
+.oxidian-comments-pin:hover,
+.oxidian-comments-pin.is-active {
+	transform: scale(1.12);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-comments-pin.is-resolved {
+	opacity: 0.45;
+}
+
+.oxidian-comments-pin-count {
+	font-weight: var(--font-normal);
+	opacity: 0.9;
+}
+
+/* A whole-cell comment: a triangle in the cell's top-right corner. */
+.oxidian-comments-pin.is-cell {
+	min-width: 0;
+	width: 10px;
+	height: 10px;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+	clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.oxidian-comments-unread {
+	display: inline-block;
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	border: 1.5px solid var(--background-primary);
+}
+
+.oxidian-comments-pin .oxidian-comments-unread {
+	position: absolute;
+	top: -4px;
+	right: -4px;
+}
+
+.oxidian-comments-avatar {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background: var(--oxidian-comments-author, var(--interactive-accent));
+	color: #fff;
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-comments-avatar.is-removed {
+	opacity: 0.6;
+}
+
+/* Cards: the gutter's, the pop-overs, the hover preview. A constant size whatever the zoom. */
+.oxidian-comments-card {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	width: 100%;
+	padding: 8px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	text-align: start;
+	box-shadow: var(--shadow-s);
+}
+
+button.oxidian-comments-card {
+	height: auto;
+	align-items: stretch;
+	font-weight: var(--font-normal);
+	white-space: normal;
+	cursor: pointer;
+}
+
+button.oxidian-comments-card:hover {
+	border-color: var(--background-modifier-border-hover);
+	box-shadow: var(--shadow-l);
+}
+
+/* A resolved thread's card is dimmed but stays opaque: a pop-over must not let the text under it show through. */
+.oxidian-comments-card.is-resolved > * {
+	opacity: 0.7;
+}
+
+.oxidian-comments-popover {
+	position: absolute;
+	z-index: var(--layer-popover);
+	width: 300px;
+	pointer-events: auto;
+}
+
+.oxidian-comments-popover.is-preview {
+	width: 260px;
+	pointer-events: none;
+}
+
+.oxidian-comments-popover .oxidian-comments-card,
+.oxidian-comments-thread {
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-comments-card-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.oxidian-comments-name {
+	font-weight: var(--font-semibold);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-comments-time,
+.oxidian-comments-edited,
+.oxidian-comments-replies {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+.oxidian-comments-preview-text {
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.oxidian-comments-replies {
+	display: flex;
+	gap: 6px;
+}
+
+.oxidian-comments-resolved-tag {
+	padding: 0 4px;
+	border-radius: var(--radius-s);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-comments-header {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	margin: -4px -4px 2px;
+}
+
+.oxidian-comments-header-gap {
+	flex: 1;
+}
+
+.oxidian-comments-header-title {
+	padding-inline-start: 4px;
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-comments-icon {
+	min-width: 24px;
+	height: 24px;
+	padding: 0 4px;
+	font-size: var(--font-ui-medium);
+	line-height: 1;
+}
+
+.oxidian-comments-messages {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	max-height: 50vh;
+	overflow-y: auto;
+}
+
+.oxidian-comments-message {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.oxidian-comments-message .oxidian-comments-more {
+	margin-inline-start: auto;
+	opacity: 0;
+}
+
+.oxidian-comments-message:hover .oxidian-comments-more,
+.oxidian-comments-more:focus-visible {
+	opacity: 1;
+}
+
+.oxidian-comments-message-text {
+	padding-inline-start: 26px;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.oxidian-comments-message-text > :first-child {
+	margin-top: 0;
+}
+
+.oxidian-comments-message-text > :last-child {
+	margin-bottom: 0;
+}
+
+.oxidian-comments-mention {
+	color: var(--oxidian-comments-author, var(--text-accent));
+	font-weight: var(--font-semibold);
+}
+
+.oxidian-comments-problem {
+	margin: 0;
+	color: var(--text-error);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-comments-empty {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+/* The reply box. */
+.oxidian-comments-reply {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding-top: 6px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.oxidian-comments-reply-text {
+	width: 100%;
+	min-height: 32px;
+	max-height: 160px;
+	resize: none;
+	field-sizing: content;
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-comments-reply-actions {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.oxidian-comments-send {
+	margin-inline-start: auto;
+}
+
+.oxidian-comments-text-button {
+	height: 24px;
+	padding: 0 8px;
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-comments-mentions,
+.oxidian-comments-emoji {
+	position: absolute;
+	z-index: 1;
+	left: 0;
+	right: 0;
+	top: 100%;
+	display: flex;
+	flex-direction: column;
+	max-height: 220px;
+	overflow-y: auto;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-l);
+}
+
+.oxidian-comments-mention-option {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 6px;
+	height: auto;
+	padding: 4px 6px;
+	background: none;
+	box-shadow: none;
+}
+
+.oxidian-comments-mention-option.is-active,
+.oxidian-comments-mention-option:hover {
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-comments-emoji-search {
+	width: 100%;
+	margin-bottom: 4px;
+}
+
+.oxidian-comments-emoji-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(30px, 1fr));
+}
+
+.oxidian-comments-emoji-item {
+	height: 30px;
+	padding: 0;
+	background: none;
+	box-shadow: none;
+	font-size: 18px;
+}
+
+.oxidian-comments-emoji-item:hover {
+	background: var(--background-modifier-hover);
+}
+
+/* The comments panel. */
+.oxidian-comments-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.oxidian-comments-search {
+	width: 100%;
+}
+
+.oxidian-comments-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.oxidian-comments-chip {
+	height: auto;
+	padding: 2px 8px;
+	border-radius: var(--radius-l);
+	font-size: var(--font-ui-smaller);
+}
+
+.oxidian-comments-chip.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.oxidian-comments-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.oxidian-comments-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+}
+
+.oxidian-comments-row.is-resolved,
+.oxidian-comments-row.is-detached {
+	opacity: 0.75;
+}
+
+.oxidian-comments-row-main {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+	height: auto;
+	padding: 8px 10px;
+	background: none;
+	box-shadow: none;
+	font-weight: var(--font-normal);
+	text-align: start;
+	white-space: normal;
+}
+
+.oxidian-comments-row-main:disabled {
+	cursor: default;
+}
+
+.oxidian-comments-row-actions {
+	display: flex;
+	gap: 6px;
+	padding: 0 10px 8px;
+}
+
+/* Comments on a spreadsheet's cells (sheets/comment-host.ts): pins and whole-cell triangles in a layer over
+   the cells and charts, under the frozen panes and headers (z-index 7–9); cards over the whole view. */
+.oxidian-sheet-comment-layer {
+	position: relative;
+	grid-area: 1 / 1;
+	align-self: start;
+	justify-self: start;
+	z-index: 6;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+
+/* (The layer takes no presses; its pins and whole-cell triangles take their own, as in a drawing's overlay.) */
+.oxidian-sheet-comment-layer .oxidian-comments-pin {
+	pointer-events: auto;
+}
+
+.oxidian-sheet-comments {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 0;
+	height: 0;
+}
+
+.oxidian-sheet-view.view-content {
+	position: relative;
+}
+
+/* The cards' layer over the whole view (or block). It takes no presses itself, or it would take every press,
+   wheel and hover meant for the cells and the in-place pencil under it; the pop-overs take their own. */
+.oxidian-sheet-comments-pane {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	pointer-events: none;
+}
+
+/* ──────────────────────────────
+   Comments in drawings (features/drawings/comment-host.ts)
+   ────────────────────────────── */
+
+/* The host's layer above the canvas (`DrawingHost.overlay`): fixed to the editor's box, taking no presses
+   itself; the pins and cards in it take their own. */
+.oxidian-drawing-overlay {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.oxidian-sheet-grid.is-commenting .oxidian-sheet-scroller {
+	cursor: crosshair;
+}
+
+/* In a note, a card may reach past a small embed's edges. */
+.oxidian-sheet-comments-pane.is-inline {
+	overflow: visible;
+}
+
+.oxidian-drawing-overlay .oxidian-comments-pin {
+	pointer-events: auto;
+	touch-action: none;
+}
+
+.oxidian-drawing-overlay .oxidian-comments-pin.is-dragging {
+	cursor: grabbing;
+	opacity: 0.8;
+}
+
+/* The element a hovered or open comment is on. */
+.oxidian-drawing-comment-target {
+	fill: none;
+	stroke: var(--interactive-accent);
+	stroke-width: 2;
+	vector-effect: non-scaling-stroke;
+	pointer-events: none;
+}
+
+.oxidian-drawing-editor.is-tool-comment .oxidian-drawing-canvas {
+	cursor: crosshair;
+}
+
+/* ──────────────────────────────
+   Comments in notes (features/comments/hosts)
+   ──────────────────────────────
+   The gutter's layer in the editor's (or Reading view's) scroller, placed by the host beside the text; the
+   pane layer for pop-overs; the highlight on commented text: the accent tinted, underlined in the starter's
+   colour, deeper on hover, full while the card is open. */
+
+.oxidian-comments-note-layer {
+	position: absolute;
+	top: 0;
+	height: 0;
+	z-index: 1;
+	pointer-events: none;
+}
+
+.oxidian-comments-pane-layer {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: var(--layer-popover);
+}
+
+.oxidian-comments-scroller,
+.oxidian-comments-reading {
+	position: relative;
+}
+
+.oxidian-comment-anchor {
+	--oxidian-comments-tint: 14%;
+	background-color: color-mix(in srgb, var(--interactive-accent) var(--oxidian-comments-tint), transparent);
+	text-decoration: underline;
+	text-decoration-color: var(--oxidian-comments-author, var(--interactive-accent));
+	text-decoration-thickness: 2px;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
+
+.oxidian-comment-anchor.is-hover {
+	--oxidian-comments-tint: 26%;
+}
+
+.oxidian-comment-anchor.is-open {
+	--oxidian-comments-tint: 40%;
+}
+
+.oxidian-comment-anchor.is-plain:not(.is-hover):not(.is-open) {
+	background-color: transparent;
+	text-decoration: none;
+}
+
+/* The panel's tabs: This file and Inbox. */
+.oxidian-comments-tabs {
+	display: flex;
+	gap: 4px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.oxidian-comments-tab {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: auto;
+	padding: 4px 10px;
+	border-radius: var(--radius-s) var(--radius-s) 0 0;
+	background: none;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.oxidian-comments-tab.is-active {
+	color: var(--text-normal);
+	box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+.oxidian-comments-tab-count {
+	min-width: 18px;
+	padding: 0 5px;
+	border-radius: 9px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: var(--font-ui-smaller);
+	line-height: 18px;
+	text-align: center;
+}
+
+/* An inbox row's file name, and its newest message under the first. */
+.oxidian-comments-file {
+	overflow: hidden;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oxidian-comments-latest {
+	color: var(--text-muted);
+}
+
+.oxidian-comments-note {
+	margin: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+/* Someone in the @ list who can't see the file. */
+.oxidian-comments-mention-option.is-blind {
+	color: var(--text-faint);
+}
+
+.oxidian-comments-mention-option.is-blind .oxidian-comments-avatar {
+	opacity: 0.5;
+}
+
+.oxidian-comments-mention-blind {
+	margin-inline-start: auto;
+	font-size: var(--font-ui-smaller);
+}
+
+/* A mention notice opens its thread when clicked. */
+.oxidian-comments-notice {
+	cursor: pointer;
 }
 
 /* The ⋯ beside an answer the mouse is over: opens its menu (`variables/answer-menu.ts`). Placed by its script. */

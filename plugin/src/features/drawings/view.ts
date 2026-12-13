@@ -2,7 +2,11 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
-import { drawingProperty, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
+import { DrawingCommentHost } from './comment-host'
+import { confirmChoice } from '../../shared/confirm-choice'
 import { mergeDrawings } from './merge'
 import { mountDrawing } from './mount'
 import { loadView, saveView } from './camera-store'
@@ -11,7 +15,7 @@ import { embedLink, followFrameRename, frameEmbedLink } from './host-helpers'
 import { openLink } from '../../shared/open-link'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { renderProperties } from '../../shared/properties'
-import { DrawingSession, drawingOptions, registerShortcuts } from './session.svelte'
+import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } from './session.svelte'
 import { renderDrawingText, valuesFor } from './text'
 import { createTextEditor } from './markdown-editor'
 import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
@@ -20,20 +24,32 @@ import { askMermaid, askName, askWebAddress, pickEmbedTarget, renderVaultEmbed }
 import { pickIcon } from './icon-picker'
 import { chartContextFor, findSheetChart } from './chart-host'
 
-export const drawingViewType = 'oxidian-drawing'
+import { drawingViewType } from './view-type'
+
+export { drawingViewType }
 
 export interface ViewModes {
 	/** Opens the leaf's note as Markdown, and remembers that for this leaf. */
 	openAsMarkdown(leaf: WorkspaceLeaf): void
 }
 
-/** A drawing note, shown as its drawing. The note's text stays the source: changes are written back into it. */
+/**
+ * A drawing note, shown as its drawing. The note's text stays the source: changes are written back into it.
+ *
+ * → KEY: saves and outside changes take turns (`#serial`), as in the spreadsheet view: a save never writes
+ *   over a change being read in, and a change landing during a save (another device's reply, say) is
+ *   looked at once the save is done, not skipped.
+ */
 export class DrawingView extends TextFileView {
 	#session: DrawingSession
 	#unmount: (() => void) | null = null
 	/** The note's text as last read from or written to disk; the base for merging outside changes. */
 	#onDisk = ''
 	#pending = false
+	/** The last save or outside change under way; the next one waits for it (`#serial`). */
+	#queue: Promise<unknown> = Promise.resolve()
+	/** Who follows `data` for its comments section (`comment-host.ts`). */
+	#textListeners = new Set<() => void>()
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -79,7 +95,8 @@ export class DrawingView extends TextFileView {
 				frameEmbedLink: (frame) => (this.file ? frameEmbedLink(this.app, this.file, frame) : ''),
 			frameRenamed: (from, to) => {
 				if (this.file) void followFrameRename(this.app, this.file, from, to, renameNotice)
-			}
+			},
+				...this.#commentsHost()
 			},
 			(drawing) => this.#changed(drawing)
 		)
@@ -135,6 +152,8 @@ export class DrawingView extends TextFileView {
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
+		// (Once the note is known: its comments follow the path, `comment-host.ts`.)
+		this.#textChanged()
 		this.#computeValues()
 	}
 
@@ -149,7 +168,10 @@ export class DrawingView extends TextFileView {
 		await super.onRename(file)
 		// Same drawing (undo history kept); only what shows its properties follows the new name.
 		// Obsidian calls this for every rename in the vault.
-		if (file === this.file) this.#session.path = file.path
+		if (file !== this.file) return
+		this.#session.path = file.path
+		// Its comments are the renamed note's (`comment-host.ts`).
+		this.#textChanged()
 	}
 
 	clear(): void {
@@ -157,14 +179,99 @@ export class DrawingView extends TextFileView {
 		this.#session.file = null
 		this.#session.path = null
 		this.#session.drawing = { version: 1, elements: [] }
+		this.#textChanged()
 	}
 
 	async save(clear?: boolean) {
+		await this.#serial(() => this.#write(clear))
+	}
+
+	/** Writes the text as it is now (inside `#serial`). */
+	async #write(clear?: boolean) {
 		// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 		const written = this.data
 		await super.save(clear)
 		this.#onDisk = written
 		this.#pending = this.data !== written
+	}
+
+	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
+	cannotWriteComments(): string | null {
+		if (!this.file) return 'This drawing is no longer open'
+		// `writeDrawingNote` drops everything after an unclosed block, the comments section with it.
+		if (findDrawingBlocks(this.data)[0]?.closed === false) return unclosedBlockReason('drawing')
+		// (Any other unclosed fence: a section written after it would be part of the code, read by nobody.)
+		if (endsInsideCodeFence(this.data)) return unclosedFenceReason
+		return null
+	}
+
+	/**
+	 * @description Writes comments into the note, in turn with saves and outside changes (`#serial`): unsaved
+	 *   drawing changes are saved first, on their own, then the section edits (worked out against the text as it
+	 *   is then) as a save of their own. With `block` (a pin added or taken away), that drawing change and the
+	 *   section edits go out in one save instead.
+	 * @param section - the section edits for the text they're applied to
+	 * @param block - changes the drawing (through the editor, so it's an undo step there)
+	 * @throws when comments can't be written here now (`cannotWriteComments`), or the save fails
+	 */
+	writeComments(section: (text: string) => readonly Edit[], block?: () => void): Promise<void> {
+		return this.#serial(async () => {
+			const reason = this.cannotWriteComments()
+			if (reason) throw new Error(reason)
+			if (block) block()
+			else if (this.#pending) await this.#write()
+			const edits = section(this.data)
+			if (!edits.length && !block) return
+			this.data = applyEdits(this.data, edits)
+			this.#pending = true
+			this.#textChanged()
+			await this.#write()
+		})
+	}
+
+	/** The comments host this view gives its drawing (`DrawingHost.overlay` and `.comments`), when comments are on. */
+	#commentsHost(): Pick<DrawingHost, 'overlay' | 'comments'> {
+		const ui = this.plugin.comments
+		if (!ui) return {}
+		const comments = new DrawingCommentHost({
+			ui,
+			owner: this.leaf,
+			// The note shown (none before Obsidian has read it, or after it is let go), following renames.
+			path: () => this.#session.path ?? '',
+			session: () => this.#session,
+			confirm: (message, action) => confirmChoice(this.app, { title: 'Delete comment pin', message, confirm: action }),
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			writer: {
+				text: () => this.data ?? '',
+				cannotWrite: () => this.cannotWriteComments(),
+				write: (section, block) => this.writeComments(section, block),
+				onText: (changed) => {
+					this.#textListeners.add(changed)
+					return () => this.#textListeners.delete(changed)
+				}
+			}
+		})
+		return { overlay: comments, comments }
+	}
+
+	/** `data` changed, or the note it is (another one, or renamed): what follows its comments section reads it again. */
+	#textChanged() {
+		for (const changed of [...this.#textListeners]) changed()
+	}
+
+	/**
+	 * Runs `task` after the save or outside change under way, so they never overlap: a save during
+	 * `#outsideChange`'s read would write over the change being read, and its base for merging would be
+	 * wrong. Returns the task's own outcome.
+	 */
+	#serial(task: () => Promise<void>): Promise<void> {
+		const run = this.#queue.then(task)
+		// The next task waits for this one either way; a failure reaches this task's caller through `run`.
+		this.#queue = run.then(
+			() => undefined,
+			() => undefined
+		)
+		return run
 	}
 
 	onPaneMenu(menu: Menu, source: string) {
@@ -180,6 +287,7 @@ export class DrawingView extends TextFileView {
 
 	#changed(drawing: ParsedDrawing) {
 		this.data = writeDrawingNote(this.data, drawing)
+		this.#textChanged()
 		this.#pending = true
 		this.requestSave()
 		this.#computeValues()
@@ -191,13 +299,17 @@ export class DrawingView extends TextFileView {
 	 * the two drawings are merged element by element, so neither side's work is lost.
 	 */
 	onModify(file: TFile) {
-		const internal = this as unknown as { saving?: boolean }
-		if (internal.saving || !this.file || file.path !== this.file.path) return
-		void this.#outsideChange(file)
+		if (!this.file || file.path !== this.file.path) return
+		// Also our own save's write, and a change landing while we save: looked at once the save is done (our
+		// own then matches `#onDisk`). Skipping them during a save lost the other device's change until the next.
+		this.#serial(() => this.#outsideChange(file)).catch((error: unknown) => console.error(`[Oxidian] Drawing: could not read ${file.path} after it changed`, error))
 	}
 
 	async #outsideChange(file: TFile) {
+		if (this.file?.path !== file.path) return
 		const text = await this.app.vault.read(file)
+		// The pane may have moved to another note while reading.
+		if (this.file?.path !== file.path) return
 		if (text === this.data || text === this.#onDisk) return
 		;(this as unknown as { lastSavedData?: string }).lastSavedData = text
 		const ours = readDrawingNote(this.data).drawing
@@ -215,6 +327,7 @@ export class DrawingView extends TextFileView {
 			this.requestSave()
 		}
 		this.#onDisk = text
+		this.#textChanged()
 		// Only frontmatter or text around the drawing changed (such as the saved `variables`): the drawing,
 		// and its undo history, stay as they are.
 		if (!same(next, ours)) this.#session.drawing = next

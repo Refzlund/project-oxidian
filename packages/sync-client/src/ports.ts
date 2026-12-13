@@ -125,8 +125,13 @@ export interface Ports {
 	 * only read.
 	 */
 	adoptFrom?: LocalStore;
-	/** Display name and colour for cursors. */
+	/**
+	 * Display name and colour for cursors. The colour is also the person's on the server (servers 0.1.32+), sent on
+	 * each connect and by `SyncEngine.setColor`.
+	 */
 	presence?: { name: string; color: string };
+	/** This device's Oxidian build (the plugin's manifest version), reported at each sign-in. */
+	build?: string;
 	/** For tests: chunk sizes. */
 	chunking?: { min: number; avg: number; max: number };
 }

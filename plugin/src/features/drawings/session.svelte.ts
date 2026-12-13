@@ -2,6 +2,9 @@ import type { Modifier, Scope } from 'obsidian'
 import type { SavedView } from './camera-store'
 import type { SyncNotice } from '../../shared/sync-notice'
 import type { ParsedDrawing } from './format'
+import type { CommentElement, DrawingElement } from './model'
+import type { PinSpot, PlacedPin } from './comment-pins'
+import type { ClipboardComments } from './edit'
 import type { DrawingValues } from './values'
 import type { TextEditor, TextEditorOptions } from './markdown-editor'
 import type { NoteDataContext } from '../charts/note-data'
@@ -85,6 +88,176 @@ export interface DrawingHost {
 	moveToNote?(): void
 	/** Ends editing in place (embeds and blocks). */
 	done?(): void
+
+	/*
+		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →
+		Pages under the drawing editor). A drawing's own hosts give none of these, and the editor is then
+		exactly the drawing editor.
+
+		→ GOTCHA: the editor stops every key that reaches it, but modifiers alone and keys typed into a field
+		  inside it (`fields.ts`). A host's own keys (a PDF's Z, a held Q, 1–6) are heard in the capture phase
+		  on an element around the editor, or through an Obsidian `Scope`, not by a listener that waits for
+		  them to bubble up. Its keys that pick its tools go in `HostTool.key` instead.
+	*/
+
+	/** A layer the host draws under the elements, moving with the camera (a PDF's pages). */
+	background?: DrawingBackground
+	/** Tools the host adds to the toolbar (a PDF's text tools, clear area, redact, region, zoom to area). */
+	hostTools?: HostTool[]
+	/** Built-in tools the host leaves out of the toolbar and keys (e.g. 'frame', 'mindmap', 'table', 'chart', 'plot'). */
+	hiddenTools?: string[]
+	/**
+	 * The paper under a world point: 'light', 'dark', or null where there is none (the app's theme applies).
+	 * Each element takes its named colours and the highlighter's blend from the paper under its centre. Asked
+	 * while the elements are drawn, so `$state` it reads draws them again when it changes.
+	 */
+	paperAt?(x: number, y: number): 'light' | 'dark' | null
+	/**
+	 * A new element was made by the editor; the host may return it with fields added (a PDF stamps its page).
+	 * It must keep the element's id and kind. Asked as each is made: a shape or line on the press that starts
+	 * it (so it may still be dropped, a click too short for a line), a stroke when the pen lifts, texts,
+	 * images, icons, ideas, pastes and duplicates as they're added. Not for the pieces the eraser leaves of a
+	 * stroke, which keep the stroke's fields.
+	 */
+	created?(el: DrawingElement): DrawingElement
+	/**
+	 * Things outside the elements that arrows may attach to (a PDF's highlights): id → world box. An arrow
+	 * stores `start`/`end: { id }` as for shapes, and its end stays on that box's outline. Asked whenever
+	 * arrows are routed, so `$state` it reads routes them again when it changes.
+	 *
+	 * → GOTCHA: every one, on pages drawn or not. An arrow whose end isn't among them lets go at the next
+	 *   change, and is saved that way, as an arrow does from a deleted shape.
+	 */
+	attachTargets?(): { id: string; x: number; y: number; w: number; h: number }[]
+
+	/**
+	 * A layer the host draws ABOVE the canvas, fixed to the editor's box (not moving with the camera): what
+	 * stays a constant size on screen, such as comment pins and their cards, or a PDF's comment gutter. Only
+	 * in the editor (pictures have none). Optional: without it the editor is as it was.
+	 */
+	overlay?: DrawingOverlay
+	/**
+	 * The drawing's comments (`comment-host.ts`): the Comment tool (Q), Shift+C, pins kept through copies and
+	 * pastes. Without it there is no Comment tool, and copies leave pins behind.
+	 */
+	comments?: DrawingComments
+}
+
+/** A host's layer above the canvas (`DrawingHost.overlay`). */
+export interface DrawingOverlay {
+	/**
+	 * Called once with a div over the whole editor, above the canvas, fixed to the editor's box: its top-left
+	 * is the canvas's, so a world point is at `world * zoom + (camera.x, camera.y)` in it. It takes no presses
+	 * itself (`pointer-events: none`); what the host puts in it takes its own.
+	 */
+	mount(el: HTMLElement): void
+	unmount(): void
+}
+
+/** What the editor tells a host's comments, and asks of them (`DrawingHost.comments`). */
+export interface DrawingComments {
+	/**
+	 * The pins as the editor draws them now (live through a drag), and the camera: called when either changes,
+	 * from when the editor knows its size.
+	 */
+	view(pins: readonly PlacedPin[], camera: DrawingCamera): void
+	/** The Comment tool's click: a new thread on `spot` (world), whose card opens at `screen` (overlay pixels). */
+	place(spot: PinSpot, screen: { x: number; y: number }): void
+	/** Shift+C: hides or shows comments in this pane. */
+	toggle(): void
+	/** Delete or Backspace with nothing selected: deletes the pin under the pointer, asking first when its thread has messages. True when there was one. */
+	deleteHovered(): boolean
+	/** The threads anchored in the file now (pins of this drawing and anything else in its text). */
+	anchored(): ReadonlySet<string>
+	/** These threads' lines as the comments section has them, for the clipboard. */
+	linesOf(threads: readonly string[]): string[]
+	/** Whether threads can be written now (not refused by the file or the build gate): copies take pins along only then. */
+	writable(): boolean
+	/** The file a cut is recorded as coming from. */
+	readonly path: string
+	/**
+	 * Pins were added by a duplicate or a paste: writes their threads' lines (after the pins, saved first).
+	 * `threads`: old → new id of threads copied; `kept`: threads moved as they are (a cut's first paste);
+	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
+	 */
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	/**
+	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
+	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
+	 */
+	travelled(gone: readonly string[], back: readonly string[]): void
+}
+
+/** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */
+export interface PinEditing {
+	/** The spot a point in the overlay (pixels) is over: the element there, or the canvas (`canvas`). */
+	spotAt(screen: { x: number; y: number }, canvas: boolean): PinSpot
+	/** Adds a pin (a thread created, or placed again). */
+	add(pin: CommentElement): void
+	/** Moves a thread's pins to a new spot (dragged and dropped). */
+	move(thread: string, spot: PinSpot): void
+	/** Takes away a thread's pins (the thread deleted, or its pin alone). */
+	remove(thread: string): void
+}
+
+/** What a copy puts on the clipboard beside its elements (`edit.ts`), re-exported for hosts. */
+export type { ClipboardComments }
+
+/** Where the editor's camera is: world to screen is `screen = world * zoom + (x, y)`, in CSS pixels of the editor. */
+export interface DrawingCamera {
+	x: number
+	y: number
+	zoom: number
+}
+
+/** A host's layer under the elements (`DrawingHost.background`). */
+export interface DrawingBackground {
+	/**
+	 * Called once with a div placed behind the canvas, filling the editor. Presses reach it only while a
+	 * `passThrough` host tool is active (fingers then don't pinch or pan); the canvas is on top of it
+	 * otherwise. It's in the canvas's stacking context, so the elements' blends (the highlighter's) mix with
+	 * what's drawn in it. The session's `fitBox`, `setCamera`, `setTool` and `select` are set by then.
+	 */
+	mount(el: HTMLElement): void
+	/**
+	 * The camera moved or the editor resized. World to screen: screen = world * zoom + (x, y). First called
+	 * once the editor knows its size.
+	 *
+	 * → GOTCHA: moving the camera from here (a fit that follows resizes) calls it again: do it only when
+	 *   `size` changed, or it never settles.
+	 */
+	view(camera: { x: number; y: number; zoom: number }, size: { width: number; height: number }): void
+	unmount(): void
+}
+
+/** A tool a host adds to the editor (`DrawingHost.hostTools`). */
+export interface HostTool {
+	/** Its id: never one of the editor's own tools (`tools.ts`). */
+	id: string
+	/** Obsidian icon id. */
+	icon: string
+	label: string
+	/** A bare key that picks it; must not clash with the editor's own tool keys (checked by a test, `clashingKeys`). */
+	key?: string
+	/** The toolbar group it joins ('pointer' | 'pen' | 'text' | 'shapes'), or its own button when missing. */
+	group?: string
+	/**
+	 * While active, presses go through the canvas to the background layer (native text selection); the wheel
+	 * still pans and zooms. Picking it leaves no element selected, and select all is the background's.
+	 */
+	passThrough?: boolean
+	/** CSS cursor over the canvas while active. */
+	cursor?: string
+	/**
+	 * Pointer handlers, in world coordinates, while this tool is active (not called when passThrough). `down`
+	 * starts a press (the middle button and two fingers still pan and zoom, a finger pans once palm rejection
+	 * has seen a pen, and a pen's eraser end still erases); `move` and `up` follow that press only.
+	 */
+	down?(p: { x: number; y: number }, e: PointerEvent): void
+	move?(p: { x: number; y: number }, e: PointerEvent): void
+	up?(p: { x: number; y: number }, e: PointerEvent): void
+	/** The press `down` began was taken back without an `up` (a second finger, a long-press menu, the system). */
+	cancel?(): void
 }
 
 export interface DrawingOptions {
@@ -100,6 +273,8 @@ export interface DrawingOptions {
 	textStyles: boolean
 	/** What new mind maps start with (the settings' mind map defaults). */
 	mapDefaults: MapDefaults
+	/** The Comments setting: off, no Comment tool, no Shift+C (and the comments UI draws no pins). */
+	comments: boolean
 	/** The person's own brushes, offered in the pen's style menu (`brushes.ts`). */
 	brushes: SavedBrush[]
 }
@@ -109,9 +284,11 @@ export function drawingOptions(data: {
 	drawings: Pick<DrawingsSettings, 'grid' | 'gridSize' | 'palmRejection' | 'shapeSnap'> & Partial<DrawingsSettings>
 	wysiwyg: { formatBarHover: boolean; formatBarActive: boolean }
 	textStyles: { enabled: boolean }
+	comments?: { enabled: boolean }
 }): DrawingOptions {
 	const { grid, gridSize, palmRejection, shapeSnap } = data.drawings
-	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), brushes: data.drawings.brushes ?? [] }
+	const comments = data.comments?.enabled ?? true
+	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), comments, brushes: data.drawings.brushes ?? [] }
 }
 
 /** New mind maps' look and one-colour colour from the drawing settings; the built-in ones for anything unset. */
@@ -184,7 +361,7 @@ export class DrawingSession {
 	pendingFrame: string | null = $state(null)
 	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
-	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, brushes: [] })
+	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true, brushes: [] })
 
 	/**
 	 * Set by the editor: handles a shortcut Obsidian would otherwise take (Ctrl+D deletes a paragraph,
@@ -193,6 +370,32 @@ export class DrawingSession {
 	handleShortcut: ((key: string, shift: boolean) => boolean) | null = null
 	/** Set by the editor: ends any text being typed, so it's part of the drawing before the host saves. */
 	finishTyping: (() => void) | null = null
+
+	/*
+		The editor's view and tools, for a host that drives them (a PDF's zoom to area, page buttons and text
+		tools). Each function is set by the editor while it's shown, as `handleShortcut` is, and null otherwise.
+	*/
+
+	/**
+	 * Set by the editor: fits a world box into view, centred, with room for the controls and `padding` more
+	 * screen pixels on each side, zooming in up to the editor's largest zoom (800%). Before the editor knows
+	 * its size, the fit waits for it, and then replaces the view `loadView` would restore.
+	 */
+	fitBox: ((box: { x: number; y: number; w: number; h: number }, padding?: number) => void) | null = null
+	/** Set by the editor: moves the view (zoom kept within the editor's 10–800%); waits for its size as `fitBox` does. */
+	setCamera: ((camera: DrawingCamera) => void) | null = null
+	/** Where the editor's camera is now, followed while it's shown; read-only (move it with `setCamera`). */
+	camera: DrawingCamera = $state.raw({ x: 0, y: 0, zoom: 1 })
+	/** Set by the editor: picks a tool, built-in (`tools.ts`) or the host's own, as its button would. */
+	setTool: ((id: string) => void) | null = null
+	/** The tool in use, followed while the editor is shown; read-only (pick one with `setTool`). */
+	activeTool: string = $state('select')
+	/** Set by the editor: selects these elements (ids that aren't elements are left out). */
+	select: ((ids: string[]) => void) | null = null
+	/** Set by the editor: changes comment pins, each one undo step (`DrawingComments`). */
+	pins: PinEditing | null = null
+	/** The element a hovered or open comment is on: the editor outlines it. Set by the host's comments. */
+	commentTarget: string | null = $state(null)
 
 	constructor(
 		public host: DrawingHost,

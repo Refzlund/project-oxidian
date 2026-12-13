@@ -6,6 +6,10 @@
 	shifts formulas like Sheets does (`=A1*2` copied one row down becomes `=A2*2`). What reaches the
 	system clipboard is only text and an HTML table (see `clipboard.ts`); this is the richer copy kept
 	beside it, used when the clipboard still holds the same text.
+
+	→ KEY: pasted comments are COPIES on new threads (`copyThread`), one per target cell, so pasting one
+	  cell over a range gives each target its own conversation, as Google Sheets does. Without `copyThread`
+	  no comments are pasted. A cut moves cells (`move.ts`) and keeps its threads.
 */
 
 import { formatCell, type CellPosition, type CellRange } from './address'
@@ -14,6 +18,7 @@ import { emphasisOf, wrapInEmphasis } from './emphasis'
 import { bareEqualsAsText, unwrapEmphasis } from './engine/input'
 import { shiftFormula } from './engine/refs'
 import type { CellData, Spreadsheet } from './model'
+import { copiedComments, type CopyThread } from './comment-cells'
 
 /** Cells copied from a sheet. */
 export interface CopiedCells {
@@ -65,8 +70,9 @@ export type PasteMode = 'all' | 'values' | 'formats'
 /**
  * Pastes copied cells with their top-left cell at `at`. With `area` a whole multiple of the copied size,
  * the copy repeats to fill it, each repeat's formulas shifted to its own place.
+ * @param copyThread - makes each copied comment's new thread (a full paste only); absent, no comments are pasted
  */
-export function pasteCopied(spreadsheet: Spreadsheet, copied: CopiedCells, sheetId: string, at: CellPosition, mode: PasteMode = 'all', area?: CellRange): Spreadsheet {
+export function pasteCopied(spreadsheet: Spreadsheet, copied: CopiedCells, sheetId: string, at: CellPosition, mode: PasteMode = 'all', area?: CellRange, copyThread?: CopyThread): Spreadsheet {
 	const height = copied.rows.length
 	const width = copied.rows[0]?.length ?? 0
 	if (!height || !width) return spreadsheet
@@ -87,7 +93,8 @@ export function pasteCopied(spreadsheet: Spreadsheet, copied: CopiedCells, sheet
 					if (mode === 'values') return { input: copied.values[r][c] }
 					const look: BlockCell = { style: cell?.style ?? {}, format: cell?.format ?? null }
 					if (mode === 'formats') return look
-					return { ...look, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol) }
+					const comments = copyThread && copiedComments(cell?.comments, copyThread)
+					return { ...look, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol), ...(comments && { comments }) }
 				})
 			})
 			out = mode === 'formats' ? pasteLooks(out, sheetId, place, block, copied.rows) : pasteBlock(out, sheetId, place, block)
@@ -152,15 +159,17 @@ export function transposeRows<T>(rows: readonly (readonly T[])[], blank: T): T[]
  *   cells right of A1 still reads two cells left of itself wherever it lands.
  *
  * @param at - Where the transposed block's top-left cell goes.
+ * @param copyThread - makes each copied comment's new thread; absent, no comments are pasted
  * @returns The cells to paste and the merges to make, placed at `at`.
  */
-export function transposeCopied(copied: CopiedCells, at: CellPosition): { block: BlockCell[][]; merges: CellRange[] } {
+export function transposeCopied(copied: CopiedCells, at: CellPosition, copyThread?: CopyThread): { block: BlockCell[][]; merges: CellRange[] } {
 	const block = copied.rows.map((row, r) =>
 		row.map((cell, c): BlockCell => {
 			// Row r, column c lands at row at.row + c, column at.col + r.
 			const dRow = at.row + c - (copied.range.start.row + (copied.sourceRows?.[r] ?? r))
 			const dCol = at.col + r - (copied.range.start.col + c)
-			return { style: cell?.style ?? {}, format: cell?.format ?? null, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol) }
+			const comments = copyThread && copiedComments(cell?.comments, copyThread)
+			return { style: cell?.style ?? {}, format: cell?.format ?? null, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol), ...(comments && { comments }) }
 		})
 	)
 	const merges = copied.merges.map((m) => ({ start: { row: at.row + m.start.col, col: at.col + m.start.row }, end: { row: at.row + m.end.col, col: at.col + m.end.row } }))

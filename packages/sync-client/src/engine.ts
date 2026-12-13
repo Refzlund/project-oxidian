@@ -4,7 +4,7 @@ import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/path
 import { Api } from './api';
 import { diskState, syncBlob, uploadTogether } from './blob-sync';
 import { Connection } from './connection';
-import { classify, ConflictCapError, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
+import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { NoteDocs, type LiveNote } from './live-notes';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
@@ -38,6 +38,11 @@ const PLACEHOLDER_DELETES = 'placeholder-move-deletes';
 const TRASH = '.trash/';
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
 const NOTE_HEADS_SERVER = '0.1.29';
+/**
+ * The first server that keeps each person's sync colour. Not 0.1.30, where it was written: 0.1.31 was released
+ * (setup onboarding) without it, so only 0.1.32 and later have `people/color`.
+ */
+const PERSON_COLOR_SERVER = '0.1.32';
 /** Store key: how many days unused before a file on demand goes back to a placeholder (0: never). Per device. */
 const DEMAND_DAYS = 'device-demand-days';
 /** Store key: the device id whose join choices (`Ports.joinChoices`) are in place; until then each start applies them. */
@@ -132,10 +137,15 @@ export class SyncEngine {
 	private lastProblem = '';
 	/** Server changes that failed to apply for a reason other than the network or limits, tried again each pass. */
 	private readonly retryRemote = new Map<string, string>();
+	/** Moves queued and not done yet, per destination (a folder's ends in `/`): see `placeholderMayChange`. */
+	private readonly movesTo = new Map<string, number>();
+	/** Passes clearing unused files (`evictIdle`) queued or running. */
+	private evictions = 0;
 
 	constructor(private readonly ports: Ports) {
 		const clock = ports.clock ?? realClock;
-		this.api = new Api(ports.fetch, ports.device, ports.keys, clock.now);
+		this.api = new Api(ports.fetch, ports.device, ports.keys, clock.now, ports.build);
+		this.color = ports.presence?.color ?? null;
 		this.tree = new TreeStore(ports.store, (ports.clock ?? realClock).now);
 		this.conn = new Connection(this.api, ports.socket, clock, {
 			message: (msg) => {
@@ -147,6 +157,7 @@ export class SyncEngine {
 					if (msg.notices?.length) this.showNotices(msg.notices);
 					this.notes.batches = !!msg.version && !olderVersion(msg.version, '0.1.17');
 					this.serverVersion = msg.version ?? null;
+					this.sendColor();
 					this.notes.reopenAll();
 					this.notes.welcomed(msg.mark ?? 0);
 					if (msg.head > this.position) this.pull();
@@ -450,6 +461,34 @@ export class SyncEngine {
 	/** The server's release, from its welcome (null until then, and from servers before 0.1.17). */
 	serverVersion: string | null = null;
 
+	/** This person's sync colour, as the setting holds it now (null: none to send). */
+	private color: string | null = null;
+
+	/**
+	 * The person's sync colour setting changed: the server gets it now when connected, otherwise at the next
+	 * connect. Cursors keep the colour sync started with.
+	 */
+	setColor(color: string): void {
+		if (color === this.color) return;
+		this.color = color;
+		this.sendColor();
+	}
+
+	/**
+	 * Sends the sync colour to a server that keeps it (each welcome, and each change): the server writes only a
+	 * colour that differs, so sending on every connect costs a request, not a write. A setting that isn't
+	 * `#rrggbb` (a hand-edited settings file) isn't sent: the server would refuse it.
+	 */
+	private sendColor(): void {
+		const color = this.color;
+		const serverKeepsColors = !!this.serverVersion && !olderVersion(this.serverVersion, PERSON_COLOR_SERVER);
+		if (!color || !/^#[0-9a-fA-F]{6}$/.test(color) || !this.conn.connected || !serverKeepsColors) return;
+		this.api.setColor(color).catch((e: unknown) => {
+			// REPORT: others keep seeing the colour worked out from the id; the next connect sends it again.
+			if (!transient(e)) this.events.emit('error', { message: `sending the sync colour: ${e instanceof Error ? e.message : String(e)}` });
+		});
+	}
+
 	/**
 	 * A folder renamed in the vault: one commit moves the person's Private marks on it (the `folder` op, first) and
 	 * renames the synced files inside, so they never sit outside their mark. Commits past the batch limit follow
@@ -461,7 +500,7 @@ export class SyncEngine {
 	 * anything at the new place, so the files there arrive already covered by their mark.
 	 */
 	folderRenamed(from: string, to: string): void {
-		this.enqueue(async () => {
+		this.enqueueMove(`${to}/`, async () => {
 			await this.ports.store.set(FOLDER_MOVES, [...(await this.folderMoves()), { from, to }]);
 			const prefix = from + '/';
 			// `rec` null: a file this device doesn't keep, renamed on the server only.
@@ -547,7 +586,7 @@ export class SyncEngine {
 
 	/** A rename seen by the vault: sent as a rename, so the file keeps its id, history and sharing. */
 	fileRenamed(from: string, to: string): void {
-		this.enqueue(async () => {
+		this.enqueueMove(to, async () => {
 			const rec = this.tree.get(from);
 			// Already moved with its folder (see folderRenamed).
 			if (!rec && this.tree.get(to) && !(await this.ports.fs.stat(from))) return;
@@ -1120,6 +1159,18 @@ export class SyncEngine {
 		return rec?.placeholder ? { size: rec.placeholder.size } : null;
 	}
 
+	/**
+	 * Whether `placeholderOf(path)` may still turn non-null through work queued now, so the record can't be
+	 * trusted yet: a move to the path (a file or folder renamed in the vault: the record follows when the queue
+	 * gets to it) or a pass clearing unused files. Otherwise the record is the answer, and nothing needs to wait
+	 * behind the queue (uploads, downloads) to know it.
+	 */
+	placeholderMayChange(path: string): boolean {
+		if (this.evictions > 0) return true;
+		for (const to of this.movesTo.keys()) if (to.endsWith('/') ? path.startsWith(to) : path === to) return true;
+		return false;
+	}
+
 	private quietDays: number = LIMITS.demandDays;
 
 	/** How many days unused before a file on demand goes back to a placeholder on this device (0: never). */
@@ -1416,6 +1467,7 @@ export class SyncEngine {
 	 * Returns how many were cleared. Runs in the engine's queue.
 	 */
 	evictIdle(idleMs: number): Promise<number> {
+		this.evictions++;
 		return new Promise((resolve) => {
 			this.enqueue(async () => {
 				let cleared = 0;
@@ -1438,6 +1490,8 @@ export class SyncEngine {
 					await this.ports.store.set(USED, used);
 				} catch (e) {
 					this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
+				} finally {
+					this.evictions--;
 				}
 				resolve(cleared);
 			});
@@ -1469,6 +1523,15 @@ export class SyncEngine {
 	private async diskHashIs(path: string, hash: string): Promise<boolean> {
 		const disk = await diskState(this.ctx, path, undefined);
 		return disk.exists && disk.hash === hash;
+	}
+
+	/**
+	 * Whether sync sends this path to the server (it will register it, if it hasn't yet): false for a file in a
+	 * git repository, a per-device file, an excluded one, and this device's own files. Asked by what must know
+	 * whether another device can ever have the file (the comments build gate).
+	 */
+	willSync(path: string): boolean {
+		return willSync(this.ctx, path);
 	}
 
 	/** The server's id for a synced file on this device, or null. */
@@ -1645,6 +1708,20 @@ export class SyncEngine {
 				if (!this.queued) this.drainAgain();
 				this.status();
 			});
+	}
+
+	/** Queues a move to `to` (a folder's ends in `/`), listed as pending there until it has run (`placeholderMayChange`). */
+	private enqueueMove(to: string, task: () => Promise<void>): void {
+		this.movesTo.set(to, (this.movesTo.get(to) ?? 0) + 1);
+		this.enqueue(async () => {
+			try {
+				await task();
+			} finally {
+				const left = (this.movesTo.get(to) ?? 1) - 1;
+				if (left > 0) this.movesTo.set(to, left);
+				else this.movesTo.delete(to);
+			}
+		});
 	}
 
 	private drainAgain(): void {

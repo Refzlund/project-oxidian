@@ -47,10 +47,18 @@
         "@oxidian/metadata": "workspace:*",
       },
     },
+    "packages/comments": {
+      "name": "@oxidian/comments",
+      "version": "0.1.0",
+      "devDependencies": {
+        "yjs": "^13.6.33",
+      },
+    },
     "packages/content": {
       "name": "@oxidian/content",
       "version": "0.1.0",
       "dependencies": {
+        "@oxidian/comments": "workspace:*",
         "@oxidian/protocol": "workspace:*",
       },
     },
@@ -117,11 +125,12 @@
     },
     "plugin": {
       "name": "@oxidian/plugin",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@formulajs/formulajs": "^4.6.1",
         "@oxidian/access": "workspace:*",
         "@oxidian/calendar": "workspace:*",
+        "@oxidian/comments": "workspace:*",
         "@oxidian/content": "workspace:*",
         "@oxidian/drawing": "workspace:*",
         "@oxidian/filters": "workspace:*",
@@ -376,6 +385,8 @@
     "@oxidian/app": ["@oxidian/app@workspace:app"],
 
     "@oxidian/calendar": ["@oxidian/calendar@workspace:packages/calendar"],
+
+    "@oxidian/comments": ["@oxidian/comments@workspace:packages/comments"],
 
     "@oxidian/content": ["@oxidian/content@workspace:packages/content"],
 

@@ -61,7 +61,7 @@ const applied = (note: string, edits: { from: number; to: number; insert: string
 describe('a cell’s content', () => {
 	test('emphasis and the mark around all of it are read apart from the text', () => {
 		const c = readCell('<o-3>~~**1234.5**~~</o-3>', rules('o-3: red; fill yellow'))
-		expect(c).toEqual({ inner: '1234.5', bold: true, italic: false, strike: true, highlight: false, style: { color: 'red', cell: { fill: 'yellow' } } })
+		expect(c).toEqual({ inner: '1234.5', bold: true, italic: false, strike: true, highlight: false, style: { color: 'red', cell: { fill: 'yellow' } }, anchors: [] })
 	})
 
 	test('a mark on part of the content is content, and `**a** and **b**` is not one bold stretch', () => {
@@ -73,13 +73,33 @@ describe('a cell’s content', () => {
 
 	test('written back: emphasis as Markdown, the look as a mark, none for no look', () => {
 		const w = writer(rules())
-		expect(writeCell({ inner: 'x', bold: true, italic: true, strike: true, highlight: true, style: {} }, w.markersFor)).toBe('==~~***x***~~==')
-		expect(writeCell({ inner: 'x', bold: false, italic: false, strike: false, highlight: false, style: { cell: {} } }, w.markersFor)).toBe('x')
-		expect(writeCell({ inner: '', bold: true, italic: false, strike: false, highlight: false, style: { cell: { fill: 'red' } } }, w.markersFor)).toBe('<o-1></o-1>')
+		expect(writeCell({ inner: 'x', bold: true, italic: true, strike: true, highlight: true, style: {}, anchors: [] }, w.markersFor)).toBe('==~~***x***~~==')
+		expect(writeCell({ inner: 'x', bold: false, italic: false, strike: false, highlight: false, style: { cell: {} }, anchors: [] }, w.markersFor)).toBe('x')
+		expect(writeCell({ inner: '', bold: true, italic: false, strike: false, highlight: false, style: { cell: { fill: 'red' } }, anchors: [] }, w.markersFor)).toBe('<o-1></o-1>')
+	})
+
+	test('comment anchors around all of it are kept apart, inside or outside the mark, and written back outermost', () => {
+		const A = 'k3a9x2m1'
+		const B = 'zz00aa11'
+		const outside = readCell(`<oc-${A}><o-3>**12**</o-3></oc-${A}>`, rules('o-3: red'))
+		expect(outside).toMatchObject({ inner: '12', bold: true, style: { color: 'red' }, anchors: [A] })
+		const inside = readCell(`<oc-${A}><o-3><oc-${B}>12</oc-${B}></o-3></oc-${A}>`, rules('o-3: red'))
+		expect(inside).toMatchObject({ inner: '12', style: { color: 'red' }, anchors: [A, B] })
+		expect(writeCell(inside, writer(rules('o-3: red')).markersFor)).toBe(`<oc-${A}><oc-${B}><o-3>12</o-3></oc-${B}></oc-${A}>`)
+		// An anchor on part of the content is content.
+		expect(readCell(`<oc-${A}>a</oc-${A}> b`, rules())).toMatchObject({ inner: `<oc-${A}>a</oc-${A}> b`, anchors: [] })
 	})
 })
 
 describe('styling cells', () => {
+	test('a commented cell keeps its comment anchor through a restyle, outside the new mark', () => {
+		const A = 'k3a9x2m1'
+		const { note, table: t } = table([['a', 'b'], [`<oc-${A}>1</oc-${A}>`, '2']])
+		const w = writer(rules())
+		const edits = restyleCells(t, { minRow: 1, maxRow: 1, minCol: 0, maxCol: 0 }, (c) => setLook(c, 'fill', 'red'), rules(), w.markersFor)
+		expect(applied(note, edits).split('\n')[2]).toBe(`| <oc-${A}><o-1>1</o-1></oc-${A}> | 2 |`)
+	})
+
 	test('bold on a selection goes into the Markdown; cells already the same aren’t touched', () => {
 		const { note, table: t } = table([['a', 'b'], ['**1**', '2']])
 		const w = writer(rules())

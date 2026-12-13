@@ -8,6 +8,7 @@
 	as its own rendered HTML (`cm-html-embed`), which Oxidian can't style. Marks aren't HTML to the writer,
 	so this wraps the parser's `token`: when an opening `<o-N>` has just switched it into HTML, it's switched
 	back to Markdown and the tag becomes one `oxidian-mark` token. (Closing tags never start HTML there.)
+	Comment anchors (`<oc-k3a9x2m1>`) are treated the same way.
 
 	→ KEY: only the token that STARTED HTML at a mark tag is changed; HTML that was already open (a mark
 	  inside a `<span>`) is left as Obsidian reads it.
@@ -32,7 +33,8 @@ export interface TokenStream {
 	match(pattern: RegExp, consume?: boolean): unknown
 }
 
-const markTag = /^<o-\d{1,6}>/
+/** An opening tag of either family (a mark or a comment anchor, see `mark-tags.ts`): both are Oxidian's, not HTML. */
+const markTag = /^<(?:o-\d{1,6}|oc-[a-z0-9]{8})>/
 
 /** The classes HTML gave the tag, which it no longer is. */
 const htmlClasses = new Set(['tag', 'bracket', 'hmd-html-begin', 'tagName'])

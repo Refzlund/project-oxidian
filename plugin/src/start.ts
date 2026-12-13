@@ -11,6 +11,8 @@
 import { registerAutoScroll } from './features/auto-scroll'
 import { registerCalendar } from './features/calendar'
 import { registerCharts } from './features/charts'
+import { registerComments } from './features/comments'
+import { registerNoteComments } from './features/comments/hosts/register-notes'
 import { registerDrawings } from './features/drawings'
 import { registerFormatting } from './features/formatting'
 import { registerImageBar } from './features/image-bar'
@@ -35,7 +37,7 @@ const pictureSizeVar = '--oxidian-picture-size'
  * @description Loads the settings and starts every feature on `plugin`. Everything it starts is undone when
  *   Obsidian unloads the plugin: the features through what they register, and the settings, property editors and
  *   CSS variables through the clean-up registered first (so it runs last, after the features are gone).
- * @param plugin - the plugin Obsidian loaded; its `settings`, `maths`, `sync` and `updates` are set here
+ * @param plugin - the plugin Obsidian loaded; its `settings`, `maths`, `sync`, `comments` and `updates` are set here
  */
 export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	plugin.settings = new SettingsStore(plugin)
@@ -65,6 +67,8 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	registerSheets(plugin, variables)
 	registerAutoScroll(plugin)
 	plugin.sync = registerSync(plugin)
+	plugin.comments = registerComments(plugin)
+	registerNoteComments(plugin)
 	plugin.updates = registerUpdates(plugin)
 	plugin.registerInterval(window.setInterval(sweepPropertyEditors, 2 * 60 * 1000))
 

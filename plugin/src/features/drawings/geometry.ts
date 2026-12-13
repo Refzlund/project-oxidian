@@ -1,4 +1,4 @@
-import { hasWords, isAttachable, isBox, isPath, isStroke, type DrawingElement, type PathElement } from './model'
+import { hasWords, isAttachable, isBox, isComment, isPath, isStroke, type BoxElement, type DrawingElement, type PathElement } from './model'
 
 export interface Point {
 	x: number
@@ -150,8 +150,8 @@ export function hits(el: DrawingElement, p: Point, tolerance = 6): boolean {
 		for (let i = 1; i < points.length; i++) if (distanceToSegment(p, points[i - 1], points[i]) <= reach) return true
 		return false
 	}
-	// (Text, images, icons, charts, plots and embeds are picked anywhere on them, not by an outline they don't draw.)
-	if (el.type === 'text' || el.type === 'image' || el.type === 'icon' || el.type === 'chart' || el.type === 'plot' || el.type === 'embed') return insideShape(el, p) || nearOutline(el, p, tolerance)
+	// (Text, images, icons, charts, plots, embeds and PDF parts are picked anywhere on them, not by an outline they don't draw.)
+	if (el.type === 'text' || el.type === 'image' || el.type === 'icon' || el.type === 'chart' || el.type === 'plot' || el.type === 'embed' || el.type === 'pdf' || el.type === 'quote') return insideShape(el, p) || nearOutline(el, p, tolerance)
 	if (el.type === 'frame') {
 		// A frame is picked by its outline or its name above it, so clicks inside reach what's in it.
 		const q = local(el, p)
@@ -192,6 +192,22 @@ export function outlinedShapeAround(elements: readonly DrawingElement[], p: Poin
 export function squareFrom(start: Point, end: Point): Rect {
 	const side = Math.max(Math.abs(end.x - start.x), Math.abs(end.y - start.y))
 	return { x: end.x < start.x ? start.x - side : start.x, y: end.y < start.y ? start.y - side : start.y, w: side, h: side }
+}
+
+/**
+ * A thing beside the elements that arrows attach to (`DrawingHost.attachTargets`, a PDF's highlight), as the
+ * box an arrow's end meets: a rectangle, never drawn, picked or saved.
+ */
+export function targetShape(target: { id: string; x: number; y: number; w: number; h: number }): BoxElement {
+	return { id: target.id, type: 'rectangle', x: target.x, y: target.y, w: target.w, h: target.h }
+}
+
+/**
+ * What an arrow's end can be over (for `attachableAt`): the host's things as boxes, below the elements, so
+ * a shape drawn over a highlight is what the end meets there. The elements alone without any.
+ */
+export function withTargetsBelow(elements: readonly DrawingElement[], targets: readonly { id: string; x: number; y: number; w: number; h: number }[] | undefined): readonly DrawingElement[] {
+	return targets?.length ? [...targets.map(targetShape), ...elements] : elements
 }
 
 /** The topmost shape an arrow end at `p` attaches to. */
@@ -321,8 +337,12 @@ export function resizeBox(box: Rect & { angle?: number }, handle: Handle, p: Poi
 	return { ...next, x: next.x + fixedScreen.x - moved.x, y: next.y + fixedScreen.y - moved.y }
 }
 
-/** An element stretched from its box to `to`: boxes take the new box, paths and strokes scale their points. */
+/**
+ * An element stretched from its box to `to`: boxes take the new box, paths and strokes scale their points.
+ * A comment pin, which has no size and no points, only moves to the box's corner.
+ */
 export function fitTo<T extends DrawingElement>(el: T, to: Rect): T {
+	if (isComment(el)) return { ...el, x: to.x, y: to.y }
 	if (isBox(el)) return { ...el, ...to }
 	const sx = el.w ? to.w / el.w : 1
 	const sy = el.h ? to.h / el.h : 1

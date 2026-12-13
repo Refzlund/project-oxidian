@@ -65,8 +65,17 @@ export const CancelInviteRequest = v.object({ code: v.pipe(v.string(), v.minLeng
 export const SessionRequest = v.object({
 	deviceId: id,
 	at: count,
-	signature: b64
+	signature: b64,
+	/**
+	 * This device's build: Oxidian's version (its manifest's) for a full device, the companion app's own for a
+	 * widget key. Stored per device (0.1.32+; older servers drop it). Any short text is taken, so an odd build
+	 * never stops a sign-in; one that isn't `major.minor.patch` counts as older than every build (see `buildAtLeast`).
+	 */
+	build: v.optional(v.pipe(v.string(), v.maxLength(40)))
 });
+
+/** The caller's own sync colour, as their "Cursor colour" setting holds it (0.1.32+). */
+export const ColorRequest = v.object({ color: v.pipe(v.string(), v.regex(/^#[0-9a-fA-F]{6}$/)) });
 
 export const MissingRequest = v.object({
 	hashes: v.pipe(v.array(hash), v.maxLength(LIMITS.missingBatch))

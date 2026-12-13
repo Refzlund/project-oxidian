@@ -22,6 +22,13 @@ describe('new mind maps take their look from the settings', () => {
 	})
 })
 
+describe('the Comments setting', () => {
+	test('off, a drawing offers no Comment tool and no Shift+C (mutant: comments always offered)', () => {
+		expect(drawingOptions({ ...defaultSettings, comments: { ...defaultSettings.comments, enabled: false } }).comments).toBe(false)
+		expect(drawingOptions({ ...defaultSettings, comments: { ...defaultSettings.comments, enabled: true } }).comments).toBe(true)
+	})
+})
+
 describe('saved brushes reach the drawings from the settings', () => {
 	const brush: SavedBrush = { id: 'b1', name: 'Ink', brush: 'pencil', widthBy: ['nib'], size: 6, stroke: 'red/60' }
 

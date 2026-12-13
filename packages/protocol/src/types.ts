@@ -166,6 +166,11 @@ export interface Person {
 	name: string;
 	admin: boolean;
 	removed: boolean;
+	/**
+	 * Their sync colour (`#rrggbb`), set by their own devices from the "Cursor colour" setting (0.1.32+). Absent
+	 * until one of their devices has sent it, and from older servers: then a colour is worked out from the id.
+	 */
+	color?: string;
 }
 
 export interface Device {
@@ -179,6 +184,27 @@ export interface Device {
 	folders?: string[];
 	/** When the device last signed in (ms); absent until it signs in on a server that records it. */
 	lastSeen?: number;
+	/**
+	 * The build it reported when it last signed in (`SessionRequest.build`): Oxidian's version for a full device,
+	 * the companion app's own for a widget key. Absent until it signs in on a server that records it (0.1.32+).
+	 */
+	build?: string;
+}
+
+/**
+ * Whether the devices that sync one file are on a given build or later (`GET files/<id>/builds`, 0.1.32+), so a
+ * device writes something new into the file only when every other one keeps it. Counts only, never which devices:
+ * a reader isn't shown other people's devices.
+ */
+export interface FileBuilds {
+	/**
+	 * The devices counted: every full device, not removed, of each person who may read the file now or once a
+	 * sharing wait ends; and, when the request names a companion build, the widget keys among them whose folders
+	 * hold the file.
+	 */
+	devices: number;
+	/** How many of them last reported an older build, or none at all (see `buildAtLeast`). */
+	behind: number;
 }
 
 /**

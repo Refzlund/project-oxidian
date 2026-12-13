@@ -1,4 +1,4 @@
-import { drawingVersion, emptyDrawing, hasWords, isChart, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
+import { drawingVersion, emptyDrawing, hasWords, isChart, isComment, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
 
 // (Where they were first: the plugin's imports of them from here still work.)
 export { hasWords, splitOwnRules, withoutFormatting } from './model';
@@ -179,11 +179,12 @@ export function chartWords(el: DrawingElement): string {
 /**
  * The text section's entries in reading order: each text, and each chart's title and description (so
  * search finds charts too). Only the section reads charts: Variables still scans texts alone
- * (`orderedTexts`), since a chart's title is plain words, never a calculation.
+ * (`orderedTexts`), since a chart's title is plain words, never a calculation. Pins are left out: their
+ * threads' messages stay out of the note's generated text (`Comments (design).md` → Search).
  */
 export function sectionTexts(drawing: Drawing): string[] {
 	const words = new Map(drawing.elements.filter(isChart).map((el) => [el.id, chartWords(el)]));
-	const entries = drawing.elements.filter((el) => (isChart(el) ? words.get(el.id) !== '' : hasWords(el.text)));
+	const entries = drawing.elements.filter((el) => !isComment(el) && (isChart(el) ? words.get(el.id) !== '' : hasWords(el.text)));
 	return readingOrder(entries).map((el) => (isChart(el) ? words.get(el.id)! : (el.text as string)));
 }
 

@@ -36,6 +36,14 @@ describe.skipIf(!hasRealParser)("marks with Obsidian's own Markdown parser", () 
 		expect(formattingOf(state, 0, state.doc.length).native.bold).toEqual([{ from: 11, openTo: 13, closeFrom: 14, to: 16 }])
 	})
 
+	test('a comment anchor is a tag like a mark: `<oc-x>**b**</oc-x>` reads as Markdown', () => {
+		const state = realEditorState('a <oc-k3a9x2m1>**b**</oc-k3a9x2m1> c', [], true)
+		const t = tokens(state)
+		expect(t).toContain('<oc-k3a9x2m1>:oxidian-mark')
+		expect(t.some((x) => x.startsWith('b:') && x.includes('strong'))).toBe(true)
+		expect(formattingOf(state, 0, state.doc.length).anchors.map((s) => [s.thread, s.from, s.to])).toEqual([['k3a9x2m1', 2, 34]])
+	})
+
 	test('a line that starts with a mark, and the lines after it, read as Markdown', () => {
 		const state = realEditorState('<o-1>*whole* line</o-1>\n# Heading\n- item', [], true)
 		const t = tokens(state)
@@ -134,6 +142,14 @@ describe.skipIf(!hasRealOverlay)("marks with Obsidian's parser under an overlay,
 		expect(t.some((x) => x.includes('html'))).toBe(false)
 		expect(formattingOf(state, 0, state.doc.length).native.bold).toEqual([{ from: 11, openTo: 13, closeFrom: 14, to: 16 }])
 		expect(t.some((x) => x.startsWith('red:') && x.includes('overlay'))).toBe(true)
+	})
+
+	test('a comment anchor reads as a tag too, Markdown inside it as Markdown', () => {
+		const state = realOverlayEditorState('a <oc-k3a9x2m1>**b**</oc-k3a9x2m1> c')
+		const t = tokens(state)
+		expect(t.filter((x) => x.includes('oxidian-mark')).map((x) => x.split(':')[0]).join('')).toBe('<oc-k3a9x2m1>')
+		expect(t.some((x) => x.includes('html'))).toBe(false)
+		expect(formattingOf(state, 0, state.doc.length).native.bold).toEqual([{ from: 15, openTo: 17, closeFrom: 18, to: 20 }])
 	})
 
 	test('the lines after a mark read as Markdown', () => {

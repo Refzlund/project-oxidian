@@ -596,3 +596,40 @@ describe('clearing', () => {
 		expect(laptop.fs.text('Lib/Draft.md')).toBe('original\nedited on the phone\n');
 	});
 });
+
+/**
+ * What a writer asks before writing a file on disk without waiting behind the whole queue (comments): the record
+ * (`placeholderOf`), and whether queued work may still change it (`placeholderMayChange`).
+ */
+describe('whether a placeholder record may still change', () => {
+	test('a move queued to a path (file or folder) says so until it has run, and only for that path', async () => {
+		laptop.fs.put('Lib/Ask/a.md', '---\nk: a\n---\nbody of a\n');
+		laptop.fs.put('Lib/Ask/b.md', '---\nk: b\n---\nbody of b\n');
+		await world.settle();
+		expect(placeholder('Lib/Ask/a.md')).not.toBeNull();
+		expect(phone.engine.placeholderMayChange('Lib/Ask/a.md')).toBe(false);
+
+		await phone.fs.rename('Lib/Ask/a.md', 'Lib/Ask/a moved.md');
+		phone.engine.fileRenamed('Lib/Ask/a.md', 'Lib/Ask/a moved.md');
+		await phone.fs.rename('Lib/Ask/b.md', 'Lib/Asked/b.md');
+		phone.engine.folderRenamed('Lib/Ask', 'Lib/Asked');
+		// Asked before the queue has got to either: the record doesn't know the new paths yet.
+		expect(placeholder('Lib/Ask/a moved.md')).toBeNull();
+		expect(phone.engine.placeholderMayChange('Lib/Ask/a moved.md')).toBe(true);
+		expect(phone.engine.placeholderMayChange('Lib/Asked/b.md')).toBe(true);
+		expect(phone.engine.placeholderMayChange('Lib/Other.md')).toBe(false);
+		expect(phone.engine.placeholderMayChange('Lib/Asked other.md')).toBe(false);
+
+		await world.settle();
+		expect(placeholder('Lib/Ask/a moved.md')).not.toBeNull();
+		expect(phone.engine.placeholderMayChange('Lib/Ask/a moved.md')).toBe(false);
+		expect(phone.engine.placeholderMayChange('Lib/Asked/b.md')).toBe(false);
+	});
+
+	test('a pass clearing unused files says so for every path while it is queued', async () => {
+		const clearing = phone.engine.evictIdle(60 * 60 * 1000);
+		expect(phone.engine.placeholderMayChange('Lib/Anything.md')).toBe(true);
+		await clearing;
+		expect(phone.engine.placeholderMayChange('Lib/Anything.md')).toBe(false);
+	});
+});

@@ -17,6 +17,7 @@
 	  that has only `Plugin`, `Notice`, `apiVersion` and `requireApiVersion`, and fails the build otherwise.
 */
 import { apiVersion, Notice, Plugin, requireApiVersion } from 'obsidian'
+import type { CommentsUI } from './features/comments'
 import type { MathHost } from './features/math/engines/host'
 import type { SyncController } from './features/sync'
 import type { Updates } from './features/updates'
@@ -28,6 +29,8 @@ export default class OxidianPlugin extends Plugin {
 	declare settings: SettingsStore
 	sync!: SyncController
 	updates!: Updates
+	/** What comment hosts (notes, drawings, sheets, PDFs) call: `features/comments`. */
+	comments!: CommentsUI
 	/** Runs mathjs and nerdamer jobs off the main thread (`features/math`). */
 	maths!: MathHost
 

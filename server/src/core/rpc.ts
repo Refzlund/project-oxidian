@@ -22,6 +22,8 @@ export const RPC_METHODS = [
 	'seeNotices',
 	'requireAdmin',
 	'listPeople',
+	'setColor',
+	'fileBuilds',
 	'revokeDevice',
 	'removePerson',
 	'missing',

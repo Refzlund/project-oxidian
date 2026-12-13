@@ -13,6 +13,7 @@ import {
 	SyncError,
 	toBase64,
 	type CommitOp,
+	type FileBuilds,
 	type InviteKind,
 	type JoinFolders,
 	type JoinInfo,
@@ -555,9 +556,36 @@ export class VaultCore {
 		return d && !d.revoked ? { publicKey: d.public_key, personId: d.person_id } : null;
 	}
 
-	/** After the Worker checked a session's signature: the device is seen now (shown in settings). */
-	signedIn(deviceId: string): void {
-		this.people.seen(deviceId);
+	/**
+	 * After the Worker checked a session's signature: the device is seen now (shown in settings), with the build it
+	 * reported (`SessionRequest.build`).
+	 */
+	signedIn(deviceId: string, build: string | null = null): void {
+		this.people.seen(deviceId, build);
+	}
+
+	/** The caller's own sync colour, which everyone then sees with their name (comment authors). */
+	setColor(p: Principal, color: string): void {
+		this.people.setColor(this.people.authorize(p).person, color);
+	}
+
+	/**
+	 * @description How many devices sync a file, and how many of them are on an older build than `min` (or never
+	 *   said). The devices are those of everyone who may read the file now or once a sharing wait ends, so someone
+	 *   about to get it counts too. A device that keeps the file on demand, or one that hasn't connected in a long
+	 *   time, still counts: it may fetch the file and merge into it later.
+	 * @param p - the caller, who must be able to read the file
+	 * @param fileId - the file
+	 * @param min - the oldest Oxidian build that qualifies
+	 * @param companion - the oldest companion app build that qualifies; absent leaves the phone apps' widget keys
+	 *   out (their edits are made by the server)
+	 * @throws not-found for a file the caller can't see, or one that's deleted
+	 */
+	fileBuilds(p: Principal, fileId: string, min: string, companion?: string): FileBuilds {
+		const reader = this.people.authorize(p);
+		const row = getFile(this.sql, fileId);
+		if (!row || row.deleted || this.sharing.level(reader, row) === 'hidden') throw new SyncError('not-found');
+		return this.people.builds(this.sharing.readers(row), row.path, min, companion);
 	}
 
 	/** A widget app's limited key may only use its own calls (see rpc.ts); this refuses it everything else. */

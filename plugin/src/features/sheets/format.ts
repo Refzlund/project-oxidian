@@ -24,7 +24,7 @@
 
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
 import { escapeTableCell } from './clipboard'
-import { chartDefinitionOf, emptySpreadsheet, isSheetPlot, plotDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { chartDefinitionOf, emptySpreadsheet, isSheetPlot, plotDefinition, withoutEmptyComments, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
 
 export const sheetLanguage = 'oxidian-sheet'
@@ -229,7 +229,7 @@ export function parseSheet(source: string): Spreadsheet {
  * The block's content, deterministic for a given spreadsheet: the header, the sheets by `order`, the
  * named ranges by name, the charts by sheet then id, the cells by sheet, row and column, and the broken
  * lines last as they were. Cells with nothing but an address (no input, style, format or other field)
- * are left out.
+ * are left out, and so is an empty `comments` list.
  */
 export function serializeSheet(spreadsheet: Spreadsheet): string {
 	const sheets = sortSheets(spreadsheet.sheets)
@@ -247,6 +247,7 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 	for (const chart of charts) lines.push(isSheetPlot(chart) ? plotLine(chart) : line(chart, chartKeys))
 
 	const cells = spreadsheet.cells
+		.map(withoutEmptyComments)
 		.filter(hasContent)
 		.map((cell) => ({ cell, at: parseCell(cell.cell) }))
 		.sort(
@@ -282,7 +283,7 @@ function plotLine(chart: SheetChartData & { definition: SheetPlotDefinition }): 
 	const { chart: id, sheet, definition, ...rest } = chart
 	return line({ plot: id, on: sheet, ...rest, source: definition.plot }, plotKeys)
 }
-const cellKeys = ['sheet', 'cell', 'input', 'format', 'style']
+const cellKeys = ['sheet', 'cell', 'input', 'format', 'style', 'comments']
 
 /** One block line: the object as JSON with its known keys first, in `keys` order. */
 function line(value: object, keys: readonly string[]): string {

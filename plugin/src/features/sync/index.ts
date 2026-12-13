@@ -52,7 +52,8 @@ export class SyncController {
 	state: SyncState = 'off'
 	private store: (LocalStore & { close(): Promise<void> }) | null = null
 	private readonly listeners = new Set<() => void>()
-	private readonly bindings: EditorBindings
+	/** The editors bound to their notes' Yjs documents (comments write through them: `writeUntracked`). */
+	readonly bindings: EditorBindings
 	private readonly status: SyncStatusBar
 	private offEngine: (() => void)[] = []
 	private pluginSync: PluginSync | null = null
@@ -130,6 +131,19 @@ export class SyncController {
 		plugin.registerInterval(window.setInterval(() => void this.engine?.syncNow(), RESCAN_MS))
 		// The status bar says how far a long sync got (the first upload of a vault can take a while).
 		plugin.registerInterval(window.setInterval(() => this.showProgress(), 1000))
+		// The sync colour is the person's on the server too (comment authors see it). Sent once the colour picker
+		// settles, not for each step of a drag; the engine skips a colour it already has.
+		let colorTimer: number | null = null
+		plugin.register(
+			plugin.settings.onChange(() => {
+				if (colorTimer !== null) window.clearTimeout(colorTimer)
+				colorTimer = window.setTimeout(() => {
+					colorTimer = null
+					this.engine?.setColor(plugin.settings.data.sync.color)
+				}, 1000)
+			})
+		)
+		plugin.register(() => colorTimer !== null && window.clearTimeout(colorTimer))
 		plugin.registerObsidianProtocolHandler('oxidian-invite', (params) => {
 			openSettings(this.plugin)
 			new Notice(`Oxidian invite for vault "${params.vault}": finish joining in Oxidian's settings → Sync.`)
@@ -195,6 +209,7 @@ export class SyncController {
 			keys: keysFrom(state.keys),
 			fetch: (input, init) => fetch(input, init),
 			socket: (url) => new WebSocket(url) as unknown as SocketLike,
+			build: this.plugin.manifest.version,
 			...(shared ? { adoptFrom: shared } : {})
 		})
 		this.engine = engine
@@ -624,6 +639,16 @@ export class SyncController {
 		} catch {
 			return null
 		}
+	}
+
+	/**
+	 * This device's person, as comments write it (`by`, `name`): the sync person id and the name others see on the
+	 * cursor. Null when this device hasn't joined a vault (comments are then written as `local`).
+	 */
+	identity(): { personId: string; name: string } | null {
+		const state = this.device
+		if (!state) return null
+		return { personId: state.device.personId, name: this.plugin.settings.data.sync.displayName || state.deviceName }
 	}
 
 	/** What sync is doing now, or null when it's off. */

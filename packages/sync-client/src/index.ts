@@ -6,6 +6,7 @@ export { generateKeys, keysFrom, type StoredKeys } from './keys';
 export { MemoryFs, MemoryStore } from './memory';
 export { plan, brakeTripped, type DiskState, type Step } from './planner';
 export { REMOTE, type LiveNote } from './live-notes';
+export { willSync, type PathScope } from './context';
 export type { EngineEvents } from './events';
 export type { SyncProgress } from './progress';
 export type { TreeRecord } from './tree';

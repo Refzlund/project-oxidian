@@ -11,7 +11,7 @@ import { Menu, Notice } from 'obsidian'
 import { titleWithShortcut } from '../drawings/menu-shortcut'
 import { flashFillColumn } from './flash-fill-command'
 import { fillSeriesAsked } from './series-modal'
-import { columnName } from './address'
+import { columnName, type CellPosition } from './address'
 import {
 	addTab,
 	clearSelection,
@@ -115,8 +115,15 @@ async function copyToClipboard(session: SheetSession, clipboard: ClipboardAccess
 /** Plural helper: `1 row`, `3 rows`. */
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+/** Where the menu was opened, for its comment items: the cell, and the point in it (null: no point, as from Shift+F10). */
+export interface MenuSpot {
+	at: CellPosition
+	/** From the cell's (its merge's) top-left corner. */
+	inCell: { x: number; y: number } | null
+}
+
 /** The menu for the selected cells (right-click, long-press, Shift+F10). */
-export function cellMenu(session: SheetSession, clipboard: ClipboardAccess): Menu {
+export function cellMenu(session: SheetSession, clipboard: ClipboardAccess, spot?: MenuSpot): Menu {
 	const menu = new Menu()
 	const rows = selectedLines(session, 'row')
 	const cols = selectedLines(session, 'col')
@@ -139,6 +146,19 @@ export function cellMenu(session: SheetSession, clipboard: ClipboardAccess): Men
 	item('Paste formatting only', 'lucide-paintbrush', () => void pasteFromClipboard(session, clipboard, 'formats'), 'clipboard')
 	item('Paste transposed', 'lucide-arrow-down-up', () => void pasteTransposedFromClipboard(session, clipboard), 'clipboard')
 	item('Paint format', 'lucide-paintbrush-vertical', () => toggleFormatPainter(session, false, true), 'clipboard')
+
+	const comments = session.commenting
+	if (comments && spot) {
+		const inCell = spot.inCell
+		if (inCell) item('Comment', 'lucide-message-square-plus', () => comments.commentAt(spot.at, inCell), 'comment')
+		menu.addItem((i) =>
+			i
+				.setTitle(titleWithShortcut('Comment on cell', ['Shift', 'F2']))
+				.setIcon('lucide-message-square')
+				.setSection('comment')
+				.onClick(() => comments.commentAt(spot.at, null))
+		)
+	}
 
 	item(`Insert ${count(rows.count, 'row')} above`, 'lucide-between-horizontal-start', () => insertRows(session, 'above'), 'insert')
 	item(`Insert ${count(rows.count, 'row')} below`, 'lucide-between-horizontal-end', () => insertRows(session, 'below'), 'insert')

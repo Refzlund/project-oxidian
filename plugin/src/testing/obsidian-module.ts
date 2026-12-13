@@ -38,7 +38,10 @@ mock.module('obsidian', () => ({
 	finishRenderMath: async () => {},
 	FuzzySuggestModal: Inert,
 	getFrontMatterInfo: () => ({ exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 }),
+	getIcon: () => null,
+	getIconIds: () => [],
 	getLinkpath: (linktext: string) => linktext,
+	Keymap: { isModEvent: () => false },
 	loadMathJax: async () => {},
 	MarkdownRenderChild: Inert,
 	MarkdownRenderer: {},
@@ -57,6 +60,7 @@ mock.module('obsidian', () => ({
 	Setting: Inert,
 	setIcon: () => {},
 	stringifyYaml: (value: unknown) => JSON.stringify(value),
+	SuggestModal: Inert,
 	TextFileView: Inert,
 	TFile: Inert,
 	TFolder: Inert

@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { matchLines, splitLines } from '@oxidian/content';
 
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
@@ -160,8 +161,85 @@ export function changeBetween(from: string, to: string): { at: number; remove: n
 	return { at: start, remove: from.length - start - end, insert: to.slice(start, to.length - end) };
 }
 
-/** Applies a whole-text change (from the disk, say) to a note's segments as small edits. */
+/** One replacement in a text: `remove` characters at `at` become `insert`. */
+export interface TextChange {
+	at: number;
+	remove: number;
+	insert: string;
+}
+
+/**
+ * How many line edits (a changed line is two: out and in) the line diff may cost before a whole-text change
+ * falls back to one replacement. The diff keeps an array of 2 × this numbers per edit, so this bounds it to
+ * about 8 MB; a write that changes more than about 500 separate lines gets the single replacement.
+ */
+const MAX_LINE_EDITS = 1000;
+
+/**
+ * The changes that turn `from` into `to`: one per changed run of lines (by a longest common subsequence of
+ * lines), each trimmed to the characters that differ. Ordered by position, in offsets of `from`, and
+ * non-overlapping. Empty when the texts are equal; a single replacement when the lines differ too much to diff
+ * cheaply.
+ *
+ * → KEY: a whole-file writer that changed two distant places must not replace everything between them, or a
+ *   concurrent edit by another device in that stretch is lost or duplicated when the updates meet.
+ */
+export function changesBetween(from: string, to: string): TextChange[] {
+	const whole = changeBetween(from, to);
+	if (!whole) return [];
+
+	// Line-diff only the stretch that differs, widened to whole lines (both ends lie in common text).
+	// → GOTCHA: lastIndexOf treats a negative position as 0, so it would find a newline at 0 for a change at 0.
+	const start = whole.at === 0 ? 0 : from.lastIndexOf('\n', whole.at - 1) + 1;
+	const removedEnd = whole.at + whole.remove;
+	const atLineStart = removedEnd === 0 || removedEnd === from.length || from[removedEnd - 1] === '\n';
+	const nextNewline = from.indexOf('\n', removedEnd);
+	const endFrom = atLineStart ? removedEnd : nextNewline === -1 ? from.length : nextNewline + 1;
+	const endTo = to.length - (from.length - endFrom);
+	const oldLines = splitLines(from.slice(start, endFrom));
+	const newLines = splitLines(to.slice(start, endTo));
+	const matched = matchLines(oldLines, newLines, MAX_LINE_EDITS);
+	if (!matched) return [whole];
+
+	const changes: TextChange[] = [];
+	let i = 0;
+	let j = 0;
+	let offset = start;
+	while (i < oldLines.length || j < newLines.length) {
+		if (i < oldLines.length && matched[i] === j) {
+			offset += oldLines[i].length;
+			i++;
+			j++;
+			continue;
+		}
+		let nextI = i;
+		while (nextI < oldLines.length && matched[nextI] === -1) nextI++;
+		const nextJ = nextI < oldLines.length ? matched[nextI] : newLines.length;
+		const oldRun = oldLines.slice(i, nextI).join('');
+		const c = changeBetween(oldRun, newLines.slice(j, nextJ).join(''));
+		if (c) changes.push({ at: offset + c.at, remove: c.remove, insert: c.insert });
+		offset += oldRun.length;
+		i = nextI;
+		j = nextJ;
+	}
+	return changes;
+}
+
+/**
+ * Applies a whole-text change (from the disk, say) to a note's segments as small edits: one per changed run of
+ * lines, all in one transaction per segment document, with `origin`.
+ */
 export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown): void {
-	const c = changeBetween(joinTexts(texts), to);
-	if (c) applyChange(texts, c.at, c.at + c.remove, c.insert, origin);
+	const changes = changesBetween(joinTexts(texts), to);
+	if (!changes.length) return;
+	// Last first, so each change's offsets still hold when it applies.
+	const applyAll = () => {
+		for (let k = changes.length - 1; k >= 0; k--) {
+			const c = changes[k];
+			applyChange(texts, c.at, c.at + c.remove, c.insert, origin);
+		}
+	};
+	// Nested, so the per-segment transactions applyChange opens join one per document.
+	const docs = [...new Set(texts.map((t) => t.doc!))];
+	docs.reduceRight<() => void>((inner, doc) => () => doc.transact(inner, origin), applyAll)();
 }
