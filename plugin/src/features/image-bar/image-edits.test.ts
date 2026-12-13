@@ -18,7 +18,7 @@ mock.module('obsidian', () => ({
 
 const { FakeView, editorState } = await import('../formatting/test-editor')
 const { markNotation, formatSectionExtension } = await import('../formatting/format-section')
-const { editCaption, imageTargetAt, leaveCaption, removeCaption, setImageLook } = await import('./image-edits')
+const { editCaption, imageTargetAt, leaveCaption, removeCaption, setImageLook, setReferenceShape } = await import('./image-edits')
 
 const section = (...rules: string[]) => `\n\n<!-- oxidian-format\n${rules.join('\n')}\n-->`
 
@@ -154,5 +154,32 @@ describe('captions', () => {
 		expect(leaveCaption(asView(view(doc, 3)))).toBe(false)
 		const red = '![[cell.png]]\n<o-1>Red</o-1>' + section('o-1: red')
 		expect(leaveCaption(asView(view(red, red.indexOf('Red'))))).toBe(false)
+	})
+})
+
+describe('a referenced picture’s shape', () => {
+	const referenceAt = (v: InstanceType<typeof FakeView>) => {
+		const at = v.state.doc.toString().indexOf('{{')
+		const found = imageTargetAt(v.state, at, at)
+		if (!found) throw new Error('no picture there')
+		return found
+	}
+
+	test('is written into the reference, replacing the one it had and keeping its size', () => {
+		const v = view('# {{Picture|200|Square}} Malte', 0)
+		setReferenceShape(asView(v), referenceAt(v), 'circle')
+		expect(v.state.doc.toString()).toBe('# {{Picture|200|circle}} Malte')
+	})
+
+	test('none takes it out, so the property’s Picture Style shows', () => {
+		const v = view('{{Picture|round|200}}', 0)
+		setReferenceShape(asView(v), referenceAt(v), undefined)
+		expect(v.state.doc.toString()).toBe('{{Picture|200}}')
+	})
+
+	test('its alignment goes in a mark around the reference, as an image’s does', () => {
+		const v = view('{{Picture|200}}', 0)
+		setImageLook(asView(v), referenceAt(v), { align: 'right' })
+		expect(v.state.doc.toString()).toBe('<o-1>{{Picture|200}}</o-1>' + section('o-1: image right'))
 	})
 })

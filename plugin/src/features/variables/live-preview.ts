@@ -133,7 +133,8 @@ class ReferenceWidget extends WidgetType {
 		return fresh.querySelector(`[${keepRenderedAttr}]`)?.getAttribute(keepRenderedAttr) === kept
 	}
 
-	// Clicking a value puts the cursor there, which shows the raw {{...}} for editing; dragging a
+	// Clicking a value puts the cursor there, which shows the raw {{...}} for editing (a picture's click
+	// chooses it for the image bar instead, `image-bar.ts`, unless a modifier is held); dragging a
 	// picture's resize corner, and links and buttons (an address, a map's open button), are handled by
 	// the value itself. A map's own frame gets its events directly.
 	ignoreEvent(event: Event) {

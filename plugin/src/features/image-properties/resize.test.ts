@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { draggedSize, referenceOptions } from './resize'
+import { withStyleOption } from './parse'
 
 describe('referenceOptions', () => {
 	test('reads size and shape, ignores anything else', () => {
@@ -20,5 +21,14 @@ describe('draggedSize', () => {
 		expect(draggedSize({ width: 20, height: 200 }, 1000)).toEqual({ width: 200, height: 2000 })
 		// Never wider than the note.
 		expect(draggedSize({ width: 600, height: 300 }, 400, 700)).toEqual({ width: 700, height: 350 })
+	})
+})
+
+describe('withStyleOption', () => {
+	test('replaces the shape, keeps the other options, and keeps a table’s escaped separator', () => {
+		expect(withStyleOption('Picture|200|Square', 'circle')).toBe('Picture|200|circle')
+		expect(withStyleOption('Picture', 'rounded')).toBe('Picture|rounded')
+		expect(withStyleOption('Picture|circle|200', undefined)).toBe('Picture|200')
+		expect(withStyleOption('Picture\\|200\\|none', 'circle')).toBe('Picture\\|200\\|circle')
 	})
 })

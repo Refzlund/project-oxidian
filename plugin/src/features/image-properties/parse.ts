@@ -56,6 +56,29 @@ export function parsePictureStyle(raw: unknown, fallback: PictureStyle): Picture
 	}
 }
 
+/**
+ * @description A picture reference's style option (`{{Picture|circle}}`), or null when the option says something
+ * else (a size, a word it doesn't know).
+ * @param option - one option, as written after a `|`
+ */
+export function styleOption(option: string): PictureStyle | null {
+	const style = parsePictureStyle(option, 'square')
+	return style !== 'square' || /^(square|none)$/i.test(option.trim()) ? style : null
+}
+
+/**
+ * @description A reference's text (`Picture|200|Square`, without its braces) with its style option set, replacing
+ * any it had and keeping its other options; `undefined` removes it, so the property's own style shows.
+ * @param raw - the text between `{{` and `}}`; a `\|` in it (a table) is kept as the separator
+ * @param style - the style to write, or undefined for none
+ */
+export function withStyleOption(raw: string, style: PictureStyle | undefined): string {
+	const separator = /\\\|/.test(raw) ? '\\|' : '|'
+	const [target, ...rest] = raw.split(/\\?\|/)
+	const options = rest.map((o) => o.trim()).filter((o) => o && !styleOption(o))
+	return [target.trimEnd(), ...options, ...(style ? [style] : [])].join(separator)
+}
+
 export { getProperty } from '../../shared/frontmatter'
 
 function safeDecode(value: string) {

@@ -85,3 +85,40 @@ describe('looks in Live Preview', () => {
 		expect(lineClasses(state)).toEqual([[2, 'oxidian-caption-line']])
 	})
 })
+
+describe('a picture shown by a {{reference}}', () => {
+	const doc = '# {{Picture|200|Square}} Malte\nText {{Name}}'
+	const at = doc.indexOf('{{Picture')
+
+	test('isn’t chosen by the cursor alone: its text doesn’t say it’s a picture', () => {
+		expect(sourceOf(stateOf(doc, doc.indexOf('Malte')))).toBeNull()
+	})
+
+	test('a click chooses it, with its text and the shape its own options give it', () => {
+		const clicked = stateOf(doc, 1).update({ effects: chooseImage.of(at) }).state
+		const image = chosenImage(clicked)
+		expect(sourceOf(clicked)).toBe('{{Picture|200|Square}}')
+		expect(image?.reference).toEqual({ raw: 'Picture|200|Square', shape: 'square' })
+		// The cursor on another reference's line doesn't make that one a picture.
+		expect(sourceOf(clicked.update({ selection: EditorSelection.cursor(doc.indexOf('Name')), userEvent: 'select.pointer' }).state)).toBeNull()
+	})
+
+	test('one styled as an image is one without a click, and its line takes its look', () => {
+		const styled = stateOf('# <o-1>{{Picture|200}}</o-1> Malte' + section('o-1: image centre'), 3)
+		expect(chosenImage(styled)?.reference?.raw).toBe('Picture|200')
+		expect(lineClasses(styled)).toEqual([[1, 'oxidian-image-line oxidian-image-line--centre']])
+	})
+
+	test('a value’s mark without an image look doesn’t make it a picture', () => {
+		expect(sourceOf(stateOf('<o-1>{{Name}}</o-1>' + section('o-1: bold'), 2))).toBeNull()
+	})
+})
+
+/** Each decorated line's number and classes. */
+function lineClasses(state: EditorState) {
+	const result: [number, string][] = []
+	lineLooks(state, 0, state.doc.length).between(0, state.doc.length, (from, _to, deco) => {
+		result.push([state.doc.lineAt(from).number, deco.spec.class as string])
+	})
+	return result
+}
