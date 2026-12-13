@@ -3,8 +3,8 @@
 	      LaTeX maths: tokens
 	──────────────────────────────
 	Splits the LaTeX of a maths region (`$…$`, `$$…$$`) into what `read.ts` parses: numbers, single
-	letters, commands (`\frac`), symbols, and three pieces of note syntax that LaTeX can carry, `\$name`,
-	`\{\{…\}\}` and spacing.
+	letters, commands (`\frac`), symbols, and four pieces of note syntax that LaTeX can carry, `\$name`,
+	`\{\{…\}\}`, spacing, and set fractions (`½`, `1½`, `3⁄4`), read as a calculation reads them.
 
 	→ KEY: a letter is one token (`ab` is a times b, as typeset maths reads it), and so is each digit
 	  group (`23`): `read.ts` splits a number when a single-token argument takes only its first digit
@@ -13,9 +13,13 @@
 	  never what it means, so they are dropped here and no reader rule has to skip them.
 */
 
+import { writtenFractionAt, type WrittenFraction } from '../note-syntax/fractions'
+
 /** One piece of LaTeX. Offsets are in the LaTeX source, `start` inclusive and `end` exclusive. */
 export type LatexToken = { start: number; end: number } & (
 	| { kind: 'number'; text: string }
+	/** A set fraction, `½`, `1½`, `3⁄4`, `¹⁄₂`, read as note maths reads it (`note-syntax/fractions.ts`). */
+	| { kind: 'fraction'; fraction: WrittenFraction }
 	/** A single letter, Latin or not (`x`, `α`). */
 	| { kind: 'letter'; text: string }
 	/** `\name` (letters) or `\` and one other character (`\%`, `\{`, `\\`); `name` without the `\`. */
@@ -91,6 +95,14 @@ export function latexTokens(source: string): LatexToken[] {
 			i = token.end
 			if (token.kind === 'command' && layoutCommands.has(token.name)) continue
 			tokens.push(token)
+			continue
+		}
+
+		// Before a number, so `1½` is one mixed number.
+		const fraction = writtenFractionAt(source, i)
+		if (fraction) {
+			tokens.push({ kind: 'fraction', fraction, start: fraction.start, end: fraction.end })
+			i = fraction.end
 			continue
 		}
 

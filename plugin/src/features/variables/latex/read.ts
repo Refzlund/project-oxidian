@@ -34,6 +34,7 @@ import { isUnitProblem, parseUnit } from '../../math/units/unit'
 import { complex } from '../../math/value'
 import type { BinaryOperator, Node } from '../../sheets/engine/parse'
 import { braceTarget } from '../brace'
+import { fractionNode } from '../note-syntax/fractions'
 import { isFunction, readsTrees } from '../spreadsheet-functions'
 import { LatexError, latexTokens, type LatexToken } from './tokens'
 
@@ -324,7 +325,7 @@ class LatexReader {
 	/** The factor written straight after another, which multiplies it, with its unit. */
 	private nextFactor(): Node {
 		const token = this.peek()!
-		if (token.kind === 'number' && this.followsNumber()) throw new LatexError(`Two numbers in a row: ${this.describe(this.tokens[this.at - 1])} and ${this.describe(token)}`)
+		if ((token.kind === 'number' || token.kind === 'fraction') && this.followsNumber()) throw new LatexError(`Two numbers in a row: ${this.describe(this.tokens[this.at - 1])} and ${this.describe(token)}`)
 		return this.withUnits(this.power())
 	}
 
@@ -408,6 +409,8 @@ class LatexReader {
 		switch (token.kind) {
 			case 'number':
 				return { type: 'number', value: Number(token.text), start: token.start, end: token.end }
+			case 'fraction':
+				return fractionNode(token.fraction)
 			case 'variable': {
 				this.writtenNames.add(token.name)
 				return { type: 'variable', name: token.name, start: token.start, end: token.end }
@@ -1329,6 +1332,7 @@ class LatexReader {
 		if (this.integrands > 0 && this.differentialAhead()) return false
 		switch (token.kind) {
 			case 'number':
+			case 'fraction':
 			case 'letter':
 			case 'variable':
 			case 'reference':
@@ -1354,12 +1358,13 @@ class LatexReader {
 	}
 
 	/**
-	 * Whether the token just read is a number that isn't a superscript or subscript, so a number straight
-	 * after it would be typeset as one number (`2 3` shows as 23) and can't be read as a product.
+	 * Whether the token just read is a number (or a set fraction, `½`) that isn't a superscript or subscript, so a
+	 * number straight after it would be typeset as one number (`2 3` shows as 23) and can't be read as a product.
 	 */
 	private followsNumber(): boolean {
 		const before = this.tokens[this.at - 2]
-		return this.tokens[this.at - 1]?.kind === 'number' && !this.isSymbol(before, '^') && !this.isSymbol(before, '_')
+		const kind = this.tokens[this.at - 1]?.kind
+		return (kind === 'number' || kind === 'fraction') && !this.isSymbol(before, '^') && !this.isSymbol(before, '_')
 	}
 
 	/** Whether the next token starts a function, which ends the factors a function without brackets takes. */

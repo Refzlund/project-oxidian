@@ -140,3 +140,43 @@ export const superscripts = {
 	minus: '⁻',
 	plus: '⁺'
 } as const
+
+/** The subscript digits, each at its own value's index (`₂` at 2): a fraction's denominator in `¹⁄₂`. */
+export const subscriptDigits = '₀₁₂₃₄₅₆₇₈₉'
+
+/** The fraction slash (U+2044), not the solidus `/`: `3⁄4` and `¹⁄₂` are one set fraction. */
+export const fractionSlash = '⁄'
+
+/** A fraction Unicode writes as one character (`½`). */
+export interface VulgarFraction extends PaperSymbol {
+	/** Its numerator. */
+	num: number
+	/** Its denominator. */
+	den: number
+}
+
+/** The fractions Unicode writes as one character, each read as its numerator over its denominator. */
+export const vulgarFractions: readonly VulgarFraction[] = (
+	[
+		['½', 1, 2],
+		['⅓', 1, 3],
+		['⅔', 2, 3],
+		['¼', 1, 4],
+		['¾', 3, 4],
+		['⅕', 1, 5],
+		['⅖', 2, 5],
+		['⅗', 3, 5],
+		['⅘', 4, 5],
+		['⅙', 1, 6],
+		['⅚', 5, 6],
+		['⅐', 1, 7],
+		['⅛', 1, 8],
+		['⅜', 3, 8],
+		['⅝', 5, 8],
+		['⅞', 7, 8],
+		['⅑', 1, 9],
+		['⅒', 1, 10],
+		// Zero thirds, from baseball scoring: Unicode has it, so it reads as written.
+		['↉', 0, 3]
+	] as const
+).map(([symbol, num, den]) => ({ symbol, num, den, latex: `\\frac{${num}}{${den}}` }))

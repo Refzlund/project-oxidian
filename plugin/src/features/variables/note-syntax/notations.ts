@@ -18,6 +18,7 @@ import { constants } from './constants'
 import { core } from './core'
 import { dates } from './dates'
 import { equations } from './equations'
+import { fractions } from './fractions'
 import { imaginary } from './imaginary'
 import { notation } from './notation'
 import { percentages } from './percentages'
@@ -40,7 +41,7 @@ export type MathsPlace = 'note' | 'sheet'
  * which file a run imports first. Nothing may read them until first use.
  */
 export function notations(): Notation[] {
-	return [core, arrays, equations, imaginary, units, dates, times, notation, percentages, words, constants, questionsInWords]
+	return [core, arrays, equations, imaginary, fractions, units, dates, times, notation, percentages, words, constants, questionsInWords]
 }
 
 /** The tables of each place, built once, on first use (see `notations`). */

@@ -16,7 +16,7 @@
 	Out (`excelExpression`): a one-language tree printed as Excel text. A part Sheets would read as the same
 	tree is copied from the source as written; the rest is rebuilt, with brackets where Excel would group
 	differently (`-(2^2)`, `2^(3^2)`), the paper notation Excel has spelled its way (`×` → `*`, `π` → `PI()`,
-	`5!` → `FACT(5)`…), a trailing percentage as a factor (`150*(1+20%)`), a date as `DATE(2026,12,24)`, and
+	`5!` → `FACT(5)`, a set fraction `½` → `(1/2)`…), a trailing percentage as a factor (`150*(1+20%)`), a date as `DATE(2026,12,24)`, and
 	`&` for a `+` that joins text (rule 6). Anything Excel has no formula for (units, roots, `±`, constants…)
 	makes the whole formula null: it goes out as its value.
 
@@ -30,6 +30,7 @@
 */
 
 import { readDate } from '../math/kinds/date'
+import { writtenFraction, type WrittenFraction } from '../variables/note-syntax/fractions'
 import { dateParts } from './engine/dates'
 import { childNodes, type BinaryOperator, type Node } from './engine/parse'
 import { parseSheetsExpression, parseSheetsFormula } from './engine/sheets-formula'
@@ -324,6 +325,9 @@ class ExcelPrinter {
 
 	/** An operation between two operands, its operator in Excel's spelling and brackets where Excel would group differently. */
 	private binary(node: Extract<Node, { type: 'binary' }>): Printed {
+		// A set fraction (`½`, `1½`, `3⁄4`) is one number in the one language: it goes out bracketed, `(1/2)`.
+		const fraction = writtenFraction(this.text.slice(node.start, node.end))
+		if (fraction) return { text: fractionText(fraction), level: level.primary }
 		const joins = this.joins(node)
 		const operator = joins ? '&' : this.operatorText(node)
 		const at = binaryLevel(joins ? '&' : node.op)
@@ -379,6 +383,11 @@ class ExcelPrinter {
 		const printed = this.print(node)
 		return printed.level >= atLeast ? printed.text : `(${printed.text})`
 	}
+}
+
+/** A set fraction as Excel text: `(1/2)`, and `(1+1/2)` when mixed. */
+function fractionText({ whole, num, den }: WrittenFraction): string {
+	return `(${whole ? `${whole.value}+` : ''}${num.value}/${den.value})`
 }
 
 /** A number as Excel writes it; a negative one is a sign. A number Excel can't write (∞) has no formula. */

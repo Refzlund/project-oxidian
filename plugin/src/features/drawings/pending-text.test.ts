@@ -10,8 +10,9 @@ import type { DrawingValues } from './values'
 
 /*
 	A drawing text's calculation whose answer is still being worked out shows "working…" (or "gave up"
-	with Try again) after its `=`, as in a note. Obsidian's Markdown renderer is stood in for by one that
-	writes the text into a paragraph.
+	with Try again) after its `=`, as in a note; one that asked and failed shows a muted "?" with its reason
+	on hover, as in a note. Obsidian's Markdown renderer is stood in for by one that writes the text into a
+	paragraph.
 */
 
 mock.module('obsidian', () => ({
@@ -60,5 +61,18 @@ describe('a drawing text waiting for an answer', () => {
 		expect(await shown('MATHJS.EVALUATE("x") =', [{ error: 'Working on the answer…', job: { key: 'k', state: 'working', quiet: true } }])).toBe(
 			'<div class="oxidian-drawing-md-inner"><p>MATHJS.EVALUATE("x") =</p></div>'
 		)
+	})
+})
+
+describe('a drawing text whose calculation asked and failed', () => {
+	test('shows the muted "?" after its `=`, its reason on hover, as a note does', async () => {
+		expect(await shown('Total: $nope + 1 =', [{ error: '$nope is not assigned above this line' }])).toBe(
+			'<div class="oxidian-drawing-md-inner"><p>Total: $nope + 1 =<span class="oxidian-answer oxidian-answer--notice" aria-label="$nope is not assigned above this line"> ?</span></p></div>'
+		)
+	})
+
+	test('shows nothing more for an answer, and nothing for a formula, which marks its own text', async () => {
+		expect(await shown('1 + 1 =', [{ value: 2 }])).not.toContain('oxidian-answer--notice')
+		expect(await shown('=1/0', [{ error: '#DIV/0!' }])).not.toContain('oxidian-answer--notice')
 	})
 })
