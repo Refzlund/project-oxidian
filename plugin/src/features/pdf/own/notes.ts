@@ -8,8 +8,11 @@ import type { UserRect } from '../core/types'
 
 /** What this reads of an annotation from PDF.js's `getAnnotations()`. */
 export interface PdfAnnotationData {
+	/** PDF.js's id for it, its object reference (`12R`). */
 	id?: string
+	/** Its PDF kind: `Text` (a sticky note), `Highlight`, `Square`, `Link`, `Widget`, `Popup`, … */
 	subtype?: string
+	/** Where it is on its page, in user space: left, bottom, right, top. */
 	rect?: number[]
 	/** The comment (`/Contents`). */
 	contentsObj?: { str?: string }
@@ -25,10 +28,13 @@ export interface PdfAnnotationData {
 export interface OwnNote {
 	/** `pdf:` and the annotation's id: unique among the Notes tab's notes. */
 	id: string
+	/** The page it's on, 1-based. */
 	page: number
 	/** Where on the page: replies take their comment's place. */
 	rect: UserRect
+	/** The comment's words, trimmed. */
 	text: string
+	/** Who wrote it (`/T`), when the PDF says. */
 	author?: string
 	/** `#rrggbb`. */
 	color?: string
