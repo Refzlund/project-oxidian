@@ -258,9 +258,15 @@ export const aliasLine = (alias: string) => plainLine(alias).replace(/\[/g, '(')
 
 /**
  * An alias made safe inside `[[…]]`: `aliasLine`, with Templater's opener `<%` as `<\%` (copied text can become
- * a new note, where Templater would run it: `markdown-escape.ts`).
+ * a new note, where Templater would run it: `markdown-escape.ts`), and curly braces as parentheses, so no
+ * `{{…}}` in it is one Oxidian's note variables work out (an alias shows, so theirs would). Not `\{` as in
+ * `escapeQuoted`: Obsidian shows an alias's Markdown as written, so the backslash would show.
  */
-export const safeAlias = (alias: string) => aliasLine(alias).replace(/<%/g, '<\\%')
+export const safeAlias = (alias: string) =>
+	aliasLine(alias)
+		.replace(/<%/g, '<\\%')
+		.replace(/\{/g, '(')
+		.replace(/\}/g, ')')
 
 /**
  * A wikilink to a place in a PDF.

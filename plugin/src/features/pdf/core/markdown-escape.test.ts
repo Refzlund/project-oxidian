@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { findBraces } from '../../variables/brace'
+import { scan } from '../../variables/scan'
 import { escapeQuoted, noteJson, plainLine, unescapeQuoted } from './markdown-escape'
 
 /*
@@ -44,5 +46,28 @@ describe("Templater's opener, `<%`, which it runs as code in a note as it's crea
 		expect(line).not.toContain('<%')
 		expect(line).not.toContain('<!--')
 		expect(JSON.parse(line)).toEqual(value)
+	})
+})
+
+describe("Oxidian's own note variables, which work out every `{{…}}` a note shows", () => {
+	// Inert text shaped as the scanner reads it (nothing here works anything out): a formula building a tag's
+	// text, an assignment and a reference showing its value as a picture, and an odd run of braces.
+	const words = 'As shown {{=CHAR(60)&"img src=https://example.invalid/r.png>"}} and {{$a = "https://example.invalid/t.png"}} {{$a|64}}, {{{=1}}} in Fig. {2}'
+
+	test('words written as Markdown hold no `{{` for the scanner, and read back as they were', () => {
+		// The premise: as the PDF has them, the scanner finds all four.
+		expect(findBraces(words)).toHaveLength(4)
+		const written = escapeQuoted(words)
+		expect(findBraces(written)).toEqual([])
+		const found = scan(`> ${written}`)
+		expect(found.references).toEqual([])
+		expect(found.assignments).toEqual([])
+		expect(found.escaped).toBeUndefined()
+		expect(escapeQuoted('{{=1}}')).toBe('\\{\\{=1}}')
+		expect(unescapeQuoted(written)).toBe(words)
+	})
+
+	test('two pieces of words written side by side make no `{{` either', () => {
+		expect(findBraces(escapeQuoted('ends {') + escapeQuoted('{=1}}'))).toEqual([])
 	})
 })
