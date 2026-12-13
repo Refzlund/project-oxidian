@@ -9,13 +9,16 @@
 	→ NOTE: labels that only repeat the page numbers ("1", "2", …) are no labels: nothing changes then.
 */
 
+import { plainLine } from '../core/markdown-escape'
+
 /**
  * The labels to show, from what PDF.js read: one per page (index 0 = page 1), or null when the PDF has none
  * or they only repeat the page numbers.
  */
 export function pageLabelsOf(raw: unknown, pageCount: number): string[] | null {
 	if (!Array.isArray(raw) || raw.length !== pageCount) return null
-	const labels = raw.map((label) => (typeof label === 'string' ? label.trim() : ''))
+	// (The PDF's text, written into notes and file names: one plain line, `core/markdown-escape.ts`.)
+	const labels = raw.map((label) => (typeof label === 'string' ? plainLine(label).trim() : ''))
 	return labels.every((label, index) => label === '' || label === String(index + 1)) ? null : labels
 }
 

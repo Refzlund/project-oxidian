@@ -188,3 +188,50 @@ describe("a PDF's own page labels are its text too: safe wherever they go into a
 		expect(acts(filled)).toBe(false)
 	})
 })
+
+describe("a line break in the PDF's metadata can't end a link's label or a format's line", () => {
+	// A title, author or page label with a lone carriage return (PDF.js keeps the byte), then HTML.
+	const hostile = 'T\r<img src="https://example.invalid/b.png">'
+	const target = passageTarget(part, 'q1')
+	const breaks = /[\r\u2028\u2029\u0085]/
+
+	test('Copy quote: the source line stays one line', () => {
+		const copied = quoteMarkdown(selection, target, { ...source, title: hostile, author: 'A\u2028<img src=x>', labels: ['iv\r<b>', 'iv\r<b>', 'iv\r<b>'] })
+		expect(copied).not.toMatch(breaks)
+		expect(copied.split('\n')).toHaveLength(3)
+	})
+
+	test('Copy as footnote: its definition stays one line', () => {
+		const copied = footnoteMarkdown(selection, target, { ...source, title: hostile, author: undefined })
+		expect(copied).not.toMatch(breaks)
+		expect(copied.split('\n')).toHaveLength(3)
+	})
+
+	test('custom formats: the metadata fields are one line; the words keep their paragraphs', () => {
+		const filled = fillCopyFormat('| {title} | {author} | {page} | {source} |\n{text}', { text: 'one\n\ntwo', link: '', source: hostile, page: 'iv\r<b>', file: 'P.pdf', title: hostile, author: 'A\u2028B' })
+		expect(filled.split('\n')[0]).toBe('| T \\<img src="https://example.invalid/b.png"> | A B | iv \\<b> | T \\<img src="https://example.invalid/b.png"> |')
+		expect(filled.split('\n').slice(1)).toEqual(['one', '', 'two'])
+		expect(filled).not.toMatch(breaks)
+	})
+})
+
+describe('the footnote paste, which looks at every paste into any note', () => {
+	test('reads what Copy as footnote wrote, and nothing shaped almost like it', () => {
+		expect(footnotePaste('"a"[^k]\n\n[^k]: [[P.pdf#page=1|p. 1]]', '')).toEqual({ inline: '"a"[^k]', definition: '[^k]: [[P.pdf#page=1|p. 1]]' })
+		// No words (a reference alone), and Windows line ends.
+		expect(footnotePaste('""[^k]\r\n\r\n[^k]: [[P.pdf|p]]', '')?.inline).toBe('[^k]')
+		// Two footnotes' worth: the words run to the last blank line before a definition.
+		expect(footnotePaste('"a"[^j]\n\n[^j]: [[P.pdf|x]] then "b"[^k]\n\n[^k]: [[P.pdf|y]]', '')?.inline).toBe('"a"[^j]\n\n[^j]: [[P.pdf|x]] then "b"[^k]')
+		for (const almost of ['"a"[^k]\n\n[^j]: [[P.pdf|p]]', 'a"[^k]\n\n[^k]: [[P.pdf|p]]', '"[^k]\n\n[^k]: [[P.pdf|p]]', '"a"[^k]\n\n[^k]: [[P.pdf|p\nq]]', '"a"[^k] [^k]: [[P.pdf|p]]'])
+			expect(footnotePaste(almost, '')).toBeNull()
+	})
+
+	test('a long paste shaped to make a pattern backtrack is read in a moment', () => {
+		// (The pattern this replaced took about 1.5 s on these 60,000 characters, growing with their square.)
+		const hostile = `"${'"[^'.repeat(20_000)}\n\n[^a]: [[x|y]]`
+		const started = performance.now()
+		expect(footnotePaste(hostile, '')).toBeNull()
+		expect(footnotePaste(`"${'"[^'.repeat(20_000)}`, '')).toBeNull()
+		expect(performance.now() - started).toBeLessThan(100)
+	})
+})

@@ -1,5 +1,6 @@
 import { footnote, footnoteKey, quoteCallout, sourceLabel, type SourceMeta } from '../core/source'
 import { writeTarget } from '../core/link'
+import { escapeQuoted, plainLine } from '../core/markdown-escape'
 import { labelOf } from '../own/labels'
 import type { Annotation, Companion, HighlightAnnotation, PdfTarget, QuoteAnnotation } from '../core/types'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
@@ -18,50 +19,16 @@ import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 	  the later pages' anchors continue it (`continues`), and its words and source label are the whole passage's
 	  (`p. 3–4`).
 	→ KEY: a PDF's words and metadata (its title, author and page labels) are untrusted, and go into notes as
-	  Markdown: they're escaped (`escapeQuoted`), or a hidden `![](https://…)` in a PDF's text would load a
-	  remote image whenever the note opens, and `<iframe>`, `%%`, `$` or `[[…]]` would act in it. Each is
-	  escaped once, where it's written: into free text (a custom format's fields), a Markdown link's text
+	  Markdown (`core/markdown-escape.ts`). Its metadata is one plain line from the moment it's read
+	  (`plainLine`: no line breaks of any kind, control or direction characters). Its words are escaped once,
+	  where they're written: into free text (quotes, a custom format's fields), a Markdown link's text
 	  (`link-format.ts`), a footnote's name (`core/source.ts` `footnoteKey`, which keeps letters and digits
-	  only); a wikilink's alias only loses its brackets and line breaks (`safeAlias`), as Obsidian shows an
-	  alias's Markdown as written (`core/source.ts`, the default template's note).
+	  only); a wikilink's alias loses its brackets and is one plain line again (`safeAlias`), as Obsidian shows
+	  an alias's Markdown as written (`core/source.ts`, the default template's note).
 */
 
-/**
- * A numeric citation in a PDF's words (`[12]`, `[3, 5–7]`) that can't become anything but text: no `!`, `^`,
- * `[` or `]` before it (an embed, an inline footnote, a wikilink) and no `(`, `[`, `:` or `]` after it (a link,
- * a reference, a link's definition). `escapeQuoted` leaves it as written, so a search for `[12]` finds it.
- */
-const citation = /(?<![\\!^[\]])\[\d+(?:\s*[,–-]\s*\d+)*\](?![([:\]])/
-
-/** A square bracket to escape, or a whole citation (`citation`) to leave as it is. */
-const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
-
-/**
- * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
- * load, hide or typeset anything. Escapes backslashes, square brackets (and the `!` of an embed) but for a
- * numeric citation's (`[12]`, which stays searchable), backticks, `$`, `%%`, `<` before a tag name, and `#`
- * before a tag. `unescapeQuoted` undoes it.
- * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
- */
-export function escapeQuoted(text: string): string {
-	return text
-		.replace(/\\/g, '\\\\')
-		.replace(/!(?=\[)/g, '\\!')
-		.replace(bracketOrCitation, (found, cited: string | undefined) => cited ?? `\\${found}`)
-		.replace(/([`$])/g, '\\$1')
-		.replace(/%%/g, '\\%\\%')
-		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
-		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
-}
-
-/**
- * Words `escapeQuoted` escaped, as the PDF has them: for where they're shown as plain text, not read as
- * Markdown (a spreadsheet cell that draws its text as written), so no backslashes show.
- * @example unescapeQuoted(escapeQuoted(words)) === words
- */
-export function unescapeQuoted(text: string): string {
-	return text.replace(/\\([\\!\[\]`$%<#])/g, '$1')
-}
+// (Here for the callers that import them from here; they live with the other text made safe.)
+export { escapeQuoted, unescapeQuoted } from '../core/markdown-escape'
 
 /** Whether two `selection=` number lists are the same. */
 const sameNumbers = (a: readonly number[] | undefined, b: readonly number[] | undefined) => !!a && !!b && a.length === b.length && a.every((n, i) => n === b[i])
@@ -168,8 +135,28 @@ export function footnoteMarkdown(selection: PdfTextSelection, target: PdfTarget,
 	return `${made.inline}\n\n${made.definition}`
 }
 
-/** The shape *Copy as footnote* writes: `"words"[^key]`, a blank line, `[^key]: [[link|label]]`. */
-const footnoteShape = /^"([\s\S]*)"\[\^([^\]\s]+)\]\n\n\[\^\2\]: \[\[([^|\]]+)\|([^\]]*)\]\]$/
+/** The definition line *Copy as footnote* writes: `[^key]: [[link|label]]`, on one line. */
+const definitionShape = /^\[\^([^\]\s]+)\]: \[\[([^|\]\n]+)\|([^\]\n]*)\]\]$/
+
+/**
+ * The parts of text *Copy as footnote* wrote: `"words"[^key]`, a blank line, `[^key]: [[link|label]]`; null
+ * for any other text.
+ * → GOTCHA: this runs on every paste into any note, so it never backtracks: a pattern over the whole text
+ *   (`^"([\s\S]*)"\[\^…`) took time growing with the square of its length (238 ms for 24,000 characters,
+ *   seconds for a page's text). It looks at the ends first, then splits at the last blank line before a `[^`.
+ */
+function copiedFootnote(clipboard: string): { text: string; key: string; link: string; label: string } | null {
+	const all = clipboard.replace(/\r\n?/g, '\n').trim()
+	if (!all.startsWith('"') || !all.endsWith(']]')) return null
+	const split = all.lastIndexOf('\n\n[^')
+	const definition = split < 0 ? null : definitionShape.exec(all.slice(split + 2))
+	if (!definition) return null
+	const [, key, link, label] = definition
+	const head = all.slice(0, split)
+	const reference = `"[^${key}]`
+	if (head.length <= reference.length || !head.endsWith(reference)) return null
+	return { text: head.slice(1, head.length - reference.length), key, link, label }
+}
 
 /**
  * Text that *Copy as footnote* made, pasted into a note: the footnote this note already has for that passage
@@ -180,10 +167,9 @@ const footnoteShape = /^"([\s\S]*)"\[\^([^\]\s]+)\]\n\n\[\^\2\]: \[\[([^|\]]+)\|
  *   when the text isn't a footnote *Copy as footnote* made
  */
 export function footnotePaste(clipboard: string, noteText: string): { inline: string; definition: string | null } | null {
-	const match = footnoteShape.exec(clipboard.replace(/\r\n?/g, '\n').trim())
-	if (!match) return null
-	const [, text, key, link, label] = match
-	const made = footnote({ text, link, label, key }, noteText)
+	const copied = copiedFootnote(clipboard)
+	if (!copied) return null
+	const made = footnote(copied, noteText)
 	return { inline: made.inline, definition: made.definition }
 }
 
@@ -214,12 +200,15 @@ const fromThePdf = new Set(['text', 'source', 'title', 'author', 'page'])
 /**
  * A custom format filled in: `{text}` the words, `{link}` the source link (`[[…|label]]`), `{source}` the
  * label, and `{page}`, `{file}`, `{title}`, `{author}`. Unknown placeholders are left as they are. What comes
- * from the PDF is escaped (`escapeQuoted`, and `|` too, as a format may be a table row).
+ * from the PDF is escaped (`escapeQuoted`, and `|` too, as a format may be a table row), and its metadata is one
+ * plain line (`plainLine`: a line break in it would end the table row, or the line, it's written into).
  */
 export function fillCopyFormat(template: string, values: { text: string; link: string; source: string; page: number | string; file: string; title?: string; author?: string }): string {
 	return template.replace(/\{(\w+)\}/g, (whole, key: string) => {
 		const value = (values as Record<string, unknown>)[key]
 		if (value === undefined) return whole
-		return fromThePdf.has(key) ? escapeQuoted(String(value)).replace(/\|/g, '\\|') : String(value)
+		if (!fromThePdf.has(key)) return String(value)
+		const text = key === 'text' ? String(value) : plainLine(String(value))
+		return escapeQuoted(text).replace(/\|/g, '\\|')
 	})
 }

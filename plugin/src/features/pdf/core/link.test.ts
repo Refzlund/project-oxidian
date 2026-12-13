@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { findPdfLinks, isPageRun, linkText, maxRangePages, parseLinkText, parseTarget, readPageList, scanLinks, writePageList, writeTarget } from './link'
+import { findPdfLinks, isPageRun, linkText, maxRangePages, parseLinkText, parseTarget, readPageList, safeAlias, scanLinks, writePageList, writeTarget } from './link'
 import { embedLayers, type PdfTarget } from './types'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -260,5 +260,15 @@ describe('scanning a text for links', () => {
 		// A space isn't allowed in a bare destination, so this isn't a link…
 		expect(link).toBeUndefined()
 		expect(scanLinks('[x](Paper(2).pdf#page=1)')[0]?.linkpath).toBe('Paper(2).pdf')
+	})
+})
+
+describe("an alias from the PDF's metadata", () => {
+	test('is one plain line: a lone carriage return, or any line break, would end the link on paste', () => {
+		expect(safeAlias('a\rb')).toBe('a b')
+		const hostile = 'T\r<img src="https://example.invalid/b.png">\u2028x\u0085y [z]'
+		const link = linkText('Paper.pdf', { page: 1 }, hostile)
+		expect(link).toBe('[[Paper.pdf#page=1|T <img src="https://example.invalid/b.png"> x y (z)]]')
+		expect(link).not.toMatch(/[\r\n\u2028\u2029\u0085]/)
 	})
 })

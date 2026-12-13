@@ -1,3 +1,4 @@
+import { plainLine } from './markdown-escape'
 import { embedLayers, type EmbedLayer, type PageNumber, type PdfTarget, type UserRect } from './types'
 
 /*
@@ -248,14 +249,12 @@ export function writeTarget(target: PdfTarget): string {
 }
 
 /**
- * An alias made safe inside `[[…]]`: one line, with square brackets written as parentheses. (Spacing out `]]`
- * isn't enough: an alias ending in `]` still meets the link's own `]]`.)
+ * An alias made safe inside `[[…]]` (and a Markdown link's text): one plain line (`plainLine`: a lone `\r` is a
+ * line break to Obsidian's editor, and would end the link and leave the rest as Markdown), with square
+ * brackets written as parentheses. (Spacing out `]]` isn't enough: an alias ending in `]` still meets the
+ * link's own `]]`.)
  */
-export const safeAlias = (alias: string) =>
-	alias
-		.replace(/\s*\r?\n\s*/g, ' ')
-		.replace(/\[/g, '(')
-		.replace(/\]/g, ')')
+export const safeAlias = (alias: string) => plainLine(alias).replace(/\[/g, '(').replace(/\]/g, ')')
 
 /**
  * A wikilink to a place in a PDF.

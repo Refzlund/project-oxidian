@@ -6,7 +6,7 @@ const real = await import('obsidian')
 /** Obsidian's `Platform`, changed by a test that runs as a phone. */
 const platform = { isMobile: false }
 mock.module('obsidian', () => ({ ...real, loadPdfJs: async () => ({ version: shippedVersion }), Platform: platform }))
-const { acquireDocument, closeDocuments, documentKey, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
+const { acquireDocument, closeDocuments, readMetadata, documentKey, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
 
 test('versions compare part by part, as numbers', () => {
 	expect(versionAtLeast('5.3.34', '4.2.67')).toBe(true)
@@ -208,4 +208,11 @@ test('a PDF.js newer than the newest tested is named once per version; a tested 
 	} finally {
 		shippedVersion = '5.3.34'
 	}
+})
+
+test("the PDF's title and author are one plain line each, from the info dictionary or the XMP", async () => {
+	const doc = (info: Record<string, unknown>, xmp: Record<string, string> = {}) =>
+		({ numPages: 2, getMetadata: async () => ({ info, metadata: { get: (key: string) => xmp[key] ?? null } }) }) as unknown as Pick<PdfDocument, 'getMetadata' | 'numPages'>
+	expect(await readMetadata(doc({ Title: ' T\r<img src="https://example.invalid/b.png"> ', Author: 'A\u2028B\u202E' }))).toEqual({ title: 'T <img src="https://example.invalid/b.png">', author: 'A B', pages: 2 })
+	expect(await readMetadata(doc({ Title: '\r\n' }, { 'dc:title': 'X\ry', 'dc:creator': 'C' }))).toEqual({ title: 'X y', author: 'C', pages: 2 })
 })
