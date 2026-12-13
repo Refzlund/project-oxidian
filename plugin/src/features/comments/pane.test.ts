@@ -26,7 +26,7 @@ afterAll(() => runes.remove())
 const line = (type: string, id: string, extra: Record<string, unknown> = {}) => ({ id, type, by: 'dev', name: 'Dev', at: `2026-12-12T10:00:0${id.at(-1)}Z`, ...extra })
 
 /** Stands in for the element holding a pane's layers: it contains the nodes marked as inside it. */
-const inside = { inPane: true }
+const inside = { inPane: true } as unknown as EventTarget
 const paneRoot = { contains: (node: unknown) => (node as { inPane?: boolean } | null)?.inPane === true }
 
 /** A note with three threads (t3 resolved), anchored as `anchors` says, on a host `width` wide. */
@@ -151,7 +151,7 @@ test('pins: a pop-over points at the open pin\'s tip, in pane coordinates', () =
 
 test('Escape closes the open card wherever focus is, but not while a menu, modal or suggestion list has it', () => {
 	const { pane } = setup([at('tttttt1', 10)])
-	const outside = (selector: string | null) => ({ closest: (s: string) => (selector && s.includes(selector) ? {} : null) })
+	const outside = (selector: string | null) => ({ closest: (s: string) => (selector && s.includes(selector) ? {} : null) }) as unknown as EventTarget
 	expect(pane.escape(outside(null))).toBe(false)
 
 	pane.openCard('tttttt1')
@@ -172,6 +172,6 @@ test('a hover preview ends once the pointer leaves the pane, and stays while it 
 	pane.pointerOver(inside)
 	expect(pane.hover).toBe('tttttt1')
 	// Onto the comments panel, in the sidebar.
-	pane.pointerOver({ inPane: false })
+	pane.pointerOver({ inPane: false } as unknown as EventTarget)
 	expect(pane.hover).toBeNull()
 })

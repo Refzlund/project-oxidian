@@ -8,6 +8,7 @@ import type { CommentHost, Draft } from './host'
 import { CommentIndex } from './inbox-index'
 import { announceMentions } from './inbox-notice'
 import { hiddenPeople } from './mention-audience'
+import { claimOffers } from './claim-local'
 import { registerCommentRenames } from './hosts/note-renames'
 import { mountComments } from './mount'
 import { PaneComments } from './pane.svelte'
@@ -207,6 +208,22 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	const index = startIndex(plugin)
 	// Links in comments follow this device's renames; the index says which files may hold comments.
 	registerCommentRenames(plugin, () => index.candidates())
+	// Once this device has joined a sync server, the person may claim the comments they wrote before.
+	const lookForClaims = claimOffers(app, {
+		identity: () => plugin.sync?.identity() ?? null,
+		paths: () => (index.loaded ? index.files().map((file) => file.path) : null),
+		read: (path) => {
+			const file = app.vault.getFileByPath(path)
+			return file ? app.vault.cachedRead(file) : Promise.reject(new Error(`${path} is gone`))
+		},
+		write: async (path, fn) => {
+			const file = app.vault.getFileByPath(path)
+			if (file) await app.vault.process(file, fn)
+		}
+	})
+	plugin.register(index.subscribe(lookForClaims))
+	const offSync = plugin.sync?.onChange(lookForClaims)
+	if (offSync) plugin.register(offSync)
 	const openThread = (path: string, thread: string) => openThreadIn(plugin, registry, ui, path, thread)
 	plugin.register(
 		announceMentions(index, {
