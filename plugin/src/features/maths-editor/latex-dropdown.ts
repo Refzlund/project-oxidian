@@ -137,10 +137,9 @@ export function latexSuggest(source: LatexSuggestSource): (field: MathfieldEleme
 			},
 			{ capture: true }
 		)
-		// What was typed changed (MathLive reports it from a timer, after the key), or the caret moved (an arrow
-		// key in the entry): the rows follow what is before the caret. Either also tells the entry's end (Space,
-		// a press elsewhere in the field), which closes it.
-		field.addEventListener('input', () => show(false))
+		// The caret moved: a letter typed, Backspace, an arrow key in the entry. The rows follow what is before it;
+		// the entry's end (Space, a press elsewhere in the field) closes them. (Every change of what is typed moves
+		// the caret, so MathLive's `input` would tell nothing more.)
 		field.addEventListener('selection-change', () => show(false))
 		field.addEventListener('focusout', reset)
 	}

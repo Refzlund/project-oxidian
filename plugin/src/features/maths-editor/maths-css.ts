@@ -79,12 +79,12 @@ export const mathsEditorCss = `
 	min-width: 2.5em;
 	justify-content: center;
 	margin-inline-end: var(--size-4-2);
-	font-size: var(--font-text-size);
+	font-size: calc(var(--font-text-size) * 1.2);
 }
 .oxidian-latex-suggest .suggestion-aux {
 	margin-inline-start: var(--size-4-3);
 }
 .oxidian-maths-box {
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 `
