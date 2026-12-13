@@ -115,6 +115,8 @@ export interface PdfCommentsDeps {
 	confirm(message: string, action: string): Promise<boolean>
 	/** Tells the user why something wasn't done. */
 	notify(message: string): void
+	/** Opens the comments panel (`openCommentsPanel`), for the editor's *Add comment* button; absent in tests. */
+	openPanel?(): void
 	/** Ids for new pins and highlights; the drawing's `newId` unless a test passes its own. */
 	makeId?(): string
 }
@@ -165,6 +167,11 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	constructor(deps: PdfCommentsDeps) {
 		this.#deps = deps
 		this.presentation = deps.embed ? 'pins' : 'gutter'
+	}
+
+	/** Opens the comments panel: the editor's *Add comment* button, right-clicked (`DrawingComments.openPanel`). */
+	openPanel(): void {
+		this.#deps.openPanel?.()
 	}
 
 	/** The path the store knows this host by while attached; the companion note's path now otherwise. */

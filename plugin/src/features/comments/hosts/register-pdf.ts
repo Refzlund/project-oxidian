@@ -7,6 +7,7 @@ import { selectsText } from '../../pdf/view/host-tools'
 import type { PagePointerHandler } from '../../pdf/view/page-pointer'
 import { watch } from '../../pdf/view/watch.svelte'
 import { PdfCommentHost } from './pdf-host'
+import { openCommentsPanel } from '../components/open-panel'
 
 /*
 	──────────────────────────────
@@ -81,7 +82,8 @@ export function pdfCommentsExtension(plugin: OxidianPlugin): PdfViewExtension {
 				bare: () => bare,
 				typing: () => typing(ctx.el.ownerDocument),
 				confirm: (message, action) => confirmChoice(ctx.app, { title: 'Delete comment pin', message, confirm: action }),
-				notify: (message) => new Notice(`Oxidian: ${message}`)
+				notify: (message) => new Notice(`Oxidian: ${message}`),
+				openPanel: () => openCommentsPanel(plugin.app, plugin.manifest.id)
 			})
 			// (Alt on the Comment tool's press puts the pin on the bare page, whatever is under it.)
 			ctx.el.addEventListener('pointerdown', (e) => (bare = e.altKey), { capture: true })

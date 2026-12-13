@@ -729,6 +729,14 @@ describe('round 2: every way a pin comes back asks for its thread', () => {
 		expect(pinsHandedOver(made, undefined).elements).toBe(made)
 		expect(new PdfCommentHost({} as never).ownPins).toBe(true)
 	})
+
+	test("the editor's Add comment button, right-clicked, opens the comments panel through the view", () => {
+		let opened = 0
+		new PdfCommentHost({ openPanel: () => void opened++ } as never).openPanel()
+		expect(opened).toBe(1)
+		// (Without one, as in other tests, it does nothing rather than throw.)
+		new PdfCommentHost({} as never).openPanel()
+	})
 })
 
 describe('round 2: a click on commented text', () => {
