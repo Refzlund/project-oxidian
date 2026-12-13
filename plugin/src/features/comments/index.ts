@@ -1,9 +1,8 @@
-import { classifyPath, type PathClass } from '@oxidian/paths'
 import { Component, MarkdownRenderer, MarkdownView, Notice, Platform, TFile, WorkspaceLeaf, type TAbstractFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { CommentsContext } from './context.svelte'
-import { COMMENTS_MIN_BUILD } from './gate'
+import { syncBuilds } from './gate'
 import type { CommentHost, Draft } from './host'
 import { CommentIndex } from './inbox-index'
 import { announceMentions } from './inbox-notice'
@@ -52,9 +51,6 @@ export interface CommentsUI {
 	authorColor(by: string, name: string): string
 }
 
-/** The kinds of path sync sends to the server (`@oxidian/paths`): the rest stay on the device. */
-const syncedKinds: ReadonlySet<PathClass> = new Set(['note', 'text', 'binary'])
-
 /** The leaf id the per-pane toggle remembers a pane by; null for an embed's `Component`. */
 function paneKeyOf(owner: object): string | null {
 	const id = (owner as { id?: unknown }).id
@@ -97,22 +93,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 			const engine = plugin.sync?.engine
 			return engine ? (await engine.api.people()).people : []
 		},
-		builds: {
-			synced: (path) => !!plugin.sync?.engine?.fileIdOf(path),
-			// A note sync will send but hasn't registered yet (made moments ago, or offline) waits for it.
-			pending: (path) => {
-				const engine = plugin.sync?.engine
-				if (!engine || engine.fileIdOf(path)) return false
-				const exclusions = plugin.settings.data.sync.exclusions.split('\n').map((line) => line.trim()).filter(Boolean)
-				return syncedKinds.has(classifyPath(path, { configDir: app.vault.configDir, exclusions }))
-			},
-			builds: async (path) => {
-				const engine = plugin.sync?.engine
-				const fileId = engine?.fileIdOf(path)
-				if (!engine || !fileId) return { devices: 0, behind: 0 }
-				return engine.api.fileBuilds(fileId, COMMENTS_MIN_BUILD)
-			}
-		},
+		builds: syncBuilds(() => plugin.sync?.engine ?? null),
 		render: (el, markdown, path) => {
 			el.empty()
 			const component = new Component()

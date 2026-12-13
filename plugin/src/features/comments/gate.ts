@@ -58,6 +58,38 @@ export interface BuildsSource {
 	builds(path: string): Promise<FileBuilds>
 }
 
+/** What `syncBuilds` asks of the sync engine (`SyncEngine`). */
+export interface GateEngine {
+	/** The server's id for a file sync has registered, or null. */
+	fileIdOf(path: string): string | null
+	/** Whether sync sends the path to the server at all, by sync's own rule (`SyncEngine.willSync`). */
+	willSync(path: string): boolean
+	api: { fileBuilds(fileId: string, minBuild: string): Promise<FileBuilds> }
+}
+
+/**
+ * @description The gate's questions, answered by the sync engine of the moment (none while sync is off).
+ *   "Will sync register it?" is the engine's own answer, never a copy of its rule: a copy that missed the git
+ *   repositories and per-device files sync leaves out once kept notes there waiting for good.
+ * @param engine - the running engine, or null
+ */
+export function syncBuilds(engine: () => GateEngine | null): BuildsSource {
+	return {
+		synced: (path) => !!engine()?.fileIdOf(path),
+		// A file sync will send but hasn't registered yet (made moments ago, or offline) waits for it.
+		pending: (path) => {
+			const running = engine()
+			return !!running && !running.fileIdOf(path) && running.willSync(path)
+		},
+		builds: async (path) => {
+			const running = engine()
+			const fileId = running?.fileIdOf(path)
+			if (!running || !fileId) return { devices: 0, behind: 0 }
+			return running.api.fileBuilds(fileId, COMMENTS_MIN_BUILD)
+		}
+	}
+}
+
 /** Before the first answer for a synced file. */
 const UNCHECKED = 'Checking that every device can keep comments…'
 /** The server couldn't be asked, and never answered for this file. */
