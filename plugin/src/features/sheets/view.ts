@@ -16,12 +16,13 @@
 	  change: building the values section of a big sheet on each keystroke would be wasted.
 */
 
-import { Component, debounce, MarkdownRenderer, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import { Component, debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { renameNotice } from '../drawings/rename-notice'
+import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
 import { readSheetNote, serializeSheet, sheetProperty, valuesSectionPattern } from './format'
 import { mergeSheets } from './merge'
@@ -356,11 +357,7 @@ export class SheetView extends TextFileView {
 	#renderMarkdown(text: string): RenderedMarkdown {
 		const component = new Component()
 		component.load()
-		const el = createDiv()
-		const done = MarkdownRenderer.render(this.app, text, el, this.file?.path ?? '', component).catch((error: unknown) => {
-			console.error('[Oxidian] Spreadsheet: could not render a cell', error)
-			el.setText(text)
-		})
+		const { el, done } = renderCellMarkdown(this.app, text, this.file?.path ?? '', component)
 		return { el, done, dispose: () => component.unload() }
 	}
 

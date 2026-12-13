@@ -1,10 +1,10 @@
 import { drawingLanguage, findDrawingBlocks, orderedTexts, parseDrawing, textSectionPattern } from '../drawings/format'
 import { findSheetBlocks, sheetLanguage, valuesSectionPattern } from '../sheets/format'
 import { readBlocks, type Span } from './blocks'
-import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
+import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceMatch, type BraceTarget } from './brace'
 import { hasEmphasis, stringEnd } from './emphasis'
 import { inlineSpans, lineCodeSpans } from './inline'
-import { pageLayout } from './page'
+import { pageLayout, type PageLayout } from './page'
 import { assignmentLine, boldSpan, parseEquation } from './equation'
 import { parseStrict } from './expression'
 import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
@@ -335,20 +335,36 @@ export function scan(text: string): Scan {
 	// Obsidian shows a raw HTML block's text as is: `**` there isn't bold, and nothing in it assigns.
 	const inHtml = anyIn(spanMask(text.length, blocks.html))
 	const inTable = anyIn(spanMask(text.length, blocks.tableRows))
+	// A statement whose `=` the page shows nowhere (in a link's destination, a wikilink's target or an embed, a
+	// link's title, an HTML tag; see page.ts) is none, as no `{{…}}` calculation there is below: a file name in
+	// every link to it (`[[Report__$total + 1 = 3__.pdf]]`, a PDF's name being the downloader's choice) assigns
+	// nothing. By its `=`, not its whole span: a value holding a tag (`$x = <expression>`) still assigns. Worked
+	// out only when there is a statement to judge.
+	let layout: PageLayout | null = null
+	const layoutOf = () => (layout ??= pageLayout(text, paragraphs, inline.at))
+	const equalsShownNowhere = ({ start, end }: { start: number; end: number }) => {
+		const equals = text.indexOf('=', start)
+		return equals !== -1 && equals < end && layoutOf().hidden[equals] === 1
+	}
 	// Inline maths or code is not Markdown: a bold assignment or equation inside it (`see $y + **\$x = 3**$`)
 	// shows as maths. In a table cell, one maths merely touches does too (`| **$x = 3** and $y$ |`).
-	const notBold = ({ start, end, source }: { start: number; end: number; source: AssignmentSource }) =>
-		inHtml(start, end) ||
-		(source === 'bold' && (inline.isInside(start, end) || (inTable(start, end) && inline.touches(start, end))))
+	const notBold = (statement: { start: number; end: number; source: AssignmentSource }) => {
+		const { start, end, source } = statement
+		return (
+			inHtml(start, end) ||
+			(source === 'bold' &&
+				(inline.isInside(start, end) || (inTable(start, end) && inline.touches(start, end)) || equalsShownNowhere(statement)))
+		)
+	}
 	removeWhere(assignments, notBold)
 	removeWhere(equations, notBold)
 
 	// A line holding code, a comment or a bold assignment or equation is prose around them, not a plain
-	// assignment; a raw HTML line or a table row is neither.
+	// assignment; a raw HTML line or a table row is neither, nor one whose `=` the page shows nowhere.
 	const inBold = anyIn(spanMask(text.length, [...assignments, ...equations].map((s) => ({ from: s.start, to: s.end }))))
 	const isTaken = (from: number, to: number) =>
 		isSkipped(from, to) || inBold(from, to) || inHtml(from, to) || inTable(from, to)
-	assignments.push(...plainAssignments(text, isTaken, inline))
+	assignments.push(...plainAssignments(text, isTaken, inline).filter((assignment) => !equalsShownNowhere(assignment)))
 
 	// A `{{…}}` calculation touching inline maths or code read across a paragraph's lines (as Reading view
 	// reads them, and as plain assignments are judged) is shown as that, so it assigns nothing:
@@ -357,18 +373,18 @@ export function scan(text: string): Scan {
 	// to; see page.ts): what the page doesn't show assigns nothing, as in a raw HTML block. A reference there
 	// keeps showing where Live Preview shows it (it doesn't read maths across lines); Reading view hides it.
 	const braces = findBraces(text)
-	const layout = braces.length ? pageLayout(text, paragraphs, inline.at) : null
+	const bracesLayout = braces.length ? layoutOf() : null
 	const references: Reference[] = []
 	const escaped: Reference[] = []
 	for (const { raw, from, to } of braces) {
 		if (isSkipped(from, to)) continue
 		const target = braceTarget(raw)
 		if (!target) continue
-		const hidden = !!layout?.hidden[from] || inline.touches(from, to)
+		const hidden = !!bracesLayout?.hidden[from] || inline.touches(from, to)
 		if (isInlineCalculation(target) && hidden) continue
 		const brace: Reference = { raw, target, start: from, end: to }
 		if (hidden) brace.hidden = true
-		const footnote = layout?.footnoteAt?.[from]
+		const footnote = bracesLayout?.footnoteAt?.[from]
 		if (footnote) brace.footnote = footnote
 		// `\{{` is text (as auto-escape reads it), and so is any `{{…}}` in a raw HTML block (as Obsidian
 		// shows it): it works nothing out. Reading view shows it as `{{…}}`.
@@ -383,6 +399,21 @@ export function scan(text: string): Scan {
 			assignments.push({ name: target.name, expression: target.expression, start: from, end: to, source: 'brace' })
 		}
 	}
+	// A `{{…}}` written with an escaped brace (`\{\{$x}}`, as a PDF's words are) is none here, but the page shows
+	// it as one: listed as text in its place, so Reading view pairs it, and the note's own `{{$x}}` after it
+	// keeps its own pair.
+	const shownBraces = escapedBraces(text)
+	const shownLayout = shownBraces.length ? layoutOf() : null
+	for (const { raw, from, to } of shownBraces) {
+		const target = braceTarget(raw)
+		if (!target || isSkipped(from, to)) continue
+		const brace: Reference = { raw, target, start: from, end: to }
+		if (shownLayout?.hidden[from] || inline.touches(from, to)) brace.hidden = true
+		const footnote = shownLayout?.footnoteAt?.[from]
+		if (footnote) brace.footnote = footnote
+		escaped.push(brace)
+	}
+	escaped.sort((a, b) => a.start - b.start)
 	const calculations = references.filter((r) => isInlineCalculation(r.target))
 
 	// An assignment's or equation's `=` (`**$v =AVERAGE($a, $b)**`) never starts a formula, nor does one
@@ -668,6 +699,31 @@ function anyIn(marked: ArrayLike<number>): (from: number, to: number) => boolean
 	const before = new Uint32Array(marked.length + 1)
 	for (let i = 0; i < marked.length; i++) before[i + 1] = before[i] + (marked[i] ? 1 : 0)
 	return (from, to) => before[Math.min(to, marked.length)] - before[Math.min(from, marked.length)] > 0
+}
+
+/** A character Markdown lets a backslash escape (CommonMark: the ASCII punctuation), dropping the backslash. */
+const escapable = /[!-/:-@[-`{-~]/
+
+/**
+ * The `{{…}}` a page shows where the note writes none, because a `{` of it is escaped (`\{\{$x}}`, `\{\{=1}}`):
+ * Markdown drops the backslashes. Each as the page shows it (`raw` without them), from and to its place in the
+ * note. One the note writes (`{{$x}}`, and `\{{=1}}`, whose second `{` opens it) is left out.
+ */
+function escapedBraces(text: string): BraceMatch[] {
+	if (!text.includes('\\{')) return []
+	// The text as shown, and where in the note each of its characters is.
+	let shown = ''
+	const at: number[] = []
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '\\' && escapable.test(text[i + 1] ?? '')) i++
+		shown += text[i]
+		at.push(i)
+	}
+	at.push(text.length)
+	const written = new Set(findBraces(text).map((brace) => brace.from))
+	return findBraces(shown)
+		.map(({ raw, from, to }) => ({ raw, from: at[from], to: at[to - 1] + 1 }))
+		.filter(({ from }) => !written.has(from))
 }
 
 /** A mask of a text of `length` characters, 1 inside the spans. */

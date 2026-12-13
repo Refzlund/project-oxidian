@@ -456,14 +456,35 @@ describe('Reading view', () => {
 		expect(shownValues(out).length).toBe(count)
 	})
 
-	test('a canvas card rendered without its note’s text still works out its calculations', async () => {
-		const el = doc.createElement('div')
-		el.innerHTML = '<p>Sum {{=SUM(1, 2)}}</p>'
-		const ctx = { sourcePath: 'Board.canvas', getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext
-		const canvasApp = { ...app, vault: { getFileByPath: () => null } } as unknown as App
-		const canvasPlugin = { app: canvasApp, settings: plugin.settings } as unknown as OxidianPlugin
-		await variablesReadingView(canvasPlugin, new VariablesService(canvasApp))(el, ctx)
-		expect(shownValues(el.innerHTML)).toEqual(['3'])
+	describe('Markdown rendered with no section (a canvas card): paired with the text it can read, else text', () => {
+		const board = { path: 'Board.canvas', extension: 'canvas', basename: 'Board' }
+		/** The post-processor on `html` as a canvas card renders it, the canvas file holding `cards` (null: no file). */
+		async function renderCard(html: string, cards: string[] | null): Promise<string> {
+			const json = JSON.stringify({ nodes: (cards ?? []).map((text, i) => ({ id: `c${i}`, type: 'text', text })) })
+			const canvasApp = { ...app, vault: { getFileByPath: () => (cards ? board : null), cachedRead: async () => json } } as unknown as App
+			const canvasPlugin = { app: canvasApp, settings: plugin.settings } as unknown as OxidianPlugin
+			const el = doc.createElement('div')
+			el.innerHTML = html
+			const ctx = { sourcePath: board.path, getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext
+			const canvasService = new VariablesService(canvasApp)
+			canvasService.cellReader = service.cellReader
+			await variablesReadingView(canvasPlugin, canvasService)(el, ctx)
+			return el.innerHTML
+		}
+
+		test('a canvas card still works out its calculations and references, from the canvas file’s cards', async () => {
+			const card = 'Sum {{=SUM(1, 2)}} and {{Budget:A6}}'
+			expect(shownValues(await renderCard('<p>Sum {{=SUM(1, 2)}} and {{Budget:A6}}</p>', [card]))).toEqual(['3', '6'])
+		})
+
+		test('one a card writes escaped (`\\{\\{`, as a PDF’s words are) stays text', async () => {
+			expect(await renderCard('<p>See {{Budget:A6}}</p>', ['See \\{\\{Budget:A6}}'])).toBe('<p>See {{Budget:A6}}</p>')
+		})
+
+		test('with no text to read (no such file), every {{…}} stays text', async () => {
+			const html = '<p>Sum {{=SUM(1, 2)}} and {{Budget:A6}}</p>'
+			expect(await renderCard(html, null)).toBe(html)
+		})
 	})
 
 	test('a canvas card rendered with its own text (no note path) works out its variables too', () => {
@@ -500,6 +521,24 @@ describe('Reading view', () => {
 		test('a reference the note writes still shows; the one beside it that the note only shows does not', () => {
 			const written = '**\\$total = 100**\n\nNow {{\\$total}} and \\{\\{\\$total}}'
 			expect(shownValues(render(written, 2, '<p>Now {{$total}} and {{$total}}</p>'))).toEqual(['100'])
+		})
+
+		test('one before the note’s own takes its place in order, so it stays text and the note’s own shows', () => {
+			const note = '**\\$total = 100**\n\nPrice \\{\\{\\$total}} and mine {{\\$total}}'
+			const shown = render(note, 2, '<p>Price {{$total}} and mine {{$total}}</p>')
+			expect(shown).toStartWith('<p>Price {{$total}} and mine <strong')
+			expect(shownValues(shown)).toEqual(['100'])
+		})
+
+		test('in an embed too', async () => {
+			const note = '**\\$total = 100**\n\nPrice \\{\\{\\$total}} and mine {{\\$total}}'
+			const embedApp = { ...app, vault: { getFileByPath: () => here, cachedRead: async () => note } } as unknown as App
+			const embedPlugin = { app: embedApp, settings: plugin.settings } as unknown as OxidianPlugin
+			const el = doc.createElement('div')
+			el.innerHTML = '<p>Price {{$total}} and mine {{$total}}</p>'
+			const ctx = { sourcePath: here.path, getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext
+			await variablesReadingView(embedPlugin, new VariablesService(embedApp))(el, ctx)
+			expect(el.innerHTML).toStartWith('<p>Price {{$total}} and mine <strong')
 		})
 	})
 })

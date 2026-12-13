@@ -15,7 +15,7 @@
 
 import { linkText, writeTarget } from '../../core/link'
 import { quoteCallout } from '../../core/source'
-import { escapeQuoted } from '../../core/markdown-escape'
+import { escapeQuoted, joinEscaped } from '../../core/markdown-escape'
 import { kindNames, type NoteGroups } from './notes'
 import type { NoteKind, SidebarNote } from './source'
 
@@ -36,13 +36,23 @@ const fromThePdf = (note: SidebarNote) => note.origin === 'pdf' || quotedKinds.h
 /** A note's words (and author) as Markdown: escaped when they're the PDF's (`fromThePdf`). */
 const shown = (note: SidebarNote, text: string) => (fromThePdf(note) ? escapeQuoted(text) : text)
 
-/** A list item: the link, then the text; the text's further lines indented so they stay in the item. */
+/**
+ * A list item: the link, then the text and its author; the text's further lines indented so they stay in the item.
+ * The first line is joined by `joinEscaped`: the PDF's words and its author, each escaped alone, could otherwise
+ * make an assignment or an equation together (`Approved **$total + 1 *` by `2) = 7**`).
+ */
 function listItem(note: SidebarNote, source: MarkdownSource): string {
 	const link = linkText(source.linkpath, note.target, source.sourceLabel(note.page))
+	const pdf = fromThePdf(note)
 	const words = shown(note, note.text.trim()) || kindNames[note.kind].one
-	const by = note.author?.trim() ? ` (${shown(note, note.author.trim())})` : ''
+	const author = note.author?.trim()
 	const [first, ...rest] = words.split(/\r?\n/)
-	return [`- ${link}: ${first}${by}`, ...rest.map((line) => (line.trim() ? `  ${line}` : ''))].join('\n')
+	const firstLine = joinEscaped([
+		{ text: `- ${link}: `, fromPdf: false },
+		{ text: first, fromPdf: pdf },
+		...(author ? [{ text: ' (', fromPdf: false }, { text: shown(note, author), fromPdf: pdf }, { text: ')', fromPdf: false }] : [])
+	])
+	return [firstLine, ...rest.map((line) => (line.trim() ? `  ${line}` : ''))].join('\n')
 }
 
 /** One note's Markdown: a quote callout for page words, a list item for the rest. */

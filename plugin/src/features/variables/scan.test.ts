@@ -204,3 +204,31 @@ describe('spreadsheet values section', () => {
 		expect(result.references).toHaveLength(1)
 	})
 })
+
+describe('what the page shows nowhere is no statement (a link’s destination, a wikilink’s target, an embed)', () => {
+	// A PDF's file name is the downloader's choice and every link to the PDF names it. Inert names shaped as the
+	// scanner reads a bold equation or assignment (nothing here works anything out).
+	const name = 'Report__$total + 1 = 3__final.pdf'
+	const statements = (text: string) => {
+		const found = scan(text)
+		return [...found.assignments, ...found.equations].map((s) => `${s.source}:${text.slice(s.start, s.end)}`)
+	}
+
+	test('the premise: shown, the same text is a bold equation', () => {
+		expect(statements(`see __$total + 1 = 3__ here`)).toEqual(['bold:__$total + 1 = 3__'])
+	})
+
+	test("in a wikilink's target, an embed's, or a Markdown link's destination, it is none", () => {
+		expect(statements(`> — [[${name}#page=3|p. 3]]`)).toEqual([])
+		expect(statements(`![[Report__$a = 1__p2.png]]`)).toEqual([])
+		expect(statements(`see [p. 3](${name.replace(/ /g, '%20')}#page=3)`)).toEqual([])
+		expect(statements(`see [p. 3](<${name}#page=3>)`)).toEqual([])
+		expect(statements(`![chart](Report__$a%20=%201__p2.png)`)).toEqual([])
+	})
+
+	test('the controls: one written beside a link, or in the text a link shows, still counts', () => {
+		expect(statements(`**$x = 3** and [[${name}#page=3|p. 3]]`)).toEqual(['bold:**$x = 3**'])
+		expect(statements('see [**$y + 1 = 3**](https://example.invalid/)')).toEqual(['bold:**$y + 1 = 3**'])
+		expect(statements('see [[Note|**$x = 3**]]')).toEqual(['bold:**$x = 3**'])
+	})
+})

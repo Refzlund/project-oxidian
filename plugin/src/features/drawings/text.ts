@@ -1,7 +1,8 @@
-import { Component, MarkdownRenderer, type App } from 'obsidian'
+import { Component, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { answerClass, answerHover, answerSpacing, answerText, pendingAnswerElement, renderReference } from '../variables/render'
 import { setAnswerContent, typesetLatex } from '../variables/typeset'
+import { renderWithSource } from '../variables/own-render'
 import { scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
@@ -60,7 +61,8 @@ export function renderDrawingText(
 		for (const e of edits) markdown = markdown.slice(0, e.at) + e.insert + markdown.slice(e.to)
 	}
 
-	void MarkdownRenderer.render(app, markdown, target, sourcePath, component).then(() => {
+	// (With its source, so Reading view's post-processor leaves an escaped `\{\{` in it as text: `own-render.ts`.)
+	void renderWithSource(app, markdown, target, sourcePath, component).then(() => {
 		// (A table's cell looks: the text box keeps their rules at the end of its own Markdown, not the note's.)
 		if (!cancelled) styleMarksByOwnRules(target, text)
 		if (cancelled || !local || !placed) return

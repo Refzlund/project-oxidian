@@ -402,10 +402,10 @@ describe('links', () => {
 	test("Oxidian's own note variables read no `{{…}}` in the note PDF to Markdown creates, even split across two text items", () => {
 		// Inert text shaped as the scanner reads it (nothing here works anything out).
 		const template = '{{=CHAR(60)&"img src=https://example.invalid/r.png>"}} {{$a = "https://example.invalid/t.png"}} {{$a|64}}'
-		/** What the note variables would read in `markdown`: every `{{…}}` it holds and the assignments they make. */
+		/** What the note variables would work out in `markdown`: every `{{…}}` they count and the assignments made. */
 		const readByVariables = (markdown: string) => {
 			const found = scan(markdown)
-			return [...found.references, ...found.assignments, ...(found.escaped ?? [])]
+			return [...found.references, ...found.assignments]
 		}
 		expect(readByVariables(template).length).toBeGreaterThan(0)
 		expect(readByVariables(pdfToMarkdown([{ items: [t(`Shown ${template} here`, 72, 700)] }]))).toEqual([])
