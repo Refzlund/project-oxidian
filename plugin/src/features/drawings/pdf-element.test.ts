@@ -12,13 +12,13 @@ describe("a PDF part's source line", () => {
 	})
 
 	test("is the file's name and page without one", () => {
-		expect(linkLabel('[[Papers/Paper.pdf#page=3&rect=72,640,410,652]]')).toBe('Paper, page 3')
-		expect(linkLabel('[[Paper.pdf#rect=72,640,410,652&page=12]]')).toBe('Paper, page 12')
+		expect(linkLabel('[[Papers/Paper.pdf#page=3&rect=72,640,410,652]]')).toBe('Paper, p. 3')
+		expect(linkLabel('[[Paper.pdf#rect=72,640,410,652&page=12]]')).toBe('Paper, p. 12')
 		expect(linkLabel('[[Paper.pdf]]')).toBe('Paper')
 		// (An empty alias is no alias, nor is an embed's size.)
-		expect(linkLabel('[[Paper.pdf#page=2|]]')).toBe('Paper, page 2')
-		expect(linkLabel('[[Paper.pdf#page=2|300]]')).toBe('Paper, page 2')
-		expect(linkLabel('[[Paper.pdf#page=2|300x200]]')).toBe('Paper, page 2')
+		expect(linkLabel('[[Paper.pdf#page=2|]]')).toBe('Paper, p. 2')
+		expect(linkLabel('[[Paper.pdf#page=2|300]]')).toBe('Paper, p. 2')
+		expect(linkLabel('[[Paper.pdf#page=2|300x200]]')).toBe('Paper, p. 2')
 	})
 
 	test("a link that isn't a wikilink is shown as it's written", () => {

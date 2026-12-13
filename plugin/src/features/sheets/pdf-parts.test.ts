@@ -75,7 +75,7 @@ describe('a floating PDF part', () => {
 
 	test('the values section names it by its source, for search', () => {
 		const section = valuesSection(sheet, () => '', () => null)
-		expect(section).toContain('PDF part: Paper, page 3')
+		expect(section).toContain('PDF part: Paper, p. 3')
 	})
 })
 

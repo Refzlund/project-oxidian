@@ -3,6 +3,7 @@ import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { registerPdfEmbeds } from './embed/register'
+import { registerPdfLinkLabels } from './link-labels/register'
 import { regionExtension } from './region/region-tool'
 import { formsExtension } from './forms/register'
 import { closeDocuments } from './render/pdfjs'
@@ -84,6 +85,8 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	registerMemoryStore(plugin)
 	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
 	registerPdfEmbeds(plugin)
+	// Unaliased links to places in PDFs read `Paper, p. 3` in Reading view and Live Preview.
+	registerPdfLinkLabels(plugin)
 	// The editor runs over the pages, so it hides the status bar as drawings do (per the drawings' setting).
 	statusBarHidingViews.add(pdfViewType)
 	plugin.register(() => statusBarHidingViews.delete(pdfViewType))
