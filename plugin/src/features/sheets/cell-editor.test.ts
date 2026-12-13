@@ -11,6 +11,9 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 	→ GOTCHA: Chrome (Obsidian's) sends a focused element `blur` and `focusout` as it is taken off the page;
 	  happy-dom sends neither (`chromeBlursOnRemoval` adds them, for the whole file). Without them no test
 	  here could see what they guard against: a maths cell that closed again as it opened.
+	→ GOTCHA: assert what an element is (`!!`, its text), never the element: bun prints a failing
+	  assertion's value, and printing a happy-dom element walks its whole graph, which hangs the run or
+	  ends it out of memory instead of failing the test.
 */
 
 useTestDom()
@@ -161,7 +164,7 @@ describe('the emulation of Chrome', () => {
 		textarea.addEventListener('blur', () => heard.push(`blur ${textarea.isConnected}`))
 		textarea.remove()
 		expect(heard).toEqual(['blur true'])
-		expect(doc.activeElement).toBe(doc.body)
+		expect(doc.activeElement === doc.body).toBe(true)
 	})
 })
 
@@ -218,17 +221,17 @@ describe('the formula bar', () => {
 	test('draws a cell holding one formula as maths, not its LaTeX; text and `=` formulas stay text', () => {
 		const sheet = sheetWith(solve)
 		const drawing = sheet.barDrawing()
-		expect(drawing?.querySelector('.ML__latex')).not.toBeNull()
+		expect(!!drawing?.querySelector('.ML__latex')).toBe(true)
 		expect(drawing?.textContent).not.toContain('\\')
 		expect(drawing?.getAttribute('role')).toBe('button')
-		expect(sheet.barText()).toBeNull()
+		expect(!!sheet.barText()).toBe(false)
 
 		sheet.session.select(parseRange('C2')!.start)
 		svelte.flush()
-		expect([sheet.barDrawing(), sheet.barText()?.value]).toEqual([null, 'area'])
+		expect([!!sheet.barDrawing(), sheet.barText()?.value]).toEqual([false, 'area'])
 		sheet.session.select(parseRange('D2')!.start)
 		svelte.flush()
-		expect([sheet.barDrawing(), sheet.barText()?.value]).toEqual([null, '=1+1'])
+		expect([!!sheet.barDrawing(), sheet.barText()?.value]).toEqual([false, '=1+1'])
 		sheet.close()
 	})
 
@@ -237,12 +240,12 @@ describe('the formula bar', () => {
 		press(sheet.barDrawing())
 		// At once in a field: never the LaTeX in a textarea, in the bar or the cell.
 		expect(sheet.session.editing).toMatchObject({ place: 'bar', maths: true })
-		expect([sheet.barText(), sheet.cellText()]).toEqual([null, null])
+		expect([!!sheet.barText(), !!sheet.cellText()]).toEqual([false, false])
 		await settleUntil(sheet.session, () => focused(sheet.barField()))
 		expect(focused(sheet.barField())).toBe(true)
 		expect(sheet.barField()?.getValue('latex')).toBe('\\operatorname{SOLVE}(x^2=16, x)')
-		expect(sheet.cellField()).toBeNull()
-		expect(sheet.cellDrawing()?.querySelector('.ML__latex')).not.toBeNull()
+		expect(!!sheet.cellField()).toBe(false)
+		expect(!!sheet.cellDrawing()?.querySelector('.ML__latex')).toBe(true)
 		sheet.close()
 	})
 
@@ -262,7 +265,7 @@ describe('the formula bar', () => {
 		await settleUntil(sheet.session, () => focused(sheet.cellField()))
 		expect(sheet.session.editing).toMatchObject({ place: 'cell', maths: true, text: '$x+1$' })
 		expect(sheet.cellField()?.getValue('latex')).toBe('x+1')
-		expect(sheet.barField()).toBeNull()
+		expect(!!sheet.barField()).toBe(false)
 		await typeInField(sheet.cellField()!, '+2')
 		svelte.flush()
 		expect(sheet.barDrawing()?.textContent).toContain('2')
