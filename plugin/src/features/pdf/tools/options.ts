@@ -10,6 +10,7 @@
 	  dialog shows the sentence under the field and keeps its button off.
 */
 
+import { formatNumber } from '../convert/page-numbers'
 import type { PageNumber } from '../core/types'
 
 /** A value read from the dialog, or the sentence saying why it can't be used. */
@@ -116,6 +117,25 @@ export function readNumberFields(fields: NumberFields, count: number): Read<{ fr
 	const margin = readWhole(fields.margin, 'The margin', 0, 200)
 	if (margin.error !== undefined) return margin
 	return { value: { from: from.value, firstNumber: firstNumber.value, fontSize: fontSize.value, margin: margin.value } }
+}
+
+/**
+ * The page *Page numbers* previews: the page in view when it gets a number, else the first numbered page.
+ * @param inView - the page the PDF view shows, when the tool was opened from it
+ */
+export function numbersPreviewPage(from: number, count: number, inView?: number): number {
+	const numbered = inView !== undefined && inView >= from && inView <= count
+	return numbered ? inView : from
+}
+
+/**
+ * The label *Page numbers* draws on a page, as `addPageNumbers` writes it: its number counted from the first
+ * numbered page, as `7`, `Page 7 of 24` or `vii`.
+ */
+export function pageNumberLabel(page: number, numbering: { from: number; firstNumber: number; format: NumberFields['format'] }, count: number): string {
+	const n = numbering.firstNumber + (page - numbering.from)
+	if (numbering.format === 'page-of') return `Page ${n} of ${numbering.firstNumber + (count - numbering.from)}`
+	return numbering.format === 'roman' ? formatNumber(n, 'roman') : String(n)
 }
 
 /** What *Watermark* reads from its fields. */

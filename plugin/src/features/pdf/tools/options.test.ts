@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { formatSize, isJpeg, isPng, parsePages, parseRangeList, readDpi, readNewPassword, readNumberFields, readWatermarkFields } from './options'
+import { formatSize, isJpeg, isPng, numbersPreviewPage, pageNumberLabel, parsePages, parseRangeList, readDpi, readNewPassword, readNumberFields, readWatermarkFields } from './options'
 
 describe('pages as typed', () => {
 	test('lists, ranges and open ends, in the order typed', () => {
@@ -86,5 +86,23 @@ describe('watermark fields', () => {
 		expect(formatSize(512)).toBe('512 B')
 		expect(formatSize(812 * 1024)).toBe('812 KB')
 		expect(formatSize(4.25 * 1024 * 1024)).toBe('4.3 MB')
+	})
+})
+
+describe('Page numbers preview', () => {
+	test('the page in view is previewed when it gets a number', () => {
+		expect(numbersPreviewPage(2, 10, 7)).toBe(7)
+		expect(numbersPreviewPage(2, 10, 2)).toBe(2)
+	})
+
+	test('a page in view before the first numbered page, past the end, or none: the first numbered page', () => {
+		expect([numbersPreviewPage(3, 10, 1), numbersPreviewPage(3, 10, 11), numbersPreviewPage(3, 10)]).toEqual([3, 3, 3])
+	})
+
+	test('the label is that page’s own number, as the copy will have it', () => {
+		const numbering = { from: 3, firstNumber: 1, format: 'number' as const }
+		expect(pageNumberLabel(7, numbering, 10)).toBe('5')
+		expect(pageNumberLabel(7, { ...numbering, format: 'page-of' }, 10)).toBe('Page 5 of 8')
+		expect(pageNumberLabel(7, { ...numbering, format: 'roman' }, 10)).toBe('v')
 	})
 })

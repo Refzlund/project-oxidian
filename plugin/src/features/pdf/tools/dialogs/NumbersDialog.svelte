@@ -1,15 +1,16 @@
 <!--
-	*Page numbers*: position, first page and number, format, size and margin, with a live preview of the
-	first numbered page. Writes a new file with the companion note copied.
+	*Page numbers*: position, first page and number, format, size and margin, with a live preview of the page in
+	view (or the first numbered page, when the page in view gets none). Writes a new file with the companion note
+	copied.
 -->
 <script lang="ts">
 	import type { App } from 'obsidian'
 	import Dropdown from '../../../../ui/Dropdown.svelte'
 	import SettingItem from '../../../../ui/SettingItem.svelte'
 	import TextInput from '../../../../ui/TextInput.svelte'
-	import { formatNumber } from '../../convert/page-numbers'
 	import { pageNumbersAction } from '../actions'
 	import { NumbersForm, overlayPlacement, positionOptions } from '../forms.svelte'
+	import { numbersPreviewPage, pageNumberLabel } from '../options'
 	import { ToolRun, type InputPdf, type PreviewHolder } from '../session.svelte'
 	import PageCanvas from './PageCanvas.svelte'
 	import ToolFrame from './ToolFrame.svelte'
@@ -18,10 +19,12 @@
 		app: App
 		input: InputPdf
 		preview: PreviewHolder
+		/** The page the PDF view shows, when the tool was opened from it: the preview shows it. */
+		currentPage?: number
 		finish: (done: true | null) => void
 	}
 
-	let { app, input, preview, finish }: Props = $props()
+	let { app, input, preview, currentPage, finish }: Props = $props()
 
 	const form = new NumbersForm(() => input.pages)
 	const run = new ToolRun()
@@ -33,14 +36,11 @@
 		{ value: 'roman', label: 'i, ii, iii' }
 	] as const
 
-	/** The label on the previewed page: the first number, in the chosen format. */
-	const label = $derived.by(() => {
-		if (form.read.error !== undefined) return ''
-		const { firstNumber, from } = form.read.value
-		const last = firstNumber + (input.pages - from)
-		if (form.format === 'page-of') return `Page ${firstNumber} of ${last}`
-		return form.format === 'roman' ? formatNumber(firstNumber, 'roman') : String(firstNumber)
-	})
+	/** The page previewed: the page in view when it gets a number, else the first numbered page. */
+	const shown = $derived(form.read.error === undefined ? numbersPreviewPage(form.read.value.from, input.pages, currentPage) : 1)
+
+	/** The label on the previewed page: its own number, in the chosen format. */
+	const label = $derived(form.read.error === undefined ? pageNumberLabel(shown, { ...form.read.value, format: form.format }, input.pages) : '')
 
 	/** Where the label sits on the preview. */
 	const place = $derived(form.read.error === undefined ? overlayPlacement(form.position, form.read.value.margin * scale) : null)
@@ -89,12 +89,12 @@
 		{#if preview.doc && form.read.error === undefined}
 			<div class="oxidian-pdf-tool-preview">
 				<div class="oxidian-pdf-tool-preview-page">
-					<PageCanvas doc={preview.doc} page={form.read.value.from} path={input.file.path} width={220} height={300} onrendered={(_, s) => (scale = s)} />
+					<PageCanvas doc={preview.doc} page={shown} path={input.file.path} width={220} height={300} onrendered={(_, s) => (scale = s)} />
 					{#if scale && place}
 						<span class="oxidian-pdf-tool-overlay" style:font-size="{form.read.value.fontSize * scale}px" style:top={place.top} style:bottom={place.bottom} style:left={place.left} style:right={place.right} style:transform={place.transform}>{label}</span>
 					{/if}
 				</div>
-				<p class="oxidian-pdf-tool-meta">Page {form.read.value.from}</p>
+				<p class="oxidian-pdf-tool-meta">Page {shown}</p>
 			</div>
 		{/if}
 	</div>
