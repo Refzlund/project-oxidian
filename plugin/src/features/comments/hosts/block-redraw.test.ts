@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { expectRedraw, forgetRedraw, takeRedraw } from './block-redraw'
+import { expectRedraw, forgetRedraw, redrawsLeft, takeRedraw } from './block-redraw'
 
 /* The note a block leaves for the block Live Preview draws in its place after the block's comment was written. */
 
@@ -17,4 +17,12 @@ test('taken once, by the block drawn in that note with that text; not after it e
 	expectRedraw('Plan.md', 'y', { thread: 't2' }, 0)
 	forgetRedraw('Plan.md', 'y')
 	expect(takeRedraw('Plan.md', 'y', 0)).toBeNull()
+})
+
+test('a note never taken (its block not drawn anew, as when a hover preview closes) is dropped once expired (mutant: kept for the session)', () => {
+	expectRedraw('Hover.md', 'never drawn', { thread: 't3' }, 0)
+	const left = redrawsLeft()
+	expectRedraw('Plan.md', 'z', { thread: 't4' }, 60_000)
+	expect(redrawsLeft()).toBe(left)
+	expect(takeRedraw('Plan.md', 'z', 60_000)).toEqual({ thread: 't4' })
 })
