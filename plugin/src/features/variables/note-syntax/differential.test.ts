@@ -15,7 +15,8 @@
 	  trees), an imaginary number (`3i`, the Complex numbers task), a unit, currency or conversion (`5 km`,
 	  `$5`, `in mi`), an ISO date (`2026-12-24 - 1`; Unit conversions), a time with its zone (`15:00 CET in PST`), or the paper notation, percentages and
 	  questions in words (`√16`, `5!`, `2 $x`, `20% of 150`, `half of 10`: the Maths notation and Port Tahoe
-	  Math extras tasks, told apart by how a node was written, `writtenAsNewNotation`); a date function's
+	  Math extras tasks, told apart by how a node was written, `writtenAsNewNotation`), set fractions (`½`, `1½`,
+	  `3⁄4`, written as no `/`); a date function's
 	  answer (`TODAY()`), now a date with the same serial; and a value, the text read alike, where an arithmetic
 	  operator meets a list with no text on the other side (`$list * 2`), which now works element by element.
 	  In a note, a value may also change because a variable it reads did. A value may also differ where the
@@ -58,7 +59,8 @@ import { evaluateNote } from '../evaluate'
 import { callsUnknownFunction, evaluate, freeVariablesOf, hasComparison, isCalculation, parseStrict, readsAsNoteMaths, variablesOf, type Resolver, type Result } from '../expression'
 import { findQuery, remainderRefusal } from '../query'
 import type { ReferenceTarget } from '../reference'
-import { assignedExpression, parseEquation, scan } from '../scan'
+import { calculateQuery } from '../latex/calculate'
+import { assignedExpression, parseEquation, scan, type Query } from '../scan'
 import { evaluateNote as oldEvaluateNote } from './base/evaluate'
 import * as old from './base/expression'
 import { findQuery as oldFindQuery } from './base/query'
@@ -513,7 +515,7 @@ function holdsPaperNotation(node: Node, text: string): boolean {
 function hasNotationTokens(text: string): boolean {
 	const tokens = noteTokens(text) ?? []
 	return tokens.some((token) => {
-		if (token.kind === 'superscript' || token.kind === 'constant' || token.kind === 'question') return true
+		if (token.kind === 'superscript' || token.kind === 'constant' || token.kind === 'question' || token.kind === 'fraction') return true
 		return token.kind === 'operator' && (notationOperators.has(token.op) || percentageOperators.has(token.op) || token.op.startsWith('words: '))
 	})
 }
@@ -911,14 +913,22 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 		}
 		if (!was || !is || resultKey(was) === resultKey(is)) continue
 		if (valueChangeExplained(item, before, after, was, is)) continue
-		// An assignment whose value is a formula asking for its answer (`**$r = $\frac12$ =**`) takes that answer now,
-		// where it held its text: exactly the answer the line shows.
-		const asking = (item as { asking?: { start: number } }).asking
-		const shown = asking && after.evaluation.answers.find((answer) => answer.query.start === asking.start)?.result
-		if (key.startsWith('assignment') && shown && resultKey(shown) === resultKey(is)) continue
+		// An assignment whose value is a formula asking for its answer (`**$r = $\frac12$ =**`), or with it written
+		// after it (`$\frac12$ = 0.5`), takes that answer now, where it held its text: exactly that formula's answer.
+		const asking = (item as { asking?: Query }).asking
+		if (key.startsWith('assignment') && asking && resultKey(askedAnswer(asking, after, item.start)) === resultKey(is)) continue
 		problems.push(`${key}: ${resultKey(was)} became ${resultKey(is)}`)
 	}
 	return problems
+}
+
+/** The answer of the formula an assignment asked for (`Assignment.asking`), with the note's values at the assignment. */
+function askedAnswer(query: Query, run: NoteRun, at: number): Result {
+	const values: Resolver = {
+		variable: (name) => run.evaluation.valueAt(name, at),
+		reference: (target) => run.evaluation.resolve(target, at)
+	}
+	return calculateQuery(query, values)
 }
 
 /**
