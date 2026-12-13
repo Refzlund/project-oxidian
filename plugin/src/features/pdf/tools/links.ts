@@ -14,11 +14,16 @@
 	→ KEY: a link whose page was deleted is left exactly as it was and listed, never pointed elsewhere.
 	→ GOTCHA: one holder failing doesn't stop the others: the notice names the place it failed in (its
 	  label) and the error is logged, so the PDF change (already written) isn't reported as failed.
+	→ GOTCHA: a note or canvas sync keeps on demand is, on this device, only its placeholder (a note's
+	  frontmatter, an empty canvas), so no holder would see the links in it. They are downloaded before the
+	  holders run (`store/on-demand.ts`); one that can't be (offline) is listed in the notice as not
+	  checked, since its links would otherwise point at the wrong pages without a word.
 */
 
 import { Notice, TFile, type App } from 'obsidian'
 import type { PageNumber } from '../core/types'
 import type { LinkChange, LinkRemap } from '../core/rewrite'
+import { downloaded, isPlaceholder } from '../store/on-demand'
 import { builtInHolders } from './link-holders'
 import { mentionsFile } from './link-texts'
 
@@ -62,6 +67,13 @@ export interface FollowContext {
 	namesPdf(linkpath: string, sourcePath: string): boolean
 	/** Markdown files whose text mentions the PDF's name: read once and shared by every holder. */
 	mentioningNotes(): Promise<TFile[]>
+	/**
+	 * Notes and canvases sync kept on demand here, downloaded for this change. Obsidian's metadata cache
+	 * hasn't read the links in them yet, so a holder that finds files through it takes these as well.
+	 */
+	downloaded: ReadonlySet<string>
+	/** A file's text as it is now: one just downloaded is read from disk, as the vault's cache may still hold its placeholder. */
+	read(file: TFile): Promise<string>
 }
 
 /** A place PDF links live, which rewrites its own after a page change. */
@@ -120,13 +132,20 @@ export interface FollowResult {
 	undo(): Promise<void>
 }
 
-/** Builds what holders are told about a change. */
-export function followContext(app: App, change: PageChange): FollowContext {
+/**
+ * Builds what holders are told about a change.
+ *
+ * @param downloadedPaths - notes and canvases sync kept on demand, downloaded for this change
+ */
+export function followContext(app: App, change: PageChange, downloadedPaths: ReadonlySet<string> = new Set()): FollowContext {
 	const { pdf, remap, newFiles, wholeFile } = change
 	let mentioning: Promise<TFile[]> | undefined
 	const fileAt = (path: string) => app.vault.getAbstractFileByPath(path)
+	const read = (file: TFile) => (downloadedPaths.has(file.path) ? app.vault.read(file) : app.vault.cachedRead(file))
 	return {
 		app,
+		downloaded: downloadedPaths,
+		read,
 		pdfPath: pdf.path,
 		pdfName: pdf.name,
 		pages: remap,
@@ -152,7 +171,7 @@ export function followContext(app: App, change: PageChange): FollowContext {
 		mentioningNotes() {
 			mentioning ??= (async () => {
 				const out: TFile[] = []
-				for (const note of app.vault.getMarkdownFiles()) if (mentionsFile(await app.vault.cachedRead(note), pdf.name)) out.push(note)
+				for (const note of app.vault.getMarkdownFiles()) if (mentionsFile(await read(note), pdf.name)) out.push(note)
 				return out
 			})()
 			return mentioning
@@ -160,18 +179,47 @@ export function followContext(app: App, change: PageChange): FollowContext {
 	}
 }
 
+/** The kinds of file the built-in holders read text from: notes (and the blocks in them) and Canvas. */
+const textKinds = new Set(['md', 'canvas'])
+
+/**
+ * Downloads every note and canvas sync keeps on demand on this device, so the holders can read the links in
+ * them. A placeholder's body isn't here, so nothing short of downloading it can rule out a link.
+ *
+ * @param pdfName - for the developer console's line about those that couldn't be downloaded
+ * @returns the paths downloaded, and those that couldn't be (offline), which go into the notice
+ */
+async function downloadKeptOnDemand(app: App, pdfName: string): Promise<{ downloaded: Set<string>; notHere: string[] }> {
+	const kept = app.vault.getFiles().filter((file) => textKinds.has(file.extension) && isPlaceholder(file.path))
+	const here = await Promise.all(
+		kept.map((file) =>
+			downloaded(file.path).catch((error: unknown) => {
+				// RECOVER as "not here": the PDF is already rewritten, so this note is listed in the notice
+				// rather than the page tool being reported failed.
+				console.error(`[Oxidian] PDF tools: ${file.path} couldn’t be downloaded`, error)
+				return false
+			})
+		)
+	)
+	const notHere = kept.filter((_, i) => !here[i]).map((file) => file.path)
+	if (notHere.length) console.error(`[Oxidian] PDF tools: kept on demand and couldn’t be downloaded (offline?), so links to ${pdfName} in these weren’t checked: ${notHere.join(', ')}`)
+	return { downloaded: new Set(kept.filter((_, i) => here[i]).map((file) => file.path)), notHere }
+}
+
 /**
  * Asks every place PDF links live to rewrite its links to `pdf` after its pages changed, and shows one
- * notice with the count, the links whose page was deleted, and *Undo link changes*.
+ * notice with the count, the links whose page was deleted, and *Undo link changes*. Notes and canvases sync
+ * keeps on demand are downloaded first; those that can't be are listed as not checked.
  *
  * @param notify - the notice and whether it offers *Undo link changes*; false shows none (tests and
  *   batch callers collect the result instead)
  * @example await followPageChanges(app, { pdf, remap: [1, 2, null, 3] })
  */
 export async function followPageChanges(app: App, change: PageChange, notify: { undo: boolean } | false = { undo: true }): Promise<FollowResult> {
-	const context = followContext(app, change)
+	const kept = await downloadKeptOnDemand(app, change.pdf.name)
+	const context = followContext(app, change, kept.downloaded)
 	const results: HolderResult[] = []
-	const failed: string[] = []
+	const failed: string[] = [...kept.notHere]
 	for (const holder of activeHolders()) {
 		try {
 			results.push(await holder.follow(context))

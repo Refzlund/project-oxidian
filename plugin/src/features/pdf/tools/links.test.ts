@@ -18,6 +18,7 @@ mock.module('obsidian', () => ({
 }))
 
 const { followPageChanges, followSummary, registerLinkHolder } = await import('./links')
+const { setOnDemandFiles } = await import('../store/on-demand')
 
 /** A vault with the PDF and links to it in every place Oxidian keeps them. */
 function vault() {
@@ -110,6 +111,59 @@ describe('following page changes across the vault', () => {
 			console.error = logged
 			off()
 			offBroken()
+		}
+	})
+
+	test('notes and canvases sync keeps on demand are downloaded and followed; one that can’t be is listed as not checked', async () => {
+		// On this device each is sync's placeholder: a note's frontmatter alone, a canvas empty. The server
+		// holds their whole text.
+		const v = fakeApp({
+			'Papers/Paper.pdf': new Uint8Array([1]),
+			'Notes/Kept.md': '---\ntags: reading\n---\n',
+			'Notes/Away.md': '---\ntags: reading\n---\n',
+			'Boards/Kept.canvas': ''
+		})
+		const server: Record<string, string> = {
+			'Notes/Kept.md': '---\ntags: reading\n---\nThe result: [[Paper.pdf#page=3]].\n',
+			'Boards/Kept.canvas': JSON.stringify({ nodes: [{ id: 'a', type: 'file', file: 'Papers/Paper.pdf', subpath: '#page=3' }], edges: [] })
+		}
+		const placeholders = new Set(['Notes/Kept.md', 'Notes/Away.md', 'Boards/Kept.canvas'])
+		// What Obsidian knew before the downloads: right after one, neither the metadata cache nor the vault's
+		// cache has caught up with the new text yet.
+		const placeholderText = new Map(v.paths().map((path) => [path, v.textOf(path)!]))
+		const linksBefore = v.app.metadataCache.resolvedLinks
+		Object.defineProperty(v.app.metadataCache, 'resolvedLinks', { get: () => linksBefore })
+		const cachedRead = v.app.vault.cachedRead
+		v.app.vault.cachedRead = async (file: FakeFile) => placeholderText.get(file.path) ?? cachedRead(file)
+		const asked: string[] = []
+		setOnDemandFiles(() => ({
+			placeholderOf: (path: string) => (placeholders.has(path) ? { size: 1 } : null),
+			async downloadNow(path: string) {
+				asked.push(path)
+				// Offline for this one.
+				if (!(path in server)) return false
+				await v.app.vault.modify(v.file(path), server[path])
+				placeholders.delete(path)
+				return true
+			},
+			markUsed: async () => {},
+			connected: true,
+			events: { on: () => () => {} }
+		}))
+		const logged = console.error
+		console.error = () => {}
+		try {
+			const result = await followPageChanges(v.app as never, { pdf: v.file('Papers/Paper.pdf') as never, remap }, false)
+			expect(asked.sort()).toEqual(['Boards/Kept.canvas', 'Notes/Away.md', 'Notes/Kept.md'])
+			expect(v.textOf('Notes/Kept.md')).toBe('---\ntags: reading\n---\nThe result: [[Paper.pdf#page=1]].\n')
+			expect(JSON.parse(v.textOf('Boards/Kept.canvas')!).nodes[0].subpath).toBe('#page=1')
+			expect(result.changed).toBe(2)
+			expect(result.failed).toEqual(['Notes/Away.md'])
+			// The note that couldn't be downloaded is left exactly as it was.
+			expect(v.textOf('Notes/Away.md')).toBe('---\ntags: reading\n---\n')
+		} finally {
+			console.error = logged
+			setOnDemandFiles(() => null)
 		}
 	})
 

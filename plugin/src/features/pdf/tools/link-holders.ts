@@ -9,6 +9,9 @@
 	→ KEY: a note is found through the metadata cache when it links the PDF (`resolvedLinks`); fenced
 	  blocks aren't in that cache, so their holders read only the notes whose text mentions the PDF's
 	  name (`FollowContext.mentioningNotes`, read once for all of them) and parse only those.
+	→ GOTCHA: notes and canvases sync kept on demand were downloaded just before (`links.ts`), and neither
+	  cache has caught up with them: their text is read through `FollowContext.read`, and the notes holder
+	  takes them beside the metadata cache's (`FollowContext.downloaded`).
 	→ KEY: every write is `vault.process`, re-reading the file inside it, so a note edited while the tool
 	  ran is rewritten as it is now; *Undo* finds each link again by its text the same way.
 	→ GOTCHA: core Bookmarks is an internal plugin with no public API. Its holder is guarded at every
@@ -43,7 +46,7 @@ function textHolder(id: string, label: string, files: (context: FollowContext) =
 			let changed = 0
 			for (const file of await files(context)) {
 				try {
-					const preview = rewrite(await vault.cachedRead(file), file, context)
+					const preview = rewrite(await context.read(file), file, context)
 					if (!preview.edits.length && !preview.problems.length) continue
 					let result: TextRewrite = preview
 					await vault.process(file, (text) => {
@@ -78,12 +81,17 @@ function textHolder(id: string, label: string, files: (context: FollowContext) =
 	}
 }
 
-/** Notes that link the PDF, by the metadata cache (links, embeds and frontmatter links). */
+/**
+ * Notes that link the PDF, by the metadata cache (links, embeds and frontmatter links), and the notes just
+ * downloaded from sync's on demand, whose links the cache hasn't read yet (the rewrite finds the PDF's own).
+ */
 async function linkingNotes(context: FollowContext): Promise<TFile[]> {
 	const { metadataCache, vault } = context.app
+	const sources = new Set<string>()
+	for (const [source, targets] of Object.entries(metadataCache.resolvedLinks)) if (targets[context.pdfPath]) sources.add(source)
+	for (const path of context.downloaded) if (path.endsWith('.md')) sources.add(path)
 	const out: TFile[] = []
-	for (const [source, targets] of Object.entries(metadataCache.resolvedLinks)) {
-		if (!targets[context.pdfPath]) continue
+	for (const source of sources) {
 		const file = vault.getFileByPath(source)
 		if (file) out.push(file)
 	}
@@ -119,7 +127,7 @@ const canvasHolder = textHolder(
 	'canvases',
 	async (context) => {
 		const out: TFile[] = []
-		for (const file of context.app.vault.getFiles()) if (file.extension === 'canvas' && mentionsFile(await context.app.vault.cachedRead(file), context.pdfName)) out.push(file)
+		for (const file of context.app.vault.getFiles()) if (file.extension === 'canvas' && mentionsFile(await context.read(file), context.pdfName)) out.push(file)
 		return out
 	},
 	(text, file, context) => rewriteCanvasLinks(text, context.pdfPath, (linkpath) => context.namesPdf(linkpath, file.path), context.pathRemap, context.remapFrom(file.path))
