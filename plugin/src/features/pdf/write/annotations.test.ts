@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDict, PDFDocument, PDFHexString, PDFName, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFStream, PDFString, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -307,6 +307,62 @@ describe('fonts', () => {
 		expect(pictured.pictured).toEqual(['g'])
 		const reported = await exportAnnotations(bytes, [greek], { mode: 'editable' })
 		expect(reported.unshowable).toEqual(['g'])
+	})
+})
+
+describe('an editable text box’s default appearance (/DA)', () => {
+	/** The copy's annotations on page 1, as pdf-lib reads them. */
+	async function annotationsIn(bytes: Uint8Array) {
+		const doc = await PDFDocument.load(bytes)
+		const annots = doc.getPages()[0].node.Annots()!
+		return { doc, dicts: annots.asArray().map((ref) => doc.context.lookup(ref, PDFDict)) }
+	}
+	const nameOf = (dict: PDFDict, key: string) => dict.lookupMaybe(PDFName.of(key), PDFName)?.decodeText()
+	const box: ExportItem = { kind: 'text', id: 't', page: 1, rect: [100, 500, 300, 560], text: 'Αλφα and plain words', fontSize: 13, color: '#336699' }
+
+	test('names the font the box is drawn in, as the form’s fonts know it, at its size and colour', async () => {
+		for (const font of [await liberationSans(), undefined]) {
+			const { bytes } = await corpusFile('text')
+			const item = font ? box : { ...box, text: 'plain words' }
+			const result = await exportAnnotations(bytes, [item], { mode: 'editable', font })
+			const { doc, dicts } = await annotationsIn(result.bytes)
+			const [freeText] = dicts
+			expect(nameOf(freeText, 'Subtype')).toBe('FreeText')
+			const da = freeText.lookup(PDFName.of('DA'), PDFString).decodeText()
+			const [, name, size, colour] = /^\/(\S+) (\S+) Tf (.+) rg$/.exec(da)!
+			expect([Number(size), colour]).toEqual([13, '0.2 0.4 0.6'])
+			// The name is the form's (where a viewer looks a /DA font up), and it is the font the appearance draws with.
+			const formFonts = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict).lookup(PDFName.of('DR'), PDFDict).lookup(PDFName.of('Font'), PDFDict)
+			const named = formFonts.get(PDFName.of(name)) as PDFRef
+			const appearance = freeText.lookup(PDFName.of('AP'), PDFDict).lookup(PDFName.of('N'), PDFStream)
+			const drawnWith = appearance.dict.lookup(PDFName.of('Resources'), PDFDict).lookup(PDFName.of('Font'), PDFDict)
+			expect(drawnWith.values()).toContain(named)
+			expect(nameOf(doc.context.lookup(named, PDFDict), 'BaseFont')).toContain(font ? 'LiberationSans' : 'Helvetica')
+		}
+	})
+
+	test('takes a name no font of the form has already, and keeps the form’s own fonts', async () => {
+		const { bytes } = await corpusFile('acroForm')
+		const once = await exportAnnotations(bytes, [box], { mode: 'editable', font: await liberationSans() })
+		const twice = await exportAnnotations(once.bytes, [{ ...box, id: 'u' }], { mode: 'editable', font: await liberationSans() })
+		const { doc, dicts } = await annotationsIn(twice.bytes)
+		const formFonts = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict).lookup(PDFName.of('DR'), PDFDict).lookup(PDFName.of('Font'), PDFDict)
+		const names = dicts.filter((d) => nameOf(d, 'Subtype') === 'FreeText').map((d) => /^\/(\S+)/.exec(d.lookup(PDFName.of('DA'), PDFString).decodeText())![1])
+		expect(names).toHaveLength(2)
+		expect(new Set(names).size).toBe(2)
+		expect(formFonts.keys().map((k) => k.decodeText())).toEqual(expect.arrayContaining(['Helv', ...names]))
+	})
+
+	test('a box drawn as a picture (a script the font lacks), or not drawn, is a stamp: nothing a viewer would set again in a font', async () => {
+		const { bytes } = await corpusFile('text')
+		for (const pictureText of [async () => png(0, 0, 0), undefined]) {
+			const result = await exportAnnotations(bytes, [box], { mode: 'editable', pictureText })
+			const { dicts } = await annotationsIn(result.bytes)
+			const [stamp] = dicts
+			expect(nameOf(stamp, 'Subtype')).toBe('Stamp')
+			expect(stamp.has(PDFName.of('DA'))).toBe(false)
+			expect(stamp.lookup(PDFName.of('Contents'), PDFHexString).decodeText()).toBe(box.kind === 'text' ? box.text : '')
+		}
 	})
 })
 
