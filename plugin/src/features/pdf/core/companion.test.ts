@@ -323,6 +323,21 @@ describe('the text section', () => {
 		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(lines)
 	})
 
+	test("nor a bold equation from a quote's words; a text box's own stays one", () => {
+		// Inert lines shaped as the scanner reads a bold equation, which it solves for its variable.
+		const lines = 'see **$total + 1 = 3** here\nsee __$total * 2 = 8__ here'
+		const made: Companion = {
+			...emptyCompanion(),
+			annotations: [
+				{ id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: lines, prefix: '', suffix: '' } },
+				textBox('t1', 1, 400, 'so **$rate + 1 = 4**')
+			]
+		}
+		const note = writeCompanionNote(null, made, 'Paper.pdf')
+		expect(scan(note).equations.map((e) => e.left)).toEqual(['$rate + 1'])
+		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(lines)
+	})
+
 	test("a text box holding the start marker can't move the section into the block", () => {
 		const tricky: Companion = { ...emptyCompanion(), annotations: [textBox('c', 1, 0, 'see <!-- oxidian-pdf-text --> here')] }
 		let note = writeCompanionNote(null, tricky, 'Paper.pdf')

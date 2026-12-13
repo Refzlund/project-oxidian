@@ -5,7 +5,8 @@ import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceT
 import { hasEmphasis, stringEnd } from './emphasis'
 import { inlineSpans, lineCodeSpans } from './inline'
 import { pageLayout } from './page'
-import { hasComparison, parseStrict, variablesOf } from './expression'
+import { assignmentLine, boldSpan, parseEquation } from './equation'
+import { parseStrict } from './expression'
 import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
 import { isFormulaValue } from './spreadsheet-functions'
 import { answerPlaceAfterMaths } from './latex/calculate'
@@ -156,9 +157,7 @@ export interface DrawingScan {
 	texts: { id: string; scan: Scan }[]
 }
 
-// `\$` is accepted too, for when a plain `$` would be read as the start of inline maths. The expression
-// keeps the spaces after `=`: they tell `$x = =10%` (a formula value) from `$x ==10%` (see `formulaValue`).
-const assignmentLine = new RegExp(`^\\s*\\\\?\\$(${variableNameSource})\\s*=(.*?)\\s*$`, 'u')
+// (An assignment line, a bold span and an equation are read by `equation.ts`'s rules.)
 // Spacing is `[ \t]`, never `\s`: an assignment must stay on one line (a `\s` here once matched from one
 // line's closing `**` across `$x =` on the next line to a later `**`). And like Markdown, an opening
 // marker is directly followed by the text (`**$x`), so a closing `**` followed by a space
@@ -174,7 +173,6 @@ const plainAssignment = new RegExp(
 	`^(${linePrefixSource})(\\\\?\\$(${variableNameSource})[ \\t]*=(?!>)(.*?))[ \\t]*$`,
 	'u'
 )
-const boldSpan = /(\*\*|__)(?=[^\s*_])((?:(?!\1)[^\n])+?)\1/g
 // A drawing note's text section only repeats the drawing's texts for search; the drawing block is what counts.
 const sectionPatterns = [textSectionPattern, valuesSectionPattern]
 // A `%%` comment starting a line is a block (blocks.ts). One starting later is closed by the next `%%`,
@@ -255,24 +253,8 @@ export function formulaValue(expression: string): string | null {
 	return isFormulaValue(text) ? text : null
 }
 
-/**
- * `$x + 2 = 3`: exactly one `=`, maths on both sides, at least one variable, and not an assignment. A side
- * that compares (`$a < $b = 3`) is TRUE or FALSE, so the line is no equation.
- */
-export function parseEquation(text: string): { left: string; right: string } | null {
-	const content = text.trim()
-	if (assignmentLine.test(content)) return null
-	const parts = content.split('=')
-	if (parts.length !== 2) return null
-	const [left, right] = parts.map((p) => p.trim())
-	if (!left || !right || /[!<>]$/.test(left)) return null
-	const l = parseStrict(left)
-	const r = parseStrict(right)
-	if (!l || !r || hasComparison(l) || hasComparison(r)) return null
-	const all = () => true
-	const used = variablesOf(r, all, variablesOf(l, all))
-	return used.size > 0 ? { left, right } : null
-}
+// (Its callers import it from here, as before the rules moved to `equation.ts`.)
+export { parseEquation }
 
 /** Finds assignments, equations, `{{...}}` references and `... =` calculations in a Markdown note, in order. */
 export function scan(text: string): Scan {

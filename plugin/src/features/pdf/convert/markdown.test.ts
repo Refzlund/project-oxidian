@@ -427,6 +427,15 @@ describe('links', () => {
 		expect(pdfToMarkdown([{ items: [t('where E = mc^2 and a=b', 72, 700)] }])).toBe('where E = mc^2 and a=b\n')
 	})
 
+	test('nor a bold equation: its markers are escaped, so it is no bold span', () => {
+		// Inert lines shaped as the scanner reads a bold equation, which it solves for its variable.
+		for (const line of ['see **$total + 1 = 3** here', 'see __$total + 1 = 3__ here']) {
+			expect(scan(line).equations).not.toEqual([])
+			const found = scan(pdfToMarkdown([{ items: [t(line, 72, 700)] }]))
+			expect([...found.equations, ...found.assignments]).toEqual([])
+		}
+	})
+
 	test('a real link’s words keep their brackets escaped once', () => {
 		const items = [t('See [1] here.', 72, 700)]
 		const links = [{ rect: span(items[0], '[1]'), url: 'https://example.com/ref' }]
