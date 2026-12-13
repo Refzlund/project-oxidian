@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Annotation } from '../core/types'
-import { companionNotes, headingFor } from './sidebar-items'
+import { companionNotes, headingFor, problemNotes } from './sidebar-items'
 import type { OutlineItem } from './sidebar/source'
 
 const outline: OutlineItem[] = [
@@ -34,4 +34,22 @@ test('the Notes tab lists highlights, bookmarks, covers and drawings from the no
 	])
 	expect(notes[0]).toMatchObject({ page: 2, origin: 'oxidian', target: { page: 2, id: 'h1' } })
 	expect(notes[0].top).toBeCloseTo(140 / 792)
+})
+
+test("Couldn't place and Check this: in reading order, with why, and whether their words can be searched for", () => {
+	const quote = { exact: 'Gravity bends light', prefix: '', suffix: '' }
+	const couldntPlace = [
+		{ id: 'lost', type: 'highlight', page: 5, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote, unplaced: 'not-found' },
+		{ id: 'ink', type: 'stroke', page: 2, map: 0, x: 1, y: 1, w: 1, h: 1, stroke: 'red', unplaced: 'page-deleted' },
+		{ id: 'r1', type: 'redaction', page: 1, map: 0, rects: [[0, 0, 1, 1]], unplaced: 'page-deleted' }
+	] as Annotation[]
+	const checkThis = [{ id: 'fuzzy', type: 'quote', page: 3, map: 1, quads: [[72, 640, 410, 652]], quote, unverified: true }] as Annotation[]
+	const lists = problemNotes({ couldntPlace, checkThis }, (_page, rect) => (792 - rect[3]) / 792)
+	// (A redaction isn't listed in the Notes tab, placed or not.)
+	expect(lists.couldntPlace.map((n) => [n.id, n.page, n.reason, n.searchable, n.top])).toEqual([
+		['ink', 2, 'page-deleted', false, 0],
+		['lost', 5, 'not-found', true, 0]
+	])
+	expect(lists.checkThis.map((n) => [n.id, n.reason, n.searchable, n.text])).toEqual([['fuzzy', 'check', true, 'Gravity bends light']])
+	expect(lists.checkThis[0].top).toBeCloseTo(140 / 792)
 })

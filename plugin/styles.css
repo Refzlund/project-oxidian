@@ -5774,6 +5774,16 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	-webkit-line-clamp: 3;
 }
 
+/* Couldn't place and Check this: their actions always show (they need a look), at the top of the row. */
+.oxidian-pdf-sidebar-problem > .clickable-icon {
+	flex: none;
+	align-self: flex-start;
+}
+
+.oxidian-pdf-sidebar-subheading.oxidian-pdf-sidebar-problems {
+	color: var(--text-warning);
+}
+
 .oxidian-pdf-sidebar-filters {
 	display: flex;
 	flex: none;

@@ -265,6 +265,48 @@ describe('the companion store', () => {
 		await store.close(from)
 	})
 
+	test("the Notes tab's actions: a Couldn't place quote searched for again is placed with its rectangles, and It's right clears Check this", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const lost = { id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[0, 0, 1, 1]], quote: { exact: 'Gravity bends light', prefix: '', suffix: ' around stars.' }, unplaced: 'not-found' } as Annotation
+		const checked = { id: 'h2', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[0, 0, 1, 1]], quote: { exact: 'Page one', prefix: '', suffix: '' }, unverified: true } as Annotation
+		const note: Companion = { header: { version: 1, pageMap: 0, remaps: [], sha256: 'abc', pages: 2 }, annotations: [checked], unplaced: [lost], broken: [] }
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, note, 'Paper.pdf'))
+		const from = source('abc', ['Page one text.', 'Gravity bends light around stars.'])
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(store.problems.couldntPlace.map((a) => a.id)).toEqual(['h1'])
+
+		expect(await store.placeOneAgain('h1')).toBe('placed')
+		const placed = store.companion.annotations.find((a) => a.id === 'h1')!
+		expect(placed).toMatchObject({ page: 2, map: 0 })
+		// Its rectangles come from the page's text runs, not the old ones.
+		expect(placed.quads).not.toEqual([[0, 0, 1, 1]])
+		expect(store.confirmPlaced('h2')).toBe(true)
+		expect(store.problems).toEqual({ couldntPlace: [], checkThis: [] })
+		await store.flush()
+		const saved = readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion
+		expect(saved.unplaced).toEqual([])
+		expect(saved.annotations.map((a) => [a.id, a.page, a.unverified])).toEqual([
+			['h2', 1, undefined],
+			['h1', 2, undefined]
+		])
+		await store.close(from)
+	})
+
+	test('searching again is refused while the annotations wait for their PDF', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const note: Companion = { header: { version: 1, pageMap: 0, remaps: [], sha256: 'abc' }, annotations: [], unplaced: [], broken: [] }
+		vault.put('Paper.pdf.annotations.md', writeCompanionNote(null, note, 'Paper.pdf'))
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(store.status).toBe('waiting')
+		expect(await store.placeOneAgain('h1')).toBe('refused')
+		await store.close(from)
+	})
+
 	test('two panes on one PDF share one store; it closes with the last', async () => {
 		const vault = fakeVault()
 		const pdf = vault.pdf('Paper.pdf')

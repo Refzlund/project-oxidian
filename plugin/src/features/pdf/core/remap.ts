@@ -289,6 +289,17 @@ export interface Refinding {
 }
 
 /**
+ * An annotation put where its quote was found: on the match's page in numbering `map`, with the rectangles
+ * found (its old ones kept when there are none), out of *Couldn't place*, and marked `unverified`
+ * (*Check this*) exactly when the match was fuzzy, so an exact match clears an earlier flag.
+ * @param map - the numbering the match's page is counted in (the header's `pageMap` of the PDF searched)
+ */
+export function placedByQuote(annotation: Annotation, found: Refinding & { match: QuoteMatch }, map: number): Annotation {
+	const { unplaced: _gone, unverified: _old, ...rest } = annotation
+	return { ...rest, page: found.match.page, map, ...(found.quads ? { quads: found.quads } : {}), ...(found.match.fuzzy ? { unverified: true } : {}) } as Annotation
+}
+
+/**
  * The companion after the PDF itself changed and its text annotations were searched for again by their quotes
  * (design → When the PDF itself changes). In one step:
  * - the change is recorded as a remap (`replaced`, the old PDF as `fromSha256`), whose table is the page
@@ -314,12 +325,8 @@ export function recordReplacement(companion: Companion, refound: ReadonlyMap<str
 	const unplaced: Annotation[] = []
 	/** Where a searched-for annotation goes: on its found page, or *Couldn't place* as it was. */
 	const place = (annotation: Annotation, found: Refinding) => {
-		if (!found.match) {
-			unplaced.push({ ...annotation, unplaced: 'not-found' })
-			return
-		}
-		const { unplaced: _gone, unverified: _old, ...rest } = annotation
-		annotations.push({ ...rest, page: found.match.page, map: header.pageMap, ...(found.quads ? { quads: found.quads } : {}), ...(found.match.fuzzy ? { unverified: true } : {}) } as Annotation)
+		if (!found.match) unplaced.push({ ...annotation, unplaced: 'not-found' })
+		else annotations.push(placedByQuote(annotation, { ...found, match: found.match }, header.pageMap))
 	}
 	for (const annotation of companion.annotations) {
 		const found = refound.get(annotation.id)

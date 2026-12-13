@@ -70,6 +70,39 @@ export interface SidebarNote {
 	author?: string
 }
 
+/**
+ * Why a note needs a look: its page was deleted or its words weren't found again (*Couldn't place*), or it was
+ * placed only approximately when the PDF changed (*Check this*).
+ */
+export type ProblemReason = 'page-deleted' | 'not-found' | 'check'
+
+/** A note listed under *Couldn't place* or *Check this* in the Notes tab. */
+export interface ProblemNote extends SidebarNote {
+	/** Which list, and why. For *Couldn't place*, `page` is the page it was last on, in the numbering of then. */
+	reason: ProblemReason
+	/** It has words of the PDF's text to search for again (a highlight or quote, not a drawing or bookmark). */
+	searchable: boolean
+}
+
+/**
+ * The notes that need a look, and what can be done with them (design → When the PDF itself changes: nothing
+ * is moved silently). A view without them leaves `SidebarSource.problems` out, and the tab shows neither list.
+ */
+export interface SidebarProblems {
+	/** *Reactive.* Notes not on any page: their page was deleted, or their words weren't found again. */
+	readonly couldntPlace: readonly ProblemNote[]
+	/** *Reactive.* Notes placed only approximately; `goToNote` shows where. */
+	readonly checkThis: readonly ProblemNote[]
+	/** Moves the view to the page a *Couldn't place* note was on, or to where that page was. */
+	goToOldPage(note: ProblemNote): void
+	/** Searches a note's words again in the PDF as it is now, places it where found and goes there; says when not found. */
+	searchAgain(note: ProblemNote): Promise<void>
+	/** Confirms a *Check this* note where it is (*It's right*): it leaves the list. */
+	confirm(note: ProblemNote): void
+	/** Deletes the annotation from the companion note. */
+	remove(note: ProblemNote): void
+}
+
 /** A set of notes from elsewhere, such as the comments system, shown in the Notes tab with the view's own. */
 export interface NotesProvider {
 	/** Unique among providers. */
@@ -128,6 +161,8 @@ export interface SidebarSource {
 	readonly notes: readonly SidebarNote[]
 	/** Moves the view to a note and points it out. */
 	goToNote(note: SidebarNote): void
+	/** *Couldn't place* and *Check this*, listed first in the Notes tab; absent → neither list is shown. */
+	readonly problems?: SidebarProblems
 	/** The PDF as links name it (`Paper.pdf`, or a path when the name isn't unique), for *Copy all as Markdown*. */
 	readonly linkpath: string
 	/** A note's source label for its link (`*Paper*, p. 3`, from the *Link and quote formats* setting). */

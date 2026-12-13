@@ -1,9 +1,9 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import { preparePages } from '../core/normalize'
-import { pdfVersionState } from '../core/remap'
+import { pdfVersionState, recordRemap } from '../core/remap'
 import type { Annotation, Companion } from '../core/types'
-import { placeAgain, problemsOf, searchedFor } from './refind'
+import { confirmPlaced, oldPageOf, placeAgain, placeOneAgain, problemsOf, searchedFor } from './refind'
 
 const filler = (n: number) => Array.from({ length: 40 }, (_, i) => `Filler sentence ${n}.${i} about nothing in particular.`).join(' ')
 
@@ -51,4 +51,89 @@ test("a quote that's gone is Couldn't place, a changed one is Check this; nothin
 	expect(couldntPlace.map((a) => [a.id, a.unplaced])).toEqual([['h2', 'not-found']])
 	// Kept with the page it was last placed on, for the Notes tab.
 	expect(couldntPlace[0].page).toBe(2)
+})
+
+describe('placeOneAgain', () => {
+	/** h2's passage was gone from the PDF it was last searched in; the PDF in hand has it again. */
+	const lost = { ...companion.annotations[1], unplaced: 'not-found' as const }
+	const withLost: Companion = { ...companion, annotations: [companion.annotations[0]], unplaced: [lost] }
+
+	test("a Couldn't place quote found exactly is placed and leaves the list", () => {
+		const { companion: next, outcome } = placeOneAgain(withLost, 'h2', preparePages(oldPages), () => [[1, 2, 3, 4]])
+		expect(outcome).toBe('placed')
+		expect(next.unplaced).toEqual([])
+		const placed = next.annotations.find((a) => a.id === 'h2')!
+		expect(placed).toMatchObject({ page: 2, map: 0, quads: [[1, 2, 3, 4]] })
+		expect(placed.unplaced).toBeUndefined()
+		expect(placed.unverified).toBeUndefined()
+		expect(problemsOf(next)).toEqual({ couldntPlace: [], checkThis: [] })
+	})
+
+	test('found only approximately: placed, and listed under Check this', () => {
+		const changed = [oldPages[0], oldPages[1].replace('Gravity bends light', 'Gravity bent light')]
+		const { companion: next, outcome } = placeOneAgain(withLost, 'h2', preparePages(changed))
+		expect(outcome).toBe('check')
+		expect(problemsOf(next).checkThis.map((a) => a.id)).toEqual(['h2'])
+		// No rectangles found: its old ones are kept.
+		expect(next.annotations.find((a) => a.id === 'h2')).toMatchObject({ quads: [[72, 640, 410, 652]] })
+	})
+
+	test('still not found: the companion is left exactly as it was', () => {
+		const gone = [oldPages[0], filler(9)]
+		const result = placeOneAgain(withLost, 'h2', preparePages(gone))
+		expect(result).toEqual({ companion: withLost, outcome: 'not-found' })
+		expect(result.companion).toBe(withLost)
+	})
+
+	test('nothing to search for: a drawing, or an id no annotation has', () => {
+		expect(placeOneAgain(companion, 's1', preparePages(oldPages))).toEqual({ companion, outcome: 'no-quote' })
+		expect(placeOneAgain(companion, 'nope', preparePages(oldPages)).outcome).toBe('no-quote')
+	})
+
+	test('placed in the numbering the PDF has now, though it was lost in an older one', () => {
+		// A page tool ran since: one page added at the front (map 0 → 1).
+		const renumbered = recordRemap(withLost, { id: 'r1', pages: [2, 3], sha256: 'new', count: 3 })
+		const { companion: next } = placeOneAgain(renumbered, 'h2', preparePages(['A new title page.', ...oldPages]))
+		expect(next.annotations.find((a) => a.id === 'h2')).toMatchObject({ page: 3, map: 1 })
+	})
+})
+
+describe('confirmPlaced', () => {
+	test("It's right: the Check this flag goes, nothing else changes", () => {
+		const flagged = { ...companion, annotations: [{ ...companion.annotations[0], unverified: true }, ...companion.annotations.slice(1)] }
+		const next = confirmPlaced(flagged, 'h1')
+		expect(problemsOf(next).checkThis).toEqual([])
+		expect('unverified' in next.annotations[0]).toBe(false)
+		expect(next.annotations).toEqual(companion.annotations)
+	})
+
+	test('an annotation not flagged leaves the companion as it was', () => {
+		expect(confirmPlaced(companion, 'h1')).toBe(companion)
+		expect(confirmPlaced(companion, 'nope')).toBe(companion)
+	})
+})
+
+describe('oldPageOf', () => {
+	const at = (page: number, map = 0) => ({ ...companion.annotations[2], page, map }) as Annotation
+	/** Six pages, page 4 deleted (map 0 → 1), then pages 4 and 5 (old 5 and 6) deleted too (map 1 → 2). */
+	const header = recordRemap(recordRemap({ ...companion, header: { ...companion.header, pages: 6 } }, { id: 'a', pages: [1, 2, 3, null, 4, 5], sha256: 'b', count: 5 }), { id: 'c', pages: [1, 2, 3, null, null], sha256: 'c', count: 3 }).header
+
+	test('a page that is still there, followed to its number now', () => {
+		expect(oldPageOf(at(2), header, 3)).toBe(2)
+		expect(oldPageOf(at(3, 1), header, 3)).toBe(3)
+	})
+
+	test('a deleted page: the nearest old page that survived, the later one first', () => {
+		const once = recordRemap({ ...companion, header: { ...companion.header, pages: 6 } }, { id: 'a', pages: [1, 2, 3, null, 4, 5], sha256: 'b', count: 5 }).header
+		// Old page 4 is gone; old 5 is page 4 now and stands where it was.
+		expect(oldPageOf(at(4), once, 5)).toBe(4)
+		// Pages 4 to 6 are all gone: the nearest that survived is old page 3.
+		expect(oldPageOf(at(5), header, 3)).toBe(3)
+	})
+
+	test("a numbering that can't be followed: the page it had, kept within the PDF", () => {
+		expect(oldPageOf(at(2, 7), header, 3)).toBe(2)
+		expect(oldPageOf(at(9, 7), header, 3)).toBe(3)
+		expect(oldPageOf(at(9, 7), header, 0)).toBe(1)
+	})
 })
