@@ -164,7 +164,7 @@ test('a sync server older than 0.1.32 is named as the reason, and never asked (i
 		},
 		api: { fileBuilds: async () => (asked++, { devices: 1, behind: 0 }) }
 	}
-	const gate = new BuildGate(syncBuilds(() => engine))
+	const gate = new BuildGate(syncBuilds(() => engine, () => null))
 	await gate.check('a.md')
 	expect(gate.reason('a.md')).toBe(OLD_SERVER)
 	expect(OLD_SERVER).toContain('needs an update')

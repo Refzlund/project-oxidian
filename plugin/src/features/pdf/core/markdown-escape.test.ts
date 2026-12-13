@@ -210,7 +210,7 @@ describe("every reader of a `$name =` in the note variables is one the escape co
 		// Readers of a note's assignments (plain, bold, a code block's line, braces), which the next test covers;
 		// then patterns that read nothing into a variable: typing in the editor, and a warning drawn on the page.
 		const readers = ['scan.ts:plainAssignment', 'scan.ts:boldAssignmentHead', 'equation.ts:assignmentLine', 'brace.ts:assignment']
-		const others = ['escape.ts:plainAssignmentStart', 'function-context.ts:assignmentStart', 'function-context.ts:openCalculation', 'reading-view.ts:cellNameAssignment']
+		const others = ['escape.ts:plainAssignmentStart', 'function-context.ts:assignmentStart', 'function-context.ts:openCalculation']
 		expect(found.sort()).toEqual([...readers, ...others].sort())
 	})
 
