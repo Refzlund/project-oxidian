@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { localStoreName, MemoryStore, type DeviceInfo, type LocalStore } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
-import { SyncController } from './index'
+
+// ./index only after the stub: Bun resolves every static import before running any, so a static import here
+// would get the real Sharing modal (see testing/no-sharing-view.ts).
+await import('../../testing/no-sharing-view')
+const { SyncController } = await import('./index')
 
 /*
 	The controller's own lines around the engine's database: which name a new pairing gets, which one `start`

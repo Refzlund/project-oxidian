@@ -2,8 +2,12 @@ import { expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, promises, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SyncController } from './index'
 import { removeSetupBackup, setupBackupFolder, type SetupBackupPorts } from './setup-backup'
+
+// ./index only after the stub: Bun resolves every static import before running any, so a static import here
+// would get the real Sharing modal (see testing/no-sharing-view.ts).
+await import('../../testing/no-sharing-view')
+const { SyncController } = await import('./index')
 
 /** Obsidian's localStorage, as far as this reads it. */
 function storage(items: Record<string, string> = {}) {
