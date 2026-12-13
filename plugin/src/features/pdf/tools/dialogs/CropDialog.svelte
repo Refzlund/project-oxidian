@@ -9,7 +9,7 @@
 	import SettingItem from '../../../../ui/SettingItem.svelte'
 	import { cropAction, croppedPages, removeCropAction, type PagesTarget } from '../actions'
 	import { dragBox } from '../crop-math'
-	import { CropState, type CropScope } from '../crop-state.svelte'
+	import { CropState, hiddenTextNote, type CropScope } from '../crop-state.svelte'
 	import { InPlaceState } from '../in-place-state.svelte'
 	import { ToolRun, type InputPdf, type PreviewHolder } from '../session.svelte'
 	import InPlaceFields from './InPlaceFields.svelte'
@@ -88,7 +88,17 @@
 		if (done) finish(true)
 	}
 
-	const notes = $derived([...inPlace.notes, ...(message ? [message] : []), ...(crop.box && !crop.rect ? ['The box is too small to crop to.'] : [])])
+	// The pages where the box hides text, looked for once a drawn or dragged box has stayed put a moment.
+	$effect(() => {
+		void crop.rect
+		void crop.pages
+		const timer = setTimeout(() => {
+			crop.findHiddenText().catch((error: unknown) => console.error(`[Oxidian] PDF tools: looking for text the crop box hides in ${input.file.name} failed`, error))
+		}, 200)
+		return () => clearTimeout(timer)
+	})
+
+	const notes = $derived([...inPlace.notes, ...(message ? [message] : []), ...(crop.box && !crop.rect ? ['The box is too small to crop to.'] : []), ...(crop.rect ? hiddenTextNote(crop.hiding) : [])])
 </script>
 
 <ToolFrame

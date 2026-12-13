@@ -27,6 +27,8 @@ export interface OnDemandFiles {
 	 * queue hasn't recorded yet (its record is still at the old path).
 	 */
 	fileIdOf?(path: string): string | null
+	/** Every path sync has a placeholder on record at (its record follows a move once its queue records it). */
+	placeholders?(): string[]
 	/** The file was used here: its quiet period, after which sync turns it back into a placeholder, starts again. */
 	markUsed(path: string): Promise<void>
 	/** Whether sync is connected to its server now. */
@@ -62,6 +64,20 @@ export function placeholderSize(path: string): number | null {
 export function unknownToSync(path: string): boolean {
 	const files = onDemand()
 	return !!files?.fileIdOf && files.fileIdOf(path) === null
+}
+
+/**
+ * Whether sync has a placeholder on record at a path with no file now: one moved (or deleted) whose move its queue
+ * hasn't recorded yet. Only then can a file sync has no record of (`unknownToSync`) be one of its placeholders;
+ * otherwise such a file is one sync doesn't sync (an excluded folder, a git folder) or one new on this device.
+ * False without sync, or with one that doesn't list its placeholders.
+ *
+ * @param exists - whether the vault has a file at a path
+ */
+export function placeholderMoveUnrecorded(exists: (path: string) => boolean): boolean {
+	return !!onDemand()
+		?.placeholders?.()
+		.some((path) => !exists(path))
 }
 
 /**

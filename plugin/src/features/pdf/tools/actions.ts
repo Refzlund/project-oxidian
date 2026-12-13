@@ -19,13 +19,15 @@ import type { HighlightAnnotation, PageNumber, UserRect } from '../core/types'
 import type { Preset } from '../write/compress'
 import type { PasswordOptions } from '../write/encrypt'
 import type { OrganiseStep, PageChoice, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
-import { applyInPlace, retireOriginal, saveNewPdf, type CompanionChange, type CompanionPlan } from './apply'
+import { applyInPlace, linksMove, retireOriginal, saveNewPdf, type CompanionChange, type CompanionPlan, type RewriteOutput } from './apply'
 import { takeCrops, withCropsKept } from './companion-ops'
 
 import { firstCover, retireBlockers } from './retire'
 import { prepareKeptNotes } from './kept-on-demand'
+import { holdingPdfs } from './pdf-lock'
+import { runChanges } from './text-runs'
 import { joinFollowed, showFollowNotice, type FollowResult } from './links'
-import { isIdentity, type PageMap } from './map'
+import type { PageMap } from './map'
 import { mainPart } from '../core/companion-parts'
 import * as engine from './engine'
 import { extractPdf, maxPictures, savedOnce, type ExtractedPdf, type ReadScan, type SavePicture } from './markdown-extract'
@@ -54,13 +56,26 @@ function showWriterNotes(name: string, result: { notes?: readonly string[] }) {
 /** Where a page tool's result goes: in place of the original, or a new file next to it. */
 export type PagesTarget = 'apply' | 'new'
 
-/** Writes a page tool's output in place or as a new file, and says so. */
-async function finishPages(app: App, input: InputPdf, output: engine.PagesOutput, pages: number, target: PagesTarget, label: string, companionChange?: CompanionChange): Promise<void> {
+/**
+ * Puts a page tool's output in place of its input, holding the PDF so no other page tool changes it meanwhile.
+ * When links move (pages, or the text runs `selection=` counts), the notes kept on demand are dealt with
+ * first, before anything is written: it may ask, or be cancelled.
+ */
+function rewriteInPlace(app: App, input: InputPdf, output: RewriteOutput, companionChange?: CompanionChange): Promise<unknown> {
+	return holdingPdfs([input.file], async () => {
+		const kept = linksMove(output) ? await prepareKeptNotes(app, input.file.name) : undefined
+		return applyInPlace(app, input.file, input.bytes, output, companionChange, kept)
+	})
+}
+
+/**
+ * Writes a page tool's output in place or as a new file, and says so.
+ * @param runs - for a crop in place: the text runs it renumbered (`text-runs.ts`)
+ */
+async function finishPages(app: App, input: InputPdf, output: engine.PagesOutput, pages: number, target: PagesTarget, label: string, companionChange?: CompanionChange, runs?: RewriteOutput['runs']): Promise<void> {
 	showWriterNotes(input.file.name, output)
 	if (target === 'apply') {
-		// Pages renumbered: notes kept on demand are dealt with before anything is written (it may ask, or cancel).
-		const kept = isIdentity(output.map) ? undefined : await prepareKeptNotes(app, input.file.name)
-		await applyInPlace(app, input.file, input.bytes, { ...output, pages }, companionChange, kept)
+		await rewriteInPlace(app, input, { ...output, pages, ...(runs ? { runs } : {}) }, companionChange)
 		new Notice(`Changed ${input.file.name}. Its old version is in the trash.`)
 		return
 	}
@@ -81,10 +96,14 @@ export async function rotateAction(app: App, input: InputPdf, pages: PageNumber[
 	await finishPages(app, input, output, input.pages, target, outputLabels.rotate)
 }
 
-/** *Crop*: the boxes from before it kept in the companion note for *Remove crop*, in place or on the new file. */
+/**
+ * *Crop*: the boxes from before it kept in the companion note for *Remove crop*, in place or on the new file.
+ * In place, `selection=` links (and highlights' stored selections) to text after any it hides follow their text.
+ */
 export async function cropAction(app: App, input: InputPdf, pages: PageChoice, box: UserRect, target: PagesTarget): Promise<void> {
 	const output = await engine.crop(input.bytes, pages, box, keep(input))
-	await finishPages(app, input, output, input.pages, target, outputLabels.crop, (companion) => withCropsKept(companion ?? emptyCompanion(), output.previous))
+	const runs = target === 'apply' ? await runChanges(input.bytes, output.bytes, Object.keys(output.previous).map(Number), input.password) : undefined
+	await finishPages(app, input, output, input.pages, target, outputLabels.crop, (companion) => withCropsKept(companion ?? emptyCompanion(), output.previous), runs)
 }
 
 /** The pages whose box from before a crop is kept, so *Remove crop* can be offered. */
@@ -93,7 +112,7 @@ export async function croppedPages(app: App, file: TFile): Promise<PageNumber[]>
 	return Object.keys(companion?.header.crops ?? {}).map(Number)
 }
 
-/** *Remove crop*: the kept boxes put back, in place. */
+/** *Remove crop*: the kept boxes put back, in place; `selection=` links follow the text it shows again. */
 export async function removeCropAction(app: App, input: InputPdf, pages?: PageNumber[]): Promise<void> {
 	const { companion } = await readCompanion(app, input.file.path)
 	if (!companion) throw new Error('This PDF has no crop to remove.')
@@ -101,7 +120,8 @@ export async function removeCropAction(app: App, input: InputPdf, pages?: PageNu
 	if (!Object.keys(restore).length) throw new Error('None of these pages was cropped here.')
 	const output = await engine.removeCrop(input.bytes, restore, keep(input))
 	showWriterNotes(input.file.name, output)
-	await applyInPlace(app, input.file, input.bytes, { ...output, pages: input.pages }, (current) => (current ? takeCrops(current, pages).companion : current))
+	const runs = await runChanges(input.bytes, output.bytes, Object.keys(restore).map(Number), input.password)
+	await rewriteInPlace(app, input, { ...output, pages: input.pages, ...(runs ? { runs } : {}) }, (current) => (current ? takeCrops(current, pages).companion : current))
 	new Notice(`Removed the crop from ${Object.keys(restore).length === 1 ? 'one page' : `${Object.keys(restore).length} pages`} of ${input.file.name}.`)
 }
 
@@ -181,51 +201,98 @@ export async function mergeAction(app: App, entries: MergeEntry[], name: string,
 	)
 	const { bytes, maps } = merged
 	const originals = originalsOf(entries, maps)
-	if (retire) await refuseLossyRetire(app, originals, 'Trash the originals')
-	// Before anything is written: the notes kept on demand whose links follow the originals (it may ask, or cancel).
-	const keptNotes = retire ? await prepareKeptNotes(app, originals.map((original) => original.file.name).join(', ')) : undefined
-	showWriterNotes(name, merged)
 	const pages = entries.reduce((sum, entry) => sum + entry.pages.length, 0)
 	const { folder } = besideOf(entries[0].input.file)
-	const file = await saveNewPdf(app, { folder, base: name, bytes, pages }, { kind: 'pages', sources: entries.map((entry, i) => ({ file: entry.input.file, map: maps[i] })) })
+	/** Writes the merged file next to the first original. */
+	const save = () => {
+		showWriterNotes(name, merged)
+		return saveNewPdf(app, { folder, base: name, bytes, pages }, { kind: 'pages', sources: entries.map((entry, i) => ({ file: entry.input.file, map: maps[i] })) })
+	}
 	if (!retire) {
-		new Notice(`Saved ${file.name}.`)
+		new Notice(`Saved ${(await save()).name}.`)
 		return
 	}
-	const kept: string[] = []
-	const followed: FollowResult[] = []
-	for (const { file: original, map } of originals) {
-		const outcome = await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)), keptNotes)
-		followed.push(outcome.followed)
-		if (!outcome.retired) kept.push(original.name)
-	}
-	const links = joinFollowed(followed)
-	showFollowNotice(originals.length === 1 ? originals[0].file.name : null, links, { undo: false, lead: `Saved ${file.name}. ${retireSentence(kept, originals.length, 'it', links)}` })
+	await refuseLossyRetire(app, originals, 'Trash the originals')
+	await holdingPdfs(
+		originals.map((original) => original.file),
+		async () => {
+			// Before anything is written: the notes kept on demand whose links follow the originals (it may ask, or cancel).
+			const keptNotes = await prepareKeptNotes(app, originals.map((original) => original.file.name).join(', '))
+			const file = await save()
+			const outcomes: RetireOutcome[] = []
+			for (const { file: original, bytes: before, map } of originals) {
+				outcomes.push({ name: original.name, ...(await retireOriginal(app, original, before, map, map.map((page) => (page === null ? null : file.path)), keptNotes)) })
+			}
+			showRetireNotice(originals.length === 1 ? originals[0].file.name : null, outcomes, `Saved ${file.name}.`, 'it', 'merged')
+		}
+	)
+}
+
+/** What retiring one original did, by its name. */
+interface RetireOutcome {
+	name: string
+	/** What following its links did; null when they weren't followed (it changed since it was read). */
+	followed: FollowResult | null
+	retired: boolean
 }
 
 /**
- * What the notice says about trashing originals: done, or which were kept and why: notes kept on demand
- * weren't downloaded (the notice names them), or links somewhere couldn't be checked.
+ * The one notice of a merge or split that trashes its originals: what it did, what became of each original,
+ * and what the links did (`showFollowNotice`, without *Undo link changes*: undoing would point links at a file
+ * in the trash).
  *
+ * @param pdfName - the original the links lead to; null for several
+ * @param said - what the tool did: `Saved Merged.pdf.`
  * @param target - how the sentence names the new files: `it`, `the parts`
- * @param links - what following the links did, for why
+ * @param verb - what was done to the originals: `merged`, `split`
  */
-function retireSentence(kept: readonly string[], originals: number, target: string, links: Pick<FollowResult, 'unchecked'>): string {
-	if (!kept.length) return `${originals === 1 ? 'The original is' : 'The originals are'} in the trash, and links point at ${target}.`
-	const them = kept.length === 1 ? 'it' : 'them'
-	const why = links.unchecked.length ? `links to ${them} in notes kept on demand weren’t updated, and would point at a file in the trash` : `some links to ${them} couldn’t be checked`
-	return `${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept, not trashed: ${why}.`
+function showRetireNotice(pdfName: string | null, outcomes: readonly RetireOutcome[], said: string, target: string, verb: string): void {
+	const followed = outcomes.flatMap((outcome) => (outcome.followed ? [outcome.followed] : []))
+	const links = joinFollowed(followed)
+	const lead = `${said} ${retireSentence(outcomes, target, verb, links)}`
+	// Not one original's links were looked at: a summary of none would say they needed no update.
+	if (!followed.length) new Notice(lead, 0)
+	else showFollowNotice(pdfName, links, { undo: false, lead })
 }
 
-/** Each original of a merge once, however often it was added, with one map: its pages follow to where they first went. */
-function originalsOf(entries: readonly MergeEntry[], maps: readonly PageMap[]): { file: TFile; map: PageMap }[] {
-	const byPath = new Map<string, { file: TFile; pages: number; maps: PageMap[] }>()
+/**
+ * What the notice says about trashing originals: done, or which were kept and why: one changed since it was
+ * read (its links stay with it), notes kept on demand weren't downloaded (the notice names them), or links
+ * somewhere couldn't be checked.
+ *
+ * @param target - how the sentence names the new files: `it`, `the parts`
+ * @param verb - what was done to the originals: `merged`, `split`
+ * @param links - what following the links did, for why
+ */
+function retireSentence(outcomes: readonly RetireOutcome[], target: string, verb: string, links: Pick<FollowResult, 'unchecked'>): string {
+	const changed = outcomes.filter((outcome) => !outcome.followed).map((outcome) => outcome.name)
+	const kept = outcomes.filter((outcome) => outcome.followed && !outcome.retired).map((outcome) => outcome.name)
+	if (!changed.length && !kept.length) return `${outcomes.length === 1 ? 'The original is' : 'The originals are'} in the trash, and links point at ${target}.`
+	const sentences: string[] = []
+	if (changed.length) {
+		const one = changed.length === 1
+		sentences.push(`${changed.join(', ')} changed since ${one ? 'it was' : 'they were'} ${verb}, so ${one ? 'it was' : 'they were'} kept, and links still point at ${one ? 'it' : 'them'}.`)
+	}
+	if (kept.length) {
+		const them = kept.length === 1 ? 'it' : 'them'
+		const why = links.unchecked.length ? `links to ${them} in notes kept on demand weren’t updated, and would point at a file in the trash` : `some links to ${them} couldn’t be checked`
+		sentences.push(`${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept, not trashed: ${why}.`)
+	}
+	return sentences.join(' ')
+}
+
+/**
+ * Each original of a merge once, however often it was added, with the bytes the merge read and one map: its
+ * pages follow to where they first went.
+ */
+function originalsOf(entries: readonly MergeEntry[], maps: readonly PageMap[]): { file: TFile; bytes: Uint8Array; map: PageMap }[] {
+	const byPath = new Map<string, { file: TFile; bytes: Uint8Array; pages: number; maps: PageMap[] }>()
 	for (const [i, { input }] of entries.entries()) {
-		const original = byPath.get(input.file.path) ?? { file: input.file, pages: input.pages, maps: [] }
+		const original = byPath.get(input.file.path) ?? { file: input.file, bytes: input.bytes, pages: input.pages, maps: [] }
 		original.maps.push(maps[i])
 		byPath.set(input.file.path, original)
 	}
-	return [...byPath.values()].map(({ file, pages, maps }) => ({ file, map: firstCover(maps, pages) }))
+	return [...byPath.values()].map(({ file, bytes, pages, maps }) => ({ file, bytes, map: firstCover(maps, pages) }))
 }
 
 /**
@@ -253,22 +320,29 @@ export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, re
 	// Each page follows to the first part that holds it.
 	const map = firstCover(parts.map((part) => part.map), input.pages)
 	const partOf = map.map((_, old) => parts.findIndex((part) => part.map[old] != null))
-	if (retire) await refuseLossyRetire(app, [{ file: input.file, map }], 'Trash the original')
-	// Before anything is written: the notes kept on demand whose links follow the original (it may ask, or cancel).
-	const keptNotes = retire ? await prepareKeptNotes(app, input.file.name) : undefined
-	for (const part of parts) showWriterNotes(input.file.name, part)
 	const { folder, base } = besideOf(input.file)
-	const files: TFile[] = []
-	for (const [i, part] of parts.entries()) {
-		files.push(await saveNewPdf(app, { folder, base: splitPartBase(base, i + 1, part.title), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] }, i === 0))
+	/** Writes the parts next to the original; the first one opens. */
+	const save = async () => {
+		for (const part of parts) showWriterNotes(input.file.name, part)
+		const files: TFile[] = []
+		for (const [i, part] of parts.entries()) {
+			files.push(await saveNewPdf(app, { folder, base: splitPartBase(base, i + 1, part.title), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] }, i === 0))
+		}
+		return files
 	}
-	const said = `Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}.`
+	const saidOf = (files: readonly TFile[]) => `Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}.`
 	if (!retire) {
-		new Notice(said)
+		new Notice(saidOf(await save()))
 		return
 	}
-	const { followed, retired } = await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)), keptNotes)
-	showFollowNotice(input.file.name, followed, { undo: false, lead: `${said} ${retireSentence(retired ? [] : [input.file.name], 1, 'the parts', followed)}` })
+	await refuseLossyRetire(app, [{ file: input.file, map }], 'Trash the original')
+	await holdingPdfs([input.file], async () => {
+		// Before anything is written: the notes kept on demand whose links follow the original (it may ask, or cancel).
+		const keptNotes = await prepareKeptNotes(app, input.file.name)
+		const files = await save()
+		const outcome = await retireOriginal(app, input.file, input.bytes, map, partOf.map((i) => (i < 0 ? null : files[i].path)), keptNotes)
+		showRetireNotice(input.file.name, [{ name: input.file.name, ...outcome }], saidOf(files), 'the parts', 'split')
+	})
 }
 
 /**

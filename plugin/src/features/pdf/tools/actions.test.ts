@@ -177,7 +177,7 @@ describe('notes sync keeps on demand, in the tools', () => {
 
 	test('an original is never trashed while a note of it is only sync’s placeholder, even when nothing refused it before', async () => {
 		const { v } = await vaultWith({ [main]: note(false) }, false)
-		await expect(retireOriginal(v.app as never, v.file('A.pdf') as never, [1, 2, 3], ['B.pdf', 'B.pdf', 'B.pdf'])).rejects.toThrow('isn’t on this device')
+		await expect(retireOriginal(v.app as never, v.file('A.pdf') as never, v.bytesOf('A.pdf')!, [1, 2, 3], ['B.pdf', 'B.pdf', 'B.pdf'])).rejects.toThrow('isn’t on this device')
 		expect(v.record.trashedFiles).toEqual([])
 		expect(v.record.writes).toEqual([])
 	})
@@ -295,7 +295,7 @@ describe('notes sync keeps on demand, in the tools', () => {
 
 		test('the original is never trashed on the lagging record: sync’s queue is asked first (offline)', async () => {
 			const { v } = await movedWithLaggingRecord(false)
-			await expect(retireOriginal(v.app as never, v.file('Read/A.pdf') as never, [1, 2, 3], ['B.pdf', 'B.pdf', 'B.pdf'])).rejects.toThrow('isn’t on this device')
+			await expect(retireOriginal(v.app as never, v.file('Read/A.pdf') as never, v.bytesOf('Read/A.pdf')!, [1, 2, 3], ['B.pdf', 'B.pdf', 'B.pdf'])).rejects.toThrow('isn’t on this device')
 			expect(v.record.trashedFiles).toEqual([])
 		})
 	})

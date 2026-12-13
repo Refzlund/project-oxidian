@@ -136,11 +136,14 @@ describe('following page changes across the vault', () => {
  * @param options.lagging - placeholders sync has no record of at their path yet (a move its queue hasn't
  *   recorded): `placeholderOf` says no and `fileIdOf` null, but its queue downloads them
  */
-function keptOnDemandVault(local: Record<string, string>, server: Record<string, string>, options: { whole?: Record<string, string | Uint8Array>; lagging?: string[]; bookmarks?: unknown[] } = {}) {
+function keptOnDemandVault(local: Record<string, string>, server: Record<string, string>, options: { whole?: Record<string, string | Uint8Array>; lagging?: string[]; unsynced?: string[]; bookmarks?: unknown[] } = {}) {
 	const v = fakeApp({ 'Papers/Paper.pdf': new Uint8Array([1]), ...options.whole, ...local }, { bookmarks: options.bookmarks })
 	const onServerOnly = new Set(Object.keys(local))
 	const recordSays = new Set(Object.keys(local).filter((path) => !options.lagging?.includes(path)))
-	const noRecord = new Set(options.lagging)
+	// `lagging`: placeholders moved here whose move sync's queue hasn't recorded (its record is still at the old path);
+	// `unsynced`: whole files sync has no record of (a folder it doesn't sync, a note new while offline).
+	const noRecord = new Set([...(options.lagging ?? []), ...(options.unsynced ?? [])])
+	const movedFrom = (path: string) => `Before the move/${path}`
 	const placeholderText = new Map(Object.entries(local))
 	const live = Object.getOwnPropertyDescriptor(v.app.metadataCache, 'resolvedLinks')!.get!.bind(v.app.metadataCache)
 	const linksBefore = live()
@@ -155,6 +158,7 @@ function keptOnDemandVault(local: Record<string, string>, server: Record<string,
 	setOnDemandFiles(() => ({
 		placeholderOf: (path: string) => (recordSays.has(path) ? { size: 1000 } : null),
 		fileIdOf: (path: string) => (noRecord.has(path) ? null : `id:${path}`),
+		placeholders: () => [...recordSays, ...(options.lagging ?? []).filter((path) => onServerOnly.has(path)).map(movedFrom)],
 		async downloadNow(path: string) {
 			sync.asked.push(path)
 			if (!onServerOnly.has(path)) return true
@@ -252,12 +256,13 @@ describe('notes and canvases sync keeps on demand', () => {
 		expect(result.changed).toBe(4)
 	})
 
-	test('a note no more than a placeholder at a path sync has no record of is counted, and downloaded in the same pass', async () => {
+	test('while a move of placeholders is unrecorded, a note no more than a placeholder where sync has no record is counted, and downloaded in the same pass', async () => {
 		const { v, sync } = keptOnDemandVault(
 			{ 'Courses/Moved.md': head, 'Courses/Away.md': head },
 			{ 'Courses/Moved.md': `${head}See [[Paper.pdf#page=3]].\n`, 'Courses/Away.md': `${head}See [[Paper.pdf#page=3]].\n` },
-			{ lagging: ['Courses/Moved.md', 'Courses/Away.md'], whole: { 'Notes/Properties only.md': head } }
+			{ lagging: ['Courses/Moved.md', 'Courses/Away.md'], whole: { 'Notes/Properties only.md': head, 'Courses/Written.md': `${head}Some text.\n` }, unsynced: ['Courses/Written.md'] }
 		)
+		// One with text past its frontmatter is whole, however new: never a placeholder.
 		expect((await findKeptOnDemand(v.app as never)).paths).toEqual(['Courses/Away.md', 'Courses/Moved.md'])
 		sync.unreachable.add('Courses/Away.md')
 		const result = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
@@ -265,6 +270,17 @@ describe('notes and canvases sync keeps on demand', () => {
 		expect(result.unchecked).toEqual(['Courses/Away.md'])
 		// A note that is only properties, and that sync has a record of, is whole: not counted, not asked.
 		expect(sync.asked).not.toContain('Notes/Properties only.md')
+	})
+
+	test('with no move unrecorded, notes sync has no record of are whole: in a folder it doesn’t sync, or new while offline', async () => {
+		const { v, sync } = keptOnDemandVault(
+			{ 'Notes/Held.md': head },
+			{ 'Notes/Held.md': `${head}See [[Paper.pdf#page=3]].\n` },
+			{ whole: { 'Private/Only properties.md': head, 'Notes/New offline.md': head, 'Boards/New.canvas': '' }, unsynced: ['Private/Only properties.md', 'Notes/New offline.md', 'Boards/New.canvas'] }
+		)
+		expect(await findKeptOnDemand(v.app as never)).toEqual({ paths: ['Notes/Held.md'], bytes: 1000 })
+		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
+		expect(sync.asked).toEqual(['Notes/Held.md'])
 	})
 })
 

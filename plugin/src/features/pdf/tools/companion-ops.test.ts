@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
 import { pdfVersionState } from '../core/remap'
-import { companionAfterRewrite, companionForCopy, companionForPages, takeCrops, withCropsKept } from './companion-ops'
+import { companionAfterRewrite, companionForCopy, companionForPages, takeCrops, withCropsKept, withSelectionsFollowed } from './companion-ops'
 
 const facts = { sha256: 'new', size: 10, pages: 3 }
 
@@ -113,5 +113,32 @@ describe('crops kept for Remove crop', () => {
 		const all = takeCrops(some.companion)
 		expect(all.restore).toEqual({ 1: [0, 0, 1, 1] })
 		expect('crops' in all.companion.header).toBe(false)
+	})
+})
+
+describe('a crop that renumbers a page’s text runs', () => {
+	/** A highlight on a page, with the `selection=` numbers it was made with. */
+	const highlight = (id: string, page: number, selection: [number, number, number, number], map = 0): Annotation =>
+		({ id, type: 'highlight', page, map, color: 'yellow', quads: [[0, 0, 1, 1]], quote: { exact: id, prefix: '', suffix: '' }, selection }) as Annotation
+
+	test('highlights keep the selection their text has now; one whose text the crop hid loses it, and the rest stay as they were', () => {
+		// Page 2's run 0 was hidden: runs 1–3 are now 0–2.
+		const runs = [undefined, [null, 0, 1, 2]]
+		const before = companion([highlight('kept', 2, [2, 0, 3, 4]), highlight('hidden', 2, [0, 0, 1, 2]), highlight('other page', 1, [2, 0, 2, 4]), mark('b', 2)])
+		const after = withSelectionsFollowed(before, runs)
+		expect(after.annotations.map((a) => [a.id, a.selection])).toEqual([
+			['kept', [1, 0, 2, 4]],
+			['hidden', undefined],
+			['other page', [2, 0, 2, 4]],
+			['b', undefined]
+		])
+		expect('selection' in after.annotations[1]).toBe(false)
+		expect(after.annotations[1]).toMatchObject({ quads: [[0, 0, 1, 1]], page: 2 })
+	})
+
+	test('followed from the numbering an annotation was counted in to the PDF’s now', () => {
+		// Page 1 was deleted since: the highlight counted on page 3 is on page 2 now, whose runs the crop renumbered.
+		const moved = { ...companion([highlight('h', 3, [1, 0, 1, 5])], 1), header: { version: 1, pageMap: 1, remaps: [{ id: 'r', from: 0, to: 1, pages: [null, 1, 2] }], sha256: 'old' } } as Companion
+		expect(withSelectionsFollowed(moved, [undefined, [null, 0]]).annotations[0].selection).toEqual([0, 0, 0, 5])
 	})
 })
