@@ -74,6 +74,8 @@ const solve = '$\\operatorname{SOLVE}(x^2=16, x)$'
 /**
  * @description A sheet whose B2 holds `b2`, selected, as `Sheet.svelte` lays it out: the formula bar above
  * the grid, the cell's editor in the grid, the session's `hasFocus` as the sheet's own. The grid has the focus.
+ * The view's `scroller` is set once both are on the page, as the grid's effect sets it: not reactive, so
+ * nothing drawn before may wait on it.
  * @param b2 - what B2 holds
  */
 function sheetWith(b2: string) {
@@ -99,7 +101,7 @@ function sheetWith(b2: string) {
 		session,
 		screenRect: () => ({ x: 0, y: 0, width: 80, height: 20 }),
 		viewport: { width: 800, height: 600 },
-		scroller: { ownerDocument: doc },
+		scroller: null as { ownerDocument: Document } | null,
 		addressOf: () => 'B2',
 		reveal: (at: unknown) => reveals.push(at)
 	}
@@ -107,6 +109,8 @@ function sheetWith(b2: string) {
 	const input = { session, view, assist, onEditorKeyDown() {}, onEditorBeforeInput() {}, complete() {}, completeLink() {}, completeBrace() {}, chooseEntry() {} }
 	const unmountBar = svelte.mount('FormulaBar', top, { input })
 	const unmountCell = svelte.mount('CellEditor', grid, { view, input })
+	view.scroller = { ownerDocument: doc }
+	svelte.flush()
 	grid.focus()
 
 	const bar = () => top.querySelector<HTMLElement>('.oxidian-sheet-formula-field')!
@@ -224,6 +228,8 @@ describe('the formula bar', () => {
 		expect(!!drawing?.querySelector('.ML__latex')).toBe(true)
 		expect(drawing?.textContent).not.toContain('\\')
 		expect(drawing?.getAttribute('role')).toBe('button')
+		// (A button's label stands for its content: the formula is heard in it.)
+		expect(drawing?.getAttribute('aria-label')).toBe("Formula bar: the active cell's content: SOLVE Open paren. 'X' squared equals 16 comma 'X' Close paren.")
 		expect(!!sheet.barText()).toBe(false)
 
 		sheet.session.select(parseRange('C2')!.start)

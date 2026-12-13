@@ -8,7 +8,7 @@ import { settle, useTestDom, window } from '../maths-editor/test-dom'
 */
 
 useTestDom()
-const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField, typeMathsIn } = await import('./math-cell')
+const { cellFieldKey, cellFormula, cellPalette, cellInput, cellMathsEditor, drawnFormula, heldInMathsField, leavingCommits, mathCellField, mathsEditStart, sessionCallbacks, showsMathsField, spokenFormula, typeMathsIn } = await import('./math-cell')
 const { paletteBarClass, palettePopoverClass } = await import('../maths-editor/palette/palette-css')
 const { paletteGroups } = await import('../maths-editor/palette/palette-items')
 type PaletteItem = import('../maths-editor/palette/palette-items').PaletteItem
@@ -160,6 +160,14 @@ describe('the formula drawn as maths where its field isn’t', () => {
 		expect(drawnFormula('bar', edit('$x^2$'), '$x^2$', editor)).toBeNull()
 		expect(drawnFormula('bar', edit('=A1+', { original: '=A1' }), '=A1', editor)).toBeNull()
 		expect(drawnFormula('cell', edit('$x$ cm', { maths: true, place: 'bar' }), '', editor)).toBeNull()
+	})
+
+	test('a screen reader hears it as MathLive speaks a field’s formula, without its speech markup', () => {
+		expect(spokenFormula(editor, '\\frac12')).toBe('half')
+		expect(spokenFormula(editor, '\\sqrt{16}+2^3')).toBe('the square root of 16. End square root plus 2 cubed')
+		expect(spokenFormula(editor, '')).toBe('')
+		// MathLive's own speech of a pause carries markup a screen reader would read out.
+		expect(spokenFormula(editor, 'a\\quad b')).not.toMatch(/[<>]/)
 	})
 
 	test('a press on it moves the typing there, into a maths field at once (no textarea first)', () => {

@@ -18,6 +18,7 @@
 	const session = $derived(input.session)
 	const name = $derived(nameBoxText(session))
 	let box: HTMLInputElement | undefined = $state()
+	let formulaField: HTMLElement | undefined = $state()
 	const label = "Formula bar: the active cell's content"
 
 	// What the bar shows: the edit's text, or the active cell's input (as `FormulaInput.svelte` reads it).
@@ -27,10 +28,15 @@
 		const { row, col } = session.selection.active
 		return session.inputText(row, col)
 	})
-	// (Read again as that changes: the maths editor is turned on and off in the settings, and loads after the sheet opens.)
+	// The maths editor, where a field can be made in the bar's window. Read again as the active cell or the edit
+	// changes, as `CellEditor.svelte` reads it as an edit starts: it is turned on and off in the settings, and may
+	// load after the sheet opens.
+	// → GOTCHA: the window is the bar's own element's. `view.scroller` isn't reactive, and is set by the grid only
+	//   after the bar (above it) has drawn, so the bar showed a maths cell's LaTeX until another cell was picked.
 	const maths = $derived.by(() => {
-		void text
-		return cellMathsEditor(startedMathsEditor(), input.view.scroller?.ownerDocument)
+		void session.selection
+		void session.editing
+		return cellMathsEditor(startedMathsEditor(), formulaField?.ownerDocument)
 	})
 	const mathsField = $derived(session.editing && maths && showsMathsField(session.editing, maths, 'bar') ? maths : null)
 	const drawn = $derived(maths && !mathsField ? drawnFormula('bar', session.editing, text, maths) : null)
@@ -54,7 +60,7 @@
 <div class="oxidian-sheet-formula">
 	<input bind:this={box} class="oxidian-sheet-name-box" type="text" value={name} aria-label="Name box: the selected cell; type an address or a named range to go there" spellcheck="false" autocomplete="off" onkeydown={onNameKey} onfocus={(e) => e.currentTarget.select()} />
 	<span class="oxidian-sheet-fx" aria-hidden="true">fx</span>
-	<div class="oxidian-sheet-formula-field">
+	<div bind:this={formulaField} class="oxidian-sheet-formula-field">
 		{#if mathsField}
 			<div class="oxidian-sheet-input-box is-bar is-maths">
 				<MathCellEditor
