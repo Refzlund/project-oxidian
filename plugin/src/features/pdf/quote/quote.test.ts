@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
-import { applyFormat, copyFootnote, copyQuote, customFormats, passageLink, withFootnoteDefinition, type QuoteOrigin } from './copy'
+import { applyFormat, copyFootnote, copyFormatProblems, copyQuote, customFormats, passageLink, withFootnoteDefinition, type QuoteOrigin } from './copy'
 import { quoteBlocks } from './footer'
 import { drawQuoteFooters } from './rendering'
 
@@ -142,5 +142,29 @@ describe('drawing the footer', () => {
 		;(section.querySelector('p') as HTMLElement).click()
 		expect(section.querySelector('cite')).not.toBeNull()
 		expect(opened).toEqual([])
+	})
+})
+
+describe('checking the copy formats setting', () => {
+	test('formats that read well have no problems; blank lines are fine', () => {
+		expect(copyFormatProblems('Cite: "{text}" ({source})\n\nLinked: {text} {link}\nTime: 10:30 {text}')).toEqual([])
+	})
+
+	test('a line without a name or a template says so, by line', () => {
+		expect(copyFormatProblems('Cite {text}\n: {text}\nEmpty:   ')).toEqual(['Line 1 has no name: write it as Name: template.', 'Line 2 has no name: write it as Name: template.', 'Line 3 has no template after “Empty:”.'])
+	})
+
+	test('a placeholder no format fills, and a name used twice', () => {
+		expect(copyFormatProblems('Cite: {text} ({year}) {year}\ncite: {link}')).toEqual([
+			'Line 1: {year} isn’t a placeholder, so it’s copied as it is. Use {text}, {link} or {source}.',
+			'Line 2: “cite” is already the name of a format above.'
+		])
+	})
+
+	test('every line it passes is a format the pop-up shows', () => {
+		const setting = 'A: {text}\nB {text}\nC: {link}'
+		const problems = copyFormatProblems(setting)
+		expect(customFormats(setting).map((f) => f.name)).toEqual(['A', 'C'])
+		expect(problems).toHaveLength(1)
 	})
 })

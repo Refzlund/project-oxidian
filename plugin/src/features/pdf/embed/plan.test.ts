@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseTarget } from '../core/link'
 import type { PageGeometry } from '../core/types'
-import { canvasPlan, embedPlan, layersFromSetting, locateEmbed, regionBox, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers } from './plan'
+import { canvasPlan, embedPlan, layersFromSetting, layersSetting, locateEmbed, regionBox, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers } from './plan'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
@@ -74,6 +74,12 @@ describe('which layers an embed shows', () => {
 		expect(layersFromSetting('none')).toEqual([])
 		expect(layersFromSetting('')).toHaveLength(7)
 		expect(layersFromSetting('nonsense')).toHaveLength(7)
+	})
+
+	test('written back as the setting reads them: the canonical order, or none', () => {
+		expect(layersSetting(['ink', 'highlights'])).toBe('highlights,ink')
+		expect(layersSetting([])).toBe('none')
+		for (const setting of ['highlights,ink', 'none', 'bookmarks,covers']) expect(layersSetting(layersFromSetting(setting))).toBe(setting)
 	})
 
 	test('toggling keeps the canonical order', () => {
