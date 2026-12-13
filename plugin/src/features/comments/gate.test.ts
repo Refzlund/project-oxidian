@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { buildAtLeast, type FileBuilds } from '@oxidian/protocol'
-import { BuildGate, COMMENTS_MIN_BUILD, gateReason, UNREGISTERED } from './gate'
+import { BuildGate, COMMENTS_MIN_BUILD, gateReason, syncBuilds, UNREGISTERED } from './gate'
 
 /** The last release whose devices don't keep comments: every device on it reports this build. */
 const LAST_WITHOUT_COMMENTS = '0.1.0'
@@ -103,4 +103,26 @@ test('a file sync hasn’t registered yet waits, then is asked about once sync h
 test('a file sync leaves out (not pending) has nobody to wait for', () => {
 	const gate = new BuildGate({ synced: () => false, pending: () => false, builds: () => Promise.reject(new Error('never asked')) })
 	expect(gate.reason('Excluded/a.md')).toBeNull()
+})
+
+test("a note in a git repository or a per-device folder isn't waited for: sync's own rule decides, not a copy of it", async () => {
+	const { willSync } = await import('@oxidian/sync-client')
+	const { deviceFilesOf } = await import('@oxidian/paths')
+	const scope = { configDir: '.obsidian', exclusions: [], gitRepos: ['Code/tool'], deviceFiles: deviceFilesOf('.obsidian', ['Private']) }
+	const engine = {
+		fileIdOf: () => null,
+		willSync: (path: string) => willSync(scope, path),
+		api: { fileBuilds: () => Promise.reject(new Error('never asked')) }
+	}
+	const gate = new BuildGate(syncBuilds(() => engine), Date.now, 5)
+	for (const path of ['Code/tool/README.md', 'Private/diary.md']) {
+		await gate.check(path)
+		expect(gate.reason(path)).toBeNull()
+	}
+	// A note sync will send still waits for sync to register it.
+	await gate.check('Notes/new.md')
+	expect(gate.reason('Notes/new.md')).toBe(UNREGISTERED)
+	gate.dispose()
+	// Without sync, nothing waits.
+	expect(new BuildGate(syncBuilds(() => null)).reason('Notes/new.md')).toBeNull()
 })

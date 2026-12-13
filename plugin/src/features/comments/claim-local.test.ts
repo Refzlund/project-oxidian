@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { readLines } from '@oxidian/comments/section'
+import { applyEdits, readLines } from '@oxidian/comments/section'
 import { offerClaim, type ClaimDeps } from './claim-local'
+import { NotOnDevice } from './hosts/note-comments'
 
 /*
 	Offering to claim comments written before sync: only once the device has a person id and the index has read the
@@ -25,8 +26,8 @@ function deps(answer: boolean | null, overrides: Partial<ClaimDeps> = {}) {
 		identity: () => ({ personId: 'p-ada', name: 'Ada' }),
 		paths: () => Object.keys(files),
 		read: async (path) => files[path],
-		write: async (path, fn) => {
-			files[path] = fn(files[path])
+		write: async (path, edits) => {
+			files[path] = applyEdits(files[path], edits(files[path]))
 			written.push(path)
 		},
 		answered: (personId) => remembered.includes(personId),
@@ -76,5 +77,26 @@ describe('claiming comments written before sync', () => {
 		const run = deps(true, { identity: () => ({ personId: 'p-cy', name: 'Cy' }) })
 		expect(await offerClaim(run.d)).toBe('nothing')
 		expect(run.asked).toEqual([])
+	})
+
+	test('a file sync keeps on demand here is left out, said so, and offered again (the others are claimed)', async () => {
+		const run = deps(true)
+		run.files['D.md'] = run.files['A.md']
+		const write = run.d.write
+		run.d.write = (path, edits) => (path === 'D.md' ? Promise.reject(new NotOnDevice(path)) : write(path, edits))
+		expect(await offerClaim(run.d)).toBe('claimed')
+		expect(run.written).toEqual(['A.md'])
+		expect(readLines(run.files['D.md']).map((l) => l.by)).toEqual(['local', 'local'])
+		expect(run.told[0]).toContain("D.md isn't downloaded")
+		// Not remembered: offered again, with only the file left.
+		expect(run.remembered).toEqual([])
+		expect(await offerClaim(run.d)).toBe('claimed')
+		expect(run.asked[1]).toEqual([{ path: 'D.md', lines: 2 }])
+	})
+
+	test('any other failure to write stops the claim and is reported by the caller', async () => {
+		const run = deps(true, { write: () => Promise.reject(new Error('disk full')) })
+		await expect(offerClaim(run.d)).rejects.toThrow('disk full')
+		expect(run.remembered).toEqual([])
 	})
 })

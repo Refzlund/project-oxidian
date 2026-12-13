@@ -71,7 +71,10 @@
 {#if pane.shown}
 	{#if cardAt && (pane.draft || pane.openThread)}
 		<div class="oxidian-comments-popover" style:left="{cardAt.x}px" style:top="{cardAt.y}px" {@attach measure((size) => (cardSize = size))}>
-			<ThreadCard {pane} thread={pane.draft ? null : pane.openThread} />
+			<!-- (Made anew for each thread, so a card opened by another pin focuses its reply box again.) -->
+			{#key pane.draft ? null : pane.open}
+				<ThreadCard {pane} thread={pane.draft ? null : pane.openThread} />
+			{/key}
 		</div>
 	{/if}
 	{#if hovered}

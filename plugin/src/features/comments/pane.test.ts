@@ -175,3 +175,36 @@ test('a hover preview ends once the pointer leaves the pane, and stays while it 
 	pane.pointerOver({ inPane: false } as unknown as EventTarget)
 	expect(pane.hover).toBeNull()
 })
+
+test("a pin pressed opens its card with the reply box focused (typing goes on there); pressed again it closes", async () => {
+	const { pane } = setup([at('tttttt1', 10), at('tttttt2', 40)], { presentation: 'pins' })
+	pane.pinPressed('tttttt1')
+	expect([pane.open, pane.focusReply]).toEqual(['tttttt1', true])
+	pane.pinPressed('tttttt2')
+	expect([pane.open, pane.focusReply]).toEqual(['tttttt2', true])
+	pane.pinPressed('tttttt2')
+	expect(pane.open).toBeNull()
+	// Opened any other way (the panel, < and >), the focus stays where it is.
+	pane.openCard('tttttt1')
+	expect(pane.focusReply).toBe(false)
+	// A first comment sent: its thread's box keeps the focus, for a reply at once.
+	pane.startDraft({ at: { x: 0, y: 0 }, spot: null })
+	expect(await pane.send('Hello')).toBe(true)
+	expect(pane.focusReply).toBe(true)
+})
+
+test('the pins call the pane on a press, and the open card focuses its reply box as the pane says', async () => {
+	const read = (name: string) => Bun.file(new URL(`./components/${name}`, import.meta.url)).text()
+	expect(await read('PinLayer.svelte')).toContain('onopen={() => pane.pinPressed(placed.id)}')
+	expect(await read('ThreadCard.svelte')).toContain('focus={!thread || pane.focusReply}')
+	expect(await read('Popover.svelte')).toMatch(/\{#key pane\.draft \? null : pane\.open\}\s*<ThreadCard/)
+})
+
+test("pins never read the content layer's width (a drawing pans without a layout read per frame)", () => {
+	const { pane, host } = setup([at('tttttt1', 10)], { presentation: 'pins' })
+	let reads = 0
+	Object.defineProperty(host.layers.content, 'clientWidth', { get: () => (reads++, 300) })
+	expect(pane.mode).toBe('pins')
+	expect(pane.placed.map((p) => p.id)).toEqual(['tttttt1'])
+	expect(reads).toBe(0)
+})

@@ -4,7 +4,7 @@ import { conflictName, deviceFilesOf, pluginCodeDir, syncs } from '@oxidian/path
 import { Api } from './api';
 import { diskState, syncBlob, uploadTogether } from './blob-sync';
 import { Connection } from './connection';
-import { classify, ConflictCapError, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
+import { classify, ConflictCapError, willSync, conflictPath, freePath, textHash, type Ctx, CONFIG_BACKUP } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { NoteDocs, type LiveNote } from './live-notes';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
@@ -1315,6 +1315,15 @@ export class SyncEngine {
 	private async diskHashIs(path: string, hash: string): Promise<boolean> {
 		const disk = await diskState(this.ctx, path, undefined);
 		return disk.exists && disk.hash === hash;
+	}
+
+	/**
+	 * Whether sync sends this path to the server (it will register it, if it hasn't yet): false for a file in a
+	 * git repository, a per-device file, an excluded one, and this device's own files. Asked by what must know
+	 * whether another device can ever have the file (the comments build gate).
+	 */
+	willSync(path: string): boolean {
+		return willSync(this.ctx, path);
 	}
 
 	/** The server's id for a synced file on this device, or null. */

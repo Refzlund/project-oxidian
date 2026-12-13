@@ -222,3 +222,72 @@ test('the paths that may hold comments: files with threads and files whose chang
 	expect(index.candidates()?.sort()).toEqual(['A.md', 'B.md'])
 	index.dispose()
 })
+
+test('with Comments off nothing is read, and events are ignored; turned on, it reads; off again, it drops what it held', async () => {
+	const vault = fakeVault({ 'A.md': withLines('Note A', started('t20', 'dev', 1, 'hi')), 'B.md': 'Just text' })
+	const index = new CommentIndex(vault, 0)
+	const changes: IndexChange[] = []
+	index.subscribe((change) => changes.push(change))
+	index.changed('A.md')
+	index.renamed('A.md', 'A2.md')
+	await index.flush()
+	expect([...vault.reads]).toEqual([])
+	expect(index.candidates()).toBeNull()
+
+	index.start()
+	await index.flush()
+	await Bun.sleep(0)
+	expect(index.loaded).toBe(true)
+	expect(index.files().map((file) => file.path)).toEqual(['A.md'])
+
+	index.stop()
+	expect([index.loaded, index.files(), index.candidates()]).toEqual([false, [], null])
+	expect(changes.at(-1)).toEqual({ paths: ['A.md'], fresh: [] })
+	const reads = vault.reads.get('A.md')
+	index.changed('A.md')
+	await index.flush()
+	expect(vault.reads.get('A.md')).toBe(reads)
+	index.dispose()
+})
+
+test("the first read skips notes whose metadata can't hold a comments section, and pauses between batches", async () => {
+	const files: Record<string, string> = { 'A.md': withLines('Note A', started('t21', 'dev', 1, 'hi')) }
+	for (let i = 0; i < 20; i++) files[`P${i}.md`] = `Plain ${i}`
+	const vault = fakeVault(files)
+	let pauses = 0
+	const plain = (path: string) => path.startsWith('P') && Number(path.slice(1, -3)) < 10
+	const index = new CommentIndex({ ...vault, mayHold: (path) => !plain(path), pause: async () => void pauses++ }, 0)
+	await index.load()
+	expect(index.files().map((file) => file.path)).toEqual(['A.md'])
+	expect([...vault.reads.keys()].filter(plain)).toEqual([])
+	// 11 notes read, 8 at a time: one pause.
+	expect([vault.reads.size, pauses]).toEqual([11, 1])
+})
+
+test("a note's metadata: only plain sections can't hold a comments section; none known yet may", async () => {
+	const { sectionsMayHoldComments } = await import('./inbox-index')
+	expect(sectionsMayHoldComments([{ type: 'heading' }, { type: 'paragraph' }, { type: 'list' }])).toBe(false)
+	expect(sectionsMayHoldComments([{ type: 'paragraph' }, { type: 'html' }])).toBe(true)
+	expect(sectionsMayHoldComments([{ type: 'comment' }])).toBe(true)
+	expect(sectionsMayHoldComments(undefined)).toBe(true)
+})
+
+test('the index follows the Comments setting: off at the start reads nothing; turned on it reads; off it stops', async () => {
+	const { runWhile } = await import('./inbox-index')
+	const vault = fakeVault({ 'A.md': withLines('Note A', started('t22', 'dev', 1, 'hi')) })
+	const index = new CommentIndex(vault, 0)
+	let enabled = false
+	const listeners = new Set<() => void>()
+	const stop = runWhile(index, () => enabled, (listener) => (listeners.add(listener), () => listeners.delete(listener)))
+	await Bun.sleep(0)
+	expect(vault.reads.size).toBe(0)
+	enabled = true
+	for (const listener of listeners) listener()
+	await Bun.sleep(0)
+	expect(index.loaded).toBe(true)
+	enabled = false
+	for (const listener of listeners) listener()
+	expect(index.loaded).toBe(false)
+	stop()
+	expect(listeners.size).toBe(0)
+})

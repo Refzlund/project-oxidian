@@ -4,6 +4,7 @@ import type OxidianPlugin from '../../../main'
 import { hostOf } from '../../formatting/format-section'
 import { writeUntrackedTo } from '../../sync/editor-binding'
 import { addComment, canAddComment, noteComments, noteHostOf, refreshComments, type NoteCommentsServices } from './note-host'
+import { ensureWholeOnDevice } from './note-comments'
 import { registerReadingComments } from './reading-host'
 
 /*
@@ -84,6 +85,7 @@ export function registerNoteComments(plugin: OxidianPlugin): void {
 		color: services.color,
 		writeUntracked: services.writeUntracked,
 		startUndoStep: services.startUndoStep,
+		onDevice: (path) => ensureWholeOnDevice(plugin, path),
 		attach: (host, owner) => ui.attach(host, owner),
 		open: (host, thread) => ui.open(host, thread),
 		hover: (host, thread) => ui.hover(host, thread)

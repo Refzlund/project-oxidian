@@ -205,8 +205,17 @@ export class SheetSession {
 	pendingScroll: { top: number; left: number } | null = $state.raw(null)
 	/** The settings the sheet follows (`sheet-options.ts`): the style bar's, and the fill handle's and Flash Fill's. */
 	options: SheetOptions = $state(defaultSheetOptions())
-	/** The Comment tool is armed: the next click on a cell places a comment there (Escape disarms it). */
-	commentTool = $state(false)
+	#commentArmed = $state(false)
+	/**
+	 * The Comment tool is armed: the next click on a cell places a comment there (Escape disarms it). Never while
+	 * comments are off (`commenting`): the tool would stay picked with its button hidden, and clicks do nothing.
+	 */
+	get commentTool(): boolean {
+		return this.#commentArmed && !!this.commenting
+	}
+	set commentTool(armed: boolean) {
+		this.#commentArmed = armed
+	}
 	/** Rows in one screen, set by the grid (Page Up and Page Down). */
 	pageRows = 20
 	/** Set by the grid: whether the keyboard focus is in it (its cells or its editors). */

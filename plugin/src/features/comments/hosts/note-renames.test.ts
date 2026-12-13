@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { applyEdits } from '@oxidian/comments/section'
 import { TFile, type Plugin } from 'obsidian'
 import { syncRenames } from '../../sync/vault-fs'
+import type { NoteCommentsPlugin } from './note-comments'
 import { linkRewrites, mayNameRenamed, registerCommentRenames, renameBatcher, type RenameVault } from './note-renames'
 
 /*
@@ -23,8 +25,8 @@ function memoryVault(files: Record<string, string>) {
 			if (!(path in files)) throw new Error(`${path} is gone`)
 			return files[path]
 		},
-		process: async (path, fn) => {
-			files[path] = fn(files[path])
+		write: async (path, edits) => {
+			files[path] = applyEdits(files[path], edits(files[path]))
 			writes.push(path)
 		}
 	}
@@ -32,28 +34,47 @@ function memoryVault(files: Record<string, string>) {
 }
 
 /** The plugin's rename listener registered on a vault in memory; `candidates` is the comment index's answer. */
-function obsidianVault(files: Record<string, string>, candidates: () => string[] | null = () => null) {
+function obsidianVault(files: Record<string, string>, candidates: () => string[] | null = () => null, placeholders = new Set<string>()) {
 	let onRename: ((file: unknown, oldPath: string) => void) | null = null
+	let onModify: ((file: { path: string }) => void) | null = null
 	const memory = memoryVault(files)
 	const fileOf = (path: string) => Object.assign(new TFile(), { path, extension: 'md' })
 	const vault = {
 		on: (name: string, callback: (file: unknown, oldPath: string) => void) => {
 			if (name === 'rename') onRename = callback
+			if (name === 'modify') onModify = (file) => callback(file, '')
 			return {}
 		},
 		getMarkdownFiles: () => Object.keys(files).map(fileOf),
 		getFileByPath: (path: string) => (path in files ? fileOf(path) : null),
 		cachedRead: (file: { path: string }) => memory.vault.read(file.path),
-		process: (file: { path: string }, fn: (text: string) => string) => memory.vault.process(file.path, fn)
+		process: async (file: { path: string }, fn: (text: string) => string) => {
+			files[file.path] = fn(files[file.path])
+			memory.writes.push(file.path)
+		}
 	}
-	const plugin = { app: { vault }, registerEvent: () => {}, register: () => {} } as unknown as Plugin
+	// Sync keeps `placeholders` on demand: downloaded, they become ordinary files.
+	const engine = { placeholderOf: (path: string) => (placeholders.has(path) ? { size: 1 } : null), downloadNow: async (path: string) => !placeholders.has(path) }
+	const plugin = {
+		app: { vault, workspace: { getLeavesOfType: () => [] } },
+		sync: { bindings: {}, engine },
+		registerEvent: () => {},
+		register: () => {}
+	} as unknown as Plugin & NoteCommentsPlugin
 	registerCommentRenames(plugin, candidates)
 	/** Obsidian reports renames; resolves once the batch's pass is done. */
 	const rename = async (...pairs: [string, string][]) => {
 		for (const [from, to] of pairs) onRename!(fileOf(to), from)
 		await new Promise((resolve) => setTimeout(resolve, 400))
 	}
-	return { ...memory, rename }
+	/** Sync downloads a placeholder: its real text arrives, and Obsidian reports the change. */
+	const download = async (path: string, text: string) => {
+		placeholders.delete(path)
+		files[path] = text
+		onModify!({ path })
+		await new Promise((resolve) => setTimeout(resolve, 10))
+	}
+	return { ...memory, rename, download }
 }
 
 describe('links in comments after a rename', () => {
@@ -87,6 +108,24 @@ describe('links in comments after a rename', () => {
 		const edits = linkRewrites(text, 'Old plan.md', 'New plan.md')
 		expect(edits).toHaveLength(1)
 		expect(edits[0].insert).toContain('[[New plan]] and [[New plan|the plan]]')
+	})
+})
+
+describe('a note sync keeps on demand (only its placeholder here)', () => {
+	test('is never written; its renames are applied once it is downloaded', async () => {
+		const placeholderText = '---\ntags: [plan]\n---\n'
+		// (Sync's record lags: the text read still names the old file, as a note moved in a moment ago would.)
+		const vault = obsidianVault({ 'Notes/A.md': note('See [[Old plan]]'), 'Notes/B.md': note('See [[Old plan]]') }, () => null, new Set(['Notes/B.md']))
+		await vault.rename(['Old plan.md', 'New plan.md'])
+		expect(vault.writes).toEqual(['Notes/A.md'])
+		expect(vault.files['Notes/B.md']).toBe(note('See [[Old plan]]'))
+
+		await vault.download('Notes/B.md', placeholderText + note('See [[Old plan]]'))
+		expect(vault.writes).toEqual(['Notes/A.md', 'Notes/B.md'])
+		expect(vault.files['Notes/B.md']).toContain('See [[New plan]]')
+		// Applied once: another change to it writes nothing more.
+		await vault.download('Notes/B.md', vault.files['Notes/B.md'])
+		expect(vault.writes).toEqual(['Notes/A.md', 'Notes/B.md'])
 	})
 })
 
