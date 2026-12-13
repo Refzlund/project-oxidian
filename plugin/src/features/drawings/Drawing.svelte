@@ -1471,7 +1471,7 @@
 					// Already smoothed (`fairLine`) or exact (shapes): only points on a straight run go.
 					tolerance: 0.05 / camera.zoom
 				})
-				commit([...elements, hostCreated(stroke)])
+				commit([...elements, hostCreated(host.drawn ? host.drawn(stroke) : stroke)])
 				return
 			}
 			case 'erase':

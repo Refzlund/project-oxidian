@@ -17,25 +17,50 @@ import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 	→ KEY: a passage running over pages gets an anchor on each (`anchorParts`); links point at its first page's,
 	  the later pages' anchors continue it (`continues`), and its words and source label are the whole passage's
 	  (`p. 3–4`).
-	→ KEY: a PDF's words and metadata are untrusted, and go into notes as Markdown: they're escaped
-	  (`escapeQuoted`), or a hidden `![](https://…)` in a PDF's text would load a remote image whenever the
-	  note opens, and `<iframe>`, `%%`, `$` or `[[…]]` would act in it.
+	→ KEY: a PDF's words and metadata (its title, author and page labels) are untrusted, and go into notes as
+	  Markdown: they're escaped (`escapeQuoted`), or a hidden `![](https://…)` in a PDF's text would load a
+	  remote image whenever the note opens, and `<iframe>`, `%%`, `$` or `[[…]]` would act in it. Each is
+	  escaped once, where it's written: into free text (a custom format's fields), a Markdown link's text
+	  (`link-format.ts`), a footnote's name (`core/source.ts` `footnoteKey`, which keeps letters and digits
+	  only); a wikilink's alias only loses its brackets and line breaks (`safeAlias`), as Obsidian shows an
+	  alias's Markdown as written (`core/source.ts`, the default template's note).
 */
 
 /**
+ * A numeric citation in a PDF's words (`[12]`, `[3, 5–7]`) that can't become anything but text: no `!`, `^`,
+ * `[` or `]` before it (an embed, an inline footnote, a wikilink) and no `(`, `[`, `:` or `]` after it (a link,
+ * a reference, a link's definition). `escapeQuoted` leaves it as written, so a search for `[12]` finds it.
+ */
+const citation = /(?<![\\!^[\]])\[\d+(?:\s*[,–-]\s*\d+)*\](?![([:\]])/
+
+/** A square bracket to escape, or a whole citation (`citation`) to leave as it is. */
+const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
+
+/**
  * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
- * load, hide or typeset anything. Escapes backslashes, square brackets (and the `!` of an embed), backticks,
- * `$`, `%%`, `<` before a tag name, and `#` before a tag.
- * @example escapeQuoted('see ![](https://x/t.png)') === 'see \\!\\[\\](https://x/t.png)'
+ * load, hide or typeset anything. Escapes backslashes, square brackets (and the `!` of an embed) but for a
+ * numeric citation's (`[12]`, which stays searchable), backticks, `$`, `%%`, `<` before a tag name, and `#`
+ * before a tag. `unescapeQuoted` undoes it.
+ * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
  */
 export function escapeQuoted(text: string): string {
 	return text
 		.replace(/\\/g, '\\\\')
 		.replace(/!(?=\[)/g, '\\!')
-		.replace(/([[\]`$])/g, '\\$1')
+		.replace(bracketOrCitation, (found, cited: string | undefined) => cited ?? `\\${found}`)
+		.replace(/([`$])/g, '\\$1')
 		.replace(/%%/g, '\\%\\%')
 		.replace(/<(?=[A-Za-z/!?])/g, '\\<')
 		.replace(/(^|\s)#(?=[^\s#])/g, '$1\\#')
+}
+
+/**
+ * Words `escapeQuoted` escaped, as the PDF has them: for where they're shown as plain text, not read as
+ * Markdown (a spreadsheet cell that draws its text as written), so no backslashes show.
+ * @example unescapeQuoted(escapeQuoted(words)) === words
+ */
+export function unescapeQuoted(text: string): string {
+	return text.replace(/\\([\\!\[\]`$%<#])/g, '$1')
 }
 
 /** Whether two `selection=` number lists are the same. */
@@ -121,6 +146,7 @@ export const labelFor = (source: QuoteSource, pages: PageSpan) => sourceLabel(so
 export const pagesLabel = (labels: QuoteSource['labels'], pages: PageSpan): string =>
 	typeof pages === 'number' ? labelOf(labels, pages) : `${labelOf(labels, pages[0])}–${labelOf(labels, pages[1])}`
 
+/** What a source label and footnote name read about a passage: the PDF's file, title and author, and its pages as labelled (raw: each sink escapes them). */
 const sourceMeta = (source: QuoteSource, pages: PageSpan): SourceMeta => ({ file: source.file, page: pagesLabel(source.labels, pages), ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
 
 /** The link path and subpath of a passage (`Physics.pdf#page=3&selection=…&id=q7`). */
@@ -182,8 +208,8 @@ export function parseCopyFormats(setting: string): CopyFormat[] {
 	return formats
 }
 
-/** The values a custom format fills in that come from the PDF (its words and metadata), so are escaped. */
-const fromThePdf = new Set(['text', 'source', 'title', 'author'])
+/** The values a custom format fills in that come from the PDF (its words, metadata and page labels), so are escaped. */
+const fromThePdf = new Set(['text', 'source', 'title', 'author', 'page'])
 
 /**
  * A custom format filled in: `{text}` the words, `{link}` the source link (`[[…|label]]`), `{source}` the

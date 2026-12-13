@@ -103,22 +103,28 @@ export function quoteCallout(text: string, link: string, label: string): string 
 	return ['> [!quote]', ...lines, `> — ${sourceLink(link, label)}`].join('\n')
 }
 
-/**
- * A footnote name from the source and page: the author's surname (or the title, or the file name), then the
- * page, lower case: `halliday-3`.
- */
-export function footnoteKey(meta: SourceMeta): string {
-	const author = meta.author?.trim()
-	// "Halliday, David" names the surname first; "David Halliday" last.
-	const surname = author ? (author.includes(',') ? author.split(',')[0] : author.split(/\s+/).at(-1)!) : ''
-	const source = surname || meta.title?.trim() || baseName(meta.file)
-	const slug = source
+/** Text as a footnote name may hold it: letters and digits, lower case, accents dropped, anything else one `-`. */
+const slugOf = (text: string) =>
+	text
 		.normalize('NFKD')
 		.replace(/[\u0300-\u036f]/g, '')
 		.toLowerCase()
 		.replace(/[^\p{L}\p{N}]+/gu, '-')
 		.replace(/^-+|-+$/g, '')
-	return [slug || 'source', meta.page].filter((part) => part !== undefined && part !== '').join('-')
+
+/**
+ * A footnote name from the source and page: the author's surname (or the title, or the file name), then the
+ * page, lower case: `halliday-3`, `halliday-iv`, `halliday-3-4`. Both parts are slugged (`slugOf`): the page
+ * may be the PDF's own label, which is the PDF's text, and a name with a space or a bracket in it would end
+ * the footnote early and leave the rest in the note as Markdown.
+ */
+export function footnoteKey(meta: SourceMeta): string {
+	const author = meta.author?.trim()
+	// "Halliday, David" names the surname first; "David Halliday" last.
+	const surname = author ? (author.includes(',') ? author.split(',')[0] : author.split(/\s+/).at(-1)!) : ''
+	const slug = slugOf(surname || meta.title?.trim() || baseName(meta.file))
+	const page = meta.page === undefined ? '' : slugOf(String(meta.page))
+	return [slug || 'source', page].filter(Boolean).join('-')
 }
 
 /** A footnote to add to a note, or to reuse. */

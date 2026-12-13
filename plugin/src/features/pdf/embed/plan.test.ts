@@ -114,6 +114,9 @@ describe('which layers an embed shows', () => {
 		expect(embedKindOf(parseTarget('#rect=72,300,410,460'))).toBe('region')
 		expect(embedKindOf(parseTarget('#page=3'))).toBe('page')
 		expect(embedKindOf(parseTarget('#page=3&selection=1,2,3,4'))).toBe('page')
+		// A passage shows the one page it's on, whatever else the link names.
+		expect(embedKindOf(parseTarget('#id=h1'))).toBe('page')
+		expect(embedKindOf(parseTarget('#page=3-5&id=h1'))).toBe('page')
 		expect(embedKindOf(parseTarget('#page=3-5'))).toBe('range')
 		expect(embedKindOf(parseTarget('#page=3,5,9-11'))).toBe('range')
 		expect(embedKindOf(parseTarget(''))).toBe('whole')

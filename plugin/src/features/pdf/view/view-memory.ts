@@ -78,6 +78,17 @@ export function pageTurnsFor(memory: Pick<PdfViewMemory, 'rotation' | 'pageTurns
 }
 
 /**
+ * Each page's turn as a PDF editor shows it: the view's (`pageTurnsFor`), but none in an embed edited in place,
+ * as it shows no turn of the whole view either: the embed's picture shows the pages upright, so editing it
+ * mustn't turn them.
+ * @param inEmbed - whether the editor is an embed's
+ * @returns index 0 = page 1
+ */
+export function shownTurns(memory: Pick<PdfViewMemory, 'rotation' | 'pageTurns'> | null, count: number, inEmbed: boolean): number[] {
+	return pageTurnsFor(inEmbed ? null : memory, count)
+}
+
+/**
  * Pages' own turns with one page turned a further quarter. A page back to no turn of its own is dropped, and
  * no pages left gives undefined (nothing stored).
  */
