@@ -361,7 +361,7 @@ export class DrawingSession {
 	chartContext: NoteDataContext | null = $state.raw(null)
 	/** A frame to show (fit into view) as soon as the drawing is there: a link to `Drawing#Frame`. */
 	pendingFrame: string | null = $state(null)
-	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
+	/** Sync needs attention (offline, paused, files left out) or runs a big download: shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
 	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true, brushes: [] })
 

@@ -27,7 +27,7 @@ import { pluginCodeDir } from '@oxidian/paths'
 import { PluginSync } from './plugin-sync'
 import { backupFolder, backupSkips, isYaosConflict, removeYaos, yaosState, type YaosDeps, type YaosState } from './yaos-switch'
 import type { NoteText } from './rules'
-import { describe } from './status-text'
+import { bigDownload, describe } from './status-text'
 import { SyncStatusBar } from './status'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
@@ -665,11 +665,32 @@ export class SyncController {
 		return me ? { name: me.name, admin: !!me.admin } : null
 	}
 
+	/** The size of the download views without a status bar announce now (see `bigDownload`), as last told them. */
+	private announced: number | null = null
+
+	/** The download views without a status bar announce now, or null: they listen through `onChange`. */
+	get bigDownload(): number | null {
+		return this.announced
+	}
+
 	private showProgress(): void {
 		const progress = this.progress
 		const state = this.device
-		if (!progress || !state) return
-		this.status.show(this.state, describe(progress, state.device.server, Date.now()).short)
+		if (!progress || !state) {
+			if (this.announced !== null) {
+				this.announced = null
+				this.emit()
+			}
+			return
+		}
+		const text = describe(progress, state.device.server, Date.now())
+		this.status.show(this.state, text.short, text.beside)
+		// Listeners hear of a big download starting and ending, never of each second's count.
+		const big = bigDownload(progress)
+		if (big !== this.announced) {
+			this.announced = big
+			this.emit()
+		}
 	}
 
 	/** After a conflict cap: a few more copies may be made, and the waiting files are looked at again. */
@@ -702,7 +723,10 @@ export class SyncController {
 
 	private setState(state: SyncState): void {
 		this.state = state
-		this.status.show(state)
+		// With the engine's count, as each second's refresh shows it: the plain label would blank a long sync's
+		// words beside the icon until the next refresh.
+		if (state !== 'off' && this.progress && this.device) this.showProgress()
+		else this.status.show(state)
 		this.emit()
 	}
 

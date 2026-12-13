@@ -11,24 +11,35 @@ const LABELS: Record<SyncState, { icon: string; text: string }> = {
 	incomplete: { icon: 'alert-triangle', text: "Some files couldn't be synced: see Oxidian settings" }
 }
 
-/** A status bar item on desktop: an icon, with what it means on hover. */
+/** A status bar item on desktop: an icon, with what it means on hover, and words beside it during a long sync. */
 export class SyncStatusBar {
 	private el: HTMLElement | null = null
+	private iconEl: HTMLElement | null = null
+	private textEl: HTMLElement | null = null
 	private icon = ''
 
 	constructor(private readonly plugin: OxidianPlugin) {}
 
-	/** `detail`: what to say on hover instead of the plain label, such as how far a long sync got. */
-	show(state: SyncState, detail?: string): void {
+	/**
+	 * @param detail - What to say on hover instead of the plain label, such as how far a long sync got.
+	 * @param beside - Words shown beside the icon (a long sync's count); absent: the icon alone.
+	 */
+	show(state: SyncState, detail?: string, beside?: string | null): void {
 		if (!this.el) {
 			this.el = this.plugin.addStatusBarItem()
 			this.el.addClass('oxidian-sync-status')
+			// Two parts: `setIcon` replaces everything inside the element it's given.
+			this.iconEl = this.el.createSpan({ cls: 'oxidian-sync-status-icon' })
+			this.textEl = this.el.createSpan({ cls: 'oxidian-sync-status-text' })
 		}
 		const label = LABELS[state]
 		if (this.icon !== label.icon) {
-			setIcon(this.el, label.icon)
+			setIcon(this.iconEl!, label.icon)
 			this.icon = label.icon
 		}
+		const words = beside ?? ''
+		this.textEl!.setText(words)
+		this.textEl!.toggle(words !== '')
 		this.el.setAttribute('aria-label', detail ?? label.text)
 		this.el.setAttribute('data-tooltip-position', 'top')
 		this.el.toggle(state !== 'off')

@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { SyncProgress } from '@oxidian/sync-client'
-import { describe, formatAgo, formatBytes } from './status-text'
+import { BIG_DOWNLOAD, bigDownload, describe, formatAgo, formatBytes, LOTS } from './status-text'
 
 const base: SyncProgress = {
 	connected: true,
 	state: 'idle',
 	scan: null,
+	pull: null,
 	log: { position: 10, head: 10 },
 	current: null,
 	uploaded: { files: 0, bytes: 0 },
@@ -30,6 +31,57 @@ test('the first upload shows how far it got', () => {
 	expect(s.short).toBe('Syncing: 1,234 of 5,000 files')
 	expect(s.transferred).toBe('Sent 1,234 files (50 MB) · received 0 (0 B)')
 	expect(s.connection).toBe('Connected to oxidian-sync.me.workers.dev')
+})
+
+test('a download with its total known says how far it got, by count', () => {
+	const s = at({
+		state: 'syncing',
+		pull: { done: 1234, total: 5000, bytesDone: 1024 ** 3, bytesTotal: 4 * 1024 ** 3, more: false },
+		current: 'Pics/cat.png'
+	})
+	expect(s.activity).toBe('Receiving new and changed files from the server: 1,234 of 5,000, 1.0 GB of 4.0 GB (24%) · Pics/cat.png')
+	// By count, as the words say: notes come with no size, so the bytes are only part of the work.
+	expect(s.fraction).toBeCloseTo(1234 / 5000)
+	expect(s.short).toBe('Syncing: 1,234 of 5,000 files')
+	expect(s.beside).toBe(s.short)
+	// Notes only: no sizes to give.
+	const notes = at({ state: 'syncing', pull: { done: 3, total: 40, bytesDone: 0, bytesTotal: 0, more: false } })
+	expect(notes.activity).toBe('Receiving new and changed files from the server: 3 of 40 (7%)')
+})
+
+test('a download whose total is still growing says so, and has no bar', () => {
+	const s = at({ state: 'syncing', log: { position: 10, head: 900 }, pull: { done: 480, total: 500, bytesDone: 2048, bytesTotal: 4096, more: true } })
+	expect(s.activity).toBe('Receiving new and changed files from the server: 480 of 500, 2.0 KB of 4.0 KB, and more to come')
+	expect(s.fraction).toBeNull()
+	expect(s.short).toBe('Syncing: 480 of 500+ files')
+	expect(s.beside).toBe('Syncing: 480 of 500+ files')
+})
+
+test('words beside the status bar icon only while there is a lot to do', () => {
+	const pull = (total: number, bytesTotal = 0) => at({ state: 'syncing', pull: { done: 1, total, bytesDone: 0, bytesTotal, more: false } }).beside
+	const scan = (total: number, bytesTotal = 0) => at({ state: 'syncing', scan: { done: 1, total, bytesDone: 0, bytesTotal } }).beside
+	expect(LOTS.files).toBe(20)
+	expect(pull(LOTS.files - 1)).toBeNull()
+	expect(pull(LOTS.files)).toBe('Syncing: 1 of 20 files')
+	expect(scan(LOTS.files - 1)).toBeNull()
+	expect(scan(LOTS.files)).toBe('Syncing: 1 of 20 files')
+	// A few large files are a lot too.
+	expect(pull(2, LOTS.bytes - 1)).toBeNull()
+	expect(pull(2, LOTS.bytes)).toBe('Syncing: 1 of 2 files')
+	expect(scan(2, LOTS.bytes)).toBe('Syncing: 1 of 2 files')
+	// Nothing counted: the icon alone.
+	for (const over of [{}, { state: 'syncing' as const }, { state: 'syncing' as const, log: { position: 10, head: 5000 } }, { state: 'offline' as const, connected: false }])
+		expect(at(over).beside).toBeNull()
+})
+
+test('a big download is announced by its size, only while its total is known', () => {
+	const p = (total: number, more = false) => ({ ...base, state: 'syncing' as const, pull: { done: 7, total, bytesDone: 0, bytesTotal: 0, more } })
+	expect(bigDownload(p(BIG_DOWNLOAD))).toBe(BIG_DOWNLOAD)
+	expect(bigDownload(p(BIG_DOWNLOAD - 1))).toBeNull()
+	expect(bigDownload(p(5000, true))).toBeNull()
+	expect(bigDownload(base)).toBeNull()
+	// The same whatever the count done, so it changes only when a download starts or ends.
+	expect(bigDownload({ ...p(5000), pull: { ...p(5000).pull, done: 4999 } })).toBe(5000)
 })
 
 test('receiving, idle, offline, paused and problems', () => {

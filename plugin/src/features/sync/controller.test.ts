@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { localStoreName, MemoryStore, type DeviceInfo, type LocalStore } from '@oxidian/sync-client'
+import { localStoreName, MemoryStore, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
 import { loadDevice, type DeviceState } from './device-store'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
@@ -28,7 +28,7 @@ class StopAt extends MemoryStore {
 function obsidian(files: Record<string, string> = {}) {
 	const local = new Map<string, unknown>()
 	const disk = new Map(Object.entries(files))
-	const statusEl = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {} }
+	const statusEl = { addClass() {}, setAttribute() {}, toggle() {}, empty() {}, setText() {}, createSpan: () => ({ setText() {}, toggle() {} }) }
 	const app = {
 		appId: 'app1',
 		loadLocalStorage: (key: string) => local.get(key) ?? null,
@@ -156,5 +156,58 @@ describe("the controller and the engine's database", () => {
 		expect(await store.keys('tree:')).toEqual([])
 		expect(await store.get('store-folder')).toBe('ThisFolder12345')
 		expect(await store.get('device-modes')).toEqual([{ path: 'Archive', mode: 'skip' }])
+	})
+})
+
+describe('the status bar during a long sync', () => {
+	test("the words beside the icon follow the engine's count, and a big download is told to listeners once", async () => {
+		const { doc } = await import('../../testing/obsidian-dom')
+		const env = obsidian()
+		const el = doc.createElement('div')
+		;(env.plugin as { addStatusBarItem: () => unknown }).addStatusBarItem = () => el
+		const { sync } = withEnv(env, () => Object.assign(new StopAt(), { close: async () => {} }))
+		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
+		const idle: SyncProgress = {
+			connected: true,
+			state: 'syncing',
+			scan: null,
+			pull: null,
+			log: { position: 0, head: 0 },
+			current: null,
+			uploaded: { files: 0, bytes: 0 },
+			downloaded: { files: 0, bytes: 0 },
+			synced: 0,
+			lastSynced: null,
+			lastError: null,
+			incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null },
+			conflictCap: null
+		}
+		let progress = idle
+		sync.engine = { get progress() { return progress } } as never
+		// The once-a-second refresh.
+		const refresh = () => (sync as unknown as { showProgress(): void }).showProgress()
+		const words = () => el.querySelector('.oxidian-sync-status-text')?.textContent
+		let heard = 0
+		sync.onChange(() => heard++)
+
+		progress = { ...idle, pull: { done: 1234, total: 5000, bytesDone: 0, bytesTotal: 0, more: false } }
+		refresh()
+		expect(words()).toBe('Syncing: 1,234 of 5,000 files')
+		expect(el.getAttribute('aria-label')).toBe('Syncing: 1,234 of 5,000 files')
+		expect(sync.bigDownload).toBe(5000)
+		expect(heard).toBe(1)
+
+		// The next second: new words, and nothing for listeners (the download is the same).
+		progress = { ...idle, pull: { done: 1300, total: 5000, bytesDone: 0, bytesTotal: 0, more: false } }
+		refresh()
+		expect(words()).toBe('Syncing: 1,300 of 5,000 files')
+		expect(heard).toBe(1)
+
+		// Done: the icon alone, and listeners told the download ended.
+		progress = { ...idle, state: 'idle' }
+		refresh()
+		expect(words()).toBe('')
+		expect(sync.bigDownload).toBeNull()
+		expect(heard).toBe(2)
 	})
 })
