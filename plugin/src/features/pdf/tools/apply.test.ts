@@ -205,7 +205,7 @@ describe('retiring an original after a split', () => {
 			'Paper.pdf.annotations.md': companionNote('x'),
 			'Notes/Reading.md': '[[Paper.pdf#page=2]] [[Paper.pdf#page=1]]'
 		})
-		await retireOriginal(v.app as never, v.file('Paper.pdf') as never, [1, 1], ['Paper (part 1).pdf', 'Paper (part 2).pdf'])
+		await retireOriginal(v.app as never, v.file('Paper.pdf') as never, v.bytesOf('Paper.pdf')!, [1, 1], ['Paper (part 1).pdf', 'Paper (part 2).pdf'])
 		expect(v.textOf('Notes/Reading.md')).toBe('[[Paper (part 2).pdf#page=1]] [[Paper (part 1).pdf#page=1]]')
 		expect(v.record.trashedFiles).toEqual([
 			{ path: 'Paper.pdf.annotations.md', system: true },
@@ -225,8 +225,8 @@ describe('retiring an original after a split', () => {
 			events: { on: () => () => {} }
 		}))
 		try {
-			const { followed, retired } = await retireOriginal(v.app as never, v.file('Paper.pdf') as never, [1], ['Paper (part 1).pdf'])
-			expect(followed.unchecked).toEqual(['Notes/Held.md'])
+			const { followed, retired } = await retireOriginal(v.app as never, v.file('Paper.pdf') as never, v.bytesOf('Paper.pdf')!, [1], ['Paper (part 1).pdf'])
+			expect(followed?.unchecked).toEqual(['Notes/Held.md'])
 			expect(retired).toBe(false)
 			expect(v.record.trashedFiles).toEqual([])
 		} finally {
@@ -234,9 +234,18 @@ describe('retiring an original after a split', () => {
 		}
 	})
 
+	test('kept, with its links and note as they were, when it changed since the split read it', async () => {
+		const v = fakeApp({ 'Paper.pdf': new Uint8Array([9]), 'Paper (part 1).pdf': new Uint8Array([2]), 'Paper.pdf.annotations.md': companionNote('x'), 'Notes/Reading.md': '[[Paper.pdf#page=1]]' })
+		const { followed, retired } = await retireOriginal(v.app as never, v.file('Paper.pdf') as never, new Uint8Array([1]), [1], ['Paper (part 1).pdf'])
+		expect(followed).toBeNull()
+		expect(retired).toBe(false)
+		expect(v.textOf('Notes/Reading.md')).toBe('[[Paper.pdf#page=1]]')
+		expect(v.record.trashedFiles).toEqual([])
+	})
+
 	test('never deleted outright: with Obsidian set to delete permanently, they go to the vault’s trash', async () => {
 		const v = fakeApp({ 'Paper.pdf': new Uint8Array([1]), 'Paper (part 1).pdf': new Uint8Array([2]) }, { trashOption: 'none' })
-		await retireOriginal(v.app as never, v.file('Paper.pdf') as never, [1], ['Paper (part 1).pdf'])
+		await retireOriginal(v.app as never, v.file('Paper.pdf') as never, v.bytesOf('Paper.pdf')!, [1], ['Paper (part 1).pdf'])
 		expect(v.record.trashedFiles).toEqual([{ path: 'Paper.pdf', system: false }])
 		expect(v.record.fileManagerTrash).toEqual([])
 	})

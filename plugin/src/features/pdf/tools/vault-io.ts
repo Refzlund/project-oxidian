@@ -103,6 +103,11 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 	return a.length === b.length && a.every((byte, i) => byte === b[i])
 }
 
+/** Whether a file still holds the bytes a tool read from it: no edit, other tool or sync has changed it since. */
+export async function unchangedSince(app: App, file: TFile, before: Uint8Array): Promise<boolean> {
+	return sameBytes(await readBytes(app, file), before)
+}
+
 /**
  * Rewrites a PDF in place: the old version to the trash first (so a failure leaves the file as it
  * was), then the new bytes into the same file. Refuses when the file changed since the tool read it (an
@@ -113,7 +118,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * @throws when the file's bytes are no longer `before`
  */
 export async function replaceInPlace(app: App, file: TFile, before: Uint8Array, after: Uint8Array): Promise<void> {
-	if (!sameBytes(await readBytes(app, file), before)) {
+	if (!(await unchangedSince(app, file, before))) {
 		throw new Error(`${file.name} changed since this tool opened it, so nothing was written. Start again from the PDF as it is now: open the tool again, or choose Discard in the sidebar’s Organise pages.`)
 	}
 	await trashOldVersion(app, file, before)

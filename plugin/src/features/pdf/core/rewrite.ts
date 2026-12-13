@@ -11,10 +11,15 @@ import type { PageNumber } from './types'
 	text and the page table, the edits to make, and the links whose page is gone. The plugin finds the files
 	and writes them; each place PDF links live has a function here (Markdown, JSON strings, a bare subpath).
 
-	→ KEY: only the `page=` (and `to=`) values and, when pages move to another file, the path are touched. The
-	  rest of a link — other parameters in their order, the alias, `\|` in tables, angle brackets, encoding —
-	  stays byte for byte. `rect=` therefore follows its page and nothing else, as crops and rotations never
-	  change user space.
+	→ KEY: only the `page=` (and `to=`) values, `selection=` when a page's text runs were renumbered (`runs`),
+	  and, when pages move to another file, the path are touched. The rest of a link — other parameters in
+	  their order, the alias, `\|` in tables, angle brackets, encoding — stays byte for byte. `rect=` therefore
+	  follows its page and nothing else, as crops and rotations never change user space.
+	→ GOTCHA: `selection=` is not in user space: it counts the page's text runs as PDF.js reads them, and PDF.js
+	  leaves out text outside the crop box. So a crop that hides text (or *Remove crop* showing it again)
+	  renumbers the runs after it, and its links follow through `runs`. Rotating changes no run.
+	→ KEY: a link whose selected text a crop hid is left exactly as it was and reported (`selection-lost`): it
+	  now marks other text, or none.
 	→ KEY: a link whose page was deleted is left exactly as it was and reported, never pointed elsewhere.
 	→ NOTE: links inside code (fenced blocks, inline code) aren't links and are left alone; blocks that hold
 	  links as data (drawings, sheets, companion notes) are rewritten through `rewriteJsonLinks`.
@@ -37,6 +42,11 @@ export interface LinkRemap {
 	 * the first part only). Missing: links with no page are left as they are.
 	 */
 	wholeFile?: string
+	/**
+	 * For a crop (or *Remove crop*): for each old page whose text runs changed, each old run's new index, or
+	 * null when the crop hid it (`selection=` counts runs); missing for a page whose runs are as they were.
+	 */
+	runs?: readonly (readonly (number | null)[] | undefined)[]
 }
 
 /** What happened to one link. */
@@ -51,6 +61,11 @@ export type LinkChange =
 	| 'partly-deleted'
 	/** Its pages went to different files: rewritten to the part in the first page's file. */
 	| 'split'
+	/** Text its `selection=` names is hidden now (a crop): left as it was, so it marks other text, or none. */
+	| 'selection-lost'
+
+/** Whether a link is left exactly as it was (and reported): its pages were all deleted, or its selected text hidden. */
+export const leftAsItWas = (status: LinkChange): boolean => status === 'deleted' || status === 'selection-lost'
 
 /** A subpath after a remap. */
 export interface SubpathChange {
@@ -148,12 +163,19 @@ export function remapSubpath(subpath: string, remap: LinkRemap): SubpathChange {
 	const moved = pages.map((p) => ({ page: remap.pages[p - 1], file: remap.files?.[p - 1] ?? undefined }))
 	const surviving = moved.filter((m): m is { page: number; file: string | undefined } => m.page !== null)
 	if (!surviving.length) return { subpath, status: 'deleted' }
+	// `selection=` counts the runs of the first page the link names.
+	const selection = followSelection(parts, remap.runs?.[pages[0] - 1])
+	if (selection === 'lost') return { subpath, status: 'selection-lost' }
 	const file = surviving[0].file
 	const kept = surviving.filter((m) => m.file === file).map((m) => m.page)
 	const status: LinkChange = kept.length < surviving.length ? 'split' : surviving.length < pages.length ? 'partly-deleted' : 'changed'
-	if (status === 'changed' && file === undefined && kept.every((p, i) => p === pages[i])) return unchanged
+	const samePages = status === 'changed' && file === undefined && kept.every((p, i) => p === pages[i])
+	if (samePages && !selection) return unchanged
 
 	const out = [...parts]
+	// Before the page parts: removing `to=` below shifts the parts after it.
+	if (selection) out[selection.at] = selection.part
+	if (samePages) return { subpath: `#${out.join('&')}`, status }
 	if (kept.length > 1 && toAt >= 0 && isPageRun(kept)) {
 		out[pageAt] = `page=${kept[0]}`
 		out[toAt] = `to=${kept.at(-1)}`
@@ -162,6 +184,42 @@ export function remapSubpath(subpath: string, remap: LinkRemap): SubpathChange {
 		if (toAt >= 0) out.splice(toAt, 1)
 	}
 	return { subpath: `#${out.join('&')}`, ...(file !== undefined ? { file } : {}), status }
+}
+
+/**
+ * A link's `selection=` (the first readable one, as `parseTarget` reads it) followed through its page's runs.
+ *
+ * @param runs - for each old run of the page, its new index or null (`LinkRemap.runs`); missing when its runs
+ *   didn't change
+ * @returns the part to write and where; `lost` when the crop hid a run it spans; null when there is nothing to
+ *   follow: no selection, runs as they were, or a selection past the page's runs (already wrong: left alone)
+ */
+function followSelection(parts: readonly string[], runs: readonly (number | null)[] | undefined): { at: number; part: string } | 'lost' | null {
+	if (!runs) return null
+	const at = parts.findIndex((part) => {
+		const { key, value } = splitPart(part)
+		return key === 'selection' && /^\d+,\d+,\d+,\d+$/.test(decode(value))
+	})
+	if (at < 0) return null
+	const before = decode(splitPart(parts[at]).value).split(',').map(Number) as [number, number, number, number]
+	const after = mapSelection(before, runs)
+	if (after === 'lost') return after
+	if (!after || after.every((value, i) => value === before[i])) return null
+	return { at, part: `selection=${after.join(',')}` }
+}
+
+/**
+ * A text selection (begin run, begin offset, end run, end offset: `selection=`, and highlights' stored one)
+ * through a page's run map (`LinkRemap.runs`).
+ *
+ * @returns the selection after; `lost` when the crop hid a run it spans; null when it reaches past the page's
+ *   runs (already wrong: left alone)
+ */
+export function mapSelection([begin, beginOffset, end, endOffset]: readonly [number, number, number, number], runs: readonly (number | null)[]): [number, number, number, number] | 'lost' | null {
+	if (end >= runs.length || begin > end) return null
+	// Every run between its ends too: one hidden in the middle takes text out of what it marks.
+	if (runs.slice(begin, end + 1).some((run) => run === null)) return 'lost'
+	return [runs[begin]!, beginOffset, runs[end]!, endOffset]
 }
 
 /** A path as a link path compares: forward slashes, no leading `./`, `../` or `/`, without case. */
@@ -278,7 +336,7 @@ export function rewriteMarkdownLinks(text: string, pdf: string | ((linkpath: str
 		if (!isPdfLinkpath(link.linkpath) || !names(link.linkpath)) continue
 		const change = remapSubpath(link.subpath, remap)
 		if (change.status !== 'unchanged' && change.status !== 'changed') problems.push({ from: link.from, to: link.to, text: link.text, status: change.status })
-		if (change.status === 'unchanged' || change.status === 'deleted') continue
+		if (change.status === 'unchanged' || leftAsItWas(change.status)) continue
 		const insert = rewriteLink(link, change)
 		if (insert !== link.text) edits.push({ from: link.from, to: link.to, insert, original: link.text })
 	}

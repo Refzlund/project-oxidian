@@ -7,16 +7,19 @@ import { formatSize } from './options'
 	──────────────────────────────
 	  Notes kept on demand, up front
 	──────────────────────────────
-	A page tool that renumbers a PDF deals with the notes sync keeps on demand on this device BEFORE it writes
-	anything (Docs/PDFs (design).md → When pages change, links follow): their links can only follow once they
-	are downloaded, and the change is applied to them once, in the same run (`links.ts`).
+	A page tool whose links move (it renumbers pages, or a crop renumbers text runs: `linksMove`) deals with the
+	notes sync keeps on demand on this device BEFORE it writes anything (Docs/PDFs (design).md → When pages
+	change, links follow): their links can only follow once they are downloaded, and the change is applied to
+	them once, in the same run (`links.ts`).
 
 	- None: nothing to ask.
-	- Up to `keptOnDemandCap`: downloaded, with progress and *Stop*.
-	- More: the person chooses, before anything is written: *Download and update* (progress and *Stop*),
-	  *Skip them* (their links may point at the wrong pages), or *Cancel* (nothing changes: `ToolCancelled`).
+	- Up to `keptOnDemandCap`: downloaded, with progress and *Cancel*.
+	- More: the person chooses, before anything is written: *Download and update* (progress and *Cancel*),
+	  *Skip them* (their links may point at the wrong pages), or *Cancel*.
 
-	Whatever isn't downloaded (skipped, stopped, offline) is named in the tool's links notice.
+	Every *Cancel* stops the tool before it writes anything (`ToolCancelled`): during a download, once the note
+	being downloaded has arrived. Notes downloaded by then stay downloaded, as they are on the server. Whatever
+	else isn't downloaded (skipped, offline) is named in the tool's links notice.
 */
 
 /** What the person chose for many notes kept on demand. */
@@ -30,11 +33,11 @@ export interface PrepareKept {
 
 /**
  * Deals with the notes kept on demand before a page tool writes: downloads them (asking first when there are
- * more than `keptOnDemandCap`), showing progress and offering *Stop*.
+ * more than `keptOnDemandCap`), showing progress and offering *Cancel*.
  *
  * @param pdfName - the PDF whose links they may hold, for the question
  * @returns what the page change then follows (`followPageChanges`'s `kept`)
- * @throws ToolCancelled when the person cancels: nothing has been written
+ * @throws ToolCancelled when the person cancels, in the question or during the download: nothing has been written
  */
 export async function prepareKeptNotes(app: App, pdfName: string, options: PrepareKept = {}): Promise<KeptNotesReady> {
 	const kept = await findKeptOnDemand(app)
@@ -44,25 +47,27 @@ export async function prepareKeptNotes(app: App, pdfName: string, options: Prepa
 		if (choice === 'cancel') throw new ToolCancelled()
 		if (choice === 'skip') return { here: new Set(), unchecked: kept.paths }
 	}
-	let stopped = false
-	const progress = progressNotice(kept.paths.length, () => (stopped = true))
+	let cancelled = false
+	const progress = progressNotice(kept.paths.length, () => (cancelled = true))
 	try {
-		return await downloadKept(kept.paths, { progress: progress.update, stopped: () => stopped })
+		const ready = await downloadKept(kept.paths, { progress: progress.update, stopped: () => cancelled })
+		if (cancelled) throw new ToolCancelled()
+		return ready
 	} finally {
 		progress.hide()
 	}
 }
 
-/** The notice a download shows while it runs: how many of how many, and *Stop*. */
-function progressNotice(total: number, stop: () => void): { update(done: number, total: number): void; hide(): void } {
+/** The notice a download shows while it runs: how many of how many, and *Cancel*. */
+function progressNotice(total: number, cancel: () => void): { update(done: number, total: number): void; hide(): void } {
 	const el = createEl('div')
 	const line = el.createDiv({ text: `Downloading notes kept on demand: 0 of ${total}…` })
-	const button = el.createEl('button', { text: 'Stop' })
+	const button = el.createEl('button', { text: 'Cancel' })
 	button.addEventListener('click', (event) => {
 		event.stopPropagation()
-		stop()
+		cancel()
 		button.disabled = true
-		line.textContent = 'Stopping after this note…'
+		line.textContent = 'Cancelling after this note: nothing will be changed…'
 	})
 	const message = el.ownerDocument.createDocumentFragment()
 	message.append(el)

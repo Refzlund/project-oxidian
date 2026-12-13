@@ -12,6 +12,9 @@
 	  core Bookmarks) are in `link-holders.ts`; a later feature that stores PDF links somewhere new adds
 	  its holder with `registerLinkHolder`, and every page tool reaches it with no other change.
 	→ KEY: a link whose page was deleted is left exactly as it was and listed, never pointed elsewhere.
+	→ KEY: a crop renumbers no page, but hiding text renumbers the page's text runs, which `selection=` counts
+	  (`PageChange.runs`, `text-runs.ts`). Those links follow their text; one whose text it hid is left and
+	  listed as pointing elsewhere.
 	→ GOTCHA: one holder failing doesn't stop the others: the notice names the place it failed in (its
 	  label) and the error is logged, so the PDF change (already written) isn't reported as failed.
 	→ GOTCHA: a note or canvas sync keeps on demand is, on this device, only its placeholder (a note's
@@ -19,20 +22,25 @@
 	  BEFORE the page tool writes anything (`findKeptOnDemand`, `kept-on-demand.ts`): up to
 	  `keptOnDemandCap` are downloaded without a question; past that, the person chooses to download them
 	  all, to skip them, or to cancel. The change is then applied once, in the same run, to text just
-	  downloaded. Those not downloaded (skipped, stopped, offline) are left exactly as they are and named in
+	  downloaded. Those not downloaded (skipped, or offline) are left exactly as they are and named in
 	  the notice, as links that may now point at the wrong pages. Nothing is deferred to a later run, which
 	  would apply an old change to text written since. Merge and split keep the original then.
 	→ GOTCHA: sync's record of what is a placeholder lags a move (it is kept by path, and its queue records
-	  the move later). So a note no more than a placeholder at a path sync has no record of
+	  the move later). So while sync has a placeholder on record where there is no file
+	  (`placeholderMoveUnrecorded`), a note no more than a placeholder at a path sync has no record of
 	  (`unknownToSync`) is counted too, and asked of sync's queue (`downloadQueued`), which answers after any
-	  move it holds: never `isPlaceholder` alone.
+	  move it holds: never `isPlaceholder` alone. With no such move, those are files sync doesn't sync (excluded
+	  and git folders) or new ones, and aren't counted.
+	→ NOTE: sync has no "does this path sync" query, so during such a move a note it doesn't sync, or a new one,
+	  that is only properties is counted as well (and downloading it is a no-op). Telling them apart needs one
+	  from sync (or a way to wait for its queue to record what it holds).
 */
 
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { Notice, TFile, type App } from 'obsidian'
 import type { PageNumber } from '../core/types'
 import type { LinkChange, LinkRemap } from '../core/rewrite'
-import { downloadQueued, placeholderSize, unknownToSync } from '../store/on-demand'
+import { downloadQueued, placeholderMoveUnrecorded, placeholderSize, unknownToSync } from '../store/on-demand'
 import { builtInHolders } from './link-holders'
 import { mentionsFile } from './link-texts'
 
@@ -134,6 +142,8 @@ export interface PageChange {
 	 * (no page) move to. Missing: those links stay as they are.
 	 */
 	wholeFile?: string
+	/** For a crop: the text runs it renumbered, by old page (`LinkRemap.runs`), which `selection=` counts. */
+	runs?: LinkRemap['runs']
 }
 
 /** What following a change did, across every holder. */
@@ -144,8 +154,8 @@ export interface FollowResult {
 	/** Where links couldn’t be checked: a holder that failed (its label), or a file a holder couldn’t rewrite (its path). */
 	failed: string[]
 	/**
-	 * Notes and canvases sync keeps on demand here that weren't downloaded (skipped, stopped part way, or
-	 * offline): left exactly as they are, so their links to the PDF may now point at the wrong pages.
+	 * Notes and canvases sync keeps on demand here that weren't downloaded (skipped, or offline):
+	 * left exactly as they are, so their links to the PDF may now point at the wrong pages.
 	 */
 	unchecked: string[]
 	undo(): Promise<void>
@@ -158,7 +168,8 @@ export interface FollowResult {
  * @param leftAlone - notes and canvases kept on demand that weren't downloaded: no holder touches them
  */
 export function followContext(app: App, change: PageChange, downloadedPaths: ReadonlySet<string> = new Set(), leftAlone: ReadonlySet<string> = new Set()): FollowContext {
-	const { pdf, remap, newFiles, wholeFile } = change
+	const { pdf, remap, newFiles, wholeFile, runs } = change
+	const withRuns = runs ? { runs } : {}
 	let mentioning: Promise<TFile[]> | undefined
 	const fileAt = (path: string) => app.vault.getAbstractFileByPath(path)
 	const read = (file: TFile) => (downloadedPaths.has(file.path) ? app.vault.read(file) : app.vault.cachedRead(file))
@@ -172,9 +183,9 @@ export function followContext(app: App, change: PageChange, downloadedPaths: Rea
 		pdfName: pdf.name,
 		pages: remap,
 		newFiles,
-		pathRemap: { pages: remap, ...(newFiles ? { files: newFiles } : {}), ...(wholeFile !== undefined ? { wholeFile } : {}) },
+		pathRemap: { pages: remap, ...(newFiles ? { files: newFiles } : {}), ...(wholeFile !== undefined ? { wholeFile } : {}), ...withRuns },
 		remapFrom(sourcePath) {
-			if (!newFiles) return { pages: remap }
+			if (!newFiles) return { pages: remap, ...withRuns }
 			// Each new file named the way a link from this note would name it (its shortest unique form).
 			const linkOf = new Map<string, string>()
 			const named = (path: string) => {
@@ -185,7 +196,7 @@ export function followContext(app: App, change: PageChange, downloadedPaths: Rea
 				return linkOf.get(path)!
 			}
 			const files = newFiles.map((path) => (path ? named(path) : path))
-			return { pages: remap, files, ...(wholeFile !== undefined ? { wholeFile: named(wholeFile) } : {}) }
+			return { pages: remap, files, ...(wholeFile !== undefined ? { wholeFile: named(wholeFile) } : {}), ...withRuns }
 		},
 		namesPdf(linkpath, sourcePath) {
 			return app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path === pdf.path
@@ -235,13 +246,16 @@ export interface KeptOnDemand {
 export async function findKeptOnDemand(app: App): Promise<KeptOnDemand> {
 	const paths: string[] = []
 	let bytes = 0
+	// Files sync has no record of are counted only while a placeholder's move is unrecorded: otherwise they are
+	// files it doesn't sync, or new ones, and none is a placeholder.
+	const moving = placeholderMoveUnrecorded((path) => !!app.vault.getAbstractFileByPath(path))
 	for (const file of app.vault.getFiles()) {
 		if (!textKinds.has(file.extension)) continue
 		const size = placeholderSize(file.path)
 		if (size !== null) {
 			paths.push(file.path)
 			bytes += size
-		} else if (unknownToSync(file.path) && mayBePlaceholder(await app.vault.cachedRead(file), file.extension)) paths.push(file.path)
+		} else if (moving && unknownToSync(file.path) && mayBePlaceholder(await app.vault.cachedRead(file), file.extension)) paths.push(file.path)
 	}
 	return { paths: paths.sort(), bytes }
 }
@@ -258,7 +272,7 @@ export interface DownloadWatch {
 export interface KeptNotesReady {
 	/** Downloaded: whole here now, though Obsidian's caches may not have caught up. */
 	here: ReadonlySet<string>
-	/** Not downloaded (skipped, stopped, offline): left exactly as they are, and named in the notice. */
+	/** Not downloaded (skipped, or offline): left exactly as they are, and named in the notice. */
 	unchecked: readonly string[]
 }
 
@@ -374,9 +388,11 @@ export function followSummary(
 	const none = `No links${to} needed updating${unchecked.length ? ' in the notes on this device' : ''}.`
 	const headline = result.changed ? `Updated ${links(result.changed)}${to} in ${result.files} ${result.files === 1 ? 'place' : 'places'}.` : none
 	const deleted = result.problems.filter((p) => p.status === 'deleted').length
-	const partly = result.problems.length - deleted
+	const lost = result.problems.filter((p) => p.status === 'selection-lost').length
+	const partly = result.problems.length - deleted - lost
 	const parts: string[] = []
 	if (deleted) parts.push(`${links(deleted)} pointed at deleted pages and ${deleted === 1 ? 'was' : 'were'} left as ${deleted === 1 ? 'it was' : 'they were'}`)
+	if (lost) parts.push(`${links(lost)} marked text the crop hid, so ${lost === 1 ? 'it now points' : 'they now point'} elsewhere`)
 	if (partly) parts.push(`${links(partly)} could only partly follow`)
 	const one = unchecked.length === 1
 	return {

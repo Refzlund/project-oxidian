@@ -15,7 +15,7 @@
 */
 
 import { findFencedBlocks } from '../core/companion'
-import { applyEdits, remapSubpath, rewriteJsonLinks, rewriteMarkdownLinks, type LinkChange, type LinkProblem, type LinkRemap, type TextEdit } from '../core/rewrite'
+import { applyEdits, leftAsItWas, remapSubpath, rewriteJsonLinks, rewriteMarkdownLinks, type LinkChange, type LinkProblem, type LinkRemap, type TextEdit } from '../core/rewrite'
 
 /** A test for whether a link path, as written in the file being rewritten, names the PDF. */
 export type NamesPdf = (linkpath: string) => boolean
@@ -184,7 +184,7 @@ export function rewriteCanvasLinks(text: string, pdfPath: string, namesPdf: Name
 		if (change.status === 'unchanged') continue
 		const at = subpath ?? file
 		if (change.status !== 'changed') problems.push({ from: at.from, to: at.to, text: `${file.value}${subpath?.value ?? ''}`, status: change.status })
-		if (change.status === 'deleted') continue
+		if (leftAsItWas(change.status)) continue
 		if (subpath && change.subpath !== subpath.value) edits.push({ from: subpath.from, to: subpath.to, insert: JSON.stringify(change.subpath), original: text.slice(subpath.from, subpath.to) })
 		if (change.file !== undefined && change.file !== file.value) edits.push({ from: file.from, to: file.to, insert: JSON.stringify(change.file), original: text.slice(file.from, file.to) })
 	}
@@ -237,7 +237,7 @@ export function rewriteBookmarks(items: BookmarkItem[], pdfPath: string, pathRem
 			const change = remapSubpath(item.subpath ?? '', pathRemap)
 			if (change.status === 'unchanged') continue
 			if (change.status !== 'changed') problems.push({ text: item.title || `${item.path}${item.subpath ?? ''}`, status: change.status })
-			if (change.status === 'deleted') continue
+			if (leftAsItWas(change.status)) continue
 			changes.push({ item, path: item.path, subpath: item.subpath })
 			if (item.subpath !== undefined || change.subpath) item.subpath = change.subpath
 			if (change.file !== undefined) item.path = change.file

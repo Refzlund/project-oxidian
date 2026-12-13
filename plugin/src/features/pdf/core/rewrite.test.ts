@@ -227,3 +227,31 @@ describe('helpers', () => {
 		expect(applyEdits('ab ab', twice).text).toBe('1 2')
 	})
 })
+
+describe('selection= after a crop renumbers a page’s text runs', () => {
+	// Page 2's runs: the crop hid run 0 (a running header); runs 1–4 are now 0–3. Page 1's are as they were.
+	const cropped: LinkRemap = { pages: [1, 2, 3], runs: [undefined, [null, 0, 1, 2, 3]] }
+
+	test('a selection follows its runs, offsets as they were, the rest of the subpath byte for byte', () => {
+		expect(remapSubpath('#page=2&selection=2,4,3,9&color=yellow', cropped)).toEqual({ subpath: '#page=2&selection=1,4,2,9&color=yellow', status: 'changed' })
+	})
+
+	test('one whose runs the crop hid is left as it was and reported: it now marks other text, or none', () => {
+		expect(remapSubpath('#page=2&selection=0,0,1,3', cropped)).toEqual({ subpath: '#page=2&selection=0,0,1,3', status: 'selection-lost' })
+		// Its ends still there, but a run between them hidden: what it marks lost text in the middle.
+		expect(remapSubpath('#page=2&selection=1,0,3,2', { pages: [1, 2], runs: [undefined, [0, 1, null, 2]] }).status).toBe('selection-lost')
+	})
+
+	test('a page whose runs didn’t change, a link with no selection, and a selection past the page’s runs are left alone', () => {
+		expect(remapSubpath('#page=1&selection=0,0,0,4', cropped).status).toBe('unchanged')
+		expect(remapSubpath('#page=2&rect=1,2,3,4', cropped).status).toBe('unchanged')
+		expect(remapSubpath('#page=2&selection=7,0,9,1', cropped).status).toBe('unchanged')
+	})
+
+	test('in a note: followed where it can, listed where it can’t, and every other link left as it was', () => {
+		const text = 'See [[Paper.pdf#page=2&selection=1,0,1,5|the account]] and [[Paper.pdf#page=2&selection=0,0,0,9]], and [[Paper.pdf#page=2]].'
+		const result = rewriteMarkdownLinks(text, 'Paper.pdf', cropped)
+		expect(result.text).toBe('See [[Paper.pdf#page=2&selection=0,0,0,5|the account]] and [[Paper.pdf#page=2&selection=0,0,0,9]], and [[Paper.pdf#page=2]].')
+		expect(result.problems.map((problem) => [problem.text, problem.status])).toEqual([['[[Paper.pdf#page=2&selection=0,0,0,9]]', 'selection-lost']])
+	})
+})

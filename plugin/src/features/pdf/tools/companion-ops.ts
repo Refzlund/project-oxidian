@@ -18,8 +18,9 @@
 	→ NOTE: pure; the vault side is `vault-io.ts`.
 */
 
-import { applyRemaps, recordRemap } from '../core/remap'
-import type { Annotation, Companion, CompanionHeader, PageNumber, UserRect } from '../core/types'
+import { applyRemaps, forwardPage, recordRemap } from '../core/remap'
+import { mapSelection, type LinkRemap } from '../core/rewrite'
+import type { Annotation, Companion, CompanionHeader, HighlightAnnotation, PageNumber, QuoteAnnotation, UserRect } from '../core/types'
 import type { PageMap } from './map'
 
 export type { PageMap }
@@ -126,6 +127,30 @@ export function withCropsKept(companion: Companion, previous: Readonly<Record<Pa
 	const crops: Record<string, UserRect> = {}
 	for (const [page, rect] of Object.entries(previous)) crops[page] = rect
 	return { ...companion, header: { ...companion.header, crops: { ...crops, ...companion.header.crops } } }
+}
+
+/**
+ * Highlights' and quotes' stored selections (`selection=` numbers, which *PDF to Markdown* writes into its
+ * links) followed through the text runs a crop renumbered (`text-runs.ts`). One whose text the crop hid loses
+ * its selection, so no link made from it later marks other text; its quads and quote stay, and still place it.
+ *
+ * @param runs - by page in the companion's numbering now, each run's new index (`LinkRemap.runs`)
+ */
+export function withSelectionsFollowed(companion: Companion, runs: LinkRemap['runs']): Companion {
+	if (!runs) return companion
+	const { remaps, pageMap } = companion.header
+	const annotations = companion.annotations.map((annotation): Annotation => {
+		const selection = annotation.type === 'highlight' || annotation.type === 'quote' ? (annotation as HighlightAnnotation | QuoteAnnotation).selection : undefined
+		if (!selection) return annotation
+		const { page, status } = forwardPage(annotation.page, annotation.map, remaps, pageMap)
+		const map = status === 'placed' ? runs[page - 1] : undefined
+		const after = map && mapSelection(selection, map)
+		if (!after) return annotation
+		if (after !== 'lost') return { ...annotation, selection: after }
+		const { selection: _lost, ...rest } = annotation
+		return rest as Annotation
+	})
+	return { ...companion, annotations }
 }
 
 /**
