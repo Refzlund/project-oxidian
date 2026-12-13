@@ -1,13 +1,13 @@
 import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
-import { companionPathFor, emptyCompanion, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
-import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, partOfPath, partPath, sameNote, type PartKey } from '../core/companion-parts'
+import { companionPathFor, emptyCompanion, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
 import type { Annotation, Companion, UserRect } from '../core/types'
 import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
-import { companionFiles } from './companion-files'
+import { companionFiles, wholeHere, writtenTimes } from './companion-files'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
@@ -35,13 +35,19 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	  annotations keep the page numbering), and the next change makes a new note.
 	→ KEY: a save that fails (a file locked by a sync client or a virus scanner) is tried again, waiting longer
 	  each time, until it succeeds or the store closes; `error` says why meanwhile, and the person is told once.
-	→ GOTCHA: changes on disk are merged in two places with ONE rule (`#takeOutside`): when the note's change
-	  event arrives, and inside a write that finds the note changed before its event did (the only way in while
-	  the store is still loading). Both keep the conflict copy and the side chosen.
+	→ GOTCHA: changes on disk are merged in two places with ONE rule (`#take`): when the note's change event
+	  arrives, and inside a write that finds the note changed before its event did (the only way in while the
+	  store is still loading). The write then leaves that note as it is, merges it, and writes the merge in a
+	  next pass of the same save (`#write`), so a save never ends with the notes behind what's shown.
 	→ KEY: a note too big for one is kept in parts by page range (`core/companion-parts.ts`). The store holds ONE
-	  companion and keeps what it knows of each note on disk apart (`#notes`); a change in any note is merged
-	  as the whole companion, and a save writes only the notes whose annotations changed. A part left empty
-	  goes to the trash, unless it changed elsewhere first (its change is merged, and the next save empties it).
+	  companion and keeps what it knows of each note on disk apart (`#notes`); a change in one note is that
+	  note's own change, made to the whole (`withNoteChange`), and a save writes only the notes whose
+	  annotations changed, in the order that never leaves an annotation in no note (`noteWrites`). A part left
+	  empty goes to the trash (kept with its block emptied when it holds text of its own), unless it changed
+	  elsewhere first: its change is merged when its event arrives, and the next save empties it.
+	→ GOTCHA: a note that sync's on demand holds as a placeholder (its properties only) is downloaded before it
+	  is read (`onDemand`), and while any note isn't whole here the annotations are read-only and nothing is
+	  written or trashed: read as empty, a placeholder part was trashed, and sync deleted it on every device.
 */
 
 /** The longest wait between attempts at a save that keeps failing (ms). */
@@ -66,7 +72,20 @@ export interface CompanionSource {
 	texts(): PageTexts | null
 	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
 	say(message: string): void
+	/** Sync's files on demand, when sync is on (the plugin's sync engine): its placeholders are downloaded first. */
+	onDemand?(): OnDemandFiles | null
 }
+
+/** What the store asks of sync's files on demand. */
+export interface OnDemandFiles {
+	/** Whether a path is only a placeholder on this device (nullish when the file is whole here). */
+	placeholderOf(path: string): unknown
+	/** Downloads a placeholder; resolves false when it couldn't be (offline). */
+	downloadNow(path: string): Promise<boolean>
+}
+
+/** Passes one save may make: each after a note found changed elsewhere, whose merge the next one writes. */
+const writePasses = 4
 
 /** Hears every change of the companion: `origin` is what the change was made with (`change`'s), null from disk. */
 export type CompanionListener = (companion: Companion, origin: unknown) => void
@@ -125,6 +144,12 @@ export class CompanionStore {
 	#closed = false
 	/** Saves that failed in a row (the next waits longer). */
 	#failures = 0
+	/** Notes on disk that aren't whole here (placeholders of sync's on demand): nothing is written meanwhile. */
+	#missing = new Set<PartKey>()
+	/** The person was told some annotations aren't on this device yet. */
+	#saidMissing = false
+	/** Parts kept for text of their own, said once each. */
+	#saidKept = new Set<PartKey>()
 
 	private constructor(
 		private app: App,
@@ -138,6 +163,9 @@ export class CompanionStore {
 			vault.on('delete', (file) => {
 				const key = this.#keyOfFile(file)
 				if (key !== null) this.#left(key)
+				// (A note waited for and deleted instead: nothing is waited for from it any more.)
+				const waited = partOfPath(this.pdf.path, file.path)
+				if (waited !== null && this.#missing.delete(waited) && !this.#missing.size) void this.#checkVersion()
 			}),
 			vault.on('rename', (file) => {
 				// Still a companion's name: the pair is moving (the PDF follows). Any other name: it left its PDF.
@@ -299,28 +327,50 @@ export class CompanionStore {
 	/* ── Reading ─────────────────────────────────────────────────────────── */
 
 	async #load(): Promise<void> {
-		const files = companionFiles(this.app.vault, this.pdf.path)
-		for (const [key, file] of files) {
-			const text = await this.app.vault.read(file)
-			this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
+		for (const [key, file] of companionFiles(this.app.vault, this.pdf.path)) {
+			const text = (await this.#download(file)) ? await this.app.vault.read(file) : null
+			if (text === null || !wholeHere(key, text)) this.#missing.add(key)
+			else this.#notes.set(key, { file, text, lastWritten: null, companion: readCompanionNote(text).companion })
 		}
-		if (files.size) {
+		if (this.#notes.size) {
 			this.exists = this.#notes.has(mainPart)
 			this.#set(this.#base(), null)
 		}
 		await this.#checkVersion()
 	}
 
-	/** The companion the notes on disk hold together, as last read or written (empty with no note). */
-	#base(): Companion {
-		return this.#notes.size ? joinCompanion(new Map([...this.#notes].map(([key, note]) => [key, note.companion]))) : emptyCompanion()
+	/** Sync's files on demand, from a view showing the PDF; null without sync. */
+	#onDemand(): OnDemandFiles | null {
+		for (const source of this.#sources) return source.onDemand?.() ?? null
+		return null
 	}
 
-	/** The notes on disk together, with one of them as `companion` instead: what the disk holds after a change there. */
-	#withNote(key: PartKey, companion: Companion): Companion {
-		const notes = new Map([...this.#notes].map(([k, note]) => [k, note.companion]))
-		notes.set(key, companion)
-		return joinCompanion(notes)
+	/** Downloads a note that is only a placeholder of sync's on demand; false when it couldn't be (offline). */
+	async #download(file: TFile): Promise<boolean> {
+		const onDemand = this.#onDemand()
+		if (!onDemand?.placeholderOf(file.path)) return true
+		return onDemand.downloadNow(file.path)
+	}
+
+	/**
+	 * A note that isn't whole here any more (sync's on demand cleared it): never taken for a note emptied. The
+	 * annotations are read-only until it is downloaded again; its download's change brings it back.
+	 */
+	#notHere(key: PartKey, file: TFile): void {
+		this.#missing.add(key)
+		this.status = 'waiting'
+		void this.#download(file).then(
+			(done) => {
+				if (!done) console.error(`[Oxidian] PDFs: ${file.path} isn’t on this device, and couldn’t be downloaded`)
+			},
+			(error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded`, error)
+		)
+	}
+
+	/** The companion the notes on disk hold together, as last read or written (empty with no note). */
+	#base(): Companion {
+		if (!this.#notes.size) return emptyCompanion()
+		return joinCompanion(new Map([...this.#notes].map(([key, note]) => [key, note.companion])), writtenTimes(this.#notes))
 	}
 
 	/** Whether the notes are in parts now. */
@@ -331,6 +381,13 @@ export class CompanionStore {
 
 	/** Compares the local PDF with the note's header, and acts on it (see the file's notes). */
 	async #checkVersion(): Promise<void> {
+		// A note not whole here: what's shown may lack its annotations, so nothing changes until it is.
+		if (this.#missing.size) {
+			this.status = 'waiting'
+			if (!this.#saidMissing) this.#say(`Some annotations of “${this.pdf.name}” aren’t on this device yet, so they can’t be changed until they’re downloaded.`)
+			this.#saidMissing = true
+			return
+		}
 		const header = this.companion.header
 		// Nothing recorded to compare with: no hashing needed until the first save.
 		if (!header.sha256) {
@@ -402,49 +459,57 @@ export class CompanionStore {
 			const key = this.#keyOf(file)
 			if (key === null) return
 			const text = await this.app.vault.read(file as TFile)
+			// Not whole here (sync's on demand cleared it): waited for, never taken for a note emptied.
+			if (this.#onDemand()?.placeholderOf(file.path) || !wholeHere(key, text)) return this.#notHere(key, file as TFile)
+			const arrived = this.#missing.delete(key)
 			const known = this.#notes.get(key)
 			if (text === (known?.text ?? '') || text === known?.lastWritten) {
 				if (!known) this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion: readCompanionNote(text).companion })
-				return
+			} else {
+				// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is.)
+				if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
+				this.#take(key, file as TFile, text)
 			}
-			// (With unsaved changes, two renumberings may meet: the side kept is the one whose PDF this is.)
-			if (this.#pending) this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
-			this.#take(key, file as TFile, text)
+			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
+			if (arrived && !this.#missing.size) await this.#checkVersion()
 		})
 	}
 
-	/** Takes a note's text as changed elsewhere: shown as is, or merged with unsaved changes here. */
+	/**
+	 * Takes a note's text as changed elsewhere: shown as is, or merged with unsaved changes here. It is that
+	 * note's own change (`withNoteChange`), against what the store knew of it, made to the whole: never the notes
+	 * joined again, which let a copy in another note shadow an edit or a deletion made in this one.
+	 */
 	#take(key: PartKey, file: TFile, text: string): void {
 		const before = this.companion.header
 		const theirs = readCompanionNote(text).companion
-		const result = outsideChange(this.#base(), this.companion, this.#withNote(key, theirs), this.#pending, this.#sha)
+		const base = this.#base()
+		const onDisk = withNoteChange(base, key, this.#notes.get(key)?.companion ?? emptyCompanion(), theirs)
+		const result = outsideChange(base, this.companion, onDisk, this.#pending, this.#sha)
 		this.#notes.set(key, { file, text, lastWritten: this.#notes.get(key)?.lastWritten ?? null, companion: theirs })
 		this.exists = this.#notes.has(mainPart)
-		this.#takeOutside(result, this.companion, false)
+		this.#takeOutside(result)
 		// Another device recorded a new PDF (a page tool, or a replacement): is this one behind now?
 		if (result.companion.header.sha256 !== before.sha256) void this.#checkVersion()
 	}
 
 	/**
-	 * Acts on a change found on disk (`outsideChange`), the same from the change event and from inside a write:
-	 * the side not kept goes to a conflict copy, and what's shown becomes the result.
-	 * @param ours - our side as the result was worked out from
-	 * @param written - the result is on disk already (a write wrote it); otherwise the disk holds theirs
+	 * Acts on a change found on disk (`outsideChange`): the side not kept goes to a conflict copy, and what's
+	 * shown becomes the result, saved when it differs from the disk (our unsaved changes merged in).
 	 */
-	#takeOutside(result: OutsideChange, ours: Companion, written: boolean): void {
-		// The note on disk stands over ours: our latest (with any change made meanwhile) is the conflict copy.
+	#takeOutside(result: OutsideChange): void {
+		// The note on disk stands over ours: our latest is the conflict copy.
 		const copy = result.conflictCopy && !result.write ? this.companion : result.conflictCopy
 		if (copy) void this.#writeConflictCopy(copy)
-		const changedMeanwhile = this.companion !== ours
-		const next = changedMeanwhile && result.write ? outsideChange(ours, this.companion, result.companion, true, this.#sha).companion : result.companion
-		this.#pending = result.write && (!written || changedMeanwhile)
-		if (!same(next, this.companion)) this.#set(next, null)
+		this.#pending = result.write
+		if (!same(result.companion, this.companion)) this.#set(result.companion, null)
 		if (this.#pending) this.#schedule()
 	}
 
 	/** A note was deleted, or renamed to something that isn't a companion note's name: it has left the PDF. */
 	#left(key: PartKey): void {
 		if (this.#closed) return
+		this.#missing.delete(key)
 		this.#notes.delete(key)
 		this.exists = this.#notes.has(mainPart)
 		// Unsaved changes make a new note; without any, its annotations went with it. The header stays, so new
@@ -463,72 +528,118 @@ export class CompanionStore {
 		}, saveDelay)
 	}
 
+	/**
+	 * Saves what's shown, in passes: a pass that finds a note changed elsewhere leaves it as it is and merges it
+	 * (`#take`), and the next pass writes the merge, so a save never ends with the notes behind what's shown.
+	 */
 	async #write(): Promise<void> {
-		if (!this.#pending) return
+		for (let pass = 0; this.#pending && pass < writePasses; pass++) if (!(await this.#writePass())) return
+		// (Changes kept arriving between passes: the next save goes on from what they show.)
+		if (this.#pending) this.#schedule()
+	}
+
+	/**
+	 * One pass of a save (`#write`): the notes written in the order that never leaves an annotation in no note
+	 * (`noteWrites`), each through `vault.process` and only while it is as this store last read or wrote it; then
+	 * the parts no longer used emptied (`#emptyParts`).
+	 * @returns whether another pass is needed now (a note was found changed elsewhere, and its merge is unsaved)
+	 * @throws when a note isn't whole on this device (the save is tried again later)
+	 */
+	async #writePass(): Promise<boolean> {
+		if (this.#missing.size) throw new Error('some of its notes aren’t on this device yet (sync on demand)')
 		await this.#stamp()
 		const companion = this.companion
-		// A note that arrived at the companion path before its event did is this PDF's note (its text unread: any
-		// text in it is a change made elsewhere, merged below).
-		const arrived = this.#notes.has(mainPart) ? null : this.app.vault.getFileByPath(this.path)
-		if (arrived) this.#notes.set(mainPart, { file: arrived, text: '', lastWritten: null, companion: emptyCompanion() })
+		if (!this.#notes.has(mainPart)) this.#arrived(mainPart)
 		const linkpath = this.app.metadataCache.fileToLinktext(this.pdf, this.path, false)
 		if (!this.#notes.size) {
 			await this.#create(companion, linkpath)
-			return
+			return false
 		}
 		// (Which side of two renumberings goes with this PDF is decided by its SHA-256.)
 		this.#sha ??= (await this.#fingerprint())?.sha256 ?? null
 		const split = keepsSplit([...this.#notes.values()].reduce((sum, note) => sum + note.text.length, 0), this.#isSplit())
 		const layout = layoutCompanion(companion, split)
-		let outside: OutsideChange | null = null
-		for (const [key, note] of layout) {
-			const known = this.#notes.get(key)
-			if (known && sameNote(known.companion, note)) continue
+		const held = new Map([...this.#notes].map(([key, note]) => [key, note.companion]))
+		for (const { key, companion: note } of noteWrites(held, layout)) {
+			const known = this.#notes.get(key) ?? this.#arrived(key)
 			if (!known) {
 				await this.#createNote(key, note, linkpath)
 				continue
 			}
-			let found: OutsideChange | null = null
-			let theirs: Companion | null = null
-			let wrote = note
-			const written = await this.app.vault.process(known.file, (current) => {
-				// Changed elsewhere since it was last read, and that change hasn't reached this store yet: decided now.
-				theirs = current !== known.text && current !== known.lastWritten ? readCompanionNote(current).companion : null
-				found = theirs ? outsideChange(this.#base(), companion, this.#withNote(key, theirs), true, this.#sha) : null
-				if (found) wrote = layoutCompanion(found.companion, split).get(key) ?? { ...emptyCompanion(), header: found.companion.header }
-				const text = found && !found.write ? current : writeCompanionNote(current, wrote, linkpath)
-				known.lastWritten = text
-				return text
-			})
-			known.text = written
-			const result = found as OutsideChange | null
-			known.companion = result && !result.write ? theirs! : wrote
-			if (result) {
-				// The other notes are written by the next save, from what this merge shows.
-				outside = result
-				break
-			}
+			const theirs = await this.#writeNote(key, known, note, linkpath)
+			if (theirs === null) continue
+			this.#take(key, known.file, theirs)
+			// (Theirs may stand over ours: the notes this pass wrote before it are then behind what's shown.)
+			if (!this.#pending && this.#behind(split)) this.#pending = true
+			return this.#pending
 		}
-		if (!outside) await this.#emptyParts(layout)
+		await this.#emptyParts(layout, linkpath)
 		this.exists = this.#notes.has(mainPart)
-		if (outside) this.#takeOutside(outside, companion, true)
 		// Changes made while the write was under way are still unsaved (and have their own save coming).
-		else this.#pending = this.companion !== companion
-		// In parts, a merge may leave other notes behind what's shown: they are written next.
-		if (!this.#pending && this.#notes.size > 1 && this.#behind()) {
+		this.#pending = this.companion !== companion
+		// A part kept because it changed elsewhere meanwhile: emptied by the next save, once its change is merged.
+		if (!this.#pending && this.#behind(split)) {
 			this.#pending = true
 			this.#schedule()
 		}
+		return false
 	}
 
-	/** Whether a note on disk holds other annotations than the companion shown would write to it. */
-	#behind(): boolean {
-		const layout = layoutCompanion(this.companion, this.#isSplit())
+	/**
+	 * Writes one note, if it is as this store last read or wrote it.
+	 * @returns null when written; else its text on disk, changed elsewhere and not yet heard of (left as it is)
+	 * @throws when it isn't whole on this device (sync's on demand cleared it, and it can't be downloaded)
+	 */
+	async #writeNote(key: PartKey, known: KnownNote, companion: Companion, linkpath: string): Promise<string | null> {
+		const notHere = () => {
+			this.#notHere(key, known.file)
+			return new Error(`${known.file.name} isn’t on this device yet (sync on demand)`)
+		}
+		if (!(await this.#download(known.file))) throw notHere()
+		let theirs: string | null = null
+		let whole = true
+		const written = await this.app.vault.process(known.file, (current) => {
+			whole = wholeHere(key, current)
+			if (!whole || (current !== known.text && current !== known.lastWritten)) {
+				theirs = current
+				// (Left as it is, but written back all the same: its modify event is this write's, merged below.)
+				known.lastWritten = current
+				return current
+			}
+			const text = writeCompanionNote(current, companion, linkpath)
+			known.lastWritten = text
+			return text
+		})
+		if (!whole) throw notHere()
+		if (theirs !== null) return theirs
+		known.text = written
+		known.companion = companion
+		return null
+	}
+
+	/**
+	 * A note that arrived at a note's path before its event did: this PDF's, kept as known with its text unread,
+	 * so whatever it holds is taken as a change made elsewhere when it's written. Null when there's none.
+	 */
+	#arrived(key: PartKey): KnownNote | null {
+		const file = this.app.vault.getFileByPath(partPath(this.pdf.path, key))
+		if (!file) return null
+		const known: KnownNote = { file, text: '', lastWritten: null, companion: emptyCompanion() }
+		this.#notes.set(key, known)
+		return known
+	}
+
+	/**
+	 * Whether a note on disk holds other annotations than the companion shown would write to it.
+	 * @param split - the layout the save used (not whether parts exist: a join leaves them until it empties them)
+	 */
+	#behind(split: boolean): boolean {
+		const layout = layoutCompanion(this.companion, split)
 		for (const [key, note] of layout) {
 			const known = this.#notes.get(key)
 			if (known ? !sameNote(known.companion, note) : !isEmptyCompanion(note)) return true
 		}
-		for (const key of this.#notes.keys()) if (key !== mainPart && !layout.has(key)) return true
+		for (const [key, known] of this.#notes) if (key !== mainPart && !layout.has(key) && !isEmptyCompanion(known.companion)) return true
 		return false
 	}
 
@@ -543,16 +654,28 @@ export class CompanionStore {
 	}
 
 	/**
-	 * Parts the companion no longer uses (it joined, or their annotations went elsewhere), moved to the trash.
-	 * One changed elsewhere since it was read stays: its change is merged when its event arrives.
+	 * Parts the companion no longer uses (it joined, or their annotations went elsewhere): moved to the trash, or,
+	 * holding text of their own (comments, the person's writing), kept with their annotations block emptied
+	 * (said once). A part changed elsewhere since it was read stays as it is: its change is merged when its event
+	 * arrives, and the next save empties it. One that isn't whole here is never touched.
 	 */
-	async #emptyParts(layout: ReadonlyMap<PartKey, Companion>): Promise<void> {
+	async #emptyParts(layout: ReadonlyMap<PartKey, Companion>, linkpath: string): Promise<void> {
 		for (const [key, known] of [...this.#notes]) {
-			if (key === mainPart || layout.has(key)) continue
+			if (key === mainPart || layout.has(key) || !(await this.#download(known.file))) continue
 			const current = await this.app.vault.read(known.file)
-			if (current !== known.text && current !== known.lastWritten) continue
-			this.#notes.delete(key)
-			await moveToTrash(this.app, known.file)
+			if ((current !== known.text && current !== known.lastWritten) || !wholeHere(key, current)) continue
+			const emptied = writeCompanionNote(current, { ...emptyCompanion(), header: known.companion.header }, linkpath)
+			if (!holdsOwnText(emptied)) {
+				this.#notes.delete(key)
+				await moveToTrash(this.app, known.file)
+				continue
+			}
+			if (emptied !== current) {
+				const written = await this.app.vault.process(known.file, (now) => (now === current ? emptied : now))
+				if (written === emptied) Object.assign(known, { text: emptied, lastWritten: emptied, companion: readCompanionNote(emptied).companion })
+			}
+			if (!this.#saidKept.has(key)) this.#say(`“${known.file.name}” holds text of its own, so it was kept; its annotations are in the other notes of “${this.pdf.name}”.`)
+			this.#saidKept.add(key)
 		}
 	}
 

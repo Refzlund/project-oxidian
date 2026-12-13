@@ -354,6 +354,25 @@ export function readCompanionNote(text: string): { companion: Companion; block: 
 }
 
 /**
+ * Whether a companion note holds anything of the person's: a property other than `oxidian-pdf`, or anything
+ * outside its annotations block and its text section (comment threads, text written in it).
+ */
+export function holdsOwnText(text: string): boolean {
+	const end = frontmatterEnd(text)
+	// Only the companion's own property (and lines continuing it): any other is the person's.
+	const properties = text.slice(0, end).replace(/\r?\n$/, '').split(/\r?\n/).slice(1, -1)
+	if (properties.some((line) => line.trim() && !/^[ \t]/.test(line) && !line.startsWith(`${companionProperty}:`))) return true
+
+	const block = findFencedBlocks(text)[0] ?? null
+	let rest = text.slice(end)
+	if (block) rest = text.slice(end, block.from) + text.slice(block.to)
+	const sectionStart = rest.indexOf(companionTextStart)
+	const sectionEnd = rest.indexOf(companionTextEnd, sectionStart)
+	if (sectionStart >= 0 && sectionEnd >= 0) rest = rest.slice(0, sectionStart) + rest.slice(sectionEnd + companionTextEnd.length)
+	return rest.trim() !== ''
+}
+
+/**
  * The companion note with this companion written into it: its first `oxidian-pdf` block and its text
  * section replaced (or added after the frontmatter and the block), and the frontmatter naming the PDF.
  * Everything else the user wrote is kept.

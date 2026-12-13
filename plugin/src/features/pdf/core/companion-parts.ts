@@ -1,4 +1,5 @@
 import { companionPathFor, emptyCompanion } from './companion'
+import { sameJson } from './merge'
 import type { Annotation, Companion } from './types'
 
 /*
@@ -19,6 +20,13 @@ import type { Annotation, Companion } from './types'
 	  split and join at every save.
 	→ NOTE: a part's annotations carry their own `map`, so they are brought forward through the main note's
 	  remaps like any other; parts hold no remaps of their own.
+	→ KEY: no write ever leaves an annotation nowhere (`noteWrites`): a note takes in what arrives before any
+	  note lets go of what leaves, so a write cut short (a crash, a phone killing the app, a note that can't be
+	  made) leaves an annotation in two notes at worst, never in none. The two copies are told apart on reading
+	  (`joinCompanion`): the newest numbering, then the note written last.
+	→ GOTCHA: a change made in one note is that note's own change (`withNoteChange`), never the notes joined
+	  again: joined, an annotation also in another note (moved there and not yet emptied here) shadowed an
+	  edit or a deletion made in this one.
 */
 
 /** Where an annotation's line is kept: the main note (`''`), or a part named by its pages (`'51-100'`). */
@@ -84,26 +92,132 @@ export function layoutCompanion(companion: Companion, split: boolean): Map<PartK
 	return notes
 }
 
+/** A companion's annotations, placed and not, as one list. */
+const allOf = (companion: Companion): Annotation[] => [...companion.annotations, ...(companion.unplaced ?? [])]
+
 /**
  * The one companion a PDF's notes hold together: the main note's header, then every note's annotations in page
- * order of the notes, *Couldn't place* and unread lines from all of them. An id found twice (a part not yet
- * emptied after its annotations moved) is taken once, from the note read first.
+ * order of the notes, *Couldn't place* and unread lines from all of them (each line once).
+ *
+ * An id found in two notes (a move that a crash cut short, or a part not yet emptied) is taken once: from the
+ * copy in the newest numbering (`map`: a page tool moved it), then from the note written last (an edit made
+ * there after the other was written), then from the note first in page order.
  *
  * @param notes - by key; the main note's may be missing (its header is then a fresh one)
+ * @param written - when each note was last written (its modification time); without, by numbering and order
  */
-export function joinCompanion(notes: ReadonlyMap<PartKey, Companion>): Companion {
+export function joinCompanion(notes: ReadonlyMap<PartKey, Companion>, written: ReadonlyMap<PartKey, number> = new Map()): Companion {
 	if (notes.size === 1 && notes.has(mainPart)) return notes.get(mainPart)!
 	const keys = [...notes.keys()].sort((a, b) => firstPageOf(a) - firstPageOf(b))
+	const from = new Map<string, { key: PartKey; map: number; at: number }>()
+	for (const key of keys) {
+		const at = written.get(key) ?? 0
+		for (const annotation of allOf(notes.get(key)!)) {
+			const best = from.get(annotation.id)
+			if (!best || annotation.map > best.map || (annotation.map === best.map && at > best.at)) from.set(annotation.id, { key, map: annotation.map, at })
+		}
+	}
 	const seen = new Set<string>()
-	const once = (annotation: Annotation) => !seen.has(annotation.id) && !!seen.add(annotation.id)
+	const taken = (key: PartKey) => (annotation: Annotation) => from.get(annotation.id)?.key === key && !seen.has(annotation.id) && !!seen.add(annotation.id)
+	const lines = new Set<string>()
 	const joined: Companion = { ...emptyCompanion(), header: notes.get(mainPart)?.header ?? emptyCompanion().header }
 	for (const key of keys) {
 		const note = notes.get(key)!
-		joined.annotations.push(...note.annotations.filter(once))
-		joined.unplaced!.push(...(note.unplaced ?? []).filter(once))
-		joined.broken.push(...note.broken)
+		joined.annotations.push(...note.annotations.filter(taken(key)))
+		joined.unplaced!.push(...(note.unplaced ?? []).filter(taken(key)))
+		// (A save moves a part's unread lines into the main note: cut short, both hold them.)
+		for (const line of note.broken) {
+			if (lines.has(line)) continue
+			lines.add(line)
+			joined.broken.push(line)
+		}
 	}
 	return joined
+}
+
+/**
+ * The companion after ONE of its notes changed on disk: that note's own change since `before` (what it added,
+ * changed and dropped) made to the whole, wherever those annotations are held now.
+ *
+ * - Added or changed in the note: the note's version, in place of any copy the whole holds.
+ * - Dropped from the note: removed only when the whole holds it as the note had it. One that differs moved on
+ *   to another note (and changed there): it stays.
+ * - The main note's header is the whole's; a part's header changes nothing.
+ *
+ * @param whole - what the notes held together before (as last read or written)
+ * @param key - the note that changed
+ * @param before - what it held before (an empty companion for a note new to the reader)
+ * @param after - what it holds now
+ */
+export function withNoteChange(whole: Companion, key: PartKey, before: Companion, after: Companion): Companion {
+	const had = new Map(allOf(before).map((a) => [a.id, a]))
+	const has = new Map(allOf(after).map((a) => [a.id, a]))
+	const result: Annotation[] = []
+	const kept = new Set<string>()
+	for (const annotation of allOf(whole)) {
+		const old = had.get(annotation.id)
+		const now = has.get(annotation.id)
+		if (old && !now && sameJson(annotation, old)) continue
+		// (Unchanged in the note and held as the note has it: the note's own object, so it reads as unchanged there.)
+		const same = old && now && sameJson(now, old)
+		result.push(now && (!same || sameJson(annotation, old)) ? now : annotation)
+		kept.add(annotation.id)
+	}
+	for (const [id, annotation] of has) if (!kept.has(id)) result.push(annotation)
+	const broken = [...whole.broken]
+	for (const line of before.broken) {
+		const at = broken.indexOf(line)
+		if (at >= 0) broken.splice(at, 1)
+	}
+	for (const line of after.broken) if (!broken.includes(line)) broken.push(line)
+	return {
+		header: key === mainPart ? after.header : whole.header,
+		annotations: result.filter((a) => !a.unplaced),
+		unplaced: result.filter((a) => a.unplaced),
+		broken
+	}
+}
+
+/** One write of a save: a note, and the companion it is written with. */
+export interface NoteWrite {
+	key: PartKey
+	companion: Companion
+}
+
+/**
+ * The writes that take a PDF's notes from what they hold to a layout, in an order that never leaves an
+ * annotation in no note (see the file's notes): every note that gains annotations first, a note that also
+ * loses some written with what it held kept (what leaves it may not be where it goes yet); then every other
+ * note as laid out, the main note last (it holds the header, which records a page tool's change: a tool cut
+ * short finds it unrecorded and makes it again). Parts the layout doesn't use are the caller's, after these.
+ *
+ * @param held - what each note holds now, by key
+ * @param layout - what each note is to hold (`layoutCompanion`)
+ * @returns the writes in order; a note already as laid out isn't written
+ */
+export function noteWrites(held: ReadonlyMap<PartKey, Companion>, layout: ReadonlyMap<PartKey, Companion>): NoteWrite[] {
+	const idsOf = (companion: Companion) => new Set(allOf(companion).map((a) => a.id))
+	const first: NoteWrite[] = []
+	const then: NoteWrite[] = []
+	for (const [key, companion] of layout) {
+		const had = held.get(key)
+		if (!had) {
+			first.push({ key, companion })
+			continue
+		}
+		if (sameNote(had, companion)) continue
+		const hadIds = idsOf(had)
+		const keeps = idsOf(companion)
+		const gained = allOf(companion).filter((a) => !hadIds.has(a.id))
+		const loses = [...hadIds].some((id) => !keeps.has(id))
+		if (gained.length && loses) {
+			first.push({ key, companion: { ...had, annotations: [...had.annotations, ...gained.filter((a) => !a.unplaced)], unplaced: [...(had.unplaced ?? []), ...gained.filter((a) => a.unplaced)] } })
+			then.push({ key, companion })
+		} else if (gained.length) first.push({ key, companion })
+		else then.push({ key, companion })
+	}
+	const mainLast = (write: NoteWrite) => (write.key === mainPart ? 1 : 0)
+	return [...first, ...then.sort((a, b) => mainLast(a) - mainLast(b))]
 }
 
 /**

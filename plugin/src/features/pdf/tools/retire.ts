@@ -10,8 +10,7 @@
 	set aside unread stay only in the old note, so such an original is refused rather than trashed.
 */
 
-import { frontmatterEnd } from '@oxidian/drawing/format'
-import { companionProperty, companionTextEnd, companionTextStart, readCompanionNote, unreadRemapsKey } from '../core/companion'
+import { holdsOwnText, readCompanionNote, unreadRemapsKey } from '../core/companion'
 import { applyRemaps } from '../core/remap'
 import type { CompanionHeader, PageNumber } from '../core/types'
 import type { PageMap } from './map'
@@ -43,22 +42,11 @@ export function firstCover(maps: readonly PageMap[], pages: number): PageMap {
  *   part's annotations forward
  */
 export function noteKeepsMore(text: string, mainHeader?: CompanionHeader): boolean {
-	const { companion, block } = readCompanionNote(text)
+	const { companion } = readCompanionNote(text)
 	const header = mainHeader ?? companion.header
 	if (companion.unplaced?.length || companion.broken.length || unreadRemapsKey in companion.header) return true
 	if (companion.annotations.some((annotation) => applyRemaps(annotation, header.remaps, header.pageMap).status !== 'placed')) return true
-
-	const end = frontmatterEnd(text)
-	// Only the companion's own property (and lines continuing it): any other is the person's.
-	const properties = text.slice(0, end).replace(/\r?\n$/, '').split(/\r?\n/).slice(1, -1)
-	if (properties.some((line) => line.trim() && !/^[ \t]/.test(line) && !line.startsWith(`${companionProperty}:`))) return true
-
-	let rest = text.slice(end)
-	if (block) rest = text.slice(end, block.from) + text.slice(block.to)
-	const sectionStart = rest.indexOf(companionTextStart)
-	const sectionEnd = rest.indexOf(companionTextEnd, sectionStart)
-	if (sectionStart >= 0 && sectionEnd >= 0) rest = rest.slice(0, sectionStart) + rest.slice(sectionEnd + companionTextEnd.length)
-	return rest.trim() !== ''
+	return holdsOwnText(text)
 }
 
 /**
