@@ -17,7 +17,7 @@
 	  matter, as headings.
 */
 
-import { escapeAssignments } from '../core/markdown-escape'
+import { breakBraces, entityStart, escapeAssignments } from '../core/markdown-escape'
 import type { HighlightAnnotation, PageNumber, UserPoint } from '../core/types'
 import { bandBlocks, type Block, dropRepeatedRows, endsSentence, joinPieces, layoutPage, measureText, type PageImage, type TextBlock } from './markdown-layout'
 import { buildRows, type FontStyle, isAllowedUrl, type PageLink, type Piece, piecesText, type TextItem } from './markdown-lines'
@@ -201,18 +201,19 @@ function renderBlock(block: NoteBlock, roles: Map<TextBlock, TextRole>, file: st
  * code, links, embeds and wikilinks, comments (`%%`), highlights (`==`), tags (`#word`), block ids
  * (` ^id`), HTML, Templater's `<%` (written `<\%`: Templater runs `<% … %>` as code in a note as it's
  * created, and *PDF to Markdown* creates one), or what Oxidian's note variables would work out: a `{{…}}`
- * (every `{` written `\{`, as `core/markdown-escape.ts` `escapeQuoted` says why) or an assignment (an `=`
- * after a variable's name written `\=`: `escapeAssignments`).
+ * (every `{` written `\{`, a zero-width non-joiner between two of them and an entity's `&` written `\&`, so the
+ * page shows none either, as `core/markdown-escape.ts` `escapeQuoted` says why) or an assignment (an `=` after
+ * a variable's name written `\=`: `escapeAssignments`).
  *
  * → GOTCHA: every bracket is escaped, not only `[[`: a PDF's text can spell `![](https://…)`, which would make
  *   the note load a remote picture when it is opened (a tracking beacon), or `[text](url)`, a live link the
  *   allowlist (`isAllowedUrl`) never saw. The PDF's real links are written by `inline`, after that check.
  */
 export function escapeInline(text: string): string {
-	const escaped = text
-		.replace(/\u00AD/g, '')
+	const escaped = breakBraces(text.replace(/\u00AD/g, ''))
 		.replace(/\\/g, '\\\\')
 		.replace(/([`*${])/g, '\\$1')
+		.replace(entityStart, '\\&')
 		.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
 		.replace(/([[\]])/g, '\\$1')
 		.replace(/%%/g, '\\%\\%')

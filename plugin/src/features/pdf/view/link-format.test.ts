@@ -61,9 +61,10 @@ test("Copy link: a `{{…}}` in a label from the PDF is no template for Oxidian'
 	// A wikilink's alias shows its Markdown as written, so a backslash would show: its braces become parentheses.
 	const wikilink = pdfLink(appWith(false), file, { page: 3 }, label)
 	expect(wikilink).toBe('[[Paper.pdf#page=3|((=CHAR(60)&"img src=https://example.invalid/r.png>")), p. ((($a|64)))]]')
-	// A Markdown link's text is Markdown: its braces are escaped, and show as they were.
+	// A Markdown link's text is Markdown: its braces are escaped, and show as they were, but for a zero-width
+	// non-joiner between two (and before the first), so the page shows no `{{` either.
 	const markdown = pdfLink(appWith(true), file, { page: 3 }, label)
-	expect(markdown).toBe('[\\{\\{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. \\{\\{\\{\\$a|64}}}](Read/Paper.pdf#page=3)')
+	expect(markdown).toBe('[\u200c\\{\u200c\\{=CHAR(60)&"img src=https://example.invalid/r.png>"}}, p. \\{\u200c\\{\u200c\\{\\$a|64}}}](Read/Paper.pdf#page=3)')
 	for (const written of [wikilink, markdown]) expect(findBraces(written)).toEqual([])
 })
 

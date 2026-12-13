@@ -46,7 +46,8 @@ describe('what pasting PDF things into a sheet makes', () => {
 const liveTags = (markdown: string) => [...markdown.matchAll(/(?<!\\)((?:\\\\)*)<([A-Za-z/!?][^\s>]*)/g)].map((m) => m[2])
 
 /** A table cell's Markdown as the text a reader sees: its backslash escapes read away, nothing else decoded. */
-const readAway = (markdown: string) => markdown.replace(/\\(.)/g, '$1')
+// (A zero-width non-joiner shows nothing: `escapeQuoted` writes one between two braces, so the page shows no `{{`.)
+const readAway = (markdown: string) => markdown.replace(/\\(.)/g, '$1').replaceAll('\u200c', '')
 
 /** Words as *Copy quote* puts them in a callout: escaped (`escapeQuoted`), with the source line after them. */
 const copiedQuote = (words: string) => `> [!quote]\n> ${escapeQuoted(words)}\n> — [[Physics.pdf#page=3&id=q7|Halliday, p. 3]]`

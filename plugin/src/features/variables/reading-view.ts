@@ -4,7 +4,6 @@ import { isCellShaped } from '../sheets/address'
 import type { Answer, Evaluation } from './evaluate'
 import { findRendered, renderedEndsWith } from './query'
 import { braceTarget, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
-import { renderedSource } from './own-render'
 import {
 	bracePlaces,
 	bracesBetween,
@@ -35,7 +34,7 @@ import {
 } from './render'
 import { plainBlockLanguages } from './blocks'
 import { applyEdits, codeAnswerPlace, renderedLines, type LineEdit, type RenderedLine } from './rendered-lines'
-import { lineRange, scan, type MathsRegion, type Query, type Reference, type Scan } from './scan'
+import { lineRange, type MathsRegion, type Query, type Reference, type Scan } from './scan'
 import { setAnswerContent, typesetLatex } from './typeset'
 import type { TypesetMode } from './typeset-modes'
 import type { VariablesService } from './service'
@@ -103,11 +102,10 @@ export function variablesReadingView(plugin: OxidianPlugin, service: VariablesSe
 }
 
 /**
- * Embeds, hover previews and Markdown rendered on its own (a canvas card, a sheet's cell, a drawing's text): no
- * position in the note, so references show the note's end-of-note values, worked out from its text (never from
- * its `variables` property), and calculations their answers in the embedded note's own evaluation
- * (`embedAnswers`). Every section, even one with no `{{…}}` (a heading), records where in the note it is when
- * the page tells, for the sections after it.
+ * Embeds and hover previews: no position in the note, so references show the note's end-of-note values,
+ * worked out from its text (never from its `variables` property), and calculations their answers in the
+ * embedded note's own evaluation (`embedAnswers`). Every section, even one with no `{{…}}` (a heading),
+ * records where in the note it is when the page tells, for the sections after it.
  * @param showValues - whether the section holds a `{{…}}` to show
  * @param showAnswers - whether the section may hold a calculation to answer (it holds an `=`)
  */
@@ -132,9 +130,8 @@ function showWithoutPlace(
 		return
 	}
 
-	const own = renderedSource(el, rendering)
 	return inTurn(rendering, async () => {
-		const { note: text, canvas } = await sourceText(plugin, ctx.sourcePath)
+		const text = await noteText(plugin, ctx.sourcePath)
 		const noteScan = text === null ? null : service.scan(text, ctx.sourcePath)
 		// (Through the service even with no text: a `{{=…}}` then still reads RAND and NOW as the note's own do.)
 		const evaluation = service.evaluate(noteScan ?? emptyScan, ctx.sourcePath)
@@ -155,40 +152,16 @@ function showWithoutPlace(
 			}
 		} else if (rendering && anchor !== null) movedOn(rendering, anchor, anchor)
 		if (!showValues) return
-		const { places, braces } = bracesWithoutPlace(own, noteScan, canvas, { rendering, anchor })
+		const places = noteScan ? bracePlaces(noteScan) : null
+		const braces: SourceBraces = {
+			braces: places?.inPlace ?? null,
+			escaped: places?.escaped ?? new Set(),
+			atEnd: true,
+			run: { rendering, anchor }
+		}
 		replaceReferences(el, service, evaluation, braces, ctx.sourcePath)
 		replaceFootnotes(el, service, evaluation, places, true, ctx.sourcePath)
 	})
-}
-
-/**
- * What a section with no place in a note pairs its page's `{{…}}` with, from the first source it has (a `{{…}}`
- * none holds stays text, `replaceReferences`):
- * - Markdown Oxidian rendered itself (`own`, a sheet's cell or a drawing's text; `own-render.ts`): its own
- *   references, and its escaped ones as text. Its calculations stay text, as they always did there: a cell's
- *   value is the sheet's to work out.
- * - the note's text (an embed, a hover preview): the run of its `{{…}}` the section reads as (`pairsFor`).
- * - a canvas's text cards (`canvas`): theirs.
- * - none: nothing, so every `{{…}}` stays text. What can't be read can't be told from a PDF's escaped words.
- * @param run - where the rendering's section is known to start, for the note's run
- */
-function bracesWithoutPlace(
-	own: string | null,
-	noteScan: Scan | null,
-	canvas: string | null,
-	run: NonNullable<SourceBraces['run']>
-): { places: BracePlaces; braces: SourceBraces } {
-	if (own !== null) {
-		const places = bracePlaces(scan(own))
-		const counted = places.inPlace.filter((brace) => places.escaped.has(brace) || !isInlineCalculation(brace.target))
-		return { places, braces: { braces: counted, escaped: places.escaped, atEnd: true } }
-	}
-	if (noteScan) {
-		const places = bracePlaces(noteScan)
-		return { places, braces: { braces: places.inPlace, escaped: places.escaped, atEnd: true, run } }
-	}
-	const places = bracePlaces(canvas === null ? emptyScan : scan(canvas))
-	return { places, braces: { braces: places.inPlace, escaped: places.escaped, atEnd: true } }
 }
 
 /** By rendering (an embed or hover preview), the last of its sections' work on the note's text (`inTurn`). */
@@ -338,42 +311,14 @@ function embedMathsAnswers(drawn: Element[], regions: MathsRegion[], answers: An
 	return end
 }
 
-/**
- * The text a section with no place pairs its `{{…}}` with (`bracesWithoutPlace`) and answers its calculations
- * from (`embedAnswers`, a note's only): a note's, or a canvas's text cards' (each card is Markdown rendered with
- * the canvas as its path), joined by blank lines; null for either when the path is neither, isn't there or
- * can't be read.
- */
-async function sourceText(plugin: OxidianPlugin, path: string): Promise<{ note: string | null; canvas: string | null }> {
+async function noteText(plugin: OxidianPlugin, path: string): Promise<string | null> {
 	const file = plugin.app.vault.getFileByPath(path)
-	if (!file || (file.extension !== 'md' && file.extension !== 'canvas')) return { note: null, canvas: null }
-	let text: string
+	if (!file || file.extension !== 'md') return null
 	try {
-		text = await plugin.app.vault.cachedRead(file)
+		return await plugin.app.vault.cachedRead(file)
 	} catch {
-		// Not readable now (deleted, or on a device that hasn't it yet): as a path that is none.
-		return { note: null, canvas: null }
-	}
-	if (file.extension === 'md') return { note: text, canvas: null }
-	return { note: null, canvas: canvasCardsText(text) }
-}
-
-/** A canvas file's text cards, joined by blank lines; null when it isn't a canvas's JSON. */
-function canvasCardsText(json: string): string | null {
-	let canvas: unknown
-	try {
-		canvas = JSON.parse(json)
-	} catch {
-		// Not JSON (a canvas mid-write, or broken): no cards to pair with, so every `{{…}}` stays text.
 		return null
 	}
-	const nodes = (canvas as { nodes?: unknown })?.nodes
-	if (!Array.isArray(nodes)) return null
-	const texts = nodes.flatMap((node) => {
-		const card = node as { type?: unknown; text?: unknown }
-		return card?.type === 'text' && typeof card.text === 'string' ? [card.text] : []
-	})
-	return texts.join('\n\n')
 }
 
 // Rendered text ending a calculation: `=`, maybe followed by spaces and a literal `**`/`__`
@@ -663,10 +608,10 @@ const cellNameAssignment = new RegExp(`^\\s*\\$(${variableNameSource})\\s*=`, 'u
 /** The note's `{{…}}` a section's page is paired with (see `replaceReferences`). */
 interface SourceBraces {
 	/**
-	 * The source's `{{…}}` the page can show here, in order: the note's, or what `bracesWithoutPlace` found. Empty
-	 * when there is no source to read, so every `{{…}}` on the page stays text.
+	 * The note's `{{…}}` the page can show here, in order; null when the note's text is unknown (a canvas card
+	 * rendered without its text, say), so a calculation is worked out without a pair, as before pairing.
 	 */
-	braces: Reference[]
+	braces: Reference[] | null
 	/** Those that show as text and work nothing out (see `Scan.escaped`). */
 	escaped: ReadonlySet<Reference>
 	/**
@@ -702,6 +647,7 @@ const runEnds = new WeakMap<object, number>()
  */
 function pairsFor(page: PageBrace[], braces: SourceBraces): (Reference | null)[] {
 	const source = braces.braces
+	if (!source) return page.map(() => null)
 	if (!braces.run) return pairBraces(page, source)
 	const { rendering, anchor } = braces.run
 	const at = anchor ?? (rendering ? runEnds.get(rendering) : undefined)
@@ -733,9 +679,9 @@ function sectionStartOnPage(plugin: OxidianPlugin, path: string, el: HTMLElement
 
 /**
  * Replaces each `{{…}}` with its value as seen at its place in the note. The page's `{{…}}` are paired in
- * order with the source's (`braces`), by their text: one paired with none (it was in code or maths, or no source
- * could be read) stays text, and so does one paired with an escaped one (`\{\{…}}` as a PDF's words are written,
- * `\{{=…}}`, or one in a raw HTML block).
+ * order with the note's (`braces`), by their text: a calculation paired with an escaped one, or with none
+ * (it was in code or maths, say), stays text, and so does any `{{…}}` paired with one in a raw HTML block.
+ * A reference with no pair shows its end-of-note value, as before.
  * @param root - the section, or one of the page's footnotes
  * @param inCalculation - whether a reference at a source position is part of a calculation or formula
  *   (a range then shows as its values instead of a table)
@@ -761,14 +707,12 @@ function replaceReferences(
 		const target = braceTarget(raw)
 		if (!target) return null
 		if (pair && braces.escaped.has(pair)) return null
-		// A `{{…}}` the note's text doesn't hold (an escaped `\{\{`, which renders as `{{`: a PDF's words are
-		// written so) is text, a reference as a calculation: what the page shows isn't what the note wrote.
-		if (!pair) return null
+		if (isInlineCalculation(target) && !pair && braces.braces) return null
 		if (braces.atEnd) {
 			const counted: BraceTarget = target.kind === 'assignment' && !hasOptionBar(target.expression) ? { kind: 'variable', name: target.name } : target
 			return renderReference(service, evaluation.resolve(counted, atEnd), raw, target, sourcePath)
 		}
-		const position = pair.start
+		const position = pair?.start ?? atEnd
 		const result = evaluation.resolve(target, position)
 		return renderReference(service, result, raw, target, sourcePath, undefined, inCalculation(position))
 	}
@@ -785,7 +729,7 @@ function replaceFootnotes(
 	el: HTMLElement,
 	service: VariablesService,
 	evaluation: Evaluation,
-	places: BracePlaces,
+	places: BracePlaces | null,
 	atEnd: boolean,
 	sourcePath: string
 ) {
@@ -793,8 +737,8 @@ function replaceFootnotes(
 	for (const item of el.querySelectorAll<HTMLElement>('.footnotes li[data-footnote-id]')) {
 		const number = Number(/^fn-(\d+)/.exec(item.getAttribute('data-footnote-id') ?? '')?.[1])
 		const braces: SourceBraces = {
-			braces: places.byFootnote.get(number) ?? [],
-			escaped: places.escaped,
+			braces: places ? (places.byFootnote.get(number) ?? []) : null,
+			escaped: places?.escaped ?? new Set(),
 			atEnd
 		}
 		replaceReferences(item, service, evaluation, braces, sourcePath, inCalculation)

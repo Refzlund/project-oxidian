@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { findBraces } from '../../variables/brace'
 import { scan } from '../../variables/scan'
-import { escapeQuoted, noteJson, plainLine, unescapeQuoted } from './markdown-escape'
+import { shownByMarkdown } from '../../../testing/markdown-shown'
+import { escapeQuoted, joinEscaped, noteJson, plainLine, unescapeQuoted, type WrittenPiece } from './markdown-escape'
 
 /*
 	A PDF's metadata as one plain line: every kind of line break (a lone `\r` is one to Obsidian's editor), the
@@ -62,14 +63,63 @@ describe("Oxidian's own note variables, which work out every `{{…}}` a note sh
 		const found = scan(`> ${written}`)
 		expect(found.references).toEqual([])
 		expect(found.assignments).toEqual([])
-		// What the page shows of them is listed as text, so Reading view pairs each in its place: none works anything out.
-		expect(found.escaped?.map((brace) => brace.raw)).toEqual(['=CHAR(60)&"img src=https://example.invalid/r.png>"', '$a = "https://example.invalid/t.png"', '$a|64', '=1'])
-		expect(escapeQuoted('{{=1}}')).toBe('\\{\\{=1}}')
+		expect(found.escaped).toBeUndefined()
+		// Nor does the page: Reading view, which reads it, finds none to work out.
+		expect(findBraces(shownByMarkdown(`> ${written}`))).toEqual([])
+		expect(escapeQuoted('{{=1}}')).toBe('\u200c\\{\u200c\\{=1}}')
+		expect(shownByMarkdown(escapeQuoted('{{=1}}'))).toBe('\u200c{\u200c{=1}}')
 		expect(unescapeQuoted(written)).toBe(words)
 	})
 
-	test('two pieces of words written side by side make no `{{` either', () => {
-		expect(findBraces(escapeQuoted('ends {') + escapeQuoted('{=1}}'))).toEqual([])
+	test('two pieces of words written side by side make no `{{` either, in the note or on the page', () => {
+		const written = escapeQuoted('ends {') + escapeQuoted('{=1}}')
+		expect(findBraces(written)).toEqual([])
+		expect(findBraces(shownByMarkdown(written))).toEqual([])
+	})
+})
+
+describe("the page shows no `{{` of a PDF's words, however they are written beside each other", () => {
+	// Every word of up to four of these: braces, the PDF's own non-joiners, entities naming `{` and their pieces.
+	const tokens = ['{', '\u200c', '&', '#123;', '#x7B;', 'lbrace;', '&lcub;', '\\', 'a']
+	const wordsOf = (most: number): string[] => {
+		let words = ['']
+		const all = ['']
+		for (let n = 1; n <= most; n++) {
+			words = words.flatMap((word) => tokens.map((token) => word + token))
+			all.push(...words)
+		}
+		return all
+	}
+
+	test('the premise: the page reads `{{` from braces side by side, from entities, and from the two mixed', () => {
+		expect(shownByMarkdown('\\{\\{')).toBe('{{')
+		expect(shownByMarkdown('&#123;&lbrace;')).toBe('{{')
+		expect(shownByMarkdown('&#x7B;\\{')).toBe('{{')
+		expect(shownByMarkdown('\\&#123;')).toBe('&#123;')
+	})
+
+	test('words alone: none on the page, and they read back as they were', () => {
+		for (const words of wordsOf(4)) {
+			const written = escapeQuoted(words)
+			if (shownByMarkdown(written).includes('{{')) throw new Error(`the page shows {{ of ${JSON.stringify(words)}: ${JSON.stringify(written)}`)
+			if (unescapeQuoted(written) !== words) throw new Error(`${JSON.stringify(words)} reads back as ${JSON.stringify(unescapeQuoted(written))}`)
+		}
+	})
+
+	test('two pieces joined, with what a custom format writes between or around them', () => {
+		const pdf = (words: string): WrittenPiece => ({ text: escapeQuoted(words), fromPdf: true })
+		const own = (text: string): WrittenPiece => ({ text, fromPdf: false })
+		const pieces = wordsOf(2)
+		for (const first of pieces) {
+			for (const second of pieces) {
+				for (const format of ['', '{', '&', 'x{', 'x&', '#', 'lbrace;']) {
+					for (const line of [[own(format), pdf(first)], [pdf(first), own(format), pdf(second)], [pdf(first), own(format)]]) {
+						const joined = joinEscaped(line)
+						if (shownByMarkdown(joined).includes('{{')) throw new Error(`the page shows {{ of ${JSON.stringify(line)}: ${JSON.stringify(joined)}`)
+					}
+				}
+			}
+		}
 	})
 })
 

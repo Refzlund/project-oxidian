@@ -1,7 +1,7 @@
 import { drawingLanguage, findDrawingBlocks, orderedTexts, parseDrawing, textSectionPattern } from '../drawings/format'
 import { findSheetBlocks, sheetLanguage, valuesSectionPattern } from '../sheets/format'
 import { readBlocks, type Span } from './blocks'
-import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceMatch, type BraceTarget } from './brace'
+import { braceTarget, findBraces, hasOptionBar, isInlineCalculation, type BraceTarget } from './brace'
 import { hasEmphasis, stringEnd } from './emphasis'
 import { inlineSpans, lineCodeSpans } from './inline'
 import { pageLayout, type PageLayout } from './page'
@@ -408,21 +408,6 @@ export function scan(text: string): Scan {
 			assignments.push({ name: target.name, expression: target.expression, start: from, end: to, source: 'brace' })
 		}
 	}
-	// A `{{…}}` written with an escaped brace (`\{\{$x}}`, as a PDF's words are) is none here, but the page shows
-	// it as one: listed as text in its place, so Reading view pairs it, and the note's own `{{$x}}` after it
-	// keeps its own pair.
-	const shownBraces = escapedBraces(text)
-	const shownLayout = shownBraces.length ? layoutOf() : null
-	for (const { raw, from, to } of shownBraces) {
-		const target = braceTarget(raw)
-		if (!target || isSkipped(from, to)) continue
-		const brace: Reference = { raw, target, start: from, end: to }
-		if (shownLayout?.hidden[from] || inline.touches(from, to)) brace.hidden = true
-		const footnote = shownLayout?.footnoteAt?.[from]
-		if (footnote) brace.footnote = footnote
-		escaped.push(brace)
-	}
-	escaped.sort((a, b) => a.start - b.start)
 	const calculations = references.filter((r) => isInlineCalculation(r.target))
 
 	// An assignment's or equation's `=` (`**$v =AVERAGE($a, $b)**`) never starts a formula, nor does one
@@ -768,31 +753,6 @@ function anyIn(marked: ArrayLike<number>): (from: number, to: number) => boolean
 	const before = new Uint32Array(marked.length + 1)
 	for (let i = 0; i < marked.length; i++) before[i + 1] = before[i] + (marked[i] ? 1 : 0)
 	return (from, to) => before[Math.min(to, marked.length)] - before[Math.min(from, marked.length)] > 0
-}
-
-/** A character Markdown lets a backslash escape (CommonMark: the ASCII punctuation), dropping the backslash. */
-const escapable = /[!-/:-@[-`{-~]/
-
-/**
- * The `{{…}}` a page shows where the note writes none, because a `{` of it is escaped (`\{\{$x}}`, `\{\{=1}}`):
- * Markdown drops the backslashes. Each as the page shows it (`raw` without them), from and to its place in the
- * note. One the note writes (`{{$x}}`, and `\{{=1}}`, whose second `{` opens it) is left out.
- */
-function escapedBraces(text: string): BraceMatch[] {
-	if (!text.includes('\\{')) return []
-	// The text as shown, and where in the note each of its characters is.
-	let shown = ''
-	const at: number[] = []
-	for (let i = 0; i < text.length; i++) {
-		if (text[i] === '\\' && escapable.test(text[i + 1] ?? '')) i++
-		shown += text[i]
-		at.push(i)
-	}
-	at.push(text.length)
-	const written = new Set(findBraces(text).map((brace) => brace.from))
-	return findBraces(shown)
-		.map(({ raw, from, to }) => ({ raw, from: at[from], to: at[to - 1] + 1 }))
-		.filter(({ from }) => !written.has(from))
 }
 
 /** A mask of a text of `length` characters, 1 inside the spans. */

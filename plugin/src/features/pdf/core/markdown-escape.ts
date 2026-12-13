@@ -22,12 +22,15 @@ import { variableNameSource } from '../../variables/reference'
 	  Every `{` is written `\{`: Markdown shows `{`, and the variables' scanner (`variables/brace.ts`
 	  `readBraces`) finds no `{{` run to open one. Not `\{{`: the scanner reads that as text only for a
 	  calculation, never for a reference (`{{$a|64}}`), and an odd run (`{{{`) puts the `\` before a lone `{`.
-	  Every `{`, not only a pair's: two pieces of words written side by side (a custom format's `{text}{title}`)
-	  can't then make one. An assignment's or a bold equation's `=` is written `\=` (`escapeStatements`).
-	→ GOTCHA: the scanner is one of two readers of `{{…}}`. Reading view reads the RENDERED page, where `\{\{`
-	  shows as `{{` again. It pairs each page `{{…}}` in order with one its source writes, the scanner listing
-	  these escaped ones as text (`Scan.escaped`), and leaves one with no pair as text, as it leaves all of them
-	  when no source can be read (`variables/reading-view.ts` `replaceReferences`, `bracesWithoutPlace`).
+	  An assignment's or a bold equation's `=` is written `\=` (`escapeStatements`).
+	→ GOTCHA: the scanner reads the note; Reading view reads the RENDERED page (`variables/page-braces.ts`),
+	  where `\{\{` shows as `{{` again, and works out a `{{…}}` the note never wrote (with its end-of-note
+	  value, as a hover preview or a sheet's cell has no place in the note). So the page must never show the
+	  PDF's braces as one: a zero-width non-joiner (U+200C) goes between two of its `{` (`\{` U+200C `\{`
+	  shows `{` U+200C `{`), and before or after one at the text's edge, so words written beside it (a custom
+	  format's `{text}{title}`) can't make one either (`breakBraces`). And an `&` that could start an entity is
+	  written `\&`: `&#123;&#123;` shows `{{` too. A `{` the page shows in another element (a link's text, a
+	  line after a break) is no worry: one `{{…}}` split over elements is worked out only when the note writes it.
 	→ KEY: `noteJson` is for a JSON line in a note (a companion's block): `<` before `%` (and before `!--`, a
 	  comment's start) is written `\u003c`, the same JSON value.
 	→ KEY: `plainLine` is for one line of metadata (a label, an alias, a title): line breaks of every kind
@@ -134,19 +137,24 @@ export interface WrittenPiece {
 
 /**
  * A piece from the PDF's last character when it is one that starts a two-character Markdown or Templater opener
- * `escapeQuoted` escapes whole (`![`, `%%`, `~~`, `<%`, `<tag`) and no backslash escapes it (an even run of them
- * before it is escaped backslashes): what follows it could finish the opener. Group 1 what comes before the run,
- * 2 the run, 3 the character.
+ * `escapeQuoted` escapes whole (`![`, `%%`, `~~`, `<%`, `<tag`), or an entity (`&lbrace;`), and no backslash
+ * escapes it (an even run of them before it is escaped backslashes): what follows it could finish the opener.
+ * Group 1 what comes before the run, 2 the run, 3 the character.
  */
-const openEnd = /(^|[^\\])((?:\\\\)*)([<!%~])$/
+const openEnd = /(^|[^\\])((?:\\\\)*)([<!%~&])$/
+
+/** Text ending in an `&` no backslash escapes: the PDF's words after it could finish an entity (`lbrace;`). */
+const bareAmpersandEnd = /(^|[^\\])(?:\\\\)*&$/
 
 /**
  * Pieces joined into one text, so that what two pieces from the PDF make together, or one makes with what is
  * written around it, can't act either: the `=` of each assignment or equation the joined text holds is escaped
  * where it lies in a piece from the PDF (`statementEquals`; one the other pieces wrote stays theirs), and so is
- * each such piece's last `<`, `!`, `%` or `~` (`openEnd`). Each piece alone was escaped already, but the note
- * variables read the line they make (`**$total` and `= 0**`; a comment and its author).
+ * each such piece's last `<`, `!`, `%`, `~` or `&` (`openEnd`). A piece from the PDF right after another's bare
+ * `&` starts with a zero-width non-joiner, which no entity's name holds. Each piece alone was escaped already,
+ * but the note variables read the line they make (`**$total` and `= 0**`; a comment and its author).
  * → KEY: wherever two of the PDF's strings meet on one line, join them here, never with `+`.
+ * → NOTE: braces need nothing here: `escapeQuoted` already keeps a piece's edge `{` from any written beside it.
  * @example joinEscaped([{ text: '**\\$total', fromPdf: true }, { text: ' = 0**', fromPdf: true }]) === '**\\$total \\= 0**'
  */
 export function joinEscaped(pieces: readonly WrittenPiece[]): string {
@@ -158,7 +166,8 @@ export function joinEscaped(pieces: readonly WrittenPiece[]): string {
 			joined += piece.text
 			continue
 		}
-		const text = piece.text.replace(openEnd, '$1$2\\$3')
+		const afterAmpersand = bareAmpersandEnd.test(joined) ? nonJoiner : ''
+		const text = afterAmpersand + piece.text.replace(openEnd, '$1$2\\$3')
 		fromPdf.push({ from: joined.length, to: joined.length + text.length })
 		joined += text
 	}
@@ -176,23 +185,48 @@ const citation = /(?<![\\!^[\]])\[\d+(?:\s*[,–-]\s*\d+)*\](?![([:\]])/
 /** A square bracket to escape, or a whole citation (`citation`) to leave as it is. */
 const bracketOrCitation = new RegExp(`(${citation.source})|[[\\]]`, 'g')
 
+/** U+200C, the zero-width non-joiner: shows nothing, and keeps the PDF's `{` from showing as `{{` (see above). */
+const nonJoiner = '\u200c'
+
+/**
+ * Each gap at a `{` that only zero-width non-joiners fill: right after a `{` followed by another or by the text's
+ * end, and the text's start when a `{` follows. `breakBraces` writes one non-joiner more into each.
+ */
+const braceGap = /^(?=\u200c*\{)|(?<=\{)(?=\u200c*(?:\{|$))/g
+
+/** The same gaps once each `{` is written `\{`, holding the one non-joiner `breakBraces` wrote: what `unescapeQuoted` drops. */
+const writtenBraceGap = /^\u200c(?=\u200c*\\\{)|(?<=\\\{)\u200c(?=\u200c*(?:\\\{|$))/g
+
+/**
+ * Text whose `{` the page can't show beside another `{`: one zero-width non-joiner more between two `{` and at a
+ * `{` on the text's edge (`braceGap`), where words written beside it could put one. One MORE, so a non-joiner of
+ * the PDF's own there is kept, and `unescapeQuoted` gives it back.
+ * @example breakBraces('{{$x}}') === '\u200c{\u200c{$x}}'
+ */
+export const breakBraces = (text: string) => text.replace(braceGap, nonJoiner)
+
+/** An `&` that could start an entity (`&#123;`, `&lbrace;`), which the page would show as the character it names. */
+export const entityStart = /&(?=[#A-Za-z])/g
+
 /**
  * Words from a PDF made safe to write into a note as Markdown: they read as written, and can't embed, link,
  * load, hide, typeset or work anything out. Escapes backslashes, square brackets (and the `!` of an embed) but
  * for a numeric citation's (`[12]`, which stays searchable), backticks, `$`, `{` (so no `{{…}}` is a note
- * variable's), the `=` of an assignment or an equation (so nothing gives a variable a value: `escapeStatements`),
- * `%%`, `~~` (so `~~~` opens no code block, which a plugin may run: Dataview JS, Execute Code), `<` before a tag
- * name, `<%` (Templater's opener, as `<\%`), and `#` before a tag. Its line breaks are `\n`: a lone `\r` is one
- * to Obsidian's editor, and the escapes go by lines as the note variables read them. `unescapeQuoted` undoes it.
+ * variable's, and the page shows none either: `breakBraces`, and `&` before an entity's name as `\&`), the `=`
+ * of an assignment or an equation (so nothing gives a variable a value: `escapeStatements`), `%%`, `~~` (so
+ * `~~~` opens no code block, which a plugin may run: Dataview JS, Execute Code), `<` before a tag name, `<%`
+ * (Templater's opener, as `<\%`), and `#` before a tag. Its line breaks are `\n`: a lone `\r` is one to
+ * Obsidian's editor, and the escapes go by lines as the note variables read them. `unescapeQuoted` undoes it.
  * @example escapeQuoted('see ![](https://x/t.png) [12]') === 'see \\!\\[\\](https://x/t.png) [12]'
  */
 export function escapeQuoted(text: string): string {
-	const escaped = text
+	const escaped = breakBraces(text)
 		.replace(/\r\n?/g, '\n')
 		.replace(/\\/g, '\\\\')
 		.replace(/!(?=\[)/g, '\\!')
 		.replace(bracketOrCitation, (found, cited: string | undefined) => cited ?? `\\${found}`)
 		.replace(/([`${])/g, '\\$1')
+		.replace(entityStart, '\\&')
 		.replace(/%%/g, '\\%\\%')
 		.replace(/~~/g, '\\~\\~')
 		.replace(/<%/g, '<\\%')
@@ -213,11 +247,12 @@ export function noteJson(value: unknown): string {
 
 /**
  * Words `escapeQuoted` escaped, as the PDF has them: for where they're shown as plain text, not read as
- * Markdown (a spreadsheet cell that draws its text as written), so no backslashes show.
+ * Markdown (a spreadsheet cell that draws its text as written), so no backslashes show, and none of the
+ * zero-width non-joiners `breakBraces` wrote either.
  * @example unescapeQuoted(escapeQuoted(words)) === words // when its line breaks are `\n`
  */
 export function unescapeQuoted(text: string): string {
-	return text.replace(/\\([\\!\[\]`$%<#{=~])/g, '$1')
+	return text.replace(writtenBraceGap, '').replace(/\\([\\!\[\]`$%<#{=~&])/g, '$1')
 }
 
 /** Line breaks of every kind and the other control characters (C0, DEL, C1, U+2028/2029), with the spaces around them. */
