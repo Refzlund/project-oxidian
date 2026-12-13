@@ -112,7 +112,19 @@ describe('what calculations read since formulas do', () => {
 		expect(refused('Values 1,5 $x * =')).toBeUndefined()
 	})
 
-	test('a remainder is refused in one reading of the line, however many `%` it holds (rule 3)', () => {
+	test('a calculation never starts inside a time, straight after a digit and `:` (as rule 16 for `1,5`)', () => {
+		// It answered 30.5, 31, 46 and 5: the part of the time after its `:`.
+		expect(expr('12:30 ½ =')).toBe('½')
+		expect(expr('12:30 + 1 =')).toBeNull()
+		expect(expr('12:30:45 + 1 =')).toBeNull()
+		expect(expr('Ratio 3:4 + 1 =')).toBeNull()
+		// After a word and `:`, or a `:` and a space, it starts as before; and a time with its zone is one value.
+		expect(expr('Time: 3 + 4 =')).toBe('3 + 4')
+		expect(expr('At 12:30 the total was 2 + 2 =')).toBe('2 + 2')
+		expect(expr('15:00 CET in PST =')).toBe('15:00 CET in PST')
+	})
+
+		test('a remainder is refused in one reading of the line, however many `%` it holds (rule 3)', () => {
 		expect(findQuery('$a%3 + 1 =')?.refused).toBe('% is a percentage (50% is 0.5). For the remainder, write MOD($a, 3)')
 		expect(findQuery('10 % 3 % 2 =')?.refused).toStartWith('% is a percentage (50% is 0.5). For the remainder, write MOD(')
 		// Prose with a `%` in it is no refusal.

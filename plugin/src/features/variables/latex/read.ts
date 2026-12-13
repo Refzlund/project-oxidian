@@ -359,7 +359,7 @@ class LatexReader {
 
 	/** A factor and what follows it: `^`, `!`, `\%`. */
 	private power(): Node {
-		let node = this.primary()
+		let node = this.mixedNumber(this.primary())
 		// The power just read on this factor, if the last thing read was one: a second `^` straight after it is TeX's
 		// "double superscript" (One maths language, rule 17), which TeX refuses rather than guess a meaning.
 		let powered: Node | null = null
@@ -509,6 +509,50 @@ class LatexReader {
 		if (name === '$') throw new LatexError('\\$ needs a variable name after it, as in \\$budget')
 		if (name === '%') throw new LatexError('A percentage needs a number before it, as in 20\\%')
 		throw new LatexError(`\\${name} isn't calculated`)
+	}
+
+	/**
+	 * A whole number just read, and the fraction of whole numbers written straight after it, as one mixed number:
+	 * `1\frac{1}{2}` is 1½, as it is drawn and as `1½` reads. Multiplying is written with an operator
+	 * (`1 \cdot \frac12`), or with a letter or bracket between; a fraction of anything else multiplies
+	 * (`2\frac{x}{3}`). The number as it was for anything else.
+	 * @param node - the factor just read
+	 */
+	private mixedNumber(node: Node): Node {
+		const written = this.tokens[this.at - 1]
+		const whole = node.type === 'number' && written?.kind === 'number' && /^\d+$/.test(written.text)
+		if (!whole || !this.wholeFractionAhead()) return node
+		const fraction = this.fraction(this.next())
+		return { type: 'binary', op: '+', left: node, right: fraction, start: node.start, end: fraction.end }
+	}
+
+	/**
+	 * Whether a `\frac` (or `\tfrac`, `\dfrac`, `\cfrac`) comes next whose numerator and denominator are both whole
+	 * numbers, as LaTeX takes its arguments: `\frac{1}{2}`, `\frac12`, `\frac1{2}`. Reads nothing.
+	 */
+	private wholeFractionAhead(): boolean {
+		const command = this.peek()
+		if (command?.kind !== 'command' || !fractionCommands.has(command.name)) return false
+		let index = this.at + 1
+		// The digits of a number token the numerator took only the first of (`\frac12`), for the denominator.
+		let rest = ''
+		const wholeArgument = (): boolean => {
+			if (rest) {
+				rest = rest.slice(1)
+				return true
+			}
+			const token = this.tokens[index]
+			if (this.isSymbol(token, '{')) {
+				const group = this.groupText(index)
+				index = group.next
+				return /^\s*\d+\s*$/.test(group.text)
+			}
+			if (token?.kind !== 'number' || !/^\d+$/.test(token.text)) return false
+			index++
+			rest = token.text.slice(1)
+			return true
+		}
+		return wholeArgument() && wholeArgument()
 	}
 
 	/** `\frac{a}{b}` (and `\frac12`); `\frac{d}{dx}` is a derivative. */

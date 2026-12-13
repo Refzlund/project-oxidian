@@ -779,6 +779,15 @@ function refusalReplaces(old: Item | null | undefined, now: Item): boolean {
 	return old.start > now.start && /\d,$/.test(lead) && nowExpression.endsWith(oldExpression)
 }
 
+/**
+ * Whether the old copy's calculation started inside a time, straight after a digit and `:` (`12:30 + 1 =` answered
+ * `30 + 1`), where no calculation starts now: the same idea as rule 16's `1,5 + 1`.
+ * @param start - where the old calculation started in `text`, if there was one
+ */
+function startedInsideTime(text: string, start: number | undefined): boolean {
+	return start !== undefined && text[start - 1] === ':' && /\d/.test(text[start - 2] ?? '')
+}
+
 /** `refusalReplaces` for a line's calculation found, old and new (`findQuery`'s matches); false when the new one isn't refused. */
 function refusalExplains(old: ReturnType<typeof oldFindQuery>, now: ReturnType<typeof findQuery>): boolean {
 	if (!now?.refused) return false
@@ -848,8 +857,12 @@ function itemText(item: Item): string[] {
 	return [item.expression, item.left, item.right, item.raw].filter((text): text is string => text !== undefined)
 }
 
-/** Every difference between two runs of one note that the new notation doesn't explain, described. */
-function noteDifferences(before: NoteRun, after: NoteRun): string[] {
+/**
+ * Every difference between two runs of one note that the new notation doesn't explain, described.
+ * @param note - the note's text, for a difference only its characters explain (a calculation inside a time); without
+ *   it none is explained so
+ */
+function noteDifferences(before: NoteRun, after: NoteRun, note = ''): string[] {
 	const problems: string[] = []
 	const kinds = ['assignments', 'equations', 'queries', 'references'] as const
 	for (const kind of kinds) {
@@ -887,6 +900,8 @@ function noteDifferences(before: NoteRun, after: NoteRun): string[] {
 			// The old copy's prose check (`readsProse`) doesn't look inside an `==` equation, so it took
 			// `=DSOLVE(D($y, $t) == B1 * $y, …)` for a formula; a note has no cells, and now it is prose.
 			if (was && !is && itemText(was).some(formulaHidesProseInEquation)) continue
+			// No calculation starts inside a time now (`12:30 + 1 =` answered `30 + 1`).
+			if (kind === 'queries' && was && startedInsideTime(note, was.start)) continue
 			// A lone value asks nothing now, with a `=` before it or ` =` after (`={1, 2}`, `=#N/A`: rule 24).
 			if (kind === 'queries' && was && !is && itemText(was).some(asksNothing)) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)
@@ -1097,7 +1112,7 @@ describe('the old note parser against the new one', () => {
 			// expression, or a side of the equation. Or the one language refuses it, saying why (`10 % 3`,
 			// `1,5 + 1`: rules 3 and 16): a calculation found and refused, an old expression a remainder.
 			const explainedParts = [
-				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression) || refusalExplains(before[0], query),
+				Bun.deepEquals(before[0], query, true) || holdsNewText(query?.expression) || refusalExplains(before[0], query) || startedInsideTime(line, before[0]?.expressionStart),
 				Bun.deepEquals(before[1], assigned, true) || holdsNewText(assigned) || refusedRemainder(before[1]),
 				Bun.deepEquals(before[2], equation, true) || holdsNewText(equation?.left) || holdsNewText(equation?.right)
 			]
@@ -1173,7 +1188,7 @@ describe('the old note parser against the new one', () => {
 				const found = scan(note)
 				return [found, evaluateNote(found, context)] as const
 			})
-			const problems = noteDifferences({ scan: oldFound, evaluation: oldValues }, { scan: found, evaluation: values })
+			const problems = noteDifferences({ scan: oldFound, evaluation: oldValues }, { scan: found, evaluation: values }, note)
 			if (problems.length) differ.push({ note: note.slice(0, 300), problems: problems.slice(0, 3) })
 			else if (!Bun.deepEquals(oldFound, found, true)) explainedNotes++
 			if (differ.length >= 5) break
