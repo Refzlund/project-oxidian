@@ -12,7 +12,6 @@
 import { formatCell } from './address'
 import { cellMap } from './edit'
 import { effectiveFormat, shownValue } from './display'
-import { keptAsText as isKeptAsText } from './engine/input'
 import type { Workbook } from './engine/workbook'
 import { valuesSection, writeSheetNote, type DisplayText } from './format'
 import { isBusy, type CellData, type Spreadsheet } from './model'
@@ -36,13 +35,9 @@ export function displayText(spreadsheet: Spreadsheet, workbook: Workbook): Displ
 
 /** The values section for a spreadsheet, as its workbook calculates it. */
 export function sheetValuesSection(spreadsheet: Spreadsheet, workbook: Workbook): string {
-	// (A cell kept as text, a quote from a PDF among them, is written escaped as words: `escapeTextCell`.)
-	const inputs = new Map<string, Map<string, CellData>>()
-	const keptAsText = (sheetId: string, row: number, col: number) => {
-		let cells = inputs.get(sheetId)
-		if (!cells) inputs.set(sheetId, (cells = cellMap(spreadsheet, sheetId)))
-		return isKeptAsText(cells.get(formatCell({ row, col }))?.input)
-	}
+	// (A cell kept as text, a quote from a PDF among them, and a formula passing such text on, are written
+	// escaped as words: `escapeTextCell`, `Workbook.readsKeptText`.)
+	const keptAsText = (sheetId: string, row: number, col: number) => workbook.readsKeptText(sheetId, row, col)
 	return valuesSection(spreadsheet, displayText(spreadsheet, workbook), (sheetId) => workbook.usedRange(sheetId), { keptAsText })
 }
 

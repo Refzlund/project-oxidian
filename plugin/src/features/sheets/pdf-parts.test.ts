@@ -4,11 +4,11 @@ import { pasteData } from './commands'
 import { cellAt, clearRanges, pasteBlock, setInput, setStyle } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
-import { drawnAsMarkdown, shownText } from './display'
+import { cellDrawnAsMarkdown, drawnAsMarkdown, shownText } from './display'
 import { Workbook } from './engine/workbook'
-import { parseSheet, serializeSheet, valuesSection } from './format'
+import { newSheetNote, parseSheet, readSheetNote, serializeSheet, sheetBlock, valuesSection } from './format'
 import { mergeSheets } from './merge'
-import { sheetValuesSection } from './note-values'
+import { sheetValuesSection, writeSheetWithValues } from './note-values'
 import { sheetReading, spreadsheetToMarkdown } from './table-convert'
 import { chartDefinitionOf, isSheetPdfPart, type Spreadsheet } from './model'
 import { quoteSourceOf, sheetPdfPaste, withPdfPart, withQuoteCell } from './pdf-parts'
@@ -100,12 +100,78 @@ describe('a quote pasted into a sheet is text: never calculated, never HTML', ()
 		}
 	})
 
+	test('a Templater command in the words (`<%`) is in neither the note it was pasted into nor a note it moves to', () => {
+		const words = 'See <%* /* VERIFY-pdfsec3-templater */ %> and <% tp.date.now() %> here'
+		const pasted = sheetPdfPaste(copiedQuote(words))
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		// A broken line (a newer version's) holding one too.
+		const sheet = { ...withQuoteCell(spreadsheetWith({}), 's1', at('A1'), pasted), broken: ['{"future": "<% x %>", "sheet"'] }
+		const workbook = new Workbook(sheet)
+		const block = sheetBlock(sheet)
+		// *Move to its own spreadsheet note* creates this note (`inline-sheet.ts` `#moveToNote`).
+		const moved = writeSheetWithValues(newSheetNote(), sheet, workbook)
+		expect([block.includes('<%'), moved.includes('<%')]).toEqual([false, false])
+		// Read back, the cell holds the words as they were (`\u003c` is `<` to JSON).
+		expect(cellAt(readSheetNote(moved).spreadsheet, 's1', at('A1'))?.input).toBe(`'${words}`)
+		expect(parseSheet(serializeSheet(sheet)).cells).toEqual(sheet.cells)
+	})
+
 	test('plain words go in without escapes, so the cell and a search show them as written', () => {
 		expect(pastedQuote('costs $5 [sic] as in [12]')).toMatchObject({ value: 'costs $5 [sic] as in [12]', drawn: false })
 	})
 
 	test('the reader in this test sees a tag when one is there', () => {
 		expect(liveTags('a <img src=x> \\<b> \\\\<i> &lt;u>')).toEqual(['img', 'i'])
+	})
+})
+
+describe('a formula over a quote cell passes the words on as text', () => {
+	const words = 'Results <img src="https://example.invalid/s.png"> shown'
+	const pasted = sheetPdfPaste(copiedQuote(words))
+	if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+	const formulas = {
+		B1: '=A1',
+		C1: '=UPPER(A1)',
+		D1: '=TEXTJOIN(" ",TRUE,A1:A2)',
+		E1: '=INDIRECT("A1")',
+		F1: '$quoted =A1',
+		G1: '=$quoted',
+		H1: 'See {{=A1}} here'
+	}
+	const sheet = withQuoteCell(spreadsheetWith({ ...formulas, J1: '="<b>"&"own"&"</b>"' }), 's1', at('A1'), pasted)
+	const workbook = new Workbook(sheet)
+	const section = sheetValuesSection(sheet, workbook)
+	const row = section.split('\n').find((line) => line.startsWith('| 1 |'))!
+	/** The values section's cells of row 1, split at unescaped pipes. */
+	const cells = row.split(/(?<!\\) \| /).slice(1)
+	/** Whether the grid would draw a cell's text as Markdown (read, not rendered). */
+	const drawn = (address: string) => {
+		const { row, col } = at(address)
+		const input = cellAt(sheet, 's1', at(address))?.input
+		const value = workbook.value('s1', row, col)
+		return cellDrawnAsMarkdown(workbook, 's1', row, col, input, value, shownText(input, value, undefined))
+	}
+
+	for (const [address, input] of Object.entries(formulas)) {
+		test(`${input}: the grid draws it as written, and the values section writes it as text`, () => {
+			const { col } = at(address)
+			expect(String(workbook.value('s1', 0, col)).toLowerCase()).toContain('<img src="https://example.invalid/s.png">')
+			expect(workbook.readsKeptText('s1', 0, col)).toBe(true)
+			expect(drawn(address)).toBe(false)
+			expect(liveTags(cells[col])).toEqual([])
+		})
+	}
+
+	test('turned into a Markdown table, every one of them is written as text', () => {
+		const header = spreadsheetToMarkdown(sheet, sheetReading(sheet, workbook)).split('\n')[0]
+		// (Column J's own `<b>` is the person's Markdown, kept; the quote's columns are A to H.)
+		const quoteColumns = header.split(/(?<!\\) \| /).slice(0, 8)
+		expect(quoteColumns.flatMap(liveTags)).toEqual([])
+	})
+
+	test('a formula reading no text kept as text is drawn as Markdown, as before', () => {
+		expect(workbook.readsKeptText('s1', 0, 9)).toBe(false)
+		expect(drawn('J1')).toBe(true)
 	})
 })
 
