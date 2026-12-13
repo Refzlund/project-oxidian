@@ -33,13 +33,14 @@ import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey } from './keys'
 import { KeyCapture } from './keys-capture'
+import { LineBoxes } from './line-snap'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
 import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
-import { loadMemory, onModeChosen, pageMode, saveMemory, type PdfViewMemory } from './view-memory'
+import { loadMemory, onModeChosen, pageMode, pageTurnsFor, saveMemory, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
 
 /*
@@ -130,6 +131,8 @@ export class PdfEditor extends Component {
 	#host: DrawingHost
 	#highlighter: Highlighter
 	#textHover: TextHover
+	/** The pages' text lines, read ahead for highlighter strokes to snap to (`line-snap.ts`). */
+	#lines = new LineBoxes()
 	#opened = new OpenedRef()
 	#context: PdfViewContext
 	/** Counts loads, so a slow one that's been overtaken drops its result. */
@@ -197,7 +200,8 @@ export class PdfEditor extends Component {
 				void this.#controls.paper
 				return opened()?.layer.paperAt(x, y) ?? null
 			},
-			created: (el) => this.#bridge.created(opened(), el),
+			// (A highlighter stroke held straight over a line of text snaps to it first, unless turned off.)
+			created: (el) => this.#bridge.created(opened(), this.plugin.settings.data.pdf.snapToLines ? this.#lines.snap(opened(), el) : el),
 			attachTargets: () => {
 				// (Read so arrows are routed again when the pages move or the highlights change.)
 				void this.#controls.paper
@@ -226,7 +230,7 @@ export class PdfEditor extends Component {
 			session: this.#session,
 			pagesChanged: () => this.#controls.paper++,
 			coversChanged: (has) => (this.#controls.hasCovers = has),
-			layoutOptions: () => ({ rotation: this.#rotation(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite(), only: embed?.pages }),
+			layoutOptions: () => ({ rotation: this.#turns(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite(), only: embed?.pages }),
 			deviceRoom: () => this.#memory?.roomToWrite,
 			refused: (why) => {
 				if (why === 'measuring') new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
@@ -363,6 +367,8 @@ export class PdfEditor extends Component {
 		this.#keys.listen(this)
 		this.#highlighter.listen(this, this.#keys, this.#pointer)
 		this.#textHover.listen(this)
+		// A highlighter press reads its page's text lines, so the stroke can snap to one when it ends.
+		this.registerDomEvent(this.#editor, 'pointerdown', (e) => this.#readLinesAt(e), { capture: true })
 		this.registerDomEvent(window, 'blur', () => this.#opened.current?.layer.setUncovered(this.#controls.uncovered))
 		if (embed) this.#keepToItself()
 		this.#detachExtensions = attachView(this.#context)
@@ -673,6 +679,15 @@ export class PdfEditor extends Component {
 		this.contentEl.toggleClass('is-read-only', waiting)
 	}
 
+	/** Reads the text lines of the page under a highlighter press (`line-snap.ts`), once per page. */
+	#readLinesAt(e: PointerEvent): void {
+		const opened = this.#opened.current
+		if (!opened || this.#session.activeTool !== 'highlighter' || !this.plugin.settings.data.pdf.snapToLines) return
+		const world = this.#nav.worldAt(e.clientX, e.clientY)
+		const at = world ? this.#pageAt(world) : null
+		if (at) this.#lines.warm(opened, at.page)
+	}
+
 	/* ── An embed's editor ───────────────────────────────────────────────── */
 
 	/**
@@ -732,10 +747,18 @@ export class PdfEditor extends Component {
 		return this.#memory?.layout ?? this.plugin.settings.data.pdf.layout
 	}
 
-	/** The view's turn; none in an embed, as its picture has none. */
+	/** The view's turn of every page; none in an embed, as its picture has none. */
 	#rotation(): number {
 		if (this.options.embed) return 0
 		return this.#memory?.rotation ?? 0
+	}
+
+	/**
+	 * Each page's turn as shown (index 0 = page 1): every page's, and its own (`view-memory.ts`). None in an
+	 * embed, as for the view's turn: its picture shows the pages upright, so editing it in place mustn't turn them.
+	 */
+	#turns(): number[] {
+		return pageTurnsFor(this.options.embed ? null : this.#memory, this.#opened.current?.geometries.length ?? 0)
 	}
 
 	/** *Room to write*: the companion note's, else this device's until the PDF has a note. */
@@ -769,10 +792,10 @@ export class PdfEditor extends Component {
 	#layout(measured = true): void {
 		const opened = this.#opened.current
 		if (!opened) return
-		const rotation = this.#rotation()
+		const turns = this.#turns()
 		if (this.#sidebar) {
-			this.#sidebar.source.aspects = opened.geometries.map((g) => {
-				const { w, h } = displaySize(g, rotation)
+			this.#sidebar.source.aspects = opened.geometries.map((g, i) => {
+				const { w, h } = displaySize(g, turns[i] ?? 0)
 				return h / w
 			})
 			this.#sidebar.source.look++
@@ -946,6 +969,16 @@ export class PdfEditor extends Component {
 			setRoom: (room) => this.#setRoom(room),
 			turn: (by) => {
 				this.#set({ rotation: (((this.#rotation() + by) % 360) + 360) % 360 })
+				relayout()
+			},
+			page: () => this.#controls.page,
+			turnPage: (by) => {
+				this.#set({ pageTurns: turnedPage(this.#memory?.pageTurns, this.#controls.page, by) })
+				relayout()
+			},
+			turned: () => this.#rotation() !== 0 || !!this.#memory?.pageTurns,
+			turnUpright: () => {
+				this.#set({ rotation: 0, pageTurns: undefined })
 				relayout()
 			},
 			openOriginal: () => this.options.openOriginal?.(),

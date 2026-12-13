@@ -128,6 +128,10 @@
 		<Toggle label="Bookmarks in Obsidian's Bookmarks" checked={pdf.coreBookmarks} onchange={(v) => setPdf('coreBookmarks', v)} />
 	</SettingItem>
 
+	<SettingItem name="Snap the highlighter to text lines" description="A highlighter stroke held roughly straight over a line of text becomes straight, as tall as the line, when you lift the pen.">
+		<Toggle label="Snap the highlighter to text lines" checked={pdf.snapToLines} onchange={(v) => setPdf('snapToLines', v)} />
+	</SettingItem>
+
 	<SettingItem name="Quotes" heading />
 
 	<SettingItem

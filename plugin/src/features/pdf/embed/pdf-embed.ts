@@ -2,13 +2,14 @@ import { EditorView } from '@codemirror/view'
 import { Component, Menu, Notice, setIcon, type TFile } from 'obsidian'
 import type { EmbedContext } from '../../../shared/embeds'
 import { parseTarget } from '../core/link'
-import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget } from '../core/types'
+import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget, type UserRect } from '../core/types'
+import { matchRects, pageText, selectionRange } from '../render/page-text'
 import { readGeometries, PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
 import { displaySize } from '../core/coords'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
-import { embedPlan, layerNames, locateEmbed, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPlan } from './plan'
+import { centredScroll, embedPlan, layerNames, locateEmbed, passageBoxes, percentOf, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPassage, type EmbedPlan } from './plan'
 import { sectionHint } from './section-tags'
 import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 
@@ -21,7 +22,9 @@ import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 	- a region (`#page=3&rect=…`): exactly that part of the page, at its actual size (or `|N` wide), sharp;
 	- one page (`#page=3`): the page, as wide as the note (or `|N`);
 	- a range or list (`#page=3-5`, `#page=3,5,9-11`) or the whole PDF: a box scrolling through its pages,
-	  `&height=` tall or one page tall, drawing only the pages near its view.
+	  `&height=` tall or one page tall, drawing only the pages near its view;
+	- a passage (`#…&id=`, `#page=3&selection=`): its page with the passage marked, and in a hover preview
+	  scrolled to it (`plan.ts` `embedPlan`).
 	Annotations are drawn over the pages by layer (`&annotations=`, else the `embedLayers` setting for the embed's kind), follow the
 	companion note live, and the right-click menu switches layers by rewriting the link in the note.
 
@@ -151,12 +154,12 @@ export class PdfEmbed extends Component {
 		const size = /^\s*(\d+)(?:\s*x\s*\d+)?\s*$/.exec(this.containerEl.getAttribute('alt') ?? '')
 		const width = Number(this.containerEl.getAttribute('width')) || (size ? Number(size[1]) : 0)
 		this.#box.style.width = width > 0 ? `${width}px` : ''
-		const plan = embedPlan(this.#target, opened.doc.numPages)
+		const plan = embedPlan(this.#target, opened.doc.numPages, this.#annotations)
 		this.#plan = plan
 		this.#say(null)
 		if (plan.kind === 'region') void this.#showOne(plan.page, plan.rect, true)
 		else if (!plan.pages.length) this.#say(`This PDF has ${opened.doc.numPages} pages: the page this embed shows isn’t in it.`)
-		else if (!plan.scroll) void this.#showOne(plan.pages[0], null, false)
+		else if (!plan.scroll) void this.#showOne(plan.pages[0], null, false).then(() => plan.passage && this.#markPassage(plan.passage))
 		else this.#showPages(plan.pages)
 	}
 
@@ -343,6 +346,47 @@ export class PdfEmbed extends Component {
 		for (const index of this.#pictures.keys()) this.#drawMarks(index, plan.kind === 'region' ? plan.page : plan.pages[index])
 	}
 
+	/**
+	 * Marks a passage on the one page shown, and in a hover preview scrolls it to the middle of the preview
+	 * (an embed in a note is left where the note has it).
+	 */
+	async #markPassage(passage: EmbedPassage): Promise<void> {
+		const picture = this.#pictures.get(0)
+		const geometry = picture?.geometry
+		const shown = picture?.box
+		if (!picture || !geometry || !shown) return
+		const rects = 'selection' in passage ? await this.#selectionRects(passage.page, passage.selection) : null
+		if (this.#pictures.get(0) !== picture) return
+		const marks = passageBoxes(passage, geometry, rects).map((box) => {
+			const at = percentOf(box, shown)
+			const mark = picture.el.createDiv({ cls: 'oxidian-pdf-embed-passage' })
+			Object.assign(mark.style, { left: `${at.left}%`, top: `${at.top}%`, width: `${at.width}%`, height: `${at.height}%` })
+			return mark
+		})
+		const popover = this.containerEl.closest('.hover-popover')
+		if (!popover || !marks.length) return
+		// (Obsidian gives the preview its height only after showing it, so until then nothing scrolls: tried again
+		// for three seconds. Once scrolled, it's the person's to scroll.)
+		const scroll = (tries: number) => {
+			if (!this.#alive || scrollToMark(marks[0], popover) || tries <= 0) return
+			window.setTimeout(() => scroll(tries - 1), 100)
+		}
+		scroll(30)
+	}
+
+	/** The rectangles Obsidian's `selection=` names on a page (user space); none when its text can't be read. */
+	async #selectionRects(page: number, selection: [number, number, number, number]): Promise<UserRect[]> {
+		try {
+			const text = pageText(await (await this.#opened!.doc.getPage(page)).getTextContent())
+			const range = selectionRange(text, selection)
+			return range ? matchRects(text, range.start, range.end) : []
+		} catch (error) {
+			// (Recovered: the page shows without the passage marked.)
+			console.error(`[Oxidian] PDFs: page ${page} of ${this.file.path} could not be read to mark the passage`, error)
+			return []
+		}
+	}
+
 	/** Says why nothing (or not everything) is shown; null hides the message. */
 	#say(text: string | null, action?: [string, () => void]): void {
 		this.#status.replaceChildren()
@@ -471,4 +515,20 @@ export class PdfEmbed extends Component {
 		}
 		return sectionHint(this.containerEl)
 	}
+}
+
+/**
+ * Scrolls the nearest scrolling box between a mark and its hover preview so the mark is in its middle.
+ * @returns whether there was one to scroll
+ */
+function scrollToMark(mark: HTMLElement, popover: Element): boolean {
+	for (let el = mark.parentElement; el && el !== popover.parentElement; el = el.parentElement) {
+		const overflow = el.ownerDocument.defaultView?.getComputedStyle(el).overflowY
+		if (el.scrollHeight <= el.clientHeight + 1 || (overflow !== 'auto' && overflow !== 'scroll')) continue
+		const view = el.getBoundingClientRect()
+		const at = mark.getBoundingClientRect()
+		el.scrollTop = centredScroll(el.scrollTop, { top: view.top, height: view.height }, { top: at.top, height: at.height })
+		return true
+	}
+	return false
 }

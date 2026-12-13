@@ -5943,6 +5943,20 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	max-width: 100%;
 }
 
+/* In a hover preview, a page taller than the preview scrolls; a link to a passage scrolls to it (`pdf-embed.ts`). */
+.hover-popover .oxidian-pdf-embed {
+	overflow-y: auto;
+}
+
+/* A link's passage (`id=`, `selection=`) on the page its embed or hover preview shows. */
+.oxidian-pdf-embed-passage {
+	position: absolute;
+	border-radius: 2px;
+	outline: 2px solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+	pointer-events: none;
+}
+
 .oxidian-pdf-embed-single {
 	max-width: 100%;
 	border-radius: var(--radius-s);

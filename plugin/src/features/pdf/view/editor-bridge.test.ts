@@ -193,6 +193,43 @@ test('while the pages’ sizes are still being read, a change is taken back, not
 	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['n1'])
 })
 
+test('a page turned on its own: only its slot changes shape, and its matrix turns', () => {
+	const sizes = arrange([letter, letter, letter], [0, 90, 0], { mode: 'column' }, []).slots.map((s) => [s.page.w, s.page.h])
+	expect(sizes).toEqual([
+		[612, 792],
+		[792, 612],
+		[612, 792]
+	])
+	// One turn for every page still reads as before.
+	expect(arrange([letter, letter], 90, { mode: 'column' }, []).slots.map((s) => s.page.w)).toEqual([792, 792])
+})
+
+test('turning one page upside down keeps every slot, and still turns it: its matrix and the page layer follow', () => {
+	const editor = fakeEditor()
+	let turns: number[] = [0, 0]
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: turns, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(2, [stroke('s2', 2, 100, 700)])
+	const laid: number[][] = []
+	;(opened.layer as unknown as { setLayout(slots: unknown, rotations: number[]): void }).setLayout = (_slots, rotations) => laid.push([...rotations])
+	bridge.layout(opened)
+	const slotsBefore = opened.arrangement.slots.map((s) => ({ ...s.page }))
+	const [before] = editor.elements
+
+	turns = [0, 180]
+	bridge.layout(opened, false)
+	expect(opened.arrangement.slots.map((s) => s.page)).toEqual(slotsBefore)
+	expect(opened.turns).toEqual([0, 180])
+	expect(opened.rotation).toBeUndefined()
+	expect(laid.at(-1)).toEqual([0, 180])
+	// The stroke turned with its page: its box, 100 pt in from the left and 82 down from the top (its top edge;
+	// its stored top is user y 710), is now 100 in from the right and 82 up from the bottom.
+	const slot = opened.arrangement.slots[1].page
+	const [after] = editor.elements
+	expect({ left: before.x - slot.x, top: before.y - slot.y }).toEqual({ left: 100, top: 82 })
+	expect(after).not.toBe(before)
+	expect({ right: slot.x + slot.w - (after.x + after.w), bottom: slot.y + slot.h - (after.y + after.h) }).toEqual({ right: 100, bottom: 82 })
+})
+
 test('an embed’s pages only: the editor gets their ink alone, and a change on another page keeps its undo history', () => {
 	const editor = fakeEditor()
 	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
@@ -209,5 +246,17 @@ test('an embed’s pages only: the editor gets their ink alone, and a change on 
 	bridge.storeChanged(opened)
 	expect(editor.given).toBe(1)
 	expect(editor.history.canUndo).toBe(true)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+})
+
+test('pages turned on their own and an embed’s pages only: the shown page turns, the hidden ones stay hidden', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: [0, 90, 0], mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
+	bridge.layout(opened)
+	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])
+	expect(opened.turns).toEqual([0, 90, 0])
+	const shown = opened.arrangement.slots[1].page
+	expect([shown.w, shown.h]).toEqual([792, 612])
 	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
 })
