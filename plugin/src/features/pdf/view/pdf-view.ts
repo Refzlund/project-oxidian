@@ -1,4 +1,4 @@
-import { Component, FileView, MarkdownRenderer, Menu, Notice, Platform, Scope, setIcon, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { FileView, Menu, Notice, Platform, Scope, setIcon, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import type OxidianPlugin from '../../../main'
 import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
@@ -6,9 +6,11 @@ import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import { mountDrawing } from '../../drawings/mount'
+import { renderDrawingText } from '../../drawings/text'
+import type { VariablesService } from '../../variables/service'
 import { DrawingSession, drawingOptions, registerShortcuts, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
-import { pdfPathForCompanion } from '../core/companion'
+import { companionPathFor, pdfPathForCompanion } from '../core/companion'
 import { displaySize, rectToDisplay, toUser, type DisplayBox, type DisplayPoint } from '../core/coords'
 import { parseTarget } from '../core/link'
 import type { UserRect } from '../core/types'
@@ -109,10 +111,12 @@ export class PdfView extends FileView implements FallbackView {
 	#saidReadOnly = false
 	#sidebarEl: HTMLElement
 
+	/** @param service - the Variables feature's: the values text boxes show (`#renderText`) */
 	constructor(
 		leaf: WorkspaceLeaf,
 		private plugin: OxidianPlugin,
-		private modes: PdfViewModes
+		private modes: PdfViewModes,
+		private service: VariablesService
 	) {
 		super(leaf)
 		const view = this
@@ -147,7 +151,7 @@ export class PdfView extends FileView implements FallbackView {
 			}
 		}
 		const host: DrawingHost = {
-			renderText: (el, text) => this.#renderText(el, text),
+			renderText: (el, text, id) => this.#renderText(el, text, id),
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 			loadView: () => this.#nav.savedView(),
 			saveView: (saved) => this.#nav.remember(saved),
@@ -842,12 +846,15 @@ export class PdfView extends FileView implements FallbackView {
 
 	/* ── The editor's host ───────────────────────────────────────────────── */
 
-	/** A text box's Markdown, rendered as in notes. */
-	#renderText(el: HTMLElement, text: string): () => void {
-		const component = new Component()
-		component.load()
-		MarkdownRenderer.render(this.app, text, el, this.file?.path ?? '', component).catch((error: unknown) => console.error('[Oxidian] PDFs: a text box could not be shown', error))
-		return () => component.unload()
+	/**
+	 * A text box's Markdown, rendered as in notes, with its `{{variables}}` and answers (`session.values`, kept by
+	 * `text-values/extension.ts`). Its note is the companion note: links resolve from it, `{{prop}}` reads its
+	 * properties. Returns the cleanup, which removes what it drew (the editor draws a text again into the same
+	 * element whenever the text or its values change).
+	 */
+	#renderText(el: HTMLElement, text: string, id: string): () => void {
+		const source = this.#opened.current?.store.path ?? (this.file ? companionPathFor(this.file.path) : '')
+		return renderDrawingText(this.app, this.plugin, this.service, el, text, id, source, this.#session.values)
 	}
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */

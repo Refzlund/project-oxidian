@@ -50,7 +50,7 @@ export default class OxidianPlugin extends Plugin {
 		registerPlots(this, variables)
 		registerMathsEditor(this)
 		registerSheets(this, variables)
-		registerPdf(this)
+		registerPdf(this, variables)
 		registerAutoScroll(this)
 		this.sync = registerSync(this)
 		this.updates = registerUpdates(this)

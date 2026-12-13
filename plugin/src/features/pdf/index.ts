@@ -17,14 +17,17 @@ import { selectionItemsExtension } from './view/selection-items'
 import { snippetsExtension } from './view/snippets-wiring'
 import { registerPdfTools } from './tools/register'
 import { registerToolViewActions, toolsExtension } from './view/tools-wiring'
+import { textValuesExtension } from './text-values/extension'
+import type { VariablesService } from '../variables/service'
 import { registerMemoryStore } from './view/view-memory'
 
 /**
  * PDFs (the PDFs epic): `.pdf` files open in Oxidian's PDF view, the drawing editor over the pages, while
  * `pdf.enabled` is on; otherwise, and per pane on request, in Obsidian's own viewer. Annotations live in each
  * PDF's companion note (`store/`), which follows its PDF, is hidden in the file explorer, and opens as its PDF.
+ * @param variables - the Variables feature's service: text boxes on PDFs show `{{variables}}` as drawings do
  */
-export function registerPdf(plugin: OxidianPlugin): void {
+export function registerPdf(plugin: OxidianPlugin, variables: VariablesService): void {
 	const { app } = plugin
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
@@ -35,6 +38,8 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	plugin.register(registerPdfViewExtension(quotesExtension))
 	plugin.register(registerPdfViewExtension(formsExtension))
+	// `{{variables}}` and answers in text boxes, read in the companion note (`text-values/note.ts`).
+	plugin.register(registerPdfViewExtension(textValuesExtension(variables)))
 	// The *Region* pointer tool (copy an embed of a dragged region or a picture, save a picture) and Ctrl/Cmd+Shift+C.
 	plugin.register(registerPdfViewExtension(regionExtension))
 	// The custom *Link and quote formats* follow the setting (registered again under the same id when it changes).
@@ -62,7 +67,7 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
 	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
 	let modes: KindModes | null = null
-	plugin.registerView(pdfViewType, (leaf) => new PdfView(leaf, plugin, { openOriginal: (l) => modes?.openOriginal(l) }))
+	plugin.registerView(pdfViewType, (leaf) => new PdfView(leaf, plugin, { openOriginal: (l) => modes?.openOriginal(l) }, variables))
 	modes = registerNoteKind(plugin, {
 		viewType: pdfViewType,
 		label: 'PDF',
