@@ -19,7 +19,7 @@ import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type Device
 import { EditorBindings } from './editor-binding'
 import { hasJoinPage, parseInvite, parseSetupLink, inviteLink, phonePairLink, shareLink } from './invite'
 import { joinWith, runJoinFile, tidyJoinFile, type JoinFilePorts } from './join-file'
-import { personNoticeText } from './notice-text'
+import { personNoticeText, startedOverText } from './notice-text'
 import { peopleList, type PeopleList } from './people-rows'
 import { IndexedDbStore } from './local-store'
 import { HistoryModal, NoteHistoryModal } from './history'
@@ -165,21 +165,25 @@ export class SyncController {
 
 	/**
 	 * Starts syncing, when this device has joined a vault.
+	 * @param takeFrom - a database this device shared with another one (moving to its own): its choices and the
+	 *   records this folder proves are taken from it (`Ports.adoptFrom`); it is only read
 	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
 	 */
-	async start(): Promise<void> {
+	async start(takeFrom?: string): Promise<void> {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
 		const settings = this.plugin.settings.data.sync
 		this.store = this.databases.open(storeOf(state))
+		const shared = takeFrom ? this.databases.open(takeFrom) : null
 		const engine = new SyncEngine({
 			...engineOptions(state, settings, app.vault.configDir),
 			fs: new ObsidianVaultFs(app),
 			store: this.store,
 			keys: keysFrom(state.keys),
 			fetch: (input, init) => fetch(input, init),
-			socket: (url) => new WebSocket(url) as unknown as SocketLike
+			socket: (url) => new WebSocket(url) as unknown as SocketLike,
+			...(shared ? { adoptFrom: shared } : {})
 		})
 		this.engine = engine
 		const pluginSync = new PluginSync(app, this.plugin.manifest.id, () => engine.progress.state === 'syncing', {
@@ -248,16 +252,16 @@ export class SyncController {
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
 			engine.on('note-created', () => void this.bindings.refresh()),
-			engine.on('folder-reset', ({ reason, files }) =>
-				console.warn(
-					`Oxidian: ${reason === 'emptied' ? `every synced file (${files}) is gone from this folder` : `the sync database listed another folder's ${files} files`}; nothing was deleted, and the folder is filled from the vault again.`
-				)
-			),
+			engine.on('folder-reset', (reset) => {
+				console.warn('Oxidian: sync started over for this folder', reset)
+				new Notice(startedOverText(reset))
+			}),
 			engine.on('unsaved', ({ path, copy }) => new Notice(`You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
 		]
 		try {
 			await engine.start()
 		} catch (e) {
+			await shared?.close()
 			// PROPAGATE, after dropping the engine: its timers and editors must not sync a half-started engine. Only
 			// this one: an unpair or a restart meanwhile may have replaced it.
 			if (this.engine === engine) await this.stop()
@@ -266,10 +270,11 @@ export class SyncController {
 			if (e instanceof StoreOfAnotherDevice && !state.store) {
 				console.warn(`Oxidian: this vault's sync database is another device's (${e.owner}); this device gets its own.`)
 				saveDevice(this.plugin.app, newPairing(state))
-				return this.start()
+				return this.start(storeOf(state))
 			}
 			throw e
 		}
+		await shared?.close()
 		await this.bindings.refresh()
 		this.emit()
 	}

@@ -9,11 +9,11 @@ import { Emitter, type EngineEvents } from './events';
 import { NoteDocs, type LiveNote } from './live-notes';
 import { syncNoteLocal, syncNoteRemote, writeNote } from './note-sync';
 import { brakeTripped } from './planner';
-import { realClock, type Ports } from './ports';
+import { realClock, type LocalStore, type Ports } from './ports';
 import { Progress, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
-import { trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
-import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict } from './folder-identity';
+import { recordKeys, trackedPaths, TreeStore, unchanged, type TreeRecord } from './tree';
+import { FOLDER_ID, FOLDER_ID_FILE, folderVerdict, presence } from './folder-identity';
 import { modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { joinTexts } from '@oxidian/notes';
@@ -47,7 +47,9 @@ const STORE_DEVICE = 'store-device';
 /** Store key: the id of the folder whose file list the store holds (see `folder-identity.ts`). */
 const STORE_FOLDER = 'store-folder';
 /** What a store keeps when it starts over for another folder: this device's own choices, and whose it is. */
-const KEPT_FOR_ANOTHER_FOLDER = new Set([DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE]);
+const KEPT_FOR_ANOTHER_FOLDER = [DEVICE_MODES, DEMAND_DAYS, JOIN_CHOICES_FOR, STORE_DEVICE];
+/** What a device takes from a store it shared with another device (`Ports.adoptFrom`): its own choices only. */
+const TAKEN_FROM_A_SHARED_STORE = [DEVICE_MODES, DEMAND_DAYS];
 
 /**
  * `start` was given a store another device keeps its state in (two pairings sharing one, from before each pairing
@@ -61,6 +63,23 @@ export class StoreOfAnotherDevice extends Error {
 const DAY_MS = 86_400_000;
 
 const noPieces = async function* (): AsyncIterable<Uint8Array> {};
+
+/**
+ * @description Which of `parts` (folders or files, as `within` takes them) a path is in, by its own path and each
+ *   folder above it: a lookup per level rather than a scan of every part per file.
+ * @returns the part as listed, or undefined
+ */
+function partFinder(parts: readonly string[]): (path: string) => string | undefined {
+	const byKey = new Map(parts.map((p) => [p.toLowerCase(), p]));
+	return (path) => {
+		const lower = path.toLowerCase();
+		for (let at = lower.indexOf('/'); at >= 0; at = lower.indexOf('/', at + 1)) {
+			const part = byKey.get(lower.slice(0, at));
+			if (part !== undefined) return part;
+		}
+		return byKey.get(lower);
+	};
+}
 
 /**
  * A record after its file was renamed on the server: a placeholder keeps the server's new version apart.
@@ -225,6 +244,7 @@ export class SyncEngine {
 		this.started = true;
 		this.ready = (async () => {
 			await this.claimStore();
+			if (this.ports.adoptFrom && !(await trackedPaths(this.ports.store)).length) await this.takeFrom(this.ports.adoptFrom);
 			await this.checkFolder();
 			await this.tree.load();
 			await this.notes.load();
@@ -284,17 +304,62 @@ export class SyncEngine {
 		const here = await this.folderIdHere();
 		const known = (await store.get<string>(STORE_FOLDER)) ?? null;
 		const tracked = await trackedPaths(store);
-		const verdict = await folderVerdict(tracked.length, known, here, async () => {
-			const onDisk = new Set((await fs.list()).map((e) => e.path.toLowerCase()));
-			return tracked.filter((p) => onDisk.has(p.toLowerCase())).length;
-		});
+		const verdict = await folderVerdict(tracked.length, known, here, async () =>
+			presence(
+				tracked,
+				(await fs.list()).map((e) => e.path),
+				this.ctx.configDir
+			)
+		);
 		if (verdict === 'other-folder' || verdict === 'not-here') {
-			for (const key of await store.keys('')) if (!KEPT_FOR_ANOTHER_FOLDER.has(key)) await store.delete(key);
-			this.events.emit('folder-reset', { reason: verdict, files: tracked.length });
+			const { keys, proven } = await this.provenState(store);
+			for (const key of KEPT_FOR_ANOTHER_FOLDER) keys.add(key);
+			for (const key of await store.keys('')) if (!keys.has(key)) await store.delete(key);
+			this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
 		}
-		const id = here ?? randomId(16);
+		// Adopted with a recorded id the folder lost: the folder gets that id back.
+		const id = here ?? (verdict === 'adopt' ? known : null) ?? randomId(16);
 		if (!here) await fs.writeText(FOLDER_ID_FILE, id);
 		if (known !== id) await store.set(STORE_FOLDER, id);
+	}
+
+	/**
+	 * The keys of a store's records that this folder's disk proves (the file at the recorded path has the recorded
+	 * content; for a placeholder, the placeholder's): what may be kept, or taken, of a list that isn't this folder's
+	 * own. Notes' live state isn't kept with them: the engine fetches it again, as for a note it hasn't opened.
+	 * Nothing is changed.
+	 */
+	private async provenState(from: LocalStore): Promise<{ keys: Set<string>; proven: number }> {
+		const keys = new Set<string>();
+		let proven = 0;
+		for (const path of await trackedPaths(from)) {
+			const rec = (await from.get<TreeRecord>(recordKeys({ path, fileId: '' })[0])) ?? null;
+			if (!rec || !(await this.diskProves(rec))) continue;
+			proven++;
+			for (const key of recordKeys(rec)) keys.add(key);
+		}
+		return { keys, proven };
+	}
+
+	/** Whether the disk holds exactly what a record says was last synced there. */
+	private async diskProves(rec: TreeRecord): Promise<boolean> {
+		const stat = await this.ports.fs.stat(rec.path);
+		if (!stat) return false;
+		if (rec.kind === 'note') return (await textHash(await this.ports.fs.readText(rec.path))) === rec.hash;
+		return unchanged(rec, stat) || (await this.diskHashIs(rec.path, rec.hash));
+	}
+
+	/**
+	 * Copies, into this device's new store, its choices and the records its disk proves from the store it shared
+	 * with another device (`Ports.adoptFrom`), which is only read.
+	 */
+	private async takeFrom(shared: LocalStore): Promise<void> {
+		const { keys } = await this.provenState(shared);
+		for (const key of TAKEN_FROM_A_SHARED_STORE) keys.add(key);
+		for (const key of keys) {
+			const value = await shared.get<unknown>(key);
+			if (value !== undefined) await this.ports.store.set(key, value);
+		}
 	}
 
 	/** This folder's id (`FOLDER_ID_FILE`), or null when it has none, or not a usable one. */
@@ -957,10 +1022,11 @@ export class SyncEngine {
 			return downloaded;
 		}
 		const left = new Set<string>();
+		const partOf = partFinder(parts);
 		this.headsAhead.clear();
-		await this.fetchHeadsAhead(files.filter((f) => parts.some((p) => within(f.path, p))));
+		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
 		for (const file of files) {
-			const part = parts.find((p) => within(file.path, p));
+			const part = partOf(file.path);
 			if (!part || file.deleted || modeFor(file.path, this.modes) === 'skip' || this.tree.byFile(file.fileId)) continue;
 			try {
 				await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
@@ -1080,7 +1146,7 @@ export class SyncEngine {
 	private async refill(gone: TreeRecord[]): Promise<TreeRecord[]> {
 		for (const rec of gone) await this.tree.delete(rec.path);
 		await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...gone.map((r) => r.path)])]);
-		this.events.emit('folder-reset', { reason: 'emptied', files: gone.length });
+		this.events.emit('folder-reset', { reason: 'emptied', files: gone.length, kept: 0 });
 		await this.fetchPending();
 		return [];
 	}
@@ -1902,8 +1968,8 @@ export class SyncEngine {
 		// Carried and still a placeholder (offline): neither half is sent; the next scan tries again.
 		const waiting = (r: TreeRecord) => sorted.carried.has(r) && !!this.tree.byFile(r.fileId)?.placeholder;
 		gone = gone.filter((r) => !sorted.moved.has(r) && !sorted.restored.has(r) && !sorted.rewritten.has(r) && !waiting(r));
-		// Every listed file gone at once is a folder emptied or replaced, never the vault's whole content deleted on
-		// purpose: whatever the brake's thresholds, none of it is deleted; the files come down again instead.
+		// Every listed file gone at once: the folder was emptied or replaced (no one deletes a whole vault this way).
+		// Whatever the brake's thresholds, none of it is deleted; the files come down again instead.
 		if (gone.length && gone.length === this.tree.size) gone = await this.refill(gone);
 		this.scanGone = new Set(gone.filter((r) => r.placeholder).map((r) => r.path));
 		const braked = !this.deletesAllowed && brakeTripped(gone.length, this.tree.size, LIMITS.deleteBrakeShare, LIMITS.deleteBrakeMin);

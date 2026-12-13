@@ -71,4 +71,12 @@ describe('saving the pairing', () => {
 	test("a pairing that didn't stick is an error, not a joined device", () => {
 		expect(() => saveDevice(storage(false), newPairing(state))).toThrow("couldn't save this device's pairing")
 	})
+
+	test("moving a pairing to its own database didn't stick while the old one is still there: an error too", () => {
+		// The same device's old pairing, without a database of its own: reading back the same device isn't enough.
+		const app = storage()
+		app.saveLocalStorage('oxidian-sync-device', state)
+		const dropping = { ...app, saveLocalStorage: () => {} }
+		expect(() => saveDevice(dropping, newPairing(state))).toThrow("couldn't save this device's pairing")
+	})
 })

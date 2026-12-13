@@ -9,12 +9,14 @@
 	server and on every device.
 
 	So each folder gets an id of its own in `FOLDER_ID_FILE` (under `.oxidian/`, which never syncs), and the store
-	records the id of the folder its list describes. A store whose list is of another folder is not used: its
-	folder state is forgotten and the pairing starts over, filling the folder from the server.
+	records the id of the folder its list describes. A store whose list is of another folder starts over: it keeps
+	only the files the disk proves (same path, same content as recorded, placeholders included) and this device's
+	own choices, forgets the rest without deleting anything, and fills the folder from the server.
 
-	→ KEY: devices from before folder ids have a list but no recorded id. Their folder is adopted (the id written,
-	  nothing forgotten) only when it plausibly is the listed one: at least half of the listed files are there. A
-	  folder holding none of them is someone else's (or emptied), and starts over.
+	→ KEY: when the store's list has no folder id to go by (a device from before folder ids, or a folder whose
+	  `FOLDER_ID_FILE` was lost), the folder is adopted (the id written, nothing forgotten) only when it plausibly
+	  is the listed one: at least half of the listed files outside the config folder are there. Below half, it
+	  starts over. The config folder doesn't count: a ready vault brings Oxidian's own files back with it.
 */
 
 /** The folder's own id: a line of text, never synced (`.oxidian/` is this device's alone). */
@@ -26,23 +28,43 @@ export const FOLDER_ID = /^[A-Za-z0-9_-]{8,64}$/;
 /**
  * What to do with a store for this folder:
  * - 'ours': its list (if any) is this folder's; record the folder's id;
- * - 'adopt': a store from before folder ids, whose list matches this folder: record the id, keep everything;
- * - 'other-folder': its list is of a folder with another id (or this folder has lost its id): start over;
- * - 'not-here': a store from before folder ids whose files are mostly missing here: start over.
+ * - 'adopt': no folder id to go by, but its list matches this folder: record the id, keep everything;
+ * - 'other-folder': its list is of a folder with another id: start over;
+ * - 'not-here': no folder id to go by, and below half of its files are here: start over.
  */
 export type FolderVerdict = 'ours' | 'adopt' | 'other-folder' | 'not-here';
+
+/**
+ * @description How many listed files a folder holds, counting only files outside the config folder (a ready vault
+ *   brings Oxidian's own back with it), unless the list has nothing else. Paths match in any letter case.
+ * @param tracked - the store's listed paths
+ * @param onDisk - every path in the folder
+ * @param configDir - the vault's config folder (`.obsidian`)
+ */
+export function presence(tracked: readonly string[], onDisk: readonly string[], configDir: string): { found: number; of: number } {
+	const here = new Set(onDisk.map((p) => p.toLowerCase()));
+	const config = configDir.toLowerCase() + '/';
+	const outside = tracked.filter((p) => !p.toLowerCase().startsWith(config));
+	const listed = outside.length ? outside : tracked;
+	return { found: listed.filter((p) => here.has(p.toLowerCase())).length, of: listed.length };
+}
 
 /**
  * @description Decides whether a store's file list belongs to this folder.
  * @param tracked - how many files the store's list holds
  * @param known - the folder id the store recorded, or null (a store from before folder ids, or a new one)
- * @param here - this folder's id, or null when it has none yet
- * @param present - counts how many of the listed files this folder holds (asked only when `known` is null: it
- *   lists the whole folder)
+ * @param here - this folder's id, or null when it has none (new, or lost)
+ * @param present - how many of the listed files (`of`, outside the config folder) this folder holds (`found`);
+ *   asked only when there is no pair of ids to compare, since it lists the whole folder
  */
-export async function folderVerdict(tracked: number, known: string | null, here: string | null, present: () => Promise<number>): Promise<FolderVerdict> {
+export async function folderVerdict(
+	tracked: number,
+	known: string | null,
+	here: string | null,
+	present: () => Promise<{ found: number; of: number }>
+): Promise<FolderVerdict> {
 	if (tracked === 0) return 'ours';
-	if (known) return known === here ? 'ours' : 'other-folder';
-	const found = await present();
-	return found > 0 && found * 2 >= tracked ? 'adopt' : 'not-here';
+	if (known && here) return known === here ? 'ours' : 'other-folder';
+	const { found, of } = await present();
+	return found > 0 && found * 2 >= of ? 'adopt' : 'not-here';
 }

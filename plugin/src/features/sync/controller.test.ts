@@ -110,12 +110,20 @@ describe("the controller and the engine's database", () => {
 	test("an old shared database another device took first: this pairing moves to its own", async () => {
 		const shared = Object.assign(new MemoryStore(), { close: async () => {} })
 		await shared.set('store-device', 'd0')
-		const { sync, env, opened } = controller((name) => (name === 'oxidian-sync/family/p1' ? shared : Object.assign(new StopAt(), { close: async () => {} })))
+		await shared.set('device-modes', [{ path: 'Archive', mode: 'skip' }])
+		await shared.set('device-demand-days', 30)
+		const own = Object.assign(new StopAt(), { close: async () => {} })
+		const { sync, env, opened } = controller((name) => (name === 'oxidian-sync/family/p1' ? shared : own))
 		env.local.set('oxidian-sync-device', { device, keys, deviceName: 'PC' })
 		expect(((await quietly(() => sync.start())) as Error).message).toBe('stop here')
-		expect(opened).toEqual(['oxidian-sync/family/p1', localStoreName(device)])
+		expect(opened.slice(0, 2)).toEqual(['oxidian-sync/family/p1', localStoreName(device)])
 		expect(loadDevice(env.app)?.store).toBe(localStoreName(device))
 		expect(await shared.get('store-device')).toBe('d0')
+		// The new database starts with this device's own choices from the shared one (opened again to read them).
+		expect(opened).toHaveLength(3)
+		expect(opened[2]).toBe('oxidian-sync/family/p1')
+		expect(await own.get('device-modes')).toEqual([{ path: 'Archive', mode: 'skip' }])
+		expect(await own.get('device-demand-days')).toBe(30)
 	})
 
 	test("unpairing deletes the pairing's own database, never an old shared one", async () => {

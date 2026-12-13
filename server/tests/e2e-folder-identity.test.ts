@@ -22,6 +22,7 @@ let world: World;
 let laptop: TestDevice;
 
 const NOTES = Array.from({ length: 6 }, (_, i) => `Notes/Note ${i}.md`);
+const BOOK_HEAD = '---\ntitle: Dune\n---\n';
 const SETTINGS = '.obsidian/community-plugins.json';
 
 /** One device of a new person, as the plugin would run it: its own fs and store, given to every engine it makes. */
@@ -56,6 +57,8 @@ beforeAll(async () => {
 	await online(laptop);
 	for (const path of NOTES) laptop.fs.put(path, `${path}\n`);
 	laptop.fs.put(SETTINGS, '["project-oxidian"]');
+	laptop.fs.put('Library/Book.md', `${BOOK_HEAD}A long review.\n`);
+	laptop.fs.put('Library/cover.png', 'PNG cover-bytes');
 	await world.settle();
 });
 afterAll(() => world.stop());
@@ -68,7 +71,10 @@ describe("a store is its folder's", () => {
 		await settle(first.engine);
 		expect(first.resets).toEqual([]);
 		await first.engine.setDeviceMode('Archive', 'demand');
+		await first.engine.setDemandDays(30);
+		await d.store.set('join-choices-applied', d.device.deviceId);
 		await first.engine.stop();
+		const tracked = (await d.store.keys('tree:')).length;
 
 		// The folder is deleted; the setup program unpacks a ready vault there: Oxidian's settings, nothing else.
 		const fs = new MemoryFs(undefined, true);
@@ -77,9 +83,14 @@ describe("a store is its folder's", () => {
 		await again.engine.start();
 		await settle(again.engine);
 
-		expect(again.resets).toEqual([{ reason: 'other-folder', files: NOTES.length + 1 }]);
+		// A new folder has no id: too few of the listed files are there to be this list's folder. Only Oxidian's
+		// settings file is proven; the rest comes down again.
+		expect(again.resets).toEqual([{ reason: 'not-here', files: tracked, kept: 1 }]);
 		// This device's own choices are the pairing's, not the folder's: they stay.
 		expect(again.engine.deviceModes()).toEqual([{ path: 'Archive', mode: 'demand' }]);
+		expect(again.engine.demandDays()).toBe(30);
+		expect(await d.store.get('join-choices-applied')).toBe(d.device.deviceId);
+		expect(await d.store.get('store-device')).toBe(d.device.deviceId);
 		expect(await liveOnServer()).toEqual(expect.arrayContaining(NOTES));
 		expect(laptop.fs.text('Notes/Note 2.md')).toBe('Notes/Note 2.md\n');
 		expect(fs.text('Notes/Note 2.md')).toBe('Notes/Note 2.md\n');
@@ -121,14 +132,17 @@ describe("a store is its folder's", () => {
 		await first.engine.stop();
 		await d.store.delete('store-folder');
 		await d.store.delete('store-device');
+		const tracked = (await d.store.keys('tree:')).length;
 
-		// One listed file of seven: not this list's folder.
+		// One listed note of six (the config folder doesn't count), among files the list never had: not its folder.
 		const fs = new MemoryFs(undefined, true);
 		fs.put(SETTINGS, '["project-oxidian"]');
+		fs.put('Notes/Note 0.md', 'Notes/Note 0.md\n');
+		for (let i = 0; i < 12; i++) fs.put(`Mine/Draft ${i}.md`, `draft ${i}\n`);
 		const upgraded = engineFor(d, fs);
 		await upgraded.engine.start();
 		await settle(upgraded.engine);
-		expect(upgraded.resets).toEqual([{ reason: 'not-here', files: NOTES.length + 1 }]);
+		expect(upgraded.resets).toEqual([{ reason: 'not-here', files: tracked, kept: 2 }]);
 		expect(await liveOnServer()).toEqual(expect.arrayContaining(NOTES));
 		expect(fs.text('Notes/Note 1.md')).toBe('Notes/Note 1.md\n');
 		await upgraded.engine.stop();
@@ -140,10 +154,11 @@ describe("a store is its folder's", () => {
 		const { engine, resets } = engineFor(d, fs);
 		await engine.start();
 		await settle(engine);
+		const tracked = (await d.store.keys('tree:')).length;
 		for (const path of [...fs.files.keys()]) if (path !== FOLDER_ID_FILE) fs.files.delete(path);
 
 		await settle(engine);
-		expect(resets).toEqual([{ reason: 'emptied', files: NOTES.length + 1 }]);
+		expect(resets).toEqual([{ reason: 'emptied', files: tracked, kept: 0 }]);
 		expect(await liveOnServer()).toEqual(expect.arrayContaining([...NOTES, SETTINGS]));
 		expect(engine.progress.state).not.toBe('paused');
 		expect(fs.text('Notes/Note 3.md')).toBe('Notes/Note 3.md\n');
@@ -155,5 +170,116 @@ describe("a store is its folder's", () => {
 		await d.store.set('store-device', 'another-device');
 		const { engine } = engineFor(d, new MemoryFs(undefined, true));
 		await expect(engine.start()).rejects.toBeInstanceOf(StoreOfAnotherDevice);
+	});
+
+	test("the ownership mark: a store one device started on is refused to another", async () => {
+		const a = await newDevice('Ned');
+		const first = engineFor(a, new MemoryFs(undefined, true));
+		await first.engine.start();
+		await first.engine.stop();
+		const b = await newDevice('Ola');
+		const { engine } = engineFor({ ...b, store: a.store }, new MemoryFs(undefined, true));
+		await expect(engine.start()).rejects.toBeInstanceOf(StoreOfAnotherDevice);
+	});
+
+	test('more than half but not every file gone is the brake\'s to stop, not a refill', async () => {
+		const d = await newDevice('Pia');
+		for (let i = 0; i < 40; i++) laptop.fs.put(`Bulk/File ${i}.md`, `bulk ${i}\n`);
+		await world.settle();
+		const fs = new MemoryFs(undefined, true);
+		const { engine, resets } = engineFor(d, fs);
+		await engine.start();
+		await settle(engine);
+		const tracked = (await d.store.keys('tree:')).length;
+		// Over the brake's thresholds (20 files, half the vault), short of every file.
+		const deleting = Math.floor(tracked / 2) + 1;
+		for (let i = 0; i < deleting; i++) fs.files.delete(`Bulk/File ${i}.md`);
+		await settle(engine);
+		expect(engine.progress.state).toBe('paused');
+		expect(resets).toEqual([]);
+		expect(await liveOnServer()).toEqual(expect.arrayContaining(['Bulk/File 3.md', ...NOTES]));
+		await engine.stop();
+	});
+});
+
+describe('starting over keeps what the folder proves', () => {
+	const conflicts = async () => (await liveOnServer()).filter((p) => /\(conflict /.test(p));
+
+	/** A device keeping `Library` on demand, its files cleared to placeholders, with its own quiet period. */
+	async function onDemandDevice(name: string) {
+		const d = await newDevice(name);
+		const fs = new MemoryFs(undefined, true);
+		const { engine } = engineFor(d, fs);
+		await engine.start();
+		await settle(engine);
+		await engine.setDeviceMode('Library', 'demand');
+		await engine.setDemandDays(3);
+		expect(await engine.evictIdle(0)).toBe(2);
+		await settle(engine);
+		await engine.stop();
+		return { d, fs };
+	}
+
+	test('a healthy folder that lost its id is adopted back: placeholders stay, no conflict copies, the id restored', async () => {
+		const { d, fs } = await onDemandDevice('Quinn');
+		const id = fs.text(FOLDER_ID_FILE);
+		fs.files.delete(FOLDER_ID_FILE);
+
+		const again = engineFor(d, fs);
+		await again.engine.start();
+		await settle(again.engine);
+		expect(again.resets).toEqual([]);
+		expect(fs.text(FOLDER_ID_FILE)).toBe(id);
+		expect(again.engine.placeholderOf('Library/cover.png')).not.toBeNull();
+		expect(fs.text('Library/Book.md')).toBe(BOOK_HEAD);
+		expect(again.engine.deviceModes()).toEqual([{ path: 'Library', mode: 'demand' }]);
+		expect(await conflicts()).toEqual([]);
+		await again.engine.stop();
+	});
+
+	test('another folder with the same files (a different id): every proven record is kept, no conflict copies', async () => {
+		const { d, fs } = await onDemandDevice('Rae');
+		fs.put(FOLDER_ID_FILE, 'SomeOtherFolder123');
+		const tracked = (await d.store.keys('tree:')).length;
+
+		const again = engineFor(d, fs);
+		await again.engine.start();
+		await settle(again.engine);
+		expect(again.resets).toEqual([{ reason: 'other-folder', files: tracked, kept: tracked }]);
+		expect(again.engine.placeholderOf('Library/cover.png')).not.toBeNull();
+		expect(fs.text('Library/Book.md')).toBe(BOOK_HEAD);
+		expect(again.engine.demandDays()).toBe(3);
+		// A kept note still edits as before, on both sides, with no conflict copy.
+		laptop.fs.put('Notes/Note 1.md', 'Notes/Note 1.md\nedited on the laptop\n');
+		await settle(again.engine);
+		expect(fs.text('Notes/Note 1.md')).toBe('Notes/Note 1.md\nedited on the laptop\n');
+		// Both at once: merged, as for any note.
+		fs.put('Notes/Note 1.md', 'from this device\nNotes/Note 1.md\nedited on the laptop\n');
+		laptop.fs.put('Notes/Note 1.md', 'Notes/Note 1.md\nedited on the laptop\nfrom the laptop\n');
+		await settle(again.engine);
+		expect(laptop.fs.text('Notes/Note 1.md')).toBe('from this device\nNotes/Note 1.md\nedited on the laptop\nfrom the laptop\n');
+		expect(fs.text('Notes/Note 1.md')).toBe(laptop.fs.text('Notes/Note 1.md'));
+		expect(await conflicts()).toEqual([]);
+		await again.engine.stop();
+	});
+
+	test("moving off a store shared with another device takes its choices and proven records: no conflict copies", async () => {
+		const { d, fs } = await onDemandDevice('Sam');
+		// The same person's other vault folder on this computer: a copy, paired as another device, on its own store.
+		const keys = keysFrom(await generateKeys());
+		const device = await claimInvite(fetch, world.server.url, world.vault, { code: await laptop.engine.api.invite('device', false, undefined, { personId: d.device.personId }), deviceName: "Sam's copy" }, keys);
+		const copy = new MemoryFs(undefined, true);
+		for (const [path, file] of fs.files) if (path !== FOLDER_ID_FILE) copy.files.set(path, { ...file });
+		const own = new MemoryStore();
+		const engine = new SyncEngine({ fs: copy, store: own, keys, device, fetch, socket: (url) => new WebSocket(url) as unknown as SocketLike, presence: { name: 'x', color: '#000' }, adoptFrom: d.store });
+		await engine.start();
+		await settle(engine);
+		expect(engine.deviceModes()).toEqual([{ path: 'Library', mode: 'demand' }]);
+		expect(engine.demandDays()).toBe(3);
+		expect(engine.placeholderOf('Library/cover.png')).not.toBeNull();
+		expect(await conflicts()).toEqual([]);
+		// The shared store is only read: still the other device's.
+		expect(await d.store.get('store-device')).toBe(d.device.deviceId);
+		await engine.stop();
 	});
 });

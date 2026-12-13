@@ -115,6 +115,13 @@ export interface Ports {
 	 * ignored and whatever the device chose since stays.
 	 */
 	joinChoices?: { folders?: DeviceModeSetting[]; quietDays?: number };
+	/**
+	 * A store this device shared with another device of its person (from before each pairing had its own), when the
+	 * engine's own store is new: this device's choices of what it keeps, and the records its disk proves, are
+	 * copied from it before anything else, so moving to its own store downloads nothing that is already here. It is
+	 * only read.
+	 */
+	adoptFrom?: LocalStore;
 	/** Display name and colour for cursors. */
 	presence?: { name: string; color: string };
 	/** For tests: chunk sizes. */
