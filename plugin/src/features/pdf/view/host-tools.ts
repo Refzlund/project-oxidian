@@ -35,8 +35,8 @@ export const selectsText = (tool: string): boolean => tool === selectTextTool.id
 /** The most zooms *Back* remembers. */
 const maxBack = 20
 
-/** A drag shorter than this many screen pixels each way is a click, not an area. */
-const minDrag = 6
+/** A drag shorter than this many screen pixels each way is a click, not an area (*Zoom to area*, *Clear area*, *Redact*). */
+export const minDrag = 6
 
 /** What *Zoom to area* needs from the view. */
 export interface ZoomAreaHost {
@@ -72,14 +72,14 @@ export class ZoomArea {
 			this.#from = p
 		},
 		move: (p) => {
-			if (this.#from) this.host.marquee(box(this.#from, p))
+			if (this.#from) this.host.marquee(boxBetween(this.#from, p))
 		},
 		up: (p) => {
 			const from = this.#from
 			this.#from = null
 			this.host.marquee(null)
 			if (!from) return
-			const area = box(from, p)
+			const area = boxBetween(from, p)
 			const zoom = this.host.camera().zoom
 			if (area.w * zoom < minDrag && area.h * zoom < minDrag) return
 			this.#remember()
@@ -138,4 +138,4 @@ export class ZoomArea {
 }
 
 /** The box between two corners. */
-const box = (a: DisplayPoint, b: DisplayPoint): DisplayBox => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) })
+export const boxBetween = (a: DisplayPoint, b: DisplayPoint): DisplayBox => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) })

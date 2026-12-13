@@ -17,11 +17,18 @@ export interface PdfKey {
 	does: string
 	/** Built by this view (the others arrive with the tasks that build what they do). */
 	built: boolean
+	/**
+	 * The editor's shortcut for the same thing, shared on purpose (design → Keys): Ctrl/Cmd+Shift+C copies an
+	 * embed of what's selected, a frame in the editor, the selected text's region here. The view takes it only
+	 * over selected text; elsewhere it's the editor's.
+	 */
+	shared?: true
 }
 
 export const pdfKeys: readonly PdfKey[] = [
 	{ modifiers: ['Mod'], key: 'f', does: 'Find', built: true },
 	{ modifiers: ['Mod', 'Shift'], key: 'b', does: 'Bookmark here', built: true },
+	{ modifiers: ['Mod', 'Shift'], key: 'c', does: 'Copy an embed of the selected text’s region', built: true, shared: true },
 	{ modifiers: [], key: 'z', does: 'Back to the previous zoom, after zoom to area', built: true },
 	{ modifiers: [], key: 'u', does: 'Hold to show originals of cleared areas', built: true },
 	...['1', '2', '3', '4', '5', '6'].map((key, i) => ({ modifiers: [] as Modifier[], key, does: `Highlight selected text in the pop-up’s colour ${i + 1}`, built: true }))

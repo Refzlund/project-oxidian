@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { bringToFront, copies, frameNamed, fromClipboard, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, toClipboard, ungroup, update, type AttachTargets } from './edit'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, Drawing, DrawingElement, PathElement } from './model'
@@ -81,6 +81,28 @@ describe('editing', () => {
 		expect(h.redo(1)).toBe(2)
 		h.push(5)
 		expect(h.canRedo).toBe(false)
+	})
+
+	test('relocating moves what is shown, every undo and redo step, and the undo step of a text being edited', () => {
+		const history = new History<DrawingElement[]>()
+		const a = rect('a', 0, 0)
+		const b = rect('b', 0, 100)
+		history.push([a])
+		history.push([a, b])
+		const editBefore = [a, b]
+		// Everything below y = 50 (b) moves down 10; a stays.
+		const move = (el: DrawingElement) => (el.y >= 50 ? { ...el, y: el.y + 10 } : el)
+		const held = relocateHeld({ elements: [a, b, rect('c', 0, 200)], editBefore }, history, move)
+		expect(held.elements.map((el) => el.y)).toEqual([0, 110, 210])
+		expect(held.editBefore?.map((el) => el.y)).toEqual([0, 110])
+		expect(history.undo(held.elements)?.map((el) => el.y)).toEqual([0, 110])
+		// A step in which nothing moved stays the same object (and so does a missing edit step).
+		const untouched = history.undo([])!
+		expect(untouched).toEqual([a])
+		expect(untouched[0]).toBe(a)
+		expect(relocateHeld({ elements: [a], editBefore: null }, new History(), move)).toEqual({ elements: [a], editBefore: null })
+		const same = [a]
+		expect(relocateHeld({ elements: same, editBefore: same }, new History(), move).editBefore).toBe(same)
 	})
 
 	test('history moved with what is under it keeps every step, undo and redo alike', () => {

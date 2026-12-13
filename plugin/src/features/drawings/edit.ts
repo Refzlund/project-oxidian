@@ -200,6 +200,34 @@ export class History<T> {
 	}
 }
 
+/** What the editor holds besides its undo history that moving what's under the elements moves too. */
+export interface HeldElements {
+	/** The elements shown. */
+	elements: DrawingElement[]
+	/** The drawing as editing a text began (`Drawing.svelte`'s `editBefore`, the edit's undo step), or null. */
+	editBefore: DrawingElement[] | null
+}
+
+/**
+ * `DrawingSession.relocate`'s work: every element the editor holds is passed through `move`, wherever it is
+ * held (shown, in the undo and redo history, and in the undo step of a text being edited), so undoing puts
+ * things back where they now belong. A list in which nothing moved stays the same object.
+ * Changes `history` in place; returns what's shown and the edit's undo step, moved.
+ */
+export function relocateHeld(held: HeldElements, history: History<DrawingElement[]>, move: (el: DrawingElement) => DrawingElement): HeldElements {
+	const moveAll = (list: DrawingElement[]) => {
+		let moved = false
+		const next = list.map((el) => {
+			const out = move(el)
+			if (out !== el) moved = true
+			return out
+		})
+		return moved ? next : list
+	}
+	history.map(moveAll)
+	return { elements: moveAll(held.elements), editBefore: held.editBefore && moveAll(held.editBefore) }
+}
+
 /** Clipboard text for elements, recognised when pasted into a drawing. */
 export const clipboardKey = 'oxidian-drawing-clipboard'
 

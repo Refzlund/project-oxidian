@@ -147,6 +147,9 @@ export function selectionPart(page: number, text: PageText, begin: SpanPoint, en
 	}
 }
 
-/** The words of a selection's parts, cleaned up for quoting (pages joined by a paragraph break). */
+/**
+ * The words of a selection's parts, cleaned up for quoting. Pages are joined as lines are: a sentence running
+ * over a page break stays one paragraph, and a word hyphenated across it is joined again.
+ */
 export const selectionText = (parts: readonly PdfSelectionPart[], texts: readonly PageText[]): string =>
-	quoteText(parts.map((part, i) => (texts[i] && part.start !== undefined ? texts[i].text.slice(part.start, part.end) : part.quote.exact)).join('\n\n'))
+	quoteText(parts.map((part, i) => (texts[i] && part.start !== undefined ? texts[i].text.slice(part.start, part.end) : part.quote.exact)).join('\n'))

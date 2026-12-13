@@ -251,7 +251,15 @@ export class PdfView extends FileView implements FallbackView {
 			return true
 		})
 		this.#pointer.add({ hover: (e, world) => !!this.#linkAt(world), click: (e, world) => this.#followLink(world) })
-		this.#highlighter = new Highlighter({ app: this.app, opened, session: this.#session, el: this.#editor, context: this.#context, refused: () => this.#refused() })
+		this.#highlighter = new Highlighter({
+			app: this.app,
+			opened,
+			session: this.#session,
+			el: this.#editor,
+			context: this.#context,
+			elements: () => this.#bridge.canvasElements(),
+			refused: () => this.#refused()
+		})
 		this.#textHover = new TextHover(this.#editor, {
 			opened,
 			session: this.#session,

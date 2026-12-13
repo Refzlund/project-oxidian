@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { applyMatrix, displayMatrix } from '../core/coords'
 import type { Annotation, PageGeometry } from '../core/types'
-import { badgeSize, hasCovers, markLine, pageMarkShapes, quoteBadges, quoteMarks, type HighlightMark } from './page-marks'
+import { badgeSize, hasCovers, markLine, pageMarkShapes, quoteBadges, quoteMarks, redactionMarks, type HighlightMark } from './page-marks'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
@@ -116,4 +116,31 @@ test('a quote anchor is drawn only once a note quotes it; its badge sits right o
 	expect(badges[0].box).toEqual({ x: 612 + badgeSize.gap, y: 92, w: badgeSize.w, h: badgeSize.h })
 	// q2 starts 2 pt lower and is pushed below q1's badge.
 	expect(badges[1].box.y).toBe(92 + badgeSize.h + 2)
+})
+
+test("a passage's later page is underlined when its first page's anchor is quoted; only the first gets the badge", () => {
+	const quote = (id: string, page: number, extra: Partial<Annotation> = {}) => ({ id, type: 'quote', page, map: 0, quads: [[72, 688, 300, 700]], quote: { exact: 'x', prefix: '', suffix: '' }, ...extra }) as Annotation
+	const annotations = [quote('q1', 1), quote('q1b', 2, { continues: 'q1' }), quote('q9', 2, { continues: 'gone' })]
+	const matrix = displayMatrix(letter)
+	const quoted = new Map([['q1', 3]])
+	expect(quoteMarks(annotations, 2, matrix, quoted).map((m) => m.id)).toEqual(['q1b'])
+	expect(quoteBadges(annotations, 2, matrix, 612, quoted)).toEqual([])
+	expect(quoteBadges(annotations, 1, matrix, 612, quoted).map((b) => [b.id, b.count])).toEqual([['q1', 3]])
+	// Quoted itself (a link straight at the later page's anchor), it counts on its own.
+	expect(quoteMarks(annotations, 2, matrix, new Map([['q9', 1]])).map((m) => m.id)).toEqual(['q9'])
+})
+
+test('areas marked for redaction: one box per rectangle, on their page only, placed ones only', () => {
+	const annotations = [
+		{ id: 'r1', type: 'redaction', page: 1, map: 0, rects: [[72, 700, 200, 712], [72, 680, 150, 692]] },
+		{ id: 'r2', type: 'redaction', page: 2, map: 0, rects: [[0, 0, 10, 10]] },
+		{ id: 'r3', type: 'redaction', page: 1, map: 0, rects: [[0, 0, 10, 10]], unplaced: 'page-deleted' },
+		highlight(1, [[72, 640, 410, 652]])
+	] as Annotation[]
+	expect(redactionMarks(annotations, 1, displayMatrix(letter))).toEqual([
+		{ kind: 'redaction', id: 'r1', box: { x: 72, y: 80, w: 128, h: 12 } },
+		{ kind: 'redaction', id: 'r1', box: { x: 72, y: 100, w: 78, h: 12 } }
+	])
+	// They are not page-mark shapes: the thumbnails and embeds that draw those don't get them unasked.
+	expect(pageMarkShapes(annotations, 1, displayMatrix(letter)).map((m) => m.kind)).toEqual(['highlight'])
 })

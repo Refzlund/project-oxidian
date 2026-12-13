@@ -1,4 +1,5 @@
 import type { TextMarkStyle } from '../core/types'
+import type { AreaAnnotation } from './area-marks'
 import type { PdfSelectionItem } from './extensions'
 import type { Edges } from './popup-place'
 import type { PdfTextSelection } from './text-selection'
@@ -11,17 +12,20 @@ export interface SelectionPopupActions {
 	pickStyle(style: TextMarkStyle): void
 	/** Runs one of the pop-up's items (copy quote, search vault, …). */
 	run(item: PdfSelectionItem): void
-	/** Deletes the selected highlight. */
+	/** Deletes the highlight, cleared area or redaction mark clicked. */
 	remove(): void
 }
 
 /**
  * The selection pop-up's state (`SelectionPopup.svelte` shows it): what it acts on, where it points, its
- * colours, style and items. Open while `selection` and `anchor` are set.
+ * colours, style and items. Open while `anchor` and `selection` (text, a highlight) or `area` (a cleared area
+ * or redaction mark clicked) are set.
  */
 export class SelectionPopupState {
-	/** What the pop-up acts on: selected text, or a highlight clicked; null while it's closed. */
+	/** What the pop-up acts on: selected text, or a highlight clicked; null while it's closed or on an area. */
 	selection: PdfTextSelection | null = $state.raw(null)
+	/** A cleared area or redaction mark clicked (it can only be deleted); null otherwise. */
+	area: AreaAnnotation | null = $state.raw(null)
 	/** What it points at, in its container's pixels. */
 	anchor: Edges | null = $state.raw(null)
 	/** Its container's size, in pixels. */
@@ -38,11 +42,12 @@ export class SelectionPopupState {
 	constructor(public actions: SelectionPopupActions) {}
 
 	get open(): boolean {
-		return !!this.selection && !!this.anchor
+		return (!!this.selection || !!this.area) && !!this.anchor
 	}
 
 	close(): void {
 		this.selection = null
+		this.area = null
 		this.anchor = null
 		this.items = []
 	}

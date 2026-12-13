@@ -138,6 +138,11 @@ export interface QuoteAnnotation extends AnnotationBase {
 	quote: TextQuote
 	selection?: [number, number, number, number]
 	unverified?: boolean
+	/**
+	 * For a passage running over pages, on its later pages' anchors: the id of the anchor on its first page,
+	 * which links point at (so these show as quoted when that one is).
+	 */
+	continues?: string
 }
 
 /** A bookmark at a height on a page. */

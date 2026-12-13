@@ -13,8 +13,10 @@ import type { PdfTextSelection } from './text-selection'
 	──────────────────────────────
 	How later features add to the PDF view without editing `pdf-view.ts`: tools in the editor's toolbar, items
 	in the selection pop-up, the pane's more menu and the display menu, and anything else through `mount`.
-	Clear area, redact, snippets, save a copy, the comments adapter and the PDF tools menu use it; so do the
-	view's own highlights and quotes (`highlights.ts`, `quotes.ts`).
+	The view's own pop-up items and quotes (`selection-items.ts`, `quotes.ts`), *Clear area* and *Redact*
+	(`clear-area.ts`, `redact.ts`), snippets and *Sign* (`snippets-wiring.ts`), the save tools
+	(`save-wiring.ts`) and the PDF tools (`tools-wiring.ts`) use it, as features still to come (the comments
+	adapter) are meant to.
 
 	@example
 	// In a feature's register function (called from `main.ts` while the plugin loads):
@@ -30,7 +32,7 @@ import type { PdfTextSelection } from './text-selection'
 
 	→ KEY: register while the plugin loads, BEFORE `registerPdf` registers the view type (`features/pdf/index.ts`
 	  does it first): on a plugin reload the view switch reopens PDF panes at once. `mount` also runs for views
-	  already open when an extension is registered, but `hostTools` are read once, when a view is made: a view
+	  already open when an extension is registered, but `hostTools` are read once, when a view opens: a view
 	  open before then gets them only when reopened.
 	→ KEY: everything an extension adds is undone by the function `registerPdfViewExtension` returns: give it
 	  to `plugin.register`. Each `mount`'s cleanup runs when its view closes or the extension goes.
@@ -201,6 +203,16 @@ export function attachView(ctx: PdfViewContext): () => void {
 		live.delete(view)
 		for (const extension of [...view.mounted.keys()]) unmountIn(view, extension)
 	}
+}
+
+/**
+ * The PDF view in the most recently active pane, for a command acting on "this PDF" (*Sign*, *Redact*); null
+ * when that pane isn't a PDF view showing a PDF.
+ */
+export function activePdfView(app: App): PdfViewContext | null {
+	const leaf = app.workspace.getMostRecentLeaf()
+	for (const { ctx } of live) if (ctx.file && leaf?.view.containerEl.contains(ctx.el)) return ctx
+	return null
 }
 
 /** Every extension's tools, made for one view. */

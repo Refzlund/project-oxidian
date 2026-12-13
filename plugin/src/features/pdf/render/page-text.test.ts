@@ -29,6 +29,18 @@ test("a match's rectangles cover the part of each run it touches", () => {
 	expect(matchRects(page, 30, 40)).toEqual([])
 })
 
+test("in a right-to-left run the first characters are at its right end, so a match's part is not mirrored", () => {
+	// "שלום עולם" drawn from x = 100 to 154 (9 characters, 6 pt each); its first word, "שלום", reads first, at the right.
+	const rtl: TextItem = { ...run('שלום עולם', 100, 500), dir: 'rtl' }
+	const page = pageText({ items: [rtl], styles: {} })
+	const [first] = matchRects(page, 0, 4)
+	expect(first[0]).toBeCloseTo(130)
+	expect(first[2]).toBeCloseTo(154)
+	const [last] = matchRects(page, 5, 9)
+	expect(last[0]).toBeCloseTo(100)
+	expect(last[2]).toBeCloseTo(124)
+})
+
 test("selection= counts text runs (not markers), each offset inside its own run", () => {
 	const page = pageText({ items: [run('Hello world', 100, 500, true), { type: 'beginMarkedContent' }, run('again', 100, 480)], styles: {} })
 	// From "world" (span 0, offset 6) to "aga" (span 1, offset 3).

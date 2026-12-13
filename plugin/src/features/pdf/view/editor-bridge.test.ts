@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { History } from '../../drawings/edit'
+import { History, relocateHeld } from '../../drawings/edit'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { emptyCompanion } from '../core/companion'
@@ -34,10 +34,9 @@ function fakeEditor() {
 			editor.elements = drawing.elements
 			history.clear()
 		},
+		// The editor's own relocation, on what it holds (no text being edited here).
 		relocate(move: (el: DrawingElement) => DrawingElement) {
-			const moveAll = (list: DrawingElement[]) => list.map(move)
-			history.map(moveAll)
-			editor.elements = moveAll(editor.elements)
+			editor.elements = relocateHeld({ elements: editor.elements, editBefore: null }, history, move).elements
 		}
 	}
 	editor.session = session as unknown as DrawingSession
@@ -117,6 +116,43 @@ test('writing below page 1 pushes page 2 down: its ink moves with it and the und
 	editor.elements = [movedS2, { ...n1, stroke: 'red' } as DrawingElement]
 	bridge.changed(opened, { version: 1, elements: editor.elements })
 	expect(opened.store.companion.annotations.find((a) => a.id === 's2')).toBe(onPage2)
+})
+
+test('an undo copy of an element moved to another page since moves with the page it is on, not the one it was read with', () => {
+	const editor = fakeEditor()
+	let options = { rotation: 0, mode: 'column' as 'column' | 'spread', roomToWrite: 0 }
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => options, deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(2, [stroke('s1', 1, 100, 700)])
+	bridge.layout(opened)
+	const [s1] = editor.elements
+	const page2 = opened.arrangement.slots[1].page
+
+	// Dragged from page 1 onto page 2: the copy on the canvas still carries the page it was read with.
+	const dragged = { ...s1, x: page2.x + 100, y: page2.y + 50 }
+	expect((dragged as { page?: unknown }).page).toBe(1)
+	editor.history.push(editor.elements)
+	editor.elements = [dragged]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+	expect(opened.store.companion.annotations[0].page).toBe(2)
+	// Then recoloured: the undo step holds the dragged copy, on page 2.
+	editor.history.push(editor.elements)
+	editor.elements = [{ ...dragged, stroke: 'red' } as DrawingElement]
+	bridge.changed(opened, { version: 1, elements: editor.elements })
+
+	// Two pages side by side: each page moves, page 2 differently from page 1.
+	const page1 = { ...opened.arrangement.slots[0].page }
+	options = { ...options, mode: 'spread' }
+	bridge.layout(opened, false)
+	expect(editor.given).toBe(1)
+	const moved = opened.arrangement.slots[1].page
+	const shift1 = { dx: opened.arrangement.slots[0].page.x - page1.x, dy: opened.arrangement.slots[0].page.y - page1.y }
+	expect({ dx: moved.x - page2.x, dy: moved.y - page2.y }).not.toEqual(shift1)
+
+	// Shown and undone alike, the stroke is 100 right of page 2's edge and 50 below its top.
+	const offset = (el: DrawingElement) => ({ dx: el.x - moved.x, dy: el.y - moved.y })
+	expect(offset(editor.elements[0])).toEqual({ dx: 100, dy: 50 })
+	const undone = editor.history.undo(editor.elements)!
+	expect(offset(undone[0])).toEqual({ dx: 100, dy: 50 })
 })
 
 test('a change of layout moves the elements with their pages too; a turn gives the editor the drawing again', () => {

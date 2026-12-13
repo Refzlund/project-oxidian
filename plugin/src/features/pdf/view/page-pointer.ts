@@ -11,6 +11,9 @@ import type { DisplayPoint } from '../core/coords'
 
 	→ KEY: a click that ends a drag (moved more than 4 px from its press) is nobody's: it was a pan, a marquee
 	  or a stroke.
+	→ KEY: a press held still (a mouse's or a pen's: a finger's long press is the editor's menu) may be taken by
+	  a handler until it's let go (holding a cleared area shows its original); the click that ends it is then
+	  nobody's.
 	→ NOTE: the editor's own chrome (bars, buttons, fields, the find bar, the pop-ups) is left alone.
 */
 
@@ -20,17 +23,29 @@ export interface PagePointerHandler {
 	hover?(e: PointerEvent, world: DisplayPoint): boolean
 	/** A click (not a drag's end) at a world point; true when taken (the editor doesn't see it). */
 	click?(e: MouseEvent, world: DisplayPoint): boolean
+	/**
+	 * A press held still at a world point for a moment: what to do when it's let go when taken, or null when
+	 * it isn't this handler's. The press goes on to the editor as well.
+	 */
+	hold?(e: PointerEvent, world: DisplayPoint): (() => void) | null
 }
 
 /** The editor's chrome, which keeps its own presses. */
 const chrome = 'button, input, textarea, select, [contenteditable], .oxidian-drawing-corner, .oxidian-format-bar, .oxidian-pdf-find, .oxidian-pdf-popup, .menu'
 
-/** How far a press may move and still end in a click (screen pixels). */
+/** How far a press may move and still end in a click, or be held still (screen pixels). */
 const clickSlop = 4
+
+/** How long a press is held still before it's a hold (ms). */
+export const holdFor = 350
 
 export class PagePointer {
 	#handlers: PagePointerHandler[] = []
 	#press: { x: number; y: number } | null = null
+	/** A press waiting to become a hold (its timer), or held (what letting go does); null otherwise. */
+	#hold: { timer: number | null; release: (() => void) | null } | null = null
+	/** The press now was held: the click ending it is nobody's. */
+	#held = false
 
 	/**
 	 * @param el - the element around the editor
@@ -49,9 +64,57 @@ export class PagePointer {
 
 	/** Starts listening on the element, for as long as `owner` is loaded. */
 	listen(owner: Component): void {
-		owner.registerDomEvent(this.el, 'pointerdown', (e) => (this.#press = { x: e.clientX, y: e.clientY }), { capture: true })
+		owner.registerDomEvent(this.el, 'pointerdown', (e) => this.#pressed(e), { capture: true })
 		owner.registerDomEvent(this.el, 'click', (e) => this.#clicked(e), { capture: true })
 		owner.registerDomEvent(this.el, 'pointermove', (e) => this.el.toggleClass('is-over-link', this.#hovering(e)))
+		// (Captured: the editor holds the pointer while pressed, and may stop what it hears.)
+		owner.registerDomEvent(this.el, 'pointermove', (e) => this.#moved(e), { capture: true })
+		// (On the window: a press may be let go outside the pane. The pane's own: it may be in a pop-out window.)
+		const win = this.#win
+		owner.registerDomEvent(win, 'pointerup', () => this.#letGo(), { capture: true })
+		owner.registerDomEvent(win, 'pointercancel', () => this.#letGo(), { capture: true })
+		owner.register(() => this.#letGo())
+	}
+
+	/** The window the element is in. */
+	get #win(): Window {
+		return this.el.ownerDocument.defaultView as Window
+	}
+
+	#pressed(e: PointerEvent): void {
+		this.#letGo()
+		this.#press = { x: e.clientX, y: e.clientY }
+		this.#held = false
+		if (e.pointerType === 'touch' || e.button !== 0 || !this.#handlers.some((h) => h.hold)) return
+		const world = this.#onPages(e)
+		if (!world) return
+		const hold = { timer: null as number | null, release: null as (() => void) | null }
+		hold.timer = this.#win.setTimeout(() => {
+			hold.timer = null
+			for (const handler of this.#handlers) {
+				const release = handler.hold?.(e, world)
+				if (!release) continue
+				hold.release = release
+				this.#held = true
+				return
+			}
+		}, holdFor)
+		this.#hold = hold
+	}
+
+	/** A press that moves is no hold (a drag, a stroke). */
+	#moved(e: PointerEvent): void {
+		const press = this.#press
+		if (!this.#hold?.timer || !press || Math.hypot(e.clientX - press.x, e.clientY - press.y) <= clickSlop) return
+		this.#letGo()
+	}
+
+	/** The press ended (or was taken back): a hold waiting is dropped, one held is let go. */
+	#letGo(): void {
+		const hold = this.#hold
+		this.#hold = null
+		if (hold?.timer) this.#win.clearTimeout(hold.timer)
+		hold?.release?.()
 	}
 
 	/** Whether a pointer event is on the pages (not on the editor's chrome), and where. */
@@ -70,6 +133,12 @@ export class PagePointer {
 
 	#clicked(e: MouseEvent): void {
 		const press = this.#press
+		if (this.#held) {
+			this.#held = false
+			e.preventDefault()
+			e.stopPropagation()
+			return
+		}
 		if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > clickSlop) return
 		const world = this.#onPages(e)
 		if (!world) return

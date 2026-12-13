@@ -24,4 +24,23 @@ describe('the PDFs settings page', () => {
 		// Each must really be a PDF setting, or this list hides nothing and grows stale.
 		for (const key of bookkeeping) expect(Object.keys(defaultSettings.pdf)).toContain(key)
 	})
+
+	test("no setting the PDF feature reads is described as not available yet", async () => {
+		const page = await Bun.file(join(import.meta.dir, 'PdfsPage.svelte')).text()
+		const glob = new Bun.Glob('**/*.{ts,svelte}')
+		const features = join(import.meta.dir, '../../features/pdf')
+		let code = ''
+		for await (const path of glob.scan(features)) if (!path.endsWith('.test.ts')) code += await Bun.file(join(features, path)).text()
+		const claims: string[] = []
+		for (const key of Object.keys(defaultSettings.pdf)) {
+			// The description is the last one before the setting's control.
+			const control = page.indexOf(`setPdf('${key}'`)
+			const description = page.lastIndexOf('description=', control)
+			const read = new RegExp(`\\bpdf\\??\\.${key}\\b`).test(code)
+			if (read && /available yet/.test(page.slice(description, control))) claims.push(key)
+		}
+		// (Read: copy formats, by the selection pop-up, which a description once said wasn't built.)
+		expect(new RegExp('\\bpdf\\??\\.copyFormats\\b').test(code)).toBe(true)
+		expect(claims).toEqual([])
+	})
 })

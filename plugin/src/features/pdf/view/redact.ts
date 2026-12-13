@@ -1,0 +1,67 @@
+import { newId } from '@oxidian/drawing/model'
+import type OxidianPlugin from '../../../main'
+import type { RedactionAnnotation } from '../core/types'
+import { redactionsFromSelection, redactToolId } from './area-marks'
+import { addToCompanion, areaTool, pickTool } from './area-tool'
+import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type PdfViewContext, type PdfViewExtension } from './extensions'
+
+/*
+	──────────────────────────────
+	   Marking for redaction
+	──────────────────────────────
+	Design → Redact, in the view: the *Redact* tool marks a dragged area, the selection pop-up's *Redact* marks
+	selected text (its words kept for the redacted copy's leak check), and *Redact every match* (the more
+	menu's PDF tools) marks every hit of a search. Marks are hatched red outlines over the page, which stays
+	readable: only *Save a redacted copy* removes what's under them (`features/pdf/save`, `write/redact.ts`).
+	Clicking a mark selects it; deleting it unmarks the area (`highlighter.ts`).
+
+	→ NOTE: the tools page's *Redact* opens the PDF here and runs the `redact-pdf` command, which picks the tool
+	  (`tools-wiring.ts`).
+*/
+
+/** What the tool and the pop-up item are called. */
+const redactLabel = 'Redact (mark for a redacted copy)'
+
+/** The icon the PDF tools give *Redact* (`tools/catalog.ts`). */
+const redactIcon = 'lucide-square-slash'
+
+/** *Redact*: marks the dragged rectangle. */
+function redactTool(ctx: PdfViewContext) {
+	return areaTool(ctx, { id: redactToolId, icon: redactIcon, label: redactLabel, cursor: 'crosshair' }, (area, pdf) => {
+		addToCompanion(pdf, (companion): RedactionAnnotation[] => [{ id: newId(), type: 'redaction', page: area.page, map: companion.header.pageMap, rects: [area.rect] }])
+	})
+}
+
+/** The pop-up's *Redact*: marks the selected text (or the highlight clicked), on each page it runs over. */
+const redactSelection: PdfSelectionItem = {
+	id: 'redact',
+	label: redactLabel,
+	icon: redactIcon,
+	order: 60,
+	when: (selection) => selection.parts.some((part) => part.quads.length > 0),
+	run: (selection, ctx) => {
+		const pdf = ctx.pdf
+		if (pdf) addToCompanion(pdf, (companion) => redactionsFromSelection(selection, companion.header.pageMap, newId))
+	}
+}
+
+/** *Redact* in every PDF view: the tool and the pop-up's item (see the file's notes). */
+export const redactExtension: PdfViewExtension = { id: 'pdf-redact', hostTools: (ctx) => [redactTool(ctx)], selectionItems: [redactSelection] }
+
+/**
+ * Registers *Redact* in the PDF view (register it before the view type: `extensions.ts`), and the
+ * `redact-pdf` command, which picks the tool in the PDF view in front.
+ */
+export function registerRedact(plugin: OxidianPlugin): void {
+	plugin.register(registerPdfViewExtension(redactExtension))
+	plugin.addCommand({
+		id: 'redact-pdf',
+		name: 'Redact: mark areas of the PDF for a redacted copy',
+		checkCallback: (checking) => {
+			const ctx = activePdfView(plugin.app)
+			if (!ctx) return false
+			if (!checking) pickTool(ctx, redactToolId)
+			return true
+		}
+	})
+}

@@ -119,14 +119,14 @@
 
 	<SettingItem
 		name="Source label"
-		description={`The source under a quote, as when the sidebar's Notes tab copies a PDF's notes as Markdown. {author}, {title}, {file} and {page} are filled in from the PDF; the title is the file's name when the PDF has none, and a part whose fields are empty is left out. Example: ${example || '(nothing)'}`}
+		description={`The source a copied quote names: in the selection pop-up's Copy quote, Copy link and Copy as footnote, in your copy formats' {source}, and when the sidebar's Notes tab copies a PDF's notes as Markdown. {author}, {title}, {file} and {page} are filled in from the PDF; the title is the file's name when the PDF has none, and a part whose fields are empty is left out. Example: ${example || '(nothing)'}`}
 	>
 		<TextInput label="Source label" placeholder={'{author}, {title}, p. {page}'} value={pdf.sourceLabel} onchange={(v) => setPdf('sourceLabel', v)} />
 	</SettingItem>
 
 	<SettingItem
 		name="Copy formats"
-		description={"More ways to copy selected text: one per line, as Name: template. {text} is the selected text, {link} a link to the passage and {source} the source label. Copying from a selection isn't available yet; these are the formats it will offer."}
+		description={"More ways to copy selected text, offered in the selection pop-up: one per line, as Name: template. {text} is the selected text, {link} a link to the passage and {source} the source label; {page}, {title}, {author} and {file} work too."}
 	>
 		<div class="oxidian-pdf-field">
 			<TextArea label="Copy formats" placeholder={'Cite: "{text}" ({source})\nLinked: {text} {link}'} value={pdf.copyFormats} onchange={(v) => setPdf('copyFormats', v)} />
