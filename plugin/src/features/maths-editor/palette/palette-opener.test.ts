@@ -23,7 +23,7 @@ const { formatBar } = await import('../../formatting/format-bar')
 const { mathsPalette } = await import('./palette-button')
 const { palettePopoverClass } = await import('./palette-css')
 const { openPalette } = await import('./palette-opener')
-const { editor, runtime } = await import('../test-editor')
+const { editor, keyInNote, runtime } = await import('../test-editor')
 type View = import('../test-editor').View
 
 /** The palette's setting, as the stand-in host reports it. */
@@ -50,15 +50,28 @@ const clickMaths = (view: View) =>
 const paletteOpen = (view: View) => !!view.dom.querySelector(`.${palettePopoverClass}`)
 
 describe('the formatting bar’s maths item', () => {
-	test('opens the maths palette while it is on, and toggles no maths', async () => {
+	test('opens the maths palette while it is on and a formula is edited, and toggles no maths', async () => {
 		toggled.length = 0
-		const view = note('Area |now')
+		const view = note('Area $x$|now')
+		keyInNote(view, 'ArrowLeft')
+		await settle()
 		clickMaths(view)
 		await settle()
 		expect([paletteOpen(view), toggled]).toEqual([true, []])
 		// Clicked again: the palette stays open, one popover.
 		clickMaths(view)
 		expect(view.dom.querySelectorAll(`.${palettePopoverClass}`).length).toBe(1)
+		view.destroy()
+	})
+
+	test('with the cursor in the note’s text, the palette hidden, starts a formula as before: Obsidian’s maths formatting', async () => {
+		toggled.length = 0
+		const view = note('Area |now')
+		view.focus()
+		view.dispatch({})
+		clickMaths(view)
+		await settle()
+		expect([paletteOpen(view), toggled]).toEqual([false, ['math']])
 		view.destroy()
 	})
 
