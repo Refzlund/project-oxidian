@@ -272,12 +272,12 @@ describe("the companion store's comment writes", () => {
 		await store.ready
 		store.add(stroke('s1'))
 		await store.flush()
-		expect([told, store.noteText]).toEqual([1, vault.text(note)])
+		expect([told, store.noteText]).toEqual([1, vault.text(note)!])
 		await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])
-		expect([told, store.noteText]).toEqual([2, vault.text(note)])
+		expect([told, store.noteText]).toEqual([2, vault.text(note)!])
 		store.add(stroke('s2'))
 		await store.flush()
-		expect([told, store.noteText]).toEqual([3, vault.text(note)])
+		expect([told, store.noteText]).toEqual([3, vault.text(note)!])
 		// Changed on disk with no event, met by the next save: merged, and told.
 		const now = vault.text(note)!
 		vault.quiet(note, applyEdits(now, [appendLines(now, [message('m000000h', 'newthrd1', 'dev', 'Quiet')])]))
@@ -292,7 +292,7 @@ describe("the companion store's comment writes", () => {
 		let heard = 0
 		reopened.onNoteText(() => heard++)
 		await reopened.ready
-		expect([heard, reopened.noteText]).toEqual([1, vault.text(note)])
+		expect([heard, reopened.noteText]).toEqual([1, vault.text(note)!])
 		// Deleted: told, with nothing left.
 		vault.silent.on = false
 		vault.remove(note)
