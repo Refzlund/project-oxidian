@@ -192,3 +192,22 @@ test('while the pages’ sizes are still being read, a change is taken back, not
 	bridge.changed(opened, { version: 1, elements: [drawn] })
 	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['n1'])
 })
+
+test('an embed’s pages only: the editor gets their ink alone, and a change on another page keeps its undo history', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
+	bridge.layout(opened)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])
+	editor.history.push(editor.elements)
+
+	// The view (or sync) adds ink on page 3, which the embed doesn't show: the editor is left as it is.
+	let companion = opened.store.companion
+	companion = { ...companion, annotations: [...companion.annotations, stroke('n3', 3, 300, 300)] }
+	;(opened.store as unknown as { change(edit: (c: Companion) => Companion): boolean }).change(() => companion)
+	bridge.storeChanged(opened)
+	expect(editor.given).toBe(1)
+	expect(editor.history.canUndo).toBe(true)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+})

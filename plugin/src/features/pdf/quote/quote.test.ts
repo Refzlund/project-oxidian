@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { doc } from '../../../testing/obsidian-dom'
-import { applyFormat, copyFootnote, copyFormatProblems, copyQuote, customFormats, passageLink, withFootnoteDefinition, type QuoteOrigin } from './copy'
+import { fillCopyFormat, parseCopyFormats } from '../view/quote-text'
+import { applyFormat, copyFootnote, copyFormatProblems, copyQuote, customFormats, formatPlaceholders, passageLink, withFootnoteDefinition, type QuoteOrigin } from './copy'
 import { quoteBlocks } from './footer'
 import { drawQuoteFooters } from './rendering'
 
@@ -156,15 +157,21 @@ describe('checking the copy formats setting', () => {
 
 	test('a placeholder no format fills, and a name used twice', () => {
 		expect(copyFormatProblems('Cite: {text} ({year}) {year}\ncite: {link}')).toEqual([
-			'Line 1: {year} isn’t a placeholder, so it’s copied as it is. Use {text}, {link} or {source}.',
+			'Line 1: {year} isn’t a placeholder, so it’s copied as it is. Use {text}, {link}, {source}, {page}, {file}, {title} or {author}.',
 			'Line 2: “cite” is already the name of a format above.'
 		])
 	})
 
-	test('every line it passes is a format the pop-up shows', () => {
-		const setting = 'A: {text}\nB {text}\nC: {link}'
-		const problems = copyFormatProblems(setting)
-		expect(customFormats(setting).map((f) => f.name)).toEqual(['A', 'C'])
-		expect(problems).toHaveLength(1)
+	test('a line it passes is exactly a line the pop-up shows as a format', () => {
+		const lines = ['A: {text}', 'B {text}', ': {text}', 'C:', 'D: {link}', '  E :  {source} ', 'Time: 10:30 {text}']
+		for (const line of lines) expect([line, copyFormatProblems(line).length === 0]).toEqual([line, parseCopyFormats(line).length === 1])
+	})
+
+	test('the placeholders it accepts are the ones the pop-up fills, and no others', () => {
+		const values = { text: 'T', link: 'L', source: 'S', page: 3, file: 'F.pdf', title: 'Ti', author: 'Au' }
+		for (const key of formatPlaceholders) expect([key, fillCopyFormat(`{${key}}`, values)]).not.toEqual([key, `{${key}}`])
+		expect(Object.keys(values).sort()).toEqual([...formatPlaceholders].sort())
+		expect(fillCopyFormat('{year}', values)).toBe('{year}')
+		expect(copyFormatProblems('Cite: {page} {file} {title} {author}')).toEqual([])
 	})
 })

@@ -157,6 +157,7 @@ describe("an embed's layer menu", () => {
 	test('lists opening the PDF, then every layer ticked as the link shows them', () => {
 		const { items } = embedIn({ note: '![[Paper.pdf#page=3&annotations=ink]]', src: 'Paper.pdf#page=3&annotations=ink' })
 		expect(items).toEqual([
+			['Edit here', null],
 			['Open in the PDF view', null],
 			['Highlights', false],
 			['Ink', true],
@@ -289,6 +290,86 @@ describe('a scrolling box of pages', () => {
 		for (const listener of resizeListeners) listener()
 		await Bun.sleep(200)
 		expect(renders.sort((a, b) => a - b)).toEqual([8, 9, 10])
+	})
+
+	/** An embed of `subpath`, opened, with a stand-in for the editor put in its place (null: none given). */
+	async function editable(subpath: string, withEditor = true) {
+		const containerEl = doc.createElement('div')
+		doc.body.appendChild(containerEl)
+		const asked: { el: HTMLElement; file: unknown; embed: { pages: readonly number[]; region: unknown; height: number; done(): void } }[] = []
+		let closed = 0
+		const opened: string[] = []
+		const embeds = {
+			app: { vault: { getFileByPath: () => null }, workspace: { openLinkText: async (link: string) => void opened.push(link) } },
+			layersSetting: all,
+			maxPixels: 16_777_216,
+			look: () => ({ mode: 'original', theme: { dark: false, background: [255, 255, 255], text: [0, 0, 0] }, keepPictures: false }),
+			watch: () => () => {},
+			onLook: () => () => {},
+			waitingForDownload: () => false,
+			open: async () => ({ lib: { OPS: {} }, doc: doc10, key: 'k', release() {} }),
+			annotations: async () => [],
+			imageUrl: () => null,
+			commentLayer: null,
+			editInPlace: withEditor
+				? (el: HTMLElement, file: unknown, embed: (typeof asked)[number]['embed']) => {
+						asked.push({ el, file, embed })
+						return { close: async () => void closed++ }
+					}
+				: null
+		}
+		const file = { path: 'Paper.pdf', basename: 'Paper' }
+		const embed = new PdfEmbed(embeds as never, { containerEl, sourcePath: 'Note.md', linktext: `Paper.pdf${subpath}` }, file as never, subpath)
+		embed.onload()
+		await embed.loadFile()
+		await settle()
+		const pencil = containerEl.querySelector<HTMLElement>('.oxidian-pdf-embed-actions button')!
+		return { containerEl, asked, opened, file, pencil, closed: () => closed, embed }
+	}
+
+	test('the pencil puts the editor in the picture’s place, with the embed’s pages; Done brings the picture back', async () => {
+		const { containerEl, asked, file, pencil, closed } = await editable('#page=3-5')
+		pencil.click()
+		expect(asked).toHaveLength(1)
+		expect(asked[0].file).toBe(file)
+		expect(asked[0].embed.pages).toEqual([3, 4, 5])
+		expect(asked[0].embed.region).toBeNull()
+		expect(asked[0].embed.height).toBeGreaterThanOrEqual(320)
+		expect(containerEl.classList.contains('is-editing')).toBe(true)
+		expect(asked[0].el.parentElement).toBe(containerEl)
+
+		// Pressed again while editing: nothing more.
+		pencil.click()
+		expect(asked).toHaveLength(1)
+
+		asked[0].embed.done()
+		await settle()
+		expect(closed()).toBe(1)
+		expect(asked[0].el.isConnected).toBe(false)
+		expect(containerEl.classList.contains('is-editing')).toBe(false)
+	})
+
+	test('a region embed gives its page and region', async () => {
+		const { asked, pencil } = await editable('#page=2&rect=10,20,110,220')
+		pencil.click()
+		expect(asked[0].embed.pages).toEqual([2])
+		expect(asked[0].embed.region).toEqual({ page: 2, rect: [10, 20, 110, 220] })
+	})
+
+	test('an embed going away while edited closes its editor', async () => {
+		const { asked, pencil, closed, embed } = await editable('#page=3')
+		pencil.click()
+		embed.onunload()
+		await settle()
+		expect(closed()).toBe(1)
+		expect(asked[0].el.isConnected).toBe(false)
+	})
+
+	test('with no editor to put in its place, the pencil opens the PDF view at the target', async () => {
+		const { opened, pencil, containerEl } = await editable('#page=3', false)
+		pencil.click()
+		expect(opened).toEqual(['Paper.pdf#page=3'])
+		expect(containerEl.classList.contains('is-editing')).toBe(false)
 	})
 
 	test('a page that leaves while it is being read is not drawn', async () => {
