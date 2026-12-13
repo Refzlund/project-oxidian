@@ -28,7 +28,8 @@ import { addChart, newChartId } from './sheet-charts'
 	  wouldn't go in as the PDF has them, without backslashes (`cellWords`); words that would stay escaped,
 	  whose backslashes the cell's Markdown reads away where it draws them as Markdown.
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
-	  cell's input, style and format only. Clearing a cell's contents drops its source with its words.
+	  cell's input, style and format only. Clearing a cell's contents drops its source with its words, and so
+	  do other words typed or pasted over them (`edit.ts` `withInput`).
 */
 
 /** A quote cell's source, as its corner draws it. */

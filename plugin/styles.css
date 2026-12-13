@@ -2611,19 +2611,6 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	font-size: 12px;
 }
 
-/* A region of a PDF's page, until it's drawn from the PDF: a place naming what it links to. */
-.oxidian-drawing-pdf rect {
-	fill: var(--background-secondary);
-	stroke: var(--text-faint);
-	stroke-width: 1;
-}
-
-.oxidian-drawing-pdf text {
-	fill: var(--text-muted);
-	font-family: var(--font-interface);
-	font-size: 12px;
-}
-
 /* A quote: its words as a text box shows them, and its source in a muted line under them. */
 .oxidian-drawing-quote-source {
 	margin-top: 0.4em;
