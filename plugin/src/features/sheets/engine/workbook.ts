@@ -64,7 +64,7 @@ import { busyError, busyIn, isCellError, type CellError, type CellValue, type Sp
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
-import { expressionText, keptAsText, splitInput, type InputShape } from './input'
+import { expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
@@ -151,6 +151,8 @@ interface CellNode {
 	col: number
 	/** Exactly what was typed. */
 	input: string
+	/** Its input is a PDF's words (`CellData.plain`): plain text, never Markdown (`readsPlainText`). */
+	plain: boolean
 	/** Whether the input is a formula (including a named cell); otherwise a literal. */
 	isFormula: boolean
 	/** A literal that may be typed maths (`canBeTypedMaths`): its value is calculated as a formula's is (`typedValue`). */
@@ -264,7 +266,7 @@ export class Workbook {
 	private current: CellNode | null = null
 	/** The ranges OFFSET and INDIRECT resolved to while calculating `current`. */
 	private dynamicReads: { sheet: SheetState; range: CellRange }[] = []
-	/** The cells `readsKeptText` answers true for, worked out once after each calculation; null until asked. */
+	/** The cells `readsPlainText` answers true for, worked out once after each calculation; null until asked. */
 	private keptText: Set<CellNode> | null = null
 	private readonly now: () => Date
 	private readonly random: () => number
@@ -338,14 +340,17 @@ export class Workbook {
 			const key = positionKey(position.row, position.col)
 			const previous = sheet.cells.get(key)
 			if (previous) this.removeNode(previous)
-			const node = this.createNode(sheet, position.row, position.col, data.input)
+			const node = this.createNode(sheet, position.row, position.col, data.input, data.plain === true)
 			if (node.isFormula) formulas.push(node)
 		}
 		this.recalculate(formulas.filter((node) => node.sheet.cells.get(positionKey(node.row, node.col)) === node))
 	}
 
-	/** One cell's input changed (undefined clears it). Returns the keys ("sheetId!A1") whose values changed, spills included. */
-	setInput(sheetId: string, address: string, input: string | undefined): Set<string> {
+	/**
+	 * One cell's input changed (undefined clears it). Returns the keys ("sheetId!A1") whose values changed, spills included.
+	 * @param plain - the input is a PDF's words (`CellData.plain`); a change of this alone changes no value
+	 */
+	setInput(sheetId: string, address: string, input: string | undefined, plain = false): Set<string> {
 		const sheet = this.sheetsById.get(sheetId)
 		if (!sheet) throw new Error(`setInput: no sheet with id ${sheetId}`)
 		const position = parseCell(address)
@@ -354,7 +359,14 @@ export class Workbook {
 		const text = input === '' ? undefined : input
 		const key = positionKey(row, col)
 		const existing = sheet.cells.get(key)
-		if (existing?.input === text) return new Set()
+		if (existing && existing.input === text) {
+			if (existing.plain !== plain) {
+				existing.plain = plain
+				this.keptText = null
+			}
+			return new Set()
+		}
+		if (!existing && text === undefined) return new Set()
 
 		this.touched = new Map()
 		this.touch(sheet, row, col)
@@ -369,7 +381,7 @@ export class Workbook {
 		}
 
 		if (text !== undefined) {
-			const node = this.createNode(sheet, row, col, text)
+			const node = this.createNode(sheet, row, col, text, plain)
 			if (node.isFormula) seeds.add(node)
 			if (node.name !== undefined) names.add(node.name)
 			const owner = sheet.spillOwners.get(key)
@@ -389,10 +401,13 @@ export class Workbook {
 	}
 
 	/**
-	 * Whether a cell's value may carry text a cell keeps as text (its input starts with `'`, as a quote from a
-	 * PDF does): the cell is one, or its formula reads one through any chain of references, ranges,
-	 * OFFSET/INDIRECT targets, spills or named cells. Such a value is words: drawn and written as text, never
-	 * as Markdown (`display.ts` `cellDrawnAsMarkdown`, the values section).
+	 * Whether a cell's value may carry a PDF's words (`CellData.plain`, a pasted quote): the cell holds them, or
+	 * its formula reads them through any chain of references, ranges, OFFSET/INDIRECT targets, spills or named
+	 * cells. Such a value is words: drawn and written as plain text, never as Markdown (`display.ts`
+	 * `cellDrawnAsMarkdown`, the values section, a converted table, copied HTML).
+	 *
+	 * → KEY: a person's own `'` isn't such a mark. It keeps their input from being calculated and nothing more,
+	 *   so `'[[Note]]` written into the values section is still a link (a backlink) and `'#tag` a tag.
 	 *
 	 * → KEY: text read from OUTSIDE the workbook counts too, on its last calculation, when it holds anything that
 	 *   could fetch or run as Markdown (`risksMarkdown`: another note's cells `{{Quotes:A1}}`, its variables
@@ -401,7 +416,7 @@ export class Workbook {
 	 *   read from another note are drawn as Markdown, as before (the owner's ruling). Asking whether a free
 	 *   `$x` is an unknown (SOLVE, SIMPLIFY, D: `isUnknown`) reads no value, and never counts.
 	 */
-	readsKeptText(sheetId: string, row: number, col: number): boolean {
+	readsPlainText(sheetId: string, row: number, col: number): boolean {
 		const sheet = this.sheetsById.get(sheetId)
 		const key = positionKey(row, col)
 		const node = sheet?.cells.get(key) ?? sheet?.spillOwners.get(key)
@@ -409,7 +424,7 @@ export class Workbook {
 	}
 
 	/**
-	 * Every cell carrying kept text, worked out forward from the cells that hold or read it (`readsKeptText`),
+	 * Every cell carrying plain text, worked out forward from the cells that hold or read it (`readsPlainText`),
 	 * through the readers indexes recalculation uses (cells, ranges, OFFSET/INDIRECT targets, spills, named
 	 * cells), with a worklist.
 	 *
@@ -420,7 +435,7 @@ export class Workbook {
 	private keptTextCells(): Set<CellNode> {
 		const kept = new Set<CellNode>()
 		const stack: CellNode[] = []
-		for (const sheet of this.sheets) for (const node of sheet.cells.values()) if (keptAsText(node.input) || node.readsOutsideText) stack.push(node)
+		for (const sheet of this.sheets) for (const node of sheet.cells.values()) if (node.plain || node.readsOutsideText) stack.push(node)
 		const readers = new Set<CellNode>()
 		while (stack.length > 0) {
 			const node = stack.pop() as CellNode
@@ -549,13 +564,14 @@ export class Workbook {
 	*/
 
 	/** Creates a cell from its input, registers it and its dependencies, and sets a literal's value. */
-	private createNode(sheet: SheetState, row: number, col: number, input: string): CellNode {
+	private createNode(sheet: SheetState, row: number, col: number, input: string, plain: boolean): CellNode {
 		const shape = splitInput(input)
 		const node: CellNode = {
 			sheet,
 			row,
 			col,
 			input,
+			plain,
 			isFormula: shape.kind === 'formula',
 			value: null,
 			volatile: false,
@@ -1616,8 +1632,33 @@ function placeOf(node: CellNode): string {
  * Whether a value read from outside holds text that could fetch or run something drawn as Markdown: HTML or a
  * Templater command (`<`), an embed (`![`), a code span (a backtick: Dataview's inline queries), a `{{…}}`
  * reference, or a fenced block (`~~~`). Checked in every cell of a range.
+ *
+ * → KEY: checked in the text as DRAWN, not only as written: Markdown's backslash escapes and numeric character
+ *   references are read away first (`asDrawn`), so `\{\{`, `{\{` and `&#123;&#123;` count as the `{{` they show.
+ *   A NAMED reference (`&lbrace;`, `&lt;`, `&grave;`) always counts: no table of the HTML names is kept here,
+ *   and any of them may stand for one of those characters. So text from another note holding `&amp;` is drawn
+ *   as plain text too, which only costs it its Markdown.
  */
 export function risksMarkdown(value: CellValue | CellValue[][] | undefined): boolean {
 	if (Array.isArray(value)) return value.some((row) => row.some((cell) => risksMarkdown(cell)))
-	return typeof value === 'string' && /<|!\[|`|\{\{|~~~/.test(value)
+	return typeof value === 'string' && (namedReference.test(value) || markdownRisk.test(value) || markdownRisk.test(asDrawn(value)))
+}
+
+/** What `risksMarkdown` looks for in text as drawn. */
+const markdownRisk = /<|!\[|`|\{\{|~~~/
+/** A named character reference, with or without its `;` (`&lbrace;`, `&lt`). */
+const namedReference = /&[A-Za-z][A-Za-z0-9]*/
+
+/**
+ * Text as Markdown draws it, as far as `risksMarkdown` needs: a backslash before ASCII punctuation dropped
+ * (`\{` is `{`), then numeric character references decoded (`&#123;`, `&#x7B;`, with or without `;`). A
+ * reference to no character is left as written.
+ */
+function asDrawn(text: string): string {
+	return text
+		.replace(/\\([!-/:-@[-`{-~])/g, '$1')
+		.replace(/&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));?/g, (whole, decimal: string | undefined, hex: string | undefined) => {
+			const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(hex ?? '', 16)
+			return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole
+		})
 }

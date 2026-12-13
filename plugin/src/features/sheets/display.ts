@@ -208,12 +208,12 @@ export function drawnAsMarkdown(input: string | undefined, value: CellValue, sho
 }
 
 /**
- * Whether the grid draws a workbook cell's text as Markdown: as `drawnAsMarkdown` says, but never text that comes
- * from a cell kept as text (`'`, a quote from a PDF), however a formula passed it on (`=A1`, `=UPPER(A1)`, a
- * range, a named cell): those words are text wherever they go (`Workbook.readsKeptText`).
+ * Whether the grid draws a workbook cell's text as Markdown: as `drawnAsMarkdown` says, but never a PDF's words
+ * (a quote cell's), however a formula passed them on (`=A1`, `=UPPER(A1)`, a range, a named cell): those words
+ * are plain text wherever they go (`Workbook.readsPlainText`).
  */
-export function cellDrawnAsMarkdown(workbook: Pick<Workbook, 'readsKeptText'>, sheetId: string, row: number, col: number, input: string | undefined, value: CellValue, shown: ShownText): boolean {
-	return drawnAsMarkdown(input, value, shown) && !workbook.readsKeptText(sheetId, row, col)
+export function cellDrawnAsMarkdown(workbook: Pick<Workbook, 'readsPlainText'>, sheetId: string, row: number, col: number, input: string | undefined, value: CellValue, shown: ShownText): boolean {
+	return drawnAsMarkdown(input, value, shown) && !workbook.readsPlainText(sheetId, row, col)
 }
 
 /**

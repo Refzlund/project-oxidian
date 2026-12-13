@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileModule } from 'svelte/compiler'
 import { parseRange } from './address'
-import { cellAt } from './edit'
+import { cellAt, pasteBlock } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { canRefill, dragFill, fillChoices, refill } from './fill-options'
 import { flashFillColumn } from './flash-fill-command'
 import { writeFlashFill } from './flash-fill-wiring'
 import type { Spreadsheet } from './model'
+import { withQuoteCell } from './pdf-parts'
 import type { SheetSession as Session } from './session.svelte'
 
 /*
@@ -202,5 +203,24 @@ describe('Flash Fill on a sheet', () => {
 		expect(column(session, 'B', 3)).toEqual(['Priyanka', 'Amitabh', 'Shah'])
 		session.undo()
 		expect(session.spreadsheet).toBe(before)
+	})
+})
+
+describe('a PDF’s words in a session (`CellData.plain`)', () => {
+	test('the workbook follows the mark when only the mark changes, as a paste over the same words does', () => {
+		const { session } = sessionOn(spreadsheetWith({ A1: "'<b>x</b>", B1: '=A1' }), 'A1')
+		expect(session.workbook.readsPlainText('s1', 0, 1)).toBe(false)
+		session.apply((s) => pasteBlock(s, 's1', { row: 0, col: 0 }, [[{ input: "'<b>x</b>", plain: true }]]))
+		expect(session.workbook.readsPlainText('s1', 0, 1)).toBe(true)
+		session.undo()
+		expect(session.workbook.readsPlainText('s1', 0, 1)).toBe(false)
+	})
+
+	test('Flash Fill made from a quote cell is a PDF’s words too; made from other cells it isn’t', () => {
+		const before = withQuoteCell(spreadsheetWith({ A1: 'Ann Lee', A3: 'Bo Ray', B1: 'Ann' }), 's1', { row: 1, col: 0 }, { text: "'Results <b>x</b>", source: '[[Paper.pdf#page=1]]' })
+		const { session } = sessionOn(before, 'B1')
+		expect(flashFillColumn(session)).toBe(true)
+		expect(cellAt(session.spreadsheet, 's1', { row: 1, col: 1 })).toMatchObject({ input: "'Results", plain: true })
+		expect(cellAt(session.spreadsheet, 's1', { row: 2, col: 1 })).toEqual({ sheet: 's1', cell: 'B3', input: 'Bo' })
 	})
 })

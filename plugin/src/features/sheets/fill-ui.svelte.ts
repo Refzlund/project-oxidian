@@ -15,7 +15,7 @@
 
 import { canRefill, refill, type DragFill } from './fill-options'
 import type { FillMode } from './fill-series'
-import { sessionGrid } from './flash-fill-command'
+import { plainFlashWrites, sessionGrid } from './flash-fill-command'
 import { flashBlock, flashFillPreview, writeFlashFill, type FlashBlock, type FlashWrites } from './flash-fill-wiring'
 import { isFormulaText } from './formula-editing'
 import type { Spreadsheet } from './model'
@@ -77,7 +77,7 @@ export class FillUi {
 		const found = block && flashFillPreview(block, editing.row, text)
 		const writes = found?.writes.filter((write) => !session.isRowHidden(write.row)) ?? []
 		if (!found || !writes.length) return null
-		return { writes, describe: found.describe, sheetId: session.sheetId, col: block.col }
+		return { writes: plainFlashWrites(session, block, writes), describe: found.describe, sheetId: session.sheetId, col: block.col }
 	})
 
 	/**
