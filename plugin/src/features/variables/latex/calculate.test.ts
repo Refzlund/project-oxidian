@@ -233,6 +233,17 @@ describe('a calculation that asked and failed shows why, quietly', () => {
 		expect(notices('$E$=')).toEqual([' ?'])
 	})
 
+	test('a calculation going on from a time without its zone, or a ratio, is marked with how to write it', () => {
+		expect(notices('12:30 + 1 =')).toEqual([' ?'])
+		expect(answers('12:30 + 1 =')).toEqual([['12:30 + 1', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour']])
+		expect(notices('Ratio 3:4 + 1 =')).toEqual([' ?'])
+		// A sentence with a time in it answers what follows; one asking nothing is quiet.
+		expect(answers('At 12:30 the total was 2 + 2 =')).toEqual([['2 + 2', 4]])
+		expect(notices('At 12:30 the total was 2 + 2 =')).toEqual([null])
+		expect(answers('Meet at 12:30 tomorrow')).toEqual([])
+		expect(answers('Lunch 12:30 - bring food =')).toEqual([])
+	})
+
 	test('no marker for prose ending in =, a = formula (its text is marked), an answer, or one written', () => {
 		expect(notices('The meeting is at noon =')).toEqual([])
 		expect(notices('Is this right? =')).toEqual([])

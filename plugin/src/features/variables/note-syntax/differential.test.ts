@@ -900,8 +900,11 @@ function noteDifferences(before: NoteRun, after: NoteRun, note = ''): string[] {
 			// The old copy's prose check (`readsProse`) doesn't look inside an `==` equation, so it took
 			// `=DSOLVE(D($y, $t) == B1 * $y, …)` for a formula; a note has no cells, and now it is prose.
 			if (was && !is && itemText(was).some(formulaHidesProseInEquation)) continue
-			// No calculation starts inside a time now (`12:30 + 1 =` answered `30 + 1`).
+			// No calculation starts inside a time now (`12:30 + 1 =` answered `30 + 1`): one going on from a time or a
+			// ratio is refused from its start, saying how to write it.
 			if (kind === 'queries' && was && startedInsideTime(note, was.start)) continue
+			const fromTime = (item: Item) => refused(item) && /^\d+(?::\d+)+/.test(item.expression ?? '')
+			if (kind === 'queries' && !was && is && fromTime(is)) continue
 			// A lone value asks nothing now, with a `=` before it or ` =` after (`={1, 2}`, `=#N/A`: rule 24).
 			if (kind === 'queries' && was && !is && itemText(was).some(asksNothing)) continue
 			problems.push(`${kind} at ${place}: ${JSON.stringify(was)} became ${JSON.stringify(is)}`)

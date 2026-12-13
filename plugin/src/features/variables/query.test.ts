@@ -112,19 +112,25 @@ describe('what calculations read since formulas do', () => {
 		expect(refused('Values 1,5 $x * =')).toBeUndefined()
 	})
 
-	test('a calculation never starts inside a time, straight after a digit and `:` (as rule 16 for `1,5`)', () => {
-		// It answered 30.5, 31, 46 and 5: the part of the time after its `:`.
-		expect(expr('12:30 ½ =')).toBe('½')
-		expect(expr('12:30 + 1 =')).toBeNull()
-		expect(expr('12:30:45 + 1 =')).toBeNull()
-		expect(expr('Ratio 3:4 + 1 =')).toBeNull()
-		// After a word and `:`, or a `:` and a space, it starts as before; and a time with its zone is one value.
-		expect(expr('Time: 3 + 4 =')).toBe('3 + 4')
-		expect(expr('At 12:30 the total was 2 + 2 =')).toBe('2 + 2')
-		expect(expr('15:00 CET in PST =')).toBe('15:00 CET in PST')
+	test('a calculation never starts inside a time; one going on from a time or a ratio says how to write it', () => {
+		const refused = (line: string) => [findQuery(line)?.expression, findQuery(line)?.refused]
+		// They answered 31, 46 and 5: the part after the `:`.
+		expect(refused('12:30 + 1 =')).toEqual(['12:30 + 1', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour'])
+		expect(refused('Meet at 12:30:45 + 1 =')).toEqual(['12:30:45 + 1', 'A time needs its zone to calculate: write 12:30:45 CET, as in 12:30:45 CET + 1 hour'])
+		expect(refused('Ratio 3:4 + 1 =')).toEqual(['3:4 + 1', "A ratio isn't calculated: write 3/4 for its value"])
+		expect(refused('12:30 - 11:00 =')).toEqual(['12:30 - 11:00', 'A time needs its zone to calculate: write 12:30 CET, as in 12:30 CET + 1 hour'])
+		// Where no operator goes on from it, the time is the sentence's: what follows answers, as after `Week 3`.
+		expect(refused('12:30 ½ =')).toEqual(['½', undefined])
+		expect(refused('At 12:30 the total was 2 + 2 =')).toEqual(['2 + 2', undefined])
+		expect(findQuery('12:30 =')).toBeNull()
+		// After a word and `:` it starts as before, a time with its zone is one value, and a cell's range says nothing.
+		expect(refused('Time: 3 + 4 =')).toEqual(['3 + 4', undefined])
+		expect(refused('15:00 CET in PST =')).toEqual(['15:00 CET in PST', undefined])
+		expect(refused('12:30 CET + 1 hour =')).toEqual(['12:30 CET + 1 hour', undefined])
+		expect(refused('Total A1:30 + 1 =')).toEqual([undefined, undefined])
 	})
 
-		test('a remainder is refused in one reading of the line, however many `%` it holds (rule 3)', () => {
+	test('a remainder is refused in one reading of the line, however many `%` it holds (rule 3)', () => {
 		expect(findQuery('$a%3 + 1 =')?.refused).toBe('% is a percentage (50% is 0.5). For the remainder, write MOD($a, 3)')
 		expect(findQuery('10 % 3 % 2 =')?.refused).toStartWith('% is a percentage (50% is 0.5). For the remainder, write MOD(')
 		// Prose with a `%` in it is no refusal.

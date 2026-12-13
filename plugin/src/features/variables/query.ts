@@ -81,8 +81,9 @@ export function findRendered(rendered: string, expression: string, from = 0): [n
  * "I had 3 apples and 2 + 2 =" it is `2 + 2`.
  *
  * A stretch that would be maths but for a mistake the grammar can name is found too, refused with the reason
- * (`refused`): `%` between two operands (`10 % 3`, write MOD(10, 3); rule 3), and a calculation starting straight
- * after a digit and a comma (`1,5 + 1`, which would answer 6; rule 16).
+ * (`refused`): `%` between two operands (`10 % 3`, write MOD(10, 3); rule 3), a calculation starting straight
+ * after a digit and a comma (`1,5 + 1`, which would answer 6; rule 16), and one going on from a time with no zone or
+ * a ratio (`12:30 + 1`, which would answer 31; `3:4 + 1`).
  *
  * A stretch that reads like prose is the calculation only where it starts the line (`startsLine`); one refused for
  * its separator but holding implicit × (`3,4,5 $total`) reads like prose too. A question
@@ -116,9 +117,6 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		// Straight after an assignment's `=` counts too: `**$value =SUM(1,2,3) =**` answers like `= SUM(…)`.
 		const afterAssignment = before[i - 1] === '=' && assignmentEquals.test(before.slice(from, i - 1))
 		if (i > from && !canPrecede.test(before[i - 1]) && !afterAssignment) continue
-		// Never inside a time (`12:30`, `12:30:45`): `12:30 ½ =` must not answer `30 ½`, as `1,5 + 1` must not answer
-		// `5 + 1` (rule 16).
-		if (before[i - 1] === ':' && /\d/.test(before[i - 2] ?? '')) continue
 		// Not a dangling operator from the text before ("abc + 3 =", "x - 3 =", "Income − $tax ="); a negative
 		// number is fine.
 		if (danglingOperator(before, i)) continue
@@ -136,6 +134,16 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		// Never straight after a digit and a comma (`1,5 + 1`): the number was written with a separator, and the
 		// stretch after it would be a wrong answer. Refused with why where that stretch is maths. One holding
 		// implicit × reads like prose, as below: `Scores 3,4,5 $total =` gives way to the shorter `$total`.
+		// Never inside a time either (`12:30 + 1`, which answered 31). Where an operator goes on from the time, the
+		// writer meant the time: refused with how to write one. Anything else is the sentence's (`12:30 ½ =` answers
+		// `½`, as `Week 3 $sales =` answers `$sales`).
+		const colon = colonBefore(before, i, from)
+		if (colon) {
+			// (Read with any other time in it as a number, so `12:30 - 11:00` is refused too.)
+			const goesOn = node ?? parseStrict(expression.replace(/\d+(?::\d+)+/g, '0'), place)
+			if (colon.why !== null && goesOn && isCalculation(goesOn) && operatorFollows(before, colon.end)) return placed(colon.start, colon.why)
+			continue
+		}
 		const separated = separatorBefore(before, i, from)
 		if (separated) {
 			if (!node || !isCalculation(node)) continue
@@ -178,6 +186,31 @@ function separatorBefore(text: string, i: number, from: number): { start: number
 	if (/^\d{1,3}(?:,\d{3})+$/.test(written)) return { start, why: `Maths has no thousands separators: write ${written.replaceAll(',', '')}` }
 	if (/^\d+,\d+$/.test(written)) return { start, why: `A comma separates a function's arguments: write ${written.replace(',', '.')} for a decimal` }
 	return { start, why: `A comma separates a function's arguments: write ${written} as one number, without commas` }
+}
+
+/**
+ * The digits and `:` written round `i` when `i` follows a digit and a colon (`12:30`, `12:30:45`, `3:4`): where they
+ * start and end, and what to write instead, a time with its zone or a ratio as a fraction. `why` is null where the
+ * digits are part of a word before them (`A1:3`), which says nothing. Null when `i` doesn't follow a digit and `:`.
+ * @param from - where the line's text starts (after list, quote and heading markers)
+ */
+function colonBefore(text: string, i: number, from: number): { start: number; end: number; why: string | null } | null {
+	if (text[i - 1] !== ':' || !/\d/.test(text[i - 2] ?? '')) return null
+	let start = i - 1
+	while (start > from && /[\d:]/.test(text[start - 1])) start--
+	let end = i
+	while (end < text.length && /[\d:]/.test(text[end])) end++
+	const written = text.slice(start, end)
+	if (/[\p{L}\p{N}_$.]/u.test(text[start - 1] ?? '')) return { start, end, why: null }
+	if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(written)) return { start, end, why: `A time needs its zone to calculate: write ${written} CET, as in ${written} CET + 1 hour` }
+	if (/^\d+:\d+$/.test(written)) return { start, end, why: `A ratio isn't calculated: write ${written.replace(':', '/')} for its value` }
+	return { start, end, why: null }
+}
+
+/** Whether an operator comes next after `at` (spaces aside), so the maths goes on from what ends there. */
+function operatorFollows(text: string, at: number): boolean {
+	const next = text.slice(at).trimStart()[0] ?? ''
+	return /[-+*/^%&<>=]/.test(next) || binaryOperatorSymbols.has(next)
 }
 
 /**
