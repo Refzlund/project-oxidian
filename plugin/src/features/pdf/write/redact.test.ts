@@ -75,7 +75,8 @@ describe('saveRedactedCopy', () => {
 		await expect(prepareRedaction(file.bytes, options)).rejects.toThrow(PasswordChoiceError)
 		const open = await saveRedactedCopy(file.bytes, { ...options, dropPassword: true })
 		expect((await readWithPdfjs(open.bytes!)).numPages).toBe(3)
-	})
+		// (Decrypts, renders and encrypts twice: like the test above, past bun's 5 s default when the machine is busy.)
+	}, 60_000)
 
 	test('the original bytes are never changed', async () => {
 		const file = await corpusFile('mixed')
