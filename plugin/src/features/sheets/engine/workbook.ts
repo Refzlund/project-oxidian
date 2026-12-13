@@ -391,6 +391,11 @@ export class Workbook {
 	 * PDF does): the cell is one, or its formula reads one through any chain of references, ranges,
 	 * OFFSET/INDIRECT targets, spills or named cells. Such a value is words: drawn and written as text, never
 	 * as Markdown (`display.ts` `cellDrawnAsMarkdown`, the values section).
+	 *
+	 * → KEY: a value read from OUTSIDE the workbook counts too, on its last calculation (`readsExternal`: another
+	 *   note's cells `{{Quotes:A1}}`, its variables `{{Quotes$x}}`, a note's `$x` read by a block). Whether
+	 *   the other note's cell was kept as text isn't known here (a resolver answers values only), and it may
+	 *   well be a pasted quote, so all of it is taken as words.
 	 */
 	readsKeptText(sheetId: string, row: number, col: number): boolean {
 		const sheet = this.sheetsById.get(sheetId)
@@ -412,6 +417,7 @@ export class Workbook {
 		const { cells, ranges, variables, dynamic } = node.dependencies
 		const feeds =
 			keptAsText(node.input) ||
+			node.readsExternal ||
 			cells.some(({ sheet, row, col }) => read(sheet.cells.get(positionKey(row, col))) || read(sheet.spillOwners.get(positionKey(row, col)))) ||
 			[...ranges, ...dynamic].some(({ sheet, dependency }) => inRange(sheet, dependency.range)) ||
 			variables.some((name) => read(this.ownerOf(name)))
