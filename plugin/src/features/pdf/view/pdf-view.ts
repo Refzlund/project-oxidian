@@ -18,7 +18,7 @@ import { PageLayer } from '../render/page-layer'
 import { pageText, PageTexts } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
 import { readOwnNotes, readPageLabels } from '../own/read'
-import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, releaseDocument, resolveDestination } from '../render/pdfjs'
+import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, releaseDocument, resolveDestination, TooManyPdfsOpen } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { CompanionStore, type CompanionSource } from '../store/companion-store.svelte'
 import { fingerprintOf } from '../store/fingerprint'
@@ -478,7 +478,10 @@ export class PdfEditor extends Component {
 		} catch (error) {
 			if (!current()) return
 			if (error instanceof PdfPasswordCancelled) this.#showStatus('This PDF is protected by a password.', [['Enter the password', () => void this.#load(file)]])
-			else {
+			else if (error instanceof TooManyPdfsOpen) {
+				new Notice(error.message)
+				this.#showStatus(error.message, [['Try again', () => void this.#load(file)]])
+			} else {
 				console.error(`[Oxidian] PDFs: ${file.path} could not be opened`, error)
 				this.#showStatus(`This PDF couldn’t be opened: ${error instanceof Error ? error.message : String(error)}`)
 			}

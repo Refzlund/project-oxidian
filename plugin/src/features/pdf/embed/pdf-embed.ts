@@ -3,7 +3,7 @@ import { Component, Menu, Notice, setIcon, type TFile } from 'obsidian'
 import type { EmbedContext } from '../../../shared/embeds'
 import { parseTarget } from '../core/link'
 import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget } from '../core/types'
-import { readGeometries, PdfPasswordCancelled } from '../render/pdfjs'
+import { readGeometries, PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
 import { displaySize } from '../core/coords'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
@@ -22,7 +22,7 @@ import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 	- one page (`#page=3`): the page, as wide as the note (or `|N`);
 	- a range or list (`#page=3-5`, `#page=3,5,9-11`) or the whole PDF: a box scrolling through its pages,
 	  `&height=` tall or one page tall, drawing only the pages near its view.
-	Annotations are drawn over the pages by layer (`&annotations=`, else the `embedLayers` setting), follow the
+	Annotations are drawn over the pages by layer (`&annotations=`, else the `embedLayers` setting for the embed's kind), follow the
 	companion note live, and the right-click menu switches layers by rewriting the link in the note.
 
 	→ KEY: the pencil puts the PDF view's editor in the picture's place (`PdfEmbeds.editInPlace`), limited to
@@ -74,7 +74,7 @@ export class PdfEmbed extends Component {
 		this.containerEl = ctx.containerEl
 		this.containerEl.addClass('oxidian-pdf-embed')
 		this.#target = parseTarget(subpath)
-		this.#layers = shownLayers(this.#target, embeds.layersSetting)
+		this.#layers = shownLayers(this.#target, embeds.layersSettingFor(this.#target))
 		this.#filter = lookFilter(this.containerEl.ownerDocument)
 		this.#look = embeds.look(this.containerEl, file.path)
 		this.#filter.update(this.#look)
@@ -132,6 +132,7 @@ export class PdfEmbed extends Component {
 		} catch (error) {
 			if (!current()) return
 			if (error instanceof PdfPasswordCancelled) this.#say('This PDF is protected by a password.', ['Open it to unlock', () => this.#openHere(false)])
+			else if (error instanceof TooManyPdfsOpen) this.#say(error.message, ['Try again', () => void this.#open()])
 			else {
 				console.error(`[Oxidian] PDFs: ${this.file.path} could not be opened for its embed`, error)
 				this.#say(`This PDF couldn’t be shown: ${error instanceof Error ? error.message : String(error)}`)
@@ -433,7 +434,7 @@ export class PdfEmbed extends Component {
 		const layers = toggledLayers(this.#layers, layer)
 		this.#layers = new Set(layers)
 		this.#redrawMarks()
-		const subpath = withLayers(this.subpath, layers, this.embeds.layersSetting)
+		const subpath = withLayers(this.subpath, layers, this.embeds.layersSettingFor(this.#target))
 		const { app } = this.embeds
 		const source = this.ctx.sourcePath ? app.vault.getFileByPath(this.ctx.sourcePath) : null
 		if (!source || source.extension !== 'md') {

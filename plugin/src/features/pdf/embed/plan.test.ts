@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseTarget } from '../core/link'
 import type { PageGeometry } from '../core/types'
-import { canvasPlan, embedPlan, layersFromSetting, layersSetting, locateEmbed, regionBox, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers } from './plan'
+import { canvasPlan, embedKindOf, embedPlan, layersFromSetting, layersSetting, locateEmbed, regionBox, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers } from './plan'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
@@ -67,6 +67,17 @@ describe('the canvas that draws a part sharp', () => {
 })
 
 describe('which layers an embed shows', () => {
+	test('each kind of embed has its own default: a region, a page, a range or list of pages, the whole PDF', () => {
+		expect(embedKindOf(parseTarget('#page=3&rect=72,300,410,460'))).toBe('region')
+		expect(embedKindOf(parseTarget('#rect=72,300,410,460'))).toBe('region')
+		expect(embedKindOf(parseTarget('#page=3'))).toBe('page')
+		expect(embedKindOf(parseTarget('#page=3&selection=1,2,3,4'))).toBe('page')
+		expect(embedKindOf(parseTarget('#page=3-5'))).toBe('range')
+		expect(embedKindOf(parseTarget('#page=3,5,9-11'))).toBe('range')
+		expect(embedKindOf(parseTarget(''))).toBe('whole')
+		expect(embedKindOf(parseTarget('#height=400'))).toBe('whole')
+	})
+
 	test('the link says, else the setting; none is none', () => {
 		expect([...shownLayers(parseTarget('#page=3&annotations=ink,highlights'), 'highlights')].sort()).toEqual(['highlights', 'ink'])
 		expect([...shownLayers(parseTarget('#page=3&annotations=none'), 'highlights')]).toEqual([])

@@ -28,6 +28,14 @@ describe('withDefaults', () => {
 		expect(settings.imageProperties.pictureProperty).toBe('Picture')
 	})
 
+	test('embed layers saved as one list become every kind of embed’s; a saved kind is kept, a missing one defaulted', () => {
+		const all = defaultSettings.pdf.embedLayers.region
+		expect(withDefaults({ pdf: { embedLayers: 'highlights,ink' } }).pdf.embedLayers).toEqual({ region: 'highlights,ink', page: 'highlights,ink', range: 'highlights,ink', whole: 'highlights,ink' })
+		expect(withDefaults({ pdf: { embedLayers: { region: 'none', page: 7 } } }).pdf.embedLayers).toEqual({ region: 'none', page: all, range: all, whole: all })
+		expect(withDefaults({ pdf: { embedLayers: 3 } }).pdf.embedLayers).toEqual(defaultSettings.pdf.embedLayers)
+		expect(withDefaults({ pdf: {} }).pdf.embedLayers).toEqual(defaultSettings.pdf.embedLayers)
+	})
+
 	test('a saved server repository is kept, unless it is the public release repository', () => {
 		expect(withDefaults({ updates: { serverRepo: 'me/oxidian-sync' } }).updates.serverRepo).toBe('me/oxidian-sync')
 		expect(withDefaults({ updates: { serverRepo: SERVER_REPO } }).updates.serverRepo).toBe('')

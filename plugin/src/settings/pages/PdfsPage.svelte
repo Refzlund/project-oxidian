@@ -10,10 +10,10 @@
 	import TextInput from '../../ui/TextInput.svelte'
 	import Toggle from '../../ui/Toggle.svelte'
 	import { hasDrawingFlag } from '../../features/drawings/format'
-	import { embedLayers } from '../../features/pdf/core/types'
+	import { embedKinds, embedLayers, type EmbedKind, type EmbedLayer } from '../../features/pdf/core/types'
 	import { ocrAvailable, ocrManifest, readLanguages } from '../../features/pdf/ocr/assets'
 	import { sourceLabel } from '../../features/pdf/core/source'
-	import { layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
+	import { embedKindNames, layerNames, layersFromSetting, layersSetting, toggledLayers } from '../../features/pdf/embed/plan'
 	import { copyFormatProblems } from '../../features/pdf/quote/copy'
 	import { inFolder } from '../../features/pdf/snippets/model'
 	import { folderSuggest, noteSuggest } from '../../shared/path-suggest'
@@ -52,7 +52,13 @@
 	/** The source label's example, from a made-up book, as the setting reads now. */
 	const example = $derived(sourceLabel(pdf.sourceLabel, { author: 'David Halliday', title: 'Physics', page: 3, file: 'Physics.pdf' }))
 	const formatProblems = $derived(copyFormatProblems(pdf.copyFormats))
-	const layers = $derived(new Set(layersFromSetting(pdf.embedLayers)))
+	/** Each kind of embed's default layers, as the setting reads now. */
+	const layersByKind = $derived(Object.fromEntries(embedKinds.map((kind) => [kind, new Set(layersFromSetting(pdf.embedLayers[kind]))])) as Record<EmbedKind, Set<EmbedLayer>>)
+
+	/** Sets one kind of embed's default layers (a new record: the saved one is never changed in place). */
+	function setLayers(kind: EmbedKind, layers: readonly EmbedLayer[]) {
+		setPdf('embedLayers', { ...pdf.embedLayers, [kind]: layersSetting(layers) })
+	}
 	/** What's wrong with the OCR languages (a code Oxidian has no model for, or none), if anything. */
 	const languagesProblem = $derived(readLanguages(pdf.ocrLanguages).error)
 
@@ -110,7 +116,10 @@
 		<Dropdown label="Page layout" value={pdf.layout} options={layoutOptions} onchange={(v) => setPdf('layout', v)} />
 	</SettingItem>
 
-	<SettingItem name="Hide annotation notes" description="Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md) in the file explorer.">
+	<SettingItem
+		name="Hide annotation notes"
+		description={"Hides the notes that hold PDFs' annotations (Paper.pdf.annotations.md, and the parts a big one is split into) in the file explorer. Notebook Navigator has no way for Oxidian to hide them: in Notebook Navigator's settings, set \"Hide notes with properties\" to oxidian-pdf."}
+	>
 		<Toggle label="Hide annotation notes" checked={pdf.hideCompanions} onchange={(v) => setPdf('hideCompanions', v)} />
 	</SettingItem>
 
@@ -175,15 +184,19 @@
 
 	<SettingItem
 		name="Shown in embeds"
-		description="What ![[Paper.pdf]] embeds show over the pages, unless the embed says otherwise. An embed's right-click menu changes it for that embed."
-	>
-		<div class="oxidian-pdf-layers" role="group" aria-label="Shown in embeds">
-			{#each embedLayers as layer (layer)}
-				<label><input type="checkbox" checked={layers.has(layer)} onchange={() => setPdf('embedLayers', layersSetting(toggledLayers(layers, layer)))} />{layerNames[layer]}</label>
-			{/each}
-			<label><input type="checkbox" checked={layers.size === 0} onchange={(event) => setPdf('embedLayers', layersSetting(event.currentTarget.checked ? [] : [...embedLayers]))} />None</label>
-		</div>
-	</SettingItem>
+		description="What each kind of PDF embed shows over its pages, unless the embed says otherwise. An embed's right-click menu changes it for that embed."
+	/>
+	{#each embedKinds as kind (kind)}
+		{@const layers = layersByKind[kind]}
+		<SettingItem name={embedKindNames[kind].name} description={embedKindNames[kind].example}>
+			<div class="oxidian-pdf-layers" role="group" aria-label={`Shown in ${embedKindNames[kind].name.toLowerCase()}`}>
+				{#each embedLayers as layer (layer)}
+					<label><input type="checkbox" checked={layers.has(layer)} onchange={() => setLayers(kind, toggledLayers(layers, layer))} />{layerNames[layer]}</label>
+				{/each}
+				<label><input type="checkbox" checked={layers.size === 0} onchange={(event) => setLayers(kind, event.currentTarget.checked ? [] : [...embedLayers])} />None</label>
+			</div>
+		</SettingItem>
+	{/each}
 
 	<SettingItem name="Text recognition" heading />
 

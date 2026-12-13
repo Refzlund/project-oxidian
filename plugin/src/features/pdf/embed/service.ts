@@ -2,12 +2,12 @@ import { Platform, TFile, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import { pdfPathForCompanion } from '../core/companion'
 import { companionFiles, companionStamp, readCompanionFiles } from '../store/companion-files'
-import type { Annotation } from '../core/types'
+import type { Annotation, PdfTarget } from '../core/types'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, releaseDocument } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { placedAnnotations, type CommentLayer } from './layers'
 import { currentLook, type EmbedLook } from './look'
-import { canvasBudget } from './plan'
+import { canvasBudget, embedKindOf } from './plan'
 import type { PdfEditorEmbed } from '../view/pdf-view'
 import { loadMemory, onModeChosen } from '../view/view-memory'
 
@@ -88,9 +88,9 @@ export class PdfEmbeds {
 		return this.plugin.settings.data.pdf.enabled
 	}
 
-	/** The `embedLayers` setting: the layers an embed shows when its link doesn't say. */
-	get layersSetting(): string {
-		return this.plugin.settings.data.pdf.embedLayers
+	/** The `embedLayers` setting for an embed's kind: the layers it shows when its link doesn't say. */
+	layersSettingFor(target: PdfTarget): string {
+		return this.plugin.settings.data.pdf.embedLayers[embedKindOf(target)]
 	}
 
 	/** The pixels a canvas may hold on this device. */
