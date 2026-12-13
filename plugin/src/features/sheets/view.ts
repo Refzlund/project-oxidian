@@ -264,7 +264,8 @@ export class SheetView extends TextFileView {
 			path: () => this.#session.path ?? '',
 			text: () => this.data ?? '',
 			cannotWrite: () => this.#commentsRefusal(),
-			write: (change) => this.writeComments(change)
+			write: (change) => this.writeComments(change),
+			notify: (message) => new Notice(`Oxidian: ${message}`)
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments

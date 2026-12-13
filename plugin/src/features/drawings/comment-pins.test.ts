@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { followTargets, movedPin, pinFor, pinsOn, pinSpotAt, pinWorld, placePins } from './comment-pins'
+import { followTargets, movedPin, pinFor, pinsOn, pinSpotAt, pinThreadsMoved, pinWorld, placePins } from './comment-pins'
 import { moveBy } from './edit'
 import { resizeBox } from './geometry'
 import type { BoxElement, CommentElement, DrawingElement, PathElement, StrokeElement } from './model'
@@ -184,5 +184,14 @@ describe('pins after a change', () => {
 		expect(movedPin(placed, { x: 7, y: 8, on: { id: 'q', t: 0.5 } })).toEqual(pin({ x: 7, y: 8, on: { id: 'q', t: 0.5 } }))
 		expect(pinFor({ x: 1.234, y: 5, on }, 'tttttttt', 'nnnnnnnn')).toEqual({ id: 'nnnnnnnn', type: 'comment', x: 1.23, y: 5, w: 0, h: 0, thread: 'tttttttt', on })
 		expect(pinsOn([rect(), placed, pin({ id: 'x' })], new Set(['r']))).toEqual([placed])
+	})
+})
+
+describe('the pins an undo or redo moves (what the host’s comments are told)', () => {
+	test('the threads whose pins went, and those whose pins came back; other elements and kept pins count for nothing', () => {
+		const box: DrawingElement = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 10, h: 10 }
+		const pin = (thread: string): CommentElement => ({ id: `p${thread}`, type: 'comment', x: 0, y: 0, w: 0, h: 0, thread })
+		expect(pinThreadsMoved([box, pin('a'), pin('b')], [pin('b'), pin('c')])).toEqual({ gone: ['a'], back: ['c'] })
+		expect(pinThreadsMoved([box, pin('a')], [pin('a')])).toEqual({ gone: [], back: [] })
 	})
 })

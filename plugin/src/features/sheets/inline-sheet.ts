@@ -245,7 +245,8 @@ export class InlineSheet {
 				if (endsInsideCodeFence(this.#noteText)) return "This note ends inside a code block that is never closed, so comments can't be saved here."
 				return noteReadOnly(this.plugin.app, this.source.path)
 			},
-			write: (change) => this.#writeComments(change)
+			write: (change) => this.#writeComments(change),
+			notify: (message) => new Notice(`Oxidian: ${message}`)
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments

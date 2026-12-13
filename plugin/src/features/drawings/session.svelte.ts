@@ -161,6 +161,11 @@ export interface DrawingComments {
 	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
 	 */
 	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	/**
+	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
+	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
+	 */
+	travelled(gone: readonly string[], back: readonly string[]): void
 }
 
 /** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */

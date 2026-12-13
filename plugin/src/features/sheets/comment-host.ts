@@ -24,6 +24,7 @@
 import { newId } from '@oxidian/comments/lines'
 import { appendLines, readLines, type Edit } from '@oxidian/comments/section'
 import type { CommentsUI } from '../comments/index'
+import { ThreadUndo } from '../drawings/thread-undo'
 import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../comments/host'
 import { formatCell, type CellPosition } from './address'
 import { anchorsOn, cellOfThread, copyThreadLines, placeIn, pointOf, withoutThread, withThreadOn, type CellSpot } from './comment-cells'
@@ -52,6 +53,15 @@ export interface CellCommenting {
 	readonly picking: boolean
 	/** Escape while picking: "Place again" is cancelled. */
 	cancelPick(): void
+	/**
+	 * An undo or redo took the anchors of the threads `gone` off the cells and put back those of `back`: their
+	 * lines follow where this host made or deleted them (`drawings/thread-undo.ts`).
+	 */
+	travelled(gone: readonly string[], back: readonly string[]): void
+	/** An edit (not an undo or redo, nor this host's own write) took these threads' anchors off the cells. */
+	anchorsTaken(threads: readonly string[]): void
+	/** Whether any thread's lines follow its anchor here now: only then must the two above be told. */
+	readonly following: boolean
 }
 
 /** A write the sheet view applies (`SheetView.writeComments`). */
@@ -75,6 +85,8 @@ export interface SheetCommentsDeps {
 	/** Why the note can't take comments now (not open, its block unclosed), or null. */
 	cannotWrite(): string | null
 	write(change: SheetCommentWrite): Promise<void>
+	/** Tells the user why something wasn't done (Obsidian's `Notice`). */
+	notify?(message: string): void
 	/** Ids for copied threads; `newId` unless a test passes its own. */
 	makeId?: () => string
 	/** Runs `task` soon after the current change (a microtask unless a test passes its own). */
@@ -96,6 +108,8 @@ export class SheetComments implements CommentHost, CellCommenting {
 	#listeners = new Set<(what: 'text' | 'layout') => void>()
 	/** "Place again" waiting for a pick. */
 	#pick: ((draft: Draft | null) => void) | null = null
+	/** The threads made or deleted here, whose lines follow their anchors through undo and redo. */
+	#undo = new ThreadUndo()
 	/** Copies asked for since the last write of copies: each new thread with the thread it copies. */
 	#copies: { from: string; to: string }[] = []
 	/** The thread ids in the note's text, read once per text. */
@@ -239,7 +253,7 @@ export class SheetComments implements CommentHost, CellCommenting {
 		return this.#deps.cannotWrite()
 	}
 
-	write(change: CommentWrite): Promise<void> {
+	async write(change: CommentWrite): Promise<void> {
 		const anchor = change.anchor
 		let cells: ((spreadsheet: Spreadsheet) => Spreadsheet) | undefined
 		if (anchor?.kind === 'add') {
@@ -248,7 +262,31 @@ export class SheetComments implements CommentHost, CellCommenting {
 		} else if (anchor?.kind === 'remove') {
 			cells = (spreadsheet) => withoutThread(spreadsheet, anchor.thread)
 		}
-		return this.#deps.write({ section: (text) => change.section(text), cells })
+		// (The text the edits were worked out against: what a deleted thread's lines were.)
+		let before = ''
+		const section = (text: string) => {
+			before = text
+			return change.section(text)
+		}
+		await this.#deps.write({ section, cells })
+		if (anchor) this.#undo.wrote(anchor, before)
+	}
+
+	get following(): boolean {
+		return this.#undo.any
+	}
+
+	anchorsTaken(threads: readonly string[]): void {
+		this.#undo.release(threads)
+	}
+
+	travelled(gone: readonly string[], back: readonly string[]): void {
+		if (!this.#undo.follows([...gone, ...back])) return
+		// (Refused by the note or the build gate: the thread is left detached, as when its cell is cleared.)
+		if (this.cannotWrite() ?? this.#deps.ui.gate(this.path)) return
+		const undo = this.#undo
+		if (gone.length) void this.#writeOrReport({ section: (text) => undo.takeAway(text, gone) }, "Couldn't take away the undone comment's thread")
+		if (back.length) void this.#writeOrReport({ section: (text) => undo.putBack(text, back) }, "Couldn't bring back the comment's thread")
 	}
 
 	/*
@@ -320,11 +358,18 @@ export class SheetComments implements CommentHost, CellCommenting {
 			const added = copies.flatMap(({ from, to }) => copyThreadLines(lines, from, to, this.#deps.makeId))
 			return added.length ? [appendLines(text, added)] : []
 		}
+		// (The pasted cells keep the new ids; their threads show nothing until the lines are written.)
+		await this.#writeOrReport({ section }, "Couldn't copy the comments of what was pasted")
+	}
+
+	/** Writes `change`, reporting a failure (the UI boundary for writes the comments store doesn't make). */
+	async #writeOrReport(change: SheetCommentWrite, what: string): Promise<void> {
 		try {
-			await this.#deps.write({ section })
+			await this.#deps.write(change)
 		} catch (error) {
-			// REPORT: the pasted cells keep the new ids; their threads show nothing until the lines are written.
-			console.error(`[Oxidian] Spreadsheet: could not write the copied comment threads into ${this.path}`, error)
+			// REPORT: logged, and the user is told why.
+			console.error(`[Oxidian] Spreadsheet: ${what} in ${this.path}`, error)
+			this.#deps.notify?.(`${what}: ${error instanceof Error ? error.message : String(error)}`)
 		}
 	}
 }

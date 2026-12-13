@@ -181,6 +181,18 @@ export function followTargets(next: DrawingElement[], before: readonly DrawingEl
 	return changed ? out : next
 }
 
+/**
+ * @description The threads whose pins a change (an undo or redo) took away, and those it brought back.
+ * @param before - the elements before the change
+ * @param after - the elements after it
+ */
+export function pinThreadsMoved(before: readonly DrawingElement[], after: readonly DrawingElement[]): { gone: string[]; back: string[] } {
+	const threadsOf = (elements: readonly DrawingElement[]) => new Set(elements.flatMap((el) => (isComment(el) ? [el.thread] : [])))
+	const was = threadsOf(before)
+	const now = threadsOf(after)
+	return { gone: [...was].filter((thread) => !now.has(thread)), back: [...now].filter((thread) => !was.has(thread)) }
+}
+
 /** The pins on any of `ids`. */
 export function pinsOn(elements: readonly DrawingElement[], ids: ReadonlySet<string>): CommentElement[] {
 	return elements.filter((el): el is CommentElement => isComment(el) && !!el.on && ids.has(el.on.id))
