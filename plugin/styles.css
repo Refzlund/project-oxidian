@@ -4498,6 +4498,24 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	white-space: nowrap;
 }
 
+/*
+	A PDF link's menu (`view/web-link.ts` addressTitle): its site on a line of its own that wraps. A phone's
+	menu cuts a title at its end (`.is-phone .menu-item-title` is nowrap with an ellipsis), and the end of a
+	site is what tells where it goes; the path below it may be cut.
+*/
+.menu-item-title .oxidian-link-site {
+	display: block;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.menu-item-title .oxidian-link-rest {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--text-muted);
+}
+
 /* Mind maps (drawings): branches don't catch the pointer; a selected idea's "+" adds the next idea; the
    idea something dragged would branch from is outlined. */
 .oxidian-mind-branch {

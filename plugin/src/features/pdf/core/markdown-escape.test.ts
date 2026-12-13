@@ -140,3 +140,39 @@ describe("Oxidian's own note variables solve no bold equation in a PDF's words",
 		}
 	})
 })
+
+describe("every reader of a `$name =` in the note variables is one the escape covers", () => {
+	const variables = `${import.meta.dir}/../../variables`
+
+	test('the census: the patterns in features/variables that read `$name` then `=` (a new one fails this)', async () => {
+		const found: string[] = []
+		for (const path of new Bun.Glob('**/*.ts').scanSync({ cwd: variables })) {
+			// (`note-syntax/base` is a frozen copy for a differential test; nothing reads notes with it.)
+			if (path.endsWith('.test.ts') || path.replace(/\\/g, '/').startsWith('note-syntax/base/')) continue
+			const source = await Bun.file(`${variables}/${path}`).text()
+			// A pattern's template literal, escaped backticks and all.
+			for (const m of source.matchAll(/const (\w+) = new RegExp\(\s*`((?:\\[\s\S]|[^`\\])*)`/g)) {
+				if (/\$\{variableNameSource\}\)?[^`]*=/.test(m[2])) found.push(`${path.replace(/\\/g, '/')}:${m[1]}`)
+			}
+		}
+		// Readers of a note's assignments (plain, bold, a code block's line, braces), which the next test covers;
+		// then patterns that read nothing into a variable: typing in the editor, and a warning drawn on the page.
+		const readers = ['scan.ts:plainAssignment', 'scan.ts:boldAssignmentHead', 'equation.ts:assignmentLine', 'brace.ts:assignment']
+		const others = ['escape.ts:plainAssignmentStart', 'function-context.ts:assignmentStart', 'function-context.ts:openCalculation', 'reading-view.ts:cellNameAssignment']
+		expect(found.sort()).toEqual([...readers, ...others].sort())
+	})
+
+	test('with any space the widest of them takes before `=` (every `\\s` but a line break), none reads an escaped one', () => {
+		// The engine's own `\s`, so a space it adds is in the list.
+		const spaces = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).filter((c) => /\s/.test(c) && c !== '\n' && c !== '\r')
+		expect(spaces.length).toBeGreaterThan(20)
+		for (const space of spaces) {
+			// Inert lines shaped as each reader reads one (nothing here works anything out).
+			const plain = `$total${space}= 0`
+			const written = [escapeQuoted(plain), escapeQuoted(`see **${plain}** here`), `\`\`\`\n${escapeQuoted(plain)}\n\`\`\``, escapeQuoted(`{{${plain}}}`)]
+			for (const markdown of written) expect(scan(markdown).assignments).toEqual([])
+		}
+		// The premise, for the widest reader: a code block's line with any of them assigns.
+		for (const space of spaces) expect(scan(`\`\`\`\n\\$total${space}= 0\n\`\`\``).assignments).toHaveLength(1)
+	})
+})

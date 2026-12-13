@@ -46,7 +46,7 @@ import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
 import { loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
-import { shownAddress, webLinkChoices } from './web-link'
+import { addressTitle, shownAddress, webLinkChoices } from './web-link'
 
 /*
 	──────────────────────────────
@@ -924,7 +924,7 @@ export class PdfEditor extends Component {
 	#askToOpen(e: MouseEvent, url: string): void {
 		const choices = webLinkChoices(url)
 		new Menu()
-			.addItem((item) => item.setTitle(choices.address).setIcon('lucide-globe').setDisabled(true))
+			.addItem((item) => item.setTitle(addressTitle(url)).setIcon('lucide-globe').setDisabled(true))
 			.addItem((item) => item.setTitle(choices.open).setIcon('lucide-external-link').onClick(() => window.open(url)))
 			.addItem((item) => item.setTitle('Copy address').setIcon('lucide-copy').onClick(() => this.#copy(url, 'Address copied')))
 			.showAtMouseEvent(e)

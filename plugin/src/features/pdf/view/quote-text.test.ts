@@ -366,3 +366,45 @@ describe('Oxidian\'s own note variables solve no bold equation from a copy', () 
 		expect(quoteMarkdown(plain, target, source).split('\n')[1]).toBe('> where **E = mc^2** and __a = b__')
 	})
 })
+
+describe("custom formats: two of the PDF's fields side by side make nothing either field alone can't", () => {
+	/** A custom format filled in with the PDF's metadata (its words plain), the link made here. */
+	const fill = (template: string, fields: { author?: string; title?: string; text?: string }) =>
+		fillCopyFormat(template, { text: fields.text ?? 'words', link: '[[P.pdf#page=1|p. 1]]', source: 'p. 1', page: 1, file: 'P.pdf', title: fields.title, author: fields.author })
+	/** The statements the note variables read in `markdown`. */
+	const statementsIn = (markdown: string) => {
+		const found = scan(markdown)
+		return [...found.assignments, ...found.equations]
+	}
+
+	// Inert text shaped as the scanner reads it (nothing here works anything out), split over two fields.
+	test('a bold assignment or equation across two fields, the format adding nothing but a space or a dash', () => {
+		expect(statementsIn('**\\$total = 0**: words')).toHaveLength(1)
+		expect(statementsIn(fill('{author} {title}: {text}', { author: '**$total', title: '= 0**' }))).toEqual([])
+		expect(statementsIn(fill('{author} - {title}', { author: '**$total', title: '1 = 0**' }))).toEqual([])
+		expect(statementsIn(fill('{author}{title}', { author: '$total', title: ' = 0' }))).toEqual([])
+	})
+
+	test('a format that makes two fields bold together (`**{author} {title}**`) still assigns and solves nothing', () => {
+		expect(statementsIn(fill('**{author} {title}**', { author: '$total + 1', title: '= 3' }))).toEqual([])
+		expect(statementsIn(fill('__{author}{title}__', { author: '$total', title: ' = 0' }))).toEqual([])
+	})
+
+	test('nor does a tag, a Templater opener or a comment form where one field ends and the next starts', () => {
+		const tag = fill('{author}{title}', { author: 'see <', title: 'img src="https://example.invalid/VERIFY-pdfsec3.png">' })
+		expect(tag).not.toMatch(/(^|[^\\])(\\\\)*<img/)
+		expect(fill('{author}{title}', { author: 'a <', title: '% tp.file.title %>' })).not.toMatch(/(^|[^\\])(\\\\)*<%/)
+		expect(fill('{author}{title}', { author: 'a %', title: '% hidden' })).not.toMatch(/(^|[^\\])(\\\\)*%%/)
+		// A field's last character already escaped isn't escaped twice; a backslash of the PDF's own before it is text.
+		expect(fill('{title}', { title: 'Up 5%%' })).toBe('Up 5\\%\\%')
+		expect(fill('{title}', { title: 'a\\<' })).toBe('a\\\\\\<')
+		// A quote's words have nothing written right after them, so they keep their last `%`.
+		const target = passageTarget(part, 'q1')
+		expect(quoteMarkdown({ parts: [part], text: 'rose by 5%' }, target, source).split('\n')[1]).toBe('> rose by 5%')
+	})
+
+	test("the control: the format's own statement stays one, and its own Markdown stays as written", () => {
+		expect(statementsIn(fill('**$x + 1 = 3** {title}', { title: 'T' }))).toHaveLength(1)
+		expect(fill('**{title}** ({author})', { title: 'Physics', author: 'Halliday' })).toBe('**Physics** (Halliday)')
+	})
+})
