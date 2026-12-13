@@ -269,6 +269,26 @@ describe('the text section', () => {
 		expect(note).toBe(writeCompanionNote(null, quoted, 'Paper.pdf'))
 	})
 
+	test("a new companion note never holds Templater's `<%`: not in its block, its section or a broken line", () => {
+		// Inert commands shaped as Templater reads them; it runs `<% … %>` in a note as it's created.
+		const command = '<%* /* VERIFY-templater */ %> then <% tp.file.title %>'
+		const made: Companion = {
+			...emptyCompanion(),
+			annotations: [
+				{ id: 'h1', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[72, 640, 410, 652]], quote: { exact: command, prefix: '<%', suffix: '%>' } },
+				textBox('t1', 1, 400, `A box: ${command}`)
+			],
+			broken: ['{"id":"x1","type":"future","text":"<% x %>"}']
+		}
+		const note = writeCompanionNote(null, made, 'Paper.pdf')
+		expect(note).not.toContain('<%')
+		const read = readCompanionNote(note).companion
+		expect((read.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(command)
+		expect(read.annotations[1].text).toBe(`A box: ${command}`)
+		expect(read.broken).toEqual(['{"id":"x1","type":"future","text":"\\u003c% x %>"}'])
+		expect(JSON.parse(read.broken[0])).toEqual({ id: 'x1', type: 'future', text: '<% x %>' })
+	})
+
 	test("a text box holding the start marker can't move the section into the block", () => {
 		const tricky: Companion = { ...emptyCompanion(), annotations: [textBox('c', 1, 0, 'see <!-- oxidian-pdf-text --> here')] }
 		let note = writeCompanionNote(null, tricky, 'Paper.pdf')

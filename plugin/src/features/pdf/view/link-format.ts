@@ -1,5 +1,5 @@
 import type { App, TFile } from 'obsidian'
-import { linkText, safeAlias, writeTarget } from '../core/link'
+import { aliasLine, linkText, writeTarget } from '../core/link'
 import type { PdfTarget } from '../core/types'
 import { escapeQuoted } from '../core/markdown-escape'
 
@@ -18,6 +18,6 @@ export const usesMarkdownLinks = (app: App): boolean => (app.vault as unknown as
  */
 export function pdfLink(app: App, file: TFile, target: PdfTarget, alias?: string, embed = false): string {
 	if (!usesMarkdownLinks(app)) return linkText(app.metadataCache.fileToLinktext(file, '', false), target, alias, { embed })
-	const link = app.fileManager.generateMarkdownLink(file, '', writeTarget(target), alias === undefined ? undefined : escapeQuoted(safeAlias(alias)))
+	const link = app.fileManager.generateMarkdownLink(file, '', writeTarget(target), alias === undefined ? undefined : escapeQuoted(aliasLine(alias)))
 	return embed && !link.startsWith('!') ? `!${link}` : link
 }

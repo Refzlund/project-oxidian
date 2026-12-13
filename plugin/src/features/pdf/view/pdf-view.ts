@@ -908,7 +908,7 @@ export class PdfEditor extends Component {
 		if (!under || !opened) return false
 		const { target } = under.link
 		if (target.kind === 'url') this.#askToOpen(e, target.url)
-		else if (target.kind === 'refused') new Notice(`This link wasn’t opened: ${shownAddress(target.url)}\nLinks in PDFs may only open web and mail addresses.`)
+		else if (target.kind === 'refused') new Notice(`This link wasn’t opened: ${shownAddress(target.url)}\nLinks in PDFs may only open web and mail addresses, and none with a name before its site.`)
 		else
 			void resolveDestination(opened.doc, target.dest).then(
 				(to) => (to ? this.#goTo(to.page, to.top, to.left) : new Notice('This link goes to a place the PDF doesn’t have.')),
