@@ -308,4 +308,30 @@ mod tests {
         assert_eq!(Mode::from_word("demand"), Some(Mode::Demand));
         assert_eq!(Mode::from_word("Keep"), None);
     }
+
+    /**
+     * @description The limits here are copies of the protocol's (`packages/protocol/src/limits.ts`), which the plugin
+     *   reads join.json with; a copy that drifts writes answers the plugin then ignores. Read from the source so a
+     *   change there fails here until this side follows.
+     */
+    #[test]
+    fn the_limits_are_the_protocols() {
+        let limits = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../packages/protocol/src/limits.ts")).unwrap();
+        let value = |key: &str| -> u64 {
+            let line = limits.lines().find(|l| l.trim_start().starts_with(&format!("{key}:"))).unwrap_or_else(|| panic!("{key} is gone from limits.ts"));
+            line.split(':').nth(1).unwrap().trim().trim_end_matches(',').replace('_', "").parse().unwrap()
+        };
+        assert_eq!(NAME_MAX as u64, value("nameMax"));
+        assert_eq!(FOLDERS_MAX as u64, value("joinFoldersMax"));
+        assert_eq!(QUIET_DAYS_DEFAULT as u64, value("demandDays"));
+        assert_eq!(QUIET_DAYS_MAX as u64, value("demandDaysMax"));
+        assert!(QUIET_DAY_CHOICES.iter().all(|&days| days as u64 <= value("demandDaysMax")));
+
+        let types = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../packages/protocol/src/types.ts")).unwrap();
+        let modes = types.lines().find(|l| l.contains("DEVICE_MODES =")).expect("DEVICE_MODES is gone from types.ts");
+        for mode in Mode::ALL {
+            let word = serde_json::to_value(mode).unwrap();
+            assert!(modes.contains(&format!("'{}'", word.as_str().unwrap())), "{word} isn't one of the protocol's modes");
+        }
+    }
 }
