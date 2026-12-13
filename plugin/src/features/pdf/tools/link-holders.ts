@@ -11,9 +11,8 @@
 	  name (`FollowContext.mentioningNotes`, read once for all of them) and parse only those.
 	→ GOTCHA: notes and canvases sync kept on demand were downloaded just before (`links.ts`), and neither
 	  cache has caught up with them: their text is read through `FollowContext.read`, and the notes holder
-	  takes them beside the metadata cache's (`FollowContext.downloaded`). Those left undownloaded are
-	  outside the pass (`FollowContext.covers`) and untouched, frontmatter too, until a later pass over them
-	  alone, in which Bookmarks don't run again (`FollowContext.wholeVault`).
+	  takes them beside the metadata cache's (`FollowContext.downloaded`). Those not downloaded are outside
+	  the change (`FollowContext.covers`) and untouched, frontmatter too: the notice names them as not updated.
 	→ KEY: every write is `vault.process`, re-reading the file inside it, so a note edited while the tool
 	  ran is rewritten as it is now; *Undo* finds each link again by its text the same way.
 	→ GOTCHA: core Bookmarks is an internal plugin with no public API. Its holder is guarded at every
@@ -162,7 +161,7 @@ const bookmarksHolder: LinkHolder = {
 	label: 'bookmarks',
 	async follow(context) {
 		const instance = bookmarksInstance(context.app)
-		if (!instance || !context.wholeVault) return nothing()
+		if (!instance) return nothing()
 		const { changes, problems } = rewriteBookmarks(instance.items as BookmarkItem[], context.pdfPath, context.pathRemap)
 		if (changes.length) await saveBookmarks(instance)
 		const now = changes.map((change) => ({ item: change.item, path: change.item.path, subpath: change.item.subpath }))

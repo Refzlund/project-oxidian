@@ -18,7 +18,7 @@
 import type { App, TFile } from 'obsidian'
 import type { Companion } from '../core/types'
 import { companionAfterRewrite, companionForCopy, companionForPages, newRemapId, type PageMap, type PdfFacts } from './companion-ops'
-import { followPageChanges, type FollowResult } from './links'
+import { followPageChanges, type FollowResult, type KeptNotesReady } from './links'
 import { isIdentity } from './map'
 import { companionFiles, NotesNotHere } from '../store/companion-files'
 import { downloadQueued } from '../store/on-demand'
@@ -42,9 +42,10 @@ export type CompanionChange = (companion: Companion | null) => Companion | null
  * (only when the PDF has one, unless `companionChange` makes one), links followed when pages moved.
  *
  * @param before - the bytes the tool started from
+ * @param kept - the notes sync keeps on demand, dealt with before this was called (`kept-on-demand.ts`)
  * @returns what following the links did, or null when no page moved
  */
-export async function applyInPlace(app: App, file: TFile, before: Uint8Array, output: RewriteOutput, companionChange?: CompanionChange): Promise<FollowResult | null> {
+export async function applyInPlace(app: App, file: TFile, before: Uint8Array, output: RewriteOutput, companionChange?: CompanionChange, kept?: KeptNotesReady): Promise<FollowResult | null> {
 	const facts = await factsOf(output.bytes, output.pages)
 	const fromSha256 = await sha256Hex(before)
 	const id = newRemapId()
@@ -65,7 +66,7 @@ export async function applyInPlace(app: App, file: TFile, before: Uint8Array, ou
 		() => null,
 		(error: unknown) => error
 	)
-	const followed = isIdentity(output.map) ? null : await followPageChanges(app, { pdf: file, remap: output.map })
+	const followed = isIdentity(output.map) ? null : await followPageChanges(app, { pdf: file, remap: output.map }, { undo: true }, kept)
 	if (noteFailed) {
 		throw new Error(
 			`${file.name} was changed (its old version is in the trash), but its annotations note couldn’t be updated, so its annotations may show on the wrong pages. Close any app that holds the note, then put the old version back from the trash if they do.`,
@@ -147,25 +148,27 @@ async function carriedCompanion(app: App, plan: CompanionPlan, facts: PdfFacts):
  * Retires an original whose pages all went into new files (merge or split, when the person asked and
  * `retireBlockers` found nothing it would lose): links to it are pointed at the new files, then it and
  * its companion note go to the trash. Links to the whole PDF (no page) move to the file its first page
- * went to. The notice offers no *Undo link changes*: undoing would point the links back at a file in the
- * trash.
+ * went to. Shows no notice: the merge or split says what it did and what the links did in one
+ * (`showFollowNotice`), with no *Undo link changes*, since undoing would point the links back at a file in
+ * the trash.
  *
  * @param newFiles - for each of its pages, the vault path of the file it went to
  * @param map - for each of its pages, its page number in that file
+ * @param kept - the notes sync keeps on demand, dealt with before anything was written (`kept-on-demand.ts`)
  * @returns what following the links did, and whether the original went to the trash: it is kept when
- *   links somewhere couldn't be checked, or notes kept on demand weren't (`FollowResult.unchecked`),
- *   since their links would point at a file that is gone
+ *   links somewhere couldn't be checked, or notes kept on demand weren't downloaded
+ *   (`FollowResult.unchecked`), since their links would point at a file that is gone
  * @throws NotesNotHere, before anything is done, when a note of it is only sync's placeholder here and can't be
  *   downloaded
  */
-export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<{ followed: FollowResult; retired: boolean }> {
+export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[], kept?: KeptNotesReady): Promise<{ followed: FollowResult; retired: boolean }> {
 	// Never a note sync keeps on demand: trashed, its placeholder is a real delete on every device. Asked of sync's
 	// queue, never of its record alone: just after a move of the PDF the record at the note's new path says "whole".
 	const standIns: string[] = []
 	for (const note of companionFiles(app.vault, original.path).values()) if (!(await downloadQueued(note.path))) standIns.push(note.name)
 	if (standIns.length) throw new NotesNotHere(standIns)
 	const wholeFile = newFiles.find((path): path is string => !!path)
-	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, { undo: false })
+	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, false, kept)
 	if (followed.failed.length || followed.unchecked.length) return { followed, retired: false }
 	// The notes first (a big one is in parts): the PDF's own deletion would otherwise ask whether to delete them too.
 	for (const note of companionFiles(app.vault, original.path).values()) await moveToTrash(app, note)

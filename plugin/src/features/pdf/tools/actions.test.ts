@@ -14,7 +14,8 @@ mock.module('obsidian', () => ({
 	TFile: FakeFile,
 	Notice: class {
 		constructor(message: unknown) {
-			notices.push(String(message))
+			// A notice built of elements (the links notice) is read as its text.
+			notices.push(message && typeof message === 'object' && 'textContent' in message ? String(message.textContent) : String(message))
 		}
 		hide() {}
 	},

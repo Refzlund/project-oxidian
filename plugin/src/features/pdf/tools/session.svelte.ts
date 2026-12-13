@@ -16,6 +16,7 @@
 import type { App, TFile } from 'obsidian'
 import type { PdfDocument } from '../render/pdfjs-types'
 import { PasswordError, readEncryption, type EncryptionInfo } from '../write/load'
+import { ToolCancelled } from './cancelled'
 import { pdfShape } from './engine'
 import { openPreview, type PreviewDocument } from './pdfjs-pages'
 import { hasLimits, type KnownPasswords } from './in-place'
@@ -183,7 +184,8 @@ export class ToolRun {
 			await action()
 			return true
 		} catch (error) {
-			console.error(`[Oxidian] PDF tools: ${label} failed`, error)
+			// The person cancelled before anything was written: said in the dialog, which stays open; not a failure.
+			if (!(error instanceof ToolCancelled)) console.error(`[Oxidian] PDF tools: ${label} failed`, error)
 			this.error = error instanceof Error ? error.message : String(error)
 			return false
 		} finally {

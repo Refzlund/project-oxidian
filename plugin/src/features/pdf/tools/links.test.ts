@@ -17,9 +17,8 @@ mock.module('obsidian', () => ({
 	requestUrl: async () => ({ arrayBuffer: new ArrayBuffer(0) })
 }))
 
-const { checkPendingNotes, followPageChanges, followSummary, keptOnDemandCap, registerLinkHolder } = await import('./links')
-const { downloadQueued, setOnDemandFiles } = await import('../store/on-demand')
-const { loadPending, renamedIn, updatePending } = await import('./pending-checks')
+const { downloadKept, findKeptOnDemand, followPageChanges, followSummary, keptOnDemandCap, registerLinkHolder } = await import('./links')
+const { setOnDemandFiles } = await import('../store/on-demand')
 
 /** A vault with the PDF and links to it in every place Oxidian keeps them. */
 function vault() {
@@ -130,16 +129,18 @@ describe('following page changes across the vault', () => {
 /**
  * A vault where some notes and canvases are sync's placeholders (`local`: a note's frontmatter alone, a canvas
  * empty), with a stand-in for sync whose queue downloads `server`'s text. Right after a download neither
- * Obsidian's metadata cache nor the vault's cache has caught up, so both keep answering what they knew before.
+ * Obsidian's metadata cache nor the vault's cache has caught up (unless `sync.caughtUp`), so both keep
+ * answering what they knew before.
  *
- * @param options.whole - files whole on this device from the start
- * @param options.lagging - placeholders sync's record doesn't know of yet (a move its queue hasn't recorded):
- *   `placeholderOf` says no, but its queue downloads them
+ * @param options.whole - files whole on this device from the start (sync has a record of each)
+ * @param options.lagging - placeholders sync has no record of at their path yet (a move its queue hasn't
+ *   recorded): `placeholderOf` says no and `fileIdOf` null, but its queue downloads them
  */
 function keptOnDemandVault(local: Record<string, string>, server: Record<string, string>, options: { whole?: Record<string, string | Uint8Array>; lagging?: string[]; bookmarks?: unknown[] } = {}) {
 	const v = fakeApp({ 'Papers/Paper.pdf': new Uint8Array([1]), ...options.whole, ...local }, { bookmarks: options.bookmarks })
 	const onServerOnly = new Set(Object.keys(local))
 	const recordSays = new Set(Object.keys(local).filter((path) => !options.lagging?.includes(path)))
+	const noRecord = new Set(options.lagging)
 	const placeholderText = new Map(Object.entries(local))
 	const live = Object.getOwnPropertyDescriptor(v.app.metadataCache, 'resolvedLinks')!.get!.bind(v.app.metadataCache)
 	const linksBefore = live()
@@ -148,11 +149,12 @@ function keptOnDemandVault(local: Record<string, string>, server: Record<string,
 	v.app.vault.cachedRead = async (file: FakeFile) => (sync.caughtUp ? undefined : placeholderText.get(file.path)) ?? cachedRead(file)
 	/**
 	 * The stand-in sync: whether it can reach its server, paths it can't download even then, and what was asked;
-	 * `caughtUp` says Obsidian's caches have read what was downloaded (as they have by the time a person checks).
+	 * `caughtUp` says Obsidian's caches have read what was downloaded.
 	 */
 	const sync = { online: true, unreachable: new Set<string>(), asked: [] as string[], caughtUp: false }
 	setOnDemandFiles(() => ({
-		placeholderOf: (path: string) => (recordSays.has(path) ? { size: 1 } : null),
+		placeholderOf: (path: string) => (recordSays.has(path) ? { size: 1000 } : null),
+		fileIdOf: (path: string) => (noRecord.has(path) ? null : `id:${path}`),
 		async downloadNow(path: string) {
 			sync.asked.push(path)
 			if (!onServerOnly.has(path)) return true
@@ -160,6 +162,7 @@ function keptOnDemandVault(local: Record<string, string>, server: Record<string,
 			await v.app.vault.modify(v.file(path), server[path])
 			onServerOnly.delete(path)
 			recordSays.delete(path)
+			noRecord.delete(path)
 			return true
 		},
 		markUsed: async () => {},
@@ -176,11 +179,11 @@ const head = '---\ntags: reading\n---\n'
 const blockNote = (language: string, ...lines: string[]) => `${head}\`\`\`${language}\n${lines.join('\n')}\n\`\`\`\n`
 
 /** `count` placeholder notes `Held/N01.md`… whose server text links page 3. */
-function heldNotes(count: number, from = 1): { local: Record<string, string>; server: Record<string, string>; name: (i: number) => string } {
+function heldNotes(count: number): { local: Record<string, string>; server: Record<string, string>; name: (i: number) => string } {
 	const name = (i: number) => `Held/N${String(i).padStart(2, '0')}.md`
 	const local: Record<string, string> = {}
 	const server: Record<string, string> = {}
-	for (let i = from; i < from + count; i++) {
+	for (let i = 1; i <= count; i++) {
 		local[name(i)] = head
 		server[name(i)] = `${head}See [[Paper.pdf#page=3]].\n`
 	}
@@ -188,14 +191,18 @@ function heldNotes(count: number, from = 1): { local: Record<string, string>; se
 }
 
 const pdfOf = (v: ReturnType<typeof fakeApp>) => v.file('Papers/Paper.pdf') as never
-/** Delete page 1 of three, then of the two left. */
-const dropFirstOfThree = [null, 1, 2]
-const dropFirstOfTwo = [null, 1]
 
 describe('notes and canvases sync keeps on demand', () => {
 	afterEach(() => setOnDemandFiles(() => null))
 
-	test('under the cap, each is downloaded and followed; one that can’t be is left whole and owes the change', async () => {
+	test('found before anything changes: sync’s placeholders with the size it records, and none without sync', async () => {
+		const { v } = keptOnDemandVault({ 'Notes/B.md': head, 'Boards/A.canvas': '' }, {}, { whole: { 'Notes/Whole.md': head } })
+		expect(await findKeptOnDemand(v.app as never)).toEqual({ paths: ['Boards/A.canvas', 'Notes/B.md'], bytes: 2000 })
+		setOnDemandFiles(() => null)
+		expect(await findKeptOnDemand(v.app as never)).toEqual({ paths: [], bytes: 0 })
+	})
+
+	test('at most the cap, with no one to ask: each is downloaded and followed; one that can’t be is left as it is and named', async () => {
 		const { v, sync } = keptOnDemandVault(
 			{ 'Notes/Kept.md': head, 'Notes/Away.md': head, 'Boards/Kept.canvas': '' },
 			{
@@ -212,176 +219,52 @@ describe('notes and canvases sync keeps on demand', () => {
 		expect(result.unchecked).toEqual(['Notes/Away.md'])
 		expect(result.failed).toEqual([])
 		expect(v.textOf('Notes/Away.md')).toBe(head)
-		const owed = loadPending(v.app as never)
-		expect(owed.notes).toEqual({ 'Notes/Away.md': 1 })
-		expect(owed.changes).toEqual([{ id: 1, pdf: 'Papers/Paper.pdf', remap }])
 	})
 
-	test('past the cap, the rest are left whole, frontmatter too; the check moves each link once, in every holder', async () => {
-		const { local, server, name } = heldNotes(keptOnDemandCap)
-		// First by path, so the first pass downloads them: a canvas, a drawing and a sheet that link the PDF.
-		local['A/Board.canvas'] = ''
-		server['A/Board.canvas'] = JSON.stringify({ nodes: [{ id: 'a', type: 'file', file: 'Papers/Paper.pdf', subpath: '#page=3' }], edges: [] })
-		local['A/Drawing.md'] = head
-		server['A/Drawing.md'] = blockNote('oxidian-drawing', '{"version":1}', '{"id":"p","type":"pdf","x":0,"y":0,"w":1,"h":1,"link":"[[Paper.pdf#page=3&rect=1,2,3,4]]"}')
-		local['A/Sheet.md'] = head
-		server['A/Sheet.md'] = blockNote('oxidian-sheet', '{"sheet":"S","cell":"A1","input":"[[Paper.pdf#page=3]]"}')
-		// Past the cap, one whose frontmatter (here on the device) links the PDF too.
-		const linkedHead = '---\nsource: "[[Paper.pdf#page=3]]"\n---\n'
-		local[name(keptOnDemandCap)] = linkedHead
-		server[name(keptOnDemandCap)] = `${linkedHead}See [[Paper.pdf#page=3]].\n`
-		const { v, sync } = keptOnDemandVault(local, server, { bookmarks: [{ type: 'file', path: 'Papers/Paper.pdf', subpath: '#page=3', title: 'Result' }] })
-
-		const first = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
-		const left = [name(keptOnDemandCap - 2), name(keptOnDemandCap - 1), name(keptOnDemandCap)]
-		expect(sync.asked).toHaveLength(keptOnDemandCap)
-		expect(first.unchecked).toEqual(left)
-		for (const path of left) expect(v.textOf(path)).toBe(local[path])
-		expect(JSON.parse(v.textOf('A/Board.canvas')!).nodes[0].subpath).toBe('#page=1')
-		expect(v.textOf('A/Drawing.md')).toContain('"link":"[[Paper.pdf#page=1&rect=1,2,3,4]]"')
-		expect(v.textOf('A/Sheet.md')).toContain('"input":"[[Paper.pdf#page=1]]"')
-
-		sync.caughtUp = true
-		const later = await first.checkUnchecked(false)
-		// Exactly once: what the first pass followed isn't moved again (page 1 would become 2), holder by holder.
-		expect(JSON.parse(v.textOf('A/Board.canvas')!).nodes[0].subpath).toBe('#page=1')
-		expect(v.textOf('A/Drawing.md')).toContain('"link":"[[Paper.pdf#page=1&rect=1,2,3,4]]"')
-		expect(v.textOf('A/Sheet.md')).toContain('"input":"[[Paper.pdf#page=1]]"')
-		for (let i = 1; i <= keptOnDemandCap; i++) expect(v.textOf(name(i))).toContain('See [[Paper.pdf#page=1]].')
-		expect((v.bookmarks!.items[0] as { subpath: string }).subpath).toBe('#page=1')
-		expect(v.bookmarks!.saves).toBe(1)
-		expect(v.textOf(name(keptOnDemandCap))).toBe('---\nsource: "[[Paper.pdf#page=1]]"\n---\nSee [[Paper.pdf#page=1]].\n')
-		expect(later.unchecked).toEqual([])
-		expect(later.changed).toBe(4)
-		expect(loadPending(v.app as never).notes).toEqual({})
-	})
-
-	test('a later check reads only the notes it checks, not the vault’s', async () => {
+	test('past the cap, with no one to ask: none is downloaded, and each is named, untouched even in its frontmatter', async () => {
 		const { local, server, name } = heldNotes(keptOnDemandCap + 1)
-		const { v } = keptOnDemandVault(local, server, {
-			whole: {
-				'Boards/Board.canvas': JSON.stringify({ nodes: [{ id: 'a', type: 'file', file: 'Papers/Paper.pdf', subpath: '#page=1' }], edges: [] }),
-				'Notes/Sketch.md': blockNote('oxidian-drawing', '{"version":1}', '{"id":"p","type":"pdf","x":0,"y":0,"w":1,"h":1,"link":"[[Paper.pdf#page=1]]"}')
-			}
-		})
-		const first = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
-		const left = name(keptOnDemandCap + 1)
-		expect(first.unchecked).toEqual([left])
-		const read: string[] = []
-		for (const method of ['read', 'cachedRead'] as const) {
-			const original = v.app.vault[method]
-			v.app.vault[method] = async (file: FakeFile) => {
-				read.push(file.path)
-				return original(file)
-			}
-		}
-		await first.checkUnchecked(false)
-		expect([...new Set(read)]).toEqual([left])
+		local[name(1)] = '---\nsource: "[[Paper.pdf#page=3]]"\n---\n'
+		const { v, sync } = keptOnDemandVault(local, server)
+		const result = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
+		expect(sync.asked).toEqual([])
+		expect(result.unchecked).toHaveLength(keptOnDemandCap + 1)
+		expect(v.textOf(name(1))).toBe('---\nsource: "[[Paper.pdf#page=3]]"\n---\n')
 	})
 
-	test('two page changes in a row, the first leaving notes past the cap: after the check every link is where both put it', async () => {
-		const { local, server, name } = heldNotes(keptOnDemandCap + 3)
-		const { v } = keptOnDemandVault(local, server)
-		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: dropFirstOfThree }, false)
-		const second = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: dropFirstOfTwo }, false)
-		const left = [name(keptOnDemandCap + 1), name(keptOnDemandCap + 2), name(keptOnDemandCap + 3)]
-		// The second change left them whole and listed them, rather than moving them by its own remap alone.
-		expect(second.unchecked).toEqual(left)
-		for (const path of left) expect(v.textOf(path)).toBe(head)
-		for (let i = 1; i <= keptOnDemandCap; i++) expect(v.textOf(name(i))).toContain('See [[Paper.pdf#page=1]].')
-		await second.checkUnchecked(false)
-		for (let i = 1; i <= keptOnDemandCap + 3; i++) expect(v.textOf(name(i))).toContain('See [[Paper.pdf#page=1]].')
-	})
-
-	test('offline for two page changes, then checked from the later notice: both changes are applied, in order', async () => {
-		const { v, sync } = keptOnDemandVault({ 'Notes/Lecture.md': head }, { 'Notes/Lecture.md': `${head}See [[Paper.pdf#page=3]].\n` })
-		sync.online = false
-		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: dropFirstOfThree }, false)
-		const second = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: dropFirstOfTwo }, false)
-		expect(second.unchecked).toEqual(['Notes/Lecture.md'])
-		sync.online = true
-		const later = await second.checkUnchecked(false)
-		expect(v.textOf('Notes/Lecture.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
-		expect(later.changed).toBe(2)
-	})
-
-	test('a note opened between two page changes still owes the first: the second leaves it, and the check applies both', async () => {
-		const { v, sync } = keptOnDemandVault({ 'Notes/Lecture.md': head }, { 'Notes/Lecture.md': `${head}See [[Paper.pdf#page=3]].\n` })
-		sync.online = false
-		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: dropFirstOfThree }, false)
-		sync.online = true
-		// Opened: sync downloads it whole.
-		await downloadQueued('Notes/Lecture.md')
-		const second = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: dropFirstOfTwo }, false)
-		expect(second.unchecked).toEqual(['Notes/Lecture.md'])
-		expect(v.textOf('Notes/Lecture.md')).toBe(`${head}See [[Paper.pdf#page=3]].\n`)
-		await checkPendingNotes(v.app as never, { notify: false })
-		expect(v.textOf('Notes/Lecture.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
-	})
-
-	test('two checks at once (the notice’s button and the command) apply what a note owes once', async () => {
-		const { v, sync } = keptOnDemandVault({ 'Notes/Lecture.md': head }, { 'Notes/Lecture.md': `${head}See [[Paper.pdf#page=3]].\n` })
-		sync.online = false
-		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
-		sync.online = true
-		await Promise.all([checkPendingNotes(v.app as never, { notify: false }), checkPendingNotes(v.app as never, { notify: false })])
-		expect(v.textOf('Notes/Lecture.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
-	})
-
-	test('a check that can download only some leaves the others owed and listed, untouched', async () => {
+	test('each link moves exactly once, in notes, canvases, drawings and sheets, even once Obsidian’s caches have read them', async () => {
 		const { v, sync } = keptOnDemandVault(
-			{ 'Notes/A.md': head, 'Notes/B.md': head },
-			{ 'Notes/A.md': `${head}[[Paper.pdf#page=3]]\n`, 'Notes/B.md': `${head}[[Paper.pdf#page=3]]\n` }
+			{ 'A/Board.canvas': '', 'A/Drawing.md': head, 'A/Sheet.md': head, 'A/Note.md': head },
+			{
+				'A/Board.canvas': JSON.stringify({ nodes: [{ id: 'a', type: 'file', file: 'Papers/Paper.pdf', subpath: '#page=3' }], edges: [] }),
+				'A/Drawing.md': blockNote('oxidian-drawing', '{"version":1}', '{"id":"p","type":"pdf","x":0,"y":0,"w":1,"h":1,"link":"[[Paper.pdf#page=3&rect=1,2,3,4]]"}'),
+				'A/Sheet.md': blockNote('oxidian-sheet', '{"sheet":"S","cell":"A1","input":"[[Paper.pdf#page=3]]"}'),
+				'A/Note.md': `${head}See [[Paper.pdf#page=3]].\n`
+			}
 		)
-		sync.online = false
-		await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
-		sync.online = true
-		sync.unreachable.add('Notes/B.md')
-		const later = await checkPendingNotes(v.app as never, { notify: false })
-		expect(v.textOf('Notes/A.md')).toBe(`${head}[[Paper.pdf#page=1]]\n`)
-		expect(v.textOf('Notes/B.md')).toBe(head)
-		expect(later.unchecked).toEqual(['Notes/B.md'])
-		expect(Object.keys(loadPending(v.app as never).notes)).toEqual(['Notes/B.md'])
+		const kept = await downloadKept(['A/Board.canvas', 'A/Drawing.md', 'A/Note.md', 'A/Sheet.md'])
+		// By the time the change runs, Obsidian has indexed what came down: the note is found two ways.
+		sync.caughtUp = true
+		const result = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false, kept)
+		expect(JSON.parse(v.textOf('A/Board.canvas')!).nodes[0].subpath).toBe('#page=1')
+		expect(v.textOf('A/Drawing.md')).toContain('"link":"[[Paper.pdf#page=1&rect=1,2,3,4]]"')
+		expect(v.textOf('A/Sheet.md')).toContain('"input":"[[Paper.pdf#page=1]]"')
+		expect(v.textOf('A/Note.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
+		expect(result.changed).toBe(4)
 	})
 
-	test('a split part renamed before the check: the links follow it to its new name', async () => {
-		const { v, sync } = keptOnDemandVault({ 'Notes/Lecture.md': head }, { 'Notes/Lecture.md': `${head}See [[Paper.pdf#page=2]].\n` }, { whole: { 'Papers/Paper (part 2).pdf': new Uint8Array([2]) } })
-		sync.online = false
-		const first = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap: [1, 1], newFiles: [null, 'Papers/Paper (part 2).pdf'] }, false)
-		expect(first.unchecked).toEqual(['Notes/Lecture.md'])
-		v.rename('Papers/Paper (part 2).pdf', 'Papers/Chapter 2.pdf')
-		updatePending(v.app as never, (state) => renamedIn(state, 'Papers/Paper (part 2).pdf', 'Papers/Chapter 2.pdf'))
-		sync.online = true
-		await checkPendingNotes(v.app as never, { notify: false })
-		expect(v.textOf('Notes/Lecture.md')).toBe(`${head}See [[Chapter 2.pdf#page=1]].\n`)
-	})
-
-	test('a crop or rotate after the page change (the PDF rewritten, its pages not renumbered) doesn’t stop the check', async () => {
-		const { v, sync } = keptOnDemandVault({ 'Notes/Lecture.md': head }, { 'Notes/Lecture.md': `${head}See [[Paper.pdf#page=3]].\n` })
-		sync.online = false
-		const first = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
-		v.file('Papers/Paper.pdf').stat.mtime += 1
-		v.file('Papers/Paper.pdf').stat.size += 10
-		sync.online = true
-		const later = await first.checkUnchecked(false)
-		expect(v.textOf('Notes/Lecture.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
-		expect(later.unchecked).toEqual([])
-	})
-
-	test('a note no more than its frontmatter is asked of sync’s queue, whose record of placeholders may lag a move', async () => {
+	test('a note no more than a placeholder at a path sync has no record of is counted, and downloaded in the same pass', async () => {
 		const { v, sync } = keptOnDemandVault(
 			{ 'Courses/Moved.md': head, 'Courses/Away.md': head },
 			{ 'Courses/Moved.md': `${head}See [[Paper.pdf#page=3]].\n`, 'Courses/Away.md': `${head}See [[Paper.pdf#page=3]].\n` },
 			{ lagging: ['Courses/Moved.md', 'Courses/Away.md'], whole: { 'Notes/Properties only.md': head } }
 		)
+		expect((await findKeptOnDemand(v.app as never)).paths).toEqual(['Courses/Away.md', 'Courses/Moved.md'])
 		sync.unreachable.add('Courses/Away.md')
 		const result = await followPageChanges(v.app as never, { pdf: pdfOf(v), remap }, false)
 		expect(v.textOf('Courses/Moved.md')).toBe(`${head}See [[Paper.pdf#page=1]].\n`)
 		expect(result.unchecked).toEqual(['Courses/Away.md'])
-		expect(v.textOf('Courses/Away.md')).toBe(head)
-		// A note that really is only properties is asked too, and stays as it is.
-		expect(sync.asked).toContain('Notes/Properties only.md')
-		expect(v.textOf('Notes/Properties only.md')).toBe(head)
+		// A note that is only properties, and that sync has a record of, is whole: not counted, not asked.
+		expect(sync.asked).not.toContain('Notes/Properties only.md')
 	})
 })
 
@@ -399,12 +282,15 @@ describe('the notice', () => {
 		})
 	})
 
-	test('counts the notes kept on demand that weren’t checked, even when nothing else needs saying', () => {
+	test('names the notes kept on demand that weren’t downloaded, and says plainly what that means for their links', () => {
 		expect(followSummary('Paper.pdf', { changed: 0, files: 0, problems: [], failed: [], unchecked: ['A.md'] })).toEqual({
-			headline: 'No links to Paper.pdf needed updating.',
-			uncheckedLine: '1 note kept on demand on this device wasn’t checked:'
+			headline: 'No links to Paper.pdf needed updating in the notes on this device.',
+			uncheckedLine: '1 note kept on demand on this device wasn’t downloaded, so its links to Paper.pdf weren’t updated and may now point at the wrong pages:'
 		})
-		expect(followSummary('Paper.pdf', { changed: 0, files: 0, problems: [], failed: [], unchecked: ['A.md', 'B.canvas'] })?.uncheckedLine).toBe('2 files kept on demand on this device weren’t checked:')
+		expect(followSummary(null, { changed: 2, files: 1, problems: [], failed: [], unchecked: ['A.md', 'B.canvas'] })).toEqual({
+			headline: 'Updated 2 links in 1 place.',
+			uncheckedLine: '2 files kept on demand on this device weren’t downloaded, so their links weren’t updated and may now point at the wrong pages:'
+		})
 	})
 
 	test('says nothing when nothing changed', () => {
