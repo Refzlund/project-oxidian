@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test'
 import { registerShortcuts, type DrawingCamera } from '../../drawings/session.svelte'
 import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
 import { markTools, selectTextTool, ZoomArea } from './host-tools'
-import { pdfKeys } from './keys'
+import { RegionTool } from '../region/region-tool'
+import { pdfKeys, takeSharedKeys } from './keys'
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
 function shortcutKeys(): string[] {
@@ -13,7 +14,7 @@ function shortcutKeys(): string[] {
 }
 
 /** The view's host tools, as the view gives them to the editor. */
-const hostTools = () => [selectTextTool, ...markTools, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool]
+const hostTools = () => [selectTextTool, ...markTools, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool, new RegionTool({} as never).tool]
 
 test("the editor's keys are where the test looks for them", () => {
 	// Lists read wrongly would make the checks below pass on nothing.
@@ -40,6 +41,22 @@ test("no Ctrl/Cmd PDF key takes one of the editor's shortcuts, but those shared 
 	}
 	// Copying an embed is one of them (design → Keys).
 	expect(pdfKeys.find((k) => k.key === 'c' && k.modifiers.includes('Shift'))?.shared).toBe(true)
+})
+
+test('the view takes a shared key before the editor does', () => {
+	const shared = pdfKeys.filter((k) => k.shared)
+	expect(shared.map((k) => `${[...k.modifiers].sort().join('+')}+${k.key}`)).toEqual(['Mod+Shift+c'])
+
+	// A scope asked as Obsidian asks one: the first handler registered for the key ends the search.
+	const handlers: { combo: string; run: () => unknown }[] = []
+	const scope = { register: (modifiers: string[], key: string, run: () => unknown) => void handlers.push({ combo: `${[...modifiers].sort().join('+')}+${key}`, run }) }
+	const asked: string[] = []
+	takeSharedKeys(scope as never)
+	registerShortcuts(scope as never, { handleShortcut: (key: string, shift: boolean) => (asked.push(`${shift ? 'Shift+' : ''}${key}`), true) } as never)
+	const first = handlers.find((h) => h.combo === 'Mod+Shift+c')!
+	// True: Obsidian doesn't stop the key, so it reaches the view's element (`onKey`), where Copy embed hears it.
+	expect(first.run()).toBe(true)
+	expect(asked).toEqual([])
 })
 
 test('zoom to area fits the dragged rectangle, and Back returns to the zoom before it', () => {

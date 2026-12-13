@@ -1,14 +1,32 @@
-import { findInPages } from '../core/find'
-import type { UserRect } from '../core/types'
+import type { DrawingElement } from '@oxidian/drawing/model'
+import { findInPages, findInTextBoxes, type SearchedTextBox } from '../core/find'
+import type { Annotation, UserRect } from '../core/types'
 import { matchRects } from '../render/page-text'
+import { plainText } from '../write/drawing-items'
 import type { CameraNav } from './camera-nav'
 import type { PdfControls } from './controls.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
 
 /*
 	Find (Ctrl/Cmd+F, design → Find): every page's text searched page by page from the page in view, matches
-	marked on the pages as they're found, next and previous bringing each into view.
+	marked on the pages as they're found, next and previous bringing each into view. Your own text boxes are
+	searched after the pages and listed after their matches, each box marked whole.
+
+	→ NOTE: a text box is searched as it reads (`plainText`: Markdown marks gone, `{{variables}}` as typed), and
+	  as it was when the search ran: typing on searches again, editing the box doesn't.
 */
+
+/** The companion's text boxes on pages, as find searches them (`findInTextBoxes`). */
+export function textBoxesOf(annotations: readonly Annotation[]): SearchedTextBox[] {
+	const boxes: SearchedTextBox[] = []
+	for (const a of annotations) {
+		if (a.type !== 'text' || a.unplaced) continue
+		const el = a as unknown as DrawingElement
+		if (typeof el.text !== 'string' || !el.text.trim()) continue
+		boxes.push({ id: a.id, page: a.page, rect: [el.x, el.y, el.x + el.w, el.y + el.h], text: plainText(el.text) })
+	}
+	return boxes
+}
 
 /** What find needs from the view. */
 export interface FindHost {
@@ -50,6 +68,10 @@ export class FindSearch {
 			controls.matches = this.#matches.length
 			if (controls.current < 0 && this.#matches.length) this.#select(0)
 		}
+		// Then the text boxes, after every page's matches (design → Find).
+		for (const box of findInTextBoxes(textBoxesOf(opened.store.companion.annotations), query)) this.#matches.push({ page: box.page, rects: [box.rect] })
+		controls.matches = this.#matches.length
+		if (controls.current < 0 && this.#matches.length) this.#select(0)
 		controls.searching = false
 		this.#mark()
 	}

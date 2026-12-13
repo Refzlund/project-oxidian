@@ -55,7 +55,8 @@ export class PdfEmbeds {
 	#listeners = new Map<string, Set<(change: PdfChange) => void>>()
 	/** Heard when how pages look changes: every one on a theme change, a PDF's own when its look is chosen. */
 	#lookListeners = new Map<string, Set<() => void>>()
-	#annotations = new Map<string, { stamp: string; annotations: Promise<Annotation[]> }>()
+	/** Each PDF's annotations as read for embeds (`read` once they are), until its companion note changes. */
+	#annotations = new Map<string, { stamp: string; annotations: Promise<Annotation[]>; read?: Annotation[] }>()
 
 	constructor(readonly plugin: OxidianPlugin) {
 		const { app } = plugin
@@ -184,8 +185,23 @@ export class PdfEmbeds {
 		const held = this.#annotations.get(pdf.path)
 		if (held?.stamp === stamp) return held.annotations
 		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file)).then(({ companion }) => (companion ? placedAnnotations(companion) : []))
-		annotations.catch(() => this.#annotations.delete(pdf.path))
-		this.#annotations.set(pdf.path, { stamp, annotations })
+		const entry: { stamp: string; annotations: Promise<Annotation[]>; read?: Annotation[] } = { stamp, annotations }
+		// (A failed read is reported by the embeds awaiting it; it's forgotten here so the next one tries again.)
+		annotations.then(
+			(read) => (entry.read = read),
+			() => {
+				if (this.#annotations.get(pdf.path) === entry) this.#annotations.delete(pdf.path)
+			}
+		)
+		this.#annotations.set(pdf.path, entry)
 		return annotations
+	}
+
+	/**
+	 * The page of an annotation in a PDF's companion note, when embeds have read the note since it last changed;
+	 * null otherwise. Reads nothing: for what an unaliased `#id=` link reads (`link-labels/label.ts`).
+	 */
+	annotationPage(pdf: TFile, id: string): number | null {
+		return this.#annotations.get(pdf.path)?.read?.find((a) => a.id === id && !a.unplaced)?.page ?? null
 	}
 }

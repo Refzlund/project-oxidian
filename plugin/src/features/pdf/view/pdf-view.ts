@@ -1,4 +1,4 @@
-import { Component, FileView, MarkdownRenderer, Menu, Notice, Platform, Scope, setIcon, type App, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { Component, FileView, Menu, Notice, Platform, Scope, setIcon, type App, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import type OxidianPlugin from '../../../main'
 import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
@@ -8,9 +8,11 @@ import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
 import type { DrawingElement } from '../../drawings/model'
 import { mountDrawing } from '../../drawings/mount'
+import { renderDrawingText } from '../../drawings/text'
+import type { VariablesService } from '../../variables/service'
 import { DrawingSession, drawingOptions, registerShortcuts, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
-import { pdfPathForCompanion } from '../core/companion'
+import { companionPathFor, pdfPathForCompanion } from '../core/companion'
 import { displaySize, rectToDisplay, toUser, type DisplayBox, type DisplayPoint } from '../core/coords'
 import { layoutBounds } from '../core/layout'
 import { parseTarget } from '../core/link'
@@ -32,7 +34,7 @@ import { attachView, extensionTools, menuItemsFor, type PdfViewContext } from '.
 import { FindSearch } from './find-search'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
-import { bareKey } from './keys'
+import { bareKey, takeSharedKeys } from './keys'
 import { KeyCapture } from './keys-capture'
 import { LineBoxes } from './line-snap'
 import { HiddenMarks } from './hidden-marks.svelte'
@@ -153,9 +155,11 @@ export class PdfEditor extends Component {
 	#sidebarEl: HTMLElement | null
 	#scopePushed = false
 
+	/** @param service - the Variables feature's: the values text boxes show (`#renderText`), in the view and in an embed */
 	constructor(
 		readonly app: App,
 		private plugin: OxidianPlugin,
+		private service: VariablesService,
 		readonly contentEl: HTMLElement,
 		private options: PdfEditorOptions = {}
 	) {
@@ -193,7 +197,7 @@ export class PdfEditor extends Component {
 			}
 		}
 		const host: DrawingHost = {
-			renderText: (el, text) => this.#renderText(el, text),
+			renderText: (el, text, id) => this.#renderText(el, text, id),
 			openLink: (href, newTab) => openLink(this.app, href, this.file?.path ?? '', newTab),
 			loadView: () => this.#nav.savedView(),
 			saveView: (saved) => this.#nav.remember(saved),
@@ -289,6 +293,8 @@ export class PdfEditor extends Component {
 		this.#host = host
 
 		this.scope = new Scope(this.app.scope)
+		// (First: Ctrl/Cmd+Shift+C is the view's *Copy embed*, not the editor's frame-embed copy.)
+		takeSharedKeys(this.scope)
 		registerShortcuts(this.scope, this.#session, this.app.scope)
 		// (Find and the sidebar are the view's: an embed has neither.)
 		if (!embed) {
@@ -1003,18 +1009,14 @@ export class PdfEditor extends Component {
 	/* ── The editor's host ───────────────────────────────────────────────── */
 
 	/**
-	 * A text box's Markdown, rendered as in notes, in a holder of its own: the editor renders a text again on every
-	 * change (of its words, or of the pages' paper), and the cleanup takes the old rendering out with it.
+	 * A text box's Markdown, rendered as in notes, with its `{{variables}}` and answers (`session.values`, kept by
+	 * `text-values/extension.ts`). Its note is the companion note: links resolve from it, `{{prop}}` reads its
+	 * properties. Returns the cleanup, which removes what it drew (the editor draws a text again into the same
+	 * element whenever the text or its values change).
 	 */
-	#renderText(el: HTMLElement, text: string): () => void {
-		const component = new Component()
-		component.load()
-		const holder = el.createDiv({ cls: 'oxidian-drawing-md-inner' })
-		MarkdownRenderer.render(this.app, text, holder, this.file?.path ?? '', component).catch((error: unknown) => console.error('[Oxidian] PDFs: a text box could not be shown', error))
-		return () => {
-			component.unload()
-			holder.remove()
-		}
+	#renderText(el: HTMLElement, text: string, id: string): () => void {
+		const source = this.#opened.current?.store.path ?? (this.file ? companionPathFor(this.file.path) : '')
+		return renderDrawingText(this.app, this.plugin, this.service, el, text, id, source, this.#session.values)
 	}
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */
@@ -1029,13 +1031,15 @@ export class PdfView extends FileView implements FallbackView {
 	navigation = true
 	#editor: PdfEditor
 
+	/** @param service - the Variables feature's: the values text boxes show */
 	constructor(
 		leaf: WorkspaceLeaf,
 		plugin: OxidianPlugin,
-		private modes: PdfViewModes
+		private modes: PdfViewModes,
+		service: VariablesService
 	) {
 		super(leaf)
-		this.#editor = new PdfEditor(this.app, plugin, this.contentEl, { openOriginal: () => this.modes.openOriginal(this.leaf) })
+		this.#editor = new PdfEditor(this.app, plugin, service, this.contentEl, { openOriginal: () => this.modes.openOriginal(this.leaf) })
 		this.scope = this.#editor.scope
 	}
 
@@ -1132,10 +1136,11 @@ export class PdfView extends FileView implements FallbackView {
 /**
  * Puts the PDF editor in `el` in place of an embed's picture (`embed/pdf-embed.ts`), limited to the embed's
  * pages: the view's editor, tools and extensions, on the companion store a view of the PDF shares.
+ * @param service - the Variables feature's: text boxes show their `{{variables}}` here as in the view
  * @returns `close`, which writes what's unsaved, lets go of the PDF and takes the editor out of `el`
  */
-export function mountPdfEditor(plugin: OxidianPlugin, el: HTMLElement, file: TFile, embed: PdfEditorEmbed): { close(): Promise<void> } {
-	const editor = new PdfEditor(plugin.app, plugin, el, { embed })
+export function mountPdfEditor(plugin: OxidianPlugin, service: VariablesService, el: HTMLElement, file: TFile, embed: PdfEditorEmbed): { close(): Promise<void> } {
+	const editor = new PdfEditor(plugin.app, plugin, service, el, { embed })
 	editor.load()
 	editor.focus()
 	editor.loadFile(file).then(

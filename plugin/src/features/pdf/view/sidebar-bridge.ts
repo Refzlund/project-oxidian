@@ -1,4 +1,4 @@
-import type { App, TFile } from 'obsidian'
+import { Notice, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import type { DrawingElement } from '../../drawings/model'
 import { elementToCanvas, rectToDisplay, visibleBox } from '../core/coords'
@@ -52,7 +52,8 @@ export class SidebarBridge {
 				return file ? host.app.metadataCache.fileToLinktext(file, '', false) : ''
 			},
 			labelMeta: () => ({ template: host.plugin.settings.data.pdf.sourceLabel, ...(host.opened()?.meta ?? {}), file: host.file()?.name ?? '' }),
-			coreBookmark: (change, bookmark) => this.#coreBookmark(change, bookmark)
+			coreBookmark: (change, bookmark) => this.#coreBookmark(change, bookmark),
+			say: (message) => new Notice(message)
 		})
 	}
 

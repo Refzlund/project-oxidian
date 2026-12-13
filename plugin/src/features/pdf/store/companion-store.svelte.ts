@@ -3,13 +3,15 @@ import { newId } from '@oxidian/drawing/model'
 import { companionPathFor, emptyCompanion, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, partOfPath, partPath, sameNote, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
-import type { Annotation, Companion } from '../core/types'
+import type { Annotation, Companion, UserRect } from '../core/types'
+import type { QuoteMatch } from '../core/anchor'
+import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
 import { companionFiles } from './companion-files'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
-import { placeAgain, problemsOf } from './refind'
+import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOutcome } from './refind'
 
 /*
 	──────────────────────────────
@@ -71,6 +73,15 @@ export type CompanionListener = (companion: Companion, origin: unknown) => void
 
 /** The stores open now, by PDF (a `TFile` keeps its identity through renames). */
 const open = new Map<TFile, CompanionStore>()
+
+/**
+ * The page of an annotation in a PDF's companion, when a store has the note open now (a view of the PDF, or an
+ * embed of it edited in place); null otherwise. Reads nothing: for what an unaliased `#id=` link reads
+ * (`link-labels/label.ts`).
+ */
+export function openAnnotationPage(pdf: TFile, id: string): number | null {
+	return open.get(pdf)?.companion.annotations.find((a) => a.id === id && !a.unplaced)?.page ?? null
+}
 
 /** One of the PDF's notes as this store knows it on disk. */
 interface KnownNote {
@@ -224,6 +235,31 @@ export class CompanionStore {
 		return this.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.id !== id), unplaced: (c.unplaced ?? []).filter((a) => a.id !== id) }), origin)
 	}
 
+	/**
+	 * Searches one annotation's quote again in the PDF as it is now and places it where it is found (the Notes
+	 * tab's *Search for its quote again*, `placeOneAgain`): exactly, off both lists; approximately, under
+	 * *Check this*; not at all, left as it was.
+	 * @returns the outcome; `refused` when changes are refused (`readOnly`) or no pane can read the PDF's text
+	 */
+	async placeOneAgain(id: string): Promise<PlaceAgainOutcome | 'refused'> {
+		const texts = this.texts
+		if (this.readOnly || this.#closed || !texts) return 'refused'
+		const { prepared, quadsOf } = await this.#searchable(texts)
+		let outcome: PlaceAgainOutcome = 'no-quote'
+		// (Worked out from the companion as it is when the change lands, not as it was before the texts were read.)
+		const changed = this.change((c) => {
+			const result = placeOneAgain(c, id, prepared, quadsOf)
+			outcome = result.outcome
+			return result.companion
+		})
+		return changed ? outcome : 'refused'
+	}
+
+	/** Confirms a *Check this* annotation where it is (*It's right*): its flag goes. False when changes are refused. */
+	confirmPlaced(id: string): boolean {
+		return this.change((c) => confirmPlaced(c, id))
+	}
+
 	/** Writes unsaved changes now (a pane closing, the plugin unloading); a failure is tried again later. */
 	flush(): Promise<void> {
 		if (this.#timer !== null) clearTimeout(this.#timer)
@@ -316,16 +352,23 @@ export class CompanionStore {
 	async #placeAgain(local: PdfFingerprint): Promise<void> {
 		const texts = this.texts
 		if (!texts) return
-		const [prepared, pages] = await Promise.all([texts.all(), texts.pages()])
-		const next = placeAgain(this.companion, prepared, { id: newId(), sha256: local.sha256, size: local.size, count: texts.count }, (match) => {
-			const page = pages[match.page - 1]
-			return page ? matchRects(page, match.start, match.end) : undefined
-		})
+		const { prepared, quadsOf } = await this.#searchable(texts)
+		const next = placeAgain(this.companion, prepared, { id: newId(), sha256: local.sha256, size: local.size, count: texts.count }, quadsOf)
 		this.#pending = true
 		this.#set(next, null)
 		const { couldntPlace, checkThis } = problemsOf(next)
 		if (couldntPlace.length || checkThis.length) this.#say(`This PDF changed. Annotations were placed again: ${checkThis.length} to check, ${couldntPlace.length} couldn’t be placed (see the Notes tab).`)
 		await this.flush()
+	}
+
+	/** The PDF's page texts ready for finding quotes in, and a found quote's rectangles from its page's text runs. */
+	async #searchable(texts: PageTexts): Promise<{ prepared: PreparedPages; quadsOf: (match: QuoteMatch) => UserRect[] | undefined }> {
+		const [prepared, pages] = await Promise.all([texts.all(), texts.pages()])
+		const quadsOf = (match: QuoteMatch) => {
+			const page = pages[match.page - 1]
+			return page ? matchRects(page, match.start, match.end) : undefined
+		}
+		return { prepared, quadsOf }
 	}
 
 	async #fingerprint(): Promise<PdfFingerprint | null> {

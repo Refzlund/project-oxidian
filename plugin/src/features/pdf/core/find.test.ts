@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { findInPages } from './find'
+import { findInPages, findInTextBoxes, type SearchedTextBox } from './find'
 import { normalizeText, preparePages } from './normalize'
 
 /** A small seeded random source, so property loops are repeatable. */
@@ -54,5 +54,28 @@ describe('findInPages', () => {
 			const count = pages.reduce((sum, page) => sum + (normalizeText(page, { fold: true }).text.split(query).length - 1), 0)
 			expect(matches).toHaveLength(count)
 		}
+	})
+})
+
+describe('findInTextBoxes', () => {
+	const box = (id: string, page: number, rect: [number, number, number, number], text: string): SearchedTextBox => ({ id, page, rect, text })
+
+	test('the rules of page text: no case, a hyphen at a line end joined, spaces as one', () => {
+		const boxes = [box('a', 1, [0, 0, 10, 10], 'The Energy is con-\nserved'), box('b', 1, [0, 20, 10, 30], 'energy   IS conserved'), box('c', 1, [0, 40, 10, 50], 'nothing')]
+		expect(findInTextBoxes(boxes, 'energy is conserved').map((m) => m.id).sort()).toEqual(['a', 'b'])
+	})
+
+	test('in reading order: page, then top to bottom, then left to right; one match per box', () => {
+		const boxes = [box('low', 1, [0, 100, 50, 120], 'note note'), box('p2', 2, [0, 700, 50, 720], 'note'), box('right', 1, [300, 690, 350, 710], 'note'), box('left', 1, [10, 690, 60, 710], 'Note')]
+		expect(findInTextBoxes(boxes, 'note')).toEqual([
+			{ id: 'left', page: 1, rect: [10, 690, 60, 710] },
+			{ id: 'right', page: 1, rect: [300, 690, 350, 710] },
+			{ id: 'low', page: 1, rect: [0, 100, 50, 120] },
+			{ id: 'p2', page: 2, rect: [0, 700, 50, 720] }
+		])
+	})
+
+	test('a blank query finds nothing', () => {
+		expect(findInTextBoxes([box('a', 1, [0, 0, 1, 1], 'text')], '  ')).toEqual([])
 	})
 })
