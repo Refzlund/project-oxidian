@@ -64,7 +64,7 @@ import { busyError, busyIn, isCellError, type CellError, type CellValue, type Sp
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
-import { expressionText, splitInput, type InputShape } from './input'
+import { expressionText, keptAsText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
@@ -262,6 +262,8 @@ export class Workbook {
 	private current: CellNode | null = null
 	/** The ranges OFFSET and INDIRECT resolved to while calculating `current`. */
 	private dynamicReads: { sheet: SheetState; range: CellRange }[] = []
+	/** `readsKeptText`'s answers since the last calculation (a calculation can change what reads what). */
+	private keptText = new Map<CellNode, boolean>()
 	private readonly now: () => Date
 	private readonly random: () => number
 	private readonly volatileAt: WorkbookOptions['volatileAt']
@@ -289,6 +291,7 @@ export class Workbook {
 
 	/** Replace the whole spreadsheet (outside change), recalculating everything. */
 	load(spreadsheet: Spreadsheet): void {
+		this.keptText.clear()
 		this.sheets = []
 		this.sheetsById.clear()
 		this.sheetsByName.clear()
@@ -381,6 +384,40 @@ export class Workbook {
 		}
 		this.recalculate(seeds)
 		return this.collectChanges()
+	}
+
+	/**
+	 * Whether a cell's value may carry text a cell keeps as text (its input starts with `'`, as a quote from a
+	 * PDF does): the cell is one, or its formula reads one through any chain of references, ranges,
+	 * OFFSET/INDIRECT targets, spills or named cells. Such a value is words: drawn and written as text, never
+	 * as Markdown (`display.ts` `cellDrawnAsMarkdown`, the values section).
+	 */
+	readsKeptText(sheetId: string, row: number, col: number): boolean {
+		const sheet = this.sheetsById.get(sheetId)
+		const key = positionKey(row, col)
+		const node = sheet?.cells.get(key) ?? sheet?.spillOwners.get(key)
+		return node ? this.feedsKeptText(node, new Set()) : false
+	}
+
+	/** `readsKeptText` for a cell with input, `seen` holding the cells this walk entered (a cycle ends there). */
+	private feedsKeptText(node: CellNode, seen: Set<CellNode>): boolean {
+		const known = this.keptText.get(node)
+		if (known !== undefined) return known
+		if (seen.has(node)) return false
+		const root = seen.size === 0
+		seen.add(node)
+		const read = (other: CellNode | null | undefined) => !!other && this.feedsKeptText(other, seen)
+		const inRange = (sheet: SheetState, range: CellRange) =>
+			[...sheet.cells.values()].some((other) => other.row >= range.start.row && other.row <= range.end.row && other.col >= range.start.col && other.col <= range.end.col && read(other))
+		const { cells, ranges, variables, dynamic } = node.dependencies
+		const feeds =
+			keptAsText(node.input) ||
+			cells.some(({ sheet, row, col }) => read(sheet.cells.get(positionKey(row, col))) || read(sheet.spillOwners.get(positionKey(row, col)))) ||
+			[...ranges, ...dynamic].some(({ sheet, dependency }) => inRange(sheet, dependency.range)) ||
+			variables.some((name) => read(this.ownerOf(name)))
+		// (A false is kept only for the cell the walk began at: inside, a cycle cut short may have hidden a feed.)
+		if (root || feeds) this.keptText.set(node, feeds)
+		return feeds
 	}
 
 	/** The value shown in a cell: its own value, a spilled value, or null for blank. */
@@ -813,6 +850,7 @@ export class Workbook {
 
 	/** Recalculates the seeds and everything that reads them, repeating for spills that moved under readers. */
 	private recalculate(seeds: Iterable<CellNode>): void {
+		this.keptText.clear()
 		let pending = new Set(seeds)
 		for (let round = 0; pending.size > 0 && round < 20; round++) pending = this.calculate(this.dirtyFrom(pending))
 	}

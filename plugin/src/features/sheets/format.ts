@@ -23,6 +23,7 @@
 */
 
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
+import { noteJson } from '../pdf/core/markdown-escape'
 import { escapeTableCell, escapeTextCell } from './clipboard'
 import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
@@ -268,7 +269,9 @@ export function serializeSheet(spreadsheet: Spreadsheet): string {
 		)
 	for (const { cell } of cells) lines.push(line(cell, cellKeys))
 
-	lines.push(...spreadsheet.broken)
+	// (Kept as they were but for a `<%`, as `noteJson` writes it: a newer version's line could hold one, and a
+	// note made from this sheet would hand it to Templater.)
+	lines.push(...spreadsheet.broken.map((broken) => broken.replace(/<%/g, '\\u003c%')))
 	return lines.join('\n')
 }
 
@@ -300,13 +303,16 @@ function pdfPartLine(chart: SheetChartData & { definition: SheetPdfDefinition })
 }
 const cellKeys = ['sheet', 'cell', 'input', 'format', 'style']
 
-/** One block line: the object as JSON with its known keys first, in `keys` order. */
+/**
+ * One block line: the object as JSON with its known keys first, in `keys` order, written as JSON in a note is
+ * (`noteJson`: no `<!--` or Templater `<%`, which a quote from a PDF can hold; it reads back the same).
+ */
 function line(value: object, keys: readonly string[]): string {
 	const record = value as Json
 	const ordered: Json = {}
 	for (const key of keys) if (key in record) ordered[key] = record[key]
 	for (const key of Object.keys(record)) if (!(key in ordered)) ordered[key] = record[key]
-	return JSON.stringify(ordered)
+	return noteJson(ordered)
 }
 
 /** JSON of one line, or undefined when it isn't JSON (the line is then kept as broken). */

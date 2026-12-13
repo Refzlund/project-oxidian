@@ -38,7 +38,7 @@ import { cellMap, mergeCells, mergesOf, overlaps } from './edit'
 import type { Workbook } from './engine/workbook'
 import { displayText } from './note-values'
 import { emphasisOf } from './emphasis'
-import { keptAsText, splitInput, unwrapEmphasis } from './engine/input'
+import { splitInput, unwrapEmphasis } from './engine/input'
 import { dateParts, timeParts } from './engine/dates'
 import type { UsedRange } from './format'
 import { formatCodeShows } from './format-code'
@@ -159,6 +159,8 @@ export interface SheetReading {
 	shown(sheetId: string, row: number, col: number): string
 	/** A cell's calculated value. */
 	value(sheetId: string, row: number, col: number): CellValue
+	/** Its value is text a cell keeps as text, its own or passed on by a formula (`Workbook.readsKeptText`). */
+	keptText(sheetId: string, row: number, col: number): boolean
 }
 
 /**
@@ -227,7 +229,7 @@ function tableCellOf(sheetId: string, row: number, col: number, header: boolean,
 	const number = looks ? numberOf(data, read.value(sheetId, row, col), shownText) : null
 	const shown = number?.text ?? shownText
 	const cell: TableCell = { text: shown && emphasis.highlight ? `==${shown}==` : shown }
-	if (keptAsText(data?.input)) cell.asText = true
+	if (read.keptText(sheetId, row, col)) cell.asText = true
 	const fromStyle = (key: 'bold' | 'italic' | 'strike') => !header && !!style[key]
 	if (emphasis.bold || fromStyle('bold')) cell.bold = true
 	if (emphasis.italic || fromStyle('italic')) cell.italic = true
@@ -389,7 +391,8 @@ export function sheetReading(spreadsheet: Spreadsheet, workbook: Workbook): Shee
 		usedRange,
 		cellOf: (sheetId, row, col) => maps.get(sheetId)?.get(formatCell({ row, col })),
 		shown: displayText(spreadsheet, workbook),
-		value: (sheetId, row, col) => workbook.value(sheetId, row, col)
+		value: (sheetId, row, col) => workbook.value(sheetId, row, col),
+		keptText: (sheetId, row, col) => workbook.readsKeptText(sheetId, row, col)
 	}
 }
 

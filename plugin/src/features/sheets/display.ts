@@ -29,6 +29,7 @@ import { wholeMaths } from '../variables/inline'
 import { tokenize } from './engine/tokens'
 import { isBusy, isCellError, type BorderSide, type BusyError, type CellData, type CellStyle, type CellValue, type ColorName, type NumberFormat } from './model'
 import type { JobRef } from '../math/jobs'
+import type { Workbook } from './engine/workbook'
 import { hasMarkdown } from './markdown-text'
 import { plainNumber } from '../math/coerce'
 import { isRich } from '../math/value'
@@ -202,6 +203,15 @@ export function drawnAsMarkdown(input: string | undefined, value: CellValue, sho
 	if (shown.written) return false
 	const isText = typeof value === 'string' || (typeof value === 'number' && typedMaths(input) !== null)
 	return isText && shownAsMarkdown(input, shown.text)
+}
+
+/**
+ * Whether the grid draws a workbook cell's text as Markdown: as `drawnAsMarkdown` says, but never text that comes
+ * from a cell kept as text (`'`, a quote from a PDF), however a formula passed it on (`=A1`, `=UPPER(A1)`, a
+ * range, a named cell): those words are text wherever they go (`Workbook.readsKeptText`).
+ */
+export function cellDrawnAsMarkdown(workbook: Pick<Workbook, 'readsKeptText'>, sheetId: string, row: number, col: number, input: string | undefined, value: CellValue, shown: ShownText): boolean {
+	return drawnAsMarkdown(input, value, shown) && !workbook.readsKeptText(sheetId, row, col)
 }
 
 /**
