@@ -272,6 +272,9 @@ export class PdfEditor extends Component {
 			get pdf() {
 				return view.#opened.current
 			},
+			get pagesPlaced() {
+				return view.#controls.paper
+			},
 			session: this.#session,
 			el: this.#editor,
 			embed: !!embed,
@@ -282,6 +285,7 @@ export class PdfEditor extends Component {
 			selection: () => this.#highlighter.selection,
 			onKey: (handler) => this.#keys.add(handler),
 			onPagePointer: (handler) => this.#pointer.add(handler),
+			refused: () => this.#refused(),
 			copy: (text, what) => this.#copy(text, what),
 			get password() {
 				return view.file ? (passwords.get(view.file.path) ?? null) : null

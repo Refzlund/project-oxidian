@@ -12,6 +12,9 @@ import type { Annotation, Companion, FieldAnnotation } from '../core/types'
 	→ KEY: PDF.js keeps one entry per WIDGET (`annotationStorage`, by widget id); the companion keeps one value
 	  per FIELD (by its full name). A radio group is several widgets, each storing only whether it's the one
 	  checked; the field's value is the checked widget's `buttonValue`, which is what *Save a copy* selects.
+	→ KEY: a check box keeps its STATE NAME (its `exportValue`, or `Off`), as a radio keeps its button's: check
+	  boxes sharing one name may differ only in their on state (`married`: `/1` Yes, `/2` No), so a boolean
+	  can't say which one is ticked. `true` (kept before 2026-12) still means "on", for every box of the field.
 	→ NOTE: a field without a stored value shows the PDF's own (PDF.js's `fieldValue`).
 */
 
@@ -22,6 +25,7 @@ export type FieldValue = FieldAnnotation['value']
 export interface WidgetData {
 	/** The widget's id (its object reference, `12R`), the key of PDF.js's storage. */
 	id: string
+	/** The annotation's kind: only `Widget`s are form fields. */
 	subtype: string
 	/** `Tx` text, `Btn` buttons, `Ch` choices, `Sig` signatures. */
 	fieldType?: string
@@ -29,14 +33,19 @@ export interface WidgetData {
 	fieldName?: string
 	/** The PDF's own value: text, a checkbox's or radio's state name, a choice's export value(s). */
 	fieldValue?: unknown
+	/** A `Btn` that is a check box. */
 	checkBox?: boolean
+	/** A `Btn` that is one button of a radio group (the group's widgets share its `fieldName`). */
 	radioButton?: boolean
+	/** A `Btn` that only does something when pressed: not filled in place. */
 	pushButton?: boolean
 	/** A checkbox's "on" state name. */
 	exportValue?: string
 	/** A radio button's own state name: the group's value when it's the one checked. */
 	buttonValue?: string
+	/** A `Ch` list that allows several options at once (its value is a list). */
 	multiSelect?: boolean
+	/** The PDF says the field can't be changed. */
 	readOnly?: boolean
 	/** The widget's rectangle in user space. */
 	rect: number[]
@@ -90,7 +99,8 @@ export function valueFrom(widget: WidgetData, stored: { value?: unknown } | null
 	const value = stored?.value
 	switch (fieldKind(widget)) {
 		case 'checkbox':
-			return value === true
+			// (PDF.js turns off the field's boxes with another on state itself; only this one's state is kept.)
+			return value === true ? (widget.exportValue ?? true) : 'Off'
 		case 'radio':
 			return value === true ? (widget.buttonValue ?? undefined) : undefined
 		case 'choice':
@@ -114,6 +124,13 @@ export function storedFields(annotations: readonly Annotation[]): Map<string, Fi
 	const byName = new Map<string, FieldAnnotation>()
 	for (const a of annotations) if (a.type === 'field') byName.set((a as FieldAnnotation).name, a as FieldAnnotation)
 	return byName
+}
+
+/** Whether two sets of stored fields hold the same value for each name (their ids and pages aside). */
+export function sameFields(a: ReadonlyMap<string, FieldAnnotation>, b: ReadonlyMap<string, FieldAnnotation>): boolean {
+	if (a.size !== b.size) return false
+	for (const [name, field] of a) if (!b.has(name) || !sameValue(field.value, b.get(name)!.value)) return false
+	return true
 }
 
 /** What keeping a value changes in the companion: a new field annotation, a changed one, or nothing. */

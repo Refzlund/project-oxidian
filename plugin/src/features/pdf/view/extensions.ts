@@ -55,6 +55,12 @@ export interface PdfViewContext {
 	 * while none is open (opening, between PDFs, closed). Follow it with `watch(() => ctx.pdf, …)`.
 	 */
 	readonly pdf: OpenedPdf | null
+	/**
+	 * *Reactive* (`$state`): a count that changes whenever the pages' places (the layout, a turn, *Room to
+	 * write*) or their paper may have changed. Follow it to move what's laid over the pages; the camera alone
+	 * doesn't move when they do.
+	 */
+	readonly pagesPlaced: number
 	/** The drawing editor's session: its camera, tool in use (`activeTool`, `setTool`), `fitBox`, … */
 	readonly session: DrawingSession
 	/** The element the editor is mounted in: an extension's own overlays go in it (it's positioned). */
@@ -78,6 +84,11 @@ export interface PdfViewContext {
 	onKey(handler: PdfKeyHandler): () => void
 	/** Hears hovers and clicks on the pages before the editor (for what the page layer draws). Returns a remover. */
 	onPagePointer(handler: PagePointerHandler): () => void
+	/**
+	 * Says a change to the annotations was refused (the companion's `store` returned false: the note waits for
+	 * its PDF), with the view's own notice, once per PDF.
+	 */
+	refused(): void
 	/** Puts text on the clipboard and says so (`what` names it: "Quote copied"). */
 	copy(text: string, what: string): void
 	/** The password this PDF was opened with this session (kept in memory only); null when it has none. */

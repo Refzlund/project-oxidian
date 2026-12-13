@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDocument } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFHexString, PDFName, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { emptyCompanion } from '../core/companion'
+import { fieldChange, storedFor, valueFrom, type WidgetData } from '../forms/values'
 import { corpusFile } from '../testing/corpus'
 import type { UserRect } from '../core/types'
 import { companionToExport, exportAnnotations, wrapText, type ExportItem } from './annotations'
@@ -141,6 +143,51 @@ describe('writing beside pages', () => {
 	})
 })
 
+/** Renames a check box widget's on state (pdf-lib makes every one `Yes`), in its normal and down appearances. */
+function renameOnState(widget: PDFWidgetAnnotation, state: string) {
+	const appearances = widget.dict.lookup(PDFName.of('AP'), PDFDict)
+	for (const key of ['N', 'D']) {
+		const dict = appearances.lookupMaybe(PDFName.of(key), PDFDict)
+		const on = dict?.get(PDFName.of('Yes'))
+		if (!dict || !on) continue
+		dict.delete(PDFName.of('Yes'))
+		dict.set(PDFName.of(state), on)
+	}
+}
+
+/**
+ * A one-page form made with pdf-lib, holding the shapes real forms use and pdf-lib's own API can't fill right:
+ * - `married`: two check boxes of one field, on states `1` ("Yes") and `2` ("No");
+ * - `rating`: a radio group of options `1`…`5`, which pdf-lib lists in `/Opt`, so their states are `0`…`4`;
+ * - `country` (a drop-down) and `languages` (a list allowing several): options as [export, display] pairs.
+ */
+async function builtForm(): Promise<Uint8Array> {
+	const doc = await PDFDocument.create()
+	const page = doc.addPage([612, 792])
+	const form = doc.getForm()
+	const married = form.createCheckBox('married')
+	married.addToPage(page, { x: 72, y: 700, width: 14, height: 14 })
+	married.addToPage(page, { x: 120, y: 700, width: 14, height: 14 })
+	married.acroField.getWidgets().forEach((widget, i) => renameOnState(widget, String(i + 1)))
+	const rating = form.createRadioGroup('rating')
+	;['1', '2', '3', '4', '5'].forEach((option, i) => rating.addOptionToPage(option, page, { x: 72 + i * 30, y: 600, width: 14, height: 14 }))
+	const pairs = (list: [string, string][]) => list.map(([value, display]) => ({ value: PDFHexString.fromText(value), display: PDFHexString.fromText(display) }))
+	const country = form.createDropdown('country')
+	country.addToPage(page, { x: 72, y: 500, width: 200, height: 20 })
+	country.acroField.setOptions(pairs([['NO', 'Norway'], ['SE', 'Sweden']]))
+	const languages = form.createOptionList('languages')
+	languages.addToPage(page, { x: 72, y: 400, width: 200, height: 60 })
+	languages.acroField.setOptions(pairs([['nb', 'Norwegian'], ['sv', 'Swedish'], ['da', 'Danish']]))
+	languages.enableMultiselect()
+	return doc.save()
+}
+
+/** Page 1's widgets as the view reads them (PDF.js's `getAnnotations()`). */
+const widgetsOf = async (bytes: Uint8Array) => (await (await (await readWithPdfjs(bytes)).getPage(1)).getAnnotations()) as WidgetData[]
+
+/** A check box field's state as saved (`/V`). */
+const checkState = (doc: PDFDocument, name: string) => doc.getForm().getCheckBox(name).acroField.getValue().decodeText()
+
 describe('form values', () => {
 	const values: ExportItem[] = [
 		{ kind: 'field', id: 'f1', name: 'applicant.name', value: 'Grace Hopper' },
@@ -172,6 +219,61 @@ describe('form values', () => {
 		const { bytes } = await corpusFile('acroForm')
 		const result = await exportAnnotations(bytes, [{ kind: 'field', id: 'r', name: 'size', value: '7' }], { mode: 'editable' })
 		expect(result.leftOut).toEqual(['r'])
+	})
+
+	test('a check box ticked in the view is shown and saved by its own on state, not the first box’s', async () => {
+		const bytes = await builtForm()
+		const [yes, no] = (await widgetsOf(bytes)).filter((w) => w.fieldName === 'married')
+		expect([yes.exportValue, no.exportValue]).toEqual(['1', '2'])
+		// The person ticks "No": what's kept shows only "No" ticked, and the copy says "No".
+		const value = valueFrom(no, { value: true })!
+		expect([storedFor(yes, value).value, storedFor(no, value).value]).toEqual([false, true])
+		const change = fieldChange(emptyCompanion(), 'married', value, 1, () => 'm')
+		if (change.kind !== 'add') throw new Error('a new field is added')
+		const result = await exportAnnotations(bytes, companionToExport([change.field], [], (c) => c), { mode: 'editable' })
+		expect(result.leftOut).toEqual([])
+		expect(checkState(await PDFDocument.load(result.bytes), 'married')).toBe('2')
+		// PDF.js reading the copy: the first box off, the second on.
+		expect((await fieldsOf(await readWithPdfjs(result.bytes)))!.married.filter((f) => f.type).map((f) => f.value)).toEqual(['Off', '2'])
+	})
+
+	test('a check box value kept as a boolean (before on states were kept) still reads and saves the old way', async () => {
+		const bytes = await builtForm()
+		const [yes, no] = (await widgetsOf(bytes)).filter((w) => w.fieldName === 'married')
+		expect([storedFor(yes, true).value, storedFor(no, true).value, storedFor(yes, false).value]).toEqual([true, true, false])
+		const saved = async (value: boolean | string) => checkState(await PDFDocument.load((await exportAnnotations(bytes, [{ kind: 'field', id: 'm', name: 'married', value }], { mode: 'editable' })).bytes), 'married')
+		expect([await saved(true), await saved(false), await saved('Off')]).toEqual(['1', 'Off', 'Off'])
+		const unknown = await exportAnnotations(bytes, [{ kind: 'field', id: 'm', name: 'married', value: 'Maybe' }], { mode: 'editable' })
+		expect(unknown.leftOut).toEqual(['m'])
+	})
+
+	test('a radio group of numbered options (pdf-lib’s /Opt) saves the button PDF.js named by its state', async () => {
+		const bytes = await builtForm()
+		const third = (await widgetsOf(bytes)).filter((w) => w.fieldName === 'rating')[2]
+		// The state of option "3" is "2": read first as an option name, it picked the button "2".
+		const value = valueFrom(third, { value: true })!
+		expect(value).toBe('2')
+		const result = await exportAnnotations(bytes, [{ kind: 'field', id: 'r', name: 'rating', value }], { mode: 'editable' })
+		expect(result.leftOut).toEqual([])
+		expect((await PDFDocument.load(result.bytes)).getForm().getRadioGroup('rating').getSelected()).toBe('3')
+	})
+
+	test('a choice whose options are [export, display] pairs saves the export value PDF.js kept, and shows its text', async () => {
+		const bytes = await builtForm()
+		const kept: ExportItem[] = [
+			{ kind: 'field', id: 'c', name: 'country', value: 'NO' },
+			{ kind: 'field', id: 'l', name: 'languages', value: ['nb', 'sv'] }
+		]
+		const result = await exportAnnotations(bytes, kept, { mode: 'editable' })
+		expect(result.leftOut).toEqual([])
+		// (What the view reads back: `getFieldObjects` gives a list only its first value.)
+		const saved = new Map((await widgetsOf(result.bytes)).map((w) => [w.fieldName, w.fieldValue]))
+		expect([saved.get('country'), saved.get('languages')]).toEqual([['NO'], ['nb', 'sv']])
+		// Flattened, the drop-down shows the option's text, not its export value.
+		const flat = await exportAnnotations(bytes, kept.slice(0, 1), { mode: 'flatten' })
+		const words = (await (await (await readWithPdfjs(flat.bytes)).getPage(1)).getTextContent()).items.map((i) => ('str' in i ? i.str.trim() : ''))
+		expect(words).toContain('Norway')
+		expect(words).not.toContain('NO')
 	})
 
 	test('flatten: the values are drawn and the form is gone', async () => {
