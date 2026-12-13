@@ -26,8 +26,9 @@ import { addChart, newChartId } from './sheet-charts'
 	→ KEY: a quote's words go in their stored form (`quote-words.ts` `quoteWords`): Markdown that shows them as
 	  written, with every character that could start something a character reference wherever it stands (so
 	  never a formula), and safe through a table cell's writer. The protection is in the text, so it goes
-	  wherever the text is copied; a formula that decodes it, or deletes the non-joiners beside its braces, is
-	  the person's own.
+	  wherever the stored text is copied. A sheet action that works from the words as shown (the editor, Flash
+	  Fill, *Split text to columns*) stores what it makes from them again. A formula that decodes the
+	  references, or takes out the referenced non-joiners beside its braces, is the person's own.
 	→ NOTE: only a footnote to a `.pdf` is a quote; any other *Copy as footnote* text pastes as text, as before.
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
 	  cell's input, style and format only, so the copy is an ordinary cell holding the stored words. Clearing a cell's contents drops its source with its words, and so

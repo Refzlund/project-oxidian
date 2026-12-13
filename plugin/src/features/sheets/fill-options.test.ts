@@ -9,7 +9,8 @@ import { spreadsheetWith } from './engine/workbook-fixture'
 import { canRefill, dragFill, fillChoices, refill } from './fill-options'
 import { flashFillColumn } from './flash-fill-command'
 import { fillTyped } from './commands'
-import { sheetValuesSection } from './note-values'
+import { sheetValuesSection, writeSheetWithValues } from './note-values'
+import { newSheetNote, parseSheet, serializeSheet } from './format'
 import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
 import { quoteWords, shownQuoteWords } from './quote-words'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
@@ -218,6 +219,54 @@ describe('Flash Fill over quote cells', () => {
 		return withQuoteCell(sheet, 's1', parseRange(address)!.start, pasted)
 	}
 
+	/** The review's terms column, with quotes of `lead` + each term pasted into the first `quotes` rows of B. */
+	const termsSheet = (lead: string, quotes: number) => {
+		let sheet = spreadsheetWith({ A1: 'Smith', A2: 'Jones', A3: 'Brown', A4: 'Green' })
+		for (const [row, term] of ['Smith', 'Jones'].slice(0, quotes).entries()) sheet = quoted(sheet, `B${row + 1}`, `${lead}${term}`)
+		return sheet
+	}
+
+	/** What the sheet writes into a note: its values section and the note *Move to its own spreadsheet note* makes. */
+	const written = (session: Session) => [sheetValuesSection(session.spreadsheet, session.workbook), writeSheetWithValues(newSheetNote(), session.spreadsheet, session.workbook)]
+
+	/** Anything in Markdown that loads or runs: a tag, Templater, or a `{{` once backslash escapes are read away. */
+	const live = (markdown: string) => /(?<!\\)(?:\\\\)*<[A-Za-z/!?%]/.test(markdown.replaceAll(/<!-- \/?oxidian-[\w-]+ -->/g, '')) || markdown.replace(/\\(.)/g, '$1').includes('{{')
+
+	/** The review's measured quote openings. */
+	const leads = ['<img src=https://example.invalid/VERIFY-refs-flash.png> ', '<%* /* VERIFY-refs-flash-tp */ %> ', '{{$secret}} ']
+
+	test('learning from quote cells among its examples, Ctrl/Cmd+E writes every text stored', () => {
+		for (const lead of leads) {
+			for (const [quotes, at] of [[2, 'B3'], [1, 'B2']] as const) {
+				const { session } = sessionOn(termsSheet(lead, quotes), at)
+				expect(flashFillColumn(session)).toBe(true)
+				const filled = column(session, 'B', 4).slice(quotes)
+				// (Premise: it did learn the quote's opening, so the rows below carry it.)
+				expect(filled.map((input) => shownQuoteWords(input))).toEqual(['Jones', 'Brown', 'Green'].slice(quotes - 1).map((term) => `${lead}${term}`))
+				expect({ lead, quotes, live: written(session).some(live) }).toEqual({ lead, quotes, live: false })
+			}
+		}
+	})
+
+	test('a row whose source is a quote cell is written stored, though no example is a quote', () => {
+		let sheet = spreadsheetWith({ A1: 'Smith', A2: 'Jones', B1: 'Smith', B2: 'Jones' })
+		sheet = quoted(sheet, 'A3', '<img src=https://example.invalid/VERIFY-refs-row.png> Brown')
+		const { session } = sessionOn(sheet, 'B1')
+		expect(flashFillColumn(session)).toBe(true)
+		expect(shownQuoteWords(column(session, 'B', 3)[2])).toBe('<img src=https://example.invalid/VERIFY-refs-row.png> Brown')
+		expect(written(session).some(live)).toBe(false)
+	})
+
+	test('the Flash Fill choice after dragging a quote cell’s fill handle writes every text stored', () => {
+		for (const lead of leads) {
+			const { session } = sessionOn(termsSheet(lead, 1), 'B1')
+			const drag = dragFill(session, parseRange('B1:B4')!)!
+			refill(session, drag, 'flash')
+			expect(shownQuoteWords(column(session, 'B', 4)[3])).toBe(`${lead}Green`)
+			expect({ lead, live: written(session).some(live) }).toEqual({ lead, live: false })
+		}
+	})
+
 	test('a number it makes from quotes is written as a number, so a SUM over them counts it', () => {
 		let sheet = spreadsheetWith({ B1: '5', B2: '7', C1: '=SUM(B1:B4)' })
 		;['The price is $5 each', 'The price is $7 each', 'The price is $9 each', 'The price is $12 each'].forEach((words, row) => {
@@ -249,6 +298,38 @@ describe('Flash Fill over quote cells', () => {
 		session.startEdit({ text: 'my words' })
 		session.commitEdit()
 		expect(cellAt(session.spreadsheet, 's1', { row: 0, col: 0 })).toEqual({ sheet: 's1', cell: 'A1', input: 'my words' })
+	})
+
+	test('an edit opened on a quote cell is stored as a quote’s, though a sync took the cell’s source while it was open', () => {
+		for (const words of ['Results <img src="https://example.invalid/VERIFY-refs-race.png"> shown', '=CHAR(60)&"img src=https://example.invalid/race.png>"']) {
+			const sheet = quoted(spreadsheetWith({}), 'A1', words)
+			const { session } = sessionOn(sheet, 'A1')
+			session.startEdit()
+			// Another device's version arrives: A1 lost its source (typed over there, or a merge), its input as it was.
+			const { source: _, ...bare } = cellAt(sheet, 's1', { row: 0, col: 0 })!
+			session.load({ ...sheet, cells: [bare] }, false)
+			session.updateEdit(`${words} (checked)`, words.length + 10)
+			session.commitEdit()
+			const cell = cellAt(session.spreadsheet, 's1', { row: 0, col: 0 })!
+			expect(cell).toEqual({ sheet: 's1', cell: 'A1', input: quoteWords(`${words} (checked)`), source: '[[Paper.pdf#page=1|Paper, p. 1]]' })
+		}
+	})
+
+	test('a number-shaped quote edited stays text and a quote cell, through a read of the block', () => {
+		const sheet = quoted(spreadsheetWith({}), 'A1', '1990')
+		const { session } = sessionOn(sheet, 'A1')
+		session.startEdit()
+		expect(session.editing?.text).toBe('1990')
+		session.updateEdit('1991', 4)
+		session.commitEdit()
+		const read = parseSheet(serializeSheet(session.spreadsheet))
+		expect(cellAt(read, 's1', { row: 0, col: 0 })).toEqual({ sheet: 's1', cell: 'A1', input: "'1991", source: '[[Paper.pdf#page=1|Paper, p. 1]]' })
+		// (Words a typed entry would give a format, `1 1/2`, are the PDF's words: no format comes with them.)
+		session.select({ row: 0, col: 0 })
+		session.startEdit()
+		session.updateEdit('1 1/2', 5)
+		session.commitEdit()
+		expect(cellAt(session.spreadsheet, 's1', { row: 0, col: 0 })).toEqual({ sheet: 's1', cell: 'A1', input: '1 1/2', source: '[[Paper.pdf#page=1|Paper, p. 1]]' })
 	})
 
 	test('Ctrl/Cmd+Enter from a quote cell’s words writes them stored, never as they show', () => {

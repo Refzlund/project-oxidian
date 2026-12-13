@@ -8,6 +8,10 @@ import type { EditorAssist as Assist } from './editor-assist.svelte'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { Spreadsheet } from './model'
 import type { SheetHost, SheetSession as Session } from './session.svelte'
+import { cellAt } from './edit'
+import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
+import { quoteWords } from './quote-words'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 
 /*
 	The real `EditorAssist` on a real `SheetSession`, compiled for bun as `session.test.ts` does (their
@@ -90,5 +94,47 @@ describe('the `{{` list in a cell', () => {
 
 	test('a spreadsheet note of its own: no note variables, no properties without a host to give them', () => {
 		expect(listed(sheet, 'C1', '{{$|}}', {})).toEqual(['$total 3', '$tax 0.25'])
+	})
+})
+
+describe('AutoComplete in a quote cell’s words', () => {
+	/** A quote of `words` in a cell, made as a real paste makes it. */
+	const quoted = (spreadsheet: Spreadsheet, address: string, words: string) => {
+		const pasted = sheetPdfPaste(`> [!quote]\n> ${escapeQuoted(words)}\n> — [[Paper.pdf#page=1|Paper, p. 1]]`)
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		return withQuoteCell(spreadsheet, 's1', parseRange(address)!.start, pasted)
+	}
+
+	test('offers a quote’s words as they show, and the edit stores them once', () => {
+		const spreadsheet = quoted(quoted(spreadsheetWith({}), 'A1', 'Total'), 'A2', 'Total $5 [net]')
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as SheetHost)
+		session.load(spreadsheet, true)
+		session.select(parseRange('A1')!.start)
+		session.startEdit()
+		session.updateEdit('Total ', 6)
+		new EditorAssist(session).autoComplete('insertText')
+		expect(session.editing?.text).toBe('Total $5 [net]')
+		session.commitEdit()
+		expect(cellAt(session.spreadsheet, 's1', parseRange('A1')!.start)?.input).toBe(quoteWords('Total $5 [net]'))
+	})
+
+	test('typed over (an ordinary cell), it offers the stored form, which the cell keeps as written', () => {
+		const spreadsheet = quoted(spreadsheetWith({}), 'A2', 'Total <b>net</b>')
+		const session = new SheetSession({ openLink() {}, notify() {} } as unknown as SheetHost)
+		session.load(spreadsheet, true)
+		session.select(parseRange('A1')!.start)
+		session.startEdit({ text: 'Tot' })
+		session.updateEdit('Tot', 3)
+		new EditorAssist(session).autoComplete('insertText')
+		session.commitEdit()
+		expect(cellAt(session.spreadsheet, 's1', parseRange('A1')!.start)?.input).toBe(quoteWords('Total <b>net</b>'))
+		// Typed on after the completion: what the completion put in the text is the stored form, never the words.
+		session.select(parseRange('A1')!.start)
+		session.startEdit({ text: 'Tot' })
+		session.updateEdit('Tot', 3)
+		new EditorAssist(session).autoComplete('insertText')
+		session.updateEdit(`${session.editing!.text}!`, session.editing!.text.length + 1)
+		session.commitEdit()
+		expect(cellAt(session.spreadsheet, 's1', parseRange('A1')!.start)?.input).toBe(`${quoteWords('Total <b>net</b>')}!`)
 	})
 })

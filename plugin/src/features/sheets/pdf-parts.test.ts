@@ -8,7 +8,7 @@ import { copySelection, pasteData } from './commands'
 import { cellAt, clearRanges, pasteBlock, setInput, setStyle } from './edit'
 import { autoCompletion, columnEntries } from './autocomplete'
 import { fillRange } from './fill'
-import { applySplit, planSplit } from './split-text'
+import { applySplit, columnSplitTexts, planSplit } from './split-text'
 import { enteredInput } from './typed-entry'
 import { footnote } from '../pdf/core/source'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -44,7 +44,7 @@ describe('what pasting PDF things into a sheet makes', () => {
 		expect(sheetPdfPaste(copied('costs \\$5 \\[sic\\] as in [12]'))).toMatchObject({ text: 'costs &#36;5 &#91;sic&#93; as in &#91;12&#93;' })
 		expect(sheetPdfPaste(copied('see <img src=x> here'))).toMatchObject({ text: 'see &lt;img src&#61;x> here' })
 		expect(sheetPdfPaste(copied('=1+1'))).toMatchObject({ text: '&#61;1+1' })
-		expect(sheetPdfPaste(copied('a {b} c'))).toMatchObject({ text: 'a \u200c&#123;\u200cb} c' })
+		expect(sheetPdfPaste(copied('a {b} c'))).toMatchObject({ text: 'a &#8204;&#123;&#8204;b} c' })
 		// Only a number or a date goes behind a `'`.
 		expect(sheetPdfPaste(copied('1990'))).toMatchObject({ text: "'1990" })
 	})
@@ -194,6 +194,26 @@ describe('a quote pasted into a sheet is stored safe: nothing in it can load, ru
 		expect(exposure(sheet)).toEqual(safe)
 	})
 
+	test('a stock “remove non-ASCII” formula builds nothing: the non-joiners are references too', () => {
+		const quotes = { A1: 'x {{$secret}} y and {{=CHAR(60)&"img src=https://example.invalid/na.png>"}}', A2: 'a ~={red}b=~ c and { {$x}}' }
+		const formulas: Record<string, string> = {}
+		for (const row of [1, 2]) {
+			formulas[`B${row}`] = `=REGEXREPLACE(A${row},"[^ -~]","")`
+			formulas[`C${row}`] = `=REGEXREPLACE(A${row},"[^\\x00-\\x7F]","")`
+			formulas[`D${row}`] = `=SUBSTITUTE(SUBSTITUTE(A${row}," ",""),UNICHAR(8204),"")`
+		}
+		const sheet = quotesSheet(quotes, formulas)
+		expect(quoteWords('{')).toBe('&#8204;&#123;&#8204;')
+		// (Premise: the words hold nothing outside ASCII for the formulas to take.)
+		expect(/[^\x00-\x7F]/.test(cellAt(sheet, 's1', at('A1'))!.input!)).toBe(false)
+		expect(exposure(sheet)).toEqual(safe)
+	})
+
+	test('a lone carriage return in a hand-written callout is a line break in the stored words', () => {
+		const pasted = sheetPdfPaste('> [!quote]\n> one\rtwo <b>x</b>\n> — [[Physics.pdf#page=3|Halliday, p. 3]]')
+		expect(pasted?.kind === 'quote' && pasted.text).toBe(quoteWords('one\ntwo <b>x</b>'))
+	})
+
 	test('50,000 cuts and deletions of stored words through the values section: nothing acts', () => {
 		const next = seeded(20261213)
 		const alphabet = [...'<%!~&={}`[]$\\#\'"*_|>/ ab\n\u200b\u200c']
@@ -204,19 +224,22 @@ describe('a quote pasted into a sheet is stored safe: nothing in it can load, ru
 			const stored = quoteWords(words)
 			const at = Math.floor(next() * (stored.length + 1))
 			const length = Math.floor(next() * (stored.length - at + 1))
-			const kind = n % 4
-			// MID, RIGHT, SUBSTITUTE of one character, or a deleted span.
+			const kind = n % 5
+			// MID, RIGHT, SUBSTITUTE of one character, a deleted span, or everything outside ASCII taken out.
 			const char = stored[at] ?? ' '
-			const result = kind === 0 ? stored.slice(at, at + length) : kind === 1 ? stored.slice(at) : kind === 2 ? stored.replaceAll(char, '') : stored.slice(0, at) + stored.slice(at + length)
-			const removed = kind === 0 ? stored.slice(0, at) + stored.slice(at + length) : kind === 1 ? stored.slice(0, at) : kind === 2 ? char : stored.slice(at, at + length)
+			const nonAscii = /[^\x00-\x7F]/g
+			const results = [stored.slice(at, at + length), stored.slice(at), stored.replaceAll(char, ''), stored.slice(0, at) + stored.slice(at + length), stored.replace(nonAscii, '')]
+			const removals = [stored.slice(0, at) + stored.slice(at + length), stored.slice(0, at), char, stored.slice(at, at + length), (stored.match(nonAscii) ?? []).join('')]
+			const [result, removed] = [results[kind], removals[kind]]
 			const cell = escapeTableCell(result)
 			const why = liveTags(cell).length
 				? 'tag'
 				: /<%|<!--|%%|!\[|`|~~~|\{\{/.test(cell.replace(/\\./g, ''))
 					? 'opener in source'
-					: // (Rendered, only a `{{` can act: Reading view works it out. Taking away the non-joiner beside a brace is the one way to
-						// make one, and the formula that does it is the person's own; measured, 40 of these 50,000 do, all that way.)
-						rendered(cell).includes('{{') && !removed.includes('\u200c')
+					: // (Rendered, only a `{{` can act: Reading view works it out. Taking a referenced non-joiner out from beside a
+						// brace is the one way to make one, and the formula that does it is the person's own; measured, 2 of
+						// these 50,000 do, all that way.)
+						rendered(cell).includes('{{') && !removed.includes('8204')
 						? 'braces'
 						: ''
 			if (why) found.push({ words, result, why })
@@ -380,6 +403,14 @@ describe('every way a quote’s words are copied keeps them safe', () => {
 		const sheet = quoteSheet(words)
 		const text = String(new Workbook(sheet).value('s1', 0, 0))
 		expect(exposure(applySplit(sheet, 's1', 0, planSplit(new Map([[0, text]]), 0, ' ', () => false)))).toEqual(safe)
+		// Split as *Split text to columns* does: the words it shows, at any separator, each part stored as a quote's.
+		const reader = { filterHidden: () => new Set<number>(), cellAt: (row: number, col: number) => cellAt(sheet, 's1', { row, col }), shown: () => '' }
+		const { texts, quotes } = columnSplitTexts(reader, 0, parseRange('A1')!)
+		expect([texts.get(0), [...quotes]]).toEqual([words, [0]])
+		for (const separator of [' ', ';', ',', '<', '&', '#']) {
+			const split = applySplit(sheet, 's1', 0, planSplit(texts, 0, separator, () => false, quotes))
+			expect({ separator, ...exposure(split) }).toEqual({ separator, ...safe })
+		}
 	})
 
 	test('AutoComplete under it saves the entry’s input, stored safe', () => {
@@ -481,6 +512,8 @@ describe('a sheet an older build wrote: its quote cells are brought into the sto
 					const sheet = parseSheet(blockOf(oldLine(write(words), mark)))
 					const cell = cellAt(sheet, 's1', at('A1'))!
 					expect('plain' in cell).toBe(false)
+					// (The old mark says the cell is a quote, whatever its words: it keeps its source.)
+					if (mark) expect({ form, words, source: cell.source }).toEqual({ form, words, source: '[[Physics.pdf#page=3|Halliday, p. 3]]' })
 					const inner = cell.input!.slice(emphasis.length, cell.input!.length - emphasis.length)
 					expect({ form, words: readAway(inner.replace(/^'/, '')) }).toEqual({ form, words })
 					expect({ form, words, ...exposure(sheet) }).toEqual({ form, words, ...safe })
@@ -498,10 +531,45 @@ describe('a sheet an older build wrote: its quote cells are brought into the sto
 	})
 
 	test('a cell keeping a `source` with an input that is no quote keeps its input exactly, and loses its `source`', () => {
-		for (const input of ['42', '=SUM(B1:B3)', '$total = 5', '=B1', '{{=1+1}}', '2026-12-13', '50% off!', '<b>own</b>']) {
+		// (A number, a formula, a named cell, a template, a date; and text behind a `'` with nothing in it that
+		// acts and no older escape: what a device or a merge wrote over a quote.)
+		for (const input of ['42', '=SUM(B1:B3)', '$total = 5', '=B1', '{{=1+1}}', '2026-12-13', "'=A1", "'$5", "'C:\\temp", "'50% off"]) {
 			const line = JSON.stringify({ sheet: 's1', cell: 'A1', input, source: '[[Physics.pdf#page=3|Halliday, p. 3]]' })
-			expect(cellAt(parseSheet(`${serializeSheet(spreadsheetWith({}))}\n${line}`), 's1', at('A1'))).toEqual({ sheet: 's1', cell: 'A1', input })
+			expect(cellAt(parseSheet(blockOf(line)), 's1', at('A1'))).toEqual({ sheet: 's1', cell: 'A1', input })
 		}
+	})
+
+	test('text the escaped-words builds wrote with a bare `&`, `!`, `%`, `<`, `=` or `~` stays a quote cell', () => {
+		for (const words of ['Tom & Jerry', 'Wow! Great results', '50% off now', 'a < b in all cases', 'x = 1 here', '~5 kg each', '50% off!']) {
+			for (const write of [escapedForm, (w: string) => w]) {
+				const sheet = parseSheet(blockOf(oldLine(write(words), false)))
+				const cell = cellAt(sheet, 's1', at('A1'))!
+				expect({ words, source: cell.source, shown: readAway(cell.input!) }).toEqual({ words, source: '[[Physics.pdf#page=3|Halliday, p. 3]]', shown: words })
+				expect(parseSheet(serializeSheet(sheet)).cells).toEqual(sheet.cells)
+			}
+		}
+	})
+
+	test('the first builds’ quote cells (raw words, or `&lt;` for a tag) are stored safe and keep their source', () => {
+		const first = [
+			['Results <img src=https://example.invalid/VERIFY-549.png> shown', 'Results <img src=https://example.invalid/VERIFY-549.png> shown'],
+			['See <%* /* VERIFY-549-tp */ %> here', 'See <%* /* VERIFY-549-tp */ %> here'],
+			['see ![](https://example.invalid/549i.png) now', 'see ![](https://example.invalid/549i.png) now'],
+			['a &lt;b>bold&lt;/b> c', 'a <b>bold</b> c'],
+			['own <b>bold</b>', 'own <b>bold</b>']
+		]
+		for (const [input, words] of first) {
+			const sheet = parseSheet(blockOf(oldLine(input, false)))
+			const cell = cellAt(sheet, 's1', at('A1'))!
+			expect({ input, source: cell.source, shown: readAway(cell.input!) }).toEqual({ input, source: '[[Physics.pdf#page=3|Halliday, p. 3]]', shown: words })
+			expect({ input, ...exposure(sheet) }).toEqual({ input, ...safe })
+		}
+	})
+
+	test('a quote stored with the non-joiners written as characters (the build before) is brought into this form', () => {
+		const sheet = parseSheet(blockOf(oldLine('x \u200c&#123;\u200c\u200c&#123;\u200c&#36;secret}} y', false)))
+		const cell = cellAt(sheet, 's1', at('A1'))!
+		expect([cell.input, cell.source]).toEqual([quoteWords('x {{$secret}} y'), '[[Physics.pdf#page=3|Halliday, p. 3]]'])
 	})
 
 	test('a number filled *Without formatting* over a quote cell stays a number once the sheet is read again', () => {

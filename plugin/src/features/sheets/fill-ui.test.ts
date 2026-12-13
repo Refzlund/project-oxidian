@@ -8,7 +8,9 @@ import type { FillUi as Ui } from './fill-ui.svelte'
 import { flashFillShortcut } from './flash-fill-command'
 import type { Spreadsheet } from './model'
 import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
-import { shownQuoteWords } from './quote-words'
+import { quoteWords, shownQuoteWords } from './quote-words'
+import { sheetValuesSection, writeSheetWithValues } from './note-values'
+import { newSheetNote } from './format'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
 import type { SheetSession as Session } from './session.svelte'
 
@@ -301,5 +303,38 @@ describe('the preview over quote cells', () => {
 		expect(write?.input).toBeDefined()
 		expect(write?.input).not.toContain('<')
 		expect(shownQuoteWords(write!.input!)).toEndWith('<img src=https://example.invalid/pv.png> here')
+	})
+
+	test('an example being typed beside a quote cell counts as learnt from it, though its own cell is empty', () => {
+		const pasted = sheetPdfPaste('> [!quote]\n> Smith & Co\n> — [[Paper.pdf#page=1|Paper, p. 1]]')
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		const sheet = withQuoteCell(spreadsheetWith({ A2: 'Jones & Co', A3: 'Brown & Co', B2: 'Dr Jones' }), 's1', { row: 0, col: 0 }, pasted)
+		const { session, ui } = sessionOn(sheet, 'B1')
+		typing(session, 'Dr Smith')
+		const writes = ui.preview?.writes ?? []
+		// (Premise: the row it writes holds no quote; only the example typed beside A1 does.)
+		expect(writes.map((write) => write.row)).toEqual([2])
+		expect(writes[0].input).toBe(quoteWords('Dr Brown'))
+	})
+
+	test('F2 on a quote cell among the examples, then Enter with nothing changed: what it accepts is stored', () => {
+		for (const lead of ['<img src=https://example.invalid/VERIFY-refs-preview.png> ', '<%* /* VERIFY-refs-preview-tp */ %> ', '{{$secret}} ']) {
+			let sheet = spreadsheetWith({ A1: 'Smith', A2: 'Jones', A3: 'Brown', A4: 'Green' })
+			for (const [row, term] of ['Smith', 'Jones'].entries()) {
+				const pasted = sheetPdfPaste(`> [!quote]\n> ${escapeQuoted(`${lead}${term}`)}\n> — [[Paper.pdf#page=1|Paper, p. 1]]`)
+				if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+				sheet = withQuoteCell(sheet, 's1', { row, col: 1 }, pasted)
+			}
+			const { session, ui } = sessionOn(sheet, 'B2')
+			session.startEdit()
+			// (Premise: the preview is on and offers the rows below.)
+			expect(ui.preview?.writes.map((write) => write.row)).toEqual([2, 3])
+			session.commitEdit('enter', ui.accepted(false))
+			const inputs = columnB(session, 4)
+			expect(shownQuoteWords(inputs[3])).toBe(`${lead}Green`)
+			const markdown = [sheetValuesSection(session.spreadsheet, session.workbook), writeSheetWithValues(newSheetNote(), session.spreadsheet, session.workbook)]
+			const live = markdown.some((text) => /(?<!\\)(?:\\\\)*<[A-Za-z/!?%]/.test(text.replaceAll(/<!-- \/?oxidian-[\w-]+ -->/g, '')) || text.replace(/\\(.)/g, '$1').includes('{{'))
+			expect({ lead, live }).toEqual({ lead, live: false })
+		}
 	})
 })

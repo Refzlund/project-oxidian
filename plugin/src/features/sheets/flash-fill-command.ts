@@ -22,14 +22,29 @@ export function sessionGrid(session: SheetSession): FlashGrid {
 }
 
 /**
- * Flash Fill's writes, each text one made from a row holding a quote cell (`isQuoteCell`) saved in a quote's stored
- * form (`quoteWords`): what Flash Fill makes from a PDF's words is made of them. Other writes are as they were.
+ * Flash Fill's writes, each text one saved in a quote's stored form (`quoteWords`) when what it was made from
+ * holds a PDF's words: a quote cell (`isQuoteCell`) among the examples it learnt from (the target column's
+ * filled cells and their rows' sources), or in the written row's sources. Other writes are as they were.
+ * → GOTCHA: an example IS what it learns from. A quote in the target column teaches it the quote's words, which
+ *   it then writes into rows holding no quote at all; checking only the written row misses that.
+ * @param example - a row of the target column being typed as an example (the preview's edited cell), which
+ *   counts as an example whether or not its cell is filled yet
  */
-export function quoteFlashWrites(session: SheetSession, block: Pick<FlashBlock, 'sourceCols'>, writes: readonly FlashWrite[]): FlashWrite[] {
-	const fromQuote = (row: number) => block.sourceCols.some((col) => isQuoteCell(session.cellAt(row, col)))
+export function quoteFlashWrites(
+	session: SheetSession,
+	block: Pick<FlashBlock, 'col' | 'top' | 'sourceCols' | 'filled'>,
+	writes: readonly FlashWrite[],
+	example?: number
+): FlashWrite[] {
+	const rowHolds = (row: number, cols: readonly number[]) => cols.some((col) => isQuoteCell(session.cellAt(row, col)))
+	const examples = [...block.filled.keys()].map((offset) => block.top + offset)
+	if (example !== undefined) examples.push(example)
+	const learntFromQuote = examples.some((row) => rowHolds(row, [block.col, ...block.sourceCols]))
 	// (A number, date or truth value carries no Markdown: it is written as one, as any row's is.)
 	const text = (value: string) => typeof readLiteral(value).value === 'string'
-	return writes.map((write) => (fromQuote(write.row) && text(write.value) ? { ...write, input: quoteInput(quoteWords(write.value)) } : write))
+	return writes.map((write) =>
+		(learntFromQuote || rowHolds(write.row, block.sourceCols)) && text(write.value) ? { ...write, input: quoteInput(quoteWords(write.value)) } : write
+	)
 }
 
 /**
