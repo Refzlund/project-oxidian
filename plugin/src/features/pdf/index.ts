@@ -10,7 +10,9 @@ import { registerPdfViewExtension } from './view/extensions'
 import { PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
 import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
+import { saveExtension } from './view/save-wiring'
 import { selectionItemsExtension } from './view/selection-items'
+import { snippetsExtension } from './view/snippets-wiring'
 import { registerMemoryStore } from './view/view-memory'
 
 /**
@@ -23,7 +25,9 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
-	// The view's own pop-up items and quoted passages, through the same API later features use (`view/extensions.ts`).
+	// What the view gets through its extensions (`view/extensions.ts`), registered before the view type: on a reload
+	// the view switch reopens PDF panes at once, and a view reads extensions' tools when it's made.
+	// The view's own pop-up items and quoted passages, through the same API later features use.
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	plugin.register(registerPdfViewExtension(quotesExtension))
 	// The custom *Link and quote formats* follow the setting (registered again under the same id when it changes).
@@ -40,6 +44,9 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	registerFootnotePaste(plugin)
 	// The sidebar's page menu: copy a link to, or an embed of, the selected pages.
 	registerPageMenuItems(plugin)
+	// Snippets (the palette above the tools, *Sign*) and the save tools (the more menu).
+	plugin.register(registerPdfViewExtension(snippetsExtension(app, registerSnippets(plugin))))
+	plugin.register(registerPdfViewExtension(saveExtension))
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
 	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
 	let modes: KindModes | null = null
@@ -57,8 +64,6 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	})
 	const switcher = modes
 	registerCompanionNotes(plugin, pdfViewType, enabled)
-	// → TODO(pdf view extensions): hand its API (palette, *Sign*) to the view once `registerPdfViewExtension` lands.
-	registerSnippets(plugin)
 	registerMemoryStore(plugin)
 	// `![[x.pdf…]]` embeds, quote footers, and PDF parts in drawings and spreadsheets.
 	registerPdfEmbeds(plugin)

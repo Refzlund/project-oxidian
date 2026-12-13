@@ -300,6 +300,13 @@ export class DrawingSession {
 	 * the drawing is where it was relative to what's under it. A gesture in progress is cancelled.
 	 */
 	relocate: ((move: (el: DrawingElement) => DrawingElement) => void) | null = null
+	/**
+	 * Set by the editor: adds elements as ONE undoable step, without giving it the drawing again (which would
+	 * clear its undo history): a host placing things (a PDF's snippets, a signature). Each passes through
+	 * `host.created` as if drawn, and the change is saved (`onChange`). Their ids must be new (`copies` makes
+	 * them). `select` selects what was added. Text being typed is finished and a gesture in progress cancelled.
+	 */
+	insert: ((elements: DrawingElement[], options?: { select?: boolean }) => void) | null = null
 
 	constructor(
 		public host: DrawingHost,

@@ -65,3 +65,23 @@ test('zoom to area fits the dragged rectangle, and Back returns to the zoom befo
 	expect(fitted).toHaveLength(1)
 	expect(zoom.canGoBack).toBe(false)
 })
+
+test('an area can be waited for (Sign): the next drag gives it after zooming; another tool gives up', async () => {
+	let camera: DrawingCamera = { x: 0, y: 0, zoom: 1 }
+	const zoom = new ZoomArea({ marquee() {}, fit() {}, camera: () => camera, setCamera: (c) => (camera = c), canGoBack() {} })
+	const pointer = {} as PointerEvent
+	const waiting = zoom.pick()
+	zoom.tool.down!({ x: 10, y: 10 }, pointer)
+	zoom.tool.up!({ x: 110, y: 60 }, pointer)
+	expect(await waiting).toEqual({ x: 10, y: 10, w: 100, h: 50 })
+	expect(zoom.canGoBack).toBe(true)
+	const given = zoom.pick()
+	zoom.cancelPick()
+	expect(await given).toBeNull()
+	// A click is no area: still waiting, until given up.
+	const clicked = zoom.pick()
+	zoom.tool.down!({ x: 10, y: 10 }, pointer)
+	zoom.tool.up!({ x: 11, y: 11 }, pointer)
+	zoom.cancelPick()
+	expect(await clicked).toBeNull()
+})

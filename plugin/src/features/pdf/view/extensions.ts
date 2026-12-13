@@ -28,9 +28,10 @@ import type { PdfTextSelection } from './text-selection'
 		}
 	}))
 
-	→ KEY: register while the plugin loads (a feature's `register…(plugin)`), before Obsidian's layout is ready
-	  and PDF panes open. `mount` also runs for views already open when an extension is registered, but
-	  `hostTools` are read once, when a view is made: a view open before then gets them when reopened.
+	→ KEY: register while the plugin loads, BEFORE `registerPdf` registers the view type (`features/pdf/index.ts`
+	  does it first): on a plugin reload the view switch reopens PDF panes at once. `mount` also runs for views
+	  already open when an extension is registered, but `hostTools` are read once, when a view is made: a view
+	  open before then gets them only when reopened.
 	→ KEY: everything an extension adds is undone by the function `registerPdfViewExtension` returns: give it
 	  to `plugin.register`. Each `mount`'s cleanup runs when its view closes or the extension goes.
 	→ NOTE: an extension registered again under the same `id` replaces the old one.
@@ -70,6 +71,15 @@ export interface PdfViewContext {
 	onPagePointer(handler: PagePointerHandler): () => void
 	/** Puts text on the clipboard and says so (`what` names it: "Quote copied"). */
 	copy(text: string, what: string): void
+	/** The password this PDF was opened with this session (kept in memory only); null when it has none. */
+	readonly password: string | null
+	/**
+	 * Lets the person drag an area with *Zoom to area* and zooms to it (*Sign*): resolves with the area in world
+	 * units, or null when they gave up (Escape, another tool). The tool in use before comes back either way.
+	 */
+	pickArea(): Promise<DisplayBox | null>
+	/** Back to the zoom before the last zoom to area; false when there's none. */
+	zoomBack(): boolean
 }
 
 /** An item of the selection pop-up, shown over text selected on the pages (and over a highlight clicked). */

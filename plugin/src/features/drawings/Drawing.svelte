@@ -705,14 +705,26 @@
 		session.setTool = hostSetTool
 		session.select = hostSelect
 		session.relocate = hostRelocate
+		session.insert = hostInsert
 		return () => {
 			if (session.fitBox === hostFitBox) session.fitBox = null
 			if (session.setCamera === hostSetCamera) session.setCamera = null
 			if (session.setTool === hostSetTool) session.setTool = null
 			if (session.select === hostSelect) session.select = null
 			if (session.relocate === hostRelocate) session.relocate = null
+			if (session.insert === hostInsert) session.insert = null
 		}
 	})
+
+	/** `DrawingSession.insert`: elements added as one undoable step, each as the host has it (`created`). */
+	function hostInsert(added: DrawingElement[], options?: { select?: boolean }) {
+		if (!added.length) return
+		if (gesture) cancelGesture()
+		if (editing) finishEditing()
+		const made = added.map((el) => hostCreated(el))
+		commit([...elements, ...made])
+		if (options?.select) selected = new Set(made.map((el) => el.id))
+	}
 
 	/**
 	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,

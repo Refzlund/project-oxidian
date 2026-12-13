@@ -56,6 +56,8 @@ export interface ZoomAreaHost {
 export class ZoomArea {
 	#from: DisplayPoint | null = null
 	#back: DrawingCamera[] = []
+	/** Someone waiting for the next area dragged (*Sign*'s area), or null. */
+	#picking: ((area: DisplayBox | null) => void) | null = null
 
 	constructor(private host: ZoomAreaHost) {}
 
@@ -82,6 +84,9 @@ export class ZoomArea {
 			if (area.w * zoom < minDrag && area.h * zoom < minDrag) return
 			this.#remember()
 			this.host.fit(area)
+			const picked = this.#picking
+			this.#picking = null
+			picked?.(area)
 		},
 		cancel: () => {
 			this.#from = null
@@ -101,6 +106,22 @@ export class ZoomArea {
 		this.host.setCamera(camera)
 		this.host.canGoBack(this.canGoBack)
 		return true
+	}
+
+	/**
+	 * Waits for the next area dragged with the tool (the caller picks the tool): resolves with it once the view
+	 * has zoomed to it, or with null when given up (`cancelPick`). Asking again gives up the earlier wait.
+	 */
+	pick(): Promise<DisplayBox | null> {
+		this.cancelPick()
+		return new Promise((resolve) => (this.#picking = resolve))
+	}
+
+	/** Gives up waiting for an area (another tool was picked, Escape): the wait resolves with null. */
+	cancelPick(): void {
+		const picked = this.#picking
+		this.#picking = null
+		picked?.(null)
 	}
 
 	/** Forgets every zoom (another PDF is shown). */

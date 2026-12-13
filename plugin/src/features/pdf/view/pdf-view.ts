@@ -94,6 +94,8 @@ export class PdfView extends FileView implements FallbackView {
 	#sidebar: SidebarBridge
 	#pointer: PagePointer
 	#keys: KeyCapture
+	/** What the editor is given (its tools are set when it mounts). */
+	#host: DrawingHost
 	#highlighter: Highlighter
 	#textHover: TextHover
 	#opened = new OpenedRef()
@@ -220,10 +222,14 @@ export class PdfView extends FileView implements FallbackView {
 			selection: () => this.#highlighter.selection,
 			onKey: (handler) => this.#keys.add(handler),
 			onPagePointer: (handler) => this.#pointer.add(handler),
-			copy: (text, what) => this.#copy(text, what)
+			copy: (text, what) => this.#copy(text, what),
+			get password() {
+				return view.file ? (passwords.get(view.file.path) ?? null) : null
+			},
+			pickArea: () => this.#pickArea(),
+			zoomBack: () => this.#zoomArea.back()
 		}
-		// (Read once by the editor when it mounts: extensions' tools join the view's own.)
-		host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
+		this.#host = host
 
 		this.scope = new Scope(this.app.scope)
 		registerShortcuts(this.scope, this.#session, this.app.scope)
@@ -281,12 +287,24 @@ export class PdfView extends FileView implements FallbackView {
 	async onOpen(): Promise<void> {
 		// (The drawing view's class too: the same editor, so the same pane layout and phone spacing.)
 		this.contentEl.addClass('oxidian-drawing-view', 'oxidian-pdf-view')
+		// (Read once by the editor as it mounts: extensions' tools join the view's own. Made here, not when the view
+		// is made, so extensions registered later in the plugin's start still make it.)
+		this.#host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit')
 		this.#placeControls()
 		this.#sidebar.mount(this.#sidebarEl, this.contentEl)
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
-		// Text is selected everywhere with *Select text* and the text-marking tools: their presses reach the pages' text layer.
-		this.register(watch(() => this.#session.activeTool, (tool) => this.#opened.current?.layer.setTextSelection(selectsText(tool))))
+		// Text is selected everywhere with *Select text* and the text-marking tools: their presses reach the pages' text
+		// layer. Leaving *Zoom to area* gives up waiting for an area (*Sign*).
+		this.register(
+			watch(
+				() => this.#session.activeTool,
+				(tool) => {
+					this.#opened.current?.layer.setTextSelection(selectsText(tool))
+					if (tool !== this.#zoomArea.tool.id) this.#zoomArea.cancelPick()
+				}
+			)
+		)
 		// A failed save of the companion note shows until a save works (the store tries again).
 		this.register(watch(() => this.#opened.current?.store.error ?? null, (error) => (this.#controls.saveError = error)))
 		this.registerEvent(
@@ -709,6 +727,15 @@ export class PdfView extends FileView implements FallbackView {
 				(error: unknown) => console.error('[Oxidian] PDFs: a link’s destination could not be read', error)
 			)
 		return true
+	}
+
+	/** *Zoom to area* until the person drags an area (or gives up), then the tool in use before (`PdfViewContext.pickArea`). */
+	async #pickArea(): Promise<DisplayBox | null> {
+		const before = this.#session.activeTool
+		this.#session.setTool?.(this.#zoomArea.tool.id)
+		const area = await this.#zoomArea.pick()
+		if (this.#session.activeTool === this.#zoomArea.tool.id) this.#session.setTool?.(before)
+		return area
 	}
 
 	/** Puts text on the clipboard and says so. */

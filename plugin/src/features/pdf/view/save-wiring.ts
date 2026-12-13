@@ -1,0 +1,44 @@
+import { printPdf } from '../save/print'
+import { openRedactDialog } from '../save/redact-every-match'
+import type { SaveContext } from '../save/save-context'
+import { openSaveCopyDialog, saveRedactedCopyDialog } from '../save/save-copy'
+import type { PdfMenuItem, PdfViewContext, PdfViewExtension } from './extensions'
+
+/*
+	*Save a copy*, *Save a redacted copy*, *Print* and *Redact every match* (`features/pdf/save`) in the PDF
+	view's more menu, through the extension API. They get the open PDF's narrow side (`SaveContext`).
+
+	→ NOTE: *Redact every match* belongs in the *PDF tools* menu (design → The controls); it sits in the more
+	  menu until that menu is on this branch, and moves there with one line.
+*/
+
+/** The open PDF as the save tools see it; null while none is open. */
+function saveContext(ctx: PdfViewContext): SaveContext | null {
+	const pdf = ctx.pdf
+	if (!pdf) return null
+	return { app: ctx.app, pdfFile: pdf.file, store: pdf.store, ...(ctx.password ? { password: ctx.password } : {}) }
+}
+
+/** A more-menu item running a save tool on the open PDF. */
+const item = (id: string, title: string, icon: string, run: (save: SaveContext) => void): PdfMenuItem => ({
+	id,
+	title,
+	icon,
+	section: 'save',
+	when: (ctx) => !!ctx.pdf,
+	run: (ctx) => {
+		const save = saveContext(ctx)
+		if (save) run(save)
+	}
+})
+
+/** The save tools in every PDF view's more menu. */
+export const saveExtension: PdfViewExtension = {
+	id: 'pdf-save',
+	moreMenu: [
+		item('save-copy', 'Save a copy…', 'lucide-file-down', openSaveCopyDialog),
+		item('save-redacted-copy', 'Save a redacted copy…', 'lucide-file-lock-2', saveRedactedCopyDialog),
+		item('print', 'Print…', 'lucide-printer', printPdf),
+		item('redact-every-match', 'Redact every match…', 'lucide-search-x', openRedactDialog)
+	]
+}
