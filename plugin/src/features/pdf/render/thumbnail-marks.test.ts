@@ -63,7 +63,7 @@ test('underlines, strikethroughs and squiggles are drawn as their lines, the pat
 	const annotations = [mark('h', undefined), mark('u', 'underline'), mark('s', 'strike'), mark('q', 'squiggly')]
 	const shapes = pageMarkShapes(annotations, 1, displayMatrix(letter))
 	const { context, calls } = recorder(2)
-	drawThumbnailMarks(context, shapes, [], 'none', false)
+	drawThumbnailMarks(context, shapes, [], 'none', 'light')
 	expect(calls.map((c) => c.op)).toEqual(['fillRect', 'stroke', 'stroke', 'stroke'])
 	const lines = shapes.flatMap((s) => (s.kind === 'highlight' && s.line ? [s.line.d] : []))
 	expect(calls.slice(1).map((c) => c.what)).toEqual(lines)
@@ -78,18 +78,18 @@ test('a line is never thinner than one of the thumbnail’s pixels', () => {
 	const line = shapes[0].kind === 'highlight' ? shapes[0].line! : null
 	// Big enough: its own width.
 	const big = recorder(4)
-	drawThumbnailMarks(big.context, shapes, [], 'none', false)
+	drawThumbnailMarks(big.context, shapes, [], 'none', 'light')
 	expect(big.calls[0].lineWidth).toBe(line!.width)
 	// A tenth of a pixel a point: one pixel (ten points), not a hairline.
 	const small = recorder(0.1)
-	drawThumbnailMarks(small.context, shapes, [], 'none', false)
+	drawThumbnailMarks(small.context, shapes, [], 'none', 'light')
 	expect(small.calls[0].lineWidth).toBe(10)
 })
 
 test('areas marked for redaction are outlined over everything else, and dark paper screens the lines', () => {
 	const shapes = pageMarkShapes([mark('u', 'underline')], 1, displayMatrix(letter))
 	const { context, calls } = recorder(1)
-	drawThumbnailMarks(context, shapes, [], 'none', true, [{ x: 10, y: 20, w: 30, h: 40 }])
+	drawThumbnailMarks(context, shapes, [], 'none', 'dark', [{ x: 10, y: 20, w: 30, h: 40 }])
 	expect(calls.map((c) => [c.op, c.blend])).toEqual([
 		['stroke', 'screen'],
 		['fillRect', 'source-over'],

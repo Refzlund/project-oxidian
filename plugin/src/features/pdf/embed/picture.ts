@@ -1,6 +1,7 @@
 import type { DisplayBox } from '../core/coords'
 import { displaySize } from '../core/coords'
 import type { PageGeometry, PageNumber, UserRect } from '../core/types'
+import { highlightPaperOf } from '../render/paper'
 import { pageGeometry } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib, PdfPage, RenderTask } from '../render/pdfjs-types'
 import { isScannedPage } from '../core/paper'
@@ -224,6 +225,7 @@ export class PagePicture {
 			view: this.#box,
 			page: this.#pageSize,
 			paperClass: `oxidian-on-paper theme-${paperOfLook(look)}`,
+			highlightPaper: highlightPaperOf(look.mode, look.theme.dark),
 			filter: this.options.filter(look),
 			imageUrl: (src) => this.options.imageUrl(src),
 			comments
