@@ -93,7 +93,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 		}),
 		people: async () => {
 			const engine = plugin.sync?.engine
-			return engine ? (await engine.api.people()).people : []
+			return engine ? (await engine.api.people()).people : null
 		},
 		builds: syncBuilds(() => plugin.sync?.engine ?? null),
 		render: (el, markdown, path) => {
@@ -125,6 +125,10 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 	})
 
 	plugin.register(() => ctx.gate.dispose())
+	// Sync starts after comments mount: who the user is, their colour and the people list follow it as it comes.
+	plugin.register(plugin.settings.onChange(ctx.syncChanged))
+	const offSyncPeople = plugin.sync?.onChange(ctx.syncChanged)
+	if (offSyncPeople) plugin.register(offSyncPeople)
 
 	const registry = new CommentsRegistry<object>({
 		inMainArea: (leaf) => {

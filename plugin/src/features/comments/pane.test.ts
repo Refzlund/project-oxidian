@@ -214,3 +214,85 @@ test("pins never read the content layer's width (a drawing pans without a layout
 	expect(pane.placed.map((p) => p.id)).toEqual(['tttttt1'])
 	expect(reads).toBe(0)
 })
+
+test('> opens the next thread\'s card beside THAT thread, even when revealing it moved the view without a layout event', async () => {
+	// A drawing: the second pin is off to the side; revealing it pans the view, so every pin's place changes.
+	let anchors = [at('tttttt1', 100, { at: { x: 30, y: 100 }, look: 'pin' }), at('tttttt2', 900, { at: { x: 30, y: 900 }, look: 'pin' })]
+	const { pane, host } = setup([], { presentation: 'pins' })
+	host.anchors = () => anchors
+	host.reveal = async (thread) => {
+		if (thread === 'tttttt2') anchors = anchors.map((a) => ({ ...a, at: { x: a.at.x, y: a.at.y - 600 } }))
+		return true
+	}
+	pane.openCard('tttttt1')
+	expect(pane.popoverTarget).toEqual({ x: 1030, y: 100 })
+
+	await pane.step(1)
+	expect(pane.open).toBe('tttttt2')
+	// Pointing at the pin's place after the pan (900 - 600), not before it, nor where the first card was.
+	expect(pane.popoverTarget).toEqual({ x: 1030, y: 300 })
+})
+
+test('< and > skip a thread the host cannot bring into view, rather than doing nothing', async () => {
+	const { pane, host } = setup([at('tttttt1', 10), at('tttttt2', 40)])
+	host.reveal = async (thread) => thread !== 'tttttt2'
+	pane.openCard('tttttt1')
+	await pane.step(1)
+	// Only one thread can be shown: the card stays on it.
+	expect(pane.open).toBe('tttttt1')
+})
+
+test('a hovered card never moves under the pointer: a re-layout holds it, and lets go once the pointer leaves', async () => {
+	const { pane, host } = setup([at('tttttt1', 10), at('tttttt2', 12)])
+	const yOf = (id: string) => pane.placed.find((p) => p.id === id)!.y
+	const before = yOf('tttttt2')
+
+	pane.setHover('tttttt2')
+	expect(yOf('tttttt2')).toBe(before)
+	// A reply arrives in the card above while the pointer is on this one: it is measured taller.
+	// (`cardHeights` is a plain Map under bun, so the reply's own change is what re-lays the column out here.)
+	pane.cardHeights.set('tttttt1', 200)
+	expect((await pane.file!.reply(host, 'tttttt1', 'A longer reply')).ok).toBe(true)
+	expect(yOf('tttttt2')).toBe(before)
+	expect(yOf('tttttt1')).toBe(before - 8 - 200)
+
+	pane.setHover(null)
+	expect(yOf('tttttt2')).toBe(10 + 200 + 8)
+})
+
+test('dragging a pin moves its place, the open card and the preview live; the drop moves its spot once', () => {
+	const { pane, host } = setup([at('tttttt1', 100, { at: { x: 30, y: 100 }, look: 'pin' }), at('tttttt2', 300, { at: { x: 30, y: 300 }, look: 'pin' })], {
+		presentation: 'pins'
+	})
+	const moves: [string, { x: number; y: number }][] = []
+	host.movePin = (thread, spot) => void moves.push([thread, spot])
+
+	pane.openCard('tttttt1')
+	pane.dragPin('tttttt1', 40, -20)
+	expect(pane.placed.find((p) => p.id === 'tttttt1')).toMatchObject({ x: 70, y: 80 - 24, at: { x: 70, y: 80 } })
+	expect(pane.popoverTarget).toEqual({ x: 1070, y: 80 })
+	// No preview opens while a pin is dragged (the pointer is over the pin it drags).
+	pane.setHover('tttttt2')
+	expect(pane.preview).toBeNull()
+
+	pane.dropPin('tttttt1')
+	expect(moves).toEqual([['tttttt1', { x: 70, y: 80 }]])
+	expect(pane.dragging).toBeNull()
+	expect(pane.preview?.thread.id).toBe('tttttt2')
+
+	// A drag given up puts the pin back, and moves nothing.
+	pane.dragPin('tttttt2', 5, 5)
+	pane.cancelDrag()
+	expect(pane.placed.find((p) => p.id === 'tttttt2')?.at).toEqual({ x: 30, y: 300 })
+	pane.dropPin('tttttt2')
+	expect(moves).toHaveLength(1)
+})
+
+test('a hover left over from before > is cleared: no preview opens for a pin the pointer is not on', async () => {
+	const { pane } = setup([at('tttttt1', 100, { at: { x: 30, y: 100 }, look: 'pin' }), at('tttttt2', 300, { at: { x: 30, y: 300 }, look: 'pin' })], { presentation: 'pins' })
+	pane.setHover('tttttt2')
+	pane.openCard('tttttt1')
+	await pane.step(1)
+	pane.close()
+	expect(pane.preview).toBeNull()
+})

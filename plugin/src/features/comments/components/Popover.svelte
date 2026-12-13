@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PIN_SIZE, popoverAt } from '../layout'
+	import { pinReach, popoverAt } from '../layout'
 	import type { PaneComments } from '../pane.svelte'
 	import { measure } from './measure'
 	import PreviewCard from './PreviewCard.svelte'
@@ -22,14 +22,14 @@
 	const ctx = $derived(pane.ctx)
 	const popover = $derived(pane.mode !== 'gutter')
 	const target = $derived(popover ? pane.popoverTarget : null)
-	const cardAt = $derived(target ? popoverAt(target, cardSize, pane.host.visible()) : null)
+	/** How far right of its tip a thread's pin reaches (wider with replies): a card beside it starts past that. */
+	const reachOf = (replies: number | undefined) => pinReach(Math.max(0, (replies ?? 1) - 1))
+	const cardAt = $derived(target ? popoverAt(target, cardSize, pane.host.visible(), 8, reachOf(pane.draft ? 0 : pane.openThread?.messages.length)) : null)
 
 	const hovered = $derived.by(() => {
-		if (!popover || pane.hover === null || pane.hover === pane.open) return null
-		const placed = pane.placed.find((p) => p.id === pane.hover)
-		if (!placed?.thread) return null
-		const tip = pane.host.contentToPane({ x: placed.x, y: placed.y + PIN_SIZE })
-		return { thread: placed.thread, unread: placed.unread, at: popoverAt(tip, previewSize, pane.host.visible()) }
+		const preview = pane.preview
+		if (!preview) return null
+		return { ...preview, at: popoverAt(preview.tip, previewSize, pane.host.visible(), 8, reachOf(preview.thread.messages.length)) }
 	})
 
 	/** A pointer down outside every card and pin closes the open card; an empty draft leaves nothing behind. */

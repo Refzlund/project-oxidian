@@ -1,4 +1,4 @@
-import { stackCards } from '@oxidian/comments/stack'
+import { stackCards, type StackItem } from '@oxidian/comments/stack'
 import type { Point, Rect } from './host'
 
 /*
@@ -65,6 +65,12 @@ export interface LayoutInput {
 	heights: ReadonlyMap<string, number>
 	/** The open card's id (`DRAFT` for a new thread), which sits exactly at its anchor. */
 	open: string | null
+	/**
+	 * The hovered card or pin and where it is now, when nothing else is open: it stays at that y and the others
+	 * make room. A re-layout under the pointer (a card measured anew, an anchor re-read) would otherwise move it
+	 * away, and the pointer leaving and coming back would move it again.
+	 */
+	hold?: { id: string; y: number } | null
 }
 
 /**
@@ -74,33 +80,72 @@ export interface LayoutInput {
  *   spot and never move.
  * @returns the placed items, in anchor order for the stacked modes, input order for `pins`
  */
-export function layout({ mode, items, heights, open }: LayoutInput): Placed[] {
+export function layout({ mode, items, heights, open, hold = null }: LayoutInput): Placed[] {
 	const byId = new Map(items.map((item) => [item.id, item]))
 	if (mode === 'pins') return items.map((item) => ({ id: item.id, x: item.at.x, y: item.at.y - PIN_SIZE, at: item.at }))
 
 	const card = mode === 'gutter'
+	const gap = card ? CARD_GAP : PIN_GAP
 	const stack = items.map((item) => ({ id: item.id, anchorY: item.at.y, height: card ? (heights.get(item.id) ?? DEFAULT_CARD_HEIGHT) : PIN_SIZE }))
 	const openId = open !== null && byId.has(open) ? open : undefined
-	return stackCards(stack, card ? CARD_GAP : PIN_GAP, openId).map(({ id, y }) => ({ id, x: 0, y, at: byId.get(id)!.at }))
+	// (An open card wins: opening one is the user's own move.)
+	const held = openId === undefined && hold && byId.has(hold.id) ? hold : null
+	const placed = held ? stackHeld(stack, gap, held) : stackCards(stack, gap, openId)
+	return placed.map(({ id, y }) => ({ id, x: 0, y, at: byId.get(id)!.at }))
 }
 
 /**
- * @description Where a pop-over card goes beside a pin: to its right, top level with the pin; to its left when
- *   there is no room on the right; then pushed inside `bounds` (a card taller than the pane starts at its top).
- * @param target - the pin's tip, in pane coordinates
+ * @description `stackCards` with one card fixed at a given y rather than at its anchor: the cards below it are
+ *   pushed down from it, the ones above stack as usual and move up to clear it. Reading order stays the anchors'
+ *   (a held y past a neighbour's anchor never swaps them, as an anchor moved there would).
+ * @returns each card's top, in anchor order
+ */
+function stackHeld(items: readonly StackItem[], gap: number, held: { id: string; y: number }): { id: string; y: number }[] {
+	const sorted = items.map((item, index) => ({ item, index })).sort((a, b) => a.item.anchorY - b.item.anchorY || a.index - b.index).map(({ item }) => item)
+	const at = sorted.findIndex((item) => item.id === held.id)
+	const ys = sorted.map((item) => item.anchorY)
+	ys[at] = held.y
+	for (let i = at + 1; i < sorted.length; i++) ys[i] = Math.max(ys[i], ys[i - 1] + sorted[i - 1].height + gap)
+	for (let i = 1; i < at; i++) ys[i] = Math.max(ys[i], ys[i - 1] + sorted[i - 1].height + gap)
+	for (let i = at - 1; i >= 0; i--) ys[i] = Math.min(ys[i], ys[i + 1] - gap - sorted[i].height)
+	return sorted.map((item, i) => ({ id: item.id, y: ys[i] }))
+}
+
+/**
+ * @description How far right of its tip a pin reaches while hovered: wider with a reply count, and grown by its
+ *   hover scale (1.12, from the bottom-left). An estimate from `styles.css` (`.oxidian-comments-pin`); a card
+ *   placed this far right never covers the pin.
+ * @param replies - the reply count the pin shows (none: a plain round pin)
+ */
+export function pinReach(replies: number): number {
+	const width = replies > 0 ? PIN_SIZE + 3 + 8 * String(replies).length : PIN_SIZE
+	return Math.ceil(width * 1.12)
+}
+
+/**
+ * @description Where a pop-over card goes beside a pin, never over it while there is room anywhere: to its
+ *   right, top level with the pin; to its left; else below it, then above it; pushed inside `bounds` along the
+ *   other side only. A card that fits nowhere beside the pin is pushed inside `bounds` (a card taller than the
+ *   pane starts at its top).
+ * @param target - the pin's tip (its bottom-left corner), in pane coordinates
  * @param size - the card's size
  * @param bounds - the pane's visible box (`CommentHost.visible()`)
  * @param gap - space between the pin and the card
+ * @param reach - how far right of its tip the pin reaches (`pinReach`)
  */
-export function popoverAt(target: Point, size: { w: number; h: number }, bounds: Rect, gap = 8): Point {
-	const right = target.x + PIN_SIZE + gap
-	const fitsRight = right + size.w <= bounds.x + bounds.w
-	const x = fitsRight ? right : target.x - gap - size.w
-	const y = target.y - PIN_SIZE
-
+export function popoverAt(target: Point, size: { w: number; h: number }, bounds: Rect, gap = 8, reach = PIN_SIZE): Point {
 	const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high))
-	return {
-		x: clamp(x, bounds.x, bounds.x + bounds.w - size.w),
-		y: clamp(y, bounds.y, bounds.y + bounds.h - size.h)
-	}
+	const clampX = (x: number) => clamp(x, bounds.x, bounds.x + bounds.w - size.w)
+	const clampY = (y: number) => clamp(y, bounds.y, bounds.y + bounds.h - size.h)
+	const top = target.y - PIN_SIZE
+
+	const right = target.x + reach + gap
+	if (right + size.w <= bounds.x + bounds.w) return { x: clampX(right), y: clampY(top) }
+	const left = target.x - gap - size.w
+	if (left >= bounds.x) return { x: clampX(left), y: clampY(top) }
+	const below = target.y + gap
+	if (below + size.h <= bounds.y + bounds.h) return { x: clampX(target.x), y: clampY(below) }
+	const above = top - gap - size.h
+	if (above >= bounds.y) return { x: clampX(target.x), y: clampY(above) }
+	return { x: clampX(right), y: clampY(top) }
 }

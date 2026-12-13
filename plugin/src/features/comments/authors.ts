@@ -36,14 +36,17 @@ const HEX = /^#[0-9a-fA-F]{6}$/
  *   server, or the list not loaded yet): the stored name and a colour worked out from the id. A `local` comment
  *   whose name is this device's display name (or has none) is the user's own: their display name and colour
  *   setting; any other `local` comment (written by someone else without sync) keeps its stored name, with a
- *   colour worked out from that name.
+ *   colour worked out from that name. The user's own person id (`self`) always takes this device's colour
+ *   setting: the server only learns it a moment after it changes, and the list may not have loaded yet, so the
+ *   setting is the one answer that is right at once.
  * @param stored - the comment's `by` and `name`
  * @param people - the vault's people, as the server lists them (removed people included); empty without sync
  * @param local - this device's display name and colour setting
+ * @param self - this device's sync person id (`SyncController.identity()`), or null without sync
  * @example authorLook({ by: 'p1', name: 'Arthur' }, [{ personId: 'p1', name: 'Arthur R', admin: true, removed: false, color: '#ff0000' }], me)
  *   // { name: 'Arthur R', color: '#ff0000', removed: false }
  */
-export function authorLook(stored: StoredAuthor, people: readonly Person[], local: LocalAuthor): AuthorLook {
+export function authorLook(stored: StoredAuthor, people: readonly Person[], local: LocalAuthor, self: string | null = null): AuthorLook {
 	if (stored.by === LOCAL_AUTHOR) {
 		const mine = !stored.name || stored.name === local.displayName
 		if (mine) return { name: local.displayName, color: HEX.test(local.color) ? local.color.toLowerCase() : colorFromId(local.displayName), removed: false }
@@ -51,8 +54,9 @@ export function authorLook(stored: StoredAuthor, people: readonly Person[], loca
 	}
 
 	const person = people.find((p) => p.personId === stored.by)
-	if (!person) return { name: stored.name, color: colorFromId(stored.by), removed: false }
-	const color = person.color && HEX.test(person.color) ? person.color.toLowerCase() : colorFromId(stored.by)
+	const own = stored.by === self && HEX.test(local.color) ? local.color.toLowerCase() : null
+	if (!person) return { name: stored.name, color: own ?? colorFromId(stored.by), removed: false }
+	const color = own ?? (person.color && HEX.test(person.color) ? person.color.toLowerCase() : colorFromId(stored.by))
 	return { name: person.name || stored.name, color, removed: person.removed }
 }
 
