@@ -15,13 +15,19 @@ import type { DrawingValues } from './values'
 	paragraph.
 */
 
+/** How the stand-in renderer draws a text's Markdown into its paragraph: as plain text, unless a test says otherwise. */
+let draw = (markdown: string, p: HTMLElement) => void (p.textContent = markdown)
+
 mock.module('obsidian', () => ({
 	Component: class {
 		load() {}
 		unload() {}
 	},
 	MarkdownRenderer: {
-		render: async (_app: unknown, markdown: string, el: HTMLElement) => void el.appendChild(Object.assign(doc.createElement('p'), { textContent: markdown }))
+		render: async (_app: unknown, markdown: string, el: HTMLElement) => {
+			const p = el.appendChild(doc.createElement('p'))
+			draw(markdown, p)
+		}
 	}
 }))
 const { renderDrawingText } = await import('./text')
@@ -38,6 +44,12 @@ function valuesFor(text: string, results: Answer['result'][]): DrawingValues {
 
 /** The text as the drawing shows it, once the renderer has finished. */
 async function shown(text: string, results: Answer['result'][]): Promise<string> {
+	return shownWith(text, results, (markdown, p) => void (p.textContent = markdown))
+}
+
+/** As `shown`, with the Markdown drawn into its paragraph by `render`, as Obsidian might draw it. */
+async function shownWith(text: string, results: Answer['result'][], render: typeof draw): Promise<string> {
+	draw = render
 	const on = { enabled: true }
 	const plugin = { settings: { data: { variables: on, math: on } } } as unknown as OxidianPlugin
 	const el = doc.createElement('div')
@@ -71,8 +83,33 @@ describe('a drawing text whose calculation asked and failed', () => {
 		)
 	})
 
-	test('shows nothing more for an answer, and nothing for a formula, which marks its own text', async () => {
+	test('shows nothing more for an answer', async () => {
 		expect(await shown('1 + 1 =', [{ value: 2 }])).not.toContain('oxidian-answer--notice')
-		expect(await shown('=1/0', [{ error: '#DIV/0!' }])).not.toContain('oxidian-answer--notice')
+	})
+})
+
+describe('a drawing text whose `=` formula failed', () => {
+	test('marks the formula\'s own text, its reason on hover, as a note does, with no "?"', async () => {
+		expect(await shown('Price: =$nope + 1', [{ error: '$nope is not assigned above this line' }])).toBe(
+			'<div class="oxidian-drawing-md-inner"><p>Price: <span class="oxidian-formula--error" aria-label="$nope is not assigned above this line">=$nope + 1</span></p></div>'
+		)
+	})
+
+	test('marks it whole when the Markdown renderer split its text into several elements', async () => {
+		const el = await shownWith('=$a*2*3', [{ error: '#DIV/0!' }], (markdown, p) => {
+			// (As Obsidian draws `*2*`: an italic between two text nodes.)
+			const [before, italic, after] = markdown.split('*')
+			p.append(before, Object.assign(doc.createElement('em'), { textContent: italic }), after)
+		})
+		expect(el).toBe('<div class="oxidian-drawing-md-inner"><p><span class="oxidian-formula--error" aria-label="#DIV/0!">=$a<em>2</em>3</span></p></div>')
+	})
+
+	test('marks nothing for a formula that answered, or one still being worked out', async () => {
+		expect(await shown('=SUM(1, 2)', [{ value: 3 }])).toBe(
+			'<div class="oxidian-drawing-md-inner"><p>=SUM(1, 2)<span class="oxidian-answer"> = 3</span></p></div>'
+		)
+		expect(await shown('=MATHJS.EVALUATE("x")', [{ error: 'Working on the answer…', job: { key: 'k', state: 'working', quiet: true } }])).toBe(
+			'<div class="oxidian-drawing-md-inner"><p>=MATHJS.EVALUATE("x")</p></div>'
+		)
 	})
 })
