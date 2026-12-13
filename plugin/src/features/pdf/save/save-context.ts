@@ -32,7 +32,10 @@ export interface SaveContext {
 	/** The original PDF; never changed. */
 	pdfFile: TFile
 	store: SaveStore
-	/** The open password the view opened the PDF with, when it asked for one. */
+	/**
+	 * The password the view opened the PDF with, when it asked for one: its open password OR its owner
+	 * password (either opens it). The save tools sort out which (`copy-passwords.ts`).
+	 */
 	password?: string
 	/** The comment threads on the PDF's pages, from the shared comments system, for the copy. */
 	comments?: () => ExportComment[]
