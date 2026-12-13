@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Person } from '@oxidian/protocol'
+	import { setIcon } from 'obsidian'
 	import { untrack } from 'svelte'
 	import type { CommentsContext } from '../context.svelte'
 	import { mentionQuery, toStored, toTyped, type PickedMention } from '../mention-text'
@@ -110,6 +111,9 @@
 		}
 	}
 
+	/** Draws one of the theme's icons into a button. */
+	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
+
 	const followCaret = () => (caret = field?.selectionStart ?? text.length)
 </script>
 
@@ -138,17 +142,19 @@
 		<MentionList {ctx} {people} {path} active={Math.min(active, Math.max(0, people.length - 1))} onpick={pick} />
 	{/if}
 	<div class="oxidian-comments-reply-actions">
-		<button class="clickable-icon oxidian-comments-icon" aria-label="Emoji" disabled={!!disabled} onclick={() => (emojiOpen = !emojiOpen)}>☺</button>
+		<!-- (Two theme icons of one size: a text ☺ and @ never matched, each its own font's height.) -->
+		<button class="clickable-icon oxidian-comments-icon oxidian-comments-tool" aria-label="Emoji" disabled={!!disabled} onclick={() => (emojiOpen = !emojiOpen)} {@attach icon('smile')}></button>
 		<button
-			class="clickable-icon oxidian-comments-icon"
+			class="clickable-icon oxidian-comments-icon oxidian-comments-tool"
 			aria-label="Mention someone"
 			disabled={!!disabled}
 			onclick={() => {
 				const before = text.slice(0, caret)
 				insertAt(caret, before && !/\s$/.test(before) ? ' @' : '@')
 				dismissedAt = null
-			}}>@</button
-		>
+			}}
+			{@attach icon('at-sign')}
+		></button>
 		{#if oncancel && initial}
 			<button class="oxidian-comments-text-button" onclick={() => oncancel?.()}>Cancel</button>
 		{/if}
