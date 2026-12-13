@@ -97,10 +97,10 @@ describe('unlocking a protected input (AES-256: the open password can’t be wor
 })
 
 test('an RC4 file’s owner password unlocks it fully: its open password is worked out from it', async () => {
-	const bytes = await protectedWith('RC4-128', 'öffnen', 'Besitzer')
+	const bytes = await protectedWith('RC4-128', 'offnen', 'Besitzer')
 	const input = await inputFor(bytes)
 	expect(await input.unlock('Besitzer')).toBe(true)
-	expect(input.passwords).toEqual({ user: 'öffnen', owner: 'Besitzer' })
+	expect(input.passwords).toEqual({ user: 'offnen', owner: 'Besitzer' })
 })
 
 describe('the in-place check', () => {

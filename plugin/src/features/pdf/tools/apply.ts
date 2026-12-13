@@ -18,10 +18,10 @@
 import type { App, TFile } from 'obsidian'
 import { companionPathFor } from '../core/companion'
 import type { Companion } from '../core/types'
-import { companionAfterRewrite, companionForCopy, companionForPages, type PageMap, type PdfFacts } from './companion-ops'
+import { companionAfterRewrite, companionForCopy, companionForPages, newRemapId, type PageMap, type PdfFacts } from './companion-ops'
 import { followPageChanges, type FollowResult } from './links'
 import { isIdentity } from './map'
-import { factsOf, moveToTrash, openResult, readCompanion, replaceInPlace, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
+import { factsOf, moveToTrash, openResult, readCompanion, replaceInPlace, sha256Hex, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
 
 /** What a page tool wrote, to put in place of the original. */
 export interface RewriteOutput {
@@ -44,12 +44,46 @@ export type CompanionChange = (companion: Companion | null) => Companion | null
  */
 export async function applyInPlace(app: App, file: TFile, before: Uint8Array, output: RewriteOutput, companionChange?: CompanionChange): Promise<FollowResult | null> {
 	const facts = await factsOf(output.bytes, output.pages)
+	const fromSha256 = await sha256Hex(before)
+	const id = newRemapId()
 	await replaceInPlace(app, file, before, output.bytes)
-	await updateCompanion(app, file, (companion) => {
-		const changed = companionChange ? companionChange(companion) : companion
-		return changed && companionAfterRewrite(changed, output.map, facts)
-	})
-	return isIdentity(output.map) ? null : followPageChanges(app, { pdf: file, remap: output.map })
+
+	// The PDF is the new one from here: its note and links must follow, or the person must hear that they didn't.
+	const noteFailed = await retried(() =>
+		updateCompanion(app, file, (companion) => {
+			// A try that wrote before it failed has recorded this remap already.
+			if (companion?.header.remaps.some((remap) => remap.id === id)) return null
+			const changed = companionChange ? companionChange(companion) : companion
+			return changed && companionAfterRewrite(changed, output.map, facts, fromSha256, id)
+		})
+	).then(
+		() => null,
+		(error: unknown) => error
+	)
+	const followed = isIdentity(output.map) ? null : await followPageChanges(app, { pdf: file, remap: output.map })
+	if (noteFailed) {
+		throw new Error(
+			`${file.name} was changed (its old version is in the trash), but its annotations note couldn’t be updated, so its annotations may show on the wrong pages. Close any app that holds the note, then put the old version back from the trash if they do.`,
+			{ cause: noteFailed }
+		)
+	}
+	return followed
+}
+
+/** Waits before each new try of a note's write: a sync client or a virus scanner can hold a file a moment. */
+const retryWaits = [250, 1000]
+
+/** Runs a write, trying again after `retryWaits` when it fails; the last failure is thrown. */
+async function retried(write: () => Promise<void>): Promise<void> {
+	for (const wait of retryWaits) {
+		try {
+			return await write()
+		} catch {
+			// RECOVER: tried again below; the last try's failure propagates.
+			await new Promise((resolve) => setTimeout(resolve, wait))
+		}
+	}
+	return write()
 }
 
 /** What goes with a new PDF's companion note. */
@@ -106,17 +140,22 @@ async function carriedCompanion(app: App, plan: CompanionPlan, facts: PdfFacts):
 /**
  * Retires an original whose pages all went into new files (merge or split, when the person asked and
  * `retireBlockers` found nothing it would lose): links to it are pointed at the new files, then it and
- * its companion note go to the trash. The notice offers no *Undo link changes*: undoing would point the
- * links back at a file in the trash.
+ * its companion note go to the trash. Links to the whole PDF (no page) move to the file its first page
+ * went to. The notice offers no *Undo link changes*: undoing would point the links back at a file in the
+ * trash.
  *
  * @param newFiles - for each of its pages, the vault path of the file it went to
  * @param map - for each of its pages, its page number in that file
+ * @returns what following the links did, and whether the original went to the trash: it is kept when
+ *   links somewhere couldn't be checked, since they would point at a file that is gone
  */
-export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<FollowResult> {
-	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles }, { undo: false })
+export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<{ followed: FollowResult; retired: boolean }> {
+	const wholeFile = newFiles.find((path): path is string => !!path)
+	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, { undo: false })
+	if (followed.failed.length) return { followed, retired: false }
 	const companion = app.vault.getFileByPath(companionPathFor(original.path))
 	// The note first: the PDF's own deletion would otherwise ask whether to delete it too.
 	if (companion) await moveToTrash(app, companion)
 	await moveToTrash(app, original)
-	return followed
+	return { followed, retired: true }
 }

@@ -9,7 +9,8 @@
 	→ KEY: a failed run shows its error in the dialog and logs it with its cause; the dialog stays open
 	  so the person can change an option and try again. No file is half-written (each is made in memory
 	  first), but a tool that writes several files (Split, PDF to images) can stop partway, and the files
-	  it already wrote stay.
+	  it already wrote stay; and *Apply* says so when the PDF changed but its annotations note couldn't
+	  follow (`applyInPlace`).
 */
 
 import type { App, TFile } from 'obsidian'

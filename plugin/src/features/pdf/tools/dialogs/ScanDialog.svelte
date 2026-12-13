@@ -43,7 +43,7 @@
 			void video.play()
 		}
 	})
-	$effect(() => () => scan.stopCamera())
+	$effect(() => () => scan.close())
 
 	/** Draws the current photo into the editor's canvas. */
 	function picture(node: HTMLDivElement, canvas: HTMLCanvasElement) {

@@ -14,6 +14,7 @@
 import { Notice, type App, type TFile } from 'obsidian'
 import { pdfToMarkdown } from '../convert/markdown'
 import { emptyCompanion } from '../core/companion'
+import { placedAnnotations } from '../embed/layers'
 import type { HighlightAnnotation, PageNumber, UserRect } from '../core/types'
 import type { Preset } from '../write/compress'
 import type { PasswordOptions } from '../write/encrypt'
@@ -173,8 +174,25 @@ export async function mergeAction(app: App, entries: MergeEntry[], name: string,
 	const pages = entries.reduce((sum, entry) => sum + entry.pages.length, 0)
 	const { folder } = besideOf(entries[0].input.file)
 	const file = await saveNewPdf(app, { folder, base: name, bytes, pages }, { kind: 'pages', sources: entries.map((entry, i) => ({ file: entry.input.file, map: maps[i] })) })
-	if (retire) for (const { file: original, map } of originals) await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)))
-	new Notice(`Saved ${file.name}${retire ? '. The originals are in the trash and links point at it.' : '.'}`)
+	const kept: string[] = []
+	if (retire) {
+		for (const { file: original, map } of originals) {
+			const { retired } = await retireOriginal(app, original, map, map.map((page) => (page === null ? null : file.path)))
+			if (!retired) kept.push(original.name)
+		}
+	}
+	new Notice([`Saved ${file.name}.`, ...(retire ? [retireSentence(kept, originals.length, 'it')] : [])].join(' '))
+}
+
+/**
+ * What the notice says about trashing originals: done, or which were kept because links to them
+ * couldn't all be checked (the links notice names where).
+ *
+ * @param target - how the sentence names the new files: `it`, `the parts`
+ */
+function retireSentence(kept: readonly string[], originals: number, target: string): string {
+	if (!kept.length) return `${originals === 1 ? 'The original is' : 'The originals are'} in the trash, and links point at ${target}.`
+	return `${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept: some links to ${kept.length === 1 ? 'it' : 'them'} couldn’t be checked.`
 }
 
 /** Each original of a merge once, however often it was added, with one map: its pages follow to where they first went. */
@@ -217,8 +235,9 @@ export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, re
 	for (const [i, part] of parts.entries()) {
 		files.push(await saveNewPdf(app, { folder, base: splitPartBase(base, i + 1, part.title), bytes: part.bytes, pages: part.pages.length }, { kind: 'pages', sources: [{ file: input.file, map: part.map }] }, i === 0))
 	}
-	if (retire) await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)))
-	new Notice(`Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}${retire ? '; the original is in the trash and links point at the parts' : ''}.`)
+	const retired = retire ? (await retireOriginal(app, input.file, map, partOf.map((i) => (i < 0 ? null : files[i].path)))).retired : false
+	const said = `Split ${input.file.name} into ${files.length} ${files.length === 1 ? 'file' : 'files'}.`
+	new Notice(retire ? `${said} ${retireSentence(retired ? [] : [input.file.name], 1, 'the parts')}` : said)
 }
 
 /** What *PDF to images* writes. */
@@ -275,7 +294,10 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 			const canvas = rect ? cropCanvas(rendered.canvas, rendered.viewport.convertToViewportRectangle(rect)) : rendered.canvas
 			const bytes = await canvasBytes(canvas, rect ? 'image/png' : 'image/jpeg', 0.85)
 			const name = `${base} p${page}${rect ? ` ${index + 1}` : ''}.${rect ? 'png' : 'jpg'}`
-			const path = await app.fileManager.getAvailablePathForAttachment(name, notePath)
+			// Placed for the PDF, which sits where the note will: the note doesn't exist yet, and Obsidian
+			// places an attachment by its source file's folder.
+			const path = await app.fileManager.getAvailablePathForAttachment(name, input.file.path)
+			await ensureFolder(app, pathParts(path).folder)
 			const file = await app.vault.createBinary(path, bytes.slice().buffer as ArrayBuffer)
 			return app.metadataCache.fileToLinktext(file, notePath, false)
 		}
@@ -293,10 +315,13 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 	}
 }
 
-/** The highlights in a PDF's companion note, for *PDF to Markdown*. */
+/**
+ * The highlights in a PDF's companion note, for *PDF to Markdown*: on the pages they are on now (ones made
+ * against an older page numbering brought forward; ones whose page is gone left out).
+ */
 async function companionHighlights(app: App, pdf: TFile): Promise<HighlightAnnotation[]> {
 	const { companion } = await readCompanion(app, pdf.path)
-	return (companion?.annotations ?? []).filter((a): a is HighlightAnnotation => a.type === 'highlight')
+	return (companion ? placedAnnotations(companion) : []).filter((a): a is HighlightAnnotation => a.type === 'highlight')
 }
 
 /** A part of a canvas as its own canvas. */

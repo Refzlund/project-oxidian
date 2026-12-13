@@ -39,24 +39,33 @@ function textHolder(id: string, label: string, files: (context: FollowContext) =
 			const { vault } = context.app
 			const made: { file: TFile; edits: TextEdit[] }[] = []
 			const problems: FollowProblem[] = []
+			const failed: string[] = []
 			let changed = 0
 			for (const file of await files(context)) {
-				const preview = rewrite(await vault.cachedRead(file), file, context)
-				if (!preview.edits.length && !preview.problems.length) continue
-				let result: TextRewrite = preview
-				await vault.process(file, (text) => {
-					result = rewrite(text, file, context)
-					return result.text
-				})
-				for (const problem of result.problems) problems.push({ where: file.path, text: problem.text, status: problem.status })
-				if (!result.edits.length) continue
-				changed += result.edits.length
-				made.push({ file, edits: result.edits })
+				try {
+					const preview = rewrite(await vault.cachedRead(file), file, context)
+					if (!preview.edits.length && !preview.problems.length) continue
+					let result: TextRewrite = preview
+					await vault.process(file, (text) => {
+						result = rewrite(text, file, context)
+						return result.text
+					})
+					for (const problem of result.problems) problems.push({ where: file.path, text: problem.text, status: problem.status })
+					if (!result.edits.length) continue
+					changed += result.edits.length
+					made.push({ file, edits: result.edits })
+				} catch (error) {
+					// REPORT, then go on: one file that can't be read or written mustn't drop the others' changes
+					// (from the count and from *Undo*); the notice names it.
+					console.error(`[Oxidian] PDF tools: links in ${file.path} couldn’t be rewritten`, error)
+					failed.push(file.path)
+				}
 			}
 			return {
 				changed,
 				files: made.length,
 				problems,
+				failed,
 				async undo() {
 					for (const { file, edits } of made) {
 						// A note deleted (or moved) since has nothing to put back here.
@@ -156,7 +165,8 @@ const bookmarksHolder: LinkHolder = {
 				changes.forEach((change: BookmarkChange, i) => {
 					if (change.item.path !== now[i].path || change.item.subpath !== now[i].subpath) return
 					change.item.path = change.path
-					change.item.subpath = change.subpath
+					if (change.subpath === undefined) delete change.item.subpath
+					else change.item.subpath = change.subpath
 				})
 				await saveBookmarks(instance)
 			}
