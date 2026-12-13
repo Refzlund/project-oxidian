@@ -860,6 +860,42 @@ body:not(.is-mobile) .oxidian-format-bar {
 	color: var(--interactive-accent);
 }
 
+/* The "Add comment" button (`CommentButton.svelte`): beside a note's round formatting button, in its look;
+   an icon at the end of a drawing's tools, and in a sheet's comments toolbar. */
+.oxidian-comment-corner {
+	display: flex;
+	flex: none;
+}
+
+.oxidian-comment-corner.is-hidden {
+	display: none;
+}
+
+.oxidian-comment-button.is-round {
+	flex: none;
+	width: var(--size-4-10, 40px);
+	height: var(--size-4-10, 40px);
+	border-radius: 50%;
+	background-color: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: var(--shadow-s);
+	color: var(--text-muted);
+}
+
+/* Nothing to comment on (no text selected): dimmed, but still right-clickable for the panel. */
+.oxidian-comment-button.is-disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.oxidian-drawing-toolbar-separator {
+	flex: none;
+	align-self: stretch;
+	width: 1px;
+	margin: 4px 2px;
+	background: var(--background-modifier-border);
+}
+
 /* The table bar: a second formatting bar one row above the formatting button, shown while a table cell
    is being edited, its options growing out to the left the same way. */
 .oxidian-format-bar.oxidian-table-bar {
@@ -1495,6 +1531,7 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 /* For screen readers only. The calendar uses it instead of `aria-label` where the text is already on screen,
    because Obsidian shows every `aria-label` as a hover tooltip. */
 .oxidian-drawing-sr-only,
+.oxidian-comments-sr-only,
 .oxc-sr-only {
 	position: absolute;
 	width: 1px;
@@ -6823,6 +6860,9 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	cursor: pointer;
 	transition: transform 80ms ease-out;
 	transform-origin: bottom left;
+	/* Its aria-label ("Comment by …") is for screen readers: hovering shows the thread's preview card instead of
+	   Obsidian's tooltip of it. */
+	--no-tooltip: true;
 }
 
 /* Obsidian paints every button (`button:not(.clickable-icon)`, and its `:hover`) in the theme's button colours, which
@@ -7011,11 +7051,31 @@ button.oxidian-comments-card:hover {
 }
 
 .oxidian-comments-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	min-width: 24px;
 	height: 24px;
 	padding: 0 4px;
 	font-size: var(--font-ui-medium);
 	line-height: 1;
+	--icon-size: var(--icon-s);
+}
+
+/* `<` and `>` step through the file's threads: a comfortable target for a click after click. */
+.oxidian-comments-icon.oxidian-comments-step {
+	min-width: 30px;
+	height: 30px;
+	--icon-size: var(--icon-m);
+}
+
+/* The reply box's emoji and `@`: one size, side by side. */
+.oxidian-comments-icon.oxidian-comments-tool {
+	width: 28px;
+	min-width: 28px;
+	height: 28px;
+	padding: 0;
+	--icon-size: var(--icon-s);
 }
 
 .oxidian-comments-messages {

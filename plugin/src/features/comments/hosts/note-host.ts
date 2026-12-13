@@ -4,7 +4,7 @@ import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate
 import { foldThreads } from '@oxidian/comments/fold'
 import { findSections, newSectionEdit, readLines } from '@oxidian/comments/section'
 import type { CommentsSettings } from '../../../settings/settings'
-import { commentThreadAction } from '../../formatting/format-bar'
+import { commentThreadAction, type CommentThreadAction } from '../../formatting/format-bar'
 import { commentsEvent } from '../../formatting/format-section'
 import { noteTail } from '../../formatting/section-state'
 import type { TextEdit } from '../../sync/editor-binding'
@@ -468,6 +468,10 @@ export interface NoteCommentsServices extends NoteHostPorts {
 	noteOf(view: EditorView): { path: string; owner: object } | null
 	/** The path of the note an editor state belongs to, or null (a cut's paste asks the build gate for it). */
 	notePathOf?(state: EditorState): string | null
+	/** Opens the comments panel: the "Add comment" button's right-click. */
+	openPanel?(): void
+	/** Mounts the "Add comment" button beside the format bar's round button (`CommentThreadAction.mountButton`). */
+	mountButton?: CommentThreadAction['mountButton']
 }
 
 /**
@@ -501,7 +505,7 @@ const threadOfEvent = (event: Event): string | null =>
 /**
  * @description Everything comments need in a note's editor: the anchors, the highlight, the host (made once the
  *   editor is known to be a note's own, made again when it shows another note), the pointer on commented text,
- *   and the format bar's "Add comment thread" action.
+ *   and the "Add comment" button beside the format bar's round button.
  */
 export function noteComments(services: NoteCommentsServices): Extension {
 	const hostPlugin = ViewPlugin.fromClass(
@@ -612,7 +616,9 @@ export function noteComments(services: NoteCommentsServices): Extension {
 		commentThreadAction.of({
 			offered: () => services.settings().enabled,
 			available: (view) => canAddComment(view, services.settings()),
-			run: (view) => void addComment(view, services)
+			run: (view) => void addComment(view, services),
+			panel: () => services.openPanel?.(),
+			mountButton: services.mountButton
 		}),
 		commentsWriteGate.of({
 			gate: (state) => {

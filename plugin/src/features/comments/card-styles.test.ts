@@ -43,3 +43,22 @@ test("a pin and a cell's corner triangle are their author's colour, over Obsidia
 	// The triangle sets no background of its own.
 	for (const rule of rules(css).filter((rule) => rule.selectors.includes('.oxidian-comments-pin.is-cell'))) expect(rule.body).not.toMatch(/background/)
 })
+
+test("a pin shows no Obsidian tooltip of its aria-label (hovering it shows the thread's preview instead)", async () => {
+	const css = await Bun.file(new URL('../../../styles.css', import.meta.url)).text()
+	const pin = rules(css).find((rule) => rule.selectors.includes('.oxidian-comments-pin'))
+	expect(pin?.body).toMatch(/--no-tooltip:\s*true/)
+})
+
+test('the step arrows are a comfortable target, and the emoji and @ buttons are one size (one rule, fixed width and height)', async () => {
+	const css = await Bun.file(new URL('../../../styles.css', import.meta.url)).text()
+	const all = rules(css)
+	const px = (body: string | undefined, property: string) => Number(body?.match(new RegExp(`(?:^|[;\\s])${property}:\\s*(\\d+)px`))?.[1] ?? 0)
+	const step = all.find((rule) => rule.selectors.includes('.oxidian-comments-icon.oxidian-comments-step'))?.body
+	expect(px(step, 'min-width')).toBeGreaterThanOrEqual(28)
+	expect(px(step, 'height')).toBeGreaterThanOrEqual(28)
+	const tool = all.find((rule) => rule.selectors.includes('.oxidian-comments-icon.oxidian-comments-tool'))?.body
+	expect(px(tool, 'width')).toBeGreaterThan(0)
+	expect(px(tool, 'width')).toBe(px(tool, 'height'))
+	expect(tool).toMatch(/padding:\s*0/)
+})

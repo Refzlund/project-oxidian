@@ -296,10 +296,18 @@ const items: Item[] = [
 /** The bar's options, in order (`group` changes where a separator goes). */
 export const formatItems: readonly FormatItem[] = items
 
+/** The "Add comment" button as a note's format bar mounts it (`CommentButton.svelte`, through `comment-button.svelte.ts`). */
+export interface NoteCommentButton {
+	/** Changes how it shows: dimmed while nothing selected can be commented. */
+	update(change: { dimmed: boolean }): void
+	destroy(): void
+}
+
 /**
- * What the "Add comment thread" button runs: given by the comments' note host (`comments/hosts/note-host.ts`)
- * in the editors it hosts, absent elsewhere (the button then doesn't show). Separate from `%%` Comment, which
- * writes an Obsidian comment into the text. Not in `formatItems`: drawings' text boxes host no threads.
+ * What the "Add comment" button beside the round formatting button runs: given by the comments' note host
+ * (`comments/hosts/note-host.ts`) in the editors it hosts, absent elsewhere (the button then doesn't show).
+ * Separate from `%%` Comment, which writes an Obsidian comment into the text. Not in `formatItems`: drawings'
+ * text boxes host no threads.
  */
 export interface CommentThreadAction {
 	/** Whether the button shows at all: comments are turned on (Settings → Comments). */
@@ -308,6 +316,13 @@ export interface CommentThreadAction {
 	available(view: EditorView): boolean
 	/** Opens a new thread's card on the selection. */
 	run(view: EditorView): void
+	/** Opens the comments panel (the button's right-click, or a long-press). */
+	panel(view: EditorView): void
+	/**
+	 * Mounts the button into `target`, its click and right-click given. Absent where Svelte can't mount
+	 * (tests), and then no button shows.
+	 */
+	mountButton?(target: HTMLElement, on: { add(): void; panel(): void }): NoteCommentButton
 }
 
 /** The note host's `CommentThreadAction` for an editor, if it has one. */
@@ -316,8 +331,8 @@ export const commentThreadAction = Facet.define<CommentThreadAction, CommentThre
 })
 
 /**
- * @description How the "Add comment thread" button shows in an editor: hidden where no note host gives the action
- *   or comments are turned off, dimmed when nothing selected can be commented.
+ * @description How the "Add comment" button shows in an editor: hidden where no note host gives the action or
+ *   comments are turned off, dimmed when nothing selected can be commented (it follows the selection).
  */
 export function threadButtonState(view: EditorView): { hidden: boolean; disabled: boolean } {
 	const action = view.state.facet(commentThreadAction)
@@ -379,7 +394,6 @@ class FormatBar {
 			this.press(button, run, item.clear && (() => item.clear!(view, formatState(view.state))))
 			if (item.menu) this.hoverMenu(item, button)
 			this.buttons.set(item.id, button)
-			if (item.id === 'comment') this.threadButton = this.createThreadButton(list)
 		}
 		this.tableDom = this.createTableBar(doc)
 		this.styleBar = new TableStyleBar(doc, {
@@ -391,6 +405,7 @@ class FormatBar {
 		const main = this.dom.createEl('button', { cls: ['oxidian-format-toggle', 'clickable-icon'], attr: { 'aria-label': 'Formatting', 'data-tooltip-position': 'top' } })
 		setIcon(main, 'type')
 		this.press(main, () => setOpen(!open))
+		this.createCommentButton(main)
 		view.dom.addEventListener('keydown', this.onKeyDown)
 		view.dom.addEventListener('focusin', this.onFocusMoved)
 		view.dom.addEventListener('focusout', this.onFocusMoved)
@@ -404,27 +419,28 @@ class FormatBar {
 		this.refresh()
 	}
 
-	/** The "Add comment thread" button, after `%%` Comment (see `CommentThreadAction`). */
-	threadButton: HTMLElement | null = null
+	/** The "Add comment" button, just left of the round formatting button (see `CommentThreadAction`). */
+	commentCorner: HTMLElement | null = null
+	commentButton: NoteCommentButton | null = null
 
-	createThreadButton(list: HTMLElement): HTMLElement {
-		const button = list.createEl('button', {
-			cls: ['oxidian-format-item', 'clickable-icon', 'is-hidden'],
-			attr: { 'aria-label': 'Add comment thread', 'data-tooltip-position': 'top', 'data-format': 'comment-thread' }
-		})
-		setIcon(button, 'message-square-plus')
-		this.press(button, () => this.view.state.facet(commentThreadAction)?.run(this.view))
-		return button
+	createCommentButton(main: HTMLElement) {
+		const action = this.view.state.facet(commentThreadAction)
+		if (!action?.mountButton) return
+		// (The editor's own document: a note in a pop-out window is in another.)
+		const corner = this.dom.ownerDocument.createElement('span')
+		corner.className = 'oxidian-comment-corner is-hidden'
+		this.dom.insertBefore(corner, main)
+		this.commentCorner = corner
+		const view = this.view
+		this.commentButton = action.mountButton(corner, { add: () => action.run(view), panel: () => action.panel(view) })
 	}
 
-	/** Shows the thread button as `threadButtonState` says. */
-	refreshThreadButton() {
-		const button = this.threadButton
-		if (!button) return
+	/** Shows the "Add comment" button as `threadButtonState` says: it follows the selection. */
+	refreshCommentButton() {
+		if (!this.commentCorner) return
 		const { hidden, disabled } = threadButtonState(this.view)
-		button.toggleClass('is-hidden', hidden)
-		button.toggleClass('is-disabled', disabled)
-		button.setAttr('aria-disabled', disabled ? 'true' : null)
+		this.commentCorner.toggleClass('is-hidden', hidden)
+		this.commentButton?.update({ dimmed: disabled })
 	}
 
 	/** The table bar: its options (a separator between groups) to the left of its button. */
@@ -634,6 +650,8 @@ class FormatBar {
 		this.dom.toggleClass('is-hidden', !shown)
 		this.dom.toggleClass('is-open', open)
 		this.refreshTable(shown, settings.formatBarActive)
+		// (Before the early return below: the button shows while the bar is closed too.)
+		this.refreshCommentButton()
 		// Closed, the formats that are on can still show beside the button.
 		const showActive = !open && settings.formatBarActive
 		if (!shown || (!open && !showActive)) {
@@ -652,7 +670,6 @@ class FormatBar {
 			anyActive ||= active
 		}
 		this.dom.toggleClass('has-active', showActive && anyActive)
-		this.refreshThreadButton()
 		// The heading option shows the heading's level (H1–H6).
 		const headingIcon = state.heading ? `heading-${state.heading}` : 'heading'
 		const headingButton = this.buttons.get('heading')!
@@ -704,6 +721,7 @@ class FormatBar {
 		this.view.dom.removeEventListener('focusin', this.onFocusMoved)
 		this.view.dom.removeEventListener('focusout', this.onFocusMoved)
 		this.view.dom.removeEventListener('keydown', this.onKeyDown)
+		this.commentButton?.destroy()
 		this.dom.remove()
 		this.tableDom.remove()
 		this.styleBar.destroy()

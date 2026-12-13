@@ -43,6 +43,8 @@ export interface CellCommenting {
 	commentAt(at: CellPosition, inCell: Point | null): void
 	/** The toolbar's button: hides or shows comments in this pane. */
 	toggle(): void
+	/** The "Add comment" button's right-click (or long-press): opens the comments panel. */
+	openPanel(): void
 	/** Whether this pane shows comments now. Reactive. */
 	shown(): boolean
 	/** The grid is drawn: anchors follow its layout. Returns the disconnect. */
@@ -89,6 +91,8 @@ export interface SheetCommentsDeps {
 	write(change: SheetCommentWrite): Promise<void>
 	/** Tells the user why something wasn't done (Obsidian's `Notice`). */
 	notify?(message: string): void
+	/** Opens the comments panel (`openCommentsPanel`). */
+	openPanel(): void
 	/** Ids for copied threads; `newId` unless a test passes its own. */
 	makeId?: () => string
 	/** Runs `task` soon after the current change (a microtask unless a test passes its own). */
@@ -344,6 +348,10 @@ export class SheetComments implements CommentHost, CellCommenting {
 
 	toggle(): void {
 		this.#deps.ui.toggle(this)
+	}
+
+	openPanel(): void {
+		this.#deps.openPanel()
 	}
 
 	shown(): boolean {

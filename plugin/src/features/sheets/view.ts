@@ -47,6 +47,7 @@ import { openLink } from '../../shared/open-link'
 import type { SheetCells } from './cells-service'
 import { loadSheetView, saveSheetView } from './view-store'
 import { onValuesArrived } from '../../shared/values-arrived'
+import { openCommentsPanel } from '../comments/components/open-panel'
 
 export const sheetViewType = 'oxidian-sheet'
 
@@ -266,7 +267,8 @@ export class SheetView extends TextFileView {
 			text: () => this.data ?? '',
 			cannotWrite: () => this.#commentsRefusal(),
 			write: (change) => this.writeComments(change),
-			notify: (message) => new Notice(`Oxidian: ${message}`)
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			openPanel: () => openCommentsPanel(this.app, this.plugin.manifest.id)
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments

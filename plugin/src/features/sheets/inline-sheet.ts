@@ -68,6 +68,7 @@ import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
+import { openCommentsPanel } from '../comments/components/open-panel'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -257,7 +258,8 @@ export class InlineSheet {
 				return noteEditorRefusal(this.plugin.app, this.source.path)
 			},
 			write: (change) => this.#writeComments(change),
-			notify: (message) => new Notice(`Oxidian: ${message}`)
+			notify: (message) => new Notice(`Oxidian: ${message}`),
+			openPanel: () => openCommentsPanel(this.plugin.app, this.plugin.manifest.id)
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments

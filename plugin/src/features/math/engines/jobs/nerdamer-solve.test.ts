@@ -466,7 +466,9 @@ describe('a system', () => {
 	test('equations that just miss each other have no solution, not a near miss', () => {
 		// e^x - x reaches 1 at its lowest, so e^x + y = 2 and x + y = 1.0000000001 never meet.
 		expect(() => system(['EXP($x) + $y - 2', '$x + $y - 1.0000000001'], ['x', 'y'])).toThrow("SOLVE couldn't find a solution of this system for $x, $y.")
-	})
+		// → NOTE: proving there is no solution searches every start, about 4 s alone and 6–7 s on a busy
+		// machine, past bun's 5 s default. The budget is for that, not for a hang.
+	}, 30_000)
 
 	test('an exact row stands; a value whose text works out to another number in floats is shown as the point checked', () => {
 		// 1/2 - SQRT(24999999999999999999) / 10000000000 works out to 0, not 1e-20.

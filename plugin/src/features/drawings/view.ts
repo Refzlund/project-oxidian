@@ -25,6 +25,7 @@ import { pickIcon } from './icon-picker'
 import { chartContextFor, findSheetChart } from './chart-host'
 
 import { drawingViewType } from './view-type'
+import { openCommentsPanel } from '../comments/components/open-panel'
 
 export { drawingViewType }
 
@@ -241,6 +242,7 @@ export class DrawingView extends TextFileView {
 			session: () => this.#session,
 			confirm: (message, action) => confirmChoice(this.app, { title: 'Delete comment pin', message, confirm: action }),
 			notify: (message) => new Notice(`Oxidian: ${message}`),
+			openPanel: () => openCommentsPanel(this.app, this.plugin.manifest.id),
 			writer: {
 				text: () => this.data ?? '',
 				cannotWrite: () => this.cannotWriteComments(),
