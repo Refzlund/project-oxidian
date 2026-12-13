@@ -263,6 +263,9 @@ export const aliasLine = (alias: string) => plainLine(alias).replace(/\[/g, '(')
  * bold equation's `=` as `\=` (`escapeStatements`), so no `**$x = 3**` or `**$x + 1 = 3**` in it gives a
  * variable a value. Braces aren't `\{` as in `escapeQuoted`: Obsidian shows an alias's Markdown as written, so
  * the backslash would show. An `=` has no stand-in, so its backslash shows, as `<\%`'s does.
+ * → NOTE: `<\%`, not the `&lt;%` the escapers write elsewhere (`markdown-escape.ts`): an alias is never read for
+ *   character references, so `&lt;` would show as written. A table writer's doubled backslash (`<\\%`) still
+ *   leaves no `<%`, since Templater reads the text, backslashes and all.
  */
 export const safeAlias = (alias: string) =>
 	escapeStatements(

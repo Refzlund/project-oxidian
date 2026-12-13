@@ -261,12 +261,13 @@ export function findFencedBlocks(text: string, language = companionLanguage): Fe
 
 /**
  * Keeps a line from turning into a heading, a rule or a code fence, and from holding the section's end
- * marker anywhere in it: `<!--` is written `<\!--`, which shows the same and can't end the section early (an
+ * marker anywhere in it: `<!--` is written `&lt;!--`, which shows the same and can't end the section early (an
  * early end would leave the rest behind as if the user wrote it, and repeat it on every save).
  */
 const escapeLine = (line: string) => {
-	// (`<%` too, which shows the same written `<\%`: Templater runs it as code in a note as it's created.)
-	const safe = line.replace(/<!--/g, '<\\!--').replace(/<%/g, '<\\%')
+	// (`<%` too, which shows the same written `&lt;%`: Templater runs it as code in a note as it's created. A
+	// reference, not a backslash, which a table writer's doubled one would undo: `markdown-escape.ts`.)
+	const safe = line.replace(/<(?=!--|%)/g, '&lt;')
 	// A code fence in a comment would swallow the rest of the section.
 	return /^\s*(#|=+\s*$|-{3,}\s*$|`{3,}|~{3,})/.test(safe) ? `\\${safe.trimStart()}` : safe
 }

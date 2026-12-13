@@ -116,10 +116,10 @@ describe('notesMarkdown', () => {
 		const ours = [note({ id: 'h1', text: 'Look ![](https://t.example/h)' }), note({ id: 'c1', kind: 'comment', text: 'See **[[Notes]]**' })]
 		const pdf = [note({ id: 'p1', kind: 'comment', origin: 'pdf', text: '![](https://t.example/p)', author: '<img src=x>', target: { page: 1, annotation: '12R' } })]
 		expect(notesMarkdown({ ours, pdf }, labelled).split('\n\n')).toEqual([
-			'> [!quote]\n> Look \\!\\[\\](https://t.example/h)\n> — [[Paper.pdf#page=1&id=h1|*Paper*, p. 1) !()(https://t.example/l) (x]]',
+			'> [!quote]\n> Look &#33;\\[\\](https://t.example/h)\n> — [[Paper.pdf#page=1&id=h1|*Paper*, p. 1) !()(https://t.example/l) (x]]',
 			'- [[Paper.pdf#page=1&id=c1|*Paper*, p. 1) !()(https://t.example/l) (x]]: See **[[Notes]]**',
 			'**From the PDF**',
-			'- [[Paper.pdf#page=1&annotation=12R|*Paper*, p. 1) !()(https://t.example/l) (x]]: \\!\\[\\](https://t.example/p) (\\<img src=x>)'
+			'- [[Paper.pdf#page=1&annotation=12R|*Paper*, p. 1) !()(https://t.example/l) (x]]: &#33;\\[\\](https://t.example/p) (&lt;img src=x>)'
 		])
 	})
 

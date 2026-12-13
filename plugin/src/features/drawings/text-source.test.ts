@@ -3,6 +3,7 @@ import { Component, MarkdownRenderer, type App, type MarkdownPostProcessorContex
 import type OxidianPlugin from '../../main'
 import type { SheetRangeReference } from '../sheets/address'
 import { doc, installDomGlobals } from '../../testing/obsidian-dom'
+import { shownByMarkdown } from '../../testing/markdown-shown'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { variablesReadingView } from '../variables/reading-view'
 import { VariablesService } from '../variables/service'
@@ -37,7 +38,7 @@ beforeAll(() => {
 	component.load ??= () => {}
 	component.unload ??= () => {}
 	standIn.render = async (_app: App, markdown: string, el: HTMLElement, sourcePath: string) => {
-		el.createEl('p', { text: markdown.replace(/\\([!-/:-@[-`{-~])/g, '$1') })
+		el.createEl('p', { text: shownByMarkdown(markdown) })
 		await postProcess(el, { sourcePath, getSectionInfo: () => null, containerEl: el, el } as unknown as MarkdownPostProcessorContext)
 	}
 })
