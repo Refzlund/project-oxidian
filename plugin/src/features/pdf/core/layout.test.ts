@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { DisplayBox } from './coords'
-import { layoutBounds, layoutPages, nearestPage, type LayoutMode, type LayoutPage, type PageSlot } from './layout'
+import { layoutBounds, layoutPages, nearestPage, offstage, type LayoutMode, type LayoutPage, type PageSlot } from './layout'
 
 /** A small seeded random source, so property loops are repeatable. */
 function seeded(seed: number) {
@@ -152,4 +152,53 @@ test('layoutBounds holds every slot', () => {
 	const bounds = layoutBounds(slots)!
 	for (const slot of slots) expect(contains(bounds, slot.extent)).toBe(true)
 	expect(bounds.x).toBe(-622)
+})
+
+describe('only some pages shown (an embed edited in place)', () => {
+	const small: LayoutPage = { w: 400, h: 600 }
+	const pages = [letter, small, letter, small, letter]
+
+	test('the shown pages are laid out as if they were the only ones, in the order given', () => {
+		const slots = layoutPages(pages, { mode: 'column', gap: 10, only: [4, 2] })
+		const alone = layoutPages([small, small], { mode: 'column', gap: 10 })
+		expect(slots[3]).toEqual(alone[0])
+		expect(slots[1]).toEqual(alone[1])
+		expect(slots[3].hidden).toBeUndefined()
+	})
+
+	test('the others are hidden, far right of and below the shown pages (sharing no row with them), and never overlap', () => {
+		const slots = layoutPages(pages, { mode: 'column', gap: 10, only: [2, 3] })
+		const shownRight = Math.max(slots[1].extent.x + slots[1].extent.w, slots[2].extent.x + slots[2].extent.w)
+		const shownBottom = Math.max(slots[1].extent.y + slots[1].extent.h, slots[2].extent.y + slots[2].extent.h)
+		for (const i of [0, 3, 4]) {
+			expect(slots[i].hidden).toBe(true)
+			expect(slots[i].extent.x).toBeGreaterThanOrEqual(shownRight + offstage - 1e-6)
+			expect(slots[i].extent.y).toBeGreaterThanOrEqual(shownBottom + offstage - 1e-6)
+			expect(slots[i].page.w).toBe(pages[i].w)
+		}
+		for (let i = 0; i < slots.length; i++) for (let j = i + 1; j < slots.length; j++) expect(apart(slots[i].extent, slots[j].extent, 10)).toBe(true)
+	})
+
+	test('a page that is not in the PDF, or named twice, is ignored; none at all shows every page', () => {
+		const every = layoutPages(pages, { mode: 'column' })
+		expect(layoutPages(pages, { mode: 'column', only: [] })).toEqual(every)
+		expect(layoutPages(pages, { mode: 'column', only: [9, 0, 2.5] })).toEqual(every)
+		expect(layoutPages(pages, { mode: 'column', only: [1, 2, 3, 4, 5] })).toEqual(every)
+		const twice = layoutPages(pages, { mode: 'column', only: [3, 3, 9] })
+		expect(twice[2]).toEqual(layoutPages([letter], { mode: 'column' })[0])
+		expect(twice.filter((slot) => slot.hidden)).toHaveLength(4)
+	})
+
+	test('every page shown in another order: nothing is hidden', () => {
+		const slots = layoutPages([letter, small], { mode: 'column', gap: 10, only: [2, 1] })
+		expect(slots[1].page.y).toBe(0)
+		expect(slots[0].page.y).toBe(610)
+		expect(slots.some((slot) => slot.hidden)).toBe(false)
+	})
+
+	test('a hidden page is never the page a point belongs to', () => {
+		const slots = layoutPages(pages, { mode: 'column', only: [3] })
+		expect(nearestPage(slots, { x: slots[0].page.x + 10, y: slots[0].page.y + 10 })).toBe(2)
+		expect(nearestPage(slots, { x: 1e7, y: 0 })).toBe(2)
+	})
 })

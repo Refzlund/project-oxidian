@@ -121,3 +121,29 @@ describe('the editor’s changes back to the note', () => {
 		expect(there.x).toBeCloseTo(100)
 	})
 })
+
+describe('only some pages shown (an embed edited in place)', () => {
+	test('ink on pages not shown is not given to the editor, and is kept as it is when the editor changes the rest', () => {
+		const annotations = [stroke('a', 1, 100, 100), stroke('b', 2, 100, 100), stroke('c', 3, 100, 100)]
+		const layout = arrange(pages(3), 0, { mode: 'column', only: [2] }, annotations)
+		const { elements, shown } = inkOnCanvas(annotations, layout)
+		expect(elements.map((el) => el.id)).toEqual(['b'])
+
+		// The editor deletes the one stroke it has and draws a new one beside page 2.
+		const p2 = pageBox(layout, 2)
+		const drawn = { id: 'n', type: 'stroke', x: p2.x + 50, y: p2.y + 50, w: 20, h: 10, points: [[0, 0, 0.5], [20, 10, 0.5]] } as DrawingElement
+		const stored = storedFrom([drawn], annotations, shown, layout, 0)
+		// (The new stroke takes the place of the one it replaced; the hidden pages' ink keeps its own.)
+		expect(stored.map((a) => a.id)).toEqual(['a', 'n', 'c'])
+		expect(stored[0]).toBe(annotations[0])
+		expect(stored[2]).toBe(annotations[2])
+		expect((stored[1] as InkAnnotation).page).toBe(2)
+	})
+
+	test('something new drawn anywhere belongs to a shown page, never a hidden one', () => {
+		const layout = arrange(pages(3), 0, { mode: 'column', only: [3] }, [])
+		const hidden = pageBox(layout, 1)
+		const drawn = { id: 'n', type: 'stroke', x: hidden.x + 10, y: hidden.y + 10, w: 20, h: 10, points: [] } as unknown as DrawingElement
+		expect(pageOfNew(drawn, layout.slots)).toBe(3)
+	})
+})

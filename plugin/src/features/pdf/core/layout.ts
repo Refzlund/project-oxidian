@@ -41,6 +41,12 @@ export interface LayoutOptions {
 	roomToWrite?: number
 	/** Pages per row in `grid` mode. */
 	columns?: number
+	/**
+	 * Only these pages are shown (1-based, in this order), laid out as if the PDF had no others: the rest are
+	 * put far off to the right and below, out of sight, and marked `hidden` (an embed's pages edited in
+	 * place). All when missing.
+	 */
+	only?: readonly number[]
 }
 
 /** Where one page sits. */
@@ -49,7 +55,16 @@ export interface PageSlot {
 	page: DisplayBox
 	/** The page with its outside writing and room to write: what neighbours keep clear of. */
 	extent: DisplayBox
+	/** Not one of the pages shown (`LayoutOptions.only`): placed out of sight, and never a new element's page. */
+	hidden?: true
 }
+
+/**
+ * How far right of and below the shown pages the others are put, in points (about 350 m: 100,000 pixels away
+ * at the editor's smallest zoom). Below too, so no hidden page shares a row's heights with a shown one: code
+ * that gathers a row by height (a fit's width) never takes one in.
+ */
+export const offstage = 1_000_000
 
 /** The default gap between slots, in points. */
 export const defaultGap = 16
@@ -137,6 +152,37 @@ function pageXs(row: number[], reaches: Reach[], pages: LayoutPage[], mode: Layo
  * @example layoutPages([{ w: 612, h: 792 }], { mode: 'column' })[0].page // { x: -306, y: 0, w: 612, h: 792 }
  */
 export function layoutPages(pages: readonly LayoutPage[], options: LayoutOptions): PageSlot[] {
+	const shown = [...new Set(options.only ?? [])].filter((page) => Number.isInteger(page) && page >= 1 && page <= pages.length)
+	const everyInOrder = shown.length === pages.length && shown.every((page, i) => page === i + 1)
+	if (!shown.length || everyInOrder) return placeSlots(pages, options)
+
+	const slots: PageSlot[] = new Array(pages.length)
+	const placed = placeSlots(
+		shown.map((page) => pages[page - 1]),
+		options
+	)
+	shown.forEach((page, k) => (slots[page - 1] = placed[k]))
+
+	// The others in a column of their own, far right of and below the shown pages' extents.
+	const rest = pages.map((_, i) => i).filter((i) => !slots[i])
+	if (!rest.length) return slots
+	const aside = placeSlots(
+		rest.map((i) => pages[i]),
+		{ ...options, mode: 'column' }
+	)
+	const shownBox = layoutBounds(placed)!
+	const asideBox = layoutBounds(aside)!
+	const dx = shownBox.x + shownBox.w + offstage - asideBox.x
+	const dy = shownBox.y + shownBox.h + offstage - asideBox.y
+	rest.forEach((i, k) => {
+		const { page, extent } = aside[k]
+		slots[i] = { page: { ...page, x: page.x + dx, y: page.y + dy }, extent: { ...extent, x: extent.x + dx, y: extent.y + dy }, hidden: true }
+	})
+	return slots
+}
+
+/** Places every slot of `pages` as `options` lay them out (`only` aside). */
+function placeSlots(pages: readonly LayoutPage[], options: LayoutOptions): PageSlot[] {
 	const gap = options.gap ?? defaultGap
 	const room = Math.max(0, options.roomToWrite ?? 0)
 	const columns = Math.max(1, Math.floor(options.columns ?? defaultColumns))
@@ -186,13 +232,15 @@ function distanceTo(box: DisplayBox, p: DisplayPoint): number {
 /**
  * The page a point belongs to: the slot whose extent holds it, else the slot nearest to it (ties: the page
  * box nearest, then the earlier page). New elements belong to the page nearest where drawing started.
- * @returns the slot's index (0 = page 1), or -1 when there are no slots
+ * Hidden slots (`LayoutOptions.only`) are never chosen.
+ * @returns the slot's index (0 = page 1), or -1 when there are no slots shown
  */
 export function nearestPage(slots: readonly PageSlot[], point: DisplayPoint): number {
 	let best = -1
 	let bestExtent = Infinity
 	let bestPage = Infinity
 	for (let i = 0; i < slots.length; i++) {
+		if (slots[i].hidden) continue
 		const toExtent = distanceTo(slots[i].extent, point)
 		if (toExtent > bestExtent) continue
 		const toPage = distanceTo(slots[i].page, point)

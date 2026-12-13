@@ -1,13 +1,14 @@
 import type { App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import { pdfLayouts, pdfThemeModes, type PdfLayout, type PdfThemeMode } from '../../../settings/settings'
+import { pdfLayouts, pdfThemeModes, type PdfLayout, type PdfSettings, type PdfThemeMode } from '../../../settings/settings'
 
 /*
 	Where each device last looked in a PDF, and how it showed it: the point at the middle of the view, the zoom,
 	the layout, the fit, the page look and the view's turn (of every page, and of pages turned on their own:
 	design → The canvas, "Rotate view per page or for all pages"; view only, the PDF is never changed). Kept in Obsidian's local storage (this vault, this
 	device), not synced: everyone comes back to their own view, as with drawings (`camera-store.ts`). A link with
-	`#page=` (or any target, `core/link.ts`) overrides it.
+	`#page=` (or any target, `core/link.ts`) overrides it. The page look chosen here is also how the PDF's
+	embeds look on this device (`pageMode`, `onModeChosen`).
 */
 
 /** How the zoom follows the pane: re-applied on resize until the person zooms by hand (then `free`). */
@@ -93,8 +94,28 @@ export function loadMemory(app: App, path: string): PdfViewMemory | null {
 	return readMemory(app.loadLocalStorage(prefix + path))
 }
 
+/** Heard when a PDF's page look is chosen on this device (`onModeChosen`). */
+const modeListeners = new Set<(path: string) => void>()
+
+/** Keeps this device's view of a PDF; a page look that changed is told to `onModeChosen` listeners. */
 export function saveMemory(app: App, path: string, memory: PdfViewMemory): void {
+	const before = loadMemory(app, path)?.mode
 	app.saveLocalStorage(prefix + path, memory)
+	if (memory.mode !== before) for (const listener of modeListeners) listener(path)
+}
+
+/** Hears the page look chosen for a PDF on this device change (embeds follow it). Returns a function that stops it. */
+export function onModeChosen(listener: (path: string) => void): () => void {
+	modeListeners.add(listener)
+	return () => modeListeners.delete(listener)
+}
+
+/**
+ * The page look a PDF shows in: the one chosen for it on this device, else the settings' for the theme.
+ * @param remembered - this device's choice for the PDF (`PdfViewMemory.mode`)
+ */
+export function pageMode(settings: Pick<PdfSettings, 'darkMode' | 'lightMode'>, dark: boolean, remembered: PdfThemeMode | undefined): PdfThemeMode {
+	return remembered ?? (dark ? settings.darkMode : settings.lightMode)
 }
 
 /** Memories follow their PDF when it's renamed, and go when it's deleted. */

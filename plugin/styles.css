@@ -6015,6 +6015,19 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	}
 }
 
+/* Edited in place (`view/pdf-view.ts`, `mountPdfEditor`): the PDF view's editor stands in for the picture,
+   framed as a drawing edited in place is. */
+.oxidian-pdf-embed.is-editing > :is(.oxidian-pdf-embed-box, .oxidian-pdf-embed-actions, .oxidian-pdf-embed-status) {
+	display: none;
+}
+
+.oxidian-pdf-embed-editor {
+	position: relative;
+	overflow: hidden;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
 /* A page that couldn't be read says so in its own place; the rest of the embed stays. */
 .oxidian-pdf-embed-page-problem {
 	padding: var(--size-4-2);

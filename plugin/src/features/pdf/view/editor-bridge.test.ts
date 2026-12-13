@@ -229,3 +229,34 @@ test('turning one page upside down keeps every slot, and still turns it: its mat
 	expect(after).not.toBe(before)
 	expect({ right: slot.x + slot.w - (after.x + after.w), bottom: slot.y + slot.h - (after.y + after.h) }).toEqual({ right: 100, bottom: 82 })
 })
+
+test('an embed’s pages only: the editor gets their ink alone, and a change on another page keeps its undo history', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
+	bridge.layout(opened)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])
+	editor.history.push(editor.elements)
+
+	// The view (or sync) adds ink on page 3, which the embed doesn't show: the editor is left as it is.
+	let companion = opened.store.companion
+	companion = { ...companion, annotations: [...companion.annotations, stroke('n3', 3, 300, 300)] }
+	;(opened.store as unknown as { change(edit: (c: Companion) => Companion): boolean }).change(() => companion)
+	bridge.storeChanged(opened)
+	expect(editor.given).toBe(1)
+	expect(editor.history.canUndo).toBe(true)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+})
+
+test('pages turned on their own and an embed’s pages only: the shown page turns, the hidden ones stay hidden', () => {
+	const editor = fakeEditor()
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: [0, 90, 0], mode: 'column', roomToWrite: 0, only: [2] }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(3, [stroke('s1', 1, 100, 100), stroke('s2', 2, 100, 100), stroke('s3', 3, 100, 100)])
+	bridge.layout(opened)
+	expect(opened.arrangement.slots.map((slot) => !!slot.hidden)).toEqual([true, false, true])
+	expect(opened.turns).toEqual([0, 90, 0])
+	const shown = opened.arrangement.slots[1].page
+	expect([shown.w, shown.h]).toEqual([792, 612])
+	expect(editor.elements.map((el) => el.id)).toEqual(['s2'])
+})

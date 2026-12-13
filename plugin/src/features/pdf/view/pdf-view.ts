@@ -1,7 +1,8 @@
-import { Component, FileView, MarkdownRenderer, Menu, Notice, Platform, Scope, setIcon, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { Component, FileView, MarkdownRenderer, Menu, Notice, Platform, Scope, setIcon, type App, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { mount, unmount } from 'svelte'
 import type OxidianPlugin from '../../../main'
 import type { PdfLayout, PdfThemeMode } from '../../../settings/settings'
+import { isModifierAlone } from '../../../shared/modifier-keys'
 import type { FallbackView } from '../../../shared/view-switch'
 import { openLink } from '../../../shared/open-link'
 import { syncOf, watchSync } from '../../../shared/sync-notice'
@@ -10,8 +11,9 @@ import { DrawingSession, drawingOptions, registerShortcuts, type DrawingBackgrou
 import type { Tool } from '../../drawings/tools'
 import { pdfPathForCompanion } from '../core/companion'
 import { displaySize, rectToDisplay, toUser, type DisplayBox, type DisplayPoint } from '../core/coords'
+import { layoutBounds } from '../core/layout'
 import { parseTarget } from '../core/link'
-import type { UserRect } from '../core/types'
+import type { PdfTarget, UserRect } from '../core/types'
 import { PageLayer } from '../render/page-layer'
 import { pageText, PageTexts } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
@@ -38,7 +40,7 @@ import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
-import { loadMemory, pageTurnsFor, saveMemory, turnedPage, type PdfViewMemory } from './view-memory'
+import { loadMemory, onModeChosen, pageMode, pageTurnsFor, saveMemory, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
 
 /*
@@ -47,7 +49,9 @@ import { watch } from './watch.svelte'
 	──────────────────────────────
 	Oxidian's view of a `.pdf` (`oxidian-pdf`): the drawing editor, with the PDF's pages as its background
 	(`render/page-layer.ts`) and the PDF's companion note as its drawing (`store/companion-store.svelte.ts`).
-	This file opens and closes PDFs and wires the parts, each in its own module:
+	The editor is `PdfEditor`, a component mounted in an element: the view's pane (`PdfView`), or an embed's
+	place in a note while it's edited there (`mountPdfEditor`, limited to the embed's pages). This file opens
+	and closes PDFs and wires the parts, each in its own module:
 	- `editor-bridge.ts`: the companion note ↔ the editor (ink in each page's user space, pages making room);
 	- `camera-nav.ts`: the camera, fits, going to pages and links' places, the zoom menu;
 	- `find-search.ts`, `display-menu.ts`, `sidebar-bridge.ts`: find, the display menu, the page sidebar;
@@ -59,6 +63,9 @@ import { watch } from './watch.svelte'
 	→ KEY: the editor's host contract (`DrawingHost.background`, `hostTools`, `hiddenTools`, `paperAt`,
 	  `created`, `attachTargets`; the session's `setCamera`, `fitBox` and `activeTool`) is what puts the pages
 	  under it and lets the view move its camera.
+	→ KEY: an embed's editor and a view of the same PDF share one companion store (`CompanionStore.open`), so
+	  what's drawn in one shows in the other. The embed has no sidebar, display menu, page field or find; its
+	  camera is its own (never saved), its layout a column of its pages, and its look the view's for the PDF.
 	→ GOTCHA: the page field and the display button are placed inside the editor's own top corners (found by
 	  class), and the zoom label replaces the editor's own, as the editor has no slot for a host's controls.
 	→ GOTCHA: closing the pane (or loading another PDF) ends any text being typed FIRST, while the PDF is still
@@ -79,9 +86,32 @@ const hiddenTools: Tool[] = ['chart', 'plot', 'mindmap', 'table', 'image', 'icon
 /** Passwords that opened PDFs this session, by path. Kept in memory only, never saved. */
 const passwords = new Map<string, string>()
 
-export class PdfView extends FileView implements FallbackView {
-	releasedTo: string | null = null
-	navigation = true
+/** An embed edited in place (`embed/pdf-embed.ts`): what the editor shows of the PDF, and how it's left. */
+export interface PdfEditorEmbed {
+	/** The pages shown, 1-based, in the embed's order; the others are kept out of sight (`LayoutOptions.only`). */
+	pages: readonly number[]
+	/** A region embed's part of its page: the fits frame it, and the page around it stays in reach. */
+	region: { page: number; rect: UserRect } | null
+	/** The editor's height, in pixels. */
+	height: number
+	/** *Done*, or Escape with nothing selected: the embed shows its picture again. */
+	done(): void
+}
+
+/** Where the editor is shown, and what that place adds. */
+export interface PdfEditorOptions {
+	/** In the view: opens the PDF in Obsidian's own viewer (the display menu's item). */
+	openOriginal?(): void
+	/** In an embed: its pages, region and Done; absent in the view, which has the sidebar and display menu. */
+	embed?: PdfEditorEmbed
+}
+
+/** The editor over a PDF's pages, mounted in `contentEl`: the PDF view's, or an embed's edited in place. */
+export class PdfEditor extends Component {
+	/** The PDF shown; null before one is. */
+	file: TFile | null = null
+	/** The editor's shortcuts: the view's scope, or pushed while an embed's editor has the focus. */
+	readonly scope: Scope
 	#session: DrawingSession
 	#status: HTMLElement
 	#editor: HTMLElement
@@ -93,7 +123,8 @@ export class PdfView extends FileView implements FallbackView {
 	#nav: CameraNav
 	#find: FindSearch
 	#bridge: EditorBridge
-	#sidebar: SidebarBridge
+	/** The page sidebar: the view's only. */
+	#sidebar: SidebarBridge | null
 	#pointer: PagePointer
 	#keys: KeyCapture
 	/** What the editor is given (its tools are set when it mounts). */
@@ -107,19 +138,27 @@ export class PdfView extends FileView implements FallbackView {
 	/** Counts loads, so a slow one that's been overtaken drops its result. */
 	#loads = 0
 	#memory: PdfViewMemory | null = null
+	/**
+	 * An embed's own camera and fit: none until the editor first comes to rest (so the fit goes first), then kept
+	 * while it's edited, never saved (this device's view of the PDF is the view's).
+	 */
+	#embedView: PdfViewMemory | null = null
 	#backgroundEl: HTMLElement | null = null
 	/** The read-only notice was shown for this PDF. */
 	#saidReadOnly = false
-	#sidebarEl: HTMLElement
+	#sidebarEl: HTMLElement | null
+	#scopePushed = false
 
 	constructor(
-		leaf: WorkspaceLeaf,
+		readonly app: App,
 		private plugin: OxidianPlugin,
-		private modes: PdfViewModes
+		readonly contentEl: HTMLElement,
+		private options: PdfEditorOptions = {}
 	) {
-		super(leaf)
+		super()
 		const view = this
 		const opened = () => this.#opened.current
+		const embed = options.embed
 		this.#controls = new PdfControls({
 			goTo: (page) => this.#nav.goTo(page, null),
 			search: (query) => void this.#find.search(query),
@@ -169,6 +208,8 @@ export class PdfView extends FileView implements FallbackView {
 				return this.#bridge.attachTargets(opened())
 			}
 		}
+		// (The editor shows *Done*, and takes Escape with nothing selected for it.)
+		if (embed) host.done = () => embed.done()
 		this.#session = new DrawingSession(host, (drawing) => {
 			const now = opened()
 			if (now) this.#bridge.changed(now, drawing)
@@ -178,33 +219,37 @@ export class PdfView extends FileView implements FallbackView {
 			opened,
 			session: this.#session,
 			controls: this.#controls,
-			memory: () => this.#memory,
+			memory: () => (embed ? this.#embedView : this.#memory),
 			set: (change) => this.#set(change),
-			backgroundEl: () => this.#backgroundEl
+			backgroundEl: () => this.#backgroundEl,
+			bounds: () => (embed ? this.#shownBounds() : null),
+			focus: () => (embed?.region ? this.#worldBox(embed.region.page, embed.region.rect) : null)
 		})
 		this.#find = new FindSearch({ opened, controls: this.#controls, nav: this.#nav })
 		this.#bridge = new EditorBridge({
 			session: this.#session,
 			pagesChanged: () => this.#controls.paper++,
 			coversChanged: (has) => (this.#controls.hasCovers = has),
-			layoutOptions: () => ({ rotation: this.#turns(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite() }),
+			layoutOptions: () => ({ rotation: this.#turns(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite(), only: embed?.pages }),
 			deviceRoom: () => this.#memory?.roomToWrite,
 			refused: (why) => {
 				if (why === 'measuring') new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
 				else this.#refused()
 			}
 		})
-		this.#sidebar = new SidebarBridge({
-			app: this.app,
-			plugin,
-			file: () => this.file,
-			opened,
-			nav: this.#nav,
-			goToTarget: (target) => this.#nav.goToTarget(target)
-		})
+		this.#sidebar = embed
+			? null
+			: new SidebarBridge({
+					app: this.app,
+					plugin,
+					file: () => this.file,
+					opened,
+					nav: this.#nav,
+					goToTarget: (target) => this.#nav.goToTarget(target)
+				})
 		this.#status = this.contentEl.createDiv({ cls: 'oxidian-pdf-status' })
 		// (First in the row that holds the pages: the sidebar's column, or its drawer over them.)
-		this.#sidebarEl = this.contentEl.createDiv()
+		this.#sidebarEl = embed ? null : this.contentEl.createDiv()
 		this.#editor = this.contentEl.createDiv({ cls: 'oxidian-pdf-editor' })
 		this.#keys = new KeyCapture(this.#editor)
 		this.#pointer = new PagePointer(this.#editor, (x, y) => this.#nav.worldAt(x, y))
@@ -223,7 +268,7 @@ export class PdfView extends FileView implements FallbackView {
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
 			worldBox: (page, rect) => this.#worldBox(page, rect),
-			goTo: (page, top) => this.#nav.goTo(page, top ?? null),
+			goTo: (page, top) => this.#goTo(page, top ?? null),
 			selection: () => this.#highlighter.selection,
 			onKey: (handler) => this.#keys.add(handler),
 			onPagePointer: (handler) => this.#pointer.add(handler),
@@ -238,15 +283,18 @@ export class PdfView extends FileView implements FallbackView {
 
 		this.scope = new Scope(this.app.scope)
 		registerShortcuts(this.scope, this.#session, this.app.scope)
-		this.scope.register(['Mod'], 'f', () => {
-			this.#controls.openFind()
-			return false
-		})
-		// Bookmark here (the design's Ctrl/Cmd+Shift+B).
-		this.scope.register(['Mod', 'Shift'], 'b', () => {
-			this.#sidebar.source.addBookmark()
-			return false
-		})
+		// (Find and the sidebar are the view's: an embed has neither.)
+		if (!embed) {
+			this.scope.register(['Mod'], 'f', () => {
+				this.#controls.openFind()
+				return false
+			})
+			// Bookmark here (the design's Ctrl/Cmd+Shift+B).
+			this.scope.register(['Mod', 'Shift'], 'b', () => {
+				this.#sidebar?.source.addBookmark()
+				return false
+			})
+		}
 		// The view's bare keys: Z back to the zoom before a zoom to area, U held shows what cleared areas cover.
 		this.#keys.add((e, down) => bareKey(e, 'z') && !e.shiftKey && down && !e.repeat && this.#zoomArea.back())
 		this.#keys.add((e, down) => {
@@ -273,39 +321,22 @@ export class PdfView extends FileView implements FallbackView {
 		})
 	}
 
-	getViewType(): string {
-		return this.releasedTo ?? pdfViewType
+	/** What extensions are given (`extensions.ts`); the view's more menu reads its items with it. */
+	get context(): PdfViewContext {
+		return this.#context
 	}
 
-	getIcon(): string {
-		return 'lucide-file-text'
-	}
-
-	getDisplayText(): string {
-		return this.file?.basename ?? 'PDF'
-	}
-
-	canAcceptExtension(extension: string): boolean {
-		return extension === 'pdf'
-	}
-
-	/** A companion note opened here (`store/pair.ts` sends it) shows its PDF. */
-	async setState(state: unknown, result: ViewStateResult): Promise<void> {
-		const path = (state as { file?: unknown } | null)?.file
-		const pdf = typeof path === 'string' ? pdfPathForCompanion(path) : null
-		if (pdf && this.app.vault.getFileByPath(pdf)) state = { ...(state as object), file: pdf }
-		return super.setState(state, result)
-	}
-
-	async onOpen(): Promise<void> {
-		// (The drawing view's class too: the same editor, so the same pane layout and phone spacing.)
-		this.contentEl.addClass('oxidian-drawing-view', 'oxidian-pdf-view')
+	onload(): void {
+		const embed = this.options.embed
+		// (The drawing view's class too, in the pane: the same editor, so the same pane layout and phone spacing.)
+		if (embed) this.contentEl.addClass('oxidian-pdf-view', 'oxidian-pdf-embed-view')
+		else this.contentEl.addClass('oxidian-drawing-view', 'oxidian-pdf-view')
 		// (Read once by the editor as it mounts: extensions' tools join the view's own. Made here, not when the view
 		// is made, so extensions registered later in the plugin's start still make it.)
 		this.#host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
-		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit')
+		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit', embed ? { height: embed.height } : {})
 		this.#placeControls()
-		this.#sidebar.mount(this.#sidebarEl, this.contentEl)
+		if (this.#sidebar && this.#sidebarEl) this.#sidebar.mount(this.#sidebarEl, this.contentEl)
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		// Text is selected everywhere with *Select text* and the text-marking tools: their presses reach the pages' text
 		// layer. Leaving *Zoom to area* gives up waiting for an area (*Sign*).
@@ -339,74 +370,68 @@ export class PdfView extends FileView implements FallbackView {
 		// A highlighter press reads its page's text lines, so the stroke can snap to one when it ends.
 		this.registerDomEvent(this.#editor, 'pointerdown', (e) => this.#readLinesAt(e), { capture: true })
 		this.registerDomEvent(window, 'blur', () => this.#opened.current?.layer.setUncovered(this.#controls.uncovered))
+		if (embed) this.#keepToItself()
 		this.#detachExtensions = attachView(this.#context)
 	}
 
-	async onClose(): Promise<void> {
+	/**
+	 * Lets go of the PDF, writing what's unsaved (text being typed included), then takes the editor out: what the
+	 * view's `onClose` did, in its order. Call it before unloading.
+	 *
+	 * → GOTCHA: Obsidian unloads a view (and so this, its child) BEFORE its `onClose`: unmounting the editor in
+	 *   `onunload` would end the typing (and the extensions' hold) after the editor had gone.
+	 */
+	async close(): Promise<void> {
 		this.#detachExtensions?.()
 		this.#detachExtensions = null
 		// Text still being typed is part of the last save (`#close` does this too, but only while a PDF is open).
 		this.#session.finishTyping?.()
+		// (A load still on its way is dropped: there's nothing left to show it in.)
+		this.#loads++
 		await this.#close()
-		// (Obsidian's own close lets go of the file: `onUnloadFile`, which finds nothing left to do.)
-		await super.onClose()
-		this.#sidebar.destroy()
+		this.#sidebar?.destroy()
 		this.#unmountControls?.()
 		this.#unmountControls = null
 		this.#unmountEditor?.()
 		this.#unmountEditor = null
 	}
 
-	async onLoadFile(file: TFile): Promise<void> {
-		await super.onLoadFile(file)
+	onunload(): void {
+		this.#popScope()
+	}
+
+	/** Shows a PDF (the one shown before, if any, was let go of with `unloadFile`). */
+	async loadFile(file: TFile): Promise<void> {
+		this.file = file
 		this.#memory = loadMemory(this.app, file.path)
 		this.#zoomArea.clear()
 		this.#saidReadOnly = false
 		await this.#load(file)
 	}
 
-	async onUnloadFile(file: TFile): Promise<void> {
+	/** Lets go of the PDF shown, before another is loaded. */
+	async unloadFile(): Promise<void> {
 		await this.#close()
-		await super.onUnloadFile(file)
 	}
 
-	async onRename(file: TFile): Promise<void> {
-		await super.onRename(file)
+	/** The PDF was renamed: the editor's undo history and links follow it. */
+	renamed(file: TFile): void {
 		if (file === this.file) this.#session.path = file.path
 	}
 
-	/** A link's place (`#page=`, `&rect=`, `&selection=`, `&id=`) moves the view there, over where this device last looked. */
-	setEphemeralState(state: unknown): void {
-		super.setEphemeralState(state)
-		const subpath = (state as { subpath?: unknown } | null)?.subpath
-		if (typeof subpath !== 'string' || !subpath.replace(/^#/, '')) return
-		const target = parseTarget(subpath)
-		if (target.page === undefined && !target.id) return
+	/** Moves the view to a link's place, over where this device last looked. */
+	goToTarget(target: PdfTarget): void {
 		this.#nav.goToTarget(target)
-	}
-
-	onPaneMenu(menu: Menu, source: string): void {
-		menu.addItem((item) =>
-			item
-				.setTitle('Open in Obsidian’s viewer')
-				.setIcon('lucide-file-text')
-				.setSection('pane')
-				.onClick(() => this.modes.openOriginal(this.leaf))
-		)
-		menu.addItem((item) =>
-			item
-				.setTitle('Open companion note as Markdown')
-				.setIcon('lucide-file-pen-line')
-				.setSection('pane')
-				.onClick(() => this.file && openCompanionAsMarkdown(this.app, this.file))
-		)
-		addExtensionItems(menu, menuItemsFor('moreMenu', this.#context), this.#context)
-		super.onPaneMenu(menu, source)
 	}
 
 	/** Shows or hides the page sidebar (the top-left button, the command), remembered on this device. */
 	toggleSidebar(): void {
-		this.#sidebar.toggle()
+		this.#sidebar?.toggle()
+	}
+
+	/** Puts the keyboard in the editor (an embed's, once it's shown). */
+	focus(): void {
+		this.#editor.querySelector<HTMLElement>('.oxidian-drawing-editor')?.focus({ preventScroll: true })
 	}
 
 	/* ── Opening ─────────────────────────────────────────────────────────── */
@@ -482,7 +507,7 @@ export class PdfView extends FileView implements FallbackView {
 			mobile: Platform.isMobile,
 			onPage: (page) => {
 				this.#controls.page = page
-				this.#sidebar.source.currentPage = page
+				if (this.#sidebar) this.#sidebar.source.currentPage = page
 			}
 		})
 		const texts = new PageTexts(doc.numPages, async (page) => pageText(await layer.textContent(page)))
@@ -523,11 +548,14 @@ export class PdfView extends FileView implements FallbackView {
 			unwatchStatus()
 		}
 		this.#controls.pages = doc.numPages
-		this.#controls.page = 1
-		const sidebar = this.#sidebar.source
-		sidebar.store = store
-		sidebar.pageCount = doc.numPages
-		sidebar.currentPage = 1
+		// (An embed starts on its first page: the fit is the page in view's.)
+		this.#controls.page = this.options.embed?.pages[0] ?? 1
+		const sidebar = this.#sidebar?.source
+		if (sidebar) {
+			sidebar.store = store
+			sidebar.pageCount = doc.numPages
+			sidebar.currentPage = 1
+		}
 		void readMetadata(doc).then(
 			({ title, author }) => (opened.meta = { ...(title ? { title } : {}), ...(author ? { author } : {}) }),
 			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s title and author could not be read', error)
@@ -563,7 +591,7 @@ export class PdfView extends FileView implements FallbackView {
 		this.#find.clear()
 		this.#bridge.forget()
 		this.#controls.saveError = null
-		this.#sidebar.source.store = null
+		if (this.#sidebar) this.#sidebar.source.store = null
 		await opened.store.close(opened.source)
 	}
 
@@ -620,20 +648,23 @@ export class PdfView extends FileView implements FallbackView {
 	 */
 	#readOwn(opened: OpenedPdf): void {
 		const current = () => this.#opened.current === opened
-		const sidebar = this.#sidebar.source
+		// An embed has no sidebar: the labels still reach its controls and source labels.
+		const sidebar = this.#sidebar?.source
 		this.#controls.labels = null
-		sidebar.labels = null
-		sidebar.ownNotes = []
+		if (sidebar) {
+			sidebar.labels = null
+			sidebar.ownNotes = []
+		}
 		void readPageLabels(opened.doc).then(
 			(labels) => {
 				opened.labels = labels
 				if (!current()) return
 				this.#controls.labels = labels
-				sidebar.labels = labels
+				if (sidebar) sidebar.labels = labels
 			},
 			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s page labels could not be read', error)
 		)
-		void readOwnNotes(opened.doc, (notes) => (sidebar.ownNotes = notes), current).catch((error: unknown) =>
+		if (sidebar) void readOwnNotes(opened.doc, (notes) => (sidebar.ownNotes = notes), current).catch((error: unknown) =>
 			console.error('[Oxidian] PDFs: the PDF’s own comments could not be read', error)
 		)
 	}
@@ -654,25 +685,77 @@ export class PdfView extends FileView implements FallbackView {
 		if (at) this.#lines.warm(opened, at.page)
 	}
 
+	/* ── An embed's editor ───────────────────────────────────────────────── */
+
+	/**
+	 * While an embed is edited, the note around it mustn't hear its clicks and keys (Live Preview would select
+	 * the embed, or put the cursor in its line), and the editor's shortcuts apply while it has the focus — as
+	 * a drawing edited in place does (`drawings/inline.ts`). A modifier alone goes on: Obsidian listens for
+	 * Ctrl/Cmd over a hovered link to show its preview. Following the look chosen for the PDF in its view.
+	 */
+	#keepToItself(): void {
+		for (const type of ['mousedown', 'pointerdown', 'click', 'dblclick', 'keydown', 'keyup', 'touchstart', 'contextmenu']) {
+			this.registerDomEvent(this.contentEl, type as keyof HTMLElementEventMap, (e) => {
+				if (!isModifierAlone(e)) e.stopPropagation()
+			})
+		}
+		this.registerDomEvent(this.contentEl, 'focusin', () => this.#pushScope())
+		this.registerDomEvent(this.contentEl, 'focusout', (e) => {
+			const to = e.relatedTarget as Node | null
+			if (!to || !this.contentEl.contains(to)) this.#popScope()
+		})
+		// The look chosen in the PDF's view follows here (the embed never chooses one of its own).
+		this.register(
+			onModeChosen((path) => {
+				if (path !== this.file?.path) return
+				this.#memory = loadMemory(this.app, path)
+				this.#applyLook()
+			})
+		)
+	}
+
+	#pushScope(): void {
+		if (this.#scopePushed) return
+		this.#scopePushed = true
+		this.app.keymap.pushScope(this.scope)
+	}
+
+	#popScope(): void {
+		if (!this.#scopePushed) return
+		this.#scopePushed = false
+		this.app.keymap.popScope(this.scope)
+	}
+
+	/** The world box of an embed's pages (their slots, writing beside them included); null before they're placed. */
+	#shownBounds(): DisplayBox | null {
+		const slots = this.#opened.current?.arrangement.slots ?? []
+		return layoutBounds(slots.filter((slot) => !slot.hidden))
+	}
+
 	/* ── Layout and look ─────────────────────────────────────────────────── */
 
 	#mode(): PdfThemeMode {
-		const { darkMode, lightMode } = this.plugin.settings.data.pdf
-		return this.#memory?.mode ?? (document.body.hasClass('theme-dark') ? darkMode : lightMode)
+		return pageMode(this.plugin.settings.data.pdf, document.body.hasClass('theme-dark'), this.#memory?.mode)
 	}
 
+	/** The layout: an embed's pages in a column, as its picture shows them. */
 	#layoutMode(): PdfLayout {
+		if (this.options.embed) return 'column'
 		return this.#memory?.layout ?? this.plugin.settings.data.pdf.layout
 	}
 
-	/** The view's turn of every page. */
+	/** The view's turn of every page; none in an embed, as its picture has none. */
 	#rotation(): number {
+		if (this.options.embed) return 0
 		return this.#memory?.rotation ?? 0
 	}
 
-	/** Each page's turn as shown (index 0 = page 1): every page's, and its own (`view-memory.ts`). */
+	/**
+	 * Each page's turn as shown (index 0 = page 1): every page's, and its own (`view-memory.ts`). None in an
+	 * embed, as for the view's turn: its picture shows the pages upright, so editing it in place mustn't turn them.
+	 */
 	#turns(): number[] {
-		return pageTurnsFor(this.#memory, this.#opened.current?.geometries.length ?? 0)
+		return pageTurnsFor(this.options.embed ? null : this.#memory, this.#opened.current?.geometries.length ?? 0)
 	}
 
 	/** *Room to write*: the companion note's, else this device's until the PDF has a note. */
@@ -695,7 +778,7 @@ export class PdfView extends FileView implements FallbackView {
 	#applyLook(): void {
 		this.#opened.current?.layer.setLook(this.#mode(), this.#theme())
 		this.#controls.paper++
-		this.#sidebar.source.look++
+		if (this.#sidebar) this.#sidebar.source.look++
 	}
 
 	/**
@@ -707,16 +790,22 @@ export class PdfView extends FileView implements FallbackView {
 		const opened = this.#opened.current
 		if (!opened) return
 		const turns = this.#turns()
-		this.#sidebar.source.aspects = opened.geometries.map((g, i) => {
-			const { w, h } = displaySize(g, turns[i] ?? 0)
-			return h / w
-		})
-		this.#sidebar.source.look++
+		if (this.#sidebar) {
+			this.#sidebar.source.aspects = opened.geometries.map((g, i) => {
+				const { w, h } = displaySize(g, turns[i] ?? 0)
+				return h / w
+			})
+			this.#sidebar.source.look++
+		}
 		this.#bridge.layout(opened, measured)
 	}
 
-	/** Changes how this device shows this PDF, and remembers it. */
+	/** Changes how this device shows this PDF, and remembers it (an embed's camera and fit only last while it's edited). */
 	#set(change: Partial<PdfViewMemory>): void {
+		if (this.options.embed) {
+			this.#embedView = { ...(this.#embedView ?? this.#nav.viewNow()), ...change }
+			return
+		}
 		this.#memory = { ...(this.#memory ?? this.#nav.viewNow()), ...change }
 		if (this.file) saveMemory(this.app, this.file.path, this.#memory)
 	}
@@ -751,6 +840,19 @@ export class PdfView extends FileView implements FallbackView {
 		return { page: index + 1, point: toUser(matrix, { x: world.x - slot.x, y: world.y - slot.y }) }
 	}
 
+	/**
+	 * Moves the view to a page (a link's, an extension's). In an embed, a page it doesn't show opens in the PDF
+	 * view instead, in a new tab: the embed's view stays over its own pages.
+	 */
+	#goTo(page: number, top: number | null, left: number | null = null): void {
+		const embed = this.options.embed
+		if (!embed || embed.pages.includes(page) || !this.file) {
+			this.#nav.goTo(page, top, left)
+			return
+		}
+		void this.app.workspace.openLinkText(`${this.file.path}#page=${page}`, '', 'tab')
+	}
+
 	/** A user-space rectangle on a page as a world box. */
 	#worldBox(page: number, rect: UserRect): DisplayBox | null {
 		const opened = this.#opened.current
@@ -778,7 +880,7 @@ export class PdfView extends FileView implements FallbackView {
 		else if (target.kind === 'refused') new Notice(`This link wasn’t opened: ${target.url}\nLinks in PDFs may only open web and mail addresses.`)
 		else
 			void resolveDestination(opened.doc, target.dest).then(
-				(to) => (to ? this.#nav.goTo(to.page, to.top, to.left) : new Notice('This link goes to a place the PDF doesn’t have.')),
+				(to) => (to ? this.#goTo(to.page, to.top, to.left) : new Notice('This link goes to a place the PDF doesn’t have.')),
 				(error: unknown) => console.error('[Oxidian] PDFs: a link’s destination could not be read', error)
 			)
 		return true
@@ -806,17 +908,22 @@ export class PdfView extends FileView implements FallbackView {
 
 	/* ── The editor's chrome ─────────────────────────────────────────────── */
 
-	/** Puts the page field and find before the editor's zoom, its own zoom label in place of the editor's, and the display menu in its top right. */
+	/**
+	 * Puts the page field and find before the editor's zoom, its own zoom label in place of the editor's, and the
+	 * display menu in its top right. An embed's editor gets only the zoom label.
+	 */
 	#placeControls(): void {
+		const embed = this.options.embed
 		const centre = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-center') ?? this.#editor.createDiv({ cls: 'oxidian-pdf-top' })
-		const controls = mount(PdfControlsView, { target: centre, anchor: centre.firstChild ?? undefined, props: { controls: this.#controls } })
+		const controls = embed ? null : mount(PdfControlsView, { target: centre, anchor: centre.firstChild ?? undefined, props: { controls: this.#controls } })
 		// The editor's label counts one world unit per pixel; a PDF's 100% is actual size (the editor's is hidden by CSS).
 		const ownLabel = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-zoom .oxidian-drawing-zoom-level')
 		const zoom = ownLabel?.parentElement ? mount(PdfZoomLabelView, { target: ownLabel.parentElement, anchor: ownLabel, props: { controls: this.#controls } }) : null
 		this.#unmountControls = () => {
-			void unmount(controls)
+			if (controls) void unmount(controls)
 			if (zoom) void unmount(zoom)
 		}
+		if (embed) return
 		// (On the undo and redo bar, before them, as the design's top left has it.)
 		const left = this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-left .oxidian-drawing-bar') ?? this.#editor.querySelector<HTMLElement>('.oxidian-drawing-corner.is-top-left')
 		if (left) {
@@ -871,7 +978,7 @@ export class PdfView extends FileView implements FallbackView {
 				this.#set({ rotation: 0, pageTurns: undefined })
 				relayout()
 			},
-			openOriginal: () => this.modes.openOriginal(this.leaf),
+			openOriginal: () => this.options.openOriginal?.(),
 			openCompanion: () => this.file && openCompanionAsMarkdown(this.app, this.file),
 			context: this.#context
 		})
@@ -879,17 +986,161 @@ export class PdfView extends FileView implements FallbackView {
 
 	/* ── The editor's host ───────────────────────────────────────────────── */
 
-	/** A text box's Markdown, rendered as in notes. */
+	/**
+	 * A text box's Markdown, rendered as in notes, in a holder of its own: the editor renders a text again on every
+	 * change (of its words, or of the pages' paper), and the cleanup takes the old rendering out with it.
+	 */
 	#renderText(el: HTMLElement, text: string): () => void {
 		const component = new Component()
 		component.load()
-		MarkdownRenderer.render(this.app, text, el, this.file?.path ?? '', component).catch((error: unknown) => console.error('[Oxidian] PDFs: a text box could not be shown', error))
-		return () => component.unload()
+		const holder = el.createDiv({ cls: 'oxidian-drawing-md-inner' })
+		MarkdownRenderer.render(this.app, text, holder, this.file?.path ?? '', component).catch((error: unknown) => console.error('[Oxidian] PDFs: a text box could not be shown', error))
+		return () => {
+			component.unload()
+			holder.remove()
+		}
 	}
 
 	/** The drawing settings, without the grid: a PDF's pages are its paper. */
 	#options() {
 		return { ...drawingOptions(this.plugin.settings.data), grid: false }
+	}
+}
+
+/** The PDF view: a pane showing one PDF after another in the editor (`PdfEditor`). */
+export class PdfView extends FileView implements FallbackView {
+	releasedTo: string | null = null
+	navigation = true
+	#editor: PdfEditor
+
+	constructor(
+		leaf: WorkspaceLeaf,
+		plugin: OxidianPlugin,
+		private modes: PdfViewModes
+	) {
+		super(leaf)
+		this.#editor = new PdfEditor(this.app, plugin, this.contentEl, { openOriginal: () => this.modes.openOriginal(this.leaf) })
+		this.scope = this.#editor.scope
+	}
+
+	getViewType(): string {
+		return this.releasedTo ?? pdfViewType
+	}
+
+	getIcon(): string {
+		return 'lucide-file-text'
+	}
+
+	getDisplayText(): string {
+		return this.file?.basename ?? 'PDF'
+	}
+
+	canAcceptExtension(extension: string): boolean {
+		return extension === 'pdf'
+	}
+
+	/** A companion note opened here (`store/pair.ts` sends it) shows its PDF. */
+	async setState(state: unknown, result: ViewStateResult): Promise<void> {
+		const path = (state as { file?: unknown } | null)?.file
+		const pdf = typeof path === 'string' ? pdfPathForCompanion(path) : null
+		if (pdf && this.app.vault.getFileByPath(pdf)) state = { ...(state as object), file: pdf }
+		return super.setState(state, result)
+	}
+
+	async onOpen(): Promise<void> {
+		this.addChild(this.#editor)
+		// (Now, as the view's own set-up was, whether or not the view itself is loaded yet: loading twice does nothing.)
+		this.#editor.load()
+	}
+
+	async onClose(): Promise<void> {
+		await this.#editor.close()
+		// (Obsidian's own close lets go of the file: `onUnloadFile`, which finds nothing left to do.)
+		await super.onClose()
+		this.removeChild(this.#editor)
+	}
+
+	async onLoadFile(file: TFile): Promise<void> {
+		await super.onLoadFile(file)
+		await this.#editor.loadFile(file)
+	}
+
+	async onUnloadFile(file: TFile): Promise<void> {
+		await this.#editor.unloadFile()
+		await super.onUnloadFile(file)
+	}
+
+	async onRename(file: TFile): Promise<void> {
+		await super.onRename(file)
+		this.#editor.renamed(file)
+	}
+
+	/** A link's place (`#page=`, `&rect=`, `&selection=`, `&id=`) moves the view there, over where this device last looked. */
+	setEphemeralState(state: unknown): void {
+		super.setEphemeralState(state)
+		const subpath = (state as { subpath?: unknown } | null)?.subpath
+		if (typeof subpath !== 'string' || !subpath.replace(/^#/, '')) return
+		const target = parseTarget(subpath)
+		if (target.page === undefined && !target.id) return
+		this.#editor.goToTarget(target)
+	}
+
+	onPaneMenu(menu: Menu, source: string): void {
+		menu.addItem((item) =>
+			item
+				.setTitle('Open in Obsidian’s viewer')
+				.setIcon('lucide-file-text')
+				.setSection('pane')
+				.onClick(() => this.modes.openOriginal(this.leaf))
+		)
+		menu.addItem((item) =>
+			item
+				.setTitle('Open companion note as Markdown')
+				.setIcon('lucide-file-pen-line')
+				.setSection('pane')
+				.onClick(() => this.file && openCompanionAsMarkdown(this.app, this.file))
+		)
+		addExtensionItems(menu, menuItemsFor('moreMenu', this.#editor.context), this.#editor.context)
+		super.onPaneMenu(menu, source)
+	}
+
+	/** Shows or hides the page sidebar (the top-left button, the command), remembered on this device. */
+	toggleSidebar(): void {
+		this.#editor.toggleSidebar()
+	}
+}
+
+/**
+ * Puts the PDF editor in `el` in place of an embed's picture (`embed/pdf-embed.ts`), limited to the embed's
+ * pages: the view's editor, tools and extensions, on the companion store a view of the PDF shares.
+ * @returns `close`, which writes what's unsaved, lets go of the PDF and takes the editor out of `el`
+ */
+export function mountPdfEditor(plugin: OxidianPlugin, el: HTMLElement, file: TFile, embed: PdfEditorEmbed): { close(): Promise<void> } {
+	const editor = new PdfEditor(plugin.app, plugin, el, { embed })
+	editor.load()
+	editor.focus()
+	editor.loadFile(file).then(
+		() => {
+			// (The editor is hidden while the PDF opens, which takes the focus away: given back, unless the person
+			// has gone elsewhere meanwhile.)
+			const active = el.ownerDocument.activeElement
+			if (!active || active === el.ownerDocument.body || el.contains(active)) editor.focus()
+		},
+		(error: unknown) => {
+			// REPORT: the embed's pencil is a boundary. The editor stays (empty); Done still leaves it.
+			console.error(`[Oxidian] PDFs: ${file.path} could not be opened to edit its embed`, error)
+			new Notice('Oxidian: this PDF couldn’t be opened here. See the console for details.')
+		}
+	)
+	return {
+		close: async () => {
+			// (Unloaded whatever happens, so its scope, listeners and store never outlive the embed.)
+			try {
+				await editor.close()
+			} finally {
+				editor.unload()
+			}
+		}
 	}
 }
 

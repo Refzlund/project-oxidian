@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { pageTurnsFor, readMemory, turnedPage } from './view-memory'
+import type { App } from 'obsidian'
+import { onModeChosen, pageMode, pageTurnsFor, readMemory, saveMemory, turnedPage } from './view-memory'
 
 test("a stored view is read back, and what doesn't fit is dropped", () => {
 	expect(readMemory({ cx: 300, cy: 4000, zoom: 1.5, layout: 'spread', fit: 'width', mode: 'sepia', rotation: 90 })).toEqual({ cx: 300, cy: 4000, zoom: 1.5, layout: 'spread', fit: 'width', mode: 'sepia', rotation: 90 })
@@ -32,4 +33,29 @@ test('turning one page: a quarter at a time, and dropped once it is back upright
 	expect(turnedPage({ '4': 90, '7': 270 }, 4, -90)).toEqual({ '7': 270 })
 	expect(turnedPage({ '4': 90 }, 4, -90)).toBeUndefined()
 	expect(turnedPage(undefined, 2, -90)).toEqual({ '2': 270 })
+})
+
+test("a PDF's page look is the one chosen for it, else the settings' for the theme", () => {
+	const settings = { darkMode: 'theme', lightMode: 'original' } as const
+	expect(pageMode(settings, true, undefined)).toBe('theme')
+	expect(pageMode(settings, false, undefined)).toBe('original')
+	expect(pageMode(settings, true, 'sepia')).toBe('sepia')
+	expect(pageMode(settings, false, 'sepia')).toBe('sepia')
+})
+
+test('a page look chosen is told to listeners; a view kept with the same look is not', () => {
+	const stored = new Map<string, unknown>()
+	const app = { loadLocalStorage: (key: string) => stored.get(key) ?? null, saveLocalStorage: (key: string, value: unknown) => stored.set(key, value) } as unknown as App
+	const heard: string[] = []
+	const stop = onModeChosen((path) => heard.push(path))
+	saveMemory(app, 'A.pdf', { cx: 0, cy: 0, zoom: 1 })
+	saveMemory(app, 'A.pdf', { cx: 5, cy: 9, zoom: 2 })
+	expect(heard).toEqual([])
+	saveMemory(app, 'A.pdf', { cx: 5, cy: 9, zoom: 2, mode: 'sepia' })
+	saveMemory(app, 'A.pdf', { cx: 7, cy: 9, zoom: 2, mode: 'sepia' })
+	saveMemory(app, 'B.pdf', { cx: 0, cy: 0, zoom: 1, mode: 'original' })
+	expect(heard).toEqual(['A.pdf', 'B.pdf'])
+	stop()
+	saveMemory(app, 'A.pdf', { cx: 7, cy: 9, zoom: 2, mode: 'theme' })
+	expect(heard).toHaveLength(2)
 })

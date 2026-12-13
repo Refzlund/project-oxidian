@@ -91,12 +91,12 @@ class LivePart implements PdfPart {
 		this.#layers = shownLayers(target, embeds.layersSetting)
 		this.#filter = lookFilter(el.ownerDocument)
 		el.appendChild(this.#filter.el)
-		this.#look = embeds.look(el)
+		this.#look = embeds.look(el, file.path)
 		this.#filter.update(this.#look)
 		this.#stops.push(
 			embeds.watch(file.path, (change) => (change === 'pdf' ? void this.#open() : void this.#marks())),
-			embeds.onLook(() => {
-				this.#look = embeds.look(el)
+			embeds.onLook(file.path, () => {
+				this.#look = embeds.look(el, file.path)
 				this.#filter.update(this.#look)
 				this.#picture?.setLook(this.#look)
 			})
