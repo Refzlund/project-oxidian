@@ -266,3 +266,10 @@ describe('tableLines', () => {
 		expect(tableLines([[0, 1]])).toBeNull()
 	})
 })
+
+describe('an expression that is no maths', () => {
+	test('says why where the grammar knows (a number with a separator), and that it can’t be read otherwise', () => {
+		expect(compiled('y = 1,000 + $x').problems).toEqual([{ line: 0, message: '"1,000 + $x": Maths has no thousands separators: write 1000' }])
+		expect(compiled('y = )(').problems).toEqual([{ line: 0, message: `")(" isn't maths Oxidian can read.` }])
+	})
+})

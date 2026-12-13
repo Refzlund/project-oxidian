@@ -1,5 +1,6 @@
 import { childNodes, type Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, isCalculation, parseStrict } from './expression'
+import { commaInNumber } from './note-syntax/core'
 import { binaryOperatorSymbols, holdsImplicitProduct } from './note-syntax/notation'
 import { noteTokens, readMaths, type MathsPlace, type ReadOptions } from './note-syntax/notations'
 import type { Token } from './note-syntax/tokens'
@@ -224,15 +225,7 @@ function variableBeside(text: string, i: number, from: number): { start: number;
  * @param from - where the line's text starts (after list, quote and heading markers)
  */
 function separatorBefore(text: string, i: number, from: number): { start: number; why: string } | null {
-	if (text[i - 1] !== ',' || !/\d/.test(text[i - 2] ?? '')) return null
-	let start = i - 1
-	while (start > from && /[\d.,]/.test(text[start - 1])) start--
-	let end = i
-	while (end < text.length && /[\d.,]/.test(text[end])) end++
-	const written = text.slice(start, end)
-	if (/^\d{1,3}(?:,\d{3})+$/.test(written)) return { start, why: `Maths has no thousands separators: write ${written.replaceAll(',', '')}` }
-	if (/^\d+,\d+$/.test(written)) return { start, why: `A comma separates a function's arguments: write ${written.replace(',', '.')} for a decimal` }
-	return { start, why: `A comma separates a function's arguments: write ${written} as one number, without commas` }
+	return text[i - 1] === ',' ? commaInNumber(text, i - 1, from) : null
 }
 
 /**

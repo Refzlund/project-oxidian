@@ -485,8 +485,8 @@ const rows: Row[] = [
 	{ rule: '15', text: "1 + 'Sheet 2'!A1", expect: is(8), forms: cellForms, cells: { 'Sheet 2!A1': '7' }, unchanged: ['cell =X', 'cell $v =X'] },
 
 	// 16. No separators inside maths: a calculation never starts straight after `1,` or `1.`.
-	{ rule: '16', text: '1,5 + 1', expect: { refusedWithReason: '1.5' }, forms: ['calculation'] },
-	{ rule: '16', text: '1,000 + 1', expect: { refusedWithReason: '1000' }, forms: ['calculation'] },
+	{ rule: '16', text: '1,5 + 1', expect: { refusedWithReason: '1.5' }, forms: ['calculation', '{{=}}', ...cellForms] },
+	{ rule: '16', text: '1,000 + 1', expect: { refusedWithReason: '1000' }, forms: ['calculation', '{{=}}', ...cellForms] },
 	{ rule: '16', text: '1,000', expect: is(1000), forms: ['cell typed'], unchanged: ['cell typed'] },
 
 	// 17. LaTeX: a power on a power is an error that says how to write it.

@@ -207,3 +207,22 @@ const infix: InfixRule[] = [
 
 /** The core of the maths language. */
 export const core: Notation = { name: 'core', readers, prefix, infix }
+
+/**
+ * The number written with a separator round the `,` at `comma` (`1,000`, `1,5`), where it starts, and what to write
+ * instead (rule 16): maths has no separators in a number, and a `,` separates a function's arguments. Null when that
+ * `,` doesn't stand between two digits. Shared by a calculation (`query.ts`) and a formula that fails to parse there
+ * (`notations.ts` `readMaths`), so a note and a cell say the same.
+ * @param from - where the text's maths starts: the number is never read back past it
+ */
+export function commaInNumber(text: string, comma: number, from = 0): { start: number; why: string } | null {
+	if (text[comma] !== ',' || !/\d/.test(text[comma - 1] ?? '') || !/\d/.test(text[comma + 1] ?? '')) return null
+	let start = comma
+	while (start > from && /[\d.,]/.test(text[start - 1])) start--
+	let end = comma + 1
+	while (end < text.length && /[\d.,]/.test(text[end])) end++
+	const written = text.slice(start, end)
+	if (/^\d{1,3}(?:,\d{3})+$/.test(written)) return { start, why: `Maths has no thousands separators: write ${written.replaceAll(',', '')}` }
+	if (/^\d+,\d+$/.test(written)) return { start, why: `A comma separates a function's arguments: write ${written.replace(',', '.')} for a decimal` }
+	return { start, why: `A comma separates a function's arguments: write ${written} as one number, without commas` }
+}
