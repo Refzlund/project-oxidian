@@ -12,7 +12,8 @@ import type { PdfTextSelection } from './text-selection'
 	   Extending the PDF view
 	──────────────────────────────
 	How later features add to the PDF view without editing `pdf-view.ts`: tools in the editor's toolbar, items
-	in the selection pop-up, the pane's more menu and the display menu, and anything else through `mount`.
+	in the selection pop-up, the pane's more menu, the display menu and the *PDF tools* menu, and anything else
+	through `mount`.
 	The view's own pop-up items and quotes (`selection-items.ts`, `quotes.ts`), *Clear area* and *Redact*
 	(`clear-area.ts`, `redact.ts`), snippets and *Sign* (`snippets-wiring.ts`), the save tools
 	(`save-wiring.ts`) and the PDF tools (`tools-wiring.ts`) use it, as features still to come (the comments
@@ -101,7 +102,7 @@ export interface PdfSelectionItem {
 	run(selection: PdfTextSelection, ctx: PdfViewContext): void | Promise<void>
 }
 
-/** An item of the pane's more menu or of the display menu. */
+/** An item of the pane's more menu, the display menu or the *PDF tools* menu. */
 export interface PdfMenuItem {
 	/** Unique among items. */
 	id: string
@@ -129,6 +130,8 @@ export interface PdfViewExtension {
 	moreMenu?: readonly PdfMenuItem[]
 	/** Items of the display menu (top right). */
 	displayMenu?: readonly PdfMenuItem[]
+	/** Items of the *PDF tools* menu (top right), after the tools themselves (`tools-wiring.ts`). */
+	toolsMenu?: readonly PdfMenuItem[]
 	/**
 	 * The selection pop-up's *Comment*: the comments adapter fills it in. Without one, *Comment* isn't
 	 * offered (as the pop-up leaves out every item whose feature isn't there yet).
@@ -234,7 +237,7 @@ export function selectionItemsFor(selection: PdfTextSelection, ctx: PdfViewConte
 }
 
 /** The menu items of one kind offered now. */
-export function menuItemsFor(kind: 'moreMenu' | 'displayMenu', ctx: PdfViewContext): PdfMenuItem[] {
+export function menuItemsFor(kind: 'moreMenu' | 'displayMenu' | 'toolsMenu', ctx: PdfViewContext): PdfMenuItem[] {
 	return extensions.flatMap((e) => e[kind] ?? []).filter((item) => !item.when || item.when(ctx))
 }
 

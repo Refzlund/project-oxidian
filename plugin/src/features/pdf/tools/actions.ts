@@ -271,7 +271,7 @@ export interface ImagesOptions {
 	annotations: boolean
 }
 
-/** *PDF to images*: each page a picture in a new folder next to the PDF (`Paper p3.png`). */
+/** *PDF to images*: each page a picture in a new folder next to the PDF (`Paper p3.png`); the first one opens. */
 export async function imagesAction(app: App, input: InputPdf, options: ImagesOptions, progress: (text: string) => void): Promise<TFile[]> {
 	const { folder, base } = besideOf(input.file)
 	// The folder is made with the first picture (`writeNewFile`), so a run that fails first leaves nothing.
@@ -289,6 +289,8 @@ export async function imagesAction(app: App, input: InputPdf, options: ImagesOpt
 		preview.close()
 	}
 	new Notice(`Saved ${files.length} ${files.length === 1 ? 'picture' : 'pictures'} in ${pathParts(target).base}.`)
+	// Results open, as every tool's do (design → PDF tools): the first picture, the rest a click away in its folder.
+	if (files[0]) openResult(app, files[0])
 	return files
 }
 

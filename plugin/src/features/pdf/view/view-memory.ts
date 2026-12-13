@@ -80,6 +80,14 @@ export function pageMode(settings: Pick<PdfSettings, 'darkMode' | 'lightMode'>, 
 
 /** Memories follow their PDF when it's renamed, and go when it's deleted. */
 export function registerMemoryStore(plugin: OxidianPlugin): void {
+	followPaths(plugin, prefix)
+}
+
+/**
+ * Keeps what's stored in local storage under `prefix` + a file's path with the file: moved when it's renamed,
+ * dropped when it's deleted (the view's memories here, the layers shown in `layer-toggles.ts`).
+ */
+export function followPaths(plugin: OxidianPlugin, prefix: string): void {
 	const { app } = plugin
 	plugin.registerEvent(
 		app.vault.on('rename', (file, old) => {

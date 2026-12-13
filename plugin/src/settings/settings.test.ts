@@ -99,3 +99,11 @@ describe('typeset answers', () => {
 		expect(withDefaults({ math: { typesetAnswers: 'sometimes' } }).math.typesetAnswers).toBe('needed')
 	})
 })
+
+describe('redaction boxes', () => {
+	test('black and unlabelled by default; a saved colour is kept only when it is #rrggbb', () => {
+		expect(withDefaults({}).pdf).toMatchObject({ redactColour: '#000000', redactLabel: '' })
+		expect(withDefaults({ pdf: { redactColour: '#B22222', redactLabel: 'Redacted' } }).pdf).toMatchObject({ redactColour: '#B22222', redactLabel: 'Redacted' })
+		for (const redactColour of ['red', '#fff', 'url(x)', 3]) expect(withDefaults({ pdf: { redactColour } }).pdf.redactColour).toBe('#000000')
+	})
+})

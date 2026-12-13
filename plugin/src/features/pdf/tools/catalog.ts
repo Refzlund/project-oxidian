@@ -8,7 +8,7 @@
 */
 
 /** Every tool's id, in the order the page shows them. */
-export const toolIds = ['organise', 'merge', 'split', 'crop', 'rotate', 'page-numbers', 'watermark', 'password', 'compress', 'images', 'markdown', 'searchable', 'scan', 'sign', 'redact'] as const
+export const toolIds = ['organise', 'merge', 'split', 'crop', 'rotate', 'page-numbers', 'watermark', 'password', 'compress', 'images', 'markdown', 'searchable', 'scan', 'sign', 'redact', 'save-copy', 'print'] as const
 export type ToolId = (typeof toolIds)[number]
 
 /** What a tool works on. */
@@ -31,7 +31,7 @@ export interface ToolSpec {
 	input: ToolInput
 	/** Rewrites the original in place on *Apply* (page tools); every other tool writes a new file. */
 	inPlace?: boolean
-	/** Opens the PDF view with a tool instead of a dialog (sign, redact). */
+	/** Runs in the PDF view, which opens the PDF first: a tool of the view (sign, redact), or one that needs its annotations (save a copy, print). */
 	inView?: boolean
 	/** Nothing it makes carries the input's password (pictures, a note, a new password or none): the owner password alone opens the input. */
 	readsOnly?: boolean
@@ -53,7 +53,9 @@ export const tools: Record<ToolId, ToolSpec> = {
 	searchable: { id: 'searchable', name: 'Make searchable', icon: 'lucide-scan-text', description: 'Read the text of scanned pages, so they can be searched, selected and quoted.', input: 'one' },
 	scan: { id: 'scan', name: 'Scan to PDF', icon: 'lucide-scan-line', description: 'A PDF from photos or the camera, straightened and cleaned up.', input: 'images' },
 	sign: { id: 'sign', name: 'Sign', icon: 'lucide-signature', description: 'Open the PDF with your signatures ready to place.', input: 'one', inView: true },
-	redact: { id: 'redact', name: 'Redact', icon: 'lucide-square-slash', description: 'Open the PDF with the Redact tool: what you mark is really removed, in a copy.', input: 'one', inView: true }
+	redact: { id: 'redact', name: 'Redact', icon: 'lucide-square-slash', description: 'Open the PDF with the Redact tool: what you mark is really removed, in a copy.', input: 'one', inView: true },
+	'save-copy': { id: 'save-copy', name: 'Save a copy', icon: 'lucide-file-down', description: 'A new PDF with your annotations in it: editable, or drawn into the pages.', input: 'one', inView: true },
+	print: { id: 'print', name: 'Print', icon: 'lucide-printer', description: 'Print the PDF with your annotations, choosing what to include.', input: 'one', inView: true }
 }
 
 /** The tools in page order. */

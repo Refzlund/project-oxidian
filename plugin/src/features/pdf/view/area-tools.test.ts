@@ -16,8 +16,11 @@ import type { PdfTextSelection } from './text-selection'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
-/** A view of one letter page at the world's origin, its companion note at `pageMap` 2, the editor at 100%. */
-function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: string } = {}) {
+/**
+ * A view of one letter page at the world's origin, its companion note at `pageMap` 2, the editor at 100%, and
+ * the settings' look for new redaction marks (black, unlabelled unless given).
+ */
+function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: string; redactColour?: string; redactLabel?: string } = {}) {
 	let companion: Companion = { ...emptyCompanion(), header: { ...emptyCompanion().header, pageMap: 2 } }
 	const sampled: { page: number; rect: UserRect }[] = []
 	const revealed: (string | null)[] = []
@@ -45,7 +48,9 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 		}
 	}
 	const session = { activeTool: 'select', camera: { x: 0, y: 0, zoom: 1 } }
+	const plugin = { settings: { data: { pdf: { redactColour: options.redactColour ?? '#000000', redactLabel: options.redactLabel ?? '' } } } }
 	const ctx = {
+		plugin,
 		pdf,
 		session,
 		pageAt: (world: { x: number; y: number }) => (world.x >= 0 && world.x <= 612 && world.y >= 0 && world.y <= 792 ? { page: 1, point: { x: world.x, y: 792 - world.y } } : null),
@@ -114,7 +119,18 @@ describe('Redact', () => {
 		const { ctx, companion } = viewWith()
 		const [tool] = redactExtension.hostTools!(ctx)
 		drag(tool, [72, 92], [300, 152])
-		expect(companion().annotations as RedactionAnnotation[]).toEqual([{ id: expect.any(String), type: 'redaction', page: 1, map: 2, rects: [[72, 640, 300, 700]] }])
+		expect(companion().annotations as RedactionAnnotation[]).toEqual([{ id: expect.any(String), type: 'redaction', page: 1, map: 2, rects: [[72, 640, 300, 700]], color: '#000000' }])
+	})
+
+	test('new marks, dragged or from the pop-up, get the box colour and label of the settings', () => {
+		const { ctx, companion } = viewWith({ redactColour: '#b22222', redactLabel: 'Private' })
+		drag(redactExtension.hostTools!(ctx)[0], [72, 92], [300, 152])
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[100, 700, 200, 710]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		void redactExtension.selectionItems![0].run(selection, ctx)
+		expect(companion().annotations).toMatchObject([
+			{ type: 'redaction', color: '#b22222', label: 'Private' },
+			{ type: 'redaction', text: 'Jane', color: '#b22222', label: 'Private' }
+		])
 	})
 
 	test('the pop-up’s Redact marks the selected text with its words, on each page; offered only over placed lines', () => {
