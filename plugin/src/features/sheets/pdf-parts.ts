@@ -1,7 +1,8 @@
 import { formatCell, type CellPosition } from './address'
 import { linkLabel, pdfPartFromPaste, pdfPartTarget } from '../drawings/pdf-element'
 import { mountPdfPart } from '../pdf/embed/part'
-import { unescapeQuoted } from '../pdf/core/markdown-escape'
+import { escapeQuoted, unescapeQuoted } from '../pdf/core/markdown-escape'
+import { quoteInput } from './quote-words'
 import { updateCells } from './edit'
 import { pdfPartDefinition, type CellData, type SheetChartData, type Spreadsheet } from './model'
 import { addChart, newChartId } from './sheet-charts'
@@ -21,17 +22,12 @@ import { addChart, newChartId } from './sheet-charts'
 	Pasting a PDF embed or a quote callout into a sheet makes them.
 
 	→ NOTE: a PDF part has no name, so `![[Budget#…]]` never names one (only charts can be embedded by name).
-	→ KEY: a quote's words are TEXT: they go in unescaped behind the sheet's `'`, which keeps any input text
-	  (`engine/input.ts`). Escaping can't make them safe as anything else: `=CHAR(60)&"img …>"`, `\$x =…` and
-	  `{{=…}}` hold no character an escaper touches, and calculated they BUILD a tag after every escape ran. As
-	  text they are never calculated.
-	→ KEY: and they are PLAIN text: the cell carries the PDF mark (`CellData.plain`), so they and every value
-	  made from them are never drawn as Markdown and are written escaped as words (`Workbook.readsPlainText`).
-	  The mark, not the `'`, says so: a person's own `'[[Note]]` stays a link in the values section. Copy,
-	  paste, Paste values, fill, cross-sheet paste (its HTML says `"text":true`) and a note's table paste carry it.
-	→ NOTE: copying a quote cell within the spreadsheet copies its words and mark, not its source: `copy.ts`
-	  copies a cell's input, style and format only. Clearing a cell's contents drops its source with its words,
-	  and so do other words typed or pasted over them (`edit.ts` `withInput`).
+	→ KEY: a quote's words go in ESCAPED, as *Copy quote* wrote them (`quote-words.ts`): Markdown that shows
+	  them as written, so the protection is in the text and goes wherever it is copied. They are never
+	  calculated either: `=CHAR(60)&"img …>"` behind a `'`, and `$x =…` and `{{=…}}` escaped (`\$x`, `\{`).
+	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
+	  cell's input, style and format only. Clearing a cell's contents drops its source with its words, and so
+	  do other words typed or pasted over them (`edit.ts` `withInput`).
 */
 
 /** A quote cell's source, as its corner draws it. */
@@ -52,15 +48,18 @@ export function quoteSourceOf(cell: Pick<CellData, 'input'> & { source?: unknown
 /** What pasting text into a sheet makes of PDF things, or null for anything else (pasted as cells). */
 export type SheetPdfPaste = { kind: 'part'; link: string; width: number; height: number } | { kind: 'quote'; text: string; source: string }
 
-/** A quote's escaped words (*Copy quote*: `escapeQuoted`) as a cell's input: as the PDF has them, kept as text by `'`. */
+/**
+ * A quote's words (*Copy quote* wrote them escaped: `escapeQuoted`) as a cell's input, escaped (`quoteInput`).
+ * Read away and escaped again, so a callout written by hand, unescaped, is escaped too, and one *Copy quote*
+ * wrote comes out as it was.
+ */
 function cellWords(escaped: string): string {
-	return `'${unescapeQuoted(escaped)}`
+	return quoteInput(escapeQuoted(unescapeQuoted(escaped)))
 }
 
 /**
  * Reads pasted text that is one PDF embed (a region or page) or one quote callout with a source line.
- * A quote's lines are joined into one cell's text (paragraphs stay apart), its words as the PDF has them,
- * kept as text (`cellWords`).
+ * A quote's lines are joined into one cell's text (paragraphs stay apart), its words escaped (`cellWords`).
  */
 export function sheetPdfPaste(text: string): SheetPdfPaste | null {
 	const part = pdfPartFromPaste(text)
@@ -83,9 +82,9 @@ export function withPdfPart(spreadsheet: Spreadsheet, sheetId: string, at: CellP
 	return addChart(spreadsheet, chart)
 }
 
-/** The spreadsheet with a quote in one cell: its words as the input, marked as a PDF's, its source link kept beside them. */
+/** The spreadsheet with a quote in one cell: its words as the input, its source link kept beside them. */
 export function withQuoteCell(spreadsheet: Spreadsheet, sheetId: string, at: CellPosition, quote: { text: string; source: string }): Spreadsheet {
-	return updateCells(spreadsheet, sheetId, [at], (cell) => ({ ...(cell ?? { sheet: sheetId, cell: formatCell(at) }), input: quote.text, source: quote.source, plain: true }))
+	return updateCells(spreadsheet, sheetId, [at], (cell) => ({ ...(cell ?? { sheet: sheetId, cell: formatCell(at) }), input: quote.text, source: quote.source }))
 }
 
 /**

@@ -240,7 +240,6 @@ export function skipHiddenRows(copied: CopiedCells, hidden: ReadonlySet<number>)
 		range: { start: copied.range.start, end: { row: first + kept.length - 1, col: copied.range.end.col } },
 		rows: kept.map((i) => copied.rows[i]),
 		values: kept.map((i) => copied.values[i]),
-		...(copied.plainValues && { plainValues: kept.map((i) => copied.plainValues![i]) }),
 		merges,
 		sourceRows: kept.map((i) => copied.sourceRows?.[i] ?? i)
 	}

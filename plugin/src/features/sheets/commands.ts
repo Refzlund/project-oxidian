@@ -13,7 +13,7 @@
 
 import { sheetPdfPaste, withPdfPart, withQuoteCell } from './pdf-parts'
 import { formatCell, formatRange, maxCols, maxRows, parseSheetRangeReference, quoteSheetName, rangeOf, type CellPosition, type CellRange } from './address'
-import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv, type CopiedCell, type PastedCell } from './clipboard'
+import { parseHtmlTableCells, parseMarkdownTable, parseTsv, toHtmlTable, toTsv, type CopiedCell } from './clipboard'
 import { numberFormatCode } from './xlsx-styles'
 import { copyCells, pasteCopied, type PasteMode } from './copy'
 import { cellAt, clearRanges, mergeCells, mergesOf, overlaps, pasteBlock, restyleBorders, setBorders, setFormat, setFrozen, setHidden, setInputs, setSizes, setStyle, unmergeCells, type BlockCell, type ClearWhat } from './edit'
@@ -27,6 +27,7 @@ import { moveCells } from './move'
 import { formatCodeDecimals, withFormatCodeDecimals } from './format-code'
 import { formatCellValue } from './number-format'
 import { readTypedInput } from './engine/typed-maths'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { isRich, type Rich } from '../math/value'
 import { exactText } from '../math/value-text'
 import { sameValue } from '../math/compare'
@@ -410,7 +411,7 @@ export function copySelection(session: SheetSession, cut: boolean): { text: stri
 		const line: string[] = []
 		const lineLooks: Emphasis[] = []
 		for (let col = range.start.col; col <= range.end.col; col++) {
-			line.push(shownText(session, row, col))
+			line.push(copiedText(session, row, col))
 			lineLooks.push(emphasisOf(session.cellAt(row, col)?.input))
 		}
 		shown.push(line)
@@ -419,21 +420,24 @@ export function copySelection(session: SheetSession, cut: boolean): { text: stri
 	// The text keeps a cell's Markdown emphasis (`**5**`), so it pastes into a note as it looks; the HTML
 	// says it with tags, which Sheets and Excel read as bold and the rest, and Obsidian turns back into Markdown.
 	const text = toTsv(shown.map((line, r) => line.map((cell, c) => wrapInEmphasis(cell, looks[r][c]))))
-	const copied = copyCells(
-		session.spreadsheet,
-		session.sheetId,
-		range,
-		mergesOf(session.sheet),
-		(row, col) => valueInput(session, row, col),
-		(row, col) => plainWords(session, row, col)
-	)
+	const copied = copyCells(session.spreadsheet, session.sheetId, range, mergesOf(session.sheet), (row, col) => valueInput(session, row, col))
 	const cells = hidden.size ? skipHiddenRows(copied, hidden) : copied
 	session.copied = { cells, text, cut }
 	return { text, html: toHtmlTable(shown, looks, copiedLooks(session, range, hidden)) }
 }
 
 /**
- * Each copied cell's merge, style, number, format code and whether its text is a PDF's words, row by row as `copySelection` copies them
+ * A cell's text as a copy carries it: what it shows, but text read from another note that could fetch or run as
+ * Markdown (`Workbook.readsOutsideText`) escaped as words (`escapeQuoted`), so wherever it is pasted (a note,
+ * another sheet) it is Markdown that shows it as written.
+ */
+function copiedText(session: SheetSession, row: number, col: number): string {
+	const shown = shownText(session, row, col)
+	return session.workbook.readsOutsideText(session.sheetId, row, col) ? escapeQuoted(shown) : shown
+}
+
+/**
+ * Each copied cell's merge, style, number and format code, row by row as `copySelection` copies them
  * (hidden rows left out), for the HTML a note reads its looks from (`toHtmlTable`).
  * → NOTE: a merge cut by the copied range spans only its part inside; its anchor is its top-left cell there.
  */
@@ -449,8 +453,7 @@ function copiedLooks(session: SheetSession, range: CellRange, hidden: ReadonlySe
 			line.push({
 				...(cell?.style && Object.keys(cell.style).length ? { style: cell.style } : {}),
 				...(typeof value === 'number' ? { value } : {}),
-				...(code && cell?.format?.kind !== 'automatic' ? { code } : {}),
-				...(session.workbook.readsPlainText(session.sheetId, row, col) ? { text: true as const } : {})
+				...(code && cell?.format?.kind !== 'automatic' ? { code } : {})
 			})
 		}
 		return line
@@ -478,19 +481,15 @@ export function shownText(session: SheetSession, row: number, col: number): stri
 	return session.shown(row, col)
 }
 
-/** Whether a cell's value is a PDF's words (`Workbook.readsPlainText`), pasted as values with its mark and a `'`. */
-function plainWords(session: SheetSession, row: number, col: number): boolean {
-	return typeof session.value(row, col) === 'string' && session.workbook.readsPlainText(session.sheetId, row, col)
-}
-
 /**
  * A cell's value written so it can be typed back (for pasting values only): text that would read as something
- * else gets a leading `'`, and so does a PDF's words (`plainWords`), whatever they read as.
+ * else gets a leading `'`. Text read from another note that could fetch or run as Markdown is written escaped as
+ * words first (`copiedText`), as a copy carries it.
  */
 function valueInput(session: SheetSession, row: number, col: number): string {
-	const value = session.value(row, col)
-	if (value === null) return ''
-	if (plainWords(session, row, col)) return `'${value as string}`
+	const read = session.value(row, col)
+	if (read === null) return ''
+	const value = typeof read === 'string' && session.workbook.readsOutsideText(session.sheetId, row, col) ? escapeQuoted(read) : read
 	// (Read as typing reads it, typed maths included: `$\frac12$` kept as text would otherwise paste as 0.5.)
 	if (typeof value === 'string') return value && (readTypedInput(value).value !== value || splitInput(value).kind !== 'literal') ? `'${value}` : value
 	if (isRich(value)) return richInput(value)
@@ -567,22 +566,12 @@ export function blockFromClipboard(data: { text: string; html: string | null }, 
 	const looks = mode !== 'values'
 	if (data.html) {
 		const cells = parseHtmlTableCells(data.html, parser)
-		if (cells?.length) return cells.map((row) => row.map((cell) => pastedBlockCell(cell, looks)))
+		if (cells?.length) return cells.map((row) => row.map((cell) => (looks ? { input: cell.text, style: cell.style ?? {} } : { input: cell.text })))
 	}
 	const table = parseMarkdownTable(data.text)
-	// (Words from outside: never a PDF's, so a target's mark goes with its words.)
-	if (table) return table.rows.map((row) => row.map((text, c) => (looks && table.align[c] ? { input: text, plain: false, style: { align: table.align[c] } } : { input: text, plain: false })))
+	if (table) return table.rows.map((row) => row.map((text, c) => (looks && table.align[c] ? { input: text, style: { align: table.align[c] } } : { input: text })))
 	const rows = parseTsv(data.text)
-	return rows.map((row) => row.map((text) => ({ input: text, plain: false })))
-}
-
-/**
- * One pasted HTML cell as a cell to paste: its text, and its look unless only values are pasted. A PDF's words
- * (the copy said so: `PastedCell.plain`) go in kept as text and marked (`CellData.plain`), as they were.
- */
-function pastedBlockCell(cell: PastedCell, looks: boolean): BlockCell {
-	const input = cell.plain && cell.text ? `'${cell.text}` : cell.text
-	return { input, plain: cell.plain === true, ...(looks && { style: cell.style ?? {} }) }
+	return rows.map((row) => row.map((text) => ({ input: text })))
 }
 
 /** What makes copied comments' new threads (`comment-host.ts`); absent where no comments are shown, so copies carry none. */

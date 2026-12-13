@@ -28,6 +28,7 @@ import { escapeTableCell, escapeTextCell } from './clipboard'
 import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, withoutEmptyComments, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
 import { linkLabel } from '../drawings/pdf-element'
+import { withEscapedQuote } from './quote-words'
 
 export const sheetLanguage = 'oxidian-sheet'
 export const sheetProperty = 'oxidian-sheet'
@@ -181,7 +182,8 @@ export function parseSheet(source: string): Spreadsheet {
 		}
 		if (kind === 'cell') {
 			const at = parseCell(value.cell as string)!
-			const cell = { ...value, cell: formatCell({ row: at.row, col: at.col }) } as CellData
+			// (A quote cell an older build wrote with its words unescaped gets them escaped: `withEscapedQuote`.)
+			const cell = withEscapedQuote({ ...value, cell: formatCell({ row: at.row, col: at.col }) } as CellData)
 			if (firstOf(seen, `cell:${cell.sheet}!${cell.cell}`)) cells.push({ line, cell })
 			else broken.push(line)
 			continue
@@ -380,10 +382,11 @@ export interface ValuesSectionOptions {
 	/** Past this many cells in all used areas together, only cells with text are listed. Default 5000. */
 	maxCells?: number
 	/**
-	 * Whether a cell's text is a PDF's words (`Workbook.readsPlainText`): written escaped as plain text
-	 * (`escapeTextCell`), not as the Markdown a cell's text otherwise is (a person's own `'` included). None, by default.
+	 * Whether a cell's text was read from another note and could fetch or run as Markdown
+	 * (`Workbook.readsOutsideText`): written escaped as words (`escapeTextCell`), not as the Markdown a cell's
+	 * text otherwise is. None, by default.
 	 */
-	plainText?(sheetId: string, row: number, col: number): boolean
+	outsideText?(sheetId: string, row: number, col: number): boolean
 }
 
 /** A cell's text worth listing for search and backlinks once the section is too big for tables: it has letters, a link or a tag. */
@@ -415,7 +418,7 @@ export function valuesSection(spreadsheet: Spreadsheet, display: DisplayText, us
 		const range = ranges.get(sheet.sheet) ?? null
 		const cellText = (row: number, col: number) => {
 			const text = display(sheet.sheet, row, col)
-			return options.plainText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
+			return options.outsideText?.(sheet.sheet, row, col) ? escapeTextCell(text) : escapeTableCell(text)
 		}
 		const body = tables ? (range ? sheetTable(range, cellText) : '') : cellList(spreadsheet, sheet.sheet, display, cellText)
 		if (body) blocks.push(body)

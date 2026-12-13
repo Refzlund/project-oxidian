@@ -167,7 +167,7 @@ describe('a spreadsheet note’s values section, and a block turned into a table
 		const workbook = {
 			value: () => busyError({ key: 'k', state: 'working' }, 'Working on the answer…'),
 			usedRange: () => ({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }),
-			readsPlainText: () => false
+			readsOutsideText: () => false
 		} as unknown as Workbook
 		// (`blockAsMarkdown`, Turn into Markdown table, writes what `displayText` gives.)
 		expect(displayText(spreadsheet, workbook)('s1', 0, 0)).toBe('#N/A')

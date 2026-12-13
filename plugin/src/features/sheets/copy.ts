@@ -32,11 +32,6 @@ export interface CopiedCells {
 	/** Each cell's value written so it can be typed back (for "Paste values only"). */
 	values: string[][]
 	/**
-	 * Which of `values` are a PDF's words (`Workbook.readsPlainText`: a quote cell, or a formula over one), so
-	 * they are pasted with its mark (`CellData.plain`); absent, none are.
-	 */
-	plainValues?: boolean[][]
-	/**
 	 * Where each row was in the copied range (0 is its first row), when rows were left out of the copy
 	 * (filtered ones, `skipHiddenRows`); absent, row `i` came from row `i`. A row's formulas shift by how
 	 * far that row moves, so `=A5*2` copied from row 5 still reads its own row once the rows above close up.
@@ -47,38 +42,26 @@ export interface CopiedCells {
 /**
  * Copies a range.
  * @param valueText - A cell's value written so it can be typed back (`editText` of its value).
- * @param plainValue - Whether a cell's value is a PDF's words (`CopiedCells.plainValues`); absent, none are.
  */
-export function copyCells(
-	spreadsheet: Spreadsheet,
-	sheetId: string,
-	range: CellRange,
-	merges: readonly CellRange[],
-	valueText: (row: number, col: number) => string,
-	plainValue?: (row: number, col: number) => boolean
-): CopiedCells {
+export function copyCells(spreadsheet: Spreadsheet, sheetId: string, range: CellRange, merges: readonly CellRange[], valueText: (row: number, col: number) => string): CopiedCells {
 	const lines = new Map<string, CellData>()
 	for (const cell of spreadsheet.cells) if (cell.sheet === sheetId) lines.set(cell.cell, cell)
 	const rows: (CellData | null)[][] = []
 	const values: string[][] = []
-	const plainValues: boolean[][] = []
 	for (let row = range.start.row; row <= range.end.row; row++) {
 		const line: (CellData | null)[] = []
 		const texts: string[] = []
-		const plain: boolean[] = []
 		for (let col = range.start.col; col <= range.end.col; col++) {
 			line.push(lines.get(formatCell({ row, col })) ?? null)
 			texts.push(valueText(row, col))
-			plain.push(plainValue?.(row, col) ?? false)
 		}
 		rows.push(line)
 		values.push(texts)
-		plainValues.push(plain)
 	}
 	const inside = merges
 		.filter((m) => m.start.row >= range.start.row && m.end.row <= range.end.row && m.start.col >= range.start.col && m.end.col <= range.end.col)
 		.map((m) => shiftRange(m, -range.start.row, -range.start.col))
-	return { sheet: sheetId, range, rows, merges: inside, values, ...(plainValue && { plainValues }) }
+	return { sheet: sheetId, range, rows, merges: inside, values }
 }
 
 /** What a paste takes from the copied cells. */
@@ -107,11 +90,11 @@ export function pasteCopied(spreadsheet: Spreadsheet, copied: CopiedCells, sheet
 				// Each row moves from where it was copied to where it lands (rows left out of the copy close up).
 				const dRow = place.row + r - (copied.range.start.row + (copied.sourceRows?.[r] ?? r))
 				return row.map((cell, c) => {
-					if (mode === 'values') return { input: copied.values[r][c], plain: copied.plainValues?.[r]?.[c] === true }
+					if (mode === 'values') return { input: copied.values[r][c] }
 					const look: BlockCell = { style: cell?.style ?? {}, format: cell?.format ?? null }
 					if (mode === 'formats') return look
 					const comments = copyThread && copiedComments(cell?.comments, copyThread)
-					return { ...look, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol), plain: cell?.plain === true, ...(comments && { comments }) }
+					return { ...look, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol), ...(comments && { comments }) }
 				})
 			})
 			out = mode === 'formats' ? pasteLooks(out, sheetId, place, block, copied.rows) : pasteBlock(out, sheetId, place, block)
@@ -186,8 +169,7 @@ export function transposeCopied(copied: CopiedCells, at: CellPosition, copyThrea
 			const dRow = at.row + c - (copied.range.start.row + (copied.sourceRows?.[r] ?? r))
 			const dCol = at.col + r - (copied.range.start.col + c)
 			const comments = copyThread && copiedComments(cell?.comments, copyThread)
-			const input = cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol)
-			return { style: cell?.style ?? {}, format: cell?.format ?? null, input, plain: cell?.plain === true, ...(comments && { comments }) }
+			return { style: cell?.style ?? {}, format: cell?.format ?? null, input: cell?.input === undefined ? undefined : shiftFormula(cell.input, dRow, dCol), ...(comments && { comments }) }
 		})
 	)
 	const merges = copied.merges.map((m) => ({ start: { row: at.row + m.start.col, col: at.col + m.start.row }, end: { row: at.row + m.end.col, col: at.col + m.end.row } }))

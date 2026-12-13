@@ -4,7 +4,7 @@ import { spreadsheetWith } from './workbook-fixture'
 import { Workbook } from './workbook'
 
 /*
-	Which cells carry a PDF's words (`Workbook.readsPlainText`), on sheets as long as real ones get:
+	Which cells carry risky text read from another note (`Workbook.readsOutsideText`), on sheets as long as real ones get:
 	worked out once per calculation, without recursion, so a long chain neither overflows the stack (which made
 	every save of such a sheet throw) nor takes time growing with its square.
 */
@@ -24,13 +24,12 @@ describe('a long chain of formulas', () => {
 		test(`50,000 rows reading ${direction}: no overflow, and the answer is right at either end`, () => {
 			const end = direction === 'down' ? 49_999 : 0
 			const start = direction === 'down' ? 0 : 49_999
-			// (The far end holds a PDF's words: a quote cell, marked `plain`.)
-			const quoted = spreadsheetWith(chain(50_000, direction, "'words"))
-			quoted.cells.find((cell) => cell.cell === `A${start + 1}`)!.plain = true
-			const words = new Workbook(quoted)
-			expect([words.readsPlainText('s1', end, 0), words.readsPlainText('s1', start, 0)]).toEqual([true, true])
+			// (The far end reads risky text from another note: `{{Quotes$said}}`.)
+			const outside = { variable: (name: string) => (name === 'said' ? '<b>said</b>' : undefined), reference: () => null }
+			const words = new Workbook(spreadsheetWith(chain(50_000, direction, '=$said')), outside)
+			expect([words.readsOutsideText('s1', end, 0), words.readsOutsideText('s1', start, 0)]).toEqual([true, true])
 			const numbers = new Workbook(spreadsheetWith(chain(50_000, direction, '1')))
-			expect(numbers.readsPlainText('s1', end, 0)).toBe(false)
+			expect(numbers.readsOutsideText('s1', end, 0)).toBe(false)
 		}, 60_000)
 	}
 
