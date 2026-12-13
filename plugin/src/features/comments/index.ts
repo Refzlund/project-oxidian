@@ -34,6 +34,8 @@ export interface CommentsUI {
 	draft(host: CommentHost, draft: Draft): void
 	/** Opens a thread's card (the host has brought its anchor into view). */
 	open(host: CommentHost, thread: string): void
+	/** Opens a thread's card with its reply box focused (a block drawn anew after its comment was sent). */
+	reply(host: CommentHost, thread: string): void
 	/** The pointer is over a thread's anchor (or left it, with null): previews it in pins mode, emphasises it. */
 	hover(host: CommentHost, thread: string | null): void
 	/** Hides or shows comments in the host's pane (Shift+C, the command), remembered per pane on this device. */
@@ -173,6 +175,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 				pane.startDraft(draft)
 			}),
 		open: (host, thread) => withPane(host, (pane) => pane.openCard(thread)),
+		reply: (host, thread) => withPane(host, (pane) => pane.openToReply(thread)),
 		hover: (host, thread) => withPane(host, (pane) => pane.setHover(thread)),
 		toggle: (host) =>
 			withPane(host, (pane) => {

@@ -64,6 +64,18 @@ class SessionStandIn {
 		this.refreshes++
 	}
 	commitEdit() {}
+	apply(change: (spreadsheet: Spreadsheet) => Spreadsheet) {
+		this.spreadsheet = change(this.spreadsheet)
+		this.onChange()
+	}
+	get workbook() {
+		return new Workbook(this.spreadsheet)
+	}
+	selection: unknown = null
+	pendingReveal: unknown = null
+	showSheet(sheetId: string) {
+		this.sheetId = sheetId
+	}
 	usedSize() {
 		return { rows: 1, cols: 1 }
 	}
@@ -381,5 +393,43 @@ describe('a block’s comments with its note open in an editor (mutant: written 
 		await expect(comments.write({ section: (text: string) => [appendLines(text, [thread])], undoable: false })).rejects.toThrow('read-only')
 		expect(cm.dispatched).toEqual([])
 		expect(vault.text('Plan')).toBe(onDisk)
+	})
+})
+
+describe("a sheet block's new comment (mutant: the cell saved as an edit of its own)", () => {
+	test('its cell and its first lines go into the note in one write; the block drawn anew goes on editing', async () => {
+		const vault = fakeVault({ Plan: { text: `# Plan\n\n${format.sheetBlock(spreadsheetWith({ A1: '1' }))}\n` } })
+		let writes = 0
+		const process = vault.app.vault.process
+		vault.app.vault.process = ((file: TFile, fn: (text: string) => string) => (writes++, process(file, fn))) as never
+		let scopes = 0
+		vault.app.keymap.pushScope = () => void scopes++
+		const replies: string[] = []
+		Object.assign(vault.plugin, { comments: { attach: () => () => {}, gate: () => null, reply: (_host: unknown, thread: string) => void replies.push(thread) } })
+		Object.assign(globalThis, { createDiv: () => new ElementStandIn() })
+		const { session } = await block(vault, 'Plan')
+		const comments = (session.host as { comments?: { write(change: unknown): Promise<void> } }).comments!
+		const thread = { type: 'thread' as const, id: 't0000002', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
+		await comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: { kind: 'add', thread: 't0000002', draft: { at: { x: 0, y: 0 }, spot: { sheet: session.sheetId, cell: 'A1' } } }, undoable: true })
+
+		expect(writes).toBe(1)
+		const text = vault.text('Plan')
+		const found = format.findSheetBlocks(text)[0]
+		expect(found.source).toContain('t0000002')
+		expect(readLines(text).map((line) => line.id)).toEqual(['t0000002'])
+
+		// Live Preview draws the block anew with its new text: that block starts editing at once (once only).
+		const before = scopes
+		const redrawn = async () => {
+			const ctx = { sourcePath: 'Plan.md', getSectionInfo: () => null, addChild() {} }
+			new BlockSheet(vault.plugin as never, vault.cells as never, new ElementStandIn() as never, found.source, ctx as never, async () => vault.file('Plan')).onload()
+			await settle()
+		}
+		await redrawn()
+		expect(scopes).toBe(before + 1)
+		// Its card open, to reply at once.
+		expect(replies).toEqual(['t0000002'])
+		await redrawn()
+		expect(scopes).toBe(before + 1)
 	})
 })

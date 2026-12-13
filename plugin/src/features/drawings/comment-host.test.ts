@@ -66,6 +66,7 @@ function setup(text = section(thread('t1aaaaaa'), message('m1aaaaaa', 't1aaaaaa'
 		attach: () => () => {},
 		draft: (_host: unknown, draft: Draft) => void drafts.push(draft),
 		toggle: () => void calls.push('toggle'),
+		reply: (_host: unknown, thread: string) => void calls.push(`reply ${thread}`),
 		gate: () => state.gate
 	} as unknown as CommentsUI
 	const notices: string[] = []
@@ -300,5 +301,17 @@ describe('undo and redo of a thread made or deleted here (mutant: only the pin i
 		host.travelled(['t1aaaaaa'], [])
 		await Bun.sleep(0)
 		expect(threadsIn(state.text)).toEqual(['t1aaaaaa'])
+	})
+})
+
+describe('a block drawn anew after its comment opens the card to reply (mutant: asked before the editor mounted, and lost)', () => {
+	test('asked before the UI is attached: the card opens once it is; asked after: at once', () => {
+		const { host, calls } = setup()
+		host.openToReply('t1aaaaaa')
+		expect(calls).not.toContain('reply t1aaaaaa')
+		host.mount({} as HTMLElement)
+		expect(calls.filter((call) => call.startsWith('reply'))).toEqual(['reply t1aaaaaa'])
+		host.openToReply('t1aaaaaa')
+		expect(calls.filter((call) => call.startsWith('reply'))).toEqual(['reply t1aaaaaa', 'reply t1aaaaaa'])
 	})
 })

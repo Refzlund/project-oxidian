@@ -23,9 +23,10 @@
 	  and CodeMirror would take the keys.
 	→ NOTE: comments on the cells show here too (`comment-host.ts`), their threads in the comments section of
 	  the note holding the spreadsheet (the embedded note, or the note holding the block). New comments are
-	  placed while editing in place. The lines go first, outside the note's undo (through its open editor, or
-	  on disk: `comments/hosts/note-comments.ts`), then the cells' own save, so a thread's lines and its anchor are
-	  two writes here, not one.
+	  placed while editing in place. In an embed the lines go first, outside the note's undo (through its open
+	  editor, or on disk: `comments/hosts/note-comments.ts`), then the cells' own save. In a block a new or
+	  deleted thread's cell and lines are ONE write, one undo step of the note, and the block Live Preview
+	  draws anew goes on editing with the card open (`comments/hosts/block-redraw.ts`).
 */
 
 import { Component, debounce, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Menu, Notice, Scope, setIcon, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
@@ -63,7 +64,8 @@ import SheetChartView from './SheetChartView.svelte'
 import { onValuesArrived } from '../../shared/values-arrived'
 import { formatCell } from './address'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
-import { endsInsideCodeFence } from '@oxidian/comments/section'
+import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
@@ -97,6 +99,14 @@ interface SheetSource {
 	 * Absent where nothing can name its tabs (a block in an ordinary note).
 	 */
 	sheetRenamed?(from: string, to: string): void
+	/**
+	 * A block in a note: writes the spreadsheet as it is now (a cell's comment just added or taken away) and
+	 * the thread's section edits into the note as ONE undo step, then is drawn anew editing, the thread's card
+	 * open (`comments/hosts/block-redraw.ts`). Absent for an embed, which saves its note as it goes.
+	 * @returns the note's text afterwards
+	 * @throws when the note can't be written; nothing is written then
+	 */
+	writeWithBlock?(spreadsheet: Spreadsheet, workbook: Workbook, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<string>
 }
 
 /** Room for the rows' scrollbar and borders under an embed's rows, in px. */
@@ -261,13 +271,33 @@ export class InlineSheet {
 
 	/**
 	 * Writes comments: the section edits into the note holding the spreadsheet, outside its undo (through its
-	 * open editor, or on disk), then an anchor's change to the cells, saved.
+	 * open editor, or on disk), then an anchor's change to the cells, saved. A block's new or deleted thread
+	 * goes in as one undo step of the note instead, with what was typed here since the last save (as Done would
+	 * save it).
 	 */
 	async #writeComments(change: SheetCommentWrite) {
 		// (Never into sync's placeholder of the note: the cells' save below writes it on disk too.)
 		await ensureWholeOnDevice(this.plugin, this.source.path)
-		this.#noteText = await writeNoteComments(this.plugin, this.source.path, change.section)
 		const cells = change.cells
+		const writeWithBlock = this.source.writeWithBlock
+		if (cells && change.anchor && writeWithBlock) {
+			this.#session.commitEdit(null)
+			this.#saveSoon.cancel()
+			this.#session.apply((spreadsheet) => cells(spreadsheet))
+			const spreadsheet = this.#session.spreadsheet
+			// (Saved by this write: the block is destroyed while it lands, and must not save again on its way out.)
+			this.#dirty = false
+			this.#saves++
+			try {
+				this.#noteText = await writeWithBlock(spreadsheet, this.#session.workbook, change.section, change.anchor)
+			} catch (error) {
+				this.#dirty = true
+				throw error
+			}
+			this.#base = spreadsheet
+			return
+		}
+		this.#noteText = await writeNoteComments(this.plugin, this.source.path, change.section)
 		if (!cells) return
 		this.#session.apply((spreadsheet) => cells(spreadsheet))
 		this.#saveSoon.cancel()
@@ -276,6 +306,15 @@ export class InlineSheet {
 
 	get editing() {
 		return this.#editing
+	}
+
+	/**
+	 * Goes on after a block was drawn anew for its comment (`block-redraw.ts`): editing in place, and the
+	 * thread's card open to reply.
+	 */
+	async resume(thread: string | null) {
+		await this.edit()
+		if (thread) this.#comments?.openToReply(thread)
 	}
 
 	/** The session (the embed's chart view reads its workbook). */
@@ -753,7 +792,8 @@ export class BlockSheet extends MarkdownRenderChild {
 				sheetRenamed: (from, to) => {
 					const file = plugin.app.vault.getFileByPath(path)
 					if (file && this.#isNotesOwnSheet()) void followSheetRename(plugin.app, file, from, to, renameNotice)
-				}
+				},
+				writeWithBlock: (spreadsheet, workbook, section, anchor) => this.#writeWithBlock(spreadsheet, workbook, section, anchor)
 			},
 			{
 				menu: (menu) => {
@@ -764,11 +804,17 @@ export class BlockSheet extends MarkdownRenderChild {
 				}
 			}
 		)
+		this.#redraw = takeRedraw(path, source)
 	}
+
+	/** Set when this block is the one drawn anew after its comment was written: it goes on from there. */
+	#redraw: Redraw | null = null
 
 	onload() {
 		this.#inline.showComments(this)
-		void this.#inline.reload()
+		const redraw = this.#redraw
+		this.#redraw = null
+		void this.#inline.reload().then(() => redraw && this.#inline.resume(redraw.thread))
 		this.registerEvent(this.plugin.app.metadataCache.on('changed', () => this.#refresh()))
 		// Another spreadsheet read in the background (`{{Budget:A1}}` in a cell): formulas reading it update;
 		// maths answers that arrived: the cells waiting for them.
@@ -846,18 +892,47 @@ export class BlockSheet extends MarkdownRenderChild {
 		return done
 	}
 
+	/** The note's text with this block holding `spreadsheet`, or null when the block isn't found (or isn't closed). */
+	#rewritten(text: string, spreadsheet: Spreadsheet, workbook: Workbook, ownSheet: boolean): string | null {
+		const block = this.#locate(text)
+		if (!block) return null
+		const blocks = findSheetBlocks(text)
+		const fenced = blocks.find((b) => b.from === block.from)
+		if (!fenced?.closed) return null
+		// A spreadsheet note's own sheet (shown as Markdown): its values section is kept in step too.
+		if (ownSheet && blocks[0] === fenced) return writeSheetWithValues(text, spreadsheet, workbook)
+		return text.slice(0, block.from) + sheetBlock(spreadsheet) + text.slice(block.to)
+	}
+
 	async #write(spreadsheet: Spreadsheet, workbook: Workbook, final: boolean) {
 		const ownSheet = this.#isNotesOwnSheet()
-		const ok = await this.#replace((text, block) => {
-			const blocks = findSheetBlocks(text)
-			const fenced = blocks.find((b) => b.from === block.from)
-			if (!fenced?.closed) return null
-			// A spreadsheet note's own sheet (shown as Markdown): its values section is kept in step too.
-			if (ownSheet && blocks[0] === fenced) return writeSheetWithValues(text, spreadsheet, workbook)
-			return text.slice(0, block.from) + sheetBlock(spreadsheet) + text.slice(block.to)
-		}, final)
+		const ok = await this.#replace((text) => this.#rewritten(text, spreadsheet, workbook, ownSheet), final)
 		if (!ok) throw new Error('The spreadsheet block was not found in the note any more')
 		this.#source = blockSource(spreadsheet)
+	}
+
+	/** A new or deleted thread: the block (its cell) and the thread's lines, one undo step of the note. */
+	async #writeWithBlock(spreadsheet: Spreadsheet, workbook: Workbook, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<string> {
+		const path = this.ctx.sourcePath
+		const source = blockSource(spreadsheet)
+		const ownSheet = this.#isNotesOwnSheet()
+		// (Left before writing: Live Preview draws the block anew while the write lands.)
+		expectRedraw(path, source, { thread: anchor.kind === 'add' ? anchor.thread : null })
+		let written: string
+		try {
+			written = await writeNoteComments(this.plugin, path, section, {
+				kind: anchor.kind,
+				edits: (text) => {
+					const next = this.#rewritten(text, spreadsheet, workbook, ownSheet)
+					return next === null ? null : [changedRange(text, next)]
+				}
+			})
+		} catch (error) {
+			forgetRedraw(path, source)
+			throw error
+		}
+		this.#source = source
+		return written
 	}
 
 	async #moveToNote(spreadsheet: Spreadsheet, workbook: Workbook) {

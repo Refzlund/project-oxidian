@@ -70,6 +70,8 @@ export interface SheetCommentWrite {
 	section(text: string): readonly Edit[]
 	/** The anchor's change to the cells, saved together with the section edits (a thread created or deleted). */
 	cells?: (spreadsheet: Spreadsheet) => Spreadsheet
+	/** The thread `cells` makes or deletes (a block in a note writes both as one undo step of the note). */
+	anchor?: { kind: 'add' | 'remove'; thread: string }
 }
 
 /** What the host needs from the sheet view. */
@@ -143,6 +145,18 @@ export class SheetComments implements CommentHost, CellCommenting {
 		}
 	}
 
+	/** A thread whose card opens to reply once the UI is attached (`openToReply` before it is). */
+	#replyOnAttach: string | null = null
+
+	/**
+	 * @description Opens a thread's card with its reply box focused: now when the UI is attached, else as soon as
+	 *   it is (a block drawn anew after its comment, before its editor has mounted).
+	 */
+	openToReply(thread: string): void {
+		if (this.#attached) this.#deps.ui.reply(this, thread)
+		else this.#replyOnAttach = thread
+	}
+
 	/** Keeps the UI attached under the path of the note shown now (see `showIn`). */
 	#follow(): void {
 		const path = this.#deps.path()
@@ -152,6 +166,9 @@ export class SheetComments implements CommentHost, CellCommenting {
 		if (!path) return
 		this.#attached = path
 		this.#detach = this.#deps.ui.attach(this, this.#owner)
+		const thread = this.#replyOnAttach
+		this.#replyOnAttach = null
+		if (thread) this.#deps.ui.reply(this, thread)
 	}
 
 	/** Detaches the UI, if attached. */
@@ -268,7 +285,7 @@ export class SheetComments implements CommentHost, CellCommenting {
 			before = text
 			return change.section(text)
 		}
-		await this.#deps.write({ section, cells })
+		await this.#deps.write({ section, cells, anchor: anchor && { kind: anchor.kind, thread: anchor.thread } })
 		if (anchor) this.#undo.wrote(anchor, before)
 	}
 

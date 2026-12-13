@@ -149,6 +149,11 @@ export class PaneComments {
 	 */
 	pinPressed = (thread: string): void => {
 		if (this.open === thread) return this.close()
+		this.openToReply(thread)
+	}
+
+	/** Opens a thread's card with its reply box focused (a pin pressed, or a block drawn anew after its comment). */
+	openToReply = (thread: string): void => {
 		this.openCard(thread)
 		this.focusReply = true
 	}
@@ -250,11 +255,8 @@ export class PaneComments {
 		const open = this.open
 		if (draft) {
 			const outcome = await this.#run((file) => file.start(this.host, draft, text))
-			if (outcome.ok && outcome.thread) {
-				this.openCard(outcome.thread)
-				// (The draft's box had the focus: the thread's box keeps it, for a reply at once.)
-				this.focusReply = true
-			}
+			// (The draft's box had the focus: the thread's box keeps it, for a reply at once.)
+			if (outcome.ok && outcome.thread) this.openToReply(outcome.thread)
 			return outcome.ok
 		}
 		if (open === null) return false

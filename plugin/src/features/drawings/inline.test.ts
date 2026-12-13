@@ -81,10 +81,11 @@ function editorWith(text: string, readOnly: boolean) {
 	}
 }
 
-/** A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked) and comments set up. */
-async function blockInOpenNote(readOnly = false) {
+/** A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked, or none when `closed`) and comments set up. */
+async function blockInOpenNote(readOnly = false, closed = false) {
 	const onDisk = `# Plan\n\n${drawingBlock({ version: 1, elements: [] })}\n`
 	const disk = { text: onDisk, writes: 0 }
+	const scopes: string[] = []
 	const cm = editorWith(onDisk, readOnly)
 	const file = { path: 'Plan.md', basename: 'Plan', extension: 'md' }
 	const view = Object.assign(new MarkdownViewStandIn(), { file, getMode: () => 'source', editor: { cm, getValue: () => cm.state.doc.toString() } })
@@ -101,8 +102,8 @@ async function blockInOpenNote(readOnly = false) {
 			}
 		},
 		metadataCache: { ...noEvents, getFileCache: () => null },
-		workspace: { ...noEvents, getLeavesOfType: (type: string) => (type === 'markdown' ? [{ view }] : []), trigger: () => {} },
-		keymap: { pushScope() {}, popScope() {} },
+		workspace: { ...noEvents, getLeavesOfType: (type: string) => (type === 'markdown' && !closed ? [{ view }] : []), trigger: () => {} },
+		keymap: { pushScope: () => void scopes.push('pushed'), popScope() {} },
 		scope: {}
 	}
 	const settings = { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }
@@ -113,8 +114,14 @@ async function blockInOpenNote(readOnly = false) {
 	const drawn = new BlockDrawing(plugin as never, {} as never, new ElementStandIn() as never, source, ctx as never)
 	drawn.onload()
 	await Bun.sleep(5)
-	const comments = (SessionStandIn.last!.host as { comments: { write(change: unknown): Promise<void>; cannotWrite(): string | null } }).comments
-	return { disk, onDisk, cm, comments }
+	const session = SessionStandIn.last!
+	const comments = (session.host as { comments: { write(change: unknown): Promise<void>; cannotWrite(): string | null } }).comments
+	/** A block drawn in the same note with `text` between its fences (Live Preview drawing it anew). */
+	const redrawn = async (text: string) => {
+		new BlockDrawing(plugin as never, {} as never, new ElementStandIn() as never, text, ctx as never).onload()
+		await Bun.sleep(5)
+	}
+	return { disk, onDisk, cm, comments, session, scopes, redrawn }
 }
 
 const thread = { type: 'thread' as const, id: 't0000001', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
@@ -137,5 +144,33 @@ describe('a drawing block’s comments with its note open in an editor (mutant: 
 		expect(cm.dispatched).toEqual([])
 		expect(disk.text).toBe(onDisk)
 		expect(disk.writes).toBe(0)
+	})
+})
+
+describe("a drawing block's new comment (mutant: its pin left for Done, or written as an edit of its own)", () => {
+	test('its pin goes into the note at once, with the first lines in the same write; the block drawn anew goes on editing', async () => {
+		const { disk, comments, session, scopes, redrawn } = await blockInOpenNote(false, true)
+		// The editor's pins, as the drawing editor gives them: each change makes the session's drawing.
+		Object.assign(session, {
+			pins: {
+				add: (pin: { thread: string }) => (session.drawing = { ...session.drawing, elements: [...session.drawing.elements, pin as never] }),
+				remove: () => {}
+			}
+		})
+		const section = (text: string) => [appendLines(text, [thread])]
+		await comments.write({ section, anchor: { kind: 'add', thread: 't0000001', draft: { at: { x: 0, y: 0 }, spot: { x: 5, y: 6 } } }, undoable: true })
+		expect(disk.writes).toBe(1)
+		const [block] = findDrawingBlocks(disk.text)
+		const drawn = disk.text.slice(block.from, block.to)
+		expect(drawn).toContain('"thread":"t0000001"')
+		expect(readLines(disk.text).map((line) => line.id)).toEqual(['t0000001'])
+
+		// Live Preview draws the block anew with its new text: that block starts editing at once.
+		const pushed = scopes.length
+		await redrawn(drawn.split('\n').slice(1, -1).join('\n'))
+		expect(scopes.length).toBe(pushed + 1)
+		// Once only: the same text drawn again later is just a picture.
+		await redrawn(drawn.split('\n').slice(1, -1).join('\n'))
+		expect(scopes.length).toBe(pushed + 1)
 	})
 })

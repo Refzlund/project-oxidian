@@ -267,3 +267,77 @@ describe('a note sync keeps on demand (only its placeholder here) is never writt
 		expect(disk.writes).toBe(1)
 	})
 })
+
+/** The block of `NOTE` with a pin for `thread` in it: what a block's new comment writes, as whole text. */
+const withPin = (text: string, thread: string) => text.replace('{"type":"header","version":1}', `{"type":"header","version":1}\n{"id":"pin${thread}","type":"comment","thread":"${thread}"}`)
+/** A block's anchor: its rewrite with the pin, as the block hosts make it (one edit over the block). */
+const pinAnchor = (thread: string) => ({
+	kind: 'add' as const,
+	edits: (text: string) => {
+		const from = text.indexOf('```oxidian-drawing')
+		const to = text.indexOf('```\n', from + 3) + 3
+		const next = withPin(text.slice(from, to), thread)
+		return [{ from, to, insert: next }]
+	}
+})
+
+describe("a block's new comment: its pin and its first lines are ONE undo step of the note (mutant: the block written as its own edit)", () => {
+	test('without sync: one undo takes back both, the typing before stays; a later reply stays, detached and readable', async () => {
+		const view = new EditorView({ state: EditorState.create({ doc: NOTE, extensions: [history()] }), parent: window.document.body as unknown as HTMLElement })
+		const { plugin, disk } = pluginWith(view)
+		typeAtFirstLineEnd(view, '!')
+		const { thread, section } = newThread('First')
+		await writeNoteComments(plugin, 'Plan.md', section, pinAnchor(thread))
+		expect(view.state.doc.toString()).toContain(`"id":"pin${thread}"`)
+		expect(messages(view.state.doc.toString())).toEqual(['First'])
+		await writeNoteComments(plugin, 'Plan.md', replying(thread, 'A reply'))
+
+		undo(view)
+		const text = view.state.doc.toString()
+		expect(text).not.toContain(`"id":"pin${thread}"`)
+		expect(text.split('\n')[0]).toBe('Plan!')
+		expect(messages(text)).toEqual(['A reply'])
+		expectReadable(text)
+		expect(disk.writes).toBe(0)
+		view.destroy()
+	})
+
+	test('with sync: Yjs’s undo takes back the pin and the first lines together, and leaves a collaborator’s reply readable', async () => {
+		const mine = new Y.Doc()
+		const theirs = new Y.Doc()
+		mine.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(theirs, update, 'remote'))
+		theirs.on('update', (update: Uint8Array, origin: unknown) => origin !== 'remote' && Y.applyUpdate(mine, update, 'remote'))
+		const ytext = mine.getText('note')
+		ytext.insert(0, NOTE)
+		const undoManager = new Y.UndoManager(ytext, { captureTimeout: 0 })
+		const view = new EditorView({ state: EditorState.create({ doc: NOTE, extensions: [yCollab(ytext, new Awareness(mine), { undoManager })] }), parent: window.document.body as unknown as HTMLElement })
+		const bindings = { writeUntracked: (cm: View, edits: readonly { from: number; to: number; insert: string }[]) => writeUntrackedTo(cm, ytext, edits), startUndoStep: () => undoManager.stopCapturing() }
+		const { plugin } = pluginWith(view, bindings)
+		const theirText = theirs.getText('note')
+
+		const { thread, section } = newThread('First')
+		await writeNoteComments(plugin, 'Plan.md', section, pinAnchor(thread))
+		const at = appendLines(theirText.toString(), []).from
+		theirText.insert(at, `${JSON.stringify(reply(them, thread, 'Theirs', '2026-12-12T10:04:00.000Z', makeId))}\n`)
+
+		undoManager.undo()
+		for (const text of [view.state.doc.toString(), theirText.toString()]) {
+			expect(text).not.toContain(`"id":"pin${thread}"`)
+			expect(messages(text)).toEqual(['Theirs'])
+			expectReadable(text)
+		}
+		expect(undoManager.undoStack).toHaveLength(0)
+		view.destroy()
+	})
+
+	test('no editor shows the note: the pin and the lines are one write on disk; a block gone refuses and writes nothing', async () => {
+		const { plugin, disk } = pluginWith(null)
+		const { thread, section } = newThread('First')
+		await writeNoteComments(plugin, 'Plan.md', section, pinAnchor(thread))
+		expect(disk.writes).toBe(1)
+		expect(disk.text).toContain(`"id":"pin${thread}"`)
+		expect(messages(disk.text)).toEqual(['First'])
+		await expect(writeNoteComments(plugin, 'Plan.md', newThread('Second').section, { kind: 'add', edits: () => null })).rejects.toThrow("can't be found")
+		expect(messages(disk.text)).toEqual(['First'])
+	})
+})
