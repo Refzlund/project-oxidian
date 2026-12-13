@@ -272,3 +272,23 @@ describe('whole notes', () => {
 		expect(evaluation.finalValues.get('m')).toEqual({ value: [[1, 2], [3, 4]] })
 	})
 })
+
+describe('common input that used to get nothing, through a whole note', () => {
+	const context: NoteContext = { external: () => ({ error: 'none' }), isThisNote: () => false }
+	/** Each line's answer in a note with `$a` = 3 and `$rent` = 900 above them: its value, or `error` and why. */
+	const answers = (...lines: string[]) =>
+		evaluateNote(scan(['**$a = 3**', '**$rent = 900**', ...lines].join('\n')), context).answers.map(({ query, result }) => [
+			query.expression,
+			'value' in result ? result.value : `error ${result.error}`
+		])
+
+	test('pi beside an operator, a fraction of a whole, and == written to compare', () => {
+		expect(answers('sin(pi/2) =', '½ of 150 =', '⅓ of $rent =', 'IF($a == 3, 1, 2) =', '=IF($a == 3, 1, 2)')).toEqual([
+			['sin(pi/2)', 1],
+			['½ of 150', 75],
+			['⅓ of $rent', 300],
+			['IF($a == 3, 1, 2)', `error ${equationRefused}`],
+			['=IF($a == 3, 1, 2)', `error ${equationRefused}`]
+		])
+	})
+})
