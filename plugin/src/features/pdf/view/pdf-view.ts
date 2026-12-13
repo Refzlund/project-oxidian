@@ -1056,6 +1056,9 @@ export class PdfView extends FileView implements FallbackView {
 
 	async onOpen(): Promise<void> {
 		this.addChild(this.#editor)
+		// (Design → Opening PDFs: the way back to Obsidian’s viewer is a header action too, as on its view the way here is.
+		// On the view, not the editor: an embed's editor has no header.)
+		this.addAction('lucide-file-text', 'Open in Obsidian’s viewer', () => this.modes.openOriginal(this.leaf))
 		// (Now, as the view's own set-up was, whether or not the view itself is loaded yet: loading twice does nothing.)
 		this.#editor.load()
 	}
