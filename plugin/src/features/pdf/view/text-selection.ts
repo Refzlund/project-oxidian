@@ -1,4 +1,7 @@
+import { normalizeText } from '../core/normalize'
+import { quoteText } from '../core/source'
 import type { HighlightAnnotation, TextQuote, UserRect } from '../core/types'
+import { matchRects, type PageText } from '../render/page-text'
 
 /*
 	──────────────────────────────
@@ -13,11 +16,14 @@ import type { HighlightAnnotation, TextQuote, UserRect } from '../core/types'
 export interface PdfSelectionPart {
 	/** 1-based page. */
 	page: number
-	/** Obsidian's `selection=` numbers: begin span, begin offset, end span, end offset (its text layer's spans). */
-	selection: [number, number, number, number]
-	/** Where the part is in the page's text (`render/page-text.ts` `pageText`). */
-	start: number
-	end: number
+	/**
+	 * Obsidian's `selection=` numbers: begin span, begin offset, end span, end offset (its text layer's spans);
+	 * absent for a highlight stored without them.
+	 */
+	selection?: [number, number, number, number]
+	/** Where the part is in the page's text (`render/page-text.ts` `pageText`); absent for a highlight clicked. */
+	start?: number
+	end?: number
 	/** One rectangle per line of text, in user space. */
 	quads: UserRect[]
 	/** The words with a little context either side, normalized as the core compares them (`core/anchor.ts`). */
@@ -33,3 +39,114 @@ export interface PdfTextSelection {
 	/** Set when a highlight was clicked rather than text selected: the items act on it. */
 	highlight?: HighlightAnnotation
 }
+
+/** A place in a page's text layer: a text run (Obsidian's span number, `data-idx`) and a character offset in it. */
+export interface SpanPoint {
+	run: number
+	offset: number
+}
+
+/** Characters of a span's text before a boundary point inside it (`node` is the span or a node within it). */
+function offsetInSpan(span: Element, node: Node, offset: number): number {
+	if (node === span) {
+		let count = 0
+		for (let i = 0; i < offset && i < span.childNodes.length; i++) count += span.childNodes[i].textContent?.length ?? 0
+		return count
+	}
+	if (node.nodeType !== 3) return node.textContent?.length ?? 0
+	const walker = span.ownerDocument.createTreeWalker(span, 4)
+	let count = 0
+	for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+		if (text === node) return count + offset
+		count += text.textContent?.length ?? 0
+	}
+	return count
+}
+
+/**
+ * Where a DOM range starts and ends in one page's text layer, in Obsidian's numbering: the text spans carry
+ * their run's number (`data-idx`, as Obsidian's own viewer numbers them: every text run of PDF.js's text
+ * content counts, empty ones too, though those have no span).
+ * @returns null when the range touches none of the layer's text
+ */
+export function rangeInLayer(range: Range, layer: Element): { begin: SpanPoint; end: SpanPoint } | null {
+	const spans = [...layer.querySelectorAll('span[data-idx]')].filter((span) => range.intersectsNode(span))
+	const first = spans[0]
+	const last = spans.at(-1)
+	if (!first || !last) return null
+	const inside = (span: Element, node: Node) => span === node || span.contains(node)
+	const begin = { run: Number(first.getAttribute('data-idx')), offset: inside(first, range.startContainer) ? offsetInSpan(first, range.startContainer, range.startOffset) : 0 }
+	const end = { run: Number(last.getAttribute('data-idx')), offset: inside(last, range.endContainer) ? offsetInSpan(last, range.endContainer, range.endOffset) : (last.textContent?.length ?? 0) }
+	return Number.isInteger(begin.run) && Number.isInteger(end.run) ? { begin, end } : null
+}
+
+/** How much of the shorter of two lines' heights must overlap for them to be one line. */
+const sameLine = 0.5
+
+/**
+ * Rectangles (one per text run, `matchRects`) merged into one per line: runs that overlap in height by half
+ * the shorter one and lie within a line's height of each other across. Columns further apart stay apart.
+ * @returns lines from the top of the page down, each left to right
+ */
+export function lineQuads(rects: readonly UserRect[]): UserRect[] {
+	const lines: UserRect[] = []
+	const sorted = [...rects].sort((a, b) => b[3] - a[3] || a[0] - b[0])
+	for (const rect of sorted) {
+		const h = rect[3] - rect[1]
+		const line = lines.find((l) => {
+			const overlap = Math.min(l[3], rect[3]) - Math.max(l[1], rect[1])
+			const reach = Math.max(h, l[3] - l[1])
+			const gap = Math.max(l[0], rect[0]) - Math.min(l[2], rect[2])
+			return overlap >= sameLine * Math.min(h, l[3] - l[1]) && gap <= reach
+		})
+		if (!line) {
+			lines.push([...rect])
+			continue
+		}
+		line[0] = Math.min(line[0], rect[0])
+		line[1] = Math.min(line[1], rect[1])
+		line[2] = Math.max(line[2], rect[2])
+		line[3] = Math.max(line[3], rect[3])
+	}
+	return lines
+}
+
+/** Characters of context kept on either side of a quote (W3C TextQuoteSelector's prefix and suffix). */
+export const quoteContext = 32
+
+/**
+ * A stretch of a page's text as a quote: its words and some context either side, cleaned up as the core
+ * compares quotes (`normalizeText`), so the anchor finds it again after a re-typeset.
+ */
+export function quoteAt(text: string, start: number, end: number, context = quoteContext): TextQuote {
+	return {
+		exact: normalizeText(text.slice(start, end)).text,
+		prefix: normalizeText(text.slice(Math.max(0, start - context * 2), start)).text.slice(-context),
+		suffix: normalizeText(text.slice(end, end + context * 2)).text.slice(0, context)
+	}
+}
+
+/**
+ * One page's part of a selection, from where it begins and ends in that page's text layer.
+ * @returns null when it holds no characters
+ */
+export function selectionPart(page: number, text: PageText, begin: SpanPoint, end: SpanPoint): PdfSelectionPart | null {
+	const first = text.runs[begin.run]
+	const last = text.runs[end.run]
+	if (!first || !last) return null
+	const start = first.start + Math.min(begin.offset, first.end - first.start)
+	const stop = last.start + Math.min(end.offset, last.end - last.start)
+	if (stop <= start) return null
+	return {
+		page,
+		selection: [begin.run, begin.offset, end.run, end.offset],
+		start,
+		end: stop,
+		quads: lineQuads(matchRects(text, start, stop)),
+		quote: quoteAt(text.text, start, stop)
+	}
+}
+
+/** The words of a selection's parts, cleaned up for quoting (pages joined by a paragraph break). */
+export const selectionText = (parts: readonly PdfSelectionPart[], texts: readonly PageText[]): string =>
+	quoteText(parts.map((part, i) => (texts[i] && part.start !== undefined ? texts[i].text.slice(part.start, part.end) : part.quote.exact)).join('\n\n'))

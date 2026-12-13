@@ -5038,17 +5038,55 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	opacity: 0.7;
 }
 
-.oxidian-pdf-highlight.is-underline,
-.oxidian-pdf-highlight.is-squiggly {
-	border-bottom: 1.5px solid var(--oxidian-pdf-mark-colour);
+/* Underlines, strikethroughs and squiggles: SVG paths along the text (`render/page-marks.ts` `markLine`), in
+   the paper's colours and blend; their boxes are drawn only to be outlined when selected. */
+.oxidian-pdf-mark-lines {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
+	pointer-events: none;
+	mix-blend-mode: multiply;
 }
 
-.oxidian-pdf-highlight.is-squiggly {
-	border-bottom-style: dashed;
+.oxidian-pdf-mark-lines.theme-dark {
+	mix-blend-mode: screen;
 }
 
-.oxidian-pdf-highlight.is-strike {
-	background: linear-gradient(transparent calc(55% - 0.75px), var(--oxidian-pdf-mark-colour) calc(55% - 0.75px), var(--oxidian-pdf-mark-colour) calc(55% + 0.75px), transparent calc(55% + 0.75px));
+.oxidian-pdf-mark-lines path {
+	fill: none;
+	stroke: var(--oxidian-pdf-mark-colour);
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* A passage quoted in notes: a faint dotted underline (its badge says how many notes). */
+.oxidian-pdf-mark-lines path.is-quote {
+	stroke-dasharray: 1 2;
+}
+
+/* The highlight selected in the view: outlined in the accent colour, one screen pixel and a half wide. */
+.oxidian-pdf-highlight.is-selected {
+	outline: calc(1.5px / var(--oxidian-pdf-zoom, 1)) solid var(--interactive-accent);
+	outline-offset: calc(1px / var(--oxidian-pdf-zoom, 1));
+}
+
+/* *Quoted in N notes*, right of the page level with the passage; a click lists the notes (the view hears it). */
+.oxidian-pdf-badge {
+	position: absolute;
+	border-radius: 7px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: 8px;
+	line-height: 13px;
+	text-align: center;
+	white-space: nowrap;
+}
+
+.oxidian-pdf-badge::before {
+	content: '“ ';
 }
 
 /* Re-placed by fuzzy matching (*Check this*): marked by a dotted outline, not by colour alone. */
@@ -5116,6 +5154,97 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-sheet .oxidian-form
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
 	text-align: center;
+}
+
+/* The pointer tool over a PDF's text, away from shapes (`view/text-hover.ts`): presses select the text. */
+.oxidian-pdf-editor.is-over-text .oxidian-drawing-canvas,
+.oxidian-pdf-editor.is-over-text .oxidian-drawing-canvas * {
+	pointer-events: none;
+}
+
+.oxidian-pdf-editor.is-over-text .oxidian-pdf-text {
+	pointer-events: auto;
+	cursor: text;
+}
+
+/* The pop-up over selected text or a clicked highlight (`view/SelectionPopup.svelte`). */
+.oxidian-pdf-popup {
+	position: absolute;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-width: calc(100% - 16px);
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	user-select: none;
+}
+
+.oxidian-pdf-popup-title {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.oxidian-pdf-popup-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px;
+}
+
+.oxidian-pdf-popup .clickable-icon {
+	/* Big enough for a finger (WCAG 2.5.8). */
+	min-width: 28px;
+	min-height: 28px;
+	justify-content: center;
+}
+
+.oxidian-pdf-popup .clickable-icon.is-active {
+	color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.oxidian-pdf-popup-divider {
+	align-self: stretch;
+	width: 1px;
+	margin: 2px 2px;
+	background: var(--background-modifier-border);
+}
+
+/* A colour: a round swatch; the one in use is ringed (not shown by colour alone: it's also pressed). (Scoped to
+   the pop-up to win over Obsidian's own `button:not(.clickable-icon)` background.) */
+.oxidian-pdf-popup .oxidian-pdf-swatch {
+	width: 24px;
+	height: 24px;
+	min-width: 24px;
+	padding: 0;
+	margin: 2px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 50%;
+	background-color: var(--oxidian-pdf-swatch);
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.oxidian-pdf-popup .oxidian-pdf-swatch.is-active {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.oxidian-pdf-colour-input {
+	position: absolute;
+	width: 0;
+	height: 0;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	pointer-events: none;
 }
 
 /* The companion note couldn't be saved: shown until a save works (the store tries again). */

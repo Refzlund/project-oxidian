@@ -4,7 +4,9 @@ import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { closeDocuments } from './render/pdfjs'
 import { registerCompanionNotes } from './store/pair'
+import { registerPdfViewExtension } from './view/extensions'
 import { PdfView, pdfViewType } from './view/pdf-view'
+import { selectionItemsExtension } from './view/selection-items'
 import { registerMemoryStore } from './view/view-memory'
 
 /**
@@ -17,6 +19,8 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	const enabled = () => plugin.settings.data.pdf.enabled
 	// Last out: open documents close once every view has let go of them.
 	plugin.register(closeDocuments)
+	// The view's own pop-up items, through the same API later features use (`view/extensions.ts`).
+	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
 	// back to Obsidian's viewer before Obsidian unregisters (and closes) the view type.
 	let modes: KindModes | null = null

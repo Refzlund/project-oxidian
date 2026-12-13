@@ -26,7 +26,8 @@ import { addExtensionItems, showDisplayMenu } from './display-menu'
 import { EditorBridge } from './editor-bridge'
 import { attachView, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
-import { selectTextTool, ZoomArea } from './host-tools'
+import { Highlighter } from './highlighter'
+import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
 import { bareKey } from './keys'
 import { KeyCapture } from './keys-capture'
 import { OpenedRef, type OpenedPdf } from './opened-pdf.svelte'
@@ -34,6 +35,7 @@ import { PagePointer } from './page-pointer'
 import PdfControlsView from './PdfControls.svelte'
 import PdfZoomLabelView from './PdfZoomLabel.svelte'
 import { SidebarBridge } from './sidebar-bridge'
+import { TextHover } from './text-hover'
 import { loadMemory, saveMemory, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
 
@@ -92,6 +94,8 @@ export class PdfView extends FileView implements FallbackView {
 	#sidebar: SidebarBridge
 	#pointer: PagePointer
 	#keys: KeyCapture
+	#highlighter: Highlighter
+	#textHover: TextHover
 	#opened = new OpenedRef()
 	#context: PdfViewContext
 	/** Counts loads, so a slow one that's been overtaken drops its result. */
@@ -179,12 +183,8 @@ export class PdfView extends FileView implements FallbackView {
 			layoutOptions: () => ({ rotation: this.#rotation(), mode: this.#layoutMode(), roomToWrite: this.#roomToWrite() }),
 			deviceRoom: () => this.#memory?.roomToWrite,
 			refused: (why) => {
-				if (why === 'measuring') {
-					new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
-					return
-				}
-				if (!this.#saidReadOnly) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
-				this.#saidReadOnly = true
+				if (why === 'measuring') new Notice('This PDF’s page sizes are still being read. Draw again in a moment.')
+				else this.#refused()
 			}
 		})
 		this.#sidebar = new SidebarBridge({
@@ -217,13 +217,13 @@ export class PdfView extends FileView implements FallbackView {
 			pageAt: (world) => this.#pageAt(world),
 			worldBox: (page, rect) => this.#worldBox(page, rect),
 			goTo: (page, top) => this.#nav.goTo(page, top ?? null),
-			selection: () => null,
+			selection: () => this.#highlighter.selection,
 			onKey: (handler) => this.#keys.add(handler),
 			onPagePointer: (handler) => this.#pointer.add(handler),
 			copy: (text, what) => this.#copy(text, what)
 		}
 		// (Read once by the editor when it mounts: extensions' tools join the view's own.)
-		host.hostTools = [this.#zoomArea.tool, selectTextTool, ...extensionTools(this.#context)]
+		host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
 
 		this.scope = new Scope(this.app.scope)
 		registerShortcuts(this.scope, this.#session, this.app.scope)
@@ -244,6 +244,14 @@ export class PdfView extends FileView implements FallbackView {
 			return true
 		})
 		this.#pointer.add({ hover: (e, world) => !!this.#linkAt(world), click: (e, world) => this.#followLink(world) })
+		this.#highlighter = new Highlighter({ app: this.app, opened, session: this.#session, el: this.#editor, context: this.#context, refused: () => this.#refused() })
+		this.#textHover = new TextHover(this.#editor, {
+			opened,
+			session: this.#session,
+			worldAt: (x, y) => this.#nav.worldAt(x, y),
+			pageAt: (world) => this.#pageAt(world),
+			elements: () => this.#bridge.canvasElements()
+		})
 	}
 
 	getViewType(): string {
@@ -277,8 +285,8 @@ export class PdfView extends FileView implements FallbackView {
 		this.#placeControls()
 		this.#sidebar.mount(this.#sidebarEl, this.contentEl)
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
-		// Text is selected only with *Select text*: its presses reach the pages' text layer.
-		this.register(watch(() => this.#session.activeTool, (tool) => this.#opened.current?.layer.setTextSelection(tool === selectTextTool.id)))
+		// Text is selected everywhere with *Select text* and the text-marking tools: their presses reach the pages' text layer.
+		this.register(watch(() => this.#session.activeTool, (tool) => this.#opened.current?.layer.setTextSelection(selectsText(tool))))
 		// A failed save of the companion note shows until a save works (the store tries again).
 		this.register(watch(() => this.#opened.current?.store.error ?? null, (error) => (this.#controls.saveError = error)))
 		this.registerEvent(
@@ -295,6 +303,8 @@ export class PdfView extends FileView implements FallbackView {
 		)
 		this.#pointer.listen(this)
 		this.#keys.listen(this)
+		this.#highlighter.listen(this, this.#keys, this.#pointer)
+		this.#textHover.listen(this)
 		this.registerDomEvent(window, 'blur', () => this.#opened.current?.layer.setUncovered(this.#controls.uncovered))
 		this.#detachExtensions = attachView(this.#context)
 	}
@@ -490,7 +500,7 @@ export class PdfView extends FileView implements FallbackView {
 			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s title and author could not be read', error)
 		)
 		if (this.#backgroundEl) layer.mount(this.#backgroundEl)
-		layer.setTextSelection(this.#session.activeTool === selectTextTool.id)
+		layer.setTextSelection(selectsText(this.#session.activeTool))
 		this.#layout()
 		// Shown to the editor only now that the pages are placed: it restores the view (`CameraNav.savedView`) when
 		// the file changes, and a new file starts its own undo history.
@@ -510,6 +520,7 @@ export class PdfView extends FileView implements FallbackView {
 		if (!opened) return
 		// (While the PDF is still open, so the editor's last change reaches its note.)
 		this.#session.finishTyping?.()
+		this.#highlighter.close()
 		this.#opened.current = null
 		opened.unfollow()
 		opened.stopGeometry()
@@ -561,6 +572,12 @@ export class PdfView extends FileView implements FallbackView {
 	#hideStatus(): void {
 		this.#status.empty()
 		this.contentEl.removeClass('is-waiting')
+	}
+
+	/** A change to the annotations was refused: they wait for the PDF they belong to (said once per PDF). */
+	#refused(): void {
+		if (!this.#saidReadOnly) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
+		this.#saidReadOnly = true
 	}
 
 	/** The store's status changed: read-only while it waits for the PDF it belongs to. */

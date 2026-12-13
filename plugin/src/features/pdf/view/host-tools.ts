@@ -1,5 +1,6 @@
 import type { DrawingCamera, HostTool } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
+import type { TextMarkStyle } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -12,6 +13,24 @@ import type { DisplayBox, DisplayPoint } from '../core/coords'
 
 /** *Select text*: presses go to the pages' text layer, so text is selected as in any reader (and on phones). */
 export const selectTextTool: HostTool = { id: 'pdf-select-text', icon: 'lucide-text-cursor', label: 'Select text', key: 'x', group: 'text', passThrough: true, cursor: 'text' }
+
+/**
+ * The text-marking tools (design → The controls: the Text group): held, each selection is marked at once in
+ * the tool's style and the last colour picked. They select text as *Select text* does. No keys of their own:
+ * 1–6 over selected text pick a colour instead (`keys.ts`).
+ */
+export const markTools: readonly (HostTool & { style: TextMarkStyle })[] = [
+	{ id: 'pdf-highlight', icon: 'lucide-highlighter', label: 'Highlight text', group: 'text', passThrough: true, cursor: 'text', style: 'highlight' },
+	{ id: 'pdf-underline', icon: 'lucide-underline', label: 'Underline text', group: 'text', passThrough: true, cursor: 'text', style: 'underline' },
+	{ id: 'pdf-strike', icon: 'lucide-strikethrough', label: 'Strike text through', group: 'text', passThrough: true, cursor: 'text', style: 'strike' },
+	{ id: 'pdf-squiggle', icon: 'lucide-spline', label: 'Squiggle under text', group: 'text', passThrough: true, cursor: 'text', style: 'squiggly' }
+]
+
+/** The style a text-marking tool marks in; null for any other tool. */
+export const markStyleOf = (tool: string): TextMarkStyle | null => markTools.find((t) => t.id === tool)?.style ?? null
+
+/** Whether a tool selects the pages' text (its presses reach the text layer). */
+export const selectsText = (tool: string): boolean => tool === selectTextTool.id || markStyleOf(tool) !== null
 
 /** The most zooms *Back* remembers. */
 const maxBack = 20

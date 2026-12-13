@@ -69,6 +69,11 @@ export class EditorBridge {
 		this.#showPageMarks(opened, companion)
 	}
 
+	/** The editor's elements as it last handed them over (world units). */
+	canvasElements(): DrawingElement[] {
+		return [...this.#shown.values()].map((entry) => entry.canvas)
+	}
+
 	/** The PDF closed: what the editor was given is forgotten. */
 	forget(): void {
 		this.#shown = new Map()

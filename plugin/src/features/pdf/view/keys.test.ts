@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { registerShortcuts, type DrawingCamera } from '../../drawings/session.svelte'
 import { clashingIds, clashingKeys, tools } from '../../drawings/tools'
-import { selectTextTool, ZoomArea } from './host-tools'
+import { markTools, selectTextTool, ZoomArea } from './host-tools'
 import { pdfKeys } from './keys'
 
 /** The Ctrl/Cmd keys `registerShortcuts` gives the editor, as `modifiers+key`. */
@@ -13,7 +13,7 @@ function shortcutKeys(): string[] {
 }
 
 /** The view's host tools, as the view gives them to the editor. */
-const hostTools = () => [selectTextTool, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool]
+const hostTools = () => [selectTextTool, ...markTools, new ZoomArea({ marquee() {}, fit() {}, camera: () => ({ x: 0, y: 0, zoom: 1 }), setCamera() {}, canGoBack() {} }).tool]
 
 test("the editor's keys are where the test looks for them", () => {
 	// Lists read wrongly would make the checks below pass on nothing.
