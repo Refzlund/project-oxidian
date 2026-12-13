@@ -3,8 +3,8 @@
              The screens
     ──────────────────────────────
     What each screen of the setup window holds, and where, in pixels at a given scale. No Windows call
-    here: the window (window.rs) creates a real control for every label and button (so Tab, Enter and
-    screen readers work) and paints every shape. Text is measured through `Measure`, which the window
+    here: the window (window.rs) creates a real control for every label, button and input (so Tab, Enter
+    and screen readers work) and paints every shape. Text is measured through `Measure`, which the window
     answers with the real fonts and tests answer with a fixed-width stand-in.
 
     → KEY: the server's address is on the first screen, in its own panel and the largest body font, never
@@ -13,8 +13,12 @@
       DPI / 96), so the window is equally sharp at 100–200% scaling.
 */
 
+use crate::join_choices::{Mode, NAME_MAX, QUIET_DAY_CHOICES, clean_name, quiet_label};
 use crate::paint::Rect;
-use crate::ui::{shown, close_obsidian_why, CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, OBSIDIAN_DID_NOT_CLOSE, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_CHOICE, TRUST_WHY};
+use crate::ui::{
+    CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, Finished, OBSIDIAN_DID_NOT_CLOSE, Offer, PLUGINS_ON, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_BOX, TRUST_CHOICE, TRUST_NOTE, TRUST_WHY,
+    close_obsidian_why, shown,
+};
 
 /** The window's client size at 100%; it only grows taller when a screen's text needs it. */
 pub const WIDTH: f32 = 560.0;
@@ -24,8 +28,18 @@ const MARGIN: f32 = 32.0;
 /** The button band at the bottom. */
 const FOOTER: f32 = 68.0;
 const BUTTON_HEIGHT: f32 = 36.0;
+/** A text box's and a drop-down list's height. */
+const INPUT_HEIGHT: f32 = 34.0;
+/**
+ * The folders the folder question shows at once; more are paged. Six keep the tallest page (with the quiet
+ * period) inside a 1080p screen's work area at 150% (and nearly at 175%).
+ */
+pub const FOLDERS_PER_PAGE: usize = 6;
 /** Space around a panel's content, and its corner radius. */
 const PAD: f32 = 16.0;
+/** A checkbox's box, and the space between it and its words. */
+pub const CHECK_BOX: f32 = 18.0;
+pub const CHECK_GAP: f32 = 10.0;
 /** The step marks' diameter, and the logo's size. */
 const MARK: f32 = 22.0;
 const LOGO: f32 = 48.0;
@@ -39,6 +53,10 @@ pub enum Screen {
     AskLink { again: bool },
     /** The first question. */
     Welcome(Offer),
+    /** The newcomer's name (a person code) and this computer's name. */
+    Names(NamesForm),
+    /** What this computer keeps of each top-level folder. */
+    Folders(FoldersForm),
     /** The steps, ticking off. `cancelling`: Cancel was clicked and the running step is stopping. */
     Working { vault: String, steps: [StepState; 4], cancelling: bool },
     /** Obsidian must close first. `updating`: it must close to be updated (the screen says so). */
@@ -46,6 +64,107 @@ pub enum Screen {
     Done(Finished),
     /** Why setup stopped, in the flow's own words. */
     Failed { message: String },
+}
+
+/** The names question, as the person has filled it in so far. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamesForm {
+    /** The vault's name, made dialog-safe. */
+    pub vault: String,
+    /** A person code: their name is asked, and needed to go on. */
+    pub ask_person: bool,
+    pub person: String,
+    pub device: String,
+    /** Go on was chosen with no usable name: the screen says what's missing. */
+    pub missing: bool,
+    /** The folder question follows (the button says Continue, not Set up). */
+    pub more: bool,
+}
+
+impl NamesForm {
+    /** @description Whether the person may go on: a usable name when it is asked. */
+    pub fn ready(&self) -> bool {
+        !self.ask_person || clean_name(&self.person).is_some()
+    }
+}
+
+/** One folder in the folder question. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRow {
+    /** Its name, as the server sent it (made safe when it is laid out). */
+    pub name: String,
+    pub files: u64,
+    /** Its size, notes not counted; 0 shows no size. */
+    pub bytes: u64,
+    pub mode: Mode,
+}
+
+/** The folder question, as the person has answered it so far. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldersForm {
+    pub vault: String,
+    pub rows: Vec<FolderRow>,
+    /** Days before a downloaded "Download when opened" file goes back to one (one of `QUIET_DAY_CHOICES`). */
+    pub quiet_days: u32,
+    /** The page of `FOLDERS_PER_PAGE` rows on show. */
+    pub page: usize,
+}
+
+impl FoldersForm {
+    /** @description How many pages the rows take. */
+    pub fn pages(&self) -> usize {
+        self.rows.len().div_ceil(FOLDERS_PER_PAGE).max(1)
+    }
+
+    /** @description Whether the quiet period is asked: some folder downloads when opened. */
+    pub fn asks_quiet_days(&self) -> bool {
+        self.rows.iter().any(|row| row.mode == Mode::Demand)
+    }
+}
+
+/** A question's input, by what it answers. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /** "Turn on this vault's plugins" on the first question. */
+    Trust,
+    PersonName,
+    DeviceName,
+    /** The folder at this index of `FoldersForm::rows`. */
+    Folder(usize),
+    QuietDays,
+}
+
+/** What an input holds, as the window reads it back. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    /** The chosen option's index. */
+    Chosen(usize),
+    Checked(bool),
+}
+
+/**
+ * @description Puts what an input holds into its screen, so the answer (and a screen rebuilt for another DPI,
+ *   or another page) carries what the person typed or chose. A value of the wrong kind, or for a field the
+ *   screen doesn't have, changes nothing.
+ */
+pub fn set_value(screen: &mut Screen, field: Field, value: Value) {
+    match (screen, field, value) {
+        (Screen::Welcome(offer), Field::Trust, Value::Checked(on)) => offer.trust = on,
+        (Screen::Names(form), Field::PersonName, Value::Text(text)) => form.person = text,
+        (Screen::Names(form), Field::DeviceName, Value::Text(text)) => form.device = text,
+        (Screen::Folders(form), Field::Folder(index), Value::Chosen(chosen)) => {
+            if let (Some(row), Some(mode)) = (form.rows.get_mut(index), Mode::ALL.get(chosen)) {
+                row.mode = *mode;
+            }
+        }
+        (Screen::Folders(form), Field::QuietDays, Value::Chosen(chosen)) => {
+            if let Some(days) = QUIET_DAY_CHOICES.get(chosen) {
+                form.quiet_days = *days;
+            }
+        }
+        _ => {}
+    }
 }
 
 /** Where the close question is, after Close Obsidian. */
@@ -71,6 +190,9 @@ pub enum Action {
     CloseObsidian,
     /** Open the vault in Obsidian, then close. */
     Open,
+    /** The folder question's previous page, and its next one. */
+    Earlier,
+    Later,
     Close,
     Cancel,
 }
@@ -165,6 +287,27 @@ pub struct Button {
     pub surface: Surface,
 }
 
+/** What kind of input, and what it holds now. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputKind {
+    /** A one-line text box (an edit control), at most `limit` UTF-16 units. */
+    Text { text: String, limit: usize },
+    /** A drop-down list (a combo box) of `options`, `chosen` selected. */
+    Choice { options: Vec<String>, chosen: usize },
+    /** A checkbox, with its words beside it. */
+    Check { label: String, checked: bool },
+}
+
+/** An input: the window makes it a real control (an edit box, a combo box, a checkbox). */
+#[derive(Debug, Clone, PartialEq)]
+pub struct Input {
+    pub field: Field,
+    pub kind: InputKind,
+    /** Where it sits; a text box sits inside a painted `Shape::Field` frame. */
+    pub rect: Rect,
+    pub surface: Surface,
+}
+
 /** A side stripe on a panel, saying what kind of note it is. */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stripe {
@@ -185,6 +328,8 @@ pub enum Shape {
     Mark { rect: Rect, state: StepState },
     /** A progress bar: the running step's measure, or a moving stripe when it has none. */
     Bar(Rect),
+    /** A text box's frame (its edge is the accent while the box has the focus). */
+    Field { rect: Rect, field: Field },
 }
 
 /** A laid-out screen. Buttons are in Tab order. */
@@ -192,6 +337,10 @@ pub enum Shape {
 pub struct View {
     pub labels: Vec<Label>,
     pub buttons: Vec<Button>,
+    /** The text boxes, lists and checkboxes. Tab order is top to bottom, then left to right, buttons included. */
+    pub inputs: Vec<Input>,
+    /** The input that has the keyboard focus when the screen appears (else the primary button). */
+    pub first_field: Option<Field>,
     pub shapes: Vec<Shape>,
     /** What Enter does when no button has the focus, and where the focus starts. */
     pub primary: Option<Action>,
@@ -213,17 +362,33 @@ pub enum Decision {
     RequestCancel,
     /** Close the window at once: only while nothing has been written (the link is being checked). */
     Abandon,
+    /** Don't answer yet: a needed answer is missing, and the screen says so. */
+    Remind,
+    /** Show the folder question's previous (false) or next (true) page. */
+    Turn(bool),
 }
 
-/** @description The buttons (and close-box action) a screen offers. */
-pub fn actions(screen: &Screen) -> &'static [Action] {
+/** @description The buttons (and close-box action) a screen offers, in Tab order. */
+pub fn actions(screen: &Screen) -> Vec<Action> {
     match screen {
-        Screen::Checking { .. } | Screen::Working { .. } => &[Action::Cancel],
-        Screen::AskLink { .. } => &[Action::Continue, Action::Cancel],
-        Screen::Welcome(_) => &[Action::Change, Action::SetUp, Action::Cancel],
-        Screen::CloseObsidian { .. } => &[Action::CloseObsidian, Action::Cancel],
-        Screen::Done(_) => &[Action::Open, Action::Close],
-        Screen::Failed { .. } => &[Action::Close],
+        Screen::Checking { .. } | Screen::Working { .. } => vec![Action::Cancel],
+        Screen::AskLink { .. } => vec![Action::Continue, Action::Cancel],
+        Screen::Welcome(_) => vec![Action::Change, Action::SetUp, Action::Cancel],
+        Screen::Names(form) => vec![if form.more { Action::Continue } else { Action::SetUp }, Action::Cancel],
+        Screen::Folders(form) => {
+            let mut actions = Vec::new();
+            if form.page > 0 {
+                actions.push(Action::Earlier);
+            }
+            if form.page + 1 < form.pages() {
+                actions.push(Action::Later);
+            }
+            actions.extend([Action::SetUp, Action::Cancel]);
+            actions
+        }
+        Screen::CloseObsidian { .. } => vec![Action::CloseObsidian, Action::Cancel],
+        Screen::Done(_) => vec![Action::Open, Action::Close],
+        Screen::Failed { .. } => vec![Action::Close],
     }
 }
 
@@ -247,6 +412,8 @@ pub fn decide(screen: &Screen, asked: bool, answered: bool, cancellable: bool, a
         }
         _ if !asked || answered => Decision::Nothing,
         Screen::Welcome(_) if action == Action::Change => Decision::Pick,
+        Screen::Names(form) if action != Action::Cancel && !form.ready() => Decision::Remind,
+        Screen::Folders(_) if matches!(action, Action::Earlier | Action::Later) => Decision::Turn(action == Action::Later),
         _ => Decision::Answer,
     }
 }
@@ -258,6 +425,29 @@ pub fn decide(screen: &Screen, asked: bool, answered: bool, cancellable: bool, a
  */
 pub fn initial_focus(view: &View) -> Option<Action> {
     view.primary
+}
+
+/** One control of a view, by its place in the view's lists. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece {
+    Label(usize),
+    Button(usize),
+    Input(usize),
+}
+
+/**
+ * @description Every control of `view` in the order the window creates them: top to bottom, then left to
+ *   right. That order is the Tab order, and it puts each input right after the words above or before it,
+ *   which is how a screen reader names an input that has no words of its own.
+ */
+pub fn creation_order(view: &View) -> Vec<Piece> {
+    let mut pieces: Vec<(Rect, Piece)> = Vec::new();
+    pieces.extend(view.labels.iter().enumerate().map(|(i, l)| (l.rect, Piece::Label(i))));
+    pieces.extend(view.buttons.iter().enumerate().map(|(i, b)| (b.rect, Piece::Button(i))));
+    pieces.extend(view.inputs.iter().enumerate().map(|(i, input)| (input.rect, Piece::Input(i))));
+    // Stable: equal corners keep labels before buttons before inputs.
+    pieces.sort_by_key(|(rect, _)| (rect.top, rect.left));
+    pieces.into_iter().map(|(_, piece)| piece).collect()
 }
 
 /** Measures text in pixels with the window's real fonts. */
@@ -337,6 +527,34 @@ impl Builder<'_> {
         bottom
     }
 
+    /// An input `height` tall at (x, y), `width` wide; returns its rect.
+    #[allow(clippy::too_many_arguments, reason = "the same placement arguments as `text`")]
+    fn input(&mut self, field: Field, kind: InputKind, surface: Surface, x: i32, y: i32, width: i32, height: i32) -> Rect {
+        let rect = Rect::at(x, y, width, height);
+        self.view.inputs.push(Input { field, kind, rect, surface });
+        rect
+    }
+
+    /// A caption and, under it, a framed text box holding `text`; returns the frame's bottom edge.
+    fn text_box(&mut self, caption: &str, field: Field, text: &str, x: i32, y: i32, width: i32) -> i32 {
+        let below = self.text(caption, Font::Strong, Ink::Text, Surface::Window, x, y, width, Fit::End);
+        let frame = Rect::at(x, below + self.px(6.0), width, self.px(INPUT_HEIGHT));
+        self.view.shapes.push(Shape::Field { rect: frame, field });
+        let line = self.measure.size("C:", Font::Body, None).1;
+        let inset = self.px(10.0);
+        let kind = InputKind::Text { text: text.to_string(), limit: NAME_MAX };
+        self.input(field, kind, Surface::Card, frame.left + inset, frame.top + (frame.height() - line) / 2, frame.width() - 2 * inset, line);
+        frame.bottom
+    }
+
+    /// A checkbox with `label` beside it (wrapping), at (x, y); returns its bottom edge.
+    fn check(&mut self, field: Field, label: &str, checked: bool, x: i32, y: i32, width: i32) -> i32 {
+        let box_width = self.px(CHECK_BOX + CHECK_GAP);
+        let (_, height) = self.measure.size(label, Font::Body, Some(width - box_width));
+        let rect = self.input(field, InputKind::Check { label: label.to_string(), checked }, Surface::Window, x, y, width, height.max(self.px(CHECK_BOX)));
+        rect.bottom
+    }
+
     /// The server's address under its caption, inside a card.
     fn server_card(&mut self, y: i32, server: &str, warn: bool) -> i32 {
         self.panel(y, Surface::Card, None, |b, x, y, width| {
@@ -380,7 +598,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
         measure,
         scale,
         width: (WIDTH * scale).round() as i32,
-        view: View { labels: Vec::new(), buttons: Vec::new(), shapes: Vec::new(), primary: None, escape: None, height: 0 },
+        view: View { labels: Vec::new(), buttons: Vec::new(), inputs: Vec::new(), first_field: None, shapes: Vec::new(), primary: None, escape: None, height: 0 },
     };
     let (x, width) = (b.px(MARGIN), b.width - 2 * b.px(MARGIN));
 
@@ -429,19 +647,32 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
             let path_x = field.left + b.px(12.0);
             b.text(&offer.folder.display().to_string(), Font::Body, Ink::Text, Surface::Card, path_x, y + (field.height() - line) / 2, field.right - b.px(12.0) - path_x, Fit::Path);
 
-            let y = b.text(
-                SETUP_WILL,
-                Font::Small,
-                Ink::Muted,
-                Surface::Window,
-                x,
-                field.bottom + b.px(16.0),
-                width,
-                Fit::Wrap,
-            );
-            b.footer(y, &[(Action::SetUp, "Set up", true), (Action::Cancel, "Cancel", false)]);
+            let y = b.check(Field::Trust, TRUST_BOX, offer.trust, x, field.bottom + b.px(18.0), width);
+            let note_x = x + b.px(CHECK_BOX + CHECK_GAP);
+            let y = b.text(TRUST_NOTE, Font::Small, Ink::Muted, Surface::Window, note_x, y + b.px(2.0), b.width - b.px(MARGIN) - note_x, Fit::Wrap);
+
+            let y = b.text(SETUP_WILL, Font::Small, Ink::Muted, Surface::Window, x, y + b.px(16.0), width, Fit::Wrap);
+            b.footer(y, &[(Action::SetUp, if offer.more { "Continue" } else { "Set up" }, true), (Action::Cancel, "Cancel", false)]);
             (b.view.primary, b.view.escape) = (Some(Action::SetUp), Some(Action::Cancel));
         }
+        Screen::Names(form) => {
+            let mut y = b.header(if form.ask_person { "Who's joining" } else { "Name this computer" });
+            if form.ask_person {
+                y = b.text(&format!("The others in \u{ab}{}\u{bb} see your name beside what you write.", form.vault), Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
+                y = b.text_box("Your name", Field::PersonName, &form.person, x, y + b.px(16.0), width);
+                if form.missing {
+                    y = b.text("Type your name to go on.", Font::Strong, Ink::Danger, Surface::Window, x, y + b.px(6.0), width, Fit::Wrap);
+                }
+                y += b.px(20.0);
+            }
+            let y = b.text_box("This computer's name", Field::DeviceName, &form.device, x, y, width);
+            let y = b.text("It tells your devices apart in the vault's list of devices.", Font::Small, Ink::Muted, Surface::Window, x, y + b.px(6.0), width, Fit::Wrap);
+            let go = if form.more { (Action::Continue, "Continue", true) } else { (Action::SetUp, "Set up", true) };
+            b.footer(y, &[go, (Action::Cancel, "Cancel", false)]);
+            (b.view.primary, b.view.escape) = (Some(go.0), Some(Action::Cancel));
+            b.view.first_field = Some(if form.ask_person { Field::PersonName } else { Field::DeviceName });
+        }
+        Screen::Folders(form) => folders(&mut b, form, x, width),
         Screen::Working { vault, steps, cancelling } => {
             let mut y = b.header(&format!("Setting up \u{ab}{vault}\u{bb}"));
             let (mark, gap) = (b.px(MARK), b.px(12.0));
@@ -496,7 +727,13 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
                     b.text(&text, Font::Body, Ink::Text, Surface::Danger, x, y, width, Fit::Wrap)
                 }) + b.px(12.0);
             }
+            if let Some(text) = finished.trust_failed_text() {
+                y = b.text(&text, Font::Small, Ink::Muted, Surface::Window, x, y, width, Fit::Wrap) + b.px(12.0);
+            }
             let y = b.panel(y, Surface::Tint, Some(Stripe::Accent), |b, x, y, width| {
+                if finished.plugins_on {
+                    return b.text(PLUGINS_ON, Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
+                }
                 let below = b.text(TRUST_ASK, Font::Body, Ink::Text, Surface::Tint, x, y, width, Fit::Wrap);
                 let below = b.text(TRUST_CHOICE, Font::Address, Ink::Accent, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap);
                 b.text(TRUST_WHY, Font::Small, Ink::Muted, Surface::Tint, x, below + b.px(6.0), width, Fit::Wrap)
@@ -522,6 +759,98 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
     b.view
 }
 
+/** @description "12 files, 3.4 MB" (no size when it is 0: notes have none the server knows). */
+pub fn folder_facts(files: u64, bytes: u64) -> String {
+    let files = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
+    if bytes == 0 {
+        return files;
+    }
+    let (value, unit) = match bytes {
+        b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
+        b if b >= 1 << 20 => (b as f64 / (1u64 << 20) as f64, "MB"),
+        b => ((b as f64 / 1024.0).max(1.0), "KB"),
+    };
+    let value = if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") };
+    format!("{files}, {value} {unit}")
+}
+
+/// The folder question: a page of folders, each with its choice, the page buttons, and the quiet period
+/// when some folder downloads when opened.
+fn folders(b: &mut Builder, form: &FoldersForm, x: i32, width: i32) {
+    let y = b.header("What this computer keeps");
+    let y = b.text(
+        &format!("Choose what each folder of \u{ab}{}\u{bb} does on this computer. You can change it later in Oxidian's settings.", form.vault),
+        Font::Body,
+        Ink::Text,
+        Surface::Window,
+        x,
+        y,
+        width,
+        Fit::Wrap,
+    );
+    let widest = Mode::ALL.iter().map(|mode| b.measure.size(mode.label(), Font::Body, None).0).max().unwrap_or(0);
+    let list_width = widest + b.px(48.0);
+    let first = form.page * FOLDERS_PER_PAGE;
+    let shown_rows = form.rows.iter().enumerate().skip(first).take(FOLDERS_PER_PAGE);
+
+    let options: Vec<String> = Mode::ALL.iter().map(|mode| mode.label().to_string()).collect();
+    let mut y = b.panel(y + b.px(16.0), Surface::Card, None, |b, x, y, width| {
+        let mut y = y - b.px(4.0);
+        for (index, row) in shown_rows {
+            let (gap, list) = (b.px(12.0), b.px(INPUT_HEIGHT));
+            let name_width = width - list_width - gap;
+            let below = b.text(&row.name, Font::Strong, Ink::Text, Surface::Card, x, y, name_width, Fit::End);
+            let below = b.text(&folder_facts(row.files, row.bytes), Font::Small, Ink::Muted, Surface::Card, x, below, name_width, Fit::End);
+            let chosen = Mode::ALL.iter().position(|mode| *mode == row.mode).unwrap_or(0);
+            // Below the folder's name in Tab and reading order, so a screen reader names the list by it.
+            let top = y + ((below - y) - list).max(0) / 2;
+            let list_rect = b.input(Field::Folder(index), InputKind::Choice { options: options.clone(), chosen }, Surface::Card, x + name_width + gap, top.max(y + 1), list_width, list);
+            y = below.max(list_rect.bottom) + b.px(10.0);
+        }
+        y - b.px(14.0)
+    });
+
+    if form.pages() > 1 {
+        let (from, to) = (first + 1, (first + FOLDERS_PER_PAGE).min(form.rows.len()));
+        let row = y + b.px(12.0);
+        let line = b.measure.size("C:", Font::Small, None).1;
+        let mut right = b.width - b.px(MARGIN);
+        let mut buttons = Vec::new();
+        for (action, label, shown) in [(Action::Later, "Next", form.page + 1 < form.pages()), (Action::Earlier, "Previous", form.page > 0)] {
+            if shown {
+                let rect = b.button(action, label, false, 0, row, 96.0, Surface::Window);
+                right -= rect.width();
+                buttons.push((b.view.buttons.len() - 1, right));
+                right -= b.px(8.0);
+            }
+        }
+        // Measured right to left; placed left to right, Previous first in Tab order.
+        for (index, left) in &buttons {
+            let rect = b.view.buttons[*index].rect;
+            b.view.buttons[*index].rect = Rect::at(*left, rect.top, rect.width(), rect.height());
+        }
+        b.view.buttons.sort_by_key(|button| button.rect.left);
+        let text_y = row + (b.px(BUTTON_HEIGHT) - line) / 2;
+        b.text(&format!("Folders {from}\u{2013}{to} of {}", form.rows.len()), Font::Small, Ink::Muted, Surface::Window, x, text_y, right - x, Fit::End);
+        y = row + b.px(BUTTON_HEIGHT);
+    }
+
+    if form.asks_quiet_days() {
+        let row = y + b.px(16.0);
+        let (gap, list) = (b.px(12.0), b.px(INPUT_HEIGHT));
+        let label_width = width - list_width - gap;
+        let below = b.text("Downloaded files you haven't opened go back to \u{ab}Download when opened\u{bb}:", Font::Body, Ink::Text, Surface::Window, x, row, label_width, Fit::Wrap);
+        let days: Vec<String> = QUIET_DAY_CHOICES.iter().map(|days| quiet_label(*days)).collect();
+        let chosen = QUIET_DAY_CHOICES.iter().position(|days| *days == form.quiet_days).unwrap_or(0);
+        let list_rect = b.input(Field::QuietDays, InputKind::Choice { options: days, chosen }, Surface::Window, x + label_width + gap, row, list_width, list);
+        y = below.max(list_rect.bottom);
+    }
+
+    b.footer(y, &[(Action::SetUp, "Set up", true), (Action::Cancel, "Cancel", false)]);
+    (b.view.primary, b.view.escape) = (Some(Action::SetUp), Some(Action::Cancel));
+    b.view.first_field = form.rows.get(first).map(|_| Field::Folder(first));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,7 +871,17 @@ mod tests {
     }
 
     fn offer(vault: &str, who: &str) -> Offer {
-        Offer { server: "https://sync.example.com".into(), vault: vault.into(), who: who.into(), folder: PathBuf::from(r"C:\Users\Basia\Documents\Family"), plain: String::new() }
+        Offer { server: "https://sync.example.com".into(), vault: vault.into(), who: who.into(), folder: PathBuf::from(r"C:\Users\Basia\Documents\Family"), plain: String::new(), trust: false, more: false }
+    }
+
+    fn names(ask_person: bool, person: &str, missing: bool) -> NamesForm {
+        NamesForm { vault: "Family".into(), ask_person, person: person.into(), device: "BASIA-LAPTOP".into(), missing, more: true }
+    }
+
+    /// `count` folders, the second on demand, on page `page`.
+    fn folders_form(count: usize, page: usize) -> FoldersForm {
+        let rows = (0..count).map(|i| FolderRow { name: format!("Folder {i} with a rather long name to cut"), files: i as u64, bytes: (i as u64) << 20, mode: if i == 1 { Mode::Demand } else { Mode::Keep } }).collect();
+        FoldersForm { vault: "Family".into(), rows, quiet_days: 7, page }
     }
 
     fn every_screen() -> Vec<Screen> {
@@ -554,7 +893,7 @@ mod tests {
             Screen::Welcome(offer(&long, &format!("{long} made this link to add this computer for {long} to the Obsidian vault \u{ab}{long}\u{bb}."))),
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Running, StepState::Waiting], cancelling: false },
             Screen::CloseObsidian { closing: CloseState::DidNotClose, updating: false },
-            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None }),
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: Some("access denied".into()), old_obsidian: None, plugins_on: false, trust_failed: None }),
             Screen::Failed { message: "Couldn't download the vault. Check the internet connection.\n\nDetails: ".to_string() + &"x".repeat(2000) },
             // Updating an older Obsidian: its step, why it must close, and both warnings at once (the tallest finish).
             Screen::Working { vault: "Family".into(), steps: [StepState::Done, StepState::Done, StepState::Updating, StepState::Waiting], cancelling: false },
@@ -564,7 +903,17 @@ mod tests {
                 folder: PathBuf::from(r"C:\Docs\Family"),
                 unlisted: Some("access denied".into()),
                 old_obsidian: Some(format!("Setup couldn't update this computer's Obsidian 1.7.6 to 1.15.1. Details: {}", "x".repeat(300))),
+                plugins_on: false,
+                trust_failed: Some(format!("Obsidian's settings changed while setup read them. Details: {}", "y".repeat(200))),
             }),
+            // The newcomer's questions: a person (name missing), a device, and folders over two pages with
+            // one on demand (so the quiet period shows).
+            Screen::Names(names(true, "", true)),
+            Screen::Names(names(false, "", false)),
+            Screen::Folders(folders_form(11, 1)),
+            Screen::Folders(folders_form(3, 0)),
+            // The plugins were turned on: no word of Obsidian's question.
+            Screen::Done(Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: true, trust_failed: None }),
         ]
     }
 
@@ -580,7 +929,7 @@ mod tests {
                 let width = (WIDTH * scale).round() as i32;
                 assert!(view.height >= (HEIGHT * scale).round() as i32);
                 // Controls are opaque rectangles: none may cover another, or a painted mark or bar.
-                let mut solid: Vec<Rect> = view.labels.iter().map(|l| l.rect).chain(view.buttons.iter().map(|b| b.rect)).collect();
+                let mut solid: Vec<Rect> = view.labels.iter().map(|l| l.rect).chain(view.buttons.iter().map(|b| b.rect)).chain(view.inputs.iter().map(|i| i.rect)).collect();
                 solid.extend(view.shapes.iter().filter_map(|s| match s {
                     Shape::Mark { rect, .. } | Shape::Bar(rect) | Shape::Logo(rect) => Some(*rect),
                     _ => None,
@@ -614,7 +963,24 @@ mod tests {
         let focus: Vec<Option<Action>> = every_screen().iter().map(|screen| initial_focus(&layout(screen, 1.0, &Fixed(1.0)))).collect();
         assert_eq!(
             focus,
-            [None, Some(Action::Continue), Some(Action::SetUp), Some(Action::SetUp), None, Some(Action::CloseObsidian), Some(Action::Open), Some(Action::Close), None, Some(Action::CloseObsidian), Some(Action::Open)],
+            [
+                None,
+                Some(Action::Continue),
+                Some(Action::SetUp),
+                Some(Action::SetUp),
+                None,
+                Some(Action::CloseObsidian),
+                Some(Action::Open),
+                Some(Action::Close),
+                None,
+                Some(Action::CloseObsidian),
+                Some(Action::Open),
+                Some(Action::Continue),
+                Some(Action::Continue),
+                Some(Action::SetUp),
+                Some(Action::SetUp),
+                Some(Action::Open)
+            ],
             "the link check and the steps focus no button: Enter there must never reach Cancel"
         );
     }
@@ -647,7 +1013,7 @@ mod tests {
         assert_eq!(decide(&screens[6], true, false, false, Action::CloseObsidian), Decision::Nothing, "not a button of the finish screen");
         assert_eq!(decide(&screens[5], true, false, false, Action::CloseObsidian), Decision::Answer);
         for screen in &screens {
-            for &action in actions(screen) {
+            for action in actions(screen) {
                 assert_ne!(decide(screen, true, true, true, action), Decision::Answer, "{screen:?}: answered already");
                 assert_ne!(decide(screen, true, true, true, action), Decision::Pick);
                 if !matches!(screen, Screen::Checking { .. }) {
@@ -663,6 +1029,9 @@ mod tests {
             let view = layout(&screen, 1.0, &Fixed(1.0));
             let buttons: Vec<Action> = view.buttons.iter().map(|b| b.action).collect();
             assert_eq!(buttons, actions(&screen), "{screen:?}: its buttons, in Tab order");
+            for input in &view.inputs {
+                assert!(view.shapes.iter().all(|s| !matches!(s, Shape::Field { field, .. } if *field == input.field)) || matches!(input.kind, InputKind::Text { .. }), "only a text box has a frame");
+            }
             for key in [view.primary, view.escape].into_iter().flatten() {
                 assert!(actions(&screen).contains(&key), "{screen:?}: Enter/Esc does {key:?}, which is not a button");
             }
@@ -680,7 +1049,7 @@ mod tests {
         offer.folder = folder.clone();
         let screens = [
             Screen::Welcome(offer),
-            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())) }),
+            Screen::Done(Finished { vault: "Family".into(), folder: folder.clone(), unlisted: Some(format!("couldn't write {}", folder.display())), old_obsidian: Some(format!("Couldn't save to {}.", folder.display())), plugins_on: false, trust_failed: None }),
             Screen::Failed { message: format!("Couldn't create the folder {}.\n\nDetails: \u{2066}x\0", folder.display()) },
         ];
         for screen in &screens {
@@ -729,9 +1098,16 @@ mod tests {
     }
 
     #[test]
-    fn the_finish_names_the_trust_choice_and_a_long_error_scrolls_in_its_box() {
+    fn the_finish_names_the_trust_choice_unless_the_plugins_are_on_and_a_long_error_scrolls_in_its_box() {
         let done = layout(&every_screen()[6], 1.0, &Fixed(1.0));
         assert!(done.labels.iter().any(|l| l.text == TRUST_CHOICE && l.ink == Ink::Accent));
+        assert!(!done.labels.iter().any(|l| l.text == PLUGINS_ON));
+        let on = layout(&every_screen()[15], 1.0, &Fixed(1.0));
+        assert!(on.labels.iter().any(|l| l.text == PLUGINS_ON), "the plugins are on: it says so");
+        assert!(!on.labels.iter().any(|l| [TRUST_ASK, TRUST_CHOICE, TRUST_WHY].contains(&l.text.as_str())), "and nothing of Obsidian's question");
+        let failed_trust = layout(&every_screen()[10], 1.0, &Fixed(1.0));
+        assert!(failed_trust.labels.iter().any(|l| l.text.starts_with("Setup couldn't turn on the vault's plugins itself")));
+        assert!(failed_trust.labels.iter().any(|l| l.text == TRUST_CHOICE), "it failed: what to choose in Obsidian stays");
         assert!(done.labels.iter().any(|l| l.text.contains("access denied")));
         assert_eq!(done.primary, Some(Action::Open));
 
@@ -741,5 +1117,102 @@ mod tests {
         let short = layout(&Screen::Failed { message: "Setup was stopped.".into() }, 1.0, &Fixed(1.0));
         assert!(!short.labels.iter().any(|l| l.scrolls), "a short message has no scroll bar");
         assert_eq!(failed.height, HEIGHT as i32);
+    }
+
+    /// What Tab visits, in order: the buttons' actions and the inputs' fields.
+    fn tab_stops(view: &View) -> Vec<String> {
+        creation_order(view)
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Button(i) => Some(format!("{:?}", view.buttons[i].action)),
+                Piece::Input(i) => Some(format!("{:?}", view.inputs[i].field)),
+                Piece::Label(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_welcome_has_the_plugins_box_unticked_between_the_folder_and_set_up() {
+        let view = layout(&every_screen()[2], 1.0, &Fixed(1.0));
+        let trust = view.inputs.iter().find(|i| i.field == Field::Trust).expect("the box is on the first screen");
+        assert_eq!(trust.kind, InputKind::Check { label: TRUST_BOX.into(), checked: false }, "unticked unless the person ticks it");
+        assert_eq!(tab_stops(&view), ["Change", "Trust", "SetUp", "Cancel"]);
+        assert!(view.labels.iter().any(|l| l.text == TRUST_NOTE && l.rect.top >= trust.rect.bottom));
+        let mut ticked = every_screen()[2].clone();
+        set_value(&mut ticked, Field::Trust, Value::Checked(true));
+        let view = layout(&ticked, 1.0, &Fixed(1.0));
+        assert!(view.inputs.iter().any(|i| i.kind == InputKind::Check { label: TRUST_BOX.into(), checked: true }), "a tick survives a rebuild");
+
+        let Screen::Welcome(mut offer) = every_screen()[2].clone() else { unreachable!() };
+        assert_eq!(view.buttons.iter().find(|b| b.action == Action::SetUp).map(|b| b.label.as_str()), Some("Set up"));
+        offer.more = true;
+        let more = layout(&Screen::Welcome(offer), 1.0, &Fixed(1.0));
+        assert_eq!(more.buttons.iter().find(|b| b.action == Action::SetUp).map(|b| b.label.as_str()), Some("Continue"), "questions follow");
+    }
+
+    #[test]
+    fn a_person_must_give_a_name_to_go_on_and_a_device_needs_none() {
+        let empty = Screen::Names(names(true, "  ", false));
+        assert_eq!(decide(&empty, true, false, false, Action::Continue), Decision::Remind);
+        assert_eq!(decide(&empty, true, false, false, Action::Cancel), Decision::Answer, "Cancel always goes");
+        assert_eq!(decide(&Screen::Names(names(true, "Basia", false)), true, false, false, Action::Continue), Decision::Answer);
+        let device = Screen::Names(NamesForm { device: String::new(), ..names(false, "", false) });
+        assert_eq!(decide(&device, true, false, false, Action::Continue), Decision::Answer, "an empty device name: the plugin uses the computer's");
+
+        let view = layout(&Screen::Names(names(true, "", true)), 1.0, &Fixed(1.0));
+        assert_eq!(view.first_field, Some(Field::PersonName), "typing starts in the name");
+        assert_eq!(tab_stops(&view), ["PersonName", "DeviceName", "Continue", "Cancel"]);
+        assert!(view.labels.iter().any(|l| l.text == "Type your name to go on." && l.ink == Ink::Danger));
+        assert!(view.inputs.iter().any(|i| i.field == Field::DeviceName && i.kind == InputKind::Text { text: "BASIA-LAPTOP".into(), limit: NAME_MAX }));
+        // Each text box sits in its frame, right after its caption.
+        for input in &view.inputs {
+            let frame = view.shapes.iter().find_map(|s| match s {
+                Shape::Field { rect, field } if *field == input.field => Some(*rect),
+                _ => None,
+            });
+            let frame = frame.expect("a frame");
+            assert!(frame.left < input.rect.left && input.rect.right < frame.right && frame.top <= input.rect.top && input.rect.bottom <= frame.bottom);
+        }
+        let device = layout(&Screen::Names(NamesForm { more: false, ..names(false, "", false) }), 1.0, &Fixed(1.0));
+        assert_eq!(tab_stops(&device), ["DeviceName", "SetUp", "Cancel"], "no person name for a device; Set up when nothing follows");
+    }
+
+    #[test]
+    fn the_folders_are_paged_and_the_quiet_period_shows_only_for_a_folder_on_demand() {
+        let first = layout(&Screen::Folders(folders_form(11, 0)), 1.0, &Fixed(1.0));
+        let lists: Vec<Field> = first.inputs.iter().map(|i| i.field).collect();
+        let mut expected: Vec<Field> = (0..FOLDERS_PER_PAGE).map(Field::Folder).collect();
+        expected.push(Field::QuietDays);
+        assert_eq!(lists, expected);
+        assert_eq!(actions(&Screen::Folders(folders_form(11, 0))), [Action::Later, Action::SetUp, Action::Cancel]);
+        assert!(first.labels.iter().any(|l| l.text == "Folders 1\u{2013}6 of 11"));
+        let second = layout(&Screen::Folders(folders_form(11, 1)), 1.0, &Fixed(1.0));
+        let mut rest: Vec<Field> = (6..11).map(Field::Folder).collect();
+        rest.push(Field::QuietDays);
+        assert_eq!(second.inputs.iter().map(|i| i.field).collect::<Vec<_>>(), rest, "the quiet period counts every page's folders (the one on demand is on page 1)");
+        assert_eq!(tab_stops(&second)[4..6], ["Folder(10)", "Earlier"]);
+        assert_eq!(decide(&Screen::Folders(folders_form(11, 1)), true, false, false, Action::Earlier), Decision::Turn(false));
+
+        let Some(Input { kind: InputKind::Choice { options, chosen }, .. }) = first.inputs.iter().find(|i| i.field == Field::Folder(0)) else { panic!("a list") };
+        assert_eq!((options.as_slice(), *chosen), (["Keep on this computer", "Download when opened", "Don't sync"].map(String::from).as_slice(), 0), "Keep is the default");
+
+        let mut all_kept = Screen::Folders(folders_form(3, 0));
+        set_value(&mut all_kept, Field::Folder(1), Value::Chosen(0));
+        let view = layout(&all_kept, 1.0, &Fixed(1.0));
+        assert!(!view.inputs.iter().any(|i| i.field == Field::QuietDays), "nothing on demand: no quiet period");
+        assert_eq!(actions(&all_kept), [Action::SetUp, Action::Cancel], "one page: no page buttons");
+        set_value(&mut all_kept, Field::Folder(2), Value::Chosen(2));
+        set_value(&mut all_kept, Field::QuietDays, Value::Chosen(0));
+        let Screen::Folders(form) = &all_kept else { unreachable!() };
+        assert_eq!(form.rows.iter().map(|r| r.mode).collect::<Vec<_>>(), [Mode::Keep, Mode::Keep, Mode::Skip]);
+        assert_eq!(form.quiet_days, 0);
+    }
+
+    #[test]
+    fn a_folders_facts_name_its_files_and_size() {
+        assert_eq!(folder_facts(1, 0), "1 file");
+        assert_eq!(folder_facts(12, 3_565_158), "12 files, 3.4 MB");
+        assert_eq!(folder_facts(3, 200), "3 files, 1.0 KB");
+        assert_eq!(folder_facts(9, 12 << 30), "9 files, 12 GB");
     }
 }

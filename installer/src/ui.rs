@@ -8,6 +8,8 @@
 
     → KEY: unattended mode shows nothing: messages go to stderr, a question takes its default, and every
       default is chosen so a test can't loop: "Close Obsidian?" answers Cancel, a missing link is an error.
+      The plugins box stays unticked unless OXIDIAN_SETUP_TRUST_PLUGINS=1; the newcomer's questions are
+      skipped unless a test gives answers (`unattended_answers`).
     → KEY: the sentences the person must read (the server's caption, what setup will do, what to choose in
       Obsidian, why Obsidian must close) are the constants and functions below, used by both the window
       (screens.rs) and the unattended log, so the two can't drift apart.
@@ -19,6 +21,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::failure::{Result, fail};
+use crate::join_choices::{Answers, Mode, QUIET_DAYS_DEFAULT, Questions};
 
 /** @description A bidirectional override, isolate or mark: it can reorder the text around it. */
 pub fn is_bidi_control(c: char) -> bool {
@@ -92,15 +95,19 @@ pub struct Offer {
     pub folder: PathBuf,
     /** The offer as one plain text, server first (what unattended mode logs). */
     pub plain: String,
+    /** The box "turn on this vault's plugins" is ticked (unticked at first; kept when the folder changes). */
+    pub trust: bool,
+    /** Questions follow (the newcomer's name, the folders): the button says Continue, not Set up. */
+    pub more: bool,
 }
 
 /** The answer to the first question. */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
-    /** Set up, into the offered folder. */
-    SetUp,
-    /** Put the vault under this folder instead; the flow offers again with a free folder there. */
-    Elsewhere(PathBuf),
+    /** Set up, into the offered folder. `trust`: turn on the vault's plugins (the box was ticked). */
+    SetUp { trust: bool },
+    /** Put the vault under this folder instead; the flow offers again with a free folder there, and the box as it was. */
+    Elsewhere { folder: PathBuf, trust: bool },
     Cancel,
 }
 
@@ -115,6 +122,10 @@ pub struct Finished {
     pub unlisted: Option<String>,
     /** Why this computer's Obsidian may be too old, when setup couldn't check or update it (`obsidian_text`). */
     pub old_obsidian: Option<String>,
+    /** Setup turned on the vault's plugins (the box was ticked, and it worked): Obsidian won't ask. */
+    pub plugins_on: bool,
+    /** Why setup couldn't turn them on, when the box was ticked and it failed (Obsidian then asks, as before). */
+    pub trust_failed: Option<String>,
 }
 
 /** The caption over the server's address, the one line the server can't word. */
@@ -126,6 +137,12 @@ pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't h
 pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";
 pub const TRUST_CHOICE: &str = "Trust author and enable plugins";
 pub const TRUST_WHY: &str = "That turns on Oxidian, which then joins the vault by itself.";
+/** The finish screen's note instead of the three above, once setup turned the plugins on itself. */
+pub const PLUGINS_ON: &str = "The vault's plugins are on, so Obsidian won't ask about them: Oxidian joins the vault by itself when Obsidian opens.";
+
+/** The first screen's box, and the note under it (both from the person who knows plugin_trust.rs). */
+pub const TRUST_BOX: &str = "Turn on this vault's plugins, so Obsidian doesn't ask whether to trust them";
+pub const TRUST_NOTE: &str = "The vault comes from the person who invited you and includes Oxidian.";
 
 /** Why setup waits for Obsidian to close, and what to do. */
 pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one), or choose Close Obsidian.";
@@ -159,16 +176,22 @@ pub fn close_obsidian_why(updating: bool) -> &'static str {
 impl Finished {
     /** @description The finish screen's words as one plain text (what unattended mode logs). */
     pub fn plain(&self) -> String {
-        let trust = format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}");
+        let trust = if self.plugins_on { PLUGINS_ON.to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}") };
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        let warnings = [self.unlisted_text(), self.obsidian_text()];
+        let warnings = [self.unlisted_text(), self.obsidian_text(), self.trust_failed_text()];
         let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(warnings.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
         parts.join("\n\n")
     }
 
     /** @description Whether the finish screen carries a warning (unattended mode logs it as one). */
     pub fn warns(&self) -> bool {
-        self.unlisted.is_some() || self.old_obsidian.is_some()
+        self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some()
+    }
+
+    /** @description Why the ticked box didn't turn the plugins on, and that Obsidian asks instead; None otherwise. */
+    pub fn trust_failed_text(&self) -> Option<String> {
+        let why = self.trust_failed.as_ref()?;
+        Some(format!("Setup couldn't turn on the vault's plugins itself, so Obsidian will ask. {why}"))
     }
 
     /** @description "«Family» is in this folder:", the line over the vault's folder. */
@@ -207,6 +230,13 @@ pub trait Ui: Sync {
 
     /** @description The first question: join this vault, into this folder? */
     fn welcome(&self, offer: &Offer) -> Choice;
+
+    /**
+     * @description The newcomer's questions (their name, this computer's name, the folders), after the first one.
+     * @returns the answers; None to ask nothing (unattended without answers to give)
+     * @throws `Failure::Cancelled` when the person cancels
+     */
+    fn questions(&self, questions: &Questions) -> Result<Option<Answers>>;
 
     /** @description A step started, finished, or wasn't needed. */
     fn step(&self, step: Step, state: StepState);
@@ -358,7 +388,16 @@ impl Ui for Unattended {
     fn welcome(&self, offer: &Offer) -> Choice {
         self.log("confirm → OK", &offer.plain);
         self.log("folder", &shown(&offer.folder.display().to_string()));
-        Choice::SetUp
+        let trust = std::env::var_os("OXIDIAN_SETUP_TRUST_PLUGINS").is_some_and(|v| v == "1");
+        self.log("turn on the vault's plugins", if trust { "yes" } else { "no" });
+        Choice::SetUp { trust }
+    }
+
+    fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
+        let answers = unattended_answers(questions, |name| std::env::var(name).ok())?;
+        let names: Vec<String> = questions.folders.iter().map(|f| f.name.clone()).collect();
+        self.log("questions", &format!("person name asked: {}, folders: {names:?} → {answers:?}", questions.ask_person));
+        Ok(answers)
     }
 
     fn step(&self, step: Step, state: StepState) {
@@ -393,6 +432,35 @@ impl Ui for Unattended {
     fn failed(&self, message: &str) {
         self.log("error", message);
     }
+}
+
+/**
+ * @description Unattended answers from the environment, for tests: `OXIDIAN_SETUP_PERSON_NAME`,
+ *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder name → "keep" | "demand" |
+ *   "skip"; a folder not named is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
+ *   nothing is asked, so join.json stays as the server wrote it.
+ * @param var - reads one variable
+ * @throws when OXIDIAN_SETUP_FOLDERS or OXIDIAN_SETUP_QUIET_DAYS can't be read (a broken test, said loudly)
+ */
+fn unattended_answers(questions: &Questions, var: impl Fn(&str) -> Option<String>) -> Result<Option<Answers>> {
+    let (person, device, folders) = (var("OXIDIAN_SETUP_PERSON_NAME"), var("OXIDIAN_SETUP_DEVICE_NAME"), var("OXIDIAN_SETUP_FOLDERS"));
+    if person.is_none() && device.is_none() && folders.is_none() {
+        return Ok(None);
+    }
+    let chosen: std::collections::HashMap<String, String> = match folders {
+        Some(json) => serde_json::from_str(&json).map_err(|e| fail(format!("OXIDIAN_SETUP_FOLDERS isn't a JSON object of folder → mode: {e}")))?,
+        None => Default::default(),
+    };
+    let mut modes = Vec::new();
+    for folder in &questions.folders {
+        let word = chosen.get(&folder.name).map_or("keep", String::as_str);
+        modes.push(Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
+    }
+    let quiet_days = match var("OXIDIAN_SETUP_QUIET_DAYS") {
+        Some(days) => days.parse().map_err(|_| fail(format!("OXIDIAN_SETUP_QUIET_DAYS: {days:?} isn't a number of days")))?,
+        None => QUIET_DAYS_DEFAULT,
+    };
+    Ok(Some(Answers { person_name: person, device_name: device.or_else(|| Some(questions.device_name.clone())), modes, quiet_days }))
 }
 
 /**
@@ -471,7 +539,7 @@ mod tests {
 
     #[test]
     fn the_finish_text_names_the_trust_choice_either_way() {
-        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None };
+        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None };
         assert!(finished.plain().starts_with("\u{ab}Family\u{bb} is in this folder:\nC:\\Docs\\Family\n\n"));
         assert!(finished.plain().contains("\u{ab}Trust author and enable plugins\u{bb}"));
         assert!(!finished.warns() && !finished.plain().contains("obsidian.md"));
@@ -486,5 +554,42 @@ mod tests {
         assert!(finished.warns());
         assert!(plain.contains("Setup couldn't update Obsidian 1.7.6. If Oxidian can't join the vault, install the newest Obsidian from obsidian.md"), "{plain}");
         assert!(plain.ends_with(TRUST_WHY), "the trust choice stays last: {plain}");
+
+        // The box was ticked and setup turned the plugins on: no word of Obsidian's question.
+        finished.old_obsidian = None;
+        finished.plugins_on = true;
+        let on = finished.plain();
+        assert!(!on.contains(TRUST_ASK) && !on.contains(TRUST_CHOICE) && !on.contains(TRUST_WHY), "{on}");
+        assert!(on.ends_with(PLUGINS_ON) && !finished.warns(), "{on}");
+
+        // Ticked, and it failed: Obsidian's question and what to choose in it, with why setup couldn't.
+        finished.plugins_on = false;
+        finished.trust_failed = Some("Obsidian's settings aren't in a shape setup knows, so it left them alone.".into());
+        let failed = finished.plain();
+        assert!(failed.contains("Setup couldn't turn on the vault's plugins itself, so Obsidian will ask. Obsidian's settings aren't"), "{failed}");
+        assert!(failed.ends_with(TRUST_WHY) && finished.warns(), "{failed}");
+    }
+
+    fn asked(person: bool) -> Questions {
+        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
+        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes")] }
+    }
+
+    #[test]
+    fn unattended_asks_nothing_without_answers_and_reads_them_when_given() {
+        let none = |_: &str| None;
+        assert_eq!(unattended_answers(&asked(true), none).unwrap(), None, "no answers given: the step is skipped");
+
+        let env = |name: &str| match name {
+            "OXIDIAN_SETUP_PERSON_NAME" => Some("Basia".to_string()),
+            "OXIDIAN_SETUP_FOLDERS" => Some(r#"{"Archive":"skip"}"#.to_string()),
+            "OXIDIAN_SETUP_QUIET_DAYS" => Some("14".to_string()),
+            _ => None,
+        };
+        let answers = unattended_answers(&asked(true), env).unwrap().unwrap();
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("BASIA-PC".into()), modes: vec![Mode::Skip, Mode::Keep], quiet_days: 14 });
+
+        let bad = |name: &str| (name == "OXIDIAN_SETUP_FOLDERS").then(|| r#"{"Archive":"later"}"#.to_string());
+        assert!(unattended_answers(&asked(false), bad).is_err(), "a mistyped mode fails the test run loudly");
     }
 }

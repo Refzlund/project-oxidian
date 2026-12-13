@@ -457,6 +457,9 @@ mod tests {
         fn welcome(&self, _offer: &Offer) -> Choice {
             unreachable!()
         }
+        fn questions(&self, _questions: &crate::join_choices::Questions) -> Result<Option<crate::join_choices::Answers>> {
+            unreachable!()
+        }
         fn step(&self, _step: Step, _state: StepState) {}
         fn progress(&self) -> &Progress {
             &self.progress

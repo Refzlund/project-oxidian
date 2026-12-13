@@ -15,6 +15,10 @@
 	  reads (src/places.rs): a release list this file serves itself, whose newest Obsidian version each case
 	  picks (`/v/<version>`), or one that answers 503 (`/down`). A dry run downloads nothing, so the list's
 	  GitHub addresses are never fetched.
+	→ KEY: this branch's server has no `/folders` yet, so it answers 404 (an older server: nothing is asked). The
+	  other `/folders` answers come from `standIn`, a server in front of the real one that answers `/folders`
+	  for the codes a case lists in `folderAnswers` and passes everything else through (its Host header too, so
+	  the ready vault's join file names the stand-in, as it would a real server).
 	→ The installed Obsidian is a stand-in that is never run: a text file (its version can't be read, so it
 	  counts as older), or a copy of Windows' whoami.exe, whose version resource (10.0.x) makes a real
 	  "installed" version to compare.
@@ -84,6 +88,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	await world?.stop();
 	releases.stop(true);
+	standIn.stop(true);
 	for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -126,6 +131,21 @@ async function runSetup(box: ReturnType<typeof sandbox>, name: string, env: Reco
 	const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
 	return { exitCode, stderr };
 }
+
+/** What the stand-in answers on `/folders`, by code (a code not listed goes to the real server: 404). */
+const folderAnswers = new Map<string, () => Response>();
+const standIn = Bun.serve({
+	hostname: '127.0.0.1',
+	port: 0,
+	async fetch(request) {
+		const url = new URL(request.url);
+		const folders = /^\/join\/[^/]+\/([^/]+)\/folders$/.exec(url.pathname);
+		const answer = folders && folderAnswers.get(folders[1]);
+		if (answer) return answer();
+		return fetch(`${world.server.url}${url.pathname}${url.search}`, { method: request.method, headers: request.headers });
+	}
+});
+const standInTarget = (code: string) => ({ server: `http://127.0.0.1:${standIn.port}`, vault: world.vault, code });
 
 const target = (code: string) => ({ server: world.server.url, vault: world.vault, code });
 const invite = (vaultName: string) => arthur.engine.api.invite('person', false, undefined, { vaultName });
@@ -276,4 +296,98 @@ describe('the setup program, against a local server', () => {
 		expect(run.stderr).toMatch(/warning: .*Setup couldn't check whether this computer's Obsidian [\d.]+ is the newest \(Obsidian's download list \(GitHub\) answered 503\)/);
 		expect(run.stderr).not.toContain('Would download');
 	}, 60_000);
+
+	describe("the newcomer's questions (`/folders`)", () => {
+		const folders = { folders: [{ name: 'Archive', files: 12, bytes: 3400000 }, { name: 'Notes', files: 2, bytes: 0 }, { name: 'Photos', files: 40, bytes: 99000000 }] };
+		const answers = {
+			OXIDIAN_SETUP_PERSON_NAME: ' Basia ',
+			OXIDIAN_SETUP_DEVICE_NAME: 'BASIA-LAPTOP',
+			OXIDIAN_SETUP_FOLDERS: JSON.stringify({ Archive: 'skip', Photos: 'demand' }),
+			OXIDIAN_SETUP_QUIET_DAYS: '14'
+		};
+		const joinFile = async (box: ReturnType<typeof sandbox>, folder: string) => (await Bun.file(box.at('Documents', folder, JOIN_FILE)).json()) as JoinFile;
+
+		test('200: the answers are written into the join file, and the ticked box turns the plugins on before Obsidian starts', async () => {
+			const code = await invite('Answered');
+			folderAnswers.set(code, () => Response.json(folders));
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const run = await runSetup(box, installerFileName(standInTarget(code)), { ...answers, OXIDIAN_SETUP_TRUST_PLUGINS: '1' });
+			expect(run.exitCode).toBe(0);
+			expect(await joinFile(box, 'Answered')).toEqual({
+				...standInTarget(code),
+				vaultName: 'Answered',
+				personName: 'Basia',
+				deviceName: 'BASIA-LAPTOP',
+				folders: [
+					{ path: 'Archive', mode: 'skip' },
+					{ path: 'Notes', mode: 'keep' },
+					{ path: 'Photos', mode: 'demand' }
+				],
+				quietDays: 14
+			});
+			// The plugins: Obsidian had never run in the sandbox, so setup made its localStorage, before the start.
+			expect(await Bun.file(box.at('AppData', 'Roaming', 'obsidian', 'Local Storage', 'leveldb', 'CURRENT')).exists()).toBe(true);
+			const turnedOn = run.stderr.indexOf('plugins=on (Created');
+			expect(turnedOn).toBeGreaterThan(-1);
+			expect(run.stderr.indexOf('dry run: would start')).toBeGreaterThan(turnedOn);
+			expect(run.stderr).not.toContain('Trust author and enable plugins');
+			// Setup still only looked at the code.
+			expect(await peek(code)).toBe(200);
+		}, 60_000);
+
+		test('200 with no answers given (and the box unticked): nothing is asked, and the join file and settings stay as they were', async () => {
+			const code = await invite('Unanswered');
+			folderAnswers.set(code, () => Response.json(folders));
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const run = await runSetup(box, installerFileName(standInTarget(code)));
+			expect(run.exitCode).toBe(0);
+			expect(await joinFile(box, 'Unanswered')).toEqual({ ...standInTarget(code), vaultName: 'Unanswered' });
+			expect(await Bun.file(box.at('AppData', 'Roaming', 'obsidian', 'Local Storage', 'leveldb', 'CURRENT')).exists()).toBe(false);
+			expect(run.stderr).toContain('plugins=not asked');
+			expect(run.stderr).toContain('Trust author and enable plugins');
+		}, 60_000);
+
+		test("plugin-too-old: the vault's Oxidian would ignore the answers, so none are written", async () => {
+			const code = await invite('TooOld');
+			folderAnswers.set(code, () => Response.json({ error: 'plugin-too-old' }, { status: 409 }));
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const run = await runSetup(box, installerFileName(standInTarget(code)), answers);
+			expect(run.exitCode).toBe(0);
+			expect(run.stderr).not.toContain('questions:');
+			expect(await joinFile(box, 'TooOld')).toEqual({ ...standInTarget(code), vaultName: 'TooOld' });
+		}, 60_000);
+
+		test("forbidden (a device code for someone else's device): the device name only, no folders", async () => {
+			const code = await arthur.engine.api.invite('device', false, undefined, { vaultName: 'Forbidden' });
+			folderAnswers.set(code, () => Response.json({ error: 'forbidden' }, { status: 403 }));
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const run = await runSetup(box, installerFileName(standInTarget(code)), answers);
+			expect(run.exitCode).toBe(0);
+			expect(await joinFile(box, 'Forbidden')).toEqual({ ...standInTarget(code), vaultName: 'Forbidden', deviceName: 'BASIA-LAPTOP' });
+		}, 60_000);
+
+		test('404 (a server older than the step): nothing is asked, even with answers to give', async () => {
+			const code = await invite('Older server');
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const run = await runSetup(box, installerFileName(target(code)), answers);
+			expect(run.exitCode).toBe(0);
+			expect(await joinFile(box, 'Older server')).toEqual({ ...target(code), vaultName: 'Older server' });
+		}, 60_000);
+
+		test('invite-used on `/folders`: setup stops before anything is written', async () => {
+			const code = await invite('Used meanwhile');
+			folderAnswers.set(code, () => Response.json({ error: 'invite-used' }, { status: 409 }));
+			const box = sandbox({ obsidian: true });
+			await prepare(box);
+			const run = await runSetup(box, installerFileName(standInTarget(code)), answers);
+			expect(run.exitCode).toBe(1);
+			expect(run.stderr).toContain('used or has expired');
+			expect(await Bun.file(box.at('Documents', 'Used meanwhile', JOIN_FILE)).exists()).toBe(false);
+		}, 60_000);
+	});
 });

@@ -35,7 +35,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
+    CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FF_SWISS, GetMonitorInfoW, GetSysColor, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromPoint, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow, SRCCOPY, SelectObject, SetBkColor, SetBkMode,
     SetDIBitsToDevice, SetTextColor, TRANSPARENT, VARIABLE_PITCH,
@@ -44,14 +44,17 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_EDITCONTROL, SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETMARGINS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, LoadIconWithScaleDown, ODS_DISABLED, ODS_FOCUS,
-    ODS_NOFOCUSRECT, ODS_SELECTED, SetWindowTheme, WM_MOUSELEAVE,
+    BST_CHECKED, CDDS_PREPAINT, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDRF_DODEFAULT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETMARGINS, ICC_STANDARD_CLASSES,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx, LoadIconWithScaleDown, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    SetWindowTheme, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, BS_OWNERDRAW, CW_USEDEFAULT, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, ES_AUTOVSCROLL,
+    BM_CLICK, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_MULTILINE, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL, CB_SETITEMHEIGHT,
+    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SHOWDROPDOWN, CBN_CLOSEUP, CBN_SELCHANGE, WM_KILLFOCUS, WM_SETFOCUS, CBS_DROPDOWNLIST, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_NOTIFY, CW_USEDEFAULT, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, GetClientRect, GetCursorPos, GetMessageW, GetParent, GetWindowRect, HICON, IDCANCEL, IDOK, IsDialogMessageW,
     IsWindowVisible, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXICON, SM_CXSMICON, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE,
     SWP_NOZORDER, SendMessageW, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP,
@@ -62,7 +65,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::failure::{Failure, Result};
 use crate::paint::{Canvas, Palette, Rect, Rgb, blend};
-use crate::screens::{self, Action, Decision, Fit, Font, Ink, Label, Measure, Screen, Shape, Stripe, Surface, View};
+use crate::join_choices::{Answers, Mode, QUIET_DAYS_DEFAULT, Questions};
+use crate::screens::{self, Action, Decision, Field, Fit, FolderRow, FoldersForm, Font, Ink, Input, InputKind, Label, Measure, NamesForm, Piece, Screen, Shape, Stripe, Surface, Value, View};
 use crate::ui::{Choice, CloseAnswer, Finished, Offer, Progress, Step, StepState, Ui};
 use crate::win::wide;
 
@@ -72,6 +76,8 @@ const CLASS: &str = "OxidianSetupWindow";
 const ICON: u16 = 1;
 /** "The inbox has updates": a wake-up with no payload; the updates themselves wait in `Inbox`. */
 const WM_UPDATE: u32 = WM_APP + 1;
+/** "Lay the screen out again" (a choice changed what it shows), posted so no control is destroyed inside its own notification. */
+const WM_RELAYOUT: u32 = WM_APP + 2;
 
 /** Updates from the flow's thread, in order, until the window takes them. */
 type Inbox = Arc<Mutex<VecDeque<Update>>>;
@@ -97,6 +103,8 @@ struct Reply {
     action: Action,
     /** The folder picked with Change…. */
     folder: Option<PathBuf>,
+    /** The screen as answered: what its inputs held (the box's tick, the names, the folders' choices). */
+    screen: Option<Screen>,
 }
 
 /*
@@ -184,11 +192,35 @@ impl Ui for Shell {
     }
 
     fn welcome(&self, offer: &Offer) -> Choice {
-        match self.ask(Screen::Welcome(offer.clone())) {
-            Some(Reply { action: Action::SetUp, .. }) => Choice::SetUp,
-            Some(Reply { action: Action::Change, folder: Some(folder), .. }) => Choice::Elsewhere(folder),
+        let reply = self.ask(Screen::Welcome(offer.clone()));
+        let trust = match reply.as_ref().and_then(|reply| reply.screen.as_ref()) {
+            Some(Screen::Welcome(answered)) => answered.trust,
+            _ => offer.trust,
+        };
+        match reply {
+            Some(Reply { action: Action::SetUp, .. }) => Choice::SetUp { trust },
+            Some(Reply { action: Action::Change, folder: Some(folder), .. }) => Choice::Elsewhere { folder, trust },
             _ => Choice::Cancel,
         }
+    }
+
+    fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
+        let more = !questions.folders.is_empty();
+        let names = NamesForm { vault: questions.vault.clone(), ask_person: questions.ask_person, person: String::new(), device: questions.device_name.clone(), missing: false, more };
+        let Some(Reply { action: Action::Continue | Action::SetUp, screen: Some(Screen::Names(names)), .. }) = self.ask(Screen::Names(names)) else {
+            return Err(Failure::Cancelled);
+        };
+        let mut answers = Answers { person_name: questions.ask_person.then(|| names.person.clone()), device_name: Some(names.device), modes: Vec::new(), quiet_days: QUIET_DAYS_DEFAULT };
+        if more {
+            let rows = questions.folders.iter().map(|f| FolderRow { name: f.name.clone(), files: f.files, bytes: f.bytes, mode: Mode::Keep }).collect();
+            let form = FoldersForm { vault: questions.vault.clone(), rows, quiet_days: QUIET_DAYS_DEFAULT, page: 0 };
+            let Some(Reply { action: Action::SetUp, screen: Some(Screen::Folders(form)), .. }) = self.ask(Screen::Folders(form)) else {
+                return Err(Failure::Cancelled);
+            };
+            answers.modes = form.rows.iter().map(|row| row.mode).collect();
+            answers.quiet_days = form.quiet_days;
+        }
+        Ok(Some(answers))
     }
 
     fn step(&self, step: Step, state: StepState) {
@@ -270,7 +302,7 @@ pub fn pump() {
     // SAFETY: a standard message loop over a zeroed MSG.
     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
         let Some(main) = with(|state| state.hwnd) else { break };
-        if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) {
+        if message.message == WM_KEYDOWN && (message.hwnd == main || unsafe { GetParent(message.hwnd) } == main) && !list_is_open(message.hwnd) {
             let key = message.wParam as u16;
             if key == VK_RETURN || key == VK_ESCAPE {
                 // Bit 30: the key was already down. A held key acts once, on its first press: a long Enter on
@@ -292,6 +324,22 @@ pub fn pump() {
     }
 }
 
+/// Whether `hwnd` is one of our drop-down lists with its list open: Enter and Esc then close the list (as
+/// Windows does), never answer the screen.
+fn list_is_open(hwnd: HWND) -> bool {
+    // SAFETY: our own combo box.
+    matches!(input_of(hwnd), Some((_, InputClass::Choice))) && unsafe { SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) } != 0
+}
+
+/// The field and class of our input `hwnd`, or None when it is no input of ours.
+fn input_of(hwnd: HWND) -> Option<(Field, InputClass)> {
+    with(|state| match state.control(hwnd) {
+        Some(Control::Input { field, class, .. }) => Some((*field, *class)),
+        _ => None,
+    })
+    .flatten()
+}
+
 /*
     ──────────────────────────────
         The window's side: State
@@ -302,14 +350,37 @@ pub fn pump() {
 enum Control {
     Label { hwnd: HWND, ink: Ink, surface: Surface, live: bool },
     Button { hwnd: HWND, action: Action, label: String, primary: bool, surface: Surface },
+    /** An input; `label` is a checkbox's words (drawn by `draw_check`). */
+    Input { hwnd: HWND, field: Field, class: InputClass, surface: Surface, label: String },
+}
+
+/** Which Windows control an input is. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputClass {
+    /** An edit box. */
+    Text,
+    /** A drop-down list combo box. */
+    Choice,
+    /** A checkbox (a real one, so screen readers hear one; painted through custom draw). */
+    Check,
 }
 
 impl Control {
     fn hwnd(&self) -> HWND {
         match self {
-            Control::Label { hwnd, .. } | Control::Button { hwnd, .. } => *hwnd,
+            Control::Label { hwnd, .. } | Control::Button { hwnd, .. } | Control::Input { hwnd, .. } => *hwnd,
         }
     }
+}
+
+/** Which control gets the keyboard focus after the controls are made again. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /** The screen's own start (`View::first_field`, else its primary button, else none). */
+    Initial,
+    Field(Field),
+    /** Whichever input had it before (a rebuild for a new DPI or look); else as `Initial`. */
+    Keep,
 }
 
 /** The look in use: colours, and whether the title bar is dark. */
@@ -348,6 +419,8 @@ struct State {
     shown_cancellable: Option<bool>,
     /** The folder picker is open: the window waits for it. */
     picking: bool,
+    /** A relayout is posted (`WM_RELAYOUT`): the input to keep the focus on. */
+    relayout: Option<Field>,
     started: Instant,
     progress: Arc<Progress>,
     replies: Sender<Reply>,
@@ -606,11 +679,12 @@ fn open(replies: Sender<Reply>, inbox: Inbox, progress: Arc<Progress>, forced: O
         answered: false,
         vault: String::new(),
         steps: [StepState::Done, StepState::Waiting, StepState::Waiting, StepState::Waiting],
-        view: View { labels: Vec::new(), buttons: Vec::new(), shapes: Vec::new(), primary: None, escape: None, height: 0 },
+        view: View { labels: Vec::new(), buttons: Vec::new(), inputs: Vec::new(), first_field: None, shapes: Vec::new(), primary: None, escape: None, height: 0 },
         controls: Vec::new(),
         shown_text: u32::MAX,
         shown_cancellable: None,
         picking: false,
+        relayout: None,
         started: Instant::now(),
         progress,
         replies,
@@ -688,7 +762,7 @@ pub fn apply(update: Update) {
         }
     });
     match rebuild {
-        Some(true) => rebuild_controls(hwnd),
+        Some(true) => rebuild_controls(hwnd, Focus::Initial),
         // SAFETY: our own window; WM_DESTROY ends the message loop.
         Some(false) => unsafe {
             DestroyWindow(hwnd);
@@ -697,8 +771,10 @@ pub fn apply(update: Update) {
     }
 }
 
-/// Replaces the controls with the current screen's, resizes and shows the window, and focuses the primary button.
-fn rebuild_controls(hwnd: HWND) {
+/// Replaces the controls with the current screen's, resizes and shows the window, and puts the focus where
+/// `focus` says.
+fn rebuild_controls(hwnd: HWND, focus: Focus) {
+    let focus = if focus == Focus::Keep { focused_field().map_or(Focus::Initial, Focus::Field) } else { focus };
     let Some((old, view)) = with(|state| {
         let screen = state.screen.clone()?;
         let view = screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts });
@@ -715,7 +791,7 @@ fn rebuild_controls(hwnd: HWND) {
         // SAFETY: our own child controls.
         unsafe { DestroyWindow(control.hwnd()) };
     }
-    let (controls, focus) = create_controls(hwnd, &view);
+    let (controls, focus) = create_controls(hwnd, &view, focus);
     let (dpi, width) = with(|state| {
         state.controls = controls;
         (state.dpi, state.px(screens::WIDTH))
@@ -736,41 +812,195 @@ fn rebuild_controls(hwnd: HWND) {
     crate::shots::screen_shown(hwnd);
 }
 
+/** The input that has the keyboard focus now, if one has. */
+fn focused_field() -> Option<Field> {
+    // SAFETY: a plain read of this thread's focus.
+    let focus = unsafe { GetFocus() };
+    with(|state| match state.control(focus) {
+        Some(Control::Input { field, .. }) => Some(*field),
+        _ => None,
+    })
+    .flatten()
+}
+
 /**
- * @description Creates `view`'s labels and buttons in `parent` (buttons last, in Tab order), with their fonts.
- * @returns the controls, and what takes the keyboard focus: the primary button, or `parent` itself on a
- *   screen without one (see `screens::initial_focus`), so Enter there can never reach Cancel
+ * @description Creates `view`'s labels, buttons and inputs in `parent`, top to bottom (`screens::creation_order`:
+ *   the Tab order), with their fonts.
+ * @param focus - where the focus goes; `Focus::Initial`: the screen's first input, else its primary button
+ * @returns the controls, and what takes the keyboard focus: that, or `parent` itself on a screen with neither
+ *   (see `screens::initial_focus`), so Enter there can never reach Cancel
  */
-fn create_controls(parent: HWND, view: &View) -> (Vec<Control>, HWND) {
+fn create_controls(parent: HWND, view: &View, focus: Focus) -> (Vec<Control>, HWND) {
+    let Some((fonts, scale)) = with(|state| (state.fonts.clone(), state.scale())) else { return (Vec::new(), parent) };
+    let font_of = |font: Font| fonts.iter().find(|(f, _)| *f == font).map_or(null_mut(), |(_, handle)| *handle);
     let mut controls = Vec::new();
-    for label in &view.labels {
+    for piece in screens::creation_order(view) {
         let id = FIRST_ID + controls.len();
-        controls.push(Control::Label { hwnd: create_label(parent, label, id), ink: label.ink, surface: label.surface, live: label.live });
-    }
-    for button in &view.buttons {
-        let id = FIRST_ID + controls.len();
-        let child = create_child(parent, "BUTTON", &button.label, WS_TABSTOP | BS_OWNERDRAW as u32, button.rect, id);
-        // SAFETY: a subclass of our own button, removed when it is destroyed.
-        unsafe { SetWindowSubclass(child, Some(button_proc), 1, 0) };
-        controls.push(Control::Button { hwnd: child, action: button.action, label: button.label.clone(), primary: button.primary, surface: button.surface });
+        let (control, font) = match piece {
+            Piece::Label(index) => {
+                let label = &view.labels[index];
+                (Control::Label { hwnd: create_label(parent, label, id), ink: label.ink, surface: label.surface, live: label.live }, label.font)
+            }
+            Piece::Button(index) => {
+                let button = &view.buttons[index];
+                let child = create_child(parent, "BUTTON", &button.label, WS_TABSTOP | BS_OWNERDRAW as u32, button.rect, id);
+                // SAFETY: a subclass of our own button, removed when it is destroyed.
+                unsafe { SetWindowSubclass(child, Some(button_proc), 1, 0) };
+                (Control::Button { hwnd: child, action: button.action, label: button.label.clone(), primary: button.primary, surface: button.surface }, Font::Button)
+            }
+            Piece::Input(index) => (create_input(parent, &view.inputs[index], id), Font::Body),
+        };
+        // SAFETY: our own controls and fonts (the fonts outlive them: replaced only after a rebuild).
+        unsafe { SendMessageW(control.hwnd(), WM_SETFONT, font_of(font) as WPARAM, 0) };
+        if let (Control::Input { hwnd, class: InputClass::Choice, .. }, Piece::Input(index)) = (&control, piece) {
+            // The closed list's height follows its item height: make it the height the layout gave it.
+            let height = view.inputs[index].rect.height() - (6.0 * scale).round() as i32;
+            // SAFETY: our own combo box; -1 is its selection field.
+            unsafe { SendMessageW(*hwnd, CB_SETITEMHEIGHT, usize::MAX, height as LPARAM) };
+        }
+        controls.push(control);
     }
 
-    let fonts: Vec<(HWND, HFONT)> = with(|state| {
-        let fonts = view.labels.iter().map(|l| l.font).chain(view.buttons.iter().map(|_| Font::Button)).map(|font| state.font(font)).collect::<Vec<_>>();
-        controls.iter().map(Control::hwnd).zip(fonts).collect()
-    })
-    .unwrap_or_default();
-    for (child, font) in fonts {
-        // SAFETY: our own controls and fonts (the fonts outlive them: replaced only after a rebuild).
-        unsafe { SendMessageW(child, WM_SETFONT, font as WPARAM, 0) };
-    }
-    let focus = screens::initial_focus(view).and_then(|action| {
+    let field = match focus {
+        Focus::Field(field) => Some(field),
+        Focus::Initial | Focus::Keep => view.first_field,
+    };
+    let input = field.and_then(|field| {
         controls.iter().find_map(|control| match control {
-            Control::Button { hwnd, action: a, .. } if *a == action => Some(*hwnd),
+            Control::Input { hwnd, field: f, .. } if *f == field => Some(*hwnd),
             _ => None,
         })
     });
-    (controls, focus.unwrap_or(parent))
+    let button = || {
+        screens::initial_focus(view).and_then(|action| {
+            controls.iter().find_map(|control| match control {
+                Control::Button { hwnd, action: a, .. } if *a == action => Some(*hwnd),
+                _ => None,
+            })
+        })
+    };
+    let focus = input.or_else(button).unwrap_or(parent);
+    (controls, focus)
+}
+
+/// An edit box, a drop-down list or a checkbox for `input`.
+fn create_input(parent: HWND, input: &Input, id: usize) -> Control {
+    let (child, class, label) = match &input.kind {
+        InputKind::Text { text, limit } => {
+            let child = create_child(parent, "EDIT", text, WS_TABSTOP | ES_AUTOHSCROLL as u32, input.rect, id);
+            // SAFETY: our own edit box.
+            unsafe {
+                SendMessageW(child, EM_LIMITTEXT, *limit, 0);
+                SendMessageW(child, EM_SETMARGINS, 3, 0);
+            }
+            (child, InputClass::Text, String::new())
+        }
+        InputKind::Choice { options, chosen } => {
+            // A combo box's own height includes its list when it drops down.
+            let list = Rect { bottom: input.rect.bottom + (options.len() as i32 + 1) * input.rect.height(), ..input.rect };
+            let child = create_child(parent, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32, list, id);
+            for option in options {
+                let option = wide(option);
+                // SAFETY: our own combo box copies the NUL-terminated string.
+                unsafe { SendMessageW(child, CB_ADDSTRING, 0, option.as_ptr() as LPARAM) };
+            }
+            // SAFETY: our own combo box; the subclass paints its closed field (`paint_list`) and is removed
+            // when it is destroyed.
+            unsafe {
+                SendMessageW(child, CB_SETCURSEL, *chosen, 0);
+                SetWindowSubclass(child, Some(list_proc), 2, 0);
+            }
+            (child, InputClass::Choice, String::new())
+        }
+        InputKind::Check { label, checked } => {
+            let child = create_child(parent, "BUTTON", label, WS_TABSTOP | (BS_AUTOCHECKBOX | BS_MULTILINE) as u32, input.rect, id);
+            // SAFETY: our own checkbox.
+            unsafe { SendMessageW(child, BM_SETCHECK, if *checked { BST_CHECKED as usize } else { 0 }, 0) };
+            (child, InputClass::Check, label.clone())
+        }
+    };
+    Control::Input { hwnd: child, field: input.field, class, surface: input.surface, label }
+}
+
+/// What an input holds now.
+fn read_input(hwnd: HWND, class: InputClass) -> Value {
+    // SAFETY: plain reads of our own controls; the buffer is as long as the text plus its NUL.
+    unsafe {
+        match class {
+            InputClass::Text => {
+                let mut buffer = vec![0u16; GetWindowTextLengthW(hwnd).max(0) as usize + 1];
+                let read = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32).max(0) as usize;
+                Value::Text(String::from_utf16_lossy(&buffer[..read]))
+            }
+            InputClass::Choice => Value::Chosen(SendMessageW(hwnd, CB_GETCURSEL, 0, 0).max(0) as usize),
+            InputClass::Check => Value::Checked(SendMessageW(hwnd, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED),
+        }
+    }
+}
+
+/// Reads every input back into the screen on show (`screens::set_value`), so an answer, a new page or a
+/// rebuild carries what the person typed and chose.
+fn sync_inputs() {
+    let Some(inputs) = with(|state| {
+        state
+            .controls
+            .iter()
+            .filter_map(|control| match control {
+                Control::Input { hwnd, field, class, .. } => Some((*hwnd, *field, *class)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    // Read with no borrow held (see the header's GOTCHA), then put in.
+    let values: Vec<(Field, Value)> = inputs.into_iter().map(|(hwnd, field, class)| (field, read_input(hwnd, class))).collect();
+    with(|state| {
+        if let Some(screen) = &mut state.screen {
+            for (field, value) in values {
+                screens::set_value(screen, field, value);
+            }
+        }
+    });
+}
+
+/// An input told the window something: a choice changed (which may show or hide the quiet period), a box was
+/// ticked, or a text box gained or lost the focus (its frame shows it).
+fn input_changed(hwnd: HWND, control: HWND, field: Field, class: InputClass, code: u32) {
+    match (class, code) {
+        (InputClass::Choice, CBN_SELCHANGE | CBN_CLOSEUP) => {
+            // SAFETY: our own combo box: its field shows the new state.
+            unsafe { InvalidateRect(control, null(), 0) };
+            // While the list is open, its selection moves with the arrow keys: wait until it closes.
+            // SAFETY: our own combo box.
+            if unsafe { SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) } != 0 {
+                return;
+            }
+            let asks = || with(|state| matches!(&state.screen, Some(Screen::Folders(form)) if form.asks_quiet_days()));
+            let before = asks();
+            sync_inputs();
+            if asks() != before && with(|state| state.relayout.replace(field).is_none()) == Some(true) {
+                // SAFETY: a payload-free message to our own window.
+                unsafe { PostMessageW(hwnd, WM_RELAYOUT, 0, 0) };
+            }
+        }
+        (InputClass::Check, 0) => sync_inputs(),
+        (InputClass::Text, EN_SETFOCUS | EN_KILLFOCUS) => {
+            let frame = with(|state| {
+                state.view.shapes.iter().find_map(|shape| match shape {
+                    Shape::Field { rect, field: f } if *f == field => Some(*rect),
+                    _ => None,
+                })
+            })
+            .flatten();
+            if let Some(rect) = frame {
+                let rect = RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+                // SAFETY: our own window.
+                unsafe { InvalidateRect(hwnd, &rect, 0) };
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Shows the window in front: the person just started setup and is waiting for it.
@@ -948,12 +1178,13 @@ enum Outcome {
     Nothing,
     Reply(Reply),
     Pick { ask: u32, start: PathBuf, vault: String },
-    Rebuild,
+    Rebuild(Focus),
     Close,
 }
 
 /// Carries out `action` on the current screen.
 fn act(hwnd: HWND, action: Action) {
+    sync_inputs();
     let outcome = with(|state| {
         if state.picking || state.exit.is_some() {
             return Outcome::Nothing;
@@ -970,7 +1201,7 @@ fn act(hwnd: HWND, action: Action) {
             Decision::RequestCancel => match screen {
                 Screen::Working { cancelling, .. } if state.progress.request_cancel() => {
                     *cancelling = true;
-                    Outcome::Rebuild
+                    Outcome::Rebuild(Focus::Initial)
                 }
                 _ => Outcome::Nothing,
             },
@@ -982,9 +1213,23 @@ fn act(hwnd: HWND, action: Action) {
                 }
                 _ => Outcome::Nothing,
             },
+            Decision::Remind => match screen {
+                Screen::Names(form) => {
+                    form.missing = true;
+                    Outcome::Rebuild(Focus::Field(Field::PersonName))
+                }
+                _ => Outcome::Nothing,
+            },
+            Decision::Turn(later) => match screen {
+                Screen::Folders(form) => {
+                    form.page = if later { (form.page + 1).min(form.pages() - 1) } else { form.page.saturating_sub(1) };
+                    Outcome::Rebuild(Focus::Field(Field::Folder(form.page * screens::FOLDERS_PER_PAGE)))
+                }
+                _ => Outcome::Nothing,
+            },
             Decision::Answer => {
                 state.answered = true;
-                Outcome::Reply(Reply { ask: state.ask, action, folder: None })
+                Outcome::Reply(Reply { ask: state.ask, action, folder: None, screen: Some(screen.clone()) })
             }
         }
     })
@@ -993,7 +1238,7 @@ fn act(hwnd: HWND, action: Action) {
     match outcome {
         Outcome::Nothing => {}
         Outcome::Reply(reply) => send(reply),
-        Outcome::Rebuild => rebuild_controls(hwnd),
+        Outcome::Rebuild(focus) => rebuild_controls(hwnd, focus),
         // SAFETY: our own window.
         Outcome::Close => unsafe {
             DestroyWindow(hwnd);
@@ -1006,10 +1251,10 @@ fn act(hwnd: HWND, action: Action) {
                 if current && picked.is_some() {
                     state.answered = true;
                 }
-                current
+                current.then(|| state.screen.clone())
             });
-            if let (Some(true), Some(folder)) = (answer, picked) {
-                send(Reply { ask, action: Action::Change, folder: Some(folder) });
+            if let (Some(Some(screen)), Some(folder)) = (answer, picked) {
+                send(Reply { ask, action: Action::Change, folder: Some(folder), screen });
             }
         }
     }
@@ -1064,8 +1309,15 @@ fn paint(hwnd: HWND) {
         let mut canvas = Canvas::new(area.width(), area.height(), state.theme.palette.window);
         let marquee_only = matches!(state.screen, Some(Screen::Checking { .. }));
         let fraction = if marquee_only { None } else { state.progress.fraction() };
+        // SAFETY: a plain read of this thread's focus.
+        let focus = unsafe { GetFocus() };
+        let focused = match state.control(focus) {
+            Some(Control::Input { field, .. }) => Some(*field),
+            _ => None,
+        };
+        let look = Look { palette: &state.theme.palette, scale: state.scale(), seconds: state.started.elapsed().as_secs_f32(), fraction, focused };
         for shape in &state.view.shapes {
-            draw_shape(&mut canvas, shape, area, &state.theme.palette, state.scale(), state.started.elapsed().as_secs_f32(), fraction);
+            draw_shape(&mut canvas, shape, area, &look);
         }
         let logo = state.view.shapes.iter().find_map(|shape| if let Shape::Logo(rect) = shape { Some(*rect) } else { None });
         unsafe {
@@ -1104,8 +1356,21 @@ unsafe fn blit(dc: HDC, canvas: &Canvas, x: i32, y: i32) {
     }
 }
 
+/** What the shapes are drawn with: the colours and scale, the animations' clock, and the moment's state. */
+struct Look<'a> {
+    palette: &'a Palette,
+    scale: f32,
+    /** Seconds since the window opened (the spinner and the busy bar move by it). */
+    seconds: f32,
+    /** The running step's measure, or None for a busy bar. */
+    fraction: Option<f64>,
+    /** The input with the keyboard focus (its text box's frame shows it). */
+    focused: Option<Field>,
+}
+
 /// Draws one shape, shifted so `area`'s corner is the canvas's (0, 0).
-fn draw_shape(canvas: &mut Canvas, shape: &Shape, area: Rect, palette: &Palette, scale: f32, seconds: f32, fraction: Option<f64>) {
+fn draw_shape(canvas: &mut Canvas, shape: &Shape, area: Rect, look: &Look) {
+    let (palette, scale, seconds, fraction) = (look.palette, look.scale, look.seconds, look.fraction);
     let shift = |rect: Rect| Rect { left: rect.left - area.left, top: rect.top - area.top, right: rect.right - area.left, bottom: rect.bottom - area.top };
     let surface = |surface: Surface| match surface {
         Surface::Window => palette.window,
@@ -1133,6 +1398,16 @@ fn draw_shape(canvas: &mut Canvas, shape: &Shape, area: Rect, palette: &Palette,
             canvas.fill(Rect { bottom: rect.top + scale.max(1.0).round() as i32, ..rect }, palette.footer_edge);
         }
         Shape::Logo(_) => {}
+        Shape::Field { rect, field } => {
+            let rect = shift(*rect);
+            let radius = 6.0 * scale;
+            canvas.round_rect(rect, radius, palette.card);
+            if look.focused == Some(*field) {
+                canvas.round_rect_edge(rect, radius, (2.0 * scale).round(), palette.accent);
+            } else {
+                canvas.round_rect_edge(rect, radius, scale.max(1.0).round(), palette.button_edge);
+            }
+        }
         Shape::Mark { rect, state } => {
             let rect = shift(*rect);
             let (cx, cy, radius) = (rect.left as f32 + rect.width() as f32 / 2.0, rect.top as f32 + rect.height() as f32 / 2.0, rect.width() as f32 / 2.0);
@@ -1221,11 +1496,148 @@ fn draw_button(item: &DRAWITEMSTRUCT) {
     }
 }
 
+/// Draws a checkbox (custom draw over a real one): its box, ticked or not, its focus ring, and its words.
+fn draw_check(draw: &NMCUSTOMDRAW) {
+    let Some(Some((label, surface, palette, scale, font))) = with(|state| {
+        let Some(Control::Input { label, surface, .. }) = state.control(draw.hdr.hwndFrom) else { return None };
+        Some((label.clone(), state.surface(*surface), state.theme.palette.clone(), state.scale(), state.font(Font::Body)))
+    }) else {
+        return;
+    };
+    // SAFETY: our own checkbox.
+    let checked = unsafe { SendMessageW(draw.hdr.hwndFrom, BM_GETCHECK, 0, 0) } as u32 == BST_CHECKED;
+    let (hot, focused, pressed) = (draw.uItemState & CDIS_HOT != 0, draw.uItemState & CDIS_FOCUS != 0, draw.uItemState & CDIS_SELECTED != 0);
+    let (width, height) = (draw.rc.right - draw.rc.left, draw.rc.bottom - draw.rc.top);
+    let mut canvas = Canvas::new(width, height, surface);
+
+    let size = (screens::CHECK_BOX * scale).round() as i32;
+    let line = GdiMeasure { fonts: &[(Font::Body, font)] }.size("C:", Font::Body, None).1;
+    let ring = (3.0 * scale).round() as i32;
+    let tick_box = Rect::at(ring, ((line - size) / 2).max(ring), size, size);
+    let radius = 4.0 * scale;
+    if checked {
+        canvas.round_rect(tick_box, radius, if pressed { palette.accent_pressed } else if hot { palette.accent_hover } else { palette.accent });
+        let (x0, y0, d) = (tick_box.left as f32, tick_box.top as f32, size as f32);
+        let points = [(0.24, 0.52), (0.42, 0.70), (0.76, 0.32)].map(|(x, y)| (x0 + x * d, y0 + y * d));
+        canvas.line(points[0], points[1], 2.0 * scale, palette.on_accent);
+        canvas.line(points[1], points[2], 2.0 * scale, palette.on_accent);
+    } else {
+        canvas.round_rect(tick_box, radius, if pressed { palette.button_pressed } else { palette.card });
+        canvas.round_rect_edge(tick_box, radius, scale.max(1.0).round(), if hot { palette.accent } else { palette.button_edge });
+    }
+    if focused {
+        canvas.round_rect_edge(tick_box.inset(-ring), radius + ring as f32, (2.0 * scale).round(), palette.focus);
+    }
+
+    let text: Vec<u16> = label.encode_utf16().collect();
+    let left = ((screens::CHECK_BOX + screens::CHECK_GAP) * scale).round() as i32;
+    let mut text_rect = RECT { left: draw.rc.left + left, top: draw.rc.top, right: draw.rc.right, bottom: draw.rc.bottom };
+    // SAFETY: drawing into the DC Windows handed us for this checkbox, with our own font.
+    unsafe {
+        blit(draw.hdc, &canvas, draw.rc.left, draw.rc.top);
+        let old = SelectObject(draw.hdc, font as HGDIOBJ);
+        SetBkMode(draw.hdc, TRANSPARENT as i32);
+        SetTextColor(draw.hdc, colorref(palette.text));
+        DrawTextW(draw.hdc, text.as_ptr(), text.len() as i32, &mut text_rect, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+        SelectObject(draw.hdc, old);
+    }
+}
+
 /*
     ──────────────────────────────
             Window procedures
     ──────────────────────────────
 */
+
+/// A drop-down list's closed field, painted as the text boxes are (Windows' own combo box stays light in the
+/// dark look): its choice, a chevron, and an accent edge while it has the focus or is open. Its open list is
+/// Windows' own, coloured through WM_CTLCOLORLISTBOX.
+fn paint_list(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: BeginPaint/EndPaint pair on our own combo box; reads of its own text into a buffer sized by it.
+    let (dc, text, focused, open) = unsafe {
+        let dc = BeginPaint(hwnd, &mut ps);
+        GetClientRect(hwnd, &mut client);
+        let chosen = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+        let mut text = vec![0u16; SendMessageW(hwnd, CB_GETLBTEXTLEN, chosen as usize, 0).max(0) as usize + 1];
+        let read = if chosen < 0 { 0 } else { SendMessageW(hwnd, CB_GETLBTEXT, chosen as usize, text.as_mut_ptr() as LPARAM).max(0) as usize };
+        text.truncate(read);
+        (dc, text, GetFocus() == hwnd, SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0)
+    };
+    let hovered = HOVER.with(Cell::get) == hwnd as isize;
+    let look = with(|state| match state.control(hwnd) {
+        Some(Control::Input { surface, .. }) => Some((state.surface(*surface), state.theme.palette.clone(), state.scale(), state.font(Font::Body))),
+        _ => None,
+    })
+    .flatten();
+    if let Some((surface, palette, scale, font)) = look {
+        let rect = Rect { left: 0, top: 0, right: client.right, bottom: client.bottom };
+        let mut canvas = Canvas::new(rect.width().max(1), rect.height().max(1), surface);
+        let radius = 6.0 * scale;
+        canvas.round_rect(rect, radius, if hovered && !open { palette.button_hover } else { palette.card });
+        if focused || open {
+            canvas.round_rect_edge(rect, radius, (2.0 * scale).round(), palette.accent);
+        } else {
+            canvas.round_rect_edge(rect, radius, scale.max(1.0).round(), palette.button_edge);
+        }
+        // A chevron, 10 × 5 DIP, centred in the right 32 DIP.
+        let (cx, cy) = (rect.right as f32 - 16.0 * scale, rect.height() as f32 / 2.0);
+        let (half, drop) = (5.0 * scale, 2.5 * scale);
+        canvas.line((cx - half, cy - drop), (cx, cy + drop), 1.5 * scale, palette.muted);
+        canvas.line((cx, cy + drop), (cx + half, cy - drop), 1.5 * scale, palette.muted);
+        let mut text_rect = RECT { left: (10.0 * scale).round() as i32, top: 0, right: rect.right - (32.0 * scale).round() as i32, bottom: rect.bottom };
+        // SAFETY: drawing into the DC BeginPaint handed us, with our own font.
+        unsafe {
+            blit(dc, &canvas, 0, 0);
+            let old = SelectObject(dc, font as HGDIOBJ);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, colorref(palette.text));
+            DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut text_rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, old);
+        }
+    }
+    // SAFETY: the pair to BeginPaint above.
+    unsafe { EndPaint(hwnd, &ps) };
+}
+
+/// A drop-down list's subclass: paints its closed field (`paint_list`), and repaints it when the focus, the
+/// mouse or its open state changes.
+unsafe extern "system" fn list_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _data: usize) -> LRESULT {
+    match message {
+        WM_PAINT => {
+            paint_list(hwnd);
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        WM_SETFOCUS | WM_KILLFOCUS | CB_SHOWDROPDOWN => {
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return result;
+        }
+        WM_MOUSEMOVE if HOVER.with(Cell::get) != hwnd as isize => {
+            HOVER.with(|hover| hover.set(hwnd as isize));
+            let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            // SAFETY: our own combo box.
+            unsafe {
+                TrackMouseEvent(&mut track);
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        WM_MOUSELEAVE => {
+            HOVER.with(|hover| hover.set(0));
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        WM_NCDESTROY => {
+            if HOVER.with(Cell::get) == hwnd as isize {
+                HOVER.with(|hover| hover.set(0));
+            }
+            unsafe { RemoveWindowSubclass(hwnd, Some(list_proc), id) };
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
 
 /// Tracks the mouse over a button, so it is drawn lighter while hovered.
 unsafe extern "system" fn button_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _data: usize) -> LRESULT {
@@ -1266,6 +1678,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             }
             0
         }
+        WM_RELAYOUT => {
+            if let Some(Some(field)) = with(|state| state.relayout.take()) {
+                rebuild_controls(hwnd, Focus::Field(field));
+            }
+            0
+        }
+        // An input's notification: a choice made, a box ticked, a text box focused.
+        WM_COMMAND if input_of(lparam as HWND).is_some() => {
+            if let Some((field, class)) = input_of(lparam as HWND) {
+                input_changed(hwnd, lparam as HWND, field, class, ((wparam >> 16) & 0xFFFF) as u32);
+            }
+            0
+        }
         // Only clicks (BN_CLICKED, 0): an edit box's or a button's other notifications carry its id too.
         WM_COMMAND if (wparam >> 16) & 0xFFFF != 0 => 0,
         WM_COMMAND => {
@@ -1290,10 +1715,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             }
             0
         }
-        WM_CTLCOLORSTATIC => {
+        // Labels (and the read-only error box), text boxes, and a drop-down list's open list.
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let colors = with(|state| {
                 let (ink, surface) = match state.control(lparam as HWND) {
                     Some(Control::Label { ink, surface, .. }) => (*ink, *surface),
+                    Some(Control::Input { surface, class: InputClass::Text, .. }) => (Ink::Text, *surface),
+                    _ if message == WM_CTLCOLORLISTBOX => (Ink::Text, Surface::Card),
                     _ => (Ink::Text, Surface::Window),
                 };
                 let background = state.surface(surface);
@@ -1311,6 +1739,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                 }
                 None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
             }
+        }
+        WM_NOTIFY => {
+            // SAFETY: WM_NOTIFY's lparam is an NMHDR (here an NMCUSTOMDRAW, by its code) for the message's duration.
+            let header = unsafe { &*(lparam as *const NMHDR) };
+            let check = matches!(input_of(header.hwndFrom), Some((_, InputClass::Check)));
+            if header.code != NM_CUSTOMDRAW || !check {
+                return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            }
+            let draw = unsafe { &*(lparam as *const NMCUSTOMDRAW) };
+            if draw.dwDrawStage != CDDS_PREPAINT {
+                return CDRF_DODEFAULT as LRESULT;
+            }
+            draw_check(draw);
+            CDRF_SKIPDEFAULT as LRESULT
         }
         WM_DRAWITEM => {
             // SAFETY: WM_DRAWITEM's lparam is a DRAWITEMSTRUCT for the message's duration.
@@ -1338,7 +1780,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             let suggested = unsafe { &*(lparam as *const RECT) };
             unsafe { SetWindowPos(hwnd, null_mut(), suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top, SWP_NOZORDER | SWP_NOACTIVATE) };
             set_window_icons(hwnd);
-            rebuild_controls(hwnd);
+            sync_inputs();
+            rebuild_controls(hwnd, Focus::Keep);
             0
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE if message == WM_SYSCOLORCHANGE || theme_changed(wparam, lparam) => {
@@ -1352,7 +1795,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             });
             if let Some(theme) = theme {
                 apply_title_bar(hwnd, &theme);
-                rebuild_controls(hwnd);
+                sync_inputs();
+                rebuild_controls(hwnd, Focus::Keep);
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
@@ -1406,20 +1850,21 @@ mod tests {
 
     /// The controls rebuild_controls makes for `screen` in a window that is never shown (so it takes neither
     /// the screen nor the foreground), and which of them would get the focus.
-    fn focus_on(screen: Screen) -> Option<Action> {
+    fn focus_on(screen: Screen) -> Option<String> {
         let (replies, _) = channel();
         let hwnd = open(replies, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
         let view = with(|state| screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts })).expect("the window's state");
-        let (controls, focus) = create_controls(hwnd, &view);
+        let (controls, focus) = create_controls(hwnd, &view, Focus::Initial);
         assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0, "the test window stays hidden");
-        let action = controls.iter().find_map(|control| match control {
-            Control::Button { hwnd, action, .. } if *hwnd == focus => Some(*action),
+        let target = controls.iter().find_map(|control| match control {
+            Control::Button { hwnd, action, .. } if *hwnd == focus => Some(format!("{action:?}")),
+            Control::Input { hwnd, field, .. } if *hwnd == focus => Some(format!("{field:?}")),
             _ => None,
         });
-        assert!(action.is_some() || focus == hwnd, "the focus goes to a button of this screen or to the window");
+        assert!(target.is_some() || focus == hwnd, "the focus goes to a control of this screen or to the window");
         // SAFETY: our own hidden window (its children go with it).
         unsafe { DestroyWindow(hwnd) };
-        action
+        target
     }
 
     #[test]
@@ -1427,7 +1872,53 @@ mod tests {
         let working = Screen::Working { vault: "V".into(), steps: [StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting], cancelling: false };
         assert_eq!(focus_on(working), None);
         assert_eq!(focus_on(Screen::Checking { server: "https://sync.example.com".into() }), None);
-        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new() };
-        assert_eq!(focus_on(Screen::Welcome(offer)), Some(Action::SetUp));
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
+        assert_eq!(focus_on(Screen::Welcome(offer)).as_deref(), Some("SetUp"));
+    }
+
+    /// The name question starts in the name, so the person can type at once; the folder question in its first list.
+    #[test]
+    fn a_question_with_inputs_starts_in_its_first_one() {
+        let names = NamesForm { vault: "V".into(), ask_person: true, person: String::new(), device: "PC".into(), missing: false, more: true };
+        assert_eq!(focus_on(Screen::Names(names.clone())).as_deref(), Some("PersonName"));
+        assert_eq!(focus_on(Screen::Names(NamesForm { ask_person: false, ..names })).as_deref(), Some("DeviceName"));
+        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Keep }];
+        assert_eq!(focus_on(Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 7, page: 0 })).as_deref(), Some("Folder(0)"));
+    }
+
+    /// What the window reads back from its controls is what the screen was laid out with: a tick, a name and a
+    /// choice survive (an answer, a new page and a rebuild carry them by this).
+    #[test]
+    fn the_inputs_read_back_what_they_were_given() {
+        let (replies, _) = channel();
+        let hwnd = open(replies, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
+        let rows = vec![FolderRow { name: "Notes".into(), files: 1, bytes: 0, mode: Mode::Skip }, FolderRow { name: "Library".into(), files: 1, bytes: 0, mode: Mode::Demand }];
+        let names = NamesForm { vault: "V".into(), ask_person: true, person: "Basia \u{1F600}".into(), device: "PC".into(), missing: false, more: true };
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: true, more: true };
+        for screen in [Screen::Names(names), Screen::Folders(FoldersForm { vault: "V".into(), rows, quiet_days: 30, page: 0 }), Screen::Welcome(offer)] {
+            let view = with(|state| screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts })).expect("the window's state");
+            let (controls, _) = create_controls(hwnd, &view, Focus::Initial);
+            // A screen emptied of every answer, then filled from the controls alone.
+            let mut read = screen.clone();
+            match &mut read {
+                Screen::Names(form) => (form.person, form.device) = (String::new(), String::new()),
+                Screen::Folders(form) => {
+                    form.quiet_days = 7;
+                    form.rows.iter_mut().for_each(|row| row.mode = Mode::Keep);
+                }
+                Screen::Welcome(offer) => offer.trust = false,
+                _ => {}
+            }
+            for control in &controls {
+                if let Control::Input { hwnd, field, class, .. } = control {
+                    screens::set_value(&mut read, *field, read_input(*hwnd, *class));
+                }
+            }
+            assert_eq!(read, screen);
+            for control in controls {
+                unsafe { DestroyWindow(control.hwnd()) };
+            }
+        }
+        unsafe { DestroyWindow(hwnd) };
     }
 }

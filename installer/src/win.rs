@@ -207,6 +207,19 @@ pub fn authenticode_signer(file: &std::path::Path, open: Option<&std::fs::File>)
     signer
 }
 
+/**
+ * @description This computer's name as Node's `os.hostname()` gives it on Windows (its DNS host name), so the
+ *   name setup offers is the one Oxidian would pick by itself; None when Windows won't say.
+ */
+pub fn computer_name() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
+    let mut buffer = [0u16; 256];
+    let mut size = buffer.len() as u32;
+    // SAFETY: `size` says how many units `buffer` holds; on success it is the name's length without its NUL.
+    let ok = unsafe { GetComputerNameExW(ComputerNameDnsHostname, buffer.as_mut_ptr(), &mut size) } != 0;
+    ok.then(|| String::from_utf16_lossy(&buffer[..size as usize])).filter(|name| !name.is_empty())
+}
+
 /** @description The clipboard's text, or None when it holds no text or another program has it open. */
 pub fn clipboard_text() -> Option<String> {
     const CF_UNICODETEXT: u32 = 13;
