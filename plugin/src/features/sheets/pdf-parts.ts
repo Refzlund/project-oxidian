@@ -1,9 +1,7 @@
 import { formatCell, type CellPosition } from './address'
 import { linkLabel, pdfPartFromPaste, pdfPartTarget } from '../drawings/pdf-element'
 import { mountPdfPart } from '../pdf/embed/part'
-import { unescapeQuoted } from '../pdf/view/quote-text'
-import { holdsMaths } from './display'
-import { hasMarkdown } from './markdown-text'
+import { unescapeQuoted } from '../pdf/core/markdown-escape'
 import { updateCells } from './edit'
 import { pdfPartDefinition, type CellData, type SheetChartData, type Spreadsheet } from './model'
 import { addChart, newChartId } from './sheet-charts'
@@ -23,13 +21,11 @@ import { addChart, newChartId } from './sheet-charts'
 	Pasting a PDF embed or a quote callout into a sheet makes them.
 
 	→ NOTE: a PDF part has no name, so `![[Budget#…]]` never names one (only charts can be embedded by name).
-	→ NOTE: a quote's words come escaped (*Copy quote*: `escapeQuoted`, so a PDF's `![](…)` can't load in a
-	  note). A cell draws its text as Markdown only when it looks like Markdown (`hasMarkdown`), so words that
-	  wouldn't go in as the PDF has them, without backslashes (`cellWords`); words that would stay escaped,
-	  whose backslashes the cell's Markdown reads away where it draws them as Markdown.
-	→ GOTCHA: an escaped `<` goes in as `&lt;`, never `\<`. The sheet note's values section writes each cell
-	  through `escapeTableCell`, which doubles a backslash before `<` (so `\<` reads as a backslash and then raw
-	  HTML: a PDF's `<img src=…>` would load there); `&lt;` reads as `<` in the cell and in the section alike.
+	→ KEY: a quote's words are TEXT: they go in unescaped behind the sheet's `'`, which keeps any input text
+	  (`engine/input.ts`). Escaping can't make them safe as anything else: `=CHAR(60)&"img …>"`, `\$x =…` and
+	  `{{=…}}` hold no character an escaper touches, and calculated they BUILD a tag after every escape ran. As
+	  text they are never calculated, never drawn as Markdown (`shownAsMarkdown`), and written into the values
+	  section escaped (`note-values.ts`).
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
 	  cell's input, style and format only. Clearing a cell's contents drops its source with its words, and so
 	  do other words typed or pasted over them (`edit.ts` `withInput`).
@@ -53,25 +49,15 @@ export function quoteSourceOf(cell: Pick<CellData, 'input'> & { source?: unknown
 /** What pasting text into a sheet makes of PDF things, or null for anything else (pasted as cells). */
 export type SheetPdfPaste = { kind: 'part'; link: string; width: number; height: number } | { kind: 'quote'; text: string; source: string }
 
-/**
- * A quote's escaped words as a cell's input: as the PDF has them when the cell will draw them as written (no
- * Markdown or maths in them), so no `\` shows and a search finds them; else as escaped, so an image or link in
- * them can't act (where the cell draws them as Markdown, it reads the backslashes away).
- */
+/** A quote's escaped words (*Copy quote*: `escapeQuoted`) as a cell's input: as the PDF has them, kept as text by `'`. */
 function cellWords(escaped: string): string {
-	const words = unescapeQuoted(escaped)
-	if (!hasMarkdown(words) && !holdsMaths(words) && !tagOpener.test(words)) return words
-	// (An odd run of backslashes before a `<` is `escapeQuoted`'s escape; an even run is the PDF's own.)
-	return escaped.replace(/(?<!\\)((?:\\\\)*)\\</g, '$1&lt;')
+	return `'${unescapeQuoted(escaped)}`
 }
-
-/** A `<` that starts raw HTML in Markdown (a tag, a closing tag, a comment, an instruction). */
-const tagOpener = /<[A-Za-z/!?]/
 
 /**
  * Reads pasted text that is one PDF embed (a region or page) or one quote callout with a source line.
- * A quote's lines are joined into one cell's text (paragraphs stay apart), its words unescaped where the cell
- * shows them as written (`cellWords`).
+ * A quote's lines are joined into one cell's text (paragraphs stay apart), its words as the PDF has them,
+ * kept as text (`cellWords`).
  */
 export function sheetPdfPaste(text: string): SheetPdfPaste | null {
 	const part = pdfPartFromPaste(text)
