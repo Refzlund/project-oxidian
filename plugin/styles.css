@@ -5913,8 +5913,8 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	pointer-events: none;
 }
 
-/* A highlight mixes with the page under it: `multiply` on light paper, `lighten` on dark (the paper's class),
-   where its colour is dark paper's own, drawn in full as in the view (`shared/highlight-colors.ts`). */
+/* A highlight mixes with the page under it, in its paper's highlight palette (`shared/highlight-colors.ts`):
+   `multiply` on light paper, `lighten` on dark (the paper's class), where it's drawn in full as in the view. */
 .oxidian-pdf-embed-highlight {
 	opacity: 0.4;
 	mix-blend-mode: var(--oxidian-highlighter-blend, multiply);

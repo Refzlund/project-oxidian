@@ -60,13 +60,14 @@ describe('the paper under an element', () => {
 		expect(css).not.toMatch(/\.theme-dark [^{]*\.is-highlighter/)
 	})
 
-	test('over dark paper a highlighter is painted in its palette, its opacity on its own fill so it blends with the page', () => {
-		// The pen's usual opacity draws dark paper's colour in full; a fainter one, fainter.
+	test('over paper a highlighter is painted in its palette, its opacity on its own fill so it blends with the page', () => {
+		// The pen's usual opacity draws the paper's highlight colour in full; a fainter one, fainter.
 		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'dark')).toEqual({ fill: 'color-mix(in srgb, var(--color-yellow) 31%, var(--background-primary))', opacity: 1, fillOpacity: 1 })
 		expect(highlighterPaint({ stroke: 'yellow', opacity: 0.2 }, 'dark').fillOpacity).toBeCloseTo(0.2 / highlighterOpacity)
 		expect(highlighterPaint({ stroke: 'yellow' }, 'dark').fillOpacity).toBe(1)
-		// On light paper, and beside the pages, as any element: its colour, its opacity on its group.
-		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'light')).toEqual({ fill: 'var(--color-yellow)', opacity: highlighterOpacity })
+		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'light')).toEqual({ fill: 'var(--color-yellow)', opacity: 1, fillOpacity: 1 })
+		expect(highlighterPaint({ stroke: 'blue', opacity: highlighterOpacity }, 'light').fill).toBe('color-mix(in srgb, var(--color-blue) 90%, white)')
+		// Beside the pages (a drawing's own canvas), as any element, as it always was: its colour, its opacity on its group.
 		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, null)).toEqual({ fill: 'var(--color-yellow)', opacity: highlighterOpacity })
 	})
 })

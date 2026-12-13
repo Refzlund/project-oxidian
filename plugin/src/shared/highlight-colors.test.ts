@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { colorNames, type ColorName } from './colors'
-import { darkPaperShares, highlightBlend, highlightCss } from './highlight-colors'
+import { darkPaperShares, highlightBlend, highlightCss, lightPaperShares } from './highlight-colors'
 
 /*
-	Dark paper's own highlight palette (design → Following the theme): text under a highlight stays readable
+	Each paper's highlight palette (design → Following the theme): text under a highlight stays readable
 	(4.5 : 1, what body text needs) and the highlight still stands out from the paper (2 : 1, about what a yellow
 	highlight gives on white paper: 2.1 : 1). Computed as the browser composites it, against Obsidian's default
-	dark theme, for every named colour.
+	themes, for every named colour.
 */
 
 /** A colour as 0–255 red, green and blue. */
@@ -52,8 +52,29 @@ function contrast(a: Rgb, b: Rgb): number {
 	return (lighter + 0.05) / (darker + 0.05)
 }
 
-/** A colour mixed into the paper's, as `color-mix(in srgb, colour share%, paper)` does. */
-const mixed = (colour: Rgb, share: number): Rgb => colour.map((c, i) => Math.round(paper[i] + ((c - paper[i]) * share) / 100)) as Rgb
+/**
+ * Obsidian 1.15.1's default light theme, read the same way (`oxidian-on-paper theme-light`), on white paper
+ * with black ink: a page in Original mode, or in Theme mode in a light theme. `accent` is
+ * `hsl(257, 88.88%, 70.95%)` there (`--color-accent-1`, which `--interactive-accent` is on paper).
+ */
+const white = rgb('#ffffff')
+const black = rgb('#000000')
+const light: Record<ColorName, Rgb> = {
+	default: rgb('#222222'),
+	muted: rgb('#5c5c5c'),
+	accent: rgb('#9873f7'),
+	red: rgb('#e93147'),
+	orange: rgb('#ec7500'),
+	yellow: rgb('#e0ac00'),
+	green: rgb('#08b94e'),
+	cyan: rgb('#00bfbc'),
+	blue: rgb('#086ddd'),
+	purple: rgb('#7852ee'),
+	pink: rgb('#d53984')
+}
+
+/** A colour mixed into another, as `color-mix(in srgb, colour share%, into)` does. */
+const mixed = (colour: Rgb, share: number, into: Rgb = paper): Rgb => colour.map((c, i) => Math.round(into[i] + ((c - into[i]) * share) / 100)) as Rgb
 
 /** A highlight's colour over what's under it, in the blend `highlightBlend` names (CSS's and the canvas's formulas). */
 function over(under: Rgb, highlight: Rgb, blend: string): Rgb {
@@ -77,19 +98,38 @@ describe('highlights on dark paper', () => {
 		expect(contrast(onPaper, paper)).toBeGreaterThanOrEqual(2)
 	})
 
-	test('the colour the CSS draws is that mix, at the value’s own opacity; light paper and custom colours are as they were', () => {
+	test('the colour the CSS draws is that mix, at the value’s own opacity; custom colours and beside the pages as they were', () => {
 		expect(highlightCss('yellow', 'dark')).toBe(`color-mix(in srgb, var(--color-yellow) ${darkPaperShares.yellow}%, var(--background-primary))`)
 		expect(highlightCss('default', 'dark')).toBe(`color-mix(in srgb, var(--text-normal) ${darkPaperShares.default}%, var(--background-primary))`)
 		expect(highlightCss('blue/60', 'dark')).toBe(`color-mix(in srgb, color-mix(in srgb, var(--color-blue) ${darkPaperShares.blue}%, var(--background-primary)) 60%, transparent)`)
-		expect(highlightCss('yellow', 'light')).toBe('var(--color-yellow)')
 		expect(highlightCss('yellow', null)).toBe('var(--color-yellow)')
 		expect(highlightCss('#ffcc00', 'dark')).toBe('#ffcc00')
-		expect(highlightBlend('light')).toBe('multiply')
 	})
 
 	test('the CSS blends highlights over dark paper as `highlightBlend` says, nearer than the app’s theme', async () => {
 		const css = (await Bun.file(new URL('../../styles.css', import.meta.url)).text()).replace(/\s+/g, ' ')
 		expect(css).toContain(`.oxidian-on-paper.theme-dark { --oxidian-highlighter-blend: ${blend}; }`)
 		expect(css).toContain('.oxidian-pdf-highlight.is-highlight { border-radius: 1px; background: var(--oxidian-pdf-mark-colour); mix-blend-mode: var(--oxidian-highlighter-blend, multiply); }')
+	})
+})
+
+describe('highlights on light paper', () => {
+	const blend = highlightBlend('light')
+
+	test.each([...colorNames])('%s: black text under it at least 4.5 : 1, and it stands out from white paper at least 2 : 1', (name) => {
+		const highlight = mixed(light[name], lightPaperShares[name], white)
+		const onPaper = over(white, highlight, blend)
+		const onText = over(black, highlight, blend)
+		expect(contrast(onText, onPaper)).toBeGreaterThanOrEqual(4.5)
+		expect(contrast(onPaper, white)).toBeGreaterThanOrEqual(2)
+	})
+
+	test('a colour too dark for black text is mixed into white; the rest are the named colour as it was', () => {
+		expect(highlightBlend('light')).toBe('multiply')
+		expect(highlightCss('blue', 'light')).toBe(`color-mix(in srgb, var(--color-blue) ${lightPaperShares.blue}%, white)`)
+		expect(highlightCss('purple/50', 'light')).toBe(`color-mix(in srgb, color-mix(in srgb, var(--color-purple) ${lightPaperShares.purple}%, white) 50%, transparent)`)
+		expect(highlightCss('yellow', 'light')).toBe('var(--color-yellow)')
+		expect(highlightCss('red/40', 'light')).toBe('color-mix(in srgb, var(--color-red) 40%, transparent)')
+		expect(highlightCss('#086ddd', 'light')).toBe('#086ddd')
 	})
 })
