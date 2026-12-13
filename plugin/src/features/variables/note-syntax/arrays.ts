@@ -2,15 +2,14 @@
 	──────────────────────────────
 	   Note maths: array literals
 	──────────────────────────────
-	`{1, 2; 3, 4}`, as `=` formulas write it (Math Q8): `,` separates the elements of a row, `;` starts
-	the next row. The array itself is stacked as a formula's is (`stackArray`), so `{1, 2; 3, 4}` is the
-	same 2×2 in both dialects. What note maths then does with it follows note rules (`expression.ts`):
-	arithmetic works element by element (`{1, 2} * 2` is `{2, 4}`; a text element joins in its place,
-	`{1, "a"} + 1` is `2, a1`), but with text on either side `+` joins the whole list as before F4
-	(`"Scores: " + $list`), and a comparison is an error, as for any list in a note ("a list has no order").
+	`{1, 2; 3, 4}`, as Sheets writes it (Math Q8): `,` separates the elements of a row, `;` starts the
+	next row. The array itself is stacked as Sheets stacks it (`stackArray`), and the one evaluator works
+	on it as Sheets does: arithmetic and comparisons element by element (`{1, 2} * 2` is `{2, 4}`,
+	`{1, 2} < 2` is `TRUE, FALSE`: rule 19), and `+` with text joins element by element, as `&` does
+	(`"Scores: " + $list` is `Scores: 1, Scores: 2, …`: rule 6).
 
 	→ GOTCHA: `{{` is never two array openings: it starts a `{{…}}` reference, and one that doesn't close
-	  stays no maths, as before arrays (and as `=` formulas read `{{` too): an array starting with a
+	  stays no maths, as before arrays: an array starting with a
 	  reference is written `{ {{$a}}, 2}`. Likewise a `}` is a token only while an array is open: a stray
 	  `}}` (the end of a reference cut in two) stays no maths, which auto-escape relies on
 	  (`readsAsNoteMaths`).
@@ -64,7 +63,7 @@ export const arrays: Notation = {
 				const equations = parser.startsTreeArgument(open)
 				const rows: Node[][] = [[]]
 				for (;;) {
-					const element = equations ? parser.argument(true) : parser.expression(0)
+					const element = equations ? parser.argument(true) : parser.bracketed()
 					if (!element) return null
 					rows[rows.length - 1].push(element)
 					const close = parser.take('}')

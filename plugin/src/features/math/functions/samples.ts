@@ -10,7 +10,7 @@
 	  per cell, as Sheets' functions answer for arrays.
 	→ KEY: FFT and IFFT take one row or one column and answer in the same orientation. They read what the IM
 	  functions read (Oxidian's complex values, Sheets' complex text `"3+4i"`, numbers, a blank as 0) and
-	  answer Oxidian's complex values in every dialect, as EIGENVALUES does: these are Oxidian's functions,
+	  answer Oxidian's complex values everywhere, as EIGENVALUES does: these are Oxidian's functions,
 	  so no Sheets answer binds them (Math Q7). A part that is rounding noise is 0 (`fft.ts` `transform`), so a
 	  real answer is a plain number.
 	→ NOTE: they run while a note is typed, so FFT takes at most `maxTransformLength` values. Measured here,

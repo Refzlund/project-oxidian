@@ -34,7 +34,7 @@ type Found = SymNode | number | null
  * @description LIMIT's answer.
  * @param point - where the variable goes: a tree, or ±∞ as a value node holding ±Infinity
  * @param exactly - the call is inside EXACTLY (`valueAnswer`)
- * @returns the limit (±Infinity for ∞; the caller writes it in its dialect), or `#NUM!` when the two sides differ
+ * @returns the limit (±Infinity for ∞, answered as ∞ everywhere: rule 22), or `#NUM!` when the two sides differ
  * @throws Refused when nerdamer finds no limit, or the numbers don't confirm the one it found
  */
 export function limit(port: NerdamerPort, tree: SymNode, variable: string, point: SymNode, side: Side, exactly: boolean): CalculusAnswer {

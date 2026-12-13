@@ -44,7 +44,8 @@ export type Token = { start: number; end: number; text: string } & (
 /** The operators formulas use: arithmetic, `&` (join text), `%` (percent) and comparisons. */
 export type Operator = '+' | '-' | '*' | '/' | '^' | '&' | '%' | '=' | '<>' | '<' | '>' | '<=' | '>=' | ':'
 
-const errorCodes: CellError['error'][] = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!']
+/** Every error code a formula can write out. */
+export const errorCodes: readonly CellError['error'][] = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#ERROR!']
 
 const cellSource = '(\\$?)([A-Za-z]{1,3})(\\$?)([1-9]\\d{0,6})'
 const colSource = '(\\$?)([A-Za-z]{1,3})'
@@ -63,7 +64,8 @@ const referenceShapes: { pattern: RegExp; parts: ('cell' | 'col' | 'row')[] }[] 
 const wordContinues = /[\p{L}\p{N}_.!$(]/u
 
 const wordPattern = /[\p{L}_][\p{L}\p{N}_.]*/uy
-const plainWordPattern = /^[\p{L}_][\p{L}\p{N}_]*$/u
+/** A note's name that may stand before `:A1` without braces (`Budget:A4:A6`): no spaces, no `/`. */
+export const plainWordPattern = /^[\p{L}_][\p{L}\p{N}_]*$/u
 const variablePattern = new RegExp(`\\\\?\\$(${variableNameSource})`, 'uy')
 const numberPattern = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?/y
 const quotedSheetPattern = /'((?:[^']|'')+)'!/y
@@ -199,7 +201,7 @@ function readWord(text: string, i: number, word: string): Token {
 }
 
 /** A reference after a sheet prefix (`Sheet1!` / `'Sheet 2'!`), or `Sheet1!#REF!`, or an invalid token. */
-function sheetReference(text: string, i: number, sheet: string, at: number): Token {
+export function sheetReference(text: string, i: number, sheet: string, at: number): Token {
 	const reference = matchReference(text, at)
 	if (reference) {
 		return { start: i, end: reference.end, text: text.slice(i, reference.end), kind: 'reference', ref: { sheet, ...toReferenceText(reference.parts) } }
@@ -256,7 +258,7 @@ function readPart(kind: 'cell' | 'col' | 'row', m: RegExpExecArray, group: numbe
 }
 
 /** Parts in order → a reference (one part is one cell; two are a range). */
-function toReferenceText(parts: ReferencePart[]): ReferenceText {
+export function toReferenceText(parts: ReferencePart[]): ReferenceText {
 	return parts.length === 1 ? { start: parts[0] } : { start: parts[0], end: parts[1] }
 }
 

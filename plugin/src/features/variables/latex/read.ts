@@ -360,17 +360,28 @@ class LatexReader {
 	/** A factor and what follows it: `^`, `!`, `\%`. */
 	private power(): Node {
 		let node = this.primary()
+		// The power just read on this factor, if the last thing read was one: a second `^` straight after it is TeX's
+		// "double superscript" (One maths language, rule 17), which TeX refuses rather than guess a meaning.
+		let powered: Node | null = null
 		for (;;) {
 			const token = this.peek()
 			if (token?.kind === 'symbol' && token.text === '^') {
 				this.at++
+				if (powered && node.type === 'binary') {
+					const written = (part: Node) => this.source.slice(part.start, part.end)
+					const second = this.argument()
+					throw new LatexError(`A power can't take a second power: write ${written(node.left)}^{${written(powered).replace(/^\{(.*)\}$/s, '$1')}^${written(second)}}`)
+				}
 				if (this.degreesAhead()) {
 					node = { type: 'unit', operand: node, unit: '°', start: node.start, end: this.lastEnd() }
+					powered = null
 					continue
 				}
 				// `e^{x}` stays EXP(1)^x, as note maths reads `e^x`: EXP takes no complex number, and `e^{i\pi}` is -1.
 				const exponent = this.argument()
 				node = { type: 'binary', op: '^', left: node, right: exponent, start: node.start, end: exponent.end }
+				powered = exponent
+				continue
 			} else if (token?.kind === 'symbol' && token.text === '!') {
 				this.at++
 				node = { type: 'postfix', op: '!', operand: node, start: node.start, end: token.end }
@@ -382,6 +393,7 @@ class LatexReader {
 			} else {
 				return node
 			}
+			powered = null
 		}
 	}
 

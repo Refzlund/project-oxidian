@@ -105,7 +105,7 @@ describe('what stays no question', () => {
 		expect(findQuery('Rent due: days until $due =')?.expression).toBe('$due')
 	})
 
-	test('`=` formulas read no question', () => {
-		expect(evaluateFormula('=days until christmas', { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) })).toHaveProperty('error')
+	test('`=` formulas read a question too (one language, rule 8)', () => {
+		expect(evaluateFormula('=days until christmas', { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) })).toHaveProperty('value')
 	})
 })

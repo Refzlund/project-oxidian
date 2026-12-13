@@ -41,6 +41,8 @@ function shape(node: Node): string {
 			return `{${node.rows.map((row) => row.map(shape).join(' ')).join(' ; ')}}`
 		case 'postfix':
 			return `(${shape(node.operand)}${node.op})`
+		case 'percent':
+			return `(${shape(node.operand)}%)`
 		default:
 			return node.type
 	}
@@ -65,19 +67,24 @@ describe('the tree', () => {
 		expect(parseStrict('(1)')).toMatchObject({ type: 'number', start: 0, end: 3 })
 	})
 
-	test('`%` is the remainder, op `mod`; a `{{…}}` is an `external` that knows its target', () => {
-		expect(parseStrict('10 % 3')).toMatchObject({ type: 'binary', op: 'mod' })
-		expect(calc('10 % 3')).toEqual({ value: 1 })
+	test('`%` is a percentage, a `percent` node; a `{{…}}` is an `external` that knows its target', () => {
+		expect(parseStrict('50%')).toMatchObject({ type: 'percent', operand: { type: 'number', value: 50 } })
+		expect(calc('50%')).toEqual({ value: 0.5 })
+		expect(parseStrict('10 % 3')).toBeNull()
 		expect(parseStrict('{{$a}}')).toMatchObject({ type: 'external', raw: '$a', target: { kind: 'variable', name: 'a' } })
 	})
 
-	test('precedence: signs under `^`, `^` right to left, comparisons loosest', () => {
+	test('precedence: signs under `^`, `^` right to left, `%` tightest, `&` under comparisons, comparisons loosest', () => {
 		expect(shapeOf('-2^2')).toBe('(-(2 ^ 2))')
 		expect(shapeOf('2^-3*4')).toBe('((2 ^ (-3)) * 4)')
 		expect(shapeOf('2^3^2')).toBe('(2 ^ (3 ^ 2))')
 		expect(shapeOf('1 - 2 - 3')).toBe('((1 - 2) - 3)')
 		expect(shapeOf('$a < $b + 1')).toBe('($a < ($b + 1))')
-		expect(shapeOf('1 + 2 * 3 % 4')).toBe('(1 + ((2 * 3) mod 4))')
+		expect(shapeOf('1 + 2 * 3%^2')).toBe('(1 + (2 * ((3%) ^ 2)))')
+		expect(shapeOf('1 + 2 & 3 < 4')).toBe('(((1 + 2) & 3) < 4)')
+		// `=` compares only inside brackets or arguments (or after a leading `=`): a top-level ` = ` asks in a note.
+		expect(shapeOf('($a = 1 + 2)')).toBe('($a = (1 + 2))')
+		expect(parseStrict('$a = 1')).toBeNull()
 	})
 })
 
@@ -102,29 +109,31 @@ describe('array literals', () => {
 		}
 		// An element's error stays in its place, in note rules' own words.
 		expect(calc('{1/0, 2}')).toMatchObject({ value: [[{ error: '#DIV/0!', message: 'Division by zero' }, 2]] })
-		expect(calc('{1, 2; 3}')).toEqual({ error: 'Function ARRAY_COL parameter 2 has mismatched column size. Expected: 2. Actual: 1.' })
+		expect(calc('{1, 2; 3}')).toEqual({ error: 'Function ARRAY_COL parameter 2 has mismatched column size. Expected: 2. Actual: 1.', code: '#VALUE!' })
 	})
 
-	test('arithmetic works element by element, as in Sheets, unless text is on either side', () => {
+	test('arithmetic and comparisons work element by element, as in Sheets, `+` with text too', () => {
 		expect(calc('{1, 2} + 1')).toEqual({ value: [[2, 3]] })
 		expect(calc('{1, 2} + {3, 4}')).toEqual({ value: [[4, 6]] })
 		expect(calc('{1, 2} * 2')).toEqual({ value: [[2, 4]] })
 		expect(calc('-{1, 2}')).toEqual({ value: [[-1, -2]] })
-		// Text on either side keeps what it meant before: `+` joins the whole list, any other operator fails.
-		expect(calc('"Scores: " + $list', { list: [1, 2, 3] })).toEqual({ value: 'Scores: 1, 2, 3' })
-		expect(calc('$list + " points"', { list: [1, 2, 3] })).toEqual({ value: '1, 2, 3 points' })
-		expect(calc('"5" + {1, 2}')).toEqual({ value: '51, 2' })
-		expect(calc('"x" * $list', { list: [1, 2, 3] })).toEqual({ error: 'Not a number: x' })
-		// Comparisons keep note maths' rule: a list has no order.
-		expect(calc('{1, 2} < 2')).toEqual({ error: "Can't compare 1, 2" })
+		// With text, `+` joins element by element, as `&` does (rule 6); text Sheets reads as a number is added.
+		expect(calc('"Scores: " + $list', { list: [1, 2, 3] })).toEqual({ value: [['Scores: 1', 'Scores: 2', 'Scores: 3']] })
+		expect(calc('$list + " points"', { list: [1, 2, 3] })).toEqual({ value: [['1 points', '2 points', '3 points']] })
+		expect(calc('"5" + {1, 2}')).toEqual({ value: [[6, 7]] })
+		// Every element the same error: the note shows that error, with its reason, not `#VALUE!, #VALUE!, #VALUE!`.
+		expect(calc('"x" * $list', { list: [1, 2, 3] })).toEqual({ error: 'Not a number: x', code: '#VALUE!' })
+		// A comparison too (rule 19).
+		expect(calc('{1, 2} < 2')).toEqual({ value: [[true, false]] })
 		// The smaller is stretched over the larger; a list from a property works alike.
 		expect(calc('{1, 2} + {10; 20}')).toEqual({ value: [[11, 12], [21, 22]] })
 		expect(calc('$list * 2', { list: [1, 2, 3] })).toEqual({ value: [[2, 4, 6]] })
 		expect(calc('$list + 1', { list: [1, 2, 3] })).toEqual({ value: [[2, 3, 4]] })
 		// A list's text element joins in its own place, as `"a" + 1` joins.
 		expect(calc('{1, "a"} + 1')).toEqual({ value: [[2, 'a1']] })
-		// An element's error stays in its place, as in the array.
-		expect(calc('{1, 0} / 0')).toMatchObject({ value: [[{ error: '#DIV/0!', message: 'Division by zero' }, { error: '#DIV/0!' }]] })
+		// An element's error stays in its place, as in the array; where every element is that error, the list is it.
+		expect(calc('{1, 0} / {1, 0}')).toMatchObject({ value: [[1, { error: '#DIV/0!', message: 'Division by zero' }]] })
+		expect(calc('{1, 0} / 0')).toEqual({ error: 'Division by zero', code: '#DIV/0!' })
 		expect(calc('{1, 2, 3} + {1, 2}')).toMatchObject({ value: [[2, 4, { error: '#N/A' }]] })
 	})
 
@@ -179,10 +188,10 @@ describe('equations', () => {
 
 	test('in `=` formulas too: only a function that reads trees takes one, so IFERROR still meets the parse error', () => {
 		const resolver = { variable: missing, reference: () => ({ error: 'none' }) }
-		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: 'Formula parse error.' })
+		expect(evaluateFormula('=IFERROR(IF(1==5,1,2),0)', resolver)).toEqual({ error: 'Formula parse error.', code: '#ERROR!' })
 		expect(evaluateFormula('=QUOTE($x == 1)', { ...resolver, isAssigned: () => false })).toMatchObject({ value: { kind: 'expression' } })
 		// A resolver that can't say what is assigned counts every name as assigned: `$x` is its own error.
-		expect(evaluateFormula('=QUOTE($x == 1)', resolver)).toEqual({ error: '$x is not assigned above this line' })
+		expect(evaluateFormula('=QUOTE($x == 1)', resolver)).toEqual({ error: '$x is not assigned above this line', code: '#NAME?' })
 		// A bare word on either side of the equation is prose, as anywhere in a formula in a note.
 		expect(isFormula('=QUOTE(total == 3)')).toBe(false)
 		expect(isFormula('=QUOTE(3 == B2)')).toBe(false)
@@ -196,7 +205,8 @@ describe('equations', () => {
 		// As before: what isn't maths before its `=` stays whole.
 		expect(assignedExpression(' IF($a == 1, 2, 3) =')).toBe('IF($a == 1, 2, 3) =')
 		expect(assignedExpression(' $a == $b =')).toBe('$a == $b =')
-		expect(assignedExpression(' IF($a = 1, 2, 3) =')).toBe('IF($a = 1, 2, 3) =')
+		// `=` compares inside an argument (rule 7), so this is maths asking for its answer.
+		expect(assignedExpression(' IF($a = 1, 2, 3) =')).toBe('IF($a = 1, 2, 3)')
 		expect(assignedExpression(' 1 === 2 =')).toBe('1 === 2 =')
 		expect(assignedExpression(' $a + 5 = 8')).toBe('$a + 5')
 	})
@@ -228,7 +238,7 @@ describe('adding a notation', () => {
 	const extended = grammar([...notations(), perMille])
 	const read = (text: string) => {
 		const tokens = tokenize(text, extended.readers)
-		return tokens && parseTokens(tokens, extended)
+		return tokens && parseTokens(text, tokens, extended).node
 	}
 
 	test('its module plus one line in the list: readers slot in by order, rules join the tables', () => {
@@ -241,12 +251,12 @@ describe('adding a notation', () => {
 
 	test('a node only a missing notation works out says so', () => {
 		const postfix: Node = { type: 'postfix', op: '‰', operand: { type: 'number', value: 5, start: 0, end: 1 }, start: 0, end: 2 }
-		expect(evaluate(postfix, { variable: missing, reference: () => ({ error: 'none' }) })).toEqual({ error: "Note maths can't work out the postfix ‰ yet" })
+		expect(evaluate(postfix, { variable: missing, reference: () => ({ error: 'none' }) })).toEqual({ error: "Maths can't work out the postfix ‰ yet", code: '#ERROR!' })
 	})
 
 	test('a notation may not take a symbol another already reads', () => {
 		const clash: Notation = { name: 'clash', infix: [{ symbol: '+', power: 20, parse: () => null }] }
-		expect(() => grammar([...notations(), clash])).toThrow('Note maths: clash and core both have a infix rule for +')
+		expect(() => grammar([...notations(), clash])).toThrow('Maths grammar: clash and core both have a infix rule for +')
 	})
 })
 

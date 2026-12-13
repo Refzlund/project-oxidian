@@ -3,6 +3,7 @@ import type { Node } from '../sheets/engine/parse'
 import { callsUnknownFunction, evaluate, freeVariablesOf, parseExpression, parseStrict, toNumber, type Resolver, type Result } from './expression'
 import { calculationOptionsError, hasOptionBar, type BraceTarget } from './brace'
 import type { ReferenceTarget } from './reference'
+import { refusedValue } from './query'
 import type { Assignment, Equation, Query, Scan, SheetBlockScan } from './scan'
 import { isSavedVariablesProperty } from './saved-values'
 import { solve } from './solve'
@@ -292,6 +293,7 @@ export function evaluateNote(scan: Scan, context: NoteContext): Evaluation {
 	}
 
 	const answer = (query: Query): Result => {
+		if (query.refused !== undefined) return { error: query.refused, code: '#ERROR!' }
 		const resolver = resolverAt(query.start)
 		if (query.formula) return evaluateFormula(query.expression, resolver)
 		if (query.latex || query.maths) return calculateQuery(query, resolver)
@@ -334,9 +336,12 @@ function joinsSystem(system: PendingSystem, equation: Equation, unknowns: readon
 
 /**
  * The value an assignment's expression gives its variable. A name that isn't a function
- * (`**$cite = Smith(2020)**`) keeps the value as text, as before functions existed.
+ * (`**$cite = Smith(2020)**`) keeps the value as text, as before functions existed, and so does other text that
+ * isn't maths; a value the grammar refuses with a reason (`10 % 3`: write MOD(10, 3)) is that error.
  */
 function assignedValue(expression: string, resolver: Resolver): Result {
+	const refused = refusedValue(expression)
+	if (refused !== null) return { error: refused, code: '#ERROR!' }
 	const node = parseExpression(expression)
 	return callsUnknownFunction(node) ? { value: expression } : evaluate(node, resolver)
 }

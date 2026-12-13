@@ -13,7 +13,6 @@ import { editorLivePreviewField, Platform } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { notePath } from '../../shared/editor'
 import { valueKey } from '../math/value-key'
-import { isCellShaped } from '../sheets/address'
 import type { Answer, Evaluation } from './evaluate'
 import { hibernate, wake, wakeNone } from './hibernate'
 import type { Result } from './expression'
@@ -29,8 +28,6 @@ import {
 	noticeSpan,
 	renderPendingAnswer,
 	shownPending,
-	cellNameWarning,
-	cellNameWarningClass,
 	formulaErrorClass,
 	interactiveClass,
 	keepRenderedAttr,
@@ -390,7 +387,6 @@ export function variablesLivePreview(plugin: OxidianPlugin, service: VariablesSe
 				const ranges: Range<Decoration>[] = [...(escapes?.hidden ?? [])]
 				if (showValues) {
 					ranges.push(...referenceDecorations(service, view, noteScan, evaluation, path))
-					ranges.push(...cellNameWarnings(view, noteScan))
 				}
 				if (showAnswers) {
 					const answers = evaluation.answers.filter((a) => 'value' in a.result && !a.query.written)
@@ -500,19 +496,6 @@ function formulaErrorDecorations(view: EditorView, answers: Answer[]): Range<Dec
 		if (!isVisible(view, query.start, query.end)) continue
 		const attributes = { title: result.error, 'aria-label': result.error }
 		ranges.push(Decoration.mark({ class: formulaErrorClass, attributes }).range(query.start, query.end))
-	}
-	return ranges
-}
-
-/** Assignments of a variable named like a cell (`**$Q1 = 3**`): marked, with a warning on hover. */
-function cellNameWarnings(view: EditorView, noteScan: Scan): Range<Decoration>[] {
-	const ranges: Range<Decoration>[] = []
-	for (const assignment of noteScan.assignments) {
-		if (!isCellShaped(assignment.name) || assignment.end <= assignment.start) continue
-		if (!isVisible(view, assignment.start, assignment.end)) continue
-		const warning = cellNameWarning(assignment.name)
-		const attributes = { title: warning, 'aria-label': warning }
-		ranges.push(Decoration.mark({ class: cellNameWarningClass, attributes }).range(assignment.start, assignment.end))
 	}
 	return ranges
 }

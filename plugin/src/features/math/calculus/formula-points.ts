@@ -5,7 +5,7 @@
 	The calculus functions' numeric way for a formula the maths worker can't take: a function no symbolic
 	engine knows around the unknown (`INTEGRAL(GAMMA($x), $x, 1, 2)`, `D(BESSELJ($x, 1), $x, 1, 2)`). The
 	unknown is put into the argument tree as a number, and the tree is worked out by the call's binder as
-	any argument is, in its own dialect, so the formula may use every function, a note's variables, `{{…}}`
+	any argument is, by the one evaluator, so the formula may use every function, a note's variables, `{{…}}`
 	and a sheet's cells.
 
 	→ KEY: it runs on the main thread, as every note calculation does: it reads the note and the cells, which

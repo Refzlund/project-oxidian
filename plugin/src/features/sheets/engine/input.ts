@@ -313,13 +313,15 @@ export function splitInput(input: string | undefined): InputShape {
 		const expression = expressionEnd(input, from, end)
 		return expression === end ? { kind: 'formula', name: named[1], start: from, end } : { kind: 'formula', name: named[1], start: from, end: expression, asks: true }
 	}
-	// A calculation ending in `=` (`$test + 2 =`) is found by the note's own rule (`findQuery`), so a cell and a
-	// note agree on what asks for an answer; the answer is worked out by the sheet, as a named cell's is.
+	// A calculation ending in `=` (`$test + 2 =`, `A1 * 2 =`) is found by the note's own rule (`findQuery`), read
+	// as the sheet reads maths, so a cell and a note agree on what asks for an answer; the answer is worked out by
+	// the sheet, as a named cell's is. One the rule refuses (`10 % 3 =`: write MOD(10, 3)) is that error.
 	if (!keptAsText(input) && !content.includes('{{')) {
-		const query = findQuery(content)
+		const query = findQuery(content, 'sheet')
 		if (query) {
 			const from = start + query.expressionStart
-			return { kind: 'formula', start: from, end: from + query.expression.length, asks: true, query: true }
+			const refused = query.refused !== undefined && { refused: query.refused }
+			return { kind: 'formula', start: from, end: from + query.expression.length, asks: true, query: true, ...refused }
 		}
 	}
 	if (keptAsText(input) || !content.includes('{{')) return { kind: 'literal', start, end }

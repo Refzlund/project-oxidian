@@ -29,8 +29,6 @@ export const keepRenderedAttr = 'data-oxidian-keep'
 
 /** A formula's text while its answer is an error; the reason shows on hover. */
 export const formulaErrorClass = 'oxidian-formula--error'
-/** An assignment whose name reads as a cell inside formulas (`**$Q1 = 3**`); the warning shows on hover. */
-export const cellNameWarningClass = 'oxidian-assignment--cell-name'
 
 /**
  * How a calculation's answer is shown after its `=`, with a leading space when the `=` has none. A formula
@@ -202,9 +200,6 @@ export function answerToWrite(answer: Answer, lineBefore: string, above: string,
 	const spacing = answerSpacing(answer)
 	return spacing + insertText(answer.result.value, (written) => shouldEscapeDollar(lineBefore + spacing + written, above))
 }
-
-/** The hover text for an assignment of a variable named like a cell (`$Q1`). */
-export const cellNameWarning = (name: string) => `$${name} reads as a cell inside formulas; write {{$${name}}} there`
 
 /** Whether a value is a range of cells: a list of rows (`{{Budget:A1:C4}}`). */
 export const isRangeValue = (value: unknown): value is unknown[][] =>

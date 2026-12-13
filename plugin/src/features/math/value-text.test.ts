@@ -121,6 +121,9 @@ describe('reading the exact form back', () => {
 		expect(readExact('0.5')).toBe(0.5)
 		expect(readExact('1e+21')).toBe(1e21)
 		expect(readExact('"a, b"')).toBe('a, b')
+		// A quote inside is written doubled, as Sheets writes it (rule 10); one saved before then, written `\"`, still reads.
+		expect(readExact('"say ""hi"""')).toBe('say "hi"')
+		expect(readExact('"say \\"hi\\""')).toBe('say "hi"')
 		expect(readExact('TRUE')).toBe(true)
 		expect(sameValue(readExact('6') ?? null, exact(6n))).toBe(true)
 	})

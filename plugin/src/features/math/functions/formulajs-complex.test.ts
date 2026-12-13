@@ -9,7 +9,9 @@ import { describe, expect, test } from 'bun:test'
 import * as formulajs from '@formulajs/formulajs'
 import { evaluate } from '../../sheets/engine/evaluate'
 import { parseFormula } from '../../sheets/engine/parse'
-import { err } from '../../sheets/engine/values'
+import { err, numberToText } from '../../sheets/engine/values'
+import { sheetsComplexText } from '../kinds/complex'
+import { isRich } from '../value'
 
 /** formula.js's answer: a value, an error's message, or what it threw. */
 function theirs(name: string, ...args: unknown[]): unknown {
@@ -23,8 +25,17 @@ function theirs(name: string, ...args: unknown[]): unknown {
 	}
 }
 
-/** Oxidian's answer to a `=` formula, as a cell would hold it (an error keeps its code). */
+/**
+ * Oxidian's answer to a `=` formula, as a cell would hold it (an error keeps its code), and a complex answer as
+ * an Excel file gets it: Sheets' text (a cell holds the complex value itself, rule 21).
+ */
 function ours(formula: string): unknown {
+	const value = oursValue(formula)
+	return isRich(value) && value.kind === 'complex' ? sheetsComplexText(value, 'i', numberToText) : value
+}
+
+/** Oxidian's answer to a `=` formula, as a cell holds it. */
+function oursValue(formula: string): unknown {
 	const parsed = parseFormula(formula)
 	if (!parsed.ok) throw new Error(`Not a formula: ${formula}`)
 	return evaluate(parsed.node, {
@@ -72,7 +83,8 @@ describe('formula.js defects Oxidian works around', () => {
 	test('IMSUM drops a `j` unit, and mixes `i` with `j` without complaint', () => {
 		expect(theirs('IMSUM', '3+4j', '1-j')).toBe('4+3i')
 		expect(theirs('IMSUM', '3+4i', '1+2j')).toBe('4+6i')
-		expect(ours('=IMSUM("3+4j", "1-j")')).toBe('4+3j')
+		// (Read with its `j`; the value itself has no unit, so it is written with `i`.)
+		expect(oursValue('=IMSUM("3+4j", "1-j")')).toMatchObject({ kind: 'complex', re: 4, im: 3 })
 		expect(ours('=IMSUM("3+4i", "1+2j")')).toMatchObject({ error: '#VALUE!' })
 	})
 

@@ -6,7 +6,7 @@ import { hasEmphasis, stringEnd } from './emphasis'
 import { inlineSpans, lineCodeSpans } from './inline'
 import { pageLayout } from './page'
 import { hasComparison, parseStrict, variablesOf } from './expression'
-import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, type FormulaMatch } from './query'
+import { findFormulas, findQuery, lastAnswerSplit, linePrefixSource, refusedValue, type FormulaMatch } from './query'
 import { isFormulaValue } from './spreadsheet-functions'
 import { answerPlaceAfterMaths, equalsInMaths, operandText, type Operand } from './latex/calculate'
 import { variableNameSource } from './reference'
@@ -59,7 +59,7 @@ export interface Reference {
 
 /**
  * A calculation ending in `=` whose answer is shown after it, e.g. `$variable + 5 =`, or a `=` formula
- * (`=SUM(123+24)`), which follows Sheets' rules.
+ * (`=SUM(123+24)`): the same maths, where a top-level `=` compares (rule 7).
  */
 export interface Query {
 	/** The maths, or for a formula its text with the leading `=`. */
@@ -72,12 +72,17 @@ export interface Query {
 	answerAt: number
 	/** No space after the `=`, so inserting the answer adds one. */
 	needsSpace: boolean
-	/** A `=` formula, evaluated by Sheets' rules (`%` is percent, `&` joins text). */
+	/** A `=` formula: the same maths as a calculation, but a top-level `=` compares (rule 7). */
 	formula?: boolean
 	/** A formula without a closing `=`: its answer is shown and written as ` = 147`. */
 	withEquals?: boolean
 	/** A formula whose answer is already written after it (`=SUM(1, 2) = 3`): evaluated, but nothing is shown. */
 	written?: boolean
+	/**
+	 * Why it is no maths, in words that say what to write instead (`10 % 3 =`: write MOD(10, 3)): its answer is
+	 * this error (`query.ts` `QueryMatch.refused`).
+	 */
+	refused?: string
 	/**
 	 * A maths region asking for its answer (`$\frac12$ =`): `expression` is its LaTeX, without the `$` or `$$`
 	 * around it (`display` for `$$…$$`), and `start` is its opening `$` ([[Calculate LaTeX formulas]]).
@@ -254,15 +259,21 @@ export function formulaValue(expression: string): string | null {
 	const text = expression.trim()
 	if (/\s=$/.test(text)) {
 		const asking = text.slice(0, -1).trimEnd()
-		return isFormulaValue(asking) ? asking : null
+		return isValue(asking) ? asking : null
 	}
 	const split = lastAnswerSplit(text)
 	if (split !== -1 && text.slice(split + 1).trim() !== '') {
 		const formula = text.slice(0, split).trimEnd()
-		if (isFormulaValue(formula)) return formula
+		if (isValue(formula)) return formula
 	}
-	return isFormulaValue(text) ? text : null
+	return isValue(text) ? text : null
 }
+
+/**
+ * Whether a value written with its own `=` is one: a formula, or one the grammar refuses with a reason (`=10 % 3`),
+ * which the assignment then holds as that error rather than holding nothing (`evaluate.ts` `assignedValue`).
+ */
+const isValue = (formula: string) => isFormulaValue(formula) || refusedValue(formula) !== null
 
 /**
  * `$x + 2 = 3`: exactly one `=`, maths on both sides, at least one variable, and not an assignment. A side
@@ -819,7 +830,8 @@ function toQuery(match: NonNullable<ReturnType<typeof findQuery>>, lineStart: nu
 		start: lineStart + match.expressionStart,
 		end: lineStart + match.equals + 1,
 		answerAt: lineStart + match.answerAt,
-		needsSpace: match.needsSpace
+		needsSpace: match.needsSpace,
+		...(match.refused !== undefined && { refused: match.refused })
 	}
 }
 
@@ -833,7 +845,8 @@ function toFormulaQuery(match: FormulaMatch, lineStart: number): Query {
 		needsSpace: match.needsSpace,
 		formula: true,
 		withEquals: match.withEquals,
-		written: match.written
+		written: match.written,
+		...(match.refused !== undefined && { refused: match.refused })
 	}
 }
 

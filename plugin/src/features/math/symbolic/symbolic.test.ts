@@ -57,7 +57,7 @@ describe('a function that reads trees (`call: nodes`)', () => {
 
 	test('a resolver that can say nothing of what is assigned counts every name as assigned', () => {
 		const bare = { variable: (name: string) => ({ error: `$${name} is not assigned above this line` }), reference: () => ({ error: 'none' }) }
-		expect(evaluateNoteMaths(parseStrict('UNKNOWNS($x)')!, bare)).toEqual({ error: '$x is not assigned above this line' })
+		expect(evaluateNoteMaths(parseStrict('UNKNOWNS($x)')!, bare)).toEqual({ error: '$x is not assigned above this line', code: '#NAME?' })
 		expect(evaluateNoteMaths(parseStrict('UNKNOWNS($x)')!, { ...bare, isAssigned: () => false })).toEqual({ value: 1 })
 	})
 
@@ -76,10 +76,11 @@ describe('a function that reads trees (`call: nodes`)', () => {
 		expect(answers('=QUOTE($x == 0) =')).toEqual(['$x - 0'])
 	})
 
-	test('keeps what was written: a call stays a call, `%` without an unknown is worked out, with one it is an error', () => {
+	test('keeps what was written: a call stays a call, MOD too; `%` before an operand is refused, with an unknown or without (rule 3)', () => {
 		expect(answers('QUOTE(SQRT(8) * $x) =')).toEqual(['SQRT(8) $x'])
-		expect(answers('QUOTE(10 % 3 + $x) =')).toEqual(['1 + $x'])
-		expect(answers('QUOTE($x % 3) =')).toEqual(["error: This can't be part of an expression with an unknown in it: only + - * / ^ and functions can."])
+		expect(answers('QUOTE(MOD(10, 3) + $x) =')).toEqual(['MOD(10, 3) + $x'])
+		expect(answers('QUOTE(10 % 3 + $x) =')).toEqual(['error: % is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)'])
+		expect(answers('QUOTE($x % 3) =')).toEqual(['error: % is a percentage (50% is 0.5). For the remainder, write MOD($x, 3)'])
 	})
 })
 
@@ -108,19 +109,17 @@ describe('the calling conventions', () => {
 	}
 	const binderOf = (ctx: EvalContext): Binder => ({ variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)), value: () => 0, exactly: () => 0 })
 	const seen: string[] = []
-	const record = (call: 'values' | 'exact' | 'sheetsForm'): ((args: unknown[]) => string) => (args) => {
+	const record = (call: 'values' | 'exact'): ((args: unknown[]) => string) => (args) => {
 		seen.push(call)
 		return `${call}:${args.join(',')}`
 	}
-	const both: FunctionDefinition = { ...defineNodes('Math', 'F(a, [b])', '', () => null), call: 'values', impl: record('values'), exact: record('exact'), sheetsForm: record('sheetsForm') }
+	const both: FunctionDefinition = { ...defineNodes('Math', 'F(a, [b])', '', () => null), call: 'values', impl: record('values'), exact: record('exact') }
 
-	test('a `values` function answers with `exact` in exact mode, `sheetsForm` in a formula, else `impl`', () => {
+	test('a `values` function answers with `exact` in exact mode, else `impl`, in a note and a cell alike (one language)', () => {
 		const run = (extra: Partial<EvalContext>) => callDefinition(both, argsOf('1, 2'), { variable: () => undefined, value: (node) => (node.type === 'number' ? node.value : null), exactly: () => null }, formulaContext(extra))
-		expect(run({})).toBe('sheetsForm:1,2')
-		expect(run({ dialect: 'note' })).toBe('values:1,2')
-		expect(run({ dialect: 'note', exact: true })).toBe('exact:1,2')
+		expect(run({})).toBe('values:1,2')
 		expect(run({ exact: true })).toBe('exact:1,2')
-		const onlyImpl: FunctionDefinition = { ...both, exact: undefined, sheetsForm: undefined }
+		const onlyImpl: FunctionDefinition = { ...both, exact: undefined }
 		expect(callDefinition(onlyImpl, argsOf('1'), { variable: () => undefined, value: () => 7, exactly: () => 7 }, formulaContext({ exact: true }))).toBe('values:7')
 	})
 

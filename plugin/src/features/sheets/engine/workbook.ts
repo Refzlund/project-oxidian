@@ -527,7 +527,7 @@ export class Workbook {
 		} else if (shape.refused) node.parseError = node.value = err('#ERROR!', shape.refused)
 		else {
 			node.name = shape.name
-			const parsed = parseExpression(expressionText(input, shape), shape.start)
+			const parsed = parseExpression(expressionText(input, shape), shape.start, { comparesAtTop: comparesAtTop(shape) })
 			if (parsed.ok) node.formula = parsed.node
 			else node.parseError = node.value = parsed.error
 		}
@@ -1464,7 +1464,10 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	let named = false
 	for (const part of shape.parts) {
 		if (part.from > at) pieces.push(input.slice(at, part.from))
-		const parsed: ParseResult = part.refused ? { ok: false, error: err('#ERROR!', part.refused), at: part.start } : parseExpression(input.slice(0, part.end), part.start)
+		// (`{{$x = …}}` assigns, as in a note: only `{{=…}}` is a formula whose top-level `=` compares.)
+		const parsed: ParseResult = part.refused
+			? { ok: false, error: err('#ERROR!', part.refused), at: part.start }
+			: parseExpression(input.slice(0, part.end), part.start, { comparesAtTop: part.name === undefined })
 		// (Only the first `{{$x = …}}` names the cell; a later one shows its value without setting it.)
 		const sets = part.name !== undefined && !named
 		if (sets) named = true
@@ -1473,6 +1476,15 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	}
 	if (shape.end > at) pieces.push(input.slice(at, shape.end))
 	return pieces
+}
+
+/**
+ * Whether a cell's expression is a formula's, after its own `=`, so a top-level `=` compares (`=A1=B1`, and a
+ * named cell `$ok =A1=B1`; rule 7). A cell asking as a note does (`A1 = 3 =`) and a `{{$x = …}}` assignment
+ * have no such `=`: there, as in a note, a top-level `=` isn't maths.
+ */
+function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
+	return !shape.query && !(shape.braced && shape.name !== undefined)
 }
 
 /** The value a named cell gives its name, as one value: a template's part's, else the cell's own. */

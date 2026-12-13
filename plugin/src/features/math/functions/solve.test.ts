@@ -132,6 +132,8 @@ describe('SOLVE for a list unknown', () => {
 
 	test('without exactly one solution, or linear, it says why', async () => {
 		expect(await answer('SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 2}, $v) =')).toStartWith('error: SOLVE: $v has many solutions here.')
+		// A shape MMULT refuses gives a list of errors once `- {1; 2}` meets it, as in Sheets: still a refusal of that shape, in a cell too.
+		expect(await cell('=SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 2}, $v)')).toMatchObject({ error: '#VALUE!', message: expect.stringContaining('SOLVE: $v has many solutions here.') })
 		expect(await answer('SOLVE(MMULT({1, 2, 3; 4, 5, 6}, $v) == {1; 2}, $v) =')).toStartWith('error: SOLVE: $v has many solutions here.')
 		expect(await answer('SOLVE(MMULT({1, 2; 2, 4}, $v) == {1; 3}, $v) =')).toBe('error: SOLVE found no list $v that solves it.')
 		expect(await answer('SOLVE($v^2 == {4; 9}, $v) =')).toStartWith('error: SOLVE solves for a list such as $v only where the equation is linear in it')

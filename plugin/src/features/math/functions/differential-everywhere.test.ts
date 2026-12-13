@@ -48,8 +48,8 @@ describe('in a note', () => {
 		// Outside the equations it is a call of D, which runs in the maths engine (none here; with one,
 		// `calculus.test.ts`), and so is a D in another argument: only the equations are notation.
 		const results = (line: string) => evaluateNote(scan(line), context).answers.map(({ result }) => result)
-		expect(results('Then D($y, $t) + 1 =')).toEqual([{ error: 'The maths engine isn’t running.' }])
-		expect(results('ODE(-$y, $y, $t, 0, D(1), 1) =')).toEqual([{ error: expect.stringContaining('Wrong number of arguments to D') }])
+		expect(results('Then D($y, $t) + 1 =')).toEqual([{ error: 'The maths engine isn’t running.', code: '#N/A' }])
+		expect(results('ODE(-$y, $y, $t, 0, D(1), 1) =')).toEqual([{ error: expect.stringContaining('Wrong number of arguments to D'), code: '#N/A' }])
 	})
 
 	test("a bold equation's unknowns are the names it reads from outside, not those ODE or FINDROOT binds", () => {

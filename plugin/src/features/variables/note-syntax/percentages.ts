@@ -1,22 +1,21 @@
 /*
 	──────────────────────────────
-	   Note maths: percentages
+	   Percentages
 	──────────────────────────────
-	Two forms Tahoe Math read that calculate nothing in a note today (Port Tahoe Math extras, Math Q11):
+	`%` is a percentage everywhere (`core.ts`: `50%` is 0.5). Two forms read a percentage as people mean it in
+	words, as calculators, Soulver and search engines do (Tasks/One maths language, rules 3 and 4):
 
 	  `20% of 150`    30: the percentage times what follows `of`, binding as `*` does (`20% of 150 + 5` is 35)
-	  `150 + 20%`     180, and `150 - 20%` 120: a percentage at the very end, after `+` or `-`, as calculators
-	                  read it. The base is everything before it (`$a * 2 + 10%` is ($a * 2) × 1.1).
+	  `150 + 20%`     180, and `150 - 20%` 120: a `+` or `-` whose right side is a lone percentage, ending the
+	                  whole text, adds or takes away that share of everything before it (`$a * 2 + 10%` is
+	                  ($a * 2) × 1.1). Anywhere else `%` only divides by 100: `150 + 20% + 5` is 155.2, and
+	                  `(150 + 20%)`, `150 + (20%)` and `SUM(150 + 20%)` are 150.2.
 
-	→ KEY: `%` stays the remainder everywhere else (decision 2: nothing written so far changes meaning), so
-	  `10% -3` is still 1. Each form is a token only in its own place: `% of` with `of` as a whole word, the
-	  trailing `%` only at the end of the text with nothing but spaces after it. A `%` anywhere else is the
-	  core remainder, and one with nothing after it still makes no maths (`150 * 20%`, `(150 + 20%)`).
-	→ KEY: the trailing percentage is a number, `$variable` or `{{…}}` straight after the `+`/`-`
-	  (`150 + 2 * 10%` is no maths: Tahoe read it as 150.2, a calculator as 180, so neither is assumed).
-	→ NOTE: in a `=` formula the same text follows Sheets: `=150 + 20%` is 150.2 there. Math Q11 states that
-	  cost; formulas never see these tokens.
-	→ NOTE: the tree keeps the meaning in note-only nodes, `20% of 150` as `postfix % (20) * postfix of (150)`
+	→ KEY: the same in a note and in a cell (rule 4, adopted with Arthur's go-ahead): Excel files translate, so
+	  an imported `=A1+20%` is written `=A1+(20%)` and keeps meaning A1 + 0.2 (`sheets/excel-formula.ts`).
+	→ KEY: the trailing percentage is a number, `$variable`, `{{…}}` or a cell, straight before the `%`
+	  (`150 + 2 * 10%` divides 10 by 100: Tahoe read it as 150.2, a calculator as 180, so neither is assumed).
+	→ NOTE: the tree keeps the meaning in notation-only nodes, `20% of 150` as `percent (20) * postfix of (150)`
 	  and `150 + 20%` as `postfix of (150) * postfix +% (20)`, so EXACTLY and every value kind work through `*`
 	  as usual. `postfix of` passes its value on, but for a date.
 	→ KEY: a percentage of a date is an error (`2026-12-24 + 20%`, `20% of TODAY()`): the value core works
@@ -29,36 +28,25 @@ import type { Node } from '../../sheets/engine/parse'
 import type { Result } from '../expression'
 import type { InfixRule, NodeEvaluator, Notation } from './grammar'
 import { eachValue, noteOperate } from './note-values'
-import type { TokenReader } from './tokens'
+import type { Token, TokenReader } from './tokens'
 
 /** The symbol of `% of`. */
 const percentOf = '% of'
-/** The symbol of a `%` that ends the text. */
-const trailingPercent = 'trailing %'
 
 const percentOfPattern = /%\s*of(?![\p{L}\p{N}_])/uy
-const trailingPattern = /%\s*$/y
 
-/** `% of` and a `%` at the very end, read before the core `%` (order 700) so each wins in its place. */
+/** `% of`, read before the core `%` (order 700) so it wins where `of` follows as a whole word. */
 const reader: TokenReader = {
 	order: 690,
 	read({ text }, at) {
 		if (text[at] !== '%') return null
 		percentOfPattern.lastIndex = at
-		if (percentOfPattern.test(text))
-			return {
-				kind: 'operator',
-				op: percentOf,
-				start: at,
-				end: percentOfPattern.lastIndex
-			}
-		trailingPattern.lastIndex = at
-		return trailingPattern.test(text) ? { kind: 'operator', op: trailingPercent, start: at, end: at + 1 } : null
+		return percentOfPattern.test(text) ? { kind: 'operator', op: percentOf, start: at, end: percentOfPattern.lastIndex } : null
 	}
 }
 
-/** Whether a node may be a trailing percentage: a number, `$variable` or `{{…}}` as written. */
-const isPercentage = (node: Node): boolean => node.type === 'number' || node.type === 'variable' || node.type === 'external'
+/** Whether a node may be a trailing percentage: a number, `$variable`, `{{…}}` or a cell, as written. */
+const isPercentage = (node: Node): boolean => node.type === 'number' || node.type === 'variable' || node.type === 'external' || node.type === 'reference'
 
 /** `node` as what a percentage is taken of: a `postfix of` node in its place, which refuses a date. */
 const percentageOf = (node: Node): Node => ({ type: 'postfix', op: 'of', operand: node, start: node.start, end: node.end })
@@ -70,53 +58,47 @@ const infix: InfixRule[] = [
 		parse(left, token, parser) {
 			const right = parser.expression(30)
 			if (!right) return null
-			const percentage: Node = {
-				type: 'postfix',
-				op: '%',
-				operand: left,
-				start: left.start,
-				end: token.start + 1
-			}
-			return {
-				type: 'binary',
-				op: '*',
-				left: percentage,
-				right: percentageOf(right),
-				start: left.start,
-				end: right.end
-			}
-		}
-	},
-	{
-		// Looser than `+` and `-` (20), so it receives `base + percentage` whole and splits it.
-		symbol: trailingPercent,
-		power: 15,
-		parse(left, token) {
-			if (left.type !== 'binary' || (left.op !== '+' && left.op !== '-') || !isPercentage(left.right)) return null
-			const factor: Node = {
-				type: 'postfix',
-				op: `${left.op}%`,
-				operand: left.right,
-				start: left.right.start,
-				end: token.end
-			}
-			return {
-				type: 'binary',
-				op: '*',
-				left: percentageOf(left.left),
-				right: factor,
-				start: left.start,
-				end: token.end
-			}
+			const percentage: Node = { type: 'percent', operand: left, start: left.start, end: token.start + 1 }
+			return { type: 'binary', op: '*', left: percentage, right: percentageOf(right), start: left.start, end: right.end }
 		}
 	}
 ]
 
+/** The operators looser than `+` and `-`: a trailing percentage ends their right side (`170 < 150 + 20%`). */
+const looserThanAdding = new Set(['=', '<>', '<', '>', '<=', '>=', '&'])
+
+/**
+ * `150 + 20%`: a `+` or `-` ending the whole text whose right side is a lone percentage, its `%` the text's last
+ * token (so not `(150 + 20%)` or `150 + (20%)`), becomes that share of everything before it. The sum may be
+ * the right side of a comparison or `&` (`170 < 150 + 20%` compares with 180, as calculators read it), and the
+ * whole text may be wrapped in EXACTLY, which works the same calculation out exactly (the answer menu writes it
+ * so: `EXACTLY(150 + 20%)` is 180 as `150 + 20%` is).
+ */
+function trailingPercentage(node: Node, tokens: readonly Token[]): Node {
+	const last = tokens[tokens.length - 1]
+	const wrapsWholeText = node.type === 'call' && node.name === 'EXACTLY' && node.args.length === 1 && last?.end === node.end
+	if (wrapsWholeText) {
+		const [arg] = node.args
+		const read = trailingPercentage(arg, tokens.slice(0, -1))
+		return read === arg ? node : { ...node, args: [read] }
+	}
+	if (node.type === 'binary' && looserThanAdding.has(node.op) && node.right.end === node.end) {
+		const right = trailingPercentage(node.right, tokens)
+		return right === node.right ? node : { ...node, right }
+	}
+	if (node.type !== 'binary' || (node.op !== '+' && node.op !== '-')) return node
+	const { right } = node
+	const endsText = last?.kind === 'operator' && last.op === '%' && last.end === node.end && right.end === node.end
+	if (right.type !== 'percent' || !endsText || !isPercentage(right.operand)) return node
+	const factor: Node = { type: 'postfix', op: `${node.op}%`, operand: right.operand, start: right.start, end: right.end }
+	return { type: 'binary', op: '*', left: percentageOf(node.left), right: factor, start: node.start, end: node.end }
+}
+
 /** Why a date takes no percentage, and what to write instead. */
-const dateRefused = 'A date takes no percentage: add or take away days instead, as in 2026-12-24 + 3'
+export const dateRefused = 'A date takes no percentage: add or take away days instead, as in 2026-12-24 + 3'
 
 /** Whether a value is a date, or a list holding one. */
-function holdsDate(value: unknown): boolean {
+export function holdsDate(value: unknown): boolean {
 	if (Array.isArray(value)) return value.some(holdsDate)
 	return isRich(value) && value.kind === 'date'
 }
@@ -132,6 +114,7 @@ function factor(sign: '+' | '-', value: unknown): ReturnType<typeof noteOperate>
 }
 
 const evaluators: NodeEvaluator[] = [
+	// (The LaTeX reader writes `20\%` as `postfix %`; the grammar's own `%` is a `percent` node.)
 	{
 		type: 'postfix',
 		op: '%',
@@ -159,8 +142,9 @@ export const percentages: Notation = {
 	name: 'percentages',
 	readers: [reader],
 	infix,
+	whole: [trailingPercentage],
 	evaluators
 }
 
 /** The operator token symbols this notation reads (tests). */
-export const percentageOperators: ReadonlySet<string> = new Set([percentOf, trailingPercent])
+export const percentageOperators: ReadonlySet<string> = new Set([percentOf])

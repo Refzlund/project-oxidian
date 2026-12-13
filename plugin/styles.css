@@ -302,13 +302,6 @@
 	cursor: help;
 }
 
-/* A variable named like a cell (`**$Q1 = 3**`): it works, but reads as a cell inside formulas. */
-.oxidian-assignment--cell-name {
-	text-decoration: underline dotted var(--text-warning);
-	text-decoration-thickness: 2px;
-	cursor: help;
-}
-
 /* {{Budget:A1:C4}}: a range shown as a small table, with Obsidian's table styles (`markdown-rendered`). */
 .oxidian-ref--range {
 	display: inline-block;

@@ -41,7 +41,8 @@ const rows: Record<string, Row> = {
 	'matrix with exact elements': {
 		value: [[third, 2], [quantity(5, 'km'), 'a, "b"']],
 		plain: [[0.333333333333, 2], [5, 'a, "b"']],
-		exact: '{1/3, 2.0; 5 km, "a, \\"b\\""}'
+		// (A `"` in text is written `""`, as the maths language reads it: rule 10.)
+		exact: '{1/3, 2.0; 5 km, "a, ""b"""}'
 	},
 	'one-row matrix': { value: [[third, 2.5]], plain: [[0.333333333333, 2.5]], exact: '{1/3, 2.5}' },
 	'one-column matrix with a blank': { value: [[third], [null]], plain: [[0.333333333333], [null]], exact: '{1/3; }' },

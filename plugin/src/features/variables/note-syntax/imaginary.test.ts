@@ -59,9 +59,9 @@ describe('`i` anywhere else is not maths', () => {
 		expect(findQuery('The 3in pipe + 2 * 2 =')?.expression).toBe('2 * 2')
 	})
 
-	test('`=` formulas don’t read it, as Sheets doesn’t', () => {
+	test('`=` formulas read it too (one language, rule 9): Sheets has no meaning for it', () => {
 		const parsed = parseFormula('=3i + 1')
-		expect(parsed.ok).toBe(false)
+		expect(parsed.ok).toBe(true)
 	})
 })
 
