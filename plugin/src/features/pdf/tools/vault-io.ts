@@ -20,7 +20,7 @@
 import { normalizePath, TFile, type App } from 'obsidian'
 import { companionPathFor, readCompanionNote, writeCompanionNote } from '../core/companion'
 import { mainPart, type PartKey } from '../core/companion-parts'
-import { NoteChangedMeanwhile, readCompanionFiles, writeCompanionFiles, type CompanionNoteFile } from '../store/companion-files'
+import { lostToPlaceholder, NoteChangedMeanwhile, NotesNotHere, readCompanionFiles, writeCompanionFiles, type CompanionNoteFile } from '../store/companion-files'
 import { trashOption } from '../store/vault-trash'
 import type { Companion } from '../core/types'
 import { availablePath, pathParts } from './naming'
@@ -160,8 +160,10 @@ export async function updateCompanion(app: App, pdf: TFile, change: (companion: 
 		const { notes, companion } = await readCompanionFiles(app.vault, pdf.path)
 		const main = notes.get(mainPart)
 		if (main && notes.size === 1) {
-			// One note: changed as it is read, in one step.
+			// One note: changed as it is read, in one step. Never into sync's placeholder of it, cleared since the
+			// read (the store's save checks the same): what was written would land in a block nobody reads.
 			await app.vault.process(main.file, (text) => {
+				if (lostToPlaceholder(main.text, text)) throw new NotesNotHere([main.file.name])
 				const next = change(readCompanionNote(text).companion)
 				return next ? writeCompanionNote(text, next, linkFor(app, pdf)) : text
 			})

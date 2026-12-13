@@ -1,8 +1,9 @@
 import type { App, TFile, Vault } from 'obsidian'
-import { emptyCompanion, holdsOwnText, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { frontmatterBlock } from '@oxidian/metadata'
+import { emptyCompanion, findFencedBlocks, holdsOwnText, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, type PartKey } from '../core/companion-parts'
 import type { Companion } from '../core/types'
-import { downloaded, isPlaceholder, markUsed } from './on-demand'
+import { downloaded, downloadQueued, isPlaceholder, markUsed } from './on-demand'
 import { moveToTrash } from './vault-trash'
 
 /*
@@ -25,6 +26,10 @@ import { moveToTrash } from './vault-trash'
 	  refuses the PDF (`NotesNotHere`) when it can't: before a tool rewrites a PDF, makes a new one, carries
 	  annotations or trashes anything. Without sync to ask, a part without its annotations block is the only
 	  sign (`wholeHere`); a main note can lack one (made for comments before any annotation).
+	→ GOTCHA: sync's record of a placeholder is kept by path and lags a move of the PDF until its queue gets to
+	  it, so just after a move the record at the note's new path says "whole". A main note with no annotations
+	  block is therefore asked of sync's queue (`downloadQueued`) before it is taken, and so is every note
+	  before `retireOriginal` trashes it; `lostToPlaceholder` is the same rule for a note read with a block.
 */
 
 /** One of a PDF's notes as read: the file, its text and what it holds. */
@@ -92,7 +97,12 @@ export async function readCompanionFiles(
 		// (In use while a tool works with it: sync doesn't turn it back into a placeholder in between.)
 		if (whole === 'refuse') markUsed(file.path)
 		const here = whole === 'skip' || (await downloaded(file.path))
-		const text = here ? await read(file) : null
+		let text = here ? await read(file) : null
+		// A main note with no annotations block may be sync's placeholder at a path sync's record hasn't reached yet
+		// (a move of the PDF waiting in its queue), or one something wrote into: asked of the queue, which answers
+		// after the move, before it is taken. A tool is an explicit action, so it waits for the queue.
+		const unsure = whole === 'refuse' && text !== null && key === mainPart && !findFencedBlocks(text).length
+		if (unsure) text = (await downloadQueued(file.path)) ? await read(file) : null
 		if (text === null || !wholeHere(key, file.path, text)) notHere.push(file.name)
 		else notes.set(key, { file, text, companion: readCompanionNote(text).companion })
 	}
@@ -104,6 +114,19 @@ export async function readCompanionFiles(
 /** A stamp that changes whenever any of a PDF's notes does: for caches of what they hold. */
 export function companionStamp(files: ReadonlyMap<PartKey, TFile>): string {
 	return [...files].map(([key, file]) => `${key}:${file.stat.mtime}:${file.stat.size}`).join('|')
+}
+
+/**
+ * Whether a main note's text `now` may be sync's placeholder of the text `before` it, although sync's record, kept
+ * by path, may not say so yet (an eviction is written before it is recorded; a move of the PDF is recorded when
+ * sync's queue gets to it). A placeholder is the note's frontmatter alone, so: `now` has no annotations block, and
+ * either `before` had one, or `before` had none (a note made for comments first) and `now` is exactly its
+ * frontmatter. Such a text is asked of sync's queue before it is taken (the store, and `updateCompanion`).
+ */
+export function lostToPlaceholder(before: string, now: string): boolean {
+	if (findFencedBlocks(now).length) return false
+	if (findFencedBlocks(before).length) return true
+	return now !== before && now === frontmatterBlock(before)
 }
 
 /**
