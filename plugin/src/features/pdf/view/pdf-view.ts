@@ -10,7 +10,7 @@ import type { DrawingElement } from '../../drawings/model'
 import { mountDrawing } from '../../drawings/mount'
 import { renderDrawingText } from '../../drawings/text'
 import type { VariablesService } from '../../variables/service'
-import { DrawingSession, drawingOptions, registerShortcuts, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
+import { DrawingSession, drawingOptions, type DrawingBackground, type DrawingHost } from '../../drawings/session.svelte'
 import type { Tool } from '../../drawings/tools'
 import { companionPathFor, pdfPathForCompanion } from '../core/companion'
 import { displaySize, rectToDisplay, toUser, type DisplayBox, type DisplayPoint } from '../core/coords'
@@ -34,7 +34,7 @@ import { attachView, extensionTools, menuItemsFor, type PdfViewContext } from '.
 import { FindSearch } from './find-search'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
-import { bareKey, takeSharedKeys } from './keys'
+import { bareKey, registerViewKeys } from './keys'
 import { KeyCapture } from './keys-capture'
 import { drawnStroke, LineBoxes } from './line-snap'
 import { HiddenMarks } from './hidden-marks.svelte'
@@ -255,7 +255,8 @@ export class PdfEditor extends Component {
 					file: () => this.file,
 					opened,
 					nav: this.#nav,
-					goToTarget: (target) => this.#nav.goToTarget(target)
+					goToTarget: (target) => this.#nav.goToTarget(target),
+					refused: () => this.#refused()
 				})
 		this.#status = this.contentEl.createDiv({ cls: 'oxidian-pdf-status' })
 		// (First in the row that holds the pages: the sidebar's column, or its drawer over them.)
@@ -298,9 +299,7 @@ export class PdfEditor extends Component {
 		this.#host = host
 
 		this.scope = new Scope(this.app.scope)
-		// (First: Ctrl/Cmd+Shift+C is the view's *Copy embed*, not the editor's frame-embed copy.)
-		takeSharedKeys(this.scope)
-		registerShortcuts(this.scope, this.#session, this.app.scope)
+		registerViewKeys(this.scope, this.#session, this.app.scope)
 		// (Find and the sidebar are the view's: an embed has neither.)
 		if (!embed) {
 			this.scope.register(['Mod'], 'f', () => {

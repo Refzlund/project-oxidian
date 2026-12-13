@@ -29,6 +29,8 @@ export interface SidebarBridgeHost {
 	nav: CameraNav
 	/** Moves the view to a link's place and flashes it. */
 	goToTarget(target: PdfTarget): void
+	/** Says a change to the annotations was refused (the view's notice, once per PDF). */
+	refused(): void
 }
 
 export class SidebarBridge {
@@ -53,7 +55,9 @@ export class SidebarBridge {
 			},
 			labelMeta: () => ({ template: host.plugin.settings.data.pdf.sourceLabel, ...(host.opened()?.meta ?? {}), file: host.file()?.name ?? '' }),
 			coreBookmark: (change, bookmark) => this.#coreBookmark(change, bookmark),
-			say: (message) => new Notice(message)
+			say: (message) => new Notice(message),
+			refused: () => host.refused(),
+			offerUndo: (message, undo) => offerUndo(message, undo)
 		})
 	}
 
@@ -136,4 +140,21 @@ export class SidebarBridge {
 			console.error('[Oxidian] PDFs: Obsidian’s Bookmarks could not be changed', error)
 		}
 	}
+}
+
+/** How long a notice offering *Undo* stays. */
+const undoNoticeMs = 10_000
+
+/** A notice saying what was done, with an *Undo* button that runs `undo` and closes the notice. */
+function offerUndo(message: string, undo: () => void): void {
+	let notice: Notice | undefined
+	const fragment = createFragment((el) => {
+		el.createDiv({ text: message })
+		el.createEl('button', { text: 'Undo', cls: 'mod-cta' }).addEventListener('click', (event) => {
+			event.stopPropagation()
+			notice?.hide()
+			undo()
+		})
+	})
+	notice = new Notice(fragment, undoNoticeMs)
 }

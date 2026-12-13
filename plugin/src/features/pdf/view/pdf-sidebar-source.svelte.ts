@@ -4,10 +4,10 @@ import type { Annotation, BookmarkAnnotation, UserRect } from '../core/types'
 import type { CompanionStore } from '../store/companion-store.svelte'
 import { labelOf } from '../own/labels'
 import type { OwnNote } from '../own/notes'
-import { oldPageOf } from '../store/refind'
 import { companionNotes, headingFor, problemNotes } from './sidebar-items'
+import { problemActions } from './sidebar-problems'
 import { SidebarRegistry } from './sidebar/registry.svelte'
-import type { OutlineItem, ProblemNote, SidebarBookmark, SidebarNote, SidebarProblems, SidebarSource } from './sidebar/source'
+import type { OutlineItem, SidebarBookmark, SidebarNote, SidebarProblems, SidebarSource } from './sidebar/source'
 
 /*
 	──────────────────────────────
@@ -19,8 +19,8 @@ import type { OutlineItem, ProblemNote, SidebarBookmark, SidebarNote, SidebarPro
 
 	→ KEY: bookmarks live in the companion note (`type: 'bookmark'`, ordered by `order`), so the first bookmark
 	  of a PDF makes its note, like any annotation.
-	→ NOTE: *Couldn't place* and *Check this* (`problems`) act through the store (`placeOneAgain`,
-	  `confirmPlaced`, `remove`), so the rules for placing by quote live in one place (`store/refind.ts`).
+	→ NOTE: *Couldn't place* and *Check this* (`problems`) act through the store (`sidebar-problems.ts`), so the
+	  rules for placing by quote live in one place (`store/refind.ts`).
 */
 
 /** Page-menu items, tabs and note lists other features add: one registry for every PDF view. */
@@ -50,6 +50,10 @@ export interface SidebarHost {
 	coreBookmark?(change: 'add' | 'remove', bookmark: SidebarBookmark): void
 	/** Tells the person something (a notice): what searching a note's words again found. */
 	say(message: string): void
+	/** Says a change was refused: the annotations wait for their PDF (the view's notice, once per PDF). */
+	refused(): void
+	/** A notice saying what was done, with an *Undo* button that runs `undo` (a note deleted). */
+	offerUndo(message: string, undo: () => void): void
 }
 
 /** A 32-bit FNV-1a hash of a string: a short version key for a page's annotations. */
@@ -92,10 +96,16 @@ export class PdfSidebarSource implements SidebarSource {
 			get checkThis() {
 				return source.#problemLists.checkThis
 			},
-			goToOldPage: (note) => this.#goToOldPage(note),
-			searchAgain: (note) => this.#searchAgain(note),
-			confirm: (note) => void this.store?.confirmPlaced(note.id),
-			remove: (note) => void this.store?.remove(note.id)
+			...problemActions({
+				store: () => this.store,
+				pageCount: () => this.pageCount,
+				labels: () => this.labels,
+				goTo: (page) => host.goTo(page),
+				goToTarget: (note) => host.goToTarget(note),
+				say: (message) => host.say(message),
+				refused: () => host.refused(),
+				offerUndo: (message, undo) => host.offerUndo(message, undo)
+			})
 		}
 	}
 
@@ -190,28 +200,6 @@ export class PdfSidebarSource implements SidebarSource {
 	sourceLabel(page: number): string {
 		const { template, title, author, file } = this.host.labelMeta()
 		return sourceLabel(template, { file, title, author, page: labelOf(this.labels, page) })
-	}
-
-	/** Goes to the page a note that couldn't be placed was on, followed to today's numbering (`oldPageOf`). */
-	#goToOldPage(note: ProblemNote): void {
-		const store = this.store
-		const annotation = store?.companion.unplaced?.find((a) => a.id === note.id)
-		if (!store || !annotation) return
-		this.host.goTo(oldPageOf(annotation, store.companion.header, this.pageCount))
-	}
-
-	/** Searches a note's words again (`CompanionStore.placeOneAgain`), goes to where it was placed, and says what happened. */
-	async #searchAgain(note: ProblemNote): Promise<void> {
-		const store = this.store
-		if (!store) return
-		const outcome = await store.placeOneAgain(note.id)
-		const placed = store.companion.annotations.find((a) => a.id === note.id)
-		if ((outcome === 'placed' || outcome === 'check') && placed) {
-			this.host.goToTarget({ ...note, page: placed.page, target: { page: placed.page, id: note.id } })
-			this.host.say(outcome === 'placed' ? `Found it on page ${labelOf(this.labels, placed.page)}.` : `Found something close on page ${labelOf(this.labels, placed.page)}. It’s under Check this until you confirm it.`)
-		} else if (outcome === 'not-found') this.host.say('Its words aren’t in this PDF. It stays under Couldn’t place.')
-		else if (outcome === 'no-quote') this.host.say('This note has no words to search for.')
-		else this.host.say(store.readOnly ? 'The annotations can’t be changed while this PDF waits for its new version.' : 'The PDF’s text can’t be read yet. Try again in a moment.')
 	}
 
 	/** Per page, a hash of its annotations (any change on a page draws its thumbnail again). */

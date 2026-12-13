@@ -40,6 +40,7 @@ mock.module('obsidian', () => ({
 	getFrontMatterInfo: () => ({ exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 }),
 	getLinkpath: (linktext: string) => linktext,
 	ItemView: Inert,
+	Keymap: { isModEvent: () => false },
 	loadMathJax: async () => {},
 	MarkdownRenderChild: Inert,
 	MarkdownRenderer: {},
