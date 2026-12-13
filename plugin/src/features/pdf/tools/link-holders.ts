@@ -11,7 +11,9 @@
 	  name (`FollowContext.mentioningNotes`, read once for all of them) and parse only those.
 	→ GOTCHA: notes and canvases sync kept on demand were downloaded just before (`links.ts`), and neither
 	  cache has caught up with them: their text is read through `FollowContext.read`, and the notes holder
-	  takes them beside the metadata cache's (`FollowContext.downloaded`).
+	  takes them beside the metadata cache's (`FollowContext.downloaded`). Those left undownloaded are
+	  outside the pass (`FollowContext.covers`) and untouched, frontmatter too, until a later pass over them
+	  alone, in which Bookmarks don't run again (`FollowContext.wholeVault`).
 	→ KEY: every write is `vault.process`, re-reading the file inside it, so a note edited while the tool
 	  ran is rewritten as it is now; *Undo* finds each link again by its text the same way.
 	→ GOTCHA: core Bookmarks is an internal plugin with no public API. Its holder is guarded at every
@@ -45,6 +47,7 @@ function textHolder(id: string, label: string, files: (context: FollowContext) =
 			const failed: string[] = []
 			let changed = 0
 			for (const file of await files(context)) {
+				if (!context.covers(file.path)) continue
 				try {
 					const preview = rewrite(await context.read(file), file, context)
 					if (!preview.edits.length && !preview.problems.length) continue
@@ -127,7 +130,7 @@ const canvasHolder = textHolder(
 	'canvases',
 	async (context) => {
 		const out: TFile[] = []
-		for (const file of context.app.vault.getFiles()) if (file.extension === 'canvas' && mentionsFile(await context.read(file), context.pdfName)) out.push(file)
+		for (const file of context.app.vault.getFiles()) if (file.extension === 'canvas' && context.covers(file.path) && mentionsFile(await context.read(file), context.pdfName)) out.push(file)
 		return out
 	},
 	(text, file, context) => rewriteCanvasLinks(text, context.pdfPath, (linkpath) => context.namesPdf(linkpath, file.path), context.pathRemap, context.remapFrom(file.path))
@@ -159,7 +162,7 @@ const bookmarksHolder: LinkHolder = {
 	label: 'bookmarks',
 	async follow(context) {
 		const instance = bookmarksInstance(context.app)
-		if (!instance) return nothing()
+		if (!instance || !context.wholeVault) return nothing()
 		const { changes, problems } = rewriteBookmarks(instance.items as BookmarkItem[], context.pdfPath, context.pathRemap)
 		if (changes.length) await saveBookmarks(instance)
 		const now = changes.map((change) => ({ item: change.item, path: change.item.path, subpath: change.item.subpath }))
