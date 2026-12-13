@@ -1,7 +1,7 @@
 import { Menu, Notice, type App, type TFile } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
 import type OxidianPlugin from '../../../main'
-import { companionPathFor } from '../core/companion'
+import { pdfPathForCompanion } from '../core/companion'
 import type { DisplayPoint } from '../core/coords'
 import type { PdfTarget } from '../core/types'
 import { quoteBadges } from '../render/page-marks'
@@ -89,12 +89,11 @@ const copyFootnote: PdfSelectionItem = {
 
 /* ── Quoted passages in the view ─────────────────────────────────────── */
 
-/** Every note's links to a PDF (except its companion note's), from the metadata cache. */
+/** Every note's links to a PDF (except its companion note's and its parts'), from the metadata cache. */
 function linksTo(app: App, pdf: TFile): NoteLink[] {
-	const companion = companionPathFor(pdf.path)
 	const links: NoteLink[] = []
 	for (const [source, targets] of Object.entries(app.metadataCache.resolvedLinks)) {
-		if (!targets[pdf.path] || source === companion) continue
+		if (!targets[pdf.path] || pdfPathForCompanion(source) === pdf.path) continue
 		const cache = app.metadataCache.getCache(source)
 		for (const link of [...(cache?.links ?? []), ...(cache?.embeds ?? [])]) links.push({ source, ...splitCachedLink(link.link) })
 	}

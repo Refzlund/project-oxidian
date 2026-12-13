@@ -1,6 +1,7 @@
 import { Platform, TFile, type App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
-import { companionPathFor, pdfPathForCompanion, readCompanionNote } from '../core/companion'
+import { pdfPathForCompanion } from '../core/companion'
+import { companionFiles, companionStamp, readCompanionFiles } from '../store/companion-files'
 import type { Annotation } from '../core/types'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, releaseDocument } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
@@ -152,16 +153,17 @@ export class PdfEmbeds {
 	}
 
 	/**
-	 * The PDF's annotations from its companion note, placed in the note's current page numbering; none when it
-	 * has no note. Read once per change of the note, shared by every embed of the PDF.
+	 * The PDF's annotations from its companion note (all its parts, when it is split by pages), placed in the
+	 * note's current page numbering; none when it has no note. Read once per change of the notes, shared by every
+	 * embed of the PDF.
 	 */
 	annotations(pdf: TFile): Promise<Annotation[]> {
-		const note = this.app.vault.getFileByPath(companionPathFor(pdf.path))
-		if (!note) return Promise.resolve([])
-		const stamp = `${note.stat.mtime}|${note.stat.size}`
+		const notes = companionFiles(this.app.vault, pdf.path)
+		if (!notes.size) return Promise.resolve([])
+		const stamp = companionStamp(notes)
 		const held = this.#annotations.get(pdf.path)
 		if (held?.stamp === stamp) return held.annotations
-		const annotations = this.app.vault.cachedRead(note).then((text) => placedAnnotations(readCompanionNote(text).companion))
+		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file)).then(({ companion }) => (companion ? placedAnnotations(companion) : []))
 		annotations.catch(() => this.#annotations.delete(pdf.path))
 		this.#annotations.set(pdf.path, { stamp, annotations })
 		return annotations

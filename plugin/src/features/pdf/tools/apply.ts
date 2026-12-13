@@ -16,12 +16,13 @@
 */
 
 import type { App, TFile } from 'obsidian'
-import { companionPathFor } from '../core/companion'
 import type { Companion } from '../core/types'
 import { companionAfterRewrite, companionForCopy, companionForPages, newRemapId, type PageMap, type PdfFacts } from './companion-ops'
 import { followPageChanges, type FollowResult } from './links'
 import { isIdentity } from './map'
-import { factsOf, moveToTrash, openResult, readCompanion, replaceInPlace, sha256Hex, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
+import { companionFiles } from '../store/companion-files'
+import { moveToTrash } from '../store/vault-trash'
+import { factsOf, openResult, readCompanion, replaceInPlace, sha256Hex, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
 
 /** What a page tool wrote, to put in place of the original. */
 export interface RewriteOutput {
@@ -153,9 +154,8 @@ export async function retireOriginal(app: App, original: TFile, map: PageMap, ne
 	const wholeFile = newFiles.find((path): path is string => !!path)
 	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, { undo: false })
 	if (followed.failed.length) return { followed, retired: false }
-	const companion = app.vault.getFileByPath(companionPathFor(original.path))
-	// The note first: the PDF's own deletion would otherwise ask whether to delete it too.
-	if (companion) await moveToTrash(app, companion)
+	// The notes first (a big one is in parts): the PDF's own deletion would otherwise ask whether to delete them too.
+	for (const note of companionFiles(app.vault, original.path).values()) await moveToTrash(app, note)
 	await moveToTrash(app, original)
 	return { followed, retired: true }
 }

@@ -23,6 +23,7 @@ import { applyInPlace, retireOriginal, saveNewPdf, type CompanionChange, type Co
 import { takeCrops, withCropsKept } from './companion-ops'
 import type { PageMap } from './map'
 import { firstCover, retireBlockers } from './retire'
+import { mainPart } from '../core/companion-parts'
 import * as engine from './engine'
 import { extractPdf, type ReadScan, type SavePicture } from './markdown-extract'
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
@@ -219,7 +220,10 @@ function originalsOf(entries: readonly MergeEntry[], maps: readonly PageMap[]): 
  */
 async function refuseLossyRetire(app: App, originals: readonly { file: TFile; map: PageMap }[], toggle: string): Promise<void> {
 	const blockers: string[] = []
-	for (const { file, map } of originals) blockers.push(...retireBlockers(file.name, map, (await readCompanion(app, file.path)).text))
+	for (const { file, map } of originals) {
+		const { text, notes } = await readCompanion(app, file.path)
+		blockers.push(...retireBlockers(file.name, map, text, [...notes].flatMap(([key, note]) => (key === mainPart ? [] : [note.text]))))
+	}
 	if (blockers.length) throw new Error(`${blockers.join(' ')} Nothing was written. Turn off “${toggle}” to keep ${originals.length === 1 ? 'it' : 'them'}.`)
 }
 

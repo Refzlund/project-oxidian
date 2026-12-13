@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { followRename, noteOfDeletedPdf, partnerMove } from './pair'
+import { followRename, notesOfDeletedPdf, partnerMove } from './pair'
 
 test('a moved PDF takes its note to the note’s name for the new path', () => {
 	expect(partnerMove({ path: 'Read/Paper v2.pdf', extension: 'pdf' }, 'Inbox/Paper.pdf')).toEqual({ from: 'Inbox/Paper.pdf.annotations.md', to: 'Read/Paper v2.pdf.annotations.md' })
@@ -25,6 +25,7 @@ function fakeApp(paths: string[], failRename = false) {
 	const renamed: [string, string][] = []
 	const app = {
 		vault: {
+			getFiles: () => [...files.values()],
 			getFileByPath: (path: string) => files.get(path) ?? null,
 			getAbstractFileByPath: (path: string) => files.get(path) ?? null
 		},
@@ -61,9 +62,20 @@ test('a partner whose new name is taken stays, and the person is told; a failed 
 	expect(said).toHaveLength(2)
 })
 
-test('deleting a PDF with a note asks about it; other files and PDFs without one ask nothing', () => {
-	const { app } = fakeApp(['Paper.pdf.annotations.md', 'Notes.md'])
-	expect(noteOfDeletedPdf(app, { path: 'Paper.pdf', extension: 'pdf' })?.path).toBe('Paper.pdf.annotations.md')
-	expect(noteOfDeletedPdf(app, { path: 'Other.pdf', extension: 'pdf' })).toBeNull()
-	expect(noteOfDeletedPdf(app, { path: 'Notes.md', extension: 'md' })).toBeNull()
+test('deleting a PDF with a note asks about it, and its parts; other files and PDFs without one ask nothing', () => {
+	const { app } = fakeApp(['Paper.pdf.annotations 51-100.md', 'Paper.pdf.annotations.md', 'Notes.md'])
+	expect(notesOfDeletedPdf(app, { path: 'Paper.pdf', extension: 'pdf' }).map((note) => note.path)).toEqual(['Paper.pdf.annotations.md', 'Paper.pdf.annotations 51-100.md'])
+	expect(notesOfDeletedPdf(app, { path: 'Other.pdf', extension: 'pdf' })).toEqual([])
+	expect(notesOfDeletedPdf(app, { path: 'Notes.md', extension: 'md' })).toEqual([])
+})
+
+test('a renamed PDF moves its note’s parts too, and they stop there', async () => {
+	const { app, renamed, paths } = fakeApp(['B/Paper.pdf', 'A/Paper.pdf.annotations.md', 'A/Paper.pdf.annotations 51-100.md', 'A/Paper.pdf.annotations 101-150.md', 'A/Other.md'])
+	const said: string[] = []
+	expect(await followRename(app, { path: 'B/Paper.pdf', extension: 'pdf', name: 'Paper.pdf' }, 'A/Paper.pdf', (m) => said.push(m))).toBe('moved')
+	expect(paths()).toEqual(['A/Other.md', 'B/Paper.pdf', 'B/Paper.pdf.annotations 101-150.md', 'B/Paper.pdf.annotations 51-100.md', 'B/Paper.pdf.annotations.md'])
+	// A part's own move event: its PDF is already where it should be.
+	expect(await followRename(app, { path: 'B/Paper.pdf.annotations 51-100.md', extension: 'md', name: 'Paper.pdf.annotations 51-100.md' }, 'A/Paper.pdf.annotations 51-100.md', (m) => said.push(m))).toBe('none')
+	expect(renamed).toHaveLength(3)
+	expect(said).toEqual([])
 })
