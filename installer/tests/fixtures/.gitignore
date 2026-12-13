@@ -1,0 +1,2 @@
+# LevelDB logs from Chromium, kept byte for byte (the repository ignores *.log elsewhere).
+!*.log

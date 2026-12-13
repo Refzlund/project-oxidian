@@ -10,24 +10,63 @@
       marked open, so the person's own vaults still open beside the new one. A file setup
       doesn't understand is left alone: the caller then tells the person to use "Open folder as vault".
     → GOTCHA: Obsidian rewrites this file when it quits, so it must not be running while setup writes it.
+    → KEY: closing a vault's window marks it not open here. When setup's Close Obsidian button closed
+      Obsidian, the vaults it had open are remembered first (`Reopen`) and marked open again when setup writes
+      the list, so they reopen as before (the owner's ask, 2026-12-12). When the person closed Obsidian
+      themselves, Obsidian's own record stands.
     → NOTE: not a public interface; a future Obsidian could change it, which is why the fallback exists.
 */
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
 use crate::failure::{Context, Result, fail};
 
 /**
+ * @description The ids of the vaults the list marks open (`"open": true`); none for a list setup can't read.
+ */
+pub fn open_vaults(text: &str) -> Vec<String> {
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+    let Some(Value::Object(vaults)) = root.get("vaults") else { return Vec::new() };
+    vaults.iter().filter(|(_, entry)| entry.get("open") == Some(&Value::Bool(true))).map(|(id, _)| id.clone()).collect()
+}
+
+/**
+ * The vaults Obsidian had open when setup's Close Obsidian closed it, to mark open again when setup writes the
+ * list (`register`). Gathered over every press: a later press may find some already marked closed by the
+ * windows the earlier one closed.
+ */
+#[derive(Default)]
+pub struct Reopen(Mutex<BTreeSet<String>>);
+
+impl Reopen {
+    /** @description Remembers the vaults the list at `list_file` marks open now (call it before closing Obsidian). */
+    pub fn remember(&self, list_file: &Path) {
+        // RECOVER: no list, or one setup can't read, has no open vault to remember.
+        let text = std::fs::read_to_string(list_file).unwrap_or_default();
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(open_vaults(&text));
+    }
+
+    /** @description Every vault remembered so far. */
+    pub fn ids(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect()
+    }
+}
+
+/**
  * @description The vault list with `vault_path` added (or, if it is listed already, refreshed) as the open vault.
  * @param existing - the file's text, None when there is no file yet
  * @param now_ms - the timestamp Obsidian keeps per vault (milliseconds since 1970)
  * @param new_id - a fresh random 16-hex-digit id; called again while it collides with a listed one
+ * @param reopen - vaults to mark open again (those setup's Close Obsidian closed); ids no longer listed are
+ *   skipped, and nothing else about them changes
  * @returns the new file's text and the vault's id
  * @throws when the existing text isn't the JSON object shape above
  */
-pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new_id: impl FnMut() -> String) -> Result<(String, String)> {
+pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new_id: impl FnMut() -> String, reopen: &[String]) -> Result<(String, String)> {
     let mut root = match existing.map(str::trim).filter(|t| !t.is_empty()) {
         None => Map::new(),
         Some(text) => match serde_json::from_str::<Value>(text).context("Obsidian's vault list isn't readable.")? {
@@ -60,8 +99,49 @@ pub fn with_vault(existing: Option<&str>, vault_path: &str, now_ms: u64, mut new
     fields.insert("path".into(), json!(vault_path));
     fields.insert("ts".into(), json!(now_ms));
     fields.insert("open".into(), json!(true));
+    mark_open_in(vaults, reopen);
 
     Ok((serde_json::to_string(&Value::Object(root)).expect("a JSON value always serialises"), id))
+}
+
+/// Marks each of `ids` open in `vaults`, skipping ids no longer listed; nothing else changes.
+fn mark_open_in(vaults: &mut Map<String, Value>, ids: &[String]) {
+    for id in ids {
+        if let Some(Value::Object(entry)) = vaults.get_mut(id) {
+            entry.insert("open".into(), json!(true));
+        }
+    }
+}
+
+/**
+ * @description The vault list `existing` with `ids` marked open and nothing else changed.
+ * @throws when the text isn't the JSON object shape above
+ */
+pub fn with_open(existing: &str, ids: &[String]) -> Result<String> {
+    let mut root = match serde_json::from_str::<Value>(existing).context("Obsidian's vault list isn't readable.")? {
+        Value::Object(map) => map,
+        _ => return Err(fail("Obsidian's vault list isn't in the shape setup knows.")),
+    };
+    if let Some(Value::Object(vaults)) = root.get_mut("vaults") {
+        mark_open_in(vaults, ids);
+    }
+    Ok(serde_json::to_string(&Value::Object(root)).expect("a JSON value always serialises"))
+}
+
+/**
+ * @description Marks `ids` open in the vault list at `list_file` (written as `register` writes it): for
+ *   when setup stops after Close Obsidian closed them, without adding a vault. Nothing to do without ids.
+ */
+pub fn mark_open(list_file: &Path, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let existing = std::fs::read_to_string(list_file).context("Couldn't read Obsidian's vault list.")?;
+    let folder = list_file.parent().ok_or_else(|| fail("Obsidian's vault list has no folder."))?;
+    let staged = folder.join("obsidian.json.oxidian-setup");
+    write_durably(&staged, with_open(&existing, ids)?.as_bytes()).context("Couldn't write Obsidian's vault list.")?;
+    std::fs::rename(&staged, list_file).context("Couldn't write Obsidian's vault list.")?;
+    Ok(())
 }
 
 /// Whether two Windows paths name the same folder (case-insensitive, either slash, no trailing slash).
@@ -73,9 +153,10 @@ fn same_folder(a: &str, b: &str) -> bool {
 /**
  * @description Adds `vault` to the vault list at `list_file`, writing the new file beside it and moving it
  *   into place, so Obsidian never reads a half-written list. Creates the file (and its folder) if missing.
+ * @param reopen - vaults to mark open again (`Reopen::ids`: those setup's Close Obsidian closed)
  * @returns the vault's id in the list
  */
-pub fn register(list_file: &Path, vault: &Path) -> Result<String> {
+pub fn register(list_file: &Path, vault: &Path, reopen: &[String]) -> Result<String> {
     let existing = match std::fs::read_to_string(list_file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -83,7 +164,7 @@ pub fn register(list_file: &Path, vault: &Path) -> Result<String> {
     };
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let new_id = || crate::win::random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect();
-    let (text, id) = with_vault(existing.as_deref(), &vault.to_string_lossy(), now_ms, new_id)?;
+    let (text, id) = with_vault(existing.as_deref(), &vault.to_string_lossy(), now_ms, new_id, reopen)?;
 
     let folder = list_file.parent().ok_or_else(|| fail("Obsidian's vault list has no folder."))?;
     std::fs::create_dir_all(folder).context("Couldn't create Obsidian's settings folder.")?;
@@ -106,6 +187,57 @@ fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The vaults Close Obsidian closed open again; every other vault and key stays as Obsidian left it,
+    /// and an id no longer listed is skipped.
+    #[test]
+    fn the_vaults_close_obsidian_closed_are_marked_open_again_and_nothing_else_changes() {
+        let before = r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\A","ts":1,"open":true},"bbbbbbbbbbbbbbbb":{"path":"C:\\B","ts":2},"cccccccccccccccc":{"path":"C:\\C","ts":3,"open":false}},"frame":"hidden"}"#;
+        assert_eq!(open_vaults(before), ["aaaaaaaaaaaaaaaa"]);
+        assert!(open_vaults("not json").is_empty() && open_vaults(r#"{"vaults":[]}"#).is_empty());
+
+        let reopen = ["cccccccccccccccc".to_string(), "dddddddddddddddd".to_string()];
+        let (text, id) = with_vault(Some(before), r"C:\New", 9, ids(&["0123456789abcdef"]), &reopen).unwrap();
+        let list: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(list["vaults"]["cccccccccccccccc"], json!({"path": "C:\\C", "ts": 3, "open": true}), "closed by the button: open again, ts kept");
+        assert_eq!(list["vaults"]["bbbbbbbbbbbbbbbb"], json!({"path": "C:\\B", "ts": 2}), "not remembered: left exactly");
+        assert_eq!(list["vaults"]["aaaaaaaaaaaaaaaa"]["open"], json!(true));
+        assert!(list["vaults"].get("dddddddddddddddd").is_none(), "a remembered id that is gone isn't added");
+        assert_eq!(list["vaults"][&id]["open"], json!(true));
+        assert_eq!(list["frame"], "hidden");
+
+        let (untouched, _) = with_vault(Some(before), r"C:\New", 9, ids(&["0123456789abcdef"]), &[]).unwrap();
+        let untouched: Value = serde_json::from_str(&untouched).unwrap();
+        assert_eq!(untouched["vaults"]["cccccccccccccccc"]["open"], json!(false), "nothing remembered: Obsidian's own record stands");
+    }
+
+    #[test]
+    fn marking_open_changes_only_the_open_flags_of_the_ids_given() {
+        let before = r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\A","ts":1},"bbbbbbbbbbbbbbbb":{"path":"C:\\B","ts":2}},"frame":"hidden"}"#;
+        let after: Value = serde_json::from_str(&with_open(before, &["aaaaaaaaaaaaaaaa".into(), "gone000000000000".into()]).unwrap()).unwrap();
+        assert_eq!(after["vaults"]["aaaaaaaaaaaaaaaa"], json!({"path": "C:\\A", "ts": 1, "open": true}));
+        assert_eq!(after["vaults"]["bbbbbbbbbbbbbbbb"], json!({"path": "C:\\B", "ts": 2}));
+        assert!(after["vaults"].get("gone000000000000").is_none());
+        assert_eq!(after["frame"], "hidden");
+        assert!(with_open("[]", &[]).is_err(), "a list setup doesn't know is left alone");
+    }
+
+    #[test]
+    fn reopen_gathers_over_every_press() {
+        let dir = std::env::temp_dir().join(format!("oxidian-setup-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("obsidian.json");
+        let reopen = Reopen::default();
+        reopen.remember(&list);
+        assert!(reopen.ids().is_empty(), "no list yet");
+        std::fs::write(&list, r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\A","open":true},"bbbbbbbbbbbbbbbb":{"path":"C:\\B","open":true}}}"#).unwrap();
+        reopen.remember(&list);
+        // Obsidian marked one closed as its window went; a second press still remembers both.
+        std::fs::write(&list, r#"{"vaults":{"aaaaaaaaaaaaaaaa":{"path":"C:\\A"},"bbbbbbbbbbbbbbbb":{"path":"C:\\B","open":true}}}"#).unwrap();
+        reopen.remember(&list);
+        assert_eq!(reopen.ids(), ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn ids(ids: &[&str]) -> impl FnMut() -> String {
         let mut queue: Vec<String> = ids.iter().rev().map(|s| s.to_string()).collect();
         move || queue.pop().expect("the test gave enough ids")
@@ -113,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_missing_list_is_created_with_the_vault_open() {
-        let (text, id) = with_vault(None, r"C:\Users\a\Documents\Family", 1700, ids(&["0123456789abcdef"])).unwrap();
+        let (text, id) = with_vault(None, r"C:\Users\a\Documents\Family", 1700, ids(&["0123456789abcdef"]), &[]).unwrap();
         assert_eq!(id, "0123456789abcdef");
         assert_eq!(text, r#"{"vaults":{"0123456789abcdef":{"path":"C:\\Users\\a\\Documents\\Family","ts":1700,"open":true}}}"#);
     }
@@ -122,7 +254,7 @@ mod tests {
     fn every_other_key_and_vault_is_kept_exactly_open_included() {
         let before = r#"{"vaults":{"f690a4c4cd84dc0f":{"path":"C:\\Notes","ts":1,"open":true},"aaaaaaaaaaaaaaaa":{"path":"D:\\Work","ts":2}},"frame":"hidden","updateDisabled":false}"#;
         // The first id collides with a listed vault and the second is malformed; both are skipped.
-        let (text, id) = with_vault(Some(before), r"C:\New", 9, ids(&["f690a4c4cd84dc0f", "XYZ", "1111111111111111"])).unwrap();
+        let (text, id) = with_vault(Some(before), r"C:\New", 9, ids(&["f690a4c4cd84dc0f", "XYZ", "1111111111111111"]), &[]).unwrap();
         assert_eq!(id, "1111111111111111");
         let after: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(after["frame"], "hidden");
@@ -137,7 +269,7 @@ mod tests {
     #[test]
     fn a_vault_listed_already_keeps_its_id() {
         let before = r#"{"vaults":{"0123456789abcdef":{"path":"c:/users/a/family/","ts":1,"extra":7}}}"#;
-        let (text, id) = with_vault(Some(before), r"C:\Users\a\Family", 5, ids(&[])).unwrap();
+        let (text, id) = with_vault(Some(before), r"C:\Users\a\Family", 5, ids(&[]), &[]).unwrap();
         assert_eq!(id, "0123456789abcdef");
         let after: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(after["vaults"][&id], json!({ "path": r"C:\Users\a\Family", "ts": 5, "extra": 7, "open": true }));
@@ -146,17 +278,17 @@ mod tests {
     #[test]
     fn a_list_in_an_unknown_shape_is_refused_not_overwritten() {
         for text in ["[]", "not json", r#"{"vaults":[]}"#, r#"{"vaults":"x"}"#] {
-            assert!(with_vault(Some(text), r"C:\New", 1, ids(&["0123456789abcdef"])).is_err(), "{text}");
+            assert!(with_vault(Some(text), r"C:\New", 1, ids(&["0123456789abcdef"]), &[]).is_err(), "{text}");
         }
-        assert!(with_vault(Some("  \n"), r"C:\New", 1, ids(&["0123456789abcdef"])).is_ok(), "an empty file is a new list");
+        assert!(with_vault(Some("  \n"), r"C:\New", 1, ids(&["0123456789abcdef"]), &[]).is_ok(), "an empty file is a new list");
     }
 
     #[test]
     fn register_writes_the_file_in_place() {
         let dir = std::env::temp_dir().join(format!("oxidian-setup-test-{}", std::process::id()));
         let list = dir.join("obsidian").join("obsidian.json");
-        let id = register(&list, Path::new(r"C:\Vault One")).unwrap();
-        let again = register(&list, Path::new(r"C:\Vault Two")).unwrap();
+        let id = register(&list, Path::new(r"C:\Vault One"), &[]).unwrap();
+        let again = register(&list, Path::new(r"C:\Vault Two"), &[]).unwrap();
         let after: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
         assert_ne!(id, again);
         assert_eq!(after["vaults"][&id]["path"], r"C:\Vault One");
