@@ -20,6 +20,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Stored entries only: the server writes its ready vault uncompressed (server/src/http/zip.ts).
 zip = { version = "9", default-features = false }
 sha2 = "0.11"
+# This computer's device key (src/device_keys.rs): Ed25519 as the plugin's keys.ts makes it. `zeroize` wipes the
+# private key when it is dropped.
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize"] }
+# Keys, signatures and the notes route's text travel as base64 (src/device_keys.rs, src/vault_api.rs).
+base64 = "0.22"
+# Secrets held as strings (the JWK, the pairing JSON, the session token) are wiped when dropped.
+zeroize = "1"
 # The folder picker only; the setup window itself is plain Win32 (src/window.rs).
 rfd = { version = "0.18", default-features = false }
 # Names the setup window as the folder picker's owner (already in the tree through rfd).
