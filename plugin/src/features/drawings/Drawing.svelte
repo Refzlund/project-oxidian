@@ -114,7 +114,7 @@
 	import { type Brush, centerPath, cornersOf, fairLine, inkPath, inkPoint, type InkPoint, speedWidths, type WidthSource, widthSourcesOf } from './ink'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { DrawingSession, HostTool, PinEditing } from './session.svelte'
-	import { clashingIds, clashingKeys, toolbarWith, toolForKey, tools, toolTitle, type ToolInfo } from './tools'
+	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { paperClass, paperOf } from './paper'
 	import { isPdfPart, linkLabel } from './pdf-element'
@@ -192,6 +192,7 @@
 	import { isPenOf, maxBrushes, newBrushName, withBrush, type PenSetup } from './brushes'
 	import { cropOf, croppedTo, dragCrop, isCropped, wholePictureRect, type CropHandle } from './crop'
 	import PlotPanel from './PlotPanel.svelte'
+	import CommentButton from '../comments/components/CommentButton.svelte'
 	import { drawingPlot } from './plot-element'
 	import { defaultPlotSource } from '../plots/plot-source'
 
@@ -992,7 +993,7 @@
 		switch (tool) {
 			case 'comment': {
 				// A new thread on what's under the press (Alt: on the canvas); nothing is written until its first
-				// message is sent. The tool stays, as Figma's does.
+				// message is sent. The host puts the tool back to Select (`DrawingCommentHost.place`).
 				if (e.button !== 0 || !host.comments) return
 				const r = svg!.getBoundingClientRect()
 				host.comments.place(pinSpotAt(shown, world, e.altKey), { x: e.clientX - r.left, y: e.clientY - r.top })
@@ -3134,16 +3135,12 @@
 			const before = elements
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
-		} else if (!mod && !e.altKey && e.shiftKey && key === 'c' && commenting && host.comments) {
-			// Shift+C hides or shows comments in this pane, as in Figma (C alone is the Chart tool).
-			e.preventDefault()
-			host.comments.toggle()
 		} else if (!mod && !e.altKey) {
-			const match = toolForKey(key, hostTools, hiddenTools)
-			if (match) {
-				e.preventDefault()
-				pickTool(match)
-			}
+			// (Shift+C hides or shows comments in this pane; C alone is the Comment tool: `bareKey`.)
+			const action = bareKey(key, e.shiftKey, hostTools, hiddenTools, commenting)
+			if (action) e.preventDefault()
+			if (action?.kind === 'toggle-comments') host.comments?.toggle()
+			else if (action) pickTool(action.tool)
 		}
 		e.stopPropagation()
 	}
@@ -6003,6 +6000,17 @@
 					></button>
 				{/if}
 			{/each}
+			{#if commenting}
+				<!-- The Comment tool (C) as the shared "Add comment" button: right-click opens the comments panel. -->
+				<span class="oxidian-drawing-toolbar-separator" aria-hidden="true"></span>
+				<CommentButton
+					look="bar"
+					does={toolTitle({ ...toolById.get('comment')!, label: 'Add comment' })}
+					active={tool === 'comment'}
+					onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}
+					onpanel={() => host.comments?.openPanel()}
+				/>
+			{/if}
 		</div>
 
 		{#if toolMenu}

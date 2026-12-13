@@ -860,6 +860,42 @@ body:not(.is-mobile) .oxidian-format-bar {
 	color: var(--interactive-accent);
 }
 
+/* The "Add comment" button (`CommentButton.svelte`): beside a note's round formatting button, in its look;
+   an icon at the end of a drawing's tools, and in a sheet's comments toolbar. */
+.oxidian-comment-corner {
+	display: flex;
+	flex: none;
+}
+
+.oxidian-comment-corner.is-hidden {
+	display: none;
+}
+
+.oxidian-comment-button.is-round {
+	flex: none;
+	width: var(--size-4-10, 40px);
+	height: var(--size-4-10, 40px);
+	border-radius: 50%;
+	background-color: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: var(--shadow-s);
+	color: var(--text-muted);
+}
+
+/* Nothing to comment on (no text selected): dimmed, but still right-clickable for the panel. */
+.oxidian-comment-button.is-disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.oxidian-drawing-toolbar-separator {
+	flex: none;
+	align-self: stretch;
+	width: 1px;
+	margin: 4px 2px;
+	background: var(--background-modifier-border);
+}
+
 /* The table bar: a second formatting bar one row above the formatting button, shown while a table cell
    is being edited, its options growing out to the left the same way. */
 .oxidian-format-bar.oxidian-table-bar {

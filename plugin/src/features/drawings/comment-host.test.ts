@@ -78,7 +78,8 @@ function setup(text = section(thread('t1aaaaaa'), message('m1aaaaaa', 't1aaaaaa'
 		session: () => session as never,
 		confirm: async () => state.confirmed,
 		notify: (m) => void notices.push(m),
-		makeId: () => 'pinid001'
+		makeId: () => 'pinid001',
+		openPanel: () => void calls.push('panel')
 	})
 	return { host, calls, state, pins, session, drafts, notices }
 }
@@ -111,6 +112,22 @@ describe('a drawing as a comments host', () => {
 		host.place({ x: 3, y: 4, on: { id: 'r', fx: 0, fy: 0 } }, { x: 30, y: 40 })
 		expect(await picked).toEqual({ at: { x: 30, y: 40 }, spot: { x: 3, y: 4, on: { id: 'r', fx: 0, fy: 0 } } })
 		expect(drafts).toHaveLength(1)
+	})
+
+	test('the "Add comment" button\'s right-click opens the comments panel through the place (mutant: nothing opens)', () => {
+		const { host, calls } = setup()
+		host.openPanel()
+		expect(calls).toEqual(['panel'])
+	})
+
+	test('placing a draft, or a thread placed again, puts the tool back to Select (mutant: the Comment tool stays)', async () => {
+		const { host, calls } = setup()
+		host.place({ x: 1, y: 2 }, { x: 10, y: 20 })
+		expect(calls).toEqual(['tool select'])
+		const picked = host.pick()
+		host.place({ x: 3, y: 4 }, { x: 30, y: 40 })
+		await picked
+		expect(calls).toEqual(['tool select', 'tool comment', 'tool select'])
 	})
 
 	test('a new thread adds its pin through the editor and its lines in the same save', async () => {
@@ -172,6 +189,18 @@ describe('a drawing as a comments host', () => {
 		const { host, calls } = setup()
 		host.movePin('a', { x: 3, y: 4 })
 		expect(calls).toEqual(['move a 3,4'])
+	})
+
+	test('a dropped pin is moved through the editor (an undo step, saved as any edit); outside editing nothing moves', () => {
+		const { host, calls, session, state } = setup()
+		const before = state.text
+		host.movePin('t1aaaaaa', { x: 30, y: 40 })
+		// (The editor's own save path writes the moved pin: no comments-section write, so the thread's lines stay.)
+		expect(calls).toEqual(['move t1aaaaaa 30,40'])
+		expect(state.text).toBe(before)
+		session.pins = null
+		host.movePin('t1aaaaaa', { x: 50, y: 60 })
+		expect(calls).toEqual(['move t1aaaaaa 30,40'])
 	})
 
 	test('copies of pins write their threads’ lines; the clipboard’s lines when given', async () => {

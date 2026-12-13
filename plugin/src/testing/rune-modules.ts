@@ -57,11 +57,13 @@ let svelteExports: { folder: string; exports: Record<string, string | Record<str
 /**
  * @description Where a component's import is, as a browser resolves it: `svelte` and its subpaths by the
  * package's `browser` export (bun's own resolution takes the server's, whose `onMount` never runs and
- * which has no `mount`), anything else as bun resolves it.
+ * which has no `mount`), `obsidian` as it is (the tests' stand-in), anything else as bun resolves it.
  * @param specifier - the import, as written
  * @param here - the folder the component is in
  */
 function browserPath(specifier: string, here: string): string {
+	// (Obsidian's module has no code to resolve: kept bare, it is the tests' stand-in, `obsidian-module.ts`.)
+	if (specifier === 'obsidian') return specifier
 	if (specifier !== 'svelte' && !specifier.startsWith('svelte/')) return Bun.resolveSync(specifier, here)
 	if (!svelteExports) {
 		const manifest = Bun.resolveSync('svelte/package.json', here)

@@ -31,7 +31,7 @@ export const tools: readonly (ToolInfo & { id: Tool; key: string })[] = [
 	{ id: 'rectangle', icon: 'lucide-square', label: 'Rectangle', key: 'r' },
 	{ id: 'ellipse', icon: 'lucide-circle', label: 'Ellipse', key: 'o' },
 	{ id: 'diamond', icon: 'lucide-diamond', label: 'Diamond', key: 'd' },
-	{ id: 'chart', icon: 'lucide-chart-column', label: 'Chart', key: 'c' },
+	{ id: 'chart', icon: 'lucide-chart-column', label: 'Chart', key: 'q' },
 	{ id: 'plot', icon: 'lucide-chart-spline', label: 'Function plot', key: 'y' },
 	{ id: 'arrow', icon: 'lucide-move-up-right', label: 'Arrow', key: 'a' },
 	{ id: 'line', icon: 'lucide-minus', label: 'Line', key: 'l' },
@@ -47,8 +47,9 @@ export const tools: readonly (ToolInfo & { id: Tool; key: string })[] = [
 	{ id: 'highlighter', icon: 'lucide-highlighter', label: 'Highlighter', key: 'm' },
 	{ id: 'eraser', icon: 'lucide-eraser', label: 'Eraser', key: 'e' },
 	{ id: 'frame', icon: 'lucide-frame', label: 'Frame', key: 'f' },
-	// (Q as in the PDF view; Figma's C is the Chart tool here. Only where the host shows comments: `DrawingHost.comments`.)
-	{ id: 'comment', icon: 'lucide-message-circle-plus', label: 'Comment', key: 'q' }
+	// (C as in Figma, and in the PDF view, which takes this list; Shift+C hides or shows comments. Only where the
+	// host shows comments: `DrawingHost.comments`.)
+	{ id: 'comment', icon: 'lucide-message-circle-plus', label: 'Comment', key: 'c' }
 ]
 
 /**
@@ -66,8 +67,8 @@ export const toolbar: readonly ToolSlot[] = [
 	{ tool: 'mindmap' },
 	{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 	{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-	{ tool: 'frame' },
-	{ tool: 'comment' }
+	{ tool: 'frame' }
+	// (The Comment tool isn't a slot: the shared "Add comment" button stands for it, `CommentButton.svelte`.)
 ]
 
 const builtInIds = new Set<string>(tools.map((t) => t.id))
@@ -142,3 +143,21 @@ export function toolForKey(key: string, hostTools: readonly HostTool[], hidden: 
 
 /** A tool button's name: its label, and its key when it has one (`Pen (P)`). */
 export const toolTitle = (tool: ToolInfo) => (tool.key ? `${tool.label} (${tool.key.toUpperCase()})` : tool.label)
+
+/** What a bare key (no Ctrl, Cmd or Alt) does in the editor: picks a tool, or hides or shows comments. */
+export type BareKey = { kind: 'tool'; tool: string } | { kind: 'toggle-comments' }
+
+/**
+ * @description What a bare key press does (`KeyboardEvent.key`, any case): Shift+C hides or shows comments
+ *   where they're offered, as in Figma, and is never the Comment tool that C alone picks; any other key picks
+ *   its tool (`toolForKey`, Shift or not). Null when it does nothing.
+ * @param commenting - comments are offered here (the host shows them, and the setting is on)
+ * @param hidden - the tools the editor leaves out (the Comment tool too where `commenting` is false)
+ * @example bareKey('C', true, [], [], true) // { kind: 'toggle-comments' }
+ * @example bareKey('c', false, [], [], true) // { kind: 'tool', tool: 'comment' }
+ */
+export function bareKey(key: string, shift: boolean, hostTools: readonly HostTool[], hidden: readonly string[], commenting: boolean): BareKey | null {
+	if (shift && key.toLowerCase() === 'c' && commenting) return { kind: 'toggle-comments' }
+	const tool = toolForKey(key, hostTools, hidden)
+	return tool ? { kind: 'tool', tool } : null
+}
