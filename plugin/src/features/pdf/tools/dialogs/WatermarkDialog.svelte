@@ -141,7 +141,7 @@
 		{#if preview.doc}
 			<div class="oxidian-pdf-tool-preview">
 				<div class="oxidian-pdf-tool-preview-page">
-					<PageCanvas doc={preview.doc} page={1} width={220} height={300} onrendered={(_, s) => (scale = s)} />
+					<PageCanvas doc={preview.doc} page={1} path={input.file.path} width={220} height={300} onrendered={(_, s) => (scale = s)} />
 					{#if scale && form.read.error === undefined}
 						{#snippet mark()}
 							{#if form.kind === 'text'}

@@ -15,11 +15,13 @@
 		height: number
 		/** Turned clockwise beyond the page's own turn. */
 		turn?: number
+		/** The PDF's vault path: its annotations (the PDF's own and the companion note's) are drawn too. */
+		path?: string
 		/** Told the drawn page (its canvas and viewport) and the scale, in CSS pixels per point. */
 		onrendered?: (rendered: RenderedPage, scale: number) => void
 	}
 
-	let { doc, page, width, height, turn = 0, onrendered }: Props = $props()
+	let { doc, page, width, height, turn = 0, path, onrendered }: Props = $props()
 
 	let host: HTMLDivElement
 	let visible = $state(false)
@@ -45,7 +47,7 @@
 				const first = await doc.getPage(page)
 				const shown = first.getViewport({ scale: 1, rotation: (first.rotate + turn) % 360 })
 				const scale = fitScale({ w: shown.width, h: shown.height }, { width, height })
-				const rendered = await renderPage(doc, page, { scale: scale * ratio, turn })
+				const rendered = await renderPage(doc, page, { scale: scale * ratio, turn, ...(path ? { annotations: true, path } : {}) })
 				if (cancelled) return
 				const cssWidth = `${Math.round(shown.width * scale)}px`
 				const cssHeight = `${Math.round(shown.height * scale)}px`

@@ -17,6 +17,8 @@ import type OxidianPlugin from '../../../main'
 import { toolList, tools, type ToolId } from './catalog'
 import { forgetPasswords } from './passwords'
 import { pickPdf } from './pick'
+import { registerAnnotationPainter } from './pdfjs-pages'
+import { registerOrganiseInSidebar } from './sidebar-organise'
 import { openToolsPage, PdfToolsView, pdfToolsViewType } from './page'
 import { isPdfFile } from './vault-io'
 
@@ -106,4 +108,8 @@ export function registerPdfTools(plugin: OxidianPlugin): void {
 		plugin.addCommand({ id: `pdf-tool-${tool.id}`, name: `PDF tools: ${tool.name}`, icon: tool.icon, callback: () => void runTool(tool.id, app) })
 	}
 	plugin.register(forgetPasswords)
+	// Oxidian's annotations in *PDF to images* and the tools' previews, drawn by a module loaded on first use.
+	plugin.register(registerAnnotationPainter((context, target) => import('./annotation-painter').then((painter) => painter.paintAnnotations(app, context, target))))
+	// The view's sidebar organises pages: its *Organise pages* tab and the Pages tab's page menu.
+	registerOrganiseInSidebar(plugin)
 }

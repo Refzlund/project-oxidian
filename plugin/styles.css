@@ -6307,3 +6307,48 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
 }
+
+/* Organising in the view's sidebar: its tab widens the sidebar into a grid (a drawer takes most of the pane). */
+.oxidian-pdf-sidebar.is-wide {
+	width: max(var(--oxidian-pdf-sidebar-width, 220px), min(640px, 60%));
+}
+
+.oxidian-pdf-sidebar.is-drawer.is-wide {
+	width: 92%;
+}
+
+.oxidian-pdf-organise-panel {
+	height: 100%;
+	overflow-y: auto;
+	padding: var(--size-4-2);
+}
+
+.oxidian-pdf-organise-panel .oxidian-pdf-organise {
+	max-height: none;
+	overflow: visible;
+	grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+
+.oxidian-pdf-organise-panel .modal-button-container {
+	position: sticky;
+	bottom: calc(-1 * var(--size-4-2));
+	padding: var(--size-4-2) 0;
+	background: var(--background-secondary);
+}
+
+.oxidian-pdf-organise-thumb {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #fff;
+	transition: transform 0.15s ease;
+}
+
+.oxidian-pdf-organise-thumb canvas {
+	display: block;
+	height: auto;
+}
+
+.oxidian-pdf-organise-thumb.is-failed {
+	outline: 1px dashed var(--background-modifier-border);
+}

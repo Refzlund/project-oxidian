@@ -163,7 +163,7 @@
 	/** Runs a menu item, telling the person when it fails. */
 	function run(item: PageMenuItem, pages: readonly number[]): void {
 		Promise.resolve()
-			.then(() => item.run(pages, source))
+			.then(() => item.run(pages, source, { showTab: (id) => sidebar.showTab(id) }))
 			.catch((error: unknown) => {
 				// REPORT: a menu click is a boundary.
 				console.error(`[Oxidian] PDF sidebar: the page menu's "${item.id}" failed`, error)
