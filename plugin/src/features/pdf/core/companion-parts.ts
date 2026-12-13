@@ -20,10 +20,13 @@ import type { Annotation, Companion } from './types'
 	  split and join at every save.
 	→ NOTE: a part's annotations carry their own `map`, so they are brought forward through the main note's
 	  remaps like any other; parts hold no remaps of their own.
-	→ KEY: no write ever leaves an annotation nowhere (`noteWrites`): a note takes in what arrives before any
-	  note lets go of what leaves, so a write cut short (a crash, a phone killing the app, a note that can't be
-	  made) leaves an annotation in two notes at worst, never in none. The two copies are told apart on reading
-	  (`joinCompanion`): the newest numbering, then the note written last.
+	→ KEY: no write ever leaves an annotation, or a line it couldn't read, nowhere (`noteWrites`): a note takes
+	  in what arrives before any note lets go of what leaves, so a write cut short (a crash, a phone killing the
+	  app, a note that can't be made) leaves it in two notes at worst, never in none. The two copies are told
+	  apart on reading (`joinCompanion`): the newest numbering, then the note written last; lines once.
+	→ GOTCHA: a part's header holds no remaps, only the main note's does. A part another device renumbered is
+	  read in the main note's numbering, so a renumbering made on two devices at once is only seen as one in
+	  the main note: parts are merged annotation by annotation (design → Two page tools at once).
 	→ GOTCHA: a change made in one note is that note's own change (`withNoteChange`), never the notes joined
 	  again: joined, an annotation also in another note (moved there and not yet emptied here) shadowed an
 	  edit or a deletion made in this one.
@@ -186,8 +189,8 @@ export interface NoteWrite {
 
 /**
  * The writes that take a PDF's notes from what they hold to a layout, in an order that never leaves an
- * annotation in no note (see the file's notes): every note that gains annotations first, a note that also
- * loses some written with what it held kept (what leaves it may not be where it goes yet); then every other
+ * annotation, or a line it couldn't read, in no note (see the file's notes): every note that gains some first, a
+ * note that also loses some written with what it held kept (what leaves it may not be where it goes yet); then every other
  * note as laid out, the main note last (it holds the header, which records a page tool's change: a tool cut
  * short finds it unrecorded and makes it again). Parts the layout doesn't use are the caller's, after these.
  *
@@ -209,11 +212,15 @@ export function noteWrites(held: ReadonlyMap<PartKey, Companion>, layout: Readon
 		const hadIds = idsOf(had)
 		const keeps = idsOf(companion)
 		const gained = allOf(companion).filter((a) => !hadIds.has(a.id))
-		const loses = [...hadIds].some((id) => !keeps.has(id))
-		if (gained.length && loses) {
-			first.push({ key, companion: { ...had, annotations: [...had.annotations, ...gained.filter((a) => !a.unplaced)], unplaced: [...(had.unplaced ?? []), ...gained.filter((a) => a.unplaced)] } })
+		// (Lines it couldn't read count as annotations do: a part's move into the main note when laid out.)
+		const gainedLines = companion.broken.filter((line) => !had.broken.includes(line))
+		const gains = gained.length > 0 || gainedLines.length > 0
+		const loses = [...hadIds].some((id) => !keeps.has(id)) || had.broken.some((line) => !companion.broken.includes(line))
+		if (gains && loses) {
+			const placed = [...had.annotations, ...gained.filter((a) => !a.unplaced)]
+			first.push({ key, companion: { ...had, annotations: placed, unplaced: [...(had.unplaced ?? []), ...gained.filter((a) => a.unplaced)], broken: [...had.broken, ...gainedLines] } })
 			then.push({ key, companion })
-		} else if (gained.length) first.push({ key, companion })
+		} else if (gains) first.push({ key, companion })
 		else then.push({ key, companion })
 	}
 	const mainLast = (write: NoteWrite) => (write.key === mainPart ? 1 : 0)

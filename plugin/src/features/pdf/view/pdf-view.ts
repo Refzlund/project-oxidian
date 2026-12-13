@@ -541,9 +541,7 @@ export class PdfEditor extends Component {
 			fingerprint: () => this.#fingerprint(file),
 			pageCount: () => doc.numPages,
 			texts: () => texts,
-			say: (message) => new Notice(message),
-			// (Its notes are downloaded with it: the store reads none that sync holds on demand as a placeholder.)
-			onDemand: () => this.plugin.sync?.engine ?? null
+			say: (message) => new Notice(message)
 		}
 		const store = CompanionStore.open(this.app, file, source)
 		const opened: OpenedPdf = { key, file, doc, layer, geometries: [], arrangement: { slots: [], matrices: [] }, stopGeometry: () => {}, texts, store, source, unfollow: () => {}, outline: null, meta: {} }

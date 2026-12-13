@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { frontmatterBlock } from '@oxidian/metadata'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { readCompanionNote, writeCompanionNote } from '../core/companion'
 import { recordRemap } from '../core/remap'
@@ -7,6 +8,7 @@ import { PageTexts, pageText } from '../render/page-text'
 import { updateCompanion } from '../tools/vault-io'
 import { readCompanionFiles } from './companion-files'
 import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
+import { setOnDemandFiles } from './on-demand'
 
 /*
 	The companion store against a vault in memory: Obsidian's `vault` events, `read`, `create` and `process`,
@@ -822,26 +824,89 @@ describe('a companion in parts loses nothing', () => {
 		expect(await idsOnDisk(vault)).toEqual(expect.arrayContaining([...original, 'new', 'drawn']))
 	})
 
-	/** A note that sync's on demand turned back into a placeholder: its properties, nothing else. */
-	const placeholder = '---\noxidian-pdf: "[[Paper.pdf]]"\n---\n'
-
-	test('a part that is a placeholder of sync on demand is downloaded before it is read, and never trashed', async () => {
+	test('a renumbering from the same version made elsewhere, met halfway through a save with its PDF here, is what every note holds after it', async () => {
 		const { vault, pdf } = await inParts()
-		const whole = vault.text(part)!
-		vault.quiet(part, placeholder)
-		const downloaded: string[] = []
-		const onDemand = {
-			placeholderOf: (path: string) => (path === part && vault.text(part) === placeholder ? { size: whole.length } : null),
-			downloadNow: async (path: string) => {
-				downloaded.push(path)
-				vault.put(path, whole)
-				return true
-			}
-		}
-		const from = { ...source(null), onDemand: () => onDemand }
+		const from = source('theirs-pdf')
 		const store = CompanionStore.open(vault.app as never, pdf as never, from)
 		await store.ready
-		expect(downloaded).toEqual([part])
+		// Ours swaps pages 60 and 61 (both in the part for pages 51–100); theirs keeps every page where it was.
+		const swapped = Array.from({ length: 140 }, (_, i) => i + 1)
+		swapped[59] = 61
+		swapped[60] = 60
+		store.change((c) => recordRemap(c, { id: 'r-ours', pages: swapped, sha256: 'ours-pdf' }))
+		const kept = Array.from({ length: 140 }, (_, i) => i + 1)
+		const disk = readCompanionNote(vault.text(main)!).companion
+		vault.quiet(main, writeCompanionNote(vault.text(main), recordRemap(disk, { id: 'r-theirs', pages: kept, sha256: 'theirs-pdf' }), 'Paper.pdf'))
+		// The save writes the parts first, then meets their renumbering in the main note, which stands.
+		await store.flush()
+		await settle()
+		const after = await onDisk(vault)
+		expect(after.header.remaps.map((r) => r.id)).toEqual(['r-theirs'])
+		// `s59` was on page 60 and `s60` on page 61: ours swapped them, theirs didn't, in the part as in the store.
+		const pageOn = (companion: Companion, id: string) => companion.annotations.find((a) => a.id === id)?.page
+		expect([pageOn(after, 's59'), pageOn(after, 's60')]).toEqual([60, 61])
+		expect([pageOn(store.companion, 's59'), pageOn(store.companion, 's60')]).toEqual([60, 61])
+		// Ours is kept beside them.
+		expect(vault.paths().some((path) => path.includes('(conflict'))).toBe(true)
+		await store.close(from)
+	})
+
+	/** Sync's placeholder of a note, as its engine writes one (`clearToPlaceholder`, `newPlaceholder`): its frontmatter. */
+	const standIn = (text: string) => frontmatterBlock(text)
+
+	/**
+	 * Sync's on demand over the fake vault: the paths in `held` are placeholders until downloaded, which puts
+	 * back their whole text (online) or fails (offline). Undone after each test (`afterEach` below).
+	 */
+	function syncOnDemand(vault: ReturnType<typeof fakeVault>, wholes: Record<string, string>, online = true) {
+		const held = new Set(Object.keys(wholes))
+		for (const path of held) vault.quiet(path, standIn(wholes[path]))
+		const asked: string[] = []
+		setOnDemandFiles(() => ({
+			placeholderOf: (path: string) => (held.has(path) ? { size: wholes[path].length } : null),
+			downloadNow: async (path: string) => {
+				asked.push(path)
+				if (!held.has(path)) return true
+				if (!online) return false
+				held.delete(path)
+				vault.put(path, wholes[path])
+				return true
+			}
+		}))
+		return { asked, held }
+	}
+	afterEach(() => setOnDemandFiles(() => null))
+
+	test('a PDF whose main note is a placeholder: it is downloaded before it is read, and ink lands on the page it was drawn on', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		// Another device inserted two pages at the front (numbering 1), then highlighted page 5.
+		const header = { version: 1 as const, pageMap: 1, remaps: [{ id: 'r1', from: 0, to: 1, pages: [3, 4, 5, 6, 7], sha256: 'b'.repeat(64) }] }
+		const whole = writeCompanionNote(null, { header, annotations: [{ ...stroke('h', 5), map: 1 } as Annotation], unplaced: [], broken: [] }, 'Paper.pdf')
+		vault.put(main, whole)
+		const { asked } = syncOnDemand(vault, { [main]: whole })
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(asked).toEqual([main])
+		expect(store.status).toBe('ready')
+		expect(store.companion.annotations.map((a) => a.id)).toEqual(['h'])
+		// Drawn on page 3, in the numbering the note is in now (as the view stamps it).
+		store.add({ ...stroke('fresh', 3), map: store.companion.header.pageMap } as Annotation)
+		await store.flush()
+		await store.close(from)
+		const fresh = (await onDisk(vault)).annotations.find((a) => a.id === 'fresh')
+		expect([fresh?.page, fresh?.map]).toEqual([3, 1])
+		expect(await idsOnDisk(vault)).toEqual(['h', 'fresh'])
+	})
+
+	test('a main note and a part that are placeholders are both downloaded, and nothing is trashed', async () => {
+		const { vault, pdf } = await inParts()
+		const { asked } = syncOnDemand(vault, { [main]: vault.text(main)!, [part]: vault.text(part)! })
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(asked.sort()).toEqual([part, main].sort())
 		expect(store.companion.annotations).toHaveLength(701)
 		store.add(inked('p3', 3))
 		await store.flush()
@@ -850,41 +915,73 @@ describe('a companion in parts loses nothing', () => {
 		expect(await idsOnDisk(vault)).toEqual(expect.arrayContaining([...original, 'new', 'p3']))
 	})
 
-	test('a placeholder that can’t be downloaded (offline) leaves the annotations read-only, and nothing is written', async () => {
-		const { vault, pdf } = await inParts()
-		vault.quiet(part, placeholder)
-		const onDemand = { placeholderOf: (path: string) => (vault.text(path) === placeholder ? { size: 1 } : null), downloadNow: async () => false }
-		const from = { ...source(null), onDemand: () => onDemand }
-		const store = CompanionStore.open(vault.app as never, pdf as never, from)
-		await store.ready
-		expect(store.status).toBe('waiting')
-		expect(store.add(inked('p3', 3))).toBe(false)
-		vault.writes.length = 0
-		await store.flush()
-		await store.close(from)
-		expect(vault.writes).toEqual([])
-		expect(vault.trashed).toEqual([])
-		expect(vault.text(part)).toBe(placeholder)
+	test('placeholders that can’t be downloaded (offline), the main note’s too: read-only, and nothing is written or trashed', async () => {
+		for (const held of [[main], [part], [main, part]]) {
+			setOnDemandFiles(() => null)
+			const { vault, pdf } = await inParts()
+			const wholes = Object.fromEntries(held.map((path) => [path, vault.text(path)!]))
+			syncOnDemand(vault, wholes, false)
+			const from = source(null)
+			const store = CompanionStore.open(vault.app as never, pdf as never, from)
+			await store.ready
+			expect(store.status).toBe('waiting')
+			expect(store.add(inked('p3', 3))).toBe(false)
+			vault.writes.length = 0
+			await store.flush()
+			await store.close(from)
+			expect(vault.writes).toEqual([])
+			expect(vault.trashed).toEqual([])
+			for (const path of held) expect(vault.text(path)).toBe(standIn(wholes[path]))
+		}
 	})
 
 	test('without sync to ask, a part with no annotations block isn’t taken for an empty one', async () => {
 		const { vault, pdf } = await inParts()
-		vault.quiet(part, placeholder)
+		const kept = standIn(vault.text(part)!)
+		vault.quiet(part, kept)
 		const from = source(null)
 		const store = CompanionStore.open(vault.app as never, pdf as never, from)
 		await store.ready
 		expect(store.status).toBe('waiting')
 		await store.close(from)
 		expect(vault.trashed).toEqual([])
-		expect(vault.text(part)).toBe(placeholder)
+		expect(vault.text(part)).toBe(kept)
+	})
+
+	test('a main note turned back into a placeholder while open, before sync has recorded it as one, isn’t taken as emptied', async () => {
+		const { vault, pdf } = await inParts()
+		const whole = vault.text(main)!
+		let evicting = false
+		// The eviction writes the placeholder, then records it; a download asked meanwhile runs after it, in sync's queue.
+		setOnDemandFiles(() => ({
+			placeholderOf: () => null,
+			downloadNow: async (path: string) => {
+				if (evicting && path === main) {
+					evicting = false
+					vault.put(main, whole)
+				}
+				return true
+			}
+		}))
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		evicting = true
+		vault.put(main, standIn(whole))
+		await settle()
+		await settle()
+		expect(store.companion.annotations).toHaveLength(701)
+		expect(store.status).toBe('ready')
+		await store.close(from)
+		expect(await idsOnDisk(vault)).toHaveLength(701)
 	})
 
 	test('a page tool refuses a PDF whose part isn’t whole here, and writes nothing', async () => {
 		const { vault, pdf } = await inParts()
-		vault.quiet(part, placeholder)
+		syncOnDemand(vault, { [part]: vault.text(part)! }, false)
 		vault.writes.length = 0
 		const turned = Array.from({ length: 140 }, (_, i) => i + 1)
-		await expect(updateCompanion(vault.app as never, pdf as never, (c) => c && recordRemap(c, { id: 'turned', pages: turned, sha256: 'b'.repeat(64) }))).rejects.toThrow(/isn’t whole on this device/)
+		await expect(updateCompanion(vault.app as never, pdf as never, (c) => c && recordRemap(c, { id: 'turned', pages: turned, sha256: 'b'.repeat(64) }))).rejects.toThrow(/isn’t on this device/)
 		expect(vault.writes).toEqual([])
 		expect(vault.trashed).toEqual([])
 	})

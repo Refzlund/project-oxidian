@@ -1,10 +1,12 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { frontmatterBlock } from '@oxidian/metadata'
 import '../../../testing/obsidian-dom'
 import { companionPathFor, emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
 import { corpusFile } from '../testing/corpus'
 import { readEncryption } from '../write/load'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
+import { setOnDemandFiles } from '../store/on-demand'
 import { FakeFile, fakeApp } from './fake-app'
 
 const notices: string[] = []
@@ -24,6 +26,7 @@ mock.module('obsidian', () => ({
 }))
 
 const { extractAction, mergeAction, splitAction, rotateAction } = await import('./actions')
+const { retireOriginal } = await import('./apply')
 
 /** A tool's input as `session.svelte.ts` holds it, for a file in the fake vault. */
 async function inputOf(file: FakeFile, bytes: Uint8Array, pages: number, passwords?: { user: string; owner?: string }) {
@@ -100,6 +103,82 @@ describe('trashing the originals after merge and split', () => {
 		await splitAction(v.app as never, (await inputOf(v.file('A.pdf'), bytes, 3)) as never, { kind: 'every', size: 2 }, true)
 		expect(v.paths()).toEqual(['A (part 1).pdf', 'A (part 2).pdf', 'Notes/R.md'])
 		expect(v.textOf('Notes/R.md')).toBe('[[A (part 2).pdf#page=1]] [[A (part 1).pdf#page=1]]')
+	})
+})
+
+describe('notes sync keeps on demand, in the tools', () => {
+	/** Sync's placeholder of a note, as its engine writes one (`clearToPlaceholder`, `newPlaceholder`): its frontmatter. */
+	const standIn = (text: string) => frontmatterBlock(text)
+	const main = companionPathFor('A.pdf')
+	const part = 'A.pdf.annotations 51-100.md'
+	const partText = writeCompanionNote(null, { ...emptyCompanion(), header: { version: 1, pageMap: 0, remaps: [], part: '51-100' }, annotations: [{ id: 'b60', type: 'bookmark', page: 60, map: 0, y: 100, name: 'Later' } as Annotation] }, 'A.pdf')
+
+	/** A fake app with A.pdf whose notes in `held` are sync's placeholders; online, a download writes their whole text. */
+	async function vaultWith(held: Record<string, string>, online: boolean) {
+		const { bytes } = await corpusFile('text')
+		const v = fakeApp({ 'A.pdf': bytes, 'B.pdf': bytes, ...Object.fromEntries(Object.entries(held).map(([path, text]) => [path, standIn(text)])) })
+		const waiting = new Set(Object.keys(held))
+		setOnDemandFiles(() => ({
+			placeholderOf: (path: string) => (waiting.has(path) ? { size: held[path].length } : null),
+			downloadNow: async (path: string) => {
+				if (!waiting.has(path)) return true
+				if (!online) return false
+				waiting.delete(path)
+				await v.app.vault.modify(v.file(path) as never, held[path])
+				return true
+			}
+		}))
+		const a = await inputOf(v.file('A.pdf'), bytes, 3)
+		const b = await inputOf(v.file('B.pdf'), bytes, 3)
+		v.record.writes.length = 0
+		return { v, bytes, a, b }
+	}
+	afterEach(() => setOnDemandFiles(() => null))
+
+	test('merge with “Trash the originals” refuses an original whose main note or part can’t be downloaded now, before anything is written', async () => {
+		for (const held of [{ [main]: note(false) }, { [main]: note(false), [part]: partText }, { [part]: partText }]) {
+			const { v, a, b } = await vaultWith(held, false)
+			await expect(mergeAction(v.app as never, [{ input: a, pages: [1, 2, 3] }, { input: b, pages: [1, 2, 3] }] as never, 'Both', true)).rejects.toThrow('isn’t on this device')
+			expect(v.record.writes).toEqual([])
+			expect(v.record.trashedFiles).toEqual([])
+			for (const [path, text] of Object.entries(held)) expect(v.textOf(path)).toBe(standIn(text))
+		}
+	})
+
+	test('split with “Trash the original” refuses the same way', async () => {
+		const { v, a } = await vaultWith({ [main]: note(false) }, false)
+		await expect(splitAction(v.app as never, a as never, { kind: 'every', size: 2 }, true)).rejects.toThrow('isn’t on this device')
+		expect(v.record.writes).toEqual([])
+		expect(v.record.trashedFiles).toEqual([])
+	})
+
+	test('online, a placeholder main note is downloaded first: its annotations go into the merged file', async () => {
+		const { v, a, b } = await vaultWith({ [main]: note(false) }, true)
+		await mergeAction(v.app as never, [{ input: a, pages: [1, 2, 3] }, { input: b, pages: [1, 2, 3] }] as never, 'Both', true)
+		expect(readCompanionNote(v.textOf(companionPathFor('Both.pdf'))!).companion.annotations.map((x) => x.id)).toEqual(['b1'])
+		expect(v.paths()).not.toContain(main)
+	})
+
+	test('a new file is never made without the annotations it should carry: extract refuses first', async () => {
+		const { v, a } = await vaultWith({ [main]: note(false) }, false)
+		await expect(extractAction(v.app as never, a as never, [1, 3])).rejects.toThrow('isn’t on this device')
+		expect(v.record.writes).toEqual([])
+	})
+
+	test('an original is never trashed while a note of it is only sync’s placeholder, even when nothing refused it before', async () => {
+		const { v } = await vaultWith({ [main]: note(false) }, false)
+		await expect(retireOriginal(v.app as never, v.file('A.pdf') as never, [1, 2, 3], ['B.pdf', 'B.pdf', 'B.pdf'])).rejects.toThrow('isn’t on this device')
+		expect(v.record.trashedFiles).toEqual([])
+		expect(v.record.writes).toEqual([])
+	})
+
+	test('an in-place page tool refuses before the PDF is rewritten', async () => {
+		for (const held of [{ [main]: note(false) }, { [part]: partText }]) {
+			const { v, bytes, a } = await vaultWith(held, false)
+			await expect(rotateAction(v.app as never, a as never, [1], 90, 'apply')).rejects.toThrow('isn’t on this device')
+			expect(v.record.writes).toEqual([])
+			expect(v.bytesOf('A.pdf')).toEqual(bytes)
+		}
 	})
 })
 

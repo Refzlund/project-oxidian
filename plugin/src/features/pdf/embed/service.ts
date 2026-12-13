@@ -184,7 +184,7 @@ export class PdfEmbeds {
 		const stamp = companionStamp(notes)
 		const held = this.#annotations.get(pdf.path)
 		if (held?.stamp === stamp) return held.annotations
-		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file)).then(({ companion }) => (companion ? placedAnnotations(companion) : []))
+		const annotations = readCompanionFiles(this.app.vault, pdf.path, (file) => this.app.vault.cachedRead(file), 'skip').then(({ companion }) => (companion ? placedAnnotations(companion) : []))
 		const entry: { stamp: string; annotations: Promise<Annotation[]>; read?: Annotation[] } = { stamp, annotations }
 		// (A failed read is reported by the embeds awaiting it; it's forgotten here so the next one tries again.)
 		annotations.then(

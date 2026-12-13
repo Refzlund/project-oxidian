@@ -20,7 +20,8 @@ import type { Companion } from '../core/types'
 import { companionAfterRewrite, companionForCopy, companionForPages, newRemapId, type PageMap, type PdfFacts } from './companion-ops'
 import { followPageChanges, type FollowResult } from './links'
 import { isIdentity } from './map'
-import { companionFiles } from '../store/companion-files'
+import { companionFiles, NotesNotHere } from '../store/companion-files'
+import { isPlaceholder } from '../store/on-demand'
 import { moveToTrash } from '../store/vault-trash'
 import { factsOf, openResult, readCompanion, replaceInPlace, sha256Hex, updateCompanion, writeCompanionFor, writeNewFile } from './vault-io'
 
@@ -47,6 +48,9 @@ export async function applyInPlace(app: App, file: TFile, before: Uint8Array, ou
 	const facts = await factsOf(output.bytes, output.pages)
 	const fromSha256 = await sha256Hex(before)
 	const id = newRemapId()
+	// Its notes whole here before the PDF changes: one sync keeps on demand is downloaded now, or the tool stops
+	// with the PDF as it was (`NotesNotHere`), never after rewriting it.
+	await readCompanion(app, file.path)
 	await replaceInPlace(app, file, before, output.bytes)
 
 	// The PDF is the new one from here: its note and links must follow, or the person must hear that they didn't.
@@ -114,9 +118,10 @@ export interface NewPdf {
  * @returns the file made
  */
 export async function saveNewPdf(app: App, pdf: NewPdf, plan: CompanionPlan, open = true, change?: CompanionChange): Promise<TFile> {
-	const file = await writeNewFile(app, pdf.folder, pdf.base, 'pdf', pdf.bytes)
+	// What it carries is read first: a source note that isn't whole here stops the tool before any file is made.
 	const facts = await factsOf(pdf.bytes, pdf.pages)
 	const carried = await carriedCompanion(app, plan, facts)
+	const file = await writeNewFile(app, pdf.folder, pdf.base, 'pdf', pdf.bytes)
 	const changed = change ? change(carried.companion) : carried.companion
 	if (changed) await writeCompanionFor(app, file, companionForCopy(changed, facts), carried.text)
 	if (open) openResult(app, file)
@@ -149,8 +154,12 @@ async function carriedCompanion(app: App, plan: CompanionPlan, facts: PdfFacts):
  * @param map - for each of its pages, its page number in that file
  * @returns what following the links did, and whether the original went to the trash: it is kept when
  *   links somewhere couldn't be checked, since they would point at a file that is gone
+ * @throws NotesNotHere, before anything is done, when a note of it is only sync's placeholder here
  */
 export async function retireOriginal(app: App, original: TFile, map: PageMap, newFiles: readonly (string | null)[]): Promise<{ followed: FollowResult; retired: boolean }> {
+	// Never a note sync keeps on demand: trashed, its placeholder is a real delete on every device.
+	const standIns = [...companionFiles(app.vault, original.path).values()].filter((note) => isPlaceholder(note.path))
+	if (standIns.length) throw new NotesNotHere(standIns.map((note) => note.name))
 	const wholeFile = newFiles.find((path): path is string => !!path)
 	const followed = await followPageChanges(app, { pdf: original, remap: map, newFiles, ...(wholeFile ? { wholeFile } : {}) }, { undo: false })
 	if (followed.failed.length) return { followed, retired: false }
