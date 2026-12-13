@@ -24,11 +24,14 @@ import { addChart, newChartId } from './sheet-charts'
 	→ KEY: a quote's words are TEXT: they go in unescaped behind the sheet's `'`, which keeps any input text
 	  (`engine/input.ts`). Escaping can't make them safe as anything else: `=CHAR(60)&"img …>"`, `\$x =…` and
 	  `{{=…}}` hold no character an escaper touches, and calculated they BUILD a tag after every escape ran. As
-	  text they are never calculated, never drawn as Markdown (`shownAsMarkdown`), and written into the values
-	  section escaped (`note-values.ts`).
-	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
-	  cell's input, style and format only. Clearing a cell's contents drops its source with its words, and so
-	  do other words typed or pasted over them (`edit.ts` `withInput`).
+	  text they are never calculated.
+	→ KEY: and they are PLAIN text: the cell carries the PDF mark (`CellData.plain`), so they and every value
+	  made from them are never drawn as Markdown and are written escaped as words (`Workbook.readsPlainText`).
+	  The mark, not the `'`, says so: a person's own `'[[Note]]` stays a link in the values section. Copy,
+	  paste, Paste values, fill, cross-sheet paste (its HTML says `"text":true`) and a note's table paste carry it.
+	→ NOTE: copying a quote cell within the spreadsheet copies its words and mark, not its source: `copy.ts`
+	  copies a cell's input, style and format only. Clearing a cell's contents drops its source with its words,
+	  and so do other words typed or pasted over them (`edit.ts` `withInput`).
 */
 
 /** A quote cell's source, as its corner draws it. */
@@ -80,9 +83,9 @@ export function withPdfPart(spreadsheet: Spreadsheet, sheetId: string, at: CellP
 	return addChart(spreadsheet, chart)
 }
 
-/** The spreadsheet with a quote in one cell: its words as the input, its source link kept beside them. */
+/** The spreadsheet with a quote in one cell: its words as the input, marked as a PDF's, its source link kept beside them. */
 export function withQuoteCell(spreadsheet: Spreadsheet, sheetId: string, at: CellPosition, quote: { text: string; source: string }): Spreadsheet {
-	return updateCells(spreadsheet, sheetId, [at], (cell) => ({ ...(cell ?? { sheet: sheetId, cell: formatCell(at) }), input: quote.text, source: quote.source }))
+	return updateCells(spreadsheet, sheetId, [at], (cell) => ({ ...(cell ?? { sheet: sheetId, cell: formatCell(at) }), input: quote.text, source: quote.source, plain: true }))
 }
 
 /**

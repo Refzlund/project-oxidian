@@ -68,13 +68,13 @@ export function fillRange(spreadsheet: Spreadsheet, sheetId: string, source: Cel
 			if (existing?.comments) next.comments = existing.comments
 
 			if (mode === 'formatsOnly') return withLook(existing, next, from)
-			if (mode === 'withoutFormats') return withValue(existing, next, series ? series(k) : contentOf(shifted() || ''))
+			if (mode === 'withoutFormats') return withPlainMark(withValue(existing, next, series ? series(k) : contentOf(shifted() || '')), from)
 
 			if (from?.style) next.style = from.style
 			if (from?.format) next.format = from.format
 			const input = series ? withContent(from?.input ?? '', series(k)) : shifted()
 			if (input) next.input = input
-			return next
+			return withPlainMark(next, from)
 		})
 	}
 
@@ -108,6 +108,17 @@ function withValue(existing: CellData | undefined, next: CellData, content: stri
 	const cell: CellData = { ...existing, ...next }
 	cell.input = content ? withContent(existing?.input ?? '', content) : undefined
 	return cell
+}
+
+/**
+ * A filled cell marked as a PDF's words (`CellData.plain`) when the cell it was filled from is, and it holds
+ * words; unmarked otherwise (a target's own mark goes with its own words).
+ */
+function withPlainMark(cell: CellData, from: CellData | undefined): CellData {
+	if (from?.plain && cell.input) return { ...cell, plain: true }
+	if (!cell.plain) return cell
+	const { plain: _, ...rest } = cell
+	return rest
 }
 
 /** What an input holds inside its emphasis (`**Q1**` → `Q1`). */

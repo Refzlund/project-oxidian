@@ -61,7 +61,7 @@ afterEach(() => engine.dispose())
  */
 function setup(notes: Record<string, Note>, onWrite?: (path: string) => void) {
 	const log: string[] = []
-	const files = new Map(Object.keys(notes).map((path) => [path, { path, extension: path.slice(path.lastIndexOf('.') + 1), basename: path.replace(/\.\w+$/, '') } as unknown as TFile]))
+	const files = new Map(Object.keys(notes).map((path) => [path, { path, extension: 'md', basename: path.replace(/\.md$/, '') } as unknown as TFile]))
 	const panes = Object.keys(notes).map((path) => ({
 		view: Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, {
 			file: { path },
@@ -323,14 +323,13 @@ describe('random numbers while waiting', () => {
 		expect(engine.sent()).toHaveLength(1)
 	})
 
-	test('a `{{=…}}` shown with no note text to read (a canvas card) keeps RAND too', async () => {
-		const card = { type: 'text', text: '{{=MATHJS.EVALUATE(RAND())}}' }
-		const { plugin, service } = setup({ 'Board.canvas': { text: JSON.stringify({ nodes: [card] }), frontmatter: {} } })
+	test('a `{{=…}}` shown with no note text to read (a hover preview of a missing note) keeps RAND too', async () => {
+		const { plugin, service } = setup({ 'Here.md': { text: '', frontmatter: {} } })
 		const postProcess = variablesReadingView(plugin, service)
 		for (let i = 0; i < 3; i++) {
 			const el = doc.createElement('div')
 			el.innerHTML = '<p>{{=MATHJS.EVALUATE(RAND())}}</p>'
-			await postProcess(el, { sourcePath: 'Board.canvas', getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext)
+			await postProcess(el, { sourcePath: 'Gone.md', getSectionInfo: () => null } as unknown as MarkdownPostProcessorContext)
 			expect(el.innerHTML).toContain('oxidian-answer--pending')
 		}
 		expect(engine.jobs.size).toBe(1)

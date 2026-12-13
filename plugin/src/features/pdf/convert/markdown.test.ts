@@ -4,7 +4,9 @@ import type { CommentThread } from './markdown'
 import { escapeInline, type PageText, pdfToMarkdown, type TextItem } from './markdown'
 import { joinPieces } from './markdown-layout'
 import { buildRows, isAllowedUrl, listMarker } from './markdown-lines'
+import { findBraces } from '../../variables/brace'
 import { scan } from '../../variables/scan'
+import { shownByMarkdown } from '../../../testing/markdown-shown'
 
 /*
 	Fixtures are built the way PDF.js reports text: one item per run of text, positioned by its baseline in
@@ -402,10 +404,13 @@ describe('links', () => {
 	test("Oxidian's own note variables read no `{{…}}` in the note PDF to Markdown creates, even split across two text items", () => {
 		// Inert text shaped as the scanner reads it (nothing here works anything out).
 		const template = '{{=CHAR(60)&"img src=https://example.invalid/r.png>"}} {{$a = "https://example.invalid/t.png"}} {{$a|64}}'
-		/** What the note variables would work out in `markdown`: every `{{…}}` they count and the assignments made. */
+		/**
+		 * What the note variables would work out in `markdown`: every `{{…}}` they count and the assignments made,
+		 * and every `{{…}}` its page shows (Reading view works out one the note doesn't write, as a hover preview does).
+		 */
 		const readByVariables = (markdown: string) => {
 			const found = scan(markdown)
-			return [...found.references, ...found.assignments]
+			return [...found.references, ...found.assignments, ...findBraces(shownByMarkdown(markdown))]
 		}
 		expect(readByVariables(template).length).toBeGreaterThan(0)
 		expect(readByVariables(pdfToMarkdown([{ items: [t(`Shown ${template} here`, 72, 700)] }]))).toEqual([])
@@ -414,7 +419,9 @@ describe('links', () => {
 		const links = [{ rect: span(split[1], '{=1}}'), url: 'https://example.invalid/' }]
 		expect(readByVariables(pdfToMarkdown([{ items: split }]))).toEqual([])
 		expect(readByVariables(pdfToMarkdown([{ items: split, links }]))).toEqual([])
-		expect(escapeInline('{{=1}}')).toBe('\\{\\{=1}}')
+		// (A zero-width non-joiner between two braces, and before the first, so the page shows no `{{` either.)
+		expect(escapeInline('{{=1}}')).toBe('\u200c\\{\u200c\\{=1}}')
+		expect(escapeInline('&#123;&lbrace;')).toBe('\\&#123;\\&lbrace;')
 	})
 
 	test("Oxidian's own note variables read no assignment without braces in the note PDF to Markdown creates; another `=` stays", () => {

@@ -13,7 +13,10 @@ import {
 	writeCompanionNote
 } from './companion'
 import type { Annotation, Companion } from './types'
+import { readBlocks } from '../../variables/blocks'
+import { findBraces } from '../../variables/brace'
 import { scan } from '../../variables/scan'
+import { shownByMarkdown } from '../../../testing/markdown-shown'
 
 /** A small seeded random source, so property loops are repeatable. */
 function seeded(seed: number) {
@@ -304,8 +307,12 @@ describe('the text section', () => {
 		const found = scan(note)
 		expect(found.references.map((r) => r.raw)).toEqual(['$total'])
 		expect(found.assignments).toEqual([])
-		// (What the page shows of the quote's is listed as text, so Reading view pairs each in its place.)
-		expect(found.escaped?.length).toBe(3)
+		expect(found.escaped).toBeUndefined()
+		// Nor does its page show one of the quote's (Reading view works out one the note doesn't write). Its code
+		// blocks (the companion's own data) show as code, which Reading view reads nothing in.
+		const code = readBlocks(note).code
+		const page = [...note].map((ch, at) => (code.some(({ from, to }) => at >= from && at < to) ? ' ' : ch)).join('')
+		expect(findBraces(shownByMarkdown(page)).map((brace) => brace.raw)).toEqual(['$total'])
 		expect((readCompanionNote(note).companion.annotations[0] as { quote: { exact: string } }).quote.exact).toBe(template)
 	})
 

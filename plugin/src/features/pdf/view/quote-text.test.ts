@@ -8,7 +8,9 @@ import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
 import type { DrawingElement } from '../../drawings/model'
 import { pdfPartFromPaste } from '../../drawings/pdf-element'
 import { readBlocks } from '../../variables/blocks'
+import { findBraces } from '../../variables/brace'
 import { scan } from '../../variables/scan'
+import { shownByMarkdown } from '../../../testing/markdown-shown'
 import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, unescapeQuoted, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
@@ -135,7 +137,8 @@ describe('words from a PDF are escaped before they go into a note', () => {
 	})
 
 	test('unescaping gives back the words as the PDF has them', () => {
-		for (const words of [hostile, 'as shown in [12]', 'a \\[b\\] c', '\\', '100% of 5$ <b> #1']) expect(unescapeQuoted(escapeQuoted(words))).toBe(words)
+		for (const words of [hostile, 'as shown in [12]', 'a \\[b\\] c', '\\', '100% of 5$ <b> #1', '{{x}} {\u200c{y}} &#123; AT&T &lbrace;'])
+			expect(unescapeQuoted(escapeQuoted(words))).toBe(words)
 	})
 
 	test("custom formats escape the PDF's words and metadata (and | for table rows), never the link made here", () => {
@@ -271,10 +274,13 @@ describe("Oxidian's own note variables never work out a `{{…}}` from a PDF's w
 	const target = passageTarget(part, 'q1')
 	const titled: QuoteSource = { ...source, title: template, author: undefined, labels: ['i', 'ii', `{{=1}}`] }
 
-	/** What the note variables would work out in `markdown`: every `{{…}}` they count and the assignments made. */
+	/**
+	 * What the note variables would work out in `markdown`: every `{{…}}` they count and the assignments made, and
+	 * every `{{…}}` its page shows (Reading view works out one the note doesn't write, as a hover preview does).
+	 */
 	const readByVariables = (markdown: string) => {
 		const found = scan(markdown)
-		return [...found.references, ...found.assignments]
+		return [...found.references, ...found.assignments, ...findBraces(shownByMarkdown(markdown))]
 	}
 
 	test('the premise: as the PDF has them, the scanner reads them', () => {
@@ -284,10 +290,16 @@ describe("Oxidian's own note variables never work out a `{{…}}` from a PDF's w
 	test('Copy quote, Copy as footnote and the custom formats', () => {
 		expect(readByVariables(quoteMarkdown(hostile, target, titled))).toEqual([])
 		expect(readByVariables(footnoteMarkdown(hostile, target, titled))).toEqual([])
+		// Braces spelled as entities, which the page shows as braces (the premise first).
+		const entities: PdfTextSelection = { parts: [part], text: 'As shown &#123;&lbrace;$a|64}} in Fig. 2' }
+		expect(findBraces(shownByMarkdown(entities.text))).toHaveLength(1)
+		expect(readByVariables(quoteMarkdown(entities, target, titled))).toEqual([])
 		const values = { text: hostile.text, link: '', source: template, page: template, file: 'P.pdf', title: template, author: template }
 		expect(readByVariables(fillCopyFormat('{text} {title} {author} {source} {page}', values))).toEqual([])
-		// Two fields side by side: each `{` is escaped, so a `{` ending one and one starting the next make no `{{`.
+		// Two fields side by side: each `{` is escaped, and one at a field's edge kept from the next by a zero-width
+		// non-joiner, so a `{` ending one and one starting the next make no `{{`, in the note or on its page.
 		expect(readByVariables(fillCopyFormat('{text}{title}', { ...values, text: 'ends {', title: '{=1}}' }))).toEqual([])
+		expect(readByVariables(fillCopyFormat('{text}{title}', { ...values, text: 'ends &', title: 'lbrace;{=1}}' }))).toEqual([])
 	})
 
 	test('Copy link: the label, from the title or a page label, in a wikilink', () => {

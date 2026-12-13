@@ -3,6 +3,7 @@ import { Component, MarkdownRenderer, type App, type MarkdownPostProcessorContex
 import type OxidianPlugin from '../../main'
 import type { SheetRangeReference } from '../sheets/address'
 import { doc, installDomGlobals } from '../../testing/obsidian-dom'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { variablesReadingView } from '../variables/reading-view'
 import { VariablesService } from '../variables/service'
 import { renderDrawingText } from './text'
@@ -59,7 +60,18 @@ describe("a PDF's text box before its companion note exists", () => {
 	}
 
 	test("a quote's escaped {{…}} (a PDF's words) stays text; one the box writes still shows its value", async () => {
-		expect(await drawn('See \\{\\{Budget:A6}}')).toBe('<p>See {{Budget:A6}}</p>')
+		expect(await drawn(`See ${escapeQuoted('{{Budget:A6}}')}`)).toBe('<p>See \u200c{\u200c{Budget:A6}}</p>')
 		expect(await drawn('See {{Budget:A6}}')).toBe('<p>See <span class="oxidian-ref oxidian-ref--property">6</span></p>')
+	})
+
+	test("a PDF's {{…}} works out nothing there: a value, a cell, a picture or a calculation", async () => {
+		// Inert text shaped as the post-processor reads it (nothing here loads or works anything out).
+		for (const words of ['{{$total}}', '{{Budget:A6}}', '{{$total|64}}', '{{=1+1}}']) {
+			// The premise: as the box would write them itself, each is worked out (a value, or a note of what's missing).
+			expect(await drawn(words)).toContain('oxidian-')
+			const shown = await drawn(escapeQuoted(words))
+			expect(shown).not.toContain('oxidian-')
+			expect(shown.replaceAll('\u200c', '')).toBe(`<p>${words}</p>`)
+		}
 	})
 })

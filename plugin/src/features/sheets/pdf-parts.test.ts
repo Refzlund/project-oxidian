@@ -6,6 +6,9 @@ import type { SheetSession } from './session.svelte'
 import { parseCell, parseRange } from './address'
 import { copySelection, pasteData } from './commands'
 import { cellAt, clearRanges, pasteBlock, setInput, setStyle } from './edit'
+import { fillRange } from './fill'
+import { writeFlashFill } from './flash-fill-wiring'
+import { applySplit, planSplit } from './split-text'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { escapeQuoted } from '../pdf/core/markdown-escape'
 import { cellDrawnAsMarkdown, drawnAsMarkdown, shownText } from './display'
@@ -46,7 +49,8 @@ describe('what pasting PDF things into a sheet makes', () => {
 const liveTags = (markdown: string) => [...markdown.matchAll(/(?<!\\)((?:\\\\)*)<([A-Za-z/!?][^\s>]*)/g)].map((m) => m[2])
 
 /** A table cell's Markdown as the text a reader sees: its backslash escapes read away, nothing else decoded. */
-const readAway = (markdown: string) => markdown.replace(/\\(.)/g, '$1')
+// (A zero-width non-joiner shows nothing: `escapeQuoted` writes one between two braces, so the page shows no `{{`.)
+const readAway = (markdown: string) => markdown.replace(/\\(.)/g, '$1').replaceAll('\u200c', '')
 
 /** Words as *Copy quote* puts them in a callout: escaped (`escapeQuoted`), with the source line after them. */
 const copiedQuote = (words: string) => `> [!quote]\n> ${escapeQuoted(words)}\n> — [[Physics.pdf#page=3&id=q7|Halliday, p. 3]]`
@@ -160,7 +164,7 @@ describe('a formula over a quote cell passes the words on as text', () => {
 		test(`${input}: the grid draws it as written, and the values section writes it as text`, () => {
 			const { col } = at(address)
 			expect(String(workbook.value('s1', 0, col)).toLowerCase()).toContain('<img src="https://example.invalid/s.png">')
-			expect(workbook.readsKeptText('s1', 0, col)).toBe(true)
+			expect(workbook.readsPlainText('s1', 0, col)).toBe(true)
 			expect(drawn(address)).toBe(false)
 			expect(liveTags(cells[col])).toEqual([])
 		})
@@ -174,7 +178,7 @@ describe('a formula over a quote cell passes the words on as text', () => {
 	})
 
 	test('a formula reading no text kept as text is drawn as Markdown, as before', () => {
-		expect(workbook.readsKeptText('s1', 0, 9)).toBe(false)
+		expect(workbook.readsPlainText('s1', 0, 9)).toBe(false)
 		expect(drawn('J1')).toBe(true)
 	})
 })
@@ -282,8 +286,8 @@ describe('a quote cell', () => {
 	const sheet = withQuoteCell(spreadsheetWith({ B2: 'old' }), 's1', at('B2'), { text: 'Energy is conserved.', source: '[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]' })
 	const cell = cellAt(sheet, 's1', at('B2'))
 
-	test('holds the words as its input and the source beside them, which survives saving', () => {
-		expect(cell).toEqual({ sheet: 's1', cell: 'B2', input: 'Energy is conserved.', source: '[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]' })
+	test('holds the words as its input, marked as a PDF’s, and the source beside them, which survives saving', () => {
+		expect(cell).toEqual({ sheet: 's1', cell: 'B2', input: 'Energy is conserved.', source: '[[Physics.pdf#page=3&id=q7|Halliday, p. 3]]', plain: true })
 		expect(parseSheet(serializeSheet(sheet)).cells).toEqual(sheet.cells)
 	})
 
@@ -348,6 +352,180 @@ describe('pasting into the grid', () => {
 		pasteData(session as never, { text: region, html: null }, 'values')
 		expect(session.spreadsheet.charts).toEqual([])
 		expect(cellAt(session.spreadsheet, 's1', at('A1'))?.input).toBe(region)
+	})
+})
+
+describe("a person’s own `'` is not a PDF’s words: it renders exactly as on next", () => {
+	// Next (be1c61a) writes a `'` cell's shown text through `escapeTableCell`, so a link stays a link (a backlink)
+	// and a tag a tag; a formula over one is drawn as Markdown. Only the PDF mark makes text plain.
+	const own = { A1: "'[[Note]]", B1: "'#tag", C1: '=A1', D1: '=B1' }
+	const sheet = spreadsheetWith(own)
+	const workbook = new Workbook(sheet)
+	const drawn = (address: string) => {
+		const { row, col } = at(address)
+		const input = cellAt(sheet, 's1', at(address))?.input
+		const value = workbook.value('s1', row, col)
+		return cellDrawnAsMarkdown(workbook, 's1', row, col, input, value, shownText(input, value, undefined))
+	}
+
+	test('the values section writes the link and the tag as Markdown, unescaped', () => {
+		expect(sheetValuesSection(sheet, workbook)).toContain('| 1 | [[Note]] | #tag | [[Note]] | #tag |')
+	})
+
+	test('turned into a Markdown table, they are Markdown too', () => {
+		expect(spreadsheetToMarkdown(sheet, sheetReading(sheet, workbook)).split('\n')[0]).toBe('| [[Note]] | #tag | [[Note]] | #tag |')
+	})
+
+	test("the grid draws a formula over them as Markdown, and the `'` cells as written, as next does", () => {
+		expect(['A1', 'B1', 'C1', 'D1'].map(drawn)).toEqual([false, false, true, true])
+		expect(['A1', 'B1', 'C1', 'D1'].map((address) => workbook.readsPlainText('s1', at(address).row, at(address).col))).toEqual([false, false, false, false])
+	})
+})
+
+/**
+ * A stand-in for the grid's session over a spreadsheet, enough for `copySelection` and `pasteData`: each change
+ * recalculates its workbook, as the session does.
+ * @param selected - the selection (what is copied, or where a paste goes)
+ */
+function sheetSession(spreadsheet: Spreadsheet, selected: string) {
+	return {
+		sheetId: 's1',
+		spreadsheet,
+		workbook: new Workbook(spreadsheet),
+		copied: null as unknown,
+		host: {},
+		selected,
+		get sheet() {
+			return this.spreadsheet.sheets[0]
+		},
+		get range() {
+			return parseRange(this.selected)!
+		},
+		targetRanges() {
+			return [this.range]
+		},
+		filterHidden: () => new Set<number>(),
+		cellAt(row: number, col: number) {
+			return cellAt(this.spreadsheet, 's1', { row, col })
+		},
+		value(row: number, col: number) {
+			return this.workbook.value('s1', row, col)
+		},
+		shown(row: number, col: number) {
+			return String(this.workbook.value('s1', row, col) ?? '')
+		},
+		apply(change: (s: Spreadsheet) => Spreadsheet) {
+			this.spreadsheet = change(this.spreadsheet)
+			this.workbook = new Workbook(this.spreadsheet)
+			return true
+		}
+	}
+}
+
+describe('a quote cell keeps its PDF mark on every way it is copied', () => {
+	const htmlParser = new new Window().DOMParser() as unknown as DOMParser
+	const words = 'Results <img src="https://example.invalid/m.png"> and <%* tp.x %> shown'
+
+	/** A sheet whose A1 is a quote of `words` (pasted as *Copy quote* puts it), with more cells. */
+	function quoteSheet(cells: Record<string, string> = {}) {
+		const pasted = sheetPdfPaste(copiedQuote(words))
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		return withQuoteCell(spreadsheetWith(cells), 's1', at('A1'), pasted)
+	}
+
+	/** What a cell of a sheet is once calculated: its stored line, whether it is plain text, and its values section and moved-note text. */
+	function readOut(spreadsheet: Spreadsheet, address: string) {
+		const workbook = new Workbook(spreadsheet)
+		const { row, col } = at(address)
+		const input = cellAt(spreadsheet, 's1', at(address))?.input
+		const value = workbook.value('s1', row, col)
+		const section = sheetValuesSection(spreadsheet, workbook)
+		// *Move to its own spreadsheet note* writes this (`inline-sheet.ts` `#moveToNote`).
+		const moved = writeSheetWithValues(newSheetNote(), spreadsheet, workbook)
+		return {
+			value,
+			plain: workbook.readsPlainText('s1', row, col),
+			drawn: cellDrawnAsMarkdown(workbook, 's1', row, col, input, value, shownText(input, value, undefined)),
+			// (Its table rows: the section's own `<!-- … -->` markers aren't a cell's.)
+			live: liveTags(section.split('\n').filter((line) => line.startsWith('|')).join('\n')),
+			templater: moved.includes('<%')
+		}
+	}
+
+	const safe = { value: words, plain: true, drawn: false, live: [], templater: false }
+
+	test('Paste values in the same sheet, of the quote and of a formula over it', () => {
+		const session = sheetSession(quoteSheet({ B1: '=A1' }), 'A1:B1')
+		const { text } = copySelection(session as unknown as SheetSession, false)
+		session.selected = 'A3'
+		pasteData(session as unknown as SheetSession, { text, html: null }, 'values')
+		expect(cellAt(session.spreadsheet, 's1', at('A3'))).toMatchObject({ input: `'${words}`, plain: true })
+		expect(readOut(session.spreadsheet, 'A3')).toEqual(safe)
+		expect(readOut(session.spreadsheet, 'B3')).toEqual(safe)
+	})
+
+	test('pasting into another sheet, with everything and with values only', () => {
+		const from = sheetSession(quoteSheet({ B1: '3' }), 'A1:B1')
+		const copied = copySelection(from as unknown as SheetSession, false)
+		for (const mode of ['all', 'values'] as const) {
+			// (Over a bold cell: Paste values puts no emphasis round the words, which would end their `'`.)
+			const into = sheetSession(spreadsheetWith({ C2: '**old**' }), 'C2')
+			pasteData(into as unknown as SheetSession, copied, mode, htmlParser)
+			expect(cellAt(into.spreadsheet, 's1', at('C2'))).toMatchObject({ input: `'${words}`, plain: true })
+			expect({ mode, ...readOut(into.spreadsheet, 'C2') }).toEqual({ mode, ...safe })
+			// The page number beside it is no PDF's words.
+			expect(cellAt(into.spreadsheet, 's1', at('D2'))).toEqual({ sheet: 's1', cell: 'D2', input: '3' })
+		}
+	})
+
+	test('copying and pasting the cell in the same sheet', () => {
+		const session = sheetSession(quoteSheet(), 'A1')
+		const { text } = copySelection(session as unknown as SheetSession, false)
+		session.selected = 'C5'
+		pasteData(session as unknown as SheetSession, { text, html: null })
+		expect(readOut(session.spreadsheet, 'C5')).toEqual(safe)
+	})
+
+	test('filling it down with the fill handle', () => {
+		const filled = fillRange(quoteSheet(), 's1', parseRange('A1')!, parseRange('A1:A3')!, { mode: 'copy' })
+		expect(readOut(filled, 'A3')).toEqual(safe)
+	})
+
+	test('splitting it into columns, and Flash Fill made from it', () => {
+		const sheet = quoteSheet()
+		const split = applySplit(sheet, 's1', 0, planSplit(new Map([[0, words]]), 0, ' and ', () => false), new Set([0]))
+		expect(cellAt(split, 's1', at('A1'))).toMatchObject({ input: "'Results <img src=\"https://example.invalid/m.png\">", plain: true })
+		expect(readOut(split, 'A1')).toMatchObject({ plain: true, drawn: false, live: [], templater: false })
+		expect(readOut(split, 'B1')).toMatchObject({ plain: true, drawn: false, live: [], templater: false })
+		const flashed = writeFlashFill(sheet, 's1', 1, [{ row: 0, value: words, plain: true }])
+		expect(readOut(flashed, 'B1')).toEqual(safe)
+	})
+
+	test('edited in place it stays a PDF’s words; other words, or clearing it, drop the mark', () => {
+		const sheet = quoteSheet()
+		expect(cellAt(setInput(sheet, 's1', at('A1'), `'${words}.`), 's1', at('A1'))?.plain).toBe(true)
+		expect(cellAt(setInput(sheet, 's1', at('A1'), 'Total'), 's1', at('A1'))?.plain).toBeUndefined()
+		expect(cellAt(pasteBlock(sheet, 's1', at('A1'), [[{ input: "'[[Note]]", plain: false }]]), 's1', at('A1'))).toEqual({ sheet: 's1', cell: 'A1', input: "'[[Note]]" })
+		expect(cellAt(clearRanges(sheet, 's1', [parseRange('A1')!], 'contents'), 's1', at('A1'))).toBeUndefined()
+	})
+
+	test("a person’s own `'[[Note]]` copied into another sheet stays theirs: no mark", () => {
+		const from = sheetSession(spreadsheetWith({ A1: "'[[Note]]" }), 'A1')
+		const copied = copySelection(from as unknown as SheetSession, false)
+		expect(copied.html).not.toContain('&quot;text&quot;')
+		const into = sheetSession(spreadsheetWith({}), 'A1')
+		pasteData(into as unknown as SheetSession, copied, 'all', htmlParser)
+		expect(cellAt(into.spreadsheet, 's1', at('A1'))?.plain).toBeUndefined()
+	})
+
+	test('the workbook learns the mark alone changing (no input changed), as the session passes it on', () => {
+		const sheet = spreadsheetWith({ A1: `'${words}`, B1: '=A1' })
+		const workbook = new Workbook(sheet)
+		expect(workbook.readsPlainText('s1', 0, 1)).toBe(false)
+		workbook.setInput('s1', 'A1', `'${words}`, true)
+		expect([workbook.readsPlainText('s1', 0, 0), workbook.readsPlainText('s1', 0, 1)]).toEqual([true, true])
+		workbook.setInput('s1', 'A1', `'${words}`, false)
+		expect(workbook.readsPlainText('s1', 0, 1)).toBe(false)
 	})
 })
 
