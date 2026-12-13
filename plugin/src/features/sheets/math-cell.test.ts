@@ -495,7 +495,7 @@ describe('the maths palette on a sheet', () => {
 		page.remove()
 	})
 
-	test('the pick that started the edit (`startWithPick`) goes in as the field mounts, after the cell’s formula, its first box selected', async () => {
+	test('the pick that started the edit goes in as the field mounts, after the cell’s formula, its first box selected', async () => {
 		const doc = window.document as unknown as Document
 		const sheet = doc.createElement('div')
 		sheet.className = 'oxidian-sheet'

@@ -178,7 +178,10 @@ describe('starting the maths editor', () => {
 	test('the palette shows only with its setting on (opt-in), and follows it as it changes', async () => {
 		const { plugin, listeners, extensions } = await start()
 		plugin.settings.data.math.palette = false
-		const view = noteWith(extensions, 'Area ')
+		// (Shown only while maths is written: the formula's field open.)
+		const view = noteWith(extensions, 'Area $x$')
+		keyInNote(view, 'ArrowLeft')
+		await settle()
 		const hidden = () => view.dom.querySelector(`.${paletteBarClass}`)!.classList.contains('is-hidden')
 		expect(hidden()).toBe(true)
 		plugin.settings.data.math.palette = true

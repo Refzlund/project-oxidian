@@ -6,7 +6,6 @@ import { compileModule } from 'svelte/compiler'
 import { parseRange } from './address'
 import { copySelection, fillTyped } from './commands'
 import { cellAt } from './edit'
-import { mathsEditStart, startWithPick } from './math-cell'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import type { Spreadsheet } from './model'
 import type { SheetSession as Session } from './session.svelte'
@@ -103,37 +102,6 @@ describe('typing in a cell with Markdown emphasis (the real session)', () => {
 		session.updateEdit('9', 1)
 		session.commitToSelection(fillTyped)
 		expect([inputAt(session, 'C1'), inputAt(session, 'C2')]).toEqual(['9', '*9*'])
-	})
-})
-
-describe('a maths palette pick with no cell edited (the real session)', () => {
-	/** The maths editor a cell may use, on a stand-in runtime that keeps any LaTeX as written. */
-	const maths = { runtime: { carries: () => true } } as unknown as Parameters<typeof mathsEditStart>[1]
-
-	test('a cell holding one formula is edited, a maths field from the start, the pick held for it once', () => {
-		const session = sessionOn(spreadsheetWith({ A1: '$x+1$' }), 'A1')
-		startWithPick(session, '\\frac{#?}{#?}')
-		expect(session.editing?.text).toBe('$x+1$')
-		expect(mathsEditStart(session.editing!, maths)).toBe('$x+1$')
-		expect(session.takePick()).toBe('\\frac{#?}{#?}')
-		// Taken: a field opened again for this edit (the formula bar and back) doesn't put it in twice.
-		expect(session.takePick()).toBeNull()
-		// Escape leaves the cell as it was.
-		session.cancelEdit()
-		expect(inputAt(session, 'A1')).toBe('$x+1$')
-	})
-
-	test('any other cell, empty or not, is typed over with a new formula, as `$$` typed into it starts one', () => {
-		for (const input of [undefined, '42']) {
-			const session = sessionOn(spreadsheetWith(input === undefined ? {} : { A1: input }), 'A1')
-			startWithPick(session, '\\sqrt{#?}')
-			expect([input, session.editing?.text, mathsEditStart(session.editing!, maths)]).toEqual([input, '$$', ''])
-			// The edit goes on in its maths field, the pick still held for it.
-			session.editAsMaths('')
-			expect(session.takePick()).toBe('\\sqrt{#?}')
-			session.cancelEdit()
-			expect(inputAt(session, 'A1')).toBe(input)
-		}
 	})
 })
 

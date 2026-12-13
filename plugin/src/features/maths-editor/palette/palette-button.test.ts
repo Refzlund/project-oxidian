@@ -7,7 +7,8 @@ import { settle, useTestDom, window } from '../test-dom'
 */
 
 useTestDom()
-const { mathsPalette, viewPalette } = await import('./palette-button')
+const { mathsPalette } = await import('./palette-button')
+const { insertLatex } = await import('../insert-maths')
 const { drawingBarClass, drawingPaletteRowRules, drawingStyleRowRule, hiddenForDrawing, hiddenUnderKeyboard, keyboardShownClass, paletteBarClass, paletteCss, palettePopoverClass, paletteRowRules } = await import('./palette-css')
 const { palettePopoverOf } = await import('./palette-opener')
 const { focusIsText, onFocusLeavingText } = await import('../../drawings/markdown-editor')
@@ -27,8 +28,8 @@ const settingsChanged = () => {
 	for (const listener of settingsListeners) listener()
 }
 
-/** What the button gave the latest popover: its element and how to pick. */
-let latest: { target: HTMLElement; pick: (item: PaletteItem) => void; closed: boolean } | null = null
+/** What the button gave the latest popover: its element, how to pick, and how to draw an item. */
+let latest: { target: HTMLElement; pick: (item: PaletteItem) => void; preview: (item: PaletteItem) => HTMLElement; closed: boolean } | null = null
 
 /** The palette for a test editor, with the popover's stand-in. */
 const palette = () =>
@@ -40,8 +41,8 @@ const palette = () =>
 			return () => settingsListeners.delete(listener)
 		},
 		isLivePreview: () => host.livePreview,
-		openPopover: (target, pick) => {
-			const opened = { target, pick, closed: false }
+		openPopover: (target, pick, preview) => {
+			const opened = { target, pick, preview, closed: false }
 			latest = opened
 			return () => {
 				opened.closed = true
@@ -61,49 +62,164 @@ const press = (view: View) => barOf(view).querySelector('button')!.dispatchEvent
 /** A palette item by name. */
 const itemNamed = (name: string) => paletteGroups.flatMap((group) => group.items).find((item) => item.name === name)!
 
-describe('the palette button', () => {
-	test('shows on a note in Live Preview with the setting on; not with it off, in Source mode, or in a table cell', () => {
-		const view = withPalette('Area | now')
-		expect(barOf(view).classList.contains('is-hidden')).toBe(false)
+/** Whether a palette bar is hidden. */
+const isHidden = (bar: HTMLElement) => bar.classList.contains('is-hidden')
+
+/** An editor with the palette and its formula's field open (the cursor arrived at `$x$` from after it). */
+async function inFormula(marked = 'Area $x$| now') {
+	const view = withPalette(marked)
+	keyInNote(view, 'ArrowLeft')
+	await settle()
+	return view
+}
+
+/** Ends a field's edit as a browser would, and puts the note's cursor at `at` (out of the formula). */
+async function leaveFormula(view: View, at: number) {
+	for (const field of fieldsOf(view)) await focusLeaves(view, field)
+	view.dispatch({ selection: { anchor: at } })
+	await settle()
+}
+
+describe('when the button shows', () => {
+	test('while a formula is edited in its field; not with the cursor in the note’s text', async () => {
+		const view = withPalette('Area $x$| now')
+		view.focus()
+		view.dispatch({})
+		expect(isHidden(barOf(view))).toBe(true)
+		keyInNote(view, 'ArrowLeft')
+		await settle()
+		expect(fieldsOf(view)[0].hasFocus()).toBe(true)
+		expect(isHidden(barOf(view))).toBe(false)
 		expect(barOf(view).classList.contains('oxidian-format-bar')).toBe(true)
 		expect(view.dom.ownerDocument.head.querySelector('style.oxidian-maths-palette-style')).not.toBeNull()
+		await leaveFormula(view, 0)
+		expect(isHidden(barOf(view))).toBe(true)
+		view.destroy()
+		expect(view.dom.querySelector(`.${paletteBarClass}`)).toBeNull()
+	})
+
+	test('with the cursor in a formula’s LaTeX (one left to Obsidian), between its dollars only', async () => {
+		// A comment keeps the formula Obsidian's: its LaTeX shows, with the note's cursor in it.
+		const view = withPalette('Area $x| % c$ now')
+		view.focus()
+		view.dispatch({})
+		expect(fieldsOf(view).length).toBe(0)
+		expect(isHidden(barOf(view))).toBe(false)
+		for (const [at, hidden] of [[5, true], [6, false], [11, false], [12, true], [0, true]] as const) {
+			view.dispatch({ selection: { anchor: at } })
+			expect([at, isHidden(barOf(view))]).toEqual([at, hidden])
+		}
+		// The note's text without the focus (it went to another pane): none.
+		view.dispatch({ selection: { anchor: 7 } })
+		view.contentDOM.blur()
+		await settle()
+		expect(isHidden(barOf(view))).toBe(true)
+		view.destroy()
+	})
+
+	test('not with the setting off or in Source mode, even in a formula', async () => {
+		const view = await inFormula()
+		expect(isHidden(barOf(view))).toBe(false)
 		press(view)
 		host.enabled = false
 		view.dispatch({})
-		expect(barOf(view).classList.contains('is-hidden')).toBe(true)
+		expect(isHidden(barOf(view))).toBe(true)
 		// An open popover goes with the button.
 		expect(view.dom.querySelector(`.${palettePopoverClass}`)).toBeNull()
 		host.enabled = true
 		host.livePreview = false
 		view.dispatch({})
-		expect(barOf(view).classList.contains('is-hidden')).toBe(true)
+		expect(isHidden(barOf(view))).toBe(true)
 		host.livePreview = true
-		const cell = view.dom.ownerDocument.createElement('div')
-		cell.className = 'table-cell-wrapper'
-		view.dom.parentElement!.appendChild(cell)
-		cell.appendChild(view.dom)
 		view.dispatch({})
-		expect(barOf(view).classList.contains('is-hidden')).toBe(true)
+		expect(isHidden(barOf(view))).toBe(false)
 		view.destroy()
-		expect(view.dom.querySelector(`.${paletteBarClass}`)).toBeNull()
 	})
 
-	test('follows the setting as it changes, without waiting for the editor to update', () => {
-		const view = withPalette('Area | now')
+	test('follows the setting as it changes, without waiting for the editor to update', async () => {
+		const view = await inFormula()
 		press(view)
 		host.enabled = false
 		settingsChanged()
-		expect(barOf(view).classList.contains('is-hidden')).toBe(true)
+		expect(isHidden(barOf(view))).toBe(true)
 		expect(view.dom.querySelector(`.${palettePopoverClass}`)).toBeNull()
 		host.enabled = true
 		settingsChanged()
-		expect(barOf(view).classList.contains('is-hidden')).toBe(false)
+		expect(isHidden(barOf(view))).toBe(false)
 		view.destroy()
 		expect(settingsListeners.size).toBe(0)
 	})
 
-	test('its popover stands just above the button', () => {
+	test('stays while its popover is open, the focus in the popover’s search', async () => {
+		const view = await inFormula()
+		press(view)
+		const search = (window.document as unknown as Document).createElement('input')
+		latest!.target.appendChild(search)
+		search.focus()
+		await focusLeaves(view, fieldsOf(view)[0])
+		search.focus()
+		await settle()
+		expect(isHidden(barOf(view))).toBe(false)
+		expect(view.dom.querySelector(`.${palettePopoverClass}`)).not.toBeNull()
+		view.destroy()
+	})
+
+	test('while a sheet’s cell in the note is edited in its maths field', async () => {
 		const view = withPalette('Area | now')
+		view.focus()
+		view.dispatch({})
+		expect(isHidden(barOf(view))).toBe(true)
+		const cell = runtime.createField(window.document as unknown as Document, { display: false, phone: false, readOnly: false })
+		cell.addEventListener('mount', () => cell.focus(), { once: true })
+		view.dom.appendChild(cell as unknown as Node)
+		await settle()
+		cell.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, composed: true }) as unknown as Event)
+		await settle()
+		expect(isHidden(barOf(view))).toBe(false)
+		cell.remove()
+		view.destroy()
+	})
+
+	test('while a table cell’s formula is edited, in the note around it; not with that cell’s cursor in text', async () => {
+		const view = withPalette('Area | now')
+		const wrapper = view.dom.ownerDocument.createElement('div')
+		wrapper.className = 'table-cell-wrapper'
+		view.dom.appendChild(wrapper)
+		const cell = editor('a $x$|', { before: [palette()], parent: wrapper })
+		cell.focus()
+		cell.dispatch({})
+		expect(isHidden(barOf(view))).toBe(true)
+		// The cell's own editor has none.
+		expect(isHidden(barOf(cell))).toBe(true)
+		keyInNote(cell, 'ArrowLeft')
+		await settle()
+		expect(isHidden(barOf(view))).toBe(false)
+		expect(isHidden(barOf(cell))).toBe(true)
+		cell.destroy()
+		view.destroy()
+	})
+
+	test('a table cell of another note having the focus shows no button on this note', async () => {
+		const view = withPalette('Area | now')
+		const other = withPalette('Other ')
+		const wrapper = other.dom.ownerDocument.createElement('div')
+		wrapper.className = 'table-cell-wrapper'
+		other.dom.appendChild(wrapper)
+		const cell = editor('a $x$|', { before: [palette()], parent: wrapper })
+		cell.focus()
+		keyInNote(cell, 'ArrowLeft')
+		await settle()
+		expect(isHidden(barOf(view))).toBe(true)
+		expect(isHidden(barOf(other))).toBe(false)
+		cell.destroy()
+		other.destroy()
+		view.destroy()
+	})
+})
+
+describe('the palette button', () => {
+	test('its popover stands just above the button', async () => {
+		const view = await inFormula()
 		const box = (top: number, bottom: number) => () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top }) as DOMRect
 		view.dom.getBoundingClientRect = box(0, 600)
 		barOf(view).getBoundingClientRect = box(540, 580)
@@ -117,8 +233,8 @@ describe('the palette button', () => {
 		view.destroy()
 	})
 
-	test('opens a popover; Escape closes it, and so does a press outside', () => {
-		const view = withPalette('Area | now')
+	test('opens a popover; Escape closes it, and so does a press outside', async () => {
+		const view = await inFormula()
 		press(view)
 		expect(view.dom.querySelector(`.${palettePopoverClass}`)).not.toBeNull()
 		expect(barOf(view).classList.contains('is-open')).toBe(true)
@@ -134,35 +250,43 @@ describe('the palette button', () => {
 		expect(view.dom.querySelector(`.${palettePopoverClass}`)).toBeNull()
 		view.destroy()
 	})
+
+	test('draws each item with every box showing its example', async () => {
+		const view = await inFormula()
+		press(view)
+		const drawn: string[] = []
+		const renderStatic = runtime.renderStatic
+		runtime.renderStatic = (doc, latex, display) => {
+			drawn.push(latex)
+			return renderStatic(doc, latex, display)
+		}
+		const fraction = latest!.preview(itemNamed('Fraction'))
+		runtime.renderStatic = renderStatic
+		expect(drawn).toEqual(['\\frac{a}{b}'])
+		expect(fraction.textContent).toContain('a')
+		view.destroy()
+	})
 })
 
 describe('a pick from the palette', () => {
-	test('with no field being edited: a new formula at the cursor, its field open in its first box', async () => {
-		const view = withPalette('Area | now')
+	test('in a formula’s LaTeX: the LaTeX at the cursor, the cursor in its first box', async () => {
+		const view = withPalette('Area $x| % c$ now')
+		view.focus()
+		view.dispatch({})
 		press(view)
 		latest!.pick(itemNamed('Fraction'))
-		expect(view.state.doc.toString()).toBe('Area $\\frac{}{}$ now')
 		expect(latest!.closed).toBe(true)
-		const [field] = fieldsOf(view)
-		expect(field.hasFocus()).toBe(true)
-		await typeInField(field, '1')
-		expect(view.state.doc.toString()).toBe('Area $\\frac{1}{}$ now')
-		view.destroy()
-	})
-
-	test('a symbol: its formula with the caret after it', async () => {
-		const view = withPalette('Area | now')
+		expect(view.state.doc.toString()).toBe('Area $x\\frac{}{} % c$ now')
+		expect(view.state.selection.main.head).toBe('Area $x\\frac{'.length)
 		press(view)
 		latest!.pick(itemNamed('Infinity'))
-		expect(view.state.doc.toString()).toBe('Area $\\infty$ now')
-		const [field] = fieldsOf(view)
-		expect(field.position).toBe(field.lastOffset)
+		expect(view.state.doc.toString()).toBe('Area $x\\frac{\\infty}{} % c$ now')
+		expect(view.state.selection.main.head).toBe('Area $x\\frac{\\infty'.length)
 		view.destroy()
 	})
 
 	test('into the field being edited, at its caret, its first new box selected', async () => {
-		const view = withPalette('Area $x$| now')
-		keyInNote(view, 'ArrowLeft')
+		const view = await inFormula()
 		press(view)
 		latest!.pick(itemNamed('Fraction'))
 		await settle()
@@ -171,7 +295,6 @@ describe('a pick from the palette', () => {
 		expect(view.state.doc.toString()).toBe('Area $x\\frac{2}{}$ now')
 		view.destroy()
 	})
-
 	test('into the field that was being edited, even after the focus left it (for the search)', async () => {
 		const view = withPalette('Area $x+y$| now')
 		keyInNote(view, 'ArrowLeft')
@@ -254,45 +377,37 @@ describe('a pick from the palette', () => {
 		view.destroy()
 	})
 
-	test('in a table cell’s editor with the cursor, a pick is a new formula there', async () => {
+	test('in a table cell’s formula, a pick goes there: into its field, or as LaTeX a table keeps', async () => {
 		const view = withPalette('Area | now')
 		const wrapper = view.dom.ownerDocument.createElement('div')
 		wrapper.className = 'table-cell-wrapper'
 		view.dom.appendChild(wrapper)
-		const cell = editor('a |', { parent: wrapper })
+		const cell = editor('a $x$|', { parent: wrapper })
 		cell.focus()
+		keyInNote(cell, 'ArrowLeft')
+		await settle()
 		press(view)
 		latest!.pick(itemNamed('Fraction'))
 		await settle()
-		expect(cell.state.doc.toString()).toBe('a $\\frac{}{}$')
+		expect(cell.state.doc.toString()).toBe('a $x\\frac{}{}$')
 		expect(view.state.doc.toString()).toBe('Area  now')
 		cell.destroy()
-		view.destroy()
-	})
 
-	test('a table cell of another note having the focus doesn’t take this note’s pick', async () => {
-		const view = withPalette('Area | now')
-		const other = withPalette('Other ')
-		const wrapper = other.dom.ownerDocument.createElement('div')
-		wrapper.className = 'table-cell-wrapper'
-		other.dom.appendChild(wrapper)
-		const cell = editor('a |', { parent: wrapper })
-		cell.focus()
+		// Its LaTeX shown (a comment in it): a `|` would end the cell, so it is written `\\vert`.
+		const source = editor('a $x| % c$', { parent: wrapper })
+		source.focus()
+		source.dispatch({})
 		press(view)
-		latest!.pick(itemNamed('Fraction'))
-		await settle()
-		expect(view.state.doc.toString()).toBe('Area $\\frac{}{}$ now')
-		expect(cell.state.doc.toString()).toBe('a ')
-		cell.destroy()
-		other.destroy()
+		latest!.pick(itemNamed('Absolute value'))
+		expect(source.state.doc.toString()).toBe('a $x\\left\\vert{}\\right\\vert % c$')
+		source.destroy()
 		view.destroy()
 	})
 
 	test('every item, written into a note, is a formula the editor takes over (nothing in it a field would lose)', () => {
 		for (const item of paletteGroups.flatMap((group) => group.items)) {
 			const view = withPalette('Area | now')
-			press(view)
-			latest!.pick(item)
+			insertLatex(view, item.latex)
 			expect([item.name, hostsOf(view).length]).toEqual([item.name, 1])
 			view.destroy()
 		}
@@ -303,8 +418,7 @@ describe('a pick from the palette', () => {
 		// (The test's cursor mark is a `|` too: the table comes in after.)
 		const view = withPalette('|')
 		view.dispatch({ changes: { from: 0, insert: table }, selection: { anchor: table.length - 1 } })
-		press(view)
-		latest!.pick(itemNamed('Fraction'))
+		insertLatex(view, itemNamed('Fraction').latex)
 		expect(view.state.doc.toString()).toBe(table)
 		expect(hostsOf(view).length).toBe(0)
 		view.destroy()
@@ -409,8 +523,13 @@ describe('in a drawing', () => {
 		return { drawing, text, view, bar, pressIn, done }
 	}
 
-	test('a text being edited shows the button on the drawing, in its column; not with the setting off', async () => {
-		const { view, bar, done } = await drawingText('Area | now')
+	test('a formula edited in a text shows the button on the drawing, in its column; not the text alone, nor with the setting off', async () => {
+		const { view, bar, done } = await drawingText('Area $x$| now')
+		view.focus()
+		view.dispatch({})
+		expect(bar()?.classList.contains('is-hidden') ?? true).toBe(true)
+		keyInNote(view, 'ArrowLeft')
+		await settle()
 		expect(bar()!.classList.contains('is-hidden')).toBe(false)
 		// Marked as the drawing's, for a note holding the drawing to hide its own (`hiddenForDrawing`).
 		expect(bar()!.classList.contains(drawingBarClass)).toBe(true)
@@ -421,6 +540,9 @@ describe('in a drawing', () => {
 		host.enabled = true
 		settingsChanged()
 		expect(bar()!.classList.contains('is-hidden')).toBe(false)
+		// The formula left, the text still edited: hidden again.
+		await leaveFormula(view, 0)
+		expect(bar()!.classList.contains('is-hidden')).toBe(true)
 		// Editing ends (the text's editor goes): so does the button.
 		done()
 		expect(bar()).toBeNull()
@@ -441,7 +563,9 @@ describe('in a drawing', () => {
 		hidden.destroy()
 		drawing.remove()
 
-		const { view, text, drawing: other, done } = await drawingText('Area | now')
+		const { view, text, drawing: other, done } = await drawingText('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		await settle()
 		const wrapper = doc.createElement('div')
 		wrapper.className = 'table-cell-wrapper'
 		text.appendChild(wrapper)
@@ -467,17 +591,10 @@ describe('in a drawing', () => {
 		done()
 	})
 
-	test('with no field being edited, a pick is a new formula at the text’s cursor', async () => {
-		const { view, pressIn, done } = await drawingText('Area | now')
-		pressIn()
-		latest!.pick(itemNamed('Fraction'))
-		expect(view.state.doc.toString()).toBe('Area $\\frac{}{}$ now')
-		expect(fieldsOf(view)[0].hasFocus()).toBe(true)
-		done()
-	})
-
 	test('the focus in the popover (its search) stays the text’s, so editing goes on', async () => {
-		const { view, text, pressIn, done } = await drawingText('Area | now')
+		const { view, text, pressIn, done } = await drawingText('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		await settle()
 		pressIn()
 		const search = (window.document as unknown as Document).createElement('input')
 		latest!.target.appendChild(search)
@@ -496,7 +613,9 @@ describe('in a drawing', () => {
 	})
 
 	test('Escape from the popover’s search gives the text the focus back; from the text, it only closes the popover', async () => {
-		const { view, pressIn, done } = await drawingText('Area | now')
+		const { view, pressIn, done } = await drawingText('Area $x$| now')
+		keyInNote(view, 'ArrowLeft')
+		await settle()
 		let focused = 0
 		view.focus = () => void focused++
 		/** Keys reaching the text's editor (Escape there ends editing, `markdown-editor.ts`). */
@@ -542,8 +661,8 @@ describe('where the button stands in a drawing', () => {
 	}
 
 	test('right above the style button; on top of the text bar, the table bar and the table’s style bar while they show', () => {
-		// Nothing selected or edited (the drawing's own button, `viewPalette`): no text bar, no rule, the
-		// stylesheet's own count.
+		// No text bar (none of the rules; a text whose formula is edited always has one): the stylesheet's own
+		// count.
 		expect(drawingWith({ text: false })).toBe(0)
 		expect(paletteCss).toMatch(new RegExp(`\\.oxidian-drawing-editor > \\.oxidian-format-bar\\.${paletteBarClass} \\{[^}]*--oxidian-palette-rows: 0;`))
 		expect(drawingWith({})).toBe(1)
@@ -587,182 +706,5 @@ describe('where the button stands in a drawing', () => {
 		drawing.className = 'cm-editor'
 		expect(drawingPaletteRowRules.some((rule) => palette.matches(rule.when))).toBe(false)
 		drawing.remove()
-	})
-})
-
-describe('a drawing’s or a sheet’s own button, with nothing in it edited (`viewPalette`)', () => {
-	/** The palette as the started maths editor gives it, with the popover's stand-in. */
-	const source = {
-		runtime,
-		enabled: () => host.enabled,
-		onSettingsChange: (listener: () => void) => {
-			settingsListeners.add(listener)
-			return () => void settingsListeners.delete(listener)
-		},
-		openPopover: (target: HTMLElement, pick: (item: PaletteItem) => void) => {
-			const opened = { target, pick, closed: false }
-			latest = opened
-			return () => {
-				opened.closed = true
-			}
-		}
-	}
-
-	/** A view on the page (`className`: a sheet's or a drawing's element) in `parent`, a focusable grid in it, and what it was given. */
-	function viewIn(className: string, parent: Element = window.document.body as unknown as Element) {
-		const doc = window.document as unknown as Document
-		const element = doc.createElement('div')
-		element.className = className
-		const grid = doc.createElement('div')
-		grid.tabIndex = 0
-		element.appendChild(grid)
-		parent.appendChild(element)
-		const given = { picks: [] as string[], editing: false, editorOn: true }
-		const stop = viewPalette(element, { editing: () => given.editing, start: (latex) => given.picks.push(latex) }, () => (given.editorOn ? source : null))
-		const bar = () => element.querySelector<HTMLElement>(`:scope > .${paletteBarClass}`)
-		const shown = () => !!bar() && !bar()!.classList.contains('is-hidden')
-		const press = () => bar()!.querySelector('button')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
-		return { element, grid, given, stop, bar, shown, press }
-	}
-
-	/** The focus going elsewhere on the page, once it has landed (`viewPalette` looks after it has). */
-	async function focusElsewhere() {
-		const doc = window.document as unknown as Document
-		const other = doc.createElement('input')
-		doc.body.appendChild(other)
-		other.focus()
-		await settle()
-		other.remove()
-	}
-
-	test('shows while the view has the focus and nothing in it is edited; not with the setting or the maths editor off', async () => {
-		const sheet = viewIn('oxidian-sheet')
-		expect(sheet.shown()).toBe(false)
-		sheet.grid.focus()
-		expect(sheet.shown()).toBe(true)
-		// Something edited (its own button, if any, serves it): this one hides.
-		sheet.given.editing = true
-		sheet.grid.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
-		expect(sheet.shown()).toBe(false)
-		sheet.given.editing = false
-		sheet.grid.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
-		expect(sheet.shown()).toBe(true)
-		host.enabled = false
-		settingsChanged()
-		expect(sheet.shown()).toBe(false)
-		host.enabled = true
-		settingsChanged()
-		expect(sheet.shown()).toBe(true)
-		await focusElsewhere()
-		expect(sheet.shown()).toBe(false)
-		// The maths editor turned off: no button, even with the focus back.
-		sheet.given.editorOn = false
-		sheet.grid.focus()
-		expect(sheet.bar()).toBeNull()
-		sheet.given.editorOn = true
-		sheet.grid.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
-		expect(sheet.shown()).toBe(true)
-		sheet.stop()
-		expect(sheet.bar()).toBeNull()
-		sheet.element.remove()
-	})
-
-	test('a pick starts an edit with it, in the view; Escape from the popover gives the focus back where it was', async () => {
-		const drawing = viewIn('oxidian-drawing-editor')
-		drawing.grid.focus()
-		expect(drawing.shown()).toBe(true)
-		// On the drawing, marked as the drawing's: a note around it hides its own meanwhile (`hiddenForDrawing`).
-		expect(drawing.bar()!.classList.contains(drawingBarClass)).toBe(true)
-		drawing.press()
-		latest!.pick(itemNamed('Fraction'))
-		expect(latest!.closed).toBe(true)
-		expect(drawing.given.picks).toEqual([itemNamed('Fraction').latex])
-		drawing.press()
-		let focused = 0
-		drawing.grid.focus = () => void focused++
-		drawing.element.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event)
-		expect([latest!.closed, focused, drawing.given.picks.length]).toEqual([true, 1, 1])
-		drawing.stop()
-		drawing.element.remove()
-	})
-
-	test('in a note’s editor a sheet has none, and the note’s button takes the pick for it; a drawing has its own', async () => {
-		const view = withPalette('Area | now')
-		const sheet = viewIn('oxidian-sheet', view.dom)
-		sheet.grid.focus()
-		expect(sheet.bar()).toBeNull()
-		press(view)
-		latest!.pick(itemNamed('Fraction'))
-		expect(sheet.given.picks).toEqual([itemNamed('Fraction').latex])
-		expect(view.state.doc.toString()).toBe('Area  now')
-		// Being edited, the sheet takes no pick from the note's button (its maths field, if any, does: `standaloneField`).
-		sheet.given.editing = true
-		press(view)
-		latest!.pick(itemNamed('Fraction'))
-		expect(sheet.given.picks.length).toBe(1)
-		sheet.stop()
-		sheet.element.remove()
-		const drawing = viewIn('oxidian-drawing-editor', view.dom)
-		drawing.grid.focus()
-		expect(drawing.shown()).toBe(true)
-		drawing.stop()
-		drawing.element.remove()
-		view.destroy()
-	})
-
-	test('in a hover preview’s or a Canvas card’s editor, where no note’s button is, a sheet has its own', () => {
-		for (const around of ['hover-popover', 'canvas-node']) {
-			const doc = window.document as unknown as Document
-			const outer = doc.createElement('div')
-			outer.className = around
-			const note = doc.createElement('div')
-			note.className = 'cm-editor'
-			outer.appendChild(note)
-			doc.body.appendChild(outer)
-			const sheet = viewIn('oxidian-sheet', note)
-			sheet.grid.focus()
-			expect([around, sheet.shown()]).toEqual([around, true])
-			sheet.stop()
-			outer.remove()
-		}
-	})
-
-	test('a sheet in a drawing (an embed) with the focus has the one button, and takes a note’s pick', async () => {
-		const drawing = viewIn('oxidian-drawing-editor')
-		const sheet = viewIn('oxidian-sheet', drawing.element)
-		sheet.grid.focus()
-		expect([drawing.shown(), sheet.shown()]).toEqual([false, true])
-		drawing.grid.focus()
-		// (The sheet looks once the focus has left it: `viewPalette`.)
-		await settle()
-		expect([drawing.shown(), sheet.shown()]).toEqual([true, false])
-		sheet.stop()
-		drawing.stop()
-		drawing.element.remove()
-		// In a note, the note's button gives its pick to the innermost view with the focus.
-		const view = withPalette('Area | now')
-		const inNote = viewIn('oxidian-drawing-editor', view.dom)
-		const nested = viewIn('oxidian-sheet', inNote.element)
-		nested.grid.focus()
-		press(view)
-		latest!.pick(itemNamed('Fraction'))
-		expect([inNote.given.picks.length, nested.given.picks.length]).toEqual([0, 1])
-		nested.stop()
-		inNote.stop()
-		inNote.element.remove()
-		view.destroy()
-	})
-
-	test('stopped, a view is no note’s to find: the note’s pick goes to the note again', () => {
-		const view = withPalette('Area | now')
-		const sheet = viewIn('oxidian-sheet', view.dom)
-		sheet.stop()
-		sheet.grid.focus()
-		press(view)
-		latest!.pick(itemNamed('Fraction'))
-		expect(sheet.given.picks).toEqual([])
-		expect(view.state.doc.toString()).not.toBe('Area  now')
-		sheet.element.remove()
-		view.destroy()
 	})
 })
