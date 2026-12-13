@@ -64,7 +64,7 @@ import { busyError, busyIn, isCellError, type CellError, type CellValue, type Sp
 import { DependentIndex, intersects, positionKey, type RangeDependency } from './dependents'
 import { evaluate, type EvalContext } from './evaluate'
 import { functionDefinitions } from './functions/registry'
-import { expressionText, splitInput, type InputShape } from './input'
+import { comparesAtTop, expressionText, splitInput, type InputShape } from './input'
 import { childNodes, parseExpression, parseFormula, type Node, type ParseResult } from './parse'
 import { referenceRange } from './reference-text'
 import { tokenize } from './tokens'
@@ -1476,15 +1476,6 @@ function templatePieces(input: string, shape: Extract<InputShape, { kind: 'templ
 	}
 	if (shape.end > at) pieces.push(input.slice(at, shape.end))
 	return pieces
-}
-
-/**
- * Whether a cell's expression is a formula's, after its own `=`, so a top-level `=` compares (`=A1=B1`, and a
- * named cell `$ok =A1=B1`; rule 7). A cell asking as a note does (`A1 = 3 =`) and a `{{$x = …}}` assignment
- * have no such `=`: there, as in a note, a top-level `=` isn't maths.
- */
-function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
-	return !shape.query && !(shape.braced && shape.name !== undefined)
 }
 
 /** The value a named cell gives its name, as one value: a template's part's, else the cell's own. */

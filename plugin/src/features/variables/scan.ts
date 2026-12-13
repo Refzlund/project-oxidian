@@ -240,7 +240,8 @@ export function assignedExpression(expression: string): string {
 			if (expression[i - 1] === '<' || expression[i - 1] === '>') continue
 			const before = expression.slice(0, i).trim()
 			const isAnswer = expression[i + 1] !== '=' && expression[i - 1] !== '='
-			if (isAnswer && (before === '' || parseStrict(before) !== null)) return before
+			// A remainder refused (`$a %3 + 1 =`, rule 3) asks too: the value is that refusal, as without the ` =`.
+			if (isAnswer && (before === '' || parseStrict(before) !== null || refusedValue(before) !== null)) return before
 			return expression.trim()
 		}
 	}

@@ -396,6 +396,16 @@ export function readLiteral(input: string | undefined): Literal {
 	return parseLiteral(start === 0 && end === input.length ? input : input.slice(start, end))
 }
 
+/**
+ * Whether a cell's expression is a formula's, after its own `=`, so a top-level `=` compares (`=A1=B1`, and a
+ * named cell `$ok =A1=B1`; rule 7). A cell asking as a note does (`A1 = 3 =`) and a `{{$x = …}}` assignment
+ * have no such `=`: there, as in a note, a top-level `=` isn't maths. The workbook calculates by it and the
+ * xlsx writer exports by it, so a cell goes out to Excel read as it calculates here.
+ */
+export function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
+	return !shape.query && !(shape.braced && shape.name !== undefined)
+}
+
 /** A formula input cut just after its expression, so tokens read from `shape.start` stop before closing emphasis. */
 export function expressionText(input: string, shape: Extract<InputShape, { kind: 'formula' }>): string {
 	return shape.end === input.length ? input : input.slice(0, shape.end)

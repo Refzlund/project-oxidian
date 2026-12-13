@@ -220,9 +220,7 @@ function cellStyle(format: NumberFormat | undefined, locale: string | undefined)
 			return isRich(value) && value.kind !== 'complex' ? cellDisplay(value, format, locale).text : scalarText(value, style, false, false)
 		},
 		symbol: (name) => `$${name}`,
-		spaced: false,
-		// What a cell shows calculates again where a formula reads it, which has no ∞ literal.
-		quotesInfinity: true
+		spaced: false
 	}
 	return style
 }

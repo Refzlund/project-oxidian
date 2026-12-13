@@ -16,8 +16,9 @@ describe('values that are not numbers', () => {
 		expect(show('')).toBe('')
 	})
 
-	test('a number that is not finite shows #NUM!', () => {
-		expect(show(Number.POSITIVE_INFINITY)).toBe('#NUM!')
+	test('∞ shows as ∞ whatever the format (rule 22); a number that is no number shows #NUM!', () => {
+		expect(show(Number.POSITIVE_INFINITY)).toBe('∞')
+		expect(show(Number.NEGATIVE_INFINITY, { kind: 'percent' })).toBe('-∞')
 		expect(show(Number.NaN, { kind: 'number' })).toBe('#NUM!')
 	})
 })

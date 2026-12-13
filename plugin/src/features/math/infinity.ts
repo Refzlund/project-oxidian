@@ -70,11 +70,10 @@ export function infinityArgument(node: Node, bind: Binder): Value {
 }
 
 /**
- * @description How an infinite end is written inside an answer's text: `∞` / `-∞` in note maths and the
- * saved form, `"∞"` / `"-∞"` (quoted) in formula text, so either calculates again where it is written.
- * @param quoted - whether the text is for a `=` formula
+ * @description How an infinite end is written inside an answer's text: `∞` / `-∞`, in a note, the saved form
+ * and a cell alike, as every place reads ∞ (rule 22 of "One maths language"), so it calculates again where
+ * it is written.
  */
-export function infinityWritten(value: number, quoted: boolean): string {
-	const symbol = value < 0 ? '-∞' : '∞'
-	return quoted ? `"${symbol}"` : symbol
+export function infinityWritten(value: number): string {
+	return value < 0 ? '-∞' : '∞'
 }

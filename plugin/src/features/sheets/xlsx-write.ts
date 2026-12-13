@@ -29,7 +29,7 @@ import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
 import { shownStyle } from './emphasis'
-import { expressionText, splitInput, type InputShape } from './engine/input'
+import { comparesAtTop, expressionText, splitInput } from './engine/input'
 import { parseExpression } from './engine/parse'
 import { tokenize } from './engine/tokens'
 import { isCellError, type CellData, type CellError, type CellStyle, type CellValue, type NumberFormat, type SheetData, type Spreadsheet } from './model'
@@ -437,16 +437,6 @@ export interface ExcelCell {
 	value?: CellValue
 	/** Whether a top-level `=` compares (`comparesAtTop`); absent, it does, as after a formula's own `=`. */
 	comparesAtTop?: boolean
-}
-
-/**
- * Whether a cell's formula is read with a top-level `=` comparing, as the workbook reads it: after the formula's
- * own `=` (`=A1=B1`, `$ok =A1=B1`), not in a cell asking as a note does (`A1 = 3 =`) or a `{{$x = …}}`.
- * → NOTE: the same test as `engine/workbook.ts` `comparesAtTop`, which isn't exported; the two must agree, or a
- *   cell goes out to Excel read another way than it calculates here.
- */
-function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
-	return !shape.query && !(shape.braced && shape.name !== undefined)
 }
 
 /**

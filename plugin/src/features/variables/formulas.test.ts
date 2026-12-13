@@ -258,6 +258,8 @@ describe("an assignment's value written as a formula with its own =", () => {
 		expect(values('**\\$x = =4**')).toEqual({ x: 4 })
 		expect(values('**\\$r = 10 % 3**')).toEqual({ r: { error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)' } })
 		expect(values('**\\$r = =10 % 3**')).toEqual({ r: { error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)' } })
+		// Asking with ` =` changes nothing: the value is the refusal, not the text.
+		expect(values('**\\$r = 10 % 3 =**')).toEqual({ r: { error: '% is a percentage (50% is 0.5). For the remainder, write MOD(10, 3)' } })
 		expect(values('**\\$p = 50%**')).toEqual({ p: 0.5 })
 	})
 

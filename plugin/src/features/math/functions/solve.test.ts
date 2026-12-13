@@ -164,7 +164,7 @@ describe('SOLVE in `=` formulas and cells', () => {
 		// A root written exactly is its number in a cell, as any list function reads it.
 		expect(await cell('=SOLVE($x^2 == 2, $x)')).toEqual([[-Math.SQRT2], [Math.SQRT2]])
 		const pieces = (await cell('=SOLVE($x^2 > 4, $x)')) as Rich[][]
-		expect(pieces.map(([piece]) => cellDisplay(piece, undefined).text)).toEqual(['INTERVAL("-∞", -2, TRUE, TRUE)', 'INTERVAL(2, "∞", TRUE, TRUE)'])
+		expect(pieces.map(([piece]) => cellDisplay(piece, undefined).text)).toEqual(['INTERVAL(-∞, -2, TRUE, TRUE)', 'INTERVAL(2, ∞, TRUE, TRUE)'])
 		// No solution is `{}` in its own cell: there is nothing to spill.
 		const none = await cell('=SOLVE($x / $x + $x == 1, $x)')
 		expect(isRich(none) && none.kind === 'solutions' && none.items).toEqual([])
@@ -291,7 +291,7 @@ describe('INTERVAL', () => {
 	test('a formula writes ∞ as text, and a cell shows it so', async () => {
 		const value = await cell('=INTERVAL("-inf", A1)', { A1: '2' })
 		expect(isRich(value) && value).toEqual(interval(Number.NEGATIVE_INFINITY, 2, true, false))
-		expect(isRich(value) && cellDisplay(value, undefined).text).toBe('INTERVAL("-∞", 2, TRUE, FALSE)')
+		expect(isRich(value) && cellDisplay(value, undefined).text).toBe('INTERVAL(-∞, 2, TRUE, FALSE)')
 	})
 
 	test('an answer SOLVE writes calculates again to the same interval, in a note and in a formula', async () => {

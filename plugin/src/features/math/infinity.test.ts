@@ -38,12 +38,12 @@ describe('reading ∞', () => {
 })
 
 describe('writing ∞', () => {
-	test('inside an answer’s text it is `∞` in note maths and `"∞"` in formula text', () => {
-		expect(infinityWritten(Number.NEGATIVE_INFINITY, false)).toBe('-∞')
-		expect(infinityWritten(Number.POSITIVE_INFINITY, true)).toBe('"∞"')
-		// What is written reads back as the same ∞ in its own dialect.
-		expect(infinityOf(parseStrict(infinityWritten(Number.NEGATIVE_INFINITY, false))!)).toBe(Number.NEGATIVE_INFINITY)
-		expect(infiniteValue(JSON.parse(infinityWritten(Number.NEGATIVE_INFINITY, true)))).toBe(Number.NEGATIVE_INFINITY)
+	test('inside an answer’s text it is `∞` everywhere, a cell’s formula text too (rule 22)', () => {
+		expect(infinityWritten(Number.NEGATIVE_INFINITY)).toBe('-∞')
+		expect(infinityWritten(Number.POSITIVE_INFINITY)).toBe('∞')
+		// What is written reads back as the same ∞ in a note and in a cell's formula alike.
+		expect(infinityOf(parseStrict(infinityWritten(Number.NEGATIVE_INFINITY))!)).toBe(Number.NEGATIVE_INFINITY)
+		expect(infinityOf(parseStrict(infinityWritten(Number.POSITIVE_INFINITY), 'sheet')!)).toBe(Number.POSITIVE_INFINITY)
 	})
 })
 
