@@ -61,7 +61,7 @@ export function registerSnippets(plugin: OxidianPlugin): SnippetsApi {
 	return {
 		store,
 		mountPalette: (target, view) => mountSnippetPalette(target, { app, store, view, onNew: (kind) => void newSnippet(kind) }),
-		sign: (view, text) => sign(view, { snippets: store.snippets, text }),
+		sign: (view, text) => sign(view, { snippets: store.snippets, preferred: plugin.settings.data.pdf.signatureSnippet || null, text }),
 		newSnippet,
 		addSignCommand: (active) =>
 			plugin.addCommand({
@@ -70,7 +70,7 @@ export function registerSnippets(plugin: OxidianPlugin): SnippetsApi {
 				checkCallback: (checking) => {
 					const signing = active()
 					if (!signing) return false
-					if (!checking) void sign(signing.view, { snippets: store.snippets, text: signing.text })
+					if (!checking) void sign(signing.view, { snippets: store.snippets, preferred: plugin.settings.data.pdf.signatureSnippet || null, text: signing.text })
 					return true
 				}
 			})
