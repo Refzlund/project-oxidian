@@ -373,6 +373,18 @@ describe('links', () => {
 		expect(note.replace(/\\[[\]]/g, '')).not.toMatch(/[[\]]/)
 	})
 
+	test('a ! from the PDF right before one of its real links stays text: the link never becomes an image', () => {
+		const items = [t('Look!', 72, 700), t('here', 97, 700)]
+		const links = [{ rect: span(items[1], 'here'), url: 'https://example.invalid/p.png' }]
+		const note = pdfToMarkdown([{ items, links }])
+		expect(note).toBe('Look\\![here](https://example.invalid/p.png)\n')
+		// Every `!` before a `[` is escaped (an odd number of backslashes before it).
+		expect(note).not.toMatch(/(^|[^\\])(\\\\)*!\[/)
+		// A backslash of the PDF's own before the `!` is kept as text, and the `!` is still escaped.
+		const slashed = [t('Look\\!', 72, 700), t('here', 102, 700)]
+		expect(pdfToMarkdown([{ items: slashed, links: [{ rect: span(slashed[1], 'here'), url: 'https://example.invalid/p.png' }] }])).toBe('Look\\\\\\![here](https://example.invalid/p.png)\n')
+	})
+
 	test('a real link’s words keep their brackets escaped once', () => {
 		const items = [t('See [1] here.', 72, 700)]
 		const links = [{ rect: span(items[0], '[1]'), url: 'https://example.com/ref' }]

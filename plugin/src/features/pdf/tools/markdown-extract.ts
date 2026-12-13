@@ -9,6 +9,10 @@
 	→ KEY: a page with no text (a scan) is read by OCR when the caller passes `readScan` (`ocr/`), and
 	  otherwise, or when OCR finds nothing, becomes one picture of the whole page; a picture smaller than
 	  a stamp is left out, being a bullet or a rule, not a figure.
+	→ KEY: a PDF can paint one image thousands of times, and each picture saved renders its page and writes a
+	  file that syncs. So a picture painted twice at one place is saved once, at most `maxPictures` are saved
+	  (the rest are counted for the notice), and the caller writes pictures with the same bytes once
+	  (`savedOnce`). A scanned page's one picture is its content and always kept.
 	→ NOTE: works on any PDF.js (Obsidian's in the plugin, `pdfjs-dist` in the tests); saving pictures is
 	  passed in, so the tests read text without a canvas.
 */
@@ -37,6 +41,9 @@ export function fontStyleOf(font: { name?: unknown; bold?: unknown; italic?: unk
 	}
 }
 
+/** The most pictures of parts of pages saved: on one page, and in the whole PDF. */
+export const maxPictures = { perPage: 50, perPdf: 500 }
+
 /** Saves a picture of part of a page (or the whole page, `rect` null) and returns its name to embed. */
 export type SavePicture = (page: number, rect: UserRect | null, index: number) => Promise<string | null>
 
@@ -55,6 +62,8 @@ export interface ExtractedPdf {
 	textless: number[]
 	/** Pages with no text whose text OCR read (`readScan`). */
 	recognised: number[]
+	/** Pictures not saved, past `maxPictures`. */
+	picturesLeftOut: number
 }
 
 /** PDF.js objects a page shares, of which only fonts are read here. */
@@ -76,6 +85,8 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 	const fonts: Record<string, FontStyle> = {}
 	const textless: number[] = []
 	const recognised: number[] = []
+	let picturesKept = 0
+	let picturesLeftOut = 0
 	for (let number = 1; number <= doc.numPages; number++) {
 		progress?.(number, doc.numPages)
 		const page = await doc.getPage(number)
@@ -104,8 +115,11 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 				const name = await savePicture(number, null, 0)
 				if (name) images.push({ name, y: page.view[3] })
 			} else {
-				const rects = pictureRects(operators.fnArray, operators.argsArray, ops).filter((r) => r[2] - r[0] >= minimumPicture && r[3] - r[1] >= minimumPicture)
-				for (const [index, rect] of rects.entries()) {
+				const rects = distinctRects(pictureRects(operators.fnArray, operators.argsArray, ops).filter((r) => r[2] - r[0] >= minimumPicture && r[3] - r[1] >= minimumPicture))
+				const room = Math.max(0, Math.min(maxPictures.perPage, maxPictures.perPdf - picturesKept))
+				picturesLeftOut += Math.max(0, rects.length - room)
+				picturesKept += Math.min(room, rects.length)
+				for (const [index, rect] of rects.slice(0, room).entries()) {
 					const name = await savePicture(number, rect, index)
 					if (name) images.push({ name, y: rect[3], x: rect[0], width: rect[2] - rect[0] })
 				}
@@ -114,7 +128,37 @@ export async function extractPdf(doc: PdfDocument, ops: Ops, savePicture?: SaveP
 		pages.push({ items, links, images })
 		page.cleanup()
 	}
-	return { pages, fonts, textless, recognised }
+	return { pages, fonts, textless, recognised, picturesLeftOut }
+}
+
+/** Boxes without repeats: an image painted again at the same place (to half a point) is one picture. */
+function distinctRects(rects: readonly UserRect[]): UserRect[] {
+	const seen = new Set<string>()
+	return rects.filter((rect) => {
+		const key = rect.map((n) => Math.round(n * 2)).join(',')
+		if (seen.has(key)) return false
+		seen.add(key)
+		return true
+	})
+}
+
+/**
+ * Wraps a picture writer so pictures with the same bytes are written once: a later one gets the name the
+ * first was written under (an image painted at many places crops to the same picture at each).
+ * @param write - writes a picture's bytes under a name, and returns the name to embed
+ * @param hash - a digest of a picture's bytes (SHA-256)
+ */
+export function savedOnce(write: (bytes: Uint8Array, name: string) => Promise<string>, hash: (bytes: Uint8Array) => Promise<string>): (bytes: Uint8Array, name: string) => Promise<string> {
+	const written = new Map<string, Promise<string>>()
+	return async (bytes, name) => {
+		const digest = await hash(bytes)
+		let saved = written.get(digest)
+		if (!saved) {
+			saved = write(bytes, name)
+			written.set(digest, saved)
+		}
+		return saved
+	}
 }
 
 /** Adds what is known about each font the items use. */

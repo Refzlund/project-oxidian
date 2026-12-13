@@ -21,6 +21,17 @@ describe('output names', () => {
 		expect(safeFileName('\u0001')).toBe('Untitled')
 	})
 
+	test('a name from the PDF (an outline title) can’t carry line breaks, direction marks or any length', () => {
+		// U+202E would show `Intro fdp.exe` reversed in the file explorer; U+0085 is a C1 line break.
+		expect(splitPartBase('Paper', 2, 'Intro \u202Efdp.exe\u0085x')).toBe('Paper - Intro fdp.exe x')
+		expect(safeFileName('a\nb\r\tc\u0000d\u2066e\u200F')).toBe('a b c de')
+		// A 5,000-character title is cut, by characters, and to a size every file system takes.
+		const long = splitPartBase('Paper', 2, 'x'.repeat(5000))
+		expect([long.startsWith('Paper - xxx'), long.length <= 'Paper - '.length + 120]).toEqual([true, true])
+		const wide = safeFileName('😀'.repeat(200))
+		expect([new TextEncoder().encode(wide).length <= 200, wide.endsWith('😀')]).toEqual([true, true])
+	})
+
 	test('page pictures sort in page order (numbers padded to the page count)', () => {
 		expect(pageImageBase('Paper', 3, 9)).toBe('Paper p3')
 		expect(pageImageBase('Paper', 3, 120)).toBe('Paper p003')

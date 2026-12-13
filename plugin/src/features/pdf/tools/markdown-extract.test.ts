@@ -6,7 +6,7 @@ import { corpusFile } from '../testing/corpus'
 import { readWithPdfjs } from '../write/pdfjs-in-tests'
 import { placeWords, textItemsOf } from '../ocr/placement'
 import type { OcrWord } from '../ocr/words'
-import { extractPdf, fontStyleOf } from './markdown-extract'
+import { extractPdf, fontStyleOf, maxPictures, savedOnce } from './markdown-extract'
 
 describe('font styles', () => {
 	test('weight and slant come from the real name, or PDF.js’s own flags', () => {
@@ -74,5 +74,53 @@ describe('reading a PDF for its note', () => {
 		expect(note).toContain('![[Scan p2.jpg]]')
 		expect(note).not.toContain('Scan p1.jpg')
 		await pdf.destroy()
+	})
+})
+
+describe('pictures', () => {
+	const ops = pdfjs.OPS as Record<string, number>
+
+	/**
+	 * A PDF of `pages` pages with text, each painting one image `paints` times: a 30 pt picture at each of
+	 * `places` positions in turn (`paintImageXObjectRepeat`, as a tiled background is drawn).
+	 */
+	function paintingPdf(pages: number, paints: number, places: number): PdfDocument {
+		const positions = Array.from({ length: paints }, (_, i) => [(i % places) * 40, 100]).flat()
+		const page = {
+			view: [0, 0, 612, 792],
+			getTextContent: async () => ({ items: [{ str: 'Text', transform: [12, 0, 0, 12, 72, 700], width: 24, height: 12, fontName: 'f' }], styles: {} }),
+			getOperatorList: async () => ({ fnArray: [ops.paintImageXObjectRepeat], argsArray: [['img', 30, 30, positions]] }),
+			getAnnotations: async () => [],
+			cleanup: () => {}
+		}
+		return { numPages: pages, getPage: async () => page } as unknown as PdfDocument
+	}
+
+	test('a picture painted many times at one place is saved once', async () => {
+		const saved: string[] = []
+		const extracted = await extractPdf(paintingPdf(1, 500, 1), ops, async (page, rect, index) => (saved.push(`${page}:${index}`), `p${page} ${index}.png`))
+		expect(saved).toEqual(['1:0'])
+		expect(extracted.pages[0].images).toHaveLength(1)
+	})
+
+	test('past the most a page or a PDF keeps, pictures are left out and counted for the notice', async () => {
+		const saves: number[] = []
+		// 10,000 places on one page: every one would render the page and write a file.
+		const one = await extractPdf(paintingPdf(1, 10_000, 10_000), ops, async (page) => (saves.push(page), 'x.png'))
+		expect(saves.length).toBe(maxPictures.perPage)
+		expect(one.picturesLeftOut).toBe(10_000 - maxPictures.perPage)
+		// Many pages, each under the page's limit, reach the PDF's.
+		saves.length = 0
+		const many = await extractPdf(paintingPdf(100, maxPictures.perPage, maxPictures.perPage), ops, async (page) => (saves.push(page), 'x.png'))
+		expect(saves.length).toBe(maxPictures.perPdf)
+		expect(many.picturesLeftOut).toBe(100 * maxPictures.perPage - maxPictures.perPdf)
+	})
+
+	test('pictures with the same bytes are written once, and embedded under the one name', async () => {
+		const written: string[] = []
+		const save = savedOnce(async (bytes, name) => (written.push(name), name), async (bytes) => [...bytes].join(','))
+		const names = [await save(new Uint8Array([1, 2]), 'a.png'), await save(new Uint8Array([3]), 'b.png'), await save(new Uint8Array([1, 2]), 'c.png')]
+		expect(names).toEqual(['a.png', 'b.png', 'a.png'])
+		expect(written).toEqual(['a.png', 'b.png'])
 	})
 })

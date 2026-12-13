@@ -27,6 +27,9 @@ import { addChart, newChartId } from './sheet-charts'
 	  note). A cell draws its text as Markdown only when it looks like Markdown (`hasMarkdown`), so words that
 	  wouldn't go in as the PDF has them, without backslashes (`cellWords`); words that would stay escaped,
 	  whose backslashes the cell's Markdown reads away where it draws them as Markdown.
+	→ GOTCHA: an escaped `<` goes in as `&lt;`, never `\<`. The sheet note's values section writes each cell
+	  through `escapeTableCell`, which doubles a backslash before `<` (so `\<` reads as a backslash and then raw
+	  HTML: a PDF's `<img src=…>` would load there); `&lt;` reads as `<` in the cell and in the section alike.
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
 	  cell's input, style and format only. Clearing a cell's contents drops its source with its words.
 */
@@ -56,8 +59,13 @@ export type SheetPdfPaste = { kind: 'part'; link: string; width: number; height:
  */
 function cellWords(escaped: string): string {
 	const words = unescapeQuoted(escaped)
-	return hasMarkdown(words) || holdsMaths(words) ? escaped : words
+	if (!hasMarkdown(words) && !holdsMaths(words) && !tagOpener.test(words)) return words
+	// (An odd run of backslashes before a `<` is `escapeQuoted`'s escape; an even run is the PDF's own.)
+	return escaped.replace(/(?<!\\)((?:\\\\)*)\\</g, '$1&lt;')
 }
+
+/** A `<` that starts raw HTML in Markdown (a tag, a closing tag, a comment, an instruction). */
+const tagOpener = /<[A-Za-z/!?]/
 
 /**
  * Reads pasted text that is one PDF embed (a region or page) or one quote callout with a source line.

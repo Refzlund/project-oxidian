@@ -33,6 +33,47 @@ describe('what pasting PDF things into a sheet makes', () => {
 	})
 })
 
+/**
+ * The tags a line of Markdown opens as raw HTML, read as CommonMark (and Obsidian) read them: a `<` starting a
+ * tag, unless an odd run of backslashes escapes it. Nothing is rendered.
+ */
+const liveTags = (markdown: string) => [...markdown.matchAll(/(?<!\\)((?:\\\\)*)<([A-Za-z/!?][^\s>]*)/g)].map((m) => m[2])
+
+/** A table cell's Markdown as the text a reader sees: escapes read away, `&lt;` shown as `<`. */
+const shownText = (markdown: string) => markdown.replace(/\\(.)/g, '$1').replace(/&lt;/g, '<')
+
+describe('a quote with HTML in its words, pasted into a sheet', () => {
+	const copied = '> [!quote]\n> Results \\<img src="https://example.invalid/s.png"> shown \\</b> \\<?x\n> — [[Physics.pdf#page=3&id=q7|Halliday, p. 3]]'
+
+	test('reads as text, not HTML, in the sheet note’s values section (escaped exactly once)', () => {
+		const pasted = sheetPdfPaste(copied)
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		const sheet = withQuoteCell(spreadsheetWith({}), 's1', at('A1'), pasted)
+		const input = cellAt(sheet, 's1', at('A1'))?.input ?? ''
+		const section = valuesSection(sheet, (_sheet, row, col) => (row === 0 && col === 0 ? input : ''), () => ({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }))
+		const row = section.split('\n').find((line) => line.startsWith('| 1 |'))!
+		expect(liveTags(row)).toEqual([])
+		expect(shownText(row)).toContain('Results <img src="https://example.invalid/s.png"> shown </b> <?x')
+		// The cell itself draws its words as Markdown: no tag there either, and the same words shown.
+		expect(liveTags(input)).toEqual([])
+		expect(shownText(input)).toBe('Results <img src="https://example.invalid/s.png"> shown </b> <?x')
+	})
+
+	test('a closing tag or an instruction alone (nothing else Markdown) is kept escaped too', () => {
+		const pasted = sheetPdfPaste('> [!quote]\n> ends \\</div> then \\<?php x\n> — [[Physics.pdf#page=3&id=q7|Halliday, p. 3]]')
+		if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+		const sheet = withQuoteCell(spreadsheetWith({}), 's1', at('A1'), pasted)
+		const input = cellAt(sheet, 's1', at('A1'))?.input ?? ''
+		const section = valuesSection(sheet, (_sheet, row, col) => (row === 0 && col === 0 ? input : ''), () => ({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } }))
+		expect(liveTags(section.split('\n').find((line) => line.startsWith('| 1 |'))!)).toEqual([])
+		expect(shownText(input)).toBe('ends </div> then <?php x')
+	})
+
+	test('the reader in this test sees a tag when one is there', () => {
+		expect(liveTags('a <img src=x> \\<b> \\\\<i> &lt;u>')).toEqual(['img', 'i'])
+	})
+})
+
 describe('a floating PDF part', () => {
 	const sheet = withPdfPart(spreadsheetWith({ A1: '1' }), 's1', at('C2'), { link: '[[Paper.pdf#page=3&rect=1,2,3,4]]', width: 300.4, height: 120 }, fixedId)
 	const [part] = sheet.charts

@@ -25,13 +25,13 @@ import type { PageMap } from './map'
 import { firstCover, retireBlockers } from './retire'
 import { mainPart } from '../core/companion-parts'
 import * as engine from './engine'
-import { extractPdf, type ReadScan, type SavePicture } from './markdown-extract'
+import { extractPdf, maxPictures, savedOnce, type ReadScan, type SavePicture } from './markdown-extract'
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
 import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
 import { canvasReencoder } from './reencode'
 import type { InputPdf } from './session.svelte'
-import { besideOf, ensureFolder, freePath, openResult, readCompanion, writeNewFile } from './vault-io'
+import { besideOf, ensureFolder, freePath, openResult, readCompanion, sha256Hex, writeNewFile } from './vault-io'
 import { loadPdfLib, pageGeometry, readLiberationSans } from '../render/pdfjs'
 import { ocrAvailable } from '../ocr/assets'
 import { placeWords, textItemsOf } from '../ocr/placement'
@@ -334,17 +334,23 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 	// OCR starts at the first page without text, if any; `finally` stops it once it has started.
 	const scans = choices.recognise && ocrAvailable() ? scanReader(app, preview.doc, progress) : undefined
 	try {
-		const savePicture: SavePicture = async (page, rect, index) => {
-			const rendered = await renderPage(preview.doc, page, { scale: pictureDpi / 72, turn: 0, annotations: false })
-			const canvas = rect ? cropCanvas(rendered.canvas, rendered.viewport.convertToViewportRectangle(rect)) : rendered.canvas
-			const bytes = await canvasBytes(canvas, rect ? 'image/png' : 'image/jpeg', 0.85)
-			const name = `${base} p${page}${rect ? ` ${index + 1}` : ''}.${rect ? 'png' : 'jpg'}`
+		// Pictures with the same bytes are written once (`savedOnce`).
+		const write = savedOnce(async (bytes, name) => {
 			// Placed for the PDF, which sits where the note will: the note doesn't exist yet, and Obsidian
 			// places an attachment by its source file's folder.
 			const path = await app.fileManager.getAvailablePathForAttachment(name, input.file.path)
 			await ensureFolder(app, pathParts(path).folder)
 			const file = await app.vault.createBinary(path, bytes.slice().buffer as ArrayBuffer)
 			return app.metadataCache.fileToLinktext(file, notePath, false)
+		}, sha256Hex)
+		// Each page is rendered once, however many pictures are cropped from it (they come page by page).
+		let rendered: { page: number; result: ReturnType<typeof renderPage> } | null = null
+		const savePicture: SavePicture = async (page, rect, index) => {
+			if (rendered?.page !== page) rendered = { page, result: renderPage(preview.doc, page, { scale: pictureDpi / 72, turn: 0, annotations: false }) }
+			const { canvas: whole, viewport } = await rendered.result
+			const canvas = rect ? cropCanvas(whole, viewport.convertToViewportRectangle(rect)) : whole
+			const bytes = await canvasBytes(canvas, rect ? 'image/png' : 'image/jpeg', 0.85)
+			return write(bytes, `${base} p${page}${rect ? ` ${index + 1}` : ''}.${rect ? 'png' : 'jpg'}`)
 		}
 		const extracted = await extractPdf(preview.doc, lib.OPS, choices.pictures ? savePicture : undefined, (page, of) => progress(`Reading page ${page} of ${of}`), scans?.read)
 		const file = app.metadataCache.fileToLinktext(input.file, notePath, false)
@@ -360,13 +366,15 @@ export async function markdownAction(app: App, input: InputPdf, choices: Markdow
 	}
 }
 
-/** What *PDF to Markdown* says when the note is saved: the scanned pages read, and those that stay pictures. */
-function markdownOutcome(name: string, extracted: { textless: number[]; recognised: number[] }, problem: string | undefined): string {
+/** What *PDF to Markdown* says when the note is saved: the scanned pages read, those that stay pictures, and pictures left out. */
+function markdownOutcome(name: string, extracted: { textless: number[]; recognised: number[]; picturesLeftOut: number }, problem: string | undefined): string {
 	const parts = [`Saved ${name}.`]
 	const read = extracted.recognised.length
 	if (read) parts.push(`The text of ${read === 1 ? 'one scanned page was' : `${read} scanned pages was`} read by text recognition; check it against the PDF.`)
 	const scans = extracted.textless.length
 	if (scans) parts.push(`${scans === 1 ? 'One page has' : `${scans} pages have`} no text and ${scans === 1 ? 'is' : 'are'} included as ${scans === 1 ? 'a picture' : 'pictures'}${problem ? ` (${problem})` : ''}.`)
+	const left = extracted.picturesLeftOut
+	if (left) parts.push(`${left === 1 ? 'One picture was' : `${left} pictures were`} left out: a note keeps at most ${maxPictures.perPage} a page and ${maxPictures.perPdf} in all.`)
 	return parts.join(' ')
 }
 
