@@ -183,6 +183,10 @@ export interface PdfSettings {
 	embedLayers: string
 	/** OCR languages (Tesseract codes), comma-separated. */
 	ocrLanguages: string
+	/** The box colour (`#rrggbb`) new redaction marks get in a redacted copy; each mark keeps the colour it was made with. */
+	redactColour: string
+	/** The label new redaction marks get, drawn in their box; empty for plain boxes. */
+	redactLabel: string
 }
 
 export interface AutoScrollSettings {
@@ -367,7 +371,10 @@ export const defaultSettings: OxidianSettings = {
 		signatureSnippet: '',
 		snippetsSharing: {},
 		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',
-		ocrLanguages: 'dan,eng'
+		ocrLanguages: 'dan,eng',
+		// Black boxes, as the design has it ("or a chosen colour, with an optional label").
+		redactColour: '#000000',
+		redactLabel: ''
 	},
 	integrations: {
 		notebookNavigator: true
@@ -419,7 +426,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
 			layout: oneOf(pdfLayouts),
-			snippetsSharing: isSharingRecords
+			snippetsSharing: isSharingRecords,
+			redactColour: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 		}),
 		integrations: section(data.integrations, defaultSettings.integrations),
 		calendar: section(data.calendar, defaultSettings.calendar, {

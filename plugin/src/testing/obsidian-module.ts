@@ -54,6 +54,7 @@ mock.module('obsidian', () => ({
 		(globalThis as { createSpan?: (options: { cls: string[]; text: string }) => HTMLElement }).createSpan?.({ cls: ['math', display ? 'math-block' : 'math-inline'], text: source }),
 	Platform: {},
 	requestUrl: async () => ({ status: 404, json: null, text: '' }),
+	requireApiVersion: () => false,
 	Scope: Inert,
 	Setting: Inert,
 	setIcon: () => {},

@@ -11,6 +11,7 @@ import { clearAreaExtension } from './view/clear-area'
 import { registerPdfViewExtension } from './view/extensions'
 import { PdfView, pdfViewType } from './view/pdf-view'
 import { registerPageMenuItems } from './view/page-menu-items'
+import { registerLayerToggles } from './view/layer-toggles'
 import { copyFormatsExtension, quotesExtension, registerFootnotePaste } from './view/quotes'
 import { registerRedact } from './view/redact'
 import { saveExtension } from './view/save-wiring'
@@ -56,8 +57,10 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	// *Clear area* and *Redact* (their tools, holding a cleared area, the pop-up's Redact, the redact-pdf command).
 	plugin.register(registerPdfViewExtension(clearAreaExtension))
 	registerRedact(plugin)
-	// The PDF tools: their page, ribbon icon and commands, a more-menu section in the view, and how *Sign* and
-	// *Redact* open a PDF in the view.
+	// The display menu's *Show* toggles for highlights, ink, cleared areas and form fields.
+	registerLayerToggles(plugin)
+	// The PDF tools: their page, ribbon icon and commands, the view's *PDF tools* button, and how the tools that
+	// work in the view (*Sign*, *Redact*, *Save a copy*, *Print*) run there.
 	registerPdfTools(plugin)
 	plugin.register(registerPdfViewExtension(toolsExtension))
 	plugin.register(registerToolViewActions(app))

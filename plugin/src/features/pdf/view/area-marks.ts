@@ -1,5 +1,6 @@
 import { rectToUser, type DisplayPoint, type Matrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
+import type { PdfSettings } from '../../../settings/settings'
 import type { Annotation, CoverAnnotation, RedactionAnnotation, UserPoint, UserRect } from '../core/types'
 import { redactionsFromMatches } from '../write/redaction-marks'
 import type { PdfTextSelection } from './text-selection'
@@ -10,7 +11,8 @@ import type { PdfTextSelection } from './text-selection'
 	──────────────────────────────
 	What *Clear area* and *Redact* make and find (design → Clear an area, Redact): an area dragged across the
 	canvas, as a rectangle on the one page it belongs to; the cleared area or redaction mark under a point;
-	and the redaction marks for selected text. Pure: `clear-area.ts` and `redact.ts` act on them.
+	and the redaction marks for selected text, in the look new marks get. Pure: `clear-area.ts` and `redact.ts`
+	act on them.
 
 	→ KEY: an area belongs to the page its drag started on (else the one it ended on), and is clipped to that
 	  page: a cover or a mark never reaches past its page, where nothing of the PDF is.
@@ -89,8 +91,21 @@ export function coverAt(annotations: readonly Annotation[], page: number, point:
  * match* marks a match (`write/redaction-marks.ts`), its words kept as `text` for the redacted copy's leak check.
  * @param map - the companion note's current `pageMap` version
  * @param newId - a fresh annotation id each call
+ * @param look - the box colour and label the marks get in the redacted copy (`redactionLook`)
  */
-export function redactionsFromSelection(selection: PdfTextSelection, map: number, newId: () => string): RedactionAnnotation[] {
+export function redactionsFromSelection(selection: PdfTextSelection, map: number, newId: () => string, look: RedactionLook = {}): RedactionAnnotation[] {
 	const matches = selection.parts.map((part) => ({ page: part.page, rects: part.quads, text: part.quote.exact }))
-	return redactionsFromMatches(matches, { map, newId })
+	return redactionsFromMatches(matches, { map, newId, ...look })
+}
+
+/** How a redaction mark's box looks in the redacted copy: its colour (`#rrggbb`) and its label; each optional. */
+export type RedactionLook = Pick<RedactionAnnotation, 'color' | 'label'>
+
+/**
+ * The look new redaction marks get (Settings → PDFs → Redaction): the colour always, so a mark keeps the one
+ * it was made with when the setting changes; the label when there is one.
+ */
+export function redactionLook(pdf: Pick<PdfSettings, 'redactColour' | 'redactLabel'>): RedactionLook {
+	const label = pdf.redactLabel.trim()
+	return { color: pdf.redactColour, ...(label ? { label } : {}) }
 }

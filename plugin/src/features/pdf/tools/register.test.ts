@@ -80,8 +80,8 @@ describe('the tools list', () => {
 		}
 	})
 
-	test('only the page tools change the original; Sign and Redact open the view', () => {
+	test('only the page tools change the original; Sign, Redact, Save a copy and Print run in the view', () => {
 		expect(toolList.filter((tool) => tool.inPlace).map((tool) => tool.id)).toEqual(['organise', 'crop', 'rotate'])
-		expect(toolList.filter((tool) => tool.inView).map((tool) => tool.id)).toEqual(['sign', 'redact'])
+		expect(toolList.filter((tool) => tool.inView).map((tool) => tool.id)).toEqual(['sign', 'redact', 'save-copy', 'print'])
 	})
 })

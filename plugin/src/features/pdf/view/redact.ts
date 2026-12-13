@@ -1,7 +1,7 @@
 import { newId } from '@oxidian/drawing/model'
 import type OxidianPlugin from '../../../main'
 import type { RedactionAnnotation } from '../core/types'
-import { redactionsFromSelection, redactToolId } from './area-marks'
+import { redactionLook, redactionsFromSelection, redactToolId } from './area-marks'
 import { addToCompanion, areaTool, pickTool } from './area-tool'
 import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 
@@ -10,10 +10,11 @@ import { activePdfView, registerPdfViewExtension, type PdfSelectionItem, type Pd
 	   Marking for redaction
 	──────────────────────────────
 	Design → Redact, in the view: the *Redact* tool marks a dragged area, the selection pop-up's *Redact* marks
-	selected text (its words kept for the redacted copy's leak check), and *Redact every match* (the more
-	menu's PDF tools) marks every hit of a search. Marks are hatched red outlines over the page, which stays
+	selected text (its words kept for the redacted copy's leak check), and *Redact every match* (the *PDF
+	tools* menu) marks every hit of a search. Marks are hatched red outlines over the page, which stays
 	readable: only *Save a redacted copy* removes what's under them (`features/pdf/save`, `write/redact.ts`).
-	Clicking a mark selects it; deleting it unmarks the area (`highlighter.ts`).
+	Clicking a mark selects it; deleting it unmarks the area (`highlighter.ts`). New marks get the box colour and
+	label of Settings → PDFs → Redaction (`redactionLook`), which the redacted copy draws.
 
 	→ NOTE: the tools page's *Redact* opens the PDF here and runs the `redact-pdf` command, which picks the tool
 	  (`tools-wiring.ts`).
@@ -28,7 +29,8 @@ const redactIcon = 'lucide-square-slash'
 /** *Redact*: marks the dragged rectangle. */
 function redactTool(ctx: PdfViewContext) {
 	return areaTool(ctx, { id: redactToolId, icon: redactIcon, label: redactLabel, cursor: 'crosshair' }, (area, pdf) => {
-		addToCompanion(pdf, (companion): RedactionAnnotation[] => [{ id: newId(), type: 'redaction', page: area.page, map: companion.header.pageMap, rects: [area.rect] }])
+		const look = redactionLook(ctx.plugin.settings.data.pdf)
+		addToCompanion(pdf, (companion): RedactionAnnotation[] => [{ id: newId(), type: 'redaction', page: area.page, map: companion.header.pageMap, rects: [area.rect], ...look }])
 	})
 }
 
@@ -41,7 +43,7 @@ const redactSelection: PdfSelectionItem = {
 	when: (selection) => selection.parts.some((part) => part.quads.length > 0),
 	run: (selection, ctx) => {
 		const pdf = ctx.pdf
-		if (pdf) addToCompanion(pdf, (companion) => redactionsFromSelection(selection, companion.header.pageMap, newId))
+		if (pdf) addToCompanion(pdf, (companion) => redactionsFromSelection(selection, companion.header.pageMap, newId, redactionLook(ctx.plugin.settings.data.pdf)))
 	}
 }
 

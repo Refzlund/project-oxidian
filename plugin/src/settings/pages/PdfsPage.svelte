@@ -1,6 +1,7 @@
 <!--
 	The PDFs page: Oxidian's PDF view, how pages look, companion notes, quotes and copy formats, snippets and
-	signatures, what embeds show, and OCR. One control per `PdfSettings` field (a test checks none is missing).
+	signatures, how redaction boxes look, what embeds show, and OCR. One control per `PdfSettings` field (a test
+	checks none is missing).
 -->
 <script lang="ts">
 	import type { App, TFile } from 'obsidian'
@@ -169,6 +170,16 @@
 				<p class="oxidian-pdf-problems" role="status">No snippet has this path, so Sign uses the snippet named Signature.</p>
 			{/if}
 		</div>
+	</SettingItem>
+
+	<SettingItem name="Redaction" heading />
+
+	<SettingItem name="Box colour" description="What covers each area marked with Redact in a redacted copy. Areas already marked keep their own colour.">
+		<input type="color" aria-label="Box colour" value={pdf.redactColour} onchange={(event) => setPdf('redactColour', event.currentTarget.value)} />
+	</SettingItem>
+
+	<SettingItem name="Box label" description="Drawn in each new box, such as Redacted. Leave empty for plain boxes.">
+		<TextInput label="Box label" placeholder="Redacted" value={pdf.redactLabel} onchange={(v) => setPdf('redactLabel', v)} />
 	</SettingItem>
 
 	<SettingItem name="Embeds" heading />

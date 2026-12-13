@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { displayMatrix } from '../core/coords'
 import type { PageSlot } from '../core/layout'
 import type { Annotation, PageGeometry, RedactionAnnotation } from '../core/types'
-import { areaAt, areaOnPage, coverAt, redactionsFromSelection } from './area-marks'
+import { areaAt, areaOnPage, coverAt, redactionLook, redactionsFromSelection } from './area-marks'
 import type { PdfTextSelection } from './text-selection'
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
@@ -96,5 +96,22 @@ describe('redactionsFromSelection', () => {
 	test('a part without lines makes no mark', () => {
 		const selection: PdfTextSelection = { text: 'x', parts: [{ page: 1, quads: [], quote: { exact: 'x', prefix: '', suffix: '' } }] }
 		expect(redactionsFromSelection(selection, 0, () => 'r')).toEqual([])
+	})
+
+	test('the marks get the look they are given; none given, the copy draws them black and unlabelled', () => {
+		const selection: PdfTextSelection = { text: 'Jane', parts: [{ page: 1, quads: [[72, 700, 100, 710]], quote: { exact: 'Jane', prefix: '', suffix: '' } }] }
+		const [plain] = redactionsFromSelection(selection, 0, () => 'r')
+		expect(plain.color).toBeUndefined()
+		expect(plain.label).toBeUndefined()
+		const [chosen] = redactionsFromSelection(selection, 0, () => 'r', { color: '#b22222', label: 'Name' })
+		expect([chosen.color, chosen.label]).toEqual(['#b22222', 'Name'])
+	})
+})
+
+describe('redactionLook', () => {
+	test('the colour always (a mark keeps it when the setting changes), the label only when there is one, trimmed', () => {
+		expect(redactionLook({ redactColour: '#000000', redactLabel: '' })).toEqual({ color: '#000000' })
+		expect(redactionLook({ redactColour: '#b22222', redactLabel: '  Redacted ' })).toEqual({ color: '#b22222', label: 'Redacted' })
+		expect(redactionLook({ redactColour: '#ffffff', redactLabel: '   ' })).toEqual({ color: '#ffffff' })
 	})
 })

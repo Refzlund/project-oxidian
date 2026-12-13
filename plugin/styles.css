@@ -6503,3 +6503,21 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path$='.pd
 .oxidian-pdf-organise-thumb.is-failed {
 	outline: 1px dashed var(--background-modifier-border);
 }
+
+/* The view's *PDF tools* button, after the display menu's (`view/tools-wiring.ts`): as big a target as it is. */
+.oxidian-pdf-tools-button {
+	min-width: 32px;
+	min-height: 32px;
+	justify-content: center;
+}
+
+/* The display menu's *Show* toggles (`view/layer-toggles.ts`): a hidden layer is left undrawn, nothing else. */
+.oxidian-pdf-hide-highlights .oxidian-pdf-highlight,
+.oxidian-pdf-hide-covers .oxidian-pdf-cover,
+.oxidian-pdf-hide-forms .oxidian-pdf-forms {
+	display: none;
+}
+
+.oxidian-pdf-hide-ink .oxidian-drawing-el {
+	visibility: hidden;
+}

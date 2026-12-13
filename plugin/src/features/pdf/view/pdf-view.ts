@@ -301,6 +301,8 @@ export class PdfView extends FileView implements FallbackView {
 		this.#host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit')
 		this.#placeControls()
+		// (Design → Opening PDFs: the way back to Obsidian's viewer is a header action too, as on its view the way here is.)
+		this.addAction('lucide-file-text', 'Open in Obsidian’s viewer', () => this.modes.openOriginal(this.leaf))
 		this.#sidebar.mount(this.#sidebarEl, this.contentEl)
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		// Text is selected everywhere with *Select text* and the text-marking tools: their presses reach the pages' text

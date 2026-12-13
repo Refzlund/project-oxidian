@@ -23,6 +23,8 @@ const previewBudget = 5_000_000
 
 export class RedactDialogModel {
 	search: RedactSearch = $state({ query: '', mode: 'words', ignoreCase: true })
+	/** The colour of each box in the redacted copy (`#rrggbb`). */
+	color = $state('#000000')
 	/** The label drawn in each box in the redacted copy; none when empty. */
 	label = $state('')
 	result: RedactSearchResult = $state({ matches: [] })
@@ -36,7 +38,12 @@ export class RedactDialogModel {
 	constructor(
 		private ctx: SaveContext,
 		private close: () => void
-	) {}
+	) {
+		if (ctx.redaction) {
+			this.color = ctx.redaction.color
+			this.label = ctx.redaction.label
+		}
+	}
 
 	/** Reads every page's text (from the pane showing the PDF). */
 	async load(): Promise<void> {
@@ -94,7 +101,7 @@ export class RedactDialogModel {
 		}
 		if (this.blocked || !this.pages) return
 		const { store } = this.ctx
-		const marks = marksFor(this.result.matches, this.pages, store.companion.annotations, { map: store.companion.header.pageMap, newId, label: this.label.trim() || undefined })
+		const marks = marksFor(this.result.matches, this.pages, store.companion.annotations, { map: store.companion.header.pageMap, newId, color: this.color, label: this.label.trim() || undefined })
 		if (marks.length && !store.change((c) => ({ ...c, annotations: [...c.annotations, ...marks] }))) {
 			this.problem = 'The annotations can’t be changed right now.'
 			return
