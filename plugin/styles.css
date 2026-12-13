@@ -3526,6 +3526,21 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	font-size: var(--font-ui-small);
 }
 
+/* A cell's formula in the bar as maths, drawn or in its field (`math-cell.ts`), at the cells' text size as the
+   cell's editor draws it; a long one scrolls sideways. */
+.oxidian-sheet-input-box.is-bar.is-maths {
+	display: flex;
+	align-items: center;
+	padding: 4px;
+	overflow-x: auto;
+	font-size: var(--oxidian-sheet-font-size);
+}
+
+.oxidian-sheet-input-box.is-bar.is-maths > * {
+	flex: 1;
+	min-width: 0;
+}
+
 /* The grid. */
 .oxidian-sheet-grid {
 	position: relative;
