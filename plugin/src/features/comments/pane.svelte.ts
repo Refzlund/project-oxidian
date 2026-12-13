@@ -157,6 +157,30 @@ export class PaneComments {
 		this.host.emphasize?.(null, 'open')
 	}
 
+	/**
+	 * Escape pressed anywhere in the pane's window, focus inside the card or not (a card opened from the panel or a
+	 * command has none): closes the open card or draft. Not while a menu, a modal or a suggestion list is what
+	 * Escape is for.
+	 * @returns whether it closed one
+	 */
+	escape = (target: EventTarget | null): boolean => {
+		if (this.open === null && this.draft === null) return false
+		if ((target as Element | null)?.closest?.('.modal-container, .menu, .suggestion-container, .prompt')) return false
+		this.close()
+		return true
+	}
+
+	/**
+	 * The pointer moved onto `target`: a hover preview ends once the pointer has left the pane (moved to the
+	 * panel, a sidebar), even when the anchor it was on never reported leaving.
+	 */
+	pointerOver = (target: EventTarget | null): void => {
+		if (this.hover === null) return
+		const pane = this.host.layers.pane.parentElement
+		if (pane && target && pane.contains(target as Node)) return
+		this.setHover(null)
+	}
+
 	setHover = (thread: string | null): void => {
 		if (this.hover === thread) return
 		this.hover = thread

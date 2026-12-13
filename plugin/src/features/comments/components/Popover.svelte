@@ -40,15 +40,31 @@
 		if (target?.closest?.('.oxidian-comments-card, .oxidian-comments-pin, .oxidian-comments-emoji, .menu, .modal-container')) return
 		pane.close()
 	}
+
+	/** Escape closes the open card wherever focus is, unless something else used it first. */
+	function closeOnEscape(event: KeyboardEvent) {
+		if (event.key === 'Escape' && !event.defaultPrevented) pane.escape(event.target)
+	}
+
+	/** The pointer leaving the pane ends a hover preview. */
+	function leaveOnPointerOver(event: PointerEvent) {
+		pane.pointerOver(event.target)
+	}
 </script>
 
-<!-- Listens on the pane's own document, so a pop-out window's clicks count too. -->
+<!-- Listens on the pane's own document, so a pop-out window's clicks, keys and pointer count too. -->
 <span
 	hidden
 	{@attach (el) => {
 		const doc = el.ownerDocument
 		doc.addEventListener('pointerdown', closeOnOutside, true)
-		return () => doc.removeEventListener('pointerdown', closeOnOutside, true)
+		doc.addEventListener('keydown', closeOnEscape)
+		doc.addEventListener('pointerover', leaveOnPointerOver, { passive: true })
+		return () => {
+			doc.removeEventListener('pointerdown', closeOnOutside, true)
+			doc.removeEventListener('keydown', closeOnEscape)
+			doc.removeEventListener('pointerover', leaveOnPointerOver)
+		}
 	}}
 ></span>
 
