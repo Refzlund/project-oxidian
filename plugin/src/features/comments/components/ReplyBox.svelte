@@ -41,12 +41,7 @@
 	let field: HTMLTextAreaElement | undefined = $state()
 
 	const query = $derived(dismissedAt === caret ? null : mentionQuery(text.slice(0, caret)))
-	const people = $derived.by(() => {
-		if (query === null) return []
-		const me = ctx.me().by
-		const wanted = query.toLocaleLowerCase()
-		return ctx.people.filter((p) => !p.removed && p.personId !== me && p.name.toLocaleLowerCase().includes(wanted)).slice(0, 8)
-	})
+	const people = $derived(query === null ? [] : ctx.mentionable(query))
 
 	$effect(() => {
 		if (focus) field?.focus()
