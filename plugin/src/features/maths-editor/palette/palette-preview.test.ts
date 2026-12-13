@@ -40,6 +40,10 @@ describe('every tile shows what it inserts', () => {
 		}
 	})
 
+	test('every example a box shows is something drawn, never an empty group', () => {
+		for (const entry of items) for (const example of entry.examples) expect([entry.name, example, glyphs(example).length > 0]).toEqual([entry.name, example, true])
+	})
+
 	test('the old drawing, its boxes empty groups, fails that: a fraction draws no glyph at all', () => {
 		expect(glyphs('\\frac{}{}')).toEqual([])
 		expect(glyphs(previewOf(items.find((entry) => entry.name === 'Fraction')!)).sort()).toEqual(['a', 'b'])

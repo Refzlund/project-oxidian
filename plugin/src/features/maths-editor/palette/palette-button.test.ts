@@ -199,6 +199,24 @@ describe('when the button shows', () => {
 		view.destroy()
 	})
 
+	test('a table cell’s cursor moving into a formula’s LaTeX shows the note’s button, with no change of focus', async () => {
+		const view = withPalette('Area | now')
+		const wrapper = view.dom.ownerDocument.createElement('div')
+		wrapper.className = 'table-cell-wrapper'
+		view.dom.appendChild(wrapper)
+		// A comment keeps the cell's formula Obsidian's: its LaTeX shows.
+		const cell = editor('a| $x % c$', { before: [palette()], parent: wrapper })
+		cell.focus()
+		await settle()
+		expect(isHidden(barOf(view))).toBe(true)
+		cell.dispatch({ selection: { anchor: 4 } })
+		expect(isHidden(barOf(view))).toBe(false)
+		cell.dispatch({ selection: { anchor: 1 } })
+		expect(isHidden(barOf(view))).toBe(true)
+		cell.destroy()
+		view.destroy()
+	})
+
 	test('a table cell of another note having the focus shows no button on this note', async () => {
 		const view = withPalette('Area | now')
 		const other = withPalette('Other ')

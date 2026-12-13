@@ -359,6 +359,11 @@ describe('a callout being edited', () => {
 		view.dispatch({ selection: view.state.selection })
 		press(hostsOf(view)[0])
 		fieldTakesFocus(view)
+		// The button shows for the floating field (on the page's body, outside the note's element).
+		const bar = view.dom.querySelector(`.${paletteBarClass}`)!
+		window.document.body.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }) as unknown as Event)
+		await settle()
+		expect(bar.classList.contains('is-hidden')).toBe(false)
 		const button = view.dom.querySelector(`.${paletteBarClass} button`)!
 		button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event)
 		// The search takes the focus: the field closes, and with the note unfocused, the callout over it.
