@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { DrawingElement } from './model'
-import { paperClass, paperOf } from './paper'
+import { highlighterPaint, paperClass, paperOf } from './paper'
+import { highlighterOpacity } from './pen'
 
 /*
 	Ink follows the paper under it (`PDFs (design).md` → Following the theme): an element over a light page
@@ -49,12 +50,23 @@ describe('the paper under an element', () => {
 		expect(rule).toContain('--background-primary: var(--color-base-00);')
 	})
 
-	test("the highlighter's blend is read from the nearest theme class: multiply on light paper, screen on dark", async () => {
+	test("the highlighter's blend is read from the nearest theme class: multiply on light, screen in a dark app, lighten on dark paper", async () => {
 		const css = (await Bun.file(new URL('../../../styles.css', import.meta.url)).text()).replace(/\s+/g, ' ')
 		expect(css).toContain('.theme-light { --oxidian-highlighter-blend: multiply; }')
 		expect(css).toContain('.theme-dark { --oxidian-highlighter-blend: screen; }')
+		expect(css).toContain('.oxidian-on-paper.theme-dark { --oxidian-highlighter-blend: lighten; }')
 		expect(css).toContain('.oxidian-drawing-el .is-highlighter { mix-blend-mode: var(--oxidian-highlighter-blend, multiply); }')
 		// (No rule may key the blend on an ancestor's theme any more: the app's would beat the paper's.)
 		expect(css).not.toMatch(/\.theme-dark [^{]*\.is-highlighter/)
+	})
+
+	test('over dark paper a highlighter is painted in its palette, its opacity on its own fill so it blends with the page', () => {
+		// The pen's usual opacity draws dark paper's colour in full; a fainter one, fainter.
+		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'dark')).toEqual({ fill: 'color-mix(in srgb, var(--color-yellow) 31%, var(--background-primary))', opacity: 1, fillOpacity: 1 })
+		expect(highlighterPaint({ stroke: 'yellow', opacity: 0.2 }, 'dark').fillOpacity).toBeCloseTo(0.2 / highlighterOpacity)
+		expect(highlighterPaint({ stroke: 'yellow' }, 'dark').fillOpacity).toBe(1)
+		// On light paper, and beside the pages, as any element: its colour, its opacity on its group.
+		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, 'light')).toEqual({ fill: 'var(--color-yellow)', opacity: highlighterOpacity })
+		expect(highlighterPaint({ stroke: 'yellow', opacity: highlighterOpacity }, null)).toEqual({ fill: 'var(--color-yellow)', opacity: highlighterOpacity })
 	})
 })

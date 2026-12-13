@@ -1,4 +1,5 @@
 import { fillCss, strokeCss } from '../../../shared/colors'
+import { highlightBlend, highlightCss } from '../../../shared/highlight-colors'
 import type { DrawingElement } from '../../drawings/model'
 import type { DisplayBox } from '../core/coords'
 import type { MarkLine, PageMarkShape } from './page-marks'
@@ -69,15 +70,17 @@ export function drawThumbnailMarks(context: CanvasRenderingContext2D, marks: rea
 		if (mark.kind === 'cover') {
 			context.filter = filter
 			context.fillStyle = mark.paper
-		} else {
+		} else if (mark.line) {
 			context.globalCompositeOperation = dark ? 'screen' : 'multiply'
-			if (mark.line) {
-				drawLine(context, mark.line, colour(strokeCss(mark.color)))
-				context.restore()
-				continue
-			}
-			context.globalAlpha = 0.6
-			context.fillStyle = colour(strokeCss(mark.color))
+			drawLine(context, mark.line, colour(strokeCss(mark.color)))
+			context.restore()
+			continue
+		} else {
+			// A highlight as the view draws it: dark paper's own palette and blend (`shared/highlight-colors.ts`).
+			const paper = dark ? 'dark' : 'light'
+			context.globalCompositeOperation = highlightBlend(paper)
+			context.globalAlpha = dark ? 1 : 0.6
+			context.fillStyle = colour(highlightCss(mark.color, paper))
 		}
 		context.fillRect(x, y, w, h)
 		context.restore()
