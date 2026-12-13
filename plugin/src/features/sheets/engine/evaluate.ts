@@ -248,6 +248,7 @@ function formulaBinder(ctx: EvalContext): Binder {
 			variable: (name) => (ctx.isUnknown?.(name) ? undefined : ctx.variable(name)),
 			value: (node) => evaluate(node, ctx),
 			exactly: (node) => evaluate(node, inExactMode(ctx)),
+			decimally: (node) => evaluate(node, outsideExactMode(ctx)),
 			withUnknowns: (names) => formulaBinder(withUnknownNames(ctx, names))
 		}
 		binders.set(ctx, binder)
@@ -279,10 +280,19 @@ function withUnknownNames(ctx: EvalContext, names: readonly string[]): EvalConte
  * fields, which a spread object would lose; each method is called on the original.
  */
 function inExactMode(ctx: EvalContext): EvalContext {
-	if (ctx.exact) return ctx
+	return ctx.exact ? ctx : withExact(ctx, true)
+}
+
+/** The same context outside exact mode (`Binder.decimally`), even inside EXACTLY; as it is where it already is. */
+function outsideExactMode(ctx: EvalContext): EvalContext {
+	return ctx.exact ? withExact(ctx, false) : ctx
+}
+
+/** A proxy of a context whose `exact` is `exact`, its methods called on the original (see `inExactMode`). */
+function withExact(ctx: EvalContext, exact: boolean): EvalContext {
 	return new Proxy(ctx, {
 		get(target, key) {
-			if (key === 'exact') return true
+			if (key === 'exact') return exact
 			const member = Reflect.get(target, key, target)
 			return typeof member === 'function' ? member.bind(target) : member
 		}

@@ -19,7 +19,7 @@ import { childNodes, type Node } from '../../sheets/engine/parse'
 import { err, type Value } from '../../sheets/engine/values'
 import type { CellError } from '../../sheets/model'
 import type { SymNode } from '../symbolic/node'
-import { pointFunction, runPoints, workerCallReading } from './formula-points'
+import { inDecimals, pointFunction, runPoints, workerCallReading } from './formula-points'
 import { maxNumericOrder, numericDerivative } from './numeric-derivative'
 import { trustedDigits } from './port'
 import { integrate, missedPeakReason, type Tolerance } from './quadrature'
@@ -65,7 +65,7 @@ export function formulaPointsDerivative(node: Node, name: string, order: number,
 	const x = boundNumber(at)
 	if (!Number.isFinite(x)) return err('#VALUE!', 'D needs a number to take its value at.')
 	return runPoints(() => {
-		const f = pointFunction(node, name, bind, 'D')
+		const f = pointFunction(node, name, inDecimals(bind), 'D')
 		if (order === 0) return f.at(x)
 		const result = numericDerivative((point) => f.at(point), x, order)
 		if (!Number.isFinite(result.value)) return f.firstError ?? err('#NUM!', `The function has no value near $${name} = ${x}.`)
@@ -82,7 +82,7 @@ export function formulaPointsIntegral(node: Node, name: string, from: SymNode, t
 	const b = boundNumber(to)
 	if (Number.isNaN(a) || Number.isNaN(b)) return err('#VALUE!', 'A bound of the integral has no value.')
 	return runPoints(() => {
-		const f = pointFunction(node, name, bind, 'INTEGRAL')
+		const f = pointFunction(node, name, inDecimals(bind), 'INTEGRAL')
 		const result = integrate((x) => f.at(x), a, b, mainThreadTolerance)
 		// What a peak the quadrature stepped over looks like (`missedPeakReason`): there is no exact answer here to tell.
 		const missed = missedPeakReason(result, mainThreadTolerance)
@@ -106,8 +106,11 @@ export function formulaPointsSeries(kind: 'sum' | 'product', node: Node, name: s
 	const last = boundNumber(to)
 	if (!Number.isSafeInteger(first) || !(Number.isSafeInteger(last) || last === Number.POSITIVE_INFINITY)) return err('#VALUE!', `${fn} counts in whole numbers: its bounds must be whole numbers.`)
 	return runPoints(() => {
-		const f = pointFunction(node, name, bind, fn)
-		if (last === Number.POSITIVE_INFINITY) {
+		const infinite = last === Number.POSITIVE_INFINITY
+		// An infinite one's answer is a decimal however its terms come out; a finite one's exact terms may be
+		// numbers a float has none for (`1/FACT(500)`), so only it keeps exact mode (`inDecimals`).
+		const f = pointFunction(node, name, infinite ? inDecimals(bind) : bind, fn)
+		if (infinite) {
 			const result = kind === 'sum' ? sumToInfinity((k) => f.at(k), first) : productToInfinity((k) => f.at(k), first)
 			if (result.ok) return trustedDigits(result.value, result.error)
 			if (result.problem === 'diverges') return err('#NUM!', kind === 'sum' ? 'The series diverges.' : 'The product diverges.')
