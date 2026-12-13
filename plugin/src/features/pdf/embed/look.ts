@@ -1,5 +1,6 @@
 import type { PdfSettings, PdfThemeMode } from '../../../settings/settings'
 import { cssColour, paperColour, paperFilter, paperOf, parseColour, type Paper, type ThemeColours } from '../render/paper'
+import { pageMode } from '../view/view-memory'
 
 /*
 	──────────────────────────────
@@ -7,8 +8,8 @@ import { cssColour, paperColour, paperFilter, paperOf, parseColour, type Paper, 
 	──────────────────────────────
 	Embeds follow the theme as the view does (design → Following the theme), with the same numbers
 	(`render/paper.ts`): pages are rendered in their original colours and one SVG filter gives them the mode.
-	The mode is the settings' (dark or light theme); a PDF's own mode, kept by the view on one device, isn't
-	read here.
+	The mode is the one chosen for the PDF in its view on this device, else the settings' for the theme
+	(`pageMode`, the view's own rule).
 
 	→ GOTCHA: the filter's numbers are sRGB (`color-interpolation-filters="sRGB"`), as in `page-layer.ts`.
 */
@@ -38,10 +39,13 @@ export function themeColours(el: HTMLElement): ThemeColours {
 	return theme
 }
 
-/** The look under the current theme and settings. */
-export function currentLook(settings: Pick<PdfSettings, 'darkMode' | 'lightMode' | 'keepPictures'>, el: HTMLElement): EmbedLook {
+/**
+ * The look under the current theme and settings.
+ * @param remembered - the look chosen for the PDF on this device (`PdfViewMemory.mode`), which wins
+ */
+export function currentLook(settings: Pick<PdfSettings, 'darkMode' | 'lightMode' | 'keepPictures'>, el: HTMLElement, remembered?: PdfThemeMode): EmbedLook {
 	const theme = themeColours(el)
-	return { mode: theme.dark ? settings.darkMode : settings.lightMode, theme, keepPictures: settings.keepPictures }
+	return { mode: pageMode(settings, theme.dark, remembered), theme, keepPictures: settings.keepPictures }
 }
 
 /** The paper a look puts ink on: its colours and the highlighter's blend follow it. */

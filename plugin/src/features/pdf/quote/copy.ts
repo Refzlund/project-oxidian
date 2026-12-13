@@ -87,13 +87,22 @@ export function customFormats(setting: string): CopyFormat[] {
 	return formats
 }
 
-/** The placeholders a custom format can hold. */
-export const formatPlaceholders = ['text', 'link', 'source'] as const
+/**
+ * The placeholders the selection pop-up's custom formats fill (`fillCopyFormat` in `view/quote-text.ts`, which
+ * a test holds this list to).
+ */
+export const formatPlaceholders = ['text', 'link', 'source', 'page', 'file', 'title', 'author'] as const
+
+/** The placeholders as the settings page lists them: `{text}, {link} … or {author}`. */
+const placeholderList = `${formatPlaceholders
+	.slice(0, -1)
+	.map((key) => `{${key}}`)
+	.join(', ')} or {${formatPlaceholders.at(-1)}}`
 
 /**
- * What's wrong with the `copyFormats` setting, line by line, as sentences for the settings page: a line
- * `customFormats` skips (no name, or no template), a placeholder no format fills, a name used twice, capitals
- * aside (`Cite` and `cite` would read as one choice in a menu). Blank lines are fine.
+ * What's wrong with the `copyFormats` setting, line by line, as sentences for the settings page: a line the
+ * pop-up skips (no name, or no template: `parseCopyFormats` in `view/quote-text.ts`), a placeholder no format
+ * fills, a name used twice, capitals aside (`Cite` and `cite` would read as one choice). Blank lines are fine.
  * @returns the problems, in line order; none when every line is a format
  */
 export function copyFormatProblems(setting: string): string[] {
@@ -111,7 +120,7 @@ export function copyFormatProblems(setting: string): string[] {
 		if (seen.has(name.toLowerCase())) problems.push(`${at}: “${name}” is already the name of a format above.`)
 		seen.add(name.toLowerCase())
 		const unknown = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((key) => !(formatPlaceholders as readonly string[]).includes(key))
-		for (const key of new Set(unknown)) problems.push(`${at}: {${key}} isn’t a placeholder, so it’s copied as it is. Use {text}, {link} or {source}.`)
+		for (const key of new Set(unknown)) problems.push(`${at}: {${key}} isn’t a placeholder, so it’s copied as it is. Use ${placeholderList}.`)
 	})
 	return problems
 }
