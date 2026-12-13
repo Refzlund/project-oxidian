@@ -155,6 +155,21 @@ describe("the companion store's comment writes", () => {
 		await store.close(from)
 	})
 
+	test("ink another device added, its event not heard yet when the reply is written, still reaches the annotations", async () => {
+		const { vault, store, from } = await opened()
+		const now = vault.text(note)!
+		const theirs = { ...readCompanionNote(now).companion }
+		vault.quiet(note, writeCompanionNote(now, { ...theirs, annotations: [...theirs.annotations, stroke('theirs', 2)] }, 'Paper.pdf'))
+		await store.writeComments((text) => [appendLines(text, [message('m000000e', 'k3a9x2m1', 'arthur', 'Reply')])])
+		await settle()
+		expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1', 'theirs'])
+		store.add(stroke('mine', 1))
+		await store.flush()
+		expect(readCompanionNote(vault.text(note)!).companion.annotations.map((a) => a.id).sort()).toEqual(['mine', 's1', 'theirs'])
+		expect(readLines(vault.text(note)!).map((line) => line.id)).toContain('m000000e')
+		await store.close(from)
+	})
+
 	test("a new thread's pin goes into the block first, then its lines", async () => {
 		const { vault, store, from } = await opened()
 		const pin = { id: 'p1', type: 'comment', page: 1, map: 0, x: 10, y: 20, w: 0, h: 0, thread: 'newthrd1' } as Annotation
