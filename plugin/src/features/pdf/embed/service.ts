@@ -1,0 +1,169 @@
+import { Platform, TFile, type App } from 'obsidian'
+import type OxidianPlugin from '../../../main'
+import { companionPathFor, pdfPathForCompanion, readCompanionNote } from '../core/companion'
+import type { Annotation } from '../core/types'
+import { acquireDocument, documentKey, loadPdfLib, openPdf, releaseDocument } from '../render/pdfjs'
+import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
+import { placedAnnotations, type CommentLayer } from './layers'
+import { currentLook, type EmbedLook } from './look'
+import { canvasBudget } from './plan'
+
+/*
+	──────────────────────────────
+	   What every embed shares
+	──────────────────────────────
+	One per plugin: opening PDFs through the shared document cache (`render/pdfjs.ts`, 8 open on computers,
+	3 on phones, least recently used closed first), reading each PDF's companion note once per change (read
+	only: embeds never write it), and telling embeds when a PDF, its companion note or the theme changed,
+	through one set of vault and workspace listeners however many embeds there are.
+
+	→ KEY: a document is shared under the view's own key (path, size, mtime), so a PDF open in the view and
+	  embedded in a note is parsed once, and a protected PDF the view unlocked opens in its embeds while the
+	  cache still holds it.
+	→ GOTCHA: an embed can't ask for a password: a protected PDF the view hasn't opened says so, with a
+	  button that opens it in the view.
+*/
+
+/** A document opened for an embed. Call `release` once when done with it. */
+export interface OpenedPdf {
+	lib: PdfJsLib
+	doc: PdfDocument
+	key: string
+	release(): void
+}
+
+/** What changed for a PDF's embeds. */
+export type PdfChange = 'pdf' | 'companion'
+
+export class PdfEmbeds {
+	/** The comments system's pins in embeds; none until it registers (see `CommentLayer`). */
+	commentLayer: CommentLayer | null = null
+	#listeners = new Map<string, Set<(change: PdfChange) => void>>()
+	#lookListeners = new Set<() => void>()
+	#annotations = new Map<string, { stamp: string; annotations: Promise<Annotation[]> }>()
+
+	constructor(readonly plugin: OxidianPlugin) {
+		const { app } = plugin
+		const changed = (file: unknown, oldPath?: string) => {
+			if (!(file instanceof TFile)) return
+			for (const path of [file.path, oldPath]) {
+				if (!path) continue
+				if (/\.pdf$/i.test(path)) this.#tell(path, 'pdf')
+				const pdf = pdfPathForCompanion(path)
+				if (pdf) {
+					this.#annotations.delete(pdf)
+					this.#tell(pdf, 'companion')
+				}
+			}
+		}
+		plugin.registerEvent(app.vault.on('modify', (file) => changed(file)))
+		plugin.registerEvent(app.vault.on('create', (file) => changed(file)))
+		plugin.registerEvent(app.vault.on('delete', (file) => changed(file)))
+		plugin.registerEvent(app.vault.on('rename', (file, oldPath) => changed(file, oldPath)))
+		plugin.registerEvent(app.workspace.on('css-change', () => this.#lookListeners.forEach((listener) => listener())))
+	}
+
+	get app(): App {
+		return this.plugin.app
+	}
+
+	/** Whether embeds are Oxidian's (the PDFs setting). */
+	get enabled(): boolean {
+		return this.plugin.settings.data.pdf.enabled
+	}
+
+	/** The `embedLayers` setting: the layers an embed shows when its link doesn't say. */
+	get layersSetting(): string {
+		return this.plugin.settings.data.pdf.embedLayers
+	}
+
+	/** The pixels a canvas may hold on this device. */
+	get maxPixels(): number {
+		return Platform.isMobile ? canvasBudget.mobile : canvasBudget.desktop
+	}
+
+	/** How pages look now (the settings' mode for the theme in use). */
+	look(el: HTMLElement): EmbedLook {
+		return currentLook(this.plugin.settings.data.pdf, el)
+	}
+
+	/** Hears the theme change; returns a function that stops listening. */
+	onLook(listener: () => void): () => void {
+		this.#lookListeners.add(listener)
+		return () => this.#lookListeners.delete(listener)
+	}
+
+	/** Hears a PDF (or its companion note) change, by the PDF's path; returns a function that stops listening. */
+	watch(pdfPath: string, listener: (change: PdfChange) => void): () => void {
+		const set = this.#listeners.get(pdfPath) ?? new Set()
+		set.add(listener)
+		this.#listeners.set(pdfPath, set)
+		return () => {
+			set.delete(listener)
+			if (!set.size) this.#listeners.delete(pdfPath)
+		}
+	}
+
+	#tell(pdfPath: string, change: PdfChange): void {
+		for (const listener of [...(this.#listeners.get(pdfPath) ?? [])]) listener(change)
+	}
+
+	/** Where a vault image is shown from (image annotations, snippets); null when it isn't in the vault. */
+	imageUrl(src: string): string | null {
+		const file = this.app.vault.getFileByPath(src)
+		return file ? this.app.vault.getResourcePath(file) : null
+	}
+
+	/**
+	 * Whether the PDF is only a placeholder of sync's on demand: then it's asked for, and `watch` hears it
+	 * arrive (a `pdf` change).
+	 */
+	waitingForDownload(file: TFile): boolean {
+		const engine = this.plugin.sync?.engine
+		if (!engine?.placeholderOf(file.path)) return false
+		void engine.downloadNow(file.path).then(
+			// (On success the file's modify reaches `watch`; on failure the embed keeps saying it isn't here.)
+			() => {},
+			(error: unknown) => console.error(`[Oxidian] PDFs: ${file.path} could not be downloaded for its embed`, error)
+		)
+		return true
+	}
+
+	/**
+	 * Opens a PDF through the shared cache.
+	 * @throws PdfJsTooOld, PdfPasswordCancelled (protected and not unlocked by the view), PDF.js's errors
+	 */
+	async open(file: TFile): Promise<OpenedPdf> {
+		const lib = await loadPdfLib()
+		const key = documentKey(file.path, file.stat.size, file.stat.mtime)
+		// The bytes are read only when the document isn't held already; PDF.js takes them over (a fresh buffer).
+		const doc = await acquireDocument(key, async () => openPdf(lib, new Uint8Array(await this.app.vault.readBinary(file))))
+		let released = false
+		return {
+			lib,
+			doc,
+			key,
+			release: () => {
+				if (released) return
+				released = true
+				releaseDocument(key)
+			}
+		}
+	}
+
+	/**
+	 * The PDF's annotations from its companion note, placed in the note's current page numbering; none when it
+	 * has no note. Read once per change of the note, shared by every embed of the PDF.
+	 */
+	annotations(pdf: TFile): Promise<Annotation[]> {
+		const note = this.app.vault.getFileByPath(companionPathFor(pdf.path))
+		if (!note) return Promise.resolve([])
+		const stamp = `${note.stat.mtime}|${note.stat.size}`
+		const held = this.#annotations.get(pdf.path)
+		if (held?.stamp === stamp) return held.annotations
+		const annotations = this.app.vault.cachedRead(note).then((text) => placedAnnotations(readCompanionNote(text).companion))
+		annotations.catch(() => this.#annotations.delete(pdf.path))
+		this.#annotations.set(pdf.path, { stamp, annotations })
+		return annotations
+	}
+}

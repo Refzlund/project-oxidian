@@ -8,7 +8,9 @@
 <script lang="ts">
 	import Chart from '../charts/Chart.svelte'
 	import Plot from '../plots/Plot.svelte'
-	import { chartDefinitionOf, isSheetPlot } from './model'
+	import { chartDefinitionOf, isSheetPdfPart, isSheetPlot } from './model'
+	import { pdfPartPicture } from './pdf-parts'
+	import { pdfPartTarget } from '../drawings/pdf-element'
 	import { chartMenu } from './menus'
 	import type { FloatingCharts } from './floating-charts.svelte'
 	import type { SheetChartData } from './model'
@@ -27,10 +29,20 @@
 	/** A function plot's curves, sliders and problems (a plot reads no range: `data` is unused for it). */
 	const plotted = $derived(isSheetPlot(chart) ? charts.plot(chart) : null)
 	const chartDefinition = $derived(chartDefinitionOf(chart))
+	/** A floating PDF part's link (`pdf-parts.ts`): drawn from the PDF, opened rather than edited. */
+	const pdfLink = $derived(isSheetPdfPart(chart) ? chart.definition.link : null)
 	const selected = $derived(charts.selected === chart.chart)
 	const readonly = $derived(charts.view.readonly)
 	const highlight = $derived(charts.highlight(chart, data))
-	const name = $derived(chart.name?.trim() || chart.definition.title?.trim() || 'Chart')
+	const name = $derived(chart.name?.trim() || chart.definition.title?.trim() || (pdfLink ? 'PDF part' : 'Chart'))
+
+	/** Edits a chart or plot; a PDF part opens its PDF there instead. */
+	function editOrOpen(newTab = false) {
+		const target = pdfLink ? pdfPartTarget(pdfLink) : null
+		if (pdfLink) {
+			if (target) charts.session.host.openLink(target, newTab)
+		} else charts.edit(chart.chart)
+	}
 	let frame: HTMLElement | undefined = $state()
 	/** The pointer moving or resizing the chart. */
 	let dragging: number | null = null
@@ -72,7 +84,7 @@
 		if (readonly) return
 		e.stopPropagation()
 		if ((e.target as Element | null)?.closest('.oxidian-chart-surface.can-zoom, .oxidian-chart-legend-item, .oxidian-chart-reset')) return
-		charts.edit(chart.chart)
+		editOrOpen(e.ctrlKey || e.metaKey)
 	}
 
 	function onContextMenu(e: MouseEvent) {
@@ -95,7 +107,7 @@
 			focusGrid()
 		} else if (e.key === 'Enter') {
 			e.preventDefault()
-			charts.edit(chart.chart)
+			editOrOpen()
 		} else if (e.key === 'Escape') {
 			e.preventDefault()
 			charts.selected = null
@@ -133,7 +145,10 @@
 	oncontextmenu={onContextMenu}
 	onkeydown={onKeyDown}
 >
-	{#if plotted}
+	{#if pdfLink}
+		<!-- Made again when the link changes; resizing draws it again at the new size. -->
+		<div class="oxidian-sheet-pdf-part" {@attach pdfPartPicture(pdfLink, charts.session.path ?? '')}></div>
+	{:else if plotted}
 		<Plot figure={plotted.figure} width={Math.max(40, box.width - 2 * pad)} height={Math.max(40, box.height - 2 * pad)} mode="interactive" />
 	{:else if 'error' in data}
 		<div class="oxidian-sheet-chart-error" role="alert">{data.error}</div>

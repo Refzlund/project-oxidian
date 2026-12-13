@@ -41,7 +41,8 @@ import {
 } from './commands'
 import { dataRegion, filterRange } from './filter'
 import type { FloatingCharts } from './floating-charts.svelte'
-import { isSheetPlot } from './model'
+import { isSheetPdfPart, isSheetPlot } from './model'
+import { pdfPartTarget } from '../drawings/pdf-element'
 import type { PasteMode } from './copy'
 import type { SheetSession } from './session.svelte'
 import { sortedSheets } from './tabs'
@@ -234,8 +235,11 @@ async function sortRangeAsked(session: SheetSession) {
 export function chartMenu(charts: FloatingCharts, chartId: string): Menu {
 	const menu = new Menu()
 	const chart = charts.session.spreadsheet.charts.find((c) => c.chart === chartId)
-	const kind = chart && isSheetPlot(chart) ? 'plot' : 'chart'
-	menu.addItem((i) => i.setTitle(`Edit ${kind}`).setIcon('lucide-pencil').setSection('chart').onClick(() => charts.edit(chartId)))
+	const pdf = chart && isSheetPdfPart(chart) ? pdfPartTarget(chart.definition.link) : null
+	const kind = chart && isSheetPlot(chart) ? 'plot' : chart && isSheetPdfPart(chart) ? 'PDF part' : 'chart'
+	// A PDF part is opened in its PDF, not edited here.
+	if (pdf) menu.addItem((i) => i.setTitle('Open in the PDF view').setIcon('lucide-file-text').setSection('chart').onClick(() => charts.session.host.openLink(pdf, false)))
+	else menu.addItem((i) => i.setTitle(`Edit ${kind}`).setIcon('lucide-pencil').setSection('chart').onClick(() => charts.edit(chartId)))
 	const link = charts.embedLink(chartId)
 	if (link) {
 		menu.addItem((i) =>

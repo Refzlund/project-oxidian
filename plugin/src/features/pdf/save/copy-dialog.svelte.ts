@@ -1,0 +1,178 @@
+import { Notice } from 'obsidian'
+import type { CopyInclude } from '../write/copy'
+import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, type CopyChoices, type CopyKind } from './copy-choices'
+import { copyRuntime } from './copy-deps'
+import type { SaveContext } from './save-context'
+
+/*
+	──────────────────────────────
+	  The copy dialogs' state
+	──────────────────────────────
+	One model for *Save a copy*, *Save a redacted copy* and *Print*: what the original is (protected, how),
+	the person's choices, and what came of the save. The dialog (`CopyDialog.svelte`) draws it.
+
+	→ KEY: the writing layer (`write/copy.ts`, pdf-lib) is imported when the person presses Save or Print,
+	  never when the plugin starts or the dialog opens. Only `write/load.ts` (which loads pdf-lib itself, on
+	  first use) is imported here; `encrypt.ts`'s errors are told apart by name for that reason.
+*/
+
+/** Where the dialog is: reading the PDF, asking, working, showing what came of it. */
+export type CopyPhase = 'loading' | 'asking' | 'working' | 'done'
+
+/** What the original's protection asks of the dialog. */
+export interface OriginalProtection {
+	encrypted: boolean
+	/** It needs an open password (a protected file that opens without one only limits what can be done). */
+	needsOpenPassword: boolean
+	/** Its limits forbid printing (when opened without the owner password). */
+	printingRefused: boolean
+}
+
+/** What a finished run shows. */
+export interface CopyOutcome {
+	/** The copy written (not for a print). */
+	path?: string
+	notes: string[]
+	/** The redaction check's parts in words, when something was redacted. */
+	passed: string[]
+	failed: { title: string; problems: string[] }[]
+}
+
+/** The errors `encrypt.ts` refuses a password choice with: their words are for the person as they are. */
+const passwordErrors = new Set(['OwnerPasswordNeededError', 'PasswordChoiceError'])
+
+export class CopyDialogModel {
+	phase: CopyPhase = $state('loading')
+	choices: CopyChoices = $state() as CopyChoices
+	protection: OriginalProtection = $state({ encrypted: false, needsOpenPassword: false, printingRefused: false })
+	/** Why the last try failed, in words; null when it didn't. */
+	error: string | null = $state(null)
+	outcome: CopyOutcome | null = $state(null)
+	/** Redaction marks and cleared areas in the companion, for the dialog's words. */
+	readonly marks: number
+	readonly covers: number
+
+	#bytes: Uint8Array | null = null
+
+	constructor(
+		private ctx: SaveContext,
+		readonly kind: CopyKind,
+		/** Closes the dialog. */
+		private close: () => void
+	) {
+		this.choices = defaultChoices(kind, ctx.pdfFile.name, ctx.password ?? '')
+		const annotations = ctx.store.companion.annotations
+		this.marks = annotations.filter((a) => a.type === 'redaction').length
+		this.covers = annotations.filter((a) => a.type === 'cover').length
+	}
+
+	/** Reads the original and how it is protected. */
+	async load(): Promise<void> {
+		try {
+			this.#bytes = new Uint8Array(await this.ctx.app.vault.readBinary(this.ctx.pdfFile))
+			const encryption = await readEncryption(this.#bytes)
+			let needsOpenPassword = false
+			if (encryption.encrypted) {
+				try {
+					await openForWrite(this.#bytes, '')
+				} catch (error) {
+					// The one expected failure: it needs its open password, which the dialog then asks for.
+					if (!(error instanceof PasswordError)) throw error
+					needsOpenPassword = true
+				}
+			}
+			this.protection = { encrypted: encryption.encrypted, needsOpenPassword, printingRefused: encryption.permissions?.printing === false }
+			this.phase = 'asking'
+		} catch (error) {
+			this.#fail(error)
+			this.phase = 'asking'
+		}
+	}
+
+	/** Sets one *What to include* choice. */
+	include(key: keyof CopyInclude, on: boolean) {
+		this.choices.include = { ...this.choices.include, [key]: on }
+	}
+
+	/** Why Save or Print can't run yet, in words; null when it can. */
+	get blocked(): string | null {
+		if (this.phase !== 'asking' || !this.#bytes) return 'Reading the PDF…'
+		if (this.kind !== 'print' && !cleanFileName(this.choices.fileName)) return 'Give the copy a file name.'
+		if (this.protection.needsOpenPassword && !this.choices.password.open) return 'Type the PDF’s password.'
+		if (this.kind === 'redacted' && !this.marks) return 'Nothing is marked for redaction.'
+		if (this.kind === 'print' && this.protection.printingRefused && !this.choices.password.owner) return 'This PDF’s owner doesn’t allow printing it; its owner password lifts that.'
+		return null
+	}
+
+	/** Writes the copy (or prints it), and shows what came of it. */
+	async submit(): Promise<void> {
+		const bytes = this.#bytes
+		if (this.blocked || !bytes) return
+		this.phase = 'working'
+		this.error = null
+		const { app, store, pdfFile } = this.ctx
+		try {
+			await this.#checkOwnerPassword(bytes)
+			await store.flush()
+			const options = copyOptions(this.kind, this.choices, this.protection.encrypted, this.ctx.comments?.())
+			const redacting = (options.include.redactions && this.marks > 0) || (options.include.covers && options.covers === 'redact' && this.covers > 0)
+			const runtime = await copyRuntime(this.ctx, redacting)
+			try {
+				const { buildCopy } = await import('../write/copy')
+				const result = await buildCopy(bytes, store.companion, options, runtime.deps)
+				const summary = result.redactionReport ? checkSummary(result.redactionReport.check) : { passed: [], failed: [] }
+				const notes = [...runtime.notes, ...result.notes, ...(result.redactionReport?.finishProblems ?? [])]
+				if (!result.bytes) {
+					this.outcome = { notes, ...summary }
+					this.phase = 'done'
+					return
+				}
+				if (this.kind === 'print') {
+					const { printPages } = await import('./print')
+					await printPages(result.bytes)
+					this.close()
+					return
+				}
+				const folder = pdfFile.parent?.path ?? ''
+				const path = freePath(folder, cleanFileName(this.choices.fileName), (p) => app.vault.getAbstractFileByPath(p) !== null)
+				const file = await app.vault.createBinary(path, result.bytes.slice().buffer)
+				await app.workspace.getLeaf('tab').openFile(file)
+				this.outcome = { path, notes, ...summary }
+				if (!notes.length && !summary.passed.length) {
+					new Notice(`Saved “${file.name}”.`)
+					this.close()
+					return
+				}
+				this.phase = 'done'
+			} finally {
+				await runtime.close()
+			}
+		} catch (error) {
+			this.#fail(error)
+			this.phase = 'asking'
+		}
+	}
+
+	/**
+	 * A typed owner password that doesn't open the original is refused before any work: for a copy that
+	 * keeps the protection (it would silently lose the limits), and for printing a PDF that refuses it.
+	 */
+	async #checkOwnerPassword(bytes: Uint8Array) {
+		const { password } = this.choices
+		const printing = this.kind === 'print' && this.protection.printingRefused
+		if (!this.protection.encrypted || !password.owner || !(printing || password.keep)) return
+		if (await isOwnerPassword(bytes, password.owner, password.open)) return
+		throw new Error(printing ? 'That owner password is wrong.' : 'That owner password is wrong. Leave it empty to keep only the open password (the copy then has no limits).')
+	}
+
+	/** Shows why it failed: words for what the person can fix, the error's own words otherwise. */
+	#fail(error: unknown) {
+		if (error instanceof PasswordError) this.error = error.reason === 'wrong' ? 'The password is wrong.' : 'Type the PDF’s password.'
+		else if (error instanceof Error && passwordErrors.has(error.name)) this.error = error.message
+		else {
+			console.error('[Oxidian] PDFs: saving a copy failed', error)
+			this.error = `The copy couldn’t be made: ${error instanceof Error ? error.message : String(error)}`
+		}
+	}
+}

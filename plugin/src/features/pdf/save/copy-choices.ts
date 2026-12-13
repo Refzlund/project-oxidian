@@ -1,0 +1,160 @@
+/*
+	──────────────────────────────
+	   The dialogs' choices, pure
+	──────────────────────────────
+	What *Save a copy*, *Save a redacted copy* and *Print* ask (Docs/PDFs (design).md → Saving a copy,
+	Redact), their defaults, the copy's file name, and the choices turned into `buildCopy`'s options. No
+	Obsidian, no PDF library: the dialogs (`*.svelte`) draw these and the entries (`save-copy.ts`,
+	`print.ts`) act on them.
+
+	→ KEY: type-only imports from `write/`: the writing layer is loaded on first use (`save-copy.ts`), so
+	  nothing here may pull it into the plugin's start.
+*/
+
+import type { ExportComment } from '../write/annotations'
+import type { CopyInclude, CopyOptions, CopyPassword } from '../write/copy'
+import type { CheckName, RedactionCheck } from '../write/redact-check'
+
+/** The three dialogs: an annotated copy, a redacted copy, a print. */
+export type CopyKind = 'annotated' | 'redacted' | 'print'
+
+/** *What to include*, in the dialog's order, with the words it shows. */
+export const includeChoices: readonly { key: keyof CopyInclude; name: string; description?: string }[] = [
+	{ key: 'highlights', name: 'Highlights' },
+	{ key: 'ink', name: 'Ink', description: 'Pen and highlighter strokes.' },
+	{ key: 'shapes', name: 'Shapes', description: 'Rectangles, ellipses, lines, arrows and pictures.' },
+	{ key: 'text', name: 'Text boxes' },
+	{ key: 'comments', name: 'Comments', description: 'As notes a PDF reader shows, with their replies.' },
+	{ key: 'bookmarks', name: 'Bookmarks', description: 'As entries in the outline.' },
+	{ key: 'snippets', name: 'Snippets', description: 'Signatures, stamps and other placed snippets.' },
+	{ key: 'fields', name: 'Form values', description: 'What you typed into the PDF’s own form.' },
+	{ key: 'covers', name: 'Cleared areas' },
+	{ key: 'redactions', name: 'Redactions', description: 'Removed from the copy, which is checked before it is written.' }
+]
+
+/** The design's defaults: everything but comments (*Saving a copy*). */
+export function defaultInclude(kind: CopyKind = 'annotated'): CopyInclude {
+	const include = Object.fromEntries(includeChoices.map((choice) => [choice.key, choice.key !== 'comments'])) as unknown as CopyInclude
+	// A redacted copy applies the marks only; a print can't check a redaction against a file it never writes.
+	if (kind === 'redacted') for (const key of Object.keys(include) as (keyof CopyInclude)[]) include[key] = key === 'redactions'
+	if (kind === 'print') include.redactions = false
+	return include
+}
+
+/** What the person typed about the original's password. */
+export interface PasswordChoices {
+	/** Keep the copy protected like the original (the default, per the design), or write it open. */
+	keep: boolean
+	/** The original's open password ('' for a file that opens without one). */
+	open: string
+	/** Its owner (permissions) password: needed to keep its limits; without it they are lost. */
+	owner: string
+}
+
+/** Everything a dialog asks. */
+export interface CopyChoices {
+	include: CopyInclude
+	mode: CopyOptions['mode']
+	outside: CopyOptions['outside']
+	covers: CopyOptions['covers']
+	password: PasswordChoices
+	/** The copy's file name, as typed. */
+	fileName: string
+}
+
+/** The choices a dialog opens with. */
+export function defaultChoices(kind: CopyKind, pdfName: string, knownPassword = ''): CopyChoices {
+	return {
+		include: defaultInclude(kind),
+		mode: kind === 'print' ? 'flatten' : 'editable',
+		outside: 'grow',
+		covers: 'paint',
+		password: { keep: true, open: knownPassword, owner: '' },
+		fileName: kind === 'print' ? '' : copyName(pdfName, kind === 'redacted' ? 'redacted' : 'annotated')
+	}
+}
+
+/** The original's password as `buildCopy` takes it; undefined for an unprotected original. */
+export function copyPassword(choices: PasswordChoices, encrypted: boolean): CopyPassword | undefined {
+	if (!encrypted) return undefined
+	if (!choices.keep) return { drop: true, open: choices.open }
+	return { keep: { user: choices.open, ...(choices.owner ? { owner: choices.owner } : {}) } }
+}
+
+/**
+ * The choices as `buildCopy`'s options. A print is always flattened with its pages grown, and its password
+ * dropped: its bytes go to the printer, never to a file.
+ *
+ * @param encrypted - the original is password-protected
+ * @param comments - the threads on the PDF's pages, when the comments system gives them
+ */
+export function copyOptions(kind: CopyKind, choices: CopyChoices, encrypted: boolean, comments: ExportComment[] = []): CopyOptions {
+	const print = kind === 'print'
+	return {
+		include: { ...choices.include },
+		mode: print ? 'flatten' : choices.mode,
+		outside: print ? 'grow' : choices.outside,
+		covers: choices.covers,
+		password: copyPassword(print ? { ...choices.password, keep: false } : choices.password, encrypted),
+		comments
+	}
+}
+
+/*
+	──────────────────────────────
+	         The file name
+	──────────────────────────────
+*/
+
+/** A PDF's name without its extension: `Paper.pdf` → `Paper`. */
+const stem = (name: string) => name.replace(/\.pdf$/i, '')
+
+/** The copy's default name: `Paper (annotated).pdf`, `Paper (redacted).pdf`. */
+export const copyName = (pdfName: string, what: 'annotated' | 'redacted') => `${stem(pdfName)} (${what}).pdf`
+
+/** Characters a file name can't hold on some system Obsidian runs on, or that break a link to it. */
+const forbidden = /[\\/:*?"<>|#^[\]]/g
+
+/**
+ * A typed file name made safe: forbidden characters become spaces, runs of spaces one, and `.pdf` is added
+ * when missing. Empty when nothing usable is left.
+ */
+export function cleanFileName(typed: string): string {
+	const name = stem(typed.replace(forbidden, ' ').replace(/\s+/g, ' ').trim()).replace(/^\.+/, '').trim()
+	return name ? `${name}.pdf` : ''
+}
+
+/**
+ * A path in `folder` for `fileName` that nothing has: the name itself, else ` 2`, ` 3`… before `.pdf`.
+ *
+ * @param exists - whether a file or folder has that path in the vault
+ */
+export function freePath(folder: string, fileName: string, exists: (path: string) => boolean): string {
+	const prefix = folder && folder !== '/' ? `${folder}/` : ''
+	const base = stem(fileName)
+	for (let n = 1; ; n++) {
+		const path = `${prefix}${base}${n === 1 ? '' : ` ${n}`}.pdf`
+		if (!exists(path)) return path
+	}
+}
+
+/*
+	──────────────────────────────
+	       The check, in words
+	──────────────────────────────
+*/
+
+/** Each part of the redaction check as the dialog names it. */
+export const checkTitles: Record<CheckName, string> = {
+	'nothing-visible': 'Nothing visible under a mark',
+	'nothing-hidden': 'Nothing hidden under a mark',
+	'nothing-left-behind': 'Nothing left behind in the file'
+}
+
+/** The parts of the check that passed (the dialog lists only these as done), and those that didn't, with why. */
+export function checkSummary(check: RedactionCheck): { passed: string[]; failed: { title: string; problems: string[] }[] } {
+	return {
+		passed: check.checks.filter((c) => c.status === 'passed').map((c) => checkTitles[c.name]),
+		failed: check.checks.filter((c) => c.status !== 'passed').map((c) => ({ title: checkTitles[c.name], problems: c.status === 'not-run' ? ['It couldn’t run.', ...c.problems] : c.problems }))
+	}
+}
