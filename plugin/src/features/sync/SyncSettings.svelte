@@ -183,7 +183,7 @@
 	{#if sync.engine}
 		<SettingItem
 			name="Files on demand go back to placeholders"
-			description="On this device only. Files you set to On demand (in the Sharing view, or a file's menu) download when you open them, and are cleared again once unused this long, as long as every change is sent. Their names, folders and properties stay searchable; their text only once downloaded."
+			description="On this device only. Files you set to On demand (in Sharing and Sync settings, or a file's menu) download when you open them, and are cleared again once unused this long, as long as every change is sent. Their names, folders and properties stay searchable; their text only once downloaded."
 		>
 			<select
 				class="dropdown"

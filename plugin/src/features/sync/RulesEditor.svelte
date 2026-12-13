@@ -125,7 +125,7 @@
 	{#each marks as mark (mark.kind + mark.target)}
 		<SettingItem
 			name={mark.kind === 'folder' ? `Private folder: ${mark.target}` : `Private file: ${sync.engine?.pathOfFile(mark.target) ?? 'a file not on this device'}`}
-			description="Set in the Sharing view: hidden from everyone else, combined with these rules (the strictest wins)."
+			description="Set in Sharing and Sync settings: hidden from everyone else, combined with these rules (the strictest wins)."
 		>
 			<button onclick={() => sync.sharing?.open(mark.kind === 'folder' ? mark.target : (sync.engine?.pathOfFile(mark.target) ?? null))}>Show</button>
 		</SettingItem>

@@ -55,7 +55,7 @@ export class SharingFeature {
 		const { app } = plugin
 		plugin.addCommand({
 			id: 'open-sharing',
-			name: 'Sharing…',
+			name: 'Sharing and Sync settings…',
 			checkCallback: (checking) => {
 				if (!this.sync.engine) return false
 				if (!checking) this.open(app.workspace.getActiveFile()?.path ?? null)
@@ -98,7 +98,7 @@ export class SharingFeature {
 
 	private menuItem(item: MenuItem, path: string): void {
 		item
-			.setTitle('Sharing…')
+			.setTitle('Sharing and Sync settings…')
 			.setIcon('users')
 			.setSection('info')
 			.onClick(() => this.open(path))
