@@ -8,7 +8,9 @@
 	(size and colours read from the JPEG itself) and keeps the original when it isn't smaller.
 
 	→ NOTE: the tests use their own re-encoder on a Node canvas (`write/pdfjs-in-tests.ts`), since Bun
-	  has no `createImageBitmap`; this one is checked by hand in Obsidian.
+	  has no `createImageBitmap`; this one is checked by hand in Obsidian. Last checked in 1.15.1
+	  (2026-12-13): at *E-book*, a 2400 × 3100 JPEG and a 1600 × 1600 raw picture came out as 1275 × 1650
+	  and 600 × 600 JPEGs with the same average colours.
 */
 
 import type { ImageForReencode, ReencodeImage, ReencodeTarget } from '../write/compress'

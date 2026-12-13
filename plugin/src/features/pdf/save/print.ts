@@ -16,18 +16,23 @@ import { openCopyDialog, openSaveCopyDialog } from './save-copy'
 	  PDF itself can't be handed to a frame to print.
 	→ NOTE: on phones and tablets there is no print dialog to open: the person is offered *Save a copy*,
 	  whose file the system can share or print.
+	→ GOTCHA: each picture is fitted to the SHEET (`100vw` × `100vh`, `object-fit: contain`), not just to
+	  its width. Fitted to the width only, a page taller than the sheet ran onto a second one: measured in
+	  Obsidian 1.15.1 (2026-12-13), a Letter PDF on Letter paper took 4 sheets for 2 pages (the 150 dpi
+	  picture is rounded up to 1651 px, half a point too tall) and an A4 PDF on Letter paper took 4 too.
 	→ TODO: (hand check, pdf/save) confirm in Obsidian desktop that a frame's `print()` opens the system
-	  dialog and that `afterprint` fires when it closes; until then this is the browser's documented
-	  behaviour, not one seen in Obsidian.
+	  dialog and that `afterprint` fires when it closes. Checked 2026-12-13 with `print()` stood in for:
+	  the frame holds one picture per page, with what was chosen to include, and is removed after
+	  `afterprint`. The dialog itself wasn't opened, since it would take the screen.
 */
 
 /** How sharp printed pages are, in dots per inch: enough for small print, small enough for long PDFs. */
 const printDpi = 150
 
-/** What the hidden frame's page says: each picture on a page of its own, filling its width. */
-const printCss = `@page { margin: 0 }
+/** What the hidden frame's page says: each picture on a sheet of its own, as large as fits, centred. */
+export const printCss = `@page { margin: 0 }
 html, body { margin: 0; padding: 0; background: white }
-img { display: block; width: 100%; height: auto; break-after: page }
+img { display: block; width: 100vw; height: 100vh; object-fit: contain; break-after: page }
 img:last-child { break-after: auto }`
 
 /**
