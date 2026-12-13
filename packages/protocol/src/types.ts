@@ -13,6 +13,14 @@ export const stricter = (a: Level, b: Level): Level => (LEVEL_ORDER[a] <= LEVEL_
 /** Whether a file belongs to the whole vault or to one person (their settings, their trash). */
 export type Scope = 'vault' | 'person';
 
+/**
+ * What a device keeps of a part of the vault: everything (`keep`, the default), placeholders that download when
+ * used (`demand`, "On demand"), or nothing (`skip`, "Not on this device"). Chosen per device, never sent to the
+ * server (see sync-client's `device-modes.ts`); listed here so a ready vault's join file can carry the choices.
+ */
+export const DEVICE_MODES = ['keep', 'demand', 'skip'] as const;
+export type DeviceMode = (typeof DEVICE_MODES)[number];
+
 /** Notes are Yjs documents; everything else is a list of chunks. */
 export type FileKind = 'note' | 'blob';
 
@@ -227,6 +235,41 @@ export interface JoinInfo {
 	/** The vault's folder name on the device that made the link: the suggested folder name on the new device. */
 	vaultName: string;
 	expires: number;
+}
+
+/**
+ * GET `/join/<vault>/<code>/folders` (server 0.1.31+): the vault's top-level folders, for the setup program's
+ * onboarding step (a new person's name, this device's name, what it keeps). It is also that step's GATE: the
+ * choices are applied by the vault's own synced copy of the plugin, so a 200 means they will be. Refusals, checked
+ * in this order:
+ * - 409 `{"error":"invite-used"}`: the code can't be used (used, expired, cancelled, a widget or recovery code, a
+ *   removed person's link, an unknown vault). Nothing to set up.
+ * - 409 `{"error":"plugin-too-old"}`: the vault's copy of Oxidian is older than `JOIN_CHOICES_PLUGIN` (or has none
+ *   synced): it would ignore every choice. Skip the WHOLE step and write the join file without choices.
+ * - 403 `{"error":"forbidden"}`: a device code made by someone for another person's device (the answer would show
+ *   the maker that person's own folders). Skip the folder choice; a device name may still be written.
+ * - 404: a server older than 0.1.31. Skip the whole step, as for `plugin-too-old`.
+ */
+export interface JoinFolders {
+	/**
+	 * Each top-level folder holding at least one file both the joiner and the code's maker may see, by name
+	 * (case-insensitively, A to Z), at most `LIMITS.joinFoldersMax`. A person code counts what a newcomer sees now
+	 * (files in their first 30 seconds don't count yet). Hidden folders (`.obsidian`, `.trash`…) and files at the
+	 * vault's top level are left out. May be up to a minute old.
+	 */
+	folders: JoinFolder[];
+}
+
+/** One top-level folder: its name (a path of one part, as `JoinFolderChoice.path` takes it) and what's in it. */
+export interface JoinFolder {
+	name: string;
+	/** Files in it, at any depth, that the joiner would get. */
+	files: number;
+	/**
+	 * The total size of its files other than notes, in bytes: roughly what keeping it here downloads. Notes count
+	 * as 0 (the server keeps them as edits, and knows no size for them); they're small next to pictures and PDFs.
+	 */
+	bytes: number;
 }
 
 /** Who is signed in, as carried in a session token or socket ticket. */

@@ -14,6 +14,7 @@ import {
 	toBase64,
 	type CommitOp,
 	type InviteKind,
+	type JoinFolders,
 	type JoinInfo,
 	type OpenInvite,
 	type CommitResult,
@@ -46,7 +47,11 @@ import { NoteSegments } from './segments';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { inFolders, People, type Joined } from './people';
+import { topFolders } from './join-folders';
 import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
+
+/** How long a `joinFolders` answer is kept for its code (the setup program asks once or twice per install). */
+const JOIN_FOLDERS_MS = 60_000;
 
 /** Oxidian's own plugin id and code files, which a join page hands a new device (see `joinPluginFile`). */
 export { OXIDIAN_PLUGIN_ID };
@@ -934,6 +939,48 @@ export class VaultCore {
 		if (!row || row.kind !== 'blob') return null;
 		return { chunks: chunksOf(this.sql, row.file_id, row.content_version ?? row.version), size: row.size };
 	}
+
+	/**
+	 * Before sign-in, for the setup program holding a usable code: the vault's top-level folders as the device
+	 * joining with it would get them (`JoinFolders`). Null when the code can't be used (as `peekInvite`: never a
+	 * widget or recovery code, nor a removed person's link).
+	 *
+	 * → KEY: the answer goes to whoever holds the code, and the code's MAKER always does. So it names only what
+	 *   both the joiner and the maker may see: a person code gets what a newcomer sees now (files still in their
+	 *   first wait count as hidden) that the maker sees too; a device code is answered only when its maker made it
+	 *   for themselves (an admin's code for someone else's device would show the admin that person's own folders).
+	 * → NOTE: worked out over the whole vault, so an answer is kept for `JOIN_FOLDERS_MS` per code.
+	 * @throws SyncError('forbidden') for a device code made for someone else
+	 */
+	joinFolders(code: string): JoinFolders | null {
+		const info = this.peekInvite(code);
+		const maker = info ? this.people.inviteMaker(code) : null;
+		const makerReader = maker ? this.people.readerFor(maker) : null;
+		if (!info || !makerReader) return null;
+		if (info.kind === 'device' && info.personId !== makerReader.person) throw new SyncError('forbidden');
+
+		const now = this.now();
+		for (const [key, kept] of this.joinFoldersKept) if (kept.until <= now) this.joinFoldersKept.delete(key);
+		const kept = this.joinFoldersKept.get(code);
+		if (kept) return kept.answer;
+
+		const seen =
+			info.kind === 'person'
+				? this.sharing
+						.newcomerLevels()
+						.filter((x) => x.level !== 'hidden' && !this.sharing.newFileHeld(x.row))
+						.map((x) => x.row)
+						.filter((row) => this.sharing.level(makerReader, row) !== 'hidden')
+				: this.sql
+						.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND (scope = 'vault' OR owner = ?)", makerReader.person)
+						.filter((row) => this.sharing.level(makerReader, row) !== 'hidden');
+		const answer = { folders: topFolders(seen) };
+		this.joinFoldersKept.set(code, { answer, until: now + JOIN_FOLDERS_MS });
+		return answer;
+	}
+
+	/** `joinFolders` answers by code, each until a moment (ms). Memory only: a restarted vault works them out again. */
+	private readonly joinFoldersKept = new Map<string, { answer: JoinFolders; until: number }>();
 
 	/** Replaces the caller's recovery link with one whose code hashes to `hash` (the Worker makes the code). */
 	setRecovery(p: Principal, hash: string): { created: number } {

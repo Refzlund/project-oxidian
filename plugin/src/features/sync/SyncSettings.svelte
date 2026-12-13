@@ -6,6 +6,7 @@
 	import type { SettingsStore } from '../../settings/settings-store.svelte'
 	import type { SyncController } from './index'
 	import { parseSetupLink } from './invite'
+	import { joinFormNames } from './join-file'
 	import RulesEditor from './RulesEditor.svelte'
 	import SyncStatus from './SyncStatus.svelte'
 	import HeldFiles from './HeldFiles.svelte'
@@ -34,9 +35,9 @@
 	let server = $state('')
 	let vault = $state('')
 	let setupKey = $state('')
-	let personName = $state('')
-	// The form starts from these once; after that it's the user's typing.
-	const initial = untrack(() => ({ deviceName: sync.defaultDeviceName(), link: sync.pendingInvite }))
+	// The form starts from these once; after that it's the user's typing. A join file's names fill it too.
+	const initial = untrack(() => ({ ...joinFormNames(sync.pendingNames, sync.defaultDeviceName()), link: sync.pendingInvite }))
+	let personName = $state(initial.personName)
 	let deviceName = $state(initial.deviceName)
 	let link = $state(initial.link)
 	// A link opened (or a join file found) while this page is open fills the form too; only a new one, so typing stays.
@@ -47,6 +48,9 @@
 		if (pending && pending !== seenPending) {
 			seenPending = pending
 			link = pending
+			const names = untrack(() => sync.pendingNames)
+			if (names.personName) personName = names.personName
+			if (names.deviceName) deviceName = names.deviceName
 		}
 	})
 	let busy = $state(false)

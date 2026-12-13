@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
+import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import * as format from './format'
@@ -98,14 +99,22 @@ mock.module('obsidian', () => ({
 	// Runs at once: the waits don't matter here.
 	debounce: (fn: () => void) => { const d: { pending: boolean } = { pending: false }; const call = Object.assign(() => { d.pending = true; queued.add(run) }, { cancel() { d.pending = false; queued.delete(run) }, run() { run() } }); const run = () => { if (!d.pending) return; d.pending = false; queued.delete(run); fn() }; return call }
 }))
-mock.module('C:\\Users\\Arthur\\Documents\\Vault\\Projects\\Oxidian\\.code\\plugin\\src\\features\\sheets\\mount.ts', () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
-mock.module(String.raw`C:\Users\Arthur\Documents\Vault\Projects\Oxidian\.code\plugin\src\features\sheets\session.svelte.ts`, () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
-mock.module('C:\\Users\\Arthur\\Documents\\Vault\\Projects\\Oxidian\\.code\\plugin\\src\\features\\sheets\\SheetChartView.svelte', () => ({ default: {} }))
+/**
+ * @description An absolute path to a file beside this test. The mocks name modules by absolute path, built from
+ *   this file's own folder so the test runs in any checkout (it once hard-coded the main checkout's path).
+ * @param relative - the module's path relative to this test's folder
+ */
+function here(relative: string): string {
+	return join(import.meta.dir, relative)
+}
+mock.module(here('mount.ts'), () => ({ mountSheet: () => () => {}, mountSheetTable: () => () => {} }))
+mock.module(here('session.svelte.ts'), () => ({ SheetSession: SessionStandIn, registerShortcuts: () => {} }))
+mock.module(here('SheetChartView.svelte'), () => ({ default: {} }))
 // A chart embed mounts its component through Svelte; nothing is drawn here.
 mock.module('svelte', () => ({ mount: () => ({}), unmount: () => {}, flushSync: () => {}, untrack: <T>(fn: () => T) => fn() }))
 /** What the rename notices said (Obsidian's `Notice`, with an undo button, needs the page). */
 const notices: string[] = []
-mock.module('C:\\Users\\Arthur\\Documents\\Vault\\Projects\\Oxidian\\.code\\plugin\\src\\features\\drawings\\rename-notice.ts', () => ({ renameNotice: (text: string) => void notices.push(text) }))
+mock.module(here('../drawings/rename-notice.ts'), () => ({ renameNotice: (text: string) => void notices.push(text) }))
 
 const { SheetEmbed } = await import('./inline-sheet')
 

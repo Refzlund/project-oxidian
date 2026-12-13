@@ -99,7 +99,8 @@ jobs:
       - name: Install packages
         run: bun install --frozen-lockfile
 
-      # The release build against a local server, in a sandbox, launching nothing (one GET to GitHub's API).
+      # The release build against a local server, in a sandbox, launching nothing. Obsidian's release list is
+      # served by the test itself (OXIDIAN_SETUP_RELEASES), so nothing asks GitHub's API.
       - name: End-to-end test
         run: bun test ./installer/tests/local-join.test.ts
 

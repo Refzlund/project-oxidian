@@ -7,7 +7,9 @@
     setup window (window.rs), and `Unattended` for tests, which shows nothing.
 
     → KEY: unattended mode shows nothing: messages go to stderr, a question takes its default, and every
-      default is chosen so a test can't loop: "Retry?" answers Cancel, a missing link is an error.
+      default is chosen so a test can't loop: "Close Obsidian?" answers Cancel, a missing link is an error.
+      The plugins box stays unticked unless OXIDIAN_SETUP_TRUST_PLUGINS=1; the newcomer's questions are
+      skipped unless a test gives answers (`unattended_answers`).
     → KEY: the sentences the person must read (the server's caption, what setup will do, what to choose in
       Obsidian, why Obsidian must close) are the constants and functions below, used by both the window
       (screens.rs) and the unattended log, so the two can't drift apart.
@@ -19,6 +21,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::failure::{Result, fail};
+use crate::join_choices::{Answers, Mode, QUIET_DAYS_DEFAULT, Questions};
 
 /** @description A bidirectional override, isolate or mark: it can reorder the text around it. */
 pub fn is_bidi_control(c: char) -> bool {
@@ -42,7 +45,7 @@ pub enum Step {
     Link,
     /** Downloading the ready vault (before anything is installed, so a bad vault stops setup at once). */
     Vault,
-    /** Installing Obsidian, when this computer has none. */
+    /** Installing Obsidian when this computer has none, or updating it when it is older than the newest. */
     Obsidian,
     /** Writing the vault's files and adding it to Obsidian's vault list. */
     List,
@@ -59,8 +62,24 @@ pub enum StepState {
     Waiting,
     Running,
     Done,
-    /** Nothing to do: Obsidian was already installed. */
+    /** Nothing to do: Obsidian was already installed (and up to date, or setup couldn't update it). */
     Skipped,
+    /** Obsidian only: running, and what runs is an update of an older Obsidian (it is named so). */
+    Updating,
+    /** Obsidian only: done updating. */
+    Updated,
+}
+
+impl StepState {
+    /** @description Whether the step is under way (a spinner, a bold name, a progress line and bar). */
+    pub fn is_running(self) -> bool {
+        matches!(self, StepState::Running | StepState::Updating)
+    }
+
+    /** @description Whether the step is over (a tick). */
+    pub fn is_over(self) -> bool {
+        matches!(self, StepState::Done | StepState::Skipped | StepState::Updated)
+    }
 }
 
 /** What the first question shows: who invites the person to what, from where, and where it would go. */
@@ -76,15 +95,19 @@ pub struct Offer {
     pub folder: PathBuf,
     /** The offer as one plain text, server first (what unattended mode logs). */
     pub plain: String,
+    /** The box "turn on this vault's plugins" is ticked (unticked at first; kept when the folder changes). */
+    pub trust: bool,
+    /** Questions follow (the newcomer's name, the folders): the button says Continue, not Set up. */
+    pub more: bool,
 }
 
 /** The answer to the first question. */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
-    /** Set up, into the offered folder. */
-    SetUp,
-    /** Put the vault under this folder instead; the flow offers again with a free folder there. */
-    Elsewhere(PathBuf),
+    /** Set up, into the offered folder. `trust`: turn on the vault's plugins (the box was ticked). */
+    SetUp { trust: bool },
+    /** Put the vault under this folder instead; the flow offers again with a free folder there, and the box as it was. */
+    Elsewhere { folder: PathBuf, trust: bool },
     Cancel,
 }
 
@@ -97,31 +120,86 @@ pub struct Finished {
     pub folder: PathBuf,
     /** Why it isn't in Obsidian's vault list, when setup couldn't add it (the person opens it by hand). */
     pub unlisted: Option<String>,
+    /** Why this computer's Obsidian may be too old, when setup couldn't check or update it (`obsidian_text`). */
+    pub old_obsidian: Option<String>,
+    /** Setup turned on the vault's plugins (the box was ticked, and it worked): Obsidian won't ask. */
+    pub plugins_on: bool,
+    /** Why setup couldn't turn them on, when the box was ticked and it failed (Obsidian then asks, as before). */
+    pub trust_failed: Option<String>,
+    /** Why the person's answers (name, folders) couldn't be added to the vault's join file, when they couldn't. */
+    pub answers_lost: Option<String>,
 }
 
 /** The caption over the server's address, the one line the server can't word. */
 pub const SERVER_CAPTION: &str = "The vault's server";
 /** What Set up will do, under the first question. */
-pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, puts the vault in the folder you choose, and opens it in Obsidian, ready to sync.";
+pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose, and opens it in Obsidian, ready to sync.";
 
 /** Obsidian's trust question, what to choose in it, and why: shown on the finish screen and logged unattended. */
 pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";
 pub const TRUST_CHOICE: &str = "Trust author and enable plugins";
 pub const TRUST_WHY: &str = "That turns on Oxidian, which then joins the vault by itself.";
+/** The finish screen's note instead of the three above, once setup turned the plugins on itself. */
+pub const PLUGINS_ON: &str = "The vault's plugins are on, so Obsidian won't ask about them: Oxidian joins the vault by itself when Obsidian opens.";
+
+/** The first screen's box, and the note under it (both from the person who knows plugin_trust.rs). */
+pub const TRUST_BOX: &str = "Turn on this vault's plugins, so Obsidian doesn't ask whether to trust them";
+pub const TRUST_NOTE: &str = "The vault comes from the person who invited you. This turns on its plugins, Oxidian among them, as Obsidian's Trust button would.";
 
 /** Why setup waits for Obsidian to close, and what to do. */
-pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one).";
-pub const CLOSE_OBSIDIAN_WHY: &str = "Setup needs it closed to add the new vault to Obsidian's list. It goes on by itself once Obsidian has closed.";
+pub const CLOSE_OBSIDIAN: &str = "Obsidian is open. Please close it (every Obsidian window, and its icon by the clock if it has one), or choose Close Obsidian.";
+/** Under the close question, once Close Obsidian was chosen and Obsidian hasn't closed yet. */
+pub const CLOSING_OBSIDIAN: &str = "Closing Obsidian\u{2026}";
+/** Under the close question, when Close Obsidian didn't close it (setup never forces it: that could lose work). */
+pub const OBSIDIAN_DID_NOT_CLOSE: &str = "Obsidian didn't close. Close it yourself: every Obsidian window, and its icon by the clock if it has one.";
+
+/** The answer to the close question. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAnswer {
+    /** Close Obsidian was chosen: setup asks Obsidian to close, as its windows' close box would. */
+    CloseIt,
+    Cancel,
+    /** No answer within the wait (the flow then looks again by itself). */
+    Waited,
+}
+
+/**
+ * @description Why setup needs Obsidian closed.
+ * @param updating - setup is about to update Obsidian (whose installer would otherwise close it, unsaved work and all)
+ */
+pub fn close_obsidian_why(updating: bool) -> &'static str {
+    if updating {
+        "Setup needs it closed to update Obsidian, which is older than the newest version, and then to add the vault to Obsidian's list. It goes on by itself once Obsidian has closed."
+    } else {
+        "Setup needs it closed to add the new vault to Obsidian's list. It goes on by itself once Obsidian has closed."
+    }
+}
 
 impl Finished {
     /** @description The finish screen's words as one plain text (what unattended mode logs). */
     pub fn plain(&self) -> String {
-        let trust = format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}");
+        let trust = if self.plugins_on { PLUGINS_ON.to_string() } else { format!("{TRUST_ASK} \u{ab}{TRUST_CHOICE}\u{bb}. {TRUST_WHY}") };
         let ready = format!("{}\n{}", self.ready(), shown(&self.folder.display().to_string()));
-        match self.unlisted_text() {
-            None => format!("{ready}\n\n{trust}"),
-            Some(unlisted) => format!("{ready}\n\n{unlisted}\n\n{trust}"),
-        }
+        let warnings = [self.unlisted_text(), self.obsidian_text(), self.answers_lost_text(), self.trust_failed_text()];
+        let parts: Vec<&str> = std::iter::once(ready.as_str()).chain(warnings.iter().flatten().map(String::as_str)).chain([trust.as_str()]).collect();
+        parts.join("\n\n")
+    }
+
+    /** @description Whether the finish screen carries a warning (unattended mode logs it as one). */
+    pub fn warns(&self) -> bool {
+        self.unlisted.is_some() || self.old_obsidian.is_some() || self.trust_failed.is_some() || self.answers_lost.is_some()
+    }
+
+    /** @description That Oxidian asks again what setup couldn't save, and why; None when the answers were saved. */
+    pub fn answers_lost_text(&self) -> Option<String> {
+        let why = self.answers_lost.as_ref()?;
+        Some(format!("Setup couldn't save your answers into the vault, so Oxidian asks your name again when it starts. {why}"))
+    }
+
+    /** @description Why the ticked box didn't turn the plugins on, and that Obsidian asks instead; None otherwise. */
+    pub fn trust_failed_text(&self) -> Option<String> {
+        let why = self.trust_failed.as_ref()?;
+        Some(format!("Setup couldn't turn on the vault's plugins itself, so Obsidian will ask. {why}"))
     }
 
     /** @description "«Family» is in this folder:", the line over the vault's folder. */
@@ -133,6 +211,15 @@ impl Finished {
     pub fn unlisted_text(&self) -> Option<String> {
         let why = self.unlisted.as_ref()?;
         Some(format!("Setup couldn't add it to Obsidian's list of vaults ({why}). When Obsidian opens, choose \u{ab}Open folder as vault\u{bb} and pick that folder."))
+    }
+
+    /**
+     * @description What to do when setup couldn't check or update Obsidian; None when it could. A failed join
+     *   keeps the vault's join file, so Oxidian tries again on Obsidian's next start (plugin: join-file.ts).
+     */
+    pub fn obsidian_text(&self) -> Option<String> {
+        let why = self.old_obsidian.as_ref()?;
+        Some(format!("{why} If Oxidian can't join the vault, install the newest Obsidian from obsidian.md, then start Obsidian again: Oxidian tries again by itself."))
     }
 }
 
@@ -152,6 +239,13 @@ pub trait Ui: Sync {
     /** @description The first question: join this vault, into this folder? */
     fn welcome(&self, offer: &Offer) -> Choice;
 
+    /**
+     * @description The newcomer's questions (their name, this computer's name, the folders), after the first one.
+     * @returns the answers; None to ask nothing (unattended without answers to give)
+     * @throws `Failure::Cancelled` when the person cancels
+     */
+    fn questions(&self, questions: &Questions) -> Result<Option<Answers>>;
+
     /** @description A step started, finished, or wasn't needed. */
     fn step(&self, step: Step, state: StepState);
 
@@ -161,13 +255,23 @@ pub trait Ui: Sync {
     /**
      * @description Obsidian is running and must close. Shows that (or keeps showing it) and waits up to
      *   `wait` for the person.
-     * @returns Some(true) for Retry, Some(false) for Cancel, None when `wait` passed with no answer (the flow
-     *   then looks again by itself)
+     * @param updating - it must close for an update (the screen says why; `close_obsidian_why`)
      */
-    fn obsidian_is_open(&self, wait: Duration) -> Option<bool>;
+    fn obsidian_is_open(&self, updating: bool, wait: Duration) -> CloseAnswer;
+
+    /** @description Close Obsidian didn't close it in time: the close question says so (and stays). */
+    fn obsidian_did_not_close(&self);
 
     /** @description A remark for whoever runs a test build (dry runs); not a question. */
     fn note(&self, text: &str);
+
+    /**
+     * @description The window a question from Windows itself (the administrator question) belongs to, as an
+     *   HWND; 0 when there is none (unattended).
+     */
+    fn owner(&self) -> isize {
+        0
+    }
 
     /** @description The finish screen. @returns whether to open the vault in Obsidian now */
     fn done(&self, finished: &Finished) -> bool;
@@ -292,12 +396,21 @@ impl Ui for Unattended {
     fn welcome(&self, offer: &Offer) -> Choice {
         self.log("confirm → OK", &offer.plain);
         self.log("folder", &shown(&offer.folder.display().to_string()));
-        Choice::SetUp
+        let trust = std::env::var_os("OXIDIAN_SETUP_TRUST_PLUGINS").is_some_and(|v| v == "1");
+        self.log("turn on the vault's plugins", if trust { "yes" } else { "no" });
+        Choice::SetUp { trust }
+    }
+
+    fn questions(&self, questions: &Questions) -> Result<Option<Answers>> {
+        let answers = unattended_answers(questions, |name| std::env::var(name).ok())?;
+        let names: Vec<String> = questions.folders.iter().map(|f| f.name.clone()).collect();
+        self.log("questions", &format!("person name asked: {}, folders: {names:?} → {answers:?}", questions.ask_person));
+        Ok(answers)
     }
 
     fn step(&self, step: Step, state: StepState) {
-        if state == StepState::Running {
-            self.log("progress", &format!("{step:?}"));
+        if state.is_running() {
+            self.log("progress", &format!("{step:?} ({state:?})"));
         }
     }
 
@@ -305,9 +418,13 @@ impl Ui for Unattended {
         &self.progress
     }
 
-    fn obsidian_is_open(&self, _wait: Duration) -> Option<bool> {
-        self.log("retry → Cancel", &format!("{CLOSE_OBSIDIAN}\n\n{CLOSE_OBSIDIAN_WHY}"));
-        Some(false)
+    fn obsidian_is_open(&self, updating: bool, _wait: Duration) -> CloseAnswer {
+        self.log("close Obsidian? → Cancel", &format!("{CLOSE_OBSIDIAN}\n\n{}", close_obsidian_why(updating)));
+        CloseAnswer::Cancel
+    }
+
+    fn obsidian_did_not_close(&self) {
+        self.log("warning", OBSIDIAN_DID_NOT_CLOSE);
     }
 
     fn note(&self, text: &str) {
@@ -315,7 +432,7 @@ impl Ui for Unattended {
     }
 
     fn done(&self, finished: &Finished) -> bool {
-        let kind = if finished.unlisted.is_some() { "warning" } else { "info" };
+        let kind = if finished.warns() { "warning" } else { "info" };
         self.log(kind, &finished.plain());
         true
     }
@@ -323,6 +440,35 @@ impl Ui for Unattended {
     fn failed(&self, message: &str) {
         self.log("error", message);
     }
+}
+
+/**
+ * @description Unattended answers from the environment, for tests: `OXIDIAN_SETUP_PERSON_NAME`,
+ *   `OXIDIAN_SETUP_DEVICE_NAME`, `OXIDIAN_SETUP_FOLDERS` (a JSON object of folder name → "keep" | "demand" |
+ *   "skip"; a folder not named is kept) and `OXIDIAN_SETUP_QUIET_DAYS`. With none of the first three set, None:
+ *   nothing is asked, so join.json stays as the server wrote it.
+ * @param var - reads one variable
+ * @throws when OXIDIAN_SETUP_FOLDERS or OXIDIAN_SETUP_QUIET_DAYS can't be read (a broken test, said loudly)
+ */
+fn unattended_answers(questions: &Questions, var: impl Fn(&str) -> Option<String>) -> Result<Option<Answers>> {
+    let (person, device, folders) = (var("OXIDIAN_SETUP_PERSON_NAME"), var("OXIDIAN_SETUP_DEVICE_NAME"), var("OXIDIAN_SETUP_FOLDERS"));
+    if person.is_none() && device.is_none() && folders.is_none() {
+        return Ok(None);
+    }
+    let chosen: std::collections::HashMap<String, String> = match folders {
+        Some(json) => serde_json::from_str(&json).map_err(|e| fail(format!("OXIDIAN_SETUP_FOLDERS isn't a JSON object of folder → mode: {e}")))?,
+        None => Default::default(),
+    };
+    let mut modes = Vec::new();
+    for folder in &questions.folders {
+        let word = chosen.get(&folder.name).map_or("keep", String::as_str);
+        modes.push(Mode::from_word(word).ok_or_else(|| fail(format!("OXIDIAN_SETUP_FOLDERS: {word:?} isn't keep, demand or skip")))?);
+    }
+    let quiet_days = match var("OXIDIAN_SETUP_QUIET_DAYS") {
+        Some(days) => days.parse().map_err(|_| fail(format!("OXIDIAN_SETUP_QUIET_DAYS: {days:?} isn't a number of days")))?,
+        None => QUIET_DAYS_DEFAULT,
+    };
+    Ok(Some(Answers { person_name: person, device_name: device.or_else(|| Some(questions.device_name.clone())), modes, quiet_days }))
 }
 
 /**
@@ -395,16 +541,67 @@ mod tests {
         let ui = Unattended::default();
         assert!(ui.link_text(false).is_ok());
         assert!(ui.link_text(true).unwrap_err().to_string().contains("No join link"));
-        assert_eq!(ui.obsidian_is_open(Duration::ZERO), Some(false));
+        assert_eq!(ui.obsidian_is_open(false, Duration::ZERO), CloseAnswer::Cancel);
+        assert_eq!(ui.obsidian_is_open(true, Duration::ZERO), CloseAnswer::Cancel, "an update never closes Obsidian unattended either");
     }
 
     #[test]
     fn the_finish_text_names_the_trust_choice_either_way() {
-        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None };
+        let mut finished = Finished { vault: "Family".into(), folder: PathBuf::from(r"C:\Docs\Family"), unlisted: None, old_obsidian: None, plugins_on: false, trust_failed: None, answers_lost: None };
         assert!(finished.plain().starts_with("\u{ab}Family\u{bb} is in this folder:\nC:\\Docs\\Family\n\n"));
         assert!(finished.plain().contains("\u{ab}Trust author and enable plugins\u{bb}"));
+        assert!(!finished.warns() && !finished.plain().contains("obsidian.md"));
         finished.unlisted = Some("access denied".into());
         assert!(finished.plain().contains("(access denied)") && finished.plain().contains("Open folder as vault"));
         assert!(finished.plain().contains(TRUST_CHOICE));
+        assert!(finished.warns());
+
+        finished.unlisted = None;
+        finished.old_obsidian = Some("Setup couldn't update Obsidian 1.7.6.".into());
+        let plain = finished.plain();
+        assert!(finished.warns());
+        assert!(plain.contains("Setup couldn't update Obsidian 1.7.6. If Oxidian can't join the vault, install the newest Obsidian from obsidian.md"), "{plain}");
+        assert!(plain.ends_with(TRUST_WHY), "the trust choice stays last: {plain}");
+
+        // The box was ticked and setup turned the plugins on: no word of Obsidian's question.
+        finished.old_obsidian = None;
+        finished.plugins_on = true;
+        let on = finished.plain();
+        assert!(!on.contains(TRUST_ASK) && !on.contains(TRUST_CHOICE) && !on.contains(TRUST_WHY), "{on}");
+        assert!(on.ends_with(PLUGINS_ON) && !finished.warns(), "{on}");
+
+        // Ticked, and it failed: Obsidian's question and what to choose in it, with why setup couldn't.
+        finished.plugins_on = false;
+        finished.trust_failed = Some("Obsidian's settings aren't in a shape setup knows, so it left them alone.".into());
+        let failed = finished.plain();
+        assert!(failed.contains("Setup couldn't turn on the vault's plugins itself, so Obsidian will ask. Obsidian's settings aren't"), "{failed}");
+        assert!(failed.ends_with(TRUST_WHY) && finished.warns(), "{failed}");
+
+        finished.trust_failed = None;
+        finished.answers_lost = Some("Couldn't write the join file.".into());
+        assert!(finished.warns() && finished.plain().contains("Oxidian asks your name again when it starts. Couldn't write the join file."));
+    }
+
+    fn asked(person: bool) -> Questions {
+        let folder = |name: &str| crate::join_choices::Folder { name: name.into(), files: 1, bytes: 0 };
+        Questions { vault: "Family".into(), ask_person: person, device_name: "BASIA-PC".into(), folders: vec![folder("Archive"), folder("Notes")] }
+    }
+
+    #[test]
+    fn unattended_asks_nothing_without_answers_and_reads_them_when_given() {
+        let none = |_: &str| None;
+        assert_eq!(unattended_answers(&asked(true), none).unwrap(), None, "no answers given: the step is skipped");
+
+        let env = |name: &str| match name {
+            "OXIDIAN_SETUP_PERSON_NAME" => Some("Basia".to_string()),
+            "OXIDIAN_SETUP_FOLDERS" => Some(r#"{"Archive":"skip"}"#.to_string()),
+            "OXIDIAN_SETUP_QUIET_DAYS" => Some("14".to_string()),
+            _ => None,
+        };
+        let answers = unattended_answers(&asked(true), env).unwrap().unwrap();
+        assert_eq!(answers, Answers { person_name: Some("Basia".into()), device_name: Some("BASIA-PC".into()), modes: vec![Mode::Skip, Mode::Keep], quiet_days: 14 });
+
+        let bad = |name: &str| (name == "OXIDIAN_SETUP_FOLDERS").then(|| r#"{"Archive":"later"}"#.to_string());
+        assert!(unattended_answers(&asked(false), bad).is_err(), "a mistyped mode fails the test run loudly");
     }
 }

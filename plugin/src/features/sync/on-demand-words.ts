@@ -8,7 +8,7 @@
 
 import { cssString } from './sharing/guards'
 
-/** The quiet-period choices in settings, in days (0: never). The engine takes 0 to 90. */
+/** The quiet-period choices in settings, in days (0: never). The engine takes 0 to `LIMITS.demandDaysMax`. */
 export const QUIET_DAY_CHOICES = [0, 1, 3, 7, 14, 30, 90] as const
 
 /** A quiet-period choice's label. */

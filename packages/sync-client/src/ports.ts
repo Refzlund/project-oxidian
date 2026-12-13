@@ -1,6 +1,7 @@
 /**
  * The engine talks only to these. The plugin passes Obsidian-backed ones; tests pass in-memory ones.
  */
+import type { DeviceModeSetting } from './device-modes';
 
 export interface Stat {
 	size: number;
@@ -30,7 +31,21 @@ export interface VaultFs {
 	removeEmptyFolders?(path: string): Promise<void>;
 }
 
-/** Per vault and person: the synced tree, note states, the log position. */
+/**
+ * @description The name of a device's own local store (`LocalStore`): one per PAIRING. A store kept somewhere shared
+ *   by several vault folders (a browser's IndexedDB is one per origin, and every Obsidian vault on a computer has
+ *   the same one) must never be found again by a later pairing: a stale file list would make the first scan of a
+ *   new, empty folder read every file as deleted. The device id is new at every join, so the name is too.
+ * @example localStoreName({ server: 'https://s', vault: 'family', personId: 'p1', deviceId: 'd9' }) → 'oxidian-sync/family/p1/d9'
+ */
+export function localStoreName(device: DeviceInfo): string {
+	return `oxidian-sync/${device.vault}/${device.personId}/${device.deviceId}`;
+}
+
+/**
+ * Per pairing (`localStoreName`: `oxidian-sync/<vault>/<person>/<device>`; pairings from before keep their shared
+ * `oxidian-sync/<vault>/<person>`): the synced tree, note states, the log position.
+ */
 export interface LocalStore {
 	get<T>(key: string): Promise<T | undefined>;
 	set(key: string, value: unknown): Promise<void>;
@@ -95,6 +110,21 @@ export interface Ports {
 	adoptConfig?: boolean;
 	/** How long an open note's edits are gathered before they go out (default `LIMITS.liveBatchMs`; tests use less). */
 	liveBatchMs?: number;
+	/**
+	 * What this device keeps, chosen before it joined (a ready vault's join file, from the setup program). Applied
+	 * as `setDeviceMode`/`setDemandDays` would, while `start` loads (before the socket opens and before any pass), so
+	 * a folder chosen `skip` never comes down and a `demand` folder's files arrive as placeholders. Give it at every
+	 * start (the plugin keeps it with the pairing): the store marks it applied for this device, after which it is
+	 * ignored and whatever the device chose since stays.
+	 */
+	joinChoices?: { folders?: DeviceModeSetting[]; quietDays?: number };
+	/**
+	 * A store this device shared with another device of its person (from before each pairing had its own), when the
+	 * engine's own store is new: this device's choices of what it keeps, and the records its disk proves, are
+	 * copied from it before anything else, so moving to its own store downloads nothing that is already here. It is
+	 * only read.
+	 */
+	adoptFrom?: LocalStore;
 	/** Display name and colour for cursors. */
 	presence?: { name: string; color: string };
 	/** For tests: chunk sizes. */
