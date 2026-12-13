@@ -42,7 +42,10 @@ export function localStoreName(device: DeviceInfo): string {
 	return `oxidian-sync/${device.vault}/${device.personId}/${device.deviceId}`;
 }
 
-/** Per vault and person: the synced tree, note states, the log position. */
+/**
+ * Per pairing (`localStoreName`: `oxidian-sync/<vault>/<person>/<device>`; pairings from before keep their shared
+ * `oxidian-sync/<vault>/<person>`): the synced tree, note states, the log position.
+ */
 export interface LocalStore {
 	get<T>(key: string): Promise<T | undefined>;
 	set(key: string, value: unknown): Promise<void>;
