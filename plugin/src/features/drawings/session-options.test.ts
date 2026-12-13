@@ -20,3 +20,10 @@ describe('new mind maps take their look from the settings', () => {
 		expect(drawingOptions(settings).mapDefaults).toEqual(out)
 	})
 })
+
+describe('the Comments setting', () => {
+	test('off, a drawing offers no Comment tool and no Shift+C (mutant: comments always offered)', () => {
+		expect(drawingOptions({ ...defaultSettings, comments: { ...defaultSettings.comments, enabled: false } }).comments).toBe(false)
+		expect(drawingOptions({ ...defaultSettings, comments: { ...defaultSettings.comments, enabled: true } }).comments).toBe(true)
+	})
+})

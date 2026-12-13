@@ -5,6 +5,7 @@ import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '
 import type { CommentsUI } from '../comments/index'
 import { anchoredThreads } from '../comments/anchored'
 import { pinFor, type PinSpot, type PlacedPin } from './comment-pins'
+import { ThreadUndo } from './thread-undo'
 import { newId } from './model'
 import type { DrawingCamera, DrawingComments, DrawingOverlay, DrawingSession } from './session.svelte'
 
@@ -20,9 +21,13 @@ import type { DrawingCamera, DrawingComments, DrawingOverlay, DrawingSession } f
 	→ KEY: the layer is fixed to the editor's box, so `layers.content` and `layers.pane` are the same div and
 	  `contentToPane` is the identity; an anchor is its pin's world point through the camera:
 	  `screen = world * zoom + (camera.x, camera.y)`.
+	→ KEY: the UI is attached under the path of the file shown, only once one is (a view attaches its layer
+	  before Obsidian has read its file), and attached again under the new path when the view shows another
+	  file or its file is renamed (`#follow`): the store knows a host by the path it had when it attached.
 	→ KEY: every write goes through the place's own save path (`CommentWriter`): the view's `#serial` queue,
 	  an embed's note, a block's note. A pin is added or taken away through the editor (`DrawingSession.pins`),
-	  so it is one undo step like any edit; the thread's lines are not in the editor's undo.
+	  so it is one undo step like any edit; the thread's lines are not in the editor's undo, but follow the pin
+	  of a thread made or deleted here through it (`travelled`, `thread-undo.ts`).
 */
 
 /** How a place that shows a drawing writes its comments (`DrawingView.writeComments`, the inline hosts). */
@@ -38,7 +43,10 @@ export interface CommentWriter {
 	 * @throws when the write is refused or fails; nothing of it is written then
 	 */
 	write(section: (text: string) => readonly Edit[], block?: () => void): Promise<void>
-	/** Calls `changed` whenever `text()` changed (an edit, a save, a change from elsewhere). Returns the unsubscribe. */
+	/**
+	 * Calls `changed` whenever `text()` changed (an edit, a save, a change from elsewhere), and when the file
+	 * holding the comments did (another one shown, or renamed: `DrawingCommentsDeps.path`). Returns the unsubscribe.
+	 */
 	onText(changed: () => void): () => void
 }
 
@@ -48,7 +56,7 @@ export interface DrawingCommentsDeps {
 	ui: CommentsUI
 	/** What the pane is remembered by: the view's leaf, or an embed's `Component`. */
 	owner: object
-	/** The file whose comments section holds the threads. */
+	/** The file whose comments section holds the threads; '' while none is shown (nothing is attached then). */
 	path(): string
 	writer: CommentWriter
 	/** The editor's session (made after the host it's given to, so asked for when needed). */
@@ -100,6 +108,8 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 	#deps: DrawingCommentsDeps
 	#layer: HTMLElement | null = null
 	#detach: (() => void) | null = null
+	/** The path the UI is attached under now (`#follow`), or null while it isn't. */
+	#attached: string | null = null
 	#stopText: (() => void) | null = null
 	#listeners = new Set<(what: 'text' | 'layout') => void>()
 	#pins: readonly PlacedPin[] = []
@@ -108,13 +118,20 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 	#open: string | null = null
 	/** "Place again" waiting for the Comment tool's next click. */
 	#picking: ((draft: Draft | null) => void) | null = null
+	/** The threads made or deleted here, whose lines follow their pins through undo and redo. */
+	#undo = new ThreadUndo()
+	/** The threads with a pin, as last viewed. */
+	#pinned = new Set<string>()
+	/** Threads whose pins an undo, a redo or this host's own write is taking away (seen in the next `view`). */
+	#expected = new Set<string>()
 
 	constructor(deps: DrawingCommentsDeps) {
 		this.#deps = deps
 	}
 
+	/** The path the store knows this host by while attached (`#follow`); the file's path now otherwise. */
 	get path(): string {
-		return this.#deps.path()
+		return this.#attached ?? this.#deps.path()
 	}
 
 	get layers(): { content: HTMLElement; pane: HTMLElement } {
@@ -126,13 +143,16 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 
 	mount(el: HTMLElement): void {
 		this.#layer = el
-		this.#stopText = this.#deps.writer.onText(() => this.#notify('text'))
-		this.#detach = this.#deps.ui.attach(this, this.#deps.owner)
+		this.#stopText = this.#deps.writer.onText(() => {
+			// (Before the text is heard: the store would read the new file's text into the old path's threads.)
+			this.#follow()
+			this.#notify('text')
+		})
+		this.#follow()
 	}
 
 	unmount(): void {
-		this.#detach?.()
-		this.#detach = null
+		this.#release()
 		this.#stopText?.()
 		this.#stopText = null
 		this.#picking?.(null)
@@ -143,6 +163,7 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 	// ── What the editor tells (`DrawingComments`) ──────────────────────────────
 
 	view(pins: readonly PlacedPin[], camera: DrawingCamera): void {
+		this.#followPins(pins)
 		this.#pins = pins
 		this.#camera = camera
 		this.#notify('layout')
@@ -190,6 +211,16 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 			return
 		}
 		this.#writeOrReport(this.#deps.writer.write((text) => copiedSectionEdits(text, source, copy.threads, copy.kept)), "Couldn't copy the comments of what was pasted")
+	}
+
+	travelled(gone: readonly string[], back: readonly string[]): void {
+		for (const thread of gone) this.#expected.add(thread)
+		if (!this.#undo.follows([...gone, ...back])) return
+		// (Refused by the note or the build gate: the thread is left detached, as a pin deleted alone leaves it.)
+		if (this.#deps.writer.cannotWrite() ?? this.#deps.ui.gate(this.path)) return
+		const undo = this.#undo
+		if (gone.length) this.#writeOrReport(this.#deps.writer.write((text) => undo.takeAway(text, gone)), "Couldn't take away the undone comment's thread")
+		if (back.length) this.#writeOrReport(this.#deps.writer.write((text) => undo.putBack(text, back)), "Couldn't bring back the comment's thread")
 	}
 
 	// ── The comments host (`CommentHost`) ───────────────────────────────────────
@@ -250,8 +281,23 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 		const anchor = change.anchor
 		const pins = anchor ? this.#deps.session().pins : null
 		if (anchor && !pins) throw new Error('Open the drawing for editing to place comments in it')
-		const block = anchor && pins ? () => (anchor.kind === 'add' ? pins.add(pinFor(spotOf(anchor.draft), anchor.thread, this.#makeId())) : pins.remove(anchor.thread)) : undefined
-		await this.#deps.writer.write(change.section, block)
+		const block =
+			anchor && pins
+				? () => {
+						if (anchor.kind === 'add') return pins.add(pinFor(spotOf(anchor.draft), anchor.thread, this.#makeId()))
+						// (Its own taking away: the thread's lines still follow the pin, `#followPins`.)
+						this.#expected.add(anchor.thread)
+						pins.remove(anchor.thread)
+					}
+				: undefined
+		// (The text the edits were worked out against: what a deleted thread's lines were.)
+		let before = ''
+		const section = (text: string) => {
+			before = text
+			return change.section(text)
+		}
+		await this.#deps.writer.write(section, block)
+		if (anchor) this.#undo.wrote(anchor, before)
 	}
 
 	emphasize(thread: string | null, how: 'hover' | 'open'): void {
@@ -270,6 +316,40 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 	// ── Inside ───────────────────────────────────────────────────────────────────
 
 	#makeId = () => this.#deps.makeId?.() ?? newId()
+
+	/**
+	 * Pins gone since the last view that no undo, redo or own write was taking away (a pin deleted alone, gone
+	 * with its shape, cut): their threads stay detached from now on, whatever undo does (`ThreadUndo.release`).
+	 */
+	#followPins(pins: readonly PlacedPin[]): void {
+		const now = new Set(pins.map((pin) => pin.thread))
+		const released = [...this.#pinned].filter((thread) => !now.has(thread) && !this.#expected.has(thread))
+		if (released.length) this.#undo.release(released)
+		this.#pinned = now
+		// (Seen now, or overtaken by later changes: either way nothing is still on its way.)
+		this.#expected.clear()
+	}
+
+	/**
+	 * Keeps the UI attached under the path of the file shown now: attached once there is one, and detached
+	 * and attached again when it changes (another file in the view, or a rename).
+	 */
+	#follow(): void {
+		const path = this.#deps.path()
+		if (!this.#layer || path === this.#attached) return
+		// (Detached under the path it was attached by, which `path` still answers until it's let go.)
+		this.#release()
+		if (!path) return
+		this.#attached = path
+		this.#detach = this.#deps.ui.attach(this, this.#deps.owner)
+	}
+
+	/** Detaches the UI, if attached. */
+	#release(): void {
+		this.#detach?.()
+		this.#detach = null
+		this.#attached = null
+	}
 
 	#notify(what: 'text' | 'layout'): void {
 		for (const listener of [...this.#listeners]) listener(what)

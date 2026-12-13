@@ -188,6 +188,8 @@ export class SheetView extends TextFileView {
 		if (file === this.file) {
 			this.#session.file = file.path
 			this.#session.path = file.path
+			// Its comments are the renamed note's (`comment-host.ts`).
+			this.#comments?.textChanged()
 		}
 	}
 
@@ -196,6 +198,7 @@ export class SheetView extends TextFileView {
 		this.#dirty = false
 		this.#session.file = null
 		this.#session.path = null
+		this.#comments?.textChanged()
 	}
 
 	async save(clear?: boolean) {
@@ -257,16 +260,18 @@ export class SheetView extends TextFileView {
 			ui,
 			session: this.#session,
 			layers: { content, pane },
-			path: () => this.file?.path ?? '',
+			// The note shown (none before Obsidian has read it, or after it is let go), following renames.
+			path: () => this.#session.path ?? '',
 			text: () => this.data ?? '',
 			cannotWrite: () => this.#commentsRefusal(),
-			write: (change) => this.writeComments(change)
+			write: (change) => this.writeComments(change),
+			notify: (message) => new Notice(`Oxidian: ${message}`)
 		})
 		this.#comments = comments
 		this.#session.host.comments = comments
-		const detach = ui.attach(comments, this.leaf)
+		const stop = comments.showIn(this.leaf)
 		this.#detachComments = () => {
-			detach()
+			stop()
 			pane.remove()
 			this.#session.host.comments = undefined
 			this.#comments = null

@@ -1,5 +1,8 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { join } from 'node:path'
 import type { TFile } from 'obsidian'
+import { compileRunes } from '../../testing/rune-modules'
+import type { CommentsStore as Store } from '../comments/store.svelte'
 import { defaultSettings } from '../../settings/settings'
 import { drawingBlock, readDrawingNote, type ParsedDrawing } from './format'
 import type { DrawingElement } from './model'
@@ -376,5 +379,71 @@ describe('a note ending inside an unclosed code block', () => {
 		expect(view.cannotWriteComments()).toContain('code block')
 		await expect(view.writeComments(appending(thread('k3a9x2m1')))).rejects.toThrow('code block')
 		expect(writes).toEqual([])
+	})
+})
+
+/*
+	The comments store keys a host by its path when it attaches (`CommentsStore.attach`), and Obsidian opens a
+	view (and the editor mounts its overlay) before it reads the note into it: these use the REAL store, so a
+	host attached under '' (or under the old name after a rename) shows and saves nothing.
+*/
+
+const runes = await compileRunes(join(import.meta.dir, '../comments'), ['store'])
+const { CommentsStore } = await runes.load<{ CommentsStore: typeof Store }>('store')
+afterAll(() => runes.remove())
+
+/** A drawing view whose overlay is mounted when Obsidian opens it (before its note is read), over the real store. */
+async function openWithStore(notes: Record<string, string>, name: string) {
+	const store = new CommentsStore({ author: () => ({ by: 'a', name: 'a' }), gate: () => null })
+	const attached: string[] = []
+	const ui = {
+		attach: (host: { path: string }) => {
+			attached.push(host.path)
+			return store.attach(host as never)
+		},
+		gate: () => null
+	}
+	const vault = fakeApp(notes)
+	const settings = { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }
+	const plugin = { settings: { data: settings, onChange: () => () => {} }, comments: ui }
+	const view = new DrawingView({ app: vault.app } as never, plugin as never, {} as never, { openAsMarkdown() {} }) as InstanceType<typeof DrawingView> & LoadsFiles
+	await view.onOpen()
+	vault.watch(view)
+	const host = SessionStandIn.last!.host as { overlay: { mount(el: unknown): void; unmount(): void } }
+	// (What `mountDrawing` does in `onOpen`: the editor mounts, and gives the host its layer.)
+	host.overlay.mount({ clientWidth: 100, clientHeight: 100 })
+	await view.loadFile(vault.file(name))
+	/** The ids of the threads the store holds for `path`, or null when it holds nothing there. */
+	const threadsAt = (path: string) => store.fileFor(path)?.threads.map((t) => t.id) ?? null
+	return { vault, view, host, store, attached, threadsAt }
+}
+
+describe('the comments of the note shown (mutant: the host attached under the path it had when the overlay mounted)', () => {
+	test('a pin’s thread is found under the note’s path once it is read, and nothing is kept under no path', async () => {
+		const { threadsAt, attached } = await openWithStore({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		expect(threadsAt('Sketch.md')).toEqual(['k3a9x2m1'])
+		expect(threadsAt('')).toBeNull()
+		expect(attached).toEqual(['Sketch.md'])
+	})
+
+	test('renamed, its threads follow it to the new path', async () => {
+		const { vault, view, threadsAt } = await openWithStore({ Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))) }, 'Sketch')
+		const file = vault.file('Sketch') as unknown as { path: string; basename: string }
+		file.path = 'Plans/Sketch 2.md'
+		file.basename = 'Sketch 2'
+		await view.onRename(file as never)
+		expect(threadsAt('Plans/Sketch 2.md')).toEqual(['k3a9x2m1'])
+		expect(threadsAt('Sketch.md')).toBeNull()
+	})
+
+	test('another note opened in the same tab shows its own threads, and the first note’s are let go untouched', async () => {
+		const notes = { Sketch: noteText([rect, pin], comments(thread('k3a9x2m1'))), Other: noteText([rect], comments(thread('q7w8e9r0'))) }
+		const { vault, view, store, threadsAt } = await openWithStore(notes, 'Sketch')
+		const first = store.fileFor('Sketch.md')!
+		await view.loadFile(vault.file('Other'))
+		expect(threadsAt('Other.md')).toEqual(['q7w8e9r0'])
+		expect(threadsAt('Sketch.md')).toBeNull()
+		// (Never fed the other note's text while it was still attached under the first one's path.)
+		expect(first.threads.map((t) => t.id)).toEqual(['k3a9x2m1'])
 	})
 })

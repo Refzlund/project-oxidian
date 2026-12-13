@@ -147,7 +147,7 @@ export function cellMenu(session: SheetSession, clipboard: ClipboardAccess, spot
 	item('Paste transposed', 'lucide-arrow-down-up', () => void pasteTransposedFromClipboard(session, clipboard), 'clipboard')
 	item('Paint format', 'lucide-paintbrush-vertical', () => toggleFormatPainter(session, false, true), 'clipboard')
 
-	const comments = session.host.comments
+	const comments = session.commenting
 	if (comments && spot) {
 		const inCell = spot.inCell
 		if (inCell) item('Comment', 'lucide-message-square-plus', () => comments.commentAt(spot.at, inCell), 'comment')

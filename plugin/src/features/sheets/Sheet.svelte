@@ -78,8 +78,8 @@
 			<button type="button" class="clickable-icon" aria-label="Redo (Ctrl/Cmd+Y)" disabled={!canRedo} onmousedown={(e) => e.preventDefault()} onclick={() => session.redo()} {@attach icon('lucide-redo-2')}></button>
 		</div>
 		<FormulaBar {input} />
-		{#if session.host.comments}
-			{@const comments = session.host.comments}
+		{#if session.commenting}
+			{@const comments = session.commenting}
 			<div class="oxidian-sheet-bar" role="toolbar" aria-labelledby={`${uid}-comments`}>
 				<button
 					type="button"
@@ -93,7 +93,7 @@
 				<button
 					type="button"
 					class={['clickable-icon', { 'is-active': comments.shown() }]}
-					aria-label="Show comments (Shift+C)"
+					aria-label="Show comments"
 					aria-pressed={comments.shown()}
 					onmousedown={(e) => e.preventDefault()}
 					onclick={() => comments.toggle()}

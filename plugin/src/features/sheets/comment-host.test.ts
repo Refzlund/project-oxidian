@@ -5,7 +5,7 @@
 */
 
 import { describe, expect, test } from 'bun:test'
-import { applyEdits, readLines } from '@oxidian/comments/section'
+import { appendLines, applyEdits, readLines, removeLines } from '@oxidian/comments/section'
 import { parseRange, type CellPosition, type CellRange } from './address'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -22,7 +22,7 @@ const section = (thread: string) =>
 	].join('\n')
 
 /** A host over a stand-in grid and view; `widths` are the columns' widths (default 100). */
-function setUp(options: { comments?: Record<string, CellComment[]>; text?: string; refusal?: string | null; gate?: string | null } = {}) {
+function setUp(options: { comments?: Record<string, CellComment[]>; text?: string; refusal?: string | null; gate?: string | null; failWrites?: boolean } = {}) {
 	const widths: Record<number, number> = {}
 	const merges: CellRange[] = []
 	const width = (c: number) => widths[c] ?? 100
@@ -51,7 +51,7 @@ function setUp(options: { comments?: Record<string, CellComment[]>; text?: strin
 		shown: () => true,
 		gate: () => options.gate ?? null
 	}
-	const note = { text: options.text ?? '', writes: [] as SheetCommentWrite[] }
+	const note = { text: options.text ?? '', writes: [] as SheetCommentWrite[], notices: [] as string[] }
 	const later: (() => void)[] = []
 	let ids = 0
 	const host = new SheetComments({
@@ -62,10 +62,12 @@ function setUp(options: { comments?: Record<string, CellComment[]>; text?: strin
 		text: () => note.text,
 		cannotWrite: () => options.refusal ?? null,
 		write: async (change) => {
+			if (options.failWrites) throw new Error('the disk is full')
 			note.writes.push(change)
 			if (change.cells) session.spreadsheet = change.cells(session.spreadsheet)
 			note.text = applyEdits(note.text, change.section(note.text))
 		},
+		notify: (message) => void note.notices.push(message),
 		makeId: () => `n${String(++ids).padStart(7, '0')}`,
 		later: (task) => void later.push(task)
 	})
@@ -180,6 +182,21 @@ describe('copying threads for pasted cells (mutant: lines not written, written p
 		expect(setUp({ text: section('t0000001'), refusal: 'unclosed' }).host.copyThread('t0000001')).toBeNull()
 		expect(setUp({ text: section('t0000001'), gate: 'Waiting for 1 device to update' }).host.copyThread('t0000001')).toBeNull()
 	})
+
+	test('lines that fail to save: the user is told, not only the console (mutant: the failure only logged)', async () => {
+		const { host, note, runLater } = setUp({ text: section('t0000001'), failWrites: true })
+		const error = console.error
+		console.error = () => {}
+		try {
+			expect(host.copyThread('t0000001')).not.toBeNull()
+			await runLater()
+		} finally {
+			console.error = error
+		}
+		expect(note.notices).toHaveLength(1)
+		expect(note.notices[0]).toContain("Couldn't copy the comments")
+		expect(note.notices[0]).toContain('the disk is full')
+	})
 })
 
 describe('revealing a thread', () => {
@@ -190,5 +207,93 @@ describe('revealing a thread', () => {
 		expect(session.sheetId).toBe('s2')
 		expect(grid.revealed).toEqual([{ row: 3, col: 2 }])
 		expect(await host.reveal('nowhere1')).toBe(false)
+	})
+})
+
+/*
+	The layers take no presses themselves (happy-dom never hit-tests, so the rules are read from `styles.css`):
+	the cards' layer covers the whole sheet view or block, above the cells and the in-place pencil.
+*/
+describe('the comment layers let presses through to the sheet (mutant: a layer over the sheet taking every press)', () => {
+	/** The declarations of the rule whose selector is exactly `selector`, whitespace folded. */
+	async function rule(selector: string): Promise<string> {
+		const css = (await Bun.file(new URL('../../../styles.css', import.meta.url)).text()).replace(/\s+/g, ' ')
+		const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+		const found = new RegExp(`(?:^|[}/] )${escaped} \\{([^}]*)\\}`).exec(css)
+		if (!found) throw new Error(`no rule for ${selector}`)
+		return found[1]
+	}
+
+	test('the cards’ layer over the view and blocks takes no presses; the pop-overs take their own', async () => {
+		expect(await rule('.oxidian-sheet-comments-pane')).toContain('pointer-events: none;')
+		expect(await rule('.oxidian-comments-popover')).toContain('pointer-events: auto;')
+	})
+
+	test('the pins’ layer over the cells takes no presses; its pins and cell triangles do', async () => {
+		expect(await rule('.oxidian-sheet-comment-layer')).toContain('pointer-events: none;')
+		expect(await rule('.oxidian-sheet-comment-layer .oxidian-comments-pin')).toContain('pointer-events: auto;')
+	})
+
+	test('a drawing’s overlay is the same: no presses on the layer, its pins take their own', async () => {
+		expect(await rule('.oxidian-drawing-overlay')).toContain('pointer-events: none;')
+		expect(await rule('.oxidian-drawing-overlay .oxidian-comments-pin')).toContain('pointer-events: auto;')
+	})
+})
+
+/*
+	A thread's lines follow its anchor through the sheet's own undo and redo (`drawings/thread-undo.ts`): the
+	session tells `travelled` after an undo or redo, and `anchorsTaken` after an edit taking anchors away.
+*/
+describe('undo and redo of a thread made or deleted here (mutant: only the cell’s anchor is undone)', () => {
+	const draftOn = (cell: string) => ({ at: { x: 0, y: 0 }, spot: { sheet: 's1', cell } })
+	/** The ids of the lines in the note. */
+	const ids = (text: string) => readLines(text).map((line) => line.id)
+	/** The lines of a new thread `t0000002` by `p1`. */
+	const newThread = (text: string) => [appendLines(text, readLines(section('t0000002')))]
+
+	/** A host whose note holds `t0000001`, with `t0000002` just started on B2 here. */
+	async function started() {
+		const made = setUp({ text: `Note\n\n${section('t0000001')}\n` })
+		await made.host.write({ section: newThread, anchor: { kind: 'add', thread: 't0000002', draft: draftOn('B2') }, undoable: true })
+		return made
+	}
+
+	test('undoing a new comment takes its lines away too; redoing it puts them back', async () => {
+		const { host, note } = await started()
+		expect(host.following).toBe(true)
+		host.travelled(['t0000002'], [])
+		await Bun.sleep(0)
+		expect(ids(note.text)).toEqual(['t0000001', 'm0000001'])
+		host.travelled([], ['t0000002'])
+		await Bun.sleep(0)
+		expect(ids(note.text)).toEqual(['t0000001', 'm0000001', 't0000002', 'm0000002'])
+	})
+
+	test('one someone else replied to stays, detached, with their reply', async () => {
+		const { host, note } = await started()
+		const theirs = { type: 'message' as const, id: 'mtheirs1', thread: 't0000002', by: 'p2', name: 'Bo', at: '2026-12-01T10:05:00Z', text: 'Mine too' }
+		note.text = applyEdits(note.text, [appendLines(note.text, [theirs])])
+		host.travelled(['t0000002'], [])
+		await Bun.sleep(0)
+		expect(ids(note.text)).toEqual(['t0000001', 'm0000001', 't0000002', 'm0000002', 'mtheirs1'])
+	})
+
+	test('undoing Delete thread brings its messages back with its anchor', async () => {
+		const { host, note } = setUp({ text: `Note\n\n${section('t0000001')}\n`, comments: { B2: [{ thread: 't0000001' }] } })
+		await host.write({ section: (text) => removeLines(text, ['t0000001', 'm0000001']), anchor: { kind: 'remove', thread: 't0000001' }, undoable: true })
+		expect(ids(note.text)).toEqual([])
+		host.travelled([], ['t0000001'])
+		await Bun.sleep(0)
+		expect(ids(note.text)).toEqual(['t0000001', 'm0000001'])
+	})
+
+	test('an anchor taken away by an edit (its cell cleared) leaves the thread to undo alone', async () => {
+		const { host, note } = await started()
+		host.anchorsTaken(['t0000002'])
+		host.travelled([], ['t0000002'])
+		host.travelled(['t0000002'], [])
+		await Bun.sleep(0)
+		expect(ids(note.text)).toEqual(['t0000001', 'm0000001', 't0000002', 'm0000002'])
+		expect(host.following).toBe(false)
 	})
 })

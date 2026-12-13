@@ -161,6 +161,11 @@ export interface DrawingComments {
 	 * `lines`: where the old threads' lines come from (the clipboard's), or this file's own when absent.
 	 */
 	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void
+	/**
+	 * An undo or redo is taking away the pins of the threads `gone` and bringing back those of `back` (called
+	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
+	 */
+	travelled(gone: readonly string[], back: readonly string[]): void
 }
 
 /** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */
@@ -248,6 +253,8 @@ export interface DrawingOptions {
 	textStyles: boolean
 	/** What new mind maps start with (the settings' mind map defaults). */
 	mapDefaults: MapDefaults
+	/** The Comments setting: off, no Comment tool, no Shift+C (and the comments UI draws no pins). */
+	comments: boolean
 }
 
 /** The drawing options from the plugin's settings. */
@@ -255,9 +262,11 @@ export function drawingOptions(data: {
 	drawings: Pick<DrawingsSettings, 'grid' | 'gridSize' | 'palmRejection' | 'shapeSnap'> & Partial<DrawingsSettings>
 	wysiwyg: { formatBarHover: boolean; formatBarActive: boolean }
 	textStyles: { enabled: boolean }
+	comments?: { enabled: boolean }
 }): DrawingOptions {
 	const { grid, gridSize, palmRejection, shapeSnap } = data.drawings
-	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings) }
+	const comments = data.comments?.enabled ?? true
+	return { grid, gridSize, palmRejection, shapeSnap, menusOnHover: data.wysiwyg.formatBarHover, showActiveStyle: data.wysiwyg.formatBarActive, textStyles: data.textStyles.enabled, mapDefaults: mapDefaultsOf(data.drawings), comments }
 }
 
 /** New mind maps' look and one-colour colour from the drawing settings; the built-in ones for anything unset. */
@@ -330,7 +339,7 @@ export class DrawingSession {
 	pendingFrame: string | null = $state(null)
 	/** Sync needs attention (offline, paused, files left out): shown at the top of the drawing view. */
 	syncNotice: SyncNotice | null = $state.raw(null)
-	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults })
+	options: DrawingOptions = $state({ grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true })
 
 	/**
 	 * Set by the editor: handles a shortcut Obsidian would otherwise take (Ctrl+D deletes a paragraph,

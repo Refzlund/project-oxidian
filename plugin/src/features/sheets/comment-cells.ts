@@ -91,6 +91,18 @@ export function anchorsOn(cells: readonly CellData[], sheetId: string, rectOf: (
 	})
 }
 
+/**
+ * @description The threads whose anchors a change (an undo or redo) took off every cell, and those it put back.
+ * @param before - the spreadsheet before the change
+ * @param after - the spreadsheet after it
+ */
+export function cellThreadsMoved(before: Spreadsheet, after: Spreadsheet): { gone: string[]; back: string[] } {
+	const threadsOf = (spreadsheet: Spreadsheet) => new Set(spreadsheet.cells.flatMap((cell) => cell.comments?.map((comment) => comment.thread) ?? []))
+	const was = threadsOf(before)
+	const now = threadsOf(after)
+	return { gone: [...was].filter((thread) => !now.has(thread)), back: [...now].filter((thread) => !was.has(thread)) }
+}
+
 /** The cell holding a thread's anchor, on any tab, or null. */
 export function cellOfThread(spreadsheet: Spreadsheet, thread: string): { sheet: string; at: CellPosition } | null {
 	for (const cell of spreadsheet.cells) {

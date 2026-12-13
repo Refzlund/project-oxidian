@@ -205,3 +205,80 @@ describe('a drawing as a comments host', () => {
 		expect(await host.reveal('missing')).toBe(false)
 	})
 })
+
+/*
+	A thread's lines follow its pin through the drawing's own undo and redo (`thread-undo.ts`): the editor tells
+	`travelled` just before an undo or redo changes the pins, and `view` once they have changed.
+*/
+describe('undo and redo of a thread made or deleted here (mutant: only the pin is undone)', () => {
+	const author = (by: string) => ({ by, name: by === 'a' ? 'Ann' : 'Bo' })
+	const reply = (id: string, of: string, by: string): CommentLine => ({ id, type: 'message', thread: of, by, name: author(by).name, at: '2026-01-01T00:02:00.000Z', text: 'Reply' })
+	const newThread = { section: (text: string) => [{ from: text.indexOf('-->'), to: text.indexOf('-->'), insert: `${serializeLine(thread('newthrd1'))}\n${serializeLine(message('mnew0001', 'newthrd1'))}\n` }] }
+	const draft = { at: { x: 0, y: 0 }, spot: { x: 1, y: 1 } }
+	const pinOf = (t: string) => ({ id: `p${t}`, thread: t, world: { x: 0, y: 0 } })
+	const camera = { x: 0, y: 0, zoom: 1 }
+	/** The ids of the threads with lines in the text. */
+	const threadsIn = (text: string) => readLines(text).flatMap((line) => (line.type === 'thread' ? [line.id] : []))
+
+	/** A host with a thread `newthrd1` just started here (its pin shown). */
+	async function started() {
+		const made = setup()
+		await made.host.write({ ...newThread, anchor: { kind: 'add', thread: 'newthrd1', draft }, undoable: true })
+		made.host.view([pinOf('t1aaaaaa'), pinOf('newthrd1')], camera)
+		return made
+	}
+
+	test('undoing a new comment takes its lines away too; redoing it puts them back', async () => {
+		const { host, state } = await started()
+		host.travelled(['newthrd1'], [])
+		host.view([pinOf('t1aaaaaa')], camera)
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa'])
+		host.travelled([], ['newthrd1'])
+		host.view([pinOf('t1aaaaaa'), pinOf('newthrd1')], camera)
+		await Bun.sleep(0)
+		expect(readLines(state.text).map((line) => line.id)).toEqual(['t1aaaaaa', 'm1aaaaaa', 'newthrd1', 'mnew0001'])
+	})
+
+	test('one someone else replied to stays, detached, with their reply', async () => {
+		const { host, state } = await started()
+		state.text = applyEdits(state.text, [{ from: state.text.indexOf('-->'), to: state.text.indexOf('-->'), insert: `${serializeLine(reply('mtheirs1', 'newthrd1', 'b'))}\n` }])
+		host.travelled(['newthrd1'], [])
+		await Bun.sleep(0)
+		expect(readLines(state.text).map((line) => line.id)).toContain('mtheirs1')
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa', 'newthrd1'])
+	})
+
+	test('undoing Delete thread brings its messages back with its pin, never a pin with no thread', async () => {
+		const { host, state } = setup()
+		host.view([pinOf('t1aaaaaa')], camera)
+		await host.write({ section: (text) => [{ from: text.indexOf('{"id":"t1aaaaaa"'), to: text.indexOf('-->'), insert: '' }], anchor: { kind: 'remove', thread: 't1aaaaaa' }, undoable: true })
+		host.view([], camera)
+		expect(threadsIn(state.text)).toEqual([])
+		host.travelled([], ['t1aaaaaa'])
+		host.view([pinOf('t1aaaaaa')], camera)
+		await Bun.sleep(0)
+		expect(readLines(state.text).map((line) => line.id)).toEqual(['t1aaaaaa', 'm1aaaaaa'])
+	})
+
+	test('a pin taken away by anything else (deleted alone, gone with its shape) leaves the thread to undo alone', async () => {
+		const { host, state } = await started()
+		// Deleted alone: no undo or redo was taking it away.
+		host.view([pinOf('t1aaaaaa')], camera)
+		host.travelled([], ['newthrd1'])
+		host.view([pinOf('t1aaaaaa'), pinOf('newthrd1')], camera)
+		host.travelled(['newthrd1'], [])
+		host.view([pinOf('t1aaaaaa')], camera)
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa', 'newthrd1'])
+	})
+
+	test('a thread placed again (its lines were there) is never taken away by an undo', async () => {
+		const { host, state } = setup()
+		await host.write({ section: () => [], anchor: { kind: 'add', thread: 't1aaaaaa', draft }, undoable: true })
+		host.view([pinOf('t1aaaaaa')], camera)
+		host.travelled(['t1aaaaaa'], [])
+		await Bun.sleep(0)
+		expect(threadsIn(state.text)).toEqual(['t1aaaaaa'])
+	})
+})

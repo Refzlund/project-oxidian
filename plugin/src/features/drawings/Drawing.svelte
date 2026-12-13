@@ -50,7 +50,7 @@
 		type AttachTargets
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, type MarkdownLinks } from './clipboard'
-	import { followTargets, movedPin, pinFor, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
+	import { followTargets, movedPin, pinFor, pinsOn, pinSpotAt, pinThreadsMoved, placePins, type PinSpot } from './comment-pins'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import type { ParsedDrawing } from './format'
@@ -213,12 +213,14 @@
 		if (keys.length) console.error(`[Oxidian] Drawing: host tool keys taken by the editor's tools (or each other): ${keys.join(', ')}`)
 		return all.filter((t) => !taken.includes(t.id))
 	})()
-	/** The tools the host leaves out; the Comment tool too where the host shows no comments (`DrawingHost.comments`). */
-	const hiddenTools: readonly string[] = [...(host.hiddenTools ?? []), ...(host.comments ? [] : ['comment'])]
+	/** Whether comments are offered: the host shows them (`DrawingHost.comments`) and the Comments setting is on. */
+	const commenting = $derived(!!host.comments && session.options.comments)
+	/** The tools the host leaves out; the Comment tool too where comments aren't offered (`commenting`). */
+	const hiddenTools: readonly string[] = $derived([...(host.hiddenTools ?? []), ...(commenting ? [] : ['comment'])])
 	const hostToolById = new Map(hostTools.map((t) => [t.id, t]))
 	const toolById = new Map<string, ToolInfo>([...tools.map((t): [string, ToolInfo] => [t.id, t]), ...hostTools.map((t): [string, ToolInfo] => [t.id, { id: t.id, icon: t.icon, label: t.label, key: t.key?.toLowerCase() }])])
 	/** The bottom bar (`toolbarWith`). */
-	const toolbar = toolbarWith(hostTools, hiddenTools)
+	const toolbar = $derived(toolbarWith(hostTools, hiddenTools))
 	let toolMenu: { group: string; left: number; bottom: number } | null = $state(null)
 	/** The arrow that opened the pop-up: focus goes back to it when the pop-up closes with Escape. */
 	let toolMenuOpener: HTMLElement | null = null
@@ -493,16 +495,26 @@
 		if (!previous) return
 		// (The chart editor's next change is a step of its own.)
 		chartEditRemembered = false
+		pinsTravelled(elements, previous)
 		elements = previous
 		historyVersion++
 		selected = new Set([...selected].filter((id) => previous.some((el) => el.id === id)))
 		save()
 	}
 
+	/** Tells the host's comments which pins an undo or redo takes away and brings back: their threads' lines follow. */
+	function pinsTravelled(before: DrawingElement[], after: DrawingElement[]) {
+		const comments = host.comments
+		if (!comments) return
+		const { gone, back } = pinThreadsMoved(before, after)
+		if (gone.length || back.length) comments.travelled(gone, back)
+	}
+
 	function redo() {
 		const next = history.redo(elements)
 		if (!next) return
 		chartEditRemembered = false
+		pinsTravelled(elements, next)
 		elements = next
 		historyVersion++
 		save()
@@ -3006,7 +3018,7 @@
 			const before = elements
 			const ids = movingIds(elements, selected)
 			commit(moveBy(before, ids, dx, dy).map((el, i) => (ids.has(el.id) ? keepBound(before[i], el) : el)))
-		} else if (!mod && !e.altKey && e.shiftKey && key === 'c' && host.comments) {
+		} else if (!mod && !e.altKey && e.shiftKey && key === 'c' && commenting && host.comments) {
 			// Shift+C hides or shows comments in this pane, as in Figma (C alone is the Chart tool).
 			e.preventDefault()
 			host.comments.toggle()
