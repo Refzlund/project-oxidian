@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { corpusFile } from '../testing/corpus'
-import { openForWrite } from '../write/load'
+import { openForWrite } from './load'
 import { md5, passwordRole, rc4, unlockingWith } from './password-role'
 
 type Algorithm = 'AES-256' | 'AES-128' | 'RC4-128' | 'RC4-40'

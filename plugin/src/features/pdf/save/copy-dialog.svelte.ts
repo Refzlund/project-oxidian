@@ -1,8 +1,9 @@
 import { Notice } from 'obsidian'
 import type { CopyInclude } from '../write/copy'
 import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
-import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, type CopyChoices, type CopyKind } from './copy-choices'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, type CopyChoices, type CopyKind } from './copy-choices'
 import { copyRuntime } from './copy-deps'
+import { sortPasswords } from './copy-passwords'
 import type { SaveContext } from './save-context'
 
 /*
@@ -83,6 +84,8 @@ export class CopyDialogModel {
 				}
 			}
 			this.protection = { encrypted: encryption.encrypted, needsOpenPassword, printingRefused: encryption.permissions?.printing === false }
+			// The view's password may be the owner password: the fields show each where it belongs.
+			if (encryption.encrypted) this.choices.password = await sortPasswords(this.#bytes, this.choices.password)
 			this.phase = 'asking'
 		} catch (error) {
 			this.#fail(error)
@@ -99,7 +102,8 @@ export class CopyDialogModel {
 	get blocked(): string | null {
 		if (this.phase !== 'asking' || !this.#bytes) return 'Reading the PDF…'
 		if (this.kind !== 'print' && !cleanFileName(this.choices.fileName)) return 'Give the copy a file name.'
-		if (this.protection.needsOpenPassword && !this.choices.password.open) return 'Type the PDF’s password.'
+		const password = passwordProblem(this.kind, this.protection.needsOpenPassword, this.choices.password)
+		if (password) return password
 		if (this.kind === 'redacted' && !this.marks) return 'Nothing is marked for redaction.'
 		if (this.kind === 'print' && this.protection.printingRefused && !this.choices.password.owner) return 'This PDF’s owner doesn’t allow printing it; its owner password lifts that.'
 		return null
@@ -113,6 +117,16 @@ export class CopyDialogModel {
 		this.error = null
 		const { app, store, pdfFile } = this.ctx
 		try {
+			if (this.protection.encrypted) {
+				// What was typed may be the other password than its field says: sorted, and asked again if need be.
+				this.choices.password = await sortPasswords(bytes, this.choices.password)
+				const problem = passwordProblem(this.kind, this.protection.needsOpenPassword, this.choices.password)
+				if (problem) {
+					this.error = problem
+					this.phase = 'asking'
+					return
+				}
+			}
 			await this.#checkOwnerPassword(bytes)
 			await store.flush()
 			const options = copyOptions(this.kind, this.choices, this.protection.encrypted, this.ctx.comments?.())

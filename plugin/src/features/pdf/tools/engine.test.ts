@@ -4,7 +4,7 @@ import { readEncryption } from '../write/load'
 import { pageText, readWithPdfjs, testReencoder } from '../write/pdfjs-in-tests'
 import * as engine from './engine'
 import { checkInPlace, limitsOutcome } from './in-place'
-import { passwordRole } from './password-role'
+import { passwordRole } from '../write/password-role'
 
 /** Pages a PDF.js reader sees, opened with a password when given. */
 async function pagesOf(bytes: Uint8Array, password?: string): Promise<number> {

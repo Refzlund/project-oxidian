@@ -21,8 +21,8 @@
 	  `unknown`, never a guessed `owner`.
 */
 
-import { pdfLib } from '../write/load'
-import type { KnownPasswords } from './in-place'
+import type { Passwords } from './encrypt'
+import { pdfLib } from './load'
 
 /** What a password is to a protected PDF: its open password, its owner password, or neither as far as this can tell. */
 export type PasswordRole = 'user' | 'owner' | 'unknown'
@@ -107,7 +107,7 @@ async function roleWith(handler: StandardHandler, password: string): Promise<Pas
 }
 
 /** What a password that opens a protected PDF gives a tool: both passwords it will write back, or only the owner password so far. */
-export type Unlocking = { kind: 'unlocked'; passwords: KnownPasswords } | { kind: 'owner-only'; owner: string }
+export type Unlocking = { kind: 'unlocked'; passwords: Passwords } | { kind: 'owner-only'; owner: string }
 
 /**
  * The passwords a tool may write a PDF back with, from a password known to open it. The owner password

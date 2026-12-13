@@ -18,7 +18,7 @@ import { PasswordError, readEncryption, type EncryptionInfo } from '../write/loa
 import { pdfShape } from './engine'
 import { openPreview, type PreviewDocument } from './pdfjs-pages'
 import { hasLimits, type KnownPasswords } from './in-place'
-import { unlockingWith } from './password-role'
+import { unlockingWith } from '../write/password-role'
 import { knownPasswords, rememberPasswords } from './passwords'
 import { readBytes } from './vault-io'
 
