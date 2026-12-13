@@ -1,6 +1,7 @@
 import type { App, EventRef, TAbstractFile, TFile } from 'obsidian'
 import { SvelteSet } from 'svelte/reactivity'
 import { newId } from '@oxidian/drawing/model'
+import { frontmatterBlock } from '@oxidian/metadata'
 import { companionPathFor, emptyCompanion, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, keepsSplit, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type PartKey } from '../core/companion-parts'
 import { pdfVersionState } from '../core/remap'
@@ -9,7 +10,7 @@ import type { QuoteMatch } from '../core/anchor'
 import type { PreparedPages } from '../core/normalize'
 import { matchRects, type PageTexts } from '../render/page-text'
 import { companionFiles, wholeHere, writtenTimes } from './companion-files'
-import { downloaded, downloadQueued, markUsed } from './on-demand'
+import { downloaded, downloadQueued, markUsed, onReconnect } from './on-demand'
 import { moveToTrash } from './vault-trash'
 import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
@@ -57,9 +58,9 @@ import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type PlaceAgainOu
 	  vanished is therefore always waited for (`#lostBlock`), whatever else it holds: the placeholder keeps the
 	  note's properties. Opening the PDF tells sync its notes are in use (`markUsed`), which keeps them from
 	  being cleared at all unless the PDF stays open past sync's quiet period.
-	→ NOTE: a note that can't be downloaded is asked for again on *Try again* (`retry`), or comes in when sync
-	  downloads it for any other reason (its change event); `notesMissing` tells it apart from a PDF the note
-	  has moved on from, for what the view says.
+	→ NOTE: a note that can't be downloaded is asked for again when sync connects again (`onReconnect`) and on
+	  *Try again* (`retry`), and comes in when sync downloads it for any other reason (its change event);
+	  `notesMissing` tells it apart from a PDF the note has moved on from, for what the view says.
 */
 
 /** The longest wait between attempts at a save that keeps failing (ms). */
@@ -135,6 +136,8 @@ export class CompanionStore {
 	#sources = new Set<CompanionSource>()
 	#listeners = new Set<CompanionListener>()
 	#events: EventRef[] = []
+	/** Stops hearing sync connect again (`onReconnect`), when the store closes. */
+	#stopReconnect: () => void
 	/** The PDF's notes as last read or written, by part (`mainPart` for the note itself); none before it has one. */
 	#notes = new Map<PartKey, KnownNote>()
 	/** Changes not yet written. */
@@ -180,6 +183,8 @@ export class CompanionStore {
 				} else this.#diskChanged(file)
 			})
 		)
+		// Notes that couldn't be downloaded are asked for again when sync connects again.
+		this.#stopReconnect = onReconnect(() => this.#reconnected())
 		this.ready = this.#load()
 	}
 
@@ -236,6 +241,7 @@ export class CompanionStore {
 		this.#timer = null
 		if (open.get(this.pdf) === this) open.delete(this.pdf)
 		for (const ref of this.#events) this.app.vault.offref(ref)
+		this.#stopReconnect()
 		this.#events = []
 		this.#listeners.clear()
 	}
@@ -341,13 +347,22 @@ export class CompanionStore {
 
 	/**
 	 * *Try again*: asks sync again for the notes that couldn't be downloaded, and says so when some still can't
-	 * be (an explicit request is always answered). Not asked on its own: the view awaits `pdfChanged` on every
-	 * open, right after the store's own load asked, and a download that can't reach the server may take long.
+	 * be (an explicit request is always answered). On its own the store asks again only when sync connects again
+	 * (`#reconnected`), never on `pdfChanged`: the view awaits that on every open, right after the store's own load
+	 * asked, and a download that can't reach the server may take long.
 	 */
 	async retry(): Promise<void> {
 		await this.#fetchMissing()
 		await this.#checkVersion()
 		if (this.#missing.size) this.#say(`Some notes of “${this.pdf.name}” still couldn’t be downloaded, so its annotations stay read-only. Check that this device is online, then try again.`)
+	}
+
+	/** Sync connected again: the notes that couldn't be downloaded are asked for (said only if asked by hand). */
+	#reconnected(): void {
+		if (!this.#missing.size) return
+		this.#fetchMissing()
+			.then(() => this.#checkVersion())
+			.catch((error: unknown) => console.error(`[Oxidian] PDFs: the notes of ${this.pdf.path} couldn’t be asked for again after sync reconnected`, error))
 	}
 
 	/* ── Reading ─────────────────────────────────────────────────────────── */
@@ -429,16 +444,18 @@ export class CompanionStore {
 	}
 
 	/**
-	 * Whether the main note's new text has lost the annotations block it had: sync's placeholder of it, read before
-	 * sync records it as one (properties and all: it is the note's frontmatter), or the block taken out by hand.
-	 * Either way it is waited for (`#notHere`), never taken for every annotation deleted: the download asked runs
-	 * after the eviction in sync's queue, and resolves at once for a note sync doesn't hold, whose text is then
-	 * taken (`#arrive`).
+	 * Whether the main note's new text may be sync's placeholder of it, read before sync records it as one: it has
+	 * lost the annotations block it had (the placeholder is the note's frontmatter, properties and all), or, for a
+	 * note that had none (made for comments first), it is exactly the frontmatter of what it held. Either way it
+	 * is waited for (`#notHere`), never taken for every annotation deleted. The same text written by hand (the
+	 * block taken out, the note emptied to its frontmatter) is taken a moment later: the download asked runs after
+	 * any eviction in sync's queue, and resolves at once for a note sync doesn't hold (`#arrive`).
 	 */
 	#lostBlock(key: PartKey, text: string): boolean {
 		const known = this.#notes.get(key)
 		if (key !== mainPart || !known || findFencedBlocks(text).length) return false
-		return findFencedBlocks(known.text).length > 0
+		if (findFencedBlocks(known.text).length) return true
+		return text !== known.text && text === frontmatterBlock(known.text)
 	}
 
 	/** Whether the notes are in parts now. */

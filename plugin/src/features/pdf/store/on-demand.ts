@@ -23,6 +23,10 @@ export interface OnDemandFiles {
 	downloadNow(path: string): Promise<boolean>
 	/** The file was used here: its quiet period, after which sync turns it back into a placeholder, starts again. */
 	markUsed(path: string): Promise<void>
+	/** Whether sync is connected to its server now. */
+	readonly connected: boolean
+	/** Sync's events, as far as the PDF feature hears them: `status` says whether it is connected. */
+	readonly events: { on(event: 'status', listener: (status: { connected: boolean }) => void): () => void }
 }
 
 /** Where sync's files on demand are asked: none until the feature sets it. */
@@ -66,4 +70,23 @@ export function markUsed(path: string): void {
 	const files = onDemand()
 	if (!files) return
 	files.markUsed(path).catch((error: unknown) => console.error(`[Oxidian] PDFs: sync couldn’t be told ${path} is in use`, error))
+}
+
+/**
+ * Hears sync connect to its server again: `listener` runs on each change from offline to online, not on every
+ * status while connected. Nothing without sync.
+ *
+ * It hears the sync engine running when it was called: sync turned off and on again makes a new engine, which
+ * isn't heard. What waits on a reconnect also offers *Try again*, which asks the engine of the moment.
+ * @returns a function that stops it
+ */
+export function onReconnect(listener: () => void): () => void {
+	const files = onDemand()
+	if (!files) return () => {}
+	let connected = files.connected
+	return files.events.on('status', (status) => {
+		const back = status.connected && !connected
+		connected = status.connected
+		if (back) listener()
+	})
 }

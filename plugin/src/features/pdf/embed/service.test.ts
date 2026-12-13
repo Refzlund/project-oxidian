@@ -104,7 +104,9 @@ describe('notes sync keeps on demand, in embeds', () => {
 				asked.push(path)
 				return false
 			},
-			markUsed: async () => {}
+			markUsed: async () => {},
+			connected: false,
+			events: { on: () => () => {} }
 		}))
 		const shown = await embeds.annotations({ path: 'Paper.pdf' } as never)
 		expect(shown.map((a) => a.id)).toEqual(['h1'])

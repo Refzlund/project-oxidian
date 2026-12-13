@@ -132,7 +132,9 @@ describe('notes sync keeps on demand, in the tools', () => {
 				await v.app.vault.modify(v.file(path) as never, held[path])
 				return true
 			},
-			markUsed: async (path: string) => void used.push(path)
+			markUsed: async (path: string) => void used.push(path),
+			connected: false,
+			events: { on: () => () => {} }
 		}))
 		const a = await inputOf(v.file('A.pdf'), bytes, 3)
 		const b = await inputOf(v.file('B.pdf'), bytes, 3)
