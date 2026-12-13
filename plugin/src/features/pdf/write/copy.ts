@@ -156,7 +156,10 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 			notes.push(...mapped.notes)
 			continue
 		}
-		if (annotation.type === 'highlight' && include.highlights) own.push(annotation)
+		// (A highlight with no colour only holds a comment's pin: it is drawn nowhere, so a copy draws it nowhere either.)
+		if (annotation.type === 'highlight' && include.highlights) {
+			if (annotation.color !== 'none') own.push(annotation)
+		}
 		else if (annotation.type === 'bookmark' && include.bookmarks) own.push(annotation)
 		else if (annotation.type === 'field' && include.fields) own.push(annotation)
 		else if (annotation.type === 'cover' && include.covers) {
