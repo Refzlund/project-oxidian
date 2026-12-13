@@ -59,6 +59,11 @@ export interface PdfViewContext {
 	readonly session: DrawingSession
 	/** The element the editor is mounted in: an extension's own overlays go in it (it's positioned). */
 	readonly el: HTMLElement
+	/**
+	 * The editor runs in an embed's place in a note (`mountPdfEditor`), not in the PDF view: it has no display
+	 * menu, no *PDF tools* button and no sidebar, so what lives in those leaves it alone.
+	 */
+	readonly embed: boolean
 	/** The world point (the editor's canvas, PDF points) under client coordinates; null before the pages show. */
 	worldAt(clientX: number, clientY: number): DisplayPoint | null
 	/** The page whose box holds a world point, and the point in that page's user space; null beside the pages. */

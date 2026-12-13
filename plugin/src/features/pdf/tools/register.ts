@@ -12,11 +12,13 @@
 	→ NOTE: the integrator calls `registerPdfTools(plugin)` from `features/pdf/index.ts`.
 */
 
-import { FileView, Notice, Platform, requireApiVersion, type App, type TFile } from 'obsidian'
+import { FileView, Notice, Platform, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import { ocrAvailable } from '../ocr/assets'
 import { registerOcrPlace } from '../ocr/place'
 import { toolList, tools, type ToolId } from './catalog'
 import { forgetPasswords } from './passwords'
+import { obsidianScans, scanPointer } from './phone-scan'
 import { pickPdf } from './pick'
 import { registerAnnotationPainter } from './pdfjs-pages'
 import { registerOrganiseInSidebar } from './sidebar-organise'
@@ -60,14 +62,6 @@ function activePdf(app: App): TFile | null {
 }
 
 /**
- * Whether Obsidian has its own document scanner here: its phone app from 1.16 (design → Scan to PDF, choice 8).
- * Elsewhere *Scan to PDF* runs Oxidian's scan screen, which on a phone opens the camera through the file picker.
- *
- * → GOTCHA: that scanner has no command of its own: it is in a note's attachment menu, so it can only be pointed to.
- */
-const obsidianScans = (): boolean => Platform.isMobile && requireApiVersion('1.16.0')
-
-/**
  * Runs a tool: on the files given, else the active PDF, else one picked. Shows its dialog; errors are
  * shown as a notice (this is where a tool's failure stops).
  *
@@ -77,7 +71,7 @@ export async function runTool(id: ToolId, app: App, files: TFile[] = [], options
 	const tool = tools[id]
 	try {
 		if (id === 'scan' && obsidianScans()) {
-			new Notice('Obsidian scans pages as a PDF itself: in a note, use the attachment button of the editing toolbar, or the Insert attachment command. Make searchable then reads its text. To add scanned pages to a PDF, use Organise pages → Scanned page.', 12_000)
+			new Notice(scanPointer(ocrAvailable()), 12_000)
 			return
 		}
 		let inputs = files.filter((file) => isPdfFile(file))

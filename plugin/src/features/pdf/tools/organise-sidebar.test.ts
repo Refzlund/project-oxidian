@@ -14,13 +14,13 @@ beforeAll(async () => {
 })
 afterAll(() => runes.remove())
 
-/** A view's sidebar over the corpus text file (3 pages), and the link the menu items get. */
+/** A view's sidebar over the corpus text file (3 pages), and the link the menu items get; `Other.pdf` beside it. */
 async function sidebarOver() {
 	const { bytes } = await corpusFile('text')
-	const v = fakeApp({ 'Paper.pdf': bytes })
+	const v = fakeApp({ 'Paper.pdf': bytes, 'Other.pdf': bytes })
 	const source = { linkpath: 'Paper.pdf', pageCount: 3 } as never
-	const link: Organising.ViewLink = { file: v.file('Paper.pdf') as unknown as TFile, password: null, phone: false }
-	return { v, source, link }
+	const linkTo = (path: string): Organising.ViewLink => ({ file: v.file(path) as unknown as TFile, password: null, phone: false })
+	return { v, source, link: linkTo('Paper.pdf'), linkTo }
 }
 
 describe('the page menu collects into the sidebar’s grid', () => {
@@ -30,7 +30,7 @@ describe('the page menu collects into the sidebar’s grid', () => {
 		// Disk page 3 is at position 2 now.
 		expect(await organising.collect(v.app as never, source, link, [3], 'turn-right')).toBe('collected')
 		expect(await organising.collect(v.app as never, source, link, [2, 3], 'insert-blank')).toBe('collected')
-		const session = await organising.organiseFor(v.app as never, source).current(link)
+		const session = (await organising.organiseFor(v.app as never, source).current(link))!
 		expect(session.grid.steps).toEqual([
 			{ kind: 'delete', pages: [1] },
 			{ kind: 'rotate', pages: [2], by: 90 },
@@ -50,7 +50,7 @@ describe('the page menu collects into the sidebar’s grid', () => {
 		const organise = organising.organiseFor(v.app as never, source)
 		const first = await organise.current(link)
 		link.file.stat = { ...link.file.stat, mtime: 5 }
-		const second = await organise.current(link)
+		const second = (await organise.current(link))!
 		expect(second).not.toBe(first)
 		second.grid.remove()
 		second.grid.selected = [1]
@@ -59,5 +59,31 @@ describe('the page menu collects into the sidebar’s grid', () => {
 		expect(await organise.current(link)).toBe(second)
 		organise.discard()
 		expect(organise.session).toBeNull()
+	})
+
+	test('the view showing another PDF before the first is read: only the PDF it shows now is installed', async () => {
+		const { v, source, link, linkTo } = await sidebarOver()
+		const organise = organising.organiseFor(v.app as never, source)
+		const first = organise.current(link)
+		const other = organise.current(linkTo('Other.pdf'))
+		const [late, now] = await Promise.all([first, other])
+		expect(late).toBeNull()
+		expect(now?.input.file.path).toBe('Other.pdf')
+		expect(organise.session).toBe(now)
+		// A menu action for the PDF no longer shown is dropped, not collected into another PDF's grid.
+		const third = organising.collect(v.app as never, source, link, [1], 'delete')
+		const back = organise.current(linkTo('Other.pdf'))
+		expect(await third).toBe('cancelled')
+		expect((await back)?.grid.steps).toEqual([])
+	})
+
+	test('and back again before the other is read: the one held stays, and the late read is dropped', async () => {
+		const { v, source, link, linkTo } = await sidebarOver()
+		const organise = organising.organiseFor(v.app as never, source)
+		const held = await organise.current(link)
+		const away = organise.current(linkTo('Other.pdf'))
+		expect(await organise.current(link)).toBe(held)
+		expect(await away).toBeNull()
+		expect(organise.session).toBe(held)
 	})
 })

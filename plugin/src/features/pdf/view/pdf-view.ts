@@ -270,6 +270,7 @@ export class PdfEditor extends Component {
 			},
 			session: this.#session,
 			el: this.#editor,
+			embed: !!embed,
 			worldAt: (x, y) => this.#nav.worldAt(x, y),
 			pageAt: (world) => this.#pageAt(world),
 			worldBox: (page, rect) => this.#worldBox(page, rect),

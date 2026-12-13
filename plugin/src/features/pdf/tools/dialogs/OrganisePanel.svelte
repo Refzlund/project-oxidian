@@ -36,20 +36,28 @@
 		})
 	}
 
-	// When the view shows the PDF again (after *Apply*, a sync, another PDF), the grid follows it.
+	// When the view shows the PDF again (after *Apply*, a sync) or another PDF, the grid follows it. (The
+	// thumbnails' version moves whenever the view lays out the pages of a PDF it opens, even one as long.)
 	$effect(() => {
 		void source.pageCount
+		void source.thumbnailVersion(1)
 		untrack(load)
 	})
 	$effect(() => session?.checkOnce())
 
-	/** Writes the collected changes, then starts again from the PDF as it is now. */
+	/**
+	 * Writes the collected changes, then starts again from the PDF as it is now. Never into a PDF the view no
+	 * longer shows: the grid follows the view's PDF instead.
+	 */
 	async function save(target: PagesTarget): Promise<void> {
-		if (!session || !(await session.save(target))) return
+		if (!session) return
+		if (link()?.file.path !== session.input.file.path) return load()
+		if (!(await session.save(target))) return
 		organise.discard()
 		load()
 	}
 
+	/** Lets the collected changes go, and shows the PDF as it is. */
 	function discard(): void {
 		organise.discard()
 		load()
