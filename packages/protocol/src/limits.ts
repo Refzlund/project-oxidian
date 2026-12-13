@@ -67,7 +67,12 @@ export const LIMITS = {
 	 */
 	demandDays: 7,
 	demandDaysMax: 90,
-	/** Most folders the setup program is offered (`/join/…/folders`) and most `folders` choices a join file carries. */
+	/**
+	 * Most folders the setup program is offered (`/join/…/folders`, with or without `?nested=1`) and most `folders`
+	 * choices a join file carries: one number, so a choice for every folder offered fits.
+	 * → NOTE: not raised for the nested tree: a vault's copy of Oxidian drops the choices past its own build's number
+	 *   (those folders are then kept), so a larger offer would quietly lose choices on every copy already out.
+	 */
 	joinFoldersMax: 500,
 	/** Safety brake: a pass that would delete more than this share of the vault stops and asks. */
 	deleteBrakeShare: 0.5,
