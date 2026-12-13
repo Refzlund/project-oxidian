@@ -18,14 +18,16 @@
 	  sheet's history gets one step for the commit. (The runtime takes MathLive's undo keys away from every
 	  field, for notes' sake: a note's undo is the note's. So the field's are put back here.)
 	→ KEY: the maths palette (opt-in) takes a pick into the field: the note's button in a note's editor, or
-	  the sheet's own, above its style button, anywhere else (`cellPalette`).
+	  the sheet's own, above its style button, anywhere else (`cellPalette`). With no cell edited, a pick
+	  edits the selected cell, in a maths field, the pick in it (`startWithPick`).
 	→ NOTE: the Svelte components (`CellEditor.svelte`, `MathCellEditor.svelte`) only put the field on the
 	  page: every decision is here, where the tests reach it.
 */
 
 import type { MathfieldElement } from 'mathlive'
 import { emptyInline, fieldLatex, writtenLatex } from '../maths-editor/latex-edit'
-import { fieldPalette } from '../maths-editor/palette/palette-button'
+import { insertIntoField } from '../maths-editor/insert-maths'
+import { fieldPalette, underNoteButton } from '../maths-editor/palette/palette-button'
 import { palettePopoverClass } from '../maths-editor/palette/palette-css'
 import type { StartedMathsEditor } from '../maths-editor/started-editor'
 import { inlineSpans } from '../variables/inline'
@@ -148,18 +150,38 @@ export function sessionCallbacks(session: CellEditSession, oncommit: (then: Comm
 }
 
 /**
- * @description Puts the maths palette's button on the sheet while its cell is edited in `field`, a pick
- * going into the field (opt-in: it shows while the "Maths palette" setting is on). Only where no note's
- * editor holds the sheet (its own view, or a note in Reading view): in a note's editor, the note's button
- * takes a pick into the field already (`standaloneField`). Side effect: the button on the sheet's element.
+ * @description The maths palette's part in a cell edited in `field`, called as the field is put on the page:
+ * the pick that started the edit, if one did (`startWithPick`), goes into the field once it has mounted
+ * (after the cell's formula, which `mathCellField` gives it then), its first box selected; and the palette's
+ * button stands on the sheet while the cell is edited, a pick going into the field (opt-in: it shows while
+ * the "Maths palette" setting is on). The button only where no note's button serves the sheet (its own view, a note in Reading
+ * view, a hover preview, a Canvas card): under a note's, that one takes a pick into the field already
+ * (`standaloneField`). Side effects: the field's value, the button on the sheet's element.
  * @param editor - the maths editor, started
  * @param field - the cell's field, on the page
+ * @param pick - the palette pick the edit started with (`SheetSession.takePick`), or null
  * @returns what takes the button down (nothing to do where none was put up)
  */
-export function cellPalette(editor: StartedMathsEditor, field: MathfieldElement): () => void {
+export function cellPalette(editor: StartedMathsEditor, field: MathfieldElement, pick: string | null = null): () => void {
+	if (pick !== null) field.addEventListener('mount', () => insertIntoField(field, pick), { once: true })
 	const sheet = field.closest<HTMLElement>('.oxidian-sheet')
-	if (!sheet || !editor.palette || sheet.closest('.cm-editor')) return () => {}
+	if (!sheet || !editor.palette || underNoteButton(sheet)) return () => {}
 	return fieldPalette(sheet, editor.palette, field)
+}
+
+/**
+ * @description A maths palette pick on a sheet with no cell edited (`viewPalette`): edits the selected cell
+ * in a maths field, the pick put in as it opens (`cellPalette`). A cell holding one formula is edited, the
+ * pick at its end; any other is typed over with a new formula, as typing `$$` into it starts one (Escape
+ * gives its input back). → NOTE: a formula the field can't keep as written opens in the textarea, as F2
+ * opens it, and the pick goes nowhere.
+ * @param session - the sheet's session
+ * @param latex - the pick, `#?` for each empty box
+ */
+export function startWithPick(session: Pick<SheetSession, 'selection' | 'inputText' | 'startEdit'>, latex: string) {
+	const { row, col } = session.selection.active
+	if (cellFormula(session.inputText(row, col)) !== null) session.startEdit({ pick: latex })
+	else session.startEdit({ text: '$$', pick: latex })
 }
 
 /**

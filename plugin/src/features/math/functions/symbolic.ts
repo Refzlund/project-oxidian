@@ -33,6 +33,7 @@ import { symbolic, type CallRule } from '../symbolic/from-tree'
 import { crossesToNerdamer, writeProblem } from '../symbolic/nerdamer-syntax'
 import type { SymNode } from '../symbolic/node'
 import { exactLiterals } from './exactly'
+import { argumentBinder } from './formula-of'
 
 /** Which calls an argument keeps for nerdamer; the rest are worked out first (see `CallRule`). */
 const nerdamerCalls: CallRule = {
@@ -56,12 +57,12 @@ export function expressionArgument(node: Node, bind: Binder): SymNode | CellErro
 
 /**
  * The name of the unknown an argument names (`$x` in `COLLECT(…, $x)`), or an error: it must be written as
- * a `$name`, and nothing may assign it at the call's place.
+ * a `$name`. A value the caller gives that name doesn't matter: the unknown is the function's own where it
+ * binds it (`formula-of.ts` `argumentBinder`).
  * @param fn - the function's name, for the message
  */
-export function unknownArgument(node: Node, bind: Binder, fn: string): string | CellError {
+export function unknownArgument(node: Node, fn: string): string | CellError {
 	if (node.type !== 'variable') return err('#VALUE!', `${fn} needs an unknown such as $x here.`)
-	if (bind.variable(node.name) !== undefined) return err('#VALUE!', `${fn} needs an unknown here, but $${node.name} has a value at this place.`)
 	return node.name
 }
 
@@ -72,10 +73,11 @@ function treeJob(fn: string, node: Node, bind: Binder): Value {
 }
 
 /** COLLECT: the expression's terms grouped by their power of the unknown. */
-function collect([node, unknown]: Node[], bind: Binder): Value {
-	const name = unknownArgument(unknown, bind, 'COLLECT')
+function collect(args: Node[], bind: Binder): Value {
+	const [node, unknown] = args
+	const name = unknownArgument(unknown, 'COLLECT')
 	if (isCellError(name)) return name
-	const tree = expressionArgument(node, bind)
+	const tree = expressionArgument(node, argumentBinder({ name: 'COLLECT', args }, 0, bind))
 	return isCellError(tree) ? tree : jobValue('nerdamer.collect', [tree, name])
 }
 
@@ -101,13 +103,15 @@ function substituted(tree: SymNode, values: ReadonlyMap<string, SymNode>): SymNo
 
 /**
  * SUBS: the expression with a value put in for each unknown named, all at once (`SUBS($x + $y, $x, $y, $y,
- * $x)` swaps them), then worked out. A value may itself be an expression with unknowns.
+ * $x)` swaps them), then worked out. A value may itself be an expression with unknowns. The unknowns are its
+ * own in the expression, the values the caller's: below `**$x = 2**`, `SUBS($x^2, $x, $x + 1)` is 9.
  */
-function subs([node, ...pairs]: Node[], bind: Binder): Value {
+function subs(args: Node[], bind: Binder): Value {
+	const [node, ...pairs] = args
 	if (pairs.length % 2 !== 0) return err('#N/A', 'SUBS takes the expression, then each unknown followed by its value.')
 	const values = new Map<string, SymNode>()
 	for (let i = 0; i < pairs.length; i += 2) {
-		const name = unknownArgument(pairs[i], bind, 'SUBS')
+		const name = unknownArgument(pairs[i], 'SUBS')
 		if (isCellError(name)) return name
 		if (values.has(name)) return err('#VALUE!', `SUBS is given $${name} twice.`)
 		const value = expressionArgument(pairs[i + 1], bind)
@@ -116,7 +120,7 @@ function subs([node, ...pairs]: Node[], bind: Binder): Value {
 	}
 	// Replaced in the finished tree, not while reading it: an unknown inside what is already worked out (a
 	// variable holding an expression, a nested SIMPLIFY's answer) is only there once the tree is built.
-	const tree = expressionArgument(node, bind)
+	const tree = expressionArgument(node, argumentBinder({ name: 'SUBS', args }, 0, bind))
 	return isCellError(tree) ? tree : jobValue('nerdamer.subs', [substituted(tree, values)])
 }
 

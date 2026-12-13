@@ -19,7 +19,7 @@ Object.assign(globalThis, {
 	cancelAnimationFrame: clearTimeout
 })
 await import('../../testing/obsidian-dom')
-const { EditorView } = await import('@codemirror/view')
+const { EditorView, runScopeHandlers } = await import('@codemirror/view')
 const { EditorSelection, EditorState, StateField } = await import('@codemirror/state')
 const { forceParsing, StreamLanguage } = await import('@codemirror/language')
 const { tags } = await import('@lezer/highlight')
@@ -109,7 +109,7 @@ describe('Live Preview: typeset answers', () => {
 	})
 
 	test('the hover offers Alt-click where it writes LaTeX', () => {
-		expect(answerIn(editor('2 + 2 ='))?.getAttribute('aria-label')).toBe('Click or press Tab to insert; Alt-click to insert as LaTeX')
+		expect(answerIn(editor('2 + 2 ='))?.getAttribute('aria-label')).toBe('Click or press Tab to insert; Alt-click to insert as LaTeX; right-click for more')
 	})
 
 	test('where the editor reads code, nothing is typeset or written as LaTeX', () => {
@@ -119,9 +119,49 @@ describe('Live Preview: typeset answers', () => {
 		forceParsing(view, view.state.doc.length)
 		view.dispatch({ effects: refreshVariables.of(null), selection: { anchor: '**EXACTLY(1/3 + 1/6) ='.length } })
 		expect(answerIn(view)?.innerHTML).toBe(' 1/2')
-		expect(answerIn(view)?.getAttribute('aria-label')).toBe('Click or press Tab to insert')
+		expect(answerIn(view)?.getAttribute('aria-label')).toBe('Click or press Tab to insert; right-click for more')
 		expect(insertAnswerAsLatex(view, true)).toBe(false)
 		answerIn(view)?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, altKey: true }) as unknown as Event)
 		expect(view.state.doc.toString()).toBe('**EXACTLY(1/3 + 1/6) = 1/2**')
+	})
+})
+
+describe('Live Preview: a formula asking with its own =, and calculations that failed', () => {
+	/** Presses Tab in the editor, as a key the editor's keymaps hear. */
+	const tab = (view: InstanceType<typeof EditorView>) =>
+		runScopeHandlers(view, new window.KeyboardEvent('keydown', { key: 'Tab' }) as unknown as KeyboardEvent, 'editor')
+
+	test('Tab and a click write the answer after the formula and move the = out', () => {
+		const tabbed = editor('$\\frac12=$', 'never')
+		expect(answerIn(tabbed)?.textContent).toBe(' 0.5')
+		expect(tab(tabbed)).toBe(true)
+		expect(tabbed.state.doc.toString()).toBe('$\\frac12$ = 0.5')
+		expect(tabbed.state.selection.main.head).toBe('$\\frac12$ = 0.5'.length)
+		const clicked = editor('Half: $1/2=$', 'never')
+		answerIn(clicked)?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }) as unknown as Event)
+		expect(clicked.state.doc.toString()).toBe('Half: $1/2$ = 0.5')
+		// The cursor may still be inside the maths, after its `=`, as the editor's paired `$` leaves it.
+		const inside = editor('$\\frac12=$', 'never')
+		inside.dispatch({ selection: { anchor: '$\\frac12='.length } })
+		expect(tab(inside)).toBe(true)
+		expect(inside.state.doc.toString()).toBe('$\\frac12$ = 0.5')
+		// As LaTeX too.
+		const latex = editor('$\\frac12=$')
+		expect(insertAnswerAsLatex(latex, false)).toBe(true)
+		expect(latex.state.doc.toString()).toBe("$\\frac12$ = $0.5$")
+	})
+
+	test('a failed calculation shows a muted ?, its reason on hover, which Tab and a click never write', () => {
+		const view = editor('2 * $E =')
+		const marker = view.contentDOM.querySelector('.oxidian-answer--notice') as HTMLElement | null
+		expect(marker?.textContent).toBe(' ?')
+		expect(marker?.getAttribute('aria-label')).toBe('$E is not assigned above this line')
+		marker?.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }) as unknown as Event)
+		expect(tab(view)).toBe(false)
+		expect(view.state.doc.toString()).toBe('2 * $E =')
+	})
+
+	test('typeset maths ending in =, and prose ending in =, show nothing', () => {
+		for (const doc of ['$f(x)=$', '$E=mc^2$', 'The meeting is at noon =']) expect([doc, editor(doc).contentDOM.querySelector('.oxidian-answer')]).toEqual([doc, null])
 	})
 })
