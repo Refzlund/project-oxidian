@@ -8,6 +8,11 @@ import { layerOf } from '../../pdf/embed/layers'
 import { inkOnCanvas, isInk } from '../../pdf/view/canvas-elements'
 import type { PdfTextSelection } from '../../pdf/view/text-selection'
 import { planCopy } from '../../pdf/write/copy'
+import { pageMarkShapes } from '../../pdf/render/page-marks'
+import { companionNote } from '../../pdf/view/sidebar-items'
+import { EditorBridge } from '../../pdf/view/editor-bridge'
+import { companionForCopy, companionForPages } from '../../pdf/tools/companion-ops'
+import { storedFrom, type Shown } from '../../pdf/view/canvas-elements'
 import { commentHighlight, gutterColumn, pdfSpotAt, pinPoint, placePdfPins, selectionSpot, withAnnotations, withoutPin, type PageArrangement } from './pdf-pins'
 
 /** A page 600 × 800 points, turned by `/Rotate`. */
@@ -144,14 +149,14 @@ describe('a comment on selected text', () => {
 	test('starts at its first line, and its highlight has no colour', () => {
 		expect(selectionSpot(selection)).toMatchObject({ page: 1, x: 100, y: 620 })
 		let n = 0
-		const made = commentHighlight(companionOf(), selection, () => `h${++n}`)
+		const made = commentHighlight(companionOf(), selection, () => `h${++n}`, 'k3a9x2m1')
 		expect(made.id).toBe('h1')
-		expect(made.companion.annotations).toEqual([expect.objectContaining({ id: 'h1', type: 'highlight', color: 'none' })])
+		expect(made.companion.annotations).toEqual([expect.objectContaining({ id: 'h1', type: 'highlight', color: 'none', comment: 'k3a9x2m1' })])
 	})
 
 	test('text highlighted exactly already keeps its colour, and the pin goes on that highlight', () => {
 		const yellow = highlight('y1')
-		const made = commentHighlight(companionOf(yellow), selection, () => 'new')
+		const made = commentHighlight(companionOf(yellow), selection, () => 'new', 'k3a9x2m1')
 		expect(made.id).toBe('y1')
 		expect(made.companion.annotations).toEqual([yellow])
 	})
@@ -175,5 +180,73 @@ describe('the gutter column', () => {
 
 	test('with no room beside the pages, a narrow column of pins at the edge', () => {
 		expect(gutterColumn(slots, { x: 0, y: 0, zoom: 2 }, { w: 1000, h: 700 }, 'right')).toEqual({ x: 968, width: 32 })
+	})
+})
+
+describe("a comment's highlight is the comments layer's alone", () => {
+	const none = { ...highlight('n1', 'none'), comment: 'k3a9x2m1' } as HighlightAnnotation
+	const pinOn = pin('p1', 'k3a9x2m1', 0, 0, { id: 'n1' })
+
+	test('the page and thumbnails, embeds, the Notes tab, the text section and arrows leave it out; a coloured one is kept', () => {
+		expect(pageMarkShapes([none, highlight('y1')], 1, displayMatrix(page())).map((m) => m.id)).toEqual(['y1'])
+		expect(layerOf(none)).toBeNull()
+		expect(layerOf(highlight('y1'))).toBe('highlights')
+		expect(companionNote(none, () => 0)).toBeNull()
+		expect(companionNote(highlight('y1'), () => 0)).toMatchObject({ kind: 'highlight' })
+		const text = writeCompanionNote(null, companionOf(none, highlight('y1', 'yellow', [[0, 0, 1, 1]])), 'Paper.pdf')
+		expect(text.slice(text.indexOf(companionTextStart)).match(/> words/g)).toHaveLength(1)
+		const bridge = new EditorBridge({} as never)
+		const opened = { arrangement: arrangementOf(page()), store: { companion: companionOf(none, highlight('y1')) } }
+		expect(bridge.attachTargets(opened as never).map((t) => t.id)).toEqual(['y1'])
+	})
+
+	test('the Notes tab lists no pin (comments are the panel’s)', () => {
+		expect(companionNote(pinOn, () => 0)).toBeNull()
+	})
+
+	test('PDF tools making a new file leave comments behind: pins and their highlights (the threads stay with the original)', () => {
+		const pdf = { sha256: 'new', size: 1, pages: 1 }
+		const companion = companionOf(none, pinOn, highlight('y1'))
+		expect(companionForCopy(companion, pdf).annotations.map((a) => a.id)).toEqual(['y1'])
+		expect(companionForPages([{ companion, map: [1] }], pdf)!.annotations.map((a) => a.id)).toEqual(['y1'])
+	})
+
+	test('every page of a comment on text goes with its pin, never one another pin is on', () => {
+		const second = { ...highlight('n2', 'none'), page: 2, comment: 'k3a9x2m1' } as HighlightAnnotation
+		const companion = companionOf(none, second, pinOn, highlight('y1'))
+		expect(withoutPin(companion, 'k3a9x2m1').removed.map((a) => a.id)).toEqual(['p1', 'n1', 'n2'])
+		const shared = withAnnotations(companion, [pin('p3', 'other001', 0, 0, { id: 'n2' })])
+		expect(withoutPin(shared, 'k3a9x2m1').removed.map((a) => a.id)).toEqual(['p1', 'n1'])
+	})
+})
+
+describe('a pin whose page was deleted', () => {
+	test('anchors nothing: its thread is detached, to be placed again; placing it again replaces it', () => {
+		const lost = { ...pin('p1', 'k3a9x2m1', 1, 1), unplaced: 'page-deleted' as const }
+		const text = writeCompanionNote(null, { ...companionOf(), unplaced: [lost] }, 'Paper.pdf')
+		expect(anchoredThreads(text)).toEqual(new Set())
+		const again = withAnnotations({ ...companionOf(), unplaced: [lost] }, [pin('p2', 'k3a9x2m1', 5, 5)])
+		expect(again.unplaced).toEqual([])
+		expect(again.annotations.map((a) => a.id)).toEqual(['p2'])
+	})
+
+	test('a comment line with a place but no thread is no pin (a broken line, kept)', () => {
+		expect(parseCompanion('{"id":"c1","type":"comment","page":1,"map":0,"x":1,"y":2,"w":0,"h":0}').broken).toHaveLength(1)
+	})
+})
+
+describe("a pin pasted into the PDF's editor", () => {
+	test('is stored once, however many edits follow (its line is never written twice)', () => {
+		const arrangement = arrangementOf(page()) as never
+		const shown = new Map<string, Shown>()
+		const rect = { id: 'r1', type: 'rectangle', x: 200, y: 150, w: 100, h: 50, page: 1, map: 0 }
+		const pasted = { id: 'pz', type: 'comment', x: 250, y: 175, w: 0, h: 0, thread: 'newthrd1', on: { id: 'r1', fx: 0.5, fy: 0.5 }, page: 1, map: 0 }
+		let stored = storedFrom([rect, pasted] as never, [], shown, arrangement, 0)
+		for (const stroke of ['s1', 's2']) {
+			const elements = [...[...shown.values()].map((entry) => entry.canvas), { id: stroke, type: 'stroke', x: 300, y: 300, w: 10, h: 10, points: [[0, 0, 0.5]], page: 1, map: 0 }]
+			stored = storedFrom(elements as never, stored, shown, arrangement, 0)
+		}
+		expect(stored.map((a) => a.id)).toEqual(['r1', 'pz', 's1', 's2'])
+		expect(stored.filter((a) => a.type === 'comment')).toEqual([expect.objectContaining({ id: 'pz', thread: 'newthrd1', page: 1 })])
 	})
 })

@@ -1,7 +1,7 @@
 import type { DrawingElement } from '@oxidian/drawing/model'
 import { displayMatrix, elementToCanvas, rectToDisplay, toDisplay, visibleBox, type DisplayBox } from '../core/coords'
 import { applyRemaps } from '../core/remap'
-import { isPdfKind, type Annotation, type Companion, type EmbedLayer, type PageGeometry, type PageNumber, type TextMarkStyle } from '../core/types'
+import { isCommentMark, isPdfKind, type Annotation, type Companion, type EmbedLayer, type PageGeometry, type PageNumber, type TextMarkStyle } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -68,7 +68,7 @@ export function layerOf(annotation: Annotation): EmbedLayer | null {
 	if (isPdfKind(annotation)) {
 		switch (annotation.type) {
 			case 'highlight':
-				return 'highlights'
+				return isCommentMark(annotation) ? null : 'highlights'
 			case 'bookmark':
 				return 'bookmarks'
 			case 'cover':

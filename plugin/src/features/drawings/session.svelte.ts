@@ -210,6 +210,15 @@ export interface DrawingComments {
 	 * just before the elements change): their lines follow where the host made or deleted them (`thread-undo.ts`).
 	 */
 	travelled(gone: readonly string[], back: readonly string[]): void
+	/**
+	 * A host keeping comment steps of its own (a PDF's pins, which the editor doesn't hold): its last one taken back
+	 * or done again, asked before the editor's own history (`DrawingHistory`); true when it was. With `canUndo` and
+	 * `canRedo` for the toolbar's buttons, which follow `DrawingSession.hostSteps`.
+	 */
+	undo?(): boolean
+	redo?(): boolean
+	canUndo?(): boolean
+	canRedo?(): boolean
 }
 
 /** What the editor gives a host's comments to change pins with (`DrawingSession.pins`); each change is one undo step. */
@@ -435,6 +444,8 @@ export class DrawingSession {
 	pins: PinEditing | null = null
 	/** The element a hovered or open comment is on: the editor outlines it. Set by the host's comments. */
 	commentTarget: string | null = $state(null)
+	/** Goes up whenever a host's own comment steps change (`DrawingComments.undo`), so the Undo and Redo buttons follow. */
+	hostSteps = $state(0)
 
 	constructor(
 		public host: DrawingHost,

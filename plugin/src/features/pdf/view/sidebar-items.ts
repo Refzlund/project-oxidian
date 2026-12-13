@@ -1,5 +1,5 @@
 import type { DrawingElement } from '../../drawings/model'
-import type { Annotation, BookmarkAnnotation, HighlightAnnotation, QuoteAnnotation, UserRect } from '../core/types'
+import { isCommentMark, type Annotation, type BookmarkAnnotation, type HighlightAnnotation, type QuoteAnnotation, type UserRect } from '../core/types'
 import { hasQuote } from '../store/refind'
 import type { OutlineItem, ProblemNote, SidebarNote } from './sidebar/source'
 
@@ -51,6 +51,7 @@ export function companionNote(a: Annotation, topOf: (page: number, rect: UserRec
 	switch (a.type) {
 		case 'highlight':
 		case 'quote': {
+			if (isCommentMark(a)) return null
 			const marked = a as HighlightAnnotation | QuoteAnnotation
 			const top = marked.quads.length ? Math.min(...marked.quads.map((q) => topOf(a.page, q))) : 0
 			return { ...base(top), kind: a.type, text: marked.quote.exact, ...(a.type === 'highlight' ? { color: (a as HighlightAnnotation).color } : {}) }
@@ -61,6 +62,8 @@ export function companionNote(a: Annotation, topOf: (page: number, rect: UserRec
 			return { ...base(topOf(a.page, (a as { rect: UserRect }).rect)), kind: 'cover', text: '' }
 		case 'redaction':
 		case 'field':
+		// (Comments are the comments panel's: their pins aren't notes, nor is the highlight a comment on text makes.)
+		case 'comment':
 			return null
 		default: {
 			const el = a as unknown as DrawingElement

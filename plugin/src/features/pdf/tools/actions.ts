@@ -15,7 +15,7 @@ import { Notice, type App, type TFile } from 'obsidian'
 import { pdfToMarkdown } from '../convert/markdown'
 import { emptyCompanion } from '../core/companion'
 import { placedAnnotations } from '../embed/layers'
-import type { HighlightAnnotation, PageNumber, UserRect } from '../core/types'
+import { isShownHighlight, type HighlightAnnotation, type PageNumber, type UserRect } from '../core/types'
 import type { Preset } from '../write/compress'
 import type { PasswordOptions } from '../write/encrypt'
 import type { OrganiseStep, PageChoice, PageNumberOptions, SplitPlan, WatermarkOptions } from '../write/pages'
@@ -516,7 +516,7 @@ function scanReader(app: App, doc: PdfDocument, progress: (text: string) => void
  */
 async function companionHighlights(app: App, pdf: TFile): Promise<HighlightAnnotation[]> {
 	const { companion } = await readCompanion(app, pdf.path)
-	return (companion ? placedAnnotations(companion) : []).filter((a): a is HighlightAnnotation => a.type === 'highlight')
+	return (companion ? placedAnnotations(companion) : []).filter(isShownHighlight)
 }
 
 /** A part of a canvas as its own canvas. */

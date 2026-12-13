@@ -11,6 +11,10 @@ import { SvelteMap } from 'svelte/reactivity'
 	  known answer is kept through later failures.
 	→ GOTCHA: a file sync will sync but hasn't registered yet (made moments ago, or offline) has no server id to
 	  ask about. It REFUSES too, until sync registers it: its other devices aren't known yet either.
+	→ KEY: a file that doesn't exist yet but will be made beside another, by every device that has that one (a
+	  PDF's companion note, made by its first annotation or comment), is asked about through that file
+	  (`standIn`): the devices that sync the PDF are those that will sync its note. Otherwise it would wait for
+	  sync to register a note that only the refused write would make, for good.
 	→ GOTCHA: a file sync keeps on demand that is still only its placeholder here (opened offline: only a notice
 	  says so) REFUSES as well, in every host: its view shows the placeholder (a drawing or sheet note: an empty
 	  one), and what is written there merges below the real text when it comes down, in a second section or block.
@@ -79,19 +83,22 @@ export interface GateEngine {
  *   "Will sync register it?" is the engine's own answer, never a copy of its rule: a copy that missed the git
  *   repositories and per-device files sync leaves out once kept notes there waiting for good.
  * @param engine - the running engine, or null
+ * @param standIn - for a path with no file yet: the file whose devices will sync it once it's made (a PDF for
+ *   its companion note), asked about instead; null to ask about the path itself
  */
-export function syncBuilds(engine: () => GateEngine | null): BuildsSource {
+export function syncBuilds(engine: () => GateEngine | null, standIn: (path: string) => string | null = () => null): BuildsSource {
+	const asked = (path: string) => standIn(path) ?? path
 	return {
-		synced: (path) => !!engine()?.fileIdOf(path),
+		synced: (path) => !!engine()?.fileIdOf(asked(path)),
 		// A file sync will send but hasn't registered yet (made moments ago, or offline) waits for it.
 		pending: (path) => {
 			const running = engine()
-			return !!running && !running.fileIdOf(path) && running.willSync(path)
+			return !!running && !running.fileIdOf(asked(path)) && running.willSync(asked(path))
 		},
-		placeholder: (path) => !!engine()?.placeholderOf(path),
+		placeholder: (path) => !!engine()?.placeholderOf(asked(path)),
 		builds: async (path) => {
 			const running = engine()
-			const fileId = running?.fileIdOf(path)
+			const fileId = running?.fileIdOf(asked(path))
 			if (!running || !fileId) return { devices: 0, behind: 0 }
 			return running.api.fileBuilds(fileId, COMMENTS_MIN_BUILD)
 		}

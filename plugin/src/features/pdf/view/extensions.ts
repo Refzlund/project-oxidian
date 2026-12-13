@@ -2,7 +2,7 @@ import type { App, TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
 import type { DrawingComments, DrawingOverlay, DrawingSession, HostTool } from '../../drawings/session.svelte'
 import type { DisplayBox, DisplayPoint } from '../core/coords'
-import type { UserPoint, UserRect } from '../core/types'
+import type { PdfTarget, UserPoint, UserRect } from '../core/types'
 import type { ExportComment } from '../write/annotations'
 import type { HideTest } from './hidden-marks.svelte'
 import type { OpenedPdf } from './opened-pdf.svelte'
@@ -172,6 +172,11 @@ export interface PdfViewExtension {
 	/** The comment threads on the PDF's pages, for *Save a copy* (`SaveContext.comments`). */
 	exportComments?(ctx: PdfViewContext): ExportComment[]
 	/**
+	 * A link's place was asked for (`#page=`, `&id=` …), after the view moved there: an `id` naming a comment's
+	 * pin opens its card.
+	 */
+	onTarget?(target: PdfTarget, ctx: PdfViewContext): void
+	/**
 	 * Runs when a view opens (and for views already open when the extension is registered): listeners,
 	 * overlays, keys. Returns its cleanup, run when the view closes or the extension is unregistered.
 	 */
@@ -288,9 +293,34 @@ export function extensionEditorComments(ctx: PdfViewContext): { comments: Drawin
 	return null
 }
 
+/**
+ * Gives the editor the first extension's comments and layer (`extensionEditorComments`): call it before the
+ * editor mounts, which reads `DrawingHost.comments` and `.overlay` once. Without them the editor has no Comment
+ * tool, no Shift+C and no layer for pins and cards.
+ * @returns whether an extension gave them
+ */
+export function giveEditorComments(host: { comments?: DrawingComments; overlay?: DrawingOverlay }, ctx: PdfViewContext): boolean {
+	const made = extensionEditorComments(ctx)
+	if (!made) return false
+	host.comments = made.comments
+	host.overlay = made.overlay
+	return true
+}
+
 /** Every extension's comment threads for *Save a copy* (`PdfViewExtension.exportComments`). */
 export function extensionExportComments(ctx: PdfViewContext): ExportComment[] {
 	return extensions.flatMap((e) => e.exportComments?.(ctx) ?? [])
+}
+
+/** Tells every extension that a link's place was asked for (`PdfViewExtension.onTarget`); one that throws is reported. */
+export function extensionTargets(target: PdfTarget, ctx: PdfViewContext): void {
+	for (const e of extensions) {
+		try {
+			e.onTarget?.(target, ctx)
+		} catch (error) {
+			console.error(`[Oxidian] PDFs: the view extension “${e.id}” could not follow a link`, error)
+		}
+	}
 }
 
 /** The comment hooks registered (the comments adapter's); *Comment* is offered when there's one. */

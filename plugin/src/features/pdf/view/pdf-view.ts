@@ -31,7 +31,7 @@ import { actualSize, CameraNav } from './camera-nav'
 import { PdfControls } from './controls.svelte'
 import { addExtensionItems, showDisplayMenu } from './display-menu'
 import { EditorBridge } from './editor-bridge'
-import { attachView, extensionEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
+import { attachView, extensionTargets, giveEditorComments, extensionTools, menuItemsFor, type PdfViewContext } from './extensions'
 import { FindSearch } from './find-search'
 import { Highlighter } from './highlighter'
 import { markTools, selectsText, selectTextTool, ZoomArea } from './host-tools'
@@ -383,8 +383,7 @@ export class PdfEditor extends Component {
 		// is made, so extensions registered later in the plugin's start still make it.)
 		this.#host.hostTools = [this.#zoomArea.tool, selectTextTool, ...markTools, ...extensionTools(this.#context)]
 		// (The comments adapter's: the editor's own Comment tool and Shift+C, and a layer over it for pins and cards.)
-		const comments = extensionEditorComments(this.#context)
-		if (comments) Object.assign(this.#host, comments)
+		giveEditorComments(this.#host, this.#context)
 		this.#unmountEditor = mountDrawing(this.#editor, this.#session, 'edit', embed ? { height: embed.height } : {})
 		this.#placeControls()
 		if (this.#sidebar && this.#sidebarEl) this.#sidebar.mount(this.#sidebarEl, this.contentEl)
@@ -473,6 +472,8 @@ export class PdfEditor extends Component {
 	/** Moves the view to a link's place, over where this device last looked. */
 	goToTarget(target: PdfTarget): void {
 		this.#nav.goToTarget(target)
+		// (A comment's pin: its card opens, `onTarget`.)
+		extensionTargets(target, this.#context)
 	}
 
 	/** Shows or hides the page sidebar (the top-left button, the command), remembered on this device. */

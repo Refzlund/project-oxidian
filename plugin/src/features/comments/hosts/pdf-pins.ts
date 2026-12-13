@@ -2,7 +2,7 @@ import type { CommentTarget, DrawingElement } from '@oxidian/drawing/model'
 import { pinWorld } from '../../drawings/comment-pins'
 import { applyMatrix, elementToCanvas, invertMatrix, rectToDisplay, type DisplayBox, type DisplayPoint, type Matrix } from '../../pdf/core/coords'
 import type { PageSlot } from '../../pdf/core/layout'
-import { isPdfKind, type Annotation, type CommentAnnotation, type Companion, type HighlightAnnotation, type PageNumber, type UserPoint, type UserRect } from '../../pdf/core/types'
+import { isCommentMark, isPdfKind, type Annotation, type CommentAnnotation, type Companion, type HighlightAnnotation, type PageNumber, type UserPoint, type UserRect } from '../../pdf/core/types'
 import { highlightAt, markSelection } from '../../pdf/view/highlights'
 import type { PdfTextSelection } from '../../pdf/view/text-selection'
 import type { Rect } from '../host'
@@ -242,17 +242,23 @@ export function selectionSpot(selection: PdfTextSelection): PdfPinSpot | null {
 }
 
 /**
- * @description The companion with a commented selection made a highlight with no colour (`color: 'none'`), and
- *   the id of the highlight the pin goes on: the clicked one, or the first part's. A part that is highlighted
- *   exactly already keeps its highlight as it is (never recoloured); the others become highlights with no colour.
+ * @description The companion with a commented selection made a highlight with no colour (`color: 'none'`) on
+ *   each page it runs over, each stamped with the thread (`comment`), and the id of the highlight the pin goes
+ *   on: the clicked one, or the first part's. A part that is highlighted exactly already keeps its highlight as
+ *   it is (never recoloured); the others become highlights with no colour.
  * @param newId - makes ids for new highlights
+ * @param thread - the thread they are made for (they go with its pin: `withoutPin`)
  */
-export function commentHighlight(companion: Companion, selection: PdfTextSelection, newId: () => string): { companion: Companion; id: string | null } {
+export function commentHighlight(companion: Companion, selection: PdfTextSelection, newId: () => string, thread: string): { companion: Companion; id: string | null } {
 	if (selection.highlight) return { companion, id: companion.annotations.some((a) => a.id === selection.highlight!.id) ? selection.highlight.id : null }
 	const exact = (part: PdfTextSelection['parts'][number]) =>
 		companion.annotations.find((a): a is HighlightAnnotation => a.type === 'highlight' && !a.unplaced && a.page === part.page && !!part.selection && sameNumbers((a as HighlightAnnotation).selection, part.selection))
 	const fresh = selection.parts.filter((part) => !exact(part))
 	const marked = fresh.length ? markSelection(companion, { ...selection, parts: fresh }, 'none', 'highlight', newId) : { companion, ids: [] }
+	if (marked.ids.length) {
+		const made = new Set(marked.ids)
+		marked.companion = { ...marked.companion, annotations: marked.companion.annotations.map((a) => (made.has(a.id) ? ({ ...a, comment: thread } as Annotation) : a)) }
+	}
 	const first = selection.parts[0]
 	if (!first) return { companion, id: null }
 	const existing = exact(first)
@@ -313,30 +319,34 @@ export function screenRect(box: DisplayBox, camera: { x: number; y: number; zoom
 }
 
 /**
- * @description The companion without a thread's pin, and without the highlights with no colour that only that
- *   pin was on (made from a selection to hold it: with no pin they're invisible, and nobody could find them).
- * @returns the companion (the same one when the thread has no pin) and what was taken away, pin first
+ * @description The companion without a thread's pin, and without the highlights with no colour that held it:
+ *   those made for the thread on every page its text ran over (`comment`), and the one under the pin, unless
+ *   another pin is on it. With no pin they're invisible, and nobody could find them. A pin that couldn't be
+ *   placed (`unplaced`) goes too.
+ * @returns the companion (the same one when the thread has no pin) and what was taken away, pins first
  */
 export function withoutPin(companion: Companion, thread: string): { companion: Companion; removed: Annotation[] } {
-	const pins = companion.annotations.filter((a): a is CommentAnnotation => isPin(a) && a.thread === thread)
-	if (!pins.length) return { companion, removed: [] }
-	const gone = new Set<string>(pins.map((pin) => pin.id))
-	const stillOn = new Set(companion.annotations.filter((a): a is CommentAnnotation => isPin(a) && !gone.has(a.id) && !!a.on).map((pin) => pin.on!.id))
-	for (const pin of pins) {
-		const target = pin.on && companion.annotations.find((a) => a.id === pin.on!.id)
-		if (target?.type === 'highlight' && (target as HighlightAnnotation).color === 'none' && !stillOn.has(target.id)) gone.add(target.id)
+	const unplaced = companion.unplaced ?? []
+	const ofThread = (a: Annotation): a is CommentAnnotation => isPin(a) && a.thread === thread
+	const pins = companion.annotations.filter(ofThread)
+	if (!pins.length && !unplaced.some(ofThread)) return { companion, removed: [] }
+	const stillOn = new Set(companion.annotations.filter((a): a is CommentAnnotation => isPin(a) && a.thread !== thread && !!a.on).map((pin) => pin.on!.id))
+	const under = new Set(pins.flatMap((pin) => (pin.on ? [pin.on.id] : [])))
+	const marks = companion.annotations.filter((a) => isCommentMark(a) && ((a as HighlightAnnotation).comment === thread || under.has(a.id)) && !stillOn.has(a.id))
+	const gone = new Set([...pins, ...marks].map((a) => a.id))
+	return {
+		companion: { ...companion, annotations: companion.annotations.filter((a) => !gone.has(a.id)), unplaced: unplaced.filter((a) => !ofThread(a)) },
+		removed: [...pins, ...marks]
 	}
-	const removed = companion.annotations.filter((a) => gone.has(a.id))
-	return { companion: { ...companion, annotations: companion.annotations.filter((a) => !gone.has(a.id)) }, removed: [...pins, ...removed.filter((a) => !isPin(a))] }
 }
 
 /**
  * @description The companion with annotations put (back): each replaces one with its id, or joins the end. A
- *   thread's pin replaces any other pin of the same thread (a thread has one pin).
+ *   thread's pin replaces any other pin of the same thread, placed or not (a thread has one pin).
  */
 export function withAnnotations(companion: Companion, added: readonly Annotation[]): Companion {
 	const ids = new Set(added.map((a) => a.id))
 	const threads = new Set(added.filter(isPin).map((pin) => pin.thread))
-	const kept = companion.annotations.filter((a) => !ids.has(a.id) && !(isPin(a) && threads.has(a.thread)))
-	return { ...companion, annotations: [...kept, ...added] }
+	const replaced = (a: Annotation) => ids.has(a.id) || (isPin(a) && threads.has(a.thread))
+	return { ...companion, annotations: [...companion.annotations.filter((a) => !replaced(a)), ...added], unplaced: (companion.unplaced ?? []).filter((a) => !replaced(a)) }
 }

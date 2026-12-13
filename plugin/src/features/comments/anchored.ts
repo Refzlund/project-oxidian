@@ -73,11 +73,14 @@ function jsonObject(line: string): Record<string, unknown> | null {
 	}
 }
 
-/** Adds the thread of a drawing or PDF `comment` element line. */
+/**
+ * Adds the thread of a drawing or PDF `comment` element line. A PDF pin that couldn't be placed (its page was
+ * deleted: `unplaced`) anchors nothing, so its thread is listed as detached, to be placed again.
+ */
 function addElementThread(line: string, found: Set<string>): void {
 	if (!line.includes('"comment"')) return
 	const element = jsonObject(line)
-	if (element?.type === 'comment' && typeof element.thread === 'string' && element.thread) found.add(element.thread)
+	if (element?.type === 'comment' && typeof element.thread === 'string' && element.thread && !element.unplaced) found.add(element.thread)
 }
 
 /** Adds every thread named in a sheet cell line's `comments` field. */

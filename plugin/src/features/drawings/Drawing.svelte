@@ -5956,8 +5956,8 @@
 
 		<div class="oxidian-drawing-corner is-top-left">
 			<div class="oxidian-drawing-bar" role="toolbar" aria-labelledby={`${uid}-history`}>
-				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
-				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Undo" disabled={historyVersion >= 0 && session.hostSteps >= 0 && !history.canUndo} onclick={undo} {@attach icon('lucide-undo-2')}></button>
+				<button type="button" class="clickable-icon" aria-label="Redo" disabled={historyVersion >= 0 && session.hostSteps >= 0 && !history.canRedo} onclick={redo} {@attach icon('lucide-redo-2')}></button>
 			</div>
 		</div>
 

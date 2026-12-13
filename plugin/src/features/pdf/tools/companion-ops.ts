@@ -20,7 +20,7 @@
 
 import { applyRemaps, forwardPage, recordRemap } from '../core/remap'
 import { mapSelection, type LinkRemap } from '../core/rewrite'
-import type { Annotation, Companion, CompanionHeader, HighlightAnnotation, PageNumber, QuoteAnnotation, UserRect } from '../core/types'
+import { isCommentMark, type Annotation, type Companion, type CompanionHeader, type HighlightAnnotation, type PageNumber, type QuoteAnnotation, type UserRect } from '../core/types'
 import type { PageMap } from './map'
 
 export type { PageMap }
@@ -54,11 +54,20 @@ export function companionAfterRewrite(companion: Companion, map: PageMap, pdf: P
 }
 
 /**
+ * Whether an annotation belongs to a comment (its pin, or the highlight a comment on text made): what a new file
+ * made from a PDF leaves behind. The threads stay in the original's note (its comments section, which a new note
+ * doesn't get), so pins carried over would be pins of nothing; the original isn't retired while its note holds
+ * threads (`retire.ts`), so nothing is lost.
+ */
+const ofComment = (a: Annotation) => a.type === 'comment' || isCommentMark(a)
+
+/**
  * The companion for a new file with the same pages (password, compress, page numbers, watermark): the
- * same annotations, its header pointing at the new file.
+ * same annotations, but comments (`ofComment`), its header pointing at the new file.
  */
 export function companionForCopy(companion: Companion, pdf: PdfFacts): Companion {
-	return { ...companion, header: { ...companion.header, sha256: pdf.sha256, size: pdf.size, pages: pdf.pages } }
+	const keep = (list: readonly Annotation[]) => list.filter((a) => !ofComment(a))
+	return { ...companion, annotations: keep(companion.annotations), unplaced: keep(companion.unplaced ?? []), header: { ...companion.header, sha256: pdf.sha256, size: pdf.size, pages: pdf.pages } }
 }
 
 /** One source PDF's companion and where its pages went in a new file. */
@@ -87,6 +96,7 @@ export function companionForPages(sources: readonly CarriedPages[], pdf: PdfFact
 		const renamed = new Map<string, string>()
 		const carried: Annotation[] = []
 		for (const annotation of companion.annotations) {
+			if (ofComment(annotation)) continue
 			const current = applyRemaps(annotation, companion.header.remaps, companion.header.pageMap)
 			if (current.status !== 'placed') continue
 			const page = map[current.annotation.page - 1]

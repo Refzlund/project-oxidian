@@ -129,6 +129,11 @@ export interface HighlightAnnotation extends AnnotationBase {
 	selection?: [number, number, number, number]
 	/** Set when it was re-placed by fuzzy matching and needs a look (*Check this*). */
 	unverified?: boolean
+	/**
+	 * Set on a highlight made to hold a comment (`color: 'none'`): the thread it was made for. Every page of a
+	 * comment on text across pages has one, so all of them go with the comment (`isCommentMark`).
+	 */
+	comment?: string
 }
 
 /** A passage someone copied as a quote: invisible unless quoted passages are shown. */
@@ -216,6 +221,16 @@ export type PdfKind = (typeof pdfKinds)[number]
 
 /** Whether an annotation is one of the PDF feature's own kinds rather than a drawing element. */
 export const isPdfKind = (a: { type: unknown }): a is Exclude<Annotation, InkAnnotation> => (pdfKinds as readonly unknown[]).includes(a.type)
+
+/**
+ * Whether a highlight only holds a comment's place: text commented on, made a highlight with no colour
+ * (`color: 'none'`). The comments layer alone draws it (a faint tint); every other reader leaves it out: the
+ * page, thumbnails, embeds, the Notes tab, the text section, *PDF to Markdown*, arrows and copies.
+ */
+export const isCommentMark = (a: { type: unknown; color?: unknown }): boolean => a.type === 'highlight' && a.color === 'none'
+
+/** A highlight as people see it: any but a comment's (`isCommentMark`). */
+export const isShownHighlight = (a: Annotation): a is HighlightAnnotation => a.type === 'highlight' && !isCommentMark(a)
 
 /** A parsed companion note block. */
 export interface Companion {

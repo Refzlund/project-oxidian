@@ -1,7 +1,7 @@
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
 import { escapeQuoted, noteJson } from './markdown-escape'
-import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
+import { isCommentMark, isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
 /*
 	──────────────────────────────
@@ -283,6 +283,8 @@ function placeOf(a: Annotation): { top: number; left: number } {
 /** The searchable words of one annotation, as Markdown lines (a quote's escaped: the PDF's words); empty when it has none. */
 function wordsOf(a: Annotation): string[] {
 	const r = a as Record<string, unknown>
+	// (A comment's highlight isn't one: the commented words are the thread's business, not the PDF's notes.)
+	if (isCommentMark(a)) return []
 	if ((a.type === 'highlight' || a.type === 'quote') && isQuote(r.quote)) {
 		return (r.quote as { exact: string }).exact
 			.split(/\r\n?|\n|\u2028|\u2029/)

@@ -1,4 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { frontmatterBlock } from '@oxidian/metadata'
+import { PdfCommentHost } from '../../comments/hosts/pdf-host'
+import { displayMatrix } from '../core/coords'
+import { setOnDemandFiles } from './on-demand'
 import { serializeLine, type CommentLine } from '@oxidian/comments/lines'
 import { appendLines, applyEdits, readLines } from '@oxidian/comments/section'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
@@ -28,6 +32,8 @@ function fakeVault() {
 	const handlers = new Map<string, Set<Handler>>()
 	/** The note's text after each write this device made, in order. */
 	const saves: string[] = []
+	/** Writes (`process`) still to fail, as a note locked by a sync client or a virus scanner makes them. */
+	const locked = { writes: 0, after: 0 }
 	let clock = 1
 	const stamp = (file: FakeFile) => void (file.stat = { ...file.stat, mtime: ++clock })
 	const emit = (name: string, ...args: unknown[]) => handlers.get(name)?.forEach((h) => h(...args))
@@ -51,6 +57,8 @@ function fakeVault() {
 			return file
 		},
 		process: async (file: FakeFile, edit: (text: string) => string) => {
+			if (locked.after > 0) locked.after--
+			else if (locked.writes > 0 && locked.writes--) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
 			const text = edit(texts.get(file.path) ?? '')
 			texts.set(file.path, text)
 			stamp(file)
@@ -78,7 +86,8 @@ function fakeVault() {
 		/** Another device's write landed, its event not heard yet. */
 		quiet: (path: string, text: string) => void texts.set(path, text),
 		text: (path: string) => texts.get(path) ?? null,
-		saves
+		saves,
+		locked
 	}
 }
 
@@ -170,15 +179,95 @@ describe("the companion store's comment writes", () => {
 		await store.close(from)
 	})
 
-	test("a new thread's pin goes into the block first, then its lines", async () => {
+	test("a new thread through the PDF host: its lines first, then its pin; a pin not saved is taken back", async () => {
 		const { vault, store, from } = await opened()
-		const pin = { id: 'p1', type: 'comment', page: 1, map: 0, x: 10, y: 20, w: 0, h: 0, thread: 'newthrd1' } as Annotation
-		await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])], (c) => ({ ...c, annotations: [...c.annotations, pin] }), 'host')
+		const pdf = { store, arrangement: { slots: [{ page: { x: 0, y: 0, w: 600, h: 800 }, extent: { x: 0, y: 0, w: 600, h: 800 } }], matrices: [displayMatrix({ mediaBox: [0, 0, 600, 800], cropBox: [0, 0, 600, 800], rotate: 0 })] } }
+		let n = 0
+		const host = new PdfCommentHost({ ui: () => null, owner: () => ({}), pdf: () => pdf, embed: false, goTo: () => {}, session: () => ({ commentTarget: null, hostSteps: 0 }), side: () => 'right', bare: () => false, typing: () => false, confirm: async () => true, notify: () => {}, makeId: () => `pin${++n}` })
+		const draft = { at: { x: 0, y: 0 }, spot: { page: 1, x: 10, y: 20 } }
+		const write = (thread: string) => host.write({ section: (text) => [appendLines(text, [threadLine(thread)])], anchor: { kind: 'add', thread, draft }, undoable: true })
+
+		await write('newthrd1')
 		expect(vault.saves).toHaveLength(2)
-		expect(readCompanionNote(vault.saves[0]).companion.annotations.map((a) => a.id)).toEqual(['s1', 'p1'])
-		expect(vault.saves[0]).not.toContain('"id":"newthrd1","type":"thread"')
-		expect(readLines(vault.saves[1]).map((line) => line.id)).toContain('newthrd1')
+		expect(readLines(vault.saves[0]).map((line) => line.id)).toContain('newthrd1')
+		expect(vault.saves[0]).not.toContain('"thread":"newthrd1"')
+		expect(readCompanionNote(vault.saves[1]).companion.annotations.map((a) => a.id)).toEqual(['s1', 'pin1'])
+
+		// The pin's save is locked (the write after the lines'): rejected, the pin taken back, never saved later by
+		// the store's retry.
+		Object.assign(vault.locked, { after: 1, writes: 1 })
+		await expect(write('newthrd2')).rejects.toThrow(/EBUSY/)
+		expect(store.companion.annotations.map((a) => a.id)).toEqual(['s1', 'pin1'])
+		await store.flush()
+		const disk = vault.text(note)!
+		expect(readCompanionNote(disk).companion.annotations.map((a) => a.id)).toEqual(['s1', 'pin1'])
+		expect(readLines(disk).map((line) => line.id)).toContain('newthrd2')
 		await store.close(from)
+	})
+
+	test("a PDF with no note yet: the first comment makes the note, its block empty, the thread in its section", async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(store.exists).toBe(false)
+		await store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])
+		const text = vault.text(note)!
+		expect(readLines(text).map((line) => line.id)).toEqual(['newthrd1'])
+		expect(readCompanionNote(text).companion.annotations).toEqual([])
+		expect(store.noteText).toBe(text)
+		// Then its pin, into the note now there.
+		await store.saveChange((c) => ({ ...c, annotations: [{ id: 'p1', type: 'comment', page: 1, map: 0, x: 1, y: 2, w: 0, h: 0, thread: 'newthrd1' } as Annotation] }))
+		expect(readCompanionNote(vault.text(note)!).companion.annotations.map((a) => a.id)).toEqual(['p1'])
+		expect(readLines(vault.text(note)!).map((line) => line.id)).toEqual(['newthrd1'])
+		await store.close(from)
+	})
+
+	test('the text is told once per change: a reply here, a reply from elsewhere, a save of the block', async () => {
+		const { vault, store, from } = await opened()
+		let told = 0
+		store.onNoteText(() => told++)
+		await store.writeComments((text) => [appendLines(text, [message('m000000f', 'k3a9x2m1', 'arthur', 'Here')])])
+		expect(told).toBe(1)
+		const disk = vault.text(note)!
+		vault.put(note, applyEdits(disk, [appendLines(disk, [message('m000000g', 'k3a9x2m1', 'dev', 'There')])]))
+		await settle()
+		expect(told).toBe(2)
+		store.add(stroke('s2', 2))
+		await store.flush()
+		await settle()
+		expect(told).toBe(3)
+		expect(store.noteText).toBe(vault.text(note)!)
+		await store.close(from)
+	})
+
+	describe("while the note is only sync's placeholder", () => {
+		afterEach(() => setOnDemandFiles(() => null))
+		const onDemand = (held: Set<string>) =>
+			setOnDemandFiles(() => ({ placeholderOf: (path: string) => (held.has(path) ? { size: 100 } : null), downloadNow: async () => false, markUsed: async () => {}, connected: false, events: { on: () => () => {} } }))
+
+		test('a placeholder sync has recorded is never written into: refused, and waited for', async () => {
+			const { vault, store, from } = await opened()
+			onDemand(new Set([note]))
+			const before = vault.text(note)
+			await expect(store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])).rejects.toThrow(/isn’t on this device/)
+			expect(vault.text(note)).toBe(before)
+			expect(store.readOnly).toBe(true)
+			await store.close(from)
+		})
+
+		test("one written before sync recorded it (the note cleared to its properties) is refused too: lostToPlaceholder", async () => {
+			const { vault, store, from } = await opened()
+			onDemand(new Set())
+			const cleared = frontmatterBlock(vault.text(note)!)
+			vault.quiet(note, cleared)
+			await expect(store.writeComments((text) => [appendLines(text, [threadLine('newthrd1')])])).rejects.toThrow(/isn’t on this device/)
+			expect(vault.text(note)).toBe(cleared)
+			await settle()
+			expect(store.readOnly).toBe(true)
+			await store.close(from)
+		})
 	})
 
 	test('refused while the annotations are read-only (the note waits for its PDF): nothing is written', async () => {

@@ -202,11 +202,14 @@ export function storedFrom(elements: readonly DrawingElement[], previous: readon
 	shown.clear()
 	for (const [id, entry] of now) shown.set(id, entry)
 
-	// The editor's ink fills the places the ink it was given had, in its own order; everything else keeps its line.
+	// The editor's elements fill the places of what it was given, in its own order; everything else keeps its line.
+	// → GOTCHA: "given" is what the editor held (`shown`), never "is ink": a comment pin pasted into the editor (a
+	//   drawing's pinned shape) is held there but stored as a PDF kind, and asking `isInk` kept its old line AND
+	//   wrote the editor's again on every edit, one more copy of the line each time.
 	const result: Annotation[] = []
 	let next = 0
 	for (const annotation of previous) {
-		if (!isInk(annotation) || !givenBefore.has(annotation.id)) result.push(annotation)
+		if (!givenBefore.has(annotation.id)) result.push(annotation)
 		else if (next < ink.length) result.push(ink[next++])
 	}
 	result.push(...ink.slice(next))

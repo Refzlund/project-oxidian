@@ -1,5 +1,5 @@
 import { rectToDisplay, toDisplay, type DisplayBox, type Matrix } from '../core/coords'
-import type { Annotation, CoverAnnotation, HighlightAnnotation, QuoteAnnotation, RedactionAnnotation, TextMarkStyle, UserRect } from '../core/types'
+import { isShownHighlight, type Annotation, type CoverAnnotation, type HighlightAnnotation, type QuoteAnnotation, type RedactionAnnotation, type TextMarkStyle, type UserRect } from '../core/types'
 
 /*
 	──────────────────────────────
@@ -120,8 +120,8 @@ export function pageMarkShapes(annotations: readonly Annotation[], page: number,
 		if (annotation.type === 'cover') {
 			const cover = annotation as CoverAnnotation
 			covers.push({ kind: 'cover', id: cover.id, box: rectToDisplay(matrix, cover.rect), paper: cover.paper })
-		} else if (annotation.type === 'highlight') {
-			const highlight = annotation as HighlightAnnotation
+		} else if (isShownHighlight(annotation)) {
+			const highlight = annotation
 			const style = highlight.style ?? 'highlight'
 			for (const quad of highlight.quads) {
 				const line = markLine(style, quad, matrix)

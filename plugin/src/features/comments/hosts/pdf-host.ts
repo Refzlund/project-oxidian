@@ -1,18 +1,20 @@
-import { foldThreads } from '@oxidian/comments/fold'
-import { serializeLine } from '@oxidian/comments/lines'
+import { foldThreads, type Thread } from '@oxidian/comments/fold'
+import { parseLine, serializeLine } from '@oxidian/comments/lines'
 import { readLines, type Edit } from '@oxidian/comments/section'
 import { newId } from '@oxidian/drawing/model'
+import { copiedSectionEdits } from '../../drawings/comment-host'
 import type { PinSpot, PlacedPin } from '../../drawings/comment-pins'
 import type { DrawingCamera, DrawingComments, DrawingOverlay } from '../../drawings/session.svelte'
 import { ThreadUndo } from '../../drawings/thread-undo'
-import type { Annotation, CommentAnnotation, Companion } from '../../pdf/core/types'
+import { isCommentMark, type Annotation, type CommentAnnotation, type Companion, type HighlightAnnotation } from '../../pdf/core/types'
 import type { PdfTextSelection } from '../../pdf/view/text-selection'
 import type { ExportComment } from '../../pdf/write/annotations'
 import { anchoredThreads } from '../anchored'
 import type { AnchorView, CommentHost, CommentWrite, Draft, Point, Rect } from '../host'
 import type { CommentsUI } from '../index'
+import { PIN_SIZE } from '../layout'
 import { toTyped } from '../mention-text'
-import { bringsBack, PinHistory } from './pdf-pin-history'
+import { bringsBack, PinHistory, type PinStep } from './pdf-pin-history'
 import {
 	commentHighlight,
 	gutterColumn,
@@ -39,20 +41,24 @@ import {
 	threads in the companion note's comments section, the shared gutter beside the pages. One object is also what
 	the drawing editor over the pages takes as its comments and its overlay (`DrawingComments`,
 	`DrawingOverlay`), given to it through the PDF view's extension API (`register-pdf.ts`): the editor's own
-	*Comment* tool (Q, hidden while comments are off), Shift+C, Delete over a pin, and a layer fixed over it.
+	*Comment* tool (Q, hidden while comments are off), Shift+C, Delete over a pin, undo through its history, and
+	a layer fixed over it.
 
 	→ KEY: the host's path is the companion note's (`CompanionStore.path`): the inbox and the panel find it by
 	  that path, as a note's. It is attached under the path it had, and attached again when the view shows
 	  another PDF or the note is renamed (`#follow`).
-	→ KEY: pins are the PDF feature's own kind, kept by the companion store, never given to the editor; the
-	  editor only says where its camera is (`view`, its pins always none) and where its Comment tool clicked
-	  (`place`). Every write goes through the store's `writeComments`: unsaved annotations first, on their own,
-	  then the section; a pin goes in or out only with a thread made, deleted or placed again (`write`).
+	→ KEY: pins are the PDF feature's own kind, kept by the companion store; the editor says where its camera is
+	  (`view`) and where its Comment tool clicked (`place`). A thread made writes its LINES first and its pin
+	  after; a thread deleted takes its pin out first and its lines after (`write`, `#travel`). Whatever fails
+	  then leaves a thread without a pin (detached: the panel places it again), never a pin without a thread,
+	  which nothing would show and nothing could delete.
 	→ KEY: the gutter: the content layer is a column over the editor, beside the pages shown now (`gutterColumn`),
 	  at the pages' own heights; in an embed, pins on their spots with pop-over cards (`presentation: 'pins'`).
-	  Anchors on pages not shown are `offscreen`.
-	→ NOTE: a pin on a shape or a highlight that is deleted stays where it was (its own `x`/`y` on its page), so
-	  the thread stays anchored. Pins can't be dragged here (no `movePin`).
+	  Anchors on pages not shown are `offscreen`. In the gutter the spot is marked on the page as well: a pin, and
+	  the commented text tinted (`#drawMarks`), drawn by this layer alone (`isCommentMark`).
+	→ KEY: deleting what a pin is on takes the pin away too (its thread is left detached), and bringing that back
+	  (the editor's undo) brings the pin back (`#followTargets`).
+	→ NOTE: pins can't be dragged here (no `movePin`).
 */
 
 /** The PDF open in the view, as the host uses it. */
@@ -74,7 +80,10 @@ export interface PdfCommentStore {
 	onNoteText(changed: () => void): () => void
 	subscribe(listener: (companion: Companion, origin: unknown) => void): () => void
 	change(edit: (companion: Companion) => Companion, origin?: unknown): boolean
-	writeComments(section: (text: string) => readonly Edit[], block?: (companion: Companion) => Companion, origin?: unknown): Promise<void>
+	/** Section edits as their own save (unsaved annotations saved first); throws and writes nothing when refused. */
+	writeComments(section: (text: string) => readonly Edit[]): Promise<void>
+	/** A change saved now; throws when refused or not saved (the change then stays, unsaved). */
+	saveChange(edit: (companion: Companion) => Companion, origin?: unknown): Promise<void>
 }
 
 /** What the host needs from the PDF view showing it. */
@@ -89,12 +98,14 @@ export interface PdfCommentsDeps {
 	embed: boolean
 	/** Moves the view to a page, and to a user-space height on it. */
 	goTo(page: number, top?: number): void
-	/** The editor's session: its tool and the element it outlines for a comment. */
-	session(): { setTool?: ((id: string) => void) | null; commentTarget: string | null }
+	/** The editor's session: its tool, the element it outlines for a comment, and the count its undo buttons follow. */
+	session(): { setTool?: ((id: string) => void) | null; commentTarget: string | null; hostSteps: number }
 	/** Which side of the pages the gutter goes (the Comments setting). */
 	side(): 'left' | 'right'
 	/** Whether Alt was held on the Comment tool's last press (the bare page, whatever is under it). */
 	bare(): boolean
+	/** Whether a key now goes to something being typed in (a reply box): undo is then the text's, not the pins'. */
+	typing(): boolean
 	/** Asks the user to confirm (deleting a pin whose thread has messages). */
 	confirm(message: string, action: string): Promise<boolean>
 	/** Tells the user why something wasn't done. */
@@ -116,6 +127,8 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	#layer: HTMLElement | null = null
 	/** The gutter's column in the overlay (gutter mode). */
 	#column: HTMLElement | null = null
+	/** What marks the spots on the pages: pins (gutter mode) and the commented text's tint. */
+	#marks: HTMLElement | null = null
 	#columnAt = { x: 0, width: 0 }
 	#camera: DrawingCamera = { x: 0, y: 0, zoom: 1 }
 	#pins: PlacedPdfPin[] = []
@@ -133,6 +146,14 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	#history = new PinHistory()
 	/** The threads made or deleted here, whose lines follow their pins through undo. */
 	#threads = new ThreadUndo()
+	/** The ids of the companion's annotations, placed or not, as last seen: which targets went, and came back. */
+	#present = new Set<string>()
+	/** Pins (and their highlights) taken away because what they were on went, by that target's id. */
+	#orphaned = new Map<string, Annotation[]>()
+	/** A pin a link asked for (`#id=`), opened once it is shown. */
+	#wanted: string | null = null
+	/** The threads as folded from the note's text last read, and that text. */
+	#folded: { text: string; byId: Map<string, Thread> } = { text: '', byId: new Map() }
 
 	constructor(deps: PdfCommentsDeps) {
 		this.#deps = deps
@@ -153,9 +174,13 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 
 	mount(el: HTMLElement): void {
 		this.#layer = el
+		const doc = el.ownerDocument
+		this.#marks = doc.createElement('div')
+		this.#marks.className = 'oxidian-comments-pdf-marks'
+		el.appendChild(this.#marks)
 		if (this.presentation === 'gutter') {
-			// (The notes' gutter layer: absolute, no height, taking no presses itself; placed by `#place`.)
-			this.#column = el.ownerDocument.createElement('div')
+			// (The notes' gutter layer: absolute, no height, taking no presses itself; placed by `#placeColumn`.)
+			this.#column = doc.createElement('div')
 			this.#column.className = 'oxidian-comments-note-layer oxidian-comments-pdf-gutter'
 			el.appendChild(this.#column)
 		}
@@ -171,6 +196,8 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		this.#picking = null
 		this.#column?.remove()
 		this.#column = null
+		this.#marks?.remove()
+		this.#marks = null
 		this.#layer = null
 	}
 
@@ -182,7 +209,10 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		if (pdf !== this.#following) {
 			this.#unfollow?.()
 			this.#following = pdf
-			this.#history.forget()
+			// (Steps and taken-away pins are the PDF's that was shown: never written into another PDF's note.)
+			this.#forgetSteps()
+			this.#orphaned.clear()
+			this.#present = new Set(pdf ? idsOf(pdf.store.companion) : [])
 			this.#unfollow = pdf ? this.#followStore(pdf.store) : null
 		}
 		this.#follow()
@@ -190,10 +220,16 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		this.#notify('text')
 	}
 
-	/** The pages' places changed (`pagesPlaced`): pins move with them. */
+	/** The pages' places changed (`pagesPlaced`), or the settings: pins move with them. */
 	pagesPlaced(): void {
 		this.#placePins()
 		this.#notify('layout')
+	}
+
+	/** A link asked for an annotation by id (`#id=`): when it is a pin, its card opens (now, or once it is shown). */
+	openTarget(id: string): void {
+		this.#wanted = id
+		this.#openWanted()
 	}
 
 	// ── What the editor tells (`DrawingComments`) ───────────────────────────
@@ -222,6 +258,7 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 
 	toggle(): void {
 		this.#deps.ui()?.toggle(this)
+		this.#drawMarks()
 	}
 
 	deleteHovered(): boolean {
@@ -246,10 +283,27 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		return (this.cannotWrite() ?? this.#deps.ui()?.gate(this.path) ?? null) === null
 	}
 
-	/** The editor never holds a PDF's pins (they aren't ink), so it never copies one: nothing to write. */
-	copied(): void {}
+	/**
+	 * Pins came into the editor with a paste or a duplicate (a drawing's pinned shapes): their threads' lines are
+	 * written into the companion note's section (`copiedSectionEdits`, as a drawing's host does), so each pasted
+	 * pin has its thread. The pins themselves reach the companion through the editor's change, as the PDF's pins.
+	 */
+	copied(copy: { threads: ReadonlyMap<string, string>; kept: ReadonlySet<string>; lines?: readonly string[] }): void {
+		const store = this.#deps.pdf()?.store
+		if (!store) return
+		const source = copy.lines ? copy.lines.flatMap((raw) => parseLine(raw) ?? []) : readLines(this.text())
+		const gate = this.#deps.ui()?.gate(this.path)
+		if (gate) {
+			this.#deps.notify(`The pasted comments weren't copied: ${gate}`)
+			return
+		}
+		this.#writeOrReport(
+			store.writeComments((text) => copiedSectionEdits(text, source, copy.threads, copy.kept)),
+			"Couldn't copy the comments of what was pasted"
+		)
+	}
 
-	/** The editor's undo never reaches a PDF's pins (`pdf-pin-history.ts` is theirs): nothing follows it. */
+	/** The editor's undo never reaches a PDF's own pins (`undo`, below, is theirs): nothing follows it. */
 	travelled(): void {}
 
 	// ── The selection pop-up's *Comment* ─────────────────────────────────────
@@ -285,8 +339,7 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	anchors(): readonly AnchorView[] {
 		return this.#pins.map((pin): AnchorView => {
 			if (!pin.world) return { thread: pin.thread, at: { x: 0, y: 0 }, look: 'pin', offscreen: true }
-			const screen = { x: pin.world.x * this.#camera.zoom + this.#camera.x, y: pin.world.y * this.#camera.zoom + this.#camera.y }
-			const anchor: AnchorView = { thread: pin.thread, at: this.#toContent(screen), look: 'pin' }
+			const anchor: AnchorView = { thread: pin.thread, at: this.#toContent(this.#screen(pin.world)), look: 'pin' }
 			if (pin.box) {
 				const box = screenRect(pin.box, this.#camera)
 				const at = this.#toContent(box)
@@ -326,48 +379,48 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		if (reason) throw new Error(reason)
 		const store = this.#deps.pdf()!.store
 		const anchor = change.anchor
-		let step: { kind: 'add' | 'remove'; pin: CommentAnnotation | null; with: Annotation[] } | null = null
-		let block: ((companion: Companion) => Companion) | undefined
-		if (anchor?.kind === 'add') {
-			const spot = spotOf(anchor.draft)
-			block = (companion) => {
-				let next = companion
-				let on = spot.on
-				const made: Annotation[] = []
-				if (spot.selection) {
-					const marked = commentHighlight(companion, spot.selection, this.#makeId)
-					if (!marked.id) throw new Error('The text commented on is no longer highlighted')
-					next = marked.companion
-					on = { id: marked.id, fx: 0, fy: 0 }
-					const before = new Set(companion.annotations.map((a) => a.id))
-					made.push(...next.annotations.filter((a) => !before.has(a.id)))
-				}
-				const pin = pinAnnotation({ ...spot, on }, anchor.thread, this.#makeId(), companion.header.pageMap)
-				step = { kind: 'add', pin, with: made }
-				return withAnnotations(next, [pin])
-			}
-		} else if (anchor?.kind === 'remove') {
-			block = (companion) => {
-				const { companion: next, removed } = withoutPin(companion, anchor.thread)
-				const pin = removed.find(isPin) ?? null
-				step = { kind: 'remove', pin, with: removed.filter((a) => !isPin(a)) }
-				return next
-			}
-		}
-		// (The text the edits were worked out against: what a deleted thread's lines were.)
+		if (!anchor) return store.writeComments(change.section)
+		// (The text the section's edits were worked out against: what a deleted thread's lines were.)
 		let before = ''
-		await store.writeComments(
-			(text) => {
-				before = text
-				return change.section(text)
-			},
-			block,
-			this
-		)
-		if (!anchor) return
+		const section = (text: string) => {
+			before = text
+			return change.section(text)
+		}
+		if (anchor.kind === 'add') {
+			// Worked out first, so a refusal (the text commented on isn't there any more) writes nothing at all.
+			const step = this.#pinFor(store.companion, spotOf(anchor.draft), anchor.thread)
+			const block = (companion: Companion) => withAnnotations(companion, [...step.with, step.pin])
+			// The lines first: if the pin isn't saved after them, the thread is left detached, never the pin alone.
+			await store.writeComments(section)
+			this.#threads.wrote(anchor, before)
+			try {
+				await store.saveChange(block, this)
+			} catch (error) {
+				// RECOVER: the pin is taken back, so it is never saved later without the thread it was refused with.
+				store.change((companion) => withoutPin(companion, anchor.thread).companion, this)
+				throw error
+			}
+			this.#record(step)
+			return
+		}
+		let removed: Annotation[] = []
+		const take = (companion: Companion) => {
+			const result = withoutPin(companion, anchor.thread)
+			removed = result.removed
+			return result.companion
+		}
+		// The pin first: if the lines aren't taken after it, they stay, detached, and the pin comes back.
+		try {
+			await store.saveChange(take, this)
+			await store.writeComments(section)
+		} catch (error) {
+			// RECOVER: the pin goes back to its thread, whose lines are still there.
+			if (removed.length) store.change((companion) => withAnnotations(companion, removed), this)
+			throw error
+		}
 		this.#threads.wrote(anchor, before)
-		const made = step as { kind: 'add' | 'remove'; pin: CommentAnnotation | null; with: Annotation[] } | null
-		if (made?.pin) this.#history.record({ kind: made.kind, pin: made.pin, with: made.with })
+		const pin = removed.find(isPin)
+		if (pin) this.#record({ kind: 'remove', pin, with: removed.filter((a) => !isPin(a)) })
 	}
 
 	emphasize(thread: string | null, how: 'hover' | 'open'): void {
@@ -376,18 +429,29 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		const shown = this.#hovered ?? this.#open
 		const pin = shown ? this.#pins.find((p) => p.thread === shown) : undefined
 		this.#deps.session().commentTarget = pin?.targetKind === 'element' ? (pin.target ?? null) : null
+		this.#drawMarks()
 	}
 
-	// ── Undo (`pdf-pin-history.ts`) ─────────────────────────────────────────
+	// ── Undo (`pdf-pin-history.ts`), asked first by the editor's history ─────
 
-	/** Ctrl/Cmd+Z: takes back the last thread made or deleted here, when it's the last change. True when it did. */
+	/** Takes back the last thread made or deleted here, when it's the last change. True when it did (or refused). */
 	undo(): boolean {
 		return this.#travel('undo')
 	}
 
-	/** Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y: does again what `undo` took back. True when it did. */
+	/** Does again what `undo` took back. True when it did (or refused). */
 	redo(): boolean {
 		return this.#travel('redo')
+	}
+
+	canUndo(): boolean {
+		void this.#deps.session().hostSteps
+		return this.#history.canUndo
+	}
+
+	canRedo(): boolean {
+		void this.#deps.session().hostSteps
+		return this.#history.canRedo
 	}
 
 	// ── Saving a copy ────────────────────────────────────────────────────────
@@ -423,10 +487,41 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 
 	#makeId = () => this.#deps.makeId?.() ?? newId()
 
+	/** A new thread's pin on its spot, with the highlights with no colour a comment on text makes. */
+	#pinFor(companion: Companion, spot: PdfPinSpot, thread: string): PinStep {
+		let on = spot.on
+		const made: Annotation[] = []
+		if (spot.selection) {
+			const marked = commentHighlight(companion, spot.selection, this.#makeId, thread)
+			if (!marked.id) throw new Error('The text commented on is no longer highlighted')
+			on = { id: marked.id, fx: 0, fy: 0 }
+			const before = new Set(companion.annotations.map((a) => a.id))
+			made.push(...marked.companion.annotations.filter((a) => !before.has(a.id)))
+		}
+		return { kind: 'add', pin: pinAnnotation({ ...spot, on }, thread, this.#makeId(), companion.header.pageMap), with: made }
+	}
+
+	/** A thread made or deleted here: a step of undo, and the editor's buttons told. */
+	#record(step: PinStep): void {
+		this.#history.record(step)
+		this.#deps.session().hostSteps++
+	}
+
+	#forgetSteps(): void {
+		if (!this.#history.canUndo && !this.#history.canRedo) return
+		this.#history.forget()
+		this.#deps.session().hostSteps++
+	}
+
 	/** Hears the store: pins move with every change, its text is the threads', and other changes end undo. */
 	#followStore(store: PdfCommentStore): () => void {
 		const offChange = store.subscribe((_companion, origin) => {
-			if (origin !== this) this.#history.forget()
+			if (origin !== this) {
+				this.#forgetSteps()
+				// (After every listener has heard this change: changing the companion inside one would leave the
+				// listeners after it with the change before.)
+				queueMicrotask(() => this.#followTargets(store))
+			}
 			this.#follow()
 			this.#placePins()
 			this.#notify('layout')
@@ -442,6 +537,34 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	}
 
 	/**
+	 * What a pin is on went (a shape deleted, a highlight removed): the pin goes too, its thread left detached.
+	 * It came back (the editor's undo): the pin comes back on it.
+	 */
+	#followTargets(store: PdfCommentStore): void {
+		if (this.#deps.pdf()?.store !== store || store.readOnly) return
+		const present = new Set(idsOf(store.companion))
+		const back: Annotation[] = []
+		for (const [target, pins] of this.#orphaned) {
+			if (!present.has(target)) continue
+			this.#orphaned.delete(target)
+			back.push(...pins)
+		}
+		const gone = store.companion.annotations.filter((a): a is CommentAnnotation => isPin(a) && !!a.on && !present.has(a.on.id) && this.#present.has(a.on.id))
+		this.#present = present
+		if (!gone.length && !back.length) return
+		store.change((companion) => {
+			let next = back.length ? withAnnotations(companion, back) : companion
+			for (const pin of gone) {
+				const result = withoutPin(next, pin.thread)
+				this.#orphaned.set(pin.on!.id, result.removed)
+				next = result.companion
+			}
+			return next
+		}, this)
+		this.#present = new Set(idsOf(store.companion))
+	}
+
+	/**
 	 * Keeps the UI attached under the companion note's path now: attached once the layer, the UI and a PDF are
 	 * there, and attached again when the path changes (another PDF, a rename).
 	 */
@@ -454,6 +577,7 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		if (!path) return
 		this.#attached = path
 		this.#detach = ui.attach(this, this.#deps.owner())
+		this.#openWanted()
 	}
 
 	#release(): void {
@@ -462,8 +586,23 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		this.#attached = null
 	}
 
+	/** Opens the card of the pin a link asked for, once the UI is attached and the pin is known. */
+	#openWanted(): void {
+		const id = this.#wanted
+		const ui = this.#deps.ui()
+		const annotations = this.#deps.pdf()?.store.companion.annotations
+		if (!id || !ui || !this.#attached || !annotations) return
+		const pin = annotations.find((a) => a.id === id)
+		if (!pin) return
+		this.#wanted = null
+		if (!isPin(pin)) return
+		if (!ui.shown(this)) ui.toggle(this)
+		ui.open(this, pin.thread)
+	}
+
 	#notify(what: 'text' | 'layout'): void {
 		for (const listener of [...this.#listeners]) listener(what)
+		this.#drawMarks()
 	}
 
 	/** Works the pins out again from the companion and the pages' places. */
@@ -471,6 +610,7 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		const pdf = this.#deps.pdf()
 		this.#pins = pdf ? placePdfPins(pdf.store.companion.annotations, pdf.arrangement) : []
 		this.#placeColumn()
+		this.#openWanted()
 	}
 
 	/** Puts the gutter's column beside the pages shown now. */
@@ -485,6 +625,76 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		column.style.width = `${at.width}px`
 	}
 
+	/** The threads as the note's text holds them now (folded once per text). */
+	#threadsById(): Map<string, Thread> {
+		const text = this.text()
+		if (text !== this.#folded.text) this.#folded = { text, byId: new Map(foldThreads(readLines(text)).map((thread) => [thread.id, thread])) }
+		return this.#folded.byId
+	}
+
+	/**
+	 * Marks the spots on the pages, under the cards: each shown thread's pin (in the gutter: in an embed the pins
+	 * mode draws its own) and the text it is on, if a comment made it a highlight with no colour, tinted (deeper
+	 * while hovered, full while open). Nothing while comments aren't shown in this pane; a resolved thread has
+	 * neither, unless its card is open.
+	 */
+	#drawMarks(): void {
+		const marks = this.#marks
+		if (!marks) return
+		const ui = this.#deps.ui()
+		const pdf = this.#deps.pdf()
+		if (!ui || !pdf || !this.#attached || !ui.shown(this)) return void marks.replaceChildren()
+		const doc = marks.ownerDocument
+		const threads = this.#threadsById()
+		const drawn: HTMLElement[] = []
+		const annotations = pdf.store.companion.annotations
+		for (const pin of this.#pins) {
+			const thread = threads.get(pin.thread)
+			if (!thread || !pin.world || (thread.resolved && this.#open !== thread.id)) continue
+			const state = this.#open === thread.id ? 'is-open' : this.#hovered === thread.id ? 'is-hover' : ''
+			const color = ui.authorColor(thread.by, thread.name)
+			for (const mark of annotations) {
+				if (!isCommentMark(mark) || mark.unplaced || ((mark as HighlightAnnotation).comment !== thread.id && mark.id !== pin.target)) continue
+				for (const quad of (mark as HighlightAnnotation).quads) {
+					const box = this.#screenQuad(pdf, mark.page, quad)
+					if (!box) continue
+					const tint = doc.createElement('div')
+					tint.className = ['oxidian-comments-pdf-tint', state].filter(Boolean).join(' ')
+					Object.assign(tint.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` })
+					tint.style.setProperty('--oxidian-comments-author', color)
+					drawn.push(tint)
+				}
+			}
+			if (this.presentation !== 'gutter') continue
+			const at = this.#screen(pin.world)
+			const button = doc.createElement('button')
+			button.className = ['oxidian-comments-pin', state === 'is-open' ? 'is-active' : ''].filter(Boolean).join(' ')
+			button.textContent = Array.from(thread.name.trim())[0]?.toLocaleUpperCase() ?? '?'
+			button.setAttribute('aria-label', `Comment by ${thread.name}`)
+			Object.assign(button.style, { left: `${at.x}px`, top: `${at.y - PIN_SIZE}px` })
+			button.style.setProperty('--oxidian-comments-author', color)
+			button.addEventListener('click', () => ui.open(this, thread.id))
+			button.addEventListener('pointerenter', () => ui.hover(this, thread.id))
+			button.addEventListener('pointerleave', () => ui.hover(this, null))
+			drawn.push(button)
+		}
+		marks.replaceChildren(...drawn)
+	}
+
+	/** A line of a mark (user space) on screen, in the editor's pixels; null when its page isn't placed. */
+	#screenQuad(pdf: PdfOpen, page: number, [left, bottom, right, top]: readonly number[]): Rect | null {
+		const a = userToWorld(pdf.arrangement, page, { x: left, y: bottom })
+		const b = userToWorld(pdf.arrangement, page, { x: right, y: top })
+		if (!a || !b) return null
+		const p = this.#screen({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) })
+		return { x: p.x, y: p.y, w: Math.abs(b.x - a.x) * this.#camera.zoom, h: Math.abs(b.y - a.y) * this.#camera.zoom }
+	}
+
+	/** A world point on screen (the editor's pixels). */
+	#screen(world: Point): Point {
+		return { x: world.x * this.#camera.zoom + this.#camera.x, y: world.y * this.#camera.zoom + this.#camera.y }
+	}
+
 	/** A point over the editor (its pixels) in the content layer's coordinates. */
 	#toContent(screen: Point): Point {
 		return this.#column ? { x: screen.x - this.#columnAt.x, y: screen.y } : screen
@@ -493,25 +703,51 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 	/** A page's user-space point on screen (the editor's pixels); null when the page isn't placed. */
 	#pagePoint(pdf: PdfOpen, page: number, point: Point): Point | null {
 		const world = userToWorld(pdf.arrangement, page, point)
-		return world && { x: world.x * this.#camera.zoom + this.#camera.x, y: world.y * this.#camera.zoom + this.#camera.y }
+		return world && this.#screen(world)
 	}
 
-	/** Takes a step back or does it again: the pin (and its highlights) and the thread's lines together. */
+	/**
+	 * Takes a step back or does it again: the pin (and its highlights) and the thread's lines together, in the
+	 * order that never leaves a pin without its thread (see the file's notes). Refused, with a word, while the
+	 * build gate holds back the lines: the pin never moves alone.
+	 */
 	#travel(direction: 'undo' | 'redo'): boolean {
 		const store = this.#deps.pdf()?.store
-		if (!store || store.readOnly || !(direction === 'undo' ? this.#history.canUndo : this.#history.canRedo)) return false
-		const step = direction === 'undo' ? this.#history.undo()! : this.#history.redo()!
-		const back = bringsBack(step, direction)
-		const thread = step.pin.thread
-		const block = (companion: Companion) => (back ? withAnnotations(companion, [...step.with, step.pin]) : withoutPin(companion, thread).companion)
-		// The build gate holds back the lines: the pin goes or comes alone, its thread left detached.
-		if (this.#deps.ui()?.gate(this.path)) {
-			store.change(block, this)
+		if (this.#deps.typing() || !store || store.readOnly || !(direction === 'undo' ? this.#history.canUndo : this.#history.canRedo)) return false
+		const gate = this.#deps.ui()?.gate(this.path)
+		if (gate) {
+			this.#deps.notify(`The comment can’t be ${direction === 'undo' ? 'undone' : 'redone'} now: ${gate}`)
 			return true
 		}
+		const step = direction === 'undo' ? this.#history.undo()! : this.#history.redo()!
+		this.#deps.session().hostSteps++
+		const thread = step.pin.thread
 		const threads = this.#threads
-		const section = (text: string) => (back ? threads.putBack(text, [thread]) : threads.takeAway(text, [thread]))
-		this.#writeOrReport(store.writeComments(section, block, this), direction === 'undo' ? 'Couldn’t undo the comment' : 'Couldn’t redo the comment')
+		const travel = bringsBack(step, direction)
+			? (async () => {
+					await store.writeComments((text) => threads.putBack(text, [thread]))
+					try {
+						await store.saveChange((companion) => withAnnotations(companion, [...step.with, step.pin]), this)
+					} catch (error) {
+						store.change((companion) => withoutPin(companion, thread).companion, this)
+						throw error
+					}
+				})()
+			: (async () => {
+					let removed: Annotation[] = []
+					try {
+						await store.saveChange((companion) => {
+							const result = withoutPin(companion, thread)
+							removed = result.removed
+							return result.companion
+						}, this)
+						await store.writeComments((text) => threads.takeAway(text, [thread]))
+					} catch (error) {
+						if (removed.length) store.change((companion) => withAnnotations(companion, removed), this)
+						throw error
+					}
+				})()
+		this.#writeOrReport(travel, direction === 'undo' ? 'Couldn’t undo the comment' : 'Couldn’t redo the comment')
 		return true
 	}
 
@@ -531,18 +767,21 @@ export class PdfCommentHost implements CommentHost, DrawingComments, DrawingOver
 		// (Its lines stay with the thread from now on, whatever undo does: only the pin comes back.)
 		this.#threads.release([thread])
 		const pin = removed.find(isPin)
-		if (pin) this.#history.record({ kind: 'remove', pin, with: removed.filter((a) => !isPin(a)) })
+		if (pin) this.#record({ kind: 'remove', pin, with: removed.filter((a) => !isPin(a)) })
 	}
 
 	/** Reports a write that failed (the UI boundary for writes the comments store doesn't make). */
 	#writeOrReport(write: Promise<void>, what: string): void {
 		write.catch((error: unknown) => {
-			// REPORT: the pin changed; its thread's lines didn't, and the user is told why.
+			// REPORT: nothing of it stayed half-written (see `#travel`, `copied`); the user is told why.
 			console.error(`[Oxidian] PDF comments: ${what} in ${this.path}`, error)
 			this.#deps.notify(`${what}: ${error instanceof Error ? error.message : String(error)}`)
 		})
 	}
 }
+
+/** The ids of a companion's annotations, placed or not. */
+const idsOf = (companion: Companion) => [...companion.annotations, ...(companion.unplaced ?? [])].map((a) => a.id)
 
 /**
  * The spot a draft carries: this host's own (`place`, `commentOn`). Anything else is a defect in whoever made it.
