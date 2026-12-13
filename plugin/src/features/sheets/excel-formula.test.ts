@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { strFromU8, unzipSync } from 'fflate'
-import { evaluate as noteEvaluate, type Resolver } from '../variables/expression'
 import { dateValue } from '../math/value'
-import { parseNoteMaths } from '../variables/note-syntax/notations'
 import { evaluate, type EvalContext } from './engine/evaluate'
-import type { Node } from './engine/parse'
+import { parseFormula, type Node } from './engine/parse'
+import { Workbook } from './engine/workbook'
+import { calc } from './engine/workbook-fixture'
+import { sheetToCsv } from './import-export-files'
 import { emptySpreadsheet } from './model'
 import { parseSheetsFormula } from './engine/sheets-formula'
 import { err, rangeNumber, type Value } from './engine/values'
@@ -44,16 +45,13 @@ function excelValue(formula: string): unknown {
 	return plain(evaluate(parsed.node, context))
 }
 
-/** A resolver for note maths without variables. */
-const noVariables: Resolver = { variable: () => ({ error: 'none' }), reference: () => ({ error: 'none' }) }
+/** The same cells as typed input, for the one language's workbook. */
+const cellInputs = Object.fromEntries(Object.entries(cells).map(([address, value]) => [address, String(value)]))
 
-/**
- * Text's value as note maths reads it today: the stand-in for the one language until it lands, as it already
- * reads signs, powers, dates and the notation the one language takes from it.
- */
-function noteValue(text: string): unknown {
-	const result = noteEvaluate(noteTree(text), noVariables)
-	return 'value' in result ? plain(result.value as Value) : result
+/** A formula's value as Oxidian works it out, in the one language, with the cells above. */
+function oneValue(formula: string): unknown {
+	const result = calc(formula, cellInputs)
+	return Array.isArray(result) ? result : plain(result as Value)
 }
 
 /** A value with a range unwrapped and a rich value as its number (a date as its serial), so values compare. */
@@ -63,15 +61,15 @@ function plain(value: Value): Value {
 	return typeof number === 'number' ? Number(number.toPrecision(12)) : single
 }
 
-/** The note maths tree of `text`, which must read. */
-function noteTree(text: string): Node {
-	const tree = parseNoteMaths(text)
-	if (!tree) throw new Error(`no note maths: ${text}`)
-	return tree
+/** The one language's tree of `text` read as a cell's formula; positions index `=` + `text`. */
+function oneTree(text: string): Node {
+	const parsed = parseFormula(`=${text}`)
+	if (!parsed.ok) throw new Error(`no maths: ${text}`)
+	return parsed.node
 }
 
-/** `text` read as note maths and printed as Excel. */
-const toExcel = (text: string) => excelExpression(noteTree(text), text)
+/** `text` read as a cell's formula in the one language and printed as Excel. */
+const toExcel = (text: string) => excelExpression(oneTree(text), `=${text}`)
 
 describe('an Excel formula coming in keeps its Excel meaning in the one language', () => {
 	const translations: [excel: string, oneLanguage: string][] = [
@@ -104,13 +102,10 @@ describe('an Excel formula coming in keeps its Excel meaning in the one language
 		for (const [excel, oneLanguage] of translations) expect([excel, excelValue(oneLanguage)]).toEqual([excel, excelValue(excel)])
 	})
 
-	test('note maths, the one language’s reading of signs, powers and dates, gives Excel’s value for the result', () => {
-		for (const excel of ['=-2^2', '=--2^2', '=2^3^2', '=2^3^2^2', '=-2^-2^2', '=-2^2^2', '=2026-12-24']) {
-			const oneLanguage = oneLanguageFormula(excel) as string
-			expect([excel, noteValue(oneLanguage.slice(1))]).toEqual([excel, excelValue(excel)])
-		}
-		// The check has teeth: read without the translation, note maths disagrees with Excel on each.
-		for (const excel of ['=-2^2', '=2^3^2', '=2026-12-24']) expect(noteValue(excel.slice(1))).not.toEqual(excelValue(excel))
+	test('the one language works each translation out to Excel’s value', () => {
+		for (const [excel, oneLanguage] of translations) expect([excel, oneValue(oneLanguage)]).toEqual([excel, excelValue(excel)])
+		// The check has teeth: read without the translation, the one language disagrees with Excel on each rule.
+		for (const excel of ['=-2^2', '=2^3^2', '=A1+20%', '=2026-12-24']) expect([excel, oneValue(excel)]).not.toEqual([excel, excelValue(excel)])
 	})
 
 	test('a formula both read the same way stays byte for byte', () => {
@@ -189,10 +184,8 @@ describe('a one-language formula going out is written so Excel reads the same', 
 		expect(toExcel(oneLanguage)).toBe(excel)
 	})
 
-	test('Excel reads each the way note maths, the one language’s stand-in, works it out', () => {
-		// (Today's note maths reads no `&`, and has `"a" + 1` join as the one language will.)
-		const comparable = translations.filter(([text]) => !text.includes('&'))
-		for (const [oneLanguage, excel] of comparable) expect([oneLanguage, excelValue(`=${excel}`)]).toEqual([oneLanguage, noteValue(oneLanguage)])
+	test('Excel works each out to the one language’s value', () => {
+		for (const [oneLanguage, excel] of translations) expect([oneLanguage, excelValue(`=${excel}`)]).toEqual([oneLanguage, oneValue(`=${oneLanguage}`)])
 	})
 
 	test('a formula Excel reads the same goes out byte for byte', () => {
@@ -200,31 +193,16 @@ describe('a one-language formula going out is written so Excel reads the same', 
 	})
 
 	test('a + at the top of a formula whose value is text joins, whatever its operands', () => {
-		expect(excelExpression(noteTree('$a + $b'), '$a + $b', { valueIsText: true })).toBe('$a&$b')
-		expect(excelExpression(noteTree('$a + $b'), '$a + $b')).toBe('$a + $b')
+		expect(excelExpression(oneTree('$a + $b'), '=$a + $b', { valueIsText: true })).toBe('$a&$b')
+		expect(excelExpression(oneTree('$a + $b'), '=$a + $b')).toBe('$a + $b')
 		// Only the top: an inner + whose operands aren't text literals can't be told apart.
-		expect(excelExpression(noteTree('($a + $b) * 2'), '($a + $b) * 2', { valueIsText: true })).toBe('($a + $b) * 2')
+		expect(excelExpression(oneTree('($a + $b) * 2'), '=($a + $b) * 2', { valueIsText: true })).toBe('($a + $b) * 2')
 	})
 
 	test('note-only maths has no Excel formula, so the formula goes out as its value', () => {
-		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', '1 % 3', 'what is 2 km in m', 'half of 2 km']) {
+		for (const text of ['5 km', '$5', '5 km to mi', '√16', '1 ± 2', '1±2', '3i', '∞ > 1', 'c₀', 'what is 2 km in m', 'half of 2 km']) {
 			expect([text, toExcel(text)]).toEqual([text, null])
 		}
-	})
-
-	test('the shapes the one language makes: a percent node in “20% of”, a date of a function', () => {
-		// `20% of 150` as the one language will build it: a `percent`, not today's postfix `%`.
-		const text = '20% of 150'
-		const twenty: Node = { type: 'number', value: 20, start: 0, end: 2 }
-		const tree: Node = {
-			type: 'binary',
-			op: '*',
-			left: { type: 'percent', operand: twenty, start: 0, end: 3 },
-			right: { type: 'postfix', op: 'of', operand: { type: 'number', value: 150, start: 7, end: 10 }, start: 7, end: 10 },
-			start: 0,
-			end: 10
-		}
-		expect(excelExpression(tree, text)).toBe('20%*150')
 	})
 
 	test('only a calendar date is a DATE: a time or a moment goes out as its value, even on a whole day', () => {
@@ -238,8 +216,8 @@ describe('a one-language formula going out is written so Excel reads the same', 
 describe('a cell’s formula on its way to an xlsx file', () => {
 	test('a + that joins text goes out as &, whether a literal or the value says so', () => {
 		expect(excelFormula('="a"+1', 1, new Map())).toBe('"a"&1')
-		expect(excelFormula('=A1+B1', 1, new Map(), 'ab')).toBe('A1&B1')
-		expect(excelFormula('=A1+B1', 1, new Map(), 3)).toBe('A1+B1')
+		expect(excelFormula('=A1+B1', 1, new Map(), { value: 'ab' })).toBe('A1&B1')
+		expect(excelFormula('=A1+B1', 1, new Map(), { value: 3 })).toBe('A1+B1')
 	})
 
 	test('prefixes and renamed sheets still follow a rebuilt formula', () => {
@@ -260,7 +238,101 @@ describe('a cell’s formula on its way to an xlsx file', () => {
 		expect(back).toEqual(['∞', '-∞'])
 	})
 
-	test('a formula that doesn’t parse goes out as its value', () => {
+	test('a formula the one language refuses goes out as its value', () => {
 		expect(excelFormula('=SUM(', 1, new Map())).toBeNull()
+		expect(excelFormula('=10 % 3', 1, new Map())).toBeNull()
+	})
+
+	test('a top-level = compares after a formula’s own =, and not in a cell asking as a note does', () => {
+		expect(excelFormula('=A1=B1', 1, new Map())).toBe('A1=B1')
+		expect(excelFormula('A1 + 1', 0, new Map(), { comparesAtTop: false })).toBe('A1 + 1')
+	})
+})
+
+/*
+	──────────────────────────────
+	   Round trips, rule by rule
+	──────────────────────────────
+	Each translated rule of Tasks/One maths language, both ways. In: an Excel formula imported keeps Excel's value
+	in Oxidian, and exported again Excel still reads that value. Out: a cell exported keeps Oxidian's value in
+	Excel, and imported again Oxidian still reads that value.
+*/
+
+/** The rules whose "Excel:" line translates a formula, with formulas written each side. */
+const rules: { rule: string; excel: string[]; oneLanguage: string[] }[] = [
+	{ rule: '1, a sign before a power', excel: ['-2^2', '-A1^2*3', '--2^2', '-50%^2'], oneLanguage: ['-2^2', '2 * -A1^2', '--2^2', '-B1^2 + 1'] },
+	{ rule: '2, powers in a row', excel: ['2^3^2', '2^3^2^2', '-2^-2^2'], oneLanguage: ['2^3^2', '2^-2^2', 'B1^2^-1'] },
+	{ rule: '4, a trailing percentage', excel: ['A1+20%', 'A1-20%', 'A1*2+B1%'], oneLanguage: ['150 + 20%', 'A1 - 20%', 'A1 + B1 + 20%'] },
+	{ rule: '6, + joins text', excel: ['"a"&"b"', '"2"+1'], oneLanguage: ['"a" + "b"', '"a" + 1 * 2', '"2" + 1'] },
+	{
+		rule: '8, maths written as on paper',
+		excel: [],
+		oneLanguage: ['2 × 3', '2·B1', '6 ÷ 2', '1 − 2', '3 ≥ 2', '3 ≤ 2', '3 ≠ 2', '2π', 'e^2', '5!', '3²', '2(A1 + 1)', '20% of 150', 'half of 900']
+	},
+	{ rule: '9, dates', excel: ['2026-12-24', '2026-12-24-A1'], oneLanguage: ['2026-12-24 + 1', '2026-12-24 - 2026-12-01'] },
+	{ rule: '10, text in quotes', excel: ['"say ""hi"""&1'], oneLanguage: [`'say "hi"' & "!"`] }
+]
+
+/** A cell's formula exported as Excel text, told the cell's value as the export is. */
+function exported(formula: string): string {
+	const value = calc(formula, cellInputs)
+	const excel = excelFormula(formula, 1, new Map(), { value: Array.isArray(value) ? null : value })
+	if (excel === null) throw new Error(`no Excel formula: ${formula}`)
+	return `=${excel}`
+}
+
+/** An Excel formula (with `=`) imported, as a cell's input. */
+function imported(excel: string): string {
+	const input = importFormula(excel.slice(1), new Set())
+	if (input === null) throw new Error(`not imported: ${excel}`)
+	return input
+}
+
+describe.each(rules)('rule $rule round trips', ({ excel, oneLanguage }) => {
+	test.each(excel)('Excel’s =%s comes in with Excel’s value, and goes out again with it', (formula) => {
+		const inExcel = excelValue(`=${formula}`)
+		expect(oneValue(imported(`=${formula}`))).toEqual(inExcel)
+		expect(excelValue(exported(imported(`=${formula}`)))).toEqual(inExcel)
+	})
+
+	test.each(oneLanguage)('Oxidian’s =%s goes out with its value, and comes in again with it', (formula) => {
+		const inOxidian = oneValue(`=${formula}`)
+		expect(excelValue(exported(`=${formula}`))).toEqual(inOxidian)
+		expect(oneValue(imported(exported(`=${formula}`)))).toEqual(inOxidian)
+	})
+})
+
+describe('values functions answer richly (rules 20 to 22) go out as Excel holds them', () => {
+	test('a date from a function is its serial in a date format, a complex number Sheets’ text', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [
+			{ sheet: 's1', cell: 'A1', input: '=DATE(2026,12,24)' },
+			{ sheet: 's1', cell: 'A2', input: '=IMSUM("1+2i","3+i")' }
+		]
+		const { bytes } = writeXlsx(spreadsheet, new Workbook(spreadsheet))
+		const sheet = strFromU8(unzipSync(bytes)['xl/worksheets/sheet1.xml'])
+		expect(sheet).toContain('<f>DATE(2026,12,24)</f><v>46380</v>')
+		expect(sheet).toContain('<v>4+3i</v>')
+		const back = new Workbook(readXlsx(bytes).spreadsheet)
+		expect(plain(back.value('s1', 0, 0) as Value)).toBe(46380)
+		expect(back.value('s1', 1, 0)).toEqual(new Workbook(spreadsheet).value('s1', 1, 0))
+	})
+
+	test('∞ in a CSV is the text "∞", formatted or raw, never #NUM!', () => {
+		const spreadsheet = emptySpreadsheet()
+		spreadsheet.cells = [
+			{ sheet: 's1', cell: 'A1', input: '1' },
+			{ sheet: 's1', cell: 'A2', input: '2' }
+		]
+		const infinities = {
+			value: (_: string, row: number) => (row === 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY),
+			spillSource: () => null,
+			usedRange: () => ({ start: { row: 0, col: 0 }, end: { row: 1, col: 0 } })
+		}
+		for (const raw of [false, true]) {
+			const csv = sheetToCsv(spreadsheet, 's1', infinities, { locale: 'en-US', raw })
+			expect(csv).not.toContain('#NUM!')
+			expect(csv).toContain('∞')
+		}
 	})
 })

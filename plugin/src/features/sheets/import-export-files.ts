@@ -27,7 +27,7 @@ import { Workbook } from './engine/workbook'
 import { newSheetNote } from './format'
 import { writeSheetWithValues } from './note-values'
 import { emptySpreadsheet, isBusy, type CellData, type CellError, type CellValue, type Spreadsheet } from './model'
-import { csvRaw } from '../math/export-form'
+import { csvRaw, withInfinityAsText } from '../math/export-form'
 import { isRich } from '../math/value'
 import { deviceLocale, formatCellValue, writesDecimalComma } from './number-format'
 import { nameProblem } from './tabs'
@@ -175,7 +175,8 @@ export function sheetToCsv(spreadsheet: Spreadsheet, sheetId: string, values: Ca
 	const cellOf = (row: number, col: number): CellData | undefined => cells.get(formatCell({ row, col }))
 	const shown = (row: number, col: number) => {
 		// An answer still being worked out has no value yet: `#N/A`, as the xlsx export writes it.
-		const value = isBusy(values.value(sheetId, row, col)) ? notAvailable : values.value(sheetId, row, col)
+		const calculated = isBusy(values.value(sheetId, row, col)) ? notAvailable : values.value(sheetId, row, col)
+		const value = withInfinityAsText(calculated)
 		if (options.raw) return isRich(value) ? csvRaw(value) : formatCellValue(value, undefined, 'en-US')
 		const text = shownValue(cellOf(row, col)?.input, value, effectiveFormat(cellOf(row, col), cellOf), locale).text
 		// Text a spreadsheet app would run as a formula on opening gets a leading ' (OWASP's advice on CSV injection).

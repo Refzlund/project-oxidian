@@ -13,12 +13,14 @@
 	| date                             | its serial, in a date format              | its serial         |
 	| expression, solutions, interval  | text                                      | its exact text     |
 
+	→ NOTE: ∞, a plain number (±Infinity), goes out as the text "∞" in both (`withInfinityAsText`).
 	→ NOTE: a cell's own number format wins over the kind's automatic one (an exact value in a
 	  `0.00` cell goes out as a number in `0.00`).
 */
 
-import type { NumberFormat } from '../sheets/model'
+import type { CellValue, NumberFormat } from '../sheets/model'
 import { formatCellValue } from '../sheets/number-format'
+import { isInfinite } from './infinity'
 import { exactToNumber } from './kinds/exact'
 import { unitSuffix } from './kinds/quantity'
 import { exactText } from './value-text'
@@ -75,4 +77,14 @@ function fractionFormat(value: Exact): NumberFormat {
 export function csvRaw(value: Rich): string {
 	const form = xlsxForm(value, undefined)
 	return form.kind === 'number' ? formatCellValue(form.number, undefined, 'en-US') : form.text
+}
+
+/**
+ * A cell's value with ∞ (a LIMIT's answer, rule 22) as the text Sheets answers, "∞" or "-∞": no file format has
+ * a number for it (an xlsx `<v>Infinity</v>` doesn't open, and a number format writes `#NUM!`). Any other value
+ * as it is.
+ */
+export function withInfinityAsText(value: CellValue): CellValue {
+	if (!isInfinite(value)) return value
+	return value > 0 ? '∞' : '-∞'
 }

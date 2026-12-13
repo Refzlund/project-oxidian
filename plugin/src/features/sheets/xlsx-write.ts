@@ -20,17 +20,16 @@
 */
 
 import { strToU8, zipSync } from 'fflate'
-import { xlsxForm } from '../math/export-form'
+import { withInfinityAsText, xlsxForm } from '../math/export-form'
 import { linearFunctions } from '../math/functions/linear'
 import { optimisationFunctions } from '../math/functions/optimise'
 import { differentialFunctions } from '../math/functions/differential'
 import { sampleFunctions } from '../math/functions/samples'
-import { isInfinite } from '../math/infinity'
 import { isRich } from '../math/value'
 import { formatCell, formatRange, parseCell, parseSheetRangeReference, type CellPosition, type CellRange } from './address'
 import { effectiveFormat } from './display'
 import { shownStyle } from './emphasis'
-import { expressionText, splitInput } from './engine/input'
+import { expressionText, splitInput, type InputShape } from './engine/input'
 import { parseExpression } from './engine/parse'
 import { tokenize } from './engine/tokens'
 import { isCellError, type CellData, type CellError, type CellStyle, type CellValue, type NumberFormat, type SheetData, type Spreadsheet } from './model'
@@ -406,14 +405,13 @@ function cellXml(
 	const calculated = context.values.value(sheetId, at.row, at.col)
 	// A rich value goes out as a number with a format to show it in, or as text (`math/export-form.ts`).
 	const rich = isRich(calculated) ? xlsxForm(calculated, effectiveFormat(cell, cellOf)) : null
-	// ∞ (a LIMIT's answer, rule 22) is no number Excel holds: it goes out as the text Sheets answers, "∞".
-	const finite = isInfinite(calculated) ? (calculated > 0 ? '∞' : '-∞') : calculated
+	const finite = withInfinityAsText(calculated)
 	const value = rich === null ? finite : rich.kind === 'number' ? rich.number : rich.text
 	// (Markdown emphasis round the input becomes Excel's bold, italic and strikethrough: `**5**` is a bold 5.)
 	const style = context.styles.index(shownStyle(cell), rich?.kind === 'number' ? rich.format : effectiveFormat(cell, cellOf))
 	const input = cell?.input ?? ''
 	const shape = splitInput(input)
-	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames, calculated) : null
+	const formula = shape.kind === 'formula' ? excelFormula(expressionText(input, shape), shape.start, context.renames, { value: calculated, comparesAtTop: comparesAtTop(shape) }) : null
 	const isFormula = shape.kind === 'formula' && formula !== null
 
 	let type: string | undefined
@@ -433,6 +431,24 @@ function cellXml(
 	}
 }
 
+/** What `excelFormula` may know about a cell beyond its text. */
+export interface ExcelCell {
+	/** The cell's calculated value: text tells a `+` at the formula's top joined text, so it goes out as `&`. */
+	value?: CellValue
+	/** Whether a top-level `=` compares (`comparesAtTop`); absent, it does, as after a formula's own `=`. */
+	comparesAtTop?: boolean
+}
+
+/**
+ * Whether a cell's formula is read with a top-level `=` comparing, as the workbook reads it: after the formula's
+ * own `=` (`=A1=B1`, `$ok =A1=B1`), not in a cell asking as a note does (`A1 = 3 =`) or a `{{$x = …}}`.
+ * → NOTE: the same test as `engine/workbook.ts` `comparesAtTop`, which isn't exported; the two must agree, or a
+ *   cell goes out to Excel read another way than it calculates here.
+ */
+function comparesAtTop(shape: Extract<InputShape, { kind: 'formula' }>): boolean {
+	return !shape.query && !(shape.braced && shape.name !== undefined)
+}
+
 /**
  * A formula input as Excel's formula text (no `=`): the one maths language's tree printed the way Excel reads
  * it (`excel-formula.ts`: `-2^2` goes out as `-(2^2)`, `×` as `*`), renamed sheets followed, newer functions
@@ -441,12 +457,12 @@ function cellXml(
  *
  * @param input - The input cut after its expression (`expressionText`), so closing emphasis isn't read.
  * @param start - Where the expression starts in the input (after `=`, or after `$name =`).
- * @param value - The cell's calculated value: text tells a `+` at the formula's top joined text, so it goes out as `&`.
+ * @param cell - What the cell knows beyond its text (`ExcelCell`).
  */
-export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>, value?: CellValue): string | null {
-	const parsed = parseExpression(input, start)
+export function excelFormula(input: string, start: number, renames: ReadonlyMap<string, string>, cell: ExcelCell = {}): string | null {
+	const parsed = parseExpression(input, start, { comparesAtTop: cell.comparesAtTop ?? true })
 	if (!parsed.ok) return null
-	const expression = excelExpression(parsed.node, input, { valueIsText: typeof value === 'string' })
+	const expression = excelExpression(parsed.node, input, { valueIsText: typeof cell.value === 'string' })
 	if (expression === null) return null
 
 	// (The spaces round the expression stay as written, as they always have.)

@@ -176,7 +176,9 @@ export function importFormula(text: string, names: ReadonlySet<string>): string 
 		if (token.kind === 'function' && !functionDefinitions.has(token.name)) return null
 		if (token.kind === 'name' && !names.has(token.name.toLowerCase())) return null
 	}
-	return oneLanguageFormula(input)
+	const translated = oneLanguageFormula(input)
+	// (A formula the one language still can't read comes in as its value rather than as a broken formula.)
+	return translated !== null && parseFormula(translated).ok ? translated : null
 }
 
 /** Excel's function prefixes removed from formula text, strings left alone. */

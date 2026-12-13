@@ -351,7 +351,7 @@ class ExcelPrinter {
 			case '-%':
 				return { text: `(1${node.op[0]}${this.fit(node.operand, level.percent)}%)`, level: level.primary }
 			case '%':
-				// (Today's note grammar writes the `20%` of `20% of 150` so; the one language writes a `percent`.)
+				// (The LaTeX reader writes `20\%` so; the grammar's own `%` is a `percent` node.)
 				return { text: `${this.fit(node.operand, level.percent)}%`, level: level.percent }
 			case '!':
 				return { text: `FACT(${this.print(node.operand).text})`, level: level.primary }
@@ -401,9 +401,6 @@ function binaryLevel(op: BinaryOperator): number {
 			return level.multiply
 		case '^':
 			return level.power
-		case 'mod':
-			// The note remainder, `10 % 3`: no maths in the one language, and none in Excel.
-			throw new NoExcelFormula()
 		default:
 			return level.comparison
 	}
