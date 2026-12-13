@@ -3,6 +3,7 @@ import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, m
 import { colorNames, opacityLevels } from '../shared/colors'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
+import { isSharingRecords, type SharingRecords } from '../features/pdf/snippets/sharing'
 
 export interface ImagePropertiesSettings {
 	enabled: boolean
@@ -173,6 +174,8 @@ export interface PdfSettings {
 	snippetsFolder: string
 	/** The snippet *Sign* places (a note path); empty for the snippet named "Signature". */
 	signatureSnippet: string
+	/** The snippets folders made Private, per sync account, so it's done once per folder (`snippets/sharing.ts`). */
+	snippetsSharing: SharingRecords
 	/** The layers `![[x.pdf…]]` embeds show by default: a comma list of `highlights,ink,shapes,text,comments,bookmarks,covers`, or `none`. */
 	embedLayers: string
 	/** OCR languages (Tesseract codes), comma-separated. */
@@ -359,6 +362,7 @@ export const defaultSettings: OxidianSettings = {
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',
 		signatureSnippet: '',
+		snippetsSharing: {},
 		embedLayers: 'highlights,ink,shapes,text,comments,bookmarks,covers',
 		ocrLanguages: 'dan,eng'
 	},
@@ -411,7 +415,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 		pdf: section(data.pdf, defaultSettings.pdf, {
 			darkMode: oneOf(pdfThemeModes),
 			lightMode: oneOf(pdfThemeModes),
-			layout: oneOf(pdfLayouts)
+			layout: oneOf(pdfLayouts),
+			snippetsSharing: isSharingRecords
 		}),
 		integrations: section(data.integrations, defaultSettings.integrations),
 		calendar: section(data.calendar, defaultSettings.calendar, {
