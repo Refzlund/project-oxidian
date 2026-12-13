@@ -249,12 +249,18 @@ export function writeTarget(target: PdfTarget): string {
 }
 
 /**
- * An alias made safe inside `[[…]]` (and a Markdown link's text): one plain line (`plainLine`: a lone `\r` is a
- * line break to Obsidian's editor, and would end the link and leave the rest as Markdown), with square
+ * An alias's text, for inside `[[…]]` or a Markdown link's brackets: one plain line (`plainLine`: a lone `\r` is
+ * a line break to Obsidian's editor, and would end the link and leave the rest as Markdown), with square
  * brackets written as parentheses. (Spacing out `]]` isn't enough: an alias ending in `]` still meets the
- * link's own `]]`.)
+ * link's own `]]`.) A Markdown link's text is escaped as well (`view/link-format.ts`); a wikilink's is `safeAlias`.
  */
-export const safeAlias = (alias: string) => plainLine(alias).replace(/\[/g, '(').replace(/\]/g, ')')
+export const aliasLine = (alias: string) => plainLine(alias).replace(/\[/g, '(').replace(/\]/g, ')')
+
+/**
+ * An alias made safe inside `[[…]]`: `aliasLine`, with Templater's opener `<%` as `<\%` (copied text can become
+ * a new note, where Templater would run it: `markdown-escape.ts`).
+ */
+export const safeAlias = (alias: string) => aliasLine(alias).replace(/<%/g, '<\\%')
 
 /**
  * A wikilink to a place in a PDF.

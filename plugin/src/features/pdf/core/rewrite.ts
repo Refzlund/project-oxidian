@@ -1,4 +1,5 @@
 import { isPageRun, isPdfLinkpath, readPageList, scanLinks, writePageList, type FoundLink } from './link'
+import { noteJson } from './markdown-escape'
 import type { PageNumber } from './types'
 
 /*
@@ -308,7 +309,7 @@ export function rewriteJsonLinks(json: string, pdf: string | ((linkpath: string)
 		for (const problem of inner.problems) problems.push({ ...problem, from: m.index, to: m.index + m[0].length })
 		if (!inner.edits.length) continue
 		// Written the way companion lines write it, so a section marker can't appear raw in a block.
-		const insert = JSON.stringify(inner.text).replace(/<!--/g, '\\u003c!--')
+		const insert = noteJson(inner.text)
 		edits.push({ from: m.index, to: m.index + m[0].length, insert, original: m[0] })
 	}
 	return { text: applyEdits(json, edits).text, edits, problems }

@@ -23,7 +23,11 @@ export interface PdfLink {
 /** The schemes a PDF's link may open. */
 const allowedSchemes = new Set(['http:', 'https:', 'mailto:'])
 
-/** The address when it's a web or mail address that may be opened; null otherwise (unparsable ones too). */
+/**
+ * The address when it's a web or mail address that may be opened; null otherwise (unparsable ones too, and one
+ * with a name or password before its site: `https://www.bank.com@example.invalid/` goes to `example.invalid`,
+ * and reads as the bank).
+ */
 export function safeUrl(url: string): string | null {
 	let parsed: URL
 	try {
@@ -32,6 +36,7 @@ export function safeUrl(url: string): string | null {
 		// Relative or broken addresses have no scheme to judge: refused.
 		return null
 	}
+	if (parsed.username || parsed.password) return null
 	return allowedSchemes.has(parsed.protocol) ? parsed.href : null
 }
 

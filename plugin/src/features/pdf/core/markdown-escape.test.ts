@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { escapeQuoted, plainLine, unescapeQuoted } from './markdown-escape'
+import { escapeQuoted, noteJson, plainLine, unescapeQuoted } from './markdown-escape'
 
 /*
 	A PDF's metadata as one plain line: every kind of line break (a lone `\r` is one to Obsidian's editor), the
@@ -25,5 +25,24 @@ describe('escapeQuoted (moved here with the other text made safe)', () => {
 	test('round-trips through unescapeQuoted', () => {
 		const words = 'see ![](https://example.invalid/p.png) `code` $x$ %%h%% <b> #tag [12]'
 		expect(unescapeQuoted(escapeQuoted(words))).toBe(words)
+	})
+})
+
+describe("Templater's opener, `<%`, which it runs as code in a note as it's created", () => {
+	// An inert command shaped as Templater reads one (nothing here runs Templater).
+	const command = '<%* /* VERIFY-templater */ %> and <% tp.date.now() %> and <%% and \\<%'
+
+	test('words written as Markdown never hold it, and read back as they were', () => {
+		expect(escapeQuoted(command)).not.toContain('<%')
+		expect(escapeQuoted('<% x %>')).toBe('<\\% x %>')
+		expect(unescapeQuoted(escapeQuoted(command))).toBe(command)
+	})
+
+	test('a JSON line never holds it (nor a comment start), and parses back to the same value', () => {
+		const value = { text: command, note: 'a <!-- b' }
+		const line = noteJson(value)
+		expect(line).not.toContain('<%')
+		expect(line).not.toContain('<!--')
+		expect(JSON.parse(line)).toEqual(value)
 	})
 })

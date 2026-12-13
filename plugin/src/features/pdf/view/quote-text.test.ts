@@ -3,6 +3,9 @@ import { emptyCompanion } from '../core/companion'
 import { parseQuoteFooter } from '../core/source'
 import type { HighlightAnnotation } from '../core/types'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
+import { newDrawingNote, writeDrawingNote } from '../../drawings/format'
+import type { DrawingElement } from '../../drawings/model'
+import { pdfPartFromPaste } from '../../drawings/pdf-element'
 import { anchorFor, anchorParts, escapeQuoted, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, unescapeQuoted, type QuoteSource } from './quote-text'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
@@ -233,5 +236,26 @@ describe('the footnote paste, which looks at every paste into any note', () => {
 		expect(footnotePaste(hostile, '')).toBeNull()
 		expect(footnotePaste(`"${'"[^'.repeat(20_000)}`, '')).toBeNull()
 		expect(performance.now() - started).toBeLessThan(100)
+	})
+})
+
+describe("Templater's `<%`, which it runs as code in a note as it's created, never reaches one from a copy", () => {
+	// Inert commands shaped as Templater reads them; nothing here runs Templater.
+	const command = '<%* /* VERIFY-templater */ %> and <% tp.file.title %>'
+	const hostile: PdfTextSelection = { parts: [part], text: `Words ${command}` }
+	const target = passageTarget(part, 'q1')
+	const titled: QuoteSource = { ...source, title: command, author: undefined }
+
+	test('Copy quote, Copy as footnote and the custom formats', () => {
+		expect(quoteMarkdown(hostile, target, titled)).not.toContain('<%')
+		expect(footnoteMarkdown(hostile, target, titled)).not.toContain('<%')
+		expect(fillCopyFormat('{text} {title} {source} {page}', { text: hostile.text, link: '', source: command, page: command, file: 'P.pdf', title: command })).not.toContain('<%')
+	})
+
+	test('a quote pasted into a drawing, written into a new drawing note', () => {
+		const pasted = pdfPartFromPaste(quoteMarkdown(hostile, target, titled))
+		expect(pasted?.type).toBe('quote')
+		const quote = { id: 'q', x: 0, y: 0, w: pasted!.w, h: pasted!.h, type: 'quote', text: (pasted as { text: string }).text, link: pasted!.link } as DrawingElement
+		expect(writeDrawingNote(newDrawingNote(), { version: 1, elements: [quote] })).not.toContain('<%')
 	})
 })

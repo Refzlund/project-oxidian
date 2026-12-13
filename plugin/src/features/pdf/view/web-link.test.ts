@@ -27,6 +27,28 @@ describe('the address a link menu shows', () => {
 		expect(shown.endsWith('/end')).toBe(true)
 	})
 
+	test('shows the site whole and first, however long; only what follows it is shortened', () => {
+		const host = 'www.paypal.com.account-security-verification-center-login.example.invalid'
+		const shown = shownAddress(`https://${host}/signin/${'a'.repeat(120)}/continue`)
+		expect(shown.startsWith(`https://${host}/`)).toBe(true)
+		expect(shown).toContain('…')
+		expect(shown.endsWith('/continue')).toBe(true)
+		// A site longer than the room still shows whole.
+		const huge = `${'sub.'.repeat(40)}example.invalid`
+		expect(shownAddress(`https://${huge}/x`)).toBe(`https://${huge}/x`)
+	})
+
+	test('an address with a name before its site is refused, and shown as the site it goes to', () => {
+		expect(safeUrl('https://www.paypal.com@example.invalid/login')).toBeNull()
+		expect(safeUrl('https://user:secret@example.invalid/')).toBeNull()
+		expect(shownAddress('https://www.paypal.com@example.invalid/login')).toBe('https://example.invalid/login')
+	})
+
+	test('a mail address shows its recipient whole and the names of all its fields', () => {
+		const mail = safeUrl(`mailto:a@example.invalid?subject=Hello&body=${'x'.repeat(200)}&attach=/etc/passwd`)!
+		expect(shownAddress(mail)).toBe('mailto:a@example.invalid?subject=…&body=…&attach=…')
+	})
+
 	test('offers to open it in the browser, or to write an email', () => {
 		expect(webLinkChoices('https://example.invalid/')).toEqual({ address: 'https://example.invalid/', open: 'Open in the browser' })
 		expect(webLinkChoices('mailto:a@example.invalid').open).toBe('Write an email')

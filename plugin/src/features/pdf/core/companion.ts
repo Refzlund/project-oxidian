@@ -1,6 +1,6 @@
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
-import { escapeQuoted } from './markdown-escape'
+import { escapeQuoted, noteJson } from './markdown-escape'
 import { isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
 /*
@@ -182,22 +182,25 @@ function tidy(annotation: Annotation): Record<string, unknown> {
 
 /**
  * One annotation's line: `id`, `type`, `page`, `map` first so the file reads well, then the rest in order.
- * `<!--` inside strings is written `\u003c!--` (the same JSON value), so a text box quoting the text section's
- * markers can't make the note's section be found inside the block.
+ * Written by `noteJson`: `<!--` inside strings is `\u003c!--` (the same JSON value), so a text box quoting the
+ * text section's markers can't make the note's section be found inside the block, and a quote's `<%` is
+ * `\u003c%`, which Templater can't run when the note is created.
  */
 function annotationLine(annotation: Annotation): string {
 	const { id, type, page, map, ...rest } = tidy(annotation)
-	return JSON.stringify({ id, type, page, map, ...rest }).replace(/<!--/g, '\\u003c!--')
+	return noteJson({ id, type, page, map, ...rest })
 }
 
 /** The block's content: the header line, then the placed annotations, the unplaced ones, then broken lines. */
 export function serializeCompanion(companion: Companion): string {
 	const { version, [unreadRemapsKey]: unread, ...header } = companion.header
 	const remaps = Array.isArray(unread) ? [...header.remaps, ...unread] : header.remaps
-	const lines = [JSON.stringify({ version: version ?? 1, ...header, remaps }).replace(/<!--/g, '\\u003c!--')]
+	const lines = [noteJson({ version: version ?? 1, ...header, remaps })]
 	for (const annotation of companion.annotations) lines.push(annotationLine(annotation))
 	for (const annotation of companion.unplaced ?? []) lines.push(annotationLine(annotation))
-	lines.push(...companion.broken)
+	// (Kept as they were but for a `<%`, as `noteJson` writes it: one could be a newer version's annotation,
+	// and a note made from this one, a part of a split companion, would hand it to Templater.)
+	lines.push(...companion.broken.map((line) => line.replace(/<%/g, '\\u003c%')))
 	return lines.join('\n')
 }
 
@@ -256,7 +259,8 @@ export function findFencedBlocks(text: string, language = companionLanguage): Fe
  * early end would leave the rest behind as if the user wrote it, and repeat it on every save).
  */
 const escapeLine = (line: string) => {
-	const safe = line.replace(/<!--/g, '<\\!--')
+	// (`<%` too, which shows the same written `<\%`: Templater runs it as code in a note as it's created.)
+	const safe = line.replace(/<!--/g, '<\\!--').replace(/<%/g, '<\\%')
 	// A code fence in a comment would swallow the rest of the section.
 	return /^\s*(#|=+\s*$|-{3,}\s*$|`{3,}|~{3,})/.test(safe) ? `\\${safe.trimStart()}` : safe
 }
