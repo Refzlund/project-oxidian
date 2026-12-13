@@ -550,6 +550,20 @@ describe('a sheet an older build wrote: its quote cells are brought into the sto
 		}
 	})
 
+	test('quote cells the old escaper wrote (backslashes) and the new one writes (references) are read alike', () => {
+		const forms = [
+			['Results \\<img src="https://example.invalid/old.png"> shown', 'Results <img src="https://example.invalid/old.png"> shown'],
+			['see \\!\\[\\](https://example.invalid/old.png) and \\{\\{$secret}}', 'see ![](https://example.invalid/old.png) and {{$secret}}'],
+			[escapeQuoted('Results <img src="https://example.invalid/new.png"> shown, 50%% off! ![](x) {{$s}}'), 'Results <img src="https://example.invalid/new.png"> shown, 50%% off! ![](x) {{$s}}']
+		]
+		for (const [input, words] of forms) {
+			const sheet = parseSheet(blockOf(oldLine(input, false)))
+			const cell = cellAt(sheet, 's1', at('A1'))!
+			expect({ input, source: cell.source, shown: readAway(cell.input!) }).toEqual({ input, source: '[[Physics.pdf#page=3|Halliday, p. 3]]', shown: words })
+			expect({ input, ...exposure(sheet) }).toEqual({ input, ...safe })
+		}
+	})
+
 	test('the first builds’ quote cells (raw words, or `&lt;` for a tag) are stored safe and keep their source', () => {
 		const first = [
 			['Results <img src=https://example.invalid/VERIFY-549.png> shown', 'Results <img src=https://example.invalid/VERIFY-549.png> shown'],
@@ -641,6 +655,16 @@ describe('a floating PDF part', () => {
 	test('the values section names it by its source, for search', () => {
 		const section = valuesSection(sheet, () => '', () => null)
 		expect(section).toContain('PDF part: Paper, p. 3')
+	})
+
+	test('a hostile title in its link names it as words in the values section, never as a tag or a template', () => {
+		for (const title of [hostile.beacon, hostile.templater, hostile.template, hostile['image and code'], 'Results \\<img src=https://example.invalid/bs.png> here']) {
+			const titled = withPdfPart(spreadsheetWith({ A1: '1' }), 's1', at('C2'), { link: `[[Paper.pdf#page=3|${title}]]`, width: 300, height: 120 }, fixedId)
+			const line = valuesSection(titled, () => '', () => null).split('\n').find((text) => text.includes('PDF part:'))!
+			expect({ title, live: liveTags(line), braces: rendered(line).includes('{{'), templater: line.includes('<%') }).toEqual({ title, live: [], braces: false, templater: false })
+			// (Premise: the line names the part by its title.)
+			expect(readAway(line)).toContain(title.slice(0, 7))
+		}
 	})
 })
 

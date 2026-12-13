@@ -468,7 +468,8 @@ function cellList(spreadsheet: Spreadsheet, sheetId: string, display: DisplayTex
  * differs from its title says both, `Chart Spending: Money out (A1:C12)`, so search finds either.
  */
 function chartLine(chart: SheetChartData): string {
-	if (isSheetPdfPart(chart)) return `PDF part: ${escapeTableCell(linkLabel(chart.definition.link))}`
+	// (A link's alias is a PDF title as the PDF has it, raw: written as words, as text read from outside is.)
+	if (isSheetPdfPart(chart)) return `PDF part: ${escapeTextCell(linkLabel(chart.definition.link))}`
 	if (isSheetPlot(chart)) {
 		const name = chart.name?.trim()
 		return `Plot: ${escapeTableCell(name || 'Untitled')}`
