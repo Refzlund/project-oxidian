@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { doc } from '../../../testing/obsidian-dom'
 import { followRename, notesOfDeletedPdf, partnerMove } from './pair'
 
 test('a moved PDF takes its note to the note’s name for the new path', () => {
@@ -78,4 +79,25 @@ test('a renamed PDF moves its note’s parts too, and they stop there', async ()
 	expect(await followRename(app, { path: 'B/Paper.pdf.annotations 51-100.md', extension: 'md', name: 'Paper.pdf.annotations 51-100.md' }, 'A/Paper.pdf.annotations 51-100.md', (m) => said.push(m))).toBe('none')
 	expect(renamed).toHaveLength(3)
 	expect(said).toEqual([])
+})
+
+test('the file explorer hides a PDF’s notes and their parts, never the conflict copies the store leaves to compare', async () => {
+	const css = await Bun.file(new URL('../../../../styles.css', import.meta.url)).text()
+	// The titles the hiding rule picks out, as `.nav-file-title[…]` selectors (one per line of its selector list).
+	const rule = /((?:body\.oxidian-hide-pdf-companions [^\n]*\n)+)/.exec(css)?.[1] ?? ''
+	const titles = rule
+		.split(/,\s*\n/)
+		.map((line) => line.trim().replace(/\s*\{$/, '').replace(/^body\.oxidian-hide-pdf-companions \.nav-file:has\(> /, '').replace(/\)$/, ''))
+		.filter(Boolean)
+	expect(titles.length).toBeGreaterThanOrEqual(2)
+	const hidden = (path: string) => {
+		const title = doc.createElement('div')
+		title.className = 'nav-file-title'
+		title.setAttribute('data-path', path)
+		return titles.some((selector) => title.matches(selector))
+	}
+	expect(hidden('Papers/Paper.pdf.annotations.md')).toBe(true)
+	expect(hidden('Papers/Paper.pdf.annotations 51-100.md')).toBe(true)
+	expect(hidden('Papers/Paper.pdf.annotations (conflict 2026-12-12 1405).md')).toBe(false)
+	expect(hidden('Papers/Paper.md')).toBe(false)
 })

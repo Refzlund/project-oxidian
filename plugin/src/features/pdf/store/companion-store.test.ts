@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import { readCompanionNote, writeCompanionNote } from '../core/companion'
+import { recordRemap } from '../core/remap'
 import type { Annotation, Companion } from '../core/types'
 import { PageTexts, pageText } from '../render/page-text'
+import { updateCompanion } from '../tools/vault-io'
+import { readCompanionFiles } from './companion-files'
 import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
 
 /*
@@ -33,8 +36,18 @@ function fakeVault() {
 	let failing = 0
 	/** Every write tried, failed or not. */
 	const attempts = { count: 0 }
-	const locked = () => {
+	/** Creates still to fail (a part that can't be made: a full disk, a name taken meanwhile). */
+	let failingCreates = 0
+	/** Runs once before the next write (another writer landing in between). */
+	let beforeNext: (() => Promise<void>) | null = null
+	/** The files' modification times: every write is later than the one before. */
+	let clock = 1
+	const stamp = (file: FakeFile) => void (file.stat = { ...file.stat, mtime: ++clock })
+	const locked = async () => {
 		attempts.count++
+		const hook = beforeNext
+		beforeNext = null
+		if (hook) await hook()
 		if (failing <= 0) return
 		failing--
 		throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
@@ -58,8 +71,14 @@ function fakeVault() {
 		},
 		read: async (file: FakeFile) => texts.get(file.path) ?? '',
 		create: async (path: string, text: string) => {
-			locked()
+			await locked()
+			if (failingCreates > 0) {
+				failingCreates--
+				throw new Error('ENOSPC: no space left on device')
+			}
+			if (files.has(path)) throw new Error('File already exists.')
 			const file = new FakeFile(path)
+			stamp(file)
 			files.set(path, file)
 			texts.set(path, text)
 			writes.push(path)
@@ -67,12 +86,20 @@ function fakeVault() {
 			return file
 		},
 		process: async (file: FakeFile, edit: (text: string) => string) => {
-			locked()
+			await locked()
 			const text = edit(texts.get(file.path) ?? '')
 			texts.set(file.path, text)
+			stamp(file)
 			writes.push(file.path)
 			emit('modify', file)
 			return text
+		},
+		modify: async (file: FakeFile, text: string) => {
+			await locked()
+			texts.set(file.path, text)
+			stamp(file)
+			writes.push(file.path)
+			emit('modify', file)
 		}
 	}
 	const app = { vault, metadataCache: { fileToLinktext: (file: FakeFile) => file.name } }
@@ -89,6 +116,7 @@ function fakeVault() {
 			const file = files.get(path) ?? new FakeFile(path)
 			files.set(path, file)
 			texts.set(path, text)
+			stamp(file)
 			emit(existed ? 'modify' : 'create', file)
 		},
 		/** Another device (or the person) deletes a note. */
@@ -99,7 +127,11 @@ function fakeVault() {
 			emit('delete', file)
 		},
 		/** A note changed on disk whose event hasn't arrived yet (sync writing while this device saves). */
-		quiet: (path: string, text: string) => void texts.set(path, text),
+		quiet: (path: string, text: string) => {
+			texts.set(path, text)
+			const file = files.get(path)
+			if (file) stamp(file)
+		},
 		/** Renames a file (the same `TFile`, as Obsidian keeps it). */
 		rename: (path: string, to: string) => {
 			const file = files.get(path)!
@@ -113,6 +145,10 @@ function fakeVault() {
 		},
 		/** The next `n` writes fail. */
 		lock: (n: number) => void (failing = n),
+		/** The next `n` creates fail (writes of notes that exist go on). */
+		failCreates: (n: number) => void (failingCreates = n),
+		/** Runs `hook` before the next write, whoever makes it. */
+		beforeNextWrite: (hook: () => Promise<void>) => void (beforeNext = hook),
 		paths: () => [...files.keys()].sort(),
 		attempts,
 		text: (path: string) => texts.get(path) ?? null,
@@ -607,6 +643,222 @@ describe('a companion too big for one note', () => {
 		vault.put(part, vault.text(part)!)
 		await settle()
 		expect(store.companion.annotations.map((a) => a.id)).toContain('theirs')
+		await store.close(from)
+	})
+})
+
+/*
+	A companion in parts never loses an annotation: each case is a way a review found to lose some, run against
+	this store, `readCompanionFiles` and the page tools' `updateCompanion`. What counts is what is on disk at the
+	end, read as any device would read it.
+*/
+describe('a companion in parts loses nothing', () => {
+	const inked = (id: string, page: number, points = 120): Annotation =>
+		({ ...stroke(id, page), points: Array.from({ length: points }, (_, i) => [i * 1.37, (i * 7) % 23, 0.5 + (i % 5) / 10]) }) as Annotation
+	/** 700 strokes over 140 pages: past 1 MB as one note, so the next save splits it. */
+	const textbook = () => Array.from({ length: 700 }, (_, i) => inked(`s${i}`, 1 + (i % 140)))
+	const main = 'Paper.pdf.annotations.md'
+	const part = 'Paper.pdf.annotations 51-100.md'
+	/** What the notes on disk hold together, as a device opening the PDF reads it. */
+	const onDisk = async (vault: ReturnType<typeof fakeVault>) => (await readCompanionFiles(vault.app.vault as never, 'Paper.pdf')).companion!
+	const idsOnDisk = async (vault: ReturnType<typeof fakeVault>) => (await onDisk(vault)).annotations.map((a) => a.id)
+	const original = textbook().map((a) => a.id)
+
+	/** A store on a PDF whose single note holds `annotations`. */
+	async function opened(annotations: Annotation[], from: CompanionSource = source(null)) {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		vault.put(main, writeCompanionNote(null, { header: { version: 1, pageMap: 0, remaps: [] }, annotations, unplaced: [], broken: [] }, 'Paper.pdf'))
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		return { vault, pdf, store, from }
+	}
+
+	/** The textbook already in parts on disk (a save split it), and no store open. */
+	async function inParts() {
+		const first = await opened(textbook())
+		first.store.add(inked('new', 70))
+		await first.store.flush()
+		await first.store.close(first.from)
+		expect(first.vault.paths()).toContain(part)
+		return first
+	}
+
+	test('the first split meets a change made elsewhere in the note: after closing, all of it is on disk', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		// A reply written into the note's comments while the save waits; its event hasn't arrived.
+		vault.quiet(main, `${vault.text(main)}\nA reply from the comments.\n`)
+		await store.flush()
+		await store.close(from)
+		const ids = await idsOnDisk(vault)
+		expect(ids).toHaveLength(701)
+		expect(ids).toEqual(expect.arrayContaining([...original, 'new']))
+		expect(vault.text(main)).toContain('A reply from the comments.')
+		expect(vault.paths()).toContain(part)
+	})
+
+	test('a part that can’t be made leaves every annotation where it was (nothing leaves a note before it has arrived)', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		vault.failCreates(100)
+		await store.flush()
+		// What a crash, or a phone killing the app, would leave now.
+		expect(await idsOnDisk(vault)).toEqual(expect.arrayContaining(original))
+		await store.close(from)
+		expect(await idsOnDisk(vault)).toEqual(expect.arrayContaining(original))
+	})
+
+	test('an edit made elsewhere in a part this device is joining into the main note is kept', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		await store.flush()
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => ['s0', 'new'].includes(a.id)) }))
+		await store.flush()
+		// Another device recolours `new` in its part while this one joins (its event hasn't arrived yet).
+		const there = readCompanionNote(vault.text(part)!).companion
+		vault.quiet(part, writeCompanionNote(vault.text(part), { ...there, annotations: there.annotations.map((a) => (a.id === 'new' ? { ...a, colour: 'red' } : a)) }, 'Paper.pdf'))
+		store.add(inked('after', 3))
+		await store.flush()
+		vault.put(part, vault.text(part)!)
+		await settle()
+		expect(store.companion.annotations.find((a) => a.id === 'new')?.colour).toBe('red')
+		// The next save empties the part: the edit is in the main note by then.
+		store.add(inked('later', 4))
+		await store.flush()
+		await store.close(from)
+		expect((await onDisk(vault)).annotations.find((a) => a.id === 'new')?.colour).toBe('red')
+		expect(vault.paths()).toEqual(['Paper.pdf', main])
+	})
+
+	test('a deletion made elsewhere in such a part stays deleted', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		await store.flush()
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => ['s0', 'new'].includes(a.id)) }))
+		await store.flush()
+		const there = readCompanionNote(vault.text(part)!).companion
+		vault.quiet(part, writeCompanionNote(vault.text(part), { ...there, annotations: there.annotations.filter((a) => a.id !== 'new') }, 'Paper.pdf'))
+		store.add(inked('after', 3))
+		await store.flush()
+		vault.put(part, vault.text(part)!)
+		await settle()
+		expect(store.companion.annotations.map((a) => a.id)).not.toContain('new')
+		store.add(inked('later', 4))
+		await store.flush()
+		await store.close(from)
+		expect(await idsOnDisk(vault)).not.toContain('new')
+	})
+
+	test('a duplicate on disk (a move a crash cut short) is read from its newest copy', async () => {
+		const { vault } = await inParts()
+		// A remap moved `s0` (page 1) to page 60 and the save stopped after writing the part: both copies are there.
+		const there = readCompanionNote(vault.text(part)!).companion
+		const moved = { ...inked('s0', 60), map: 1 }
+		vault.put(part, writeCompanionNote(vault.text(part), { ...there, annotations: [...there.annotations, moved] }, 'Paper.pdf'))
+		const s0 = (await onDisk(vault)).annotations.filter((a) => a.id === 's0')
+		expect(s0.map((a) => [a.page, a.map])).toEqual([[60, 1]])
+	})
+
+	test('a page tool’s write and a save of the open view landing in between both stay', async () => {
+		const { vault, pdf, store, from } = await inParts().then(async (done) => {
+			const from = source(null)
+			const store = CompanionStore.open(done.vault.app as never, done.pdf as never, from)
+			await store.ready
+			return { ...done, store, from }
+		})
+		store.add(inked('drawn', 60))
+		// The view saves its stroke after the tool has read the notes and before it writes them.
+		vault.beforeNextWrite(() => store.flush())
+		const turned = Array.from({ length: 140 }, (_, i) => i + 1)
+		await updateCompanion(vault.app as never, pdf as never, (c) => c && recordRemap(c, { id: 'turned', pages: turned, sha256: 'b'.repeat(64) }))
+		await settle()
+		expect(await idsOnDisk(vault)).toContain('drawn')
+		expect(store.companion.annotations.map((a) => a.id)).toContain('drawn')
+		expect((await onDisk(vault)).header.remaps.map((r) => r.id)).toEqual(['turned'])
+		await store.close(from)
+		expect(await idsOnDisk(vault)).toEqual(expect.arrayContaining([...original, 'new', 'drawn']))
+	})
+
+	/** A note that sync's on demand turned back into a placeholder: its properties, nothing else. */
+	const placeholder = '---\noxidian-pdf: "[[Paper.pdf]]"\n---\n'
+
+	test('a part that is a placeholder of sync on demand is downloaded before it is read, and never trashed', async () => {
+		const { vault, pdf } = await inParts()
+		const whole = vault.text(part)!
+		vault.quiet(part, placeholder)
+		const downloaded: string[] = []
+		const onDemand = {
+			placeholderOf: (path: string) => (path === part && vault.text(part) === placeholder ? { size: whole.length } : null),
+			downloadNow: async (path: string) => {
+				downloaded.push(path)
+				vault.put(path, whole)
+				return true
+			}
+		}
+		const from = { ...source(null), onDemand: () => onDemand }
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(downloaded).toEqual([part])
+		expect(store.companion.annotations).toHaveLength(701)
+		store.add(inked('p3', 3))
+		await store.flush()
+		await store.close(from)
+		expect(vault.trashed).toEqual([])
+		expect(await idsOnDisk(vault)).toEqual(expect.arrayContaining([...original, 'new', 'p3']))
+	})
+
+	test('a placeholder that can’t be downloaded (offline) leaves the annotations read-only, and nothing is written', async () => {
+		const { vault, pdf } = await inParts()
+		vault.quiet(part, placeholder)
+		const onDemand = { placeholderOf: (path: string) => (vault.text(path) === placeholder ? { size: 1 } : null), downloadNow: async () => false }
+		const from = { ...source(null), onDemand: () => onDemand }
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(store.status).toBe('waiting')
+		expect(store.add(inked('p3', 3))).toBe(false)
+		vault.writes.length = 0
+		await store.flush()
+		await store.close(from)
+		expect(vault.writes).toEqual([])
+		expect(vault.trashed).toEqual([])
+		expect(vault.text(part)).toBe(placeholder)
+	})
+
+	test('without sync to ask, a part with no annotations block isn’t taken for an empty one', async () => {
+		const { vault, pdf } = await inParts()
+		vault.quiet(part, placeholder)
+		const from = source(null)
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		expect(store.status).toBe('waiting')
+		await store.close(from)
+		expect(vault.trashed).toEqual([])
+		expect(vault.text(part)).toBe(placeholder)
+	})
+
+	test('a page tool refuses a PDF whose part isn’t whole here, and writes nothing', async () => {
+		const { vault, pdf } = await inParts()
+		vault.quiet(part, placeholder)
+		vault.writes.length = 0
+		const turned = Array.from({ length: 140 }, (_, i) => i + 1)
+		await expect(updateCompanion(vault.app as never, pdf as never, (c) => c && recordRemap(c, { id: 'turned', pages: turned, sha256: 'b'.repeat(64) }))).rejects.toThrow(/isn’t whole on this device/)
+		expect(vault.writes).toEqual([])
+		expect(vault.trashed).toEqual([])
+	})
+
+	test('a part left empty that holds text of its own is kept, its annotations block emptied', async () => {
+		const { vault, store, from } = await opened(textbook())
+		store.add(inked('new', 70))
+		await store.flush()
+		// Someone wrote in the part (opened from search, say).
+		vault.put(part, `${vault.text(part)}\nMy own note about chapter 3.\n`)
+		await settle()
+		store.change((c) => ({ ...c, annotations: c.annotations.filter((a) => a.page <= 50 || a.page > 100) }))
+		await store.flush()
+		expect(vault.trashed).not.toContain(part)
+		expect(vault.text(part)).toContain('My own note about chapter 3.')
+		expect(readCompanionNote(vault.text(part)!).companion.annotations).toEqual([])
 		await store.close(from)
 	})
 })

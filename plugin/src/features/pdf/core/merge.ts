@@ -49,7 +49,7 @@ const canonical = (value: unknown): string =>
 	)
 
 /** Whether two values are the same JSON, whatever order their fields are in. */
-const same = (a: unknown, b: unknown) => canonical(a) === canonical(b)
+export const sameJson = (a: unknown, b: unknown) => canonical(a) === canonical(b)
 
 /**
  * Three-way merge of one object's fields: each takes the side that changed it; a field both sides changed
@@ -64,9 +64,9 @@ function mergeFields(base: Record<string, unknown>, ours: Record<string, unknown
 		const o = ours[key]
 		const t = theirs[key]
 		let merged: unknown
-		if (same(o, t)) merged = o
-		else if (same(o, b)) merged = t
-		else if (same(t, b)) merged = o
+		if (sameJson(o, t)) merged = o
+		else if (sameJson(o, b)) merged = t
+		else if (sameJson(t, b)) merged = o
 		else if (nested.has(key) && isRecord(b) && isRecord(o) && isRecord(t)) {
 			const inner = mergeFields(b, o, t)
 			merged = inner.value
@@ -156,10 +156,10 @@ export function mergeAnnotations(base: Companion, ours: Companion, theirs: Compa
 		if (!b) {
 			// Added by us (or by both under one id: ours wins).
 			result.push(o)
-			if (t && !same(t, o)) conflicts.push(o.id)
+			if (t && !sameJson(t, o)) conflicts.push(o.id)
 		} else if (!t) {
 			// They deleted it: gone, unless we changed it.
-			if (same(o, b)) continue
+			if (sameJson(o, b)) continue
 			result.push(o)
 			conflicts.push(o.id)
 		} else {
@@ -173,7 +173,7 @@ export function mergeAnnotations(base: Companion, ours: Companion, theirs: Compa
 	theirsList.forEach((t, index) => {
 		if (oursById.has(t.id)) return
 		const b = baseById.get(t.id)
-		if (b && same(b, t)) return
+		if (b && sameJson(b, t)) return
 		if (b) conflicts.push(t.id)
 		let at = -1
 		for (let i = index - 1; i >= 0 && at === -1; i--) at = result.findIndex((a) => a.id === theirsList[i].id)

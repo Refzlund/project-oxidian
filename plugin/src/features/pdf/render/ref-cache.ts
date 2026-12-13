@@ -21,11 +21,15 @@ export class RefCache<V> {
 	 * @param capacity - how many unused things are kept (8 on computers, 3 on phones for PDFs).
 	 * @param dispose - frees one; called when it's evicted or forgotten.
 	 * @param limit - how many may be held at all, in use or not (3 PDFs on phones); none when not given.
+	 * @param thingOf - what a key is a version of, which `limit` counts: a new version of one held (a PDF that
+	 *   changed, opened before its old version is let go of) replaces it rather than adding one. Each key is its
+	 *   own thing by default.
 	 */
 	constructor(
 		private capacity: number,
 		private dispose: (value: V) => void,
-		private limit = Number.POSITIVE_INFINITY
+		private limit = Number.POSITIVE_INFINITY,
+		private thingOf: (key: string) => string = (key) => key
 	) {}
 
 	/**
@@ -38,7 +42,7 @@ export class RefCache<V> {
 			entry.refs++
 			return entry.value
 		}
-		this.#makeRoom()
+		this.#makeRoom(key)
 		const value = open()
 		this.#entries.set(key, { value, refs: 1, released: 0 })
 		return value
@@ -84,13 +88,18 @@ export class RefCache<V> {
 		for (const key of unused.slice(0, Math.max(0, unused.length - this.capacity))) this.forget(key)
 	}
 
-	/** Below the limit for one more: unused things go, the one let go of longest ago first; refused when all are in use. */
-	#makeRoom(): void {
+	/**
+	 * Below the limit for `key`: a new version of a thing held needs no room; otherwise unused things go, the one
+	 * let go of longest ago first, and it's refused when all are in use.
+	 */
+	#makeRoom(key: string): void {
+		const held = () => new Set([...this.#entries.keys()].map(this.thingOf))
+		if (held().has(this.thingOf(key))) return
 		const unused = this.#unused()
-		while (this.#entries.size >= this.limit) {
-			const key = unused.shift()
-			if (key === undefined) throw new RefCacheFull(this.limit)
-			this.forget(key)
+		while (held().size >= this.limit) {
+			const old = unused.shift()
+			if (old === undefined) throw new RefCacheFull(this.limit)
+			this.forget(old)
 		}
 	}
 }

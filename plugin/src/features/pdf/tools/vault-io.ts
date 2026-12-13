@@ -20,7 +20,7 @@
 import { normalizePath, TFile, type App } from 'obsidian'
 import { companionPathFor, readCompanionNote, writeCompanionNote } from '../core/companion'
 import { mainPart, type PartKey } from '../core/companion-parts'
-import { readCompanionFiles, writeCompanionFiles, type CompanionNoteFile } from '../store/companion-files'
+import { NoteChangedMeanwhile, readCompanionFiles, writeCompanionFiles, type CompanionNoteFile } from '../store/companion-files'
 import { trashOption } from '../store/vault-trash'
 import type { Companion } from '../core/types'
 import { availablePath, pathParts } from './naming'
@@ -141,24 +141,43 @@ export async function readCompanion(app: App, pdfPath: string): Promise<Companio
 /** The PDF as its companion's frontmatter names it: a link from the companion's own folder. */
 const linkFor = (app: App, pdf: TFile) => app.metadataCache.fileToLinktext(pdf, companionPathFor(pdf.path), false)
 
+/** How many times a change to a note in parts is read and made again when a note changed meanwhile. */
+const companionTries = 4
+
 /**
  * Changes a PDF's companion note through `change`, which gets the companion as it is now, or null when
  * the PDF has no note yet. Returning null leaves the note as it is (and makes none); returning a
  * companion writes it, making the note when needed (crop does, to keep what *Remove crop* restores).
+ *
+ * → KEY: a note in parts is written note by note, each only if unchanged since it was read: a note changed
+ *   meanwhile (the open view saved) stops the write, and the notes are read again and the change made again on
+ *   what they hold now. `change` must then see its own change half-made: a page tool's remap is recorded in
+ *   the main note, written last, and applies to each annotation by its own numbering (`recordRemap`).
+ * @throws when the notes keep changing, or a part isn't whole on this device (sync on demand)
  */
 export async function updateCompanion(app: App, pdf: TFile, change: (companion: Companion | null) => Companion | null): Promise<void> {
-	const { notes, companion } = await readCompanionFiles(app.vault, pdf.path)
-	const main = notes.get(mainPart)
-	if (main && notes.size === 1) {
-		// One note: changed as it is read, in one step.
-		await app.vault.process(main.file, (text) => {
-			const next = change(readCompanionNote(text).companion)
-			return next ? writeCompanionNote(text, next, linkFor(app, pdf)) : text
-		})
-		return
+	for (let attempt = 1; ; attempt++) {
+		const { notes, companion } = await readCompanionFiles(app.vault, pdf.path)
+		const main = notes.get(mainPart)
+		if (main && notes.size === 1) {
+			// One note: changed as it is read, in one step.
+			await app.vault.process(main.file, (text) => {
+				const next = change(readCompanionNote(text).companion)
+				return next ? writeCompanionNote(text, next, linkFor(app, pdf)) : text
+			})
+			return
+		}
+		// (A try cut short may have recorded the change already: what it wrote is then laid out to the end.)
+		const next = change(companion) ?? (attempt > 1 ? companion : null)
+		if (!next) return
+		try {
+			await writeCompanionFiles(app, pdf.path, next, notes, linkFor(app, pdf))
+			return
+		} catch (error) {
+			// RECOVER: read again and made again, below; past the last try it propagates.
+			if (!(error instanceof NoteChangedMeanwhile) || attempt >= companionTries) throw error
+		}
 	}
-	const next = change(companion)
-	if (next) await writeCompanionFiles(app, pdf.path, next, notes, linkFor(app, pdf))
 }
 
 /**

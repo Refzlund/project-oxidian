@@ -6,7 +6,7 @@ const real = await import('obsidian')
 /** Obsidian's `Platform`, changed by a test that runs as a phone. */
 const platform = { isMobile: false }
 mock.module('obsidian', () => ({ ...real, loadPdfJs: async () => ({ version: shippedVersion }), Platform: platform }))
-const { acquireDocument, closeDocuments, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
+const { acquireDocument, closeDocuments, documentKey, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
 
 test('versions compare part by part, as numbers', () => {
 	expect(versionAtLeast('5.3.34', '4.2.67')).toBe(true)
@@ -166,6 +166,24 @@ test('a phone holds at most 3 PDFs: a fourth closes one nobody shows, or is refu
 		await acquireDocument('d', doc('d'))
 		await Promise.resolve()
 		expect(closed).toEqual(['b'])
+	} finally {
+		closeDocuments()
+		platform.isMobile = false
+	}
+})
+
+test('a phone showing 3 PDFs reloads one of them when it changes: its new version replaces it, and adds none', async () => {
+	platform.isMobile = true
+	closeDocuments()
+	const doc = async () => ({ destroy: async () => {} }) as unknown as PdfDocument
+	const key = (path: string, mtime: number) => documentKey(path, 100, mtime)
+	try {
+		for (const path of ['A.pdf', 'B.pdf', 'C.pdf']) await acquireDocument(key(path, 1), doc)
+		// A rotated in place: its view opens the new version before it lets go of the old one.
+		await acquireDocument(key('A.pdf', 2), doc)
+		releaseDocument(key('A.pdf', 1))
+		// Still three PDFs: a fourth is refused as before.
+		await expect(acquireDocument(key('D.pdf', 1), doc)).rejects.toBeInstanceOf(TooManyPdfsOpen)
 	} finally {
 		closeDocuments()
 		platform.isMobile = false

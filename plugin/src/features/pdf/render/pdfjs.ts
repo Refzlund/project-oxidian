@@ -178,7 +178,8 @@ function documentCache(): RefCache<Promise<PdfDocument>> {
 			// It never opened: there's nothing to free, and its opener already showed the error.
 			() => {}
 		)
-	documents ??= Platform.isMobile ? new RefCache(phoneOpenLimit, dispose, phoneOpenLimit) : new RefCache(8, dispose)
+	// (On phones the limit counts PDFs, not versions: a PDF that changed reloads while three are shown.)
+	documents ??= Platform.isMobile ? new RefCache(phoneOpenLimit, dispose, phoneOpenLimit, documentFile) : new RefCache(8, dispose)
 	return documents
 }
 
@@ -216,6 +217,13 @@ export function closeDocuments(): void {
 /** The key a file's document is shared under: a changed file is a new document. */
 export function documentKey(path: string, size: number, mtime: number): string {
 	return `${path}|${size}|${mtime}`
+}
+
+/** The file a document key is a version of: its path (`documentKey` without the size and time); else the key. */
+export function documentFile(key: string): string {
+	const time = key.lastIndexOf('|')
+	const size = time > 0 ? key.lastIndexOf('|', time - 1) : -1
+	return size >= 0 ? key.slice(0, size) : key
 }
 
 /** A quarter turn normalised to 0, 90, 180 or 270. */
