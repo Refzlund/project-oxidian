@@ -192,3 +192,40 @@ test('while the pages’ sizes are still being read, a change is taken back, not
 	bridge.changed(opened, { version: 1, elements: [drawn] })
 	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['n1'])
 })
+
+test('a page turned on its own: only its slot changes shape, and its matrix turns', () => {
+	const sizes = arrange([letter, letter, letter], [0, 90, 0], { mode: 'column' }, []).slots.map((s) => [s.page.w, s.page.h])
+	expect(sizes).toEqual([
+		[612, 792],
+		[792, 612],
+		[612, 792]
+	])
+	// One turn for every page still reads as before.
+	expect(arrange([letter, letter], 90, { mode: 'column' }, []).slots.map((s) => s.page.w)).toEqual([792, 792])
+})
+
+test('turning one page upside down keeps every slot, and still turns it: its matrix and the page layer follow', () => {
+	const editor = fakeEditor()
+	let turns: number[] = [0, 0]
+	const bridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: turns, mode: 'column', roomToWrite: 0 }), deviceRoom: () => undefined, refused() {} })
+	const opened = openedWith(2, [stroke('s2', 2, 100, 700)])
+	const laid: number[][] = []
+	;(opened.layer as unknown as { setLayout(slots: unknown, rotations: number[]): void }).setLayout = (_slots, rotations) => laid.push([...rotations])
+	bridge.layout(opened)
+	const slotsBefore = opened.arrangement.slots.map((s) => ({ ...s.page }))
+	const [before] = editor.elements
+
+	turns = [0, 180]
+	bridge.layout(opened, false)
+	expect(opened.arrangement.slots.map((s) => s.page)).toEqual(slotsBefore)
+	expect(opened.turns).toEqual([0, 180])
+	expect(opened.rotation).toBeUndefined()
+	expect(laid.at(-1)).toEqual([0, 180])
+	// The stroke turned with its page: its box, 100 pt in from the left and 82 down from the top (its top edge;
+	// its stored top is user y 710), is now 100 in from the right and 82 up from the bottom.
+	const slot = opened.arrangement.slots[1].page
+	const [after] = editor.elements
+	expect({ left: before.x - slot.x, top: before.y - slot.y }).toEqual({ left: 100, top: 82 })
+	expect(after).not.toBe(before)
+	expect({ right: slot.x + slot.w - (after.x + after.w), bottom: slot.y + slot.h - (after.y + after.h) }).toEqual({ right: 100, bottom: 82 })
+})

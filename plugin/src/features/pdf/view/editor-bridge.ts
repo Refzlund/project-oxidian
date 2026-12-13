@@ -47,7 +47,8 @@ export interface EditorBridgeHost {
 	/** Whether some page has cleared areas now (the *Show originals* button). */
 	coversChanged(has: boolean): void
 	/** How the pages are laid out: the view's turn, the layout and *Room to write*. */
-	layoutOptions(): { rotation: number; mode: PdfLayout; roomToWrite: number }
+	/** The layout, *Room to write* and the view's turn: of every page, or of each (index 0 = page 1). */
+	layoutOptions(): { rotation: number | readonly number[]; mode: PdfLayout; roomToWrite: number }
 	/** *Room to write* this device keeps while the PDF has no note (moved into the note on its first save). */
 	deviceRoom(): number | undefined
 	/** A change was taken back: the note can't be changed now (`why`: it waits for its PDF, or pages are being read). */
@@ -155,14 +156,18 @@ export class EditorBridge {
 		if (!opened.geometries.length) return null
 		const before = opened.arrangement
 		const { rotation, mode, roomToWrite } = this.host.layoutOptions()
-		// (The same geometries and turn keep their matrices, so the outside boxes measured with them are reused.)
-		const reuse = before.matrices.length === opened.geometries.length && opened.rotation === rotation ? before.matrices : undefined
-		opened.arrangement = arrange(opened.geometries, rotation, { mode, roomToWrite }, opened.store.companion.annotations, reuse)
-		opened.rotation = rotation
-		if (samePages(before.slots, opened.arrangement.slots)) return null
+		const turns = opened.geometries.map((_, i) => (typeof rotation === 'number' ? rotation : (rotation[i] ?? 0)))
+		// (The same geometries and turns keep their matrices, so the outside boxes measured with them are reused.)
+		const sameTurns = opened.turns?.length === turns.length && turns.every((turn, i) => opened.turns![i] === turn)
+		const reuse = before.matrices.length === opened.geometries.length && sameTurns ? before.matrices : undefined
+		opened.arrangement = arrange(opened.geometries, turns, { mode, roomToWrite }, opened.store.companion.annotations, reuse)
+		opened.turns = turns
+		opened.rotation = turns.every((turn) => turn === turns[0]) ? turns[0] : undefined
+		// (A page turned upside down, or a square one turned, keeps its slot: its matrix still changed.)
+		if (sameTurns && samePages(before.slots, opened.arrangement.slots)) return null
 		opened.layer.setLayout(
 			opened.arrangement.slots.map((s) => s.page),
-			opened.geometries.map(() => rotation),
+			turns,
 			opened.geometries
 		)
 		this.host.pagesChanged()

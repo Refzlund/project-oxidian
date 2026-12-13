@@ -169,6 +169,8 @@ export interface PdfSettings {
 	hideCompanions: boolean
 	/** Bookmarks are also added to Obsidian's core Bookmarks. */
 	coreBookmarks: boolean
+	/** A highlighter stroke held straight over a line of text snaps to the line's height. */
+	snapToLines: boolean
 	/** The quote source label: `{author}`, `{title}`, `{file}`, `{page}`. */
 	sourceLabel: string
 	/** Extra copy formats for the selection pop-up: one per line, `Name: template` (`{text}`, `{link}`, `{source}`). */
@@ -361,6 +363,7 @@ export const defaultSettings: OxidianSettings = {
 		layout: 'column',
 		hideCompanions: true,
 		coreBookmarks: true,
+		snapToLines: true,
 		sourceLabel: '{author}, {title}, p. {page}',
 		copyFormats: '',
 		snippetsFolder: 'Oxidian/Snippets',

@@ -4,7 +4,8 @@ import { pdfLayouts, pdfThemeModes, type PdfLayout, type PdfThemeMode } from '..
 
 /*
 	Where each device last looked in a PDF, and how it showed it: the point at the middle of the view, the zoom,
-	the layout, the fit, the page look and the view's turn. Kept in Obsidian's local storage (this vault, this
+	the layout, the fit, the page look and the view's turn (of every page, and of pages turned on their own:
+	design → The canvas, "Rotate view per page or for all pages"; view only, the PDF is never changed). Kept in Obsidian's local storage (this vault, this
 	device), not synced: everyone comes back to their own view, as with drawings (`camera-store.ts`). A link with
 	`#page=` (or any target, `core/link.ts`) overrides it.
 */
@@ -26,6 +27,11 @@ export interface PdfViewMemory {
 	/** The view's turn of every page, clockwise degrees (0, 90, 180, 270). */
 	rotation?: number
 	/**
+	 * Pages turned on their own, on top of `rotation`: page number (1-based) → clockwise degrees (90, 180, 270).
+	 * → NOTE: kept by page number, so a page tool that moves pages leaves a turn on the page now at that number.
+	 */
+	pageTurns?: Record<string, number>
+	/**
 	 * *Room to write* (0, 0.5 or 1 of a page's width) while the PDF has no companion note; the note's header
 	 * keeps it once there is one (design → A PDF without a companion note).
 	 */
@@ -37,15 +43,49 @@ const prefix = 'oxidian-pdf-view:'
 /** Reads a stored memory, dropping anything malformed (older versions, hand edits). */
 export function readMemory(value: unknown): PdfViewMemory | null {
 	if (!value || typeof value !== 'object') return null
-	const { cx, cy, zoom, layout, fit, mode, rotation, roomToWrite } = value as Record<string, unknown>
+	const { cx, cy, zoom, layout, fit, mode, rotation, pageTurns, roomToWrite } = value as Record<string, unknown>
 	if (![cx, cy, zoom].every((n) => typeof n === 'number' && Number.isFinite(n)) || (zoom as number) <= 0) return null
 	const memory: PdfViewMemory = { cx: cx as number, cy: cy as number, zoom: zoom as number }
 	if (pdfLayouts.includes(layout as PdfLayout)) memory.layout = layout as PdfLayout
 	if (pdfFits.includes(fit as PdfFit)) memory.fit = fit as PdfFit
 	if (pdfThemeModes.includes(mode as PdfThemeMode)) memory.mode = mode as PdfThemeMode
 	if (rotation === 0 || rotation === 90 || rotation === 180 || rotation === 270) memory.rotation = rotation
+	const turns = readPageTurns(pageTurns)
+	if (turns) memory.pageTurns = turns
 	if (roomToWrite === 0.5 || roomToWrite === 1) memory.roomToWrite = roomToWrite
 	return memory
+}
+
+/** Pages' own turns as stored, keeping only a page number with a quarter turn; undefined for none. */
+function readPageTurns(value: unknown): Record<string, number> | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+	const turns = Object.entries(value).filter(([page, turn]) => /^[1-9]\d*$/.test(page) && (turn === 90 || turn === 180 || turn === 270))
+	return turns.length ? Object.fromEntries(turns) : undefined
+}
+
+/** A turn in degrees as one of 0, 90, 180, 270. */
+const quarter = (degrees: number) => (((Math.round(degrees / 90) * 90) % 360) + 360) % 360
+
+/**
+ * Each page's turn as the view shows it: the turn of every page, plus the page's own.
+ * @param count - the PDF's pages
+ * @returns index 0 = page 1
+ */
+export function pageTurnsFor(memory: Pick<PdfViewMemory, 'rotation' | 'pageTurns'> | null, count: number): number[] {
+	const all = memory?.rotation ?? 0
+	return Array.from({ length: count }, (_, i) => quarter(all + (memory?.pageTurns?.[String(i + 1)] ?? 0)))
+}
+
+/**
+ * Pages' own turns with one page turned a further quarter. A page back to no turn of its own is dropped, and
+ * no pages left gives undefined (nothing stored).
+ */
+export function turnedPage(turns: Readonly<Record<string, number>> | undefined, page: number, by: 90 | -90): Record<string, number> | undefined {
+	const next = { ...turns }
+	const turn = quarter((next[String(page)] ?? 0) + by)
+	if (turn) next[String(page)] = turn
+	else delete next[String(page)]
+	return Object.keys(next).length ? next : undefined
 }
 
 /** This device's view of a PDF; null when it has none. */

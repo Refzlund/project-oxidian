@@ -80,6 +80,18 @@ describe('mind map defaults', () => {
 	})
 })
 
+describe('snapping the highlighter to text lines (PDFs)', () => {
+	test('on by default, and when saved settings lack it or hold anything else', () => {
+		expect(defaultSettings.pdf.snapToLines).toBe(true)
+		expect(withDefaults({ pdf: { layout: 'grid' } }).pdf.snapToLines).toBe(true)
+		expect(withDefaults({ pdf: { snapToLines: 'no' } }).pdf.snapToLines).toBe(true)
+	})
+
+	test('kept off when turned off', () => {
+		expect(withDefaults({ pdf: { snapToLines: false } }).pdf.snapToLines).toBe(false)
+	})
+})
+
 describe('calendar settings', () => {
 	test('both devices ring by default, snooze is 5 minutes, the clock follows the language', () => {
 		expect(withDefaults({}).calendar).toEqual({ remindOnThisDevice: 'always', snoozeMinutes: 5, clock: 'auto' })
