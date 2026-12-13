@@ -37,6 +37,8 @@ export interface OpenedPdf {
 	outline: Promise<OutlineItem[]> | null
 	/** The PDF's title and author, for source labels. */
 	meta: { title?: string; author?: string }
+	/** The PDF's own page labels (`own/labels.ts`), read once it's open; null for none worth showing. */
+	labels?: readonly string[] | null
 }
 
 /**

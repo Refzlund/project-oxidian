@@ -3,6 +3,7 @@ import type OxidianPlugin from '../../main'
 import { registerNoteKind, type KindModes } from '../../shared/view-switch'
 import { statusBarHidingViews } from '../drawings/status-bar'
 import { registerPdfEmbeds } from './embed/register'
+import { formsExtension } from './forms/register'
 import { closeDocuments } from './render/pdfjs'
 import { registerSnippets } from './snippets/register'
 import { registerCompanionNotes } from './store/pair'
@@ -32,6 +33,7 @@ export function registerPdf(plugin: OxidianPlugin): void {
 	// The view's own pop-up items and quoted passages, through the same API later features use.
 	plugin.register(registerPdfViewExtension(selectionItemsExtension))
 	plugin.register(registerPdfViewExtension(quotesExtension))
+	plugin.register(registerPdfViewExtension(formsExtension))
 	// The custom *Link and quote formats* follow the setting (registered again under the same id when it changes).
 	let formats = plugin.settings.data.pdf.copyFormats
 	let removeFormats = registerPdfViewExtension(copyFormatsExtension(formats))
