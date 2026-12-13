@@ -149,9 +149,6 @@ export class SyncController {
 			this.emit()
 		})
 		app.workspace.onLayoutReady(() => {
-			// Setup's copy of Obsidian's localStorage goes once setup's own item reads back (see setup-backup.ts).
-			const backupPorts = this.setupBackupPorts()
-			if (backupPorts) removeSetupBackup(backupPorts).catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
 			this.start().catch((e: unknown) => {
 				// REPORT: a feature boundary (startup runs this unawaited). Sync stays off until Obsidian next starts.
 				console.error('Oxidian: sync could not start', e)
@@ -159,6 +156,15 @@ export class SyncController {
 			})
 			// A ready vault's first start joins by itself; after layout so the settings and notices can open.
 			void this.joinFromFile()
+			// Setup's copy of Obsidian's localStorage goes once setup's own item reads back (see setup-backup.ts).
+			// Inside a promise and last, so nothing it throws can stop sync's start or the join above.
+			Promise.resolve()
+				.then(() => {
+					const backupPorts = this.setupBackupPorts()
+					return backupPorts ? removeSetupBackup(backupPorts) : undefined
+				})
+				// REPORT: a tidy-up only; the copy stays for the next start, or setup's 30-day removal.
+				.catch((e) => console.error("Oxidian: couldn't remove setup's copy of Obsidian's localStorage", e))
 		})
 	}
 

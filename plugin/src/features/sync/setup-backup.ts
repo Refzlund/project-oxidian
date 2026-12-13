@@ -60,8 +60,17 @@ export async function removeSetupBackup(ports: SetupBackupPorts): Promise<void> 
 	ports.storage.removeItem(MARKER)
 }
 
-/** The desktop's ports: Node's, through Electron's `require` (call only where `Platform.isDesktopApp`). */
+/**
+ * The desktop's ports: Node's, through Electron's `require` (call only where `Platform.isDesktopApp`).
+ * → GOTCHA: `require` is looked up only when a copy is actually removed, inside the returned promise. The caller runs
+ *   at layout-ready right before starting sync, so a throw here would skip sync's start and the join file too.
+ */
 export function desktopPorts(): SetupBackupPorts {
-	const fs = (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs')
-	return { platform: process.platform, appData: process.env.APPDATA, storage: window.localStorage, rm: (path, options) => fs.promises.rm(path, options) }
+	const fs = () => (window as unknown as { require(m: string): typeof import('node:fs') }).require('fs')
+	return {
+		platform: process.platform,
+		appData: process.env.APPDATA,
+		storage: window.localStorage,
+		rm: async (path, options) => fs().promises.rm(path, options)
+	}
 }

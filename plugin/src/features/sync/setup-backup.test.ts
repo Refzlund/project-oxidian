@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, promises, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -149,6 +149,32 @@ test("a start reads setup's item and removes the copy only when it is there", as
 			await new Promise((done) => setTimeout(done, 20))
 			expect(removed).toEqual(marked ? ['C:\\AppData\\obsidian\\Local Storage\\leveldb-before-oxidian-setup'] : [])
 			expect(items.map.has('oxidian-setup-backup')).toBe(false)
+		}
+	} finally {
+		if (!hadWindow) delete (globalThis as { window?: unknown }).window
+	}
+})
+
+test('a tidy-up that throws never stops sync from starting or the join file from being used', async () => {
+	const hadWindow = 'window' in globalThis
+	if (!hadWindow) (globalThis as { window?: unknown }).window = globalThis
+	try {
+		const ran: string[] = []
+		const sync = new SyncController(obsidianPlugin() as never)
+		// As it did in the load check's stand-in Obsidian, which has no Electron `require`.
+		sync.setupBackupPorts = () => {
+			throw new TypeError('window.require is not a function')
+		}
+		sync.start = async () => void ran.push('start')
+		sync.joinFromFile = async () => void ran.push('join file')
+		const errors = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			sync.register()
+			await new Promise((done) => setTimeout(done, 20))
+			expect(ran).toEqual(['start', 'join file'])
+			expect(errors.mock.calls.some(([text]) => String(text).includes("setup's copy"))).toBe(true)
+		} finally {
+			errors.mockRestore()
 		}
 	} finally {
 		if (!hadWindow) delete (globalThis as { window?: unknown }).window
