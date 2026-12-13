@@ -1,5 +1,6 @@
 import { footnote, footnoteKey, quoteCallout, sourceLabel, type SourceMeta } from '../core/source'
 import { writeTarget } from '../core/link'
+import { labelOf } from '../own/labels'
 import type { Annotation, Companion, HighlightAnnotation, PdfTarget, QuoteAnnotation } from '../core/types'
 import type { PdfSelectionPart, PdfTextSelection } from './text-selection'
 
@@ -84,12 +85,16 @@ export function anchorParts(companion: Companion, selection: PdfTextSelection, n
 	return { companion: next, id: anchored.id }
 }
 
-/** The pages a selection runs over, as a source label names them: `3`, or `3–4`. */
-export function pagesOf(selection: PdfTextSelection): number | string {
+/** A passage's pages: one page, or its first and last. */
+export type PageSpan = number | readonly [number, number]
+
+/** The pages a selection runs over (page 1 for one with no parts). */
+export function pagesOf(selection: PdfTextSelection): PageSpan {
 	const pages = selection.parts.map((part) => part.page)
+	if (!pages.length) return 1
 	const first = Math.min(...pages)
 	const last = Math.max(...pages)
-	return pages.length && last > first ? `${first}–${last}` : (pages[0] ?? 1)
+	return last > first ? [first, last] : first
 }
 
 /** Where a link to a passage points: its page, Obsidian's `selection=` when known, and its anchor. */
@@ -105,12 +110,18 @@ export interface QuoteSource {
 	file: string
 	title?: string
 	author?: string
+	/** The PDF's own page labels (`own/labels.ts`): a label says `p. iv` where it has one. */
+	labels?: readonly string[] | null
 }
 
-/** The source label for a page or pages (`Halliday, *Physics*, p. 3`; `p. 3–4`). */
-export const labelFor = (source: QuoteSource, page: number | string) => sourceLabel(source.template, sourceMeta(source, page))
+/** The source label for a page or pages (`Halliday, *Physics*, p. 3`; `p. 3–4`; `p. iv` by the PDF's own labels). */
+export const labelFor = (source: QuoteSource, pages: PageSpan) => sourceLabel(source.template, sourceMeta(source, pages))
 
-const sourceMeta = (source: QuoteSource, page: number | string): SourceMeta => ({ file: source.file, page, ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
+/** Pages as a person reads them: the PDF's own labels where it has them, a passage's pages as `3–4`. */
+export const pagesLabel = (labels: QuoteSource['labels'], pages: PageSpan): string =>
+	typeof pages === 'number' ? labelOf(labels, pages) : `${labelOf(labels, pages[0])}–${labelOf(labels, pages[1])}`
+
+const sourceMeta = (source: QuoteSource, pages: PageSpan): SourceMeta => ({ file: source.file, page: pagesLabel(source.labels, pages), ...(source.title ? { title: source.title } : {}), ...(source.author ? { author: source.author } : {}) })
 
 /** The link path and subpath of a passage (`Physics.pdf#page=3&selection=…&id=q7`). */
 const linkOf = (source: QuoteSource, target: PdfTarget) => source.linkpath + writeTarget(target)

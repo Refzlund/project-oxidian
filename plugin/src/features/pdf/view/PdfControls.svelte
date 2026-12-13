@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { setIcon } from 'obsidian'
+	import { labelOf, pageForLabel } from '../own/labels'
 	import type { PdfControls } from './controls.svelte'
 
 	let { controls }: { controls: PdfControls } = $props()
@@ -19,8 +20,11 @@
 	const icon = (name: string) => (el: HTMLElement) => setIcon(el, name)
 
 	$effect(() => {
-		if (!editingPage) draft = String(controls.page)
+		if (!editingPage) draft = labelOf(controls.labels, controls.page)
 	})
+
+	/** The page field's width in characters: the longest page number or label (labels kept to a few). */
+	const fieldSize = $derived(Math.min(8, Math.max(String(controls.pages).length, ...(controls.labels ?? []).map((label) => label.length))))
 
 	$effect(() => {
 		// (Read so the effect runs again on each Ctrl/Cmd+F.)
@@ -31,8 +35,10 @@
 	})
 
 	function submitPage() {
-		const page = Number.parseInt(draft, 10)
-		if (Number.isFinite(page)) controls.actions.goTo(Math.max(1, Math.min(controls.pages, page)))
+		// A label first (`iv`), else a page number, a number past the end going to the last page.
+		const number = Number.parseInt(draft, 10)
+		const page = pageForLabel(controls.labels, draft, controls.pages) ?? (Number.isFinite(number) ? Math.max(1, Math.min(controls.pages, number)) : null)
+		if (page !== null) controls.actions.goTo(page)
 		editingPage = false
 		pageInput?.blur()
 	}
@@ -55,10 +61,10 @@
 			bind:this={pageInput}
 			class="oxidian-pdf-page-field"
 			type="text"
-			inputmode="numeric"
+			inputmode={controls.labels ? 'text' : 'numeric'}
 			bind:value={draft}
-			size={String(controls.pages).length}
-			aria-label={`Page ${controls.page} of ${controls.pages}; type a page number to go there`}
+			size={fieldSize}
+			aria-label={`Page ${labelOf(controls.labels, controls.page)} (${controls.page} of ${controls.pages}); type a page number or label to go there`}
 			onfocus={(e) => {
 				editingPage = true
 				e.currentTarget.select()
@@ -74,7 +80,8 @@
 				e.stopPropagation()
 			}}
 		/>
-		<span class="oxidian-pdf-page-count" aria-hidden="true">/ {controls.pages}</span>
+		<!-- With labels, the page's place is said too: page iv is the 4th of 120. -->
+		<span class="oxidian-pdf-page-count" aria-hidden="true">{controls.labels ? `(${controls.page} / ${controls.pages})` : `/ ${controls.pages}`}</span>
 	</label>
 	<button type="button" class={['clickable-icon', { 'is-active': controls.findOpen }]} aria-label="Find (Ctrl/Cmd+F)" aria-expanded={controls.findOpen} onclick={() => (controls.findOpen ? controls.closeFind() : controls.openFind())} {@attach icon('lucide-search')}></button>
 	{#if controls.canGoBack}

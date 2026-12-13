@@ -8,7 +8,7 @@ import { quoteBadges } from '../render/page-marks'
 import { quotedCounts, quotedIn, splitCachedLink, type NoteLink } from './backlinks'
 import type { PdfSelectionItem, PdfViewContext, PdfViewExtension } from './extensions'
 import { pdfLink } from './link-format'
-import { anchorParts, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
+import { anchorParts, fillCopyFormat, footnoteMarkdown, footnotePaste, labelFor, pagesLabel, pagesOf, parseCopyFormats, passageTarget, quoteMarkdown, type QuoteSource } from './quote-text'
 import type { PdfTextSelection } from './text-selection'
 import { watch } from './watch.svelte'
 
@@ -29,7 +29,7 @@ import { watch } from './watch.svelte'
 /** What a copy reads about the open PDF. */
 function sourceOf(ctx: PdfViewContext, file: TFile): QuoteSource {
 	const meta = ctx.pdf?.meta ?? {}
-	return { linkpath: ctx.app.metadataCache.fileToLinktext(file, '', false), template: ctx.plugin.settings.data.pdf.sourceLabel, file: file.name, ...meta }
+	return { linkpath: ctx.app.metadataCache.fileToLinktext(file, '', false), template: ctx.plugin.settings.data.pdf.sourceLabel, file: file.name, ...meta, labels: ctx.pdf?.labels ?? null }
 }
 
 /**
@@ -189,10 +189,10 @@ export function copyFormatsExtension(setting: string): PdfViewExtension {
 				const at = anchored(selection, ctx)
 				if (!at) return
 				const source = sourceOf(ctx, at.file)
-				const page = pagesOf(selection)
-				const label = labelFor(source, page)
+				const pages = pagesOf(selection)
+				const label = labelFor(source, pages)
 				const link = pdfLink(ctx.app, at.file, at.target, label)
-				ctx.copy(fillCopyFormat(format.template, { text: selection.text, link, source: label, page, file: source.file, title: source.title, author: source.author }), `Copied as ${format.name}`)
+				ctx.copy(fillCopyFormat(format.template, { text: selection.text, link, source: label, page: pagesLabel(source.labels, pages), file: source.file, title: source.title, author: source.author }), `Copied as ${format.name}`)
 			}
 		})
 	)

@@ -2,6 +2,8 @@ import { newId } from '@oxidian/drawing/model'
 import { sourceLabel } from '../core/source'
 import type { Annotation, BookmarkAnnotation, UserRect } from '../core/types'
 import type { CompanionStore } from '../store/companion-store.svelte'
+import { labelOf } from '../own/labels'
+import type { OwnNote } from '../own/notes'
 import { companionNotes, headingFor } from './sidebar-items'
 import { SidebarRegistry } from './sidebar/registry.svelte'
 import type { OutlineItem, SidebarBookmark, SidebarNote, SidebarSource } from './sidebar/source'
@@ -62,6 +64,10 @@ export class PdfSidebarSource implements SidebarSource {
 	aspects: number[] = $state.raw([])
 	/** Bumped when the pages' look changes (mode, theme, the view's turn): every thumbnail is drawn again. */
 	look = $state(0)
+	/** The PDF's own comments (*From the PDF*, `own/notes.ts`), as read so far. */
+	ownNotes: readonly OwnNote[] = $state.raw([])
+	/** The PDF's own page labels (`own/labels.ts`); null when it has none worth showing. */
+	labels: readonly string[] | null = $state.raw(null)
 	readonly registry = sidebarRegistry
 
 	/** Each page's annotations' version key, worked out once per companion. */
@@ -133,7 +139,24 @@ export class PdfSidebarSource implements SidebarSource {
 	}
 
 	get notes(): readonly SidebarNote[] {
-		return companionNotes(this.store?.companion.annotations ?? [], (page, rect) => this.host.topOf(page, rect))
+		const topOf = (page: number, rect: UserRect) => this.host.topOf(page, rect)
+		const own = this.ownNotes.map((note): SidebarNote => ({
+			id: note.id,
+			kind: 'comment',
+			page: note.page,
+			// (Replies just after the comment they answer.)
+			top: Math.min(1, Math.max(0, topOf(note.page, note.rect))) + note.order * 1e-6,
+			text: note.text,
+			origin: 'pdf',
+			target: { page: note.page, rect: note.rect, annotation: note.annotation },
+			...(note.author ? { author: note.author } : {}),
+			...(note.color ? { color: note.color } : {})
+		}))
+		return [...companionNotes(this.store?.companion.annotations ?? [], topOf), ...own]
+	}
+
+	pageLabel(page: number): string {
+		return labelOf(this.labels, page)
 	}
 
 	goToNote(note: SidebarNote): void {
@@ -142,7 +165,7 @@ export class PdfSidebarSource implements SidebarSource {
 
 	sourceLabel(page: number): string {
 		const { template, title, author, file } = this.host.labelMeta()
-		return sourceLabel(template, { file, title, author, page })
+		return sourceLabel(template, { file, title, author, page: labelOf(this.labels, page) })
 	}
 
 	/** Per page, a hash of its annotations (any change on a page draws its thumbnail again). */

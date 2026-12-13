@@ -15,6 +15,7 @@ import type { UserRect } from '../core/types'
 import { PageLayer } from '../render/page-layer'
 import { pageText, PageTexts } from '../render/page-text'
 import { parseColour, type ThemeColours } from '../render/paper'
+import { readOwnNotes, readPageLabels } from '../own/read'
 import { acquireDocument, documentKey, loadPdfLib, openPdf, PdfPasswordCancelled, readGeometries, readMetadata, releaseDocument, resolveDestination } from '../render/pdfjs'
 import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { CompanionStore, type CompanionSource } from '../store/companion-store.svelte'
@@ -525,6 +526,7 @@ export class PdfView extends FileView implements FallbackView {
 			({ title, author }) => (opened.meta = { ...(title ? { title } : {}), ...(author ? { author } : {}) }),
 			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s title and author could not be read', error)
 		)
+		this.#readOwn(opened)
 		if (this.#backgroundEl) layer.mount(this.#backgroundEl)
 		layer.setTextSelection(selectsText(this.#session.activeTool))
 		this.#layout()
@@ -604,6 +606,30 @@ export class PdfView extends FileView implements FallbackView {
 	#refused(): void {
 		if (!this.#saidReadOnly) new Notice('These annotations wait for the new version of this PDF, and can’t be changed until it’s here.')
 		this.#saidReadOnly = true
+	}
+
+	/**
+	 * The PDF's own page labels and comments (`own/`), read in the background once it's open: the page field,
+	 * the sidebar and source labels show the labels; the Notes tab lists the comments under *From the PDF*.
+	 */
+	#readOwn(opened: OpenedPdf): void {
+		const current = () => this.#opened.current === opened
+		const sidebar = this.#sidebar.source
+		this.#controls.labels = null
+		sidebar.labels = null
+		sidebar.ownNotes = []
+		void readPageLabels(opened.doc).then(
+			(labels) => {
+				opened.labels = labels
+				if (!current()) return
+				this.#controls.labels = labels
+				sidebar.labels = labels
+			},
+			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s page labels could not be read', error)
+		)
+		void readOwnNotes(opened.doc, (notes) => (sidebar.ownNotes = notes), current).catch((error: unknown) =>
+			console.error('[Oxidian] PDFs: the PDF’s own comments could not be read', error)
+		)
 	}
 
 	/** The store's status changed: read-only while it waits for the PDF it belongs to. */
