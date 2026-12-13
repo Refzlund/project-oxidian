@@ -58,6 +58,10 @@
       emptied), and only then removes the copy, then the item (plugin/src/features/sync/setup-backup.ts).
       Otherwise the copy stays until setup removes it at 30 days. A database setup makes new gets no item:
       there was nothing to copy, and a copy left from before may be all that's left of one Chromium emptied.
+    → GOTCHA: for the same reason a copy already there (an earlier run's, not yet removed) is kept byte for
+      byte, and that run writes no item: Chromium may have emptied the database since, so this run's copy
+      would be of the emptied one, and its item would have Oxidian remove the only copy of the original.
+      The older copy goes by Oxidian on the earlier run's item if that survived, or at 30 days.
     → NOTE: newer Chromium can keep localStorage in SQLite instead (the file `LocalStorage`, with
       `LocalStorage-wal` beside it, under Obsidian's settings folder; off by default as of 2026); setup
       leaves that alone.
@@ -94,7 +98,7 @@ const FIRST_LOG: u64 = 3;
 pub enum Trusted {
     /** Added the answer to Obsidian's localStorage; `backup` is a copy of the database from just before. */
     Added {
-        /** The copy (see the file's header for when it goes). */
+        /** The copy: made now, or an earlier run's, kept (see the file's header for when it goes). */
         backup: PathBuf,
         /** How long setup held the database's LOCK (an Obsidian starting meanwhile waits at most 1 s). */
         locked_for: Duration,
@@ -298,7 +302,8 @@ impl OnDisk {
 
 /**
  * @description Adds `key` = "true" to an existing database. Before the lock: a quick look that Obsidian is
- *   closed, a read, the plan, and the copy. Under the lock: the same read, which must match (so the plan
+ *   closed, a read, the plan, and the copy (unless an earlier run's copy is there: that one is kept, and no
+ *   marker is written). Under the lock: the same read, which must match (so the plan
  *   and the copy still hold), the append to the newest live log, and the read-back; a read-back that
  *   doesn't match cuts the log back to its old length, which is the database exactly as it was.
  */
@@ -306,12 +311,18 @@ fn add(db: &Path, key: &[u8], seams: &mut Seams) -> Result<Trusted> {
     // Taken and let go at once: an open Obsidian stops setup before it copies anything.
     drop(lock(db)?);
     let planned_on = OnDisk::read(db)?;
-    // The answer, and in the same batch the item that tells Oxidian the batch survived (see the file's header).
-    let ops = vec![Op::Put(key.to_vec(), TRUE.to_vec()), Op::Put(local_storage_key(MARKER), marker_value(SystemTime::now()))];
+    // An earlier run's copy, still there, is kept as it is (see the file's header).
+    let earlier = db.with_file_name(BACKUP);
+    let keep_earlier = earlier.exists();
+    let mut ops = vec![Op::Put(key.to_vec(), TRUE.to_vec())];
+    // With a copy made now: in the same batch, the item that tells Oxidian the batch survived.
+    if !keep_earlier {
+        ops.push(Op::Put(local_storage_key(MARKER), marker_value(SystemTime::now())));
+    }
     // Planned before the copy: a database setup won't add to is never copied.
     let append = leveldb::plan_append(&planned_on.manifest, &planned_on.log_slices(), ops).context(UNKNOWN)?;
     let before = &planned_on.logs.iter().find(|(number, _)| *number == append.log_number).expect("planned for a log that was read").1;
-    let backup = back_up(db)?;
+    let backup = if keep_earlier { earlier } else { back_up(db)? };
 
     (seams.before_lock)(db);
     let started = Instant::now();
@@ -571,6 +582,34 @@ mod tests {
         assert!(at.duration_since(before - Duration::from_secs(1)).is_ok() && SystemTime::now().duration_since(at).is_ok(), "the copy's time");
     }
 
+    #[test]
+    fn a_copy_already_there_is_kept_and_vouched_for_by_nothing() {
+        // Kills: an earlier copy replaced by a new one; the marker written though the copy was kept. The case:
+        // run 1 copies the database (A) and writes its marker; Obsidian then can't get the lock in time and
+        // Chromium empties the database, marker and all; run 2, for another vault, adds to the new database. A
+        // may be all that's left of the person's settings, so it stays as it was, and nothing in the new
+        // database tells Oxidian to remove it.
+        let appdata = made("kept");
+        let db = appdata.db();
+        turn_on_plugins(&appdata.0, OTHER_VAULT).unwrap();
+        let copy = db.with_file_name(BACKUP);
+        let copy_a = files(&copy);
+        assert!(logged(&db, &local_storage_key(MARKER)).is_some(), "run 1 marked its copy");
+
+        // Chromium empties the database and starts a new one (setup's create stands in for it: no marker, no copy).
+        fs::remove_dir_all(&db).unwrap();
+        assert!(matches!(turn_on_plugins(&appdata.0, "bbbbbbbbbbbbbbbb").unwrap(), Trusted::Created { .. }));
+        // The premise that makes a replaced copy visible: the new database isn't A's bytes.
+        assert_ne!(files(&db), copy_a, "the emptied-and-new database differs from what A holds");
+
+        let third_vault = "aaaaaaaaaaaaaaaa";
+        let Trusted::Added { backup, .. } = turn_on_plugins(&appdata.0, third_vault).unwrap() else { panic!("the new database exists") };
+        assert_eq!(backup, copy, "the copy it reports is the earlier one");
+        assert_eq!(files(&copy), copy_a, "run 1's copy byte for byte");
+        assert_eq!(logged(&db, &local_storage_key(MARKER)), None, "no marker vouches for a copy this run didn't make");
+        assert_eq!(trust_value(&db, third_vault), Some(TRUE.to_vec()), "the answer is written all the same");
+    }
+
     /**
      * The plugin removes setup's copy by its folder's name and reads setup's marker by its item's name
      * (plugin/src/features/sync/setup-backup.ts): copies of `BACKUP` and `MARKER` here. Read from the
@@ -606,9 +645,9 @@ mod tests {
         assert!(after["000003.log"].starts_with(&made["000003.log"]), "appended, nothing before it changed");
         assert_eq!(after["MANIFEST-000001"], made["MANIFEST-000001"]);
 
-        // A third run replaces the backup with the database as it was just before it.
+        // A third run keeps the second run's copy as it is (see a_copy_already_there_is_kept_and_vouched_for_by_nothing).
         turn_on_plugins(&appdata.0, VAULT).unwrap();
-        assert_eq!(files(&backup), after);
+        assert_eq!(files(&backup), made);
         assert!(!backup.with_file_name(format!("{BACKUP}.new")).exists());
     }
 
