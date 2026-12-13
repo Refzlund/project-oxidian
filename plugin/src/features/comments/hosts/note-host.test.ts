@@ -75,7 +75,8 @@ function noteEditor(doc: string, sync?: { ytext: InstanceType<typeof Y.Text>; un
 		draft: (_host: NoteHost, draft: Draft) => void drafts.push(draft),
 		open: () => {},
 		hover: () => {},
-		noteOf: () => ({ path: 'Note.md', owner: {} })
+		noteOf: () => ({ path: 'Note.md', owner: {} }),
+		openPanel: () => void told.push('panel')
 	}
 	const extensions = [livePreview, markNotation.of('marks'), formattingExtension(options), noteComments(services)]
 	if (sync) extensions.push(yCollab(sync.ytext, new Awareness(sync.ytext.doc!), { undoManager: sync.undo }))
@@ -233,8 +234,29 @@ describe('typing in a note', () => {
 	})
 })
 
+describe('the "Add comment" button beside the formatting button', () => {
+	test('it follows the selection: dimmed with nothing selected, lit once text is, dimmed again after (mutant: always lit)', async () => {
+		const { view } = noteEditor('Some text here')
+		await hostOf(view)
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: true })
+		select(view, 'text')
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: false })
+		view.dispatch({ selection: { anchor: 0 } })
+		expect(threadButtonState(view)).toEqual({ hidden: false, disabled: true })
+		view.destroy()
+	})
+
+	test('its right-click opens the comments panel (mutant: the action opens nothing)', async () => {
+		const { view, told } = noteEditor('Some text here')
+		await hostOf(view)
+		view.state.facet(commentThreadAction)!.panel(view)
+		expect(told).toEqual(['panel'])
+		view.destroy()
+	})
+})
+
 describe('with comments turned off', () => {
-	test('the format bar shows no "Add comment thread" button, and the action does nothing', async () => {
+	test('the format bar shows no "Add comment" button, and the action does nothing', async () => {
 		let comments = defaultSettings.comments
 		const { view, drafts } = noteEditor('Some text here', undefined, () => comments)
 		await hostOf(view)

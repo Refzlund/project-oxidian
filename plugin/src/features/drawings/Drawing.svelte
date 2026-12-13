@@ -192,6 +192,7 @@
 	import { isPenOf, maxBrushes, newBrushName, withBrush, type PenSetup } from './brushes'
 	import { cropOf, croppedTo, dragCrop, isCropped, wholePictureRect, type CropHandle } from './crop'
 	import PlotPanel from './PlotPanel.svelte'
+	import CommentButton from '../comments/components/CommentButton.svelte'
 	import { drawingPlot } from './plot-element'
 	import { defaultPlotSource } from '../plots/plot-source'
 
@@ -5999,6 +6000,17 @@
 					></button>
 				{/if}
 			{/each}
+			{#if commenting}
+				<!-- The Comment tool (C) as the shared "Add comment" button: right-click opens the comments panel. -->
+				<span class="oxidian-drawing-toolbar-separator" aria-hidden="true"></span>
+				<CommentButton
+					look="bar"
+					does={toolTitle({ ...toolById.get('comment')!, label: 'Add comment' })}
+					active={tool === 'comment'}
+					onadd={() => pickTool(tool === 'comment' ? 'select' : 'comment')}
+					onpanel={() => host.comments?.openPanel()}
+				/>
+			{/if}
 		</div>
 
 		{#if toolMenu}

@@ -165,6 +165,8 @@ export interface DrawingComments {
 	place(spot: PinSpot, screen: { x: number; y: number }): void
 	/** Shift+C: hides or shows comments in this pane. */
 	toggle(): void
+	/** The "Add comment" button's right-click (or long-press): opens the comments panel. */
+	openPanel(): void
 	/** Delete or Backspace with nothing selected: deletes the pin under the pointer, asking first when its thread has messages. True when there was one. */
 	deleteHovered(): boolean
 	/** The threads anchored in the file now (pins of this drawing and anything else in its text). */

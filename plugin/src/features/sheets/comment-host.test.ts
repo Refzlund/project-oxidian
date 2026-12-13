@@ -44,7 +44,7 @@ function setUp(options: { comments?: Record<string, CellComment[]>; text?: strin
 			this.revealed.push(at)
 		}
 	}
-	const asked = { drafts: [] as Draft[], toggles: 0 }
+	const asked = { drafts: [] as Draft[], toggles: 0, panels: 0 }
 	const ui = {
 		draft: (_host: unknown, draft: Draft) => void asked.drafts.push(draft),
 		toggle: () => void asked.toggles++,
@@ -69,7 +69,8 @@ function setUp(options: { comments?: Record<string, CellComment[]>; text?: strin
 		},
 		notify: (message) => void note.notices.push(message),
 		makeId: () => `n${String(++ids).padStart(7, '0')}`,
-		later: (task) => void later.push(task)
+		later: (task) => void later.push(task),
+		openPanel: () => void asked.panels++
 	})
 	host.connect(grid as never)
 	return { host, session, grid, widths, merges, asked, note, runLater: async () => { for (const task of later.splice(0)) task(); await Bun.sleep(0) } }
@@ -104,6 +105,12 @@ describe('placing a comment (mutant: the point stored from the wrong corner, or 
 		expect(asked.drafts[0].spot).toEqual({ sheet: 's1', cell: 'B2', x: ['right', -10], y: ['top', 4] })
 		expect(asked.drafts[0].at).toEqual({ x: 46 + 190, y: 52 })
 		expect(note.writes).toEqual([])
+	})
+
+	test('the "Add comment" button\'s right-click opens the comments panel through the place (mutant: nothing opens)', () => {
+		const { host, asked } = setUp()
+		host.openPanel()
+		expect(asked.panels).toBe(1)
 	})
 
 	test('placing a draft puts the Comment tool down, so the next click selects again (mutant: the tool stays armed)', () => {

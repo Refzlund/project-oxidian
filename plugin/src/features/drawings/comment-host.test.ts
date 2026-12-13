@@ -78,7 +78,8 @@ function setup(text = section(thread('t1aaaaaa'), message('m1aaaaaa', 't1aaaaaa'
 		session: () => session as never,
 		confirm: async () => state.confirmed,
 		notify: (m) => void notices.push(m),
-		makeId: () => 'pinid001'
+		makeId: () => 'pinid001',
+		openPanel: () => void calls.push('panel')
 	})
 	return { host, calls, state, pins, session, drafts, notices }
 }
@@ -111,6 +112,12 @@ describe('a drawing as a comments host', () => {
 		host.place({ x: 3, y: 4, on: { id: 'r', fx: 0, fy: 0 } }, { x: 30, y: 40 })
 		expect(await picked).toEqual({ at: { x: 30, y: 40 }, spot: { x: 3, y: 4, on: { id: 'r', fx: 0, fy: 0 } } })
 		expect(drafts).toHaveLength(1)
+	})
+
+	test('the "Add comment" button\'s right-click opens the comments panel through the place (mutant: nothing opens)', () => {
+		const { host, calls } = setup()
+		host.openPanel()
+		expect(calls).toEqual(['panel'])
 	})
 
 	test('placing a draft, or a thread placed again, puts the tool back to Select (mutant: the Comment tool stays)', async () => {

@@ -68,6 +68,8 @@ export interface DrawingCommentsDeps {
 	notify(message: string): void
 	/** Ids for new pins; the drawing's `newId` unless a test passes its own. */
 	makeId?(): string
+	/** Opens the comments panel (`openCommentsPanel`). */
+	openPanel(): void
 }
 
 /** How near the edge (CSS px) a revealed pin may be and still count as in view. */
@@ -182,6 +184,10 @@ export class DrawingCommentHost implements CommentHost, DrawingComments, Drawing
 
 	toggle(): void {
 		this.#deps.ui.toggle(this)
+	}
+
+	openPanel(): void {
+		this.#deps.openPanel()
 	}
 
 	deleteHovered(): boolean {

@@ -24,6 +24,7 @@ import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
+import { openCommentsPanel } from '../comments/components/open-panel'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 
@@ -286,6 +287,7 @@ export class InlineDrawing {
 			session: () => this.#session,
 			confirm: (message, action) => confirmChoice(app, { title: 'Delete comment pin', message, confirm: action }),
 			notify: (message) => new Notice(`Oxidian: ${message}`),
+			openPanel: () => openCommentsPanel(app, this.plugin.manifest.id),
 			writer: {
 				text: () => comments.text(),
 				cannotWrite: () => comments.cannotWrite(),

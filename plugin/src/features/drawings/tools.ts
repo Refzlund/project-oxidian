@@ -67,8 +67,8 @@ export const toolbar: readonly ToolSlot[] = [
 	{ tool: 'mindmap' },
 	{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 	{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-	{ tool: 'frame' },
-	{ tool: 'comment' }
+	{ tool: 'frame' }
+	// (The Comment tool isn't a slot: the shared "Add comment" button stands for it, `CommentButton.svelte`.)
 ]
 
 const builtInIds = new Set<string>(tools.map((t) => t.id))

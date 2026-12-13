@@ -79,9 +79,8 @@ describe("the bottom bar with a host's tools", () => {
 			{ tool: 'mindmap' },
 			{ group: 'text', label: 'Text, tables, images, embeds and icons', tools: ['text', 'table', 'image', 'embed', 'web', 'mermaid', 'icon'] },
 			{ group: 'pen', label: 'Pen, highlighter and eraser', tools: ['pen', 'highlighter', 'eraser'] },
-			{ tool: 'frame' },
-			// (Added with comments in drawings; hidden where the host shows none.)
-			{ tool: 'comment' }
+			{ tool: 'frame' }
+			// (The Comment tool is the shared "Add comment" button at the bar's end, not a slot.)
 		]
 		expect(toolbar).toEqual(before)
 		expect(toolbarWith([], [])).toEqual(before)
@@ -90,8 +89,8 @@ describe("the bottom bar with a host's tools", () => {
 			select: 'v', hand: 'h', rectangle: 'r', ellipse: 'o', diamond: 'd', chart: 'q', plot: 'y', arrow: 'a', line: 'l',
 			mindmap: 'n', text: 't', table: 'g', image: 'i', embed: 'b', web: 'w', mermaid: 'j', icon: 'k', pen: 'p', highlighter: 'm', eraser: 'e', frame: 'f', comment: 'c'
 		})
-		// (Without comments the bar is exactly the one before them.)
-		expect(toolbarWith([], ['comment'])).toEqual(before.slice(0, -1))
+		// (With comments hidden or not, the slots are the same: the button stands for the tool.)
+		expect(toolbarWith([], ['comment'])).toEqual(before)
 	})
 
 	test('host tools join their group after its own tools, or stand alone at the end', () => {
