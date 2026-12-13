@@ -9,12 +9,14 @@ import { settle, useTestDom, window } from './test-dom'
 */
 
 useTestDom()
-const { editor, fieldsOf, hostsOf, keyInField, looseField, pressInField, runtime, typeInField } = await import('./test-editor')
+const { body, editor, fieldsOf, hostsOf, keyInField, looseField, pressInField, runtime, typeInField } = await import('./test-editor')
 const { latexSuggest, latexSuggestClass } = await import('./latex-dropdown')
 const { latexCommands } = await import('./latex-commands')
 const { functionsStartingWith } = await import('../sheets/engine/functions/registry')
 const { openField } = await import('./field-widget')
 const { writtenLatex } = await import('./latex-edit')
+const { escapeLeavesField } = await import('./escape-leaves-field')
+const { mathCellField } = await import('../sheets/math-cell')
 type Field = import('./test-editor').Field
 
 // Every field these tests make has the dropdown, as every field of the plugin's has (`index.ts`).
@@ -228,6 +230,55 @@ describe('in a note', () => {
 		await settle()
 		expect(view.state.doc.toString()).toBe('Area $x+\\sqrt[{}]{}$ ')
 		expect(fieldsOf(view).length).toBe(1)
+		view.destroy()
+	})
+})
+
+describe('a key the list takes is its alone', () => {
+	/** A sheet cell's maths field (`sheets/math-cell.ts`) holding `latex`, on the page, and what it told the cell. */
+	async function cellField(latex: string) {
+		const told = { commits: [] as string[], cancels: 0 }
+		const field = mathCellField({ runtime, mathsKeyboard: () => false }, window.document as unknown as Document, latex, {
+			update: () => {},
+			commit: (then) => told.commits.push(then),
+			cancel: () => told.cancels++,
+			blur: () => {}
+		}) as Field
+		body().appendChild(field)
+		made.push(field)
+		await settle()
+		return { field, told }
+	}
+
+	test('in a sheet cell’s field, Enter picks without committing the cell; Escape closes the list without dropping the edit', async () => {
+		const { field, told } = await cellField('x')
+		await typeInField(field, '+\\fr')
+		pressInField(field, 'Enter')
+		await settle()
+		expect([field.getValue('latex').includes('\\frac'), told.commits.length]).toEqual([true, 0])
+		pressInField(field, ' ', { ctrlKey: true })
+		expect(!!dropdown()).toBe(true)
+		pressInField(field, 'Escape')
+		await settle()
+		expect([!!dropdown(), field.mode, told.cancels, told.commits.length]).toEqual([false, 'math', 0, 0])
+		// (The cell's own Enter, once the list is closed: what the first check would have seen.)
+		await keyInField(field, 'Enter')
+		expect(told.commits).toEqual(['enter'])
+	})
+
+	test('where Escape leaves a field (a drawing’s text), Escape with the list open closes the list alone', async () => {
+		const view = editor('Area $x$ |', { before: [escapeLeavesField.of(true)] })
+		openField(hostsOf(view)[0], 'end')
+		const [field] = fieldsOf(view)
+		pressInField(field, ' ', { ctrlKey: true })
+		expect(!!dropdown()).toBe(true)
+		pressInField(field, 'Escape')
+		await settle()
+		expect([!!dropdown(), fieldsOf(view).length, field.hasFocus(), upToCaret(field)]).toEqual([false, 1, true, 'x'])
+		// (With no list open, the same Escape does leave the field: what the first one would have done.)
+		pressInField(field, 'Escape')
+		await settle()
+		expect(field.hasFocus()).toBe(false)
 		view.destroy()
 	})
 })

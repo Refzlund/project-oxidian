@@ -14,6 +14,10 @@
 	→ KEY: its keys are taken before MathLive's and before every other listener of the field (`latexSuggest`
 	  runs first among the fields' steps, `index.ts`): with MathLive's popover off, MathLive's own Enter
 	  would insert the typed letters as they are, and its Tab and arrows would do nothing.
+	→ GOTCHA: a key it takes is stopped with `stopImmediatePropagation`, not `stopPropagation`: the field's
+	  other listeners are on the field itself (a sheet cell's Enter that commits and Escape that drops the
+	  edit, `sheets/math-cell.ts`; Escape leaving a drawing's text field, `field-widget.ts`; the word
+	  conversions), and `stopPropagation` stops none on the same element.
 	→ GOTCHA: a press on a row must keep the focus in the field: MathLive ends the entry, accepting what
 	  was typed, as soon as its caret or focus leaves it.
 */
@@ -115,7 +119,8 @@ export function latexSuggest(source: LatexSuggestSource): (field: MathfieldEleme
 				const action = dropdownKey(event, shown !== null)
 				if (action === null) return
 				event.preventDefault()
-				event.stopPropagation()
+				// (The field's own other listeners too: see the file note.)
+				event.stopImmediatePropagation()
 				if (action === 'open') {
 					if (field.mode !== 'latex') {
 						field.executeCommand(['switchMode', 'latex'])
