@@ -642,20 +642,23 @@ export class PdfEditor extends Component {
 	 */
 	#readOwn(opened: OpenedPdf): void {
 		const current = () => this.#opened.current === opened
-		const sidebar = this.#sidebar.source
+		// An embed has no sidebar: the labels still reach its controls and source labels.
+		const sidebar = this.#sidebar?.source
 		this.#controls.labels = null
-		sidebar.labels = null
-		sidebar.ownNotes = []
+		if (sidebar) {
+			sidebar.labels = null
+			sidebar.ownNotes = []
+		}
 		void readPageLabels(opened.doc).then(
 			(labels) => {
 				opened.labels = labels
 				if (!current()) return
 				this.#controls.labels = labels
-				sidebar.labels = labels
+				if (sidebar) sidebar.labels = labels
 			},
 			(error: unknown) => console.error('[Oxidian] PDFs: the PDF’s page labels could not be read', error)
 		)
-		void readOwnNotes(opened.doc, (notes) => (sidebar.ownNotes = notes), current).catch((error: unknown) =>
+		if (sidebar) void readOwnNotes(opened.doc, (notes) => (sidebar.ownNotes = notes), current).catch((error: unknown) =>
 			console.error('[Oxidian] PDFs: the PDF’s own comments could not be read', error)
 		)
 	}
