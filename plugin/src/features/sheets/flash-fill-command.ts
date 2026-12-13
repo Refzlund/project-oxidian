@@ -10,6 +10,7 @@
 import type { CellPosition } from './address'
 import { flashBlock, flashFillBlock, writeFlashFill, type FlashBlock, type FlashGrid, type FlashWrite } from './flash-fill-wiring'
 import { isQuoteCell, quoteInput, quoteWords, shownQuoteWords } from './quote-words'
+import { readLiteral } from './engine/input'
 import type { SheetSession } from './session.svelte'
 
 /** The shown tab as Flash Fill reads it: the text each cell shows. */
@@ -21,12 +22,14 @@ export function sessionGrid(session: SheetSession): FlashGrid {
 }
 
 /**
- * Flash Fill's writes, each one made from a row holding a quote cell (`isQuoteCell`) saved in a quote's stored
+ * Flash Fill's writes, each text one made from a row holding a quote cell (`isQuoteCell`) saved in a quote's stored
  * form (`quoteWords`): what Flash Fill makes from a PDF's words is made of them. Other writes are as they were.
  */
 export function quoteFlashWrites(session: SheetSession, block: Pick<FlashBlock, 'sourceCols'>, writes: readonly FlashWrite[]): FlashWrite[] {
 	const fromQuote = (row: number) => block.sourceCols.some((col) => isQuoteCell(session.cellAt(row, col)))
-	return writes.map((write) => (fromQuote(write.row) ? { ...write, input: quoteInput(quoteWords(write.value)) } : write))
+	// (A number, date or truth value carries no Markdown: it is written as one, as any row's is.)
+	const text = (value: string) => typeof readLiteral(value).value === 'string'
+	return writes.map((write) => (fromQuote(write.row) && text(write.value) ? { ...write, input: quoteInput(quoteWords(write.value)) } : write))
 }
 
 /**

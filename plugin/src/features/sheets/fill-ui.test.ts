@@ -7,6 +7,9 @@ import { dragFill } from './fill-options'
 import type { FillUi as Ui } from './fill-ui.svelte'
 import { flashFillShortcut } from './flash-fill-command'
 import type { Spreadsheet } from './model'
+import { sheetPdfPaste, withQuoteCell } from './pdf-parts'
+import { shownQuoteWords } from './quote-words'
+import { escapeQuoted } from '../pdf/core/markdown-escape'
 import type { SheetSession as Session } from './session.svelte'
 
 /*
@@ -281,5 +284,22 @@ describe('Ctrl/Cmd+E', () => {
 		expect(flashFillShortcut(session, false)).toBe(false)
 		expect(session.spreadsheet).toBe(before)
 		expect(notices).toEqual([])
+	})
+})
+
+describe('the preview over quote cells', () => {
+	test('what it would write from a quote is the quote’s stored words, never the words it shows', () => {
+		let sheet = spreadsheetWith({ B1: '[sic] here' })
+		for (const [row, words] of [[0, 'See [12] and [sic] here'], [1, 'See [14] and [sic] here'], [2, 'See [b] and <img src=https://example.invalid/pv.png> here']] as const) {
+			const pasted = sheetPdfPaste(`> [!quote]\n> ${escapeQuoted(words)}\n> — [[Paper.pdf#page=1|Paper, p. 1]]`)
+			if (pasted?.kind !== 'quote') throw new Error('a quote cell')
+			sheet = withQuoteCell(sheet, 's1', { row, col: 0 }, pasted)
+		}
+		const { session, ui } = sessionOn(sheet, 'B2')
+		typing(session, '[sic] here')
+		const [write] = ui.preview?.writes ?? []
+		expect(write?.input).toBeDefined()
+		expect(write?.input).not.toContain('<')
+		expect(shownQuoteWords(write!.input!)).toEndWith('<img src=https://example.invalid/pv.png> here')
 	})
 })

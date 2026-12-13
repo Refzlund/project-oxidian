@@ -212,19 +212,19 @@ export function drawnAsMarkdown(input: string | undefined, value: CellValue, sho
  * from another note, however a formula passed it on (`=A1`, `=UPPER(A1)`, a range, a named cell): those words
  * are drawn as written (`Workbook.readsOutsideText`). A quote cell's stored words are always drawn as Markdown,
  * which shows them as the PDF has them, unless a `'` keeps them as written (`quote-words.ts`).
- * @param quote - the cell is a quote cell (`isQuoteCell`)
+ * @param cell - the cell's stored line (its input, and its `source` when it is a quote cell)
  */
 export function cellDrawnAsMarkdown(
 	workbook: Pick<Workbook, 'readsOutsideText'>,
 	sheetId: string,
 	row: number,
 	col: number,
-	input: string | undefined,
+	cell: { input?: string; source?: unknown } | undefined,
 	value: CellValue,
-	shown: ShownText,
-	quote = false
+	shown: ShownText
 ): boolean {
-	const markdown = quote ? !!input && !keptAsText(input) : drawnAsMarkdown(input, value, shown)
+	const input = cell?.input
+	const markdown = typeof cell?.source === 'string' ? !!input && !keptAsText(input) : drawnAsMarkdown(input, value, shown)
 	return markdown && !workbook.readsOutsideText(sheetId, row, col)
 }
 

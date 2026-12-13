@@ -24,9 +24,11 @@ import { addChart, newChartId } from './sheet-charts'
 
 	→ NOTE: a PDF part has no name, so `![[Budget#…]]` never names one (only charts can be embedded by name).
 	→ KEY: a quote's words go in their stored form (`quote-words.ts` `quoteWords`): Markdown that shows them as
-	  written, never a formula (every `=` escaped), sealed at both ends, and safe through a table cell's writer.
-	  The protection is in the text, so it goes wherever the text is copied; a formula that cuts or decodes it
-	  is the person's own.
+	  written, with every character that could start something a character reference wherever it stands (so
+	  never a formula), and safe through a table cell's writer. The protection is in the text, so it goes
+	  wherever the text is copied; a formula that decodes it, or deletes the non-joiners beside its braces, is
+	  the person's own.
+	→ NOTE: only a footnote to a `.pdf` is a quote; any other *Copy as footnote* text pastes as text, as before.
 	→ NOTE: copying a quote cell within the spreadsheet copies its words, not its source: `copy.ts` copies a
 	  cell's input, style and format only, so the copy is an ordinary cell holding the stored words. Clearing a cell's contents drops its source with its words, and so
 	  do other words typed or pasted over them (`edit.ts` `withInput`).
@@ -67,7 +69,9 @@ export function sheetPdfPaste(text: string): SheetPdfPaste | null {
 	const part = pdfPartFromPaste(text)
 	if (!part) {
 		const footnote = copiedFootnote(text)
-		return footnote && { kind: 'quote', text: cellWords(footnote.text.replace(/(?<!\n)\n(?!\n)/g, ' ')), source: `[[${footnote.link}|${footnote.label}]]` }
+		// (Only a footnote to a PDF, as a quote callout's source must be: any other pastes as it always did.)
+		if (!footnote || !/\.pdf$/i.test(footnote.link.split('#')[0])) return null
+		return { kind: 'quote', text: cellWords(footnote.text.replace(/(?<!\n)\n(?!\n)/g, ' ')), source: `[[${footnote.link}|${footnote.label}]]` }
 	}
 	if (part.type === 'quote') return { kind: 'quote', text: cellWords(part.text.replace(/(?<!\n)\n(?!\n)/g, ' ')), source: part.link }
 	return { kind: 'part', link: part.link, width: part.w, height: part.h }
