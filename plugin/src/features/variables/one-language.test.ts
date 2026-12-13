@@ -410,6 +410,9 @@ const rows: Row[] = [
 	{ rule: '8', text: '↉ + 1', expect: is(1), forms: everyForm },
 	{ rule: '8', text: '½²', expect: is(0.25), forms: [...noteForms, 'plain', ...cellForms] },
 	{ rule: '8', text: '2¾ cups in mL', expect: is(quantity(650.617650375, 'mL')), forms: [...noteForms, 'plain', ...cellForms] },
+	{ rule: '8', text: '1\\frac{1}{2} \\cdot 2', expect: is(3), forms: ['latex'], inferred: 'a whole number straight before a fraction of whole numbers is a mixed number, as 1½ is' },
+	{ rule: '8', text: '1\\tfrac12', expect: is(1.5), forms: ['latex'] },
+	{ rule: '8', text: '1 \\cdot \\frac12', expect: is(0.5), forms: ['latex'], unchanged: ['latex'] },
 	{ rule: '8', text: '½', expect: is('½'), forms: ['cell typed'], unchanged: ['cell typed'], inferred: 'typed into a cell without =, a value as Sheets reads it: text' },
 
 	// 9. Units, dates, times, money, complex numbers and ∞, read everywhere.

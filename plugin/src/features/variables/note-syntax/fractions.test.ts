@@ -149,3 +149,31 @@ describe('in LaTeX, a one-token argument takes a mixed number’s first digit, a
 		expect(shown('$3 ½$ =')).toBe('3.5')
 	})
 })
+
+describe('in LaTeX, a whole number written straight before a fraction of whole numbers is a mixed number', () => {
+	test('as it is drawn, and as 1½ reads: 1\\frac{1}{2} is 1.5', () => {
+		expect(shown('$1\\frac{1}{2}$ =')).toBe('1.5')
+		expect(shown('$1\\tfrac12$ =')).toBe('1.5')
+		expect(shown('$1 \\dfrac{1}{2}$ =')).toBe('1.5')
+		expect(shown('$12\\frac34$ =')).toBe('12.75')
+		expect(shown('$-1\\frac12$ =')).toBe('-1.5')
+		expect(shown('$1\\frac{1}{2}\\,\\mathrm{cups} \\to \\mathrm{mL}$ =')).toBe(shown('1½ cups in mL ='))
+		expect(shown('$\\operatorname{EXACTLY}(1\\frac12 + \\frac13)$ =')).toBe('11/6')
+	})
+
+	test('multiplying is written with an operator, or a letter or bracket between', () => {
+		expect(shown('$1 \\cdot \\frac12$ =')).toBe('0.5')
+		expect(shown('$2 \\times \\frac{1}{2}$ =')).toBe('1')
+		expect(shown('$2(1)\\frac12$ =')).toBe('1')
+		expect(shown('$\\frac12\\frac12$ =')).toBe('0.25')
+	})
+
+	test('a fraction of anything but whole numbers still multiplies, and a decimal before one too', () => {
+		expect(shown('**$x = 3**\n$2\\frac{x}{3}$ =')).toBe('2')
+		expect(shown('**$x = 4**\n$2\\frac{1}{x}$ =')).toBe('0.5')
+		expect(shown('$1.5\\frac12$ =')).toBe('0.75')
+		// As before: a power's one-token argument takes its digit, and two numbers in a row are refused.
+		expect(shown('**$x = 3**\n$x^2\\frac12$ =')).toBe('4.5')
+		expect(shown('$\\frac12 3$ =')).toBe('error Two numbers in a row: 2 and 3')
+	})
+})

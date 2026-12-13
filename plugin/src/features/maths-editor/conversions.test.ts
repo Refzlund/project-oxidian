@@ -109,6 +109,12 @@ describe('typing in a field', () => {
 
 	test('`/` takes what is before it as the numerator, a bracketed group whole; `^` keeps the caret up', async () => {
 		expect(await typed('a/b')).toBe('\\frac{a}{b}')
+		// A whole number, a space, then a fraction is a mixed number: the space ends the numerator, which MathLive
+		// can't tell, as a space in maths leaves no trace.
+		expect(await typed('1 1/2')).toBe('1\\frac12')
+		expect(await typed('2 13/4')).toBe('2\\frac{13}{4}')
+		expect(await typed('11/2')).toBe('\\frac{11}{2}')
+		expect(await typed('1 1/2', [fractionConversion])).toBe('11/2')
 		expect(await typed('x+(a+b)/c')).toBe('x+\\frac{\\left(a+b\\right)}{c}')
 		expect(await typed('x^2+1')).toBe('x^{2+1}')
 		expect(await typed('(a+b)^2')).toBe('\\left(a+b\\right)^2')

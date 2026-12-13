@@ -116,6 +116,9 @@ export function findQuery(line: string, place: MathsPlace = 'note'): QueryMatch 
 		// Straight after an assignment's `=` counts too: `**$value =SUM(1,2,3) =**` answers like `= SUM(…)`.
 		const afterAssignment = before[i - 1] === '=' && assignmentEquals.test(before.slice(from, i - 1))
 		if (i > from && !canPrecede.test(before[i - 1]) && !afterAssignment) continue
+		// Never inside a time (`12:30`, `12:30:45`): `12:30 ½ =` must not answer `30 ½`, as `1,5 + 1` must not answer
+		// `5 + 1` (rule 16).
+		if (before[i - 1] === ':' && /\d/.test(before[i - 2] ?? '')) continue
 		// Not a dangling operator from the text before ("abc + 3 =", "x - 3 =", "Income − $tax ="); a negative
 		// number is fine.
 		if (danglingOperator(before, i)) continue
