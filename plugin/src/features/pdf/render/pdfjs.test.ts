@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'bun:test'
+import type { PageGeometry } from '../core/types'
 import type { DocumentParams, LoadingTask, PdfDocument, PdfJsLib } from './pdfjs-types'
 
 let shippedVersion: unknown = '5.3.34'
@@ -6,7 +7,7 @@ const real = await import('obsidian')
 /** Obsidian's `Platform`, changed by a test that runs as a phone. */
 const platform = { isMobile: false }
 mock.module('obsidian', () => ({ ...real, loadPdfJs: async () => ({ version: shippedVersion }), Platform: platform }))
-const { acquireDocument, closeDocuments, documentKey, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
+const { acquireDocument, closeDocuments, readMetadata, documentKey, explicitTarget, untestedPdfJsNotice, watchPdfJsVersion, geometryOf, loadPdfLib, openPdf, PdfJsTooOld, PdfPasswordCancelled, quarterTurn, releaseDocument, resolveDestination, TooManyPdfsOpen, versionAtLeast } = await import('./pdfjs')
 
 test('versions compare part by part, as numbers', () => {
 	expect(versionAtLeast('5.3.34', '4.2.67')).toBe(true)
@@ -143,6 +144,31 @@ test("a 1,000-page PDF opens on page 1's size at once, and the other sizes follo
 	stop()
 })
 
+test('a PDF whose page sizes all differ is laid out a handful of times, not once per batch of 50', async () => {
+	// 20,000 pages, each a different size: before, every batch of 50 laid out all of them again (400 times).
+	const doc = { numPages: 20_000, getPage: async (n: number) => ({ view: [0, 0, 600 + (n % 97), 800], rotate: 0 }) } as unknown as PdfDocument
+	const updates: PageGeometry[][] = []
+	const { readGeometries } = await import('./pdfjs')
+	const stop = await readGeometries(doc, (all) => void updates.push(all))
+	expect(await stop.measured).toBe(true)
+	expect(updates.length).toBeLessThanOrEqual(12)
+	// The first pages' sizes come at once (the first batch), and the last update holds every page's.
+	expect(updates[1][1].mediaBox).toEqual([0, 0, 602, 800])
+	expect(updates.at(-1)!.map((g) => g.mediaBox[2])).toEqual(Array.from({ length: 20_000 }, (_, i) => 600 + ((i + 1) % 97)))
+})
+
+test('a PDF with more pages than any real document is refused when it opens, and closed', async () => {
+	let destroyed = 0
+	const lib = (numPages: number) =>
+		({ getDocument: () => ({ promise: Promise.resolve({ numPages, destroy: async () => void destroyed++ }), destroy: async () => {} }) }) as unknown as PdfJsLib
+	const { openPdf, maxPages, TooManyPages } = await import('./pdfjs')
+	expect((await openPdf(lib(maxPages), new Uint8Array())).numPages).toBe(maxPages)
+	const refused = openPdf(lib(maxPages + 1), new Uint8Array())
+	await expect(refused).rejects.toBeInstanceOf(TooManyPages)
+	await expect(refused).rejects.toThrow(`${(maxPages + 1).toLocaleString('en-US')} pages`)
+	expect(destroyed).toBe(1)
+})
+
 test('a reading stopped before every page is read never says the pages are measured', async () => {
 	let release: () => void = () => {}
 	const gate = new Promise<void>((r) => (release = r))
@@ -208,4 +234,11 @@ test('a PDF.js newer than the newest tested is named once per version; a tested 
 	} finally {
 		shippedVersion = '5.3.34'
 	}
+})
+
+test("the PDF's title and author are one plain line each, from the info dictionary or the XMP", async () => {
+	const doc = (info: Record<string, unknown>, xmp: Record<string, string> = {}) =>
+		({ numPages: 2, getMetadata: async () => ({ info, metadata: { get: (key: string) => xmp[key] ?? null } }) }) as unknown as Pick<PdfDocument, 'getMetadata' | 'numPages'>
+	expect(await readMetadata(doc({ Title: ' T\r<img src="https://example.invalid/b.png"> ', Author: 'A\u2028B\u202E' }))).toEqual({ title: 'T <img src="https://example.invalid/b.png">', author: 'A B', pages: 2 })
+	expect(await readMetadata(doc({ Title: '\r\n' }, { 'dc:title': 'X\ry', 'dc:creator': 'C' }))).toEqual({ title: 'X y', author: 'C', pages: 2 })
 })

@@ -1,7 +1,7 @@
 import type { App, TFile } from 'obsidian'
 import { linkText, safeAlias, writeTarget } from '../core/link'
 import type { PdfTarget } from '../core/types'
-import { escapeQuoted } from './quote-text'
+import { escapeQuoted } from '../core/markdown-escape'
 
 /** Whether the vault writes Markdown links (`[text](path)`) rather than wikilinks (Obsidian's *Use [[Wikilinks]]* off). */
 export const usesMarkdownLinks = (app: App): boolean => (app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('useMarkdownLinks') === true

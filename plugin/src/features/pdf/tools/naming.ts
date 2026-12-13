@@ -15,21 +15,46 @@ import type { PageNumber } from '../core/types'
 /** Characters Obsidian refuses in file names (any platform), and what stands in for them. */
 const forbidden = /[\\/:*?"<>|#^[\]]/g
 
+/** Control characters (C0, DEL, C1): a line break in a name would break the embed or link that names it. */
+const control = /[\u0000-\u001f\u007f-\u009f]/g
+
+/** The marks that change which way text runs: U+202E would show `fdp.exe` as `exe.pdf`. */
+const direction = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
 /**
- * A file name made safe for every platform Obsidian runs on: forbidden characters become dashes, runs of
- * spaces one space, and leading dots and trailing dots or spaces go (Windows drops them silently).
+ * The most a cleaned name keeps: characters, and UTF-8 bytes (Linux and Android allow 255 bytes a name; the
+ * rest is room for what's added to it: an extension, Obsidian's ` 1` for a taken name, `Paper - `).
+ */
+const longest = { chars: 120, bytes: 200 }
+
+/** UTF-8, to count a name's bytes. */
+const utf8 = new TextEncoder()
+
+/**
+ * A file name made safe for every platform Obsidian runs on, from text a PDF may have chosen (an outline
+ * title, a page label): forbidden characters become dashes, control characters spaces, direction marks go,
+ * runs of spaces become one space, leading dots and trailing dots or spaces go (Windows drops them silently),
+ * and it's cut at `longest` (between characters, never inside one).
  *
- * @param name - a file name without its folder, extension included or not
+ * @param name - a base name, without its folder or extension (the cut could take the extension)
  * @returns the cleaned name; `Untitled` when nothing is left
  */
 export function safeFileName(name: string): string {
-	const cleaned = name
-		.replace(forbidden, '-')
-		// Control characters can't be typed into a name and break some file systems.
-		.replace(/[\u0000-\u001f\u007f]/g, '')
-		.replace(/\s+/g, ' ')
-		.replace(/^[.\s]+|[.\s]+$/g, '')
-	return cleaned || 'Untitled'
+	const cleaned = name.replace(control, ' ').replace(direction, '').replace(forbidden, '-').replace(/\s+/g, ' ')
+	return cut(cleaned).replace(/^[.\s]+|[.\s]+$/g, '') || 'Untitled'
+}
+
+/** A name cut to `longest`, by whole characters. */
+function cut(name: string): string {
+	let kept = ''
+	let chars = 0
+	let bytes = 0
+	for (const ch of name) {
+		bytes += utf8.encode(ch).length
+		if (++chars > longest.chars || bytes > longest.bytes) break
+		kept += ch
+	}
+	return kept
 }
 
 /** A vault path split into its folder (no trailing slash; '' at the root), base name and extension. */

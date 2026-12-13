@@ -15,7 +15,7 @@
 
 import { linkText, writeTarget } from '../../core/link'
 import { quoteCallout } from '../../core/source'
-import { escapeQuoted } from '../quote-text'
+import { escapeQuoted } from '../../core/markdown-escape'
 import { kindNames, type NoteGroups } from './notes'
 import type { NoteKind, SidebarNote } from './source'
 

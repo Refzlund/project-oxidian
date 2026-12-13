@@ -6,7 +6,8 @@ import type { PdfAnnotation } from './pdfjs-types'
 	      The PDF's own links
 	──────────────────────────────
 	Link annotations as hit areas: internal ones (contents, citations, "see page 12") move the view, outside
-	ones open only when they are web or mail addresses. Anything else a PDF can carry (`javascript:`, `file:`,
+	ones open only when they are web or mail addresses, and then only from a menu showing the address
+	(`view/web-link.ts`). Anything else a PDF can carry (`javascript:`, `file:`,
 	`smb:`, launch actions) is shown as refused and never opened: Oxidian runs with Node access.
 */
 

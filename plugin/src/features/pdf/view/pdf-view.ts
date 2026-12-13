@@ -46,6 +46,7 @@ import { SidebarBridge } from './sidebar-bridge'
 import { TextHover } from './text-hover'
 import { loadMemory, onModeChosen, pageMode, saveMemory, shownTurns, turnedPage, type PdfViewMemory } from './view-memory'
 import { watch } from './watch.svelte'
+import { shownAddress, webLinkChoices } from './web-link'
 
 /*
 	──────────────────────────────
@@ -324,7 +325,7 @@ export class PdfEditor extends Component {
 			if (!e.repeat) opened()?.layer.setUncovered(down || this.#controls.uncovered)
 			return true
 		})
-		this.#pointer.add({ hover: (e, world) => !!this.#linkAt(world), click: (e, world) => this.#followLink(world) })
+		this.#pointer.add({ hover: (e, world) => !!this.#linkAt(world), click: (e, world) => this.#followLink(e, world) })
 		this.#highlighter = new Highlighter({
 			app: this.app,
 			opened,
@@ -900,20 +901,33 @@ export class PdfEditor extends Component {
 		return this.#opened.current?.layer.linkAt(world.x, world.y) ?? null
 	}
 
-	/** A click on a PDF link follows it: into the PDF, or out to a web or mail address. */
-	#followLink(world: DisplayPoint): boolean {
+	/** A click on a PDF link follows it: into the PDF, or out to a web or mail address once the person chooses to (`web-link.ts`). */
+	#followLink(e: MouseEvent, world: DisplayPoint): boolean {
 		const under = this.#linkAt(world)
 		const opened = this.#opened.current
 		if (!under || !opened) return false
 		const { target } = under.link
-		if (target.kind === 'url') window.open(target.url)
-		else if (target.kind === 'refused') new Notice(`This link wasn’t opened: ${target.url}\nLinks in PDFs may only open web and mail addresses.`)
+		if (target.kind === 'url') this.#askToOpen(e, target.url)
+		else if (target.kind === 'refused') new Notice(`This link wasn’t opened: ${shownAddress(target.url)}\nLinks in PDFs may only open web and mail addresses.`)
 		else
 			void resolveDestination(opened.doc, target.dest).then(
 				(to) => (to ? this.#goTo(to.page, to.top, to.left) : new Notice('This link goes to a place the PDF doesn’t have.')),
 				(error: unknown) => console.error('[Oxidian] PDFs: a link’s destination could not be read', error)
 			)
 		return true
+	}
+
+	/**
+	 * One of the PDF's web or mail links, clicked: a menu at the pointer shows its address, and it opens only from
+	 * there (a link can be invisible and cover the page, design → The PDF's own links).
+	 */
+	#askToOpen(e: MouseEvent, url: string): void {
+		const choices = webLinkChoices(url)
+		new Menu()
+			.addItem((item) => item.setTitle(choices.address).setIcon('lucide-globe').setDisabled(true))
+			.addItem((item) => item.setTitle(choices.open).setIcon('lucide-external-link').onClick(() => window.open(url)))
+			.addItem((item) => item.setTitle('Copy address').setIcon('lucide-copy').onClick(() => this.#copy(url, 'Address copied')))
+			.showAtMouseEvent(e)
 	}
 
 	/** *Zoom to area* until the person drags an area (or gives up), then the tool in use before (`PdfViewContext.pickArea`). */
