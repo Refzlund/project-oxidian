@@ -22,6 +22,7 @@
 	let dragging: number[] = []
 	let dropAt = $state<number | null>(null)
 
+	/** The grid's keys: Delete or Backspace removes the selected pages, Alt+←/→ moves them, Ctrl/Cmd+Z undoes. */
 	function onkeydown(event: KeyboardEvent) {
 		if (event.key === 'Delete' || event.key === 'Backspace') grid.remove()
 		else if (event.key === 'ArrowLeft' && event.altKey) grid.nudge(-1)

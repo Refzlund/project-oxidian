@@ -104,7 +104,7 @@ describe('trashing the originals after merge and split', () => {
 })
 
 describe('extracting pages (the view’s page menu)', () => {
-	test('the pages, in order, as a new PDF with their annotations; the original is left as it is', async () => {
+	test('the pages, in order, as a new PDF with their annotations, which opens; the original is left as it is', async () => {
 		const { bytes } = await corpusFile('text')
 		const marks = { ...emptyCompanion(), annotations: [1, 2, 3].map((page) => ({ id: `b${page}`, type: 'bookmark', page, map: 0, y: 100, name: `p${page}` }) as Annotation) }
 		const v = fakeApp({ 'A.pdf': bytes, [companionPathFor('A.pdf')]: writeCompanionNote(null, marks, 'A.pdf') })
@@ -119,6 +119,7 @@ describe('extracting pages (the view’s page menu)', () => {
 			['b3', 2]
 		])
 		expect(v.bytesOf('A.pdf')).toEqual(bytes)
+		expect(v.record.opened).toEqual(['A (pages 1 and 3).pdf'])
 	})
 })
 

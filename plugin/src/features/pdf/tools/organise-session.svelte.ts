@@ -23,9 +23,16 @@ import { openPreview } from './pdfjs-pages'
 import { askPassword, pickPdf } from './pick'
 import { loadUnlocked, ToolRun, type InputPdf } from './session.svelte'
 
+/**
+ * One PDF being organised (see the file's notes): its pages and the changes collected, and the actions that
+ * add pages or write them. Made for an input already read; `close` lets go of what inserted pages opened.
+ */
 export class OrganiseSession {
+	/** The grid: the pages as the collected changes make them, its selection, and undo. */
 	readonly grid: OrganiseState
+	/** Whether *Apply* may rewrite the original, and what it says about that (protection, links). */
 	readonly inPlace: InPlaceState
+	/** The action under way (reading an inserted PDF, writing): its progress and what went wrong. */
 	readonly run = new ToolRun()
 	/** What inserting said (pages that lose their own protection). */
 	extraNotes = $state<string[]>([])

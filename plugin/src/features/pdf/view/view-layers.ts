@@ -1,5 +1,7 @@
 import { tools } from '../../drawings/tools'
+import { isPdfKind } from '../core/types'
 import { clearAreaToolId } from './area-marks'
+import type { HideableMark } from './hidden-marks.svelte'
 import { markTools } from './host-tools'
 
 /*
@@ -7,10 +9,12 @@ import { markTools } from './host-tools'
 	   Showing and hiding layers
 	──────────────────────────────
 	The display menu's *Show* toggles (design → The controls: "show/hide layers"): the layers, which tools draw
-	on each, and how a PDF's hidden layers are stored. Pure: `layer-toggles.ts` wires them into the view.
+	on each, which layer a mark is on, and how a PDF's hidden layers are stored. Pure: `layer-toggles.ts`
+	wires them into the view.
 
-	→ KEY: hiding is only a way of looking: the companion note doesn't change. Picking a tool that draws on a
-	  hidden layer shows it again, so the eraser never erases what can't be seen and new ink never vanishes.
+	→ KEY: hiding is a way of looking: the companion note doesn't change, and nothing hidden can be clicked,
+	  selected or erased (`PdfViewContext.hide`). Picking a tool that draws on a hidden layer shows it again, so
+	  new ink never vanishes as it's drawn.
 */
 
 /** The layers the display menu shows or hides, in its order. */
@@ -39,6 +43,17 @@ export function layerOfTool(tool: string, moreInk: readonly string[] = []): View
 	if (tool === clearAreaToolId) return 'covers'
 	if (moreInk.includes(tool) || tools.some((own) => own.id === tool && !pointerTools.has(own.id))) return 'ink'
 	return null
+}
+
+/**
+ * The layer a mark is on: a highlight (or underline, strikethrough, squiggle), a cleared area, or the ink of a
+ * drawing element; null for the PDF's other kinds (redaction marks, bookmarks, quotes, form values), which no
+ * toggle hides.
+ */
+export function layerOfMark(mark: HideableMark): ViewLayer | null {
+	if (mark.type === 'highlight') return 'highlights'
+	if (mark.type === 'cover') return 'covers'
+	return isPdfKind(mark) ? null : 'ink'
 }
 
 /** A PDF's hidden layers as stored (in local storage), anything else in it dropped; none when it isn't a list. */

@@ -252,7 +252,7 @@ export async function splitAction(app: App, input: InputPdf, plan: SplitPlan, re
 
 /**
  * *Extract to a new PDF* (the view's page menu): the pages, in order, as a new PDF next to the original
- * with their annotations; the original is left as it is.
+ * with their annotations, which then opens (`saveNewPdf`); the original is left as it is.
  *
  * @param pages - 1-based, as the PDF has them now
  * @returns the new file
