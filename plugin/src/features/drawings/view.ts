@@ -23,7 +23,9 @@ import { draggedImages, imageUrl, pickImage, saveImage } from './media'
 import { pickIcon } from './icon-picker'
 import { chartContextFor, findSheetChart } from './chart-host'
 
-export const drawingViewType = 'oxidian-drawing'
+import { drawingViewType } from './view-type'
+
+export { drawingViewType }
 
 export interface ViewModes {
 	/** Opens the leaf's note as Markdown, and remembers that for this leaf. */

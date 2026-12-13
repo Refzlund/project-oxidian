@@ -41,6 +41,7 @@ mock.module('obsidian', () => ({
 	getIcon: () => null,
 	getIconIds: () => [],
 	getLinkpath: (linktext: string) => linktext,
+	Keymap: { isModEvent: () => false },
 	loadMathJax: async () => {},
 	MarkdownRenderChild: Inert,
 	MarkdownRenderer: {},

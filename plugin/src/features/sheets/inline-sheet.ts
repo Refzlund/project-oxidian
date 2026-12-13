@@ -23,9 +23,9 @@
 	  and CodeMirror would take the keys.
 	→ NOTE: comments on the cells show here too (`comment-host.ts`), their threads in the comments section of
 	  the note holding the spreadsheet (the embedded note, or the note holding the block). New comments are
-	  placed while editing in place. Writes go through `vault.process`, the lines first and then the cells'
-	  own save, so a thread's lines and its anchor are two writes here, not one.
-	  → TODO(comments U5): write a block's comments through the note's Live Preview writer once it exists.
+	  placed while editing in place. The lines go first, outside the note's undo (through its open editor, or
+	  on disk: `drawings/note-comments.ts`), then the cells' own save, so a thread's lines and its anchor are
+	  two writes here, not one.
 */
 
 import { Component, debounce, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Menu, Notice, Scope, setIcon, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
@@ -64,6 +64,7 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { formatCell } from './address'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { endsInsideCodeFence } from '@oxidian/comments/section'
+import { noteReadOnly, writeNoteComments } from '../drawings/note-comments'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -239,8 +240,11 @@ export class InlineSheet {
 			layers: { content, pane },
 			path: () => this.source.path,
 			text: () => this.#noteText,
-			// (A comments section written inside a code block left open would be read by nobody.)
-			cannotWrite: () => (endsInsideCodeFence(this.#noteText) ? "This note ends inside a code block that is never closed, so comments can't be saved here." : null),
+			cannotWrite: () => {
+				// (A comments section written inside a code block left open would be read by nobody.)
+				if (endsInsideCodeFence(this.#noteText)) return "This note ends inside a code block that is never closed, so comments can't be saved here."
+				return noteReadOnly(this.plugin.app, this.source.path)
+			},
 			write: (change) => this.#writeComments(change)
 		})
 		this.#comments = comments
@@ -254,11 +258,12 @@ export class InlineSheet {
 		}
 	}
 
-	/** Writes comments: the section edits into the note holding the spreadsheet, then an anchor's change to the cells, saved. */
+	/**
+	 * Writes comments: the section edits into the note holding the spreadsheet, outside its undo (through its
+	 * open editor, or on disk), then an anchor's change to the cells, saved.
+	 */
 	async #writeComments(change: SheetCommentWrite) {
-		const file = this.plugin.app.vault.getFileByPath(this.source.path)
-		if (!file) throw new Error(`${this.source.path} can't be found.`)
-		await this.plugin.app.vault.process(file, (text) => applyEdits(text, change.section(text)))
+		this.#noteText = await writeNoteComments(this.plugin, this.source.path, change.section)
 		const cells = change.cells
 		if (!cells) return
 		this.#session.apply((spreadsheet) => cells(spreadsheet))

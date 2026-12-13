@@ -1,4 +1,6 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test'
+import { Transaction } from '@codemirror/state'
+import { appendLines, applyEdits, readLines, type Edit } from '@oxidian/comments/section'
 import type { TFile } from 'obsidian'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import * as format from './format'
@@ -106,6 +108,7 @@ const notices: string[] = []
 mock.module('../drawings/rename-notice', () => ({ renameNotice: (text: string) => void notices.push(text) }))
 
 const { SheetEmbed, BlockSheet, blockAsMarkdown } = await import('./inline-sheet')
+const { MarkdownView } = await import('obsidian')
 const { Workbook } = await import('./engine/workbook')
 
 /** Links and embeds in a note's text, as Obsidian's metadata cache lists them. */
@@ -323,5 +326,60 @@ describe('turning a block into a Markdown table', () => {
 		const table = blockAsMarkdown(spreadsheet, new Workbook(spreadsheet))
 		expect(table).toContain('| **Total** | **5** |')
 		expect(table).toContain('| *2* |')
+	})
+})
+
+/*
+	A block's comments go into the note holding it (`drawings/note-comments.ts`): while the note is open in an
+	editor, through it and outside its undo, never on disk under it nor as an ordinary edit; and a note this
+	person may only read (its editor read-only, as sync binds such a share) refuses them, as the note host does.
+*/
+describe('a block’s comments with its note open in an editor (mutant: written on disk, or as an ordinary edit)', () => {
+	/** An editor holding `text`: what it was asked to change, applied. */
+	function editorWith(text: string, readOnly = false) {
+		const dispatched: { changes: Edit[]; annotations?: unknown; userEvent?: string }[] = []
+		const cm = {
+			dispatched,
+			state: { readOnly, doc: { toString: () => text } },
+			dispatch(spec: { changes: Edit[]; annotations?: unknown; userEvent?: string }) {
+				dispatched.push(spec)
+				text = applyEdits(text, spec.changes)
+			}
+		}
+		return cm
+	}
+
+	/** A block in `Plan`, with `Plan` open in an editor (read-only when asked) and comments set up. */
+	async function blockInOpenNote(readOnly = false) {
+		const vault = fakeVault({ Plan: { text: `# Plan\n\n${format.sheetBlock(spreadsheetWith({ A1: '1' }))}\n` } })
+		const onDisk = vault.text('Plan')
+		const cm = editorWith(onDisk, readOnly)
+		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Plan.md' }, getMode: () => 'source', editor: { cm, getValue: () => cm.state.doc.toString() } })
+		vault.app.workspace.getLeavesOfType = ((type: string) => (type === 'markdown' ? [{ view }] : [])) as never
+		Object.assign(vault.plugin, { comments: { attach: () => () => {}, gate: () => null } })
+		Object.assign(globalThis, { createDiv: () => new ElementStandIn() })
+		const { session } = await block(vault, 'Plan')
+		const comments = (session.host as { comments?: { write(change: unknown): Promise<void>; cannotWrite(): string | null } }).comments!
+		return { vault, onDisk, cm, comments }
+	}
+
+	const thread = { type: 'thread' as const, id: 't0000001', by: 'p1', name: 'Ann', at: '2026-12-01T10:00:00Z' }
+
+	test('go into the editor outside its undo; the note on disk is left to the editor’s own save', async () => {
+		const { vault, onDisk, cm, comments } = await blockInOpenNote()
+		await comments.write({ section: (text: string) => [appendLines(text, [thread])], undoable: false })
+		expect(vault.text('Plan')).toBe(onDisk)
+		expect(cm.dispatched).toHaveLength(1)
+		expect(cm.dispatched[0].userEvent).toBe('oxidian.comments')
+		expect(cm.dispatched[0].annotations).toMatchObject({ type: Transaction.addToHistory, value: false })
+		expect(readLines(cm.state.doc.toString()).map((line) => line.id)).toEqual(['t0000001'])
+	})
+
+	test('a read-only note (a share this person may only read) refuses, writing nothing', async () => {
+		const { vault, onDisk, cm, comments } = await blockInOpenNote(true)
+		expect(comments.cannotWrite()).toBe('This note is read-only.')
+		await expect(comments.write({ section: (text: string) => [appendLines(text, [thread])], undoable: false })).rejects.toThrow('read-only')
+		expect(cm.dispatched).toEqual([])
+		expect(vault.text('Plan')).toBe(onDisk)
 	})
 })

@@ -16,13 +16,14 @@ import { createTextEditor } from './markdown-editor'
 import { plainFieldTyping, typingRulesOf } from '../variables/plain-field-typing'
 import { draggedImages, imageUrl, pickImage, saveImage } from './media'
 import { pickIcon } from './icon-picker'
-import { drawingViewType } from './view'
+import { drawingViewType } from './view-type'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { chartContextFor, findSheetChart } from './chart-host'
-import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
+import { noteReadOnly, writeNoteComments } from './note-comments'
 
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
@@ -403,10 +404,15 @@ export class DrawingEmbed extends Component {
 					owner: this,
 					comments: {
 						text: () => this.#text,
-						// (`writeDrawingNote` drops everything after an unclosed block, the comments section with it.)
-						cannotWrite: () => (findDrawingBlocks(this.#text)[0]?.closed === false ? unclosedBlockReason('drawing') : endsInsideCodeFence(this.#text) ? unclosedFenceReason : null),
+						cannotWrite: () => {
+							// (`writeDrawingNote` drops everything after an unclosed block, the comments section with it.)
+							if (findDrawingBlocks(this.#text)[0]?.closed === false) return unclosedBlockReason('drawing')
+							if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
+							return noteReadOnly(app, this.file.path)
+						},
+						// Through the drawing note's editor when it is also open as Markdown, outside its undo (`note-comments.ts`).
 						write: async (section) => {
-							await app.vault.process(this.file, (text) => (this.#text = this.#written = applyEdits(text, section(text))))
+							this.#text = this.#written = await writeNoteComments(this.plugin, this.file.path, section)
 						}
 					},
 					// Merged with what's on disk now, so a change made elsewhere meanwhile (sync, another pane) stays.
@@ -485,12 +491,12 @@ export class BlockDrawing extends MarkdownRenderChild {
 				text: () => this.#text,
 				cannotWrite: () => {
 					if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
-					return this.#locate(this.#text) ? null : 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
+					if (!this.#locate(this.#text)) return 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
+					return noteReadOnly(plugin.app, ctx.sourcePath)
 				},
+				// Through the note's open editor outside its undo, or on disk (`note-comments.ts`).
 				write: async (section) => {
-					// Through the note's open editor, or on disk (as the block itself is saved).
-					const ok = await this.#replaceText((text) => applyEdits(text, section(text)))
-					if (!ok) throw new Error('the note could not be written')
+					this.#text = await writeNoteComments(plugin, ctx.sourcePath, section)
 				}
 			}
 		})
@@ -557,23 +563,6 @@ export class BlockDrawing extends MarkdownRenderChild {
 			return next ?? text
 		})
 		return done
-	}
-
-	/** Changes the whole note (its comments section): through its open editor, or on disk. */
-	async #replaceText(transform: (text: string) => string): Promise<boolean> {
-		const view = this.#editorView()
-		if (view) {
-			const text = view.editor.getValue()
-			const next = transform(text)
-			const { from, to, insert } = changedRange(text, next)
-			if (from !== to || insert) view.editor.replaceRange(insert, view.editor.offsetToPos(from), view.editor.offsetToPos(to))
-			this.#text = next
-			return true
-		}
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		if (!file) return false
-		await this.plugin.app.vault.process(file, (text) => (this.#text = transform(text)))
-		return true
 	}
 
 	async #write(drawing: ParsedDrawing, final: boolean) {
