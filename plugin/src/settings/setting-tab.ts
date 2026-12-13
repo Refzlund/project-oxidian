@@ -7,6 +7,7 @@ import UpdatesSettings from '../features/updates/UpdatesSettings.svelte'
 import ImagesDrawingsPage from './pages/ImagesDrawingsPage.svelte'
 import LocationsPage from './pages/LocationsPage.svelte'
 import OtherPluginsPage from './pages/OtherPluginsPage.svelte'
+import PdfsPage from './pages/PdfsPage.svelte'
 import SpreadsheetsPage from './pages/SpreadsheetsPage.svelte'
 import WritingPage from './pages/WritingPage.svelte'
 
@@ -84,6 +85,7 @@ export class OxidianSettingTab extends PluginSettingTab {
 			page('Writing', 'Rendered editing, text colour and underline, inline maths, variables, middle-click auto-scroll.', WritingPage, () => ({ settings })),
 			page('Images & drawings', 'Image properties, drawings and mind maps.', ImagesDrawingsPage, () => ({ settings })),
 			page('Spreadsheets', 'Spreadsheet notes, formulas and fill lists.', SpreadsheetsPage, () => ({ settings })),
+			page('PDFs', 'The PDF view, quotes, snippets and signatures, and what embeds show.', PdfsPage, () => ({ app, settings })),
 			page('Calendar', 'Event notes, their views and reminders.', CalendarSettings, () => ({ app, settings })),
 			page('Locations', 'Address properties, address search and maps.', LocationsPage, () => ({ app, settings })),
 			page('Sync', 'Every file in the vault, on your own Cloudflare server.', SyncSettings, () => ({ sync: plugin.sync, settings, yaosEnabled: yaosEnabled() })),

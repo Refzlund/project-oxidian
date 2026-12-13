@@ -2,13 +2,13 @@ import { EditorView } from '@codemirror/view'
 import { Component, Menu, Notice, setIcon, type TFile } from 'obsidian'
 import type { EmbedContext } from '../../../shared/embeds'
 import { parseTarget } from '../core/link'
-import type { Annotation, EmbedLayer, PdfTarget } from '../core/types'
+import { embedLayers, type Annotation, type EmbedLayer, type PdfTarget } from '../core/types'
 import { readGeometries, PdfPasswordCancelled } from '../render/pdfjs'
 import { displaySize } from '../core/coords'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
-import { embedPlan, locateEmbed, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPlan } from './plan'
+import { embedPlan, layerNames, locateEmbed, replaceEmbedSubpath, shownLayers, toggledLayers, withLayers, type EmbedHint, type EmbedPlan } from './plan'
 import { sectionHint } from './section-tags'
 import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 
@@ -31,17 +31,6 @@ import type { OpenedPdf, PdfChange, PdfEmbeds } from './service'
 	  line (tagged on the embed by `register.ts`), never guessed between identical links. In Canvas, layer
 	  changes last until the card is drawn again: the card's subpath is the canvas's own to save.
 */
-
-/** How each layer is named in the menu. */
-const layerNames: Record<EmbedLayer, string> = {
-	highlights: 'Highlights',
-	ink: 'Ink',
-	shapes: 'Shapes',
-	text: 'Text and snippets',
-	comments: 'Comments',
-	bookmarks: 'Bookmarks',
-	covers: 'Cleared areas'
-}
 
 /** Points to CSS pixels at actual size (96 dpi; a point is 1/72 inch). */
 const actualSize = 96 / 72
@@ -383,7 +372,7 @@ export class PdfEmbed extends Component {
 		e.stopPropagation()
 		const menu = new Menu()
 		menu.addItem((item) => item.setTitle('Open in the PDF view').setIcon('lucide-pencil').setSection('open').onClick(() => this.#openHere(false)))
-		for (const layer of Object.keys(layerNames) as EmbedLayer[]) {
+		for (const layer of embedLayers) {
 			menu.addItem((item) =>
 				item
 					.setTitle(layerNames[layer])
