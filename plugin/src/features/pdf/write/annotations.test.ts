@@ -159,6 +159,21 @@ describe('form values', () => {
 		expect([value('applicant.name'), value('agree'), value('country')]).toEqual(['Grace Hopper', 'Off', 'Norway'])
 	})
 
+	test('a radio button named by its state, as PDF.js names it, selects the option at that place', async () => {
+		// The corpus's radio group lists its options in `/Opt` (small, large), so its states are `0` and `1`.
+		const { bytes } = await corpusFile('acroForm')
+		const result = await exportAnnotations(bytes, [{ kind: 'field', id: 'r', name: 'size', value: '0' }], { mode: 'editable' })
+		expect(result.leftOut).toEqual([])
+		const form = (await PDFDocument.load(result.bytes)).getForm()
+		expect(form.getRadioGroup('size').getSelected()).toBe('small')
+	})
+
+	test('a radio value that is neither an option nor a state is reported', async () => {
+		const { bytes } = await corpusFile('acroForm')
+		const result = await exportAnnotations(bytes, [{ kind: 'field', id: 'r', name: 'size', value: '7' }], { mode: 'editable' })
+		expect(result.leftOut).toEqual(['r'])
+	})
+
 	test('flatten: the values are drawn and the form is gone', async () => {
 		const { bytes } = await corpusFile('acroForm')
 		const result = await exportAnnotations(bytes, values.slice(0, 3), { mode: 'flatten' })

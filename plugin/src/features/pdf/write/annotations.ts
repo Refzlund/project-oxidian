@@ -19,7 +19,7 @@
 	  text it can't show goes to `pictureText` (a picture of the text) or, without that, is reported.
 */
 
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFPage } from '@cantoo/pdf-lib'
+import { PDFArray, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFOptionList, PDFRadioGroup, PDFRef, PDFString, PDFTextField, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFPage } from '@cantoo/pdf-lib'
 import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnnotation, PageNumber, TextMarkStyle, UserPoint, UserRect } from '../core/types'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite } from './load'
@@ -572,30 +572,47 @@ function writeComment(doc: PDFDocument, page: PDFPage, item: ExportItem & { kind
 	if (item.resolved) addAnnotation(page, note('Resolved', item.time, undefined, { IRT: mainRef, StateModel: 'Review', State: 'Completed', AP: { N: appearance } }))
 }
 
-/** Sets a field's value through pdf-lib's form API; false when the field isn't there or won't take it. */
+/**
+ * Sets a field's value through pdf-lib's form API; false when the field isn't there or won't take it.
+ *
+ * → GOTCHA: field kinds are told apart with `instanceof`, never `constructor.name`: the release build is minified,
+ *   and its classes are named `lU` and the like, so a name check matched nothing and no value was written.
+ */
 function setField(doc: PDFDocument, name: string, value: string | boolean | string[]): boolean {
-	const form = doc.getForm()
-	const field = form.getFieldMaybe(name)
+	const field = doc.getForm().getFieldMaybe(name)
 	if (!field) return false
-	const kind = field.constructor.name
 	try {
-		if (kind === 'PDFTextField') (field as ReturnType<typeof form.getTextField>).setText(Array.isArray(value) ? value.join(', ') : String(value))
-		else if (kind === 'PDFCheckBox') value === true || value === 'true' || value === 'Yes' ? (field as ReturnType<typeof form.getCheckBox>).check() : (field as ReturnType<typeof form.getCheckBox>).uncheck()
-		else if (kind === 'PDFDropdown' || kind === 'PDFOptionList') {
-			const choice = field as ReturnType<typeof form.getDropdown>
+		if (field instanceof PDFTextField) field.setText(Array.isArray(value) ? value.join(', ') : String(value))
+		else if (field instanceof PDFCheckBox) value === true || value === 'true' || value === 'Yes' ? field.check() : field.uncheck()
+		else if (field instanceof PDFDropdown || field instanceof PDFOptionList) {
 			const wanted = Array.isArray(value) ? value : [String(value)]
 			// pdf-lib would add an unknown option; a value the field doesn't offer is reported instead.
-			const editable = kind === 'PDFDropdown' && choice.isEditable()
-			if (!editable && !wanted.every((v) => choice.getOptions().includes(v))) return false
-			choice.select(wanted.length === 1 ? wanted[0] : wanted)
-		}
-		else if (kind === 'PDFRadioGroup') (field as ReturnType<typeof form.getRadioGroup>).select(String(value))
-		else return false
+			const editable = field instanceof PDFDropdown && field.isEditable()
+			if (!editable && !wanted.every((v) => field.getOptions().includes(v))) return false
+			field.select(wanted.length === 1 ? wanted[0] : wanted)
+		} else if (field instanceof PDFRadioGroup) {
+			const option = radioOption(field, String(value))
+			if (option === null) return false
+			field.select(option)
+		} else return false
 		return true
 	} catch {
 		// An option that isn't in the field: the value is reported as not written, never guessed.
 		return false
 	}
+}
+
+/**
+ * The option a radio value names. PDF.js (the form filled in the view) names a radio button by its "on" state,
+ * which is the option itself unless the group lists its options in `/Opt`: then the states are `0`, `1`, … and
+ * the option is the one at that state's place.
+ * @returns null when the value names neither an option nor a state
+ */
+function radioOption(group: PDFRadioGroup, value: string): string | null {
+	const options = group.getOptions()
+	if (options.includes(value)) return value
+	const index = group.acroField.getOnValues().findIndex((state) => state.decodeText() === value)
+	return options[index] ?? null
 }
 
 /** Appends bookmarks to the outline: at its top level, or under a "Bookmarks" entry when it had one. */
